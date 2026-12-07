@@ -23,7 +23,7 @@ Only types you add appear here: choose **Add Service › Run Configuration Type*
 - Configuration actions: **Run** (or **Rerun**), **Debug**, **Stop**, **Open in Browser**, **Update Application** (for configurations that support it).
 - Context menu: **Show in Run Tool Window**, **Show in Debug Tool Window**, **Edit Configuration…**, **Remove from Services**.
 
-A configuration that ran shows its console in the detail pane. Reorder configurations within a group by dragging them or with **Move Up** / **Move Down**; the order is saved per project.
+A configuration that ran shows its console in the detail pane; one debugged from here shows the whole debugger there (Threads & Variables, Console, Memory), and a breakpoint keeps the Services tool window in front. Reorder configurations within a group by dragging them or with **Move Up** / **Move Down**; the order is saved per project.
 
 ## Docker
 
@@ -38,7 +38,7 @@ With nothing configured, Services lists no Docker connection. To add one (the fi
 | **Name:**                          | Shown in the tree.                                                                                                                                                                                                                                                                                                                                                         |
 | **Connect to Docker daemon with:** | **Docker CLI default (DOCKER_HOST / current context)**, **Unix socket** (a socket path or an Engine API URL such as `npipe://`), **TCP / SSH host** (`tcp://host:2376` or `ssh://user@host`, with an optional TLS certificates folder holding `ca.pem`, `cert.pem` and `key.pem`), or **Docker context** (a context name such as `desktop-linux`, `orbstack` or `colima`). |
 
-Right-click a connection for **Edit Connection…** and **Remove Connection**. Connections are app-wide, not per project. The tree updates live from `docker events`; when the daemon is not running, Services retries every 10 seconds.
+Right-click a connection for **Edit Connection…** and **Remove Connection**. Connections are stored per host, not per project: a remote window keeps its connections on the remote host and talks to that host's Docker daemon. The tree updates live from `docker events`; when the daemon is not running, Services retries every 10 seconds.
 
 ### Registries
 
@@ -69,9 +69,10 @@ Long operations (pull, prune, Compose) show progress at the top with a **Cancel*
 
 Selecting an item shows tabs in the detail pane:
 
-- **Container**: **Dashboard** (overview, live resource usage, port bindings that open in the browser, mounts, networks, environment variables, labels), **Log** (last 1,000 lines, following while the container runs, with **Timestamps**), **Processes** (`docker top`) and **Inspect** (the raw JSON).
+- **Compose project**: **Dashboard** (project overview, services with live resource usage, named volumes created by the project with live disk usage).
+- **Container**: **Dashboard** (overview, live resource usage, port bindings that open in the browser, mounts with live volume disk usage, networks, environment variables, labels), **Log** (last 1,000 lines, following while the container runs, with **Timestamps**), **Processes** (`docker top`) and **Inspect** (the raw JSON).
 - **Image**: **Dashboard** (tags, containers using it, environment, labels), **Layers** and **Inspect**.
-- **Volume** and **network**: **Dashboard** and **Inspect**.
+- **Volume** and **network**: **Dashboard** (including live volume disk usage) and **Inspect**.
 
 **Open Log in Editor** opens the log in an editor tab with **Timestamps**, **Soft-wrap**, **Find in Logs** and **Clear**.
 
@@ -81,7 +82,7 @@ OpenIDEA recognizes `Dockerfile`, `Containerfile`, `Dockerfile.<name>`, `*.docke
 
 The gutter shows run icons:
 
-- On a Dockerfile `FROM` line: **Run '…'** (build, then run) and **Build Image '…'** for the final stage, or **Build Stage '…'** for a named intermediate stage.
+- On a Dockerfile `FROM` line: **Run '…'** (build the image, start the container in the background and open it in **Services** with its log) and **Build Image '…'** for the final stage, or **Build Stage '…'** for a named intermediate stage.
 - In a Compose file: **Compose Up (All Services)** on `services:`, and **Compose Up '…'** on each service.
 - **Modify Run Configuration…** opens the generated configuration so you can save and change it.
 
@@ -93,20 +94,22 @@ The image tag is derived from the folder name (`My App` becomes `my-app:latest`)
 
 <AccordionGroup>
   <Accordion title="Dockerfile">
-    Builds an image and, with **Run built image** checked, runs a container from it.
+    Builds an image and, with **Run built image** checked, runs a container from it. The container runs in the background by default (**Run in the background (-d)** is checked): building and starting are two separate steps, the Run window keeps the build output, and once the command line returns the container lives in the Docker daemon while the **Services** tool window opens on it with its **Log**. Closing the window or the IDE leaves it running. Uncheck the option to run attached, where **Stop** runs `docker stop`; background containers are stopped from the **Services** tool window.
+
+    **Server** picks the Docker daemon for both the build and the run (the `docker` CLI gets that connection's `DOCKER_HOST`): with a remote connection the image is built on the remote daemon, so no local daemon is needed — only the `docker` CLI.
 
     **Dockerfile** (relative to the project root), **Context folder**, **Image tag**, **Build stage**, **Build args** (`KEY=value; OTHER=value`), **Build options** (for example `--no-cache --platform linux/amd64`), **Run built image**, **Command**, plus the container fields below.
 
   </Accordion>
   <Accordion title="Docker Image">
-    Runs a container from an image: **Image ID or name**, **Pull the image before running**, **Command**, plus the container fields below.
+    Runs a container from an image, also in the background by default and opened in **Services**: **Image ID or name**, **Pull the image before running**, **Command**, plus the container fields below.
   </Accordion>
   <Accordion title="Docker Compose">
     Starts Compose services: **Compose files** (separated by `;`), **Services** (empty for all), **Project name**, **Run in the background (-d)**, **Build images before starting (--build)**, **Up options**. Stopping an attached run runs `docker compose down`.
   </Accordion>
 </AccordionGroup>
 
-Container fields: **Container name**, **Bind ports** (`8080:80, 5005:5005`), **Bind mounts** (`./data:/data; cache:/root/.cache`), **Container environment**, **Run options** (for example `--rm --network host`). Before each run, a previous container with the same name is removed; **Stop** runs `docker stop`.
+Container fields: **Container name**, **Bind ports** (`8080:80, 5005:5005`), **Bind mounts** (`./data:/data; cache:/root/.cache`), **Container environment**, **Run options** (for example `--rm --network host`). Before each run, a previous container with the same name is removed; **Stop** of an attached run runs `docker stop`, background containers are stopped from **Services**.
 
 ## Deployment (SFTP)
 
@@ -153,7 +156,9 @@ The actions work on the selection in the Project view, or on the file in the act
 - **Delete from Server**
 - **Automatic Upload**: turns automatic upload on (Always) or off.
 - **Open in Browser (Deployed)**: opens the file's URL on the web server.
-- **Browse Remote Host**: opens the **Remote Host** tool window, a tree of the server's files with **Open** (edit a copy; saving uploads it back), **Download to Project**, **New Folder…**, **Rename…**, **Delete…**, **Refresh** and **Copy Path**.
+- **Browse Remote Host**: opens the **Remote Host** tool window, a tree of the server's files with **Open** (edit a copy; saving uploads it back), **Download to Project**, **New Folder…**, **Rename…**, **Delete…**, **Refresh** and **Copy Path**. On an SFTP server, **Start SSH Session in Directory** opens a terminal tab with a login shell in the chosen folder (a file's parent folder, or the root on empty space).
+
+Drag files or folders from **Project** or your desktop file manager into **Remote Host** to upload them without configuring mappings. Drop onto a folder to upload inside it, onto a file to use its parent folder, or onto the root path or empty tree space to use the displayed root. **Upload Files…** in the context menu opens a file picker (multiple files), and **Upload Folder…** opens a folder picker. The selected folder is uploaded under its own name, including its contents. Existing names ask for confirmation before replacing files and merging folders; cancelling leaves them unchanged. The transfer appears in background tasks and can be cancelled. These direct uploads do not apply deployment exclusions; source symbolic links are skipped. Desktop file-manager drops are not available in Remote Development windows; dragging paths from that window's **Project** tree is supported.
 
 Unknown host keys are confirmed before connecting, and OpenIDEA asks for a password or passphrase when the SSH configuration doesn't save one.
 

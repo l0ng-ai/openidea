@@ -81,11 +81,11 @@ describe("rerunFailedConfig", () => {
     expect(c.name).toBe("Failed: cargo test");
   });
 
-  it("cargo: merges an existing -- section without duplicating --exact", async () => {
+  it("cargo: replaces the names of an existing -- section, keeping its options", async () => {
     const c = (await rerunFailedConfig(cfg("cargo", "cargo", ["test", "--", "--nocapture", "--exact", "old"]), [
       ["src/lib.rs", "a"],
     ]))!;
-    expect(c.args).toEqual(["test", "--", "--nocapture", "old", "a", "--exact"]);
+    expect(c.args).toEqual(["test", "--", "--nocapture", "a", "--exact"]);
   });
 
   it.each([
@@ -108,7 +108,7 @@ describe("rerunFailedConfig", () => {
       "src/a.test.ts",
       "src/b.test.ts",
       "-t",
-      "^(?:math adds \\(1\\+1\\))$",
+      "^(?:math (?:[>\\u203a] )?adds \\(1\\+1\\))$",
     ]);
   });
 
@@ -122,10 +122,18 @@ describe("rerunFailedConfig", () => {
 
   it("pytest: node ids replace explicit paths", async () => {
     const c = (await rerunFailedConfig(cfg("pytest", ".venv/bin/pytest", ["-q", "tests/", "-k", "slow"]), [
-      ["tests/test_x.py", "TestC", "test_y[1]"],
+      ["tests/test_x.py", "TestC", "test_y", "[1]"],
       ["tests/test_z.py", "test_a"],
     ]))!;
     expect(c.args).toEqual(["-q", "tests/test_x.py::TestC::test_y[1]", "tests/test_z.py::test_a"]);
+  });
+
+  it("pytest: a parametrized test reruns all of its cases, a case only itself", async () => {
+    const c = (await rerunFailedConfig(cfg("pytest", "pytest", []), [
+      ["tests/test_x.py", "test_div"],
+      ["tests/test_x.py", "test_div", "[a::b.c]"],
+    ]))!;
+    expect(c.args).toEqual(["tests/test_x.py::test_div", "tests/test_x.py::test_div[a::b.c]"]);
   });
 
   it("django: dotted labels in place of the run's target, options kept", async () => {
@@ -167,6 +175,56 @@ describe("rerunFailedConfig", () => {
     expect(new Set(configs.map((config) => config.id)).size).toBe(2);
   });
 
+  it("swift: a --filter per failed test, replacing the run's own", async () => {
+    expect(
+      (await rerunFailedConfig(cfg("swift", "swift", ["test", "--filter", "Old"]), [
+        ["TallyTests", "TallyXCTests", "testDeliberatelyFails"],
+        ["TallyTests", "TallySuite", "deliberatelyFails()"],
+      ]))!.args,
+    ).toEqual([
+      "test",
+      "--filter",
+      String.raw`\bTallyTests[./]TallyXCTests[./]testDeliberatelyFails\b`,
+      "--filter",
+      String.raw`\bTallyTests[./]TallySuite[./]deliberatelyFails\b`,
+    ]);
+  });
+
+  it("zig: --test-filter per failed test, straight for `zig test` and via the module root for `zig build`", async () => {
+    expect(
+      (await rerunFailedConfig(cfg("zig", "zig", ["test", "src/calc.zig"]), [
+        ["calc", "adds"],
+        ["calc", "subs"],
+      ]))!.args,
+    ).toEqual(["test", "src/calc.zig", "--test-filter", "adds", "--test-filter", "subs"]);
+    // Existing filters are replaced, not stacked.
+    expect(
+      (await rerunFailedConfig(cfg("zig", "zig", ["test", "src/calc.zig", "--test-filter", "adds"]), [
+        ["calc", "subs"],
+      ]))!.args,
+    ).toEqual(["test", "src/calc.zig", "--test-filter", "subs"]);
+    // `zig build` forwards no args to the test binary: rerun goes through the module root
+    // the detection recorded.
+    expect(
+      (await rerunFailedConfig({ ...cfg("zig", "zig", ["build", "test"]), params: { testRoot: "src/tally.zig" } }, [
+        ["tally", "subs"],
+      ]))!.args,
+    ).toEqual(["test", "src/tally.zig", "--test-filter", "subs"]);
+    // Without a recorded root a build-based run can't narrow.
+    expect(await rerunFailedConfig(cfg("zig", "zig", ["build", "test"]), [["tally", "subs"]])).toBeNull();
+  });
+
+  it("gradle: reruns and tree selections of a subproject's run keep its test task", async () => {
+    const run = cfg("gradle", "./gradlew", [":services:api:test", "--tests", "com.a.FooTest"]);
+    expect((await rerunFailedConfig(run, [["com.a.FooTest", "bar()"]]))!.args).toEqual([
+      ":services:api:test",
+      "--tests",
+      "com.a.FooTest.bar",
+    ]);
+    const [selected] = await testsConfigs(run, [["com.a.FooTest", "baz"]], "FooTest.baz");
+    expect(selected!.args).toEqual([":services:api:test", "--tests", "com.a.FooTest.baz"]);
+  });
+
   it("gradle and maven filters", async () => {
     expect((await rerunFailedConfig(cfg("gradle", "./gradlew", ["test"]), [["com.a.FooTest", "bar()"]]))!.args).toEqual(
       ["test", "--tests", "com.a.FooTest.bar"],
@@ -177,7 +235,91 @@ describe("rerunFailedConfig", () => {
         ["com.a.FooTest", "baz"],
         ["com.a.BarTest"],
       ]))!.args,
-    ).toEqual(["test", "-Dtest=com.a.FooTest#bar+baz,com.a.BarTest"]);
+    ).toEqual([
+      "test",
+      "-Dtest=com.a.FooTest#bar+baz,com.a.BarTest",
+      "-Dsurefire.failIfNoSpecifiedTests=false",
+      "-DskipTests=false",
+      "-Dmaven.test.skip=false",
+    ]);
+  });
+
+  it("jvm: a failed invocation of a parameterized test reruns its method", async () => {
+    expect(
+      (await rerunFailedConfig(cfg("gradle", "./gradlew", ["test"]), [
+        ["com.a.FooTest", "add", "[2] b"],
+        ["com.a.FooTest", "add", "[3] c"],
+      ]))!.args,
+    ).toEqual(["test", "--tests", "com.a.FooTest.add"]);
+  });
+
+  it("jvm: reruns a Kotlin or Spock test named with parentheses by its whole name", async () => {
+    const paths = [
+      ["a.ParserTest", "parse (empty input)"],
+      ["a.ParserTest", "add(int, int)"],
+      ["a.ParserTest", "check", "[1] a (b)"],
+    ];
+    expect((await rerunFailedConfig(cfg("gradle", "./gradlew", ["test"]), paths))!.args).toEqual([
+      "test",
+      "--tests",
+      "a.ParserTest.parse (empty input)",
+      "--tests",
+      "a.ParserTest.add",
+      "--tests",
+      "a.ParserTest.check",
+    ]);
+    expect((await rerunFailedConfig(cfg("maven", "mvn", ["test"]), paths))!.args.slice(0, 2)).toEqual([
+      "test",
+      "-Dtest=a.ParserTest#parse (empty input)+add+check",
+    ]);
+    const runner = cfg("application", "java", ["-ea", "-cp", "${testClasspath}", "ai.openidea.junit.Runner", "a.X"]);
+    expect((await rerunFailedConfig(runner, paths))!.args.slice(4)).toEqual([
+      "a.ParserTest#parse (empty input)",
+      "a.ParserTest#add",
+      "a.ParserTest#check",
+    ]);
+  });
+
+  it("maven: a rerun replaces the previous selection and lets modules without the tests pass", async () => {
+    const narrowed = cfg("maven", "./mvnw", [
+      "test",
+      "-Dtest=Old",
+      "-Dsurefire.failIfNoSpecifiedTests=false",
+      "-DskipTests=false",
+      "-Dmaven.test.skip=false",
+    ]);
+    expect((await rerunFailedConfig(narrowed, [["com.a.FooTest", "bar"]]))!.args).toEqual([
+      "test",
+      "-Dtest=com.a.FooTest#bar",
+      "-Dsurefire.failIfNoSpecifiedTests=false",
+      "-DskipTests=false",
+      "-Dmaven.test.skip=false",
+    ]);
+    const [selected] = await testsConfigs(cfg("maven", "mvn", ["test"]), [["com.a.FooTest", "baz"]], "FooTest.baz");
+    expect(selected!.args).toEqual([
+      "test",
+      "-Dtest=com.a.FooTest#baz",
+      "-Dsurefire.failIfNoSpecifiedTests=false",
+      "-DskipTests=false",
+      "-Dmaven.test.skip=false",
+    ]);
+  });
+
+  it("zig: --test-filter per failed test for `zig test`, null for build-based runs", async () => {
+    expect(
+      (await rerunFailedConfig(cfg("zig", "zig", ["test", "src/calc.zig"]), [
+        ["calc", "adds"],
+        ["calc", "subs"],
+      ]))!.args,
+    ).toEqual(["test", "src/calc.zig", "--test-filter", "adds", "--test-filter", "subs"]);
+    // Existing filters are replaced, not stacked.
+    expect(
+      (await rerunFailedConfig(cfg("zig", "zig", ["test", "src/calc.zig", "--test-filter", "adds"]), [
+        ["calc", "subs"],
+      ]))!.args,
+    ).toEqual(["test", "src/calc.zig", "--test-filter", "subs"]);
+    // `zig build` forwards no args to the test binary, so a build-based run can't narrow.
+    expect(await rerunFailedConfig(cfg("zig", "zig", ["build", "test"]), [["tally", "subs"]])).toBeNull();
   });
 
   it("returns null when nothing failed or the framework is unknown", async () => {

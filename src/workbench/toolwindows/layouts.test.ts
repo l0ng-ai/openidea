@@ -1,7 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getContext, setContext } from "@/platform/context";
 import { executeAction } from "@/platform/actions";
 import { registerToolWindow } from "../contributions";
+import * as inputDialogs from "../inputDialogs";
+import * as messages from "../messages";
 import { installToolWindowActions } from "./actions";
 import {
   _reloadLayouts,
@@ -43,6 +45,32 @@ beforeEach(() => {
 afterEach(() => disposers.forEach((d) => d()));
 
 describe("tool window layouts", () => {
+  it("restores the current layout, and saves changes into it", async () => {
+    setContext("projectOpen", true);
+    setToolWindowSize("bottom", 400);
+    saveLayout("Custom 1");
+    setToolWindowSize("bottom", 200);
+    await executeAction("layout.restoreCurrent");
+    expect(useToolWindowLayout.getState().sizes.bottom).toBe(400);
+
+    expect(getContext().toolWindowLayoutActive).toBe(true);
+    setToolWindowSize("bottom", 300);
+    await executeAction("layout.saveCurrent");
+    setToolWindowSize("bottom", 200);
+    await executeAction("layout.restoreCurrent");
+    expect(useToolWindowLayout.getState().sizes.bottom).toBe(300);
+    expect(layoutNames()).toEqual(["Custom 1"]);
+
+    // With no active layout it is the default one.
+    restoreDefaultLayout();
+    expect(getContext().toolWindowLayoutActive).toBe(false);
+    const defaultBottom = useToolWindowLayout.getState().sizes.bottom;
+    setToolWindowSize("bottom", 350);
+    await executeAction("layout.restoreCurrent");
+    expect(useToolWindowLayout.getState().sizes.bottom).toBe(defaultBottom);
+    setContext("projectOpen", false);
+  });
+
   it("saves and restores visible windows and sizes by name", () => {
     showToolWindow("structure");
     showToolWindow("terminal");
@@ -113,5 +141,27 @@ describe("tool window layouts", () => {
     await executeAction("layout.restore", "Run");
     setContext("projectOpen", false);
     expect(isToolWindowVisible("terminal")).toBe(true);
+  });
+
+  it("renames and deletes the layout passed by its menu without opening the chooser", async () => {
+    saveLayout("Focus");
+    saveLayout("Review");
+    const choose = vi.spyOn(inputDialogs, "chooseItem").mockResolvedValue(null);
+    const prompt = vi.spyOn(inputDialogs, "promptInput").mockResolvedValue("Code review");
+    const confirm = vi.spyOn(messages, "confirm").mockResolvedValue(true);
+    try {
+      await executeAction("layout.rename", "Review");
+      expect(prompt).toHaveBeenCalledWith(expect.objectContaining({ initial: "Review" }));
+      expect(layoutNames()).toEqual(["Focus", "Code review"]);
+
+      await executeAction("layout.delete", "Code review");
+      expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ message: "Delete the layout 'Code review'?" }));
+      expect(layoutNames()).toEqual(["Focus"]);
+      expect(choose).not.toHaveBeenCalled();
+    } finally {
+      choose.mockRestore();
+      prompt.mockRestore();
+      confirm.mockRestore();
+    }
   });
 });

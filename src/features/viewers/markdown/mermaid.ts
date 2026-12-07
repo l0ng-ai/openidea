@@ -11,6 +11,7 @@ import { attachPanZoom } from "../panZoom";
 import { attachDiagramTools, TOOLS_ATTR } from "./mermaidTools";
 import { localSvg } from "./localSvg";
 import { reid } from "./svgIds";
+import { svgElementSize } from "@/ui/svgSize";
 
 export const MERMAID_SELECTOR = "[data-mermaid]";
 const OUTPUT_CLASS = "mermaid-output";
@@ -216,7 +217,15 @@ async function renderOne(source: string, key: string): Promise<Result> {
 
 /** Resolves `null` when the pass was superseded before its turn came. */
 function enqueue(source: string, key: string, live: () => boolean): Promise<Result | null> {
-  const p = queue.then(() => (live() ? renderOne(source, key) : null));
+  const k = `${key}\n${source}`;
+  const p = queue.then(async () => {
+    if (!live()) return null;
+    const cached = cache.get(k);
+    if (cached) return cached;
+    const result = await renderOne(source, key);
+    remember(k, result);
+    return result;
+  });
   queue = p.catch(() => undefined);
   return p;
 }
@@ -232,7 +241,12 @@ function show(block: HTMLElement, result: Result | null, stale?: Node) {
   const out = document.createElement("div");
   out.className = OUTPUT_CLASS;
   if (result && "svg" in result) {
-    out.append(localSvg(reid(result.svg)));
+    const drawing = localSvg(reid(result.svg));
+    // WebKit paints relatively positioned MathML wrappers at the SVG origin
+    for (const label of drawing.querySelectorAll<HTMLElement>("foreignObject .katex:has(> math)")) {
+      label.style.position = "static";
+    }
+    out.append(drawing);
     block.setAttribute(RENDERED_ATTR, "ok");
   } else if (result) {
     out.setAttribute("role", "alert");
@@ -250,11 +264,47 @@ function show(block: HTMLElement, result: Result | null, stale?: Node) {
   if (block.getAttribute(RENDERED_ATTR) === "ok") {
     attachPanZoom(out);
     const svg = out.querySelector("svg");
-    if (svg) attachDiagramTools(block, svg);
+    if (svg) {
+      const size = svgElementSize(svg);
+      if (size) {
+        svg.dataset.naturalWidth = "";
+        svg.style.setProperty("--diagram-width", `${Number(size.w.toFixed(2))}px`);
+        svg.style.maxWidth = "calc(min(var(--diagram-width), 100%) * var(--markdown-zoom-scale, 1))";
+      }
+      attachDiagramTools(block, svg);
+    }
   }
 }
 
 export const hasMermaid = (root: ParentNode) => root.querySelector(MERMAID_SELECTOR) !== null;
+
+export type MermaidSvgResult = { svg: string; width?: number } | { error: string };
+
+/**
+ * Renders a single Mermaid diagram source to a sanitized SVG string (using the
+ * active IDE theme and shared diagram cache) for sandboxed MDX previews.
+ */
+export async function renderMermaidSvg(
+  source: string,
+  isLive: () => boolean = () => true,
+): Promise<MermaidSvgResult | null> {
+  const trimmed = source.replace(/\n+$/, "");
+  const result = await enqueue(trimmed, themeKey(), isLive);
+  if (!result) return null;
+  if ("error" in result) return result;
+  const frag = localSvg(reid(result.svg));
+  for (const label of frag.querySelectorAll<HTMLElement>("foreignObject .katex:has(> math)")) {
+    label.style.position = "static";
+  }
+  const svgEl = frag.querySelector("svg");
+  const size = svgEl ? svgElementSize(svgEl) : null;
+  const box = document.createElement("div");
+  box.append(frag);
+  return {
+    svg: box.innerHTML,
+    ...(size ? { width: Number(size.w.toFixed(2)) } : {}),
+  };
+}
 
 export interface MermaidPass {
   /** Whether some diagram renders asynchronously (it changes the layout when `done`). */
@@ -269,12 +319,17 @@ export interface MermaidPass {
  * output per block index of the same preview (updated in place) and stands in
  * while a changed diagram renders. Cached results are applied synchronously.
  */
-export function renderMermaidIn(root: HTMLElement, previous: Node[] = []): MermaidPass {
+export function renderMermaidIn(
+  root: HTMLElement,
+  previous: Node[] = [],
+  defer?: (hasPrevious: boolean) => boolean,
+): MermaidPass {
   const blocks = [...root.querySelectorAll<HTMLElement>(MERMAID_SELECTOR)];
   let live = true;
   if (!blocks.length) return { async: false, done: Promise.resolve(), cancel: () => {} };
   const key = themeKey();
   const pending: Promise<void>[] = [];
+  const rendering = new Map<string, Promise<Result | null>>();
   blocks.forEach((block, i) => {
     const source = (block.querySelector("code")?.textContent ?? "").replace(/\n+$/, "");
     const k = `${key}\n${source}`;
@@ -295,12 +350,20 @@ export function renderMermaidIn(root: HTMLElement, previous: Node[] = []): Merma
       return;
     }
     drawn.delete(block);
+    const hasPrevious = Boolean(previous[i] || block.querySelector(`:scope > .${OUTPUT_CLASS}`));
+    if (defer?.(hasPrevious)) {
+      if (!block.querySelector(`:scope > .${OUTPUT_CLASS}`)) show(block, null, previous[i]);
+      return;
+    }
     show(block, null, previous[i]);
+    let result = rendering.get(k);
+    if (!result) {
+      result = enqueue(source, key, () => live && !defer?.(hasPrevious));
+      rendering.set(k, result);
+    }
     pending.push(
-      enqueue(source, key, () => live).then((r) => {
-        if (!r) return;
-        remember(k, r);
-        if (!live) return;
+      result.then((r) => {
+        if (!live || !r) return;
         show(block, r);
         drawn.set(block, k);
         keep();

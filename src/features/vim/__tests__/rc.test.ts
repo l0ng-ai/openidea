@@ -36,6 +36,18 @@ describe("ideavimrc parsing", () => {
     );
   });
 
+  it("parses set with Vim's =, +=, -= and ^= forms", () => {
+    expect(parseVimrc("set clipboard=unnamedplus").commands).toEqual([
+      { kind: "set", name: "clipboard", value: "unnamedplus" },
+    ]);
+    expect(parseVimrc("set clipboard+=unnamed cb^=unnamedplus tw-=10").commands).toEqual([
+      { kind: "set", name: "clipboard", value: "unnamed", op: "+=" },
+      { kind: "set", name: "cb", value: "unnamedplus", op: "^=" },
+      { kind: "set", name: "tw", value: "10", op: "-=" },
+    ]);
+    expect(parseVimrc("set ideajoin+=x").ignored.map((i) => i.reason)).toEqual(["option not supported: ideajoin"]);
+  });
+
   it("parses map variants with modes, noremap and the leader in effect at that line", () => {
     const maps = commands.filter((c) => c.kind !== "set");
     expect(maps).toEqual([
@@ -179,6 +191,8 @@ describe(":action ids", () => {
     expect(resolveActionId("GotoDeclaration")).toBe("navigate.declaration");
     expect(resolveActionId("ReformatCode")).toBe("code.reformat");
     expect(resolveActionId("FindInPath")).toBe("find.inPath");
+    expect(resolveActionId("SaveAs")).toBe("file.saveAs");
+    expect(resolveActionId("EditorCutLineBackward")).toBe("code.cutLineBackward");
     expect(resolveActionId("code.commentLine")).toBe("code.commentLine");
   });
 
@@ -186,9 +200,13 @@ describe(":action ids", () => {
     const known = new Set([
       ...Object.values(PRESETS).flatMap((k) => Object.keys(k)),
       "editor.closeAllTabs",
+      "code.cutLineBackward",
+      "editor.disableStickyLinesForLanguage",
       "editor.unsplit",
       "editor.splitDown",
       "vcs.update",
+      "vcs.copyBranchName",
+      "navigate.selectInProjectView",
     ]);
     const missing = Object.entries(IDEA_ACTIONS).filter(([, id]) => !known.has(id));
     expect(missing).toEqual([]);
@@ -197,7 +215,7 @@ describe(":action ids", () => {
 
 describe("source", () => {
   it("applies the sourced file in place, sharing the leader", () => {
-    const sources = new Map([["~/.vimrc", 'let mapleader = ","\nset textwidth=80\nset number\nnmap <leader>a b']]);
+    const sources = new Map([["~/.vimrc", 'let mapleader = ","\nset textwidth=80\nset hlsearch\nnmap <leader>a b']]);
     const { commands, ignored } = parseVimrc("nmap x y\nsource ~/.vimrc\nnmap <leader>c d", sources);
     expect(commands).toEqual([
       { kind: "map", mode: "normal", noremap: false, lhs: "x", rhs: "y" },
@@ -206,7 +224,7 @@ describe("source", () => {
       { kind: "map", mode: "normal", noremap: false, lhs: ",c", rhs: "d" },
     ]);
     expect(ignored).toEqual([
-      { file: "~/.vimrc", line: 3, text: "set number", reason: "option not supported: number" },
+      { file: "~/.vimrc", line: 3, text: "set hlsearch", reason: "option not supported: hlsearch" },
     ]);
   });
 

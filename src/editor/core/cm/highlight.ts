@@ -5,10 +5,13 @@
  */
 import { HighlightStyle, type TagStyle } from "@codemirror/language";
 import { Tag, tags as t } from "@lezer/highlight";
+import { inlineTokenBackground } from "./inlineBg";
 
 /** Log warnings: the UI warning colour, since no syntax token reads as one in every scheme. */
 export const logWarning = Tag.define("logWarning");
 export const parameter = Tag.define(t.variableName);
+/** A shell command name: its own colour in JetBrains schemes, else a function call. */
+export const shellCommand = Tag.define("shellCommand");
 /** Inside doc comments, as IntelliJ colours them: `@param` / `{@link`, a `@param` name, HTML markup. */
 export const docCommentTag = Tag.define(t.docComment);
 export const docCommentTagValue = Tag.define(t.docComment);
@@ -26,7 +29,8 @@ function token(
     color: defaults.color ? variable("", "inherit") : `var(--syn-${name})`,
     fontStyle: variable("-italic", defaults.italic ?? "inherit"),
     fontWeight: variable("-bold", defaults.bold ?? "inherit"),
-    backgroundColor: variable("-bg", "transparent"),
+    "--openidea-token-bg": variable("-bg", "initial"),
+    ...inlineTokenBackground,
     textDecoration: variable("-effect", defaults.effect ?? "none"),
     // WebKit takes a decoration with a style or colour only through the prefixed property.
     WebkitTextDecoration: variable("-effect", defaults.effect ?? "none"),
@@ -38,28 +42,25 @@ export const openideaHighlightStyle = HighlightStyle.define([
   token(t.link, "link", { effect: "underline" }),
   token(t.quote, "string"),
   token(
-    [
-      t.keyword,
-      t.controlKeyword,
-      t.moduleKeyword,
-      t.operatorKeyword,
-      t.definitionKeyword,
-      t.modifier,
-      t.null,
-      t.bool,
-      t.unit,
-    ],
+    [t.keyword, t.controlKeyword, t.moduleKeyword, t.operatorKeyword, t.definitionKeyword, t.modifier, t.unit],
     "keyword",
   ),
+  // JetBrains colours them as keywords; Literal keyword sets them apart.
+  token([t.null, t.bool], "literal", { color: "keyword" }),
   token(t.self, "self"),
   token([t.string, t.special(t.string), t.character, t.attributeValue], "string"),
   token(t.docString, "docstring", { italic: "italic" }),
   token(t.escape, "escape"),
   token(t.regexp, "regexp"),
   token([t.number, t.integer, t.float], "number"),
-  token([t.typeName, t.className, t.namespace, t.definition(t.typeName)], "type"),
-  token([t.standard(t.typeName), t.standard(t.variableName), t.standard(t.function(t.variableName))], "builtin"),
+  token([t.typeName, t.className, t.definition(t.typeName)], "type"),
+  // Package references get their own scheme attribute (IDEA's Package reference), with Class name as fallback.
+  token(t.namespace, "namespace", { color: "type" }),
+  token(t.standard(t.variableName), "builtin"),
+  token(t.standard(t.typeName), "builtin-type", { color: "builtin" }),
+  token(t.standard(t.function(t.variableName)), "builtin-function", { color: "builtin" }),
   token([t.function(t.variableName), t.function(t.propertyName)], "function-call"),
+  token(shellCommand, "shell-command", { color: "function-call" }),
   token(
     [
       t.function(t.definition(t.variableName)),

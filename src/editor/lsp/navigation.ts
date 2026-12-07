@@ -10,10 +10,21 @@ import {
  * click), the multiple-targets chooser, and document highlights (occurrences
  * of the symbol at the caret, plus the sticky find.highlightUsages variant).
  */
-import { EditorSelection, Prec, StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
 import {
+  countColumn,
+  EditorSelection,
+  Prec,
+  StateEffect,
+  StateField,
+  type Extension,
+  type Text,
+} from "@codemirror/state";
+import { LINE_INSET } from "@/editor/core/cm/lineInset";
+import {
+  closeHoverTooltips,
   Decoration,
   EditorView,
+  hasHoverTooltips,
   ViewPlugin,
   keymap,
   showTooltip,
@@ -31,37 +42,43 @@ import {
   type GotoKind,
   type Highlight,
   type Location,
+  type OutlineItem,
   type Pos,
   type RequestId,
+  type SymbolKind,
   type WebReferenceKind,
 } from "@/platform/ipc";
 import {
   CONTRIBUTED_DEFINITION,
+  contributedAtAll,
   activeEditor,
-  contributedAt,
   whenSynced,
   type ContributedDefinition,
   type EditorDocContext,
+  openCodeLocation,
 } from "@/editor/api";
 import { structure } from "@/editor/structure";
 import { executeAction } from "@/platform/actions";
 import { basename, relativePath, useProject } from "@/platform/project";
-import { editorService } from "@/workbench/contributions";
+import { materializedLibraryContainer } from "@/platform/libraryOrigin";
 import { fileIconName } from "@/ui";
-import { NO_SERVER, debounce, docOf, isUnavailable, lspRequest, reportLspError } from "./lsp";
+import { NO_SERVER, debounce, docOf, isUnavailable, lspDoc, lspRequest, reportLspError } from "./lsp";
 import { offsetToPos, rangeContains, rangeToOffsets } from "./positions";
 import {
   SYNTAX_NOTE,
   declarationFallback,
   indexDefinitions,
+  isDeclarationName,
   isSelfTarget,
   localHighlights,
+  projectIndexDefinitions,
+  usageRole,
   type DeclarationTarget,
 } from "./syntaxFallback";
 import { showHint, showPendingHint } from "./hint";
 import { outsideProjectReason } from "./outsideProject";
 import { caretAnchor, openPopup, updatePopup, type ListPopupItem } from "./popupStore";
-import { readManyFileLines, targetLabel } from "./files";
+import { readManyFileLines, targetLabel, withDocument } from "./files";
 import {
   documentLinks,
   followReference,
@@ -72,16 +89,25 @@ import {
   textReference,
 } from "./links";
 import { featureBackoff } from "./availability";
+import { foregroundStarted } from "./foreground";
 import { requestHover, showPhpConstructDocumentation } from "./hover";
 import { declarationSummary, renderCode } from "./markdown";
 import { enclosingType } from "@/editor/navigation/lineMarkers";
+import { projectPythonHierarchy, pythonImplementationTargets } from "@/editor/navigation/pythonHierarchy";
+import { importBindings } from "@/editor/navigation/inheritanceGraph";
 import { editorPrefs } from "@/platform/editorSettings";
 import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
-import { isAddCaretGesture } from "@/editor/core/cm/multiCaret";
+import { isAddCaretGesture, isRectangularSelectionGesture } from "@/editor/core/cm/multiCaret";
 import { dispatchMouseShortcut, shortcutLabel } from "@/platform/keymap";
-import { isNavigationGesture, onNavigationModifier, navigationModifierHeld } from "@/platform/navigationModifier";
+import {
+  isNavigationGesture,
+  isNavigationHoverGesture,
+  onNavigationModifier,
+  navigationModifierHeld,
+} from "@/platform/navigationModifier";
 import { create } from "zustand";
 import { tx } from "@/platform/i18n";
+import { cssVariableAt, STYLESHEETS } from "./cssVariables";
 import {
   CONFIGURATION_NAVIGATION_MAX_AGE,
   configurationNavigationRevision,
@@ -95,10 +121,79 @@ import {
 const highlightsBackoff = featureBackoff();
 
 export async function navigateTo(loc: Location) {
-  await editorService().openFile(loc.path, {
-    selection: { line: loc.range.start.line, col: loc.range.start.col },
-    focus: true,
+  await openCodeLocation(loc.path, { line: loc.range.start.line, col: loc.range.start.col });
+}
+
+const CLANGD_LANGUAGES = new Set(["c", "cpp", "objective-c", "objective-cpp"]);
+const CLANGD_SYNTAX_NOTE = "Based on syntax and the project index";
+const C_HEADER = /\.(?:h|hh|hpp|hxx|h\+\+)$/i;
+
+/** `pki_check_bin` for `.../pki_check_bin.h`: the stem a source counterpart shares. */
+function fileStem(path: string): string {
+  const name = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
+  const dot = name.lastIndexOf(".");
+  return (dot > 0 ? name.slice(0, dot) : name).toLowerCase();
+}
+
+/**
+ * `pki_check_bin.c` for `pki_check_bin.h`, or every source when no stem matches: the same
+ * declaration can be implemented in another component (a kernel tree holds many copies).
+ */
+function counterpartSources(header: string, sources: readonly DeclarationTarget[]): readonly DeclarationTarget[] {
+  const stem = fileStem(header);
+  const own = sources.filter((l) => fileStem(l.path) === stem);
+  return own.length ? own : sources;
+}
+
+/**
+ * Header definitions that implement the name for the caret. A `static inline` function is
+ * implemented in a header, and same-named inline functions live in unrelated headers: the
+ * server's target header, the caret's own file and their stems name the right one.
+ */
+function relatedHeaderDefinitions(
+  path: string,
+  targets: readonly DeclarationTarget[],
+  headers: readonly DeclarationTarget[],
+): readonly DeclarationTarget[] {
+  const paths = new Set([path, ...targets.map((l) => l.path)]);
+  const exact = headers.filter((l) => paths.has(l.path));
+  if (exact.length) return exact;
+  const stems = new Set([...paths].filter((p) => C_HEADER.test(p)).map(fileStem));
+  return headers.filter((l) => stems.has(fileStem(l.path)));
+}
+
+const IMPLEMENTATION_KINDS = new Set(["function", "method", "constructor"]);
+
+/** Function definitions first; macros only when the name has no function implementation. */
+function implementationDefinitions(definitions: readonly DeclarationTarget[]): readonly DeclarationTarget[] {
+  const functions = definitions.filter((l) => l.kind === undefined || IMPLEMENTATION_KINDS.has(l.kind));
+  return functions.length ? functions : definitions;
+}
+
+/** One target per file: conditional branches (`#ifdef` / `#else`) define the same function twice. */
+function onePerFile(locs: readonly DeclarationTarget[]): DeclarationTarget[] {
+  const seen = new Set<string>();
+  return locs.filter((l) => {
+    if (seen.has(l.path)) return false;
+    seen.add(l.path);
+    return true;
   });
+}
+
+/** `#include` names written in `text`. */
+function includeNames(text: Text): string[] {
+  const out: string[] = [];
+  for (let line = 1; line <= text.lines; line++) {
+    const name = /^\s*#\s*include\s*[<"]([^>"]+)[>"]/.exec(text.line(line).text)?.[1];
+    if (name) out.push(name.replace(/\\/g, "/"));
+  }
+  return out;
+}
+
+/** Whether `path` is a header the current file includes (`<linux/compat.h>` -> `.../include/linux/compat.h`). */
+function fromIncludedHeader(path: string, includes: readonly string[]): boolean {
+  const normalized = path.replace(/\\/g, "/");
+  return includes.some((include) => normalized.endsWith(`/${include}`) || normalized === include);
 }
 
 const NOT_FOUND: Record<GotoKind, string> = {
@@ -134,6 +229,8 @@ function tailPath(path: string, keep = 2): string {
 /** The `path:line` after a chooser row's name: project-relative, or a `…`-tail outside the project. */
 function chooserWhere(root: string, path: string, line: number): string {
   if (isVirtualUri(path)) return `${virtualContainer(path)}:${line}`;
+  const container = materializedLibraryContainer(path);
+  if (container) return `${container}:${line}`;
   const p = relativePath(root, path);
   return `${p === path ? tailPath(p) : p}:${line}`;
 }
@@ -177,29 +274,87 @@ async function indexContainers(
 
 const SYMBOL_LIMIT = 500;
 
-/** Popup items for locations: icon + name, the container, and `path:line` (IDEA's chooser rows). */
-export async function locationItems(locs: readonly DeclarationTarget[]): Promise<ListPopupItem[]> {
+const INTERFACE_KINDS = new Set<SymbolKind>(["interface", "trait"]);
+/** Most target files whose outline is read for the interface markers. */
+const MAX_OUTLINE_FILES = 8;
+
+/**
+ * Which targets are an interface / trait or a method declared in one. LSP implementation
+ * answers carry no symbol kind, so the target document's outline supplies it: the symbol
+ * itself for types, its parent for methods. Unresolvable targets (outline missing, a server
+ * without document symbols, a file outside the project) simply get no marker.
+ */
+async function interfaceFlags(locs: readonly DeclarationTarget[]): Promise<boolean[]> {
+  const outlines = new Map<string, OutlineItem[]>();
+  const paths = [...new Set(locs.map((l) => l.path))];
+  // Reading an outline opens the file in the language server: past a few files the chooser
+  // would wait for the server to analyse each one, so it opens with the kinds already known.
+  if (paths.length > MAX_OUTLINE_FILES) return locs.map((l) => !!l.kind && INTERFACE_KINDS.has(l.kind));
+  await Promise.all(
+    paths.map(async (path) => {
+      try {
+        outlines.set(path, await withDocument(path, (doc) => lspRequest(() => commands.docOutline(doc))));
+      } catch {
+        outlines.set(path, []);
+      }
+    }),
+  );
+  return locs.map((l) => {
+    if (l.kind && INTERFACE_KINDS.has(l.kind)) return true;
+    const line = l.range.start.line;
+    const col = l.range.start.col;
+    let found = false;
+    const walk = (items: readonly OutlineItem[], parent: SymbolKind | null) => {
+      for (const it of items) {
+        const s = it.selection_range.start;
+        const r = it.range.start;
+        if (s.line === line && (s.col === col || (r.line === line && col >= r.col && col <= it.range.end.col))) {
+          found = INTERFACE_KINDS.has(it.kind) || (parent !== null && INTERFACE_KINDS.has(parent));
+          return;
+        }
+        walk(it.children, it.kind);
+      }
+    };
+    walk(outlines.get(l.path) ?? [], null);
+    return found;
+  });
+}
+
+/**
+ * Popup items for locations: icon + name, the container, and `path:line` (IDEA's chooser rows).
+ * `markInterfaces` shows the editor's interface / trait badge in place of the file icon for a
+ * target that is one, so it is told apart from the implementations beside it.
+ */
+export async function locationItems(
+  locs: readonly DeclarationTarget[],
+  markInterfaces = false,
+): Promise<ListPopupItem[]> {
   const files = await readManyFileLines(locs.map((l) => l.path));
   const root = useProject.getState().project?.root ?? "";
   const names = locs.map((l) => targetLabel(files.get(l.path)?.[l.range.start.line] ?? "", l.range.start.col));
-  const indexed = await indexContainers(locs, names);
-  return locs.map((l, i) => {
+  const [indexed, interfaces] = await Promise.all([
+    indexContainers(locs, names),
+    markInterfaces ? interfaceFlags(locs) : Promise.resolve([] as boolean[]),
+  ]);
+  const rows = locs.map((l, i) => {
     const where = chooserWhere(root, l.path, l.range.start.line + 1);
     // Index symbols carry their container; server targets take the index's answer or the enclosing type.
-    if (l.kind && l.name)
-      return {
-        id: `${i}`,
-        label: l.name,
-        detail: [l.container, where].filter(Boolean).join(" · "),
-        symbol: l.kind,
-        location: { path: l.path, line: l.range.start.line },
-        run: () => navigateTo(l),
-      };
+    const indexSymbol = !!(l.kind && l.name);
+    const label = indexSymbol ? l.name! : (l.name ?? names[i] ?? basename(l.path));
+    const container = indexSymbol ? l.container : (indexed.get(i) ?? enclosingType(files.get(l.path), l));
+    return { l, where, label, container: container || null, indexSymbol, isInterface: interfaces[i] ?? false };
+  });
+  // Targets that all share one name (the implementations of a method) are told apart, and
+  // speed-searched, by their containers, which become the rows' text.
+  const byContainer = rows.length > 1 && rows.every((r) => r.container && r.label === rows[0]!.label);
+  return rows.map(({ l, where, label, container, indexSymbol, isInterface }, i) => {
+    // The outline is what knows an implementation answer points at an interface.
+    const symbol = isInterface ? "interface" : indexSymbol ? l.kind! : undefined;
     return {
       id: `${i}`,
-      label: names[i] ?? basename(l.path),
-      detail: [indexed.get(i) ?? enclosingType(files.get(l.path), l), where].filter(Boolean).join(" · "),
-      icon: fileIconName(basename(l.path), l.path),
+      label: byContainer ? container! : label,
+      target: { container: byContainer ? null : container, path: where },
+      ...(symbol ? { symbol } : { icon: fileIconName(basename(l.path), l.path) }),
       location: { path: l.path, line: l.range.start.line },
       run: () => navigateTo(l),
     };
@@ -247,7 +402,7 @@ function streamedImplementations(view: EditorView, offset: number, onOpen: () =>
         if (finished || opened || current !== request || !locs.length || superseded()) return;
         opened = true;
         first = dedupeLocations(locs);
-        showing = locationItems(first).then((items) => {
+        showing = locationItems(first, true).then((items) => {
           // All of them arrived meanwhile: shown as usual.
           if (finished || superseded()) {
             opened = false;
@@ -281,7 +436,7 @@ function streamedImplementations(view: EditorView, offset: number, onOpen: () =>
     async complete(locs: readonly DeclarationTarget[]) {
       if (closed || superseded()) return;
       const all = dedupeLocations([...first, ...locs]);
-      const items = await locationItems(all);
+      const items = await locationItems(all, true);
       if (closed || superseded()) return;
       updatePopup("list", {
         title: chooserTitle("implementation", name, all.length),
@@ -294,10 +449,10 @@ function streamedImplementations(view: EditorView, offset: number, onOpen: () =>
 }
 
 /** Pin button of the targets chooser: the targets as a Find tool window tab (code-insight). */
-export function pinToFind(symbol: string, locations: readonly Location[]) {
+export function pinToFind(symbol: string, locations: readonly Location[], note?: string) {
   return {
     label: "Open in Find Tool Window",
-    run: () => void executeAction("find.showUsageResults", { symbol, locations }),
+    run: () => void executeAction("find.showUsageResults", note ? { symbol, locations, note } : { symbol, locations }),
   };
 }
 
@@ -315,9 +470,11 @@ async function gotoAfterEdits(
   superseded: () => boolean,
 ) {
   for (let attempt = 0; ; attempt++) {
+    // oxlint-disable-next-line no-await-in-loop -- a retry re-asks only after the previous answer was empty and still fresh
     const locs = await request();
     if (locs.length || attempt >= 3 || superseded() || performance.now() - (editedAt.get(view) ?? -Infinity) > 1500)
       return locs;
+    // oxlint-disable-next-line no-await-in-loop -- waits before the next retry; `superseded()` is checked again after the delay
     await new Promise((r) => setTimeout(r, 250));
     if (superseded()) return [];
   }
@@ -329,6 +486,9 @@ const pendingGestureHints = new WeakMap<EditorView, () => void>();
 let gestures = 0;
 
 export async function gotoTargets(view: EditorView, kind: GotoKind, at?: number) {
+  // Navigating closes the hover popups (quick documentation, problems), as IntelliJ hides its
+  // hints: a diff's popups live under `document.body` and would stay over the target's tab.
+  if (hasHoverTooltips(view.state)) view.dispatch({ effects: closeHoverTooltips });
   const gesture = ++gestures;
   latestGesture.set(view, gesture);
   pendingGestureHints.get(view)?.();
@@ -343,12 +503,223 @@ export async function gotoTargets(view: EditorView, kind: GotoKind, at?: number)
   // can take as long as the server's answer.
   const done = showPendingHint(view, tx`Finding navigation target…`);
   pendingGestureHints.set(view, done);
+  const navigated = foregroundStarted();
   try {
     await gotoResolved(view, kind, at ?? view.state.selection.main.head, superseded, done);
   } finally {
+    navigated();
     done();
     if (pendingGestureHints.get(view) === done) pendingGestureHints.delete(view);
   }
+}
+
+/** Hands a gesture on a declaration to Show Usages, whose own hint and popup report its search. */
+function showUsagesInstead(done: () => void) {
+  done();
+  return executeAction("find.showUsages");
+}
+
+/** Whether the caret is on the name of a declaration, by the syntax tree (no language server wait). */
+async function onDeclarationName(view: EditorView, offset: number): Promise<boolean> {
+  const doc = docOf(view);
+  if (!doc) return false;
+  const pos = offsetToPos(view.state.doc, offset);
+  const at = await structure.nodeAt(doc.doc, { start: pos, end: pos }).catch(() => null);
+  return isDeclarationName(at);
+}
+
+/** Whether the caret is on a function call, not a declaration whose self-target is legitimate. */
+async function onCallName(doc: EditorDocContext, pos: Pos): Promise<boolean> {
+  const at = await structure.nodeAt(doc.doc, { start: pos, end: pos }).catch(() => null);
+  return usageRole(at) === "call";
+}
+
+/**
+ * Java: a call whose arguments don't fit any method — one still being typed, a stray comma —
+ * resolves to nothing in jdtls, while IDEA offers the methods of that name. The candidates of
+ * an unqualified call are this file's own methods (its outline); a qualified one needs the
+ * receiver's type and stays unanswered.
+ */
+async function unqualifiedCallTargets(view: EditorView, doc: EditorDocContext, offset: number) {
+  if (doc.language !== "java") return [];
+  const word = navigationWord(view, offset);
+  if (!word) return [];
+  const text = view.state.doc;
+  const before = text.sliceString(Math.max(0, word.from - 64), word.from).trimEnd();
+  const after = text.sliceString(word.to, Math.min(text.length, word.to + 8)).trimStart();
+  if (!after.startsWith("(") || /(\.|::|->|\bnew)$/.test(before)) return [];
+  const outline = await lspRequest(() => commands.docOutline(doc.doc)).catch(() => []);
+  return outlineMethods(outline, text.sliceString(word.from, word.to)).map((it): DeclarationTarget => ({
+    path: doc.path,
+    range: it.selection_range,
+    name: it.name,
+    kind: it.kind,
+  }));
+}
+
+/** Methods named `name` anywhere in `items`; jdtls names them with their parameters (`run(String)`). */
+export function outlineMethods(items: readonly OutlineItem[], name: string): OutlineItem[] {
+  const out: OutlineItem[] = [];
+  const walk = (list: readonly OutlineItem[]) => {
+    for (const it of list) {
+      if (it.kind === "method" && it.name.split("(")[0]!.trim() === name) out.push(it);
+      walk(it.children);
+    }
+  };
+  walk(items);
+  return out;
+}
+
+/** A C-family member must come from its receiver's type, not a project-wide bare-name lookup. */
+async function onMemberName(doc: EditorDocContext, pos: Pos): Promise<boolean> {
+  const at = await structure.nodeAt(doc.doc, { start: pos, end: pos }).catch(() => null);
+  return at?.node.kind === "field_identifier" || at?.node.kind === "property_identifier";
+}
+
+/**
+ * Go to Implementation targets for Python from the IDE's inheritance graph: its servers
+ * declare no type hierarchy and analyse one root, so the graph also knows the attached
+ * dependency project's implementations.
+ */
+async function pythonImplementations(doc: EditorDocContext, pos: Pos): Promise<DeclarationTarget[]> {
+  if (doc.language !== "python") return [];
+  const outline = (path: string) =>
+    path === doc.path
+      ? lspRequest(() => commands.docOutline(doc.doc))
+      : withDocument(path, (d) => lspRequest(() => commands.docOutline(d)));
+  const hierarchy = await projectPythonHierarchy().catch(() => null);
+  if (!hierarchy) return [];
+  return pythonImplementationTargets(hierarchy, doc.path, pos, outline).catch(() => []);
+}
+
+/**
+ * Asks for the declaration at `offset`, dropping the target under the caret. Called when Go to
+ * Implementation finds nothing: the jump then ends on the declaration, as in IDEA.
+ */
+async function implementationFallbackTargets(
+  view: EditorView,
+  offset: number,
+  path: string,
+  pos: Pos,
+): Promise<readonly DeclarationTarget[]> {
+  const declaration = await requestNavigation(view, offset, "definition").catch(() => []);
+  const targets = declaration.filter((l) => !isSelfTarget([l], path, pos));
+  const doc = docOf(view);
+  if (!doc || !CLANGD_LANGUAGES.has(doc.language)) return targets;
+  // A header target can be a declaration, not an implementation: a `static inline`
+  // function is implemented in a header, and clangd may answer its prototype anyway.
+  const headerTargets = targets.length > 0 && targets.every((l) => C_HEADER.test(l.path));
+  if (targets.length && !headerTargets) return targets;
+  // Without a compilation database clangd only sees this header. Look the name up in the
+  // project index for a definition; never offer another header declaration.
+  const name = nameAt(view, offset) ?? (offset > 0 ? nameAt(view, offset - 1) : null);
+  if (!name) return targets;
+  const indexed = await projectIndexDefinitions(path, name, "call", true).catch(() => []);
+  const definitions = implementationDefinitions(indexed.filter((l) => !isSelfTarget([l], path, pos)));
+  // The server's own target already carries a body (a static inline definition): keep it.
+  const targetDefinitions = definitions.filter((l) =>
+    targets.some((t) => t.path === l.path && t.range.start.line === l.range.start.line),
+  );
+  if (targetDefinitions.length) return targetDefinitions;
+  // A `static inline` function is implemented by the header itself, which wins over a
+  // same-named function in a source file.
+  const headers = definitions.filter((l) => C_HEADER.test(l.path));
+  const related = onePerFile(relatedHeaderDefinitions(path, targets, headers));
+  if (related.length) return related;
+  // No server answer and no stem counterpart: the header the file includes is the one the
+  // compiler sees (`<linux/compat.h>` for `net/core/sock.c`), not an arch's copy.
+  const includes = includeNames(view.state.doc);
+  const included = onePerFile(headers.filter((l) => fromIncludedHeader(l.path, includes)));
+  if (included.length) return included;
+  // The caret's own header names the source that implements it: its stem picks that source
+  // among same-name definitions elsewhere instead of turning the jump into a chooser.
+  const sources = definitions.filter((l) => !C_HEADER.test(l.path));
+  if (sources.length) return C_HEADER.test(path) ? counterpartSources(path, sources) : sources;
+  const others = onePerFile(headers);
+  return others.length ? others : targets;
+}
+
+/** Whether `line` (0-based) of `text` is an import statement. */
+function isImportLine(text: Text, line: number): boolean {
+  return line < text.lines && /^\s*(from|import)\s/.test(text.line(line + 1).text);
+}
+
+/**
+ * The declaration of a name this file imports, from the project index. A server that analyses
+ * only its own root answers the import statement instead, and an attached dependency project
+ * is outside that root — the import names the module the declaration lives in.
+ */
+async function importedDeclarationTargets(
+  view: EditorView,
+  doc: EditorDocContext,
+  name: string,
+): Promise<DeclarationTarget[]> {
+  const binding = importBindings(view.state.doc.toString().split("\n")).get(name);
+  if (!binding) return [];
+  const module = await moduleFile(doc, binding.module).catch(() => null);
+  if (!module) return [];
+  const found = await indexDefinitions(doc.path, binding.name).catch(() => []);
+  const inModule = found.filter((t) => t.path === module.path);
+  return inModule.length ? inModule : [module];
+}
+
+/** Replaces a server answer that is only this file's import line with the declaration it binds. */
+async function withImportedDeclaration(
+  view: EditorView,
+  doc: EditorDocContext,
+  offset: number,
+  locs: DeclarationTarget[],
+): Promise<DeclarationTarget[]> {
+  const only = locs[0];
+  if (locs.length !== 1 || !only || only.path !== doc.path || !isImportLine(view.state.doc, only.range.start.line))
+    return locs;
+  // A caret placed on the import itself already has an answer: the module (or the submodule)
+  // the statement names, handled below.
+  if (importedModulePath(view, offset)) return locs;
+  const name = nameAt(view, offset);
+  const resolved = name ? await importedDeclarationTargets(view, doc, name) : [];
+  return resolved.length ? resolved : locs;
+}
+
+/**
+ * Vue's server answers a component tag with the file's `components: { X }` entry, that entry with
+ * the import binding, and only the binding with the component's file. ⌘-click on the tag opens the
+ * component, so same-file answers are followed (a few hops) to the first targets in another file;
+ * without any, the server's answer stays.
+ */
+async function throughLocalAliases(
+  view: EditorView,
+  doc: EditorDocContext,
+  offset: number,
+  locs: DeclarationTarget[],
+): Promise<DeclarationTarget[]> {
+  if (!locs.length || locs.some((l) => l.path !== doc.path)) return locs;
+  const text = view.state.doc;
+  const seen = new Set<number>([offset]);
+  let current: readonly DeclarationTarget[] = locs;
+  for (let hop = 0; hop < 3 && current.length; hop++) {
+    const next: DeclarationTarget[] = [];
+    for (const target of current) {
+      const at = rangeToOffsets(text, target.range).from;
+      if (seen.has(at)) continue;
+      seen.add(at);
+      // oxlint-disable-next-line no-await-in-loop -- each hop asks about the previous answer
+      next.push(...(await requestNavigation(view, at, "definition").catch(() => [])));
+      if (view.state.doc !== text) return locs;
+    }
+    const elsewhere = next.filter((l) => l.path !== doc.path);
+    if (elsewhere.length) return dedupeLocations(elsewhere);
+    current = next;
+  }
+  return locs;
+}
+
+/** `more` after `first`, without a target whose declaration line is already there. */
+function mergeTargets(first: readonly DeclarationTarget[], more: readonly DeclarationTarget[]): DeclarationTarget[] {
+  return dedupeLocations([
+    ...first,
+    ...more.filter((m) => !first.some((f) => f.path === m.path && f.range.start.line === m.range.start.line)),
+  ]);
 }
 
 async function gotoResolved(
@@ -359,13 +730,24 @@ async function gotoResolved(
   done: () => void,
 ) {
   if (kind === "definition" || kind === "declaration") {
-    const own = contributedAt<ContributedDefinition>(view.state, CONTRIBUTED_DEFINITION, offset);
-    if (own?.(view, offset)) return;
+    // More than one feature can attach a definition provider to the same file (the
+    // MyBatis SQL support and the Maven POM navigator both see XML). Providers decline
+    // positions they do not own, so try every one instead of letting the first false
+    // result hide the real target.
+    const own = contributedAtAll<ContributedDefinition>(view.state, CONTRIBUTED_DEFINITION, offset);
+    const anyHandled = async (index: number): Promise<boolean> => {
+      if (index >= own.length) return false;
+      return (await own[index]!(view, offset)) || anyHandled(index + 1);
+    };
+    if (await anyHandled(0)) return;
     if (showPhpConstructDocumentation(view, offset)) return;
     const before = view.state.doc;
     const plugin = await contributedNavigation(view, offset).catch(() => null);
     if (view.state.doc !== before || superseded()) return;
-    if (plugin) {
+    // ⌘B on a declaration shows its usages, also when a plugin links the name elsewhere (a
+    // MyBatis mapper method to its XML statement).
+    if (plugin && !(kind === "definition" && (await onDeclarationName(view, offset)))) {
+      if (superseded()) return;
       if (plugin.targets.length === 1) await navigateTo(plugin.targets[0]!);
       else {
         const items = await locationItems(plugin.targets);
@@ -386,6 +768,7 @@ async function gotoResolved(
   const pos = offsetToPos(view.state.doc, offset);
   let locs: DeclarationTarget[];
   let fromSyntax = false;
+  let syntaxNote = SYNTAX_NOTE;
   const declaration = kind === "definition" || kind === "declaration";
   // A segment of an import path names a file — possibly in a dependency project, which
   // neither the single-root server nor the name index resolves.
@@ -397,6 +780,15 @@ async function gotoResolved(
       return;
     }
   }
+  // `var(--x)`: the server only knows this stylesheet's declarations; list the project's.
+  if (declaration && STYLESHEETS.has(doc.language)) {
+    const line = view.state.doc.lineAt(offset);
+    if (cssVariableAt(line.text, offset - line.from) && (await gotoWebReference(view, doc, pos, offset, superseded)))
+      return;
+  }
+  // Python: its servers have no type hierarchy and see one root, so the IDE's inheritance
+  // graph answers implementations too (merged with the server's, not replacing them).
+  const graphTargets = kind === "implementation" ? pythonImplementations(doc, pos) : null;
   let serverDown = false;
   let streamed: ReturnType<typeof streamedImplementations> | null = null;
   try {
@@ -407,37 +799,92 @@ async function gotoResolved(
   } catch (e) {
     // The chooser shows the first ones: closing it cancelled the search, or the rest failed.
     if (streamed && (await streamed.opened())) {
-      await streamed.complete([]);
+      await streamed.complete(graphTargets ? await graphTargets : []);
       return;
     }
     if (superseded()) return;
-    if (isCancelled(e) || !declaration) {
-      reportLspError(view, e, true);
-      return;
-    }
-    // Web references and links need no server.
-    if (
-      (await gotoWebReference(view, doc, pos, offset, superseded)) ||
-      (await followReferenceAt(view, doc, offset, superseded))
-    )
-      return;
-    serverDown = isUnavailable(e);
-    // Dumb mode: the server is not ready / failing — answer from the syntax tree.
-    // An import path is not a name to look up: only its file matters.
-    const fb = moduleName ? null : await gotoFallback(view, doc, pos);
+    // Python: the graph answers implementations the server cannot (no type hierarchy).
+    const graph = graphTargets ? await graphTargets : [];
     if (superseded()) return;
-    if (!fb) {
+    if (graph.length) locs = graph;
+    else if (kind === "implementation" && !isCancelled(e) && !isUnavailable(e)) {
+      // Some servers fail the request instead of answering empty (gopls: "no interfaces
+      // implemented by this method"). Treat that as a search that found nothing, not a broken server.
+      const declarationTargets = await implementationFallbackTargets(view, offset, doc.path, pos);
+      if (superseded()) return;
+      if (!declarationTargets.length) {
+        reportLspError(view, e, true);
+        return;
+      }
+      locs = dedupeLocations(declarationTargets);
+    } else if (isCancelled(e) || !declaration) {
       reportLspError(view, e, true);
       return;
+    } else {
+      // Web references and links need no server.
+      if (
+        (await gotoWebReference(view, doc, pos, offset, superseded)) ||
+        (await followReferenceAt(view, doc, offset, superseded))
+      )
+        return;
+      serverDown = isUnavailable(e);
+      // Dumb mode: the server is not ready / failing — answer from the syntax tree.
+      // An import path is not a name to look up: only its file matters.
+      const fb = moduleName ? null : await gotoFallback(view, doc, pos);
+      if (superseded()) return;
+      if (!fb) {
+        reportLspError(view, e, true);
+        return;
+      }
+      locs = fb;
+      fromSyntax = true;
     }
-    locs = fb;
-    fromSyntax = true;
   }
+  // A server that only sees its own root answers the import statement for a name it cannot
+  // resolve; the import names the module that declares it, also in an attached project.
+  if (declaration && doc.language === "python") locs = await withImportedDeclaration(view, doc, offset, locs);
+  if (declaration && doc.language === "vue") locs = await throughLocalAliases(view, doc, offset, locs);
+  if (graphTargets) locs = mergeTargets(locs, await graphTargets);
   if (streamed && (await streamed.opened())) {
     await streamed.complete(locs);
     return;
   }
   if (superseded()) return;
+  // Outside `gotoAfterEdits`, whose retries would repeat the extra request.
+  if (!locs.length && kind === "implementation" && !serverDown) {
+    const declarationTargets = await implementationFallbackTargets(view, offset, doc.path, pos);
+    if (superseded()) return;
+    locs = dedupeLocations(declarationTargets);
+    if (declarationTargets.some((target) => target.name && target.kind)) {
+      fromSyntax = true;
+      syntaxNote = CLANGD_SYNTAX_NOTE;
+    }
+  }
+  // Without a compilation database clangd may not resolve nested #include files. Its empty
+  // answer is not authoritative for these languages; the project index still has the local
+  // declarations. An implicit C declaration can also point at the call itself: replace that
+  // pseudo target only when syntax and the index provide a real target elsewhere.
+  if (declaration && !fromSyntax && CLANGD_LANGUAGES.has(doc.language)) {
+    const selfTargets = locs.length > 0 && locs.every((l) => isSelfTarget([l], doc.path, pos));
+    if (!locs.length || (selfTargets && (await onCallName(doc, pos)))) {
+      const fallback = await gotoFallback(view, doc, pos, false);
+      if (fallback?.length) {
+        if (!locs.length) {
+          locs = fallback;
+          fromSyntax = true;
+          syntaxNote = CLANGD_SYNTAX_NOTE;
+        } else {
+          const elsewhere = fallback.filter((l) => !isSelfTarget([l], doc.path, pos));
+          if (elsewhere.length) {
+            locs = elsewhere;
+            fromSyntax = true;
+            syntaxNote = CLANGD_SYNTAX_NOTE;
+          }
+        }
+      }
+    }
+    if (superseded()) return;
+  }
   if (!locs.length) {
     // The server has no definition here: a link (`href`, `#include`, Markdown) or a file path.
     if (
@@ -448,15 +895,28 @@ async function gotoResolved(
     )
       return;
     if (superseded()) return;
+    // ⌘B on a declaration's own name shows its usages also when the server has no definition
+    // there instead of answering the declaration itself (kotlin-language-server).
+    if (kind === "definition" && !fromSyntax && (await onDeclarationName(view, offset))) {
+      if (superseded()) return;
+      if (!(await showUsagesInstead(done))) showHint(view, "No usages found");
+      return;
+    }
     // The server only resolves what it sees: answer from the project index, which also
     // covers attached dependency projects (an unresolved import into them). Never for a
-    // module path: a segment is not a symbol name.
-    if (declaration && !fromSyntax && !moduleName) {
+    // module path: a segment is not a symbol name. A C-family member needs its receiver's
+    // type, so a bare-name dependency lookup would be a guess here too.
+    const clangMember =
+      declaration && !fromSyntax && CLANGD_LANGUAGES.has(doc.language) && (await onMemberName(doc, pos));
+    if (superseded()) return;
+    if (declaration && !fromSyntax && !moduleName && !clangMember) {
       const name = nameAt(view, offset);
-      const targets = name ? await indexDefinitions(doc.path, name).catch(() => []) : [];
+      let targets = await unqualifiedCallTargets(view, doc, offset);
+      if (superseded()) return;
+      if (!targets.length && name) targets = await indexDefinitions(doc.path, name).catch(() => []);
       if (targets.length) {
         if (isSelfTarget(targets, doc.path, pos)) {
-          if (!(await executeAction("find.showUsages"))) showHint(view, "No usages found");
+          if (!(await showUsagesInstead(done))) showHint(view, "No usages found");
           return;
         }
         if (targets.length === 1) {
@@ -527,7 +987,7 @@ async function gotoResolved(
       });
       return;
     }
-    if (!(await executeAction("find.showUsages")) && !superseded()) showHint(view, "No usages found");
+    if (!(await showUsagesInstead(done)) && !superseded()) showHint(view, "No usages found");
     return;
   }
   if (locs.length === 1) {
@@ -537,12 +997,12 @@ async function gotoResolved(
       setTimeout(() => {
         if (superseded()) return;
         const target = activeEditor()?.view;
-        if (target) showHint(target, SYNTAX_NOTE, { timeout: 2500 });
+        if (target) showHint(target, syntaxNote, { timeout: 2500 });
       }, 150);
     return;
   }
   const name = nameAt(view, offset);
-  const items = await locationItems(locs);
+  const items = await locationItems(locs, kind === "implementation");
   if (superseded()) return;
   openPopup({
     kind: "list",
@@ -553,7 +1013,7 @@ async function gotoResolved(
   });
 }
 
-const WEB_LANGUAGES = new Set(["html", "css", "scss", "less", "vue", "svelte"]);
+const WEB_LANGUAGES = new Set(["html", "jinja-html", "css", "scss", "less", "vue", "svelte"]);
 
 const WEB_SIGIL: Record<WebReferenceKind, string> = { class: ".", id: "#", anchor: "#", cssVariable: "" };
 
@@ -625,11 +1085,16 @@ async function followReferenceAt(
 }
 
 /** Declaration targets from the structure service; null when it cannot answer for this file. */
-async function gotoFallback(view: EditorView, doc: EditorDocContext, pos: Pos): Promise<DeclarationTarget[] | null> {
+async function gotoFallback(
+  view: EditorView,
+  doc: EditorDocContext,
+  pos: Pos,
+  allowMember = true,
+): Promise<DeclarationTarget[] | null> {
   try {
     await whenSynced(view);
     const text = view.state.doc;
-    const fb = await declarationFallback(doc, text, pos);
+    const fb = await declarationFallback(doc, text, pos, undefined, allowMember);
     return fb.kind === "unsupported" ? null : fb.targets;
   } catch (e) {
     console.debug("[syntax] declaration fallback", e);
@@ -736,6 +1201,7 @@ const linkField = StateField.define<LinkState | null>({
       return {
         pos: v.from,
         above: true,
+        arrow: true,
         create: (view) => {
           const dom = document.createElement("div");
           dom.className = "cm-lsp-hover cm-lsp-nav-info";
@@ -772,7 +1238,9 @@ async function probeNavigation(
   const plugin = await contributedNavigation(view, offset).catch(() => null);
   if (plugin) return { info: null, plugin };
   const doc = docOf(view);
-  let navigable = !!contributedAt<ContributedDefinition>(view.state, CONTRIBUTED_DEFINITION, offset);
+  let navigable = contributedAtAll<ContributedDefinition>(view.state, CONTRIBUTED_DEFINITION, offset).some(
+    (definition) => definition.canHandle?.(view.state, offset) ?? true,
+  );
   if (!navigable && doc) {
     const pos = offsetToPos(view.state.doc, offset);
     let fromSyntax = false;
@@ -783,18 +1251,21 @@ async function probeNavigation(
       navigable = !!(await gotoFallback(view, doc, pos))?.length;
       fromSyntax = true;
     }
+    if (!navigable && !fromSyntax && CLANGD_LANGUAGES.has(doc.language))
+      navigable = !!(await gotoFallback(view, doc, pos, false))?.length;
     if (!navigable && WEB_LANGUAGES.has(doc.language) && !doc.virtual)
       navigable = !!(await lspRequest(() => commands.webGoto(doc.doc, pos)).catch(() => null))?.targets.length;
     // The index answers across dependency roots too (unresolved imports), but a module path
-    // segment is a file rather than a name.
-    if (!navigable && !fromSyntax) {
+    // segment is a file rather than a name. Keep member probing consistent with the click path.
+    const clangMember = !fromSyntax && CLANGD_LANGUAGES.has(doc.language) && (await onMemberName(doc, pos));
+    if (!navigable && !fromSyntax && !clangMember) {
       const moduleName = importModuleName(view, doc, offset);
       if (moduleName) navigable = !!(await moduleFile(doc, moduleName).catch(() => null));
       else {
         const word = navigationWord(view, offset);
         const name = word ? view.state.sliceDoc(word.from, word.to) : null;
         const targets = name ? await indexDefinitions(doc.path, name).catch(() => []) : [];
-        navigable = targets.length > 0;
+        navigable = targets.length > 0 || (await unqualifiedCallTargets(view, doc, offset)).length > 0;
       }
     }
   }
@@ -820,6 +1291,8 @@ const linkPlugin = ViewPlugin.fromClass(
     private hovered: string | null = null;
     private probeVersion = 0;
     private probeTimer: ReturnType<typeof setTimeout> | undefined;
+    private middleClickVersion = 0;
+    private stopMiddleClick: (() => void) | null = null;
     constructor(readonly view: EditorView) {
       // Window-wide, so ⌘/Ctrl over an unfocused editor underlines too; released anywhere clears it.
       const offModifier = onNavigationModifier((held) => {
@@ -848,11 +1321,86 @@ const linkPlugin = ViewPlugin.fromClass(
       };
     }
     destroy() {
+      this.cancelMiddleClick();
       this.off();
       this.offProviders();
       this.disposed = true;
       this.probeVersion++;
       clearTimeout(this.probeTimer);
+    }
+    update(update: ViewUpdate) {
+      if (update.docChanged || update.startState.facet(lspDoc) !== update.state.facet(lspDoc)) this.cancelMiddleClick();
+    }
+    cancelMiddleClick() {
+      this.middleClickVersion++;
+      this.stopMiddleClick?.();
+    }
+    startMiddleClick(event: MouseEvent) {
+      const view = this.view;
+      const pos = view.posAtCoords({ x: event.clientX, y: event.clientY }, false);
+      if (pos == null) return;
+      const source = view.state.doc;
+      const context = docOf(view);
+      const selection = view.state.selection;
+      const version = this.middleClickVersion;
+      const doc = view.contentDOM.ownerDocument;
+      const win = doc.defaultView!;
+      let dragged = false;
+      // Tolerate click jitter, but a real selection must never turn into navigation.
+      const moved = (e: MouseEvent) =>
+        Math.max(Math.abs(e.clientX - event.clientX), Math.abs(e.clientY - event.clientY)) >= 4 ||
+        (view.state.selection !== selection &&
+          (view.state.selection.ranges.length > 1 || !view.state.selection.main.empty));
+      const cancel = () => this.cancelMiddleClick();
+      const stop = () => {
+        doc.removeEventListener("mousemove", move);
+        doc.removeEventListener("mouseup", up);
+        doc.removeEventListener("keydown", cancel, true);
+        win.removeEventListener("mousedown", cancel, true);
+        win.removeEventListener("blur", cancel);
+        if (this.stopMiddleClick === stop) this.stopMiddleClick = null;
+      };
+      const move = (e: MouseEvent) => {
+        if (!(e.buttons & 4)) return cancel();
+        dragged ||= moved(e);
+      };
+      const up = (e: MouseEvent) => {
+        if (e.button !== 1) return;
+        dragged ||= moved(e);
+        doc.removeEventListener("mousemove", move);
+        doc.removeEventListener("mouseup", up);
+        if (
+          dragged ||
+          e.altKey !== event.altKey ||
+          e.ctrlKey !== event.ctrlKey ||
+          e.metaKey !== event.metaKey ||
+          e.shiftKey !== event.shiftKey ||
+          !view.contentDOM.contains(e.target as Node)
+        ) {
+          stop();
+          return;
+        }
+        // CodeMirror's document mouseup handler must finish before we replace its selection.
+        queueMicrotask(() => {
+          stop();
+          if (
+            version !== this.middleClickVersion ||
+            this.disposed ||
+            view.state.doc !== source ||
+            docOf(view) !== context
+          )
+            return;
+          view.dispatch({ selection: EditorSelection.cursor(pos), effects: setLink.of(null) });
+          view.focus();
+          void gotoTargets(view, "definition", pos);
+        });
+      };
+      this.stopMiddleClick = stop;
+      doc.addEventListener("mousemove", move);
+      doc.addEventListener("mouseup", up);
+      doc.addEventListener("keydown", cancel, true);
+      win.addEventListener("mousedown", cancel, true);
+      win.addEventListener("blur", cancel);
     }
     private set(value: LinkState | null) {
       const current = this.view.state.field(linkField);
@@ -985,29 +1533,38 @@ const linkPlugin = ViewPlugin.fromClass(
         // Not through a popup or an inlay hint (which navigates on its own ⌘-click) to the text under it.
         const over = e.target instanceof Element ? e.target : null;
         this.last = over?.closest(".cm-tooltip, .cm-lsp-inlay") ? null : { x: e.clientX, y: e.clientY };
-        this.show(isNavigationGesture(e));
+        this.show(isNavigationHoverGesture(e));
       },
       mouseleave() {
         this.last = null;
         this.show(false);
       },
       mousedown(e, view) {
+        this.cancelMiddleClick();
         if (e.button !== 0 && e.button !== 1) return false;
         if (isAddCaretGesture(e)) return false;
+        const rectangle = isRectangularSelectionGesture(e);
+        let middleDeclaration = false;
+        // The action is enabled only once this pane has focus, so the click focuses it first.
+        if (e.button === 0 && !rectangle && !view.hasFocus && isNavigationHoverGesture(e)) placeCaretAndFocus(view, e);
         if (
-          dispatchMouseShortcut(e, () => {
-            const pos = view.posAtCoords({ x: e.clientX, y: e.clientY }, false);
-            if (pos == null) return false;
-            view.dispatch({ selection: EditorSelection.cursor(pos), effects: setLink.of(null) });
-            view.focus();
-            return true;
+          dispatchMouseShortcut(e, (id) => {
+            if (e.button === 1 && id === "navigate.declaration") {
+              middleDeclaration = true;
+              return false;
+            }
+            return placeCaretAndFocus(view, e) != null;
           })
         ) {
           e.preventDefault();
           return true;
         }
-        // IDEA parity: middle button navigates on a plain click, without the modifier.
-        if (e.button === 1 ? e.metaKey || e.ctrlKey || e.altKey || e.shiftKey : !isNavigationGesture(e)) return false;
+        if (e.button === 1) {
+          if (middleDeclaration || (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey)) this.startMiddleClick(e);
+          // Do not preventDefault here: CodeMirror still needs the press to start a rectangle.
+          return false;
+        }
+        if (rectangle || !isNavigationGesture(e)) return false;
         if (!navigateFromPointer(view, e)) return false;
         e.preventDefault();
         return true;
@@ -1018,12 +1575,19 @@ const linkPlugin = ViewPlugin.fromClass(
 
 /** Puts the caret under the pointer and goes to the declaration there, like a ⌘/Ctrl-click. */
 function navigateFromPointer(view: EditorView, e: MouseEvent): boolean {
-  const pos = view.posAtCoords({ x: e.clientX, y: e.clientY }, false);
+  const pos = placeCaretAndFocus(view, e);
   if (pos == null) return false;
-  view.dispatch({ selection: EditorSelection.cursor(pos), effects: setLink.of(null) });
-  view.focus();
   void gotoTargets(view, "definition", pos);
   return true;
+}
+
+/** Caret first, then focus (WebKit may scroll to the old selection on focus). */
+function placeCaretAndFocus(view: EditorView, e: MouseEvent): number | null {
+  const pos = view.posAtCoords({ x: e.clientX, y: e.clientY }, false);
+  if (pos == null) return null;
+  view.dispatch({ selection: EditorSelection.cursor(pos), effects: setLink.of(null) });
+  view.focus();
+  return pos;
 }
 
 // ---------------------------------------------------------------------------
@@ -1031,6 +1595,8 @@ function navigateFromPointer(view: EditorView, e: MouseEvent): boolean {
 
 interface HighlightState {
   deco: DecorationSet;
+  /** The highlighted usages (the decorations also hold whole-line backgrounds). */
+  ranges: readonly { from: number; to: number }[];
   sticky: boolean;
 }
 
@@ -1038,30 +1604,99 @@ type HighlightItem = { from: number; to: number; kind: Highlight["kind"] };
 
 const setHighlights = StateEffect.define<{ items: HighlightItem[]; sticky: boolean }>();
 
+const OCCURRENCE = "cm-lsp-occurrence";
+const KIND_CLASS = {
+  text: OCCURRENCE,
+  read: `${OCCURRENCE} ${OCCURRENCE}-read`,
+  write: `${OCCURRENCE} ${OCCURRENCE}-write`,
+};
 const marks = {
-  text: Decoration.mark({ class: "cm-lsp-occurrence" }),
-  read: Decoration.mark({ class: "cm-lsp-occurrence cm-lsp-occurrence-read" }),
-  write: Decoration.mark({ class: "cm-lsp-occurrence cm-lsp-occurrence-write" }),
+  text: Decoration.mark({ class: KIND_CLASS.text }),
+  read: Decoration.mark({ class: KIND_CLASS.read }),
+  write: Decoration.mark({ class: KIND_CLASS.write }),
+};
+/** The text a multi-line highlight paints with line backgrounds: a line class would also colour its indent. */
+const lineText = {
+  text: Decoration.mark({ class: "cm-lsp-occurrence-text" }),
+  read: Decoration.mark({ class: "cm-lsp-occurrence-text" }),
+  write: Decoration.mark({ class: "cm-lsp-occurrence-text cm-lsp-occurrence-text-write" }),
+};
+const fullLines = {
+  text: Decoration.line({ class: KIND_CLASS.text }),
+  read: Decoration.line({ class: KIND_CLASS.read }),
+  write: Decoration.line({ class: KIND_CLASS.write }),
 };
 
+/**
+ * Highlights as IDEA paints a text range: one on a single line marks its text; one over
+ * several lines (a `return` statement's exit point) is a block, from its start to the right
+ * edge, whole lines between, and its last line up to its end.
+ */
+function highlightDeco(doc: Text, tabSize: number, items: readonly HighlightItem[]): DecorationSet {
+  const out = [];
+  for (const i of items) {
+    if (i.from >= i.to) continue;
+    const first = doc.lineAt(i.from);
+    const last = doc.lineAt(i.to);
+    if (first.number === last.number) {
+      out.push(marks[i.kind].range(i.from, i.to));
+      continue;
+    }
+    const col = countColumn(first.text.slice(0, i.from - first.from), tabSize);
+    const tail = Decoration.line({
+      class: i.kind === "write" ? "cm-lsp-occurrence-tail cm-lsp-occurrence-tail-write" : "cm-lsp-occurrence-tail",
+      attributes: { style: `--lsp-occurrence-from: calc(${LINE_INSET}px + ${col}ch)` },
+    });
+    out.push(tail.range(first.from), lineText[i.kind].range(i.from, last.from));
+    for (let n = first.number + 1; n < last.number; n++) out.push(fullLines[i.kind].range(doc.line(n).from));
+    if (i.to > last.from) out.push(marks[i.kind].range(last.from, i.to));
+  }
+  return Decoration.set(out, true);
+}
+
 const highlightField = StateField.define<HighlightState>({
-  create: () => ({ deco: Decoration.none, sticky: false }),
+  create: () => ({ deco: Decoration.none, ranges: [], sticky: false }),
   update(value, tr) {
     for (const e of tr.effects)
-      if (e.is(setHighlights))
+      if (e.is(setHighlights)) {
+        const items = e.value.items.filter((i) => i.from < i.to);
         return {
-          deco: Decoration.set(
-            e.value.items.filter((i) => i.from < i.to).map((i) => marks[i.kind].range(i.from, i.to)),
-            true,
-          ),
+          deco: highlightDeco(tr.state.doc, tr.state.tabSize, items),
+          ranges: items.map(({ from, to }) => ({ from, to })),
           sticky: e.value.sticky,
         };
+      }
     // Kept (mapped) until recomputed; ⌘⇧F7 highlights survive edits until Escape.
-    if (tr.docChanged) return { deco: value.deco.map(tr.changes), sticky: value.sticky };
+    if (tr.docChanged)
+      return {
+        deco: value.deco.map(tr.changes),
+        ranges: value.ranges.map((r) => ({ from: tr.changes.mapPos(r.from, 1), to: tr.changes.mapPos(r.to, -1) })),
+        sticky: value.sticky,
+      };
     return value;
   },
   provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
 });
+
+/**
+ * The latest usages found per editor, for its current document: a caret landing in one shows
+ * them at once while the server is asked again, as IDEA's highlighting follows the caret.
+ */
+const recentHighlights = new WeakMap<EditorView, { doc: Text; sets: HighlightItem[][] }>();
+const RECENT_SETS = 8;
+
+function rememberHighlights(view: EditorView, doc: Text, items: HighlightItem[]) {
+  if (!items.length) return;
+  let recent = recentHighlights.get(view);
+  if (recent?.doc !== doc) recentHighlights.set(view, (recent = { doc, sets: [] }));
+  recent.sets = [items, ...recent.sets].slice(0, RECENT_SETS);
+}
+
+function recentHighlightsAt(view: EditorView, doc: Text, head: number): HighlightItem[] | null {
+  const recent = recentHighlights.get(view);
+  if (recent?.doc !== doc) return null;
+  return recent.sets.find((set) => set.some((i) => i.from <= head && head <= i.to)) ?? null;
+}
 
 /** IDEA's status bar text while ⌘⇧F7 highlights are shown. */
 export const useUsagesStatus = create<{ text: string | null; owner: EditorView | null }>(() => ({
@@ -1092,6 +1727,7 @@ async function fetchHighlights(view: EditorView, sticky: boolean) {
   const stale = () => view.state.doc !== state.doc || view.state.selection.main.head !== head;
   const apply = (items: HighlightItem[]) => {
     view.dispatch({ effects: setHighlights.of({ items, sticky: sticky && items.length > 0 }) });
+    rememberHighlights(view, state.doc, items);
     if (!sticky) return;
     if (!items.length) {
       if (useUsagesStatus.getState().owner === view) setUsagesStatus(null, null);
@@ -1129,7 +1765,7 @@ async function fetchHighlights(view: EditorView, sticky: boolean) {
   if (lspError) reportLspError(view, lspError, sticky);
   else if (sticky) showHint(view, NO_SERVER);
   // Drop stale marks from an earlier caret position.
-  if (view.state.field(highlightField).deco.size) apply([]);
+  if (view.state.field(highlightField).ranges.length) apply([]);
 }
 
 async function syntaxHighlights(view: EditorView, doc: EditorDocContext, head: number) {
@@ -1148,10 +1784,7 @@ async function syntaxHighlights(view: EditorView, doc: EditorDocContext, head: n
 export function highlightUsages(view: EditorView) {
   const st = view.state.field(highlightField, false);
   const head = view.state.selection.main.head;
-  let onUsage = false;
-  st?.deco.between(head, head, (from, to) => {
-    if (from <= head && head <= to) onUsage = true;
-  });
+  const onUsage = !!st?.ranges.some(({ from, to }) => from <= head && head <= to);
   if (st?.sticky && onUsage) {
     clearHighlights(view);
     return;
@@ -1165,8 +1798,7 @@ export function highlightUsages(view: EditorView) {
  */
 export function gotoHighlightedUsage(view: EditorView, dir: 1 | -1): boolean {
   const st = view.state.field(highlightField, false);
-  const ranges: { from: number; to: number }[] = [];
-  st?.deco.between(0, view.state.doc.length, (from, to) => void ranges.push({ from, to }));
+  const ranges = [...(st?.ranges ?? [])].sort((a, b) => a.from - b.from);
   const head = view.state.selection.main.head;
   const current = ranges.findIndex((r) => r.from <= head && head <= r.to);
   if (ranges.length < 2 || current < 0) return false;
@@ -1178,7 +1810,8 @@ export function gotoHighlightedUsage(view: EditorView, dir: 1 | -1): boolean {
 
 const highlightPlugin = ViewPlugin.fromClass(
   class {
-    private request = debounce(() => void fetchHighlights(this.view, false), 300);
+    // Keyboard moves wait a little, so holding an arrow key does not ask for every line.
+    private request = debounce(() => void fetchHighlights(this.view, false), 100);
     constructor(private view: EditorView) {}
     update(u: ViewUpdate) {
       // Recomputed after caret moves and, like IDEA's daemon, after edits.
@@ -1190,7 +1823,7 @@ const highlightPlugin = ViewPlugin.fromClass(
       }
       const clear = () => {
         this.request.cancel();
-        if (st.deco.size)
+        if (st.ranges.length)
           queueMicrotask(() => this.view.dispatch({ effects: setHighlights.of({ items: [], sticky: false }) }));
       };
       // Code Editing › "Usages of element at caret".
@@ -1198,7 +1831,20 @@ const highlightPlugin = ViewPlugin.fromClass(
         clear();
         return;
       }
-      this.request();
+      const doc = u.state.doc;
+      const head = u.state.selection.main.head;
+      const known = u.docChanged ? null : recentHighlightsAt(this.view, doc, head);
+      if (known)
+        queueMicrotask(() => {
+          const now = this.view.state;
+          if (now.doc === doc && now.selection.main.head === head)
+            this.view.dispatch({ effects: setHighlights.of({ items: known, sticky: false }) });
+        });
+      // A click asks at once (IDEA highlights as the caret lands).
+      if (u.transactions.some((tr) => tr.isUserEvent("select.pointer"))) {
+        this.request.cancel();
+        void fetchHighlights(this.view, false);
+      } else this.request();
     }
     destroy() {
       this.request.cancel();

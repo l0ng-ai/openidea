@@ -1,5 +1,30 @@
 import { describe, expect, it } from "vitest";
-import { fileHref, findAll, findRanges, formatDuration, pathLink, quoteText, withQuote } from "./conversation";
+import {
+  fileHref,
+  findAll,
+  findRanges,
+  formatDuration,
+  isFindRangeShown,
+  pathLink,
+  quoteText,
+  symbolRef,
+  withQuote,
+  userMessageText,
+} from "./conversation";
+
+it("shows async replies as readable question/answer pairs without losing malformed user text", () => {
+  const wire = `<send_user_message_question_reply>\n${JSON.stringify([
+    { questionItemId: "q1", question: "Which?", answer: "One" },
+    { questionItemId: "q2", question: "Why?", answer: "Because" },
+  ])}\n</send_user_message_question_reply>`;
+  expect(userMessageText(wire)).toBe("Which?\nOne\n\nWhy?\nBecause");
+  for (const text of [
+    "normal",
+    "<send_user_message_question_reply>bad</send_user_message_question_reply>",
+    "<send_user_message_question_reply>[{}]</send_user_message_question_reply>",
+  ])
+    expect(userMessageText(text)).toBe(text);
+});
 
 describe("quoting", () => {
   it("quotes each line and leaves a line to type on", () => {
@@ -19,6 +44,11 @@ describe("pathLink", () => {
     expect(pathLink("a/b.ts:3:5", cwd)).toEqual({ path: "/repo/a/b.ts", line: 2, col: 4 });
     expect(pathLink("Cargo.toml", cwd)).toEqual({ path: "/repo/Cargo.toml" });
     expect(pathLink("/abs/x.py#L7", cwd)).toEqual({ path: "/abs/x.py", line: 6 });
+    expect(pathLink("~/.freehand/skills/demo/SKILL.md:4", cwd, "/Users/alice")).toEqual({
+      path: "/Users/alice/.freehand/skills/demo/SKILL.md",
+      line: 3,
+    });
+    expect(pathLink("~/.freehand/skills/demo/SKILL.md", cwd)).toBeNull();
   });
   it("ignores code that isn't a path", () => {
     for (const t of [
@@ -37,8 +67,65 @@ describe("pathLink", () => {
   });
 });
 
+describe("symbolRef", () => {
+  it("reads the forms a reply names a symbol in", () => {
+    expect(symbolRef("FooView")).toMatchObject({ name: "FooView", kinds: expect.arrayContaining(["class"]) });
+    expect(symbolRef("load()")).toMatchObject({ name: "load", kinds: ["function", "method", "constructor"] });
+    expect(symbolRef("validate(input)")).toMatchObject({ name: "validate" });
+    expect(symbolRef("has_header")).toMatchObject({ name: "has_header", kinds: ["function", "method", "constructor"] });
+    expect(symbolRef("loadConfig")).toMatchObject({ name: "loadConfig" });
+    expect(symbolRef("Config.load")).toMatchObject({ name: "load", container: "Config" });
+    expect(symbolRef("Config::load()")).toMatchObject({ name: "load", container: "Config" });
+    expect(symbolRef("lib.rs::has_header")).toMatchObject({ name: "has_header", file: "lib.rs" });
+    expect(symbolRef("src/a.ts#load")).toMatchObject({ name: "load", file: "src/a.ts" });
+  });
+  it("leaves words, keywords, literals, commands and code plain", () => {
+    for (const text of [
+      "true",
+      "null",
+      "inventory",
+      "None",
+      "False",
+      "Self",
+      "Some(x)",
+      "None.value",
+      "42",
+      "1.5",
+      "cargo test",
+      "git log --oneline",
+      "x = 1",
+      "a && b",
+      "$HOME",
+      "foo(bar(1))",
+      "TODO",
+      "src/",
+    ]) {
+      expect(symbolRef(text)).toBeNull();
+    }
+  });
+});
+
 describe("fileHref", () => {
   const cwd = "C:/repo";
+  it.each([
+    ["E:/work/notes.md:773", "E:/work/notes.md", 772, undefined],
+    ["e:/work/my%20notes.md#L7", "e:/work/my notes.md", 6, undefined],
+    ["E:\\work\\notes.md:3:5", "E:/work/notes.md", 2, 4],
+    ["E%3A%2Fwork%2Fnotes.md", "E:/work/notes.md", undefined, undefined],
+    ["/E:/work/spec.md", "E:/work/spec.md", undefined, undefined],
+    ["/E:/work/my%20notes.md#L7", "E:/work/my notes.md", 6, undefined],
+    ["%2FE:%5Cwork%5Cnotes.md:3:5", "E:/work/notes.md", 2, 4],
+  ])("opens an absolute Windows path: %s", (href, path, line, col) => {
+    expect(fileHref(href, cwd)).toEqual({
+      path,
+      ...(line === undefined ? {} : { line }),
+      ...(col === undefined ? {} : { col }),
+    });
+  });
+  it.each(["E:notes.md", "javascript:alert(1)", "file:///E:/work/notes.md", "https%3A%2F%2Fexample.com/a.md"])(
+    "does not treat a scheme or drive-relative path as an absolute file: %s",
+    (href) => expect(fileHref(href, cwd)).toBeNull(),
+  );
   it("resolves a link against the task folder", () => {
     expect(fileHref("docs/my%20notes.md:3", cwd)).toEqual({ path: "C:/repo/docs/my notes.md", line: 2 });
     expect(fileHref("/abs/x.py#L7", cwd)).toEqual({ path: "/abs/x.py", line: 6 });
@@ -54,6 +141,8 @@ describe("fileHref", () => {
       "/\\evil/share/x.md",
       "/%5Cevil/share/x.md",
       "%5C%5Cevil%5Cshare%5Cx.md",
+      "//E:/work/spec.md",
+      "/%2FE:/work/spec.md",
     ]) {
       expect(fileHref(href, cwd), href).toBeNull();
     }
@@ -61,6 +150,18 @@ describe("fileHref", () => {
   });
   it("follows links in a task that is on a share", () => {
     expect(fileHref("docs/a.md", "//nas/work/app")).toEqual({ path: "//nas/work/app/docs/a.md" });
+  });
+  it("expands tilde-prefixed paths against home instead of joining onto cwd", () => {
+    expect(fileHref("~/.freehand/skills/demo/SKILL.md:5:2", cwd, "/Users/alice")).toEqual({
+      path: "/Users/alice/.freehand/skills/demo/SKILL.md",
+      line: 4,
+      col: 1,
+    });
+    expect(fileHref("~/notes.md", cwd, "C:\\Users\\alice")).toEqual({
+      path: "C:/Users/alice/notes.md",
+    });
+    expect(fileHref("~/.freehand/skills/demo/SKILL.md", cwd)).toBeNull();
+    expect(fileHref("~/", cwd, "/Users/alice")).toBeNull();
   });
 });
 
@@ -83,5 +184,29 @@ describe("finding", () => {
     root.innerHTML = "<p>one <code>two</code> one</p>";
     expect(findRanges(root, "one").map((r) => r.toString())).toEqual(["one", "one"]);
     expect(findRanges(root, "TWO")).toHaveLength(1);
+  });
+  it("skips user-select:none chrome, buttons, svgs and mermaid source, and hides ranges in closed <details>", () => {
+    const root = document.createElement("div");
+    root.innerHTML = [
+      '<details><summary style="user-select: none">Confirming summary</summary><div>hidden confirm body</div></details>',
+      "<details><summary>stop_bash confirm</summary><pre>tool confirm output</pre></details>",
+      "<button>confirm button</button>",
+      "<svg><text>confirm svg</text></svg>",
+      '<div data-mermaid-state="ok"><pre><code>graph TD; confirm</code></pre></div>',
+      "<p>Visible confirm</p>",
+    ].join("");
+    const ranges = findRanges(root, "confirm");
+    expect(ranges.map((r) => r.startContainer.parentElement?.tagName)).toEqual(["DIV", "SUMMARY", "PRE", "P"]);
+
+    // Simulate WebKit's content-visibility: hidden on closed <details>, where getClientRects() stays non-empty.
+    for (const r of ranges) r.getClientRects = () => [new DOMRect(0, 0, 10, 10)] as unknown as DOMRectList;
+    expect(ranges.filter((r) => isFindRangeShown(r, root)).map((r) => r.startContainer.parentElement?.tagName)).toEqual(
+      ["SUMMARY", "P"],
+    );
+
+    for (const d of root.querySelectorAll("details")) d.open = true;
+    expect(ranges.filter((r) => isFindRangeShown(r, root)).map((r) => r.startContainer.parentElement?.tagName)).toEqual(
+      ["DIV", "SUMMARY", "PRE", "P"],
+    );
   });
 });

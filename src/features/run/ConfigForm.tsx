@@ -8,11 +8,12 @@ import { isJvmApplication, parseJavaArgs } from "@/platform/javaLaunch";
 import { useRunTargets } from "@/platform/pluginRunTargets";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import clsx from "clsx";
-import { isTauri, type BeforeLaunchTask, type BuildPolicy, type RunConfig } from "@/platform/ipc";
+import { commands, isTauri, type BuildPolicy, type RunConfig } from "@/platform/ipc";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { relativePath, useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
-import { useTx, useTxTemplate } from "@/platform/i18n";
+import { choosePath, choosePaths as chooseHostPaths } from "@/platform/choosePath";
+import { txPart, useTx, useTxTemplate } from "@/platform/i18n";
 import {
   Button,
   Checkbox,
@@ -31,8 +32,10 @@ import {
   type MenuItem,
   type SelectOption,
 } from "@/ui";
-import { useContributions, type RunConfigTypeContribution } from "@/workbench/contributions";
-import { TASK_LABELS, taskLabel, type BeforeLaunchKind } from "./beforeLaunch";
+import type { RunConfigTypeContribution } from "@/workbench/contributions";
+import { BeforeLaunchTasks } from "./BeforeLaunchTasks";
+import { ExpandableTextarea } from "./ExpandableTextarea";
+import { CWD_MACROS } from "./cwdMacros";
 import {
   commandLine,
   compoundCycle,
@@ -46,16 +49,19 @@ import {
 } from "./configs";
 import { gradleContainsModule } from "./gradleRun";
 import { EnvDialog } from "./EnvDialog";
+import { PluginArgsInput } from "./PluginArgsInput";
+import { pluginOwnedConfig } from "./pluginArgsCompletion";
 import { useBuildModel } from "@/platform/buildModel";
 import { COMPOUND, formParams, terminalApplies, withParams } from "./types";
+import { frameworkFor } from "./testing";
 import { TomcatSettings } from "./TomcatSettings";
 import styles from "./Run.module.css";
 
 /**
  * Debug adapters with a real launch template (`debugger/launch.ts`, `debugger/java.ts`),
- * verified against small programs. Others (dart, …) only got
- * generic launch arguments and are left out until they have one; a configuration that
- * already names one keeps it.
+ * verified against small programs. Other language-configured adapters are appended by
+ * `useLanguageAdapters()` with generic launch arguments; a configuration that names
+ * an unlisted adapter keeps it as "(no launch template)".
  */
 const ADAPTERS: ReadonlyArray<{ id: string; label: string }> = [
   { id: "netcoredbg", label: "netcoredbg (.NET)" },
@@ -72,6 +78,36 @@ const ADAPTERS: ReadonlyArray<{ id: string; label: string }> = [
   { id: "bun-dap", label: "bun-dap (Bun)" },
 ];
 
+/**
+ * Adapters that other language definitions configure (`[debugger]`, including
+ * languages plugins contribute), offered after `ADAPTERS`. They get generic launch
+ * arguments: the adapter itself must make sense of them.
+ */
+function useLanguageAdapters(): ReadonlyArray<{ id: string; label: string }> {
+  const [adapters, setAdapters] = useState<ReadonlyArray<{ id: string; label: string }>>([]);
+  useEffect(() => {
+    let live = true;
+    Promise.resolve()
+      .then(() => commands.languages())
+      .then((languages) => {
+        const seen = new Set(ADAPTERS.map((a) => a.id));
+        const found: { id: string; label: string }[] = [];
+        for (const l of languages) {
+          const id = l.debugAdapter?.trim();
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          found.push({ id, label: `${id} (${l.name})` });
+        }
+        if (live) setAdapters(found);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+  return adapters;
+}
+
 /** Options "Modify options" adds to the form: value fields (shown once added) and flags (chips). */
 export type OptionId =
   | "allowParallel"
@@ -85,6 +121,7 @@ export type OptionId =
   | "openToolWindow"
   | "focusToolWindow"
   | "isTest"
+  | "watch"
   | "emulateTerminal";
 
 const VALUE_OPTIONS: ReadonlySet<OptionId> = new Set([
@@ -107,13 +144,14 @@ const OPTION_LABELS: Record<OptionId, string> = {
   openToolWindow: "Open run/debug tool window when started",
   focusToolWindow: "Focus run/debug tool window when started",
   isTest: "Show results in the test runner",
+  watch: "Watch for changes",
   emulateTerminal: "Emulate terminal in output console",
 };
 
 const OPTION_GROUPS: ReadonlyArray<{ label: string; options: OptionId[]; process: boolean }> = [
   { label: "Operating System", options: ["allowParallel", "stdinFile", "envFiles", "emulateTerminal"], process: true },
   { label: "Logs", options: ["outputFile", "showOnStdout", "showOnStderr"], process: true },
-  { label: "Test", options: ["isTest"], process: true },
+  { label: "Test", options: ["isTest", "watch"], process: true },
   {
     label: "Before Launch",
     options: ["buildPolicy", "beforeLaunch", "openToolWindow", "focusToolWindow"],
@@ -146,6 +184,8 @@ export function optionSet(config: RunConfig, id: OptionId, openByDefault: boolea
       return !!config.focusToolWindow;
     case "isTest":
       return config.isTest;
+    case "watch":
+      return !!config.watch;
     case "emulateTerminal":
       return !!config.emulateTerminal;
   }
@@ -176,6 +216,8 @@ export function optionPatch(id: OptionId, on: boolean): Partial<RunConfig> {
       return { focusToolWindow: on };
     case "isTest":
       return on ? { isTest: true, emulateTerminal: false } : { isTest: false };
+    case "watch":
+      return { watch: on };
     case "emulateTerminal":
       return { emulateTerminal: on };
   }
@@ -198,19 +240,20 @@ export interface ConfigFormProps {
   /** Editing a configuration template (no name, storage or compound members). */
   template?: boolean;
   onChange: (next: RunConfig) => void;
+  onFormErrors?: (errors: ConfigErrors) => void;
   /** Bumped by ⌥M to open the Modify options menu. */
   modifyRequest: number;
 }
 
-/** Picks files or a directory in the local file dialog, opened at `from`; empty when cancelled. */
+/**
+ * Picks files or a directory on the project host, opened at `from`; empty when cancelled.
+ * A remote window browses the remote host.
+ */
 async function choosePaths(opts: { directory?: boolean; multiple?: boolean; from: string | null }): Promise<string[]> {
-  const { open } = await import("@/platform/dialog");
-  const picked = await open({
-    directory: !!opts.directory,
-    multiple: !!opts.multiple,
-    defaultPath: opts.from ?? undefined,
-  });
-  return picked === null ? [] : Array.isArray(picked) ? picked : [picked];
+  const options = { directory: !!opts.directory, defaultPath: opts.from ?? undefined };
+  if (opts.multiple) return chooseHostPaths(options);
+  const picked = await choosePath(options);
+  return picked === null ? [] : [picked];
 }
 
 /** `path` relative to the project root when inside it; the root itself is "". */
@@ -219,7 +262,7 @@ function projectRelative(root: string | null, path: string): string {
   return path === root ? "" : relativePath(root, path);
 }
 
-/** Browse button next to a path field; local windows only (the dialog shows this machine's files). */
+/** Browse button next to a path field; it browses the project host. */
 function BrowseButton({
   directory,
   title,
@@ -231,7 +274,7 @@ function BrowseButton({
   from: string | null;
   onPick: (path: string) => void;
 }) {
-  if (!isTauri() || isRemoteWindow()) return null;
+  if (!isTauri()) return null;
   return (
     <IconButton
       icon="folder-open"
@@ -243,14 +286,82 @@ function BrowseButton({
   );
 }
 
-export function ConfigForm({ config, all, type, errors, template, onChange, modifyRequest }: ConfigFormProps) {
+const CWD_MACRO_LABELS: Record<(typeof CWD_MACROS)[number], string> = {
+  PROJECT_DIR: "Project root",
+  ContentRoot: "Content root",
+  MODULE_DIR: "Module directory",
+  MODULE_WORKING_DIR: "Module working directory",
+  USER_HOME: "User home directory",
+};
+
+/** Inserts a path macro at the caret of the working directory field. */
+function CwdMacroButton({
+  input,
+  onInsert,
+}: {
+  input: RefObject<HTMLInputElement | null>;
+  onInsert: (v: string) => void;
+}) {
+  const tx = useTx();
+  const ref = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const insert = (macro: string) => {
+    const el = input.current;
+    const value = el?.value ?? "";
+    const from = el?.selectionStart ?? value.length;
+    const to = el?.selectionEnd ?? from;
+    onInsert(value.slice(0, from) + macro + value.slice(to));
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(from + macro.length, from + macro.length);
+    });
+  };
+  return (
+    <>
+      <IconButton
+        ref={ref}
+        icon="plus"
+        size="small"
+        iconSize={14}
+        title={tx("Insert Macro…")}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+      />
+      <Menu
+        open={open}
+        onClose={() => setOpen(false)}
+        anchor={ref}
+        placement="bottom-end"
+        aria-label={tx("Macros")}
+        items={CWD_MACROS.filter((m) => m !== "USER_HOME" || !isRemoteWindow()).map((m) => ({
+          id: m,
+          label: `$${m}$`,
+          shortcut: tx(CWD_MACRO_LABELS[m]),
+          run: () => insert(`$${m}$`),
+        }))}
+      />
+    </>
+  );
+}
+
+export function ConfigForm({
+  config,
+  all,
+  type,
+  errors,
+  template,
+  onChange,
+  onFormErrors,
+  modifyRequest,
+}: ConfigFormProps) {
   const openByDefault = useWorkflowSettings((s) => s.run.showOnStart);
-  const externalTools = useWorkflowSettings((s) => s.externalTools);
   const runTargets = useRunTargets();
-  const toolWindows = useContributions((s) => s.toolWindows);
+  const languageAdapters = useLanguageAdapters();
   const tx = useTx();
   const txTemplate = useTxTemplate();
   const root = useProject((s) => s.project?.root ?? null);
+  const cwdInput = useRef<HTMLInputElement>(null);
   const gradle = useBuildModel((s) => s.model?.gradle);
   const runUsing = useProject((s) => s.settings?.languages?.java?.gradle?.runUsing);
   const delegated =
@@ -264,14 +375,18 @@ export function ConfigForm({ config, all, type, errors, template, onChange, modi
   });
   const [shown, setShown] = useState<ReadonlySet<OptionId>>(() => new Set());
   const [argsText, setArgsText] = useState<string | null>(null);
+  const setArgs = (text: string) => {
+    setArgsText(text);
+    const args = parseArgs(text);
+    const module = parseJavaArgs(args).mainClass === parseJavaArgs(config.args).mainClass ? config.module : undefined;
+    update({ args, params: {}, module });
+  };
   const [envText, setEnvText] = useState<string | null>(null);
   const [envFilesText, setEnvFilesText] = useState<string | null>(null);
   const [envOpen, setEnvOpen] = useState(false);
   const [modifyOpen, setModifyOpen] = useState(false);
   const [lastRequest, setLastRequest] = useState(modifyRequest);
-  const [taskMenu, setTaskMenu] = useState(false);
   const modifyRef = useRef<HTMLButtonElement>(null);
-  const taskRef = useRef<HTMLButtonElement>(null);
 
   if (modifyRequest !== lastRequest) {
     setLastRequest(modifyRequest);
@@ -279,6 +394,7 @@ export function ConfigForm({ config, all, type, errors, template, onChange, modi
   }
 
   const compound = config.kind === COMPOUND;
+  const fullCustomForm = config.kind === "tomcat" || (!!type?.customForm && type.customFormLayout === "full");
   const buildPolicyApplies = (c: RunConfig) => isJvmApplication(c) || c.kind === "maven" || c.kind === "gradle";
   // Compound and debug-only types (Remote JVM Debug) start no process of their own.
   const noProcess = compound || !!type?.debugOnly;
@@ -308,6 +424,7 @@ export function ConfigForm({ config, all, type, errors, template, onChange, modi
   };
 
   const terminal = terminalApplies(config, type);
+  const watchApplies = config.isTest && frameworkFor(config) === "js";
   // A terminal has no separate input file: the two options exclude each other.
   const blocked = (id: OptionId) =>
     (id === "emulateTerminal" && isShown("stdinFile")) || (id === "stdinFile" && !!config.emulateTerminal);
@@ -317,8 +434,10 @@ export function ConfigForm({ config, all, type, errors, template, onChange, modi
       .filter(
         (id) =>
           (!compound || id === "beforeLaunch") &&
+          (id !== "beforeLaunch" || !type?.ownsBeforeLaunch) &&
           (id !== "emulateTerminal" || terminal || !!config.emulateTerminal) &&
-          (id !== "buildPolicy" || buildPolicyApplies(config)),
+          (id !== "buildPolicy" || buildPolicyApplies(config)) &&
+          (id !== "watch" || watchApplies),
       )
       .map((id): MenuItem => ({
         label: OPTION_LABELS[id],
@@ -328,58 +447,16 @@ export function ConfigForm({ config, all, type, errors, template, onChange, modi
       })),
   ]);
 
-  const tasks = config.beforeLaunch ?? [];
-  const setTasks = (next: BeforeLaunchTask[]) => update({ beforeLaunch: next });
-  const addTask = (kind: BeforeLaunchKind, target = "") => setTasks([...tasks, { kind, target }]);
-  const runnable = all.filter((c) => c.id !== config.id && c.kind !== COMPOUND);
-  const taskItems: MenuItem[] = [
-    {
-      label: TASK_LABELS.run,
-      disabled: !runnable.length,
-      submenu: runnable.map((c) => ({
-        label: c.name,
-        verbatim: true,
-        icon: configIcon(c),
-        run: () => addTask("run", c.id),
-      })),
-    },
-    { label: TASK_LABELS.build, icon: "build-project", run: () => addTask("build") },
-    {
-      label: TASK_LABELS.buildModule,
-      icon: "build-project",
-      disabled: config.module == null,
-      run: () => addTask("buildModule", config.module ?? ""),
-    },
-    { label: TASK_LABELS.buildArtifacts, icon: "build-rebuild", run: () => addTask("buildArtifacts") },
-    ...(config.kind === "dotnet"
-      ? [{ label: TASK_LABELS.dotnetBuild, icon: "build-project", run: () => addTask("dotnetBuild") }]
-      : []),
-    {
-      label: TASK_LABELS.tool,
-      disabled: !externalTools.length,
-      submenu: externalTools.map((t) => ({ label: t.name, verbatim: true, run: () => addTask("tool", t.id) })),
-    },
-    { label: TASK_LABELS.command, icon: "terminal", run: () => addTask("command") },
-    {
-      label: TASK_LABELS.toolWindow,
-      submenu: [...toolWindows.values()]
-        .sort((a, b) => a.title.localeCompare(b.title))
-        .map((w) => ({ label: w.title, icon: w.icon, run: () => addTask("toolWindow", w.id) })),
-    },
-  ];
-  const moveTask = (i: number, d: -1 | 1) => {
-    const j = i + d;
-    if (j < 0 || j >= tasks.length) return;
-    const next = [...tasks];
-    [next[i], next[j]] = [next[j]!, next[i]!];
-    setTasks(next);
-  };
-
   const adapterOptions: SelectOption[] = [
     { value: "", label: "None" },
     ...ADAPTERS.map((a) => ({ value: a.id, label: tx(a.label) })),
+    ...languageAdapters.map((a) => ({ value: a.id, label: a.label, verbatim: true })),
   ];
-  if (config.debugAdapter && !ADAPTERS.some((a) => a.id === config.debugAdapter))
+  if (
+    config.debugAdapter &&
+    !ADAPTERS.some((a) => a.id === config.debugAdapter) &&
+    !languageAdapters.some((a) => a.id === config.debugAdapter)
+  )
     adapterOptions.push({
       value: config.debugAdapter,
       label: txTemplate(`${config.debugAdapter} (no launch template)`),
@@ -388,7 +465,7 @@ export function ConfigForm({ config, all, type, errors, template, onChange, modi
   const targetOptions: SelectOption[] = [
     { value: "__default", label: "Default run target" },
     { value: "", label: "Local machine" },
-    ...runTargets.map((t) => ({ value: t.id, label: t.name.trim() || t.id })),
+    ...runTargets.map((t) => ({ value: t.id, verbatim: true, label: t.name.trim() || t.id })),
   ];
   if (config.target && !runTargets.some((t) => t.id === config.target))
     targetOptions.push({ value: config.target, label: txTemplate(`${config.target} (missing)`) });
@@ -402,20 +479,23 @@ export function ConfigForm({ config, all, type, errors, template, onChange, modi
       "openToolWindow",
       "focusToolWindow",
       "isTest",
+      "watch",
     ] as const
   ).filter(
     (id) => (!noProcess || id === "openToolWindow" || id === "focusToolWindow") && optionSet(config, id, openByDefault),
   );
 
+  const CustomForm = type?.customForm;
+
   return (
-    <div className={clsx(styles.configFields, config.kind === "tomcat" && styles.configFieldsTomcat)}>
+    <div className={clsx(styles.configFields, fullCustomForm && styles.configFieldsTomcat)}>
       {config.detected && !template && (
         <div className={styles.notice}>
           <T>Detected from the project. Changes are saved as a user configuration that overrides it.</T>
         </div>
       )}
       {!template && (
-        <div className={clsx(styles.formHeader, config.kind === "tomcat" && styles.formHeaderTomcat)}>
+        <div className={clsx(styles.formHeader, fullCustomForm && styles.formHeaderTomcat)}>
           <Field label={config.kind === "tomcat" ? "Name:" : "Name"} error={errors.name}>
             <div className={styles.nameControl}>
               <Input
@@ -437,9 +517,18 @@ export function ConfigForm({ config, all, type, errors, template, onChange, modi
         </div>
       )}
       {config.kind === "tomcat" ? (
-        <TomcatSettings config={config} onChange={onChange} />
+        <TomcatSettings config={config} all={all} onChange={onChange} />
+      ) : CustomForm && type?.customFormLayout === "full" ? (
+        <CustomForm
+          config={config}
+          all={all}
+          errors={errors}
+          template={template}
+          onChange={onChange}
+          onFormErrors={onFormErrors}
+        />
       ) : (
-        <>
+        <div className={styles.formSettings}>
           {!noProcess && (
             <Field
               label="Run on"
@@ -465,7 +554,7 @@ export function ConfigForm({ config, all, type, errors, template, onChange, modi
             </Field>
           )}
           <div className={styles.formSection}>
-            <span className={styles.formSectionTitle}>{tx(kindLabel(config.kind))}</span>
+            <span className={styles.formSectionTitle}>{tx(type?.label ?? kindLabel(config.kind))}</span>
             <button
               ref={modifyRef}
               type="button"
@@ -486,7 +575,16 @@ export function ConfigForm({ config, all, type, errors, template, onChange, modi
             />
           </div>
 
-          {compound ? (
+          {CustomForm ? (
+            <CustomForm
+              config={config}
+              all={all}
+              errors={errors}
+              template={template}
+              onChange={onChange}
+              onFormErrors={onFormErrors}
+            />
+          ) : compound ? (
             template ? null : (
               <CompoundMembers
                 config={config}
@@ -501,7 +599,8 @@ export function ConfigForm({ config, all, type, errors, template, onChange, modi
               .map((f) => (
                 <Field
                   key={f.key}
-                  label={f.label}
+                  // A checkbox carries its own label; a second one on the left would repeat it.
+                  label={f.control === "checkbox" ? "" : f.label}
                   error={errors[f.key]}
                   hint={f.hint}
                   top={f.control === "textarea" || f.control === "output"}
@@ -512,7 +611,9 @@ export function ConfigForm({ config, all, type, errors, template, onChange, modi
                     params={params}
                     all={all}
                     invalid={!!errors[f.key]}
-                    onChange={(v) => setParam(f.key, v)}
+                    onChange={(v) =>
+                      f.set ? onChange(withParams(config, f.set(v, params), type)) : setParam(f.key, v)
+                    }
                   />
                 </Field>
               ))
@@ -534,21 +635,22 @@ export function ConfigForm({ config, all, type, errors, template, onChange, modi
                 />
               </Field>
               <Field label="Arguments">
-                <Input
-                  mono
-                  aria-label="Arguments"
-                  value={argsText ?? formatArgs(config.args)}
-                  placeholder="Space separated; quote with ' or &quot;"
-                  onChange={(e) => {
-                    setArgsText(e.target.value);
-                    const args = parseArgs(e.target.value);
-                    const module =
-                      parseJavaArgs(args).mainClass === parseJavaArgs(config.args).mainClass
-                        ? config.module
-                        : undefined;
-                    update({ args, params: {}, module });
-                  }}
-                />
+                {pluginOwnedConfig(config) ? (
+                  <PluginArgsInput
+                    configId={config.id}
+                    value={argsText ?? formatArgs(config.args)}
+                    placeholder="Space separated; quote with ' or &quot;"
+                    onChange={setArgs}
+                  />
+                ) : (
+                  <Input
+                    mono
+                    aria-label="Arguments"
+                    value={argsText ?? formatArgs(config.args)}
+                    placeholder="Space separated; quote with ' or &quot;"
+                    onChange={(e) => setArgs(e.target.value)}
+                  />
+                )}
               </Field>
             </>
           )}
@@ -559,12 +661,14 @@ export function ConfigForm({ config, all, type, errors, template, onChange, modi
                 <Field label="Working directory" error={errors.cwd}>
                   <div className={styles.inputWithButton}>
                     <Input
+                      ref={cwdInput}
                       mono
                       aria-label="Working directory"
                       value={config.cwd ?? ""}
                       placeholder="Project root"
                       onChange={(e) => update({ cwd: e.target.value.trim() ? e.target.value : null })}
                     />
+                    <CwdMacroButton input={cwdInput} onInsert={(cwd) => update({ cwd })} />
                     <BrowseButton
                       directory
                       title="Browse…"
@@ -574,52 +678,56 @@ export function ConfigForm({ config, all, type, errors, template, onChange, modi
                   </div>
                 </Field>
               )}
-              <Field
-                label="Environment variables"
-                error={errors.env}
-                hint="Separate variables with semicolon: VAR=value; VAR1=value1"
-              >
-                <div className={styles.inputWithButton}>
-                  <Input
-                    mono
-                    aria-label="Environment variables"
-                    value={envText ?? formatEnv(config.env)}
-                    invalid={!!errors.env}
-                    onChange={(e) => {
-                      setEnvText(e.target.value);
-                      update({ env: Object.fromEntries(parseEnv(e.target.value).map((r) => [r.key, r.value])) });
-                    }}
-                    onBlur={() => setEnvText(null)}
-                  />
-                  <IconButton
-                    icon="list"
-                    size="small"
-                    iconSize={14}
-                    title="Edit Environment Variables"
-                    onClick={() => setEnvOpen(true)}
-                  />
-                  {isTauri() && !isRemoteWindow() && (
+              {!type?.ownsEnvironment && (
+                <Field
+                  label="Environment variables"
+                  error={errors.env}
+                  hint="Separate variables with semicolon: VAR=value; VAR1=value1"
+                >
+                  <div className={styles.inputWithButton}>
+                    <Input
+                      mono
+                      aria-label="Environment variables"
+                      value={envText ?? formatEnv(config.env)}
+                      invalid={!!errors.env}
+                      onChange={(e) => {
+                        setEnvText(e.target.value);
+                        update({ env: Object.fromEntries(parseEnv(e.target.value).map((r) => [r.key, r.value])) });
+                      }}
+                      onBlur={() => setEnvText(null)}
+                    />
                     <IconButton
-                      icon="folder-open"
+                      icon="list"
                       size="small"
                       iconSize={14}
-                      title="Browse for .env Files"
-                      onClick={() =>
-                        void choosePaths({ multiple: true, from: root }).then((picked) => {
-                          const current = config.envFiles ?? [];
-                          const added = picked.map((p) => projectRelative(root, p)).filter((f) => !current.includes(f));
-                          if (added.length) update({ envFiles: [...current, ...added] });
-                        })
-                      }
+                      title="Edit Environment Variables"
+                      onClick={() => setEnvOpen(true)}
                     />
+                    {isTauri() && (
+                      <IconButton
+                        icon="folder-open"
+                        size="small"
+                        iconSize={14}
+                        title="Browse for .env Files"
+                        onClick={() =>
+                          void choosePaths({ multiple: true, from: root }).then((picked) => {
+                            const current = config.envFiles ?? [];
+                            const added = picked
+                              .map((p) => projectRelative(root, p))
+                              .filter((f) => !current.includes(f));
+                            if (added.length) update({ envFiles: [...current, ...added] });
+                          })
+                        }
+                      />
+                    )}
+                  </div>
+                  {config.includeSystemEnv === false && (
+                    <span className={styles.chooserMuted}>
+                      <T>System environment variables are not passed</T>
+                    </span>
                   )}
-                </div>
-                {config.includeSystemEnv === false && (
-                  <span className={styles.chooserMuted}>
-                    <T>System environment variables are not passed</T>
-                  </span>
-                )}
-              </Field>
+                </Field>
+              )}
               {isShown("envFiles") && (
                 <Field label='Paths to ".env" files' hint="Relative to the project root; separate with semicolon">
                   <Input
@@ -691,65 +799,14 @@ export function ConfigForm({ config, all, type, errors, template, onChange, modi
             </Field>
           )}
 
-          {isShown("beforeLaunch") && (
+          {isShown("beforeLaunch") && !type?.ownsBeforeLaunch && (
             <Field label="Before launch" error={errors.beforeLaunch} top>
-              <div className={styles.taskList} role="list" aria-label={tx("Before launch tasks")}>
-                {tasks.map((t, i) => (
-                  <div key={i} role="listitem" className={styles.taskRow}>
-                    {t.kind === "command" ? (
-                      <Input
-                        mono
-                        aria-label={txTemplate(`Before launch command ${i + 1}`)}
-                        value={t.target ?? ""}
-                        placeholder="Shell command, e.g. make generate"
-                        onChange={(e) =>
-                          setTasks(tasks.map((x, j) => (j === i ? { ...x, target: e.target.value } : x)))
-                        }
-                      />
-                    ) : (
-                      <span className={styles.taskLabel} title={txTemplate(taskLabel(t, all))}>
-                        {txTemplate(taskLabel(t, all))}
-                      </span>
-                    )}
-                    <span className={styles.taskActions}>
-                      <IconButton
-                        icon="arrow-up"
-                        size="small"
-                        iconSize={12}
-                        title="Move Up"
-                        disabled={i === 0}
-                        onClick={() => moveTask(i, -1)}
-                      />
-                      <IconButton
-                        icon="arrow-down"
-                        size="small"
-                        iconSize={12}
-                        title="Move Down"
-                        disabled={i === tasks.length - 1}
-                        onClick={() => moveTask(i, 1)}
-                      />
-                      <IconButton
-                        icon="minus"
-                        size="small"
-                        iconSize={12}
-                        title="Remove Task"
-                        onClick={() => setTasks(tasks.filter((_, j) => j !== i))}
-                      />
-                    </span>
-                  </div>
-                ))}
-                <Button
-                  ref={taskRef}
-                  size="small"
-                  variant="ghost"
-                  icon="plus"
-                  aria-haspopup="menu"
-                  onClick={() => setTaskMenu(true)}
-                >
-                  <T>Add task</T>
-                </Button>
-                <Menu open={taskMenu} anchor={taskRef} items={taskItems} onClose={() => setTaskMenu(false)} />
-              </div>
+              <BeforeLaunchTasks
+                config={config}
+                all={all}
+                tasks={config.beforeLaunch ?? []}
+                onChange={(beforeLaunch) => update({ beforeLaunch })}
+              />
             </Field>
           )}
 
@@ -762,11 +819,17 @@ export function ConfigForm({ config, all, type, errors, template, onChange, modi
                     icon="close"
                     size="small"
                     iconSize={10}
-                    title={tx`Remove '${OPTION_LABELS[id]}'`}
+                    title={tx`Remove '${txPart(OPTION_LABELS[id])}'`}
                     onClick={() => update(optionPatch(id, false))}
                   />
                 </span>
               ))}
+            </div>
+          )}
+
+          {config.watch && watchApplies && !noProcess && (
+            <div className={styles.notice}>
+              <T>Debug runs the tests once, without watching.</T>
             </div>
           )}
 
@@ -790,7 +853,7 @@ export function ConfigForm({ config, all, type, errors, template, onChange, modi
               }}
             />
           )}
-        </>
+        </div>
       )}
     </div>
   );
@@ -811,27 +874,29 @@ function TypeField({
   invalid: boolean;
   onChange: (value: string) => void;
 }) {
-  const tx = useTx();
   const root = useProject((s) => s.project?.root ?? null);
   const listId = `run-field-${field.key}`;
   const [loaded, setLoaded] = useState<ReadonlyArray<{ value: string; label: string; detail?: string }>>([]);
+  // A select that stands for other params shows the value worked out from them.
+  const shown = field.control === "select" && field.value ? field.value(params) : value;
   useEffect(() => {
     let live = true;
     void field
-      .loadOptions?.()
+      .loadOptions?.(shown)
       .then((options) => live && setLoaded(options))
       .catch(() => {});
     return () => {
       live = false;
     };
-  }, [field]);
+  }, [field, shown]);
   if (field.control === "output") return <OutputField label={field.label} text={field.value?.(params) ?? ""} />;
   if (field.control === "select") {
-    const options = [...(field.options ?? []), ...loaded];
-    if (value && !options.some((o) => o.value === value)) options.push({ value, label: value });
+    // Loaded options are detected data (JDKs, build modules), not catalog text.
+    const options: SelectOption[] = [...(field.options ?? []), ...loaded.map((o) => ({ ...o, verbatim: true }))];
+    if (shown && !options.some((o) => o.value === shown)) options.push({ value: shown, label: shown, verbatim: true });
     return (
       <Select
-        value={value || (options[0]?.value ?? "")}
+        value={shown || (options[0]?.value ?? "")}
         options={options}
         onChange={onChange}
         aria-label={field.label}
@@ -840,16 +905,16 @@ function TypeField({
   }
   if (field.control === "checkbox")
     return <Checkbox checked={value === "true"} onChange={(on) => onChange(on ? "true" : "")} label={field.label} />;
-  if (field.control === "textarea")
+  if (field.control === "textarea" || field.control === "arguments")
     return (
-      <textarea
-        className={clsx(styles.textarea, invalid && styles.textareaInvalid)}
-        aria-label={tx(field.label)}
-        spellCheck={false}
+      <ExpandableTextarea
+        label={field.label}
         value={value}
-        placeholder={tx(field.placeholder)}
-        rows={field.rows ?? 4}
-        onChange={(e) => onChange(e.target.value)}
+        placeholder={field.placeholder}
+        rows={field.rows}
+        commandLine={field.control === "arguments"}
+        invalid={invalid}
+        onChange={onChange}
       />
     );
   const suggestions = field.suggestions?.(all, params) ?? [];

@@ -2,12 +2,14 @@
  * Renders `codeLenses` (editor/api) as one small hint row above the target
  * line, indented like the line (IDEA "3 usages   Run test" inlays), and those
  * whose kind is set to "right" (`codeLensPositions`) after the end of that line.
+ * Right-click offers to hide the hint's kind or all of Code Vision.
  */
 import { EditorState, Facet, RangeSetBuilder, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
-import { getIndentUnit } from "@codemirror/language";
 import { codeLenses, type CodeLens } from "@/editor/api";
-import { guideVars, rainbowGuides } from "./indentGuides";
+import { foldChipWidth } from "./folding";
+import { showContextMenu } from "@/ui";
+import { codeVisionMenuItems } from "../codeVision";
 import { LINE_INSET } from "./lineInset";
 
 /**
@@ -79,8 +81,6 @@ class LensWidget extends WidgetType {
   constructor(
     readonly lenses: CodeLens[],
     readonly indent: number,
-    readonly indentUnit: number,
-    readonly rainbow: boolean,
     /** After the end of the line instead of a row above it. */
     readonly inline = false,
   ) {
@@ -92,10 +92,6 @@ class LensWidget extends WidgetType {
       (this.inline ? "inline\u0000" : "") +
       this.indent +
       "\u0000" +
-      this.indentUnit +
-      "\u0000" +
-      (this.rainbow ? 1 : 0) +
-      "\u0000" +
       this.lenses.map((l) => `${l.icon ?? ""}|${l.title}|${l.tooltip ?? ""}|${l.run ? 1 : 0}`).join("\u0001")
     );
   }
@@ -104,9 +100,24 @@ class LensWidget extends WidgetType {
     return this.key === other.key && this.lenses.every((l, i) => l.run === other.lenses[i]?.run);
   }
 
+  /** The box parks a fixed offset past its zero-width anchor; a folded chip drawn after the
+      anchor paints under the box, so the box also steps past the chip's width (folding.ts). */
+  private stepPastFoldChip(el: HTMLElement) {
+    const inner = this.inline ? (el.firstElementChild as HTMLElement | null) : el;
+    if (!inner) return;
+    const chip = foldChipWidth(el);
+    if (chip === this.appliedChip) return;
+    this.appliedChip = chip;
+    if (chip) inner.style.left = `calc(var(--openidea-hint-offset) + ${chip}px)`;
+    else inner.style.removeProperty("left");
+  }
+
+  private appliedChip = -1;
+  private observer: MutationObserver | undefined;
+
   override toDOM(view: EditorView): HTMLElement {
     // The inline one shares no class with the row, so none of the row's block styles reach into the line.
-    const dom = document.createElement(this.inline ? "span" : "div");
+    const dom: HTMLElement = document.createElement(this.inline ? "span" : "div");
     dom.className = this.inline ? "cm-openidea-lensInline" : "cm-openidea-lens";
     // The line-end hint draws from a zero-width anchor in an absolutely positioned inner box: an
     // in-flow box would wrap to the next line when the line is soft-wrapped and there is no room.
@@ -116,6 +127,24 @@ class LensWidget extends WidgetType {
       dom.appendChild(host);
     }
     this.fill(host, view);
+    if (this.inline) {
+      // The chip can appear (or go away) after this widget mounted, hence the observer; the
+      // element is only measurable once CodeMirror has inserted it, so defer like the blame does.
+      setTimeout(() => {
+        if (!dom.isConnected) return;
+        this.stepPastFoldChip(dom);
+        const line = dom.closest(".cm-line");
+        if (!line) return;
+        this.observer = new MutationObserver(() => this.stepPastFoldChip(dom));
+        this.observer.observe(line, { childList: true, subtree: true, characterData: true });
+      }, 0);
+    }
+    dom.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const item = (e.target as Element | null)?.closest?.<HTMLElement>(".cm-openidea-lensItem");
+      showContextMenu(e, codeVisionMenuItems(item?.dataset.kind));
+    });
     return dom;
   }
 
@@ -125,29 +154,22 @@ class LensWidget extends WidgetType {
     const host = this.inline ? (dom.firstElementChild as HTMLElement | null) : dom;
     if (!host) return false;
     this.fill(host, view);
+    if (this.inline) this.stepPastFoldChip(dom);
     return true;
   }
 
   private fill(dom: HTMLElement, view: EditorView) {
     dom.textContent = "";
-    // The guides of the annotated line continue through this row while indent guides are on.
-    const guides = this.inline
-      ? null
-      : guideVars(Math.floor(this.indent / this.indentUnit), this.indentUnit, this.rainbow);
-    if (!this.inline) dom.style.paddingLeft = `${Math.round(this.indent * view.defaultCharacterWidth) + LINE_INSET}px`;
-    if (guides) {
-      dom.style.setProperty("--openidea-guide-images", guides.images);
-      dom.style.setProperty("--openidea-guide-positions", guides.positions);
-    } else {
-      dom.style.removeProperty("--openidea-guide-images");
-      dom.style.removeProperty("--openidea-guide-positions");
-    }
+    // The indent guides plugin gives the row the guides of the annotated line (indentGuides.ts).
+    if (!this.inline)
+      dom.style.paddingLeft = `calc(${LINE_INSET}px + ${this.indent} * var(--openidea-space, ${view.defaultCharacterWidth}px))`;
     dom.setAttribute("role", "group");
     dom.setAttribute("aria-label", "Code lens");
     for (const lens of this.lenses) {
       const el = document.createElement(lens.run ? "button" : "span");
       el.className = lens.run ? "cm-openidea-lensItem cm-openidea-lensAction" : "cm-openidea-lensItem";
       if (lens.tooltip) el.title = lens.tooltip;
+      if (lens.kind) el.dataset.kind = lens.kind;
       if (lens.icon && ICONS[lens.icon]) {
         const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
         svg.setAttribute("viewBox", "0 0 16 16");
@@ -181,6 +203,11 @@ class LensWidget extends WidgetType {
     return this.inline ? -1 : 16;
   }
 
+  override destroy(): void {
+    this.observer?.disconnect();
+    this.observer = undefined;
+  }
+
   override ignoreEvent(): boolean {
     return true;
   }
@@ -195,33 +222,29 @@ function buildDecorations(state: EditorState): DecorationSet {
   for (const group of groupLenses(state, lenses)) {
     const line = state.doc.lineAt(group.lineFrom);
     const indent = indentColumns(line.text, state.tabSize);
-    const unit = Math.max(1, getIndentUnit(state));
-    const rainbow = state.facet(rainbowGuides);
     const above = group.lenses.filter((l) => !right(l));
     const after = group.lenses.filter(right);
     if (above.length)
       builder.add(
         line.from,
         line.from,
-        Decoration.widget({ widget: new LensWidget(above, indent, unit, rainbow), block: true, side: -1 }),
+        Decoration.widget({ widget: new LensWidget(above, indent), block: true, side: -1 }),
       );
     if (after.length)
-      builder.add(
-        line.to,
-        line.to,
-        Decoration.widget({ widget: new LensWidget(after, indent, unit, rainbow, true), side: 1 }),
-      );
+      builder.add(line.to, line.to, Decoration.widget({ widget: new LensWidget(after, indent, true), side: 1 }));
   }
   return builder.finish();
 }
 
 const lensTheme = EditorView.theme({
   // IDEA paints code vision with the colour scheme's Inline hints attribute.
+  // At least 16px, and taller when the hint font needs it: the row grows with its items, so a
+  // large editor font or a fallback font that inks below the baseline (CJK) is never cut off.
   ".cm-openidea-lens": {
     display: "flex",
     alignItems: "center",
     gap: "12px",
-    height: "16px",
+    minHeight: "16px",
     color: "var(--fg-inlay, var(--fg-muted))",
     WebkitUserSelect: "none",
     userSelect: "none",
@@ -232,7 +255,10 @@ const lensTheme = EditorView.theme({
   // positioned inner box, the way IDEA paints line-end inlays. Nothing here takes part in the
   // line's flow: the hint can neither wrap to the next line (a soft-wrapped line has no room for
   // it) nor stretch the line's height, and it overflows past the editor edge instead.
+  // The anchor's own offset is a custom property: the blame and plugin messages step past the
+  // hint by measuring this inner box plus that offset (inlineBlame.ts, decorations.ts).
   ".cm-openidea-lensInline": {
+    "--openidea-hint-offset": "12px",
     display: "inline-block",
     width: "0",
     position: "relative",
@@ -243,7 +269,7 @@ const lensTheme = EditorView.theme({
   },
   ".cm-openidea-lensInlineInner": {
     position: "absolute",
-    left: "12px",
+    left: "var(--openidea-hint-offset)",
     bottom: "-2px",
     display: "flex",
     alignItems: "center",
@@ -252,7 +278,10 @@ const lensTheme = EditorView.theme({
     // Pinned to the line, the hint may run past the editor's edge (IDEA clips it there); cap it so a
     // long one cannot stretch across the whole window first.
     maxWidth: "min(60ch, 50vw)",
-    overflow: "hidden",
+    // The box is 1em tall (the anchor's `lineHeight: 1`): clip only past the side, so a glyph that
+    // inks above or below its em box (CJK fallback fonts) still shows whole.
+    overflowX: "clip",
+    overflowY: "visible",
     pointerEvents: "auto",
   },
   ".cm-openidea-lensItem": {
@@ -269,6 +298,9 @@ const lensTheme = EditorView.theme({
     fontFamily: "var(--font-ui)",
     fontSize: "calc(1em - 1px)",
   },
+  // The row's items size to the fonts their text is drawn with (fallback fonts included), not to the
+  // editor's line height, which `font: inherit` brings along.
+  ".cm-openidea-lens > .cm-openidea-lensItem": { lineHeight: "normal" },
   ".cm-openidea-lensAction": { cursor: "pointer" },
   ".cm-openidea-lensAction:hover": { color: "var(--accent)", textDecoration: "underline" },
   ".cm-openidea-lensIcon-run": { color: "var(--success)" },
@@ -276,6 +308,6 @@ const lensTheme = EditorView.theme({
 
 /** Base extension (always installed): no cost until a provider contributes lenses. */
 export const codeLensExtension: Extension = [
-  EditorView.decorations.compute([codeLenses, rainbowGuides, codeLensPositions], buildDecorations),
+  EditorView.decorations.compute([codeLenses, codeLensPositions], buildDecorations),
   lensTheme,
 ];

@@ -4,6 +4,20 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+/// Tools › Remote Development. This is a user setting on the remote host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RemoteDevelopmentSettings {
+    /// Zero disables idle shutdown. Positive values from older configurations keep their meaning.
+    pub idle_timeout_minutes: u16,
+}
+
+impl Default for RemoteDevelopmentSettings {
+    fn default() -> Self {
+        Self { idle_timeout_minutes: 180 }
+    }
+}
+
 /// How an SSH connection authenticates.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -77,6 +91,8 @@ pub enum AutoUpload {
 #[serde(default, rename_all = "camelCase")]
 pub struct DeploymentSettings {
     pub servers: Vec<DeploymentServer>,
+    /// Server groups: Upload to… on a group uploads to each of its servers.
+    pub groups: Vec<DeploymentGroup>,
     /// Server used by Upload / Download / Sync and automatic upload; empty = none.
     pub default_server: String,
     pub auto_upload: AutoUpload,
@@ -92,6 +108,7 @@ impl Default for DeploymentSettings {
     fn default() -> Self {
         Self {
             servers: Vec::new(),
+            groups: Vec::new(),
             default_server: String::new(),
             auto_upload: AutoUpload::Never,
             delete_remote: false,
@@ -101,6 +118,16 @@ impl Default for DeploymentSettings {
                 .to_vec(),
         }
     }
+}
+
+/// Named set of deployment servers that files are uploaded to together.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DeploymentGroup {
+    pub id: String,
+    pub name: String,
+    /// [`DeploymentServer::id`]s, in upload order.
+    pub servers: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -176,6 +203,9 @@ pub enum RunTargetKind {
     Docker,
     /// A new container of a Compose service (`docker compose run --rm`).
     Compose,
+    /// A WSL distribution on this Windows machine (`wsl.exe -d <distro>`), the project read
+    /// through `/mnt/<drive>`.
+    Wsl,
 }
 
 /// Build, Execution, Deployment › Run Targets: run configurations on another machine
@@ -188,7 +218,8 @@ pub struct RunTarget {
     pub name: String,
     /// [`SshConfiguration::id`] (SSH).
     pub ssh_config: String,
-    /// Remote folder the project is synchronised to and run from (SSH).
+    /// Remote folder the project is synchronised to and run from (SSH); the project's Linux
+    /// path, empty = its `/mnt/<drive>` path (WSL).
     pub project_root: String,
     /// Upload changed project files before each run (SSH).
     pub sync_before_run: bool,
@@ -196,6 +227,7 @@ pub struct RunTarget {
     pub python: String,
     pub node: String,
     pub java: String,
+    pub php: String,
     /// Id of a Docker connection of the Services tool window (Docker, Compose);
     /// empty = the CLI's own daemon.
     pub docker_connection: String,
@@ -214,6 +246,8 @@ pub struct RunTarget {
     pub run_options: String,
     /// Run as the image's user instead of the project folder's owner (Linux).
     pub image_user: bool,
+    /// Distribution name, as `wsl.exe -l -q` lists it (WSL).
+    pub distro: String,
 }
 
 /// A plugin-owned argv wrapper for project runs (API 1.4).

@@ -71,12 +71,17 @@ test("⌘1 focuses, hides and re-shows the Project tool window", async ({ workbe
 
 test("⌘4 toggles Run; Shift+Escape hides the active tool window", async ({ workbench: page }) => {
   const run = page.getByRole("region", { name: "Run" });
+  // The shortcut hides the window only once it is active: activation focuses it a frame after it shows.
+  const focusedInRun = () =>
+    expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('[data-toolwindow="run"]'))).toBe(true);
   await page.keyboard.press("Meta+4");
   await expect(run).toBeVisible();
+  await focusedInRun();
   await page.keyboard.press("Meta+4");
   await expect(run).toBeHidden();
   await page.keyboard.press("Meta+4");
   await expect(run).toBeVisible();
+  await focusedInRun();
   await page.keyboard.press("Shift+Escape");
   await expect(run).toBeHidden();
 });
@@ -172,18 +177,18 @@ test("a tool window resize keeps its cursor over other controls until release", 
   const gap = page.locator('[data-gap="left"]');
   const box = (await gap.boundingBox())!;
   const hide = page.getByRole("region", { name: "Project" }).getByRole("button", { name: "Hide", exact: true });
-  const cursor = () => hide.evaluate((el) => getComputedStyle(el).cursor);
-
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
-  await page.mouse.move(box.x + 80, box.y + box.height / 2, { steps: 4 });
-  // The pointer is over the Project tree now; the button's own arrow cursor must not win.
-  await expect.poll(cursor).toBe("ew-resize");
-  expect(await page.evaluate(() => document.documentElement.hasAttribute("data-drag-cursor"))).toBe(true);
-
+  const x = box.x + 80;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y, { steps: 4 });
+  const hitCursor = () =>
+    page.evaluate(({ x, y }) => getComputedStyle(document.elementFromPoint(x, y)!).cursor, { x, y });
+  await expect.poll(hitCursor).toBe("col-resize");
+  await expect(page.locator("[data-drag-cursor-surface]")).toHaveCount(1);
   await page.mouse.up();
-  await expect.poll(cursor).toBe("default");
-  expect(await page.evaluate(() => document.documentElement.hasAttribute("data-drag-cursor"))).toBe(false);
+  await expect(page.locator("[data-drag-cursor-surface]")).toHaveCount(0);
+  await expect(hide).toHaveCSS("cursor", "default");
 });
 
 test("the Terminal sends typed commands to the shell and shows its output", async ({ workbench: page }) => {
@@ -228,4 +233,51 @@ test("the Terminal sends typed commands to the shell and shows its output", asyn
   await expect(rows.locator("div", { hasText: /^hello from e2e\s*$/ })).toHaveCount(1);
   const written = (await ipcCalls(page, "term_write")).map((a) => a.data).join("");
   expect(written).toBe("echo hello from e2e\r");
+});
+
+test("Hide open tool windows on shortcut closes unfocused panels in one stroke", async ({ workbench: page }) => {
+  await page.keyboard.press("Meta+,");
+  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  await expect(dialog).toBeVisible();
+  await dialog
+    .locator('[role="treeitem"][aria-level="2"]')
+    .filter({ hasText: /^Appearance$/ })
+    .click();
+  const toggle = dialog.getByRole("checkbox", { name: "Hide open tool windows on shortcut", exact: true });
+  await toggle.scrollIntoViewIfNeeded();
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  await dialog.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(dialog).toBeHidden();
+
+  const terminal = page.getByRole("region", { name: "Terminal", exact: true });
+  const project = page.getByRole("region", { name: "Project", exact: true });
+  const projectTree = page.getByRole("tree", { name: "Project" });
+
+  // Open Terminal, then move focus to Project (Project is already visible, so wait — with toggle on,
+  // clicking inside Project focuses it while keeping both open).
+  await page.keyboard.press("Alt+F12");
+  await expect(terminal).toBeVisible();
+  await expect(terminal.getByRole("textbox", { name: "Terminal input" })).toBeFocused();
+
+  await projectTree.getByRole("treeitem", { name: "README.md", exact: true }).click();
+  await expect(projectTree).toBeFocused();
+  await expect(terminal).toBeVisible();
+  await expect(project).toBeVisible();
+
+  // Single Alt+F12 closes unfocused Terminal immediately while keeping focus in Project.
+  await page.keyboard.press("Alt+F12");
+  await expect(terminal).toBeHidden();
+  await expect(projectTree).toBeFocused();
+
+  // Single Meta+4 opens Run, clicking Project moves focus away, and a single Meta+4 closes Run.
+  const run = page.getByRole("region", { name: "Run", exact: true });
+  await page.keyboard.press("Meta+4");
+  await expect(run).toBeVisible();
+  await projectTree.getByRole("treeitem", { name: "README.md", exact: true }).click();
+  await expect(projectTree).toBeFocused();
+  await page.keyboard.press("Meta+4");
+  await expect(run).toBeHidden();
+  await expect(projectTree).toBeFocused();
 });

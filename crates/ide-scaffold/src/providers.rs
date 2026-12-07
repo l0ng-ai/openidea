@@ -44,6 +44,7 @@ fn choice(id: &str, label: &str, options: Vec<ChoiceOption>, default: String, se
         default,
         visible: BTreeMap::new(),
         hint: String::new(),
+        remember: false,
     }
 }
 
@@ -55,6 +56,7 @@ fn dependencies(id: &str, label: &str, groups: Vec<DependencyGroup>) -> Field {
         default: String::new(),
         visible: BTreeMap::new(),
         hint: String::new(),
+        remember: false,
     }
 }
 

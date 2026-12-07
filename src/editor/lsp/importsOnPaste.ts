@@ -11,6 +11,7 @@ import { docOf, lspRequest } from "./lsp";
 import { comparePos, rangeToOffsets } from "./positions";
 import { closePopup, openPopup, useLspPopup, type LspPopup } from "./popupStore";
 import { actionsForDiagnostic } from "./intentions";
+import { CSHARP_USING_FIX } from "./autoImport";
 
 const WAIT_MS = 8000;
 const SETTLE_MS = 200;
@@ -47,7 +48,7 @@ export function pastedImport(actions: readonly CodeAction[]): CodeAction | null 
     (a) =>
       a.disabledReason == null &&
       (!a.kind || a.kind === "quickfix" || a.kind.startsWith("quickfix.")) &&
-      IMPORT_FIX.test(a.title) &&
+      (IMPORT_FIX.test(a.title) || CSHARP_USING_FIX.test(a.title)) &&
       !/^import (?:all|missing)\b/i.test(a.title),
   );
   return imports.length === 1 ? imports[0]! : null;
@@ -290,6 +291,7 @@ const importsOnPastePlugin = ViewPlugin.fromClass(
           p.abort.signal.addEventListener("abort", cancel, { once: true });
           let actions: CodeAction[];
           try {
+            // oxlint-disable-next-line no-await-in-loop -- cancellation and liveness are re-checked per diagnostic; a fix changes the pasted edits
             const result = await abortable(
               lspRequest(
                 () => commands.lspCodeActionQuery(id, doc.doc, d.range, ["quickfix"]),
@@ -306,6 +308,7 @@ const importsOnPastePlugin = ViewPlugin.fromClass(
           if (!fix) continue;
           fix = withCommandEdit(fix, doc.path);
           if (!fix.edit)
+            // oxlint-disable-next-line no-await-in-loop -- resolves only the chosen fix before merging, all under the same abort signal
             fix = await abortable(
               lspRequest(
                 () => commands.lspResolveCodeAction(doc.doc, fix!),

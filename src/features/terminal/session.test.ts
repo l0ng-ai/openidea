@@ -1,11 +1,22 @@
 import { useProject } from "@/platform/project";
 import { workflowSettings } from "@/platform/workflowSettings";
-import { getSession, newTab, splitTab, syncTerminalProject, unbindTerminals, useTerminals } from "./store";
+import {
+  applySettingsToAll,
+  getSession,
+  newTab,
+  splitTab,
+  syncTerminalProject,
+  unbindTerminals,
+  useTerminals,
+} from "./store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FIT_SETTLE_MS } from "./fit";
 import { findTerminalLinks, type TerminalLink } from "./links";
+import { _resetTerminalHomeForTests } from "./home";
 import { openFileLink, resolveStartCwd, TerminalSession } from "./session";
 import { usePlatform } from "@/platform/platformInfo";
+import { useRemote } from "@/platform/remote";
+import { registerRunAnythingProvider } from "@/workbench/contributions";
 
 const ipc = vi.hoisted(() => ({
   call: vi.fn(async (v: unknown) => v),
@@ -13,6 +24,7 @@ const ipc = vi.hoisted(() => ({
     fsReadDir: vi.fn(),
     fsEntryKind: vi.fn(),
     findFiles: vi.fn(),
+    runSystemEnv: vi.fn(),
     termSpawn: vi.fn(),
     termKill: vi.fn(),
     termResize: vi.fn(),
@@ -25,7 +37,13 @@ const workbench = vi.hoisted(() => ({
   notify: vi.fn(),
 }));
 
+const clipboard = vi.hoisted(() => ({ writeClipboardText: vi.fn(async (_text: string) => undefined) }));
+
 vi.mock("@/platform/ipc", () => ({ call: ipc.call, commands: ipc.commands, isTauri: () => true }));
+vi.mock("@/platform/clipboard", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  writeClipboardText: clipboard.writeClipboardText,
+}));
 vi.mock("@/workbench/contributions", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   editorService: () => ({ openFile: workbench.openFile }),
@@ -39,7 +57,6 @@ vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
     onmessage: ((chunk: string) => void) | null = null;
   },
 }));
-
 const fileLink = (text: string): Extract<TerminalLink, { kind: "file" }> => {
   const [l] = findTerminalLinks(text);
   if (!l || l.kind !== "file") throw new Error(`not a file link: ${text}`);
@@ -51,16 +68,17 @@ describe("Windows PTY metadata", () => {
   afterEach(() => usePlatform.setState(initialPlatform));
 
   it.each([
-    ["windows", 19045, { backend: "conpty", buildNumber: 19045 }],
-    ["windows", 22631, { backend: "conpty", buildNumber: 22631 }],
-    ["windows", null, { backend: "conpty", buildNumber: undefined }],
-    ["macos", null, {}],
-    ["linux", null, {}],
-  ] as const)("configures %s build %s", (os, windowsBuildNumber, expected) => {
+    ["windows", 19045, { backend: "conpty", buildNumber: 19045 }, false],
+    ["windows", 22631, { backend: "conpty", buildNumber: 22631 }, true],
+    ["windows", null, { backend: "conpty", buildNumber: undefined }, false],
+    ["macos", null, {}, false],
+    ["linux", null, {}, false],
+  ] as const)("configures %s build %s", (os, windowsBuildNumber, expected, reflowCursorLine) => {
     usePlatform.setState({ os, windowsBuildNumber });
     const session = new TerminalSession({ key: "pty-options", cwd: "/repo", onChange() {}, onFocus() {} });
     try {
       expect(session.term.options.windowsPty).toEqual(expected);
+      expect(session.term.options.reflowCursorLine).toBe(reflowCursorLine);
     } finally {
       session.dispose();
     }
@@ -69,11 +87,134 @@ describe("Windows PTY metadata", () => {
   it("updates a restored terminal when platform info arrives and unsubscribes on disposal", () => {
     usePlatform.setState({ os: "windows", windowsBuildNumber: null });
     const session = new TerminalSession({ key: "restored", cwd: "/repo", onChange() {}, onFocus() {} });
+    expect(session.term.options.reflowCursorLine).toBe(false);
     usePlatform.setState({ windowsBuildNumber: 22631 });
     expect(session.term.options.windowsPty).toEqual({ backend: "conpty", buildNumber: 22631 });
+    expect(session.term.options.reflowCursorLine).toBe(true);
     session.dispose();
     usePlatform.setState({ windowsBuildNumber: 19045 });
     expect(session.term.options.windowsPty).toEqual({ backend: "conpty", buildNumber: 22631 });
+    expect(session.term.options.reflowCursorLine).toBe(true);
+  });
+
+  it.each([
+    ["idle prompt", ""],
+    ["wrapped pending input", "Write-Output 'pending input spanning more than one terminal row"],
+  ])("preserves the %s when a ConPTY session narrows and widens", async (_, input) => {
+    usePlatform.setState({ os: "windows", windowsBuildNumber: 26200 });
+    const session = new TerminalSession({ key: "pty-reflow", cwd: "/repo", onChange() {}, onFocus() {} });
+    try {
+      const prompt = "PS C:\\workspace\\a-long-project-directory\\src> ";
+      const content = prompt + input;
+      const { term } = session;
+      const terminalText = () => {
+        const buffer = term.buffer.active;
+        return Array.from({ length: buffer.length }, (_, i) => buffer.getLine(i)?.translateToString(true)).join("");
+      };
+      term.resize(80, 8);
+      await new Promise<void>((resolve) => term.write(content, resolve));
+      term.resize(30, 8);
+      expect(terminalText()).toBe(content);
+      term.resize(80, 8);
+      expect(terminalText()).toBe(content);
+    } finally {
+      session.dispose();
+    }
+  });
+});
+
+describe("Run Highlighted Command", () => {
+  beforeEach(() => vi.clearAllMocks());
+  const write = (session: TerminalSession, data: string) =>
+    new Promise<void>((resolve) => session.term.write(data, resolve));
+  /** A started session whose shell printed `out`; returns the PTY input written since. */
+  const started = async (out: string) => {
+    let onmessage: ((chunk: string) => void) | null = null;
+    ipc.commands.termSpawn.mockImplementationOnce(
+      async (_options: unknown, channel: { onmessage: typeof onmessage }) => {
+        onmessage = (chunk) => channel.onmessage?.(chunk);
+        return { id: 5, title: "zsh" };
+      },
+    );
+    const session = new TerminalSession({ key: "smart", cwd: "/repo", onChange() {}, onFocus() {} });
+    await session.start();
+    const shell = async (chunk: string) => {
+      onmessage?.(chunk);
+      await write(session, "");
+    };
+    await shell(out);
+    const sent = () => ipc.commands.termWrite.mock.calls.map((c) => c[1] as string);
+    return { session, shell, sent };
+  };
+  const PROMPT = "\x1b]133;OpenIDEA;Env;VIRTUAL_ENV=/repo/.venv\x07$ \x1b]133;B\x07";
+
+  it("clears the shell's line, then runs the command with the terminal's folder and environment", async () => {
+    const execute = vi.fn(() => true);
+    const dispose = registerRunAnythingProvider({
+      id: "smart-test",
+      group: "Test",
+      items: () => [],
+      accepts: (line) => line === "pytest -q",
+      execute,
+    });
+    const { session, shell, sent } = await started(`${PROMPT}pytest -q`);
+    try {
+      expect(session.hasRecognisedCommand).toBe(true);
+      const running = session.runTypedCommand();
+      await new Promise((r) => setTimeout(r, 30));
+      expect(sent()).toEqual(["\x1b[9999~"]);
+      expect(execute).not.toHaveBeenCalled();
+      // The shell redraws an empty line.
+      await shell("\r$ \x1b[K");
+      expect(await running).toBe(true);
+      expect(execute).toHaveBeenCalledWith("pytest -q", { cwd: "/repo", env: { VIRTUAL_ENV: "/repo/.venv" } });
+      expect(session.hasRecognisedCommand).toBe(false);
+    } finally {
+      dispose();
+      session.dispose();
+    }
+  });
+
+  it("runs nothing when the shell keeps the line, and leaves other commands alone", async () => {
+    const execute = vi.fn(() => true);
+    const dispose = registerRunAnythingProvider({
+      id: "smart-test",
+      group: "Test",
+      items: () => [],
+      accepts: (line) => line === "pytest -q",
+      execute,
+    });
+    const { session, shell, sent } = await started(`${PROMPT}ls -la`);
+    try {
+      expect(session.hasRecognisedCommand).toBe(false);
+      expect(await session.runTypedCommand()).toBe(false);
+      expect(sent()).toEqual([]);
+      await shell("\r\x1b[K$ pytest -q");
+      expect(await session.runTypedCommand()).toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+      expect(workbench.notify).toHaveBeenCalledWith(expect.objectContaining({ level: "warning" }));
+    } finally {
+      dispose();
+      session.dispose();
+    }
+  });
+
+  it("keeps the typed command when the buffer is cleared at the prompt", async () => {
+    const dispose = registerRunAnythingProvider({
+      id: "smart-test",
+      group: "Test",
+      items: () => [],
+      accepts: () => true,
+      execute: () => true,
+    });
+    const { session } = await started(`old\r\n${PROMPT}pytest -q`);
+    try {
+      session.clear();
+      expect(session.hasRecognisedCommand).toBe(true);
+    } finally {
+      dispose();
+      session.dispose();
+    }
   });
 });
 
@@ -216,12 +357,50 @@ describe("openFileLink", () => {
     });
   });
 
+  it("opens the file a Windows path names, not a same-named one", async () => {
+    ipc.commands.fsReadDir.mockResolvedValue([]);
+    ipc.commands.findFiles.mockImplementation(async (q: string) =>
+      q === "a/main.php"
+        ? [{ path: "C:/p/a/main.php", relPath: "a/main.php" }]
+        : [{ path: "C:/p/c/main.php", relPath: "c/main.php" }],
+    );
+    await openFileLink(fileLink("PHP Warning in a\\main.php:2"), "C:\\p");
+    expect(ipc.commands.fsReadDir).toHaveBeenCalledWith("C:/p/a");
+    expect(workbench.openFile).toHaveBeenCalledWith("C:/p/a/main.php", { selection: { line: 1, col: 0 }, focus: true });
+
+    vi.clearAllMocks();
+    ipc.commands.fsReadDir.mockResolvedValue([{ name: "index.js", kind: "file" }]);
+    await openFileLink(fileLink("at run (D:\\lib\\index.js:3:7)"), "C:\\p");
+    expect(ipc.commands.fsReadDir).toHaveBeenCalledWith("D:/lib");
+    expect(workbench.openFile).toHaveBeenCalledWith("D:/lib/index.js", { selection: { line: 2, col: 6 }, focus: true });
+  });
+
   it("falls back to the bare name for a basename-only link", async () => {
     ipc.commands.fsReadDir.mockResolvedValue([]);
     ipc.commands.findFiles.mockResolvedValue([{ path: "/p/x/main.php", relPath: "x/main.php" }]);
     await openFileLink(fileLink("main.php:1"), "/p");
     expect(ipc.commands.findFiles).toHaveBeenCalledTimes(1);
     expect(workbench.openFile).toHaveBeenCalledWith("/p/x/main.php", { selection: { line: 0, col: 0 }, focus: true });
+  });
+
+  it("opens a `~/` location under the remote host's home, not a same-named project file (#6246)", async () => {
+    _resetTerminalHomeForTests();
+    useRemote.setState({ session: { host: "Ubuntu", os: "linux", root: "/home/linux/p", commands: [] } as never });
+    ipc.commands.runSystemEnv.mockResolvedValue({ HOME: "/home/linux" });
+    ipc.commands.fsReadDir.mockResolvedValue([{ name: "050_loops.py", kind: "file" }]);
+    ipc.commands.findFiles.mockResolvedValue([{ path: "/home/linux/p/old/050_loops.py", relPath: "old/050_loops.py" }]);
+    try {
+      await openFileLink(fileLink("~/projects/odin/python_how_to/050_loops.py:10:5"), "/home/linux/p");
+    } finally {
+      useRemote.setState({ session: null });
+      _resetTerminalHomeForTests();
+    }
+    expect(ipc.commands.fsReadDir).toHaveBeenCalledWith("/home/linux/projects/odin/python_how_to");
+    expect(workbench.openFile).toHaveBeenCalledWith("/home/linux/projects/odin/python_how_to/050_loops.py", {
+      selection: { line: 9, col: 4 },
+      focus: true,
+    });
+    expect(ipc.commands.findFiles).not.toHaveBeenCalled();
   });
 
   it("warns when nothing matches", async () => {
@@ -343,6 +522,58 @@ describe("terminal restart", () => {
   });
 });
 
+describe("terminal startup size", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("resizes a freshly spawned PTY to the grid reached while startup was pending", async () => {
+    let release: ((value: { id: number; title: string }) => void) | undefined;
+    ipc.commands.termSpawn.mockImplementationOnce(
+      () =>
+        new Promise<{ id: number; title: string }>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const session = new TerminalSession({ key: "s-start-size", cwd: "/repo", onChange() {}, onFocus() {} });
+    try {
+      session.term.resize(80, 24);
+      const starting = session.start();
+      await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+      expect(ipc.commands.termSpawn).toHaveBeenCalledWith(
+        expect.objectContaining({ cols: 80, rows: 24 }),
+        expect.anything(),
+      );
+      // Resize while startup is still pending.
+      session.term.resize(100, 30);
+      release!({ id: 12, title: "zsh" });
+      await starting;
+      expect(ipc.commands.termResize).toHaveBeenCalledWith(12, 100, 30);
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it("leaves the PTY alone when the grid did not change during startup", async () => {
+    let release: ((value: { id: number; title: string }) => void) | undefined;
+    ipc.commands.termSpawn.mockImplementationOnce(
+      () =>
+        new Promise<{ id: number; title: string }>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const session = new TerminalSession({ key: "s-start-same", cwd: "/repo", onChange() {}, onFocus() {} });
+    try {
+      session.term.resize(80, 24);
+      const starting = session.start();
+      await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+      release!({ id: 13, title: "zsh" });
+      await starting;
+      expect(ipc.commands.termResize).not.toHaveBeenCalled();
+    } finally {
+      session.dispose();
+    }
+  });
+});
+
 describe("terminal open", () => {
   afterEach(() => vi.useRealTimers());
 
@@ -373,6 +604,51 @@ describe("terminal open", () => {
     expect(open).toHaveBeenCalledTimes(1);
     session.dispose();
     container.remove();
+  });
+});
+
+describe("deferred terminal focus", () => {
+  function openable(key: string) {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const session = new TerminalSession({ key, cwd: "/tmp", onChange: () => undefined, onFocus: () => undefined });
+    Object.defineProperty(session.host, "offsetWidth", { configurable: true, get: () => 400 });
+    Object.defineProperty(session.host, "offsetHeight", { configurable: true, get: () => 300 });
+    const textarea = document.createElement("textarea");
+    vi.spyOn(session.term, "open").mockImplementation(() => undefined);
+    Object.defineProperty(session.term, "textarea", { configurable: true, get: () => textarea });
+    const focus = vi.spyOn(session.term, "focus").mockImplementation(() => undefined);
+    return { container, session, focus };
+  }
+
+  afterEach(() => vi.useRealTimers());
+
+  it("takes the caret once xterm opens when focus stayed put", () => {
+    vi.useFakeTimers();
+    const { container, session, focus } = openable("s-stay");
+    session.focus();
+    session.attach(container);
+    vi.advanceTimersByTime(FIT_SETTLE_MS);
+    expect(focus).toHaveBeenCalledTimes(1);
+    session.dispose();
+    container.remove();
+  });
+
+  it("leaves focus that moved elsewhere before xterm opened", () => {
+    vi.useFakeTimers();
+    const { container, session, focus } = openable("s-moved");
+    const tree = document.createElement("div");
+    tree.tabIndex = 0;
+    document.body.appendChild(tree);
+    session.focus();
+    tree.focus();
+    session.attach(container);
+    vi.advanceTimersByTime(FIT_SETTLE_MS);
+    expect(focus).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(tree);
+    session.dispose();
+    container.remove();
+    tree.remove();
   });
 });
 
@@ -450,5 +726,132 @@ describe("terminal font zoom", () => {
     syncTerminalProject(null);
     syncTerminalProject("/font-zoom");
     for (const tab of useTerminals.getState().tabs) expect(getSession(tab.session)!.term.options.fontSize).toBe(18);
+  });
+});
+
+describe("terminal settings", () => {
+  afterEach(() => {
+    unbindTerminals();
+    useProject.setState({ settings: null });
+  });
+
+  it("re-applies a line height below xterm's minimum without throwing", () => {
+    useProject.setState({ settings: { terminal: { lineHeight: 0.8 } } } as never);
+    syncTerminalProject("/line-height");
+    const session = getSession(newTab("/line-height").session)!;
+    // This runs in a settings listener: a throw there kept the window's later listeners (Appearance…) from applying.
+    expect(() => applySettingsToAll()).not.toThrow();
+    expect(session.term.options.lineHeight).toBe(1);
+  });
+});
+
+describe("terminal tab spinner state (#3831)", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  const feed = async (session: TerminalSession, ...chunks: string[]) => {
+    for (const chunk of chunks) {
+      // oxlint-disable-next-line no-await-in-loop -- chunks are written to the terminal in order
+      await new Promise<void>((resolve) => session.term.write(chunk, resolve));
+    }
+  };
+
+  it("lets a program's OSC 9;4 progress decide the spinner over the OSC 133 boundaries", async () => {
+    const session = new TerminalSession({ key: "s-progress", cwd: "/repo", onChange() {}, onFocus() {} });
+    try {
+      // An agent CLI is one command to the shell: C at launch, D only at exit.
+      await feed(session, "\x1b]133;C\x07");
+      expect(session.state).toMatchObject({ commandRunning: true, progress: null });
+      // The agent works on a turn (indeterminate progress), then sits idle at its
+      // own input prompt: the report clears while the command is still running.
+      await feed(session, "\x1b]9;4;3\x07");
+      expect(session.state).toMatchObject({ commandRunning: true, progress: "active" });
+      await feed(session, "\x1b]9;4;0\x07");
+      expect(session.state).toMatchObject({ commandRunning: true, progress: "cleared" });
+      // The next turn reports again, with a progress value attached.
+      await feed(session, "\x1b]9;4;1;75\x07");
+      expect(session.state).toMatchObject({ progress: "active" });
+      // The CLI exits: the command boundary clears the stale report too.
+      await feed(session, "\x1b]133;D;0\x07");
+      expect(session.state).toMatchObject({ commandRunning: false, progress: null });
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it("puts OSC 52 clipboard writes on the clipboard unless turned off, and never answers a read", async () => {
+    const session = new TerminalSession({ key: "s-osc52", cwd: "/repo", onChange() {}, onFocus() {} });
+    const b64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
+    try {
+      clipboard.writeClipboardText.mockClear();
+      await feed(session, `\x1b]52;c;${b64("复制 me")}\x07`);
+      expect(clipboard.writeClipboardText).toHaveBeenCalledExactlyOnceWith("复制 me");
+      await feed(session, "\x1b]52;c;?\x07");
+      expect(clipboard.writeClipboardText).toHaveBeenCalledTimes(1);
+      expect(ipc.commands.termWrite).not.toHaveBeenCalled();
+      useProject.setState({ settings: { terminal: { osc52Clipboard: false } } } as never);
+      await feed(session, `\x1b]52;c;${b64("off")}\x07`);
+      expect(clipboard.writeClipboardText).toHaveBeenCalledTimes(1);
+    } finally {
+      useProject.setState({ settings: null });
+      session.dispose();
+    }
+  });
+
+  it("starts each command without the previous program's progress report", async () => {
+    const session = new TerminalSession({ key: "s-progress-reset", cwd: "/repo", onChange() {}, onFocus() {} });
+    try {
+      await feed(session, "\x1b]133;C\x07", "\x1b]9;4;0\x07");
+      expect(session.state.progress).toBe("cleared");
+      await feed(session, "\x1b]133;D;0\x07", "\x1b]133;C\x07");
+      expect(session.state).toMatchObject({ commandRunning: true, progress: null });
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it("leaves the spinner decision to OSC 133 for programs that never report progress", async () => {
+    const session = new TerminalSession({ key: "s-progress-none", cwd: "/repo", onChange() {}, onFocus() {} });
+    try {
+      // OSC 9 payloads that are not progress reports (iTerm2 notifications, …)
+      // and a malformed report change nothing.
+      await feed(session, "\x1b]133;C\x07", "\x1b]9;notify: done\x07", "\x1b]9;4;\x07");
+      expect(session.state).toMatchObject({ commandRunning: true, progress: null });
+      await feed(session, "\x1b]133;D\x07");
+      expect(session.state).toMatchObject({ commandRunning: false, progress: null });
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it("stops the spinner of a non-shell command tab when the process exits", async () => {
+    ipc.commands.fsEntryKind.mockResolvedValue("dir");
+    ipc.commands.termSpawn.mockResolvedValue({ id: 11, title: "claude" });
+    const session = new TerminalSession({
+      key: "s-custom-exit",
+      cwd: "/repo",
+      onChange() {},
+      onFocus() {},
+      command: { program: "claude", args: [] },
+    });
+    await session.start();
+    expect(session.state).toMatchObject({ status: "running", commandRunning: true, progress: null });
+    session.exited(0);
+    expect(session.state).toMatchObject({ status: "exited", commandRunning: false, progress: null });
+    session.dispose();
+  });
+
+  it("stops the spinner of a non-shell command tab that fails to start", async () => {
+    ipc.commands.fsEntryKind.mockResolvedValue("dir");
+    ipc.commands.termSpawn.mockRejectedValue(new Error("no claude"));
+    const session = new TerminalSession({
+      key: "s-custom-error",
+      cwd: "/repo",
+      onChange() {},
+      onFocus() {},
+      command: { program: "claude", args: [] },
+    });
+    await session.start();
+    expect(session.state).toMatchObject({ status: "error", commandRunning: false, progress: null });
+    session.dispose();
   });
 });

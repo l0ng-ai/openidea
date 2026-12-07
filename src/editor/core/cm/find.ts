@@ -1,26 +1,36 @@
 /**
- * Find / Replace in file. Matching and replacement (incl. regex groups) use
- * @codemirror/search's query + commands; the bar itself is a React component
+ * Find / Replace in file. Matching uses @codemirror/search's query + commands, with
+ * Replace in Files' regex templates (./replacement.ts); the bar itself is a React component
  * (view/FindBar.tsx). Highlighting is ours because CodeMirror only highlights
  * while its own panel is open. Match positions found by the bar's counter are
  * kept in `findMarks` for the overview lane. The search context (comments /
- * string literals) and excluded matches filter matches through the query's
- * `test`, so CodeMirror's own commands honour them too.
+ * string literals), excluded matches and "Search In Changes" (a diff's changed
+ * ranges) filter matches through the query's `test`, so CodeMirror's own commands
+ * honour them too.
  */
 import {
   EditorSelection,
+  Facet,
   Prec,
   StateEffect,
   StateField,
   type ChangeDesc,
   type EditorState,
   type Extension,
+  type SelectionRange,
 } from "@codemirror/state";
-import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import {
+  Decoration,
+  EditorView,
+  showTooltip,
+  ViewPlugin,
+  type DecorationSet,
+  type Tooltip,
+  type ViewUpdate,
+} from "@codemirror/view";
 import {
   SearchQuery,
   findNext as cmFindNext,
-  findPrevious as cmFindPrevious,
   getSearchQuery,
   replaceAll as cmReplaceAll,
   replaceNext as cmReplaceNext,
@@ -28,12 +38,16 @@ import {
   setSearchQuery,
 } from "@codemirror/search";
 import { scrollbarMarks, type ScrollbarMark } from "@/editor/api";
+import { tx } from "@/platform/i18n";
 import type { LineMatch } from "@/platform/ipc";
 import { contextAccepts, preserveCase, type SearchContext } from "@/platform/search";
 import { literalKindAt, literalsExtension } from "./literals";
+import { expandReplacement, literalReplacement, parseReplacement, type Replacement } from "./replacement";
+import styles from "./FindPreview.module.css";
 
 export const setFindOpen = StateEffect.define<boolean>();
 export const setFindMarks = StateEffect.define<number[]>();
+export const setReplacePreview = StateEffect.define<boolean | null>();
 
 /** "In Selection": the range Find / Replace is limited to (IDEA's selection scope). */
 export interface FindScope {
@@ -93,16 +107,33 @@ export function isExcluded(state: EditorState, from: number, to: number): boolea
   return (state.field(findExcluded, false) ?? []).some((x) => x.from === from && x.to === to);
 }
 
-type MatchTest = (match: string, state: EditorState, from: number, to: number) => boolean;
-const tests = new Map<SearchContext, MatchTest>();
+/**
+ * The changed ranges of a diff pane, for "Search In Changes"; editors outside a diff have none.
+ * Called per match, so providers read state the diff already keeps.
+ */
+export const findChangedRanges = Facet.define<
+  (state: EditorState) => readonly FindScope[],
+  ((state: EditorState) => readonly FindScope[]) | null
+>({ combine: (values) => values[0] ?? null });
 
-/** One stable test per context, so equal options give equal queries (`SearchQuery.eq`). */
-function testFor(context: SearchContext): MatchTest {
-  let test = tests.get(context);
+function inChangedRange(state: EditorState, from: number, to: number): boolean {
+  const ranges = state.facet(findChangedRanges)?.(state) ?? [];
+  return ranges.some((r) => r.from <= from && to <= r.to);
+}
+
+type MatchTest = (match: string, state: EditorState, from: number, to: number) => boolean;
+const tests = new Map<string, MatchTest>();
+
+/** One stable test per filter, so equal options give equal queries (`SearchQuery.eq`). */
+function testFor(context: SearchContext, inChanges: boolean): MatchTest {
+  const key = `${context}:${inChanges}`;
+  let test = tests.get(key);
   if (!test) {
     test = (_match, state, from, to) =>
-      !isExcluded(state, from, to) && (context === "any" || contextAccepts(context, literalKindAt(state, from)));
-    tests.set(context, test);
+      !isExcluded(state, from, to) &&
+      (!inChanges || inChangedRange(state, from, to)) &&
+      (context === "any" || contextAccepts(context, literalKindAt(state, from)));
+    tests.set(key, test);
   }
   return test;
 }
@@ -154,9 +185,8 @@ function buildHighlights(view: EditorView): DecorationSet {
     const a = Math.max(scope.from, from - 500);
     const b = Math.min(scope.to, to + 500);
     if (a >= b) continue;
-    const cursor = query.getCursor(state, a, b);
-    for (let r = cursor.next(); !r.done && n < MAX_VISIBLE; r = cursor.next(), n++) {
-      const m = r.value;
+    for (const m of scopedMatches(state, query, { from: a, to: b }, Math.min(state.doc.length, to + 500))) {
+      if (n++ >= MAX_VISIBLE) break;
       if (m.to === m.from) continue;
       ranges.push((m.from === main.from && m.to === main.to ? currentDeco : matchDeco).range(m.from, m.to));
     }
@@ -198,6 +228,7 @@ export function findExtension(): Extension {
     findScope,
     findExcluded,
     findMarks,
+    replacePreview,
     literalsExtension,
     Prec.highest(findHighlighter),
   ];
@@ -215,20 +246,66 @@ export interface FindOptions {
   preserveCase?: boolean;
 }
 
-export function makeQuery(o: FindOptions) {
-  return new SearchQuery({
-    search: o.search,
-    // Plain-text search and replace are literal (`\n` is not a newline), as in IDEA.
+/** A bar's query: its options, plus filters that belong to what it searches rather than the last search. */
+export interface FindQueryOptions extends FindOptions {
+  /** Only matches inside a diff's changed ranges (`findChangedRanges`). */
+  inChanges?: boolean;
+}
+
+/** The characters a regular expression treats as syntax (`-` only inside a class, which never opens here). */
+const REGEX_SYNTAX = /[\\^$.*+?()[\]{}|/]/g;
+
+/** What CodeMirror's replace commands ask for each replacement text. */
+interface Replacer {
+  getReplacement(m: Match): string;
+}
+
+const createReplacer = (SearchQuery.prototype as unknown as { create(this: SearchQuery): Replacer }).create;
+
+/** A query whose replacement is read as Replace in Files reads it, not by CodeMirror. */
+class FindQuery extends SearchQuery {
+  private parsed: Replacement | undefined;
+
+  get replacement(): Replacement {
+    return (this.parsed ??= this.valid ? parseReplacement(this.replace, this.search) : { parts: [] });
+  }
+
+  create(): Replacer {
+    const replacer = createReplacer.call(this);
+    replacer.getReplacement = (m) => this.replacementFor(m);
+    return replacer;
+  }
+
+  replacementFor(m: Match): string {
+    const { replacement } = this;
+    if (replacement.error !== undefined) throw new Error(replacement.error);
+    return expandReplacement(replacement.parts, m.match!);
+  }
+}
+
+export function makeQuery(o: FindQueryOptions) {
+  // CodeMirror compares a plain-text query one character at a time; the same text as an escaped
+  // regular expression runs on the engine's matcher, over 20× faster in a large file, so every
+  // keystroke in the bar stays responsive. Its replacement is escaped to stay literal too.
+  return new FindQuery({
+    search: o.regexp ? o.search : o.search.replace(REGEX_SYNTAX, "\\$&"),
+    // Plain-text search is literal (`\n` is not a newline), as in IDEA.
     literal: !o.regexp,
     caseSensitive: o.caseSensitive,
     wholeWord: o.wholeWord,
-    regexp: o.regexp,
-    replace: o.replace,
-    test: testFor(o.context ?? "any"),
+    regexp: true,
+    replace: o.regexp ? o.replace : literalReplacement(o.replace),
+    test: testFor(o.context ?? "any", !!o.inChanges),
   });
 }
 
-export function setQuery(view: EditorView, o: FindOptions) {
+/** Why Replace can't use the replacement of `o`, or null. */
+export function replacementError(o: FindOptions): string | null {
+  if (!o.regexp || !o.search || !regexValid(o.search)) return null;
+  return parseReplacement(o.replace, o.search).error ?? null;
+}
+
+export function setQuery(view: EditorView, o: FindQueryOptions) {
   const q = makeQuery(o);
   if (q.eq(getSearchQuery(view.state))) return;
   view.dispatch({ effects: setSearchQuery.of(q) });
@@ -245,6 +322,26 @@ export function regexValid(source: string): boolean {
 
 export const MAX_COUNT = 9_999;
 
+/**
+ * The query's matches that end in `scope`, as IntelliJ's `SearchResults.findInRange` finds them: the
+ * cursor reads the text past the scope, so `$`, `\b`, whole words and lookaheads at its end see what
+ * really follows. A query that never matches after the scope reads to `readTo`, the end of the file by
+ * default.
+ */
+function* scopedMatches(
+  state: EditorState,
+  query: SearchQuery,
+  scope: FindScope,
+  readTo = state.doc.length,
+): Generator<Match> {
+  const cursor = query.getCursor(state, scope.from, Math.max(scope.to, readTo));
+  for (let r = cursor.next(); !r.done; r = cursor.next()) {
+    // Matches don't overlap, so none after this one ends in the scope either.
+    if (r.value.to > scope.to) return;
+    yield r.value as Match;
+  }
+}
+
 /** Counts matches (capped) and the 1-based index of the selected one. */
 export function countMatches(
   state: EditorState,
@@ -257,10 +354,8 @@ export function countMatches(
   const starts: number[] = [];
   let current = 0;
   const scope = scopeOf(state);
-  const cursor = query.getCursor(state, scope.from, scope.to);
   let capped = false;
-  for (let r = cursor.next(); !r.done; r = cursor.next()) {
-    const m = r.value;
+  for (const m of scopedMatches(state, query, scope)) {
     starts.push(m.from);
     if (m.from === main.from && m.to === main.to) current = starts.length;
     if (starts.length >= MAX_COUNT || (starts.length % 256 === 0 && performance.now() - t0 > budgetMs)) {
@@ -284,17 +379,11 @@ function matchesIn(state: EditorState, limit = Infinity): Match[] {
   if (!query.valid) return [];
   const scope = scopeOf(state);
   const out: Match[] = [];
-  const cursor = query.getCursor(state, scope.from, scope.to);
-  for (let r = cursor.next(); !r.done && out.length < limit; r = cursor.next())
-    if (r.value.to > r.value.from) out.push(r.value as Match);
+  for (const m of scopedMatches(state, query, scope)) {
+    if (out.length >= limit) break;
+    out.push(m);
+  }
   return out;
-}
-
-/** The replacement text for a match (regex groups, `\n` in regex mode), as CodeMirror computes it. */
-export function replacementFor(query: SearchQuery, m: Match): string {
-  const impl = (query as unknown as { create?: () => { getReplacement(m: Match): string } }).create?.();
-  if (impl) return impl.getReplacement(m);
-  return query.replace;
 }
 
 function selectMatch(view: EditorView, m: Match) {
@@ -311,52 +400,158 @@ function step(view: EditorView, forward: boolean): boolean {
   const { from, to } = view.state.selection.main;
   const m = forward
     ? (ms.find((x) => x.from >= to && !(x.from === from && x.to === to)) ?? ms[0]!)
-    : ([...ms].reverse().find((x) => x.to <= from) ?? ms[ms.length - 1]!);
+    : ([...ms].reverse().find((x) => x.to <= from && !(x.from === from && x.to === to)) ?? ms[ms.length - 1]!);
   selectMatch(view, m);
   return true;
 }
 
-export function findNext(view: EditorView): boolean {
-  return view.state.field(findScope, false) ? step(view, true) : cmFindNext(view);
+/**
+ * CodeMirror's search commands open its own search panel when the query is empty or invalid;
+ * ours run from the find bar, so without a usable query they do nothing.
+ */
+const usableQuery = (view: EditorView) => getSearchQuery(view.state).valid;
+
+/** The query Replace can use: not with a replacement that names a group the pattern lacks. */
+function replaceQuery(state: EditorState): FindQuery | null {
+  const query = getSearchQuery(state);
+  return query instanceof FindQuery && query.valid && query.replacement.error === undefined ? query : null;
 }
 
+export function findNext(view: EditorView): boolean {
+  if (view.state.field(findScope, false)) return step(view, true);
+  return usableQuery(view) && cmFindNext(view);
+}
+
+/** The last match in `from`–`to` other than `skip`. */
+function lastMatch(state: EditorState, from: number, to: number, skip?: SelectionRange): Match | null {
+  const cursor = getSearchQuery(state).getCursor(state, from, to);
+  let last: Match | null = null;
+  for (let r = cursor.next(); !r.done; r = cursor.next())
+    if (!skip || r.value.from !== skip.from || r.value.to !== skip.to) last = r.value as Match;
+  return last;
+}
+
+/**
+ * The match before the selection, wrapping to the end. CodeMirror finds it by scanning ever larger
+ * chunks backwards, quadratic in the distance to the match; one forward pass is linear.
+ */
 export function findPrevious(view: EditorView): boolean {
-  return view.state.field(findScope, false) ? step(view, false) : cmFindPrevious(view);
+  const { state } = view;
+  if (state.field(findScope, false)) return step(view, false);
+  if (!getSearchQuery(state).valid) return false;
+  const main = state.selection.main;
+  const m = lastMatch(state, 0, main.from) ?? lastMatch(state, main.from, state.doc.length, main);
+  if (!m) return false;
+  selectMatch(view, m);
+  return true;
 }
 
 /** The text replacing `m`, keeping its case when `preserve` is set. */
-function insertFor(state: EditorState, query: SearchQuery, m: Match, preserve: boolean): string {
-  const insert = replacementFor(query, m);
+function insertFor(state: EditorState, query: FindQuery, m: Match, preserve: boolean): string {
+  const insert = query.replacementFor(m);
   return preserve ? preserveCase(state.sliceDoc(m.from, m.to), insert) : insert;
 }
+
+function previewAtSelection(state: EditorState, preserve: boolean): Tooltip | null {
+  const query = replaceQuery(state);
+  const { from, to } = state.selection.main;
+  const scope = state.field(findScope, false);
+  if (!query || state.readOnly || from === to) return null;
+  if (scope && (from < scope.from || to > scope.to)) return null;
+
+  // Replace Next starts at the selection in the unscoped CodeMirror path. The
+  // scoped and preserve-case paths use the non-overlapping matches in the scope.
+  const start = scope?.from ?? (preserve ? 0 : from);
+  const deadline = performance.now() + 8;
+  let scanned = 0;
+  for (const match of scopedMatches(state, query, { from: start, to: scope?.to ?? state.doc.length })) {
+    if (match.from > from) return null;
+    if (match.from === from && match.to === to) {
+      const text = insertFor(state, query, match, preserve);
+      return text !== query.replace ? replacementTooltip(from, text) : null;
+    }
+    if (++scanned % 128 === 0 && performance.now() > deadline) return null;
+  }
+  return null;
+}
+
+function replacementTooltip(pos: number, text: string): Tooltip {
+  return {
+    pos,
+    arrow: true,
+    create(view) {
+      const dom = document.createElement("div");
+      dom.className = styles.preview!;
+      dom.setAttribute("role", "tooltip");
+      dom.setAttribute("aria-label", tx("Replacement preview"));
+      const code = document.createElement("code");
+      code.className = styles.code!;
+      const clipped = Array.from(text.slice(0, 1000)).slice(0, 500).join("");
+      code.textContent = !text ? tx("Empty replacement") : clipped.length < text.length ? `${clipped}…` : clipped;
+      dom.append(code);
+      const fit = () => dom.style.setProperty("--find-preview-width", `${view.dom.clientWidth}px`);
+      fit();
+      const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(fit);
+      observer?.observe(view.dom);
+      return { dom, destroy: () => observer?.disconnect() };
+    },
+  };
+}
+
+const replacePreview = StateField.define<{ preserve: boolean | null; tooltip: Tooltip | null }>({
+  create: () => ({ preserve: null, tooltip: null }),
+  update(value, tr) {
+    let preserve = value.preserve;
+    let refresh = tr.docChanged || !!tr.selection || tr.reconfigured;
+    for (const effect of tr.effects) {
+      if (effect.is(setReplacePreview)) {
+        preserve = effect.value;
+        refresh = true;
+      } else if (effect.is(setFindOpen) && !effect.value) {
+        preserve = null;
+        refresh = true;
+      } else if (effect.is(setSearchQuery) || effect.is(setFindScope) || effect.is(toggleFindExcluded)) {
+        refresh = true;
+      }
+    }
+    if (!refresh || (preserve === null && value.preserve === null)) return value;
+    return { preserve, tooltip: preserve === null ? null : previewAtSelection(tr.state, preserve) };
+  },
+  provide: (field) => showTooltip.from(field, (value) => value.tooltip),
+});
 
 /** Replaces the selected match (if it is one) and selects the next match. */
 export function replaceNext(view: EditorView, preserve = false): boolean {
   const { state } = view;
+  const query = replaceQuery(state);
+  if (!query) return false;
   if (!state.field(findScope, false) && !preserve) return cmReplaceNext(view);
   if (state.readOnly) return false;
-  const query = getSearchQuery(state);
   const ms = matchesIn(state);
   const { from, to } = state.selection.main;
   const cur = ms.find((m) => m.from === from && m.to === to);
   if (!cur) return step(view, true);
   const insert = insertFor(state, query, cur, preserve);
+  const end = cur.from + insert.length;
   view.dispatch({
     changes: { from: cur.from, to: cur.to, insert },
-    selection: EditorSelection.cursor(cur.from + insert.length),
+    selection: EditorSelection.cursor(end),
     userEvent: "input.replace",
   });
   const after = matchesIn(view.state);
-  const next = after.find((m) => m.from >= cur.from + insert.length) ?? after[0];
+  // An empty match at either edge of the replacement (`$` after an inserted `;`) is where it was.
+  const edge = (m: Match) => m.from === m.to && (m.from === cur.from || m.from === end);
+  const next = after.find((m) => m.from >= end && !edge(m)) ?? after.find((m) => !edge(m));
   if (next) selectMatch(view, next);
   return true;
 }
 
 export function replaceAll(view: EditorView, preserve = false): boolean {
   const { state } = view;
+  const query = replaceQuery(state);
+  if (!query) return false;
   if (!state.field(findScope, false) && !preserve) return cmReplaceAll(view);
   if (state.readOnly) return false;
-  const query = getSearchQuery(state);
   const changes = matchesIn(state).map((m) => ({
     from: m.from,
     to: m.to,
@@ -383,9 +578,11 @@ export function findResultLines(state: EditorState, options: FindOptions, scope 
   const query = makeQuery(options);
   const lines = new Map<number, LineMatch>();
   if (!query.valid) return [];
-  const cursor = query.getCursor(state, Math.min(scope.from, state.doc.length), Math.min(scope.to, state.doc.length));
-  for (let r = cursor.next(); !r.done; r = cursor.next()) {
-    const { from, to } = r.value;
+  const len = state.doc.length;
+  for (const { from, to } of scopedMatches(state, query, {
+    from: Math.min(scope.from, len),
+    to: Math.min(scope.to, len),
+  })) {
     const first = state.doc.lineAt(from);
     const last = state.doc.lineAt(Math.max(from, to - 1));
     for (let number = first.number; number <= last.number; number++) {

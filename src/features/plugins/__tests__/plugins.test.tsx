@@ -12,15 +12,19 @@ import { ContextMenuHost, hideContextMenu } from "@/ui";
 import { InputDialogsHost } from "@/workbench/inputDialogs";
 import { MessagesHost } from "@/workbench/messages";
 import {
+  searchCategories,
   onEndpointsChanged,
   provideNotificationService,
+  registerSettingsPage,
   searchEndpoints,
+  useContributions,
   type NotificationService,
 } from "@/workbench/contributions";
 import { applyThemeAttributes, previewTheme, useThemeOverride } from "@/workbench/theme";
 import { createMemoryPluginsBackend, sampleCatalog, setPluginsBackend, type PluginsBackend } from "../backend";
 import {
   applyPluginTheme,
+  expireInstalledUpdates,
   followThemeSetting,
   PLUGIN_THEME_STYLE_ID,
   handlePluginEvent,
@@ -28,17 +32,21 @@ import {
   pluginActionId,
   startPluginBridge,
   syncProjection,
+  trackPluginTheme,
 } from "../bridge";
 import { iconResolver, selectedIconTheme, useIconThemes } from "../iconThemes";
 import { markerIcon, placeMarkers } from "../lineMarkerGutter";
+import { IconThemesDetails } from "../corePoints";
 import { SecretsDetails } from "../secrets";
-import { handleRuntimeEvent, startRuntimeUi, usePluginStatusItems } from "../runtimeUi";
+import { handleRuntimeEvent, startRuntimeUi, statusMenuItems, usePluginStatusItems } from "../runtimeUi";
 import { evaluateWhen, getContext } from "@/platform/context";
+import { SettingsPageFocusContext } from "@/workbench/contributions";
 import { useTasks } from "@/workbench/tasks";
 import { defineBuiltinUiPoints } from "../points";
 import { clearUiContributions, defineUiPoint, syncUiContributions } from "../projection";
 import { catalogState, filterCatalog, filterPlugins, NO_REPOSITORY, PluginsPage } from "../PluginsPage";
-import { ConsentDialogHost, provideConsentDialog } from "../consent";
+import { ConsentDialogHost, capabilityDescription, provideConsentDialog } from "../consent";
+import { useI18n } from "@/platform/i18n";
 import {
   adoptIconTheme,
   compareVersions,
@@ -50,6 +58,7 @@ import {
   setAllInstalledEnabled,
   setConsentPrompt,
   setPluginEnabled,
+  syncPluginsAcrossWindows,
   usePlugins,
   type ConsentRequest,
 } from "../store";
@@ -68,6 +77,7 @@ function plugin(partial: Partial<PluginInfo> & Pick<PluginInfo, "id">): PluginIn
     homepage: null,
     changeNotes: null,
     icon: null,
+    javaAgent: null,
     source: "installed",
     path: `/plugins/${partial.id}`,
     enabled: true,
@@ -76,6 +86,7 @@ function plugin(partial: Partial<PluginInfo> & Pick<PluginInfo, "id">): PluginIn
     hasCode: true,
     capabilities: [],
     netHosts: [],
+    netSettings: [],
     contributions: [],
     activation: [],
     warnings: [],
@@ -149,6 +160,50 @@ describe("plugin actions", () => {
     stop();
   });
 
+  it("projects namespaced search categories, forwards query inputs and withdraws them", async () => {
+    backend.search = vi.fn(async () => ({ items: [], hasMore: false }));
+    const contribution = (pluginId: string, title: string) => ({
+      pluginId,
+      point: "searchCategories",
+      key: "routes",
+      decl: { id: "routes", title },
+    });
+    const plugins = [plugin({ id: "a" }), plugin({ id: "b" })];
+    syncUiContributions([contribution("a", "Routes"), contribution("b", "Routes")], plugins);
+    expect(searchCategories().map((c) => c.id)).toEqual(["plugin:a:routes", "plugin:b:routes"]);
+    await searchCategories()[0]!.search(17, "/files /users:42", 50);
+    expect(backend.search).toHaveBeenCalledWith("a", "routes", "/files /users:42", 50, 17);
+    syncUiContributions([contribution("b", "Requests")], plugins);
+    expect(searchCategories().map((c) => c.title)).toEqual(["Requests"]);
+    syncUiContributions([], []);
+    expect(searchCategories()).toEqual([]);
+  });
+
+  it("runs search targets in their owning plugin even when global action IDs collide", async () => {
+    const items = [
+      { pluginId: "a", point: "searchCategories", key: "routes", decl: { id: "routes", title: "Routes" } },
+      {
+        pluginId: "a",
+        point: "commands",
+        key: "b.open",
+        decl: { id: "b.open", title: "Own command", when: "editorFocus" },
+      },
+      { pluginId: "a.b", point: "commands", key: "open", decl: { id: "open", title: "Other command" } },
+    ];
+    const plugins = [plugin({ id: "a" }), plugin({ id: "a.b" })];
+    usePlugins.setState({ plugins, ui: items });
+    syncUiContributions(items, plugins);
+    backend.runCommand = vi.fn(async () => null);
+    const action = searchCategories()[0]!.command("b.open")!;
+    expect(action.when).toBe("editorFocus");
+    await action.run({ ctx: {}, arg: "/users:42" });
+    expect(backend.runCommand).toHaveBeenLastCalledWith("a", "b.open", "/users:42", null, []);
+    expect(searchCategories()[0]!.command("open")).toBeUndefined();
+    syncUiContributions([], []);
+    await action.run({ ctx: {}, arg: "stale" });
+    expect(backend.runCommand).toHaveBeenCalledTimes(1);
+  });
+
   it("projects command contributions to plugin.<plugin>.<command> actions", () => {
     const cmd = (pluginId: string, id: string, extra: Record<string, unknown> = {}) => ({
       pluginId,
@@ -157,10 +212,17 @@ describe("plugin actions", () => {
       decl: { id, title: `T ${id}`, ...extra },
     });
     syncUiContributions(
-      [cmd("a", "go"), cmd("a", "when", { when: "editorFocus", category: "Cat" }), cmd("gone", "x")],
+      [
+        cmd("a", "go"),
+        cmd("a", "when", { when: "editorFocus", category: "Cat" }),
+        cmd("a", "plumbing", { hidden: true }),
+        cmd("gone", "x"),
+      ],
       [plugin({ id: "a", name: "Alpha" })],
     );
     expect(getAction("plugin.a.go")).toMatchObject({ title: "T go", category: "Alpha", indicatesRunning: true });
+    expect(getAction("plugin.a.go")?.hidden).toBe(false);
+    expect(getAction("plugin.a.plumbing")?.hidden).toBe(true);
     expect(getAction("plugin.a.when")).toMatchObject({ when: "editorFocus", category: "Cat" });
     expect(getAction("plugin.gone.x")).toBeUndefined();
     expect(pluginActionId("p", "c.d")).toBe("plugin.p.c.d");
@@ -267,6 +329,41 @@ describe("plugin actions", () => {
       useProject.setState({ project: null });
     }
   });
+
+  it("reports UI-side diagnostic changes (Typo saved to dictionary) to problems-changed plugins", async () => {
+    const posted: unknown[] = [];
+    setPluginsBackend({
+      ...createMemoryPluginsBackend(),
+      eventKinds: async () => ["problems-changed"],
+      postEvents: async (events) => void posted.push(...events),
+    });
+    const project = { root: "/p", trusted: true } as never;
+    act(() => useProject.setState({ project }));
+    const stop = startRuntimeUi();
+    try {
+      await new Promise((r) => setTimeout(r, 20));
+      // The file first has a Typo; saving the word to the dictionary re-checks
+      // it and clears the diagnostic through setFileDiagnostics ->
+      // publishLocalDiagnostics, not a backend `diagnostics` event. Plugins
+      // drawing problems must be woken by that clear too.
+      const { setFileDiagnostics } = await import("@/editor/lsp/diagnostics");
+      const typo = {
+        range: { start: { line: 0, col: 0 }, end: { line: 0, col: 6 } },
+        severity: "info" as const,
+        message: "Typo: In word 'mesage'",
+        source: "Spelling",
+        code: null,
+      };
+      act(() => setFileDiagnostics("/p/a.txt", "spelling", [typo]));
+      await waitFor(() => expect(posted).toContainEqual({ kind: "problemsChanged" }));
+      posted.length = 0;
+      act(() => setFileDiagnostics("/p/a.txt", "spelling", []));
+      await waitFor(() => expect(posted).toContainEqual({ kind: "problemsChanged" }));
+    } finally {
+      stop();
+      act(() => useProject.setState({ project: null }));
+    }
+  });
 });
 
 describe("store", () => {
@@ -302,6 +399,26 @@ describe("store", () => {
     expect(usePlugins.getState().activeTheme).toBeNull();
   });
 
+  it("keeps a theme applied by an event over an older plugin list that predates it", async () => {
+    await refreshPlugins();
+    const applied = await backend.setTheme("theme-harbor-night", "harbor-night");
+    await backend.setTheme(null, null);
+    // The list is read before the theme lands and answers after its event.
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const stale = await backend.list();
+    setPluginsBackend({ ...backend, list: () => gate.then(() => stale) });
+    const refresh = refreshPlugins();
+    handlePluginEvent({ type: "themeChanged", theme: applied });
+    release();
+    await refresh;
+    expect(usePlugins.getState().activeTheme?.theme.id).toBe("harbor-night");
+    // A list requested after the event is taken as it is.
+    setPluginsBackend(backend);
+    await refreshPlugins();
+    expect(usePlugins.getState().activeTheme).toBeNull();
+  });
+
   it("applies the plugin theme the Appearance setting selects, and clears it for a built-in one", async () => {
     const stop = [syncProjection(), followThemeSetting()];
     try {
@@ -316,6 +433,47 @@ describe("store", () => {
     } finally {
       stop.forEach((s) => s());
       useThemeOverride.setState({ theme: null });
+      useProject.setState({ settings: null as never });
+    }
+  });
+
+  it("restyles the selected plugin theme in place when its plugin reloads with new tokens", async () => {
+    const stop = [syncProjection(), followThemeSetting(), trackPluginTheme()];
+    const root = document.documentElement;
+    const observer = new MutationObserver(() => {});
+    try {
+      useProject.setState({ settings: { appearance: { theme: "plugin:theme-harbor-night/harbor-night" } } as never });
+      await refreshPlugins();
+      await waitFor(() => expect(usePlugins.getState().activeTheme?.theme.id).toBe("harbor-night"));
+      expect(document.getElementById(PLUGIN_THEME_STYLE_ID)?.textContent).toContain("--bg-frame: #1f252e");
+
+      // A reload swaps the contribution: the host announces the new theme and the list follows.
+      const snapshot = await backend.list();
+      const edit = <T extends { tokens?: Record<string, string> }>(t: T): T => ({
+        ...t,
+        tokens: { ...t.tokens, "--bg-frame": "#123456" },
+      });
+      const reloaded = {
+        ...snapshot,
+        ui: snapshot.ui.map((c) => (c.point === "themes" ? { ...c, decl: edit(c.decl as never) } : c)),
+        activeTheme: { ...snapshot.activeTheme!, theme: edit(snapshot.activeTheme!.theme) },
+      };
+      const setTheme = vi.spyOn(backend, "setTheme");
+      setPluginsBackend({ ...backend, list: async () => reloaded });
+      observer.observe(root, { attributes: true, attributeOldValue: true, attributeFilter: ["data-plugin-theme"] });
+      handlePluginEvent({ type: "themeChanged", theme: reloaded.activeTheme });
+      expect(document.getElementById(PLUGIN_THEME_STYLE_ID)?.textContent).toContain("--bg-frame: #123456");
+      await refreshPlugins();
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(document.getElementById(PLUGIN_THEME_STYLE_ID)?.textContent).toContain("--bg-frame: #123456");
+      expect(setTheme).not.toHaveBeenCalled();
+      // The theme attribute was never dropped on the way (no flash to the built-in theme).
+      expect(observer.takeRecords().every((r) => r.oldValue === "theme-harbor-night/harbor-night")).toBe(true);
+      expect(usePlugins.getState().activeTheme?.theme.tokens["--bg-frame"]).toBe("#123456");
+    } finally {
+      observer.disconnect();
+      stop.forEach((s) => s());
       useProject.setState({ settings: null as never });
     }
   });
@@ -484,6 +642,7 @@ describe("bridge events", () => {
           path: "/p/a.txt",
           language: "plaintext",
           selections: [{ start: { line: 1, col: 0 }, end: { line: 1, col: 4 } }],
+          visibleLines: [0, 1],
         },
         [],
       ],
@@ -526,6 +685,26 @@ describe("bridge events", () => {
     expect(useTasks.getState().tasks.find((t) => t.id === "plugin:7")?.done).toBe(true);
   });
 
+  it("turns a status item's menu into menu items that run the plugin's commands", async () => {
+    const runCommand = vi.fn().mockResolvedValue(null);
+    setPluginsBackend({ ...backend, runCommand });
+    const items = statusMenuItems(
+      "ddev",
+      [
+        { kind: "header", label: "App" },
+        { kind: "action", label: "Open website", description: "https://app.test", command: "open", argument: "web" },
+        { kind: "separator" },
+      ],
+      (text) => `t:${text}`,
+    );
+    expect(items[0]).toEqual({ kind: "header", label: "t:App" });
+    expect(items[1]).toMatchObject({ label: "t:Open website", shortcut: "https://app.test", verbatim: true });
+    expect(items[2]).toEqual({ kind: "separator" });
+    (items[1] as { run: () => void }).run();
+    await vi.waitFor(() => expect(runCommand).toHaveBeenCalled());
+    expect(runCommand.mock.calls[0]!.slice(0, 3)).toEqual(["ddev", "open", "web"]);
+  });
+
   it("keeps a window status override above global updates and falls back on removal", () => {
     const global = { text: "global", tooltip: null, command: null };
     const local = { text: "window", tooltip: null, command: null };
@@ -541,6 +720,78 @@ describe("bridge events", () => {
     handleRuntimeEvent({ type: "windowStatusItemChanged", pluginId: "scope", id: "state", item: null });
     expect(usePluginStatusItems.getState().items.get("scope/state")?.item.text).toBe("updated");
     handleRuntimeEvent({ type: "statusItemChanged", pluginId: "scope", id: "state", item: null });
+  });
+
+  it("renders icon-only declared status items and keeps the icon across runtime updates", async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>';
+    setPluginsBackend({
+      ...backend,
+      assets: vi.fn(async (_id: string, prefix: string): Promise<[string, string][]> =>
+        prefix === "statusBarIcon/tool/" ? [[`${prefix}light`, svg]] : [],
+      ),
+    });
+    usePlugins.setState({
+      plugins: [plugin({ id: "acme", name: "Acme" })],
+      ui: [
+        {
+          pluginId: "acme",
+          point: "statusBar",
+          key: "tool",
+          decl: {
+            id: "tool",
+            text: "",
+            icon: "icons/tool.svg",
+            tooltip: "Acme Tool",
+            command: "open",
+            align: "right",
+            priority: 90,
+          },
+        },
+      ],
+    });
+    const stopProjection = syncProjection();
+    const stopRuntime = startRuntimeUi();
+    try {
+      const entry = useContributions.getState().statusItems.get("plugin.acme/tool");
+      expect(entry).toBeDefined();
+      const StatusComponent = entry!.component;
+      render(<StatusComponent />);
+      const button = screen.getByRole("button", { name: "Acme Tool" });
+      await waitFor(() => expect(button.querySelector("svg circle")).not.toBeNull());
+      expect(button.textContent).toBe("");
+
+      act(() => {
+        handleRuntimeEvent({
+          type: "statusItemChanged",
+          pluginId: "acme",
+          id: "tool",
+          item: {
+            text: "",
+            tooltip: "Acme Running",
+            command: "open",
+            menu: [{ kind: "action", label: "Open Panel", description: null, command: "open", argument: null }],
+          },
+        });
+      });
+      expect(screen.getByRole("button", { name: "Acme Running" }).textContent).toBe("");
+      expect(button.querySelector("svg circle")).not.toBeNull();
+
+      act(() => {
+        handleRuntimeEvent({
+          type: "statusItemChanged",
+          pluginId: "acme",
+          id: "tool",
+          item: { text: "04:59", tooltip: "Acme Timer", command: "open" },
+        });
+      });
+      const withText = screen.getByRole("button", { name: "Acme Timer" });
+      expect(withText.textContent).toBe("04:59");
+      expect(withText.querySelector("svg circle")).not.toBeNull();
+    } finally {
+      handleRuntimeEvent({ type: "statusItemChanged", pluginId: "acme", id: "tool", item: null });
+      stopRuntime();
+      stopProjection();
+    }
   });
 
   it("executes host command requests through actions and returns plugin command results", async () => {
@@ -850,10 +1101,70 @@ describe("PluginsPage", () => {
     await user.click(screen.getByRole("button", { name: "Apply theme Harbor Night" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Use Default Theme" })).toBeInTheDocument());
 
-    await user.type(screen.getByLabelText("Filter plugins"), "toy");
+    screen.getByLabelText("Filter plugins").focus();
+    await user.keyboard("toy");
     await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(1));
     expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent("Toy Language");
     expect(screen.getByText("Toy (.toy)")).toBeInTheDocument();
+  });
+
+  it("switches between the marketplace and installed plugins; each group folds", async () => {
+    const user = userEvent.setup();
+    render(<PluginsPage />);
+    expect(await screen.findByRole("list", { name: "Available plugins" })).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Installed plugins" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: /Installed/ }));
+    const installed = await screen.findByRole("list", { name: "Installed plugins" });
+    await waitFor(() => expect(within(installed).getAllByRole("listitem")).toHaveLength(3));
+    expect(screen.queryByRole("list", { name: "Available plugins" })).not.toBeInTheDocument();
+    const toggle = within(installed).getByRole("button", { name: /^Installed/ });
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(within(installed).queryAllByRole("listitem")).toHaveLength(0);
+    await user.click(toggle);
+    expect(within(installed).getAllByRole("listitem")).toHaveLength(3);
+  });
+
+  it("opens on the marketplace's themes when Settings asks for `plugins#themes`", async () => {
+    const base = createMemoryPluginsBackend([], sampleCatalog());
+    const marketEntry = (id: string, name: string, categories?: string[]): MarketPlugin => ({
+      id,
+      name,
+      version: "1.0.0",
+      description: `From the marketplace: ${name}`,
+      authors: [],
+      publisher: "acme",
+      download: `${id}.oiplugin`,
+      digest: "x",
+      capabilities: [],
+      engine: "^1.0",
+      installed: null,
+      compatible: true,
+      categories,
+    });
+    setPluginsBackend({
+      ...base,
+      marketUrl: async () => "https://plugins.example/index.json",
+      market: async () => [marketEntry("dark-pro", "One Dark Pro", ["themes"]), marketEntry("toy-mkt", "Toy Tool")],
+    });
+    const consume = vi.fn();
+    const page = (focus: string | null) => (
+      <SettingsPageFocusContext.Provider value={{ focus, consume }}>
+        <PluginsPage />
+      </SettingsPageFocusContext.Provider>
+    );
+    const { rerender } = render(page(null));
+    const list = await screen.findByRole("list", { name: "Available plugins" });
+    await waitFor(() => expect(within(list).getByText("One Dark Pro")).toBeInTheDocument());
+
+    // What the Appearance link does: the page is shown as `plugins#themes`.
+    rerender(page("themes"));
+    await waitFor(() => expect(screen.getByLabelText("Category")).toHaveTextContent("Themes"));
+    expect(within(list).getByText("One Dark Pro")).toBeInTheDocument();
+    expect(within(list).queryByText("Toy Tool")).not.toBeInTheDocument();
+    // The request is consumed, so showing the page again does not filter again.
+    expect(consume).toHaveBeenCalled();
   });
 
   it("offers the IntelliJ theme imports only in a trusted project's window", async () => {
@@ -882,14 +1193,13 @@ describe("PluginsPage", () => {
     act(() => useProject.setState({ project: null }));
   });
 
-  it("shows a plugin's own icon in its row and details", async () => {
+  it("shows a plugin's own icon in its row", async () => {
     const icon = { light: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="8"/></svg>', dark: null };
     setPluginsBackend(createMemoryPluginsBackend([plugin({ id: "iconic", name: "Iconic", icon })]));
     render(<PluginsPage initialTab="installed" />);
     const list = await screen.findByRole("list", { name: "Installed plugins" });
     await waitFor(() => expect(within(list).getByText("Iconic")).toBeInTheDocument());
     expect(list.querySelector("circle")).not.toBeNull();
-    expect(screen.getByLabelText("Iconic details").querySelector("circle")).not.toBeNull();
   });
 
   describe.each(["installed", "catalog"] as const)("%s homepage", (source) => {
@@ -898,8 +1208,7 @@ describe("PluginsPage", () => {
       const catalog = { ...sampleCatalog()[0]!, id: entry.id, name: entry.name, homepage };
       setPluginsBackend(createMemoryPluginsBackend(source === "installed" ? [entry] : [], [catalog]));
       const user = userEvent.setup();
-      render(<PluginsPage initialTab="installed" />);
-      if (source === "catalog") await user.click(screen.getByRole("tab", { name: /Available/ }));
+      render(<PluginsPage initialTab={source === "installed" ? "installed" : "marketplace"} />);
       await screen.findByRole("heading", { level: 2, name: entry.name });
       return user;
     }
@@ -949,14 +1258,42 @@ describe("PluginsPage", () => {
     await waitFor(() => expect(usePlugins.getState().plugins[0]).toMatchObject({ enabled: true, status: "inactive" }));
   });
 
-  it("uninstalls after confirmation", async () => {
+  it("offers reinstall in the marketplace after confirmed uninstall", async () => {
+    backend = createMemoryPluginsBackend([plugin({ id: "hello", name: "Hello" })]);
+    setPluginsBackend({
+      ...backend,
+      catalog: async () => [],
+      marketUrl: async () => "https://plugins.example/index.json",
+      market: async () => [
+        {
+          id: "hello",
+          name: "Hello",
+          version: "1.0.0",
+          description: "",
+          authors: [],
+          publisher: "acme",
+          download: "hello.oiplugin",
+          digest: "x",
+          capabilities: [],
+          engine: "^1.0",
+          installed: (await backend.list()).plugins.find((p) => p.id === "hello")?.version ?? null,
+          compatible: true,
+        },
+      ],
+    });
     const user = userEvent.setup();
-    render(<PluginsPage initialTab="installed" />);
-    await screen.findByRole("heading", { level: 2 });
+    render(<PluginsPage />);
+    const marketplace = await screen.findByRole("list", { name: "Available plugins" });
+    expect(await within(marketplace).findByText("Installed")).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: /Installed/ }));
+    const installed = await screen.findByRole("list", { name: "Installed plugins" });
+    await user.click(within(installed).getByText("Hello"));
     await user.click(screen.getByRole("button", { name: "Uninstall…" }));
     await user.click(screen.getByRole("button", { name: "Confirm uninstall Hello" }));
-    await waitFor(() => expect(screen.getByRole("heading", { level: 2 })).not.toHaveTextContent("Hello"));
+    await waitFor(() => expect(within(installed).queryByText("Hello")).not.toBeInTheDocument());
     expect(notes.at(-1)).toMatchObject({ title: "Uninstalled Hello" });
+    await user.click(screen.getByRole("tab", { name: "Marketplace" }));
+    expect(await screen.findByRole("button", { name: "Install Hello" })).toBeInTheDocument();
   });
 
   it("keeps failed cleanup visible and lets Uninstall retry", async () => {
@@ -1013,8 +1350,7 @@ describe("PluginsPage", () => {
     const user = userEvent.setup();
     const catalog = sampleCatalog();
     setPluginsBackend(createMemoryPluginsBackend([], catalog));
-    render(<PluginsPage initialTab="installed" />);
-    await user.click(screen.getByRole("tab", { name: /Available/ }));
+    render(<PluginsPage />);
     const list = await screen.findByRole("list", { name: "Available plugins" });
     await waitFor(() => expect(within(list).getByText("Toy Language")).toBeInTheDocument());
     await user.click(within(list).getByText("Toy Language"));
@@ -1031,9 +1367,7 @@ describe("PluginsPage", () => {
       ...createMemoryPluginsBackend([], sampleCatalog()),
       marketUrl: () => Promise.reject({ kind: "unavailable", message: "Index unreachable", data: null }),
     });
-    const user = userEvent.setup();
-    render(<PluginsPage initialTab="installed" />);
-    await user.click(screen.getByRole("tab", { name: /Available/ }));
+    render(<PluginsPage />);
     const list = await screen.findByRole("list", { name: "Available plugins" });
     expect(await within(list).findByText("Index unreachable")).toBeInTheDocument();
     expect(within(list).queryByText("[object Object]")).not.toBeInTheDocument();
@@ -1141,13 +1475,12 @@ describe("marketplace", () => {
       },
     });
     const user = userEvent.setup();
-    render(<PluginsPage initialTab="installed" />);
-    await user.click(screen.getByRole("tab", { name: /Available/ }));
+    render(<PluginsPage />);
     const list = await screen.findByRole("list", { name: "Available plugins" });
     await waitFor(() => expect(within(list).getByText("All Plugins")).toBeInTheDocument());
     expect(within(list).queryByText(new RegExp(NO_REPOSITORY))).not.toBeInTheDocument();
     await user.click(within(list).getAllByText("Hello")[0]!);
-    expect(screen.getByText("Signed by acme")).toBeInTheDocument();
+    expect(screen.getByText("Signed by:").nextElementSibling).toHaveTextContent("acme");
     await user.click(screen.getByRole("button", { name: "Install" }));
     await waitFor(() => expect(usePlugins.getState().plugins.map((p) => p.id)).toEqual(["hello"]));
     expect(downloads).toEqual(["hello"]);
@@ -1186,8 +1519,7 @@ describe("marketplace", () => {
       },
     });
     const user = userEvent.setup();
-    render(<PluginsPage initialTab="installed" />);
-    await user.click(screen.getByRole("tab", { name: /Available/ }));
+    render(<PluginsPage />);
     const list = await screen.findByRole("list", { name: "Available plugins" });
     await waitFor(() => expect(within(list).getByText("Examples")).toBeInTheDocument());
     const headers = within(list)
@@ -1196,7 +1528,7 @@ describe("marketplace", () => {
     expect(headers).toEqual(["Featured", "All Plugins", "Examples", "Local"]);
     // The first listed plugin is shown without a click.
     expect(screen.getByRole("heading", { name: "Popular" })).toBeInTheDocument();
-    expect(screen.getByText("Signed by Acme Inc.")).toBeInTheDocument();
+    expect(screen.getByText("Signed by:").nextElementSibling).toHaveTextContent("Acme Inc.");
     await user.click(within(list).getByText("Sample"));
     expect(screen.getByRole("note")).toHaveTextContent("not maintained as a product");
     await user.click(within(list).getByRole("button", { name: "Install Rare" }));
@@ -1209,9 +1541,7 @@ describe("marketplace", () => {
       marketUrl: async () => "https://plugins.example/index.json",
       market: async () => [],
     });
-    const user = userEvent.setup();
-    render(<PluginsPage initialTab="installed" />);
-    await user.click(screen.getByRole("tab", { name: /Available/ }));
+    render(<PluginsPage />);
     expect(await screen.findByText("No plugin selected")).toBeInTheDocument();
     expect(screen.queryByText(new RegExp(NO_REPOSITORY))).not.toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Filter plugins" })).toHaveAttribute("placeholder", "Search plugins");
@@ -1234,7 +1564,6 @@ describe("marketplace", () => {
         <InputDialogsHost />
       </>,
     );
-    await user.click(screen.getByRole("tab", { name: /Available/ }));
     expect(screen.queryByRole("textbox", { name: /Marketplace index URL/ })).not.toBeInTheDocument();
     const edit = async (value: string) => {
       await user.click(screen.getByRole("button", { name: "Manage Plugins" }));
@@ -1271,13 +1600,17 @@ describe("marketplace", () => {
       marketUrl: async () => "https://plugins.example/index.json",
       market: async () => [
         entry("acme.dusk", "Dusk", ["themes"]),
-        entry("acme.lint", "Lint", ["linters", "tools"]),
+        {
+          ...entry("acme.lint", "Lint", ["linters", "tools"]),
+          authors: ["Ada <ada@example.com>"],
+          homepage: "https://example.com/lint",
+          downloads: 42,
+        },
         entry("acme.misc", "Misc", ["robots"]),
       ],
     });
     const user = userEvent.setup();
-    render(<PluginsPage initialTab="installed" />);
-    await user.click(screen.getByRole("tab", { name: /Available/ }));
+    render(<PluginsPage />);
     const list = await screen.findByRole("list", { name: "Available plugins" });
     await waitFor(() => expect(within(list).getByText("Dusk")).toBeInTheDocument());
     await user.click(screen.getByRole("button", { name: "Category" }));
@@ -1289,7 +1622,15 @@ describe("marketplace", () => {
     expect(within(list).queryByText("Dusk")).not.toBeInTheDocument();
     expect(within(list).queryByText("Local")).not.toBeInTheDocument();
     await user.click(within(list).getByText("Lint"));
-    expect(screen.getByText("Linters & Formatters, Tools")).toBeInTheDocument();
+    const header = within(screen.getByRole("heading", { name: "Lint" }).closest("header")!);
+    expect(header.getByText("Linters & Formatters")).toBeInTheDocument();
+    expect(header.getByText("Tools")).toBeInTheDocument();
+    expect(header.getByText("42")).toBeInTheDocument();
+    expect(header.getByText("1.0.0")).toBeInTheDocument();
+    expect(header.getByRole("link", { name: "Ada" })).toHaveAttribute("href", "https://example.com/lint");
+    expect(header.queryByText("ada@example.com")).not.toBeInTheDocument();
+    expect(screen.getByText("ada@example.com")).toBeInTheDocument();
+    expect(within(list).queryByText("1.0.0")).not.toBeInTheDocument();
   });
 
   it("shows a plugin this IDE can't load without installing it", async () => {
@@ -1314,8 +1655,7 @@ describe("marketplace", () => {
       ],
     });
     const user = userEvent.setup();
-    render(<PluginsPage initialTab="installed" />);
-    await user.click(screen.getByRole("tab", { name: /Available/ }));
+    render(<PluginsPage />);
     const list = await screen.findByRole("list", { name: "Available plugins" });
     await waitFor(() => expect(within(list).getByText("Incompatible")).toBeInTheDocument());
     await user.click(within(list).getByText("Next"));
@@ -1417,6 +1757,106 @@ describe("marketplace", () => {
       stop();
     });
 
+    it("shows a plugin's own reason below the IDE's description of a permission", async () => {
+      updatesBackend({
+        b: preview("b", "2.0.0", {
+          needsConsent: true,
+          capabilities: [
+            {
+              id: "net:api.example",
+              description: "Connect to api.example",
+              risk: "medium",
+              optional: true,
+              granted: false,
+              reason: "Fetches the schema you pick.",
+              reasonLocales: {},
+            },
+            { id: "storage", description: "Store data", risk: "low", optional: true, granted: false },
+          ],
+        }),
+      });
+      const stop = provideConsentDialog();
+      render(<ConsentDialogHost />);
+      const done = installFromDisk("b");
+      const reason = await screen.findByText("Fetches the schema you pick.");
+      expect(reason.closest("p")).toHaveTextContent("The plugin says: Fetches the schema you pick.");
+      expect(screen.getByText("Connect to api.example")).toBeInTheDocument();
+      // Only the capability that has one shows a reason.
+      expect(screen.getAllByText("The plugin says:")).toHaveLength(1);
+      await userEvent.setup().click(screen.getByRole("button", { name: "Cancel" }));
+      await done.catch(() => {});
+      stop();
+    });
+
+    it("lets the install consent dialog select and clear all optional permissions at once", async () => {
+      const consents = updatesBackend({
+        b: preview("b", "2.0.0", {
+          needsConsent: true,
+          capabilities: [
+            { id: "editor.read", description: "Read", risk: "low", optional: false, granted: false },
+            { id: "storage", description: "Store data", risk: "low", optional: true, granted: false },
+            { id: "net:api.example", description: "Net", risk: "medium", optional: true, granted: false },
+            { id: "process:git", description: "Run git", risk: "high", optional: true, granted: false },
+          ],
+        }),
+      });
+      const stop = provideConsentDialog();
+      const user = userEvent.setup();
+      render(<ConsentDialogHost />);
+      const done = installFromDisk("b");
+
+      const selectAll = (await screen.findByRole("checkbox", {
+        name: "Allow all optional permissions",
+      })) as HTMLInputElement;
+      // Low-risk optional permission starts checked while medium/high stay unchecked -> indeterminate.
+      expect(selectAll.checked).toBe(false);
+      expect(selectAll.indeterminate).toBe(true);
+      expect(screen.getByText("1/3")).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+      // Clicking from indeterminate checks every optional permission and surfaces the high-risk warning.
+      await user.click(selectAll);
+      expect(selectAll.checked).toBe(true);
+      expect(selectAll.indeterminate).toBe(false);
+      expect(screen.getByText("3/3")).toBeInTheDocument();
+      expect(screen.getByRole("alert")).toHaveTextContent("running arbitrary code");
+
+      // Clicking again clears all optional permissions.
+      await user.click(selectAll);
+      expect(selectAll.checked).toBe(false);
+      expect(selectAll.indeterminate).toBe(false);
+      expect(screen.getByText("0/3")).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+      // Selecting all again and installing passes every optional capability to the backend.
+      await user.click(selectAll);
+      await user.click(screen.getByRole("button", { name: "Install" }));
+      await done;
+      expect(consents[0]![1].optional.sort()).toEqual(["net:api.example", "process:git", "storage"]);
+      stop();
+    });
+
+    it("hides the select-all checkbox when there is at most one optional permission", async () => {
+      updatesBackend({
+        b: preview("b", "2.0.0", {
+          needsConsent: true,
+          capabilities: [
+            { id: "editor.read", description: "Read", risk: "low", optional: false, granted: false },
+            { id: "net:api.example", description: "Net", risk: "medium", optional: true, granted: false },
+          ],
+        }),
+      });
+      const stop = provideConsentDialog();
+      const user = userEvent.setup();
+      render(<ConsentDialogHost />);
+      const done = installFromDisk("b");
+      await screen.findByRole("checkbox", { name: "Allow net:api.example" });
+      expect(screen.queryByRole("checkbox", { name: "Allow all optional permissions" })).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      await done;
+      stop();
+    });
+
     it("offers Update All in the gear menu while there are updates", async () => {
       setConsentPrompt(async () => ({ optional: [] }));
       const consents = updatesBackend({ a: preview("a", "1.1.0"), b: preview("b", "2.0.0") });
@@ -1456,6 +1896,26 @@ describe("marketplace", () => {
       await user.click(within(list).getAllByRole("button", { name: /^b/i })[0]!);
       await user.click(await screen.findByRole("button", { name: "Update to 2.0.0" }));
       await waitFor(() => expect(consents.map(([id]) => id)).toEqual(["b"]));
+    });
+
+    it("hides the update notice once another window installed the updates (#7742)", async () => {
+      const expire = vi.fn();
+      provideNotificationService({ notify: (n) => void notes.push(n), expire });
+      const base = createMemoryPluginsBackend([plugin({ id: "a", version: "1.0.0" })]);
+      setPluginsBackend(base);
+      const stops = [expireInstalledUpdates(), syncPluginsAcrossWindows()];
+      await refreshPlugins();
+      handlePluginEvent({ type: "updatesAvailable", updates: [{ id: "a", name: "A", version: "1.1.0" }] });
+      expect(notes.at(-1)).toMatchObject({ key: "plugins.updates" });
+      // The other window updated A and announced it; this one reads the plugins again.
+      const list = vi.spyOn(base, "list").mockResolvedValue({
+        ...(await base.list()),
+        plugins: [plugin({ id: "a", version: "1.1.0" })],
+      });
+      window.dispatchEvent(new StorageEvent("storage", { key: "openidea.plugins.changed.v1" }));
+      await waitFor(() => expect(expire).toHaveBeenCalledWith("plugins.updates"));
+      expect(list).toHaveBeenCalled();
+      stops.forEach((stop) => stop());
     });
 
     it("announces updates with actions to install them or show the plugins", async () => {
@@ -1503,6 +1963,146 @@ describe("marketplace", () => {
     },
   );
 
+  it("lists the host of a net:setting grant with revoke and a pending one with approve", async () => {
+    const user = userEvent.setup();
+    const base = createMemoryPluginsBackend([
+      plugin({
+        id: "p",
+        name: "GitLab bridge",
+        netSettings: [
+          { setting: "server", http: false, host: "jira.corp.example", pending: null },
+          { setting: "server", http: true, host: null, pending: "intra.example" },
+        ],
+        capabilities: [
+          { id: "net:setting:server", risk: "medium", description: "Connect", optional: true, granted: true },
+          { id: "net.http:setting:server", risk: "medium", description: "Connect", optional: true, granted: true },
+        ],
+      }),
+    ]);
+    const approveNetSetting = vi.fn((id: string, setting: string, http: boolean, host: string) =>
+      base.approveNetSetting(id, setting, http, host),
+    );
+    const forgetNetSetting = vi.fn((id: string, setting: string, http: boolean) =>
+      base.forgetNetSetting(id, setting, http),
+    );
+    setPluginsBackend({ ...base, approveNetSetting, forgetNetSetting });
+    render(<PluginsPage initialTab="installed" />);
+
+    await screen.findAllByText("net:setting:server");
+    expect(screen.getByText(/The host set in the “server” setting, on any port\./)).toBeInTheDocument();
+    expect(screen.getByText(/The “server” setting now holds intra\.example\./)).toBeInTheDocument();
+    expect(screen.getByText(/Approving connects over unencrypted HTTP\./)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(approveNetSetting).toHaveBeenCalledWith("p", "server", true, "intra.example"));
+    // Both transports are approved now; the HTTPS row comes first.
+    await user.click((await screen.findAllByRole("button", { name: "Remove" }))[0]!);
+    await waitFor(() => expect(forgetNetSetting).toHaveBeenCalledWith("p", "server", false));
+  });
+
+  it("shows the Java agent next to the java.agent permission", async () => {
+    setPluginsBackend(
+      createMemoryPluginsBackend([
+        plugin({
+          id: "spring",
+          name: "Spring",
+          hasCode: false,
+          status: "static",
+          capabilities: [
+            {
+              id: "java.agent",
+              risk: "high",
+              description: "Run code inside the Java applications you start",
+              optional: true,
+              granted: true,
+            },
+          ],
+          contributions: [
+            { point: "javaAgents", label: "spring-agent.jar=port=0 -XX:+AllowEnhancedClassRedefinition" },
+          ],
+          javaAgent: {
+            fileName: "spring-agent.jar",
+            args: "port=0",
+            vmOptions: ["-XX:+AllowEnhancedClassRedefinition"],
+            jdk: "jetbrains",
+            approved: true,
+          },
+        }),
+      ]),
+    );
+    render(<PluginsPage initialTab="installed" />);
+    const permissions = await screen.findByRole("list", { name: "Permissions" });
+    expect(within(permissions).getByText("Run code inside the Java applications you start")).toBeInTheDocument();
+    expect(within(permissions).getByLabelText("Java agent")).toHaveTextContent("spring-agent.jar=port=0");
+    expect(within(permissions).getByLabelText("JVM options")).toHaveTextContent(
+      "-XX:+AllowEnhancedClassRedefinition (jetbrains)",
+    );
+  });
+
+  it("translates the java.agent permission apart from the JVM flags the host appends", () => {
+    const cap = {
+      id: "java.agent",
+      risk: "high" as const,
+      description: "Run code inside the Java applications you start; JVM options: -XX:+AllowEnhancedClassRedefinition",
+      optional: true,
+      granted: false,
+    };
+    const before = useI18n.getState().texts;
+    useI18n.setState({
+      texts: {
+        "Run code inside the Java applications you start": "在你启动的 Java 应用中运行代码",
+        "{description}; JVM options: {flags}": "{description}；JVM 选项：{flags}",
+      },
+    });
+    try {
+      expect(capabilityDescription(cap)).toBe(
+        "在你启动的 Java 应用中运行代码；JVM 选项：-XX:+AllowEnhancedClassRedefinition",
+      );
+    } finally {
+      useI18n.setState({ texts: before });
+    }
+  });
+
+  it("warns when a granted Java agent jar changed and can approve it again", async () => {
+    const user = userEvent.setup();
+    const base = createMemoryPluginsBackend([
+      plugin({
+        id: "spring",
+        name: "Spring",
+        hasCode: false,
+        status: "static",
+        javaAgent: { fileName: "spring-agent.jar", args: null, vmOptions: [], jdk: null, approved: false },
+        capabilities: [
+          {
+            id: "java.agent",
+            risk: "high",
+            description: "Run code inside the Java applications you start",
+            optional: true,
+            granted: true,
+          },
+        ],
+        contributions: [{ point: "javaAgents", label: "spring-agent.jar" }],
+      }),
+    ]);
+    const calls: [string, string, boolean][] = [];
+    setPluginsBackend({
+      ...base,
+      setCapability: async (id, capability, granted) => {
+        calls.push([id, capability, granted]);
+        return base.setCapability(id, capability, granted);
+      },
+    });
+    render(<PluginsPage initialTab="installed" />);
+    const permissions = await screen.findByRole("list", { name: "Permissions" });
+    expect(within(permissions).getByRole("alert")).toHaveTextContent("The agent jar changed since you approved it");
+    await user.click(within(permissions).getByRole("button", { name: "Approve new jar" }));
+    await waitFor(() =>
+      expect(calls).toEqual([
+        ["spring", "java.agent", false],
+        ["spring", "java.agent", true],
+      ]),
+    );
+  });
+
   it("offers to roll back an update", async () => {
     const base = createMemoryPluginsBackend([
       plugin({ id: "p", name: "P", version: "2.0.0", previousVersion: "1.0.0" }),
@@ -1517,7 +2117,6 @@ describe("marketplace", () => {
     });
     const user = userEvent.setup();
     render(<PluginsPage initialTab="installed" />);
-    expect(await screen.findByText("Unsigned")).toBeInTheDocument();
     await user.click(await screen.findByRole("button", { name: "Roll Back to 1.0.0" }));
     await waitFor(() => expect(rolled).toEqual(["p"]));
     expect(notes.at(-1)).toMatchObject({ title: "Rolled back P to 1.0.0" });
@@ -1666,6 +2265,51 @@ describe("icon themes", () => {
     } finally {
       clearUiContributions();
     }
+  });
+
+  describe("details pane", () => {
+    const items = [iconThemeUi("acme.icons", "atom.dark"), iconThemeUi("acme.icons", "plain")];
+    const PAGE = "plugins.acme-icons.atom-dark";
+    const settingsButton = (label: string) =>
+      screen.queryByRole("button", { name: `Settings for icon theme ${label}` });
+    const renderDetails = () => render(<IconThemesDetails plugin={plugin({ id: "acme.icons" })} items={items} />);
+    const registerPage = (id: string) => registerSettingsPage({ id, title: id, component: () => null });
+
+    it("links a theme to its settings page once that page is registered", async () => {
+      renderDetails();
+      expect(settingsButton("ATOM.DARK")).toBeNull();
+      let unregister = () => {};
+      act(() => {
+        unregister = registerPage(PAGE);
+      });
+      expect(settingsButton("ATOM.DARK")).not.toBeNull();
+      expect(settingsButton("PLAIN")).toBeNull();
+      act(() => unregister());
+      expect(settingsButton("ATOM.DARK")).toBeNull();
+    });
+
+    it("opens Settings at the theme's page", async () => {
+      const run = vi.fn();
+      const offAction = registerAction({ id: "file.settings", title: "Settings…", run });
+      const offPage = registerPage(PAGE);
+      try {
+        renderDetails();
+        await userEvent.setup().click(settingsButton("ATOM.DARK")!);
+        expect(run).toHaveBeenCalledTimes(1);
+        expect(run.mock.calls[0]?.[0].arg).toBe(PAGE);
+      } finally {
+        offPage();
+        offAction();
+      }
+    });
+
+    it("leaves themes without a settings page as before", () => {
+      renderDetails();
+      expect(screen.queryAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual([
+        "Apply icon theme ATOM.DARK",
+        "Apply icon theme PLAIN",
+      ]);
+    });
   });
 
   it("adopts nothing for plugins without icon themes", async () => {

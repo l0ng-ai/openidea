@@ -14,9 +14,10 @@ vi.mock("@/platform/ipc", async (original) => {
   };
 });
 import { commitKey, graphCommit, mergeRepoLogs, type RepoCommit } from "../multiRoot";
-import { buildRepositoryBranchTree } from "../branches";
+import { branchGroupKeys, buildRepositoryBranchTree, type BranchTreeNode } from "../branches";
 import {
   emptyFilters,
+  goToRefRepositories,
   installGitLog,
   loadMore,
   openLogTab,
@@ -26,6 +27,7 @@ import {
   selectCommit,
   selectedCommits,
   selectGitTab,
+  setLogFilters,
   toggleCommitSelection,
   toggleRepository,
   useGitLog,
@@ -101,6 +103,34 @@ describe("multi-root Git log", () => {
     expect(commitFileDiffData(back, { path: "main.ts", oldPath: null, kind: "added" }).path).toBe(
       "/project/back/main.ts",
     );
+  });
+
+  it("keeps a recent commit behind an older incoming branch visible when clearing the repository filter", async () => {
+    const [busy, recent] = useVcs.getState().roots;
+    const data = {
+      [busy!]: Array.from({ length: PAGE + 5 }, (_, i) => commit(`activity-${i}`, 10_000 - i)),
+      [recent!]: [{ ...commit("incoming", 8_000), logMergeTimeMs: 11_000 }, commit("recent", 11_000)],
+    };
+    log.mockImplementation(async (repo: string, q: LogQuery) => ({
+      status: "ok",
+      data: data[repo]!.slice(q.skip, q.skip + q.limit),
+    }));
+    const ids = () => useGitLog.getState().commits.map((c) => c.id);
+    await reloadLog();
+    expect(ids().slice(0, 3)).toEqual(["incoming", "recent", "activity-0"]);
+
+    setLogFilters({ repositories: [recent!] });
+    await loadMore();
+    expect(ids()).toEqual(["incoming", "recent"]);
+
+    setLogFilters({ repositories: [] });
+    await loadMore();
+    expect(ids().slice(0, 3)).toEqual(["incoming", "recent", "activity-0"]);
+    const firstPage = ids();
+    await loadMore();
+    expect(ids().slice(0, PAGE)).toEqual(firstPage);
+    expect(ids()).toHaveLength(PAGE + 7);
+    expect(new Set(ids()).size).toBe(PAGE + 7);
   });
 
   it("pages each root by the number of its emitted commits, without gaps or duplicates", async () => {
@@ -189,6 +219,13 @@ describe("multi-root Git log", () => {
     expect(toggleRepository(["/project/back"], "/project/back")).toEqual([]);
   });
 
+  it("offers Go to Hash/Branch/Tag every repository when the Repository filter is cleared", () => {
+    useGitLog.setState({ filters: { ...emptyFilters(), repositories: [] } });
+    expect(goToRefRepositories()).toEqual(["/project/front", "/project/back"]);
+    useGitLog.setState({ filters: { ...emptyFilters(), repositories: ["/project/back"] } });
+    expect(goToRefRepositories()).toEqual(["/project/back"]);
+  });
+
   it("groups identical local and remote names under distinct repository nodes", () => {
     const roots = buildRepositoryBranchTree(
       ["front", "back"].map((name) => ({
@@ -197,7 +234,7 @@ describe("multi-root Git log", () => {
         branches: [branch("main"), branch("origin/main", true)],
         tags: ["v1"],
       })),
-      [],
+      () => [],
     );
     for (const group of roots.filter((r) => r.kind === "group")) {
       expect(group.children?.map((c) => c.label)).toEqual(["front", "back"]);
@@ -205,6 +242,51 @@ describe("multi-root Git log", () => {
       expect(new Set(children.map((c) => c.key)).size).toBe(children.length);
       expect(children.map((c) => c.repo)).toEqual(["/project/front", "/project/back"]);
     }
+  });
+});
+
+describe("repository directories in the Branches pane", () => {
+  const tree = (names: string[]) =>
+    buildRepositoryBranchTree(
+      names.map((name) => ({ root: `/project/${name}`, name, branches: [branch("main")], tags: [] })),
+      () => [],
+    ).find((r) => r.key === "g:local")!.children!;
+  const shape = (nodes: readonly BranchTreeNode[]): unknown[] =>
+    nodes.map((n) => (n.kind === "folder" ? { [n.label]: shape(n.children!) } : n.label));
+
+  it("nests repositories under the directories they share", () => {
+    expect(
+      shape(
+        tree([
+          "app",
+          "source-code/idea/abc",
+          "source-code/idea/def",
+          "source-code/webstorm/abc",
+          "source-code/webstorm/def",
+          "source-code/webstorm/ghi",
+        ]),
+      ),
+    ).toEqual(["app", { "source-code": [{ idea: ["abc", "def"] }, { webstorm: ["abc", "def", "ghi"] }] }]);
+  });
+
+  it("joins directories with a single child into one row", () => {
+    expect(shape(tree(["a/b/one", "a/b/two", "c/d/three", "front"]))).toEqual([
+      { "a/b": ["one", "two"] },
+      "c/d/three",
+      "front",
+    ]);
+  });
+
+  it("keeps each repository's node and keys unique", () => {
+    const local = tree(["x/one", "x/two", "y/one"]);
+    const repos = branchGroupKeys(local);
+    expect(new Set(repos).size).toBe(repos.length);
+    const folder = local.find((n) => n.kind === "folder")!;
+    expect(folder.children!.map((n) => [n.kind, n.repo])).toEqual([
+      ["repository", "/project/x/one"],
+      ["repository", "/project/x/two"],
+    ]);
+    expect(local[1]).toMatchObject({ kind: "repository", label: "y/one", repo: "/project/y/one" });
   });
 });
 

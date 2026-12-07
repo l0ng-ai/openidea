@@ -7,7 +7,7 @@
  *
  * Text counts as translatable when it is a literal (or a branch of `?:` / `??` /
  * `||` around one) that reaches the translation layer directly:
- *   - the first argument of `tx` / `txTemplate`, or of a function bound from
+ *   - the first argument of `tx` / `txPart` / `txTemplate`, or of a function bound from
  *     `useTx()` / `useTxTemplate()` in the same file;
  *   - the plain-text children of `<T>` and the other `TEXT_CHILDREN` primitives;
  *   - a `TEXT_PROPS` attribute of a component (`<Row hint="…">`), and `data-tooltip`;
@@ -93,16 +93,27 @@ const UNTRANSLATED = new Set<string>([
   // Product names
   "Cargo",
   "CMake",
+  "Flutter",
   "Prettier",
   "oxfmt",
+  "Biome",
+  "dprint",
   "Ruff",
+  "Cypress",
   "IntelliJ IDEA",
   "GitHub",
   "PHPStan",
   "Xdebug",
+  "Zig",
+  // Resource kinds of a browser's network panel
+  "Fetch/XHR",
+  "JS",
+  "CSS",
   "Chrome",
+  "Edge",
   "Safari",
   "Firefox",
+  "Electron",
   "JaCoCo",
   // Docker run target placeholder values
   "compose.yaml",
@@ -127,7 +138,25 @@ const UNTRANSLATED = new Set<string>([
   "example.com",
   "java",
   "node",
+  "php",
   "python3",
+  // Command Rules pattern placeholders
+  "cargo test",
+  "rm -rf *",
+  // Agent Memory filenames, globs and CLI names
+  "AGENTS.md",
+  "Gemini CLI",
+  "Hermes Agent",
+  "rust-ipc-conventions",
+  "crates/**/*.rs, src/**/*.tsx",
+  "src/**/*.tsx",
+  // Agent Automations cron, timezone and command syntax placeholders
+  "0 9,15 * * MON-FRI",
+  "America/Los_Angeles",
+  "<10m|1h> <prompt>",
+  "<15m|2h> <prompt>",
+  "<prompt>",
+  '---\nversion: 1\nname: "Morning Triage"\nschedule:\n  kind: cron\n  expression: "0 9 * * MON-FRI"\n  timeZone: "local"\n---\n\nCheck open PRs and CI status.',
   // Products, tools and formats
   "Amazon Aurora MySQL",
   "Amazon Redshift",
@@ -151,8 +180,10 @@ const UNTRANSLATED = new Set<string>([
   "Eclipse Temurin",
   "EditorConfig",
   "Epytext",
+  "Flutter",
   "Git",
   "GitHub",
+  "github/awesome-copilot",
   "Go",
   "Godot",
   "Google",
@@ -243,6 +274,7 @@ const UNTRANSLATED = new Set<string>([
   "className()",
   "claude, codex",
   "clean install -DskipTests",
+  "com.example.* -com.example.generated.*",
   "com.example.Main",
   "com.example.Service#process, main.run, parse",
   "docker-compose.yml; docker-compose.override.yml",
@@ -250,8 +282,10 @@ const UNTRANSLATED = new Set<string>([
   "git pull --no-rebase --ff",
   "git pull --rebase",
   "go env GOPATH",
+  "java.lang.IllegalStateException, com.example.Outer$Failure",
   "kebab-case",
   "KEY=value; OTHER=value",
+  "main.py",
   "my-mcp-server",
   "mysite.settings_test",
   "NAME",
@@ -274,6 +308,7 @@ const UNTRANSLATED = new Set<string>([
   "run python",
   "snake_case",
   "tests",
+  "uvicorn",
   '{ "section": { "key": "value" } }',
   // Identifiers that only look like text: icon names, error codes, categories, console output
   "app",
@@ -296,6 +331,7 @@ const COMPLETE_LOCALES = new Set(["zh"]);
 const TEMPLATES_AS_WRITTEN = new Set<string>([
   "{name} (#[cfg(test)])", // Rust attribute after a module name
   "HEAD ({renamedFrom})", // Git revision and a path
+  "var({m}) = {fill}", // a CSS custom property and the color it resolves to
 ]);
 
 /**
@@ -515,7 +551,7 @@ function scanTypeScript(): Scan {
       true,
       file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
     );
-    const exact = new Set(["tx"]);
+    const exact = new Set(["tx", "txPart"]);
     const template = new Set(["txTemplate"]);
     for (const m of source.matchAll(/(?:const|let)\s+(\w+)\s*=\s*useTx(Template)?\(\)/g))
       (m[2] ? template : exact).add(m[1]!);

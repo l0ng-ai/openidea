@@ -1,12 +1,13 @@
 /**
- * Text editor wrapper of Markdown files: the editor, a live preview, or both
- * side by side, switched from the tab strip or a floating toolbar. The
+ * Text editor wrapper of Markdown files: the editor, a live preview, or both,
+ * switched from the tab strip or a floating toolbar. The
  * preview follows the editor's scroll position in the split layout; Preview
  * only, it follows navigation in the hidden editor and reports the line on
  * screen (Structure's Autoscroll from Source).
  */
 import {
-  useDeferredValue,
+  Suspense,
+  use,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -18,60 +19,147 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { call, commands, isTauri } from "@/platform/ipc";
-import { useEditorPrefs } from "@/platform/editorSettings";
-import { useMarkdownPreviewFontSize } from "@/platform/languageSettings";
-import { maybeEditorService } from "@/workbench/contributions";
-import { setShownLine } from "@/editor/api";
+import { EditorSelection, Text } from "@codemirror/state";
+import { editorController, useTabErrors } from "@/editor/core/controller";
+import { Direction, EditorView } from "@codemirror/view";
+import { call, commands, isTauri, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
+import { editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
+import { executeAction } from "@/platform/actions";
+import {
+  useMarkdownPreviewFontSize,
+  useMarkdownPreviewLayout,
+  useMarkdownSoftLineBreaks,
+  useMdxExecutionPolicy,
+} from "@/platform/languageSettings";
+import { useProject } from "@/platform/project";
+import { maybeEditorService, notifications, registerFontZoomSurface, usePaneShown } from "@/workbench/contributions";
+import { useToolWindowLayout, viewModeOf } from "@/workbench/toolwindows/store";
+import { editorsFor, setShownLine } from "@/editor/api";
 import { highlightInto } from "@/editor/lsp/markdown";
-import { FloatingToolbar, selectableText } from "@/ui";
+import {
+  Button,
+  FloatingToolbar,
+  Scrollbar,
+  Spinner,
+  SplitGroup,
+  SplitHandle,
+  SplitPanel,
+  T,
+  hideNativeScrollbar,
+  lazyComponent,
+  selectableText,
+} from "@/ui";
 import {
   FIND_CURRENT_HIGHLIGHT,
   FIND_HIGHLIGHT,
   SELECTION_MATCH_HIGHLIGHT,
-  clearPreviewHighlights,
   findPreviewMatches,
   invalidatePreviewIndex,
   openDetailsContaining,
   previewSelectionOf,
   revealPreviewRange,
   selectionMatchesInNode,
-  setPreviewHighlight,
+  usePreviewHighlights,
 } from "./highlight";
-import { publishPreviewSelection, publishPreviewTop, useLiveMarkdown } from "./live";
+import { followMarkdownSource } from "./splitScroll";
+import {
+  installMarkdownSourceScroll,
+  previewClickNavigation,
+  publishPreviewSelection,
+  publishPreviewTop,
+  stepMarkdownPreviewFontZoom,
+  useLiveMarkdown,
+} from "./live";
+import { previewLineAtClick, pulsePreviewLine } from "./previewNavigation";
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import { hasMermaid, MERMAID_SELECTOR, renderMermaidIn } from "./mermaid";
-import { modeOf, useMarkdownModes } from "./modes";
+import { declaresMathMacros } from "@/editor/lsp/markdownMath";
+import { renderMath } from "@/editor/lsp/renderMarkdownMath";
+import type { renderMathSvg } from "./mathSvg";
+import { modeOf, pinMarkdownMode, useMarkdownModes } from "./modes";
 import { MarkdownLayoutActions } from "./MarkdownLayoutActions";
 import {
   ANCHOR_PREFIX,
+  createMarkdownMarkupRenderer,
+  markdownMarkupHtml,
+  type MarkdownMarkup,
+  headingLine,
+  isRenderedFence,
   previewLineAtOffset,
   previewOffsetForLine,
-  renderMarkdown,
   resolveLink,
   slugify,
 } from "./render";
+import { applyImageZoomWidth, svgDataUrlSize } from "@/ui/svgSize";
 import styles from "./Markdown.module.css";
+import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
+import { isVirtualUri } from "@/platform/virtualDocs";
+import { wheelZoomStep } from "@/platform/wheelZoom";
+import { setContext } from "@/platform/context";
+import { iconNode } from "@/ui/iconNode";
+import { create } from "zustand";
+import { isMarkdownPath, isMdxPath } from "../fileKinds";
+import { PreviewFind } from "./PreviewFind";
+import { attachPanZoom } from "../panZoom";
+import { createPreviewImageLoader, imageUrl } from "../previewImages";
+import { mediaBlobUrl, resolveDocsRootAssetPath, resolveDocsRootDocLink } from "../previewMedia";
+import { usePreviewSourcePath } from "../usePreviewSourcePath";
+import { patchPreviewBlocks, hasPreviewBlocks } from "./previewBlocks";
+import { createPreviewWorker } from "./previewWorker";
+import { markTableMath } from "./tableMath";
+import { analyzeAndPreprocessMdx } from "./mdxStatic";
 
-/** Loaded local images by absolute path (data URLs), shared by all previews. */
-const imageCache = new Map<string, Promise<string>>();
-const IMAGE_CACHE_LIMIT = 64;
+const LazyMdxLivePreview = lazyComponent(() => import("./MdxLivePreview").then((m) => m.MdxLivePreview));
 
-function imageUrl(path: string): Promise<string> {
-  let p = imageCache.get(path);
-  if (!p) {
-    p = call(commands.fsReadImage(path));
-    p.catch(() => imageCache.delete(path));
-    if (imageCache.size >= IMAGE_CACHE_LIMIT) imageCache.delete(imageCache.keys().next().value!);
-    imageCache.set(path, p);
-  }
-  return p;
+type MdxTabChoice = "run" | "safe";
+
+export const useMdxTabExecution = create<{ byTab: Record<string, MdxTabChoice> }>(() => ({
+  byTab: {},
+}));
+
+export function setMdxTabExecution(tabId: string, choice: MdxTabChoice): void {
+  useMdxTabExecution.setState((s) => ({ byTab: { ...s.byTab, [tabId]: choice } }));
+}
+
+/**
+ * Line of the heading `anchor` in the Markdown file `path`, from an open editor's text (unsaved
+ * edits included) or else the file on disk; undefined when the file is not Markdown, cannot be
+ * read or has no such heading.
+ */
+async function anchorLine(path: string, anchor: string): Promise<number | undefined> {
+  if (!isMarkdownPath(path, "source")) return undefined;
+  const open = editorsFor(path)[0];
+  const text = open ? open.view.state.doc.toString() : await call(commands.fsReadText(path)).catch(() => null);
+  return (text === null ? null : headingLine(text, anchor)) ?? undefined;
 }
 
 function openExternal(url: string) {
   if (isTauri()) void import("@tauri-apps/plugin-opener").then((m) => m.openUrl(url)).catch(() => {});
   else window.open(url, "_blank", "noopener");
+}
+
+/** Wrapper that gives each preview image its own ⌘/Ctrl+wheel pan/zoom, like a Mermaid diagram. */
+const IMAGE_ZOOM = "image-zoom";
+
+function attachImagePanZoom(img: HTMLImageElement): void {
+  if (img.closest(`.${IMAGE_ZOOM}`)) return;
+  const box = document.createElement("span");
+  box.className = IMAGE_ZOOM;
+  img.replaceWith(box);
+  box.append(img);
+  attachPanZoom(box);
+}
+
+const SPLIT_STORAGE_KEY = "openidea.markdown.split";
+const DEFAULT_SPLIT_LAYOUT = { editor: 50, preview: 50 };
+
+function sideDockChanged(next: ReturnType<typeof useToolWindowLayout.getState>, prev: typeof next) {
+  const docked = (state: typeof next, side: "left" | "right") =>
+    [state.visible[side], state.visible[`${side}-split`]].some(
+      (id) => id && viewModeOf(id, state.viewModes) !== "undock",
+    );
+  return (["left", "right"] as const).some((side) => docked(next, side) !== docked(prev, side));
 }
 
 export function MarkdownEditor({
@@ -85,12 +173,113 @@ export function MarkdownEditor({
   children: ReactNode;
   actionsInTabs?: boolean;
 }) {
-  const mode = useMarkdownModes((s) => modeOf(s, path));
+  const mode = useMarkdownModes((s) => modeOf(s, tabId));
+  const tabError = useTabErrors((s) => s[tabId]);
+  const shown = usePaneShown();
+  const stacked = useMarkdownPreviewLayout() === "stacked";
+  const sourcePath = usePreviewSourcePath(path, tabId, shown && mode !== "editor");
+  useEffect(() => pinMarkdownMode(tabId), [tabId]);
   const ref = useRef<HTMLDivElement>(null);
+  const editorRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (mode === "split" && editorRef.current) return installMarkdownSourceScroll(editorRef.current);
+  }, [mode]);
+
+  useEffect(() => {
+    const el = editorRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const viewOf = () => editorsFor(sourcePath).find((ed) => ed.tabId === tabId || el.contains(ed.view.dom))?.view;
+    let width = el.clientWidth;
+    let anchor: ReturnType<typeof sourceResizeAnchor>;
+    let pending = false;
+    const unsubscribe = useToolWindowLayout.subscribe((next, prev) => {
+      if (!sideDockChanged(next, prev)) return;
+      const view = viewOf();
+      if (!width || !view?.lineWrapping || !view.inView) return;
+      if (anchor?.view !== view || anchor.doc !== view.state.doc || anchor.top !== view.scrollDOM.scrollTop) {
+        anchor = sourceResizeAnchor(view);
+      }
+      pending = true;
+    });
+    const ro = new ResizeObserver(() => {
+      const next = el.clientWidth;
+      if (next === width) return;
+      width = next;
+      const restore = pending ? anchor : undefined;
+      pending = false;
+      anchor = undefined;
+      if (next <= 0) return;
+      const view = viewOf();
+      if (!view) return;
+      if (restore?.view === view && restore.doc === view.state.doc) {
+        const topMargin = Math.max(
+          0,
+          ...view.state.facet(EditorView.scrollMargins).map((margin) => margin(view)?.top ?? 0),
+        );
+        view.dispatch({
+          effects: EditorView.scrollIntoView(restore.pos, { y: "start", yMargin: restore.inset - topMargin }),
+        });
+        // Read the position after CodeMirror has applied the anchor in this resize frame.
+        view.lineBlockAtHeight(0);
+        anchor = { ...restore, top: view.scrollDOM.scrollTop };
+      } else {
+        view.requestMeasure();
+      }
+    });
+    ro.observe(el);
+    return () => {
+      unsubscribe();
+      ro.disconnect();
+    };
+  }, [sourcePath, tabId]);
+
+  const splitBounds = mode === "split" ? { minSize: "10%", maxSize: "90%" } : {};
+  const storageKey = stacked ? `${SPLIT_STORAGE_KEY}.stacked` : SPLIT_STORAGE_KEY;
+  if (tabError) {
+    return (
+      <div ref={ref} className={styles.split}>
+        <div ref={editorRef} className={styles.editor}>
+          {children}
+        </div>
+      </div>
+    );
+  }
   return (
     <div ref={ref} className={clsx(styles.split, styles[`mode-${mode}`])}>
-      <div className={styles.editor}>{children}</div>
-      {mode !== "editor" && <MarkdownPreview path={path} sync={mode === "split"} />}
+      <SplitGroup
+        orientation={stacked ? "vertical" : "horizontal"}
+        className={styles.group}
+        storageKey={mode === "split" ? storageKey : undefined}
+        defaultLayout={mode === "split" ? DEFAULT_SPLIT_LAYOUT : undefined}
+      >
+        {/* Hidden but mounted in Preview only (its caret drives the preview). Disabled, it leaves the group a
+            single resizable panel: two enabled panels without a separator get an implicit resize region between
+            them, which for a hidden panel spans everything left of the preview. */}
+        <SplitPanel id="editor" style={{ overflow: "hidden" }} disabled={mode === "preview"} {...splitBounds}>
+          <div ref={editorRef} className={styles.editor}>
+            {children}
+          </div>
+        </SplitPanel>
+        {mode === "split" && <SplitHandle aria-label={tx("Resize Markdown preview")} />}
+        {mode !== "editor" && (
+          <SplitPanel id="preview" style={{ overflow: "hidden" }} {...splitBounds}>
+            <Suspense
+              fallback={
+                <div className={styles.preview}>
+                  <Spinner label={tx("Loading")} />
+                </div>
+              }
+            >
+              {isMdxPath(path) ? (
+                <MdxPreviewPane path={sourcePath} filePath={path} tabId={tabId} sync={mode === "split"} />
+              ) : (
+                <MarkdownPreview path={sourcePath} filePath={path} tabId={tabId} sync={mode === "split"} />
+              )}
+            </Suspense>
+          </SplitPanel>
+        )}
+      </SplitGroup>
       {!actionsInTabs && (
         <FloatingToolbar targetRef={ref}>
           <MarkdownLayoutActions path={path} tabId={tabId} />
@@ -100,110 +289,977 @@ export function MarkdownEditor({
   );
 }
 
-const blocksOf = (root: HTMLElement) =>
-  [...root.querySelectorAll<HTMLElement>(":scope > [data-line]")].map((el) => ({
-    line: Number(el.dataset.line),
-    top: el.offsetTop,
-  }));
+function sourceResizeAnchor(view: EditorView) {
+  const scroller = view.scrollDOM;
+  const top = scroller.scrollTop;
+  if (top <= 0 || scroller.scrollHeight - scroller.clientHeight - top <= 1) return;
+  const viewport = scroller.getBoundingClientRect();
+  const content = view.contentDOM.getBoundingClientRect();
+  const pos = view.posAtCoords({
+    x: view.textDirection === Direction.LTR ? content.left + 1 : content.right - 1,
+    y: viewport.top + 2,
+  });
+  const coords = pos !== null ? view.coordsAtPos(pos) : null;
+  if (pos !== null && coords) return { view, doc: view.state.doc, pos, inset: coords.top - viewport.top, top };
+}
 
-function MarkdownPreview({ path, sync }: { path: string; sync: boolean }) {
-  const text = useLiveMarkdown((s) => s[path]?.text);
+function blocksOf(root: HTMLElement, source: Text) {
+  const blocks = [];
+  const topOf = (element: HTMLElement) =>
+    element.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop;
+  for (const el of root.querySelectorAll<HTMLElement>(":scope > [data-preview-blocks] > [data-line]")) {
+    const line = Number(el.dataset.line);
+    const endLine = Number(el.dataset.endLine);
+    const table = el.firstElementChild;
+    if (
+      table instanceof HTMLTableElement &&
+      table.hasAttribute("data-markdown-table") &&
+      table.rows.length + 1 === endLine - line
+    ) {
+      for (const [i, row] of Array.from(table.rows).entries()) {
+        const start = i === 0 ? line : line + i + 1;
+        blocks.push({
+          line: start,
+          endLine: i === 0 ? line + 2 : start + 1,
+          get top() {
+            return topOf(row);
+          },
+          get bottom() {
+            return row.getBoundingClientRect().bottom - root.getBoundingClientRect().top + root.scrollTop;
+          },
+        });
+      }
+    } else {
+      const listItems = listItemPositions(el, line, endLine, topOf);
+      const offsetForLine = listItems.length
+        ? (target: number) => previewOffsetForLine(listItems, target, el.offsetTop + el.offsetHeight)
+        : paragraphPosition(root, el, source, line, endLine);
+      blocks.push({
+        line,
+        endLine,
+        offsetForLine,
+        get top() {
+          return el.offsetTop;
+        },
+        get bottom() {
+          return el.offsetTop + el.offsetHeight;
+        },
+      });
+    }
+  }
+  return blocks;
+}
+
+function listItemPositions(block: HTMLElement, start: number, end: number, topOf: (element: HTMLElement) => number) {
+  if (!block.firstElementChild?.matches("ol, ul")) return [];
+  const positions = [];
+  let previous = start - 1;
+  for (const item of block.querySelectorAll<HTMLElement>("li[data-markdown-line-offset]")) {
+    const line = start + Number(item.dataset.markdownLineOffset);
+    if (!Number.isInteger(line) || line <= previous || line >= end) continue;
+    previous = line;
+    positions.push({
+      line,
+      get top() {
+        return topOf(item);
+      },
+    });
+  }
+  return positions;
+}
+
+function paragraphPosition(root: HTMLElement, block: HTMLElement, source: Text, start: number, end: number) {
+  const paragraph = block.firstElementChild;
+  const text = paragraph?.firstChild;
+  if (
+    paragraph?.tagName !== "P" ||
+    paragraph.childNodes.length !== 1 ||
+    !(text instanceof globalThis.Text) ||
+    !Number.isInteger(start) ||
+    !Number.isInteger(end) ||
+    start < 0 ||
+    end <= start ||
+    start >= source.lines
+  )
+    return;
+  const from = source.line(start + 1).from;
+  const to = end < source.lines ? source.line(end + 1).from : source.length;
+  if (source.sliceString(from, to).trimEnd() !== text.data) return;
+  return (target: number) => {
+    const line = source.line(Math.floor(target) + 1);
+    const progress = target - Math.floor(target);
+    const offset = Math.min(text.length - 1, Math.floor(line.from - from + progress * (line.length + 1)));
+    if (offset < 0) return;
+    const range = root.ownerDocument.createRange();
+    range.setStart(text, offset);
+    range.setEnd(text, offset + 1);
+    const bounds = range.getBoundingClientRect();
+    if (bounds.height) return bounds.top - root.getBoundingClientRect().top + root.scrollTop;
+  };
+}
+
+let svgRenderer: Promise<typeof renderMathSvg | null> | undefined;
+
+function loadSvgRenderer() {
+  return (svgRenderer ??= import("./mathSvg").then(
+    (module) => module.renderMathSvg,
+    () => null,
+  ));
+}
+
+const previewMarkupCache = {
+  standard: new WeakMap<Text, MarkdownMarkup>(),
+  break: new WeakMap<Text, MarkdownMarkup>(),
+};
+const parkedPreviews = new WeakMap<
+  EditorView,
+  { source: Text; root: HTMLElement; markup: MarkdownMarkup; breaks: boolean }
+>();
+const previewGraphics = new WeakMap<HTMLElement, Map<string, HTMLElement[]>>();
+const highlightedCode = new WeakSet<HTMLElement>();
+const MATH_ATTRIBUTE = ' data-math="';
+
+function hasMathMarkup(html: string): boolean {
+  return html.includes(MATH_ATTRIBUTE) || (/<table[\s>]/i.test(html) && /[$\\]/.test(html));
+}
+
+function previewMarkup(
+  source: Text,
+  render: (text: string) => MarkdownMarkup,
+  view: EditorView | null | undefined,
+  breaks: boolean,
+) {
+  const parked = view && parkedPreviews.get(view);
+  if (parked?.source === source && parked.breaks === breaks) return parked.markup;
+  const cache = breaks ? previewMarkupCache.break : previewMarkupCache.standard;
+  let markup = cache.get(source);
+  if (markup === undefined) {
+    markup = render(source.toString());
+    cache.set(source, markup);
+  }
+  return markup;
+}
+
+function typesetPreview(content: HTMLElement, previous: HTMLElement, svg: typeof renderMathSvg | null) {
+  const inputs = [...content.querySelectorAll<HTMLElement>("[data-math], [data-mermaid]")];
+  // A declaration can change the meaning of a later formula with identical source.
+  const declaresMacros = inputs.some((el) => el.hasAttribute("data-math") && declaresMathMacros(el.textContent ?? ""));
+  const available = new Map<string, HTMLElement[]>();
+  const rendered = new Map<string, HTMLElement[]>();
+  const retained = new Set<HTMLElement>();
+  for (const [key, copies] of previewGraphics.get(previous) ?? []) {
+    const kept = [];
+    const detached = [];
+    for (const copy of copies) {
+      if (content.contains(copy)) {
+        kept.push(copy);
+        retained.add(copy);
+      } else detached.push(copy);
+    }
+    if (kept.length) rendered.set(key, kept);
+    if (detached.length) available.set(key, detached);
+  }
+  for (const input of inputs) {
+    if (retained.has(input)) continue;
+    if (input.hasAttribute("data-math") && (declaresMacros || input.childElementCount)) continue;
+    const key = input.outerHTML;
+    const found = available.get(key)?.pop();
+    if (found) input.replaceWith(found);
+    const copies = rendered.get(key);
+    if (copies) copies.push(found ?? input);
+    else rendered.set(key, [found ?? input]);
+  }
+  for (const copies of rendered.values()) copies.reverse();
+  svg?.(content);
+  renderMath(content);
+  return rendered;
+}
+
+function attachCodeCopy(pre: HTMLElement, source: string) {
+  const parent = pre.parentElement;
+  if (parent?.querySelector(`:scope > .${styles.codeCopy}`)) return;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = styles.codeCopy!;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const setCopied = (copied: boolean) => {
+    const label = copied ? tx("Copied") + "!" : tx("Copy Code");
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    button.replaceChildren(iconNode(copied ? "check" : "copy", 14));
+    button.toggleAttribute("data-copied", copied);
+  };
+  setCopied(false);
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    // Drop the blank lines around the code, but keep the first line's indentation.
+    void writeClipboardText(source.replace(/^\s*\n/, "").trimEnd()).then(
+      () => {
+        clearTimeout(timer);
+        setCopied(true);
+        timer = setTimeout(() => setCopied(false), 1500);
+      },
+      (error: unknown) => {
+        notifications().notify({
+          level: "error",
+          title: tx("Cannot access the clipboard"),
+          body: error instanceof Error ? error.message : String(error),
+        });
+      },
+    );
+  });
+
+  if (parent?.matches(MERMAID_SELECTOR)) {
+    parent.append(button);
+    return;
+  }
+
+  // A control inside <pre> interferes with WebKit's selection of the block
+  const block = document.createElement("div");
+  block.className = styles.codeBlock!;
+  pre.replaceWith(block);
+  block.append(pre, button);
+}
+
+function normalizeRootPath(p: string): string {
+  const norm = p.replace(/\\/g, "/").replace(/\/+$/, "");
+  return norm || "/";
+}
+
+function isPathInsideRoot(path: string, root: string): boolean {
+  const normPath = normalizeRootPath(path);
+  const normRoot = normalizeRootPath(root);
+  if (normRoot === "/") return normPath.startsWith("/");
+  return normPath === normRoot || normPath.startsWith(`${normRoot}/`);
+}
+
+function owningProjectRoot(project: ProjectInfo | null, path: string): string | null {
+  if (!project || isVirtualUri(path)) return null;
+  if (project.workspace) {
+    const member = project.workspace.projects
+      .filter((r) => isPathInsideRoot(path, r))
+      .sort((a, b) => b.length - a.length)[0];
+    if (member) return member;
+  }
+  return isPathInsideRoot(path, project.root) ? project.root : null;
+}
+
+function MdxPreviewPane({
+  path,
+  filePath,
+  tabId,
+  sync,
+}: {
+  path: string;
+  filePath: string;
+  tabId: string;
+  sync: boolean;
+}) {
+  const rawText = useLiveMarkdown((s) => s[path]?.text) ?? Text.empty;
   const fontZoom = useLiveMarkdown((s) => s[path]?.fontZoom ?? 0);
   const fontSize = useMarkdownPreviewFontSize();
-  const topLine = useLiveMarkdown((s) => s[path]?.topLine ?? 0);
-  const scrollSeq = useLiveMarkdown((s) => s[path]?.scrollSeq ?? 0);
+  const policy = useMdxExecutionPolicy();
+  const project = useProject((s) => s.project);
+  const tabChoice = useMdxTabExecution((s) => s.byTab[tabId]);
+
+  const rawString = useMemo(() => rawText.toString(), [rawText]);
+  const analysis = useMemo(() => analyzeAndPreprocessMdx(rawString), [rawString]);
+  const staticText = useMemo(() => Text.of(analysis.markdownText.split("\n")), [analysis.markdownText]);
+
+  const virtualDoc = isVirtualUri(filePath);
+  const ownerRoot = useMemo(() => owningProjectRoot(project, filePath), [filePath, project]);
+  const needsOwnerTrustCheck =
+    project?.trusted === true && ownerRoot !== null && (Boolean(project.workspace) || ownerRoot !== project.root);
+  const [ownerTrust, setOwnerTrust] = useState<{ root: string; trusted: boolean | null } | null>(null);
+  const trustCheckRef = useRef<{ seq: number; ownerRoot: string | null; mounted: boolean }>({
+    seq: 0,
+    ownerRoot: null,
+    mounted: true,
+  });
+
+  useEffect(() => {
+    const tracker = trustCheckRef.current;
+    tracker.mounted = true;
+    return () => {
+      tracker.mounted = false;
+      tracker.seq++;
+    };
+  }, []);
+
+  const fetchOwnerTrust = useMemo(
+    () => (targetRoot: string) => {
+      const tracker = trustCheckRef.current;
+      const mySeq = ++tracker.seq;
+      void call(commands.projectTrustStatus(targetRoot)).then(
+        (status) => {
+          if (tracker.mounted && mySeq === tracker.seq && tracker.ownerRoot === targetRoot) {
+            setOwnerTrust({ root: targetRoot, trusted: status.trusted });
+          }
+        },
+        () => {
+          if (tracker.mounted && mySeq === tracker.seq && tracker.ownerRoot === targetRoot) {
+            setOwnerTrust({ root: targetRoot, trusted: false });
+          }
+        },
+      );
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const tracker = trustCheckRef.current;
+    tracker.ownerRoot = ownerRoot;
+    if (!needsOwnerTrustCheck || !ownerRoot) return;
+    fetchOwnerTrust(ownerRoot);
+    const off = onIdeEvent("projectTrustChanged", () => {
+      setOwnerTrust({ root: ownerRoot, trusted: null });
+      fetchOwnerTrust(ownerRoot);
+    });
+    return () => {
+      tracker.seq++;
+      off();
+    };
+  }, [needsOwnerTrustCheck, ownerRoot, fetchOwnerTrust]);
+
+  const resolvedOwnerTrust = ownerTrust && ownerTrust.root === ownerRoot ? ownerTrust.trusted : null;
+  const ownerTrustChecking = needsOwnerTrustCheck && resolvedOwnerTrust === null;
+  // Require a current, affirmative trust result for the file's owning project on BOTH auto and manual Run JSX.
+  const ownerTrusted =
+    project?.trusted === true && ownerRoot !== null && (needsOwnerTrustCheck ? resolvedOwnerTrust === true : true);
+  const restricted = !ownerTrusted && !ownerTrustChecking;
+  const canTrustProject = project !== null && (project.trusted === false || ownerRoot !== null);
+  const liveActive =
+    !virtualDoc &&
+    ownerTrusted &&
+    policy !== "off" &&
+    (tabChoice === "run" || (tabChoice === undefined && policy === "trusted" && analysis.hasExecutableCode));
+
+  if (liveActive) {
+    return (
+      <LazyMdxLivePreview
+        key={filePath}
+        path={filePath}
+        text={rawString}
+        fontSize={Math.max(4, fontSize + fontZoom)}
+        onExitLive={() => setMdxTabExecution(tabId, "safe")}
+      />
+    );
+  }
+
+  const trustOwner = () => {
+    if (project?.trusted !== false && ownerRoot && ownerRoot !== project?.root) {
+      const tracker = trustCheckRef.current;
+      const mySeq = ++tracker.seq;
+      setOwnerTrust({ root: ownerRoot, trusted: null });
+      void call(commands.projectTrustSet(ownerRoot, true, false)).then(
+        () => {
+          if (tracker.mounted && mySeq === tracker.seq && tracker.ownerRoot === ownerRoot) {
+            fetchOwnerTrust(ownerRoot);
+          }
+        },
+        () => {
+          if (tracker.mounted && mySeq === tracker.seq && tracker.ownerRoot === ownerRoot) {
+            setOwnerTrust({ root: ownerRoot, trusted: false });
+          }
+        },
+      );
+      return;
+    }
+    void executeAction("project.trust");
+  };
+
+  const showBanner = !virtualDoc && policy !== "off" && (ownerTrusted || analysis.hasExecutableCode);
+
+  return (
+    <div className={styles.mdxPreviewStack}>
+      {showBanner && (
+        <div className={styles.mdxBanner} role="status">
+          <span className={styles.mdxBannerText}>
+            {restricted ? (
+              <T>Restricted Mode: trust the project to run JSX components in MDX preview.</T>
+            ) : analysis.hasExecutableCode ? (
+              <T>This MDX file contains JSX components or imports.</T>
+            ) : (
+              <T>Safe Mode</T>
+            )}
+          </span>
+          <div className={styles.mdxBannerActions}>
+            {restricted ? (
+              canTrustProject ? (
+                <Button size="small" onClick={trustOwner}>
+                  <T>Trust Project</T>
+                </Button>
+              ) : null
+            ) : ownerTrusted ? (
+              <Button
+                variant={analysis.hasExecutableCode ? "primary" : "secondary"}
+                size="small"
+                onClick={() => setMdxTabExecution(tabId, "run")}
+              >
+                <T>Run JSX</T>
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      )}
+      <MarkdownPreview path={path} filePath={filePath} tabId={tabId} sync={sync} overrideSource={staticText} />
+    </div>
+  );
+}
+
+function MarkdownPreview({
+  path,
+  filePath,
+  tabId,
+  sync,
+  overrideSource,
+}: {
+  path: string;
+  filePath: string;
+  tabId: string;
+  sync: boolean;
+  overrideSource?: Text;
+}) {
+  const shown = usePaneShown();
+  const setPreviewHighlight = usePreviewHighlights();
+  const project = useProject((s) => s.project);
+  const allowedRoots = useMemo(() => {
+    if (!project) return [path.slice(0, Math.max(0, path.lastIndexOf("/"))) || "/"];
+    const roots = [project.root];
+    if (project.workspace?.projects) {
+      for (const member of project.workspace.projects) {
+        if (!roots.includes(member)) roots.push(member);
+      }
+    }
+    return roots;
+  }, [path, project]);
+  const liveText = useLiveMarkdown((s) => s[path]?.text);
+  const edit = useLiveMarkdown((s) => s[path]?.edit ?? null);
+  const text = overrideSource ?? liveText;
+  const fontZoom = useLiveMarkdown((s) => s[path]?.fontZoom ?? 0);
+  const fontSize = useMarkdownPreviewFontSize();
+  const zoomScale = Number((Math.max(4, fontSize + fontZoom) / fontSize).toFixed(4));
+  const follower = useRef<ReturnType<typeof followMarkdownSource> | null>(null);
   const caretLine = useLiveMarkdown((s) => s[path]?.caretLine ?? 0);
   const caretSeq = useLiveMarkdown((s) => s[path]?.caretSeq ?? 0);
+  const navSeq = useLiveMarkdown((s) => s[path]?.navSeq ?? 0);
   const find = useLiveMarkdown((s) => s[path]?.find ?? null);
   const editorSelection = useLiveMarkdown((s) => s[path]?.editorSelection ?? "");
   const highlightSelection = useEditorPrefs().codeEditing.highlightSelection;
-  const deferred = useDeferredValue(text ?? "");
-  const html = useMemo(() => renderMarkdown(deferred), [deferred]);
+  const breaks = useMarkdownSoftLineBreaks() === "break";
+  const nextSource = text ?? Text.empty;
+  const render = useMemo(() => createMarkdownMarkupRenderer({ breaks }), [breaks]);
+  const slot = editorController().slotFor(tabId);
+  const [rendered, setRendered] = useState(() => ({
+    source: nextSource,
+    breaks,
+    markup: previewMarkup(nextSource, render, slot?.live, breaks),
+  }));
+  const { source: renderedSource, breaks: renderedBreaks, markup } = rendered;
+  const worker = useRef<ReturnType<typeof createPreviewWorker> | null>(null);
+  useEffect(
+    () => () => {
+      worker.current?.dispose();
+      worker.current = null;
+    },
+    [path, shown, breaks],
+  );
+  useEffect(() => {
+    const modeChanged = renderedBreaks !== breaks;
+    if (!shown || (!worker.current && nextSource === renderedSource && !modeChanged)) return;
+    const parser = (worker.current ??= createPreviewWorker(
+      render,
+      (preview) => {
+        (breaks ? previewMarkupCache.break : previewMarkupCache.standard).set(preview.source, preview.markup);
+        setRendered({ ...preview, breaks });
+      },
+      rendered,
+      breaks,
+    ));
+    parser.queue(
+      nextSource,
+      !modeChanged && edit?.after === nextSource ? edit : null,
+      (source, block) => sync && sourceEditingBlock(slot?.live, source, block.line, block.endLine),
+      modeChanged,
+    );
+  }, [nextSource, edit, rendered, renderedSource, renderedBreaks, render, breaks, shown, slot, sync]);
+
+  const sourceOffsets = useMemo(() => {
+    if (!sync) return undefined;
+    const offsets = [0];
+    for (let n = 2; n <= renderedSource.lines; n++) offsets.push(renderedSource.line(n).from);
+    offsets.push(renderedSource.length);
+    return offsets;
+  }, [renderedSource, sync]);
+  const hasMath =
+    typeof markup === "string" ? hasMathMarkup(markup) : markup.some((block) => hasMathMarkup(block.html));
+  const renderSvg = hasMath ? use(loadSvgRenderer()) : null;
   const ref = useRef<HTMLDivElement>(null);
+  const linkRequest = useRef(0);
+  const blocks = useRef<ReturnType<typeof blocksOf>>([]);
   const theme = useSyncExternalStore(subscribeTheme, themeKey, () => "");
   const diagrams = useRef<Node[]>([]);
   const [diagramsDrawn, setDiagramsDrawn] = useState(0);
+  const [contentHeight, setContentHeight] = useState(0);
   const seenCaret = useRef(caretSeq);
+  const seenNav = useRef(navSeq);
+  const cancelPulse = useRef<(() => void) | null>(null);
   const seenFindMatch = useRef<number | null>(null);
   /** scrollTop set by navigation, whose scroll event isn't the user's. */
   const scrolledTo = useRef<number | null>(null);
+  /** The offset a mount restore clamped short of (content not drawn yet), retried on the next settle. */
+  const restoreRetry = useRef<number | null>(null);
   const scrollFrame = useRef(0);
   /** `<details>` the reader opened or closed, by position: each edit re-renders them as written. */
   const toggled = useRef(new Map<number, boolean>());
 
-  useLayoutEffect(() => toggled.current.clear(), [path]);
   useLayoutEffect(() => {
-    ref.current?.querySelectorAll("details").forEach((d, i) => {
+    toggled.current.clear();
+  }, [path]);
+  useLayoutEffect(
+    () => () => {
+      linkRequest.current++;
+    },
+    [path, shown],
+  );
+  useLayoutEffect(() => {
+    const root = ref.current;
+    if (!root) return;
+    const view = slot?.live;
+    const parked = view && parkedPreviews.get(view);
+    if (view) parkedPreviews.delete(view);
+    const cached = parked?.markup === markup && parked.breaks === renderedBreaks ? parked.root : null;
+    if (cached !== root) {
+      if (cached) {
+        root.replaceChildren(...cached.children);
+        const graphics = previewGraphics.get(cached);
+        if (graphics) previewGraphics.set(root, graphics);
+      } else {
+        const previous = parked?.root ?? root;
+        const previousContent = previous.firstElementChild;
+        const patch =
+          typeof markup !== "string" &&
+          !markup.some((block) => hasMathMarkup(block.html) && declaresMathMacros(block.html));
+        const content =
+          patch && previousContent instanceof HTMLElement && hasPreviewBlocks(previousContent)
+            ? previousContent
+            : newPreviewContent(patch ? "" : markdownMarkupHtml(markup));
+        if (patch) patchPreviewBlocks(content, markup);
+        if (hasMath && content.querySelector("table")) markTableMath(content);
+        previewGraphics.set(root, typesetPreview(content, previous, renderSvg));
+        if (content.parentElement !== root) root.replaceChildren(content);
+      }
+    }
+    root.querySelectorAll("details").forEach((d, i) => {
       const open = toggled.current.get(i);
       if (open !== undefined) d.open = open;
     });
-  }, [html]);
+    blocks.current = blocksOf(root, renderedSource);
+    invalidatePreviewIndex(root);
+    return () => {
+      if (view) parkedPreviews.set(view, { source: renderedSource, markup, root, breaks: renderedBreaks });
+    };
+  }, [markup, renderedSource, renderedBreaks, slot, renderSvg, hasMath]);
 
-  useLayoutEffect(() => {
-    if (ref.current) invalidatePreviewIndex(ref.current);
-  }, [html]);
-
-  // Mermaid diagrams: before paint, so cached ones don't flash their source.
+  const editingMarkdown = edit !== null;
+  // Reuse cached diagrams before paint and keep their SVGs visible during source edits
   useLayoutEffect(() => {
     const root = ref.current;
-    if (!root || !hasMermaid(root)) return;
-    const pass = renderMermaidIn(root, diagrams.current);
+    if (!root || !shown || !hasMermaid(root)) return;
+    const editor = slot?.live;
+    let waiting = false;
+    let pass: ReturnType<typeof renderMermaidIn> | undefined;
     let live = true;
-    if (pass.async) void pass.done.then(() => live && setDiagramsDrawn((n) => n + 1));
+    const shouldDefer = (hasPrevious: boolean) => {
+      if (!hasPrevious || !editor || !editingMarkdown || !sync) {
+        return false;
+      }
+      return (
+        nextSource !== renderedSource ||
+        (!overrideSource && editor.state.doc !== renderedSource) ||
+        editor.contentDOM.ownerDocument.activeElement === editor.contentDOM
+      );
+    };
+    const draw = () => {
+      pass?.cancel();
+      waiting = false;
+      const next = renderMermaidIn(root, diagrams.current, (hasPrevious) => {
+        if (!shouldDefer(hasPrevious)) return false;
+        waiting = true;
+        return true;
+      });
+      pass = next;
+      if (next.async) void next.done.then(() => live && pass === next && setDiagramsDrawn((n) => n + 1));
+    };
+    const resume = () => {
+      if (!live) return;
+      worker.current?.flush();
+      if (waiting && !shouldDefer(true)) draw();
+    };
+    const afterBlur = () => queueMicrotask(resume);
+    const off = useLiveMarkdown.subscribe((next, previous) => {
+      if (next[path]?.caretSeq !== previous[path]?.caretSeq) queueMicrotask(resume);
+    });
+    editor?.dom.addEventListener("focusout", afterBlur);
+    draw();
     return () => {
       live = false;
-      pass.cancel();
+      pass?.cancel();
+      off();
+      editor?.dom.removeEventListener("focusout", afterBlur);
     };
-  }, [html, theme]);
+  }, [editingMarkdown, markup, nextSource, overrideSource, path, renderedSource, shown, slot, sync, theme]);
 
   // Images and code highlighting after each render.
   useEffect(() => {
     const root = ref.current;
-    if (!root) return;
+    if (!root || !shown) return;
     let live = true;
-    root.querySelectorAll<HTMLImageElement>("img[data-src]").forEach((img) => {
+    const size = (img: HTMLImageElement, intrinsic?: { w: number; h: number } | null) =>
+      applyImageZoomWidth(img, intrinsic, img.closest<HTMLElement>(`.${IMAGE_ZOOM}`) ?? img);
+    const resetImageSize = (img: HTMLImageElement) => {
+      const box = img.closest<HTMLElement>(`.${IMAGE_ZOOM}`) ?? img;
+      delete img.dataset.naturalWidth;
+      delete box.dataset.naturalWidth;
+      box.style.removeProperty("--image-width");
+    };
+    const bindImageUrl = (img: HTMLImageElement, url: string, asyncLoad: boolean) => {
+      const changed = img.getAttribute("src") !== url;
+      if (changed && img.hasAttribute("src")) {
+        resetImageSize(img);
+        size(img);
+      }
+      const svgSize = svgDataUrlSize(url);
+      if (svgSize && size(img, svgSize) && asyncLoad) {
+        setDiagramsDrawn((n) => n + 1);
+      }
+      img.onload = () => {
+        if (!live) return;
+        if (!img.hasAttribute("data-natural-width") && img.naturalWidth > 0 && img.naturalHeight > 0) {
+          if (size(img, { w: img.naturalWidth, h: img.naturalHeight })) {
+            setDiagramsDrawn((n) => n + 1);
+          }
+        } else if (asyncLoad) {
+          setDiagramsDrawn((n) => n + 1);
+        }
+      };
+      if (changed) img.src = url;
+      // Only trust synchronous naturalWidth when `src` did not change: right after assigning a new `src`,
+      // browsers still report the previous image's `complete` / `naturalWidth` until the new decode finishes.
+      if (
+        !changed &&
+        !img.hasAttribute("data-natural-width") &&
+        img.complete &&
+        img.naturalWidth > 0 &&
+        img.naturalHeight > 0
+      ) {
+        size(img, { w: img.naturalWidth, h: img.naturalHeight });
+      }
+    };
+    const images = createPreviewImageLoader(
+      (img, url) => {
+        img.classList.remove(styles.blocked!);
+        bindImageUrl(img, url, true);
+      },
+      (img) => {
+        resetImageSize(img);
+        img.removeAttribute("src");
+        img.classList.add(styles.blocked!);
+        setDiagramsDrawn((n) => n + 1);
+      },
+    );
+    const imgs = [...root.querySelectorAll<HTMLImageElement>("img[data-src]")];
+    imgs.forEach((img) => {
+      attachImagePanZoom(img);
+      size(img);
       const src = img.dataset.src ?? "";
       if (/^data:image\//i.test(src)) {
-        img.src = src;
+        bindImageUrl(img, src, false);
         return;
       }
-      const target = resolveLink(path, src);
+      if (isMdxPath(filePath) && src.trim().startsWith("/")) {
+        void resolveDocsRootAssetPath(filePath, src, allowedRoots).then((resolved) => {
+          if (!live) return;
+          if (resolved) {
+            images.load(img, resolved);
+            return;
+          }
+          const target = resolveLink(filePath, src);
+          if (target?.kind === "file") images.load(img, target.path);
+          else img.classList.add(styles.blocked!);
+        });
+        return;
+      }
+      const target = resolveLink(filePath, src);
       if (target?.kind !== "file") {
         img.classList.add(styles.blocked!);
         img.title = "Remote images are not loaded";
         return;
       }
-      imageUrl(target.path).then(
-        (url) => live && (img.src = url),
-        () => live && img.classList.add(styles.blocked!),
-      );
+      images.load(img, target.path);
+    });
+    const mediaEls = [...root.querySelectorAll<HTMLMediaElement>("video[data-src], audio[data-src]")];
+    mediaEls.forEach((media) => {
+      const src = media.dataset.src ?? "";
+      if (/^data:(?:video|audio)\//i.test(src)) {
+        if (!media.getAttribute("preload")) media.preload = "metadata";
+        if (media.getAttribute("src") !== src) media.src = src;
+        return;
+      }
+      const loadMediaPath = (targetPath: string) => {
+        mediaBlobUrl(targetPath).then(
+          (blobUrl) => {
+            if (!live) return;
+            if (!media.getAttribute("preload")) media.preload = "metadata";
+            if (media.getAttribute("src") !== blobUrl) {
+              media.src = blobUrl;
+              setDiagramsDrawn((n) => n + 1);
+            }
+          },
+          () => live && media.classList.add(styles.blocked!),
+        );
+      };
+      if (isMdxPath(filePath) && src.trim().startsWith("/")) {
+        void resolveDocsRootAssetPath(filePath, src, allowedRoots).then((resolved) => {
+          if (!live) return;
+          if (resolved) {
+            loadMediaPath(resolved);
+            return;
+          }
+          const target = resolveLink(filePath, src);
+          if (target?.kind === "file") loadMediaPath(target.path);
+          else media.classList.add(styles.blocked!);
+        });
+        return;
+      }
+      const target = resolveLink(filePath, src);
+      if (target?.kind !== "file") {
+        media.classList.add(styles.blocked!);
+        media.title = "Remote media is not loaded";
+        return;
+      }
+      loadMediaPath(target.path);
+    });
+    root.querySelectorAll<HTMLVideoElement>("video[data-poster]").forEach((video) => {
+      const poster = video.dataset.poster ?? "";
+      if (/^data:image\//i.test(poster)) {
+        video.poster = poster;
+        return;
+      }
+      if (isMdxPath(filePath) && poster.trim().startsWith("/")) {
+        void resolveDocsRootAssetPath(filePath, poster, allowedRoots).then((resolved) => {
+          if (live && resolved) {
+            void imageUrl(resolved).then((url) => {
+              if (live) video.poster = url;
+            });
+          }
+        });
+        return;
+      }
+      const target = resolveLink(filePath, poster);
+      if (target?.kind === "file") {
+        void imageUrl(target.path).then((url) => {
+          if (live) video.poster = url;
+        });
+      }
     });
     root.querySelectorAll<HTMLElement>("pre > code").forEach((code) => {
-      if (code.closest(MERMAID_SELECTOR)) return;
-      const lang = [...code.classList].find((c) => c.startsWith("language-"))?.slice("language-".length) ?? null;
+      const pre = code.parentElement!;
       const src = (code.textContent ?? "").replace(/\n+$/, "");
+      if (isRenderedFence(pre)) attachCodeCopy(pre, src);
+      if (code.closest(MERMAID_SELECTOR) || highlightedCode.has(code)) return;
+      highlightedCode.add(code);
+      const lang = [...code.classList].find((c) => c.startsWith("language-"))?.slice("language-".length) ?? null;
       code.textContent = src;
       void highlightInto(code, src, lang);
     });
     return () => {
       live = false;
+      images.dispose();
+      for (const img of imgs) img.onload = null;
     };
-  }, [html, path]);
+  }, [allowedRoots, filePath, markup, shown]);
 
-  // Scroll sync: editor → preview.
   useLayoutEffect(() => {
     const root = ref.current;
-    if (!root || !sync) return;
-    root.scrollTop = topLine <= 0 ? 0 : previewOffsetForLine(blocksOf(root), topLine, root.scrollHeight);
-  }, [html, topLine, scrollSeq, sync, diagramsDrawn]);
+    if (!root || !sync || !shown) return;
+    const follow = followMarkdownSource(path, root, (line) =>
+      line <= 0 ? 0 : previewOffsetForLine(blocks.current, line, root.scrollHeight, sourceOffsets),
+    );
+    follower.current = follow;
+    return () => {
+      follow.dispose();
+      follower.current = null;
+    };
+  }, [path, shown, sync, sourceOffsets]);
 
-  // The preview's own scroll offset: tab switches and mode toggles unmount the
-  // preview, so Preview Only would otherwise start over at the top. Writes made
-  // by the split sync above are captured too — the last visible position wins.
+  useLayoutEffect(() => {
+    follower.current?.align();
+  }, [path, sync, markup, sourceOffsets, diagramsDrawn, fontZoom, fontSize]);
+
+  useEffect(() => {
+    const root = ref.current;
+    if (!root || !window.IntersectionObserver || !window.ResizeObserver) return;
+    let width = 0;
+    let settled = 0;
+    let viewportWidth = root.clientWidth;
+    let visibilityPaused = false;
+    const visibility = new IntersectionObserver(
+      (entries) => {
+        // Changing which blocks use the live width can move the anchor between resize passes.
+        if (width !== settled || root.clientWidth !== viewportWidth) {
+          visibilityPaused = true;
+          return;
+        }
+        for (const entry of entries) entry.target.toggleAttribute("data-in-viewport", entry.isIntersecting);
+      },
+      { root, rootMargin: "100% 0px" },
+    );
+    const containerSelector = ":scope > [data-preview-blocks]";
+    let container: Element | null = null;
+    const observeBlocks = () => {
+      const next = root.querySelector(containerSelector);
+      if (next !== container) {
+        container = next;
+        replaced.disconnect();
+        replaced.observe(root, { childList: true });
+        if (container) replaced.observe(container, { childList: true });
+      }
+      visibility.disconnect();
+      for (const block of container?.children ?? []) {
+        if (block.hasAttribute("data-line")) visibility.observe(block);
+      }
+    };
+    const replaced = new MutationObserver((records) => {
+      if (records.some((record) => record.target === root)) {
+        observeBlocks();
+        return;
+      }
+      for (const record of records) {
+        for (const block of record.removedNodes) {
+          if (block instanceof Element) visibility.unobserve(block);
+        }
+        for (const block of record.addedNodes) {
+          if (block instanceof Element && block.hasAttribute("data-line")) visibility.observe(block);
+        }
+      }
+    });
+    replaced.observe(root, { childList: true });
+    observeBlocks();
+
+    let timer: number | undefined;
+    let restoredTop: number | undefined;
+    let anchor: { line: number; within: number; atBottom: boolean } | undefined;
+    const rememberPosition = () => {
+      const top = root.scrollTop;
+      if (root.clientWidth !== viewportWidth || top === restoredTop) return;
+      restoredTop = undefined;
+      const end = root.scrollHeight;
+      const line = previewLineAtOffset(blocks.current, top);
+      anchor =
+        top > 0
+          ? {
+              line,
+              within: top - previewOffsetForLine(blocks.current, line, end),
+              atBottom: top + root.clientHeight >= end - 1,
+            }
+          : undefined;
+    };
+    const restorePosition = () => {
+      if (anchor) {
+        root.scrollTop = anchor.atBottom
+          ? root.scrollHeight
+          : previewOffsetForLine(blocks.current, anchor.line, root.scrollHeight) + anchor.within;
+        restoredTop = root.scrollTop;
+      }
+      viewportWidth = root.clientWidth;
+      if (width === settled) {
+        follower.current?.resume();
+        if (visibilityPaused) {
+          visibilityPaused = false;
+          observeBlocks();
+        }
+      }
+    };
+    const apply = () => {
+      if (!width || width === settled) return;
+      const initial = !settled;
+      settled = width;
+      root.removeAttribute("data-constrain-blocks");
+      root.style.setProperty("--markdown-block-width", `${width}px`);
+      const follow = follower.current;
+      if (initial && follow) follow.align();
+      else restorePosition();
+    };
+    const schedule = () => {
+      if (width === settled) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (!document.querySelector('[data-drag-cursor-surface$="resize"], [data-separator="active"]')) apply();
+      }, 150);
+    };
+    // When a resize starts, the blocks in and near the viewport by their position: they reflow
+    // live even where the observer has not reported them (yet).
+    const markVisible = () => {
+      const top = root.scrollTop - root.clientHeight;
+      const bottom = root.scrollTop + 2 * root.clientHeight;
+      for (const block of root.querySelectorAll<HTMLElement>(":scope > [data-preview-blocks] > [data-line]")) {
+        if (block.offsetTop > bottom) break;
+        if (block.offsetTop + block.offsetHeight >= top) block.toggleAttribute("data-in-viewport", true);
+      }
+    };
+    const sizes = new ResizeObserver(([entry]) => {
+      if (!entry || width === entry.contentRect.width) return;
+      width = entry.contentRect.width;
+      if (settled && width !== settled) markVisible();
+      root.toggleAttribute("data-constrain-blocks", width < settled);
+      if (!settled) apply();
+      else {
+        // Visible blocks reflow at the new width before ResizeObserver runs.
+        follower.current?.pause();
+        restorePosition();
+        schedule();
+      }
+    });
+    rememberPosition();
+    root.addEventListener("scroll", rememberPosition, { passive: true });
+    sizes.observe(root);
+    document.addEventListener("pointerup", schedule, true);
+    document.addEventListener("pointercancel", schedule, true);
+    window.addEventListener("blur", schedule);
+    return () => {
+      visibility.disconnect();
+      replaced.disconnect();
+      sizes.disconnect();
+      window.clearTimeout(timer);
+      root.removeEventListener("scroll", rememberPosition);
+      document.removeEventListener("pointerup", schedule, true);
+      document.removeEventListener("pointercancel", schedule, true);
+      window.removeEventListener("blur", schedule);
+      root.style.removeProperty("--markdown-block-width");
+      root.removeAttribute("data-constrain-blocks");
+      follower.current?.resume();
+    };
+  }, [sync]);
+
+  useLayoutEffect(() => {
+    const root = ref.current;
+    if (!root) return;
+    const measure = () => setContentHeight(root.scrollHeight);
+    measure();
+    root.addEventListener("toggle", measure, true);
+    return () => root.removeEventListener("toggle", measure, true);
+  }, [markup, diagramsDrawn, fontZoom, fontSize]);
+
+  // Restore Preview Only after a mode change or eviction from the kept tabs.
   useEffect(() => {
     const root = ref.current;
     if (!root) return;
-    const onScroll = () => publishPreviewTop(path, root.scrollTop);
+    const onScroll = () => {
+      // A clamped restore keeps the saved offset until it is applied in full.
+      if (restoreRetry.current !== null && Math.abs(root.scrollTop - (scrolledTo.current ?? -1)) < 1) return;
+      publishPreviewTop(path, root.scrollTop);
+    };
     root.addEventListener("scroll", onScroll, { passive: true });
     return () => root.removeEventListener("scroll", onScroll);
   }, [path]);
@@ -213,14 +1269,38 @@ function MarkdownPreview({ path, sync }: { path: string; sync: boolean }) {
     const root = ref.current;
     if (!root || sync) return;
     const saved = useLiveMarkdown.getState()[path]?.previewTop ?? 0;
-    if (saved > 0) root.scrollTop = saved;
+    if (saved <= 0) return;
+    root.scrollTop = saved;
+    scrolledTo.current = root.scrollTop;
+    // Images and diagrams draw after this first paint; a clamped offset is
+    // applied again by the settle effect below.
+    restoreRetry.current = root.scrollTop < saved ? saved : null;
   }, [path, sync]);
 
-  // Preview only: go where the hidden editor's caret was sent (Structure, Go to Symbol…).
+  // A restore that clamped to the not-yet-drawn document is applied again on
+  // each settle, until it fits or a scroll hands the position back to the reader.
   useLayoutEffect(() => {
     const root = ref.current;
-    if (!root || caretSeq === seenCaret.current) return;
+    const saved = restoreRetry.current;
+    if (!root || sync || saved === null) return;
+    if (scrolledTo.current === null) {
+      restoreRetry.current = null;
+      return;
+    }
+    root.scrollTop = saved;
+    scrolledTo.current = root.scrollTop;
+    if (root.scrollTop >= saved) restoreRetry.current = null;
+  }, [markup, diagramsDrawn, fontZoom, fontSize, path, sync]);
+
+  // Preview only: go where the hidden editor's caret was sent (Structure, Go to Symbol, Back/Forward…).
+  useLayoutEffect(() => {
+    const root = ref.current;
+    if (!root || !shown || caretSeq === seenCaret.current) return;
+    // First-open navigation can arrive before the destination’s Markdown is rendered.
+    if (!sync && renderedSource !== text) return;
     seenCaret.current = caretSeq;
+    const navigated = navSeq !== seenNav.current;
+    seenNav.current = navSeq;
     if (sync) return;
     if (find && find.currentMatchIndex >= 0) {
       const { current } = findPreviewMatches(root, find);
@@ -228,20 +1308,26 @@ function MarkdownPreview({ path, sync }: { path: string; sync: boolean }) {
         openDetailsContaining(current, root, toggled.current);
         if (revealPreviewRange(current, root)) {
           scrolledTo.current = root.scrollTop;
+          restoreRetry.current = null;
           setShownLine(path, caretLine);
           return;
         }
       }
     }
-    root.scrollTop = previewOffsetForLine(blocksOf(root), caretLine, root.scrollHeight);
-    scrolledTo.current = root.scrollTop;
+    // Back / Forward return to the line on screen: keep the restored offset within it.
+    if (previewLineAtOffset(blocks.current, root.scrollTop) !== caretLine) {
+      root.scrollTop = previewOffsetForLine(blocks.current, caretLine, root.scrollHeight);
+      scrolledTo.current = root.scrollTop;
+      restoreRetry.current = null;
+    }
     setShownLine(path, caretLine);
-  }, [caretSeq, caretLine, sync, path, find]);
+    if (navigated) cancelPulse.current = pulsePreviewLine(root, caretLine, styles.navPulse ?? "");
+  }, [caretSeq, caretLine, navSeq, shown, sync, path, find, renderedSource, text]);
 
   // Search (⌘F) and selection occurrence highlights in the preview.
   useLayoutEffect(() => {
     const root = ref.current;
-    if (!root) return;
+    if (!root || !shown) return;
     const applyFind = () => {
       if (!find) {
         seenFindMatch.current = null;
@@ -256,6 +1342,7 @@ function MarkdownPreview({ path, sync }: { path: string; sync: boolean }) {
           seenFindMatch.current = find.currentMatchIndex;
           if (revealPreviewRange(current, root) && !sync) {
             scrolledTo.current = root.scrollTop;
+            restoreRetry.current = null;
           }
         }
       } else {
@@ -305,16 +1392,75 @@ function MarkdownPreview({ path, sync }: { path: string; sync: boolean }) {
       document.removeEventListener("selectionchange", applySelection);
       root.removeEventListener("toggle", applyAll, true);
     };
-  }, [html, path, sync, find, editorSelection, highlightSelection]);
+  }, [markup, path, shown, sync, find, editorSelection, highlightSelection, setPreviewHighlight]);
 
   useEffect(() => {
     const root = ref.current;
     return () => {
-      if (root) {
-        clearPreviewHighlights(root);
-        invalidatePreviewIndex(root);
-      }
+      cancelPulse.current?.();
+      cancelPulse.current = null;
+      if (root) invalidatePreviewIndex(root);
       publishPreviewSelection(path, "");
+    };
+  }, [path]);
+
+  useEffect(() => {
+    const root = ref.current;
+    if (!root) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!editorPrefs().general.wheelZoom) return;
+      const zoom = wheelZoomStep(e);
+      if (zoom === null) return;
+      // a zoomed-in diagram or image keeps the wheel for its own zoom
+      if ((e.target as Element | null)?.closest?.('[data-zoomed="true"]')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (zoom) stepMarkdownPreviewFontZoom(path, root, zoom);
+    };
+    const onPreviewWheel = (e: WheelEvent) => {
+      if (
+        e.defaultPrevented ||
+        !e.cancelable ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        e.shiftKey ||
+        e.deltaMode !== WheelEvent.DOM_DELTA_PIXEL ||
+        !e.deltaY ||
+        Math.abs(e.deltaY) < Math.abs(e.deltaX)
+      )
+        return;
+      const max = root.scrollHeight - root.clientHeight;
+      if (max <= root.clientHeight || (e.deltaY > 0 ? root.scrollTop >= max : root.scrollTop <= 0)) return;
+      for (let el = e.target instanceof Element ? e.target : null; el && el !== root; el = el.parentElement) {
+        // A code block's last line can overflow it by a pixel; that doesn't make it a vertical scroller.
+        const vertical =
+          el.scrollHeight - el.clientHeight > 1 &&
+          (e.deltaY > 0 ? el.scrollTop + el.clientHeight < el.scrollHeight - 1 : el.scrollTop > 0);
+        if (!vertical && (!e.deltaX || el.scrollWidth <= el.clientWidth)) continue;
+        const style = getComputedStyle(el);
+        if (
+          (vertical && /^(auto|scroll)$/.test(style.overflowY)) ||
+          (e.deltaX && el.scrollWidth > el.clientWidth && /^(auto|scroll)$/.test(style.overflowX))
+        )
+          return;
+      }
+      // WebKit decides on the first wheel event whether it can scroll ahead of paint for the entire gesture.
+      e.preventDefault();
+      // Set the offsets rather than scrollBy: WebKit's compositor can fall behind a run of
+      // scrollBy calls and show a stale offset whose content was never painted.
+      root.scrollLeft += e.deltaX;
+      root.scrollTop += e.deltaY;
+    };
+    root.addEventListener("wheel", onPreviewWheel, { passive: false });
+    root.addEventListener("wheel", onWheel, { capture: true, passive: false });
+    const release = registerFontZoomSurface(root, (delta) => stepMarkdownPreviewFontZoom(path, root, delta));
+    return () => {
+      root.removeEventListener("wheel", onWheel, { capture: true });
+      root.removeEventListener("wheel", onPreviewWheel);
+      release();
+      const focused = document.activeElement;
+      if (!focused || focused === document.body || root.contains(focused)) setContext("markdownPreviewFocus", false);
     };
   }, [path]);
 
@@ -322,10 +1468,10 @@ function MarkdownPreview({ path, sync }: { path: string; sync: boolean }) {
   // cleared when the editor is back or the preview goes away.
   useEffect(() => {
     const root = ref.current;
-    if (!root || sync) return;
-    setShownLine(path, previewLineAtOffset(blocksOf(root), root.scrollTop));
+    if (!root || sync || !shown) return;
+    setShownLine(path, previewLineAtOffset(blocks.current, root.scrollTop));
     return () => setShownLine(path, null);
-  }, [sync, path]);
+  }, [sync, path, shown]);
   useEffect(() => () => cancelAnimationFrame(scrollFrame.current), []);
 
   const onScroll = () => {
@@ -336,50 +1482,140 @@ function MarkdownPreview({ path, sync }: { path: string; sync: boolean }) {
       const own = scrolledTo.current !== null && Math.abs(root.scrollTop - scrolledTo.current) < 1;
       if (own) return;
       scrolledTo.current = null;
-      setShownLine(path, previewLineAtOffset(blocksOf(root), root.scrollTop));
+      restoreRetry.current = null;
+      setShownLine(path, previewLineAtOffset(blocks.current, root.scrollTop));
     });
   };
 
+  const recordPreviewLine = (line: number, userEvent: "select.pointer" | "select.reveal", revealEditor: boolean) => {
+    const view =
+      slot?.live ?? editorsFor(path).find((ed) => ed.tabId === tabId)?.view ?? editorsFor(path)[0]?.view ?? null;
+    if (!view) return false;
+    const targetLine = Math.max(0, Math.min(view.state.doc.lines - 1, Math.floor(line)));
+    const pos = view.state.doc.line(targetLine + 1).from;
+    if (!sync) setShownLine(path, targetLine);
+    view.dispatch({
+      selection: EditorSelection.cursor(pos),
+      ...(sync && revealEditor ? { effects: EditorView.scrollIntoView(pos, { y: "center" }) } : {}),
+      userEvent,
+      annotations: previewClickNavigation.of(true),
+    });
+    return true;
+  };
+
   const onClick = (e: MouseEvent) => {
-    const a = (e.target as Element).closest("a");
+    if (e.defaultPrevented || e.button !== 0) return;
+    const root = ref.current;
+    const el = e.target instanceof Element ? e.target : e.target instanceof Node ? e.target.parentElement : null;
+    const a = el?.closest<HTMLAnchorElement>("a[href]") ?? null;
     if (!a) {
-      const details = (e.target as Element).closest("summary")?.parentElement;
-      if (details instanceof HTMLDetailsElement && ref.current) {
-        toggled.current.set([...ref.current.querySelectorAll("details")].indexOf(details), !details.open);
+      const details = el?.closest("summary")?.parentElement;
+      if (details instanceof HTMLDetailsElement && root) {
+        toggled.current.set([...root.querySelectorAll("details")].indexOf(details), !details.open);
+        return;
       }
+      if (!root || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      // In Split mode the source editor keeps its own caret: a click in the preview is reading, not navigating.
+      if (sync) return;
+      const clickedLine = previewLineAtClick(root, blocks.current, el, e.clientY, renderedSource.lines);
+      if (clickedLine !== null) recordPreviewLine(clickedLine, "select.pointer", true);
       return;
     }
     e.preventDefault();
-    const target = resolveLink(path, a.getAttribute("href") ?? "");
+    const rawHref = a.getAttribute("href") ?? "";
+    const target = resolveLink(filePath, rawHref);
     if (!target) return;
-    const scrollTo = (id: string) =>
-      ref.current?.querySelector(`[id="${CSS.escape(ANCHOR_PREFIX + slugify(id))}"]`)?.scrollIntoView();
+    const request = ++linkRequest.current;
+    const originLine = root ? previewLineAtClick(root, blocks.current, a, e.clientY, renderedSource.lines) : null;
+    const scrollTo = (id: string) => {
+      if (!root) return;
+      const anchor =
+        root.querySelector<HTMLElement>(`[id="${CSS.escape(id)}"]`) ??
+        root.querySelector<HTMLElement>(`[id="${CSS.escape(ANCHOR_PREFIX + slugify(id))}"]`);
+      if (originLine !== null) recordPreviewLine(originLine, "select.pointer", false);
+      anchor?.scrollIntoView();
+      if (!sync) {
+        scrolledTo.current = root.scrollTop;
+        restoreRetry.current = null;
+      }
+      const destLine =
+        (anchor
+          ? previewLineAtClick(root, blocks.current, anchor, anchor.getBoundingClientRect().top, renderedSource.lines)
+          : null) ?? headingLine(renderedSource.toString(), id);
+      if (destLine !== null) {
+        recordPreviewLine(destLine, "select.reveal", true);
+        if (!sync) cancelPulse.current = pulsePreviewLine(root, destLine, styles.navPulse ?? "");
+      }
+    };
     if (target.kind === "external") openExternal(target.url);
     else if (target.kind === "anchor") scrollTo(target.id);
-    else if (target.path === path && target.anchor) scrollTo(target.anchor);
+    else if (target.path === filePath && target.anchor) scrollTo(target.anchor);
     else
-      void maybeEditorService()?.openFile(target.path, {
-        focus: true,
-        ...(target.line !== undefined ? { selection: { line: target.line, col: 0 } } : {}),
-      });
+      void (async () => {
+        if (originLine !== null) {
+          if (sync && slot) editorController().recordClickedLine(slot, originLine);
+          else recordPreviewLine(originLine, "select.pointer", false);
+        }
+        const docsTarget =
+          isMdxPath(filePath) && rawHref.trim().startsWith("/")
+            ? await resolveDocsRootDocLink(filePath, rawHref, allowedRoots)
+            : null;
+        const dest = docsTarget ?? target;
+        const line = dest.line ?? (dest.anchor ? await anchorLine(dest.path, dest.anchor) : undefined);
+        if (request !== linkRequest.current) return;
+        await maybeEditorService()?.openFile(dest.path, {
+          focus: true,
+          ...(line !== undefined ? { selection: { line, col: 0 } } : {}),
+        });
+      })();
   };
 
   return (
-    <div
-      ref={ref}
-      className={clsx(styles.preview, selectableText)}
-      style={
-        {
-          "--markdown-preview-font-size": `${fontSize}px`,
-          "--markdown-font-zoom": `${fontZoom}px`,
-        } as CSSProperties
-      }
-      tabIndex={-1}
-      role="document"
-      aria-label={tx("Markdown preview")}
-      onClick={onClick}
-      onScroll={onScroll}
-      dangerouslySetInnerHTML={{ __html: html }}
-    />
+    <div className={styles.previewStack}>
+      <PreviewFind root={ref} shown={shown} previewOnly={!sync} />
+      <div className={styles.previewPane}>
+        <div
+          ref={ref}
+          className={clsx(styles.preview, hideNativeScrollbar, selectableText)}
+          style={
+            {
+              "--markdown-preview-font-size": `${fontSize}px`,
+              "--markdown-font-zoom": `${fontZoom}px`,
+              "--markdown-zoom-scale": String(zoomScale),
+            } as CSSProperties
+          }
+          tabIndex={-1}
+          role="document"
+          aria-label={tx("Markdown preview")}
+          onFocus={() => setContext("markdownPreviewFocus", true)}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("markdownPreviewFocus", false);
+          }}
+          onClick={onClick}
+          onScroll={onScroll}
+        />
+        <Scrollbar target={ref} contentHeight={contentHeight} />
+      </div>
+    </div>
   );
+}
+
+function newPreviewContent(html: string): HTMLElement {
+  const content = document.createElement("div");
+  content.dataset.previewBlocks = "";
+  if (html) content.innerHTML = html;
+  return content;
+}
+
+function sourceEditingBlock(
+  editor: EditorView | null | undefined,
+  rendered: Text,
+  line: number,
+  endLine: number,
+): boolean {
+  if (!editor) return false;
+  if (editor.state.doc !== rendered) return true;
+  if (editor.contentDOM.ownerDocument.activeElement !== editor.contentDOM) return false;
+  const caret = editor.state.doc.lineAt(editor.state.selection.main.head).number - 1;
+  return caret >= line && caret < endLine;
 }

@@ -2,11 +2,19 @@ import { describe, expect, it } from "vitest";
 import type { Branch } from "@/bindings";
 import {
   branchFolderKeys,
+  branchNamePrefixes,
   buildBranchRows,
   buildBranchTree,
+  buildMergedBranchTree,
+  buildRepositoryBranchTree,
+  mergedRefTooltip,
   filterBranchTree,
   isFavoriteBranch,
+  preferredBranchRow,
   pushRecent,
+  resolveRefName,
+  scopedExpansion,
+  shortRefName,
   type BranchRow,
   type BranchTreeNode,
 } from "../branches";
@@ -138,6 +146,16 @@ describe("buildBranchRows", () => {
     expect(summary(buildBranchRows(branches, [], "push", actions))).toEqual(["> Push…"]);
   });
 
+  it("matches a query as a substring or at word starts, not as letters scattered through the name", () => {
+    const list = ["sprint-1.1-device-reset", "feature/test-paging", "fix/TestRunner", "bugfix/totals-reset"].map((n) =>
+      b(n),
+    );
+    const search = (q: string) => summary(buildBranchRows(list, [], q, [], null, [], { groupByPrefix: false }));
+    expect(search("test")).toEqual(["v Local", "  local:feature/test-paging", "  local:fix/TestRunner"]);
+    // Word starts still work: `ftp` finds feature/test-paging.
+    expect(search("ftp")).toEqual(["v Local", "  local:feature/test-paging"]);
+  });
+
   it("omits empty groups", () => {
     expect(summary(buildBranchRows([b("main", { current: true })], [], "", []))).toEqual(["v Local", "  local:main ★"]);
   });
@@ -173,6 +191,57 @@ describe("buildBranchRows", () => {
   });
 });
 
+describe("preferredBranchRow", () => {
+  const ticket = [
+    b("feature/lwp/KXSC-3599"),
+    b("feature/lwp/KXSC-5994"),
+    b("feature/lwp/KXSC-5997"),
+    b("KXSC-5990"),
+    b("origin/feature/lwp/KXSC-5994", { remote: true }),
+  ];
+  const picked = (list: Branch[], query: string, acts = actions) => {
+    const rows = buildBranchRows(list, [], query, acts);
+    const i = preferredBranchRow(rows, query);
+    return i < 0 ? null : summary(rows)[i]!.trim();
+  };
+
+  it("selects the best-matching local branch, not the group above it", () => {
+    expect(picked(ticket, "599")).toBe("local:KXSC-5994");
+  });
+
+  it("prefers a match at the start of the name's last segment", () => {
+    expect(picked([b("fix-main-build"), b("release/main")], "main")).toBe("local:main");
+    expect(picked([b("feature/ordering"), b("hotfix/order")], "order")).toBe("local:order");
+  });
+
+  it("falls back to remote branches, then tags", () => {
+    expect(picked([b("main"), b("origin/feature/x", { remote: true })], "feature")).toBe("remote:x");
+    expect(
+      summary(buildBranchRows([b("main")], [], "v1", [], null, ["v1.0"]))[
+        preferredBranchRow(buildBranchRows([b("main")], [], "v1", [], null, ["v1.0"]), "v1")
+      ],
+    ).toBe("  tag:v1.0");
+  });
+
+  it("selects a matching action first, and nothing without a query", () => {
+    expect(picked(branches, "push")).toBe("> Push…");
+    expect(preferredBranchRow(buildBranchRows(branches, [], "", actions), "")).toBe(-1);
+  });
+});
+
+describe("branchNamePrefixes", () => {
+  it("lists local branch folders shallowest first, once each, without remote ones", () => {
+    const prefixes = branchNamePrefixes([
+      b("feat/2610/08/login"),
+      b("feat/2610/signup"),
+      b("fix/crash"),
+      b("main"),
+      b("origin/release/1.0"),
+    ]);
+    expect(prefixes).toEqual(["feat/", "fix/", "feat/2610/", "feat/2610/08/"]);
+  });
+});
+
 describe("pushRecent", () => {
   it("moves a branch to the front without duplicates", () => {
     expect(pushRecent(["a", "b", "c"], "b")).toEqual(["b", "a", "c"]);
@@ -186,6 +255,41 @@ describe("buildBranchTree", () => {
       `${"  ".repeat(depth)}${n.favorite ? "*" : ""}${n.label}`,
       ...outline(n.children ?? [], depth + 1),
     ]);
+
+  const leaves = (nodes: readonly BranchTreeNode[]): BranchTreeNode[] =>
+    nodes.flatMap((node) => (node.branch ? [node] : leaves(node.children ?? [])));
+
+  const sharedName = "origin/release";
+  const local = b(sharedName, { remote: false });
+  const remote = b(sharedName);
+
+  it("keeps distinct local and remote rows when their short names collide", () => {
+    const branches = [local, remote, b("origin/feature"), b("main")];
+    expect(leaves(buildBranchTree(branches, null)).map((node) => [node.key, node.ref, node.branch?.remote])).toEqual([
+      ["b:main", "main", false],
+      ["b:origin/release", sharedName, false],
+      ["b:origin/feature", "origin/feature", true],
+      ["b-remote:origin/release", sharedName, true],
+    ]);
+
+    const grouped = buildRepositoryBranchTree([{ root: "/repo", name: "repo", branches, tags: [] }], () => null);
+    expect(leaves(grouped).map((node) => node.key)).toContain("/repo:b-remote:origin/release");
+  });
+
+  it("distinguishes short-name collisions in the merged tree while keeping the repos of each ref", () => {
+    const tree = buildMergedBranchTree(
+      [
+        { root: "/a", name: "a", branches: [local], tags: [] },
+        { root: "/b", name: "b", branches: [remote], tags: [] },
+      ],
+      null,
+      "/a",
+    );
+    expect(leaves(tree).map((node) => [node.key, node.ref, node.repos])).toEqual([
+      ["b:origin/release", sharedName, ["/a"]],
+      ["b-remote:origin/release", sharedName, ["/b"]],
+    ]);
+  });
 
   it("groups names into folders with favorites first", () => {
     const tree = buildBranchTree(
@@ -248,6 +352,87 @@ describe("buildBranchTree", () => {
   });
 });
 
+describe("buildMergedBranchTree", () => {
+  const nodes = (tree: readonly BranchTreeNode[]): BranchTreeNode[] =>
+    tree.flatMap((n) => [n, ...nodes(n.children ?? [])]);
+  const find = (tree: readonly BranchTreeNode[], key: string) => nodes(tree).find((n) => n.key === key);
+  const repo = (root: string, branches: Branch[], tags: string[] = []) => ({
+    root,
+    name: root.slice(1),
+    branches,
+    tags,
+  });
+
+  it("lists a branch once with the repositories that have it", () => {
+    const tree = buildMergedBranchTree(
+      [repo("/a", [b("main"), b("dev"), b("feat/x")]), repo("/b", [b("main"), b("dev")])],
+      null,
+      null,
+    );
+    expect(find(tree, "b:feat/x")?.repos).toEqual(["/a"]);
+    expect(find(tree, "b:main")?.repos).toEqual(["/a", "/b"]);
+    expect(nodes(tree).filter((n) => n.key === "b:main")).toHaveLength(1);
+    expect(find(tree, "b:feat/x")?.label).toBe("x");
+  });
+
+  it("marks a branch current when it is current in any repository", () => {
+    const tree = buildMergedBranchTree([repo("/a", [b("dev")]), repo("/b", [b("dev", { current: true })])], null, null);
+    expect(find(tree, "b:dev")?.branch?.current).toBe(true);
+  });
+
+  it("uses the current repository's branch", () => {
+    const tree = buildMergedBranchTree(
+      [repo("/a", [b("dev", { ahead: 1 })]), repo("/b", [b("dev", { ahead: 2 })])],
+      null,
+      "/b",
+    );
+    expect(find(tree, "b:dev")?.branch?.ahead).toBe(2);
+  });
+
+  it("keeps local and remote namesakes apart", () => {
+    const tree = buildMergedBranchTree(
+      [repo("/a", [b("x"), b("origin/x", { remote: true })]), repo("/b", [b("upstream/x", { remote: true })])],
+      null,
+      null,
+    );
+    expect(find(tree, "b:x")?.repos).toEqual(["/a"]);
+    expect(find(tree, "b:origin/x")?.repos).toEqual(["/a"]);
+    expect(find(tree, "b:upstream/x")?.repos).toEqual(["/b"]);
+    const odd = buildMergedBranchTree(
+      [repo("/a", [b("origin/y", { remote: false })]), repo("/b", [b("origin/y", { remote: true })])],
+      null,
+      null,
+    );
+    const ys = nodes(odd).filter((n) => n.kind === "branch");
+    expect(ys.map((n) => [n.branch?.remote, n.repos])).toEqual([
+      [false, ["/a"]],
+      [true, ["/b"]],
+    ]);
+  });
+
+  it("names each repository of a shared ref in its tooltip", () => {
+    const tree = buildMergedBranchTree(
+      [
+        repo("/b", [b("dev", { upstream: "origin/dev" }), b("origin/dev", { remote: true })], ["v1"]),
+        repo("/a", [b("dev"), b("origin/dev", { remote: true }), b("solo")], ["v1"]),
+      ],
+      null,
+      null,
+    );
+    const name = (root: string) => root.slice(1);
+    expect(mergedRefTooltip(find(tree, "b:dev")!, name)).toBe("a: dev (no tracking branch)\nb: dev → origin/dev");
+    expect(mergedRefTooltip(find(tree, "b:origin/dev")!, name)).toBe("a\nb");
+    expect(mergedRefTooltip(find(tree, "t:v1")!, name)).toBe("a\nb");
+    expect(mergedRefTooltip(find(tree, "b:solo")!, name)).toBeUndefined();
+  });
+
+  it("merges tags by name", () => {
+    const tree = buildMergedBranchTree([repo("/a", [], ["v1"]), repo("/b", [], ["v1", "v2"])], null, null);
+    expect(find(tree, "t:v1")?.repos).toEqual(["/a", "/b"]);
+    expect(find(tree, "t:v2")?.repos).toEqual(["/b"]);
+  });
+});
+
 describe("remote web URLs", () => {
   it("maps ssh, scp-like and https remotes to their web page", () => {
     expect(remoteWebUrl("git@github.com:acme/app.git")).toBe("https://github.com/acme/app");
@@ -258,5 +443,71 @@ describe("remote web URLs", () => {
     expect(remoteWebUrl("/srv/git/app.git")).toBeNull();
     expect(commitWebUrl("git@github.com:o/r.git", "abc")).toBe("https://github.com/o/r/commit/abc");
     expect(commitWebUrl("git@bitbucket.org:o/r.git", "abc")).toBe("https://bitbucket.org/o/r/commits/abc");
+  });
+});
+
+describe("scopedExpansion", () => {
+  it("keeps each repository's submenu expansion apart from the others and the project's", () => {
+    const all = new Map([
+      ["group:remote", false],
+      ["/r/alpha\u0000group:remote", true],
+      ["/r/alpha\u0000folder:remote:origin/feature", true],
+      ["/r/beta\u0000group:local", false],
+    ]);
+    expect([...scopedExpansion(all, "/r/alpha\u0000")]).toEqual([
+      ["group:remote", true],
+      ["folder:remote:origin/feature", true],
+    ]);
+    expect([...scopedExpansion(all, "/r/beta\u0000")]).toEqual([["group:local", false]]);
+    expect([...scopedExpansion(all, "/r/gamma\u0000")]).toEqual([]);
+    expect([...scopedExpansion(all, "")]).toEqual([["group:remote", false]]);
+  });
+});
+
+describe("git's short ref names", () => {
+  // `git rev-parse --abbrev-ref=strict` in a repository with these refs.
+  const refs = new Set([
+    "refs/heads/main",
+    "refs/heads/release",
+    "refs/tags/release",
+    "refs/heads/heads/release",
+    "refs/heads/tags/x",
+    "refs/tags/x",
+    "refs/remotes/origin/main",
+  ]);
+
+  it("shortens each ref as git does", () => {
+    expect(Object.fromEntries([...refs].map((full) => [full, shortRefName(full, refs)]))).toEqual({
+      "refs/heads/main": "main",
+      "refs/heads/release": "refs/heads/release",
+      "refs/tags/release": "tags/release",
+      "refs/heads/heads/release": "heads/heads/release",
+      "refs/heads/tags/x": "heads/tags/x",
+      "refs/tags/x": "x",
+      "refs/remotes/origin/main": "origin/main",
+    });
+  });
+
+  it("resolves short names in git's order, the tag before the branch", () => {
+    expect(resolveRefName("release", refs)).toBe("refs/tags/release");
+    expect(resolveRefName("heads/release", refs)).toBe("refs/heads/release");
+    expect(resolveRefName("tags/x", refs)).toBe("refs/tags/x");
+    expect(resolveRefName("origin/main", refs)).toBe("refs/remotes/origin/main");
+    expect(resolveRefName("nope", refs)).toBeUndefined();
+  });
+
+  it("resolves every short name back to its own ref", () => {
+    const names = ["x", "heads/x", "tags/x", "remotes/x", "heads/heads/x", "tags/heads/x", "o/x", "refs/heads/x"];
+    const kinds = ["refs/heads/", "refs/tags/", "refs/remotes/"];
+    const all = names.flatMap((n) => kinds.map((k) => k + n));
+    // Every subset of up to four of these refs.
+    for (let a = 0; a < all.length; a++)
+      for (let b = a; b < all.length; b++)
+        for (let c = b; c < all.length; c++)
+          for (let d = c; d < all.length; d++) {
+            const set = new Set([all[a]!, all[b]!, all[c]!, all[d]!]);
+            for (const full of set)
+              expect(resolveRefName(shortRefName(full, set), set), `${full} in ${[...set]}`).toBe(full);
+          }
   });
 });

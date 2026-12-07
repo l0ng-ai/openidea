@@ -1,0 +1,5 @@
+<!-- OpenIDEA: Python Console tool window (REPL prompt frame) -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<rect x="1.5" y="2.5" width="13" height="11" rx="1.5" stroke="#6C707E"/>
+<path d="M4 6L6 8L4 10M7 6L9 8L7 10M10 6L12 8L10 10" stroke="#6C707E" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import type { JavaLaunchInfo, RunConfig } from "@/platform/ipc";
+import type { JavaLaunchInfo, RunConfig, TestCaseReport } from "@/platform/ipc";
 import {
   formatCompileErrors,
   joinJavaArgs,
@@ -9,14 +9,18 @@ import {
   parseJavaArgs,
   resolveJavaCommand,
 } from "@/platform/javaLaunch";
+import { useBuildModel } from "@/platform/buildModel";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { applicationConfig, jvmModuleDir, jvmTestConfig } from "./application";
+import { frameworkFor } from "./testing";
+import { rerunFailedConfig } from "./testing/rerun";
 import { buildRows } from "./ConfigChooser";
 import { jdwpLaunch } from "./javaDebug";
 import { DELEGATED_DEBUG } from "./gradleRun";
 import { firstTopLevelType, jvmMainCandidates, scanJvmTargets } from "./jvmTargets";
-import { adoptTemporary, MAX_TEMPORARY, saveTemporary, testReportEvents, useRun } from "./store";
+import { adoptTemporary, applyTestReports, MAX_TEMPORARY, saveTemporary, testReportEvents, useRun } from "./store";
+import { jvmParser, TestResults } from "./testing";
 import { detectRunTargets, targetConfig } from "./targets";
 
 const cfg = (over: Partial<RunConfig> & { id: string; kind: string }): RunConfig => ({
@@ -64,6 +68,16 @@ describe("scanJvmTargets (Java)", () => {
       [],
     );
     expect(pick("class B {\n  void main() {}\n}", "B.java")).toEqual([[1, "main", "B", null, false]]);
+  });
+
+  it("a Java 25 compact source file's top-level main runs the file's implicit class", () => {
+    const src = "// Run: java Hi.java\nenum Day { MONDAY }\n\nvoid main() {\n  IO.println(Day.MONDAY);\n}\n";
+    expect(pick(src, "examples/Hi.java")).toEqual([[3, "main", "Hi", null, false]]);
+    expect(scanJvmTargets(src, "examples/Hi.java", false)[0]).toMatchObject({ instance: true, compact: true });
+    expect(pick("static void main(String[] args) {}\nvoid helper() {}", "Tool.java")).toEqual([
+      [0, "main", "Tool", null, false],
+    ]);
+    expect(pick("void helper() {}\nint main(String[] a) { return 0; }", "Tool.java")).toEqual([]);
   });
 
   it("finds JUnit tests, nested @Nested classes and multi-line annotations", () => {
@@ -234,14 +248,124 @@ describe("application configurations", () => {
     });
   });
 
+  it("runs a main class as Spring Boot when the annotation carries @SpringBootApplication", () => {
+    const rel = "src/main/java/shop/GatewayApp.java";
+    const cloud =
+      "package shop;\n@SpringCloudApplication\nclass GatewayApp {\n public static void main(String[] a) {}\n}";
+    expect(
+      targetConfig(
+        detectRunTargets(cloud, rel).find((t) => t.kind === "main")!,
+        rel,
+        maven,
+        cloud,
+      ),
+    ).toMatchObject({
+      kind: "spring-boot",
+    });
+    // A project annotation: project detection found the application.
+    const own = "package shop;\n@ShopApplication\nclass GatewayApp {\n public static void main(String[] a) {}\n}";
+    const main = detectRunTargets(own, rel).find((t) => t.kind === "main")!;
+    expect(targetConfig(main, rel, maven, own)).toMatchObject({ kind: "application" });
+    const detected = { ...applicationConfig({ className: "shop.GatewayApp" }, rel), kind: "spring-boot" as const };
+    expect(targetConfig(main, rel, [...maven, detected], own)).toMatchObject({
+      id: "application:shop.GatewayApp",
+      kind: "spring-boot",
+    });
+  });
+
   it("scopes Maven and Gradle test configs to a class or method", () => {
-    const file = cfg({ id: "f", kind: "maven", args: ["test", "-Dtest=OrderTest"], isTest: true });
+    const file = cfg({
+      id: "f",
+      kind: "maven",
+      args: [
+        "test",
+        "-Dtest=OrderTest",
+        "-Dsurefire.failIfNoSpecifiedTests=false",
+        "-DskipTests=false",
+        "-Dmaven.test.skip=false",
+      ],
+      isTest: true,
+    });
     expect(jvmTestConfig(file, "a.OrderTest$Nested", "fails")).toMatchObject({
       name: "Nested.fails",
-      args: ["test", "-Dtest=a.OrderTest$Nested#fails", "-Dsurefire.failIfNoSpecifiedTests=false"],
+      args: [
+        "test",
+        "-Dtest=a.OrderTest$Nested#fails",
+        "-Dsurefire.failIfNoSpecifiedTests=false",
+        "-DskipTests=false",
+        "-Dmaven.test.skip=false",
+      ],
     });
     const gradle = cfg({ id: "g", kind: "gradle", args: ["test", "--tests", "*OrderTest"], isTest: true });
     expect(jvmTestConfig(gradle, "a.OrderTest", undefined)!.args).toEqual(["test", "--tests", "a.OrderTest"]);
+  });
+});
+
+describe("JUnit through OpenIDEA's runner (Maven › Run tests using)", () => {
+  const rel = "shop/src/test/java/a/OrderTest.java";
+  const jupiter = `package a;
+import org.junit.jupiter.api.Test;
+class OrderTest {
+  @Test
+  void adds() {}
+}`;
+  const junit4 = jupiter.replace("org.junit.jupiter.api.Test", "org.junit.Test");
+  const testng = jupiter.replace("org.junit.jupiter.api.Test", "org.testng.annotations.Test");
+  const maven = [cfg({ id: "maven:test", kind: "maven", args: ["test"], cwd: "shop", isTest: true })];
+  const gradle = [cfg({ id: "gradle:test", kind: "gradle", args: ["test"], cwd: "shop", isTest: true })];
+  const target = (src: string, name: string) =>
+    detectRunTargets(src, rel).find((t) => t.path.at(-1) === name || t.name === name)!;
+  const useTests = (runTestsUsing: "ide" | "maven" | undefined) =>
+    useProject.setState({
+      settings: runTestsUsing ? { languages: { java: { maven: { runTestsUsing } } } } : undefined,
+    } as never);
+  beforeEach(() => useTests(undefined));
+
+  it("runs a method or class of a Maven module with the runner on the test classpath, without Maven", () => {
+    expect(targetConfig(target(jupiter, "adds"), rel, maven, jupiter)).toMatchObject({
+      id: "junit:shop:a.OrderTest#adds",
+      name: "OrderTest.adds",
+      kind: "application",
+      command: "java",
+      args: ["-ea", "-cp", "${testClasspath}", "ai.openidea.junit.Runner", "a.OrderTest#adds"],
+      module: "shop",
+      cwd: "shop",
+      isTest: true,
+      debugAdapter: "java-debug",
+    });
+    expect(targetConfig(target(jupiter, "OrderTest"), rel, maven, jupiter)!.args.at(-1)).toBe("a.OrderTest");
+  });
+
+  it("runs JUnit 4 tests with the runner too", () => {
+    expect(targetConfig(target(junit4, "adds"), rel, maven, junit4)).toMatchObject({
+      kind: "application",
+      args: ["-ea", "-cp", "${testClasspath}", "ai.openidea.junit.Runner", "a.OrderTest#adds"],
+    });
+  });
+
+  it("keeps Surefire for the Maven setting, TestNG and Gradle", () => {
+    useTests("maven");
+    expect(targetConfig(target(jupiter, "adds"), rel, maven, jupiter)!.kind).toBe("maven");
+    expect(targetConfig(target(junit4, "adds"), rel, maven, junit4)!.kind).toBe("maven");
+    useTests("ide");
+    expect(targetConfig(target(testng, "adds"), rel, maven, testng)!.kind).toBe("maven");
+    expect(targetConfig(target(jupiter, "adds"), rel, gradle, jupiter)!.kind).toBe("gradle");
+  });
+
+  it("reports through the JVM parser, debugs with a waiting agent and reruns failed tests by selector", () => {
+    const config = targetConfig(target(jupiter, "OrderTest"), rel, maven, jupiter)!;
+    expect(frameworkFor(config)).toBe("jvm");
+    expect(jdwpLaunch(config)!.args).toEqual([JDWP_AGENT, ...config.args]);
+    const failed = rerunFailedConfig(config, [["a.OrderTest", "adds"], ["a.OrderTest$Nested", "b"], ["a.Other"]]);
+    expect((failed as RunConfig).args).toEqual([
+      "-ea",
+      "-cp",
+      "${testClasspath}",
+      "ai.openidea.junit.Runner",
+      "a.OrderTest#adds",
+      "a.OrderTest$Nested#b",
+      "a.Other",
+    ]);
   });
 });
 
@@ -251,6 +375,8 @@ describe("java compile errors", () => {
     projectRoot: "/p",
     classPaths: [],
     modulePaths: [],
+    outputDirs: [],
+    writtenClasses: [],
     pathListSeparator: ":",
     javaHome: null,
     javaExec: null,
@@ -278,6 +404,8 @@ describe("java command lines", () => {
     projectRoot: "/p",
     classPaths: ["/p/target/classes", "/m2/a.jar"],
     modulePaths: [],
+    outputDirs: ["/p/target/classes"],
+    writtenClasses: [],
     pathListSeparator: ":",
     javaHome: "/jdk21",
     javaExec: "/jdk21/bin/java",
@@ -367,6 +495,43 @@ describe("debugging build tool configurations", () => {
     expect(gradleTest.args).not.toContain("--debug-jvm");
     expect(jdwpLaunch(cfg({ id: "p", kind: "maven", args: ["package"] }))).toBeNull();
     expect(jdwpLaunch(cfg({ id: "n", kind: "npm", args: ["test"] }))).toBeNull();
+  });
+
+  it("debugs the Test tasks Gradle reported, whatever their name", () => {
+    const functional = cfg({ id: "ft", kind: "gradle", args: [":app:functionalTest"] });
+    expect(jdwpLaunch(functional)).toBeNull();
+    useBuildModel.setState({
+      model: {
+        maven: null,
+        sbt: [],
+        gradle: [
+          {
+            dir: "",
+            projects: [
+              {
+                path: ":app",
+                name: "app",
+                dir: "app",
+                buildFile: null,
+                tasks: [],
+                testTasks: [{ name: "functionalTest", sourceFolders: ["app/src/functionalTest/java"] }],
+              },
+            ],
+            javaVersion: null,
+            command: "gradle",
+            env: {},
+            syncedAt: 1,
+            stale: false,
+            syncError: null,
+          },
+        ],
+      },
+    } as never);
+    try {
+      expect(jdwpLaunch(functional)!.args).toEqual([":app:functionalTest", DELEGATED_DEBUG]);
+    } finally {
+      useBuildModel.setState({ model: null });
+    }
   });
 
   const AGENT = /-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127\.0\.0\.1:0$/;
@@ -484,7 +649,7 @@ describe("debugging build tool configurations", () => {
 describe("JUnit XML reports", () => {
   it("become tree results with failure output and source location", () => {
     const events = testReportEvents([
-      { className: "a.B", name: "ok", status: "passed", durationMs: 3, message: null, output: null },
+      { className: "a.B", name: "ok", status: "passed", durationMs: 3, message: null, output: null, stdout: null },
       {
         className: "a.B$Inner",
         name: "bad",
@@ -492,10 +657,11 @@ describe("JUnit XML reports", () => {
         durationMs: null,
         message: "expected 1",
         output: "AssertionError\n\tat org.junit.Assert.fail(Assert.java:1)\n\tat a.B$Inner.bad(B.java:42)",
+        stdout: null,
       },
     ]);
     expect(events[0]).toEqual({ type: "result", path: ["a.B", "ok"], status: "passed", durationMs: 3 });
-    expect(events).toContainEqual({ type: "output", path: ["a.B$Inner", "bad"], line: "expected 1" });
+    expect(events).toContainEqual({ type: "output", path: ["a.B$Inner", "bad"], line: "expected 1", failure: true });
     expect(events).toContainEqual({
       type: "location",
       path: ["a.B$Inner", "bad"],
@@ -512,6 +678,7 @@ describe("JUnit XML reports", () => {
         durationMs: null,
         message: null,
         output: "AssertionFailedError\n\tat app//a.LibraryTest.cannot lend twice(LibraryTest.kt:43)",
+        stdout: null,
       },
     ]);
     expect(events).toContainEqual({
@@ -519,6 +686,194 @@ describe("JUnit XML reports", () => {
       path: ["a.LibraryTest", "cannot lend twice"],
       location: { path: "a/LibraryTest.kt", line: 43, resolve: "name", className: "a.LibraryTest" },
     });
+  });
+});
+
+describe("what JUnit XML reports say a test printed", () => {
+  const report = (over: Partial<TestCaseReport> & { name: string }): TestCaseReport => ({
+    className: "a.B",
+    status: "passed",
+    durationMs: null,
+    message: null,
+    output: null,
+    stdout: null,
+    ...over,
+  });
+  const output = (r: TestResults, name: string) => r.get(["a.B", name].join("\u0000"))?.output;
+
+  it("reconciles Gradle display names with their original method identities", () => {
+    const r = new TestResults();
+    const parser = jvmParser();
+    r.apply(
+      parser.feed(
+        "##teamcity[testFinished name='setsTimeZone()' className='a.B' reportName='sets the time zone' duration='3']",
+      ),
+    );
+    r.apply(
+      parser.feed("##teamcity[testFailed name='bad()' className='a.B' reportName='custom failure' message='boom']"),
+    );
+    r.apply(
+      parser.feed("##teamcity[testFinished name='bad()' className='a.B' reportName='custom failure' duration='4']"),
+    );
+    applyTestReports(r, [
+      report({ name: "sets the time zone", stdout: "printed" }),
+      report({ name: "custom failure", status: "failed", stdout: "before failure" }),
+      report({ name: "xmlOnly" }),
+    ]);
+    expect(r.counts()).toMatchObject({ total: 3, passed: 2, failed: 1 });
+    expect(output(r, "setsTimeZone")).toEqual(["printed"]);
+    expect(output(r, "bad")).toEqual(["before failure", "boom"]);
+    expect(r.roots[0]?.children.map((n) => n.name)).toEqual(["setsTimeZone", "bad", "xmlOnly"]);
+  });
+
+  it("uses the XML-normalized name without losing the source method path", () => {
+    const r = new TestResults();
+    const parser = jvmParser();
+    r.apply(parser.feed("##teamcity[testFinished name='ok()' className='a.B' reportName='ok()' duration='1']"));
+    r.apply(parser.feed("##teamcity[testIgnored name='later()' className='a.B' reportName='later (not yet)']"));
+    r.apply(
+      parser.feed("##teamcity[testFinished name='later()' className='a.B' reportName='later (not yet)' duration='0']"),
+    );
+    applyTestReports(r, [report({ name: "ok" }), report({ name: "later (not yet)", status: "skipped" })]);
+    expect(r.counts()).toMatchObject({ total: 2, passed: 1, skipped: 1 });
+    expect(r.roots[0]?.children.map((n) => n.path)).toEqual([
+      ["a.B", "ok"],
+      ["a.B", "later"],
+    ]);
+  });
+
+  it("matches Kotlin tests named with parentheses to their own XML cases", () => {
+    const r = new TestResults();
+    const parser = jvmParser();
+    for (const name of ["parse (empty input)", "parse (valid input)"]) {
+      const own = `name='${name}()' className='a.B' reportName='${name}()'`;
+      r.apply(parser.feed(`##teamcity[testStarted ${own}]`));
+      if (name.includes("empty")) r.apply(parser.feed(`##teamcity[testFailed ${own} message='no' details='no']`));
+      r.apply(parser.feed(`##teamcity[testFinished ${own} duration='1']`));
+    }
+    // The names ide-run's report parser gives Gradle's `parse (empty input)()` and `parse (valid input)()`.
+    applyTestReports(r, [
+      report({ name: "parse (empty input)", status: "failed", stdout: "printed by empty" }),
+      report({ name: "parse (valid input)", stdout: "printed by valid" }),
+    ]);
+    expect(r.counts()).toMatchObject({ total: 2, passed: 1, failed: 1 });
+    expect(output(r, "parse (empty input)")).toEqual(["printed by empty", "no"]);
+    expect(output(r, "parse (valid input)")).toEqual(["printed by valid"]);
+  });
+
+  it("does not add display-name rows beside parameterized Gradle invocations", () => {
+    const r = new TestResults();
+    const parser = jvmParser();
+    for (const name of ["first case", "second case"]) {
+      r.apply(
+        parser.feed(
+          `##teamcity[testFinished name='check(String)' className='a.B' invocation='${name}' reportName='${name}' duration='1']`,
+        ),
+      );
+    }
+    applyTestReports(r, [report({ name: "first case" }), report({ name: "second case" })]);
+    expect(r.counts()).toMatchObject({ total: 2, passed: 2 });
+    expect(r.roots[0]?.children.map((n) => n.name)).toEqual(["check"]);
+    expect(r.roots[0]?.children[0]?.children.map((n) => n.name)).toEqual(["first case", "second case"]);
+  });
+
+  it("prefers the Gradle report identity when a display name is another method's name", () => {
+    const r = new TestResults();
+    const parser = jvmParser();
+    r.apply(parser.feed("##teamcity[testFinished name='first()' className='a.B' reportName='second' duration='1']"));
+    r.apply(
+      parser.feed("##teamcity[testFinished name='second()' className='a.B' reportName='second title' duration='1']"),
+    );
+    applyTestReports(r, [
+      report({ name: "second", stdout: "first output" }),
+      report({ name: "second title", stdout: "second output" }),
+    ]);
+    expect(r.counts()).toMatchObject({ total: 2, passed: 2 });
+    expect(output(r, "first")).toEqual(["first output"]);
+    expect(output(r, "second")).toEqual(["second output"]);
+  });
+
+  it("does not attach an ambiguous XML display name to the wrong Gradle method", () => {
+    const r = new TestResults();
+    const parser = jvmParser();
+    for (const method of ["first", "second"]) {
+      r.apply(
+        parser.feed(`##teamcity[testFinished name='${method}()' className='a.B' reportName='same title' duration='1']`),
+      );
+    }
+    applyTestReports(r, [
+      report({ name: "same title", stdout: "first output" }),
+      report({ name: "same title", stdout: "second output" }),
+    ]);
+    expect(r.counts()).toMatchObject({ total: 2, passed: 2 });
+    expect(r.roots[0]?.children.map((n) => n.name)).toEqual(["first", "second"]);
+    expect(output(r, "first")).toEqual([]);
+    expect(output(r, "second")).toEqual([]);
+  });
+
+  it("is shown for passed tests, and before a failure", () => {
+    const r = new TestResults();
+    applyTestReports(r, [
+      report({ name: "ok", stdout: "setUp\nok says hi" }),
+      report({
+        name: "bad",
+        status: "failed",
+        message: "boom",
+        output: "Error: boom\n\tat a.B.bad(B.java:3)",
+        stdout: "bad says hi",
+      }),
+    ]);
+    expect(output(r, "ok")).toEqual(["setUp", "ok says hi"]);
+    expect(output(r, "bad")).toEqual(["bad says hi", "boom", "Error: boom", "\tat a.B.bad(B.java:3)"]);
+  });
+
+  it("goes before the failure Surefire's console reported, once", () => {
+    const r = new TestResults();
+    r.apply([
+      { type: "result", path: ["a.B", "bad"], status: "failed" },
+      { type: "output", path: ["a.B", "bad"], line: "Error: boom" },
+    ]);
+    const reports = [report({ name: "bad", status: "failed", output: "Error: boom", stdout: "bad says hi" })];
+    applyTestReports(r, reports);
+    expect(output(r, "bad")).toEqual(["bad says hi", "Error: boom"]);
+    applyTestReports(r, reports);
+    expect(output(r, "bad")).toEqual(["bad says hi", "Error: boom"]);
+  });
+
+  it("keeps the start and the end of long printed output, and the whole failure", () => {
+    const r = new TestResults();
+    const stdout = Array.from({ length: 1000 }, (_, i) => `line ${i}`);
+    const trace = ["AssertionError: no", ...Array.from({ length: 250 }, (_, i) => `\tat a.B.f${i}(B.java:${i + 1})`)];
+    applyTestReports(r, [
+      report({ name: "bad", status: "failed", message: "no", output: trace.join("\n"), stdout: stdout.join("\n") }),
+    ]);
+    const lines = output(r, "bad")!;
+    expect(lines.slice(0, 2)).toEqual(["line 0", "line 1"]);
+    expect(lines.find((l) => l.startsWith("… "))).toMatch(/^… [\d,]+ lines not shown …$/);
+    expect(lines.slice(-trace.length - 2)).toEqual(["line 999", "no", ...trace]);
+  });
+
+  it("is not repeated for a test whose long output the Gradle init script reported", () => {
+    const r = new TestResults();
+    const path = ["a.B", "ok"];
+    const printed = Array.from({ length: 1000 }, (_, i) => `line ${i}`);
+    r.apply([
+      ...printed.map((line) => ({ type: "output" as const, path, line })),
+      { type: "result", path, status: "passed" },
+    ]);
+    const shown = [...output(r, "ok")!];
+    applyTestReports(r, [report({ name: "ok", stdout: printed.join("\n") })]);
+    expect(output(r, "ok")).toEqual(shown);
+  });
+
+  it("is not repeated for tests the Gradle init script reported with their output", () => {
+    const r = new TestResults();
+    r.apply([
+      { type: "output", path: ["a.B", "ok"], line: "ok says hi" },
+      { type: "result", path: ["a.B", "ok"], status: "passed" },
+    ]);
+    applyTestReports(r, [report({ name: "ok", stdout: "ok says hi" })]);
+    expect(output(r, "ok")).toEqual(["ok says hi"]);
   });
 });
 
@@ -559,6 +914,17 @@ describe("temporary configurations", () => {
     expect(useRun.getState().temporary).toEqual([]);
   });
 
+  it("leave the selected configuration alone when the run asks not to select (Maven / Gradle tool windows)", () => {
+    useRun.setState({ selectedId: "maven:spring-boot:run" });
+    const goal = cfg({ id: "maven:clean", kind: "maven", command: "./mvnw", args: ["clean"], cwd: "/p" });
+    adoptTemporary(goal, false);
+    expect(useRun.getState().selectedId).toBe("maven:spring-boot:run");
+    expect(useRun.getState().temporary).toEqual([goal.id]);
+    // The default still selects: editor-context runs rely on it.
+    const app = adoptTemporary(applicationConfig({ className: "a.Main" }, "src/main/java/a/Main.java"));
+    expect(useRun.getState().selectedId).toBe(app.id);
+  });
+
   it("reuse a configuration of the same main class and module, whatever its id", () => {
     const own = (module: string) =>
       cfg({
@@ -586,6 +952,52 @@ describe("temporary configurations", () => {
     expect(buildRows(configs, "x", app, temporary)[0]?.type).not.toBe("save");
     // Not a desktop app in tests: saving fails at the IPC layer but the config stops being temporary.
     await saveTemporary(app.id).catch(() => undefined);
+    expect(useRun.getState().temporary).toEqual([]);
+  });
+
+  it("reuse the detected configuration of the same Maven goal instead of adding a temporary one", () => {
+    const detected = cfg({ id: "maven:package", kind: "maven", name: "mvn package", args: ["package"] });
+    useRun.setState({ configs: [detected] });
+    const goal = cfg({
+      id: "maven:goal:pom.xml:package",
+      kind: "maven",
+      name: "demo [package]",
+      args: ["package"],
+      detected: false,
+    });
+    expect(adoptTemporary(goal)).toBe(detected);
+    expect(useRun.getState().temporary).toEqual([]);
+    expect(useRun.getState().selectedId).toBe(detected.id);
+  });
+
+  it("reuse a Maven goal configuration with the same command line, but not across goals, flags, builds or tools", () => {
+    const detected = cfg({ id: "maven:package", kind: "maven", name: "mvn package", args: ["package"] });
+    useRun.setState({ configs: [detected] });
+    const goal = (over: Partial<RunConfig>): RunConfig =>
+      cfg({ id: "maven:goal:pom.xml:package", kind: "maven", args: ["package"], detected: false, ...over });
+    expect(adoptTemporary(goal({}))).toBe(detected);
+    expect(
+      adoptTemporary(goal({ id: "maven:goal:pom.xml:package.skipTests", args: ["package", "-DskipTests"] })).id,
+    ).toBe("maven:goal:pom.xml:package.skipTests");
+    expect(adoptTemporary(goal({ id: "maven:goal:pom.xml:clean", args: ["clean"] })).id).toBe(
+      "maven:goal:pom.xml:clean",
+    );
+    expect(adoptTemporary(goal({ id: "maven:goal:core/pom.xml:package", args: ["package"], cwd: "core" })).id).toBe(
+      "maven:goal:core/pom.xml:package",
+    );
+    expect(adoptTemporary(goal({ id: "gradle:task:...:package", kind: "gradle", command: "gradle" })).id).toBe(
+      "gradle:task:...:package",
+    );
+    const { configs, temporary } = useRun.getState();
+    expect(temporary).toHaveLength(4);
+    expect(configs.filter((c) => !temporary.includes(c.id))).toEqual([detected]);
+  });
+
+  it("reuse the detected configuration of the same Gradle tasks", () => {
+    const detected = cfg({ id: "gradle:test", kind: "gradle", name: "gradle test", args: ["test"], isTest: true });
+    useRun.setState({ configs: [detected] });
+    const task = cfg({ id: "gradle:task:...:test", kind: "gradle", args: ["test"], detected: false });
+    expect(adoptTemporary(task)).toBe(detected);
     expect(useRun.getState().temporary).toEqual([]);
   });
 });

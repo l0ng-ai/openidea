@@ -5,8 +5,10 @@
 //! { "$shared": { "version": "v1" }, "dev": { "host": "localhost:8080" } }
 //! ```
 //!
-//! Lookup order for `{{name}}`: file variables (`@name = …`), the private
-//! environment, the public environment, private `$shared`, public `$shared`.
+//! Lookup order for `{{name}}` with an environment selected: the private
+//! environment, the public environment, private `$shared`, public `$shared`, then
+//! file variables (`@name = …`), as in the JetBrains HTTP Client. Without one, file
+//! variables come before `$shared`.
 //! Dynamic variables: `$uuid` / `$random.uuid`, `$timestamp`, `$isoTimestamp`,
 //! `$randomInt` / `$random.integer`.
 
@@ -52,28 +54,42 @@ fn search_dirs(file: Option<&Path>, root: Option<&Path>) -> Vec<PathBuf> {
 }
 
 fn parse_env(text: &str) -> IdeResult<EnvMap> {
+    use serde_json::value::RawValue;
+
+    let invalid = |e| IdeError::invalid(format!("invalid environment file: {e}"));
     // Editors on Windows (Notepad) save UTF-8 with a byte order mark, which serde_json rejects.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let value: serde_json::Value =
-        serde_json::from_str(text).map_err(|e| IdeError::invalid(format!("invalid environment file: {e}")))?;
+    let value: Box<RawValue> = serde_json::from_str(text).map_err(invalid)?;
     let mut out = EnvMap::new();
-    let Some(envs) = value.as_object() else { return Ok(out) };
+    if !value.get().starts_with('{') {
+        return Ok(out);
+    }
+    let envs: BTreeMap<String, Box<RawValue>> = serde_json::from_str(value.get()).map_err(invalid)?;
     for (env, vars) in envs {
-        let Some(vars) = vars.as_object() else { continue };
+        if !vars.get().starts_with('{') {
+            continue;
+        }
+        let vars: BTreeMap<String, Box<RawValue>> = serde_json::from_str(vars.get()).map_err(invalid)?;
         let mut map = BTreeMap::new();
         for (k, v) in vars {
-            let s = match v {
-                serde_json::Value::String(s) => s.clone(),
-                serde_json::Value::Number(n) => n.to_string(),
-                serde_json::Value::Bool(b) => b.to_string(),
+            let raw = v.get();
+            let s = match raw.as_bytes().first() {
+                Some(b'"') => serde_json::from_str::<String>(raw).map_err(invalid)?,
+                // Keep numeric tokens: Value::Number would round decimals and large integers.
+                _ if is_variable(raw) => raw.to_owned(),
                 // Objects configure SSL / auth in IDEA; not variables.
                 _ => continue,
             };
-            map.insert(k.clone(), s);
+            map.insert(k, s);
         }
-        out.insert(env.clone(), map);
+        out.insert(env, map);
     }
     Ok(out)
+}
+
+/// Whether `value`, JSON text, is a string, a number or a boolean.
+fn is_variable(value: &str) -> bool {
+    matches!(value.as_bytes().first(), Some(b'"' | b'-' | b'0'..=b'9' | b't' | b'f'))
 }
 
 /// The nearest `name` in `dirs`, decoded like the editor opens it (a BOM, UTF-16, or a
@@ -107,63 +123,76 @@ pub fn environment_file(file: &Path, root: Option<&Path>, private: bool) -> IdeR
 
 /// Where `{{name}}` is defined in the environment files that apply to `file`: the key `name`
 /// in each environment (and `$shared`) of the nearest private file, then of the nearest public
-/// file — the lookup order. Positions are 0-based lines and UTF-16 columns of the key, quotes
-/// included.
-pub fn variable_definitions(file: &Path, root: Option<&Path>, name: &str) -> Vec<ide_core::Location> {
+/// file — the lookup order. With `env`, only the key a request run in that environment reads.
+/// Positions are 0-based lines and UTF-16 columns of the key, quotes included.
+pub fn variable_definitions(
+    file: &Path,
+    root: Option<&Path>,
+    name: &str,
+    env: Option<&str>,
+) -> Vec<ide_core::Location> {
     let dirs = search_dirs(Some(file), root);
-    let mut out = Vec::new();
+    let mut keys = Vec::new();
     for file_name in [PRIVATE_FILE, PUBLIC_FILE] {
         let Some(path) = dirs.iter().map(|d| d.join(file_name)).find(|p| p.is_file()) else { continue };
         let Ok(text) = ide_vfs::load_text(&path) else { continue };
-        for range in environment_keys(&text.text, name) {
-            out.push(ide_core::Location { path: path.clone().into(), range, uri: None });
+        let mut found = environment_keys(&text.text, name);
+        if env.is_some() {
+            // Of a key written twice, a run reads the last one.
+            found.reverse();
+        }
+        for (key_env, range) in found {
+            keys.push((key_env, ide_core::Location { path: path.clone().into(), range, uri: None }));
         }
     }
-    out
+    if let Some(env) = env {
+        let used = [env, SHARED].into_iter().find_map(|wanted| keys.iter().position(|(e, _)| e == wanted));
+        keys = used.map(|i| keys.swap_remove(i)).into_iter().collect();
+    }
+    keys.into_iter().map(|(_, location)| location).collect()
 }
 
-/// The ranges of keys equal to `name` one level inside the top-level object (an
-/// environment's variables), found by scanning the JSON text without building a value.
-fn environment_keys(text: &str, name: &str) -> Vec<ide_core::Range> {
+/// The environment and range of keys equal to `name` one level inside the top-level object (an
+/// environment's variables), found by scanning the JSON text without building a value. Keys whose
+/// value is not a variable (an object, an array or null) are left out.
+fn environment_keys(text: &str, name: &str) -> Vec<(String, ide_core::Range)> {
     use ide_core::{Pos, Range};
     let mut found = Vec::new();
+    let mut env = String::new();
     let (mut line, mut col) = (0u32, 0u32);
     let mut depth = 0usize;
-    let mut chars = text.char_indices().peekable();
-    // Whether the last string closed at depth 2 may be a key: set after `{` or `,`.
+    let mut chars = text.char_indices();
+    // Whether a string may be a key: set after `{` or `,`.
     let mut expect_key = false;
-    while let Some((_, c)) = chars.next() {
+    while let Some((from, c)) = chars.next() {
         match c {
             '"' => {
                 let start = Pos::new(line, col);
                 col += 1;
-                let mut value = String::new();
+                let mut closing = None;
                 let mut escaped = false;
-                for (_, c) in chars.by_ref() {
+                for (at, c) in chars.by_ref() {
                     col += c.len_utf16() as u32;
                     if escaped {
-                        value.push(match c {
-                            'n' => '\n',
-                            't' => '\t',
-                            other => other,
-                        });
                         escaped = false;
                     } else if c == '\\' {
                         escaped = true;
                     } else if c == '"' {
+                        closing = Some(at);
                         break;
-                    } else {
-                        value.push(c);
                     }
                 }
                 let end = Pos::new(line, col);
-                if depth == 2 && expect_key && value == name {
-                    let mut rest = chars.clone();
-                    while rest.peek().is_some_and(|(_, c)| c.is_whitespace()) {
-                        rest.next();
-                    }
-                    if rest.peek().is_some_and(|(_, c)| *c == ':') {
-                        found.push(Range { start, end });
+                if expect_key
+                    && (depth == 1 || depth == 2)
+                    && let Some(to) = closing
+                    && let Some(value) = text[to + 1..].trim_start().strip_prefix(':')
+                    && let Ok(key) = serde_json::from_str::<String>(&text[from..=to])
+                {
+                    if depth == 1 {
+                        env = key;
+                    } else if key == name && is_variable(value.trim_start()) {
+                        found.push((env.clone(), Range { start, end }));
                     }
                 }
                 expect_key = false;
@@ -258,17 +287,19 @@ fn iso8601(secs: u64) -> String {
 pub struct Resolver<'a> {
     pub file_vars: &'a [(String, String)],
     pub env: HashMap<String, String>,
+    /// An environment is selected: its values override file variables.
+    pub env_first: bool,
 }
 
 impl Resolver<'_> {
     fn lookup(&self, name: &str, depth: u32, missing: &mut BTreeSet<String>) -> Option<String> {
-        if let Some((_, v)) = self.file_vars.iter().rev().find(|(k, _)| k == name) {
-            return Some(if depth < 8 { self.substitute_inner(v, depth + 1, missing) } else { v.clone() });
+        let file = || self.file_vars.iter().rev().find(|(k, _)| k == name).map(|(_, v)| v);
+        let env = || self.env.get(name);
+        let found = if self.env_first { env().or_else(file) } else { file().or_else(env) };
+        match found {
+            Some(v) => Some(if depth < 8 { self.substitute_inner(v, depth + 1, missing) } else { v.clone() }),
+            None => dynamic(name),
         }
-        if let Some(v) = self.env.get(name) {
-            return Some(if depth < 8 { self.substitute_inner(v, depth + 1, missing) } else { v.clone() });
-        }
-        dynamic(name)
     }
 
     fn substitute_inner(&self, text: &str, depth: u32, missing: &mut BTreeSet<String>) -> String {
@@ -305,6 +336,85 @@ mod tests {
     use super::*;
 
     #[test]
+    fn preserves_exact_numeric_environment_tokens() {
+        for token in [
+            "0",
+            "-0",
+            "0.0",
+            "-0.000",
+            "1",
+            "-1",
+            "9007199254740991",
+            "9007199254740992",
+            "9007199254740993",
+            "9223372036854775807",
+            "-9223372036854775808",
+            "18446744073709551615",
+            "18446744073709551616",
+            "123456789012345678901234567890",
+            "-123456789012345678901234567890",
+            "1.0000000000000000002",
+            "-1.0000000000000000002",
+            "0.12345678901234567890123456789",
+            "-0.0000000000000000000000000001",
+            "1e-400",
+            "-1e-400",
+            "1e400",
+            "-1e400",
+            "1.2300e+20",
+            "1.2300E+020",
+        ] {
+            let json = format!(r#"{{"dev":{{"value":{token}}}}}"#);
+            let envs = Environments::from_json(&json, "").unwrap();
+            let vars = envs.variables(Some("dev"));
+            assert_eq!(vars["value"], token);
+            let resolver = Resolver { file_vars: &[], env: vars, env_first: true };
+            let mut missing = BTreeSet::new();
+            assert_eq!(resolver.substitute("{\"value\":{{value}}}", &mut missing), format!(r#"{{"value":{token}}}"#));
+            assert!(missing.is_empty());
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_numeric_environment_tokens() {
+        for token in ["01", "+1", "1.", ".1", "NaN", "Infinity", "--1", "1e", "1e+", "1e--2", "0xFF"] {
+            let json = format!(r#"{{"dev":{{"value":{token}}}}}"#);
+            assert!(Environments::from_json(&json, "").is_err(), "accepted {token}");
+        }
+        assert!(Environments::from_json(r#"{"dev":{"ssl":{"invalid":01}}}"#, "").is_err());
+    }
+
+    #[test]
+    fn reads_numeric_tokens_with_whitespace_and_escaped_names() {
+        let envs = Environments::from_json(
+            "\u{feff} \n { \"de\\u0076\": \n {\"va\\u006cue\": \t 1.2300E+020, \"value\": 1.0000000000000000002 }} \n",
+            "",
+        )
+        .unwrap();
+        assert_eq!(envs.names(), vec!["dev"]);
+        assert_eq!(envs.variables(Some("dev"))["value"], "1.0000000000000000002");
+    }
+
+    #[test]
+    fn exact_environment_parsing_keeps_types_and_precedence() {
+        let envs = Environments::from_json(
+            r#"{"$shared":{"shared":1.0000000000000000002},"dev":{"v":1,"v":9007199254740993,"enabled":true,"disabled":false,"s":"a\n\"b","null":null,"ssl":{},"arr":[]},"other":42}"#,
+            r#"{"dev":{"v":9223372036854775807}}"#,
+        ).unwrap();
+        let vars = envs.variables(Some("dev"));
+        assert_eq!(vars["v"], "9223372036854775807");
+        assert_eq!(vars["shared"], "1.0000000000000000002");
+        assert_eq!(vars["enabled"], "true");
+        assert_eq!(vars["disabled"], "false");
+        assert_eq!(vars["s"], "a\n\"b");
+        assert!(!vars.contains_key("null"));
+        assert!(!vars.contains_key("ssl"));
+        assert!(!vars.contains_key("arr"));
+        assert_eq!(Environments::from_json("[]", "").unwrap().names(), Vec::<String>::new());
+        assert!(Environments::from_json(r#"{"dev":{"v":01}}"#, "").is_err());
+    }
+
+    #[test]
     fn finds_variable_keys_in_every_environment_private_first() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -317,7 +427,7 @@ mod tests {
         std::fs::write(root.join("api").join(PRIVATE_FILE), "{ \"dev\": { \"😀\": 1, \"host\": \"secret\" } }")
             .unwrap();
         let file = root.join("api").join("requests.http");
-        let found = variable_definitions(&file, Some(root), "host");
+        let found = variable_definitions(&file, Some(root), "host", None);
         let at: Vec<_> = found
             .iter()
             .map(|l| {
@@ -339,7 +449,55 @@ mod tests {
             ],
             "values and nested objects are not definitions"
         );
-        assert!(variable_definitions(&file, Some(root), "missing").is_empty());
+        assert!(variable_definitions(&file, Some(root), "missing", None).is_empty());
+    }
+
+    #[test]
+    fn finds_the_variable_key_the_selected_environment_reads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let private = r#"{
+            "$shared": { "host": 1, "key": 1 },
+            "stage": { "token": 1 },
+            "dev": { "token": 1, "ssl": { "x": 1 }, "empty": null }
+        }"#;
+        let public = r#"{
+            "$shared": { "key": 1, "name": 1 },
+            "dev": { "host": 1, "token": 1, "ssl": "x", "empty": true },
+            "stage": { "token": 1 },
+            "prod": { "host": 1, "only": 1 },
+            "\u6d4b\u8bd5": {
+                "na\u006de": 1
+            },
+            "twice": {
+                "host": 1,
+                "host": 2
+            }
+        }"#;
+        std::fs::write(root.join(PRIVATE_FILE), private).unwrap();
+        std::fs::write(root.join(PUBLIC_FILE), public).unwrap();
+        let file = root.join("requests.http");
+        let at = |name: &str, env: &str| {
+            let found = variable_definitions(&file, Some(root), name, Some(env));
+            found
+                .iter()
+                .map(|l| (l.path.0.file_name().unwrap().to_string_lossy().into_owned(), l.range.start.line))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(at("host", "prod"), [(PUBLIC_FILE.to_owned(), 4)]);
+        assert_eq!(at("host", "dev"), [(PUBLIC_FILE.to_owned(), 2)], "the environment comes before private $shared");
+        assert_eq!(at("host", "stage"), [(PRIVATE_FILE.to_owned(), 1)]);
+        assert_eq!(at("token", "dev"), [(PRIVATE_FILE.to_owned(), 3)], "private comes before public");
+        assert_eq!(at("key", "prod"), [(PRIVATE_FILE.to_owned(), 1)]);
+        assert_eq!(at("only", "dev"), []);
+        assert_eq!(at("ssl", "dev"), [(PUBLIC_FILE.to_owned(), 2)], "an object is not a variable");
+        assert_eq!(at("empty", "dev"), [(PUBLIC_FILE.to_owned(), 2)], "null is not a variable");
+        assert_eq!(at("name", "测试"), [(PUBLIC_FILE.to_owned(), 6)], "keys may be escaped");
+        assert_eq!(at("host", "twice"), [(PUBLIC_FILE.to_owned(), 10)], "the last duplicate wins");
+
+        // Half-typed files.
+        std::fs::write(root.join(PUBLIC_FILE), r#"{ "prod": { "host": 1 }, "dev": { "测"#).unwrap();
+        assert_eq!(at("host", "prod"), [(PUBLIC_FILE.to_owned(), 0)]);
     }
 
     #[test]
@@ -361,11 +519,15 @@ mod tests {
 
     #[test]
     fn substitutes_file_env_and_dynamic_variables() {
-        let file_vars = vec![("base".to_owned(), "https://{{host}}".to_owned())];
+        let file_vars =
+            vec![("host".to_owned(), "localhost".to_owned()), ("base".to_owned(), "https://{{host}}".to_owned())];
         let env = HashMap::from([("host".to_owned(), "example.com".to_owned())]);
-        let r = Resolver { file_vars: &file_vars, env };
+        let r = Resolver { file_vars: &file_vars, env: env.clone(), env_first: true };
         let mut missing = BTreeSet::new();
+        // The environment's `host` overrides the file's, also inside a file variable.
         assert_eq!(r.substitute("{{ base }}/a?x={{nope}}", &mut missing), "https://example.com/a?x={{nope}}");
+        let file_first = Resolver { file_vars: &file_vars, env, env_first: false };
+        assert_eq!(file_first.substitute("{{base}}", &mut BTreeSet::new()), "https://localhost");
         assert_eq!(missing.into_iter().collect::<Vec<_>>(), vec!["nope"]);
         let mut missing = BTreeSet::new();
         let id = r.substitute("{{$uuid}}", &mut missing);
@@ -377,7 +539,7 @@ mod tests {
     #[test]
     fn self_reference_terminates() {
         let file_vars = vec![("a".to_owned(), "{{a}}".to_owned())];
-        let r = Resolver { file_vars: &file_vars, env: HashMap::new() };
+        let r = Resolver { file_vars: &file_vars, env: HashMap::new(), env_first: true };
         let mut missing = BTreeSet::new();
         assert_eq!(r.substitute("{{a}}", &mut missing), "{{a}}");
     }

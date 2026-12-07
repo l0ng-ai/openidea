@@ -129,6 +129,31 @@ mod imp {
     pub fn remove_window_status_item(id: &str) -> Result<(), Error> {
         wit::ui::remove_window_status_item(id).map_err(error)
     }
+    fn wit_status_item(item: &StatusItem) -> wit::ui::StatusItem {
+        wit::ui::StatusItem { text: item.text.clone(), tooltip: item.tooltip.clone(), command: item.command.clone() }
+    }
+    fn wit_status_menu(menu: &[StatusMenuEntry]) -> Vec<wit::ui::StatusMenuEntry> {
+        menu.iter()
+            .map(|entry| match entry {
+                StatusMenuEntry::Action { label, description, command, argument } => {
+                    wit::ui::StatusMenuEntry::Action(wit::ui::StatusMenuAction {
+                        label: label.clone(),
+                        description: description.clone(),
+                        command: command.clone(),
+                        argument: argument.clone(),
+                    })
+                }
+                StatusMenuEntry::Separator => wit::ui::StatusMenuEntry::Separator,
+                StatusMenuEntry::Header(label) => wit::ui::StatusMenuEntry::Header(label.clone()),
+            })
+            .collect()
+    }
+    pub fn set_status_item_menu(id: &str, item: &StatusItem, menu: &[StatusMenuEntry]) -> Result<(), Error> {
+        wit::ui::set_status_item_menu(id, &wit_status_item(item), &wit_status_menu(menu)).map_err(error)
+    }
+    pub fn set_window_status_item_menu(id: &str, item: &StatusItem, menu: &[StatusMenuEntry]) -> Result<(), Error> {
+        wit::ui::set_window_status_item_menu(id, &wit_status_item(item), &wit_status_menu(menu)).map_err(error)
+    }
     pub fn execute_command(id: &str, arg: Option<&str>) -> Result<Option<String>, Error> {
         wit::command_runner::execute(id, arg).map_err(error)
     }
@@ -150,6 +175,39 @@ mod imp {
         wit::ui::remove_status_item(id)
     }
 
+    pub fn set_console_rules(rules: &[ConsoleRule]) -> Result<(), Error> {
+        let rules: Vec<_> = rules
+            .iter()
+            .map(|r| wit::ui::ConsoleRule {
+                pattern: r.pattern.clone(),
+                ignore_case: r.ignore_case,
+                foreground: r.foreground.clone(),
+                background: r.background.clone(),
+                styles: r.styles.clone(),
+                whole_line: r.whole_line,
+                enabled: r.enabled,
+            })
+            .collect();
+        wit::ui::set_console_rules(&rules).map_err(error)
+    }
+
+    pub fn set_console_links(rules: &[ConsoleLinkRule]) -> Result<(), Error> {
+        let rules: Vec<_> = rules
+            .iter()
+            .map(|r| wit::ui::ConsoleLinkRule {
+                pattern: r.pattern.clone(),
+                ignore_case: r.ignore_case,
+                command: r.command.clone(),
+                argument: r.argument.clone(),
+                tooltip: r.tooltip.clone(),
+                foreground: r.foreground.clone(),
+                styles: r.styles.clone(),
+                enabled: r.enabled,
+            })
+            .collect();
+        wit::ui::set_console_links(&rules).map_err(error)
+    }
+
     pub fn set_context(key: &str, value: ContextValue) -> Result<(), Error> {
         let value = match value {
             ContextValue::Flag(b) => wit::ui::ContextValue::Flag(b),
@@ -165,6 +223,11 @@ mod imp {
 
     pub fn copy_to_clipboard(text: &str) -> Result<(), Error> {
         wit::ui::copy_to_clipboard(text).map_err(error)
+    }
+
+    pub fn read_clipboard() -> Result<ClipboardContent, Error> {
+        let content = wit::ui::read_clipboard().map_err(error)?;
+        Ok(ClipboardContent { text: content.text, image: content.image })
     }
 
     pub fn open_url(url: &str) -> Result<(), Error> {
@@ -184,6 +247,16 @@ mod imp {
 
     pub fn pick(title: &str, items: &[PickItem]) -> Result<Option<String>, Error> {
         wit::ui::pick(title, &pick_items(items)).map_err(error)
+    }
+
+    pub fn pick_file(title: &str, dialog: &FileDialog) -> Result<Option<String>, Error> {
+        let filters = dialog
+            .filters
+            .iter()
+            .map(|f| wit::ui::FileFilter { name: f.name.clone(), extensions: f.extensions.clone() })
+            .collect();
+        wit::ui::pick_file(title, &wit::ui::FileDialog { save: dialog.save, name: dialog.name.clone(), filters })
+            .map_err(error)
     }
 
     pub fn pick_directory(title: &str, initial: Option<&str>) -> Result<Option<String>, Error> {
@@ -213,6 +286,10 @@ mod imp {
         wit::views::reveal(view).map_err(error)
     }
 
+    pub fn set_view_badge(view: &str, badge: Option<&str>) -> Result<(), Error> {
+        wit::views::set_badge(view, badge).map_err(error)
+    }
+
     pub fn locale() -> String {
         wit::ui::locale()
     }
@@ -239,6 +316,10 @@ mod imp {
 
     pub fn project_of(path: &str) -> Option<ProjectRes> {
         wit::workspace::project_of(path)
+    }
+
+    pub fn invoking_project() -> Option<ProjectRes> {
+        wit::workspace::invoking_project()
     }
 
     pub fn project_root(p: &ProjectRes) -> Result<String, Error> {
@@ -286,6 +367,17 @@ mod imp {
         i.selected_paths()
     }
 
+    pub fn invocation_git_action_context(i: InvocationRef<'_>) -> Option<GitActionContext> {
+        i.git_action_context().map(|context| GitActionContext {
+            repositories: context.repositories,
+            branch: context.branch.map(|branch| GitActionBranch {
+                name: branch.name,
+                full_ref: branch.full_ref,
+                remote: branch.remote,
+            }),
+        })
+    }
+
     pub fn editor_path(e: &EditorRes) -> String {
         e.path()
     }
@@ -300,6 +392,10 @@ mod imp {
 
     pub fn editor_selections(e: &EditorRes) -> Result<Vec<Range>, Error> {
         e.selections().map(|s| s.into_iter().map(range_in).collect()).map_err(error)
+    }
+
+    pub fn editor_visible_lines(e: &EditorRes) -> Result<Option<(u32, u32)>, Error> {
+        e.visible_lines().map_err(error)
     }
 
     pub fn editor_apply(e: &EditorRes, version: u64, edits: &[TextEdit]) -> Result<u64, Error> {
@@ -319,6 +415,9 @@ mod imp {
     }
     pub fn editor_open(path: &str, selection: Option<Range>) -> Result<(), Error> {
         wit::editor::open(path, selection.map(range_out)).map_err(error)
+    }
+    pub fn editor_open_as_text(path: &str, selection: Option<Range>) -> Result<(), Error> {
+        wit::editor::open_as_text(path, selection.map(range_out)).map_err(error)
     }
     pub fn editor_set_selections(e: &EditorRes, ranges: &[Range]) -> Result<(), Error> {
         e.set_selections(&ranges.iter().copied().map(range_out).collect::<Vec<_>>()).map_err(error)
@@ -398,6 +497,64 @@ mod imp {
             .collect::<Vec<_>>();
         wit::decorations::set(path, set, &items).map_err(error)
     }
+    pub fn set_markdown_decorations(path: &str, set: &str, items: &[MarkdownDecoration]) -> Result<(), Error> {
+        let items = items
+            .iter()
+            .map(|d| wit::decorations::MarkdownDecoration {
+                range: range_out(d.range),
+                style: d.style.clone(),
+                hover: d.hover.clone(),
+                after: d.after.clone(),
+                markdown_hover: d.markdown_hover.clone(),
+            })
+            .collect::<Vec<_>>();
+        wit::decorations::set_markdown(path, set, &items).map_err(error)
+    }
+    pub fn set_styled_decorations(path: &str, set: &str, items: &[StyledDecoration]) -> Result<(), Error> {
+        let items = items
+            .iter()
+            .map(|d| wit::decorations::StyledDecoration {
+                range: range_out(d.range),
+                style: d.style.clone(),
+                hover: d.hover.clone(),
+                after: d.after.clone(),
+                markdown_hover: d.markdown_hover.clone(),
+                colors: d.colors.as_ref().map(|c| wit::decorations::DecorationColors {
+                    foreground: c.foreground.clone(),
+                    background: c.background.clone(),
+                }),
+            })
+            .collect::<Vec<_>>();
+        wit::decorations::set_styled(path, set, &items).map_err(error)
+    }
+    pub fn set_actionable_decorations(path: &str, set: &str, items: &[ActionableDecoration]) -> Result<(), Error> {
+        let items = items
+            .iter()
+            .map(|d| wit::decorations::ActionableDecoration {
+                range: range_out(d.range),
+                style: d.style.clone(),
+                hover: d.hover.clone(),
+                after: d.after.clone(),
+                markdown_hover: d.markdown_hover.clone(),
+                colors: d.colors.as_ref().map(|c| wit::decorations::DecorationColors {
+                    foreground: c.foreground.clone(),
+                    background: c.background.clone(),
+                }),
+                actions: d
+                    .actions
+                    .iter()
+                    .map(|a| wit::types::CardAction {
+                        icon: a.icon.clone(),
+                        label: a.label.clone(),
+                        tooltip: a.tooltip.clone(),
+                        command: a.command.clone(),
+                        argument: a.argument.clone(),
+                    })
+                    .collect(),
+            })
+            .collect::<Vec<_>>();
+        wit::decorations::set_actionable(path, set, &items).map_err(error)
+    }
     pub fn clear_decorations(set: &str) -> Result<(), Error> {
         wit::decorations::clear(set).map_err(error)
     }
@@ -415,6 +572,15 @@ mod imp {
     }
     pub fn clear_file_decorations(set: &str) -> Result<(), Error> {
         wit::decorations::clear_file(set).map_err(error)
+    }
+    pub fn set_file_note(path: &str, set: &str, note: &str, tooltip: Option<&str>) -> Result<(), Error> {
+        wit::decorations::set_file_note(path, set, note, tooltip).map_err(error)
+    }
+    pub fn set_file_icon(path: &str, set: &str, icon: &str, tooltip: Option<&str>) -> Result<(), Error> {
+        wit::decorations::set_file_icon(path, set, icon, tooltip).map_err(error)
+    }
+    pub fn set_file_icons(set: &str, items: &[(String, String)]) -> Result<(), Error> {
+        wit::decorations::set_file_icons(set, items).map_err(error)
     }
     pub fn vcs_log(p: &ProjectRes, path: Option<&str>, limit: u32) -> Result<Vec<CommitInfo>, Error> {
         wit::vcs::log(p, path, limit)
@@ -477,6 +643,26 @@ mod imp {
         wit::vcs::remotes(p).map_err(error)
     }
 
+    pub fn vcs_roots(p: &ProjectRes) -> Result<Vec<String>, Error> {
+        wit::vcs::roots(p).map_err(error)
+    }
+
+    pub fn vcs_repository_at(p: &ProjectRes, path: &str) -> Result<Option<RepositoryInfo>, Error> {
+        wit::vcs::repository_at(p, path)
+            .map(|r| {
+                r.map(|r| RepositoryInfo {
+                    root: r.root,
+                    relative_path: r.relative_path,
+                    branch: r.branch,
+                    commit: r.commit,
+                    upstream: r.upstream,
+                    ahead: r.ahead,
+                    remotes: r.remotes,
+                })
+            })
+            .map_err(error)
+    }
+
     pub fn pending_commit() -> Result<Option<CommitDraft>, Error> {
         wit::commit::pending_commit().map(|d| d.map(__draft_in)).map_err(error)
     }
@@ -510,12 +696,29 @@ mod imp {
         wit::events::subscribe_paths(kind, &globs.iter().map(|g| (*g).to_owned()).collect::<Vec<_>>()).map_err(error)
     }
 
+    pub fn subscribe_paths_with_options(kind: &str, options: &crate::SubscriptionOptions) -> Result<(), Error> {
+        let opts = wit::events::SubscriptionOptions { globs: options.globs.clone(), debounce_ms: options.debounce_ms };
+        wit::events::subscribe_paths_with_options(kind, &opts).map_err(error)
+    }
+
     pub fn subscribe(k: EventKind) -> Result<(), Error> {
         wit::events::subscribe(k.name()).map_err(error)
     }
 
+    pub fn watch_paths(paths: &[&str]) -> Result<(), Error> {
+        wit::events::watch_paths(&paths.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>()).map_err(error)
+    }
+
     pub fn unsubscribe(k: EventKind) {
         wit::events::unsubscribe(k.name())
+    }
+
+    pub fn schedule(id: &str, after_ms: u32) -> Result<(), Error> {
+        wit::events::schedule(id, after_ms).map_err(error)
+    }
+
+    pub fn cancel_schedule(id: &str) {
+        wit::events::cancel_schedule(id)
     }
 
     pub fn begin_task(title: &str, cancellable: bool) -> TaskRes {
@@ -556,6 +759,10 @@ mod imp {
 
     pub fn project_stat(p: &ProjectRes, path: &str) -> Result<FileStat, Error> {
         p.stat(path).map(file_stat).map_err(error)
+    }
+
+    pub fn project_generation(p: &ProjectRes) -> Result<u64, Error> {
+        p.generation().map_err(error)
     }
 
     fn file_kind(kind: wit::workspace::FileKind) -> FileKind {
@@ -638,15 +845,36 @@ mod imp {
         wit::diagnostics::publish(path, &items).map_err(error)
     }
 
-    pub fn fetch(req: &HttpRequest) -> Result<HttpResponse, Error> {
-        let r = wit::net::Request {
+    fn net_request(req: &HttpRequest) -> wit::net::Request {
+        wit::net::Request {
             method: req.method.clone(),
             url: req.url.clone(),
             headers: req.headers.iter().map(|(n, v)| wit::net::Header { name: n.clone(), value: v.clone() }).collect(),
             body: req.body.clone(),
             timeout_ms: req.timeout_ms,
-        };
-        wit::net::fetch(&r)
+        }
+    }
+
+    pub type ResponseStreamRes = wit::net::ResponseStream;
+
+    pub fn fetch_stream(req: &HttpRequest) -> Result<ResponseStreamRes, Error> {
+        wit::net::fetch_stream(&net_request(req)).map_err(error)
+    }
+    pub fn response_stream_status(r: &ResponseStreamRes) -> u16 {
+        r.status()
+    }
+    pub fn response_stream_headers(r: &ResponseStreamRes) -> Vec<(String, String)> {
+        r.headers().into_iter().map(|h| (h.name, h.value)).collect()
+    }
+    pub fn response_stream_read(r: &ResponseStreamRes, max: u32, timeout: u32) -> Result<(Vec<u8>, bool), Error> {
+        r.read(max, timeout).map(|c| (c.bytes, c.done)).map_err(error)
+    }
+    pub fn response_stream_close(r: &ResponseStreamRes) {
+        r.close()
+    }
+
+    pub fn fetch(req: &HttpRequest) -> Result<HttpResponse, Error> {
+        wit::net::fetch(&net_request(req))
             .map(|r| HttpResponse {
                 status: r.status,
                 headers: r.headers.into_iter().map(|h| (h.name, h.value)).collect(),
@@ -722,6 +950,14 @@ mod imp {
         wit::views::refresh(view)
     }
 
+    pub fn refresh_project_view(view_id: &str, directory: Option<&str>) -> Result<(), Error> {
+        wit::project_view::refresh(view_id, directory).map_err(error)
+    }
+
+    pub fn select_in_project_view(view_id: &str, path: &str, focus: Option<bool>) -> Result<(), Error> {
+        wit::project_view::select_in(view_id, path, focus).map_err(error)
+    }
+
     pub fn post_view_message(view: &str, message: &str) -> Result<(), Error> {
         wit::views::post_message(view, message).map_err(error)
     }
@@ -758,6 +994,16 @@ mod imp {
         }
     }
 
+    fn file_diff_to(v: &crate::FileDiff) -> wit::views::FileDiff {
+        wit::views::FileDiff {
+            left: v.left.clone(),
+            right: v.right.clone(),
+            left_label: v.left_label.clone(),
+            right_label: v.right_label.clone(),
+            title: v.title.clone(),
+        }
+    }
+
     fn content_tab_reply_to(v: &crate::ContentTabReply) -> wit::views::ContentTabReply {
         wit::views::ContentTabReply {
             content: v.content.clone(),
@@ -769,6 +1015,94 @@ mod imp {
         }
     }
 
+    pub fn database_table_schema(project: &ProjectRes, table: &DatabaseTableRef) -> Result<DatabaseTableSchema, Error> {
+        use wit::database as db;
+        let s = wit::database::describe_table(
+            project,
+            &db::TableRef {
+                source_id: table.source_id.clone(),
+                catalog: table.catalog.clone(),
+                schema: table.schema.clone(),
+                table: table.table.clone(),
+            },
+        )
+        .map_err(error)?;
+        Ok(DatabaseTableSchema {
+            comment: s.comment,
+            columns: s
+                .columns
+                .into_iter()
+                .map(|c| DatabaseColumn {
+                    name: c.name,
+                    data_type: c.data_type,
+                    nullable: c.nullable,
+                    default_value: c.default_value,
+                    primary_key: c.primary_key,
+                    comment: c.comment,
+                })
+                .collect(),
+            indexes: s
+                .indexes
+                .into_iter()
+                .map(|i| DatabaseIndex { name: i.name, unique: i.unique, columns: i.columns })
+                .collect(),
+            foreign_keys: s
+                .foreign_keys
+                .into_iter()
+                .map(|f| DatabaseForeignKey {
+                    columns: f.columns,
+                    referenced_schema: f.referenced_schema,
+                    referenced_table: f.referenced_table,
+                    referenced_columns: f.referenced_columns,
+                })
+                .collect(),
+        })
+    }
+    pub fn database_connected_sources(project: &ProjectRes) -> Result<Vec<ConnectedDataSource>, Error> {
+        let rows = wit::database::connected_sources(project).map_err(error)?;
+        Ok(rows
+            .into_iter()
+            .map(|s| ConnectedDataSource {
+                source_id: s.source_id,
+                name: s.name,
+                driver: s.driver,
+                database: s.database,
+            })
+            .collect())
+    }
+    pub fn database_list_schemas(project: &ProjectRes, source_id: &str) -> Result<Vec<String>, Error> {
+        wit::database::list_schemas(project, source_id).map_err(error)
+    }
+    pub fn database_list_tables(
+        project: &ProjectRes,
+        source_id: &str,
+        schema: &str,
+    ) -> Result<Vec<DatabaseTableSummary>, Error> {
+        let tables = wit::database::list_tables(project, source_id, schema).map_err(error)?;
+        Ok(tables
+            .into_iter()
+            .map(|t| DatabaseTableSummary { name: t.name, kind: t.kind, comment: t.comment })
+            .collect())
+    }
+    pub fn database_execute_query(
+        project: &ProjectRes,
+        source_id: &str,
+        sql: &str,
+        max_rows: Option<u32>,
+    ) -> Result<DatabaseQueryResult, Error> {
+        let r = wit::database::execute_query(project, source_id, sql, max_rows).map_err(error)?;
+        Ok(DatabaseQueryResult {
+            columns: r
+                .columns
+                .into_iter()
+                .map(|c| DatabaseQueryColumn { name: c.name, type_name: c.type_name })
+                .collect(),
+            rows: r.rows,
+            affected: r.affected,
+            has_more: r.has_more,
+            elapsed_ms: r.elapsed_ms,
+        })
+    }
     pub fn database_upsert(project: &ProjectRes, source: &PluginDataSource) -> Result<(), Error> {
         wit::database::upsert_source(
             project,
@@ -797,6 +1131,165 @@ mod imp {
     }
     pub fn database_connect(project: &ProjectRes, id: &str) -> Result<(), Error> {
         wit::database::connect(project, id).map_err(error)
+    }
+    pub fn database_open_console(
+        project: &ProjectRes,
+        source_id: &str,
+        sql: Option<&str>,
+        schema: Option<&str>,
+    ) -> Result<(), Error> {
+        wit::database::open_console(project, source_id, sql, schema).map_err(error)
+    }
+    pub fn database_open_table_data(project: &ProjectRes, table: &DatabaseTableRef) -> Result<(), Error> {
+        wit::database::open_table_data(
+            project,
+            &wit::database::TableRef {
+                source_id: table.source_id.clone(),
+                catalog: table.catalog.clone(),
+                schema: table.schema.clone(),
+                table: table.table.clone(),
+            },
+        )
+        .map_err(error)
+    }
+    pub fn lsp_request(
+        project: &ProjectRes,
+        server: &str,
+        method: &str,
+        params: Option<&str>,
+    ) -> Result<String, Error> {
+        wit::language_servers::request(project, server, method, params).map_err(error)
+    }
+    pub fn lsp_notify(project: &ProjectRes, server: &str, method: &str, params: Option<&str>) -> Result<(), Error> {
+        wit::language_servers::notify(project, server, method, params).map_err(error)
+    }
+    pub fn lsp_definition(project: &ProjectRes, path: &str, at: Position) -> Result<Vec<Location>, Error> {
+        wit::language_servers::definition(
+            project,
+            path,
+            wit::types::Position { line: at.line, character: at.character },
+        )
+        .map(|locs| locs.into_iter().map(|l| Location { path: l.path, range: range_from(l.range) }).collect())
+        .map_err(error)
+    }
+    pub fn lsp_type_definition(project: &ProjectRes, path: &str, at: Position) -> Result<Vec<Location>, Error> {
+        wit::language_servers::type_definition(
+            project,
+            path,
+            wit::types::Position { line: at.line, character: at.character },
+        )
+        .map(|locs| locs.into_iter().map(|l| Location { path: l.path, range: range_from(l.range) }).collect())
+        .map_err(error)
+    }
+    pub fn lsp_implementations(project: &ProjectRes, path: &str, at: Position) -> Result<Vec<Location>, Error> {
+        wit::language_servers::implementations(
+            project,
+            path,
+            wit::types::Position { line: at.line, character: at.character },
+        )
+        .map(|locs| locs.into_iter().map(|l| Location { path: l.path, range: range_from(l.range) }).collect())
+        .map_err(error)
+    }
+    pub fn lsp_references(project: &ProjectRes, path: &str, at: Position, limit: u32) -> Result<Vec<Location>, Error> {
+        wit::language_servers::references(
+            project,
+            path,
+            wit::types::Position { line: at.line, character: at.character },
+            limit,
+        )
+        .map(|locs| locs.into_iter().map(|l| Location { path: l.path, range: range_from(l.range) }).collect())
+        .map_err(error)
+    }
+    pub fn lsp_hover_info(project: &ProjectRes, path: &str, at: Position) -> Result<Option<String>, Error> {
+        wit::language_servers::hover_info(
+            project,
+            path,
+            wit::types::Position { line: at.line, character: at.character },
+        )
+        .map_err(error)
+    }
+    pub fn lsp_document_symbols(project: &ProjectRes, path: &str) -> Result<Vec<SymbolInfo>, Error> {
+        wit::language_servers::document_symbols(project, path)
+            .map(|syms| {
+                syms.into_iter()
+                    .map(|s| SymbolInfo {
+                        name: s.name,
+                        kind: s.kind,
+                        container: s.container,
+                        location: Location { path: s.location.path, range: range_from(s.location.range) },
+                    })
+                    .collect()
+            })
+            .map_err(error)
+    }
+    pub fn build_dependencies(project: &ProjectRes, module: Option<&str>) -> Result<Vec<DependencyNode>, Error> {
+        use wit::build::DependencyStatus as S;
+        wit::build::dependencies(project, module)
+            .map(|nodes| {
+                nodes
+                    .into_iter()
+                    .map(|n| DependencyNode {
+                        group: n.group,
+                        artifact: n.artifact,
+                        version: n.version,
+                        scope: n.scope,
+                        status: match n.status {
+                            S::Resolved => DependencyStatus::Resolved,
+                            S::OmittedForConflict => DependencyStatus::OmittedForConflict,
+                            S::OmittedForDuplicate => DependencyStatus::OmittedForDuplicate,
+                            S::VersionManaged => DependencyStatus::VersionManaged,
+                        },
+                        requested_version: n.requested_version,
+                        parent: n.parent,
+                    })
+                    .collect()
+            })
+            .map_err(error)
+    }
+    pub fn build_sdks(project: &ProjectRes, kind: Option<&str>) -> Result<Vec<SdkInfo>, Error> {
+        wit::build::sdks(project, kind)
+            .map(|sdks| {
+                sdks.into_iter()
+                    .map(|s| SdkInfo {
+                        kind: s.kind,
+                        name: s.name,
+                        path: s.path,
+                        version: s.version,
+                        source: s.source,
+                        home: s.home,
+                        active: s.active,
+                    })
+                    .collect()
+            })
+            .map_err(error)
+    }
+    pub fn build_artifacts(project: &ProjectRes) -> Result<Vec<ArtifactInfo>, Error> {
+        use wit::build::{ArtifactKind as K, ArtifactOrigin as O};
+        wit::build::artifacts(project)
+            .map(|artifacts| {
+                artifacts
+                    .into_iter()
+                    .map(|a| ArtifactInfo {
+                        id: a.id,
+                        origin: match a.origin {
+                            O::BuildModel => ArtifactOrigin::BuildModel,
+                            O::ProjectStructure => ArtifactOrigin::ProjectStructure,
+                        },
+                        tool: a.tool,
+                        name: a.name,
+                        kind: match a.kind {
+                            K::Jar => ArtifactKind::Jar,
+                            K::War => ArtifactKind::War,
+                            K::WarExploded => ArtifactKind::WarExploded,
+                        },
+                        module: a.module,
+                        output_directory: a.output_directory,
+                        main_class: a.main_class,
+                        include_libraries: a.include_libraries,
+                    })
+                    .collect()
+            })
+            .map_err(error)
     }
     pub fn mcp_stdio_command() -> Option<Vec<String>> {
         wit::mcp::stdio_command()
@@ -849,11 +1342,52 @@ mod imp {
     pub fn start_run(config: &str, args: &[String], debug: bool) -> Result<String, Error> {
         wit::run::start(config, args, debug).map_err(error)
     }
+    pub fn start_run_with_options(
+        config: &str,
+        args: &[String],
+        options: &crate::RunStartOptions,
+    ) -> Result<String, Error> {
+        let mode = options.output_mode.map(|m| match m {
+            crate::OutputMode::Pipes => wit::run::OutputMode::Pipes,
+            crate::OutputMode::Pty => wit::run::OutputMode::Pty,
+        });
+        wit::run::start_with_options(config, args, wit::run::StartOptions { debug: options.debug, output_mode: mode })
+            .map_err(error)
+    }
+    pub fn stop_run(id: &str) -> Result<(), Error> {
+        wit::run::stop(id).map_err(error)
+    }
+    pub fn upsert_run_configuration(draft: &crate::RunConfigDraft) -> Result<String, Error> {
+        wit::run::upsert_configuration(&wit::run::RunConfigDraft {
+            id: draft.id.clone(),
+            type_id: draft.type_id.clone(),
+            name: draft.name.clone(),
+            command: draft.command.clone(),
+            args: draft.args.clone(),
+            cwd: draft.cwd.clone(),
+            env: draft.env.clone(),
+            params: draft.params.clone(),
+            allow_parallel: draft.allow_parallel,
+        })
+        .map_err(error)
+    }
+    pub fn open_edit_configurations(config_id: Option<&str>) -> Result<(), Error> {
+        wit::run::open_edit_configurations(config_id).map_err(error)
+    }
     pub fn open_terminal_session(key: &str, title: &str, cmd: &super::Command) -> Result<String, Error> {
         wit::views::open_terminal_session(
             key,
             title,
             &wit::process::Command { program: cmd.program.clone(), args: cmd.args.clone(), env: cmd.env.clone() },
+        )
+        .map_err(error)
+    }
+    pub fn open_terminal_session_in(key: &str, title: &str, cmd: &super::Command, cwd: &str) -> Result<String, Error> {
+        wit::views::open_terminal_session_in(
+            key,
+            title,
+            &wit::process::Command { program: cmd.program.clone(), args: cmd.args.clone(), env: cmd.env.clone() },
+            cwd,
         )
         .map_err(error)
     }
@@ -865,6 +1399,26 @@ mod imp {
     }
     pub fn reply_content_tab(request: &str, reply: &crate::ContentTabReply) -> Result<(), Error> {
         wit::views::reply_content_tab(request, &content_tab_reply_to(reply)).map_err(error)
+    }
+    pub fn open_diff(diff: &crate::ContentDiff, file_name: Option<&str>) -> Result<(), Error> {
+        wit::views::open_diff(&content_diff_to(diff), file_name).map_err(error)
+    }
+    pub fn open_file_diff(diff: &crate::FileDiff, file_name: Option<&str>) -> Result<(), Error> {
+        wit::views::open_file_diff(&file_diff_to(diff), file_name).map_err(error)
+    }
+
+    fn revision_comparison_to(comparison: &RevisionComparison) -> wit::views::RevisionComparison {
+        wit::views::RevisionComparison {
+            repository: comparison.repository.clone(),
+            left: comparison.left.clone(),
+            right: comparison.right.clone(),
+            left_label: comparison.left_label.clone(),
+            right_label: comparison.right_label.clone(),
+        }
+    }
+
+    pub fn open_revision_comparison(comparison: &RevisionComparison) -> Result<(), Error> {
+        wit::views::open_revision_comparison(&revision_comparison_to(comparison)).map_err(error)
     }
 
     pub fn open_terminal(title: &str, program: &str, args: &[String]) -> Result<(), Error> {
@@ -887,9 +1441,32 @@ mod imp {
         wit::settings::get(key)
     }
 
+    pub fn open_settings(page: Option<&str>) -> Result<(), Error> {
+        wit::settings::open(page).map_err(error)
+    }
+
+    pub fn open_permissions() -> Result<(), Error> {
+        wit::settings::open_permissions().map_err(error)
+    }
+
     pub fn extension_contributions(point: &str) -> Result<Vec<crate::Contribution>, Error> {
         let list = wit::extensions::contributions(point).map_err(error)?;
         Ok(list.into_iter().map(|c| crate::Contribution { plugin: c.plugin, data: c.data }).collect())
+    }
+
+    pub fn fork_agent_session(agent: &str, session_id: &str, cwd: &str) -> Result<String, Error> {
+        wit::agents::fork_session(agent, session_id, cwd).map_err(error)
+    }
+    pub fn start_agent_task(task: &NewTask) -> Result<String, Error> {
+        wit::agents::start_task(&wit::agents::NewTask {
+            provider: task.provider.clone(),
+            prompt: task.prompt.clone(),
+            fork: task
+                .fork
+                .as_ref()
+                .map(|f| wit::agents::RecordedSession { session_id: f.session_id.clone(), cwd: f.cwd.clone() }),
+        })
+        .map_err(error)
     }
 
     pub fn run_process(
@@ -919,6 +1496,35 @@ mod imp {
     pub fn start(cmd: &crate::host::Command, cwd: Option<&ProjectRes>) -> Result<ChildRes, Error> {
         let c = wit::process::Command { program: cmd.program.clone(), args: cmd.args.clone(), env: cmd.env.clone() };
         wit::process::start(&c, cwd).map_err(error)
+    }
+
+    pub fn run_captured(
+        cmd: &crate::host::Command,
+        cwd: Option<&ProjectRes>,
+        stdin: Option<&str>,
+        options: Option<crate::host::ProcessOptions>,
+    ) -> Result<ProcessOutput, Error> {
+        let c = wit::process::Command { program: cmd.program.clone(), args: cmd.args.clone(), env: cmd.env.clone() };
+        let opts = options.map(|o| wit::process::ProcessOptions {
+            max_output_bytes: o.max_output_bytes,
+            buffer_bytes: o.buffer_bytes,
+        });
+        wit::process::run_captured(&c, cwd, stdin, opts)
+            .map(|o| ProcessOutput { status: o.status, stdout: o.stdout, stderr: o.stderr })
+            .map_err(error)
+    }
+
+    pub fn start_stream(
+        cmd: &crate::host::Command,
+        cwd: Option<&ProjectRes>,
+        options: Option<crate::host::ProcessOptions>,
+    ) -> Result<ChildRes, Error> {
+        let c = wit::process::Command { program: cmd.program.clone(), args: cmd.args.clone(), env: cmd.env.clone() };
+        let opts = options.map(|o| wit::process::ProcessOptions {
+            max_output_bytes: o.max_output_bytes,
+            buffer_bytes: o.buffer_bytes,
+        });
+        wit::process::start_stream(&c, cwd, opts).map_err(error)
     }
 
     pub fn child_poll(child: &ChildRes, max: u32) -> Result<crate::host::Chunk, Error> {
@@ -1002,6 +1608,12 @@ impl<'a> Invocation<'a> {
     pub fn selected_paths(&self) -> Vec<String> {
         imp::invocation_selected_paths(self.inner)
     }
+
+    /// The click-time repository and branch selection of a Git menu command (API 1.21).
+    /// Requires `vcs.read`. Commands invoked from other surfaces have no Git action context.
+    pub fn git_action_context(&self) -> Option<GitActionContext> {
+        imp::invocation_git_action_context(self.inner)
+    }
 }
 
 /// A project open in the IDE.
@@ -1018,9 +1630,45 @@ impl Project {
     pub fn remove_data_source(&self, id: &str) -> Result<(), Error> {
         imp::database_remove(&self.inner, id)
     }
+    /// Read the schema of an already connected project table, including user sources (API 1.20).
+    /// Requires database.schema and project trust; never returns rows or credentials.
+    pub fn database_table_schema(&self, table: &DatabaseTableRef) -> Result<DatabaseTableSchema, Error> {
+        imp::database_table_schema(&self.inner, table)
+    }
+    /// Lists non-secret identities of already connected project sources (API 1.21).
+    /// Requires database.schema and project trust; never connects sources or returns credentials.
+    pub fn connected_data_sources(&self) -> Result<Vec<ConnectedDataSource>, Error> {
+        imp::database_connected_sources(&self.inner)
+    }
+    /// Lists schemas of an already connected project source (API 1.21).
+    /// Requires database.schema and project trust; never connects sources or returns credentials.
+    pub fn database_schemas(&self, source_id: &str) -> Result<Vec<String>, Error> {
+        imp::database_list_schemas(&self.inner, source_id)
+    }
+    /// Lists tables and views inside a schema of an already connected project source (API 1.21).
+    /// Requires database.schema and project trust; never connects sources or returns credentials.
+    pub fn database_tables(&self, source_id: &str, schema: &str) -> Result<Vec<DatabaseTableSummary>, Error> {
+        imp::database_list_tables(&self.inner, source_id, schema)
+    }
+    /// Executes SQL against an already connected project source (API 1.21).
+    /// Requires the separate high-risk database.query grant and project trust; never connects implicitly.
+    pub fn database_execute_query(
+        &self,
+        source_id: &str,
+        sql: &str,
+        max_rows: Option<u32>,
+    ) -> Result<DatabaseQueryResult, Error> {
+        imp::database_execute_query(&self.inner, source_id, sql, max_rows)
+    }
     /// Lists only this plugin's private source ids.
     pub fn data_sources(&self) -> Result<Vec<String>, Error> {
         imp::database_sources(&self.inner)
+    }
+
+    /// Returns the monotonic generation of this project workspace (API 1.18).
+    /// Incremented whenever the project's filesystem or structure changes.
+    pub fn generation(&self) -> Result<u64, Error> {
+        imp::project_generation(&self.inner)
     }
     /// Writes directly to the Database secure store, without a read API.
     pub fn set_data_source_credential(&self, id: &str, password: &str) -> Result<(), Error> {
@@ -1029,6 +1677,78 @@ impl Project {
     /// Normal Database connection/introspection in this project's invoking command/event window.
     pub fn connect_data_source(&self, id: &str) -> Result<(), Error> {
         imp::database_connect(&self.inner, id)
+    }
+    /// Opens the IDE's native Query Console for `source_id` in the invoking window (API 1.21).
+    pub fn database_open_console(&self, source_id: &str, sql: Option<&str>, schema: Option<&str>) -> Result<(), Error> {
+        imp::database_open_console(&self.inner, source_id, sql, schema)
+    }
+    /// Opens the IDE's native table data grid for `table` in the invoking window (API 1.21).
+    pub fn database_open_table_data(&self, table: &DatabaseTableRef) -> Result<(), Error> {
+        imp::database_open_table_data(&self.inner, table)
+    }
+
+    /// Queries declaration targets at `at` through running language servers (`code.semantics`, API 1.21).
+    pub fn lsp_definition(&self, path: &str, at: Position) -> Result<Vec<Location>, Error> {
+        imp::lsp_definition(&self.inner, path, at)
+    }
+    /// Queries type definition targets at `at` through running language servers (`code.semantics`, API 1.21).
+    pub fn lsp_type_definition(&self, path: &str, at: Position) -> Result<Vec<Location>, Error> {
+        imp::lsp_type_definition(&self.inner, path, at)
+    }
+    /// Queries implementation targets at `at` through running language servers (`code.semantics`, API 1.21).
+    pub fn lsp_implementations(&self, path: &str, at: Position) -> Result<Vec<Location>, Error> {
+        imp::lsp_implementations(&self.inner, path, at)
+    }
+    /// Queries references at `at`, capped at `limit` (`code.semantics`, API 1.21).
+    pub fn lsp_references(&self, path: &str, at: Position, limit: u32) -> Result<Vec<Location>, Error> {
+        imp::lsp_references(&self.inner, path, at, limit)
+    }
+    /// Reads resolved hover/type signature Markdown at `at` (`code.semantics`, API 1.21).
+    pub fn lsp_hover_info(&self, path: &str, at: Position) -> Result<Option<String>, Error> {
+        imp::lsp_hover_info(&self.inner, path, at)
+    }
+    /// Reads document outline symbols for a project file or read-only `jdt://` URI (`code.semantics`, API 1.21).
+    pub fn lsp_document_symbols(&self, path: &str) -> Result<Vec<SymbolInfo>, Error> {
+        imp::lsp_document_symbols(&self.inner, path)
+    }
+
+    /// Sends `method` to the language server named `server` (its name in the language
+    /// definition, e.g. `phoxite`) running for this project and returns the result as
+    /// JSON (API 1.9). `params` is JSON. Requires `lsp:<server>` and a trusted project.
+    ///
+    /// Only the server's own methods pass (`phoxite/laravel/routes`); LSP's own
+    /// (`textDocument/…`, `workspace/…`, `initialize`, `$/…`) are [`Error::Invalid`].
+    /// [`Error::NotFound`] when the server is not running: the call never starts one.
+    pub fn language_server_request(&self, server: &str, method: &str, params: Option<&str>) -> Result<String, Error> {
+        imp::lsp_request(&self.inner, server, method, params)
+    }
+    /// The same for a notification: no answer is awaited.
+    pub fn language_server_notify(&self, server: &str, method: &str, params: Option<&str>) -> Result<(), Error> {
+        imp::lsp_notify(&self.inner, server, method, params)
+    }
+
+    /// The Maven / Gradle dependency graph of `module` (a Maven `groupId:artifactId` or a
+    /// Gradle project path such as `:app`), or of every module with `None` (API 1.10), as
+    /// the IDE last resolved it: no build tool runs. A flat list, each module a root; see
+    /// [`DependencyNode`]. Gradle configurations appear once the Dependency Analyzer has
+    /// read them. An unknown module is [`Error::NotFound`]. Requires `build.read` and a
+    /// trusted project.
+    pub fn build_dependencies(&self, module: Option<&str>) -> Result<Vec<DependencyNode>, Error> {
+        imp::build_dependencies(&self.inner, module)
+    }
+
+    /// Installed interpreters, JDKs, or toolchains relevant to this project, optionally
+    /// narrowed by `kind` (`jdk`, `maven`, `python`, `node`, `php`, `package-manager`,
+    /// `rust`, `go`, `typescript`, `ruby`, `zig`, `dotnet`, `flutter`, `xcode`) (API 1.21).
+    /// Requires `build.read` and a trusted project.
+    pub fn sdks(&self, kind: Option<&str>) -> Result<Vec<SdkInfo>, Error> {
+        imp::build_sdks(&self.inner, kind)
+    }
+
+    /// Project Structure › Artifacts definitions of this project (API 1.21).
+    /// Requires `build.read` and a trusted project.
+    pub fn artifacts(&self) -> Result<Vec<ArtifactInfo>, Error> {
+        imp::build_artifacts(&self.inner)
     }
 
     /// Find in Files with unsaved text, project excludes, cancellation and a 10,000 match cap.
@@ -1127,6 +1847,17 @@ impl Project {
         imp::vcs_remotes(&self.inner)
     }
 
+    /// Mapped Git worktrees within or enclosing this project (API 1.16). Needs `vcs.read`.
+    pub fn vcs_roots(&self) -> Result<Vec<String>, Error> {
+        imp::vcs_roots(&self.inner)
+    }
+
+    /// The innermost mapped worktree for an existing file or directory in this project,
+    /// or `None` outside Git (API 1.16). Needs `vcs.read` and a trusted project.
+    pub fn vcs_repository_at(&self, path: &str) -> Result<Option<RepositoryInfo>, Error> {
+        imp::vcs_repository_at(&self.inner, path)
+    }
+
     /// Fetches all remotes. Needs `vcs.write`; long-running, so call it in a [`Task`].
     pub fn vcs_fetch(&self) -> Result<(), Error> {
         imp::vcs_fetch(&self.inner)
@@ -1189,6 +1920,52 @@ pub fn fetch(request: &HttpRequest) -> Result<HttpResponse, Error> {
     imp::fetch(request)
 }
 
+/// As [`fetch`], with the same grants, secrets and redirects, but returns as
+/// soon as the response headers arrive; the body is then read as it comes in
+/// with [`ResponseStream::read`], or as server-sent events with
+/// [`ResponseStream::events`] (API 1.19). `timeout_ms` bounds only the wait for
+/// the headers. At most eight streams may be open at once.
+pub fn fetch_stream(request: &HttpRequest) -> Result<ResponseStream, Error> {
+    imp::fetch_stream(request).map(|inner| ResponseStream { inner })
+}
+
+/// A response whose body is still arriving (API 1.19). Dropping it closes the
+/// connection.
+pub struct ResponseStream {
+    inner: imp::ResponseStreamRes,
+}
+
+/// The next piece of a [`ResponseStream`]'s body.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BodyChunk {
+    pub bytes: Vec<u8>,
+    /// The body has ended: later reads return no more bytes.
+    pub done: bool,
+}
+
+impl ResponseStream {
+    pub fn status(&self) -> u16 {
+        imp::response_stream_status(&self.inner)
+    }
+    pub fn headers(&self) -> Vec<(String, String)> {
+        imp::response_stream_headers(&self.inner)
+    }
+    /// The next bytes of the body, at most `max_bytes` (and 1 MiB). Waits up to
+    /// `timeout_ms` within the call's budget; no bytes and `done == false`
+    /// when nothing arrived in time. Zero only takes what already arrived.
+    pub fn read(&self, max_bytes: u32, timeout_ms: u32) -> Result<BodyChunk, Error> {
+        imp::response_stream_read(&self.inner, max_bytes, timeout_ms).map(|(bytes, done)| BodyChunk { bytes, done })
+    }
+    /// Reads the body as `text/event-stream`.
+    pub fn events(self) -> crate::sse::EventStream {
+        crate::sse::EventStream::new(self)
+    }
+    /// Closes the connection; reads then fail. Dropping the stream also closes it.
+    pub fn close(&self) {
+        imp::response_stream_close(&self.inner)
+    }
+}
+
 /// A host-owned background WebSocket. Dropping it closes the connection.
 pub struct WebSocket {
     inner: imp::WebSocketRes,
@@ -1244,6 +2021,17 @@ pub fn refresh_view(view: &str) {
     imp::refresh_view(view)
 }
 
+/// Recomputes one of the plugin's native Project panes, optionally only below a given directory.
+pub fn refresh_project_view(view_id: &str, directory: Option<&str>) -> Result<(), Error> {
+    imp::refresh_project_view(view_id, directory)
+}
+
+/// Selects a native path in an owned pane or in the built-in `project` pane of the invoking window.
+/// `None` for `focus` gives keyboard focus to the pane.
+pub fn select_in_project_view(view_id: &str, path: &str, focus: Option<bool>) -> Result<(), Error> {
+    imp::select_in_project_view(view_id, path, focus)
+}
+
 /// Sends `message` to the script of view `view`'s HTML body.
 pub fn post_view_message(view: &str, message: &str) -> Result<(), Error> {
     imp::post_view_message(view, message)
@@ -1272,6 +2060,23 @@ pub fn open_location(path: &str, line: u32, column: u32) -> Result<(), Error> {
 /// user's value (project over global) or the schema's default.
 pub fn setting(key: &str) -> Option<String> {
     imp::setting(key)
+}
+
+/// Opens Settings at one of the plugin's own pages in the window the current
+/// command or event came from (API 1.19): `page` is the `id` of a
+/// `[[contributes.settings.pages]]` entry, `None` for the plugin's settings
+/// node itself. Lets a notice say "change it in Settings" with a button that
+/// goes there. `Invalid` outside a command or event; `NotFound` for an
+/// undeclared page.
+pub fn open_settings(page: Option<&str>) -> Result<(), Error> {
+    imp::open_settings(page)
+}
+
+/// Opens Settings › Plugins at this plugin's permissions (API 1.19), where the
+/// user can grant an optional capability that was refused. `Invalid` outside
+/// a command or event.
+pub fn open_permissions() -> Result<(), Error> {
+    imp::open_permissions()
 }
 
 /// A boolean setting.
@@ -1356,8 +2161,8 @@ pub struct Child {
 
 impl Child {
     /// What it printed since the last read, up to 1 MiB per stream, or one
-    /// whole character when `max_bytes` is smaller;
-    /// `status` is `Some` once it ended.
+    /// whole character when `max_bytes` is smaller. `status` is `Some` in the
+    /// chunk that holds the last of its output: poll until it is set.
     pub fn poll(&self, max_bytes: u32) -> Result<Chunk, Error> {
         imp::child_poll(&self.inner, max_bytes)
     }
@@ -1378,6 +2183,7 @@ impl Child {
     }
 
     /// Waits up to `timeout_ms` for it to end (0 only checks), then reads it.
+    /// When more is left than one chunk holds, `status` comes with a later [`poll`](Self::poll).
     pub fn wait(&self, timeout_ms: u32) -> Result<Chunk, Error> {
         imp::child_wait(&self.inner, timeout_ms)
     }
@@ -1387,6 +2193,30 @@ impl Child {
 /// variables; an existing key fails with an error naming it.
 pub fn run_command(cmd: &Command, project: Option<&Project>, stdin: Option<&str>) -> Result<ProcessOutput, Error> {
     imp::run_command(cmd, project.map(|p| &p.inner), stdin)
+}
+
+/// Options for process execution and streaming (API 1.15).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProcessOptions {
+    /// Maximum bytes captured per stream before returning an error (up to 128 MiB; default 16 MiB).
+    pub max_output_bytes: Option<u32>,
+    /// In-flight buffer size per stream for streaming backpressure (default 256 KiB, max 4 MiB).
+    pub buffer_bytes: Option<u32>,
+}
+
+/// Runs a [`Command`] with configurable capture options (API 1.15).
+pub fn run_captured(
+    cmd: &Command,
+    project: Option<&Project>,
+    stdin: Option<&str>,
+    options: Option<ProcessOptions>,
+) -> Result<ProcessOutput, Error> {
+    imp::run_captured(cmd, project.map(|p| &p.inner), stdin, options)
+}
+
+/// Starts a [`Command`] with backpressure-driven lossless streaming (API 1.15).
+pub fn start_stream(cmd: &Command, project: Option<&Project>, options: Option<ProcessOptions>) -> Result<Child, Error> {
+    imp::start_stream(cmd, project.map(|p| &p.inner), options).map(|inner| Child { inner })
 }
 
 /// Starts a [`Command`] and keeps it running behind a [`Child`] (at most 8 per
@@ -1404,6 +2234,14 @@ pub fn projects() -> Result<Vec<Project>, Error> {
 /// Obtaining the handle needs no capability; reading it still needs `project.read`.
 pub fn project_of(path: &str) -> Option<Project> {
     imp::project_of(path).map(|inner| Project { inner })
+}
+
+/// The project of the window this call serves (API 1.18): the invoking window's in commands
+/// and events, the editor's window's in `gutter_actions` and `hover_actions`; `None` when the
+/// call serves no window. Unlike [`project_of`], it tells overlapping projects apart.
+/// Obtaining the handle needs no capability; reading it still needs `project.read`.
+pub fn invoking_project() -> Option<Project> {
+    imp::invoking_project().map(|inner| Project { inner })
 }
 
 /// A file open in an editor.
@@ -1437,6 +2275,12 @@ impl TextEditor {
     /// Selections when the command was invoked. Needs `editor.read`.
     pub fn selections(&self) -> Result<Vec<Range>, Error> {
         imp::editor_selections(&self.inner)
+    }
+
+    /// First and last document line (0-based, inclusive) on screen when the command or event
+    /// was invoked; `None` when the editor is not shown. Needs `editor.read` (API 1.21).
+    pub fn visible_lines(&self) -> Result<Option<(u32, u32)>, Error> {
+        imp::editor_visible_lines(&self.inner)
     }
 
     /// Applies `edits` (in `version`'s coordinates, not overlapping) as one
@@ -1514,6 +2358,21 @@ pub fn remove_status_item(id: &str) {
     imp::remove_status_item(id)
 }
 
+/// Replaces the plugin's console highlight rules (API 1.12); an empty list removes them.
+/// Every window applies them to the stdout and stderr lines of its Run and Debug consoles;
+/// the plugin never sees the output. The first enabled whole-line rule that matches styles
+/// the line instead of its log level colour; match-only rules style their matches on top, an
+/// earlier rule winning where they overlap. At most 100 rules; an invalid one fails the call
+/// and keeps the previous rules. They go away when the plugin stops. Needs no capability.
+pub fn set_console_rules(rules: &[ConsoleRule]) -> Result<(), Error> {
+    imp::set_console_rules(rules)
+}
+
+/// Replaces the plugin's clickable console link rules for Run and Debug consoles (API 1.21).
+pub fn set_console_links(rules: &[ConsoleLinkRule]) -> Result<(), Error> {
+    imp::set_console_links(rules)
+}
+
 /// Sets the plugin's context key that `when` clauses test as `plugin.<id>.<key>`, in
 /// the window the current command or event came from (every window when there is
 /// none): `set_context("connected", true)`. A window's value takes precedence over
@@ -1530,6 +2389,15 @@ pub fn remove_context(key: &str) {
 /// Copies `text` to the system clipboard. Needs `clipboard`.
 pub fn copy_to_clipboard(text: &str) -> Result<(), Error> {
     imp::copy_to_clipboard(text)
+}
+
+/// API 1.11: the clipboard's text and image (PNG bytes) on the user's machine; both `None`
+/// when it holds neither. Needs `clipboard.read`, and works only in a command the user ran
+/// or a view action from a window: event handlers, background work, web view messages
+/// and commands run through [`execute_command`] get `Error::Denied`. Text or an image over
+/// 16 MiB is `Error::Failed`. In a remote project the user confirms first (refused: `Denied`).
+pub fn read_clipboard() -> Result<ClipboardContent, Error> {
+    imp::read_clipboard()
 }
 
 /// Opens an `http://` or `https://` URL in the user's default browser.
@@ -1576,6 +2444,14 @@ pub fn reveal_view(view: &str) -> Result<(), Error> {
     imp::reveal_view(view)
 }
 
+/// Sets (`Some`) or clears (`None`) the stripe badge of this plugin's view
+/// `view` in the invoking window (API 1.21). Badge text is at most 4
+/// characters (longer values fail with [`Error::Invalid`]); numeric strings
+/// above 99 display as `"99+"`, and `None`, `""` or `"0"` clears the badge.
+pub fn set_view_badge(view: &str, badge: Option<&str>) -> Result<(), Error> {
+    imp::set_view_badge(view, badge)
+}
+
 /// The IDE's UI language as a BCP 47 tag (`en`, `fr`, `zh-CN`, …), for the
 /// text the plugin builds itself (notifications, error messages, HTML). The
 /// strings of the manifest and of views are translated by the IDE from the
@@ -1592,6 +2468,12 @@ pub fn subscribe_paths(kind: &str, globs: &[&str]) -> Result<(), Error> {
     imp::subscribe_paths(kind, globs)
 }
 
+/// Subscribe to project-relative path globs with options (including debounce_ms).
+/// Requires `events`. Register during activation before the events you want to observe (API 1.18).
+pub fn subscribe_paths_with_options(kind: &str, options: &crate::SubscriptionOptions) -> Result<(), Error> {
+    imp::subscribe_paths_with_options(kind, options)
+}
+
 /// Delivers `kind` events to [`crate::Plugin::handle_events`] for the rest of
 /// the session (also after the instance is reclaimed: an event activates the
 /// plugin again). Needs `events` (`events.input` for `ActionPerformed`).
@@ -1603,13 +2485,58 @@ pub fn unsubscribe(kind: EventKind) {
     imp::unsubscribe(kind)
 }
 
+/// Watches files and directories outside the project of the window this call
+/// serves (a command or an event), replacing what the plugin watched for that
+/// project; an empty list stops (API 1.18). Changes arrive as
+/// [`crate::Event::WatchedFilesChanged`].
+///
+/// Each path is absolute (or `~/…`), exists, and is covered by an `fs.read:<path>`
+/// grant where it really is (a link out of the grant is `Denied`). Paths inside the
+/// project are `Invalid`: [`crate::Event::FilesChanged`] reports them. At most 32.
+/// A file is watched across atomic saves, removal and re-creation; a directory for
+/// its own entries, not recursively, and once removed it is no longer watched.
+/// Batches are debounced and coalesced, so read the files again rather than
+/// replaying steps; a rename is the old path removed and the new one created.
+/// Watches end when the project or its window closes or the plugin stops (also when
+/// a grant is revoked); idle reclaim keeps them. Nothing remote is watched: files
+/// behind a URL need the plugin's own refresh. Needs `events`.
+pub fn watch_paths(paths: &[&str]) -> Result<(), Error> {
+    imp::watch_paths(paths)
+}
+
+/// Wakes this plugin once, `after_ms` milliseconds from now (API 1.21): an
+/// [`crate::Event::Timer`] with `id` arrives carrying the window (if any) of the call that
+/// set it.
+///
+/// When scheduled from a windowless call (`Plugin::activate`, `Event::Scheduled`, or another
+/// windowless timer), the timer is global: delivery runs with `client` and `workspace_root`
+/// set to `None` (`invocation.project()` returns `None`), even while a project window is open.
+/// Check `invocation.project()` or schedule from a window command or project event when
+/// per-project work is needed.
+///
+/// Setting an `id` again replaces it, so backoff is the plugin's own: set the next delay
+/// when the timer fires. An idle plugin is activated for it.
+///
+/// `after_ms` is 250 to 86,400,000 (a day); `id` is 1-128 bytes without control
+/// characters; at most 16 timers are pending per plugin (`Invalid` past that). Timers
+/// end when they fire, on [`cancel_schedule`], when the window they were scheduled from
+/// closes, or when the plugin stops; idle reclaim keeps them. Needs no capability.
+pub fn schedule(id: &str, after_ms: u32) -> Result<(), Error> {
+    imp::schedule(id, after_ms)
+}
+
+/// Cancels the pending [`schedule`] timer `id` (API 1.21); an unknown id does nothing.
+pub fn cancel_schedule(id: &str) {
+    imp::cancel_schedule(id)
+}
+
 /// Files outside the open projects, for a program the plugin integrates with
-/// or a tool installed elsewhere. Outside [`fs::plugin_dir`], paths need an
-/// `fs.read:<path>` (reading) or `fs.write:<path>` (writing) grant covering it;
-/// without one a
-/// call returns [`Error::Denied`] naming the capability the manifest has to
-/// declare. Paths are absolute, or start with `~/` for the user's home. A file
-/// inside a project is [`Project::read_file`] / [`Project::write_file`].
+/// or a tool installed elsewhere. Outside [`fs::plugin_dir`] and the plugin's
+/// install directory (read-only), paths need an `fs.read:<path>` (reading) or
+/// `fs.write:<path>` (writing) grant covering it; without one a call returns
+/// [`Error::Denied`] naming the capability the manifest has to declare. Paths
+/// are absolute, or start with `~/` for the user's home. A file inside a
+/// project is [`Project::read_file`] / [`Project::write_file`].
 pub mod fs {
     use super::imp;
     use crate::types::{Error, FileKind, FileStat};
@@ -1704,6 +2631,12 @@ pub fn pick_directory(title: &str, initial: Option<&str>) -> Result<Option<Strin
     imp::pick_directory(title, initial)
 }
 
+/// Choose a file in the invoking window. Returns its absolute host path or `None` on cancellation.
+/// The choice grants no filesystem access and requires an interactive call.
+pub fn pick_file(title: &str, dialog: &FileDialog) -> Result<Option<String>, Error> {
+    imp::pick_file(title, dialog)
+}
+
 /// Requests the normal File > Open flow, including project trust, in the
 /// invoking window (`false`) or a new window (`true`). No capability.
 /// Only commands/events of a window can request this; errors opening the
@@ -1737,6 +2670,20 @@ pub fn set_window_status_item(id: &str, item: &StatusItem) -> Result<(), Error> 
 /// Removes this window's status override, exposing the global item.
 pub fn remove_window_status_item(id: &str) -> Result<(), Error> {
     imp::remove_window_status_item(id)
+}
+
+/// [`set_status_item`] with a menu (API 1.14): clicking the item opens `menu`
+/// anchored to it instead of running the item's command; choosing an action runs
+/// its command. At most 64 entries; an empty menu is the same as [`set_status_item`].
+/// Fails without changing anything when an action names a command the plugin
+/// doesn't declare.
+pub fn set_status_item_menu(id: &str, item: &StatusItem, menu: &[StatusMenuEntry]) -> Result<(), Error> {
+    imp::set_status_item_menu(id, item, menu)
+}
+
+/// [`set_window_status_item`] with a menu, as [`set_status_item_menu`] (API 1.14).
+pub fn set_window_status_item_menu(id: &str, item: &StatusItem, menu: &[StatusMenuEntry]) -> Result<(), Error> {
+    imp::set_window_status_item_menu(id, item, menu)
 }
 
 /// An approved byte stream on the project machine (the server in remote projects).
@@ -1814,10 +2761,16 @@ pub fn output_reveal(channel: &str) -> Result<(), Error> {
 pub fn open_editors() -> Result<Vec<OpenEditor>, Error> {
     imp::open_editors()
 }
-/// Opens a project file (project.read) or plugin-dir file, optionally selecting a range.
+/// Opens a project file (project.read), a plugin-dir file, or a file in the
+/// plugin's install directory, optionally selecting a range.
 /// Only available in commands/events of a window.
 pub fn open_editor(path: &str, selection: Option<Range>) -> Result<(), Error> {
     imp::editor_open(path, selection)
+}
+/// [`open_editor`] in the built-in text editor even when a custom editor claims
+/// the file, as the IDE's own "Open as Text" does (API 1.19).
+pub fn open_editor_as_text(path: &str, selection: Option<Range>) -> Result<(), Error> {
+    imp::editor_open_as_text(path, selection)
 }
 /// The invoking window's project Problems view. Requires project.read. Empty for remote projects.
 pub fn problems(path: Option<&str>) -> Result<Vec<FileProblems>, Error> {
@@ -1826,6 +2779,24 @@ pub fn problems(path: Option<&str>) -> Result<Vec<FileProblems>, Error> {
 /// Replace a file's editor decorations. Requires project.read; 10,000 items/file, 50 sets.
 pub fn set_decorations(path: &str, set: &str, items: &[Decoration]) -> Result<(), Error> {
     imp::set_decorations(path, set, items)
+}
+/// Replace a file's editor decorations with Markdown hover cards (API 1.16).
+/// Requires project.read; the same limits and set ids as [`set_decorations`].
+pub fn set_markdown_decorations(path: &str, set: &str, items: &[MarkdownDecoration]) -> Result<(), Error> {
+    imp::set_markdown_decorations(path, set, items)
+}
+/// Replace a file's editor decorations with items that carry their own `#rrggbb` / `#rrggbbaa`
+/// foreground and background (API 1.17); an item may leave `style` empty when it has colors.
+/// Requires project.read; the same limits and set ids as [`set_decorations`].
+pub fn set_styled_decorations(path: &str, set: &str, items: &[StyledDecoration]) -> Result<(), Error> {
+    imp::set_styled_decorations(path, set, items)
+}
+/// Replace a file's editor decorations with items whose Markdown hover cards carry action
+/// buttons (API 1.21). Each action runs one of this plugin's declared commands as if from
+/// Find Action and closes the card; an undeclared command fails the call.
+/// Requires project.read; the same limits and set ids as [`set_decorations`].
+pub fn set_actionable_decorations(path: &str, set: &str, items: &[ActionableDecoration]) -> Result<(), Error> {
+    imp::set_actionable_decorations(path, set, items)
 }
 /// Clear this plugin's editor decoration set in all projects. Requires project.read.
 pub fn clear_decorations(set: &str) -> Result<(), Error> {
@@ -1839,14 +2810,55 @@ pub fn set_file_decoration(path: &str, set: &str, item: &FileDecoration) -> Resu
 pub fn clear_file_decorations(set: &str) -> Result<(), Error> {
     imp::clear_file_decorations(set)
 }
+/// Set a note shown after a file's name in the project tree, replacing this tree set's
+/// annotation for the file (API 1.7). One line of at most 200 characters. Requires project.read.
+pub fn set_file_note(path: &str, set: &str, note: &str, tooltip: Option<&str>) -> Result<(), Error> {
+    imp::set_file_note(path, set, note, tooltip)
+}
+/// Set a `[[contributes.fileIcons]]` icon for a file or folder in the project tree, replacing
+/// this tree set's annotation for the path (API 1.8). Requires project.read.
+pub fn set_file_icon(path: &str, set: &str, icon: &str, tooltip: Option<&str>) -> Result<(), Error> {
+    imp::set_file_icon(path, set, icon, tooltip)
+}
+/// Replace all `(path, icon)` entries of a tree icon set at once (API 1.8; at most 10,000 entries).
+/// Requires project.read.
+pub fn set_file_icons(set: &str, items: &[(String, String)]) -> Result<(), Error> {
+    imp::set_file_icons(set, items)
+}
 
 /// Starts an owned run configuration in the invoking window. Its id receives run-exited.
 pub fn start_run(config: &str, args: &[String], debug: bool) -> Result<String, Error> {
     imp::start_run(config, args, debug)
 }
+/// Starts an owned run configuration with launch options (API 1.18). Its id receives run-exited.
+pub fn start_run_with_options(
+    config: &str,
+    args: &[String],
+    options: &crate::RunStartOptions,
+) -> Result<String, Error> {
+    imp::start_run_with_options(config, args, options)
+}
+/// Stops an active run started from one of this plugin's configurations (API 1.21).
+pub fn stop_run(id: &str) -> Result<(), Error> {
+    imp::stop_run(id)
+}
+/// Creates or updates a saved run configuration of one of this plugin's own types (API 1.21).
+pub fn upsert_run_configuration(draft: &crate::RunConfigDraft) -> Result<String, Error> {
+    imp::upsert_run_configuration(draft)
+}
+/// Opens the Run/Debug Configurations dialog, optionally selecting `config_id` (API 1.21).
+pub fn open_edit_configurations(config_id: Option<&str>) -> Result<(), Error> {
+    imp::open_edit_configurations(config_id)
+}
 /// Opens/reuses a keyed, approved terminal with append-only environment variables.
 pub fn open_terminal_session(key: &str, title: &str, cmd: &Command) -> Result<String, Error> {
     imp::open_terminal_session(key, title, cmd)
+}
+/// [`open_terminal_session`] started in `cwd` (API 1.18): a directory of the window's
+/// project relative to its root (`""` is the root), which must exist and stay inside the
+/// project. Trust and the approved program stay the project's.
+pub fn open_terminal_session_in(key: &str, title: &str, cmd: &Command, cwd: &str) -> Result<String, Error> {
+    imp::open_terminal_session_in(key, title, cmd, cwd)
 }
 /// Writes to this plugin's running keyed terminal in the invoking window.
 pub fn write_terminal(key: &str, text: &str) -> Result<(), Error> {
@@ -1859,6 +2871,23 @@ pub fn open_content_tab(tab: &crate::ContentTab) -> Result<(), Error> {
 /// Replies to a content-tab-action event in its originating window.
 pub fn reply_content_tab(request: &str, reply: &crate::ContentTabReply) -> Result<(), Error> {
     imp::reply_content_tab(request, reply)
+}
+/// API 1.7: opens two texts in the invoking window's diff viewer; `file_name` picks the
+/// syntax highlighting.
+pub fn open_diff(diff: &crate::ContentDiff, file_name: Option<&str>) -> Result<(), Error> {
+    imp::open_diff(diff, file_name)
+}
+/// API 1.10: like [`open_diff`] for a file missing on one side (`None`: added or deleted); the
+/// diff viewer shows the other side alone. Both sides `None` is `Error::Invalid`.
+pub fn open_file_diff(diff: &crate::FileDiff, file_name: Option<&str>) -> Result<(), Error> {
+    imp::open_file_diff(diff, file_name)
+}
+
+/// Opens the IDE's comparison of two full commit IDs (API 1.21): a tab of the Compare tool
+/// window with the changed-file tree, as Compare Versions in the Git Log does. Requires
+/// `vcs.read` and a trusted project window; the repository must be a mapped Git root.
+pub fn open_revision_comparison(comparison: &RevisionComparison) -> Result<(), Error> {
+    imp::open_revision_comparison(comparison)
 }
 
 /// Registers/replaces a read-only project target. Requires the program's process grant.
@@ -1891,4 +2920,26 @@ pub fn mcp_stdio_command() -> Option<Vec<String>> {
 /// to refresh what was derived from them. Needs `engines.openidea = "^1.4"`.
 pub fn extension_contributions(point: &str) -> Result<Vec<crate::Contribution>, Error> {
     imp::extension_contributions(point)
+}
+
+/// Fork a recorded native agent session into a new task in the open project,
+/// returning the new task id (API 1.18). Requires the `agents` capability and an
+/// invoking window. The session must belong to that window's project and have
+/// been recorded in `cwd`; the host builds the fork invocation and names the
+/// fork's session id for claude (codex assigns its own). `agent` is a
+/// native provider (`claude` or `codex`). The new task's first turn continues the
+/// recording as the agent's own fork. Needs `engines.openidea = "^1.18"`.
+pub fn fork_agent_session(agent: &str, session_id: &str, cwd: &str) -> Result<String, Error> {
+    imp::fork_agent_session(agent, session_id, cwd)
+}
+/// Start a new agent task in the invoking window's project, returning its id (API 1.21).
+/// Requires the `agents` capability and an invoking window. The host does NOT send the
+/// prompt: the task opens in the Agents window with the provider selected and the prompt
+/// in its message field, focused, for the user to review and send. With `fork`, the
+/// recorded session is validated and continued exactly as [`fork_agent_session`] does;
+/// the host builds the invocation, so a plugin never supplies the agent's command line.
+/// Without `fork`, the prompt must be non-empty.
+/// Needs `engines.openidea = "^1.21"`.
+pub fn start_agent_task(task: &NewTask) -> Result<String, Error> {
+    imp::start_agent_task(task)
 }

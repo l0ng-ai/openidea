@@ -3,7 +3,13 @@ import { tx } from "@/platform/i18n";
 
 export type PermissionEntry = Extract<AgentEntry, { type: "permission" }>;
 
+/** Questions and forms are answered in a card above the composer, not with the request's options. */
+export const asksInCard = (entry: PermissionEntry) => !!entry.questions?.length || !!entry.form;
+
 export function permissionDetails(entry: PermissionEntry, provider = "Codex") {
+  if (entry.options.some((option) => option.id === "codex-trust-project")) {
+    return { title: tx("Trust Project in Codex"), command: undefined, detail: entry.title };
+  }
   // The backend names the command from the request's structured input; the title is the
   // agent's own words and never makes a request a command.
   const command = entry.command ?? undefined;
@@ -18,7 +24,9 @@ export function permissionDetails(entry: PermissionEntry, provider = "Codex") {
 export function permissionOption(option: AgentPermissionOption, command: boolean) {
   const stop = option.id === "cancel" || /decline and stop/i.test(option.name);
   let label = option.name;
-  if (stop) label = tx("Decline and Stop");
+  if (option.id === "codex-trust-project") label = tx("Trust Project in Codex");
+  else if (option.id === "codex-keep-untrusted") label = tx("Keep Untrusted");
+  else if (stop) label = tx("Decline and Stop");
   else if (option.kind === "allow_always") {
     label = /for (this |the )?session/i.test(option.name) ? tx("Allow for This Session") : tx("Always Allow");
   } else if (option.kind === "reject_always") label = tx("Always Decline");
@@ -38,8 +46,13 @@ export function permissionOption(option: AgentPermissionOption, command: boolean
 }
 
 export function permissionResult(entry: PermissionEntry) {
-  const option = entry.options.find((o) => o.name === entry.chosen);
   if (entry.chosen === "Cancelled") return { label: tx("Cancelled"), allowed: false };
+  if (entry.chosen === "Skipped") return { label: tx("Skipped"), allowed: false };
+  if (asksInCard(entry)) {
+    const declined = entry.options.some((o) => o.name === entry.chosen && o.kind.startsWith("reject"));
+    return declined ? { label: tx("Declined"), allowed: false } : { label: entry.chosen, allowed: true };
+  }
+  const option = entry.options.find((o) => o.name === entry.chosen);
   const allowed = option?.kind.startsWith("allow") ?? false;
   const labels: Record<string, string> = {
     allow_once: tx("Allowed once"),

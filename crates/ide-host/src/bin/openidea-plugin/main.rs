@@ -22,7 +22,9 @@
 mod templates;
 
 use ide_extension::{Manifest, validate_plugin_id};
-use ide_host::plugins::{PluginHost, market_href_reachable_from, plugin_icon, read_market_url, resolve_market_href};
+use ide_host::plugins::{
+    PluginHost, market_href_reachable_from, plugin_docs, plugin_icon, read_market_url, resolve_market_href,
+};
 use ide_plugin::{Limits, PluginEngine};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -514,6 +516,7 @@ fn cmd_keygen(args: &[String]) -> Result<(), String> {
     let mut seed = [0u8; 32];
     getrandom::fill(&mut seed).map_err(|e| format!("random: {e}"))?;
     let key = PublisherKey::from_seed(seed);
+    create_parent(Path::new(file))?;
     std::fs::write(file, key.seed_base64()).map_err(|e| format!("{file}: {e}"))?;
     #[cfg(unix)]
     {
@@ -577,7 +580,8 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
     let out = a.value("out").map(PathBuf::from).unwrap_or_else(|| {
         PathBuf::from(format!("{}-{}.{}", manifest.id, manifest.version, package::PACKAGE_EXTENSION))
     });
-    package::pack(&dir, &files, &out, signature.as_ref())?;
+    create_parent(&out)?;
+    package::pack(&dir, &files, &out, signature.as_ref()).map_err(|e| format!("{}: {e}", out.display()))?;
     let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
     let signed = signature.as_ref().map_or("unsigned".to_owned(), |s| format!("signed by {}", s.publisher));
     println!("-> {} ({}, {signed})", out.display(), human_size(size));
@@ -639,12 +643,15 @@ fn cmd_index(args: &[String]) -> Result<(), String> {
                 Some(wasm) => engine.check_component(&engine.compile(&scratch.join(wasm))?)?,
                 None => None,
             };
+            let pkg = ide_extension::Package::new(m.clone(), scratch.clone());
+            let docs = plugin_docs(&pkg)?;
             let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             Ok::<_, String>(IndexEntry {
                 id: m.id.clone(),
                 name: m.name.clone(),
                 version: m.version.clone(),
-                description: m.description.clone(),
+                description: docs.description,
+                description_locales: docs.description_locales,
                 authors: m.authors.clone(),
                 publisher: signer,
                 download: base.map_or_else(|| file.clone(), |b| format!("{b}/{file}")),
@@ -652,9 +659,10 @@ fn cmd_index(args: &[String]) -> Result<(), String> {
                 capabilities: m.capabilities.all().map(|c| c.to_string()).collect(),
                 engine: package::engine_requirement(&m.engine, built_for.as_ref()),
                 categories: m.categories(),
-                icon: plugin_icon(&ide_extension::Package::new(m.clone(), scratch.clone()))?,
+                icon: plugin_icon(&pkg)?,
                 homepage: m.homepage.clone().filter(|h| !h.trim().is_empty()),
-                notes: m.change_notes.clone().filter(|n| !n.trim().is_empty()),
+                notes: docs.change_notes.filter(|n| !n.trim().is_empty()),
+                notes_locales: docs.change_notes_locales,
                 downloads: None,
                 featured: false,
                 suggest: Vec::new(),
@@ -764,8 +772,17 @@ fn cmd_merge(args: &[String]) -> Result<(), String> {
     write_index(&index, Path::new(out))
 }
 
+/// Creates the directories an output file goes into.
+fn create_parent(file: &Path) -> Result<(), String> {
+    match file.parent() {
+        Some(parent) => std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display())),
+        None => Ok(()),
+    }
+}
+
 fn write_index(index: &Index, out: &Path) -> Result<(), String> {
     let json = serde_json::to_string_pretty(index).map_err(|e| e.to_string())?;
+    create_parent(out)?;
     std::fs::write(out, json).map_err(|e| format!("{}: {e}", out.display()))?;
     println!("-> {} ({} plugins)", out.display(), index.plugins.len());
     Ok(())
@@ -854,6 +871,48 @@ mod tests {
             .chain([out.join(format!("{id}-{version}.oiplugin")).to_string_lossy().into_owned()])
             .collect::<Vec<_>>();
         cmd_pack(&args).unwrap();
+    }
+
+    #[test]
+    fn output_files_go_into_missing_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let t = tmp.path();
+        let key = t.join("config/openidea/acme.key");
+        cmd_keygen(&strings(&[key.to_str().unwrap()])).unwrap();
+        assert!(read_key(key.to_str().unwrap()).is_ok());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&key).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let key = key.to_string_lossy().into_owned();
+        // `signed_theme` creates `out` itself, so pack into a directory it doesn't know about.
+        signed_theme(t, "acme.night", "acme", &key, &t.join("staging"));
+        let package = t.join("dist/v1/acme.night.oiplugin");
+        let src = t.join("src/acme.night-0.1.0");
+        cmd_pack(&strings(&[
+            src.to_str().unwrap(),
+            "--key",
+            &key,
+            "--publisher",
+            "acme",
+            "--out",
+            package.to_str().unwrap(),
+        ]))
+        .unwrap();
+        assert!(package.is_file());
+        let index = t.join("site/market/index.json");
+        cmd_index(&strings(&[
+            t.join("dist/v1").to_str().unwrap(),
+            "--publisher",
+            "acme",
+            "--key",
+            &key,
+            "--out",
+            index.to_str().unwrap(),
+        ]))
+        .unwrap();
+        assert!(index.is_file());
     }
 
     #[test]
@@ -1023,6 +1082,62 @@ mod tests {
         cmd_index(&strings(&[out.to_str().unwrap(), "--publisher", "acme", "--key", &key])).unwrap();
         let index = Index::parse(&std::fs::read_to_string(out.join("index.json")).unwrap()).unwrap();
         assert!(index.plugins[0].icon.as_ref().expect("icon").light.contains("<rect"));
+    }
+
+    #[test]
+    fn check_validates_markdown_doc_files_and_index_carries_localized_docs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let t = tmp.path();
+        let key = t.join("acme.key");
+        std::fs::write(&key, PublisherKey::from_seed([7; 32]).seed_base64()).unwrap();
+        let src = t.join("src");
+        let vars = templates::Vars { id: "acme.docs", name: "Docs", sdk: None };
+        for (rel, content) in templates::render(templates::Template::Theme, &vars) {
+            let path = src.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        let manifest = std::fs::read_to_string(src.join("plugin.toml"))
+            .unwrap()
+            .replace("engines.openidea = \"^1.0\"", "engines.openidea = \"^1.18\"");
+        std::fs::write(
+            src.join("plugin.toml"),
+            format!("description-file = \"description.md\"\nchange-notes-file = \"CHANGELOG.md\"\n{manifest}"),
+        )
+        .unwrap();
+
+        // Missing md file fails `check`.
+        let err = check(&src).unwrap_err();
+        assert!(err.contains("no such file"), "{err}");
+
+        // Valid English + zh-CN md files pass `check`, `pack`, and `index`.
+        std::fs::write(src.join("description.md"), "# English\n\n- Fast\n").unwrap();
+        std::fs::write(src.join("description.zh-CN.md"), "# 中文\n\n- 快速\n").unwrap();
+        std::fs::write(src.join("CHANGELOG.md"), "## 0.1.0\n\n- First release\n").unwrap();
+        std::fs::write(src.join("CHANGELOG.zh-CN.md"), "## 0.1.0\n\n- 首次发布\n").unwrap();
+        check(&src).unwrap();
+
+        let out = t.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let (src_str, key_str) = (src.to_string_lossy().into_owned(), key.to_string_lossy().into_owned());
+        let package = out.join("acme.docs-0.1.0.oiplugin").to_string_lossy().into_owned();
+        cmd_pack(&strings(&[&src_str, "--key", &key_str, "--publisher", "acme", "--out", &package])).unwrap();
+        cmd_index(&strings(&[out.to_str().unwrap(), "--publisher", "acme", "--key", &key_str])).unwrap();
+        let index = Index::parse(&std::fs::read_to_string(out.join("index.json")).unwrap()).unwrap();
+        let entry = &index.plugins[0];
+        assert!(entry.description.contains("# English"));
+        assert_eq!(entry.description_locales.get("zh-CN").map(String::as_str), Some("# 中文\n\n- 快速\n"));
+        assert_eq!(entry.notes.as_deref(), Some("## 0.1.0\n\n- First release\n"));
+        assert_eq!(entry.notes_locales.get("zh-CN").map(String::as_str), Some("## 0.1.0\n\n- 首次发布\n"));
+
+        // Invalid extension fails `check`.
+        std::fs::write(src.join("notes.txt"), "plain").unwrap();
+        let bad = std::fs::read_to_string(src.join("plugin.toml"))
+            .unwrap()
+            .replace("change-notes-file = \"CHANGELOG.md\"", "change-notes-file = \"notes.txt\"");
+        std::fs::write(src.join("plugin.toml"), bad).unwrap();
+        let err = check(&src).unwrap_err();
+        assert!(err.contains(".md or .markdown"), "{err}");
     }
 
     /// `cargo test` of a new Rust plugin (its own tests against the mock host) with this SDK.

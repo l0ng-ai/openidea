@@ -7,22 +7,35 @@
 
 use crate::LspManager;
 use crate::server::{Running, Server};
-use ide_core::error::ErrorKind;
-use ide_core::{CancellationToken, IdeError, IdeResult, LanguageId};
+use ide_core::error::{ErrorData, ErrorKind};
+use ide_core::event::LspRefreshKind;
+use ide_core::{CancellationToken, IdeError, IdeResult, LanguageId, Location, Pos};
+use lsp_types as lsp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use specta::Type;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(crate) const SERVER: &str = "jdtls";
+const GENERATED_SOURCES: &str = "openidea.java.generatedSources";
+const METHOD_REFERENCE_DEFINITION: &str = "openidea.java.methodReferenceDefinition";
 
 pub(crate) mod configuration;
+pub(crate) mod exception_breakpoints;
+mod exception_type;
+mod extract_interface;
 mod formatter;
+mod generated;
+pub(crate) use generated::is_processor_output;
 mod hierarchy;
 pub(crate) mod jvm_inspect;
+mod move_refactoring;
 pub(crate) mod reserved_names;
+mod signature;
+pub(crate) mod stream_trace;
 pub use formatter::configure_formatter;
 /// First start imports the Maven / Gradle model, which can take minutes.
 const READY_TIMEOUT: Duration = Duration::from_secs(240);
@@ -30,8 +43,10 @@ const READY_TIMEOUT: Duration = Duration::from_secs(240);
 /// an editor request; the user can always cancel the launch waiting on it.
 const BUILD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
-/// How long to retry while the project is still being imported.
-const IMPORT_WAIT: Duration = Duration::from_secs(90);
+/// How long to retry while the project is still being imported. The first import of a large
+/// multi-module Maven project takes minutes, and m2e only registers the aggregator project at
+/// the very end, so this must cover it rather than a few seconds.
+const IMPORT_WAIT: Duration = Duration::from_secs(240);
 /// Compile errors listed with a launch; the rest are only counted.
 const MAX_LAUNCH_ERRORS: usize = 10;
 /// Build markers can be published just after `java/buildWorkspace` answers.
@@ -109,10 +124,24 @@ pub fn configure_project_structure(
         // JDT resolves relative library globs against its own root, which may be a submodule.
         Some(root.join(trimmed).to_string_lossy().replace('\\', "/"))
     };
+    let normalize_class = |entry: &str| -> Option<String> {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let resolved = root.join(trimmed);
+        let path = resolved.to_string_lossy().replace('\\', "/");
+        // A directory library root (e.g. `WebRoot/WEB-INF/lib`) needs a `**/*.jar` glob so jdtls
+        // indexes the JAR archives inside it rather than ignoring the bare folder path.
+        if resolved.is_dir() && !ide_core::settings::jar_files(&resolved, true).is_empty() {
+            return Some(format!("{}/**/*.jar", path.trim_end_matches('/')));
+        }
+        Some(path)
+    };
     let mut include: Vec<String> = Vec::new();
     let mut sources = serde_json::Map::new();
     for lib in &structure.libraries {
-        let class_entries: Vec<String> = lib.classes.iter().filter_map(|c| normalize(c)).collect();
+        let class_entries: Vec<String> = lib.classes.iter().filter_map(|c| normalize_class(c)).collect();
         let source_entries: Vec<String> = lib.sources.iter().filter_map(|s| normalize(s)).collect();
         for c in &class_entries {
             if !include.contains(c) {
@@ -120,7 +149,9 @@ pub fn configure_project_structure(
             }
         }
         for (class, source) in class_entries.iter().zip(&source_entries) {
-            sources.insert(class.clone(), json!(source));
+            if !class.contains('*') {
+                sources.insert(class.clone(), json!(source));
+            }
         }
     }
     for facet in &structure.facets {
@@ -236,7 +267,7 @@ fn cache_owned_maven_settings(root: &Path) -> bool {
     root.join("pom.xml").is_file() && matches!(root.join(".settings").try_exists(), Ok(false))
 }
 
-fn project_path(uri: &str) -> Option<PathBuf> {
+pub(crate) fn project_path(uri: &str) -> Option<PathBuf> {
     // jdtls commands use Java's `file:/p` as well as LSP's `file:///p`.
     let normalized = match uri.strip_prefix("file:") {
         Some(rest) if !rest.starts_with("//") => format!("file://{rest}"),
@@ -286,6 +317,13 @@ pub struct JavaLaunchInfo {
     pub project_root: Option<ide_core::IpcPath>,
     pub class_paths: Vec<String>,
     pub module_paths: Vec<String>,
+    /// Class directories the IDE's Java build wrote for this launch (empty when it built
+    /// nothing and none were recorded). java-analyzer's `redefineClasses` reloads the changed
+    /// `.class` files under them, since unlike java-debug it has no build deltas to follow.
+    pub output_dirs: Vec<String>,
+    /// Class files javac wrote in this build (empty when jdtls or a build tool compiled):
+    /// java-analyzer's `redefineClasses` reloads exactly these instead of scanning for changes.
+    pub written_classes: Vec<String>,
     /// Path list separator of the host that runs the JVM.
     pub path_list_separator: String,
     /// JDK home jdtls compiles the project against.
@@ -319,6 +357,7 @@ pub struct JavaExternalBuild {
     server: Arc<Server>,
     run: Running,
     _lock: tokio::sync::OwnedMutexGuard<()>,
+    _permit: crate::java_build_coordinator::BuildPermit,
 }
 
 impl Drop for JavaExternalBuild {
@@ -328,6 +367,27 @@ impl Drop for JavaExternalBuild {
         if let Err(e) = self.run.peer.notify("workspace/didChangeConfiguration", json!({ "settings": settings })) {
             tracing::debug!("jdtls: restoring autobuild: {e}");
         }
+    }
+}
+
+/// The Gradle tooling API's own messages for a build that failed, ahead of its cause.
+const GRADLE_TOOLING_FAILURES: [&str; 4] = [
+    "The supplied phased action failed with an exception",
+    "Could not run phased build action",
+    "Could not run build action",
+    "Could not fetch model of type",
+];
+
+/// A diagnostic's message on one line. Buildship marks a Gradle project whose sync failed with
+/// the tooling API's message on the first line and the build's own error last ("… failed with
+/// an exception.\nA problem occurred evaluating root project 'app'.\n<the error>"); that error is
+/// kept as the cause.
+fn launch_message(message: &str) -> String {
+    let mut lines = message.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = lines.next().unwrap_or_default();
+    match lines.next_back() {
+        Some(cause) if GRADLE_TOOLING_FAILURES.iter().any(|m| first.contains(m)) => format!("{first} Cause: {cause}"),
+        _ => first.to_owned(),
     }
 }
 
@@ -343,7 +403,7 @@ pub fn compile_errors(
             path: path.into(),
             line: d.range.start.line + 1,
             column: d.range.start.character + 1,
-            message: d.message.lines().next().unwrap_or_default().to_owned(),
+            message: launch_message(&d.message),
         })
         .collect();
     errors.sort_by(|a, b| (&a.path, a.line, a.column).cmp(&(&b.path, b.line, b.column)));
@@ -453,12 +513,30 @@ impl LaunchScope {
     }
 }
 
+/// m2e can run package-phase mojos such as `dependency:copy-dependencies` during
+/// `java/buildWorkspace`. In an incremental IDE build the reactor jars are not
+/// packaged, so the plugin fails with MDEP-187 (copy) or MDEP-98 (unpack). That is
+/// not a Java compile error, and a main-class launch does not need the copied jars.
+/// Debug uses this workspace build (so java-debug can HotSwap the classes jdtls
+/// compiled); Run uses the IDE's Java build and never hits the mojo. Ignoring the
+/// marker keeps the two consistent when the Java sources compiled.
+fn is_reactor_packaging_mojo_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("has not been packaged yet") && lower.contains("executed after packaging")
+}
+
 /// JDTLS reports all imported projects; report errors for the launch and its dependencies.
 fn launch_compile_errors(
     scope: &LaunchScope,
     diagnostics: Vec<(PathBuf, lsp_types::Diagnostic)>,
 ) -> (Vec<JavaCompileError>, u32) {
-    compile_errors(diagnostics.into_iter().filter(|(path, _)| scope.includes(path)).collect(), MAX_LAUNCH_ERRORS)
+    compile_errors(
+        diagnostics
+            .into_iter()
+            .filter(|(path, d)| scope.includes(path) && !is_reactor_packaging_mojo_error(&d.message))
+            .collect(),
+        MAX_LAUNCH_ERRORS,
+    )
 }
 
 /// `java.project.getClasspaths` result.
@@ -507,6 +585,34 @@ fn not_imported(e: &IdeError) -> bool {
         || m.contains("not a java project")
         || m.contains("no project")
         || m.contains("cannot find")
+        // `java.project.getClasspaths` fails this way while m2e is still importing: the temporary
+        // launch configuration names a Maven project the Eclipse workspace has not registered yet.
+        || m.contains("references non-existing project")
+}
+
+const BUILD_FILES: [&str; 5] =
+    ["pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"];
+
+/// Errors on the build files of `module` and the builds enclosing it, nearest first, as
+/// `path: message` (relative to `root`). When m2e or Buildship can't configure a module (a build
+/// plugin or parent that doesn't resolve), it stays out of the Java model and these say why.
+fn build_file_errors(diagnostics: &[(PathBuf, lsp_types::Diagnostic)], root: &Path, module: &Path) -> Vec<String> {
+    let mut errors: Vec<_> = diagnostics
+        .iter()
+        .filter(|(path, d)| {
+            d.severity == Some(lsp_types::DiagnosticSeverity::ERROR)
+                && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| BUILD_FILES.contains(&n))
+                && path.parent().is_some_and(|dir| module.starts_with(dir))
+        })
+        .map(|(path, d)| {
+            let message = launch_message(&d.message);
+            let message = message.trim().trim_end_matches(':');
+            (path.components().count(), format!("{}: {message}", path.strip_prefix(root).unwrap_or(path).display()))
+        })
+        .collect();
+    errors.sort_by_key(|(depth, _)| std::cmp::Reverse(*depth));
+    let mut seen = HashSet::new();
+    errors.into_iter().map(|(_, e)| e).filter(|e| seen.insert(e.clone())).collect()
 }
 
 /// The java-debug bundle is not loaded into jdtls.
@@ -516,7 +622,10 @@ fn missing_bundle(e: &IdeError) -> bool {
 }
 
 /// Cancel local waits without interrupting a shared server's startup or import.
-async fn cancellable_wait<T>(cancel: &CancellationToken, wait: impl std::future::Future<Output = T>) -> IdeResult<T> {
+pub(crate) async fn cancellable_wait<T>(
+    cancel: &CancellationToken,
+    wait: impl std::future::Future<Output = T>,
+) -> IdeResult<T> {
     tokio::select! {
         biased;
         _ = cancel.cancelled() => Err(IdeError::cancelled()),
@@ -596,6 +705,9 @@ impl LspManager {
     }
 
     pub(crate) fn java_import_ready(self: &Arc<Self>, server: Arc<Server>, generation: u64) {
+        // Files opened before this import never rebind to the imported project on the
+        // server side; reopen them so their changes and diagnostics flow again.
+        self.rebind_java_documents(&server, generation);
         let mgr = self.clone();
         self.runtime.spawn(async move {
             let Some(run) = server.running_gen(generation) else { return };
@@ -634,6 +746,8 @@ impl LspManager {
     /// jdtls reports `ProjectStatus` when an import or project update ends (a POM
     /// change, a Maven sync, other Maven profiles), but does not check open documents
     /// again against the new classpath: their errors would stay until the next edit.
+    /// Open editors may have cached empty tokens or inheritance results during the import.
+    /// Attach generated Maven sources before refreshing either, so both see the new classpath.
     pub(crate) fn java_projects_updated(self: &Arc<Self>, server: Arc<Server>, generation: u64) {
         let uris: Vec<String> = self
             .docs
@@ -646,11 +760,13 @@ impl LspManager {
             })
             .map(|d| crate::uri::path_to_uri_string(&d.path))
             .collect();
-        if uris.is_empty() {
-            return;
-        }
+        let mgr = self.clone();
         self.runtime.spawn(async move {
             let Some(run) = server.running_gen(generation) else { return };
+            mgr.sync_generated_sources(&server, &run).await;
+            for kind in [LspRefreshKind::SemanticTokens, LspRefreshKind::Inheritance] {
+                mgr.sink().emit(ide_core::IdeEvent::LspRefresh { server: server.id, kind });
+            }
             for uri in uris {
                 let params =
                     json!({ "command": "java.project.refreshDiagnostics", "arguments": [uri, "thisFile", false] });
@@ -662,6 +778,114 @@ impl LspManager {
                 }
             }
         });
+    }
+
+    /// Puts Maven plugin output that already exists on disk (`target/generated-sources/...`)
+    /// onto the jdtls classpath. Best-effort: only a jdtls that is already running is
+    /// touched, so a Maven build does not start the language server by itself.
+    pub async fn sync_maven_generated_sources(&self, root: &Path) {
+        let servers: Vec<_> = self
+            .servers
+            .lock()
+            .iter()
+            .filter(|server| server.name == SERVER && server.running().is_some())
+            .filter(|server| server.root == root || root.starts_with(&server.root) || server.root.starts_with(root))
+            .cloned()
+            .collect();
+        for server in servers {
+            let Some(run) = server.running() else { continue };
+            self.sync_generated_sources(&server, &run).await;
+        }
+        self.notify_generated_sources(root).await;
+    }
+
+    /// Tells the running Java servers that don't import Maven output themselves (java-analyzer)
+    /// which generated Java sources below the Maven build folders of `root` appeared, changed or
+    /// went since the last call, as watched-file changes. The project's file watcher reports
+    /// them as they are written only where it watches the excluded build folder; Linux watches
+    /// folder by folder and skips it.
+    pub async fn notify_generated_sources(&self, root: &Path) {
+        let java = LanguageId::new("java");
+        let servers: HashSet<ide_core::ServerId> = self
+            .servers
+            .lock()
+            .iter()
+            .filter(|server| server.running().is_some() && !crate::java_project::reports_import(server))
+            .filter(|server| server.languages().contains(&java))
+            .filter(|server| server.root == root || root.starts_with(&server.root) || server.root.starts_with(root))
+            .map(|server| server.id)
+            .collect();
+        if servers.is_empty() {
+            return;
+        }
+        let scan_root = root.to_path_buf();
+        let Ok(Some((files, truncated))) = tokio::task::spawn_blocking(move || generated::java_files(&scan_root)).await
+        else {
+            return;
+        };
+        let current: HashMap<PathBuf, std::time::SystemTime> = files.into_iter().collect();
+        let (mut created, mut modified, mut removed) = (Vec::new(), Vec::new(), Vec::new());
+        {
+            let mut reported = self.generated_sources.lock();
+            let previous = reported.get(root);
+            for (path, stamp) in &current {
+                match previous.and_then(|previous| previous.get(path)) {
+                    None => created.push(path.clone()),
+                    Some(before) if before != stamp => modified.push(path.clone()),
+                    Some(_) => {}
+                }
+            }
+            // A listing cut at the limit can't tell a file that went from one it left out.
+            if let Some(previous) = previous.filter(|_| !truncated) {
+                removed.extend(previous.keys().filter(|path| !current.contains_key(*path)).cloned());
+            }
+            reported.insert(root.to_path_buf(), current);
+        }
+        if created.is_empty() && modified.is_empty() && removed.is_empty() {
+            return;
+        }
+        created.sort();
+        modified.sort();
+        removed.sort();
+        self.watched_files_changed_for(Some(&servers), &created, &modified, &removed, &[]);
+    }
+
+    async fn sync_generated_sources(&self, server: &Arc<Server>, run: &Running) {
+        if !run.caps.read().commands().iter().any(|command| command == GENERATED_SOURCES) {
+            return;
+        }
+        let root = server.root.clone();
+        let scan = tokio::task::spawn_blocking(move || generated::scan(&root))
+            .await
+            .unwrap_or(generated::GeneratedScan { maven: false, roots: Vec::new() });
+        if !scan.maven {
+            return;
+        }
+        let arguments: Vec<Value> = scan
+            .roots
+            .into_iter()
+            .map(|root| json!({ "path": root.path.to_string_lossy(), "test": root.test }))
+            .collect();
+        let params = json!({ "command": GENERATED_SOURCES, "arguments": arguments });
+        let request = run.peer.request::<_, Value>("workspace/executeCommand", params, None);
+        if let Ok(Err(e)) | Err(e) =
+            tokio::time::timeout(COMMAND_TIMEOUT, request).await.map_err(|_| ide_jsonrpc::RpcError::Timeout)
+        {
+            tracing::debug!("jdtls: {GENERATED_SOURCES}: {e}");
+        }
+    }
+
+    /// The declaration of a Java method named by `Type::method` / `expr::method` at `pos`.
+    /// JDT's selection-based definition can return the functional interface method when the
+    /// referenced method is inherited; the extension resolves the AST binding instead.
+    pub(crate) async fn java_method_reference_definition(&self, path: &Path, pos: Pos) -> IdeResult<Vec<Location>> {
+        let uri = crate::path_to_uri_string(path);
+        let value = self
+            .jdtls_command(path, METHOD_REFERENCE_DEFINITION, vec![json!(uri), json!(pos.line), json!(pos.col)])
+            .await?;
+        let locations: Vec<lsp::Location> = serde_json::from_value(value).unwrap_or_default();
+        let conv = self.conv(crate::text::Encoding::Utf16);
+        Ok(locations.iter().filter_map(|location| conv.location(location)).collect())
     }
 
     /// The jdtls instance serving `path` (a module directory or source file),
@@ -726,6 +950,19 @@ impl LspManager {
         let started = Instant::now();
         let (server, run) = self.jdtls(path, cancel).await?;
         let ready_ms = started.elapsed().as_millis();
+        Self::jdtls_instance_request(&server, &run, method, params, timeout, cancel, ready_ms).await
+    }
+
+    async fn jdtls_instance_request(
+        server: &Server,
+        run: &Running,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        cancel: &CancellationToken,
+        ready_ms: u128,
+    ) -> IdeResult<Value> {
+        let started = Instant::now();
         let phase = params.get("command").and_then(Value::as_str).unwrap_or(method).to_owned();
         let fut = run.peer.request::<Value, Value>(method, params, Some(cancel.clone()));
         let result = match tokio::time::timeout(timeout, fut).await {
@@ -741,7 +978,7 @@ impl LspManager {
         tracing::info!(
             phase,
             ready_ms,
-            request_ms = started.elapsed().as_millis() - ready_ms,
+            request_ms = started.elapsed().as_millis(),
             success = result.is_ok(),
             "Java launch request"
         );
@@ -771,6 +1008,52 @@ impl LspManager {
         .await
     }
 
+    fn jdtls_server(&self, path: &Path) -> Option<Arc<Server>> {
+        self.servers_for(&LanguageId::new("java"), path).into_iter().find(|s| s.name == SERVER)
+    }
+
+    /// Whether no jdtls serves `path` and none comes back by itself: not configured, not
+    /// installed, stopped on request or given up on.
+    pub fn jdtls_stopped(&self, path: &Path) -> bool {
+        self.jdtls_server(path).is_none_or(|s| s.is_stopped())
+    }
+
+    /// Whether [`Self::wait_jdtls_imported`] would return at once.
+    pub fn jdtls_imported(&self, path: &Path) -> bool {
+        self.jdtls_server(path).is_some_and(|s| {
+            s.running().is_some_and(|run| !crate::java_project::reports_import(&s) || s.java_ready(run.generation))
+        })
+    }
+
+    /// Waits until the jdtls serving `path`, started if needed, imported the project: it holds
+    /// commands until then, so their timeout would count the import. Past `deadline` this
+    /// returns as well, for a server that never reports its import.
+    pub async fn wait_jdtls_imported(
+        &self,
+        path: &Path,
+        deadline: tokio::time::Instant,
+        cancel: &CancellationToken,
+    ) -> IdeResult<()> {
+        loop {
+            let (server, run) = self.jdtls(path, cancel).await?;
+            if !crate::java_project::reports_import(&server) {
+                return Ok(());
+            }
+            let imported = tokio::time::timeout_at(deadline, server.wait_java_ready(run.generation));
+            match cancellable_wait(cancel, imported).await? {
+                Ok(true) => return Ok(()),
+                Ok(false) if server.is_stopped() => {
+                    return Err(IdeError::unavailable("jdtls stopped before it imported the project"));
+                }
+                Ok(false) => {}
+                Err(_) => {
+                    tracing::warn!("jdtls: no ServiceReady yet; sending commands anyway");
+                    return Ok(());
+                }
+            }
+        }
+    }
+
     /// Like [`jdtls_command`](Self::jdtls_command), retried while the project is still importing.
     async fn jdtls_project_command(
         &self,
@@ -783,6 +1066,10 @@ impl LspManager {
         loop {
             match self.jdtls_command_cancellable(path, command, arguments.clone(), cancel).await {
                 Err(e) if not_imported(&e) && Instant::now() < deadline => {
+                    // An import that failed on the build file won't finish by waiting.
+                    if let Some(unconfigured) = self.unconfigured_module(path, cancel).await? {
+                        return Err(unconfigured);
+                    }
                     tracing::debug!("{command}: {e}; waiting for the project import");
                     cancellable_wait(cancel, tokio::time::sleep(Duration::from_millis(1500))).await?;
                 }
@@ -791,22 +1078,76 @@ impl LspManager {
         }
     }
 
-    /// Tells jdtls the build files of `uris` changed (`java/projectConfigurationsUpdate`),
-    /// so it re-imports their projects (e.g. after `~/.m2` gained an artifact it could
-    /// not resolve). Best-effort: skipped while jdtls is not already running.
-    pub async fn java_update_project_configs(&self, path: &Path, uris: Vec<String>) -> IdeResult<()> {
-        if uris.is_empty() {
-            return Ok(());
-        }
+    /// Why jdtls has no Java project for the module at `path`, when its build files say so.
+    async fn unconfigured_module(&self, path: &Path, cancel: &CancellationToken) -> IdeResult<Option<IdeError>> {
+        let (server, _) = self.jdtls(path, cancel).await?;
+        let problems = build_file_errors(&server.diagnostics_snapshot(), &self.project_root, path);
+        Ok((!problems.is_empty()).then(|| IdeError {
+            kind: ErrorKind::InvalidInput,
+            message: format!("{SERVER}: {} is not a Java project: {}", path.display(), problems.join("; ")),
+            data: Some(ErrorData::JavaBuildProblems { problems }),
+        }))
+    }
+
+    fn running_java_projects<'a>(&self, files: &'a [PathBuf]) -> Vec<(Running, Vec<&'a Path>)> {
         let java = LanguageId::new("java");
-        let Some(server) = self.servers_for(&java, path).into_iter().find(|s| s.name == SERVER) else {
-            return Ok(());
-        };
-        let Some(run) = server.running() else { return Ok(()) };
-        let identifiers: Vec<Value> = uris.iter().map(|u| json!({ "uri": u })).collect();
-        run.peer
-            .notify("java/projectConfigurationsUpdate", json!({ "identifiers": identifiers }))
-            .map_err(|e| crate::rpc_err(&server.name, "java/projectConfigurationsUpdate", e))
+        let mut targets = HashMap::new();
+        for file in files {
+            if let Some(server) = self.servers_for(&java, file).into_iter().find(|s| s.name == SERVER)
+                && let Some(run) = server.running()
+            {
+                let (_, paths) = targets.entry(server.id).or_insert_with(|| (run, Vec::new()));
+                paths.push(file.as_path());
+            }
+        }
+        targets.into_values().collect()
+    }
+
+    /// Re-imports projects even when their build files did not change. Wait for
+    /// the Maven configuration job when a source refresh depends on its binaries.
+    pub async fn java_update_project_configs(
+        &self,
+        files: &[PathBuf],
+        wait: Option<&CancellationToken>,
+    ) -> IdeResult<()> {
+        const UPDATE: &str = "openidea.java.updateProjectConfigurations";
+        let mut result = Ok(());
+        for (run, paths) in self.running_java_projects(files) {
+            let uris: Vec<_> = paths.iter().map(|path| crate::path_to_uri_string(path)).collect();
+            let supports_wait = run.caps.read().commands().iter().any(|command| command == UPDATE);
+            let updated = match wait.filter(|_| supports_wait) {
+                Some(cancel) => self
+                    .jdtls_request(
+                        paths[0],
+                        "workspace/executeCommand",
+                        json!({ "command": UPDATE, "arguments": uris }),
+                        BUILD_TIMEOUT,
+                        cancel,
+                    )
+                    .await
+                    .map(|_| ()),
+                None => {
+                    let identifiers: Vec<_> = uris.into_iter().map(|uri| json!({ "uri": uri })).collect();
+                    run.peer
+                        .notify("java/projectConfigurationsUpdate", json!({ "identifiers": identifiers }))
+                        .map_err(|e| crate::rpc_err(SERVER, "java/projectConfigurationsUpdate", e))
+                }
+            };
+            result = result.and(updated);
+        }
+        result
+    }
+
+    /// Asks jdtls to re-read library archives replaced in place.
+    pub async fn java_refresh_archives(&self, files: &[PathBuf], archives: &HashSet<PathBuf>) -> IdeResult<()> {
+        let mut archives: Vec<_> = archives.iter().map(|a| Value::String(a.to_string_lossy().into_owned())).collect();
+        archives.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+        let mut result = Ok(());
+        for (_, paths) in self.running_java_projects(files) {
+            let refreshed = self.jdtls_command(paths[0], "openidea.java.refreshArchives", archives.clone()).await;
+            result = result.and(refreshed.map(|_| ()));
+        }
+        result
     }
 
     /// Pause autobuild before resolving the launch classpath. That query takes the
@@ -814,9 +1155,14 @@ impl LspManager {
     /// Keep this guard until Maven outputs have been copied out of JDT's reach.
     pub async fn java_external_build(&self, path: &Path, cancel: &CancellationToken) -> IdeResult<JavaExternalBuild> {
         let (server, run) = self.jdtls(path, cancel).await?;
+        let coordinator = self.java_build_coordinator.read().clone();
+        let permit = coordinator.acquire(&server, run.generation, cancel).await?;
         let lock = cancellable_wait(cancel, server.java_build_lock.clone().lock_owned()).await?;
+        if !server.is_live(run.generation) {
+            return Err(IdeError::unavailable("Java workspace stopped before building"));
+        }
         server.java_autobuild_suspended.store(true, std::sync::atomic::Ordering::SeqCst);
-        let guard = JavaExternalBuild { server, run, _lock: lock };
+        let guard = JavaExternalBuild { server, run, _lock: lock, _permit: permit };
         let settings = crate::handler::all_settings(&guard.server.effective_config());
         guard
             .run
@@ -830,19 +1176,28 @@ impl LspManager {
     /// class files are up to date before a launch.
     /// `full` asks jdtls for a clean build (`java/buildWorkspace(true)`, IDEA's Rebuild).
     pub async fn java_build(&self, path: &Path, full: bool, cancel: &CancellationToken) -> IdeResult<JavaBuildStatus> {
-        let (server, _) = self.jdtls(path, cancel).await?;
-        let _lock = cancellable_wait(cancel, server.java_build_lock.lock()).await?;
-        let mut v = self.jdtls_request(path, "java/buildWorkspace", json!(full), BUILD_TIMEOUT, cancel).await?;
-        // The first build can finish the Maven import before ServiceReady is handled.
         let (server, run) = self.jdtls(path, cancel).await?;
+        let coordinator = self.java_build_coordinator.read().clone();
+        let mut permit = coordinator.acquire(&server, run.generation, cancel).await?;
+        let _lock = cancellable_wait(cancel, server.java_build_lock.lock()).await?;
+        permit.started(&run);
+        let request = || {
+            Self::jdtls_instance_request(&server, &run, "java/buildWorkspace", json!(full), BUILD_TIMEOUT, cancel, 0)
+        };
+        let mut v = request().await?;
+        // The first build can finish the Maven import before ServiceReady is handled.
         let changed = cancellable_wait(cancel, self.java_configure_compiler(&server, &run)).await??;
         // ServiceReady can update the options concurrently with that first build.
         let recheck = v.as_i64() == Some(2)
             && compiler_defaults(&server.effective_config()).as_object().is_some_and(|o| !o.is_empty());
         if changed || recheck {
-            v = self.jdtls_request(path, "java/buildWorkspace", json!(full), BUILD_TIMEOUT, cancel).await?;
+            v = request().await?;
         }
-        Ok(JavaBuildStatus::from_code(v.as_i64().unwrap_or(0)))
+        let status = JavaBuildStatus::from_code(v.as_i64().unwrap_or(0));
+        if status != JavaBuildStatus::Cancelled {
+            permit.finished();
+        }
+        Ok(status)
     }
 
     /// Runtime (`test == false`) or test classpath of the project containing `path`.
@@ -900,12 +1255,21 @@ impl LspManager {
             };
             let cp = match self.java_classpath(module, test, cancel).await {
                 Ok(cp) => Some(cp),
-                Err(e) if e.kind == ErrorKind::Cancelled => return Err(e),
-                Err(e) if matches!(build, Some(JavaBuildStatus::WithErrors | JavaBuildStatus::Failed)) => {
-                    tracing::debug!("java.project.getClasspaths: {e}; retaining all compile errors");
-                    None
+                Err(e)
+                    if e.kind == ErrorKind::Cancelled
+                        || matches!(e.data, Some(ErrorData::JavaBuildProblems { .. })) =>
+                {
+                    return Err(e);
                 }
-                Err(e) => return Err(e),
+                Err(e) => match self.unconfigured_module(module, cancel).await? {
+                    // The build "fails" on the build file's errors alone, with no compile errors to show.
+                    Some(unconfigured) => return Err(unconfigured),
+                    None if matches!(build, Some(JavaBuildStatus::WithErrors | JavaBuildStatus::Failed)) => {
+                        tracing::debug!("java.project.getClasspaths: {e}; retaining all compile errors");
+                        None
+                    }
+                    None => return Err(e),
+                },
             };
             let java_home = match self.java_vm_location(module, cancel).await {
                 Ok(home) => home,
@@ -980,6 +1344,8 @@ impl LspManager {
             project_root: cp.project_root,
             class_paths: cp.class_paths,
             module_paths: cp.module_paths,
+            output_dirs: Vec::new(),
+            written_classes: Vec::new(),
             path_list_separator: if cfg!(windows) { ";" } else { ":" }.into(),
             java_home: java_home.map(Into::into),
             java_exec: None,
@@ -1006,57 +1372,42 @@ impl LspManager {
             .map_err(|e| IdeError::internal(e.to_string()))
     }
 
-    /// Resolve a disk/archive class to project source or the server's binary document.
-    /// Archive URIs must come from JDT's Java model: fabricated handles cannot map debug lines.
-    pub async fn java_class_file(&self, path: &Path, archive: Option<(PathBuf, String)>) -> IdeResult<String> {
+    /// jdtls' document for class file `entry` of archive `jar`, from its Java model. With
+    /// `any_archive`, the one class of that name the model has when it knows `jar` by another path.
+    pub(crate) async fn archive_class(&self, jar: PathBuf, entry: String, any_archive: bool) -> IdeResult<String> {
         let cancel = CancellationToken::new();
         self.jdtls(&self.project_root, &cancel).await?;
+        let entry =
+            entry.strip_prefix("META-INF/versions/").and_then(|s| s.split_once('/').map(|(_, s)| s)).unwrap_or(&entry);
+        let class = entry.strip_suffix(".class").ok_or_else(|| IdeError::not_found("expected a class file"))?;
+        let outer = class.split('$').next().unwrap_or(class);
+        let (package, name) = outer.rsplit_once('/').unwrap_or(("", outer));
+        let query = outer.replace('/', ".");
+        let symbols = self.workspace_symbols(&query, cancel).await?;
+        let package = package.replace('/', ".");
+        let name = name.to_owned();
+        let outer = outer.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let uris = symbols.into_iter().filter_map(|s| s.location.uri);
+            crate::virtual_doc::pick_class(uris, &jar, &package, &name, any_archive)
+                .ok_or_else(|| IdeError::not_found(format!("jdtls could not resolve {} in {}", outer, jar.display())))
+        })
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))?
+    }
+
+    /// Resolve a disk/archive class to the server's class document, opened decompiled.
+    /// Archive URIs must come from JDT's Java model: fabricated handles cannot map debug lines.
+    /// A class in an output directory opens as itself even when its project source exists:
+    /// the user asked for the compiled class, not the file it was built from.
+    pub(crate) async fn jdtls_class_file(&self, path: &Path, archive: Option<(PathBuf, String)>) -> IdeResult<String> {
         if let Some((jar, entry)) = archive {
-            let entry = entry
-                .strip_prefix("META-INF/versions/")
-                .and_then(|s| s.split_once('/').map(|(_, s)| s))
-                .unwrap_or(&entry);
-            let class = entry.strip_suffix(".class").ok_or_else(|| IdeError::not_found("expected a class file"))?;
-            let outer = class.split('$').next().unwrap_or(class);
-            let (package, name) = outer.rsplit_once('/').unwrap_or(("", outer));
-            let query = outer.replace('/', ".");
-            let symbols = self.workspace_symbols(&query, cancel).await?;
-            let package = package.replace('/', ".");
-            let name = name.to_owned();
-            let outer = outer.to_owned();
-            return tokio::task::spawn_blocking(move || {
-                symbols
-                    .into_iter()
-                    .filter_map(|s| s.location.uri)
-                    .find(|uri| crate::virtual_doc::matches_class(uri, &jar, &package, &name))
-                    .ok_or_else(|| {
-                        IdeError::not_found(format!("jdtls could not resolve {} in {}", outer, jar.display()))
-                    })
-            })
-            .await
-            .map_err(|e| IdeError::internal(e.to_string()))?;
+            return self.archive_class(jar, entry, false).await;
         }
-        let uri = crate::uri::path_to_uri_string(path);
-        // classFileContents accepts file URIs, but java-debug's line mapping only accepts JDT handles.
-        let doc = self.virtual_document(&uri).await?;
-        let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").split('$').next().unwrap_or("");
-        let package = doc
-            .text
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("package ").and_then(|p| p.strip_suffix(';')))
-            .unwrap_or("");
-        let relative = PathBuf::from(package.replace('.', "/")).join(format!("{name}.java"));
-        let key = "org.eclipse.jdt.ls.core.sourcePaths";
-        let settings = self
-            .jdtls_project_command(path, "java.project.getSettings", vec![json!(uri), json!([key])], &cancel)
-            .await?;
-        let roots: Vec<PathBuf> =
-            settings[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
-        let source =
-            tokio::task::spawn_blocking(move || roots.into_iter().map(|r| r.join(&relative)).find(|p| p.is_file()))
-                .await
-                .map_err(|e| IdeError::internal(e.to_string()))?;
-        Ok(source.map(|s| s.to_string_lossy().into_owned()).unwrap_or(uri))
+        let cancel = CancellationToken::new();
+        self.jdtls(self.jdtls_class_route(path, false), &cancel).await?;
+        // classFileContents accepts file URIs for classes outside the Java model.
+        Ok(crate::uri::path_to_uri_string(path))
     }
 
     /// Starts (or reuses) java-debug's DAP server inside jdtls and returns its port.
@@ -1139,7 +1490,66 @@ pub(crate) fn logged_build_plan_failure(message: &str) -> Option<(String, String
     Some((reason, body))
 }
 
+/// How long a failed Gradle sync waits for jdtls' incompatible-JDK message (sent a few ms later).
+const GRADLE_JDK_MESSAGE_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// Buildship's log when a Gradle sync fails ("Synchronize project app failed due to an error
+/// connecting to the Gradle build.", then the stack trace), as (project, notification body).
+/// jdtls logs it below error level, so without this the import fails silently: every Java file
+/// shows unresolved types and nothing says why. The deepest `Caused by` is the build's own error.
+pub(crate) fn gradle_sync_failure(message: &str) -> Option<(String, String)> {
+    let first = message.lines().next()?;
+    let (_, rest) = first.split_once("Synchronize project ")?;
+    let (project, _) = rest.split_once(" failed due to ")?;
+    let cause = message
+        .lines()
+        .rev()
+        .find_map(|l| l.trim_start().strip_prefix("Caused by: "))
+        .or_else(|| message.lines().nth(1))
+        .map(|l| match l.split_once(": ") {
+            // `org.gradle.Some.Exception: what happened` → what happened
+            Some((class, text)) if class.contains('.') && !class.contains(char::is_whitespace) => text,
+            _ => l,
+        })
+        .map(str::trim)
+        .filter(|c| !c.is_empty() && !c.starts_with("at "));
+    const MAX: usize = 500;
+    let cause = cause.map(|c| match c.char_indices().nth(MAX) {
+        Some((end, _)) => format!("{}…", &c[..end]),
+        None => c.to_owned(),
+    });
+    let body = match cause {
+        Some(cause) => format!(
+            "Gradle could not sync {project}. Java code insight may not work until the build syncs. Fix the build, then reload the Gradle project. Cause: {cause}"
+        ),
+        None => format!(
+            "Gradle could not sync {project}. Java code insight may not work until the build syncs. Fix the build, then reload the Gradle project."
+        ),
+    };
+    Some((project.to_owned(), body))
+}
+
 impl LspManager {
+    /// A failed Gradle sync of `project` (see [`gradle_sync_failure`]), shown once. jdtls follows
+    /// a sync that failed on an incompatible JDK with "Can't use Java … to import Gradle project
+    /// …", which has its own notification with the fix; wait for it so that one is the only one.
+    pub(crate) fn report_gradle_sync_failure(&self, (project, body): (String, String)) {
+        let Some(me) = self.me.upgrade() else { return };
+        self.runtime.spawn(async move {
+            tokio::time::sleep(GRADLE_JDK_MESSAGE_WAIT).await;
+            if me.shown_message_containing(SERVER, &format!(" to import Gradle project {project}")) {
+                return;
+            }
+            if me.first_message(SERVER, &body) {
+                me.sink().emit(ide_core::IdeEvent::Notify {
+                    level: ide_core::event::NotifyLevel::Error,
+                    title: "Gradle project sync failed".into(),
+                    body: Some(body),
+                });
+            }
+        });
+    }
+
     /// JDT LS aborted its import with `message`: when reserved Windows device names
     /// below `root` are the cause, say which (once). The walk runs off the RPC thread.
     pub(crate) fn report_import_failure(&self, root: PathBuf, message: String) {
@@ -1164,7 +1574,37 @@ mod tests {
     fn java_config() -> ide_language::LanguageServerConfig {
         let language: ide_language::LanguageConfig =
             toml::from_str(include_str!("../../../languages/java.toml")).unwrap();
-        language.language_servers.into_iter().next().unwrap()
+        language.language_servers.into_iter().find(|s| s.name == "jdtls").unwrap()
+    }
+
+    #[test]
+    fn a_module_without_java_configuration_reports_its_build_file_errors() {
+        let at = |path: &str, severity, message: &str| {
+            let d = lsp_types::Diagnostic { severity: Some(severity), message: message.into(), ..Default::default() };
+            (PathBuf::from(path), d)
+        };
+        use lsp_types::DiagnosticSeverity as S;
+        let diagnostics = [
+            at("/w/pom.xml", S::ERROR, "Non-resolvable import POM"),
+            at(
+                "/w/app-server/pom.xml",
+                S::ERROR,
+                "Could not calculate build plan: Plugin x:y:9.9.9 could not be resolved:\nFailure to find…",
+            ),
+            at("/w/app-server/pom.xml", S::WARNING, "Overriding managed version"),
+            at("/w/app-server/src/main/java/Main.java", S::ERROR, "Main cannot be resolved"),
+            at("/w/app-system/pom.xml", S::ERROR, "Another module's error"),
+            at("/w/app-server/build.gradle", S::ERROR, "Could not run phased build action"),
+        ];
+        assert_eq!(
+            build_file_errors(&diagnostics, Path::new("/w"), Path::new("/w/app-server")),
+            [
+                "app-server/pom.xml: Could not calculate build plan: Plugin x:y:9.9.9 could not be resolved",
+                "app-server/build.gradle: Could not run phased build action",
+                "pom.xml: Non-resolvable import POM",
+            ]
+        );
+        assert!(build_file_errors(&diagnostics, Path::new("/w"), Path::new("/w/app-module")).len() == 1);
     }
 
     #[test]
@@ -1216,6 +1656,43 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_failed_gradle_sync_is_explained_with_its_root_cause() {
+        let log = "Nov 25, 2026, 2:00:14 PM Synchronize project repro failed due to an error connecting to the Gradle build.\n\
+            org.gradle.tooling.BuildActionFailureException: The supplied phased action failed with an exception.\n\
+            \tat org.gradle.tooling.internal.consumer.connection.PhasedActionAwareConsumerConnection.doRun(PhasedActionAwareConsumerConnection.java:58)\n\
+            Caused by: org.gradle.api.plugins.InvalidPluginException: An exception occurred applying plugin request [id: 'war']\n\
+            \tat x\n\
+            Caused by: java.lang.IllegalArgumentException: Unable to determine constructor argument #2: missing parameter of type IdeArtifactRegistry, or no service of type IdeArtifactRegistry.\n\
+            \tat org.gradle.groovy.scripts.DefaultScript.apply(DefaultScript.java:133)\n\
+            \t... 12 more";
+        let (project, body) = gradle_sync_failure(log).unwrap();
+        assert_eq!(project, "repro");
+        assert_eq!(
+            body,
+            "Gradle could not sync repro. Java code insight may not work until the build syncs. Fix the build, then reload the Gradle project. \
+            Cause: Unable to determine constructor argument #2: missing parameter of type IdeArtifactRegistry, or no service of type IdeArtifactRegistry."
+        );
+
+        // Without a `Caused by`, the logged exception's own message.
+        let (_, body) = gradle_sync_failure(
+            "Synchronize project app failed due to an error in the referenced Gradle build.\n\
+            org.gradle.tooling.BuildException: Could not run build action.\n\tat y",
+        )
+        .unwrap();
+        assert!(body.ends_with(" Cause: Could not run build action."), "{body}");
+
+        // A cause that is a plain sentence keeps its colons.
+        let (_, body) = gradle_sync_failure(
+            "Synchronize project app failed due to an error connecting to the Gradle build.\nx\nCaused by: Build failed: see above",
+        )
+        .unwrap();
+        assert!(body.ends_with(" Cause: Build failed: see above"), "{body}");
+
+        assert_eq!(gradle_sync_failure("Synchronizing projects\nCaused by: x.Y: z"), None);
+        assert_eq!(gradle_sync_failure("Failed to configure some Maven project(s)"), None);
     }
 
     #[test]
@@ -1359,6 +1836,24 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_gradle_sync_keeps_its_cause_on_one_line() {
+        let marker = "The supplied phased action failed with an exception.\n\
+            A problem occurred configuring root project 'app'.\n\
+            A problem occurred evaluating root project 'app'.\n\
+            missing generated schema";
+        assert_eq!(
+            launch_message(marker),
+            "The supplied phased action failed with an exception. Cause: missing generated schema"
+        );
+        assert_eq!(
+            launch_message("The supplied phased action failed with an exception."),
+            "The supplied phased action failed with an exception."
+        );
+        // Other messages keep their first line only.
+        assert_eq!(launch_message("x cannot be resolved\nmore detail"), "x cannot be resolved");
+    }
+
+    #[test]
     fn access_warnings_do_not_hide_real_compile_errors() {
         let path = PathBuf::from("src/Main.java");
         let restriction =
@@ -1423,6 +1918,43 @@ mod tests {
                 assert!(!scope.includes(Path::new("/p/service/src/test/java/ServiceTest.java")));
             }
         }
+    }
+
+    #[test]
+    fn debug_launch_ignores_mdep_reactor_packaging_errors() {
+        let cp = JavaClasspath {
+            class_paths: vec!["/p/app/target/classes".into(), "/p/library/target/classes".into()],
+            ..Default::default()
+        };
+        let scope = LaunchScope::new(Path::new("/p/app"), false, Some(&cp));
+        let diagnostic = |message: &str| lsp_types::Diagnostic {
+            severity: Some(lsp_types::DiagnosticSeverity::ERROR),
+            message: message.into(),
+            range: lsp_types::Range::new(lsp_types::Position::new(299, 21), lsp_types::Position::new(299, 31)),
+            ..Default::default()
+        };
+        // m2e's BuildProblemInfo: the CoreException message, then the execution key,
+        // then the stack whose cause is the plugin's MDEP-187 / MDEP-98 text.
+        let copy = "Failed to execute mojo org.apache.maven.plugins:maven-dependency-plugin:3.6.1:copy-dependencies {execution: copy-dependencies} (org.apache.maven.plugins:maven-dependency-plugin:3.6.1:copy-dependencies:copy-dependencies:package)\n\norg.eclipse.core.runtime.CoreException: Failed to execute mojo org.apache.maven.plugins:maven-dependency-plugin:3.6.1:copy-dependencies {execution: copy-dependencies}\n\t at org.eclipse.m2e.core.project.configurator.MojoExecutionBuildParticipant.build(MojoExecutionBuildParticipant.java:57)\nCaused by: org.apache.maven.plugin.MojoExecutionException:\nArtifact has not been packaged yet. When used on reactor artifact, copy should be executed after packaging: see MDEP-187.";
+        let unpack = "Failed to execute mojo org.apache.maven.plugins:maven-dependency-plugin:3.6.1:unpack-dependencies {execution: unpack-dependencies}\nCaused by: org.apache.maven.plugin.MojoExecutionException: Artifact has not been packaged yet. When used on reactor artifact, unpack should be executed after packaging: see MDEP-98.";
+        let other_mojo = "Failed to execute mojo org.apache.maven.plugins:maven-compiler-plugin:3.13.0:compile {execution: default-compile}";
+        let (errors, count) = launch_compile_errors(
+            &scope,
+            vec![
+                (PathBuf::from("/p/app/pom.xml"), diagnostic(copy)),
+                (PathBuf::from("/p/app/pom.xml"), diagnostic(unpack)),
+                (PathBuf::from("/p/app/src/main/java/App.java"), diagnostic("App cannot be resolved to a type")),
+                (PathBuf::from("/p/app/pom.xml"), diagnostic(other_mojo)),
+            ],
+        );
+        assert_eq!(count, 2);
+        assert_eq!(&*errors[0].path, Path::new("/p/app/pom.xml"));
+        assert_eq!(errors[0].message, other_mojo);
+        assert_eq!(&*errors[1].path, Path::new("/p/app/src/main/java/App.java"));
+        assert_eq!(errors[1].message, "App cannot be resolved to a type");
+        let (_, only_packaging) =
+            launch_compile_errors(&scope, vec![(PathBuf::from("/p/app/pom.xml"), diagnostic(copy))]);
+        assert_eq!(only_packaging, 0);
     }
 
     #[test]
@@ -1526,6 +2058,9 @@ mod tests {
     fn error_classification() {
         let e = IdeError::invalid("Given URI does not belong to any Java project.");
         assert!(not_imported(&e));
+        assert!(not_imported(&IdeError::invalid(
+            "Launch configuration 1793342372874 references non-existing project knowledge."
+        )));
         assert!(missing_bundle(&IdeError::invalid("No delegateCommandHandler for vscode.java.startDebugSession")));
         assert!(!missing_bundle(&e));
     }
@@ -1634,5 +2169,52 @@ mod tests {
         structure.compiler_output = tmp.path().parent().unwrap().join("elsewhere").to_string_lossy().into_owned();
         configure_project_structure(&mut cfg, tmp.path(), tmp.path(), &structure);
         assert!(cfg.launch_error.as_deref().unwrap().contains("inside its module"));
+    }
+
+    #[test]
+    fn directory_library_root_expands_to_recursive_jar_glob_for_jdtls() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let web_lib = root.join("WebRoot/WEB-INF/lib");
+        std::fs::create_dir_all(&web_lib).unwrap();
+        std::fs::write(web_lib.join("gson.jar"), b"").unwrap();
+
+        let structure = ide_core::settings::ProjectStructureSettings {
+            libraries: vec![ide_core::settings::ProjectLibrary {
+                name: "lib".into(),
+                classes: vec!["WebRoot/WEB-INF/lib".into()],
+                sources: vec![],
+                javadocs: vec![],
+                scope: ide_core::settings::DependencyScope::Runtime,
+            }],
+            ..Default::default()
+        };
+        let mut cfg: ide_language::LanguageServerConfig = toml::from_str("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
+        configure_project_structure(&mut cfg, root, root, &structure);
+
+        let include = cfg
+            .settings
+            .as_ref()
+            .unwrap()
+            .pointer("/java/project/referencedLibraries/include")
+            .and_then(Value::as_array)
+            .unwrap();
+        let expected = format!("{}/**/*.jar", web_lib.to_string_lossy().replace('\\', "/"));
+        assert!(include.contains(&json!(expected)), "include={include:?}");
+        // A class folder without jars stays a plain path.
+        let classes = root.join("classes");
+        std::fs::create_dir_all(&classes).unwrap();
+        let structure = ide_core::settings::ProjectStructureSettings {
+            libraries: vec![ide_core::settings::ProjectLibrary {
+                name: "classes".into(),
+                classes: vec!["classes".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut cfg: ide_language::LanguageServerConfig = toml::from_str("name = 'jdtls'\ncommand = 'jdtls'").unwrap();
+        configure_project_structure(&mut cfg, root, root, &structure);
+        let include = cfg.settings.as_ref().unwrap().pointer("/java/project/referencedLibraries/include").cloned();
+        assert!(!format!("{include:?}").contains("classes/**"), "include={include:?}");
     }
 }

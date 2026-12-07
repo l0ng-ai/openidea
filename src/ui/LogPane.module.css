@@ -10,7 +10,7 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-3);
   padding: 0 10px;
   border-bottom: 1px solid var(--border);
 }
@@ -22,6 +22,9 @@
   min-height: 0;
   position: relative;
   overflow: hidden;
+}
+.output :global(.cm-scroller) {
+  overscroll-behavior-y: none;
 }
 .log {
   flex: 1;

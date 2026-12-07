@@ -1,0 +1,75 @@
+import { describe, expect, it } from "vitest";
+import { installAction, installDependenciesMenu, pythonInstallConfig } from "./installDependencies";
+
+const venv = { python: "/p/.venv/bin/python", pip: true };
+
+describe("Install dependencies", () => {
+  it("maps each manifest to its ecosystem's install action", () => {
+    expect(installAction("/p/package.json")).toBe("npm.install");
+    expect(installAction("/p/web/package.json")).toBe("npm.install");
+    expect(installAction("/p/composer.json")).toBe("php.composerInstall");
+    for (const name of ["requirements.txt", "requirements-dev.txt", "pyproject.toml", "Pipfile"])
+      expect(installAction(`/p/${name}`)).toBe("python.installDependencies");
+    for (const name of ["App.csproj", "App.fsproj", "App.vbproj", "Demo.sln", "Demo.slnx"])
+      expect(installAction(`/p/${name}`)).toBe("dotnet.restore");
+    expect(installAction("/p/go.mod")).toBe("go.mod.download");
+    expect(installAction("/p/ios/Podfile")).toBe("cocoapods.install");
+    for (const name of ["package-lock.json", "tsconfig.json", "Pipfile.lock", "setup.py", "go.sum", "Podfile.lock"])
+      expect(installAction(`/p/${name}`)).toBeNull();
+  });
+
+  it("leaves installed packages alone, wherever the project is", () => {
+    expect(installAction("/p/node_modules/react/package.json", "/p")).toBeNull();
+    expect(installAction("/p/vendor/acme/lib/composer.json", "/p")).toBeNull();
+    expect(installAction("/p/.venv/lib/python3.12/site-packages/x/pyproject.toml", "/p")).toBeNull();
+    expect(installAction("/home/me/vendor/shop/package.json", "/home/me/vendor/shop")).toBe("npm.install");
+  });
+
+  it("offers the item for one manifest file only", () => {
+    expect(installDependenciesMenu({ paths: ["/p/package.json"], dirs: [false] })).toEqual([
+      { kind: "action", action: "npm.install", arg: "/p/package.json" },
+    ]);
+    expect(installDependenciesMenu({ paths: ["/p/package.json", "/p/composer.json"], dirs: [false, false] })).toEqual(
+      [],
+    );
+    expect(installDependenciesMenu({ paths: ["/p/package.json"], dirs: [true] })).toEqual([]);
+    expect(installDependenciesMenu({ paths: ["/p/index.ts"], dirs: [false] })).toEqual([]);
+  });
+
+  it("installs requirements files into the project's interpreter, with uv when it has no pip", () => {
+    expect(pythonInstallConfig("/p/api/requirements-dev.txt", new Set(), null, venv)).toMatchObject({
+      name: "pip install -r requirements-dev.txt",
+      kind: "python",
+      command: "/p/.venv/bin/python",
+      args: ["-m", "pip", "install", "-r", "requirements-dev.txt"],
+      cwd: "/p/api",
+    });
+    expect(pythonInstallConfig("/p/requirements.txt", new Set(), null, { ...venv, pip: false })).toMatchObject({
+      name: "uv pip install -r requirements.txt",
+      kind: "shell",
+      command: "uv",
+      args: ["pip", "install", "--python", "/p/.venv/bin/python", "-r", "requirements.txt"],
+      cwd: "/p",
+    });
+  });
+
+  it("runs the tool whose lockfile or table pyproject.toml has", () => {
+    const tool = (files: string[], text: string | null = null) => {
+      const c = pythonInstallConfig("/p/pyproject.toml", new Set(files), text, venv);
+      return c && [c.kind, c.command, ...c.args].join(" ");
+    };
+    expect(tool(["pyproject.toml", "uv.lock"])).toBe("shell uv sync");
+    expect(tool(["pyproject.toml", "poetry.lock"])).toBe("shell poetry install");
+    expect(tool(["pyproject.toml", "pdm.lock"])).toBe("shell pdm install");
+    expect(tool(["pyproject.toml"], '[tool.poetry]\nname = "x"')).toBe("shell poetry install");
+    expect(tool(["pyproject.toml"], "[tool.uv.sources]\nx = { path = '.' }")).toBe("shell uv sync");
+    expect(tool(["pyproject.toml"], '[project]\nname = "x"\n[tool.ruff]')).toBe(
+      "python /p/.venv/bin/python -m pip install -e .",
+    );
+    expect(tool(["pyproject.toml"], "[tool.ruff]\nline-length = 100")).toBeNull();
+    expect(pythonInstallConfig("/p/Pipfile", new Set(), null, venv)).toMatchObject({
+      kind: "shell",
+      command: "pipenv",
+    });
+  });
+});

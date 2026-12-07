@@ -5,13 +5,19 @@
   min-height: 0;
   height: 100%;
 }
-/* Tree.border 4,12,4,12 minus the island padding; rows are inset so the rounded selection floats. */
+/* Tree.border 4,12,4,12 left/right; rows are inset so the rounded selection floats. */
 .tree {
   flex: 1;
   min-height: 0;
   overflow: auto;
   outline: none;
-  padding: 0 var(--tree-inset, 6px);
+  padding: 0 var(--tree-inset, 12px);
+}
+/* The thumb is translucent, so rows, including rows wider than the tree, must end where it is
+   painted: the 10px track minus the thumb's 2px border (Scrollbar.module.css). */
+.tree[data-scrollbar-shown] {
+  padding-right: 8px;
+  clip-path: inset(0 8px 0 0);
 }
 .tree::-webkit-scrollbar {
   width: 10px;
@@ -39,6 +45,8 @@
 .sizer {
   position: relative;
   width: 100%;
+  /* Keeps the tint bands of rows above the tree's background. */
+  isolation: isolate;
 }
 .row {
   position: absolute;
@@ -47,9 +55,11 @@
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding-right: 8px;
-  border-radius: var(--radius-selection, 5px);
+  gap: var(--space-1);
+  /* The cell renderer's ipad (SimpleColoredComponent 1,2): text runs to 2px from the selection's end. */
+  padding-right: 2px;
+  /* Tree.Selection.arc 8 (a diameter). */
+  border-radius: var(--radius-selection);
   color: var(--fg-strong);
   white-space: nowrap;
 }
@@ -67,6 +77,16 @@
 }
 .row:hover {
   background: var(--bg-tree-hover, color-mix(in srgb, var(--fg-strong) 4%, transparent));
+}
+/* File Colors: a full-width band under the row, so runs of tinted rows read as one block;
+   hover and selection stay rounded on top of it. */
+.tinted::before {
+  content: "";
+  position: absolute;
+  inset: 0 calc(-1 * var(--tree-inset, 12px));
+  z-index: -1;
+  background: color-mix(in srgb, var(--row-tint) var(--row-tint-strength, var(--file-tint-strength, 14%)), transparent);
+  pointer-events: none;
 }
 /* Tree.selectionInactiveBackground when unfocused, selectionBackground when focused. */
 .selected,
@@ -121,7 +141,7 @@
 .icon {
   flex: none;
   margin-right: 2px;
-  color: var(--fg-muted);
+  color: var(--fg-icon);
 }
 .label {
   min-width: 0;
@@ -144,7 +164,7 @@
   z-index: var(--z-panel);
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1-5);
   height: 26px;
   max-width: calc(100% - 16px);
   padding: 0 10px 0 8px;
@@ -155,6 +175,53 @@
   color: var(--fg-muted);
   font-size: var(--fs-ui);
   pointer-events: none;
+}
+.speedAbove {
+  top: auto;
+  bottom: 100%;
+  left: var(--space-1);
+  height: var(--h-field);
+  max-width: calc(100% - 2 * var(--space-1));
+  padding-inline: var(--space-2);
+}
+.speedAbove .caret {
+  margin-inline: calc(-1 * var(--space-1)) 0;
+}
+/* The field variant sits on the 32px toolbar row above the tree, covering its first buttons. */
+.speedField {
+  top: auto;
+  bottom: calc(100% + 2px);
+  left: 6px;
+  gap: var(--space-1);
+  height: 28px;
+  min-width: 160px;
+  padding: 0 2px 0 8px;
+  box-shadow: none;
+  pointer-events: auto;
+}
+.speedField .speedQuery {
+  margin-left: 2px;
+}
+.caret {
+  flex-shrink: 0;
+  width: 1px;
+  height: 16px;
+  margin: 0 auto 0 -2px;
+  background: var(--fg-strong);
+  animation: caret-blink 1s steps(1) infinite;
+}
+@keyframes caret-blink {
+  50% {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .caret {
+    animation: none;
+  }
+}
+.onlyMatches {
+  flex-shrink: 0;
 }
 .speedQuery {
   color: var(--fg-strong);

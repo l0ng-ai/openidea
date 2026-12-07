@@ -1,6 +1,6 @@
 //! Preflight, rollback and grouped undo for edits spanning documents and files.
 
-use super::{DocState, Documents, RegEntry, disk_len, keys_for};
+use super::{DocState, Documents, RegEntry, keys_for};
 use ide_core::error::ErrorKind;
 use ide_core::{DocId, FileEdit, IdeError, IdeEvent, IdeResult, NullSink, WorkspaceEdit, WorkspaceEditPrecondition};
 use parking_lot::Mutex;
@@ -100,6 +100,8 @@ struct Record {
     paths: Vec<SavedPath>,
     documents: Vec<(DocId, DocState)>,
     after: Vec<WorkspaceEditPrecondition>,
+    /// External writes seen by each open document as of `after` (see [`Documents::external_writes`]).
+    writes: Vec<(DocId, u64)>,
 }
 
 fn stale(path: &Path) -> IdeError {
@@ -257,6 +259,22 @@ fn paths(edit: &WorkspaceEdit) -> IdeResult<Vec<PathBuf>> {
     Ok(roots)
 }
 
+/// On a case-insensitive file system a case-only rename's two roots name one directory entry.
+/// Only the spelling on disk keeps a snapshot, so a restore recreates the entry with that name.
+/// `keys` are the lowercased roots, to skip the identity check for unrelated paths.
+fn spelled_elsewhere(index: usize, roots: &[PathBuf], keys: &[String]) -> bool {
+    let on_disk = |path: &Path| {
+        path.parent().zip(path.file_name()).is_some_and(|(dir, name)| {
+            fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|entry| entry.file_name() == name))
+        })
+    };
+    let path = &roots[index];
+    let mut aliases = roots.iter().zip(keys).enumerate().filter(|&(other, (alias, key))| {
+        other != index && *key == keys[index] && ide_vfs::same_file(path, alias).unwrap_or(false)
+    });
+    aliases.any(|(_, (alias, _))| on_disk(alias)) && !on_disk(path)
+}
+
 fn hash_bytes(hash: &mut blake3::Hasher, bytes: &[u8]) {
     hash.update(&(bytes.len() as u64).to_le_bytes());
     hash.update(bytes);
@@ -314,12 +332,7 @@ fn hash_disk(hash: &mut blake3::Hasher, path: &Path, unsaved: &HashMap<PathBuf, 
 
 /// The bytes saving `state` would write.
 fn saved_bytes(state: &DocState) -> IdeResult<Vec<u8>> {
-    let text = state.doc.text_for_save();
-    Ok(if state.native_to_ascii {
-        ide_vfs::encode_properties_ascii(&text).into_bytes()
-    } else {
-        ide_vfs::encode(&text, &state.encoding, state.has_bom)?
-    })
+    state.bytes_for_save(&state.doc)
 }
 
 /// A reverted edit may leave the dirty flag set even when all saved bytes match.
@@ -374,6 +387,35 @@ impl Documents {
             .collect()
     }
 
+    /// How many external writes each open document under `roots` has seen, with its path. An
+    /// unsaved buffer's file is checked first, for a write the watcher hasn't reported yet.
+    fn external_writes(&self, roots: &[PathBuf]) -> IdeResult<Vec<(DocId, u64, PathBuf)>> {
+        let mut writes = Vec::new();
+        for id in self.open_documents() {
+            self.with_doc(id, |state| {
+                if roots.iter().any(|p| text_path(&state.path).is_ok_and(|file| file.starts_with(p))) {
+                    self.check_disk_conflict(id, state);
+                    writes.push((id, state.external_writes, state.path.clone()));
+                }
+                Ok(())
+            })?;
+        }
+        Ok(writes)
+    }
+
+    /// Fingerprints see an unsaved buffer in place of its file, so another program writing that
+    /// file since the record was made shows only as a disk conflict. The IDE's own saves don't count.
+    fn validate_external_writes(&self, record: &Record, roots: &[PathBuf]) -> IdeResult<()> {
+        for (id, writes, path) in self.external_writes(roots)? {
+            // A document opened since then starts at zero.
+            let before = record.writes.iter().find(|(doc, _)| *doc == id).map_or(0, |(_, writes)| *writes);
+            if writes != before {
+                return Err(stale(&path));
+            }
+        }
+        Ok(())
+    }
+
     fn validate_preconditions(&self, expected: &[WorkspaceEditPrecondition]) -> IdeResult<()> {
         let current = self.fingerprints(&expected.iter().map(|p| p.path.to_path_buf()).collect::<Vec<_>>())?;
         for (before, after) in expected.iter().zip(current) {
@@ -389,6 +431,21 @@ impl Documents {
         self.apply_workspace_edit_inner(edit, true, &mut |_| Ok(()))
     }
 
+    /// [`Self::apply_workspace_edit`] for an agent's edit (the MCP server's tools): undoable the
+    /// same way, announced as an agent's (`by_agent`) rather than as a refactoring.
+    pub fn apply_agent_workspace_edit(&self, edit: &WorkspaceEdit) -> IdeResult<()> {
+        self.apply_workspace_edit_as(edit, true, true, &mut |_| Ok(()))
+    }
+
+    /// [`Self::apply_workspace_edit`] for an edit a language server sends (`workspace/applyEdit`).
+    /// It comes without a preview, so it is checked against what its files hold when it arrives:
+    /// a server versions files the editor never opened too (gopls with `0`). An open document
+    /// must still be at the version the server names.
+    pub fn apply_server_edit(&self, mut edit: WorkspaceEdit) -> IdeResult<()> {
+        self.prepare_workspace_edit(&mut edit)?;
+        self.apply_workspace_edit(&edit)
+    }
+
     /// File moves already own a combined move/reference undo record.
     pub fn apply_file_move_edits(&self, edit: &WorkspaceEdit) -> IdeResult<()> {
         self.apply_workspace_edit_inner(edit, false, &mut |_| Ok(()))
@@ -400,12 +457,24 @@ impl Documents {
         remember: bool,
         before_operation: &mut dyn FnMut(usize) -> IdeResult<()>,
     ) -> IdeResult<()> {
+        self.apply_workspace_edit_as(edit, remember, false, before_operation)
+    }
+
+    fn apply_workspace_edit_as(
+        &self,
+        edit: &WorkspaceEdit,
+        remember: bool,
+        by_agent: bool,
+        before_operation: &mut dyn FnMut(usize) -> IdeResult<()>,
+    ) -> IdeResult<()> {
         let _operation = self.operations.lock();
         if edit.files.is_empty() {
             return Ok(());
         }
         // Validate project rules before path resolution can erase linked components.
         crate::file_ops::validate_workspace_edit_paths(edit)?;
+        // Editors know the paths as the edit named them, before link resolution.
+        let moves = edit.moves();
         let mut edit = normalize_edit(edit)?;
         let captured = !edit.preconditions.is_empty();
         crate::file_ops::expand_workspace_edit(&mut edit)?;
@@ -432,7 +501,7 @@ impl Documents {
                 if !state.dirty
                     && roots.iter().any(|root| text_path(&state.path).is_ok_and(|path| path.starts_with(root)))
                 {
-                    let loaded = ide_vfs::load_text_as(&state.path, &state.encoding)?;
+                    let loaded = Self::load_as(&state.path, &state.encoding, state.native_to_ascii)?;
                     if ide_text::normalize_line_endings(&loaded.text) != state.doc.text() {
                         return Err(stale(&state.path));
                     }
@@ -454,6 +523,10 @@ impl Documents {
         }
         record.after = match self.fingerprints(&roots) {
             Ok(after) => after,
+            Err(error) => return Err(self.recover(record, error)),
+        };
+        record.writes = match self.external_writes(&roots) {
+            Ok(writes) => writes.into_iter().map(|(id, writes, _)| (id, writes)).collect(),
             Err(error) => return Err(self.recover(record, error)),
         };
         if let Err(error) = fs::remove_file(record.directory.path().join("recovery")) {
@@ -485,7 +558,7 @@ impl Documents {
                 });
             }
             history.prune(SystemTime::now(), MAX_HISTORY_BYTES, MAX_HISTORY_AGE);
-            self.sink.emit(IdeEvent::WorkspaceEditApplied { id, paths: affected });
+            self.sink.emit(IdeEvent::WorkspaceEditApplied { id, paths: affected, moves, by_agent });
         }
         Ok(())
     }
@@ -507,8 +580,10 @@ impl Documents {
             .persist_noclobber(directory.path().join("owner.lock"))
             .map_err(|error| IdeError::from(error.error))?;
         let mut paths = Vec::new();
+        let keys: Vec<String> = roots.iter().map(|path| path.to_string_lossy().to_lowercase()).collect();
         for (index, path) in roots.iter().enumerate() {
             let backup = match fs::symlink_metadata(path) {
+                Ok(_) if spelled_elsewhere(index, roots, &keys) => None,
                 Ok(_) => {
                     let backup = directory.path().join(format!("before-{index}"));
                     copy_snapshot(path, &backup)?;
@@ -555,6 +630,7 @@ impl Documents {
             paths,
             documents,
             after: Vec::new(),
+            writes: Vec::new(),
         })
     }
 
@@ -574,7 +650,7 @@ impl Documents {
             }
         }
         let staged = Documents::new(Arc::new(NullSink), Box::new(|_, _| ide_core::LanguageId::plain_text()));
-        staged.set_file_defaults(self.file_defaults());
+        staged.set_file_defaults(Arc::unwrap_or_clone(self.file_defaults()));
         let mut seed = record.documents.clone();
         // Closed files need the original path's encoding/EditorConfig too, not
         // the settings of the temporary staging directory.
@@ -598,7 +674,9 @@ impl Documents {
             for key in &keys {
                 registry.by_key.insert(key.clone(), *id);
             }
-            registry.docs.insert(*id, RegEntry { slot: Arc::new(Mutex::new(state)), refs: 1, keys });
+            let syncable_path = (state.uri.is_none() && !state.binary && !ide_vfs::is_archive_path(&state.path))
+                .then(|| state.path.clone());
+            registry.docs.insert(*id, RegEntry { slot: Arc::new(Mutex::new(state)), refs: 1, keys, syncable_path });
         }
         let files = edit
             .files
@@ -724,7 +802,10 @@ impl Documents {
     fn restore(&self, record: &Record) -> IdeResult<()> {
         let mut errors = Vec::new();
         let mut failed_paths = Vec::new();
-        for saved in &record.paths {
+        // Two roots may name one entry (`spelled_elsewhere`): clear the spelling without a
+        // snapshot first, so recreating the other one is not deleted again.
+        let (absent, kept): (Vec<_>, Vec<_>) = record.paths.iter().partition(|saved| saved.backup.is_none());
+        for saved in absent.into_iter().chain(kept) {
             let result = (|| {
                 match fs::symlink_metadata(&saved.path) {
                     Ok(_) => ide_vfs::delete_permanently(&saved.path)?,
@@ -751,11 +832,19 @@ impl Documents {
                 state.encoding_chosen = before.encoding_chosen;
                 state.has_bom = before.has_bom;
                 state.doc.set_line_ending(before.doc.line_ending());
-                state.disk_mtime = fs::metadata(&state.path).map(|m| ide_vfs::mtime_ms(&m)).unwrap_or(0.0);
-                state.disk_len = disk_len(&state.path);
+                let (mtime, len) =
+                    fs::metadata(&state.path).map(|m| (ide_vfs::mtime_ms(&m), m.len())).unwrap_or_default();
                 let disk_failed =
                     text_path(&state.path).is_ok_and(|path| failed_paths.iter().any(|failed| path.starts_with(failed)));
                 let dirty = disk_failed || (before.dirty && differs_from_disk(state)?);
+                let disk_conflict = state.disk_conflict;
+                state.synced(mtime, len);
+                if dirty {
+                    // The restored buffer differs from the file: no text of it is known to be clean,
+                    // and a warned external change must still stop autosave.
+                    state.clean_text = None;
+                    state.disk_conflict = disk_conflict;
+                }
                 self.set_dirty(*id, state, dirty);
                 Ok(())
             });
@@ -790,16 +879,17 @@ impl Documents {
                     return Err(stale(path));
                 }
                 let defaults = self.file_defaults();
+                let native_to_ascii = defaults.native_to_ascii_for(path);
                 let loaded = if state.encoding_chosen {
-                    Self::load_as(path, &state.encoding, state.native_to_ascii)?
+                    Self::load_as(path, &state.encoding, native_to_ascii)?
                 } else {
-                    ide_vfs::load_text_with_fallback(path, defaults.fallback_for(path))?
+                    Self::load_with_defaults(path, &defaults, state.editorconfig.as_ref())?.0
                 };
+                state.native_to_ascii = native_to_ascii;
                 self.replace_locked(id, state, &loaded.text)?;
                 state.encoding = loaded.encoding;
                 state.has_bom = loaded.has_bom;
-                state.disk_mtime = loaded.mtime_ms;
-                state.disk_len = disk_len(path);
+                state.synced(loaded.mtime_ms, loaded.source_bytes);
                 Ok(())
             })?;
         }
@@ -848,8 +938,9 @@ impl Documents {
         if record.undone != redo {
             return Err(IdeError::invalid("the refactoring is already in the requested history state"));
         }
-        self.validate_preconditions(&record.after)?;
         let roots = record.paths.iter().map(|p| p.path.clone()).collect::<Vec<_>>();
+        self.validate_external_writes(record, &roots)?;
+        self.validate_preconditions(&record.after)?;
         let mut current = self.backup(&roots)?;
         fs::write(current.directory.path().join("recovery"), b"history restore in progress")?;
         let _active = ActiveEdit::new(&self.workspace_edit_active);
@@ -858,6 +949,10 @@ impl Documents {
         }
         current.after = match self.fingerprints(&roots) {
             Ok(after) => after,
+            Err(error) => return Err(self.recover(current, error)),
+        };
+        current.writes = match self.external_writes(&roots) {
+            Ok(writes) => writes.into_iter().map(|(id, writes, _)| (id, writes)).collect(),
             Err(error) => return Err(self.recover(current, error)),
         };
         current.undone = !redo;
@@ -1206,5 +1301,54 @@ mod tests {
         assert_eq!(after.text, "old\n");
         assert!(after.dirty, "a buffer whose disk restoration failed must not look saved");
         fs::remove_dir_all(recovery).unwrap();
+    }
+
+    #[test]
+    fn undoing_a_case_only_rename_restores_the_original_case() {
+        for (old, new) in [("Old", "old"), ("old", "Old")] {
+            let tmp = tempfile::tempdir().unwrap();
+            let from = tmp.path().join(format!("{old}.java"));
+            let to = tmp.path().join(format!("{new}.java"));
+            fs::write(&from, format!("class {old} {{}}\n")).unwrap();
+            if fs::symlink_metadata(&to).is_err() {
+                return; // Case-sensitive file system: the two names are different files.
+            }
+            let names = || -> Vec<String> {
+                fs::read_dir(tmp.path())
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            };
+            let docs = Documents::new(Arc::new(NullSink), Box::new(|_, _| ide_core::LanguageId::plain_text()));
+            docs.apply_workspace_edit(&WorkspaceEdit {
+                files: vec![
+                    FileEdit::Rename { from: from.clone().into(), to: to.clone().into() },
+                    // Language servers rename the type in the moved file too.
+                    FileEdit::Edit {
+                        path: to.clone().into(),
+                        version: None,
+                        edits: vec![TextEdit {
+                            range: Range::new(Pos::new(0, 6), Pos::new(0, 9)),
+                            new_text: new.into(),
+                        }],
+                    },
+                ],
+                ..Default::default()
+            })
+            .unwrap();
+            let id = docs.workspace_edits.lock().next;
+            for (step, name) in [(None, new), (Some(false), old), (Some(true), new), (Some(false), old)] {
+                match step {
+                    Some(false) => docs.undo_workspace_edit(id).unwrap(),
+                    Some(true) => docs.redo_workspace_edit(id).unwrap(),
+                    None => {}
+                }
+                assert_eq!(names(), [format!("{name}.java")], "{old} -> {new}, step {step:?}");
+                assert_eq!(
+                    fs::read_to_string(tmp.path().join(format!("{name}.java"))).unwrap(),
+                    format!("class {name} {{}}\n")
+                );
+            }
+        }
     }
 }

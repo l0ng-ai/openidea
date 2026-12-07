@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { hasIcon } from "@/ui/icons";
-import { detectProjectType, isProjectMarker, PROJECT_TYPES } from "./projectType";
+import { detectProjectType, isProjectMarker, PROJECT_TYPES, projectTypeFolderBadge } from "@/ui/projectType";
 
 describe("project types", () => {
   it.each([
@@ -22,6 +22,8 @@ describe("project types", () => {
     ["composer.json", "php"],
     ["Gemfile", "ruby"],
     ["Package.swift", "swift"],
+    ["App.xcodeproj/", "swift"],
+    ["App.xcworkspace/", "swift"],
     ["build.zig", "zig"],
     ["project.godot", "godot"],
     ["CMakeLists.txt", "cmake"],
@@ -35,6 +37,9 @@ describe("project types", () => {
   ])("recognizes %s without reading its contents", (marker, expected) => {
     expect(isProjectMarker(marker)).toBe(true);
     expect(detectProjectType(new Set([marker]))).toBe(expected);
+  });
+  it("matches file markers against files only", () => {
+    expect(detectProjectType(new Set(["Makefile/", "Package.swift/"]))).toBeNull();
   });
   it("distinguishes Flutter SDK projects from Dart packages", () => {
     expect(detectProjectType(new Set(["pubspec.yaml", ".metadata"]))).toBe("flutter");
@@ -61,6 +66,19 @@ describe("project types", () => {
   });
   it("has an existing SVG for every project type", () => {
     for (const { icon } of Object.values(PROJECT_TYPES)) expect(hasIcon(icon), icon).toBe(true);
+  });
+  it("uses file-type logos as folder badges and keeps dedicated project icons", () => {
+    const badges = (Object.keys(PROJECT_TYPES) as (keyof typeof PROJECT_TYPES)[]).filter((id) =>
+      projectTypeFolderBadge(id),
+    );
+    const replacements = (Object.keys(PROJECT_TYPES) as (keyof typeof PROJECT_TYPES)[]).filter(
+      (id) => !projectTypeFolderBadge(id),
+    );
+    expect(replacements).toEqual(["flutter", "vite", "gradle", "maven"]);
+    expect(badges).toContain("python");
+    for (const id of badges) expect(PROJECT_TYPES[id].icon.startsWith("file-")).toBe(true);
+    for (const id of replacements) expect(PROJECT_TYPES[id].icon.startsWith("file-")).toBe(false);
+    expect(projectTypeFolderBadge("python")).toBe("file-python");
   });
   it.each(Object.entries(PROJECT_TYPES))("derives %s detection and refresh from its registry entry", (id, type) => {
     const required = "requires" in type ? type.requires : [];

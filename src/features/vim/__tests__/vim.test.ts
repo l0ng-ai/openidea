@@ -1,10 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
+import { history, selectAll } from "@codemirror/commands";
 import { getCM, Vim } from "@replit/codemirror-vim";
-import { embeddedEditorExtensions, transientChange, useEditorRegistry, onEditorEvent } from "@/editor/api";
+import {
+  adjacentEditor,
+  embeddedEditorExtensions,
+  externalHistory,
+  transientChange,
+  useEditorRegistry,
+  onEditorEvent,
+} from "@/editor/api";
 import { executeAction, registerAction } from "@/platform/actions";
 import { getContext } from "@/platform/context";
+import { editCommand } from "../../app/appActions";
 import { _handleEx, applyRcCommands, vimExtension } from "../engine";
 import { activate } from "../index";
 import { useVimMode } from "../mode";
@@ -13,7 +22,10 @@ import { updateVimSettings, useVimSettings, VIM_SETTINGS_KEY } from "../settings
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const until = async (cond: () => boolean) => {
-  for (let i = 0; i < 50 && !cond(); i++) await tick();
+  for (let i = 0; i < 50 && !cond(); i++) {
+    // oxlint-disable-next-line no-await-in-loop -- polls one tick at a time until the condition holds
+    await tick();
+  }
   expect(cond()).toBe(true);
 };
 
@@ -21,6 +33,18 @@ function makeView(extra = vimExtension()) {
   const parent = document.createElement("div");
   document.body.appendChild(parent);
   return new EditorView({ parent, state: EditorState.create({ doc: "one two\nthree", extensions: extra }) });
+}
+
+function pressCtrl(view: EditorView, key: string) {
+  const event = new KeyboardEvent("keydown", {
+    key,
+    code: `Key${key.toUpperCase()}`,
+    ctrlKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  view.contentDOM.dispatchEvent(event);
+  return event;
 }
 
 describe("Vim mode toggle", () => {
@@ -79,6 +103,29 @@ describe("Vim engine", () => {
     Vim.mapclear();
   });
 
+  it("leaves IDE overrides to the editor for Select All and paste without a selection", () => {
+    const view = makeView([vimExtension(), keymap.of([{ key: "Ctrl-a", run: selectAll }])]);
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "n 5" } });
+    try {
+      useVimSettings.setState({ enabled: true, handlers: {} }, true);
+      pressCtrl(view, "a");
+      expect(view.state.doc.toString()).toBe("n 6");
+
+      useVimSettings.setState({ enabled: true, handlers: { "Ctrl+A": "ide", "Ctrl+V": "ide" } }, true);
+      expect(pressCtrl(view, "a").defaultPrevented).toBe(true);
+      expect(view.state.doc.toString()).toBe("n 6");
+      expect(view.state.selection.main).toMatchObject({ from: 0, to: 3 });
+
+      view.dispatch({ selection: { anchor: 0 } });
+      const paste = pressCtrl(view, "v");
+      expect(paste.defaultPrevented).toBe(false);
+      expect(getCM(view)!.state.vim!.visualBlock).toBeFalsy();
+    } finally {
+      useVimSettings.setState({ enabled: false, handlers: {} }, true);
+      view.destroy();
+    }
+  });
+
   it(":action runs OpenIDEA actions by IdeaVim or OpenIDEA id", async () => {
     const view = makeView();
     _handleEx(view, "action GotoDeclaration");
@@ -115,6 +162,46 @@ describe("Vim engine", () => {
     view.destroy();
   });
 
+  it("applies +=, -= and ^= to list and number options from the rc file", () => {
+    try {
+      const problems = applyRcCommands(
+        parseVimrc("set clipboard+=unnamed\nset cb+=unnamedplus\nset clipboard+=unnamed").commands,
+      );
+      expect(problems).toEqual([]);
+      expect(Vim.getOption("clipboard")).toBe("ideaput,autoselect,unnamed,unnamedplus");
+      applyRcCommands(parseVimrc("set clipboard-=autoselect\nset clipboard^=unnamedplus").commands);
+      expect(Vim.getOption("clipboard")).toBe("ideaput,unnamed,unnamedplus");
+      applyRcCommands(parseVimrc("set clipboard^=autoselect").commands);
+      expect(Vim.getOption("clipboard")).toBe("autoselect,ideaput,unnamed,unnamedplus");
+      const timeout = Vim.getOption("insertModeEscKeysTimeout");
+      applyRcCommands(
+        parseVimrc(
+          "set insertModeEscKeysTimeout=100\nset insertModeEscKeysTimeout+=50\nset insertModeEscKeysTimeout^=2\nset insertModeEscKeysTimeout-=60",
+        ).commands,
+      );
+      expect(Vim.getOption("insertModeEscKeysTimeout")).toBe(240);
+      expect(applyRcCommands(parseVimrc("set insertModeEscKeysTimeout+=x").commands)).toEqual([
+        "insertModeEscKeysTimeout: number required: x",
+      ]);
+      Vim.setOption("insertModeEscKeysTimeout", timeout);
+    } finally {
+      Vim.setOption("clipboard", "ideaput,autoselect");
+    }
+  });
+
+  it("sends u and Ctrl-R to an editor's own history (notebook cells)", () => {
+    const history = { undo: vi.fn(), redo: vi.fn() };
+    const view = makeView([vimExtension(), externalHistory.of(history)]);
+    const cm = getCM(view)!;
+    Vim.handleKey(cm as never, "u", "user");
+    Vim.handleKey(cm as never, "<C-r>", "user");
+    Vim.handleKey(cm as never, "2", "user");
+    Vim.handleKey(cm as never, "u", "user");
+    expect(history.undo).toHaveBeenCalledTimes(3);
+    expect(history.redo).toHaveBeenCalledTimes(1);
+    view.destroy();
+  });
+
   it("applies insert-mode mappings, accepting <esc> in any case", () => {
     const view = makeView();
     const cm = getCM(view)!;
@@ -124,6 +211,25 @@ describe("Vim engine", () => {
     Vim.handleKey(cm as never, "j", "user");
     Vim.handleKey(cm as never, "k", "user");
     expect(cm.state.vim?.insertMode).toBe(false);
+    view.destroy();
+  });
+
+  it("breaks insert undo at <C-g>u instead of inserting it literally", () => {
+    const view = makeView([vimExtension(), history()]);
+    const cm = getCM(view)!;
+    applyRcCommands(parseVimrc("inoremap . .<C-g>u").commands);
+    Vim.handleKey(cm as never, "i", "user");
+    cm.replaceSelection("a");
+    Vim.handleKey(cm as never, ".", "user");
+    view.dispatch({ changes: { from: view.state.selection.main.head, insert: "b" }, userEvent: "input.type" });
+    expect(view.state.doc.toString()).toBe("a.bone two\nthree");
+
+    Vim.handleKey(cm as never, "<Esc>", "user");
+    Vim.handleKey(cm as never, "u", "user");
+    expect(view.state.doc.toString()).toBe("a.one two\nthree");
+    Vim.handleKey(cm as never, "u", "user");
+    expect(view.state.doc.toString()).toBe("one two\nthree");
+    applyRcCommands([]);
     view.destroy();
   });
 
@@ -154,6 +260,57 @@ describe("Vim engine", () => {
     expect(cm.state.vim?.insertMode).toBe(true);
     expect(view.state.doc.toString()).toBe("<Esc>|\\one two\nthree");
     view.destroy();
+  });
+
+  it.each([
+    ["gd", "navigate.declaration"],
+    ["gi", "navigate.implementation"],
+  ])("ends the command after an <Action> mapping (%s)", async (lhs, id) => {
+    const d = registerAction({ id, title: id, run: () => void ran.push(id) });
+    const view = makeView();
+    const cm = getCM(view)!;
+    applyRcCommands(
+      parseVimrc(`nnoremap gd <Action>(GotoDeclaration)\nnnoremap gi <Action>(GotoImplementation)`).commands,
+    );
+    // Through keydown: the view plugin, not Vim.handleKey, keeps the typed keys in `status`.
+    const press = (key: string) =>
+      view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    press(lhs[0]!);
+    await tick();
+    // `g` alone is only a prefix of the mapping.
+    expect(ran).toEqual([]);
+    press(lhs[1]!);
+    await tick();
+    expect(ran).toEqual([id]);
+    // A leftover status draws the half-height pending cursor until the next command.
+    expect(cm.state.vim!.status).toBe("");
+    expect(cm.state.vim!.inputState.keyBuffer).toEqual([]);
+    expect(cm.state.vim!.insertMode).toBe(false);
+    applyRcCommands([]);
+    view.destroy();
+    d();
+  });
+
+  it.each(["nmap", "nnoremap", "map"])("runs an <Action> mapping made at the : prompt (%s)", async (cmd) => {
+    const d = registerAction({
+      id: "navigate.declaration",
+      title: "x",
+      run: () => void ran.push("navigate.declaration"),
+    });
+    const view = makeView();
+    const cm = getCM(view)!;
+    applyRcCommands([]);
+    const before = view.state.doc.toString();
+    _handleEx(view, `${cmd} X <Action>(GotoDeclaration)`);
+    Vim.handleKey(cm as never, "X", "user");
+    await tick();
+    expect(ran).toEqual(["navigate.declaration"]);
+    // Before: the right-hand side was replayed as keys, typing into the document.
+    expect(view.state.doc.toString()).toBe(before);
+    expect(cm.state.vim!.insertMode).toBe(false);
+    applyRcCommands([]);
+    view.destroy();
+    d();
   });
 
   it.each([
@@ -326,7 +483,7 @@ describe("Vim engine", () => {
     /** A key's keydown, then the text it types. jsdom reports an Apple vendor, so CodeMirror
      * treats it as Safari and drops the keydown within 100ms of `compositionend`. */
     const press = (view: EditorView, key: string, text: string) => {
-      view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+      view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
       typeText(view, text);
     };
     let clock = 0;
@@ -340,10 +497,12 @@ describe("Vim engine", () => {
       for (const beforeCleanup of [false, true]) {
         const view = makeView();
         composeKorean(view);
+        // oxlint-disable-next-line no-await-in-loop -- the tick must finish before dispatching this case's keydown
         if (!beforeCleanup) await tick();
         view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
         expect(view.state.selection.main.head).toBe(0);
         typeText(view, "j");
+        // oxlint-disable-next-line no-await-in-loop -- assertions depend on this tick before the next case starts
         await tick();
         expect(view.state.doc.toString()).toBe("one two\nthree");
         expect(view.state.selection.main.head).toBe(8);
@@ -369,6 +528,19 @@ describe("Vim engine", () => {
       press(view, "j", "j");
       await tick();
       expect(view.state.doc.toString()).toBe("");
+      view.destroy();
+    });
+
+    it("drops the text an input method echoes after a key Vim took outside Insert mode (#4402)", async () => {
+      const view = makeView();
+      press(view, "j", "j");
+      expect(view.state.doc.toString()).toBe("one two\nthree");
+      expect(view.state.selection.main.head).toBe(8);
+      press(view, "i", "i");
+      expect(view.state.doc.toString()).toBe("one two\nthree");
+      // Keys typed in the new Insert mode stay text, even the same letter.
+      press(view, "i", "i");
+      expect(view.state.doc.toString()).toBe("one two\nithree");
       view.destroy();
     });
 
@@ -419,7 +591,7 @@ describe("Vim engine", () => {
     view.destroy();
   });
 
-  it("publishes the mode and lets the editor's Escape bindings (popups) go first", () => {
+  it("publishes the mode and leaves Insert mode on the Escape that closes a popup", () => {
     let popupOpen = true;
     const closePopup = Prec.highest(
       keymap.of([{ key: "Escape", run: () => (popupOpen ? !(popupOpen = false) : false) }]),
@@ -445,8 +617,6 @@ describe("Vim engine", () => {
       );
     escape();
     expect(popupOpen).toBe(false);
-    expect(cm.state.vim?.insertMode).toBe(true);
-    escape();
     expect(cm.state.vim?.insertMode).toBe(false);
     Vim.handleKey(cm as never, "v", "user");
     expect(useVimMode.getState().mode).toBe("visual");
@@ -454,5 +624,142 @@ describe("Vim engine", () => {
     expect(modes).toEqual(expect.arrayContaining(["insert", "normal", "visual"]));
     offModes();
     view.destroy();
+  });
+
+  it("runs the editor's Escape bindings once when Insert mode ends", () => {
+    let runs = 0;
+    const countEscape = Prec.lowest(
+      keymap.of([
+        {
+          key: "Escape",
+          run: () => {
+            runs++;
+            return false;
+          },
+        },
+      ]),
+    );
+    const view = makeView([vimExtension(), countEscape]);
+    view.focus();
+    const cm = getCM(view)!;
+    Vim.handleKey(cm as never, "i", "user");
+    view.contentDOM.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }),
+    );
+    // Vim prevents the default on Escape, so CodeMirror does not replay the keymap.
+    expect(cm.state.vim?.insertMode).toBe(false);
+    expect(runs).toBe(1);
+    view.destroy();
+  });
+});
+
+describe("Vim Ctrl+V", () => {
+  const pasted = "PASTED";
+  const readText = vi.fn<() => Promise<string>>();
+  let view: EditorView;
+  let unregisterPaste: () => void;
+
+  beforeEach(() => {
+    view = makeView();
+    view.focus();
+    unregisterPaste = registerAction({ id: "edit.paste", title: "Paste", run: editCommand("paste") });
+    readText.mockReset().mockResolvedValue(pasted);
+    vi.stubGlobal("navigator", { clipboard: { readText }, userAgent: navigator.userAgent });
+    // jsdom does not implement the native insertText command.
+    document.execCommand = (command, _showUI, value) => {
+      if (command !== "insertText" || value === undefined) return false;
+      view.dispatch(view.state.replaceSelection(value));
+      return true;
+    };
+    useVimSettings.setState({ enabled: true, handlers: {} }, true);
+  });
+
+  afterEach(() => {
+    unregisterPaste();
+    Reflect.deleteProperty(document, "execCommand");
+    vi.unstubAllGlobals();
+    useVimSettings.setState({ enabled: false, handlers: {} }, true);
+    view.destroy();
+  });
+
+  it("replaces a Visual selection with the IDE handler", async () => {
+    useVimSettings.setState({ enabled: true, handlers: { "Ctrl+V": "ide" } }, true);
+    const cm = getCM(view)!;
+    Vim.handleKey(cm, "v", "user");
+    Vim.handleKey(cm, "e", "user");
+    let finishRead = (_text: string) => {};
+    readText.mockReturnValueOnce(new Promise((resolve) => (finishRead = resolve)));
+
+    expect(pressCtrl(view, "v").defaultPrevented).toBe(true);
+    await tick();
+    expect(view.state.selection.main).toMatchObject({ from: 0, to: 3 });
+    expect(view.dom.getAttribute("data-vim-mode")).toBe("visual");
+    finishRead(pasted);
+    await tick();
+
+    expect(view.state.doc.toString()).toBe("PASTED two\nthree");
+    expect(view.dom.getAttribute("data-vim-mode")).toBe("normal");
+  });
+
+  it("keeps Vim's Visual block on a mouse selection with the default handler, as IdeaVim does", async () => {
+    view.dispatch({ selection: { anchor: 0, head: 3 }, userEvent: "select.pointer" });
+    expect(view.dom.getAttribute("data-vim-mode")).toBe("visual");
+
+    pressCtrl(view, "v");
+    await tick();
+
+    expect(view.state.doc.toString()).toBe("one two\nthree");
+  });
+
+  it("pastes in Insert mode and stays there", async () => {
+    Vim.handleKey(getCM(view)!, "i", "user");
+
+    expect(pressCtrl(view, "v").defaultPrevented).toBe(true);
+    await tick();
+
+    expect(view.state.doc.toString()).toBe("PASTEDone two\nthree");
+    expect(view.dom.getAttribute("data-vim-mode")).toBe("insert");
+  });
+});
+
+describe("line motions across editors", () => {
+  const key = (view: EditorView, k: string) =>
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+
+  it("continue into the host's neighbouring editor past the first or last line", () => {
+    const moves: [number, number][] = [];
+    const view = makeView([
+      vimExtension(),
+      adjacentEditor.of((direction, column) => (moves.push([direction, column]), true)),
+    ]);
+    // "one two\nthree": on line 1, `k` leaves upwards; `j` stays inside.
+    view.dispatch({ selection: { anchor: 2 } });
+    key(view, "k");
+    key(view, "j");
+    expect(view.state.selection.main.head).toBe(10);
+    key(view, "ArrowDown");
+    expect(moves).toEqual([
+      [-1, 2],
+      [1, 2],
+    ]);
+    view.destroy();
+  });
+
+  it("keep counts, operators and editors without a host inside the editor", () => {
+    const moves: number[] = [];
+    const view = makeView([vimExtension(), adjacentEditor.of((direction) => (moves.push(direction), true))]);
+    view.dispatch({ selection: { anchor: 9 } });
+    key(view, "2");
+    key(view, "j");
+    key(view, "d");
+    key(view, "j");
+    expect(moves).toEqual([]);
+    view.destroy();
+
+    const alone = makeView();
+    alone.dispatch({ selection: { anchor: 9 } });
+    key(alone, "j");
+    expect(alone.state.selection.main.head).toBe(12);
+    alone.destroy();
   });
 });

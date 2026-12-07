@@ -17,16 +17,11 @@ import { installLocaleSync, registerLocalizedActions } from "./locale";
 import { installMenuBridge } from "./menuBridge";
 import { NewProjectOverlay } from "./NewProject";
 import { projectActions, registerPowerSaveBanner } from "./projectActions";
+import { installAutoSync, settingsSyncActions } from "./settingsSync";
 import { installWindowTitle } from "./title";
 import { installLaunchHandling, installLightEditAutoClose, windowActions } from "./windows";
 import { WorkspaceDialogHost } from "./WorkspaceDialog";
 import { installWindowGroups } from "@/platform/windowGroups";
-
-/** The UI locale of a secondary (Settings, comparison) window. */
-export const activateLocale = installLocaleSync;
-/** Native menu items of a secondary window that runs actions itself (comparison). */
-export const activateMenuBridge = installMenuBridge;
-export { confirmLeave } from "./closeGuard";
 
 export function activate(): () => void {
   const disposers = [
@@ -46,6 +41,8 @@ export function activate(): () => void {
       lightEdit: true,
     }),
     registerLocalizedActions(projectActions),
+    registerLocalizedActions(settingsSyncActions),
+    installAutoSync(),
     registerPowerSaveBanner(),
     registerInvalidateCachesActions(),
     installMenuBridge(),

@@ -1,10 +1,13 @@
 import { act, fireEvent, render, screen, waitFor, cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Sdk } from "@/bindings";
+import { setLocale } from "@/platform/i18n";
 
 const mocks = vi.hoisted(() => ({
   detect: vi.fn(),
   createVenv: vi.fn(),
+  hatchEnvs: vi.fn(),
+  cancel: vi.fn(),
   interpreter: vi.fn(),
   choosePath: vi.fn(),
 }));
@@ -17,8 +20,9 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       ...real.commands,
       sdkDetect: mocks.detect,
       sdkPythonCreateVenv: mocks.createVenv,
+      sdkPythonHatchEnvs: mocks.hatchEnvs,
       sdkPythonInterpreter: mocks.interpreter,
-      cancelRequest: vi.fn(),
+      cancelRequest: mocks.cancel,
     },
   };
 });
@@ -50,6 +54,7 @@ beforeEach(() => {
   Object.assign(window, { __TAURI_INTERNALS__: { transformCallback: () => 1 } });
   mocks.detect.mockResolvedValue(ok([VENV, SYSTEM]));
   mocks.createVenv.mockResolvedValue(new Promise(() => {}));
+  mocks.hatchEnvs.mockResolvedValue(ok(["default", "docs"]));
   mocks.interpreter.mockResolvedValue(ok(null));
   useSdks.setState({ byKind: {}, loading: {}, errors: {} });
 });
@@ -64,10 +69,39 @@ const open = (onAdded = vi.fn()) => {
 };
 
 describe("Add Python Interpreter", () => {
+  it("hides the Hatch environment type for projects without Hatch configuration", async () => {
+    mocks.hatchEnvs.mockResolvedValue(ok([]));
+    await act(async () => {
+      open();
+    });
+    expect(mocks.hatchEnvs).toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Hatch Environment" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Pipenv Environment" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Virtualenv Environment" })).toBeInTheDocument();
+  });
+
+  it("translates the Pipenv and Hatch environment types", async () => {
+    await setLocale("zh");
+    try {
+      open();
+      expect(await screen.findByRole("button", { name: "Hatch 环境" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Pipenv 环境" })).toBeInTheDocument();
+    } finally {
+      await act(() => setLocale("en"));
+    }
+  });
+
   it("lists the environment types PyCharm offers", async () => {
     open();
-    await waitFor(() => expect(mocks.detect).toHaveBeenCalled());
-    for (const label of ["Virtualenv Environment", "Conda Environment", "uv Environment", "Poetry Environment"]) {
+    await screen.findByRole("button", { name: "Hatch Environment" });
+    for (const label of [
+      "Virtualenv Environment",
+      "Conda Environment",
+      "uv Environment",
+      "Poetry Environment",
+      "Pipenv Environment",
+      "Hatch Environment",
+    ]) {
       expect(screen.getByRole("button", { name: label })).toBeInTheDocument();
     }
   });
@@ -82,6 +116,8 @@ describe("Add Python Interpreter", () => {
       "venv",
       "/usr/bin/python3",
       "/project/.venv",
+      false,
+      false,
       expect.anything(),
       expect.anything(),
     );
@@ -89,14 +125,18 @@ describe("Add Python Interpreter", () => {
     await waitFor(() => expect(onAdded).toHaveBeenCalledWith("/project/.venv/bin/python"));
   });
 
-  it("passes each tool and Poetry hides the location field", async () => {
+  it("inherits the base interpreter's packages for venv and uv when asked", async () => {
     let finish: (v: unknown) => void = () => {};
     mocks.createVenv.mockImplementation(() => new Promise((r) => (finish = r)));
     open();
     await waitFor(() => expect(screen.getByRole("button", { name: "Base interpreter" })).toBeInTheDocument());
+    const inherit = () => screen.queryByRole("checkbox", { name: "Inherit packages from base interpreter" });
+    expect(inherit()).not.toBeChecked();
+    fireEvent.click(inherit()!);
+    expect(screen.getByText(/-m venv --system-site-packages/)).toBeInTheDocument();
     for (const [label, tool] of [
+      ["Virtualenv Environment", "venv"],
       ["uv Environment", "uv"],
-      ["Conda Environment", "conda"],
     ] as const) {
       fireEvent.click(screen.getByRole("button", { name: label }));
       fireEvent.click(screen.getByRole("button", { name: "OK" }));
@@ -104,11 +144,105 @@ describe("Add Python Interpreter", () => {
         tool,
         "/usr/bin/python3",
         "/project/.venv",
+        false,
+        true,
         expect.anything(),
         expect.anything(),
       );
+      // oxlint-disable-next-line no-await-in-loop -- the dialog must settle from the previous tool before the next tool is clicked
       await act(async () => finish(ok(VENV)));
     }
+    // Conda builds a fresh environment: the option is neither shown nor passed.
+    fireEvent.click(screen.getByRole("button", { name: "Conda Environment" }));
+    expect(inherit()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(mocks.createVenv).toHaveBeenLastCalledWith(
+      "conda",
+      "/usr/bin/python3",
+      "project",
+      false,
+      false,
+      expect.anything(),
+      expect.anything(),
+    );
+  });
+
+  it("offers conda Python versions that are not installed and passes them as versions", async () => {
+    let finish: (v: unknown) => void = () => {};
+    mocks.createVenv.mockImplementation(() => new Promise((r) => (finish = r)));
+    open();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Base interpreter" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Conda Environment" }));
+    // The installed 3.12 stays the default and is passed as its interpreter.
+    expect(screen.getByRole("button", { name: "Python version" })).toHaveTextContent("Python 3.12");
+    fireEvent.click(screen.getByRole("button", { name: "Python version" }));
+    const options = screen.getAllByRole("option").map((o) => o.textContent);
+    expect(options).toEqual(["Python 3.15", "Python 3.14", "Python 3.13", "Python 3.12", "Python 3.11", "Python 3.10"]);
+    fireEvent.click(screen.getByRole("option", { name: "Python 3.10" }));
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(mocks.createVenv).toHaveBeenLastCalledWith(
+      "conda",
+      "3.10",
+      "project",
+      false,
+      false,
+      expect.anything(),
+      expect.anything(),
+    );
+    await act(async () => finish(ok(VENV)));
+  });
+
+  it("defaults conda to a well-supported version only once detection has settled", async () => {
+    let detected: (v: unknown) => void = () => {};
+    mocks.detect.mockReturnValue(new Promise((r) => (detected = r)));
+    open();
+    fireEvent.click(screen.getByRole("button", { name: "Conda Environment" }));
+    // While detecting, nothing is picked and OK stays disabled.
+    expect(screen.getByRole("button", { name: "OK" })).toBeDisabled();
+    await act(async () => detected(ok([])));
+    // No local Python: not the newest listed version, but one with wide package support.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Python version" })).toHaveTextContent("Python 3.13"),
+    );
+    expect(screen.getByRole("button", { name: "OK" })).toBeEnabled();
+  });
+
+  it("passes each tool and Poetry hides the location field", async () => {
+    let finish: (v: unknown) => void = () => {};
+    mocks.createVenv.mockImplementation(() => new Promise((r) => (finish = r)));
+    open();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Base interpreter" })).toBeInTheDocument());
+    // Conda asks for a name (the project's by default) and keeps the env in its envs directory.
+    for (const [label, tool, target] of [
+      ["uv Environment", "uv", "/project/.venv"],
+      ["Conda Environment", "conda", "project"],
+    ] as const) {
+      fireEvent.click(screen.getByRole("button", { name: label }));
+      fireEvent.click(screen.getByRole("button", { name: "OK" }));
+      expect(mocks.createVenv).toHaveBeenLastCalledWith(
+        tool,
+        "/usr/bin/python3",
+        target,
+        false,
+        false,
+        expect.anything(),
+        expect.anything(),
+      );
+      // oxlint-disable-next-line no-await-in-loop -- the dialog must settle from the previous tool before the next tool is clicked
+      await act(async () => finish(ok(VENV)));
+    }
+    fireEvent.change(screen.getByLabelText("Name:"), { target: { value: " ds " } });
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(mocks.createVenv).toHaveBeenLastCalledWith(
+      "conda",
+      "/usr/bin/python3",
+      "ds",
+      false,
+      false,
+      expect.anything(),
+      expect.anything(),
+    );
+    await act(async () => finish(ok(VENV)));
     fireEvent.click(screen.getByRole("button", { name: "Poetry Environment" }));
     await waitFor(() => expect(screen.getByLabelText("Location:")).toBeDisabled());
     fireEvent.click(screen.getByRole("button", { name: "OK" }));
@@ -116,9 +250,92 @@ describe("Add Python Interpreter", () => {
       "poetry",
       "/usr/bin/python3",
       "/project/.venv",
+      false,
+      false,
       expect.anything(),
       expect.anything(),
     );
+    await act(async () => finish(ok(VENV)));
+    // Pipenv keeps its own location too, and installs the Pipfile's packages unless told not to.
+    // A location typed for another tool does not move it out of the project.
+    fireEvent.click(screen.getByRole("button", { name: "Virtualenv Environment" }));
+    fireEvent.change(screen.getByLabelText("Location:"), { target: { value: "/elsewhere/env" } });
+    fireEvent.click(screen.getByRole("button", { name: "Pipenv Environment" }));
+    await waitFor(() => expect(screen.getByLabelText("Location:")).toBeDisabled());
+    expect(screen.getByLabelText("Location:")).toHaveValue("/project/.venv");
+    for (const install of [true, false]) {
+      fireEvent.click(screen.getByRole("button", { name: "OK" }));
+      expect(mocks.createVenv).toHaveBeenLastCalledWith(
+        "pipenv",
+        "/usr/bin/python3",
+        "/project/.venv",
+        install,
+        false,
+        expect.anything(),
+        expect.anything(),
+      );
+      // oxlint-disable-next-line no-await-in-loop -- the checkbox is toggled between iterations, so each confirmation must settle first
+      await act(async () => finish(ok(VENV)));
+      fireEvent.click(screen.getByRole("checkbox", { name: "Install packages from Pipfile" }));
+    }
+  });
+
+  it("creates the Hatch environment picked from the project's own", async () => {
+    let finish: (v: unknown) => void = () => {};
+    mocks.createVenv.mockImplementation(() => new Promise((r) => (finish = r)));
+    open();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Base interpreter" })).toBeInTheDocument());
+    fireEvent.click(await screen.findByRole("button", { name: "Hatch Environment" }));
+    // Hatch decides where the environment goes: its name travels as `<project>/<name>`.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Hatch environment" })).toHaveTextContent("default"));
+    expect(screen.queryByLabelText("Location:")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(mocks.createVenv).toHaveBeenLastCalledWith(
+      "hatch",
+      "/usr/bin/python3",
+      "/project/default",
+      false,
+      false,
+      expect.anything(),
+      expect.anything(),
+    );
+    await act(async () => finish(ok(VENV)));
+    fireEvent.click(screen.getByRole("button", { name: "Hatch environment" }));
+    fireEvent.click(await screen.findByRole("option", { name: "docs" }));
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(mocks.createVenv).toHaveBeenLastCalledWith(
+      "hatch",
+      "/usr/bin/python3",
+      "/project/docs",
+      false,
+      false,
+      expect.anything(),
+      expect.anything(),
+    );
+  });
+
+  it("stops listing Hatch environments when the dialog closes", async () => {
+    mocks.hatchEnvs.mockReturnValue(new Promise(() => {}));
+    open();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Base interpreter" })).toBeInTheDocument());
+    await waitFor(() => expect(mocks.hatchEnvs).toHaveBeenCalled());
+    const [request] = mocks.hatchEnvs.mock.calls[0] as [unknown];
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    cleanup();
+    expect(mocks.cancel).toHaveBeenCalledWith(request);
+  });
+
+  it("says that Hatch is missing instead of offering to create", async () => {
+    mocks.hatchEnvs.mockResolvedValue({
+      status: "error",
+      error: { kind: "unavailable", message: "Hatch is not installed (install it from https://hatch.pypa.io)" },
+    });
+    open();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Base interpreter" })).toBeInTheDocument());
+    fireEvent.click(await screen.findByRole("button", { name: "Hatch Environment" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Hatch is not installed");
+    expect(screen.getByRole("button", { name: "Hatch environment" })).toHaveTextContent("No environments");
+    expect(screen.getByRole("button", { name: "OK" })).toBeDisabled();
   });
 
   it("adds an existing interpreter without creating anything", async () => {

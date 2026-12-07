@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { provideToolWindowService, type ToolWindowService } from "@/workbench/contributions";
 import type { FileMatches, SearchQuery } from "@/platform/ipc";
-import { buildFindTree } from "../find/FindToolWindow";
+import { buildFindTree } from "../find/findTree";
 import type { FindDeps } from "../find/session";
 import {
+  closeFindTab,
   disposeFindWindow,
   openEditorResults,
   openInFindWindow,
@@ -38,6 +40,18 @@ const file = (rel: string): FileMatches => ({
 afterEach(disposeFindWindow);
 
 describe("Find tool window tabs", () => {
+  it("take the tool window and its stripe button away with the last one", () => {
+    const hide = vi.fn();
+    provideToolWindowService({ show: vi.fn(), hide } as unknown as ToolWindowService);
+    const a = openInFindWindow(q("a"), "a", { deps });
+    pinFindTab(a, true);
+    const b = openInFindWindow(q("b"), "b", { deps });
+    closeFindTab(a);
+    expect(hide).not.toHaveBeenCalled();
+    closeFindTab(b);
+    expect(hide).toHaveBeenCalledWith("find", { removeFromStripe: true });
+  });
+
   it("reuses the selected tab unless it is pinned", () => {
     const a = openInFindWindow(q("a"), "a", { deps });
     const b = openInFindWindow(q("b"), "b", { deps });
@@ -64,6 +78,71 @@ describe("Find tool window tabs", () => {
   });
 });
 
+describe("Find tool window tab limit", () => {
+  const titles = () => useFindWindow.getState().tabs.map((t) => t.title);
+  const running = () => {
+    const cancelled: number[] = [];
+    let next = 0;
+    const tracked: FindDeps = {
+      validate: async () => {},
+      start: () => new Promise(() => {}),
+      cancel: (request) => void cancelled.push(request),
+      nextRequestId: () => ++next,
+    };
+    return { tracked, cancelled };
+  };
+
+  it("drops the oldest unpinned tab, not a pinned one", async () => {
+    const { tracked, cancelled } = running();
+    const started = () => new Promise((r) => setTimeout(r, 0));
+    pinFindTab(openInFindWindow(q("p"), "pinned", { deps: tracked }), true);
+    await started();
+    for (let i = 1; i <= 8; i++) {
+      openInFindWindow(q(`o${i}`), `other-${i}`, { deps: tracked, newTab: true });
+      // oxlint-disable-next-line no-await-in-loop -- each search gets its request before the next tab opens
+      await started();
+    }
+    expect(titles()).toEqual(["pinned", ...[2, 3, 4, 5, 6, 7, 8].map((i) => `other-${i}`)]);
+    expect(useFindWindow.getState().tabs[0]?.pinned).toBe(true);
+    expect(cancelled).toEqual([2]);
+  });
+
+  it("keeps the selected tab too when opening in a new tab", () => {
+    const tabs = Array.from({ length: 8 }, (_, i) => openInFindWindow(q(`t${i}`), `t${i}`, { deps, newTab: true }));
+    pinFindTab(tabs[0]!, true);
+    useFindWindow.setState({ active: tabs[1]! });
+    openInFindWindow(q("n"), "n", { deps, newTab: true });
+    expect(titles()).toEqual(["t0", "t1", "t3", "t4", "t5", "t6", "t7", "n"]);
+  });
+
+  it("drops the earliest unpinned search, not one that reused an earlier tab's place", () => {
+    const tabs = Array.from({ length: 8 }, (_, i) => openInFindWindow(q(`t${i}`), `t${i}`, { deps, newTab: true }));
+    pinFindTab(tabs[0]!, true);
+    useFindWindow.setState({ active: tabs[1]! });
+    openInFindWindow(q("r"), "reused", { deps });
+    useFindWindow.setState({ active: tabs[0]! });
+    openInFindWindow(q("n"), "n", { deps });
+    expect(titles()).toEqual(["t0", "reused", "t3", "t4", "t5", "t6", "t7", "n"]);
+  });
+
+  it("drops the selected unpinned tab before a pinned one when it is the last unpinned", () => {
+    const tabs = Array.from({ length: 8 }, (_, i) => openInFindWindow(q(`t${i}`), `t${i}`, { deps, newTab: true }));
+    for (const t of tabs) if (t !== tabs[3]) pinFindTab(t, true);
+    useFindWindow.setState({ active: tabs[3]! });
+    openInFindWindow(q("n"), "n", { deps, newTab: true });
+    expect(titles()).toEqual(["t0", "t1", "t2", "t4", "t5", "t6", "t7", "n"]);
+  });
+
+  it("drops the oldest tab when none is pinned, or all of them are", async () => {
+    for (let i = 1; i <= 9; i++) openInFindWindow(q(`a${i}`), `a${i}`, { deps, newTab: true });
+    expect(titles()).toEqual([2, 3, 4, 5, 6, 7, 8, 9].map((i) => `a${i}`));
+
+    for (const t of useFindWindow.getState().tabs) pinFindTab(t.id, true);
+    openInFindWindow(q("b"), "b", { deps, newTab: true });
+    expect(titles()).toEqual([3, 4, 5, 6, 7, 8, 9].map((i) => `a${i}`).concat("b"));
+  });
+});
+
 describe("buildFindTree", () => {
   const files = [file("src/b.ts"), file("a.ts"), file("src/a.ts")];
 
@@ -71,6 +150,14 @@ describe("buildFindTree", () => {
     const roots = buildFindTree(files);
     expect(roots.map((n) => n.kind)).toEqual(["file", "file", "file"]);
     expect(roots.map((n) => n.key)).toEqual(["f:/p/a.ts", "f:/p/src/a.ts", "f:/p/src/b.ts"]);
+  });
+
+  it("keeps each window of a long line as its own node", () => {
+    const long = file("min.js");
+    long.matches.push({ ...long.matches[0]!, textOffset: 2000 });
+    const [f] = buildFindTree([long]);
+    const children = f?.kind === "file" ? f.children : [];
+    expect(new Set(children.map((n) => n.key)).size).toBe(2);
   });
 
   it("groups files by directory on request", () => {

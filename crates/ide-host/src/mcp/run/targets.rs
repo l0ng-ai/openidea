@@ -434,10 +434,23 @@ fn cwd_of(root: &Path, c: &RunConfig) -> String {
     cwd.trim_end_matches('/').to_owned()
 }
 
-/// Configs whose working directory most specifically contains `rel` (ties in their original order).
+/// The directory a config covers: a Cargo workspace member's own directory (its `cargo test -p`
+/// runs from the workspace root), else its working directory.
+fn scope_of(root: &Path, c: &RunConfig) -> String {
+    match c.extras.module.as_deref() {
+        Some(module) if c.kind == "cargo" => {
+            let module = module.replace('\\', "/");
+            let module = module.strip_prefix("./").unwrap_or(&module);
+            if module == "." { String::new() } else { module.trim_end_matches('/').to_owned() }
+        }
+        _ => cwd_of(root, c),
+    }
+}
+
+/// Configs whose scope ([`scope_of`]) most specifically contains `rel` (ties in their original order).
 fn all_closest<'a>(root: &Path, configs: &[&'a RunConfig], rel: &str) -> Vec<&'a RunConfig> {
     let score = |c: &RunConfig| -> Option<usize> {
-        let cwd = cwd_of(root, c);
+        let cwd = scope_of(root, c);
         if cwd.is_empty() { Some(0) } else { (rel == cwd || rel.starts_with(&format!("{cwd}/"))).then_some(cwd.len()) }
     };
     let scored: Vec<(&RunConfig, usize)> = configs.iter().filter_map(|c| score(c).map(|s| (*c, s))).collect();
@@ -480,7 +493,7 @@ fn test_kinds(rel: &str) -> &'static [&'static str] {
     if JS_FILE.is_match(rel) {
         &["npm", "deno", "bun"]
     } else if rel.ends_with(".py") {
-        &["pytest", "python"]
+        &["pytest", "unittest", "python"]
     } else if rel.ends_with(".go") {
         &["go"]
     } else if rel.ends_with(".rs") {
@@ -631,6 +644,11 @@ fn test_config_for(root: &Path, rel: &str, configs: &[RunConfig]) -> Option<RunC
         "npm" | "bun" if base.args.iter().any(|a| a == "--") => derived(&base, rel, with(&[file])),
         "npm" | "bun" => derived(&base, rel, with(&["--".into(), file])),
         "deno" | "pytest" | "python" => derived(&base, rel, with(&[file])),
+        // `python -m unittest <file>`; a `discover` selection gives way to the file.
+        "unittest" => {
+            let end = base.args.iter().position(|a| a == "discover").unwrap_or(base.args.len());
+            derived(&base, rel, [base.args[..end].to_vec(), vec![file]].concat())
+        }
         "go" => {
             let dir = dir_of(&file);
             let target = if dir.is_empty() { ".".to_owned() } else { format!("./{dir}") };
@@ -777,6 +795,11 @@ pub fn target_config(
         "pytest" | "python" => {
             Some(named(replace_last(file.args.clone(), |f| format!("{f}::{}", target.path.join("::")))))
         }
+        // unittest names tests by dotted module path: `tests.test_calc.TestCalc.test_add`.
+        "unittest" => Some(named(replace_last(file.args.clone(), |f| {
+            let module = f.strip_suffix(".py").unwrap_or(f).replace(['/', '\\'], ".");
+            format!("{module}.{}", target.path.join("."))
+        }))),
         "go" => {
             let pattern = format!("^{}$", target.path.iter().map(|p| escape_regexp(p)).collect::<Vec<_>>().join("$/^"));
             let benchmark = target.path.first().is_some_and(|p| p.starts_with("Benchmark"));
@@ -909,6 +932,30 @@ mod tests {
     }
 
     #[test]
+    fn narrows_unittest_configs_to_files_and_dotted_tests() {
+        let root = Path::new("/p");
+        let mut unittest =
+            blank("unittest".into(), "unittest", "unittest", "python3".into(), vec!["-m".into(), "unittest".into()]);
+        unittest.is_test = true;
+        let mut discover = unittest.clone();
+        discover.args.extend(["discover".into(), "-s".into(), "tests".into()]);
+        let src = "import unittest\n\nclass TestCalc(unittest.TestCase):\n    def test_add(self):\n        pass\n";
+        let rel = "tests/test_calc.py";
+        for configs in [vec![unittest], vec![discover]] {
+            let c = context_config(root, rel, &configs, src).unwrap();
+            assert_eq!(
+                (c.kind.as_str(), c.args.as_slice()),
+                ("unittest", ["-m", "unittest", rel].map(String::from).as_slice())
+            );
+            let ts = detect(src, rel);
+            let c = target_config(root, &ts[1], rel, &configs, src).unwrap();
+            assert_eq!(c.args, ["-m", "unittest", "tests.test_calc.TestCalc.test_add"]);
+            let c = target_config(root, &ts[0], rel, &configs, src).unwrap();
+            assert_eq!(c.args, ["-m", "unittest", "tests.test_calc.TestCalc"]);
+        }
+    }
+
+    #[test]
     fn narrows_cargo_test_configs() {
         let root = Path::new("/p");
         let mut test = blank("cargo:test".into(), "test", "cargo", "cargo".into(), vec!["test".into()]);
@@ -920,6 +967,33 @@ mod tests {
         assert_eq!(c.args, ["test", "--", "math::tests::adds", "--exact"]);
         let c = target_config(root, &ts[0], "src/math.rs", &configs, src).unwrap();
         assert_eq!(c.args, ["test", "--", "math::tests::"]);
+    }
+
+    #[test]
+    fn a_workspace_member_runs_its_own_tests() {
+        let root = Path::new("/p");
+        let member = |pkg: &str, dir: &str| {
+            let mut c = blank(
+                format!("cargo:test:{pkg}"),
+                "test",
+                "cargo",
+                "cargo".into(),
+                vec!["test".into(), "-p".into(), pkg.into()],
+            );
+            c.is_test = true;
+            c.extras.module = Some(dir.into());
+            c
+        };
+        let mut workspace = blank("cargo:test".into(), "test", "cargo", "cargo".into(), vec!["test".into()]);
+        workspace.is_test = true;
+        let configs = vec![member("ide-agent", "crates/ide-agent"), member("ide-mcp", "crates/ide-mcp"), workspace];
+        let src = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() {}\n}\n";
+        let rel = "crates/ide-mcp/src/stdio.rs";
+        let ts = detect(src, rel);
+        let c = target_config(root, &ts[1], rel, &configs, src).unwrap();
+        assert_eq!(c.args, ["test", "-p", "ide-mcp", "--", "stdio::tests::adds", "--exact"]);
+        let c = target_config(root, &ts[1], "src/lib.rs", &configs, src).unwrap();
+        assert!(!c.args.iter().any(|a| a == "-p"), "outside every member: the workspace's tests, {:?}", c.args);
     }
 
     #[test]

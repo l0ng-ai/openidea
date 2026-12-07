@@ -2,7 +2,11 @@
 //! shell reports its working directory (OSC 7) at every prompt, so links and
 //! new splits resolve against the directory the user `cd`-ed into, and marks
 //! where a command starts and ends (OSC 133 C / D), so the tab shows the
-//! running program's title only while one runs.
+//! running program's title only while one runs. The end mark carries the
+//! command's exit status (`OSC 133;D;<status>`), so a finished long-running
+//! command can be reported as finished or failed. The prompt's end (OSC 133 B)
+//! tells the terminal where the typed command starts, for running recognised
+//! commands with the IDE.
 //!
 //! zsh starts with `ZDOTDIR` pointing at generated startup files that source
 //! the user's own ones first; bash gets an `--init-file` that replays the
@@ -34,11 +38,32 @@ ZDOTDIR=$OPENIDEA_USER_ZDOTDIR
 [[ -f $ZDOTDIR/.zshrc ]] && . $ZDOTDIR/.zshrc
 OPENIDEA_USER_ZDOTDIR=$ZDOTDIR
 ZDOTDIR=$_openidea_dir
-_openidea_osc7() { printf '\e]133;D\a\e]7;file://%s%s\a' "${HOST}" "${PWD}" }
+# $PWD as a URL path in _openidea_url: every byte outside [/._~A-Za-z0-9-] percent-encoded, so
+# `#`, `?` and `%` in a folder's name stay part of the path.
+_openidea_url_path() {
+  emulate -L zsh
+  local LC_ALL=C i c
+  _openidea_url=
+  for (( i = 1; i <= ${#PWD}; ++i )); do
+    c=$PWD[i]
+    if [[ $c == [/._~A-Za-z0-9-] ]]; then _openidea_url+=$c
+    else printf -v c '%%%02X' "'$c"; _openidea_url+=$c; fi
+  done
+}
+_openidea_osc7() { local _openidea_status=$?; _openidea_url_path; printf '\e]133;D;%s\a\e]7;file://%s%s\a\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a\e]133;OpenIDEA;Env;PATH=%s\a' "$_openidea_status" "${HOST}" "${_openidea_url}" "${VIRTUAL_ENV-}" "${CONDA_PREFIX-}" "${PATH}" }
 _openidea_preexec() { printf '\e]133;C\a' }
 # First, so the command counts as finished before other hooks set the prompt's title.
 precmd_functions=(_openidea_osc7 ${precmd_functions:#_openidea_osc7})
 preexec_functions+=(_openidea_preexec)
+# The line editor starts once the prompt is drawn: the typed command begins here.
+_openidea_prompt_end() { printf '\e]133;B\a' }
+zle -N _openidea_prompt_end
+autoload -Uz add-zle-hook-widget 2>/dev/null && add-zle-hook-widget line-init _openidea_prompt_end
+# Run Highlighted Command empties the line with this key, in emacs and vi modes alike.
+_openidea_clear_line() { BUFFER= }
+zle -N _openidea_clear_line
+for _openidea_map in emacs viins vicmd; do bindkey -M $_openidea_map '\e[9999~' _openidea_clear_line; done
+unset _openidea_map
 # Startup files that ran before this one (e.g. /etc/zshrc's
 # HISTFILE=${ZDOTDIR:-$HOME}/.zsh_history) resolved HISTFILE against this
 # generated directory, since OpenIDEA starts zsh as a login shell (-l) and the
@@ -68,7 +93,33 @@ if [ "${OPENIDEA_LOGIN:-}" = 1 ]; then
 else
   [ -f ~/.bashrc ] && . ~/.bashrc
 fi
-__openidea_osc7() { printf '\e]133;D\a\e]7;file://%s%s\a' "${HOSTNAME}" "${PWD}"; }
+# Git Bash / MSYS2 (`pwd -W`): report the Windows directory, `/C:/dir` (no subshell for
+# drive paths). Their `PATH` is in MSYS form, which Windows programs can't use: not reported.
+if __openidea_root=$(builtin pwd -W 2>/dev/null) && [ -n "$__openidea_root" ]; then
+  __openidea_where() {
+    if [[ $PWD =~ ^/([a-zA-Z])(/.*)?$ ]]; then __openidea_dir="/${BASH_REMATCH[1]^^}:${BASH_REMATCH[2]:-/}"
+    else __openidea_dir="/$(builtin pwd -W)"; fi
+    __openidea_path=
+  }
+else
+  __openidea_where() { __openidea_dir=$PWD; __openidea_path=$PATH; }
+fi
+unset __openidea_root
+# __openidea_dir as a URL path in __openidea_url: every byte outside [/._~A-Za-z0-9-] percent-encoded,
+# so `#`, `?` and `%` in a folder's name stay part of the path. In the C locale a character is a
+# byte; bash 3.2 reads one above 127 as a negative number, hence the `& 255`.
+__openidea_url_path() {
+  local LC_ALL=C i c
+  __openidea_url=
+  for (( i = 0; i < ${#__openidea_dir}; i++ )); do
+    c=${__openidea_dir:i:1}
+    case $c in
+      [/._~A-Za-z0-9-]) __openidea_url+=$c ;;
+      *) printf -v c '%d' "'$c"; printf -v c '%%%02X' $((c & 255)); __openidea_url+=$c ;;
+    esac
+  done
+}
+__openidea_osc7() { local __openidea_status=$?; __openidea_where; __openidea_url_path; printf '\e]133;D;%s\a\e]7;file://%s%s\a\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a\e]133;OpenIDEA;Env;PATH=%s\a' "$__openidea_status" "${HOSTNAME}" "${__openidea_url}" "${VIRTUAL_ENV-}" "${CONDA_PREFIX-}" "${__openidea_path}"; }
 case ";${PROMPT_COMMAND:-};" in
   *";__openidea_osc7;"*) ;;
   *) PROMPT_COMMAND="__openidea_osc7${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;;
@@ -78,20 +129,64 @@ case "${PS0:-}" in
   *'133;C'*) ;;
   *) PS0="${PS0:-}\e]133;C\a" ;;
 esac
+# Last in PROMPT_COMMAND, after anything that rebuilds PS1 (starship…): the prompt's end.
+__openidea_prompt_end() {
+  case "$PS1" in
+    *'133;B'*) ;;
+    *) PS1="${PS1}\[\e]133;B\a\]" ;;
+  esac
+}
+# Drop trailing ";" and spaces first: "a; ;b" is a syntax error in PROMPT_COMMAND.
+__openidea_pc="${PROMPT_COMMAND:-}"
+while :; do
+  case "$__openidea_pc" in
+    *\;|*[[:space:]]) __openidea_pc="${__openidea_pc%?}" ;;
+    *) break ;;
+  esac
+done
+PROMPT_COMMAND="${__openidea_pc:+$__openidea_pc;}__openidea_prompt_end"
+unset __openidea_pc
+# Run Highlighted Command empties the line with this key, in emacs and vi modes alike.
+if [ -n "${BLE_VERSION-}" ]; then
+  # ble.sh decodes CSI sequences itself, so a readline bind of this one never fires
+  # (and vi_nmap has no kill-whole-line). Map it to F20 and bind that in ble.sh's keymaps.
+  ble-bind --csi '9999~' f20
+  ble-bind -m emacs -f f20 kill-line
+  ble-bind -m vi_imap -f f20 kill-line
+  ble-bind -m vi_nmap -f f20 vi_nmap/kill-current-line
+else
+  for __openidea_map in emacs vi-insert vi-command; do bind -m "$__openidea_map" '"\e[9999~": kill-whole-line'; done
+  unset __openidea_map
+fi
 "#;
 
 const FISH_INIT: &str = concat!(
-    r#"function __openidea_osc7 --on-event fish_prompt; printf '\e]133;D\a\e]7;file://%s%s\a' (hostname) $PWD; end; "#,
-    r#"function __openidea_preexec --on-event fish_preexec; printf '\e]133;C\a'; end"#,
+    r#"function __openidea_osc7 --on-event fish_prompt; printf '\e]133;D;%s\a\e]7;file://%s%s\a\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a\e]133;OpenIDEA;Env;PATH=%s\a' "$status" "$hostname" (string escape --style=url -- $PWD) "$VIRTUAL_ENV" "$CONDA_PREFIX" (string join : $PATH); end; "#,
+    r#"function __openidea_preexec --on-event fish_preexec; printf '\e]133;C\a'; end; "#,
+    r#"if functions -q fish_prompt; functions -c fish_prompt __openidea_fish_prompt; "#,
+    r#"function fish_prompt; __openidea_fish_prompt; printf '\e]133;B\a'; end; end; "#,
+    r#"bind \e\[9999\~ 'commandline ""' 2>/dev/null; bind -M insert \e\[9999\~ 'commandline ""' 2>/dev/null"#,
 );
 
-const POWERSHELL_INIT: &str = r#"$openideaClearHost = (Get-Command Clear-Host).ScriptBlock; $openideaClearHandler = { & $openideaClearHost @args; [Console]::Write([char]27 + ']133;OpenIDEA;ClearScrollback' + [char]7) }.GetNewClosure(); Set-Item Function:global:Clear-Host -Value $openideaClearHandler"#;
+/// Wraps `Clear-Host` (and `cls`) to also clear the scrollback. Read through the function
+/// drive and redefined as a plain function: `Get-Command` and `.GetNewClosure()` made
+/// every Windows PowerShell 5.1 terminal reach its prompt ~90 ms later.
+const POWERSHELL_INIT: &str = r#"$global:__openideaClearHost = ${function:Clear-Host}; function global:Clear-Host { & $global:__openideaClearHost @args; [Console]::Write([char]27 + ']133;OpenIDEA;ClearScrollback' + [char]7) }"#;
 
-/// Directory holding the generated startup files (written on demand).
-fn scripts_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("openidea-shell-integration-{}", env!("CARGO_PKG_VERSION")))
+const POWERSHELL_ARGS: [&str; 5] = ["-ExecutionPolicy", "Bypass", "-NoExit", "-Command", POWERSHELL_INIT];
+
+/// Directory holding the generated startup files (written on demand). Keyed by the scripts'
+/// content as well as the version, so builds with different scripts (a dev build next to a
+/// release, two checkouts on one machine) never rewrite each other's files under a starting shell.
+fn scripts_dir() -> std::io::Result<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    (ZSHENV, ZPROFILE, ZSHRC, ZLOGIN, BASHRC).hash(&mut hasher);
+    ide_core::private_temp::dir(&format!("shell-integration-{}-{:016x}", env!("CARGO_PKG_VERSION"), hasher.finish()))
 }
 
+/// Writes through a temporary file and a rename, so a shell (or another process doing the
+/// same) never reads a half-written script.
 fn write_if_changed(path: &Path, content: &str) -> std::io::Result<()> {
     if std::fs::read_to_string(path).is_ok_and(|c| c == content) {
         return Ok(());
@@ -99,7 +194,14 @@ fn write_if_changed(path: &Path, content: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(path, content)
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()));
+    std::fs::write(&tmp, content)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 /// Adjusts how `shell` is started so it reports its cwd. `args` are the
@@ -110,16 +212,21 @@ pub(crate) fn apply(shell_name: &str, args: &mut Vec<String>, env: &mut BTreeMap
         if !args.is_empty() {
             return false;
         }
-        args.extend(["-NoExit".into(), "-Command".into(), POWERSHELL_INIT.into()]);
+        // Process-scope Bypass, so npm.ps1 and other script shims run under the default
+        // Restricted policy; a Group Policy setting still takes precedence.
+        args.extend(POWERSHELL_ARGS.map(Into::into));
         return true;
     }
-    if !cfg!(unix) {
+    // Windows: Git Bash and MSYS2's bash read the same script. Its process tree can't tell
+    // whether a command runs (MSYS breaks the Windows parent chain): its marks do.
+    let windows_bash = cfg!(windows) && shell_name.eq_ignore_ascii_case("bash");
+    if !cfg!(unix) && !windows_bash {
         return false;
     }
-    let dir = scripts_dir();
+    let shell_name = if windows_bash { "bash" } else { shell_name };
     let result = match shell_name {
         "zsh" => (|| -> std::io::Result<()> {
-            let zdir = dir.join("zsh");
+            let zdir = scripts_dir()?.join("zsh");
             write_if_changed(&zdir.join(".zshenv"), ZSHENV)?;
             write_if_changed(&zdir.join(".zprofile"), ZPROFILE)?;
             write_if_changed(&zdir.join(".zshrc"), ZSHRC)?;
@@ -137,12 +244,18 @@ pub(crate) fn apply(shell_name: &str, args: &mut Vec<String>, env: &mut BTreeMap
                 return false;
             }
             (|| -> std::io::Result<()> {
-                let rc = dir.join("bash").join("openidea.bashrc");
+                let rc = scripts_dir()?.join("bash").join("openidea.bashrc");
                 write_if_changed(&rc, BASHRC)?;
                 if args.iter().any(|a| a == "-l" || a == "--login") {
                     env.insert("OPENIDEA_LOGIN".into(), "1".into());
                 }
-                *args = vec!["--init-file".into(), rc.to_string_lossy().into_owned(), "-i".into()];
+                // MSYS bash reads `C:/dir/file`; backslashes would be escapes to it.
+                let rc = if cfg!(windows) {
+                    rc.to_string_lossy().replace('\\', "/")
+                } else {
+                    rc.to_string_lossy().into_owned()
+                };
+                *args = vec!["--init-file".into(), rc, "-i".into()];
                 Ok(())
             })()
         }
@@ -167,13 +280,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn command_end_reports_the_exit_status() {
+        // The D mark carries the shell's exit status (`OSC 133;D;<status>`), so
+        // a finished long-running command can be told from a failed one.
+        // zsh and bash read `$?`, fish `$status`, each at hook entry before any
+        // other command runs.
+        assert!(ZSHRC.contains(r"\e]133;D;%s\a") && ZSHRC.contains("_openidea_osc7() { local _openidea_status=$?;"));
+        assert!(
+            BASHRC.contains(r"\e]133;D;%s\a") && BASHRC.contains("__openidea_osc7() { local __openidea_status=$?;")
+        );
+        assert!(FISH_INIT.contains(r"\e]133;D;%s\a") && FISH_INIT.contains("\"$status\""));
+    }
+
+    #[test]
+    fn prompt_end_is_marked() {
+        // OSC 133 B after the prompt: where the typed command starts (run in real shells in lib.rs).
+        assert!(ZSHRC.contains(r"printf '\e]133;B\a'") && ZSHRC.contains("add-zle-hook-widget line-init"));
+        assert!(BASHRC.contains(r#"PS1="${PS1}\[\e]133;B\a\]""#));
+        assert!(FISH_INIT.contains(r"__openidea_fish_prompt; printf '\e]133;B\a'"));
+        // The Python environment and the line-clearing key, in every shell.
+        for script in [ZSHRC, BASHRC, FISH_INIT] {
+            assert!(script.contains(r"\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a"));
+            assert!(script.contains("9999"));
+        }
+    }
+
+    #[test]
+    fn fish_percent_encodes_the_directory() {
+        // zsh and bash run with `cd` into such folders in lib.rs; fish encodes with its own escape.
+        assert!(FISH_INIT.contains(r"\e]7;file://%s%s\a") && FISH_INIT.contains("(string escape --style=url -- $PWD)"));
+    }
+
+    #[test]
     fn powershell_clear_integration_only_changes_plain_windows_starts() {
         for shell in ["pwsh", "powershell", "PwSh"] {
             let mut args = Vec::new();
             let mut env = BTreeMap::new();
             assert_eq!(apply(shell, &mut args, &mut env), cfg!(windows));
             if cfg!(windows) {
-                assert_eq!(args, ["-NoExit", "-Command", POWERSHELL_INIT]);
+                assert_eq!(args, ["-ExecutionPolicy", "Bypass", "-NoExit", "-Command", POWERSHELL_INIT]);
             } else {
                 assert!(args.is_empty());
             }
@@ -185,15 +330,17 @@ mod tests {
 
     #[test]
     fn bash_gets_init_file_and_login_flag() {
-        if cfg!(windows) {
-            return; // Unix paths and shells
+        // Windows too: Git Bash and MSYS2 (`Bash.exe` names it as well).
+        for shell in ["bash", if cfg!(windows) { "Bash" } else { "bash" }] {
+            let mut args = vec!["-l".to_owned()];
+            let mut env = BTreeMap::new();
+            assert!(apply(shell, &mut args, &mut env));
+            assert_eq!(args[0], "--init-file");
+            assert!(Path::new(&args[1]).is_file());
+            // MSYS bash would read backslashes as escapes.
+            assert!(!args[1].contains('\\'), "{}", args[1]);
+            assert_eq!(env.get("OPENIDEA_LOGIN").map(String::as_str), Some("1"));
         }
-        let mut args = vec!["-l".to_owned()];
-        let mut env = BTreeMap::new();
-        assert!(apply("bash", &mut args, &mut env));
-        assert_eq!(args[0], "--init-file");
-        assert!(Path::new(&args[1]).is_file());
-        assert_eq!(env.get("OPENIDEA_LOGIN").map(String::as_str), Some("1"));
     }
 
     #[test]

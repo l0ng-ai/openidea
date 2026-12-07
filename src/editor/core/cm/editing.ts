@@ -6,8 +6,10 @@ import {
   StateEffect,
   StateField,
   countColumn,
+  type ChangeSet,
   type ChangeSpec,
   type EditorState,
+  type Line,
   type SelectionRange,
   type Transaction,
   type TransactionSpec,
@@ -20,18 +22,28 @@ import {
   getIndentUnit,
   indentString,
   getIndentation,
+  ensureSyntaxTree,
+  language as languageFacet,
 } from "@codemirror/language";
 import {
   copyLineDown,
+  cursorGroupLeft,
+  cursorGroupRight,
+  deleteGroupForward,
   deleteLine as deleteDocLine,
   insertNewlineAndIndent,
   moveLineDown,
   moveLineUp,
+  selectGroupLeft,
+  selectGroupRight,
 } from "@codemirror/commands";
 import { SearchCursor } from "@codemirror/search";
 import { humpLeft, humpRight, wordStartLeft } from "../model/camelHumps";
+import { cycleIdentifierCase, wordSpan, type IdentifierCase } from "../model/identifierCase";
+import { restartSticky } from "./stickySelection";
 
-type Node = ReturnType<ReturnType<typeof syntaxTree>["resolveInner"]>;
+type Tree = ReturnType<typeof syntaxTree>;
+type Node = ReturnType<Tree["resolveInner"]>;
 
 // --- CamelHumps -------------------------------------------------------------
 
@@ -88,6 +100,21 @@ export const deleteHumpForward = deleteHump(true);
 /** ⌥⌫ / Ctrl+Backspace without CamelHumps: the whitespace before the caret and the word (or punctuation run) before it. */
 export const deleteWordBackward = deleteHump(false, false);
 
+/** The word moves and deletes the editor keys run in each mode (`caretExtension`): `[without CamelHumps, with CamelHumps]`. */
+const WORD_COMMANDS = {
+  left: [cursorGroupLeft, cursorHumpLeft],
+  right: [cursorGroupRight, cursorHumpRight],
+  selectLeft: [selectGroupLeft, selectHumpLeft],
+  selectRight: [selectGroupRight, selectHumpRight],
+  deleteToStart: [deleteWordBackward, deleteHumpBackward],
+  deleteToEnd: [deleteGroupForward, deleteHumpForward],
+} satisfies Record<string, [Command, Command]>;
+
+/** IDEA's "… in Different "CamelHumps" Mode": the word command of the mode "Use CamelHumps words" is not set to. */
+export function inDifferentHumpsMode(op: keyof typeof WORD_COMMANDS, camelHumps: boolean): Command {
+  return WORD_COMMANDS[op][camelHumps ? 0 : 1];
+}
+
 // --- lines / selections -------------------------------------------------------
 
 /**
@@ -134,22 +161,8 @@ export const duplicateLineOrSelection: Command = (view) => {
   if (state.readOnly) return false;
   if (state.selection.ranges.every((r) => r.empty)) {
     const spans = foldedLineSpans(state);
-    if (!spans) return copyLineDown(view);
     // On a folded region's line the whole folded block is duplicated.
-    const changes = state.changes(
-      spans.map((s) => ({ from: s.to, insert: state.lineBreak + state.sliceDoc(s.from, s.to) })),
-    );
-    const ranges = state.selection.ranges.map((r) => {
-      const s = spans.find((sp) => sp.from <= r.head && r.head <= sp.to)!;
-      return EditorSelection.cursor(changes.mapPos(r.head, -1) + s.to - s.from + state.lineBreak.length);
-    });
-    view.dispatch({
-      changes,
-      selection: EditorSelection.create(ranges, state.selection.mainIndex),
-      scrollIntoView: true,
-      userEvent: "input.duplicate",
-    });
-    return true;
+    return spans ? duplicateSpans(view, spans) : copyLineDown(view);
   }
   const tr = state.changeByRange((r) => {
     if (r.empty) {
@@ -169,8 +182,43 @@ export const duplicateLineOrSelection: Command = (view) => {
   return true;
 };
 
+/** IDEA's Duplicate Entire Lines: every line a caret or selection touches is copied below, and the copy keeps the selection. */
+export const duplicateEntireLines: Command = (view) => {
+  if (view.state.readOnly) return false;
+  const spans = foldedLineSpans(view.state);
+  return spans ? duplicateSpans(view, spans) : copyLineDown(view);
+};
+
+/** Copies each span below itself and moves every selection range onto its copy. */
+function duplicateSpans(view: EditorView, spans: Array<{ from: number; to: number }>): boolean {
+  const { state } = view;
+  const changes = state.changes(
+    spans.map((s) => ({ from: s.to, insert: state.lineBreak + state.sliceDoc(s.from, s.to) })),
+  );
+  const ranges = state.selection.ranges.map((r) => {
+    const s = spans.find((sp) => sp.from <= r.from && r.from <= sp.to)!;
+    const onCopy = (pos: number) => changes.mapPos(s.to, -1) + pos - s.from + 1;
+    return EditorSelection.range(onCopy(r.anchor), onCopy(r.head));
+  });
+  view.dispatch({
+    changes,
+    selection: EditorSelection.create(ranges, state.selection.mainIndex),
+    scrollIntoView: true,
+    userEvent: "input.duplicate",
+  });
+  return true;
+}
+
 /** ⌘⌫: Delete Line — on a folded region's line, every line of the folded block. */
 export const deleteLine: Command = (view) => {
+  if (!deleteLines(view)) return false;
+  // Recorded as the selection after the edit, Redo puts the caret back here rather than
+  // where the pre-deletion caret maps to (the end of the line above).
+  view.dispatch({ selection: view.state.selection });
+  return true;
+};
+
+function deleteLines(view: EditorView): boolean {
   const { state } = view;
   if (state.readOnly) return false;
   const spans = foldedLineSpans(state);
@@ -192,7 +240,7 @@ export const deleteLine: Command = (view) => {
     userEvent: "delete.line",
   });
   return true;
-};
+}
 
 // --- occurrences --------------------------------------------------------------
 
@@ -357,13 +405,16 @@ function statementAround(state: EditorState, pos: number): Node | null {
   return null;
 }
 
-/** The statement ending on a line (at its last token). */
+/** The statement ending on a line (at its last token); where a function / class body ends, the whole declaration. */
 function statementEndingOn(state: EditorState, lineNo: number): Node | null {
   const line = state.doc.line(lineNo);
   const end = line.from + line.text.trimEnd().length;
   if (end === line.from) return null;
   for (let n: Node | null = syntaxTree(state).resolveInner(end, -1); n && n.parent; n = n.parent) {
-    if (isContainer(n.parent)) return state.doc.lineAt(n.to).number === lineNo ? n : null;
+    if (!isContainer(n.parent)) continue;
+    const owner = n.parent.parent;
+    if (n.to === n.parent.to && owner && isGuard(owner)) continue;
+    return state.doc.lineAt(n.to).number === lineNo ? n : null;
   }
   return null;
 }
@@ -399,14 +450,110 @@ function crossesGuard(state: EditorState, cur: Node, s: number, e: number): bool
 /** Comment lines directly above line `a` (a declaration's doc comment moves with it). */
 function leadingCommentStart(state: EditorState, a: number): number {
   while (a > 1) {
-    const n = statementStartingAt(state, a - 1);
-    if (!n || !/Comment/.test(n.type.name)) break;
+    let n = statementStartingAt(state, a - 1);
+    if (!n || !/Comment/.test(n.type.name)) {
+      // A doc comment spanning several lines, found from its last line, also behind `*/ // note`.
+      n = statementEndingOn(state, a - 1);
+      while (
+        n?.prevSibling &&
+        /Comment/.test(n.type.name) &&
+        /Comment/.test(n.prevSibling.type.name) &&
+        state.doc.lineAt(n.prevSibling.to).number === a - 1
+      )
+        n = n.prevSibling;
+      if (
+        !n ||
+        !/Comment/.test(n.type.name) ||
+        !isDocComment(state, n) ||
+        firstToken(state, state.doc.lineAt(n.from).number) !== n.from
+      )
+        break;
+    }
     a = state.doc.lineAt(n.from).number;
   }
   return a;
 }
 
+// A `/**` doc comment, except Rust's `/***`, which is a plain comment there.
+function isDocComment(state: EditorState, n: Node): boolean {
+  const head = state.sliceDoc(n.from, n.from + 4);
+  return /^\/\*\*(?!\/)/.test(head) && !(head === "/***" && state.facet(languageFacet)?.name === "rust");
+}
+
 export type StatementMove = { spec: TransactionSpec } | "noop" | "line";
+
+/** A `case` / `default` label whose branch body follows as its siblings (Go, JavaScript, Java). */
+const CASE_LABEL = /^(Case|CaseLabel|DefaultLabel|SwitchLabel)$/;
+
+/**
+ * Move Statement on a `case` label of a switch whose branches are flat
+ * (label, then the body as siblings): the branch, from its first stacked
+ * label to its last non-blank line, swaps with the neighbouring branch, as
+ * IDEA's case block mover does. `noop` at the first / last branch.
+ */
+function planCaseMove(state: EditorState, label: Node, up: boolean): StatementMove {
+  const doc = state.doc;
+  const block = label.parent!;
+  const close = doc.lineAt(block.to).number;
+  const isLabel = (l: number) => {
+    const n = statementStartingAt(state, l);
+    return !!n && CASE_LABEL.test(n.type.name) && n.parent?.from === block.from && n.parent.to === block.to;
+  };
+  const start = (l: number) => {
+    while (l > 1 && isLabel(l - 1)) l--;
+    return l;
+  };
+  // The line where the branch starting at `l` ends: its last non-blank line before the next branch or the closing brace.
+  const end = (l: number) => {
+    let k = l + 1;
+    while (k < close && isLabel(k)) k++;
+    while (k < close && !isLabel(k)) k++;
+    k--;
+    while (k > l && firstToken(state, k) === null) k--;
+    return k;
+  };
+  const a = start(doc.lineAt(label.from).number);
+  const b = end(a);
+  let s: number;
+  let e: number;
+  if (up) {
+    let p = a - 1;
+    while (p > 0 && doc.line(p).from > block.from && !isLabel(p)) p--;
+    if (p < 1 || doc.line(p).from <= block.from || !isLabel(p)) return "noop";
+    s = start(p);
+    e = end(s);
+  } else {
+    let n = b + 1;
+    while (n < close && !isLabel(n)) n++;
+    if (n >= close) return "noop";
+    s = n;
+    e = end(n);
+  }
+  const [first, second] = up
+    ? [
+        { s, e },
+        { s: a, e: b },
+      ]
+    : [
+        { s: a, e: b },
+        { s, e },
+      ];
+  const from = doc.line(first.s).from;
+  const to = doc.line(second.e).to;
+  const textFirst = state.sliceDoc(from, doc.line(first.e).to);
+  const textSecond = state.sliceDoc(doc.line(second.s).from, to);
+  const between = state.sliceDoc(doc.line(first.e).to, doc.line(second.s).from);
+  const head = state.selection.main.head;
+  const movedFrom = up ? from : from + textSecond.length + between.length;
+  return {
+    spec: {
+      changes: { from, to, insert: textSecond + between + textFirst },
+      selection: EditorSelection.cursor(movedFrom + (head - doc.line(a).from)),
+      scrollIntoView: true,
+      userEvent: "move.line",
+    },
+  };
+}
 
 /**
  * Move Statement as in IDEA: the statement around the caret (whole lines)
@@ -420,6 +567,7 @@ export function planStatementMove(state: EditorState, up: boolean): StatementMov
   const head = state.selection.main.head;
   const cur = statementAround(state, head);
   if (!cur) return "line";
+  if (CASE_LABEL.test(cur.type.name) && cur.parent) return planCaseMove(state, cur, up);
   const doc = state.doc;
   if (/^[{}]$/.test(cur.type.name)) {
     for (let g: Node | null = cur.parent; g; g = g.parent)
@@ -447,7 +595,14 @@ export function planStatementMove(state: EditorState, up: boolean): StatementMov
   } else {
     s = b + 1;
     if (s > doc.lines) return "noop";
-    const next = statementStartingAt(state, s);
+    let next = statementStartingAt(state, s);
+    // A doc comment goes with the declaration below it; other comments are a step of their own, as in IDEA.
+    if (next && /Comment/.test(next.type.name) && isDocComment(state, next)) {
+      let decl = next.nextSibling;
+      while (decl && /Comment/.test(decl.type.name)) decl = decl.nextSibling;
+      // Only when moving back up would take the comment along too (no blank line in between).
+      if (decl && holdsGuard(decl) && leadingCommentStart(state, doc.lineAt(decl.from).number) <= s) next = decl;
+    }
     if (next && next.to > cur.to && holdsGuard(next)) e = doc.lineAt(next.to).number;
     else {
       e = s + 1;
@@ -459,12 +614,33 @@ export function planStatementMove(state: EditorState, up: boolean): StatementMov
   const moved: LineSpan = { from: doc.line(a).from, to: doc.line(b).to };
   const other: LineSpan = { from: doc.line(s).from, to: doc.line(e).to };
   const [first, second] = up ? [other, moved] : [moved, other];
+  // A top-level JSON value (one per line in JSON Lines) moves whole or keeps everything inside it.
+  let inJsonValue = false;
+  const within = (v: Node, span: LineSpan) => v.from >= span.from && v.to <= span.to;
+  for (const v of jsonValues(state) ?? []) {
+    if (v.from < first.from && v.to > second.to) inJsonValue = true;
+    else if (v.from < second.to && v.to > first.from && !within(v, moved) && !within(v, other)) return "noop";
+  }
   const insert = state.sliceDoc(second.from, second.to) + state.lineBreak + state.sliceDoc(first.from, first.to);
-  const changes = state.changes({ from: first.from, to: second.to, insert });
-  const movedFrom = up ? first.from : first.from + (second.to - second.from) + state.lineBreak.length;
+  let changes = state.changes({ from: first.from, to: second.to, insert });
+  let movedFrom = up ? first.from : first.from + (second.to - second.from) + state.lineBreak.length;
+  let movedTo = movedFrom + (moved.to - moved.from);
+  let caret = movedFrom + (head - moved.from);
+  if (inJsonValue) {
+    // Commas first: re-indenting asks the parser which object the moved member is in now. The lines
+    // whose next member changed are the one above the blocks and the last of each.
+    const above = doc.lineAt(first.from).number - 1;
+    const lines = (span: LineSpan) => doc.lineAt(span.to).number - doc.lineAt(span.from).number + 1;
+    const commas = jsonCommas(state.update({ changes }).state, [
+      above,
+      above + lines(second),
+      above + lines(second) + lines(first),
+    ]);
+    changes = changes.compose(commas);
+    [movedFrom, movedTo, caret] = [commas.mapPos(movedFrom, 1), commas.mapPos(movedTo, -1), commas.mapPos(caret, 1)];
+  }
   const after = state.update({ changes }).state;
-  const reindent = shiftToIndentation(after, movedFrom, movedFrom + (moved.to - moved.from));
-  const caret = movedFrom + (head - moved.from);
+  const reindent = shiftToIndentation(after, movedFrom, movedTo);
   return {
     spec: {
       changes: reindent ? changes.compose(reindent) : changes,
@@ -473,6 +649,40 @@ export function planStatementMove(state: EditorState, up: boolean): StatementMov
       userEvent: "move.line",
     },
   };
+}
+
+/** The top-level values of a JSON document; `null` in other languages. */
+function jsonValues(state: EditorState): Node[] | null {
+  const top = syntaxTree(state).topNode;
+  if (top.name !== "JsonText") return null;
+  const values: Node[] = [];
+  for (let c = top.firstChild; c; c = c.nextSibling) if (!c.type.isError) values.push(c);
+  return values;
+}
+
+/**
+ * Commas after every JSON member and element but the last, on `lines` (1-based) of `state`:
+ * a moved line takes its place's comma rather than its own, as IDEA's JSON line mover does.
+ */
+function jsonCommas(state: EditorState, lines: number[]): ChangeSet {
+  const token = lineCommentToken(state, 0);
+  const code = (n: number) => {
+    const text = state.doc.line(n).text;
+    return text.slice(0, codeEnd(text, token)).trimEnd();
+  };
+  const changes: ChangeSpec[] = [];
+  for (const n of new Set(lines)) {
+    if (n < 1 || n > state.doc.lines) continue;
+    const text = code(n);
+    let next = "";
+    for (let m = n + 1; m <= state.doc.lines && !next; m++) next = code(m).trimStart();
+    if (!text || next.startsWith(",")) continue;
+    const end = state.doc.line(n).from + text.length;
+    const last = !next || /^[}\]]/.test(next);
+    if (last && text.endsWith(",")) changes.push({ from: end - 1, to: end });
+    else if (!last && !/[,{[:]$/.test(text)) changes.push({ from: end, insert: "," });
+  }
+  return state.changes(changes);
 }
 
 /** Shifts the lines of `[from, to]` so the first one gets the indentation the language computes for it. */
@@ -505,11 +715,20 @@ function moveStatement(up: boolean): Command {
       if (plan === "noop") return true;
       if (plan !== "line") {
         view.dispatch(plan.spec);
+        recordSelectionAfter(view);
         return true;
       }
     }
     return up ? moveLineUp(view) : moveLineDown(view);
   };
+}
+
+/**
+ * Records the caret an edit command set as the selection after its edit, which Redo restores;
+ * without it Redo maps the caret from before the edit through it (elsewhere after a move).
+ */
+export function recordSelectionAfter(view: EditorView): void {
+  view.dispatch({ selection: view.state.selection });
 }
 
 export const moveStatementUp = moveStatement(true);
@@ -546,10 +765,12 @@ export const KEYWORD_BLOCK_LANGS = new Set([
   "julia",
   "erlang",
   "fsharp",
+  "fsharp.signature",
   "ocaml",
   "ocaml.interface",
   "yaml",
   "markdown",
+  "mdx",
   "plaintext",
   "makefile",
   "cmake",
@@ -566,7 +787,101 @@ export const KEYWORD_BLOCK_LANGS = new Set([
 const KEYWORD_HEAD =
   /\b(do(\s*\|[^|]*\|)?|then|where|of)$|^\s*(def|defp|defmodule|class|module|function|local function|if|unless|elsif|elseif|else|while|until|for|case|begin)\b/;
 const BLOCK_HEAD =
-  /^\s*(if|else|for|while|do|switch|try|catch|finally|fn|fun|func|function|class|struct|enum|impl|trait|interface|object|match|when|loop|unsafe|mod|namespace)\b/;
+  /^\s*(if|else|elseif|for|foreach|while|do|switch|try|catch|finally|fn|fun|func|function|class|struct|enum|impl|trait|interface|object|match|when|loop|unsafe|mod|namespace)\b/;
+/** Languages whose `struct` / `class` / `union` / `enum` definitions end with `};`. */
+const C_TYPE_LANGS = new Set(["c", "cpp", "objective-c", "objective-cpp"]);
+/** `struct S`, `class A : public B`, `enum class E : int`, `template <typename T> class A`. */
+const C_TYPE_HEAD =
+  /^\s*(template\s*<[^>]*>\s*)?(typedef\s+)?(struct|class|union|enum(\s+(class|struct))?)(\s+[\w:]+)?(\s+final)?(\s*:\s*[^{};()]+)?\s*$/;
+/** A function header that names the function but has no parameter list yet. */
+const FUNCTION_NAME_ONLY = new RegExp(
+  String.raw`^\s*((pub(\([^)]*\))?|async|const|unsafe|extern|export|default|static|private|public|protected|internal|open|override|suspend|inline|operator|infix|tailrec)\s+)*(func|fn|fun|function)\s+[\w$]+(<[^>]*>)?$`,
+);
+
+/** Languages whose `if` / `for` / `while`… take their condition in parentheses. */
+const PAREN_CONDITION_LANGS = new Set([
+  "java",
+  "c",
+  "cpp",
+  "csharp",
+  "javascript",
+  "javascriptreact",
+  "typescript",
+  "typescriptreact",
+  "php",
+  "dart",
+  "kotlin",
+  "groovy",
+  "objective-c",
+  "objective-cpp",
+]);
+/** A condition keyword with nothing after it yet (`for`, `} else if`). */
+export const BARE_CONDITION = /^\s*(\}\s*)?(else\s+)?(if|elseif|for|foreach|while|switch|catch|synchronized)$/;
+const MODIFIERS =
+  "public|protected|private|internal|static|final|abstract|sealed|non-sealed|open|data|export|default|async|override|partial|readonly|unsafe|const|extern|inline|virtual|synchronized|native|strictfp|transient";
+const ANNOTATIONS = String.raw`(@[\w.]+(\([^)]*\))?\s+)*`;
+/** A type declaration behind modifiers or annotations (`public final class A`, `@Entity record R(...)`). */
+const DECLARATION_HEAD = new RegExp(
+  String.raw`^\s*${ANNOTATIONS}((${MODIFIERS})\s+)+(class|interface|enum|record|struct|trait|object|function|fun|fn|func|impl|@interface)\b`,
+);
+/** Words that start a statement, not a declaration's type. */
+const STATEMENT_WORDS = /^\s*(return|throw|new|else|yield|assert|case|goto|await|delete|typeof)\b/;
+/** A Java / C# method or constructor header: `[modifiers] [<T>] Type name(params) [throws X]`, or `modifiers Name(params)`. */
+const METHOD_HEAD = new RegExp(
+  String.raw`^\s*${ANNOTATIONS}(((${MODIFIERS})\s+)*(<[^>]*>\s+)?[\w$][\w$.<>\[\],?]*(\s*<[^>]*>)?(\[\])*\s+|((${MODIFIERS})\s+)+)[\w$]+\s*\([^;{}=]*\)(\s*throws\s+[\w$.,\s]+)?$`,
+);
+const METHOD_HEAD_LANGS = new Set(["java", "csharp", "groovy"]);
+
+/** Whether `code` (a line without its comment) opens a block that ⌘⇧↵ completes with `{ }`. */
+export function isBlockHead(code: string, language: string): boolean {
+  if (KEYWORD_BLOCK_LANGS.has(language) || /[{;,]$/.test(code)) return false;
+  if (BLOCK_HEAD.test(code) || DECLARATION_HEAD.test(code) || FUNCTION_NAME_ONLY.test(code)) return true;
+  if (C_TYPE_LANGS.has(language) && C_TYPE_HEAD.test(code)) return true;
+  return (
+    METHOD_HEAD_LANGS.has(language) &&
+    !STATEMENT_WORDS.test(code) &&
+    !/\b(abstract|native)\b/.test(code) &&
+    METHOD_HEAD.test(code)
+  );
+}
+
+/** The quote of a string or char literal `code` leaves open, if any (Rust's `'a` is a lifetime). */
+export function unclosedQuote(code: string, language: string): string | null {
+  const quotes = language === "rust" ? '"' : "\"'`";
+  let open: string | null = null;
+  for (let i = 0; i < code.length; i++) {
+    const c = code[i]!;
+    if (open) {
+      if (c === "\\") i++;
+      else if (c === open) open = null;
+    } else if (quotes.includes(c)) open = c;
+  }
+  return open;
+}
+
+/** A Python compound statement's header, which ends with `:`. */
+const PYTHON_HEAD =
+  /^\s*((async\s+)?(def|for|with)\b|(class|if|elif|while|except)\b|(else|try|finally)\s*$|(match|case)\s+(?![=:.([])\S)/;
+/** Languages with `=>` arrow functions. */
+const ARROW_LANGS = new Set(["javascript", "javascriptreact", "typescript", "typescriptreact", "dart", "csharp"]);
+const CLOSER: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
+
+/** The closers for brackets `code` opens and leaves open, innermost first (string literals skipped). */
+function missingClosers(code: string): string {
+  const open: string[] = [];
+  let quote: string | null = null;
+  for (let i = 0; i < code.length; i++) {
+    const c = code[i]!;
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = null;
+    } else if (c === '"' || c === "'" || c === "`") quote = c;
+    else if (CLOSER[c]) open.push(CLOSER[c]!);
+    else if (c === open[open.length - 1]) open.pop();
+    else if (")]}".includes(c)) return "";
+  }
+  return quote ? "" : open.reverse().join("");
+}
 
 /** Offset in `text` where a trailing line comment starts (outside string literals), else `text.length`. */
 export function codeEnd(text: string, lineComment: string | undefined): number {
@@ -604,11 +919,24 @@ export function completeStatementSpec(state: EditorState, language: string): Tra
   const baseIndent = /^\s*/.exec(line.text)![0];
   const br = state.lineBreak;
   const braces = !KEYWORD_BLOCK_LANGS.has(language);
-  if (braces && !comment && BLOCK_HEAD.test(text) && !/[{;,]$/.test(text)) {
-    const insert = ` {${br}${baseIndent}${unit}${br}${baseIndent}}`;
+  if (braces && !comment && PAREN_CONDITION_LANGS.has(language) && BARE_CONDITION.test(text)) {
+    // `for` → `for (|) {` + `}`: the condition comes first.
     const from = line.from + text.length;
+    const insert = ` () {${br}${baseIndent}}`;
     return {
-      // A trailing comment moves to the end of the header line.
+      changes: { from, to: line.to, insert },
+      selection: { anchor: from + 2 },
+      scrollIntoView: true,
+      userEvent: "input.complete",
+    };
+  }
+  if (braces && !comment && ARROW_LANGS.has(language) && /=>$/.test(text)) {
+    // `const f = (x) =>` → a block body; brackets still open and the `;` follow it (`});`).
+    const open = missingClosers(text);
+    const semi = SEMICOLON_LANGS.has(language) && (open || /^\s*(export\s+)?(const|let|var)\b/.test(text)) ? ";" : "";
+    const from = line.from + text.length;
+    const insert = ` {${br}${baseIndent}${unit}${br}${baseIndent}}${open}${semi}`;
+    return {
       changes: {
         from,
         to: line.from + full.length,
@@ -619,11 +947,51 @@ export function completeStatementSpec(state: EditorState, language: string): Tra
       userEvent: "input.complete",
     };
   }
+  // Brackets the line opened and left open (`foo(a`, `= { name: "Ada"`) close first.
+  let closers = comment || /[{,]$/.test(text) ? "" : missingClosers(text);
+  if (closers) {
+    // `{ name: "Ada"` → `{ name: "Ada" }`: the brace spaced like its opener, then the `;`.
+    if (closers.endsWith("}") && /\{\s/.test(text)) closers = closers.replace(/\}$/, " }");
+    if (closers.endsWith("}") && SEMICOLON_LANGS.has(language)) closers += ";";
+    const at = line.from + text.length;
+    const first = state.changes({ from: at, insert: closers });
+    const next = state.update({ changes: first, selection: { anchor: first.mapPos(line.to, 1) } }).state;
+    const rest = completeStatementSpec(next, language);
+    const second = next.changes(rest?.changes ?? []);
+    return {
+      changes: first.compose(second),
+      selection: rest?.selection ?? { anchor: first.mapPos(line.to, 1) },
+      scrollIntoView: true,
+      userEvent: "input.complete",
+    };
+  }
+  if (braces && !comment && isBlockHead(text, language)) {
+    // `func f` / `fn f` / `fun f` → `f()`: a function needs its parameter list.
+    const params = FUNCTION_NAME_ONLY.test(text) ? "()" : "";
+    // A C / C++ type definition ends with `};`.
+    const close = C_TYPE_LANGS.has(language) && C_TYPE_HEAD.test(text) ? "};" : "}";
+    const insert = `${params} {${br}${baseIndent}${unit}${br}${baseIndent}${close}`;
+    const from = line.from + text.length;
+    return {
+      // A trailing comment moves to the end of the header line.
+      changes: {
+        from,
+        to: line.from + full.length,
+        insert: insert.slice(0, params.length + 2) + full.slice(text.length) + insert.slice(params.length + 2),
+      },
+      selection: {
+        anchor: from + params.length + 2 + full.length - text.length + br.length + baseIndent.length + unit.length,
+      },
+      scrollIntoView: true,
+      userEvent: "input.complete",
+    };
+  }
   let insert = "";
-  if (SEMICOLON_LANGS.has(language) && !comment && text.trim() && !/[;{},:]$/.test(text)) insert = ";";
+  if (SEMICOLON_LANGS.has(language) && !comment && text.trim() && !/[;{},:]$/.test(text))
+    insert = (unclosedQuote(text, language) ?? "") + ";";
   if (
-    (language === "python" || language === "gdscript") &&
-    BLOCK_HEAD.test(text.replace(/^\s*(def|elif|static\s+func)\b/, "if")) &&
+    ((language === "python" && PYTHON_HEAD.test(text)) ||
+      (language === "gdscript" && BLOCK_HEAD.test(text.replace(/^\s*(def|elif|static\s+func)\b/, "if")))) &&
     !text.endsWith(":")
   )
     insert = ":";
@@ -633,7 +1001,16 @@ export function completeStatementSpec(state: EditorState, language: string): Tra
     text.endsWith(":") ||
     (KEYWORD_BLOCK_LANGS.has(language) && KEYWORD_HEAD.test(text) && !/^\s*module\b.*\bwhere$/.test(text));
   const nextIndent = baseIndent + (opensBlock ? unit : "");
-  const indentHere = getIndentation(state, line.to);
+  // Indent the new line as the finished statement's next line: without the `;` the line is
+  // still an unfinished statement and gets a continuation indent.
+  let finished = state;
+  let lineEnd = line.to;
+  if (insert) {
+    finished = state.update({ changes: { from: line.from + text.length, insert } }).state;
+    lineEnd += insert.length;
+    ensureSyntaxTree(finished, lineEnd, 50);
+  }
+  const indentHere = getIndentation(finished, lineEnd);
   const newline = br + (indentHere !== null && !opensBlock ? indentString(state, indentHere) : nextIndent);
   const changes: ChangeSpec[] = [];
   if (insert) changes.push({ from: line.from + text.length, insert });
@@ -706,7 +1083,161 @@ export const startNewLine = newLineCommand(false);
 /** ⌘⌥↵: Start New Line Before Current. */
 export const startNewLineBefore = newLineCommand(true);
 
-/** ⌃⇧J: Join Lines — the next line (or the selected lines) joined with single spaces. */
+interface CommentPair {
+  open: string;
+  close: string;
+}
+
+/** The block comment tokens the language offers at `pos`, the more specific first. */
+function blockCommentTokens(state: EditorState, pos: number): CommentPair | undefined {
+  return state
+    .languageDataAt<{ block?: CommentPair }>("commentTokens", pos)
+    .find((tokens) => tokens?.block?.open && tokens.block.close)?.block;
+}
+
+interface EndComment {
+  from: number;
+  /** Before trailing whitespace. */
+  to: number;
+  token: string;
+}
+
+/** The line comment `line` ends with, after code or as the whole line. */
+function endLineComment(state: EditorState, tree: Tree, line: Line): EndComment | null {
+  const to = line.to - /[ \t]*$/.exec(line.text)![0].length;
+  if (to === line.from) return null;
+  for (let n: Node | null = tree.resolveInner(to, -1); n; n = n.parent) {
+    if (!/comment/i.test(n.type.name)) continue;
+    const token = lineCommentToken(state, n.from);
+    const text = state.sliceDoc(n.from, to);
+    const block = blockCommentTokens(state, n.from);
+    // A block comment opened by the line token (Lua's `--[[`) isn't one.
+    if (n.from < line.from || !token || !text.startsWith(token) || (block && text.startsWith(block.open))) return null;
+    return { from: n.from, to, token };
+  }
+  return null;
+}
+
+/** The end comments of lines `first`..`last` that would turn code joined after them into comment text. */
+function commentsBeforeCode(state: EditorState, tree: Tree, first: number, last: number): Map<number, EndComment> {
+  const found = new Map<number, EndComment>();
+  let code = false;
+  for (let n = last; n >= first; n--) {
+    const line = state.doc.line(n);
+    const comment = endLineComment(state, tree, line);
+    if (comment && code) found.set(n, comment);
+    const start = line.from + /^[ \t]*/.exec(line.text)![0].length;
+    if (start < line.to && comment?.from !== start) code = true;
+  }
+  return found;
+}
+
+/** A line comment as a block comment, as IDEA converts it; tokens in its text would end it early or nest one. */
+function asBlockComment(text: string, token: string, block: CommentPair): string {
+  let body = text.slice(token.length);
+  for (const t of [block.close, block.open]) if (t.length > 1) body = body.replaceAll(t, `${t[0]} ${t.slice(1)}`);
+  if (body.startsWith(" ") && !body.endsWith(" ")) body += " ";
+  return block.open + body + block.close;
+}
+
+/** Where a carried comment goes: into a block comment in place, or to the end of the joined line. */
+type Carry = "block" | "end";
+
+interface JoinedRange {
+  changes: ChangeSet;
+  caret: number;
+  /** Lines whose carried comment the parser must read back as a comment, with its place in the result. */
+  placed: Array<{ lines: number[]; from: number; to: number; exact: boolean }>;
+  /** The selection end, past comments moved to the end of the joined line. */
+  end: number;
+}
+
+function joinRange(
+  state: EditorState,
+  r: SelectionRange,
+  first: Line,
+  last: Line,
+  comments: Map<number, EndComment>,
+  carry: Map<number, Carry>,
+): JoinedRange {
+  const changes: ChangeSpec[] = [];
+  const blocks: Array<{ line: number; from: number; text: string }> = [];
+  const moved: Array<{ line: number; gap: string; text: string }> = [];
+  let caret = r.head;
+  for (let n = first.number; n < last.number; n++) {
+    const cur = state.doc.line(n);
+    const next = state.doc.line(n + 1);
+    const trail = /[ \t]*$/.exec(cur.text)![0].length;
+    const lead = /^[ \t]*/.exec(next.text)![0].length;
+    const nextText = next.text.slice(lead);
+    let curTrim = cur.text.slice(0, cur.length - trail);
+    const comment = comments.get(n);
+    if (comment && carry.get(n) === "block") {
+      const text = asBlockComment(
+        state.sliceDoc(comment.from, comment.to),
+        comment.token,
+        blockCommentTokens(state, comment.from)!,
+      );
+      changes.push({ from: comment.from, to: comment.to, insert: text });
+      blocks.push({ line: n, from: comment.from, text });
+    } else if (comment && carry.get(n) === "end") {
+      const indent = /^[ \t]*/.exec(cur.text)![0].length;
+      const codeTo = cur.from + indent + state.sliceDoc(cur.from + indent, comment.from).trimEnd().length;
+      changes.push({ from: codeTo, to: comment.to });
+      moved.push({
+        line: n,
+        gap: state.sliceDoc(codeTo, comment.from),
+        text: state.sliceDoc(comment.from, comment.to),
+      });
+      curTrim = state.sliceDoc(cur.from, codeTo);
+    }
+    // Drop the comment marker of a joined line comment (`// a` + `// b` → `// a b`).
+    const marker = carry.has(n + 1) ? null : /^(\/\/+|#+|--)\s?/.exec(nextText);
+    const skip =
+      marker && new RegExp(`(^|\\s)${marker[1]!.replace(/[-/#]/g, "\\$&")}`).test(curTrim) ? marker[0].length : 0;
+    const sep =
+      !curTrim.trim().length || !nextText.length || /[([{]$/.test(curTrim) || /^[)\]}.,;]/.test(nextText.slice(skip))
+        ? ""
+        : " ";
+    changes.push({ from: cur.to - trail, to: next.from + lead + skip, insert: sep });
+    if (n === first.number) caret = cur.to - trail;
+  }
+  const at = last.to - /[ \t]*$/.exec(last.text)![0].length;
+  const tail = moved.map((m) => (m.gap || " ") + m.text).join("");
+  if (tail) changes.push({ from: at, insert: tail });
+  const set = state.changes(changes);
+  const placed = blocks.map((b) => {
+    const from = set.mapPos(b.from, -1);
+    return { lines: [b.line], from, to: from + b.text.length, exact: true };
+  });
+  if (tail) {
+    const to = set.mapPos(at, 1);
+    const from = to - tail.length + (moved[0]!.gap || " ").length;
+    placed.push({ lines: moved.map((m) => m.line), from, to, exact: false });
+  }
+  return { changes: set, caret, placed, end: set.mapPos(r.to, tail && r.to >= at ? 1 : -1) };
+}
+
+/** The carried comments that the parser reads otherwise in the joined text, by line. */
+function misread(state: EditorState, joined: JoinedRange): number[] {
+  if (!joined.placed.length) return [];
+  const after = state.update({ changes: joined.changes }).state;
+  const to = Math.max(...joined.placed.map((p) => p.to));
+  const tree = ensureSyntaxTree(after, to, 100) ?? syntaxTree(after);
+  return joined.placed
+    .filter((p) => {
+      let n: Node | null = tree.resolveInner(p.from, 1);
+      while (n && !/comment/i.test(n.type.name)) n = n.parent;
+      return !n || (p.exact && (n.from !== p.from || n.to !== p.to));
+    })
+    .flatMap((p) => p.lines);
+}
+
+/**
+ * ⌃⇧J: Join Lines — the next line (or the selected lines) joined with single spaces. A line
+ * comment that code would follow becomes a block comment, as in IDEA, or moves to the end of
+ * the joined line where the language has no block comment the parser reads back as one there.
+ */
 export const joinLines: Command = (view) => {
   const { state } = view;
   if (state.readOnly) return false;
@@ -719,32 +1250,29 @@ export const joinLines: Command = (view) => {
     } else if (!r.empty && r.to === last.from) {
       last = state.doc.line(last.number - 1);
     }
-    const changes: ChangeSpec[] = [];
-    let caret = r.head;
-    for (let n = first.number; n < last.number; n++) {
-      const cur = state.doc.line(n);
-      const next = state.doc.line(n + 1);
-      const trail = /[ \t]*$/.exec(cur.text)![0].length;
-      const lead = /^[ \t]*/.exec(next.text)![0].length;
-      const nextText = next.text.slice(lead);
-      // Drop the comment marker of a joined line comment (`// a` + `// b` → `// a b`).
-      const comment = /^(\/\/+|#+|--)\s?/.exec(nextText);
-      const curTrim = cur.text.slice(0, cur.length - trail);
-      const skip =
-        comment && new RegExp(`(^|\\s)${comment[1]!.replace(/[-/#]/g, "\\$&")}`).test(curTrim) ? comment[0].length : 0;
-      const sep =
-        !curTrim.length || !nextText.length || /[([{]$/.test(curTrim) || /^[)\]}.,;]/.test(nextText.slice(skip))
-          ? ""
-          : " ";
-      changes.push({ from: cur.to - trail, to: next.from + lead + skip, insert: sep });
-      if (n === first.number) caret = cur.to - trail;
+    const tree = ensureSyntaxTree(state, last.to, 100) ?? syntaxTree(state);
+    const comments = commentsBeforeCode(state, tree, first.number, last.number);
+    const carry = new Map<number, Carry>();
+    for (const [n, c] of comments) carry.set(n, blockCommentTokens(state, c.from) ? "block" : "end");
+    let joined = joinRange(state, r, first, last, comments, carry);
+    // Ruby's `=begin` needs a line of its own, and Lua's mode closes block comments with `]]--`,
+    // which starts a line comment: such a comment moves to the end instead. One that would land in
+    // a string there (the last line opens a multi-line string) stays where it was.
+    for (let round = 0; round < 2; round++) {
+      const wrong = misread(state, joined);
+      if (!wrong.length) break;
+      for (const n of wrong) {
+        if (carry.get(n) === "block") carry.set(n, "end");
+        else carry.delete(n);
+      }
+      joined = joinRange(state, r, first, last, comments, carry);
     }
-    const set = state.changes(changes);
+    const { changes, caret, end } = joined;
     return {
-      changes: set,
+      changes,
       range: r.empty
-        ? EditorSelection.cursor(set.mapPos(caret, -1))
-        : EditorSelection.range(set.mapPos(r.from, 1), set.mapPos(r.to, -1)),
+        ? EditorSelection.cursor(changes.mapPos(caret, -1))
+        : EditorSelection.range(changes.mapPos(r.from, 1), end),
     };
   });
   view.dispatch(state.update(tr, { scrollIntoView: true, userEvent: "input.join" }));
@@ -796,6 +1324,131 @@ export const toggleCase: Command = (view) => {
   return true;
 };
 
+const NAME_CHAR = /[\p{L}\p{N}_$-]/u;
+
+/**
+ * ⇧⌥U: Cycle the Case of the identifier at each caret (which stays selected)
+ * or of each selection, from the style it is written in: snake_case →
+ * SCREAMING_SNAKE_CASE → kebab-case → camelCase → PascalCase.
+ */
+export const cycleCase = (
+  view: EditorView,
+  enabled: Readonly<Partial<Record<IdentifierCase, boolean>>> = {},
+): boolean => {
+  const { state } = view;
+  if (state.readOnly) return false;
+  /** The `-`-joined name at or right before `pos`. */
+  const nameAt = (pos: number): { from: number; to: number } | null => {
+    const char = (at: number) => at >= 0 && at < state.doc.length && NAME_CHAR.test(state.sliceDoc(at, at + 1));
+    if (!char(pos) && !char(pos - 1)) return null;
+    let from = pos;
+    let to = pos;
+    while (char(from - 1)) from--;
+    while (char(to)) to++;
+    return { from, to };
+  };
+  let changed = false;
+  const tr = state.changeByRange((r) => {
+    const name = r.empty ? nameAt(r.head) : r;
+    if (!name) return { range: r };
+    const span = wordSpan(state.sliceDoc(name.from, name.to));
+    if (!span) return { range: r };
+    const from = name.from + span.from;
+    const insert = cycleIdentifierCase(state.sliceDoc(from, name.from + span.to), enabled);
+    if (insert === null) return { range: r };
+    changed = true;
+    const set = state.changes({ from, to: name.from + span.to, insert });
+    return {
+      changes: set,
+      range: r.empty
+        ? EditorSelection.range(from, from + insert.length)
+        : EditorSelection.range(set.mapPos(r.anchor), set.mapPos(r.head)),
+    };
+  });
+  if (!changed) return false;
+  view.dispatch(state.update(tr, { userEvent: "input.case" }));
+  return true;
+};
+
+export const transpose: Command = (view) => {
+  const { state } = view;
+  if (state.readOnly) return false;
+  const { selection } = state;
+
+  if (selection.ranges.every((r) => r.empty)) {
+    const original = Array.from(state.doc.toString());
+    const chars = [...original];
+    const offsets = [0];
+    for (const char of chars) offsets.push(offsets[offsets.length - 1]! + char.length);
+    const indexAt = (offset: number) => {
+      let low = 0;
+      let high = offsets.length - 1;
+      while (low <= high) {
+        const mid = (low + high) >> 1;
+        const at = offsets[mid]!;
+        if (at === offset) return mid;
+        if (at < offset) low = mid + 1;
+        else high = mid - 1;
+      }
+      return -1;
+    };
+    let changed = false;
+    const ranges = selection.ranges.map((range) => {
+      if (range.head === 0) return range;
+      const at = indexAt(range.head);
+      if (at < 0) return range;
+      let lineEnd = at;
+      while (lineEnd < chars.length && chars[lineEnd] !== "\n") lineEnd++;
+      if (at < lineEnd) {
+        const after = chars[at]!;
+        [chars[at - 1], chars[at]] = [after, chars[at - 1]!];
+        changed = true;
+        return EditorSelection.cursor(range.head + after.length);
+      }
+      if (at < 2) return range;
+      [chars[at - 2], chars[at - 1]] = [chars[at - 1]!, chars[at - 2]!];
+      changed = true;
+      return range;
+    });
+    if (!changed) return false;
+    const changes: { from: number; to: number; insert: string }[] = [];
+    let at = 0;
+    while (at < chars.length) {
+      if (chars[at] === original[at]) {
+        at++;
+        continue;
+      }
+      const start = at;
+      while (at < chars.length && chars[at] !== original[at]) at++;
+      changes.push({ from: offsets[start]!, to: offsets[at]!, insert: chars.slice(start, at).join("") });
+    }
+    view.dispatch({
+      changes,
+      selection: EditorSelection.create(ranges, selection.mainIndex),
+      scrollIntoView: true,
+      userEvent: "input.transpose",
+    });
+    recordSelectionAfter(view);
+    return true;
+  }
+
+  if (selection.ranges.length < 2 || selection.ranges.some((r) => r.empty)) return false;
+  // changeByRange maps later ranges through earlier replacements when lengths differ.
+  const ordered = selection.ranges.map((range, index) => ({ range, index })).sort((a, b) => b.range.to - a.range.to);
+  const texts = ordered.map(({ range }) => state.sliceDoc(range.from, range.to));
+  const replacements = new Map(ordered.map(({ index }, i) => [index, texts[(i + 1) % texts.length]!]));
+  const tr = state.changeByRange((r) => {
+    const insert = replacements.get(selection.ranges.indexOf(r))!;
+    return {
+      changes: { from: r.from, to: r.to, insert },
+      range: EditorSelection.range(r.from, r.from + insert.length),
+    };
+  });
+  view.dispatch(state.update(tr, { scrollIntoView: true, userEvent: "input.transpose" }));
+  recordSelectionAfter(view);
+  return true;
+};
+
 /** ⌥⇧G: Add Carets to Ends of Selected Lines. */
 export const addCaretsToLineEnds: Command = (view) => {
   const { state } = view;
@@ -813,6 +1466,41 @@ export const addCaretsToLineEnds: Command = (view) => {
   if (ranges.length === state.selection.ranges.length && state.selection.ranges.every((r) => r.empty)) return false;
   view.dispatch({
     selection: EditorSelection.create(ranges, ranges.length - 1),
+    scrollIntoView: true,
+    userEvent: "select",
+  });
+  return true;
+};
+
+/** Swap Selection Boundaries: moves each selection's caret to its other end, keeping the selection. */
+export const swapSelectionBoundaries: Command = (view) => {
+  const { selection } = view.state;
+  if (selection.ranges.every((r) => r.empty)) return false;
+  view.dispatch({
+    selection: EditorSelection.create(
+      selection.ranges.map((r) => EditorSelection.range(r.head, r.anchor)),
+      selection.mainIndex,
+    ),
+    effects: restartSticky.of(null),
+    scrollIntoView: true,
+    userEvent: "select",
+  });
+  return true;
+};
+
+/**
+ * IDEA's Select Line at Caret: each caret or selection grows to the whole lines it touches,
+ * with the line break after them; a folded region's lines go together with the line it is shown on.
+ */
+export const selectLineAtCaret: Command = (view) => {
+  const { state } = view;
+  const ranges = state.selection.ranges.map((r) => {
+    const span = visualLineSpan(state, r.from, r.to);
+    const to = Math.min(span.to + 1, state.doc.length);
+    return EditorSelection.range(span.from, to);
+  });
+  view.dispatch({
+    selection: EditorSelection.create(ranges, state.selection.mainIndex),
     scrollIntoView: true,
     userEvent: "select",
   });

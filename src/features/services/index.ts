@@ -12,12 +12,14 @@ import { executeAction, registerActions } from "@/platform/actions";
 import { activeEditor, registerEditorContribution } from "@/editor/api";
 import {
   SERVICES_WINDOW,
+  provideServicesActionService,
   registerEditorBanner,
   registerEditorKind,
   registerOverlay,
   registerServiceProvider,
   registerServiceView,
   registerToolWindow,
+  serviceProviders,
   showServiceView,
   useServicesRunningCount,
 } from "@/workbench/contributions";
@@ -37,6 +39,7 @@ import { gutterActions, registerDockerRunTypes } from "./runTypes";
 import { ServicesDialogHost } from "./dialogs";
 import { dockerProvider, selectedTarget } from "./docker";
 import { DOCKER_LOG_EDITOR_KIND, DockerLogEditor, dockerLogEditorTitle, openContainerLogInEditor } from "./logEditor";
+import { hasComposeSource, jumpToComposeProjectSource, jumpToContainerComposeSource } from "./composeSource";
 import {
   canRemove,
   canStart,
@@ -52,8 +55,17 @@ import {
 } from "./ops";
 import { SERVICES_VIEW_FOCUS, ServicesTreeView, showAddServiceMenu } from "./ServicesTree";
 import { ServicesHeaderActions, ServicesHost, ServicesTabs } from "./ServicesHost";
-import { connections, refresh, setDockerFilters, useServices } from "./store";
-import { SERVICES_TREE_VIEW } from "./tree";
+import {
+  connectConnection,
+  connectionState,
+  connections,
+  disconnectConnection,
+  refresh,
+  setDockerFilters,
+  useServices,
+} from "./store";
+import { SERVICES_TREE_VIEW, indexTree, useServicesTree } from "./tree";
+import { selectedServices, selectionActions } from "./selection";
 import { isRunning } from "./model";
 import type { PruneTarget } from "@/platform/ipc";
 
@@ -101,6 +113,7 @@ export function activate(): () => void {
     registerEditorContribution({ id: "services.dockerGutter", order: 56, extensions: dockerGutter }),
     registerEditorContribution({ id: "services.composeEditor", order: 57, extensions: composeEditorExtension }),
     registerDockerRunTypes(),
+    () => provideServicesActionService(undefined),
     registerActions([
       {
         id: "docker.setComposeFileOverride",
@@ -120,6 +133,29 @@ export function activate(): () => void {
         when: PROJECT,
         hidden: true,
         run: () => showServiceView(SERVICES_TREE_VIEW, true),
+      },
+      {
+        id: "services.selectItem",
+        title: "Select Service Item",
+        category: "Services",
+        when: PROJECT,
+        hidden: true,
+        run: ({ arg }) => {
+          const item =
+            typeof arg === "string"
+              ? { key: arg }
+              : (arg as { key?: string; expandKeys?: string[]; focus?: boolean } | undefined);
+          if (!item?.key) return;
+          useServicesTree.setState((s) => {
+            const expanded = item.expandKeys?.length ? new Set([...s.expanded, ...item.expandKeys]) : s.expanded;
+            return {
+              selectedKey: item.key!,
+              selectedKeys: new Set([item.key!]),
+              expanded,
+            };
+          });
+          showServiceView(SERVICES_TREE_VIEW, !!item.focus);
+        },
       },
       {
         id: "services.addService",
@@ -142,6 +178,26 @@ export function activate(): () => void {
         icon: "refresh",
         when: PROJECT,
         run: () => refresh(),
+      },
+      {
+        id: "docker.connect",
+        title: "Connect to Docker",
+        category: "Docker",
+        when: PROJECT,
+        run: () => {
+          const id = currentConnection();
+          if (id && connectionState(id).disconnected) void connectConnection(id);
+        },
+      },
+      {
+        id: "docker.disconnect",
+        title: "Disconnect from Docker",
+        category: "Docker",
+        when: PROJECT,
+        run: () => {
+          const id = currentConnection();
+          if (id && !connectionState(id).disconnected) void disconnectConnection(id);
+        },
       },
       {
         id: "docker.start",
@@ -205,6 +261,22 @@ export function activate(): () => void {
         run: () => {
           const t = selectedTarget();
           if (t?.node.kind === "container") openContainerLogInEditor(t.conn, t.node.container);
+        },
+      },
+      {
+        id: "docker.jumpToSource",
+        title: "Jump to Source",
+        category: "Docker",
+        icon: "autoscroll-to-source",
+        when: PROJECT,
+        run: () => {
+          const t = selectedTarget();
+          if (t?.node.kind === "container" && hasComposeSource(t.node.container)) {
+            return jumpToContainerComposeSource(t.node.container);
+          }
+          if (t?.node.kind === "compose" && t.node.containers[0] && hasComposeSource(t.node.containers[0])) {
+            return jumpToComposeProjectSource(t.node.project, t.node.containers);
+          }
         },
       },
       {
@@ -314,5 +386,18 @@ export function activate(): () => void {
       },
     ]),
   ];
+  provideServicesActionService({
+    trigger: (ids, options) => {
+      const { roots, selectedKeys } = useServicesTree.getState();
+      if (!selectedKeys.size) return false;
+      const selection = selectedServices(selectedKeys, indexTree(roots));
+      if (!selection.length) return false;
+      const actions = selectionActions(selection, serviceProviders());
+      const match = ids.map((id) => actions.find((a) => a.id === id)).find((a) => !!a);
+      if (!match || match.disabled) return !options?.onlyEnabled;
+      match.run();
+      return true;
+    },
+  });
   return () => disposers.reverse().forEach((d) => d());
 }

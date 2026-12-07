@@ -1,8 +1,8 @@
-import { allActions, type Action } from "@/platform/actions";
-import { evaluateWhen, type ContextKeys } from "@/platform/context";
+import { allActions, isActionEnabled } from "@/platform/actions";
+import type { ContextKeys } from "@/platform/context";
 import { call, commands, nextRequestId, type LanguageInfo } from "@/platform/ipc";
 import { inFileSet } from "@/platform/projectRoots";
-import { searchEndpoints, searchableSettings, useProjectViewRoots } from "@/workbench/contributions";
+import { searchCategories, searchEndpoints, searchableSettings, useProjectViewRoots } from "@/workbench/contributions";
 import { projectRoot } from "../common/open";
 import { cancelRequest, streamSearch } from "@/platform/textSearch";
 import type { SeDeps } from "./controller";
@@ -25,9 +25,9 @@ export function ipcDeps(ctx: ContextKeys): SeDeps {
     cancel: cancelRequest,
     nextRequestId,
     actions: () => allActions(),
-    isEnabled: (a: Action) => {
+    isEnabled: (a) => {
       try {
-        return evaluateWhen(a.when, ctx);
+        return isActionEnabled(a, ctx);
       } catch {
         return false;
       }
@@ -39,6 +39,7 @@ export function ipcDeps(ctx: ContextKeys): SeDeps {
     now: () => performance.now(),
     inFileSet: (set, path) => inFileSet(set, path),
     routes: () => searchEndpoints(projectRoot()),
+    categories: searchCategories,
   };
 }
 
@@ -64,6 +65,7 @@ async function listScratchFiles(): Promise<OutsideFile[]> {
       if (out.length >= MAX_OUTSIDE_FILES) return;
       const path = e.path;
       if (e.kind === "dir") {
+        // oxlint-disable-next-line no-await-in-loop -- recursive walk shares `out` and the MAX_OUTSIDE_FILES cap; parallel recursion would overshoot it
         if (depth < MAX_OUTSIDE_DEPTH) await walk(path, `${rel}/${e.name}`, depth + 1);
       } else out.push({ path, relPath: `${rel}/${e.name}` });
     }

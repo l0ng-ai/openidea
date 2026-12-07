@@ -12,6 +12,7 @@ describe("missing debug adapters", () => {
   });
 
   it("offers the managed install of a missing adapter binary", () => {
+    expect(missingAdapter("unity", unavailable("debug adapter `unity` not found"))?.tool).toBe("unity-debug");
     const e = unavailable(
       "debug adapter `js-debug` not found (`js-debug-adapter` is neither installed by OpenIDEA nor on PATH)",
     );
@@ -29,6 +30,33 @@ describe("missing debug adapters", () => {
     expect(missingAdapter("bash-debug", unavailable("debug adapter `bash-debug` not found (x)"))?.title).toBe(
       "Bash Debug is not installed",
     );
+  });
+
+  it("only opens the settings where netcoredbg has no build to install", () => {
+    const e = unavailable(
+      "debug adapter `netcoredbg` not found (x). Samsung publishes no prebuilt netcoredbg for Intel Macs.",
+    );
+    expect(missingAdapter("netcoredbg", e)).toMatchObject({
+      action: "Language Servers…",
+      manual: true,
+      body: e.message,
+    });
+    expect(
+      missingAdapter("netcoredbg", unavailable("debug adapter `netcoredbg` not found (x)"))?.manual,
+    ).toBeUndefined();
+  });
+
+  it("offers CodeLLDB when a C/C++ launch finds no debugger on its host (#7001)", () => {
+    const e = unavailable(
+      "No C/C++ debugger found: lldb-dap and CodeLLDB are not installed, and GDB 12.1 cannot debug through DAP (it needs GDB 14 or newer). Install CodeLLDB, or install lldb-dap or GDB 14 or newer on this host",
+    );
+    expect(missingAdapter("lldb-dap", e)).toMatchObject({
+      tool: "codelldb",
+      title: "No C/C++ debugger found",
+      action: "Install CodeLLDB and Debug",
+      body: e.message,
+    });
+    expect(missingAdapter("lldb-dap", invalid(e.message))).toBeNull();
   });
 
   it("offers the managed install of the missing php-debug adapter", () => {

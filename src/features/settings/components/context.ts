@@ -16,6 +16,7 @@ import { labelMatches } from "../model/pages";
 export interface PageContextValue {
   pageId: string;
   scope: Scope;
+  searchQuery?: string;
 }
 
 export const PageContext = createContext<PageContextValue>({ pageId: "", scope: "global" });
@@ -31,6 +32,15 @@ export function useSetting<T>(key: string, scopeOverride?: Scope): [T, (value: T
   const value = useStagedValue(scope, key) as T;
   const set = useCallback((v: T) => stage(pageId, scope, key, v), [pageId, scope, key]);
   return [value, set];
+}
+
+/** The value of a settings key as last applied, without this dialog's staged edits. */
+export function useAppliedSetting<T>(key: string, scopeOverride?: Scope): T {
+  const { scope: pageScope } = usePageContext();
+  const scope = scopeOverride ?? pageScope;
+  const base = useSettingsDialog((s) => s.base);
+  const globalBase = useSettingsDialog((s) => s.globalBase);
+  return useMemo(() => stagedValue({ base, globalBase, staged: {} }, scope, key), [base, globalBase, scope, key]) as T;
 }
 
 /** `stagedValue` for components; recomputed only when the base or the staged edits change. */
@@ -70,7 +80,8 @@ function useExternalValue<T>(page: string, key: string, base: T, apply: (value: 
 }
 
 export function useSearchQuery(): string {
-  return useSettingsDialog((s) => s.query);
+  const { searchQuery } = usePageContext();
+  return useSettingsDialog((s) => searchQuery ?? s.query);
 }
 
 /** Whether `label` should be highlighted for the current search. */

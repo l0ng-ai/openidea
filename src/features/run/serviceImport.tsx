@@ -8,7 +8,7 @@ import { create } from "zustand";
 import type { RunConfig } from "@/platform/ipc";
 import { Checkbox, Dialog } from "@/ui";
 import { kindLabel } from "./configs";
-import { tx } from "@/platform/i18n";
+import { tx, txPart } from "@/platform/i18n";
 import styles from "./RunServices.module.css";
 
 interface Entry {
@@ -78,7 +78,7 @@ function ImportDialog(props: {
   return (
     <Dialog
       open
-      title={tx`Add Service (${kindLabel(props.kind)})`}
+      title={tx`Add Service (${txPart(kindLabel(props.kind))})`}
       onClose={() => props.onDone(null)}
       width={420}
       buttons={[
@@ -86,6 +86,14 @@ function ImportDialog(props: {
         { label: "Cancel", role: "cancel" },
       ]}
     >
+      <div className={styles.importAll}>
+        <Checkbox
+          checked={picked.size === props.configs.length}
+          indeterminate={picked.size > 0 && picked.size < props.configs.length}
+          onChange={(checked) => setPicked(new Set(checked ? props.configs.map((c) => c.id) : []))}
+          label="Select All"
+        />
+      </div>
       <div className={styles.importList}>
         {props.configs.map((c) => (
           <Checkbox key={c.id} checked={picked.has(c.id)} onChange={() => toggle(c.id)} label={<span>{c.name}</span>} />

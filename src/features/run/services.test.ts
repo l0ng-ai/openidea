@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MenuItem } from "@/ui";
+import { shortcutLabel } from "@/platform/keymap";
 import { pickServices } from "./serviceImport";
 import type { RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -20,14 +21,20 @@ import {
   registerRunServiceActions,
   readHidden,
   readTypes,
+  removeType,
   runServiceItems,
   runningServiceCount,
   sessionDetail,
   sessionStatus,
 } from "./services";
 import { KIND_OPTIONS, categoryOf } from "./configs";
-import { startedPort } from "@/platform/serverPort";
-import { registerRunConfigType, useDebugRunSessions, type DebugServiceSession } from "@/workbench/contributions";
+import { startedServer } from "@/platform/serverPort";
+import {
+  registerRunConfigType,
+  registerRunExecutor,
+  useDebugRunSessions,
+  type DebugServiceSession,
+} from "@/workbench/contributions";
 import { useRun, type RunSession } from "./store";
 
 const { startRun, stopServiceSessions, openUrl, showContextMenu } = vi.hoisted(() => ({
@@ -137,7 +144,7 @@ describe("run configurations in Services", () => {
     const attached = runServiceItems([c], [{ ...r, status: "running" }], ["spring-boot"], {}, [{ ...d, processId: 7 }]);
     expect(attached[0]?.detail).toBe("1 running");
     expect(attached[0]?.children).toHaveLength(1);
-    expect(attached[0]?.children?.[0]?.detail).toBe(":8080");
+    expect(attached[0]?.children?.[0]?.detail).toBe(":8080/");
   });
 
   it("shows the app port of a direct debug session like for Run", () => {
@@ -154,7 +161,7 @@ describe("run configurations in Services", () => {
       show: () => {},
     };
     expect(runServiceItems([c], [], ["spring-boot"], {}, [d])[0]?.children?.[0]).toMatchObject({
-      detail: ":8080",
+      detail: ":8080/",
       icon: "debug",
       dim: false,
     });
@@ -271,26 +278,43 @@ describe("run configurations in Services", () => {
     expect(runServiceItems([build], [], ["spring-boot"])[0]!.children).toEqual([]);
   });
 
+  it("shows same-named applications of several modules apart", () => {
+    const app = (id: string, module: string): RunConfig => ({
+      ...config(id, "spring-boot"),
+      name: "Application",
+      module,
+    });
+    const items = runServiceItems(
+      [app("application:svc-a:com.acme.Application", "svc-a"), app("application:svc-b:com.acme.Application", "svc-b")],
+      [],
+      ["spring-boot"],
+    );
+    expect(items[0]!.children!.map((c) => c.label)).toEqual(["Application (svc-a)", "Application (svc-b)"]);
+    const one = runServiceItems([app("application:api:com.acme.Application", "api")], [], ["spring-boot"]);
+    expect(one[0]!.children!.map((c) => c.label)).toEqual(["Application"]);
+  });
+
   it("shows the HTTP port of a running application instead of its state", () => {
     const app = config("spring:app", "spring-boot");
     const running = session("s1", app, "running", 1, { httpPort: 8080 });
-    expect(sessionDetail(running)).toBe(":8080");
+    expect(sessionDetail(running)).toBe(":8080/");
+    expect(sessionDetail({ ...running, httpPath: "/api" })).toBe(":8080/api/");
     expect(sessionDetail(session("s1", app, "running", 1))).toBe("Running");
     expect(sessionDetail(session("s1", app, "finished", 1, { httpPort: 8080, stopped: true }))).toBe("Stopped");
-    expect(runServiceItems([app], [running], ["spring-boot"])[0]!.children![0]!.detail).toBe(":8080");
+    expect(runServiceItems([app], [running], ["spring-boot"])[0]!.children![0]!.detail).toBe(":8080/");
   });
 });
 
 describe("types added to Services", () => {
   beforeEach(() => localStorage.clear());
 
-  it("starts empty and persists the user's list per project", () => {
-    expect(readTypes("/p")).toEqual([]);
+  it("includes Spring Boot and Tomcat by default and respects the user's saved list", () => {
+    expect(readTypes("/p")).toEqual(["spring-boot", "tomcat"]);
     localStorage.setItem("openidea.services.runTypes:/p", JSON.stringify(["npm"]));
     expect(readTypes("/p")).toEqual(["npm"]);
     localStorage.setItem("openidea.services.runTypes:/p", "[]");
     expect(readTypes("/p")).toEqual([]);
-    expect(readTypes("/q")).toEqual([]);
+    expect(readTypes("/q")).toEqual(["spring-boot", "tomcat"]);
   });
 });
 
@@ -315,16 +339,29 @@ describe("sessions of types not added", () => {
 });
 
 describe("embedded web server port", () => {
+  const port = (line: string) => startedServer(line)?.port ?? null;
+
   it("reads the port from the started line", () => {
-    expect(startedPort("TomcatWebServer  : Tomcat started on port 8080 (http) with context path '/'")).toBe(8080);
-    expect(startedPort("Tomcat started on port(s): 8081 (http) with context path ''")).toBe(8081);
-    expect(startedPort("o.s.b.web.embedded.netty.NettyWebServer  : Netty started on port 9090")).toBe(9090);
-    expect(startedPort("Netty started on port(s): 9091")).toBe(9091);
-    expect(startedPort("Undertow started on port(s) 8082 (http)")).toBe(8082);
-    expect(startedPort("Jetty started on port 9083 (http/1.1) with context path '/'")).toBe(9083);
-    expect(startedPort("Tomcat initialized with port 8080 (http)")).toBeNull();
-    expect(startedPort("Started DemoApplication in 1.2 seconds")).toBeNull();
-    expect(startedPort("Tomcat started on port 99999")).toBeNull();
+    expect(port("TomcatWebServer  : Tomcat started on port 8080 (http) with context path '/'")).toBe(8080);
+    expect(port("Tomcat started on port(s): 8081 (http) with context path ''")).toBe(8081);
+    expect(port("o.s.b.web.embedded.netty.NettyWebServer  : Netty started on port 9090")).toBe(9090);
+    expect(port("Netty started on port(s): 9091")).toBe(9091);
+    expect(port("Undertow started on port(s) 8082 (http)")).toBe(8082);
+    expect(port("Jetty started on port 9083 (http/1.1) with context path '/'")).toBe(9083);
+    expect(port("Tomcat initialized with port 8080 (http)")).toBeNull();
+    expect(port("Started DemoApplication in 1.2 seconds")).toBeNull();
+    expect(port("Tomcat started on port 99999")).toBeNull();
+  });
+
+  it("reads the context path the same line reports", () => {
+    const started = (line: string) => startedServer(line)?.path;
+    expect(started("Tomcat started on port 8080 (http) with context path '/api'")).toBe("/api");
+    expect(started("Tomcat started on port 8080 (http) with context path '/api/'")).toBe("/api");
+    expect(started("Tomcat started on port 8080 (http) with context path 'api'")).toBe("/api");
+    expect(started("Tomcat started on port 8080 (http) with context path '/'")).toBe("");
+    expect(started("Tomcat started on port(s): 8081 (http) with context path ''")).toBe("");
+    expect(started("Netty started on port 9090")).toBe("");
+    expect(startedServer("Tomcat started on port 99999")).toBeNull();
   });
 });
 
@@ -399,7 +436,8 @@ describe("running service count (the Services badge)", () => {
     expect(runningServiceCount()).toBeNull();
   });
 
-  it("leaves out types not added and Docker kinds, and counts a live debugger", () => {
+  it("leaves out removed types and Docker kinds, and counts a live debugger", () => {
+    removeType("spring-boot");
     const compose = config("compose", "docker-compose");
     useRun.setState({
       configs: [dev, app, compose],
@@ -420,11 +458,38 @@ describe("running service count (the Services badge)", () => {
       rerun: null,
       show: () => {},
     };
-    // `app` is not added yet: its live debugger does not count.
+    // The removed type only counts after it is added back.
     useDebugRunSessions.setState({ serviceSessions: [debugged] });
     expect(runningServiceCount()).toBe(1);
     addType("spring-boot");
     expect(runningServiceCount()).toBe(2);
+  });
+
+  it("describes a configuration node to other features and offers its executors", () => {
+    useRun.setState({ configs: [dev], sessions: [session("s1", dev, "running", 1)] });
+    const node = { key: "run:config:dev", label: "dev", icon: "" };
+    expect(runServiceProvider.context!(node)).toEqual({
+      provider: "runConfigurations",
+      id: "dev",
+      kind: dev.kind,
+      name: "dev",
+      running: true,
+      runConfigurationId: "dev",
+    });
+    expect(runServiceProvider.context!({ key: `run:type:${dev.kind}`, label: "", icon: "" })).toBeNull();
+    const off = registerRunExecutor({
+      id: "probe",
+      label: (name) => `Probe '${name}'`,
+      icon: "run",
+      action: "probe.run",
+      supports: (c) => c.id === "dev",
+      prepare: async () => null,
+    });
+    const labels = runServiceProvider.menu!(node).flatMap((e) =>
+      e.kind === "separator" || e.kind === "header" || e.kind === "action" ? [] : [e.label],
+    );
+    expect(labels).toContain("Probe 'dev'");
+    off();
   });
 
   it("does not count a configuration removed from the window while it runs", () => {
@@ -455,9 +520,12 @@ describe("add service categories", () => {
       cmake: "Build Tools",
       make: "Build Tools",
       just: "Build Tools",
+      sbt: "Build Tools",
       go: "Go",
       python: "Python",
       pytest: "Python",
+      unittest: "Python",
+      doctest: "Python",
       phpunit: "Others",
       composer: "Others",
       cc: "C/C++",
@@ -526,10 +594,31 @@ describe("add service categories", () => {
 describe("open in browser", () => {
   const item = () => ({ key: "run:config:a", label: "a", icon: "" });
   const hasBrowser = () => !runServiceProvider.actions!(item()).find((a) => a.id === "open-browser")?.disabled;
+  const browser = () => runServiceProvider.actions!(item()).find((a) => a.id === "open-browser")!;
 
   beforeEach(() => {
     useProject.setState({ project: null });
     useRun.setState({ configs: [], sessions: [] });
+  });
+
+  it("opens the context path the embedded web server announced (#7383)", async () => {
+    const running = config("a", "spring-boot");
+    useRun.setState({
+      configs: [running],
+      sessions: [session("s1", running, "running", 1, { httpPort: 8080, httpPath: "/api" })],
+    });
+    await browser().run();
+    expect(openUrl).toHaveBeenCalledWith("http://localhost:8080/api/");
+  });
+
+  it("opens the root URL when the server reports no context path", async () => {
+    const running = config("a", "spring-boot");
+    useRun.setState({
+      configs: [running],
+      sessions: [session("s1", running, "running", 1, { httpPort: 8080 })],
+    });
+    await browser().run();
+    expect(openUrl).toHaveBeenCalledWith("http://localhost:8080");
   });
 
   it("offers Open in Browser while a session runs with an HTTP port", () => {
@@ -683,6 +772,7 @@ describe("group batch actions", () => {
           processId: null,
           startedAt: 2,
           httpPort: 8456,
+          httpPath: "/b",
           stop: async () => {},
           rerun: null,
           show: () => {},
@@ -694,10 +784,10 @@ describe("group batch actions", () => {
     const choices = showContextMenu.mock.calls[0]![1];
     expect(choices.map((c: { label: string }) => c.label)).toEqual([
       "a — http://localhost:8123",
-      "b — http://localhost:8456",
+      "b — http://localhost:8456/b/",
     ]);
     choices[1].run();
-    expect(openUrl).toHaveBeenCalledWith("http://localhost:8456");
+    expect(openUrl).toHaveBeenCalledWith("http://localhost:8456/b/");
   });
 });
 
@@ -731,6 +821,16 @@ describe("removing a workspace member from Services", () => {
     expect(s.temporary).toEqual([]);
     expect(readTypes("/w/main")).toEqual(["spring-boot"]);
     expect(ipc.runConfigs).toHaveBeenCalled();
+  });
+
+  it("keeps Spring Boot enabled by default when its last workspace member is removed", async () => {
+    useRun.setState({ configs: [{ ...main, cwd: "/w/spring" }], sessions: [] });
+    ipc.runConfigs.mockImplementation(async () => ({ status: "ok", data: [] }));
+
+    await cleanupRemovedProject("/w/spring");
+
+    expect(localStorage.getItem("openidea.services.runTypes:/w/main")).toBeNull();
+    expect(readTypes("/w/main")).toEqual(["spring-boot", "tomcat"]);
   });
 
   it("keeps a type another project still uses, and a sibling with a shared prefix", async () => {
@@ -785,6 +885,7 @@ describe("service selection", () => {
     leaf(runServiceProvider.menu!(item("dev")), "Remove from Services").run!();
     for (const id of ["run-all", "restart-all"]) {
       startRun.mockClear();
+      // oxlint-disable-next-line no-await-in-loop -- each action resets mocks and asserts its own calls before the next action runs
       await runServiceProvider.actions!(group)
         .find((a) => a.id === id)!
         .run();
@@ -807,6 +908,64 @@ describe("service selection", () => {
     await pending;
     await Promise.resolve();
     expect(readHidden("/other-selection")).toEqual({});
-    expect(readTypes("/other-selection")).toEqual([]);
+    expect(readTypes("/other-selection")).toEqual(["spring-boot", "tomcat"]);
+  });
+});
+
+describe("default Tomcat Services placement", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useProject.setState({ project: { root: "/tomcat-proj" } as never });
+    useRun.setState({ configs: [], sessions: [] });
+  });
+  afterEach(() => {
+    useProject.setState({ project: null });
+    useRun.setState({ configs: [], sessions: [] });
+  });
+
+  it("lists Tomcat in Services by default and honors type removal", async () => {
+    const tc: RunConfig = {
+      ...config("tc1", "tomcat"),
+      params: { httpPort: "8080", contextPath: "/app" },
+    };
+    useRun.setState({ configs: [tc], sessions: [session("s1", tc, "running", 1, { httpPort: 8080 })] });
+
+    expect(runningServiceCount()).toBe(1);
+
+    await runServiceProvider.actions!({ key: "run:config:tc1", label: "tc1", icon: "" })
+      .find((a) => a.id === "open-browser")!
+      .run();
+    expect(openUrl).toHaveBeenCalledWith("http://localhost:8080/app/");
+
+    removeType("tomcat");
+    expect(readTypes("/tomcat-proj")).toEqual(["spring-boot"]);
+    expect(runningServiceCount()).toBeNull();
+
+    addType("tomcat");
+    expect(readTypes("/tomcat-proj")).toEqual(["spring-boot", "tomcat"]);
+  });
+
+  it("attaches shortcut labels to Run, Rerun, Debug and Stop menu and toolbar actions", () => {
+    const app = config("app", "spring-boot");
+    useRun.setState({ configs: [app], sessions: [] });
+
+    const idleItem = { key: "run:config:app", label: "app", icon: "" };
+    const idleActions = runServiceProvider.actions!(idleItem);
+    const idleMenu = runServiceProvider.menu!(idleItem);
+    expect(idleActions.find((a) => a.id === "run")?.shortcut).toBe(shortcutLabel("run.run"));
+    expect(idleActions.find((a) => a.id === "debug")?.shortcut).toBe(shortcutLabel("run.debug"));
+    expect(idleActions.find((a) => a.id === "stop")?.shortcut).toBe(shortcutLabel("run.stop"));
+    const menuItem = (items: MenuItem[], label: string) =>
+      items.find((i): i is Extract<MenuItem, { label: string }> => "label" in i && i.label === label);
+    expect(menuItem(idleMenu, "Run")).toMatchObject({ shortcut: shortcutLabel("run.run") });
+    expect(menuItem(idleMenu, "Debug")).toMatchObject({ shortcut: shortcutLabel("run.debug") });
+    expect(menuItem(idleMenu, "Stop")).toMatchObject({ shortcut: shortcutLabel("run.stop") });
+
+    useRun.setState({ sessions: [session("s1", app, "running", 1)] });
+    const liveMenu = runServiceProvider.menu!(idleItem);
+    expect(menuItem(liveMenu, "Rerun")).toMatchObject({ shortcut: shortcutLabel("run.rerun") });
+    expect(runServiceProvider.actions!(idleItem).find((a) => a.id === "run")?.shortcut).toBe(
+      shortcutLabel("run.rerun"),
+    );
   });
 });

@@ -1,28 +1,123 @@
 //! Immutable Maven outputs retained in the project cache, including across close/reopen.
-use ide_build::compile::{self, LaunchFingerprint};
+mod delegation;
+
+use ide_build::compile::{self, BuildEvent, LaunchFingerprint};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use ide_run::BuildPolicy;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Outputs {
     fingerprint: Option<LaunchFingerprint>,
     pub snapshot: PathBuf,
     pub originals: Vec<PathBuf>,
+    /// Live output and snapshot metadata at publication. Older records may hold an
+    /// incomplete copy and are rebuilt once (#5404).
+    #[serde(default)]
+    output_stamps: Option<Vec<OutputStamp>>,
     #[serde(skip)]
     pub failure: Option<String>,
+    /// Whether this result replaces jdtls diagnostics with a clean Maven build or a
+    /// verified snapshot. It is runtime-only because reuse is determined per launch.
+    #[serde(skip)]
+    pub authoritative: bool,
 }
 
 impl Outputs {
-    fn reusable(&self, fingerprint: &Option<LaunchFingerprint>, snapshots: &Path) -> bool {
+    fn reusable(
+        &self,
+        fingerprint: &Option<LaunchFingerprint>,
+        snapshots: &Path,
+        output_dirs: impl Iterator<Item = PathBuf>,
+        cancel: &CancellationToken,
+    ) -> bool {
         fingerprint.is_some()
             && self.fingerprint == *fingerprint
             && self.snapshot.parent() == Some(snapshots)
             && !self.originals.is_empty()
-            && (0..self.originals.len()).all(|i| self.snapshot.join(i.to_string()).is_dir())
+            && self.output_stamps.as_ref().is_some_and(|stamps| {
+                stamps.len() == self.originals.len()
+                    && output_dirs.eq(self.originals.iter().cloned())
+                    && self.originals.iter().zip(stamps).enumerate().all(|(i, (dir, stamp))| {
+                        Contents::scan(dir, cancel).is_some_and(|live| live.stamp() == stamp.live)
+                            && Contents::scan(&self.snapshot.join(i.to_string()), cancel)
+                                .is_some_and(|copy| copy.class_stamp() == stamp.snapshot_classes)
+                    })
+            })
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct OutputStamp {
+    live: u64,
+    // A launched app may write non-class files under its snapshot classpath root.
+    snapshot_classes: u64,
+}
+
+/// Relative paths, sizes and mtimes are enough to detect ordinary compiler rewrites
+/// without reading class or resource bytes.
+#[derive(Debug, PartialEq, Eq)]
+struct Contents(Vec<(PathBuf, u64, SystemTime)>);
+
+impl Contents {
+    fn scan(root: &Path, cancel: &CancellationToken) -> Option<Self> {
+        if !fs::metadata(root).ok()?.is_dir() {
+            return None;
+        }
+        let mut files = Vec::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            for entry in fs::read_dir(dir).ok()? {
+                let entry = entry.ok()?;
+                let meta = entry.metadata().ok()?;
+                let path = entry.path();
+                if meta.is_dir() {
+                    pending.push(path);
+                } else {
+                    files.push((path.strip_prefix(root).ok()?.to_path_buf(), meta.len(), meta.modified().ok()?));
+                }
+            }
+        }
+        files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        Some(Self(files))
+    }
+
+    fn stamp(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.0.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn classes(&self) -> impl Iterator<Item = &(PathBuf, u64, SystemTime)> {
+        self.0.iter().filter(|(path, _, _)| path.extension().is_some_and(|ext| ext == "class"))
+    }
+
+    fn class_stamp(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        for file in self.classes() {
+            file.hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    fn matches_copy(&self, copy: &Self) -> bool {
+        // Copying preserves relative paths and sizes. Each tree has its own mtimes.
+        self.0.len() == copy.0.len()
+            && self
+                .0
+                .iter()
+                .zip(&copy.0)
+                .all(|((path, len, _), (copied, copied_len, _))| path == copied && len == copied_len)
     }
 }
 
@@ -34,14 +129,120 @@ fn record_path(root: &Path, cache: &Path, module: &Path, test: bool) -> Option<P
     }))
 }
 
-pub(super) fn has_record(root: &Path, cache: &Path, module: &Path) -> bool {
-    [false, true].into_iter().any(|test| record_path(root, cache, module, test).is_some_and(|record| record.is_file()))
+pub(super) fn needs_cleanup(
+    root: &Path,
+    cache: &Path,
+    model: &ide_build::BuildModel,
+    module: &Path,
+    test: bool,
+) -> bool {
+    delegation::required(root, cache, model, module, test)
 }
+
+/// Where the build of a launch streams its console, messages and progress: the run
+/// console, the status bar and the Build tool window of the launch's request.
+pub(in crate::ops) type LaunchEvents = Arc<dyn Fn(BuildEvent) + Send + Sync>;
 
 #[derive(Default)]
 pub(super) struct BuildOptions {
     pub test: bool,
     pub policy: BuildPolicy,
+    /// A JDT error makes a cache miss rebuild, but it must not prevent an unchanged
+    /// snapshot from being reused on the next launch.
+    pub rebuild_on_jdt_errors: bool,
+    /// Other launches of the same reactor waiting for their build (configurations started
+    /// together, #3971): their modules join this Maven run, and their launches then reuse
+    /// the snapshots recorded here instead of running Maven again.
+    pub members: Vec<Member>,
+    /// The launch's own events; members that join the build get them too.
+    pub events: Option<LaunchEvents>,
+}
+
+/// A launch module joining another launch's build; see [`BuildOptions::members`].
+pub(super) struct Member {
+    pub module: PathBuf,
+    pub rebuild_on_jdt_errors: bool,
+    pub events: Option<LaunchEvents>,
+}
+
+/// Launches share a build only within the same workspace project's cache.
+#[derive(Default)]
+pub(crate) struct Sessions(Mutex<HashMap<PathBuf, Arc<Launches>>>);
+
+pub(in crate::ops) struct Launches {
+    pub waiting: Waiting,
+    pub snapshots: Mutex<Session>,
+}
+
+impl Sessions {
+    pub(in crate::ops) fn for_cache(&self, cache: &Path) -> Arc<Launches> {
+        self.0
+            .lock()
+            .entry(cache.to_owned())
+            .or_insert_with(|| {
+                Arc::new(Launches {
+                    waiting: Waiting::default(),
+                    snapshots: Mutex::new(Session::new(cache.to_owned())),
+                })
+            })
+            .clone()
+    }
+}
+
+/// Java launches from their start until their build: one launch's Maven run also builds
+/// the modules of launches still waiting (configurations started together, #3971).
+#[derive(Default)]
+pub(crate) struct Waiting(Arc<Mutex<Vec<Arc<WaitingLaunch>>>>);
+
+pub(super) struct WaitingLaunch {
+    pub module: PathBuf,
+    pub test: bool,
+    pub policy: BuildPolicy,
+    /// The launch's build events, for a build it joins.
+    pub events: Option<LaunchEvents>,
+}
+
+/// Leaves [`Waiting`] when dropped.
+pub(super) struct WaitingGuard {
+    all: Arc<Mutex<Vec<Arc<WaitingLaunch>>>>,
+    launch: Arc<WaitingLaunch>,
+}
+
+impl Waiting {
+    pub(super) fn add(
+        &self,
+        module: PathBuf,
+        test: bool,
+        policy: BuildPolicy,
+        events: Option<LaunchEvents>,
+    ) -> WaitingGuard {
+        let launch = Arc::new(WaitingLaunch { module, test, policy, events });
+        self.0.lock().push(launch.clone());
+        WaitingGuard { all: self.0.clone(), launch }
+    }
+}
+
+impl WaitingGuard {
+    /// The other launches still waiting, in the order they started.
+    pub(super) fn others(&self) -> Vec<Arc<WaitingLaunch>> {
+        self.all.lock().iter().filter(|l| !Arc::ptr_eq(l, &self.launch)).cloned().collect()
+    }
+}
+
+impl Drop for WaitingGuard {
+    fn drop(&mut self) {
+        self.all.lock().retain(|l| !Arc::ptr_eq(l, &self.launch));
+    }
+}
+
+/// A module whose launch snapshot can't be reused, ready to build.
+struct Pending {
+    module: PathBuf,
+    record: PathBuf,
+    before: Option<LaunchFingerprint>,
+    previous: Option<Outputs>,
+    non_java: bool,
+    cleanup: bool,
 }
 
 /// Owned by Project: running JVMs may still load superseded outputs until it drops.
@@ -49,11 +250,14 @@ pub(crate) struct Session {
     cache: PathBuf,
     initialized: bool,
     unreferenced: Vec<PathBuf>,
+    /// A shared build that failed for a member, by (module, test): the member's own launch
+    /// reports it instead of running the same failing build again while its inputs are unchanged.
+    failed: HashMap<(PathBuf, bool), (LaunchFingerprint, String)>,
 }
 
 impl Session {
     pub(crate) fn new(cache: PathBuf) -> Self {
-        Self { cache, initialized: false, unreferenced: Vec::new() }
+        Self { cache, initialized: false, unreferenced: Vec::new(), failed: HashMap::new() }
     }
 
     pub(super) fn initialize(&mut self) {
@@ -62,6 +266,16 @@ impl Session {
             if let Err(error) = sweep(&self.cache) {
                 tracing::warn!(%error, "Cannot clean previous Java launch snapshots");
             }
+        }
+    }
+
+    /// Build › Rebuild replaced the module outputs. The recorded snapshots were copied from
+    /// the outputs before the clean and may hold classes it removed (a class moved to another
+    /// package leaves its old file behind when jdtls wrote it), so none of them is reused:
+    /// the next launch copies the rebuilt outputs.
+    pub(crate) fn forget_reusable_snapshots(&mut self) {
+        if let Err(error) = forget_reusable_snapshots(&self.cache) {
+            tracing::warn!(%error, "Cannot invalidate Java launch snapshots");
         }
     }
 
@@ -75,21 +289,96 @@ impl Session {
         cancel: &CancellationToken,
     ) -> IdeResult<Outputs> {
         self.initialize();
-        let BuildOptions { test, policy } = options;
-        let cache = &self.cache;
-        let record =
-            record_path(root, cache, module, test).ok_or_else(|| IdeError::internal("launch outside project"))?;
-        let snapshots = cache.join("java-launch/snapshots");
-        let fingerprint = || match compile::launch_fingerprint(root, model, module, test, local_repo.clone(), cancel) {
-            Ok(value) => Ok(value),
-            Err(e) if cancel.is_cancelled() => Err(e),
-            Err(e) => {
-                tracing::debug!(error = %e, "Cannot fingerprint Maven launch; rebuilding");
-                Ok(None)
+        let BuildOptions { test, policy, rebuild_on_jdt_errors, members, events } = options;
+        let mut lead = match self.prepare(root, model, module, test, policy, &local_repo, cancel)? {
+            Ok(outputs) => return Ok(outputs),
+            Err(pending) => pending,
+        };
+        if let Some((fingerprint, failure)) = self.failed.remove(&(module.to_path_buf(), test))
+            && lead.before.as_ref() == Some(&fingerprint)
+            && matches!(policy, BuildPolicy::Automatic | BuildPolicy::Make)
+        {
+            tracing::info!(module = %module.display(), "The shared Maven launch build failed for these inputs");
+            return Err(IdeError::internal(failure));
+        }
+        // JDT can report errors from its own classpath while the last Maven snapshot is
+        // still valid. Reuse that snapshot first; only a cache miss needs the expensive
+        // clean rebuild that replaces JDT's error-stub classes.
+        let policy = if rebuild_on_jdt_errors { BuildPolicy::Rebuild } else { policy };
+        let mut joined = Vec::new();
+        let mut rebuild = policy == BuildPolicy::Rebuild || lead.cleanup;
+        let mut sinks: Vec<LaunchEvents> = events.into_iter().collect();
+        for member in members {
+            if let Err(pending) =
+                self.prepare(root, model, &member.module, test, BuildPolicy::Make, &local_repo, cancel)?
+            {
+                rebuild |= member.rebuild_on_jdt_errors || pending.cleanup;
+                sinks.extend(member.events);
+                joined.push(pending);
+            }
+        }
+        let modules: Vec<PathBuf> =
+            std::iter::once(&lead).chain(&joined).map(|pending| pending.module.clone()).collect();
+        if modules.len() > 1 {
+            tracing::info!(?modules, "Building the launch modules in one Maven run");
+        }
+        let kind = if rebuild { compile::BuildKind::Rebuild } else { compile::BuildKind::Build };
+        // Every launch waiting for this build follows it.
+        let on_event = |event: BuildEvent| {
+            for sink in &sinks {
+                sink(event.clone());
             }
         };
-        let mut before = fingerprint()?;
+        let mut built = compile::build_for_launches(root, model, &modules, test, kind, cancel, &on_event)?.into_iter();
+        let lead_built = built.next().unwrap();
+        for (pending, built) in joined.into_iter().zip(built) {
+            match built.failure {
+                Some(failure) => {
+                    if let Some(before) = pending.before {
+                        self.failed.insert((pending.module, test), (before, failure));
+                    }
+                }
+                None => {
+                    self.finish(root, model, pending, test, built.class_dirs, None, rebuild, &local_repo, cancel)?;
+                }
+            }
+        }
+        if let Some(failure) = &lead_built.failure {
+            if policy != BuildPolicy::MakeAndContinueOnErrors {
+                return Err(IdeError::internal(failure.clone()));
+            }
+            if let Some(mut previous) =
+                lead.previous.take().filter(|p| (0..p.originals.len()).all(|i| p.snapshot.join(i.to_string()).is_dir()))
+            {
+                previous.fingerprint = None;
+                previous.failure = lead_built.failure;
+                write_record(&lead.record, &previous)?;
+                return Ok(previous);
+            }
+        }
+        self.finish(root, model, lead, test, lead_built.class_dirs, lead_built.failure, rebuild, &local_repo, cancel)
+    }
+
+    /// The reusable snapshot of `module` (`Ok`), else the module marked for a build (`Err`).
+    #[allow(clippy::too_many_arguments)]
+    fn prepare(
+        &mut self,
+        root: &Path,
+        model: &ide_build::BuildModel,
+        module: &Path,
+        test: bool,
+        policy: BuildPolicy,
+        local_repo: &Option<PathBuf>,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Result<Outputs, Pending>> {
+        let record =
+            record_path(root, &self.cache, module, test).ok_or_else(|| IdeError::internal("launch outside project"))?;
+        let snapshots = self.cache.join("java-launch/snapshots");
+        let mut before = fingerprint(root, model, module, test, local_repo, cancel)?;
         let previous = fs::read(&record).ok().and_then(|bytes| serde_json::from_slice::<Outputs>(&bytes).ok());
+        let non_java = compile::launch_has_non_java_sources(root, model, module, test);
+        let needs_cleanup = needs_cleanup(root, &self.cache, model, module, test);
+        let cleanup = needs_cleanup && !non_java;
         // Timestamp-incremental builders (Maven, the Kotlin plugin) skip sources whose
         // mtime did not advance. An external edit that preserves both length and mtime
         // invalidates the fingerprint but would still compile to nothing below, and the
@@ -108,65 +397,146 @@ impl Session {
                     tracing::debug!(path = %path.display(), %error, "Cannot re-stamp externally edited source");
                 }
             }
-            before = fingerprint()?;
+            before = fingerprint(root, model, module, test, local_repo, cancel)?;
         }
         if let Some(outputs) = previous.as_ref()
             && policy != BuildPolicy::Rebuild
-            && outputs.reusable(&before, &snapshots)
+            && !cleanup
+            && let Some(maven) = &model.maven
+            && outputs.reusable(
+                &before,
+                &snapshots,
+                compile::maven_launch_output_dirs(root, maven, module, test).into_iter().filter(|dir| dir.is_dir()),
+                cancel,
+            )
+            && !cancel.is_cancelled()
         {
             tracing::info!(module = %module.display(), test, "Reusing Maven launch snapshot");
-            return Ok(previous.unwrap());
+            let mut outputs = previous.unwrap();
+            outputs.authoritative = true;
+            return Ok(Ok(outputs));
         }
-        // Retain a non-reusable record even on failure, so removing the final mixed
-        // source still delegates to Maven to clean its old classes on the next launch.
-        fs::create_dir_all(record.parent().unwrap())?;
-        fs::write(&record, b"null")?;
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        // Preserve build ownership independently of the reusable snapshot. In particular,
+        // a plain Java build that fails must not force delegation after the user disables it.
+        delegation::remember(root, &self.cache, module, test, non_java || needs_cleanup)?;
+        match fs::remove_file(&record) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
         if let Some(previous) = &previous {
             self.unreferenced.push(previous.snapshot.clone());
         }
-        let kind = if policy == BuildPolicy::Rebuild { compile::BuildKind::Rebuild } else { compile::BuildKind::Build };
-        let built = compile::build_for_launch(root, model, module, test, kind, cancel)?;
-        if let Some(failure) = &built.failure {
-            if policy != BuildPolicy::MakeAndContinueOnErrors {
-                return Err(IdeError::internal(failure.clone()));
-            }
-            if let Some(mut previous) =
-                previous.filter(|p| (0..p.originals.len()).all(|i| p.snapshot.join(i.to_string()).is_dir()))
-            {
-                previous.fingerprint = None;
-                previous.failure = built.failure;
-                let mut file = tempfile::NamedTempFile::new_in(record.parent().unwrap())?;
-                serde_json::to_writer(file.as_file_mut(), &previous).map_err(|e| IdeError::internal(e.to_string()))?;
-                file.persist(&record).map_err(|e| IdeError::from(e.error))?;
-                return Ok(previous);
-            }
-        }
-        let originals = built.class_dirs;
+        Ok(Err(Pending { module: module.to_path_buf(), record, before, previous, non_java, cleanup }))
+    }
+
+    /// Copies the built outputs of a prepared module into a new snapshot and records it
+    /// when the build succeeded on inputs that did not change meanwhile.
+    #[allow(clippy::too_many_arguments)]
+    fn finish(
+        &mut self,
+        root: &Path,
+        model: &ide_build::BuildModel,
+        pending: Pending,
+        test: bool,
+        originals: Vec<PathBuf>,
+        failure: Option<String>,
+        authoritative: bool,
+        local_repo: &Option<PathBuf>,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Outputs> {
+        let snapshots = self.cache.join("java-launch/snapshots");
         fs::create_dir_all(&snapshots)?;
         let snapshot = tempfile::Builder::new().prefix("launch-").tempdir_in(&snapshots)?.keep();
         // Retain every new snapshot even if copying or publishing its record fails.
         self.unreferenced.push(snapshot.clone());
+        let scanned: Vec<_> = originals.iter().map(|dir| Contents::scan(dir, cancel)).collect();
         for (i, source) in originals.iter().enumerate() {
             if cancel.is_cancelled() {
                 return Err(IdeError::cancelled());
             }
             ide_vfs::copy(source, &snapshot.join(i.to_string()))?;
         }
-        let after = fingerprint()?;
+        let after = fingerprint(root, model, &pending.module, test, local_repo, cancel)?;
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
-        let mut outputs = Outputs { fingerprint: None, snapshot, originals, failure: built.failure };
-        if outputs.failure.is_none() && before.is_some() && before == after {
-            outputs.fingerprint = before;
-            fs::create_dir_all(record.parent().unwrap())?;
-            let mut file = tempfile::NamedTempFile::new_in(record.parent().unwrap())?;
-            serde_json::to_writer(file.as_file_mut(), &outputs).map_err(|e| IdeError::internal(e.to_string()))?;
-            file.persist(&record).map_err(|e| IdeError::from(e.error))?;
+        // The fingerprint covers build inputs only. Another build (an external `mvn`) can
+        // rewrite the outputs meanwhile without changing them (#5404): record the snapshot
+        // only if the outputs held still through the copy and hold every module's classes.
+        let copied: Option<Vec<Contents>> =
+            (0..originals.len()).map(|i| Contents::scan(&snapshot.join(i.to_string()), cancel)).collect();
+        let output_stamps: Option<Vec<OutputStamp>> = copied.as_ref().and_then(|copied| {
+            originals
+                .iter()
+                .zip(&scanned)
+                .zip(copied)
+                .map(|((dir, before), copy)| {
+                    let before = before.as_ref()?;
+                    let live = Contents::scan(dir, cancel)?;
+                    (live == *before && before.matches_copy(copy))
+                        .then(|| OutputStamp { live: live.stamp(), snapshot_classes: copy.class_stamp() })
+                })
+                .collect()
+        });
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let consistent = output_stamps.is_some();
+        let complete = copied.as_ref().is_some_and(|copied| {
+            compile::launch_required_class_dirs(root, model, &pending.module, test).iter().all(|dir| {
+                originals.iter().position(|o| o == dir).is_some_and(|i| copied[i].classes().next().is_some())
+            })
+        });
+        if failure.is_none() && !(consistent && complete) {
+            tracing::warn!(
+                module = %pending.module.display(),
+                consistent,
+                complete,
+                "Maven outputs changed or lacked classes while copying the launch snapshot; it will not be reused"
+            );
+        }
+        let mut outputs = Outputs { fingerprint: None, snapshot, originals, output_stamps, failure, authoritative };
+        if outputs.failure.is_none() && pending.before.is_some() && pending.before == after && consistent && complete {
+            outputs.fingerprint = pending.before;
+            write_record(&pending.record, &outputs)?;
             self.unreferenced.retain(|path| path != &outputs.snapshot);
+        }
+        if outputs.failure.is_none() && authoritative {
+            let mixed = pending.non_java || compile::launch_has_non_java_sources(root, model, &pending.module, test);
+            delegation::cleaned(root, &self.cache, &pending.module, test, mixed)?;
         }
         Ok(outputs)
     }
+}
+
+fn fingerprint(
+    root: &Path,
+    model: &ide_build::BuildModel,
+    module: &Path,
+    test: bool,
+    local_repo: &Option<PathBuf>,
+    cancel: &CancellationToken,
+) -> IdeResult<Option<LaunchFingerprint>> {
+    match compile::launch_fingerprint(root, model, module, test, local_repo.clone(), cancel) {
+        Ok(value) => Ok(value),
+        Err(e) if cancel.is_cancelled() => Err(e),
+        Err(e) => {
+            tracing::debug!(error = %e, "Cannot fingerprint Maven launch; rebuilding");
+            Ok(None)
+        }
+    }
+}
+
+fn write_record(record: &Path, outputs: &impl Serialize) -> IdeResult<()> {
+    fs::create_dir_all(record.parent().unwrap())?;
+    let mut file = tempfile::NamedTempFile::new_in(record.parent().unwrap())?;
+    serde_json::to_writer(file.as_file_mut(), outputs).map_err(|e| IdeError::internal(e.to_string()))?;
+    file.persist(record).map_err(|e| IdeError::from(e.error))?;
+    Ok(())
 }
 
 impl Drop for Session {
@@ -179,6 +549,32 @@ impl Drop for Session {
             }
         }
     }
+}
+
+/// Clears the fingerprint of every launch record under `cache`, so no snapshot matches the
+/// sources any more. Delegation ownership is stored separately and is not invalidated.
+fn forget_reusable_snapshots(cache: &Path) -> std::io::Result<()> {
+    let records = cache.join("java-launch/records");
+    if !records.try_exists()? {
+        return Ok(());
+    }
+    let mut pending = vec![records];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                pending.push(entry.path());
+            } else if kind.is_file() && entry.path().extension().is_some_and(|ext| ext == "json") {
+                let outputs: Option<Outputs> = serde_json::from_slice(&fs::read(entry.path())?).unwrap_or(None);
+                if let Some(mut outputs) = outputs.filter(|o| o.fingerprint.is_some()) {
+                    outputs.fingerprint = None;
+                    write_record(&entry.path(), &outputs).map_err(|e| std::io::Error::other(e.message))?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn referenced_snapshots(cache: &Path) -> std::io::Result<HashSet<PathBuf>> {
@@ -235,6 +631,231 @@ fn sweep(cache: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+mod delegation_tests {
+    use super::*;
+
+    fn fixture(root: &Path, mixed: bool) -> ide_build::BuildModel {
+        fs::write(
+            root.join("pom.xml"),
+            r#"<project><groupId>sample</groupId><artifactId>app</artifactId><version>1</version></project>"#,
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("src/main/java")).unwrap();
+        fs::write(root.join("src/main/java/Main.java"), "java-source").unwrap();
+        if mixed {
+            fs::create_dir_all(root.join("src/main/kotlin")).unwrap();
+            fs::write(root.join("src/main/kotlin/Extra.kt"), "mixed-source").unwrap();
+        }
+        // A synthetic Maven wrapper: no JDK, Maven installation or network required.
+        #[cfg(windows)]
+        fs::write(root.join("mvnw.cmd"), concat!(
+            "@echo off\r\necho %*>>calls\r\n",
+            "if exist fail-build exit /b 1\r\n",
+            "for %%a in (%*) do if \"%%a\"==\"clean\" if exist target rmdir /s /q target\r\n",
+            "if not exist target\\classes mkdir target\\classes\r\n",
+            "copy /y src\\main\\java\\Main.java target\\classes\\Main.class >nul\r\n",
+            "if exist src\\main\\kotlin\\Extra.kt copy /y src\\main\\kotlin\\Extra.kt target\\classes\\Extra.class >nul\r\n",
+            "if exist edit-during-build echo changed>>src\\main\\java\\Main.java\r\n",
+            "if exist block-record (\r\n",
+            "if not exist cache\\java-launch\\records mkdir cache\\java-launch\\records\r\n",
+            "if exist cache\\java-launch\\records\\main.json del /q cache\\java-launch\\records\\main.json\r\n",
+            "mkdir cache\\java-launch\\records\\main.json\r\n",
+            ")\r\n",
+            "exit /b 0\r\n",
+        )).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let script = root.join("mvnw");
+            fs::write(&script, concat!(
+                "#!/bin/sh\nset -e\nprintf '%s\\n' \"$*\" >> calls\n",
+                "if [ -f fail-build ]; then exit 1; fi\n",
+                "for arg in \"$@\"; do if [ \"$arg\" = clean ]; then rm -rf target; fi; done\n",
+                "mkdir -p target/classes\ncp src/main/java/Main.java target/classes/Main.class\n",
+                "if [ -f src/main/kotlin/Extra.kt ]; then cp src/main/kotlin/Extra.kt target/classes/Extra.class; fi\n",
+                "if [ -f edit-during-build ]; then echo changed >> src/main/java/Main.java; fi\n",
+                "if [ -f block-record ]; then\n",
+                "mkdir -p cache/java-launch/records\nrm -f cache/java-launch/records/main.json\n",
+                "mkdir cache/java-launch/records/main.json\nfi\n",
+            )).unwrap();
+            fs::set_permissions(script, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        ide_build::load(root, &root.join("cache"), None)
+    }
+
+    fn legacy(root: &Path, test: bool, bytes: &[u8]) {
+        let record = record_path(root, &root.join("cache"), root, test).unwrap();
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        fs::write(record, bytes).unwrap();
+    }
+
+    fn calls(root: &Path) -> Vec<String> {
+        fs::read_to_string(root.join("calls")).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn failed_record_publication_keeps_new_and_previous_snapshots_until_session_drop() {
+        for has_previous in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let model = fixture(root, false);
+            let cache = root.join("cache");
+            let cancel = CancellationToken::new();
+            let mut session = Session::new(cache.clone());
+            if has_previous {
+                session.build(root, &model, root, BuildOptions::default(), None, &cancel).unwrap();
+            }
+            fs::write(root.join("src/main/java/Main.java"), "edited-java-source").unwrap();
+            fs::write(root.join("block-record"), "").unwrap();
+            let error = session.build(root, &model, root, BuildOptions::default(), None, &cancel).unwrap_err();
+            // Reach publication, rather than accepting an earlier wrapper/build failure.
+            assert!(!error.message.starts_with("Build failed:"), "{error:?}");
+            assert!(cache.join("java-launch/records/main.json").is_dir());
+            assert_eq!(session.unreferenced.len(), if has_previous { 2 } else { 1 });
+            let snapshots = session.unreferenced.clone();
+            assert_eq!(
+                fs::read_to_string(snapshots.last().unwrap().join("0/Main.class")).unwrap(),
+                "edited-java-source"
+            );
+            assert!(snapshots.iter().all(|p| p.join("0/Main.class").is_file()));
+            drop(session);
+            assert!(snapshots.iter().all(|p| !p.exists()));
+        }
+    }
+
+    #[test]
+    fn null_record_without_outputs_does_not_keep_delegation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let cache = root.join("cache");
+        let model = fixture(root, false);
+        legacy(root, false, b"null");
+        assert!(!needs_cleanup(root, &cache, &model, root, false));
+        // The IDE's Java builder may produce outputs afterwards: migration must stick.
+        fs::create_dir_all(root.join("target/classes")).unwrap();
+        fs::write(root.join("target/classes/Main.class"), "java-output").unwrap();
+        assert!(!needs_cleanup(root, &cache, &model, root, false));
+        assert!(calls(root).is_empty());
+    }
+
+    #[test]
+    fn plain_java_failures_and_unpublished_snapshots_do_not_require_maven() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let model = fixture(root, false);
+        let cache = root.join("cache");
+        let cancel = CancellationToken::new();
+        let mut session = Session::new(cache.clone());
+        fs::write(root.join("fail-build"), "").unwrap();
+        assert!(session.build(root, &model, root, BuildOptions::default(), None, &cancel).is_err());
+        assert!(!needs_cleanup(root, &cache, &model, root, false));
+        fs::remove_file(root.join("fail-build")).unwrap();
+        fs::write(root.join("edit-during-build"), "").unwrap();
+        let outputs = session.build(root, &model, root, BuildOptions::default(), None, &cancel).unwrap();
+        assert!(outputs.fingerprint.is_none());
+        assert!(!cache.join("java-launch/records/main.json").exists());
+        assert!(!needs_cleanup(root, &cache, &model, root, false));
+        // A valid snapshot is also not a reason to override the user's build preference.
+        fs::remove_file(root.join("edit-during-build")).unwrap();
+        session.build(root, &model, root, BuildOptions::default(), None, &cancel).unwrap();
+        assert!(cache.join("java-launch/records/main.json").is_file());
+        assert!(!needs_cleanup(root, &cache, &model, root, false));
+    }
+
+    #[test]
+    fn legacy_null_or_damaged_records_with_outputs_are_cleaned_once() {
+        for bytes in [b"null".as_slice(), b"{invalid".as_slice()] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let model = fixture(root, false);
+            let cache = root.join("cache");
+            legacy(root, false, bytes);
+            fs::create_dir_all(root.join("target/classes")).unwrap();
+            fs::write(root.join("target/classes/Old.class"), "unknown-old-output").unwrap();
+            assert!(needs_cleanup(root, &cache, &model, root, false));
+            let mut session = Session::new(cache.clone());
+            session.build(root, &model, root, BuildOptions::default(), None, &CancellationToken::new()).unwrap();
+            drop(session);
+            assert!(!root.join("target/classes/Old.class").exists());
+            assert!(!needs_cleanup(root, &cache, &model, root, false));
+            assert_eq!(calls(root).len(), 1);
+            assert!(calls(root)[0].contains("clean"));
+        }
+    }
+
+    #[test]
+    fn a_legacy_reusable_snapshot_cannot_skip_pending_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let model = fixture(root, false);
+        let cache = root.join("cache");
+        let cancel = CancellationToken::new();
+        let mut session = Session::new(cache.clone());
+        let before = session.build(root, &model, root, BuildOptions::default(), None, &cancel).unwrap();
+        // Simulate a successful record written before ownership was tracked separately.
+        fs::remove_file(cache.join("java-launch/delegation/main.json")).unwrap();
+        assert!(needs_cleanup(root, &cache, &model, root, false));
+        let after = session.build(root, &model, root, BuildOptions::default(), None, &cancel).unwrap();
+        assert_ne!(before.snapshot, after.snapshot);
+        assert_eq!(calls(root).len(), 2);
+        assert!(calls(root)[1].contains("clean"));
+        assert!(!needs_cleanup(root, &cache, &model, root, false));
+    }
+
+    #[test]
+    fn mixed_cleanup_survives_failure_and_reopen_then_releases_delegation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let model = fixture(root, true);
+        let cache = root.join("cache");
+        let cancel = CancellationToken::new();
+        let mut session = Session::new(cache.clone());
+        session.build(root, &model, root, BuildOptions::default(), None, &cancel).unwrap();
+        assert!(root.join("target/classes/Extra.class").is_file());
+        fs::remove_file(root.join("src/main/kotlin/Extra.kt")).unwrap();
+        fs::write(root.join("fail-build"), "").unwrap();
+        assert!(session.build(root, &model, root, BuildOptions::default(), None, &cancel).is_err());
+        drop(session);
+        assert!(needs_cleanup(root, &cache, &model, root, false));
+        fs::remove_file(root.join("fail-build")).unwrap();
+        let mut session = Session::new(cache.clone());
+        session.build(root, &model, root, BuildOptions::default(), None, &cancel).unwrap();
+        assert!(!root.join("target/classes/Extra.class").exists());
+        assert!(!needs_cleanup(root, &cache, &model, root, false));
+        assert_eq!(calls(root).len(), 3);
+        assert!(calls(root)[1..].iter().all(|call| call.contains("clean")));
+    }
+
+    #[test]
+    fn test_cleanup_does_not_force_a_main_launch_and_a_clean_test_build_releases_both_modes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let model = fixture(root, false);
+        let cache = root.join("cache");
+        legacy(root, true, b"null");
+        fs::create_dir_all(root.join("target/test-classes")).unwrap();
+        fs::write(root.join("target/test-classes/OldTest.class"), "old-test-output").unwrap();
+        assert!(!needs_cleanup(root, &cache, &model, root, false));
+        assert!(needs_cleanup(root, &cache, &model, root, true));
+        delegation::remember(root, &cache, root, false, true).unwrap();
+        let mut session = Session::new(cache.clone());
+        session
+            .build(
+                root,
+                &model,
+                root,
+                BuildOptions { test: true, ..Default::default() },
+                None,
+                &CancellationToken::new(),
+            )
+            .unwrap();
+        assert!(!needs_cleanup(root, &cache, &model, root, false));
+        assert!(!needs_cleanup(root, &cache, &model, root, true));
+        assert!(!root.join("target/test-classes/OldTest.class").exists());
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -252,6 +873,143 @@ mod tests {
         fs::create_dir_all(root.join("src/main/kotlin")).unwrap();
         fs::write(root.join("src/main/kotlin/Main.kt"), "first").unwrap();
         ide_build::load(root, &root.join("cache"), None)
+    }
+
+    /// A reactor of `lib` and the applications `a` and `b` depending on it; the build script
+    /// compiles every module and logs its arguments.
+    fn reactor_fixture(root: &Path) -> ide_build::BuildModel {
+        let pom = |artifact: &str, extra: &str| {
+            format!(
+                "<project><groupId>demo</groupId><artifactId>{artifact}</artifactId><version>1</version>{extra}</project>"
+            )
+        };
+        fs::write(
+            root.join("pom.xml"),
+            pom(
+                "root",
+                "<packaging>pom</packaging><modules><module>lib</module><module>a</module><module>b</module></modules>",
+            ),
+        )
+        .unwrap();
+        let lib = "<dependencies><dependency><groupId>demo</groupId><artifactId>lib</artifactId><version>1</version></dependency></dependencies>";
+        for (module, extra) in [("lib", ""), ("a", lib), ("b", lib), ("other", "")] {
+            fs::create_dir_all(root.join(module).join("src/main/java")).unwrap();
+            fs::write(root.join(module).join("pom.xml"), pom(module, extra)).unwrap();
+            fs::write(root.join(module).join("src/main/java/Main.java"), module).unwrap();
+        }
+        let script = root.join("mvnw");
+        fs::write(&script, "#!/bin/sh\necho build \"$@\" >> calls\nif [ -f broken ]; then exit 1; fi\nfor m in lib a b; do mkdir -p $m/target/classes; cp $m/src/main/java/Main.java $m/target/classes/Main.class; done\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        ide_build::load(root, &root.join("cache"), None)
+    }
+
+    fn calls(root: &Path) -> Vec<String> {
+        fs::read_to_string(root.join("calls")).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn waiting_launches_of_one_reactor_share_one_maven_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let model = reactor_fixture(root);
+        let cancel = CancellationToken::new();
+        let mut session = Session::new(root.join("cache"));
+        let (a, b) = (root.join("a"), root.join("b"));
+        let with = |rebuild_on_jdt_errors: bool| BuildOptions {
+            members: vec![Member { module: b.clone(), rebuild_on_jdt_errors, events: None }],
+            ..Default::default()
+        };
+        // The lead's and the member's launches both follow the shared build.
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = |name: &'static str| -> LaunchEvents {
+            let seen = seen.clone();
+            Arc::new(move |event| {
+                if let BuildEvent::Step { command, .. } = event {
+                    seen.lock().push(format!("{name}: {command}"));
+                }
+            })
+        };
+        let options = BuildOptions {
+            members: vec![Member { module: b.clone(), rebuild_on_jdt_errors: false, events: Some(sink("b")) }],
+            events: Some(sink("a")),
+            ..Default::default()
+        };
+        let lead = session.build(root, &model, &a, options, None, &cancel).unwrap();
+        let seen = seen.lock().clone();
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert!(
+            seen[0].starts_with("a: ") && seen[1].starts_with("b: ") && seen[0].contains("-pl a,b -am"),
+            "{seen:?}"
+        );
+        assert_eq!(fs::read_to_string(lead.snapshot.join("0/Main.class")).unwrap(), "a");
+        assert_eq!(fs::read_to_string(lead.snapshot.join("1/Main.class")).unwrap(), "lib");
+        // b's own launch runs from the snapshot the shared build recorded for it.
+        let member = session.build(root, &model, &b, BuildOptions::default(), None, &cancel).unwrap();
+        assert!(member.authoritative);
+        assert_eq!(fs::read_to_string(member.snapshot.join("0/Main.class")).unwrap(), "b");
+        assert_eq!(calls(root).len(), 1);
+        assert!(calls(root)[0].contains("-pl a,b -am") && calls(root)[0].ends_with(" compile"), "{:?}", calls(root));
+        // A member whose JDT errors call for a clean build makes the shared build a rebuild.
+        fs::write(root.join("lib/src/main/java/Main.java"), "lib 2").unwrap();
+        session.build(root, &model, &a, with(true), None, &cancel).unwrap();
+        assert!(calls(root)[1].contains("-pl a,b -am clean compile"), "{:?}", calls(root));
+        let member = session.build(root, &model, &b, BuildOptions::default(), None, &cancel).unwrap();
+        assert_eq!(fs::read_to_string(member.snapshot.join("1/Main.class")).unwrap(), "lib 2");
+        assert_eq!(calls(root).len(), 2);
+        // A failed shared build fails the member's launch without running Maven again,
+        // once: unchanged inputs built on their own afterwards fail in their own build.
+        fs::write(root.join("lib/src/main/java/Main.java"), "lib 3").unwrap();
+        fs::write(root.join("broken"), "").unwrap();
+        assert!(session.build(root, &model, &a, with(false), None, &cancel).is_err());
+        let failure = session.build(root, &model, &b, BuildOptions::default(), None, &cancel).unwrap_err();
+        assert!(failure.message.contains("Build failed"), "{failure:?}");
+        assert_eq!(calls(root).len(), 3);
+        assert!(session.build(root, &model, &b, BuildOptions::default(), None, &cancel).is_err());
+        assert_eq!(calls(root).len(), 4);
+        assert!(calls(root)[3].contains("-pl b -am"));
+        // With nothing waiting, a launch builds just its own module, as before.
+        fs::remove_file(root.join("broken")).unwrap();
+        session.build(root, &model, &a, BuildOptions::default(), None, &cancel).unwrap();
+        assert!(calls(root)[4].contains("-pl a -am compile"), "{:?}", calls(root));
+    }
+
+    #[test]
+    fn only_incremental_launches_of_the_same_reactor_and_scope_join_a_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let model = reactor_fixture(root);
+        let waiting = Waiting::default();
+        let lead = waiting.add(root.join("a"), false, BuildPolicy::Automatic, None);
+        let _guards = [
+            waiting.add(root.join("b"), false, BuildPolicy::Make, None),
+            waiting.add(root.join("lib"), false, BuildPolicy::Automatic, None),
+            waiting.add(root.join("b"), false, BuildPolicy::Automatic, None),
+            waiting.add(root.join("a"), false, BuildPolicy::Automatic, None),
+            waiting.add(root.join("lib"), true, BuildPolicy::Automatic, None),
+            waiting.add(root.join("lib"), false, BuildPolicy::Rebuild, None),
+            waiting.add(root.join("lib"), false, BuildPolicy::MakeAndContinueOnErrors, None),
+            waiting.add(root.join("lib"), false, BuildPolicy::NoBuild, None),
+            waiting.add(root.join("other"), false, BuildPolicy::Automatic, None),
+        ];
+        let join = |prefer_maven| {
+            super::super::joining_launches(
+                root,
+                &root.join("cache"),
+                &model,
+                &root.join("a"),
+                false,
+                lead.others(),
+                prefer_maven,
+            )
+            .into_iter()
+            .map(|l| l.module.strip_prefix(root).unwrap().to_path_buf())
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(join(true), [PathBuf::from("b"), PathBuf::from("lib")]);
+        // Without "Delegate to Maven", these Java-only modules build with the language server.
+        assert!(join(false).is_empty());
+        drop(_guards);
+        assert!(lead.others().is_empty());
     }
 
     /// Like [`fixture`], but the build script skips sources whose mtime did not advance,
@@ -335,6 +1093,77 @@ mod tests {
     }
 
     #[test]
+    fn a_menu_rebuild_stops_reusing_snapshots_that_hold_removed_classes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let model = fixture(root);
+        let cancel = CancellationToken::new();
+        // A class jdtls wrote for a source since moved to another package; an incremental
+        // Maven build leaves it in target/classes.
+        fs::create_dir_all(root.join("target/classes")).unwrap();
+        fs::write(root.join("target/classes/Stale.class"), "stale").unwrap();
+        let mut session = Session::new(root.join("cache"));
+        let first = session.build(root, &model, root, BuildOptions::default(), None, &cancel).unwrap();
+        assert!(first.snapshot.join("0/Stale.class").is_file());
+        let reused = session.build(root, &model, root, BuildOptions::default(), None, &cancel).unwrap();
+        assert_eq!(reused.snapshot, first.snapshot);
+
+        // Build › Rebuild cleans the outputs and compiles again.
+        fs::remove_file(root.join("target/classes/Stale.class")).unwrap();
+        session.forget_reusable_snapshots();
+        assert!(needs_cleanup(root, &root.join("cache"), &model, root, false));
+        let next = session.build(root, &model, root, BuildOptions::default(), None, &cancel).unwrap();
+        assert_ne!(next.snapshot, first.snapshot);
+        assert!(!next.snapshot.join("0/Stale.class").exists());
+        assert!(next.snapshot.join("0/Main.class").is_file());
+        let again = session.build(root, &model, root, BuildOptions::default(), None, &cancel).unwrap();
+        assert_eq!(again.snapshot, next.snapshot);
+    }
+
+    #[test]
+    fn jdt_errors_reuse_an_unchanged_snapshot_and_rebuild_only_on_a_cache_miss() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let model = fixture(root);
+        let cancel = CancellationToken::new();
+        let mut session = Session::new(root.join("cache"));
+        let first = session.build(root, &model, root, BuildOptions::default(), None, &cancel).unwrap();
+        assert!(!first.authoritative);
+
+        let reused = session
+            .build(
+                root,
+                &model,
+                root,
+                BuildOptions { rebuild_on_jdt_errors: true, ..Default::default() },
+                None,
+                &cancel,
+            )
+            .unwrap();
+        assert_eq!(reused.snapshot, first.snapshot);
+        assert!(reused.authoritative);
+        assert_eq!(fs::read_to_string(root.join("calls")).unwrap().lines().count(), 1);
+
+        fs::write(root.join("target/classes/Main.class"), "JDT stub").unwrap();
+        let rebuilt = session
+            .build(
+                root,
+                &model,
+                root,
+                BuildOptions { rebuild_on_jdt_errors: true, ..Default::default() },
+                None,
+                &cancel,
+            )
+            .unwrap();
+        assert_ne!(rebuilt.snapshot, first.snapshot);
+        assert!(rebuilt.authoritative);
+        assert_eq!(fs::read_to_string(rebuilt.snapshot.join("0/Main.class")).unwrap(), "first");
+        let calls = fs::read_to_string(root.join("calls")).unwrap();
+        assert_eq!(calls.lines().count(), 2);
+        assert!(calls.lines().last().unwrap().contains("clean"));
+    }
+
+    #[test]
     fn successful_snapshots_reuse_across_close_and_rebuild_for_changes_missing_outputs_or_failure() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -350,8 +1179,6 @@ mod tests {
         let second = build().unwrap();
         assert_eq!(snapshot, second.snapshot);
         assert_eq!(fs::read_to_string(root.join("calls")).unwrap().lines().count(), 1);
-        fs::write(root.join("target/classes/Main.class"), "JDT stub").unwrap();
-        assert_eq!(snapshot, build().unwrap().snapshot);
         assert_eq!(fs::read_to_string(snapshot.join("0/Main.class")).unwrap(), "first");
         fs::write(root.join("src/main/kotlin/Main.kt"), "updated").unwrap();
         let updated = build().unwrap();
@@ -363,7 +1190,7 @@ mod tests {
         assert_ne!(rebuilt.snapshot, updated.snapshot);
         fs::write(root.join("src/main/kotlin/broken"), "broken").unwrap();
         assert!(build().is_err());
-        assert_eq!(fs::read(cache.join("java-launch/records/main.json")).unwrap(), b"null");
+        assert!(!cache.join("java-launch/records/main.json").exists());
         fs::remove_file(root.join("src/main/kotlin/broken")).unwrap();
         assert_ne!(rebuilt.snapshot, build().unwrap().snapshot, "a failed build invalidates success");
         cancel.cancel();
@@ -483,7 +1310,14 @@ mod tests {
         fs::write(snapshots.join("launch-file"), "keep").unwrap();
         let record = cache.join("java-launch/records/deep/module/test.json");
         fs::create_dir_all(record.parent().unwrap()).unwrap();
-        let outputs = Outputs { fingerprint: None, snapshot: retained.clone(), originals: Vec::new(), failure: None };
+        let outputs = Outputs {
+            fingerprint: None,
+            snapshot: retained.clone(),
+            originals: Vec::new(),
+            output_stamps: None,
+            failure: None,
+            authoritative: false,
+        };
         fs::write(record, serde_json::to_vec(&outputs).unwrap()).unwrap();
         let mut session = Session::new(cache);
         session.initialize();
@@ -510,11 +1344,16 @@ mod tests {
         let model = fixture(root);
         let script = root.join("mvnw");
         let mut text = fs::read_to_string(&script).unwrap();
-        text.push_str("rm cache/java-launch/records/main.json\nmkdir cache/java-launch/records/main.json\n");
+        // Snapshot invalidation no longer writes a null record or creates its parent.
+        // Arrange a publish failure independently of that earlier implementation detail.
+        text.push_str("mkdir -p cache/java-launch/records\nrm -f cache/java-launch/records/main.json\nmkdir cache/java-launch/records/main.json\n");
         fs::write(script, text).unwrap();
         let cache = root.join("cache");
         let mut session = Session::new(cache.clone());
-        assert!(session.build(root, &model, root, BuildOptions::default(), None, &CancellationToken::new()).is_err());
+        let error =
+            session.build(root, &model, root, BuildOptions::default(), None, &CancellationToken::new()).unwrap_err();
+        assert!(!error.message.starts_with("Build failed:"), "{error:?}");
+        assert!(cache.join("java-launch/records/main.json").is_dir());
         assert_eq!(session.unreferenced.len(), 1);
         let snapshot = session.unreferenced[0].clone();
         assert!(snapshot.join("0/Main.class").is_file());
@@ -536,11 +1375,137 @@ mod tests {
         let outputs =
             session.build(root, &model, root, BuildOptions::default(), None, &CancellationToken::new()).unwrap();
         assert!(outputs.fingerprint.is_none());
-        assert_eq!(fs::read(cache.join("java-launch/records/main.json")).unwrap(), b"null");
+        assert!(!cache.join("java-launch/records/main.json").exists());
         assert!(outputs.snapshot.join("0/Main.class").is_file());
         drop(session);
         assert!(!outputs.snapshot.exists());
     }
+
+    /// An external `mvn` removes a dependency module's classes (`clean`) while this launch
+    /// builds and copies the outputs, and compiles them again only after the copy (#5404).
+    /// The sources never change, so only the copied outputs can tell the snapshot is broken.
+    fn assert_outputs_cleaned_by_an_external_build_are_not_reused(clean: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let model = reactor_fixture(root);
+        let script = root.join("mvnw");
+        let mut text = fs::read_to_string(&script).unwrap();
+        text.push_str("echo resource > lib/target/classes/app.yml\n");
+        text.push_str(&format!("if [ -f external-build ]; then {clean}; fi\n"));
+        fs::write(&script, text).unwrap();
+        let cancel = CancellationToken::new();
+        let mut session = Session::new(root.join("cache"));
+        let a = root.join("a");
+        fs::write(root.join("external-build"), "").unwrap();
+        let first = session.build(root, &model, &a, BuildOptions::default(), None, &cancel).unwrap();
+        assert!(!first.snapshot.join("1/Main.class").exists());
+        // The external build finished: the classes are complete again, sources unchanged.
+        fs::remove_file(root.join("external-build")).unwrap();
+        fs::create_dir_all(root.join("lib/target/classes")).unwrap();
+        fs::write(root.join("lib/target/classes/Main.class"), "lib").unwrap();
+        let second = session.build(root, &model, &a, BuildOptions::default(), None, &cancel).unwrap();
+        assert_ne!(second.snapshot, first.snapshot, "the incomplete snapshot must not be reused");
+        assert_eq!(fs::read_to_string(second.snapshot.join("1/Main.class")).unwrap(), "lib");
+        assert_eq!(calls(root).len(), 2);
+        let third = session.build(root, &model, &a, BuildOptions::default(), None, &cancel).unwrap();
+        assert_eq!(third.snapshot, second.snapshot, "a complete snapshot is reused");
+        assert_eq!(calls(root).len(), 2);
+    }
+
+    #[test]
+    fn a_snapshot_of_classes_cleaned_by_an_external_build_is_not_reused() {
+        assert_outputs_cleaned_by_an_external_build_are_not_reused("rm lib/target/classes/Main.class");
+    }
+
+    #[test]
+    fn a_snapshot_missing_an_output_directory_removed_by_an_external_build_is_not_reused() {
+        assert_outputs_cleaned_by_an_external_build_are_not_reused("rm -r lib/target/classes");
+    }
+
+    #[test]
+    fn a_partially_recompiled_dependency_snapshot_is_not_reused() {
+        assert_outputs_cleaned_by_an_external_build_are_not_reused(
+            "echo other > lib/target/classes/Other.class; rm lib/target/classes/Main.class",
+        );
+    }
+
+    #[test]
+    fn a_new_output_directory_invalidates_a_test_launch_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let model = fixture(root);
+        let cancel = CancellationToken::new();
+        let mut session = Session::new(root.join("cache"));
+        let mut build =
+            || session.build(root, &model, root, BuildOptions { test: true, ..Default::default() }, None, &cancel);
+        let first = build().unwrap();
+        assert_eq!(first.originals, [root.join("target/classes")]);
+        fs::create_dir_all(root.join("target/test-classes")).unwrap();
+        fs::write(root.join("target/test-classes/GeneratedTest.class"), "test").unwrap();
+        let second = build().unwrap();
+        assert_ne!(first.snapshot, second.snapshot);
+        assert!(second.snapshot.join("0/GeneratedTest.class").is_file());
+        assert_eq!(second.snapshot, build().unwrap().snapshot);
+        assert_eq!(calls(root).len(), 2);
+    }
+
+    #[test]
+    fn a_record_without_output_stamps_is_rebuilt_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let model = fixture(root);
+        let cancel = CancellationToken::new();
+        let mut session = Session::new(root.join("cache"));
+        let first = session.build(root, &model, root, BuildOptions::default(), None, &cancel).unwrap();
+        // A count-only record may still hold a partial copy.
+        let record = root.join("cache/java-launch/records/main.json");
+        let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        json.as_object_mut().unwrap().remove("output_stamps").unwrap();
+        json["contents"] = serde_json::json!([{ "files": 1, "bytes": 5, "classes": 1 }]);
+        fs::write(&record, serde_json::to_vec(&json).unwrap()).unwrap();
+        let rebuilt = session.build(root, &model, root, BuildOptions::default(), None, &cancel).unwrap();
+        assert_ne!(rebuilt.snapshot, first.snapshot);
+        let reused = session.build(root, &model, root, BuildOptions::default(), None, &cancel).unwrap();
+        assert_eq!(reused.snapshot, rebuilt.snapshot);
+        // A file the launched app wrote under its classpath root keeps the snapshot.
+        fs::write(reused.snapshot.join("0/app.log"), "log").unwrap();
+        let kept = session.build(root, &model, root, BuildOptions::default(), None, &cancel).unwrap();
+        assert_eq!(kept.snapshot, reused.snapshot);
+        // A snapshot that lost a class since it was recorded is rebuilt.
+        fs::remove_file(reused.snapshot.join("0/Main.class")).unwrap();
+        let again = session.build(root, &model, root, BuildOptions::default(), None, &cancel).unwrap();
+        assert_ne!(again.snapshot, reused.snapshot);
+        assert_eq!(calls(root).len(), 3);
+    }
+
+    #[test]
+    fn contents_tell_a_rewritten_output_from_its_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let classes = dir.path().join("classes");
+        let cancel = CancellationToken::new();
+        let scan = |path: &Path| Contents::scan(path, &cancel);
+        fs::create_dir_all(classes.join("pkg")).unwrap();
+        fs::write(classes.join("pkg/A.class"), "a").unwrap();
+        fs::write(classes.join("app.yml"), "yml").unwrap();
+        let class = fs::File::options().write(true).open(classes.join("pkg/A.class")).unwrap();
+        let resource = fs::File::options().write(true).open(classes.join("app.yml")).unwrap();
+        let before = SystemTime::now();
+        resource.set_modified(before + std::time::Duration::from_secs(10)).unwrap();
+        let contents = scan(&classes).unwrap();
+        ide_vfs::copy(&classes, &dir.path().join("copy")).unwrap();
+        assert!(contents.matches_copy(&scan(&dir.path().join("copy")).unwrap()));
+        // A rewrite can preserve both the class file's size and the tree's newest mtime.
+        class.set_modified(before + std::time::Duration::from_secs(1)).unwrap();
+        let rewritten = scan(&classes).unwrap();
+        assert!(contents.matches_copy(&rewritten));
+        assert_ne!(rewritten.stamp(), contents.stamp());
+        fs::rename(classes.join("pkg/A.class"), classes.join("pkg/B.class")).unwrap();
+        let renamed = scan(&classes).unwrap();
+        assert!(!rewritten.matches_copy(&renamed));
+        assert_ne!(renamed.stamp(), rewritten.stamp());
+        assert!(scan(&dir.path().join("missing")).is_none());
+    }
+
     #[test]
     fn deleting_the_last_mixed_source_keeps_maven_delegation_after_failure() {
         let dir = tempfile::tempdir().unwrap();
@@ -552,9 +1517,9 @@ mod tests {
         let first = session.build(root, &model, root, BuildOptions::default(), None, &cancel).unwrap();
         fs::remove_file(root.join("src/main/kotlin/Main.kt")).unwrap();
         assert!(!compile::launch_has_non_java_sources(root, &model, root, false));
-        assert!(has_record(root, &cache, root));
+        assert!(needs_cleanup(root, &cache, &model, root, false));
         assert!(session.build(root, &model, root, BuildOptions::default(), None, &cancel).is_err());
-        assert!(has_record(root, &cache, root));
+        assert!(needs_cleanup(root, &cache, &model, root, false));
         fs::write(root.join("src/main/kotlin/Main.kt"), "restored").unwrap();
         let restored = session.build(root, &model, root, BuildOptions::default(), None, &cancel).unwrap();
         assert_ne!(first.snapshot, restored.snapshot);

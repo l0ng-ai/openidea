@@ -1,6 +1,6 @@
 use super::*;
 use crate::catalog::{defs, parse};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 fn request(generator: &str, location: &Path, name: &str, values: &[(&str, &str)]) -> CreateRequest {
@@ -35,13 +35,15 @@ fn source_def(id: &str) -> Def {
     parse(id, crate::catalog::SOURCES.iter().find(|(i, _)| *i == id).unwrap().1).unwrap()
 }
 
-/// Creates a template project, without the optional `after` steps (a Gradle wrapper).
+/// Creates a template project, without the optional `after` steps (a Gradle wrapper) and the
+/// tools it requires (Xcode for the Apple templates): the tests check what the template writes.
 fn create_template(generator: &str, name: &str, values: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
     let mut def = source_def(generator);
     def.after.clear();
+    def.requires.clear();
     let req = request(generator, tmp.path(), name, values);
-    let path = create_with(&def, &req, &CancellationToken::new(), &|_| {}).unwrap();
+    let path = create_with(&def, &req, None, &CancellationToken::new(), &|_| {}).unwrap();
     (tmp, path)
 }
 
@@ -90,7 +92,8 @@ fn php_namespace_is_escaped_in_json() {
     def.requires.clear();
     def.after.clear();
     let tmp = tempfile::tempdir().unwrap();
-    let dir = create_with(&def, &request("php", tmp.path(), "shop", &[]), &CancellationToken::new(), &|_| {}).unwrap();
+    let dir =
+        create_with(&def, &request("php", tmp.path(), "shop", &[]), None, &CancellationToken::new(), &|_| {}).unwrap();
     let composer: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("composer.json")).unwrap()).unwrap();
     assert_eq!(composer.pointer("/autoload/psr-4/Acme\\Shop\\").unwrap(), "src/");
@@ -108,7 +111,7 @@ fn command_lines() {
             .steps
             .iter()
             .chain(&def.after)
-            .filter(|s| matches(&s.when, &values))
+            .filter(|s| s.applies(&values))
             .map(|s| argv(s, &values).join(" "))
             .collect();
         if !steps.is_empty() {
@@ -131,12 +134,144 @@ fn package_steps_use_the_chosen_runner() {
 }
 
 #[test]
+fn create_vue_runs_without_prompting() {
+    let def = def("vue").unwrap();
+    let mut values = with_defaults(def, "My App", &Values::new());
+    // A valid package name, or create-vue asks for one.
+    assert_eq!(argv(&def.steps[0], &values)[2..], ["create-vue@latest", "my-app", "--ts"]);
+    values.insert("ts".into(), "false".into());
+    assert!(argv(&def.steps[0], &values).ends_with(&["--oxlint".to_owned()]));
+    for flag in ["router", "pinia", "vitest", "eslint"] {
+        values.insert(flag.into(), "true".into());
+    }
+    assert!(argv(&def.steps[0], &values).ends_with(&["--router", "--pinia", "--vitest", "--eslint"].map(String::from)));
+}
+
+#[test]
+fn hono_and_elysia_run_without_prompting() {
+    let hono = def("hono").unwrap();
+    let mut values = with_defaults(hono, "api", &Values::new());
+    assert_eq!(
+        argv(&hono.steps[0], &values),
+        ["npx", "--yes", "create-hono@latest", "api", "--template", "nodejs", "--pm", "npm", "--install"]
+    );
+    values.insert("template".into(), "cloudflare-workers".into());
+    values.insert("pm".into(), "pnpm".into());
+    assert_eq!(
+        argv(&hono.steps[0], &values),
+        ["pnpm", "dlx", "create-hono@latest", "api", "--template", "cloudflare-workers", "--pm", "pnpm", "--install"]
+    );
+
+    let elysia = def("elysia").unwrap();
+    let mut values = with_defaults(elysia, "api", &Values::new());
+    assert_eq!(argv(&elysia.steps[0], &values), ["bun", "create", "--no-install", "--no-git", "elysia", "api"]);
+    assert!(elysia.after[0].applies(&values));
+    values.insert("install".into(), "false".into());
+    assert!(!elysia.after[0].applies(&values));
+}
+
+#[test]
 fn conditional_arguments() {
     let def = def("python").unwrap();
     let mut values = with_defaults(def, "app", &Values::new());
     assert!(!argv(&def.steps[0], &values).contains(&"--python".to_owned()));
     values.insert("python".into(), "3.13".into());
     assert!(argv(&def.steps[0], &values).ends_with(&["--python".to_owned(), "3.13".to_owned()]));
+}
+
+#[test]
+fn dotnet_pins_the_sdk_and_creates_a_solution() {
+    let def = def("dotnet").unwrap();
+    assert!(def.steps.is_empty(), "dotnet commands must run after writing global.json");
+    let render = |pairs: &[(&str, &str)]| {
+        let given = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let values = with_defaults(def, "Shop", &given);
+        let project = tempfile::tempdir().unwrap();
+        write_files(def, &values, project.path()).unwrap();
+        let pin = std::fs::read_to_string(project.path().join("global.json"))
+            .ok()
+            .map(|text| serde_json::from_str::<serde_json::Value>(&text).unwrap());
+        let lines =
+            def.after.iter().filter(|s| s.applies(&values)).map(|s| argv(s, &values).join(" ")).collect::<Vec<_>>();
+        (pin, lines)
+    };
+    let (pin, lines) = render(&[("sdk", "8.0.404"), ("solution-name", "Store")]);
+    assert_eq!(pin, Some(serde_json::json!({"sdk": {"version": "8.0.404", "rollForward": "latestFeature"}})));
+    assert_eq!(
+        lines,
+        [
+            "dotnet new sln --name Store",
+            "dotnet new console --name Shop --output Shop --language C#",
+            "dotnet sln add Shop",
+            "dotnet new gitignore",
+        ]
+    );
+    let (pin, lines) = render(&[("solution", "false")]);
+    assert_eq!(pin, None);
+    assert_eq!(lines, ["dotnet new console --name Shop --output . --language C#", "dotnet new gitignore"]);
+
+    // #5732: the top folder is the solution's (Store/Store.slnx, Store/Shop/Shop.csproj), as in
+    // Rider and Visual Studio; without a solution `solution-name` isn't sent and it is the project's.
+    let folder = |pairs: &[(&str, &str)]| {
+        let given = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        project_folder(def, "Shop", &with_defaults(def, "Shop", &given))
+    };
+    assert_eq!(folder(&[("solution-name", "Store")]), "Store");
+    assert_eq!(folder(&[]), "Shop");
+    assert_eq!(folder(&[("solution", "false")]), "Shop");
+    assert_eq!(folder(&[("solution-name", " ")]), "Shop");
+}
+
+#[cfg(unix)]
+#[test]
+fn dotnet_templates_see_the_selected_sdk_before_running() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let inherited = r#"{"sdk":{"version":"8.0.100","rollForward":"disable"}}"#;
+    let parent_pin = tmp.path().join("global.json");
+    std::fs::write(&parent_pin, inherited).unwrap();
+    let tool = tmp.path().join("fake-dotnet");
+    std::fs::write(
+        &tool,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 10.0.400; exit 0; fi\ngrep -q '10.0.400' global.json\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut def = source_def("dotnet");
+    def.requires[0].program = tool.to_string_lossy().into_owned();
+    for step in def.steps.iter_mut().chain(&mut def.after) {
+        step.program = def.requires[0].program.clone();
+    }
+    let req = request("dotnet", tmp.path(), "Shop", &[("sdk", "10.0.400")]);
+    let project = create_with(&def, &req, None, &CancellationToken::new(), &|_| {}).unwrap();
+    let pin: serde_json::Value = serde_json::from_slice(&std::fs::read(project.join("global.json")).unwrap()).unwrap();
+    assert_eq!(pin["sdk"]["version"], "10.0.400");
+    assert_eq!(std::fs::read_to_string(parent_pin).unwrap(), inherited);
+    // A solution named apart from the project names the folder.
+    let req = request("dotnet", tmp.path(), "Api", &[("sdk", "10.0.400"), ("solution-name", "Store")]);
+    let project = create_with(&def, &req, None, &CancellationToken::new(), &|_| {}).unwrap();
+    assert_eq!(project, tmp.path().join("Store"));
+    assert!(project.join("global.json").is_file());
+}
+
+/// `dotnet` of a runtime-only install: `--version` fails ("No .NET SDKs were found").
+#[cfg(unix)]
+#[test]
+fn a_failing_version_command_does_not_meet_a_minimum() {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = tempfile::tempdir().unwrap();
+    let tool = bin.path().join("fake-dotnet");
+    std::fs::write(&tool, "#!/bin/sh\necho 'No .NET SDKs were found. Install 8.0 from the site.'\nexit 145\n").unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let search = Toolchain { search: bin.path().as_os_str().to_owned(), goroot: None };
+    let def = |min: &str| -> RequireDef { toml::from_str(&format!("program = \"fake-dotnet\"\n{min}")).unwrap() };
+    let req = requirement(&def(r#"min = "8.0""#), &Values::new(), &search);
+    assert!(!req.satisfied);
+    assert_eq!(req.found, None);
+    // Only a minimum asks for a usable version; the program alone is found.
+    assert!(requirement(&def(""), &Values::new(), &search).satisfied);
 }
 
 fn failing_def(steps: &str) -> Def {
@@ -165,7 +300,8 @@ label = "Fail"
 program = "definitely-not-a-program-openidea"
 "#,
     );
-    let err = create_with(&def, &request("t", tmp.path(), "p", &[]), &CancellationToken::new(), &|_| {}).unwrap_err();
+    let err =
+        create_with(&def, &request("t", tmp.path(), "p", &[]), None, &CancellationToken::new(), &|_| {}).unwrap_err();
     assert!(err.message.contains("not installed"), "{}", err.message);
     assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
 }
@@ -182,7 +318,7 @@ optional = true
 "#,
     );
     let lines = Mutex::new(Vec::new());
-    let dir = create_with(&def, &request("t", tmp.path(), "p", &[]), &CancellationToken::new(), &|e| {
+    let dir = create_with(&def, &request("t", tmp.path(), "p", &[]), None, &CancellationToken::new(), &|e| {
         lines.lock().unwrap().push(format!("{e:?}"))
     })
     .unwrap();
@@ -196,7 +332,7 @@ fn cancelling_leaves_nothing_behind() {
     let cancel = CancellationToken::new();
     cancel.cancel();
     let def = failing_def("");
-    let err = create_with(&def, &request("t", tmp.path(), "p", &[]), &cancel, &|_| {}).unwrap_err();
+    let err = create_with(&def, &request("t", tmp.path(), "p", &[]), None, &cancel, &|_| {}).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Cancelled);
     assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
 }
@@ -207,14 +343,14 @@ fn refuses_a_non_empty_target_and_bad_names() {
     std::fs::create_dir(tmp.path().join("p")).unwrap();
     std::fs::write(tmp.path().join("p/x"), "").unwrap();
     let def = failing_def("");
-    assert!(create_with(&def, &request("t", tmp.path(), "p", &[]), &CancellationToken::new(), &|_| {}).is_err());
+    assert!(create_with(&def, &request("t", tmp.path(), "p", &[]), None, &CancellationToken::new(), &|_| {}).is_err());
     assert!(std::fs::read_dir(tmp.path().join("p")).unwrap().count() == 1);
     for bad in ["", " ", "a/b", "..", ".hidden"] {
         assert!(name_error(bad).is_some(), "{bad:?}");
     }
     // An existing empty folder is used.
     std::fs::create_dir(tmp.path().join("q")).unwrap();
-    let dir = create_with(&def, &request("t", tmp.path(), "q", &[]), &CancellationToken::new(), &|_| {}).unwrap();
+    let dir = create_with(&def, &request("t", tmp.path(), "q", &[]), None, &CancellationToken::new(), &|_| {}).unwrap();
     assert_eq!(tree(&dir), ["a.txt"]);
 }
 
@@ -236,4 +372,341 @@ fn versions_and_ansi() {
     assert!(version_at_least("0.15.1", "0.14"));
     assert_eq!(strip_ansi("\u{1b}[32m✔\u{1b}[0m done\r"), "✔ done");
     assert_eq!(strip_ansi("\u{1b}]8;;http://x\u{7}link\u{1b}]8;;\u{7}"), "link");
+}
+
+#[test]
+fn taken_targets_and_free_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let at = |n: &str| tmp.path().join(n);
+    assert!(!target_taken(&at("untitled")));
+    assert_eq!(free_name(tmp.path(), "untitled"), "untitled");
+
+    std::fs::create_dir(at("untitled")).unwrap();
+    assert!(!target_taken(&at("untitled")), "an empty folder takes the project");
+    std::fs::write(at("untitled/a.txt"), "").unwrap();
+    assert!(target_taken(&at("untitled")));
+    std::fs::write(at("untitled1"), "").unwrap();
+    assert!(target_taken(&at("untitled1")), "a file is in the way");
+    assert_eq!(free_name(tmp.path(), "untitled"), "untitled2");
+}
+
+const APPLE_PLATFORMS: [&str; 3] = ["multiplatform", "ios", "macos"];
+const TESTING_SYSTEMS: [&str; 3] = ["swift-testing", "xctest", "none"];
+
+/// The 24-digit object ids `pbxproj` defines (`ID /* … */ = {` / `ID = {`) and refers to.
+fn pbxproj_ids(pbxproj: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut defined = BTreeSet::new();
+    let mut used = BTreeSet::new();
+    for line in pbxproj.lines() {
+        let words: Vec<&str> = line
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| w.len() == 24 && w.chars().all(|c| c.is_ascii_hexdigit()))
+            .collect();
+        for w in &words {
+            used.insert(w.to_string());
+        }
+        let t = line.trim_start();
+        if let Some(first) = words.first()
+            && t.starts_with(first)
+            && (t.contains(" = {") || t.contains("= {isa"))
+            && !t.starts_with(&format!("{first} = {first}"))
+        {
+            defined.insert(first.to_string());
+        }
+    }
+    (defined, used)
+}
+
+fn balanced(text: &str) -> bool {
+    let mut stack = Vec::new();
+    for c in text.chars() {
+        match c {
+            '{' | '(' => stack.push(c),
+            '}' if stack.pop() != Some('{') => return false,
+            ')' if stack.pop() != Some('(') => return false,
+            _ => {}
+        }
+    }
+    stack.is_empty()
+}
+
+#[test]
+fn cpp_projects_are_executables_or_libraries() {
+    let read = |dir: &Path, file: &str| std::fs::read_to_string(dir.join(file)).unwrap().replace("\r\n", "\n");
+
+    let (_tmp, dir) = create_template("cpp", "My Lib", &[("lang", "cpp"), ("kind", "executable")]);
+    assert_eq!(tree(&dir), [".gitignore", "CMakeLists.txt", "src/main.cpp"]);
+    let cmake = read(&dir, "CMakeLists.txt");
+    assert!(cmake.contains("project(my_lib LANGUAGES CXX)\n\nset(CMAKE_CXX_STANDARD 20)\n"), "{cmake}");
+    assert!(cmake.contains("set(CMAKE_CXX_STANDARD_REQUIRED ON)\nset(CMAKE_EXPORT_COMPILE_COMMANDS ON)\n"), "{cmake}");
+    assert!(cmake.ends_with("\nadd_executable(my_lib src/main.cpp)\n"), "{cmake}");
+
+    let (_tmp, dir) = create_template("cpp", "My Lib", &[("lang", "cpp"), ("kind", "library"), ("libtype", "static")]);
+    assert_eq!(tree(&dir), [".gitignore", "CMakeLists.txt", "include/my_lib.h", "src/my_lib.cpp"]);
+    let cmake = read(&dir, "CMakeLists.txt");
+    assert!(
+        cmake.ends_with(
+            "\nadd_library(my_lib STATIC src/my_lib.cpp)\ntarget_include_directories(my_lib PUBLIC include)\n"
+        ),
+        "{cmake}"
+    );
+    assert!(!cmake.contains("WINDOWS_EXPORT_ALL_SYMBOLS"), "{cmake}");
+    assert!(read(&dir, "include/my_lib.h").contains("namespace my_lib {\n\nvoid hello();"));
+    assert!(read(&dir, "src/my_lib.cpp").starts_with("#include \"my_lib.h\"\n"));
+
+    let (_tmp, dir) = create_template("cpp", "My Lib", &[("lang", "c"), ("kind", "library"), ("libtype", "shared")]);
+    assert_eq!(tree(&dir), [".gitignore", "CMakeLists.txt", "include/my_lib.h", "src/my_lib.c"]);
+    let cmake = read(&dir, "CMakeLists.txt");
+    assert!(cmake.contains("project(my_lib LANGUAGES C)\n\nset(CMAKE_C_STANDARD 17)\n"), "{cmake}");
+    assert!(!cmake.contains("CXX"), "{cmake}");
+    assert!(
+        cmake.contains("set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)\n\nadd_library(my_lib SHARED src/my_lib.c)\n"),
+        "{cmake}"
+    );
+    assert_eq!(read(&dir, "include/my_lib.h"), "#pragma once\n\nvoid my_lib_hello(void);\n");
+
+    let (_tmp, dir) = create_template("cpp", "My Lib", &[("lang", "c"), ("kind", "executable")]);
+    assert_eq!(tree(&dir), [".gitignore", "CMakeLists.txt", "src/main.c"]);
+    assert!(read(&dir, "CMakeLists.txt").ends_with("\nadd_executable(my_lib src/main.c)\n"));
+}
+
+fn apple_project(generator: &str, platform: &str, testing: &str) -> (tempfile::TempDir, PathBuf) {
+    create_template(generator, "My App", &[("platform", platform), ("testing", testing), ("org", "com.acme")])
+}
+
+#[test]
+fn apple_app_trees() {
+    let (_tmp, dir) = apple_project("apple-app", "ios", "swift-testing");
+    assert_eq!(
+        tree(&dir),
+        [
+            ".gitignore",
+            "My App.xcodeproj/project.pbxproj",
+            "My App.xcodeproj/project.xcworkspace/contents.xcworkspacedata",
+            "My App.xcodeproj/xcshareddata/xcschemes/My App.xcscheme",
+            "My App/Assets.xcassets/AccentColor.colorset/Contents.json",
+            "My App/Assets.xcassets/AppIcon.appiconset/Contents.json",
+            "My App/Assets.xcassets/Contents.json",
+            "My App/ContentView.swift",
+            "My App/My_AppApp.swift",
+            "My AppTests/My AppTests.swift",
+            "My AppUITests/My AppUITests.swift",
+        ]
+    );
+    let app = std::fs::read_to_string(dir.join("My App/My_AppApp.swift")).unwrap();
+    assert!(app.contains("struct My_AppApp: App"), "{app}");
+    // A Windows checkout gives the generator's templates CRLF line endings.
+    let test = std::fs::read_to_string(dir.join("My AppTests/My AppTests.swift")).unwrap().replace("\r\n", "\n");
+    assert!(test.starts_with("import Testing\n@testable import My_App\n"), "{test}");
+    let pbxproj = std::fs::read_to_string(dir.join("My App.xcodeproj/project.pbxproj")).unwrap();
+    assert!(pbxproj.contains("PRODUCT_BUNDLE_IDENTIFIER = \"com.acme.My-App\";"), "{pbxproj}");
+    assert!(pbxproj.contains("SDKROOT = iphoneos;"));
+    assert!(!pbxproj.contains("macosx"));
+
+    let (_tmp, dir) = apple_project("apple-app", "macos", "none");
+    let files = tree(&dir);
+    assert!(files.contains(&"My App/My App.entitlements".to_owned()));
+    assert!(!files.iter().any(|f| f.contains("Tests")), "{files:?}");
+    let pbxproj = std::fs::read_to_string(dir.join("My App.xcodeproj/project.pbxproj")).unwrap();
+    assert!(!pbxproj.contains("Tests"));
+    assert!(pbxproj.contains("SDKROOT = macosx;"));
+    let scheme = std::fs::read_to_string(dir.join("My App.xcodeproj/xcshareddata/xcschemes/My App.xcscheme")).unwrap();
+    assert!(!scheme.contains("Testables"));
+}
+
+#[test]
+fn apple_framework_tree() {
+    let (_tmp, dir) = apple_project("apple-framework", "ios", "xctest");
+    assert_eq!(
+        tree(&dir),
+        [
+            ".gitignore",
+            "My App.xcodeproj/project.pbxproj",
+            "My App.xcodeproj/project.xcworkspace/contents.xcworkspacedata",
+            "My App.xcodeproj/xcshareddata/xcschemes/My App.xcscheme",
+            "My App/My_App.swift",
+            "My AppTests/My AppTests.swift",
+        ]
+    );
+    let pbxproj = std::fs::read_to_string(dir.join("My App.xcodeproj/project.pbxproj")).unwrap();
+    assert!(pbxproj.contains("path = \"My_App.framework\""));
+    assert!(pbxproj.contains("com.apple.product-type.framework"));
+}
+
+/// Every platform and testing system renders a well-formed project: no template text left,
+/// balanced brackets, every object id it refers to defined, valid JSON asset catalogs.
+#[test]
+fn apple_projects_are_well_formed() {
+    for generator in ["apple-app", "apple-framework"] {
+        for platform in APPLE_PLATFORMS {
+            for testing in TESTING_SYSTEMS {
+                let case = format!("{generator} {platform} {testing}");
+                let (_tmp, dir) = apple_project(generator, platform, testing);
+                for file in tree(&dir) {
+                    let text = std::fs::read_to_string(dir.join(&file)).unwrap();
+                    assert!(!text.contains("{{"), "{case}: {file} has template text");
+                    if file.ends_with(".json") {
+                        serde_json::from_str::<serde_json::Value>(&text)
+                            .unwrap_or_else(|e| panic!("{case}: {file}: {e}\n{text}"));
+                    }
+                }
+                let pbxproj = std::fs::read_to_string(dir.join("My App.xcodeproj/project.pbxproj")).unwrap();
+                assert!(balanced(&pbxproj), "{case}: unbalanced\n{pbxproj}");
+                let (defined, used) = pbxproj_ids(&pbxproj);
+                let undefined: Vec<_> = used.difference(&defined).collect();
+                assert!(undefined.is_empty(), "{case}: undefined ids {undefined:?}");
+                let scheme =
+                    std::fs::read_to_string(dir.join("My App.xcodeproj/xcshareddata/xcschemes/My App.xcscheme"))
+                        .unwrap();
+                for id in scheme.split('"').filter(|w| w.len() == 24 && w.chars().all(|c| c.is_ascii_hexdigit())) {
+                    assert!(defined.contains(id), "{case}: the scheme's {id} is not a target");
+                }
+                assert_eq!(scheme.contains("Testables"), testing != "none", "{case}");
+            }
+        }
+    }
+}
+
+fn xcodebuild_available() -> bool {
+    Command::new("xcodebuild").arg("-version").output().is_ok_and(|o| o.status.success())
+}
+
+/// Xcode reads each generated project: `plutil` parses the pbxproj, and `xcodebuild -list`
+/// lists its targets and the shared scheme. Skipped where Xcode is not installed.
+#[test]
+fn xcode_lists_apple_projects() {
+    if !xcodebuild_available() {
+        eprintln!("xcodebuild is not available; skipped");
+        return;
+    }
+    for generator in ["apple-app", "apple-framework"] {
+        for platform in APPLE_PLATFORMS {
+            for testing in ["swift-testing", "none"] {
+                let case = format!("{generator} {platform} {testing}");
+                let (tmp, dir) = apple_project(generator, platform, testing);
+                let lint =
+                    Command::new("plutil").arg("-lint").arg(dir.join("My App.xcodeproj/project.pbxproj")).output();
+                let lint = lint.unwrap();
+                assert!(lint.status.success(), "{case}: {}", String::from_utf8_lossy(&lint.stdout));
+                let out = Command::new("xcodebuild")
+                    // `-derivedDataPath` (it needs `-scheme`) keeps xcodebuild from leaving a
+                    // folder per run in ~/Library/Developer/Xcode/DerivedData.
+                    .args(["-list", "-project", "My App.xcodeproj", "-scheme", "My App", "-derivedDataPath"])
+                    .arg(tmp.path().join("DerivedData"))
+                    .current_dir(&dir)
+                    .output()
+                    .unwrap();
+                let text = String::from_utf8_lossy(&out.stdout);
+                assert!(out.status.success(), "{case}: {text}{}", String::from_utf8_lossy(&out.stderr));
+                let schemes = text.split("Schemes:").nth(1).unwrap_or_default();
+                assert!(schemes.lines().any(|l| l.trim() == "My App"), "{case}: {text}");
+                assert_eq!(text.contains("My AppTests"), testing != "none", "{case}: {text}");
+            }
+        }
+    }
+}
+
+/// Builds and tests every Apple project on this Mac (`--ignored`; minutes): iOS ones on a
+/// simulator named by `OPENIDEA_TEST_SIMULATOR` (a UDID), macOS ones here.
+#[test]
+#[ignore = "builds with Xcode; run with --ignored"]
+fn xcode_builds_and_tests_apple_projects() {
+    let simulator = std::env::var("OPENIDEA_TEST_SIMULATOR").expect("OPENIDEA_TEST_SIMULATOR: a simulator UDID");
+    for generator in ["apple-app", "apple-framework"] {
+        for platform in APPLE_PLATFORMS {
+            for testing in TESTING_SYSTEMS {
+                let case = format!("{generator} {platform} {testing}");
+                let (tmp, dir) = apple_project(generator, platform, testing);
+                let destination =
+                    if platform == "macos" { "platform=macOS".to_owned() } else { format!("id={simulator}") };
+                let action = if testing == "none" { "build" } else { "test" };
+                let out = Command::new("xcodebuild")
+                    .args(["-project", "My App.xcodeproj", "-scheme", "My App", "-destination", &destination])
+                    .arg("-derivedDataPath")
+                    .arg(tmp.path().join("DerivedData"))
+                    // One simulator, no clones: parallel testing boots a copy per test bundle.
+                    .args(["-parallel-testing-enabled", "NO", "-maximum-concurrent-test-simulator-destinations", "1"])
+                    .arg(action)
+                    .current_dir(&dir)
+                    .output()
+                    .unwrap();
+                let log = String::from_utf8_lossy(&out.stdout);
+                let tail: String =
+                    log.lines().rev().take(40).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+                assert!(out.status.success(), "{case}:\n{tail}\n{}", String::from_utf8_lossy(&out.stderr));
+                eprintln!("{case}: {action} ok");
+            }
+        }
+    }
+}
+
+/// A GOROOT holding a fake `go` that fails, like a real one, under another installation's GOROOT.
+#[cfg(unix)]
+fn fake_goroot(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let goroot = dir.join("go-sdk");
+    std::fs::create_dir_all(goroot.join("bin")).unwrap();
+    let go = goroot.join("bin/go");
+    std::fs::write(
+        &go,
+        format!(
+            "#!/bin/sh\n[ \"$GOROOT\" = '{}' ] || exit 2\n\
+             if [ \"$1\" = version ]; then echo 1.99.0; exit 0; fi\n\
+             printf 'module %s\\n' \"$3\" > go.mod\n",
+            goroot.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&go, std::fs::Permissions::from_mode(0o755)).unwrap();
+    goroot
+}
+
+/// Go installed outside the login shell's `PATH`, chosen as GOROOT in Settings.
+#[cfg(unix)]
+#[test]
+fn the_go_chosen_in_settings_is_found_and_runs_the_steps() {
+    let tmp = tempfile::tempdir().unwrap();
+    let goroot = fake_goroot(tmp.path());
+    let reqs = requirements("go", &Values::new(), Some(&goroot)).unwrap();
+    assert_eq!(reqs[0].found.as_deref(), Some("1.99.0"));
+    // A Go on `PATH` would write a `go` line too.
+    let req = request("go", tmp.path(), "hello", &[]);
+    let project = create(&req, Some(&goroot), &CancellationToken::new(), &|_| {}).unwrap();
+    assert_eq!(std::fs::read_to_string(project.join("go.mod")).unwrap(), "module example.com/hello\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_go_chosen_in_settings_stays_out_of_other_generators() {
+    let tmp = tempfile::tempdir().unwrap();
+    let goroot = fake_goroot(tmp.path());
+    let node = source_def("node");
+    let tools = Toolchain::new(&node, &with_defaults(&node, "app", &Values::new()), Some(&goroot));
+    assert_eq!(tools.search, search_path());
+    assert_eq!(tools.goroot, None);
+}
+
+/// A GOROOT whose `go` was removed, or lost its execute bit, leaves the `go` on `PATH` to run
+/// on its own.
+#[cfg(unix)]
+#[test]
+fn an_unusable_go_chosen_in_settings_is_ignored() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let go = source_def("go");
+    let values = with_defaults(&go, "app", &Values::new());
+    let tools = Toolchain::new(&go, &values, Some(&tmp.path().join("go1.25")));
+    assert_eq!((tools.search, tools.goroot), (search_path(), None));
+    let goroot = fake_goroot(tmp.path());
+    std::fs::set_permissions(goroot.join("bin/go"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    let tools = Toolchain::new(&go, &values, Some(&goroot));
+    assert_eq!((tools.search, tools.goroot), (search_path(), None));
+}
+
+/// New Project asks for a discovered Go only for the generators that run `go`.
+#[test]
+fn only_go_generators_need_go() {
+    assert!(needs_program("go", &Values::new(), "go"));
+    assert!(!needs_program("node", &Values::new(), "go"));
+    assert!(!needs_program("no-such-generator", &Values::new(), "go"));
 }

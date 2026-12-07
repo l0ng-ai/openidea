@@ -1,7 +1,7 @@
 import { useRef } from "react";
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import { selectReadingPane, useSelectionBoundary } from "./useSelectionBoundary";
+import { selectReadingPane, useSelectionBoundary, useSelectionVisibility } from "./useSelectionBoundary";
 
 afterEach(() => {
   window.getSelection()?.removeAllRanges();
@@ -121,8 +121,10 @@ it("selects only the pane's text on primary+A", () => {
   const event = fireEvent.keyDown(pane, { key: "a", ctrlKey: true, metaKey: true });
   expect(event).toBe(false);
   const range = window.getSelection()!.getRangeAt(0);
-  expect(range.startContainer).toBe(pane);
-  expect(range.endContainer).toBe(pane);
+  expect(range.startContainer).toBe(view.getByText("GET /data.json").firstChild);
+  expect(range.startOffset).toBe(0);
+  expect(range.endContainer).toBe(view.getByText("GET /data.json").firstChild);
+  expect(range.endOffset).toBe("GET /data.json".length);
   expect(window.getSelection()!.toString()).not.toContain("Request history");
 });
 
@@ -132,4 +134,83 @@ it("leaves Select All in an editable field to the field", () => {
   expect(fireEvent.keyDown(input, { key: "a", ctrlKey: true, metaKey: true })).toBe(true);
   expect(selectReadingPane(input)).toBe(false);
   expect(selectReadingPane(document.body)).toBe(false);
+});
+
+it("ends Select All in the pane's last selectable text, not on its edge before the composer", () => {
+  const view = fixture();
+  expect(selectReadingPane(view.getByText("First message"))).toBe(true);
+  const range = window.getSelection()!.getRangeAt(0);
+  expect(range.startContainer).toBe(view.text("First message"));
+  expect(range.endContainer).toBe(view.text("Last message"));
+  expect(range.endOffset).toBe("Last message".length);
+  expect(window.getSelection()!.toString()).not.toContain("Reply to the agent");
+});
+
+function TrackedVisibilityPane({ rows = false }: { rows?: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useSelectionVisibility(ref, true, rows ? "p" : undefined);
+  return (
+    <div ref={ref} data-testid="tracked">
+      <p>Tracked line</p>
+      <p>Second line</p>
+      <p>Third line</p>
+    </div>
+  );
+}
+
+it("keeps data-selection for one rendered frame after the selection leaves", () => {
+  const frames: FrameRequestCallback[] = [];
+  const prevRaf = window.requestAnimationFrame;
+  const prevCancel = window.cancelAnimationFrame;
+  window.requestAnimationFrame = (cb) => frames.push(cb);
+  window.cancelAnimationFrame = () => {
+    frames.length = 0;
+  };
+  try {
+    const view = render(
+      <>
+        <TrackedVisibilityPane />
+        <p>Outside line</p>
+      </>,
+    );
+    const tracked = view.getByTestId("tracked");
+    const inside = view.getByText("Tracked line").firstChild!;
+    const outside = view.getByText("Outside line").firstChild!;
+    const selection = window.getSelection()!;
+
+    selection.setBaseAndExtent(inside, 0, inside, 7);
+    document.dispatchEvent(new Event("selectionchange"));
+    expect(tracked).toHaveAttribute("data-selection");
+
+    selection.setBaseAndExtent(outside, 0, outside, 7);
+    document.dispatchEvent(new Event("selectionchange"));
+    expect(tracked).toHaveAttribute("data-selection");
+
+    frames.shift()?.(performance.now());
+    expect(tracked).toHaveAttribute("data-selection");
+
+    frames.shift()?.(performance.now());
+    expect(tracked).not.toHaveAttribute("data-selection");
+  } finally {
+    window.requestAnimationFrame = prevRaf;
+    window.cancelAnimationFrame = prevCancel;
+  }
+});
+
+it("keeps only the selected conversation rows visible and releases rows the selection leaves", async () => {
+  const view = render(<TrackedVisibilityPane rows />);
+  const tracked = view.getByTestId("tracked");
+  const [first, second, third] = [...tracked.children];
+  const select = (start: Element, end: Element) => {
+    window.getSelection()!.setBaseAndExtent(start.firstChild!, 0, end.firstChild!, 1);
+    document.dispatchEvent(new Event("selectionchange"));
+  };
+  const marked = () => [...tracked.querySelectorAll("[data-selection]")];
+  select(first!, second!);
+  expect(marked()).toEqual([first, second]);
+  select(third!, third!);
+  expect(marked()).toEqual([first, second, third]);
+  await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  expect(marked()).toEqual([third]);
+  expect(tracked).not.toHaveAttribute("data-selection");
 });

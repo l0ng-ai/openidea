@@ -5,7 +5,9 @@ import { applicationConfig } from "./application";
 import {
   DELEGATED_ATTACH_LISTENER,
   DELEGATED_DEBUG,
+  DELEGATED_TOKEN,
   delegatedGradleConfig,
+  runJvmToken,
   gradleDelegation,
   gradleBootLaunch,
   gradleTestLaunch,
@@ -84,7 +86,9 @@ describe("Build and run using: Gradle", () => {
       "-Dopenidea.run.sourceSet=main",
       '-Dopenidea.run.args=["--port","8081 x"]',
       '-Dopenidea.run.jvmArgs=["-Xmx1g"]',
+      '-Dopenidea.run.env={"SPRING_PROFILES_ACTIVE":"dev"}',
       `-Dopenidea.run.workingDir=${CORE}`,
+      `${DELEGATED_TOKEN}${runJvmToken(app, ROOT)}`,
       ":billing:core:openideaRun",
     ]);
   });
@@ -95,6 +99,66 @@ describe("Build and run using: Gradle", () => {
     expect(run.args).toContain("-Dopenidea.run.sourceSet=test");
     expect(run.args).toContain("-Dopenidea.run.workingDir=/w/shop/app");
     expect(run.args.slice(-2)).toEqual(["--offline", ":app:openideaRun"]);
+  });
+
+  it("forwards the run configuration's environment to the JavaExec task", () => {
+    const app: RunConfig = {
+      ...applicationConfig(
+        { className: "com.example.Application", spring: true },
+        `${CORE}/src/main/java/com/example/Application.java`,
+        [],
+      ),
+      env: { JASYPT_PASSWORD: "secret", SPRING_PROFILES_ACTIVE: "dev" },
+    };
+    const run = delegatedGradleConfig(app, CORE, ctx)!;
+    // The Gradle client still receives the merged environment...
+    expect(run.env).toEqual({
+      JAVA_HOME: "/jdk21",
+      JASYPT_PASSWORD: "secret",
+      SPRING_PROFILES_ACTIVE: "dev",
+    });
+    // ...and the init script applies it on the forked JVM, so a reused daemon cannot drop it.
+    expect(run.args).toContain(
+      `-Dopenidea.run.env=${JSON.stringify({ JASYPT_PASSWORD: "secret", SPRING_PROFILES_ACTIVE: "dev" })}`,
+    );
+    expect(RUN_SCRIPT).toContain("map('openidea.run.env')");
+    expect(RUN_SCRIPT).toContain("t.environment(env)");
+    const empty = delegatedGradleConfig(
+      applicationConfig({ className: "a.Main" }, "app/src/main/java/a/Main.java", []),
+      "app",
+      ctx,
+    )!;
+    expect(empty.args).toContain("-Dopenidea.run.env={}");
+  });
+
+  it("delegated run passes a stable token", () => {
+    const app = applicationConfig({ className: "a.Main" }, "app/src/main/java/a/Main.java", []);
+    const token = (c: RunConfig) => c.args.filter((a) => a.startsWith(DELEGATED_TOKEN));
+    const first = token(delegatedGradleConfig(app, "app", ctx)!);
+    // A per-launch value would miss Gradle's configuration cache on every launch.
+    expect(first).toEqual([`${DELEGATED_TOKEN}${runJvmToken(app, ROOT)}`]);
+    expect(token(delegatedGradleConfig(app, "app", { ...ctx, configurationCache: true })!)).toEqual(first);
+  });
+
+  it("token escapes unsafe characters", () => {
+    expect(runJvmToken({ id: "app:Main Class/x\\y" }, ROOT)).toMatch(/^app_Main_Class_x_y-[A-Za-z0-9]+$/);
+    expect(runJvmToken({ id: "a.b-c_9" }, ROOT)).toMatch(/^a\.b-c_9-[A-Za-z0-9]+$/);
+  });
+
+  it("token names the project as well as the configuration", () => {
+    const app = { id: "application:app:com.example.DemoApplication" };
+    expect(runJvmToken(app, ROOT)).toBe(runJvmToken({ ...app }, ROOT));
+    // Two worktrees of one project, or two projects with the same main class.
+    expect(runJvmToken(app, "/w/shop-feature")).not.toBe(runJvmToken(app, ROOT));
+    expect(runJvmToken(app, "/w/other")).not.toBe(runJvmToken(app, ROOT));
+  });
+
+  it("init scripts hand the token to the forked JVM in Run and Debug alike", () => {
+    for (const script of [RUN_SCRIPT, BOOT_SCRIPT]) {
+      const token = script.indexOf("jvmArgs('-Dopenidea.run.token=' + token)");
+      expect(token).toBeGreaterThan(-1);
+      expect(token).toBeLessThan(script.indexOf("openidea.run.debug"));
+    }
   });
 
   it("reuses Gradle's configuration cache on Gradle 8.1+ wrappers", () => {
@@ -190,6 +254,64 @@ describe("Build and run using: Gradle", () => {
     expect(guard).toContain("list('openidea.run.jvmArgs')");
     expect(guard).toContain("StartAttachListener|DisableAttachMechanism");
   });
+
+  // Gradle 4.6 is the oldest IDEA supports: `register`, `named` and `configureEach` are 4.9+,
+  // `debugOptions` 5.6+, `JavaExec.mainClass` 6.4+. Each use needs a guard on its line (#3864).
+  it.each([
+    ["gradleRun", RUN_SCRIPT],
+    ["gradleTests", TESTS_SCRIPT],
+    ["gradleBoot", BOOT_SCRIPT],
+  ])("%s guards Gradle API newer than 4.6", (_, script) => {
+    const unguarded = script
+      .split("\n")
+      .filter((l) => !l.trim().startsWith("//"))
+      .filter((l) => /\.register\(|\.named\(|configureEach|debugOptions|mainClass/.test(l))
+      .filter((l) => !/GradleVersion|lazyTasks|hasProperty/.test(l));
+    expect(unguarded).toEqual([]);
+  });
+
+  // Up to Gradle 7.0, a build JVM with its own `org.gradle.jvmargs` gets the command line's `-D`
+  // values only once the settings load: read at an init script's top level, they are null (#4093).
+  it.each([
+    ["gradleRun", RUN_SCRIPT],
+    ["gradleTests", TESTS_SCRIPT],
+    ["gradleBoot", BOOT_SCRIPT],
+  ])("%s reads the launch's -D values in project actions, not at its top level", (_, script) => {
+    const topLevel = script
+      .split("\n")
+      .filter((l) => /^\S/.test(l) && /System\.getProperty|Boolean\.getBoolean|systemPropertiesArgs/.test(l));
+    expect(topLevel).toEqual([]);
+  });
+
+  it.each([
+    // The report: a Spring Boot application in the root project, Gradle wrapper 6.4.1.
+    ["", ":", ":openideaRun"],
+    ["app", ":app", ":app:openideaRun"],
+    [CORE, ":billing:core", ":billing:core:openideaRun"],
+  ])("runs module %j as project %s on a Gradle 6.4.1 wrapper (#4093)", (module, project, task) => {
+    const file = `${module ? `${module}/` : ""}src/main/java/com/example/demo/DemoApplication.java`;
+    const app = applicationConfig({ className: "com.example.demo.DemoApplication", spring: true }, file, []);
+    expect(wrapperGradleVersion("distributionUrl=https\\://x/gradle-6.4.1-bin.zip")).toEqual([6, 4]);
+    // Below Gradle 8.1: no configuration cache.
+    const run = delegatedGradleConfig(app, module, { ...ctx, configurationCache: false })!;
+    expect(run.args).toContain(`-Dopenidea.run.project=${project}`);
+    expect(run.args.at(-1)).toBe(task);
+    // The init script compares each project's identity path with it.
+    expect(RUN_SCRIPT).toContain("if (id() != System.getProperty('openidea.run.project')) return");
+  });
+
+  it("sets the main class with `main` and creates the task eagerly on old Gradle (#3864)", () => {
+    expect(RUN_SCRIPT).toContain("if (t.hasProperty('mainClass')) t.mainClass.set(main) else t.main = main");
+    expect(RUN_SCRIPT).toContain("else p.tasks.create('openideaRun', JavaExec, configure)");
+    expect(RUN_SCRIPT).toContain("import org.gradle.util.GradleVersion");
+  });
+
+  // A toolchain newer than Gradle's JVM: on it, a class compiled for that toolchain fails to load (#5594).
+  it("launches on the project's Java toolchain, as the application plugin's `run` does (#5594)", () => {
+    // `javaLauncher` is Gradle 6.7+: guarded on its line, like `mainClass`.
+    expect(RUN_SCRIPT).toContain("if (t.hasProperty('javaLauncher'))");
+    expect(RUN_SCRIPT).toContain("JavaToolchainService).launcherFor(");
+  });
 });
 
 describe("Gradle test runs", () => {
@@ -215,6 +337,7 @@ describe("Gradle test runs", () => {
 
 describe("Gradle launch routing", () => {
   const boot = {
+    id: "boot",
     kind: "gradle",
     command: "./gradlew",
     args: [":module:bootRun"],
@@ -244,6 +367,21 @@ describe("Gradle launch routing", () => {
     }
     expect(boot.args).toEqual([":module:bootRun"]);
     expect(test.args).toEqual([":module:test"]);
+  });
+
+  it("marks the forked BootRun JVM with a stable per-configuration token", async () => {
+    useProject.setState({ project: { root: ROOT } as ProjectInfo, settings: null });
+    const named = { ...boot, id: "boot app/1" } as RunConfig;
+    const first = await gradleBootLaunch(named);
+    expect(first.args.filter((a) => a.startsWith(DELEGATED_TOKEN))).toEqual([
+      `${DELEGATED_TOKEN}${runJvmToken(named, ROOT)}`,
+    ]);
+    expect((await gradleBootLaunch(named)).args).toEqual(first.args);
+    // Debug adds its flag after the token; the token stays and is not repeated.
+    const debug = jdwpLaunch(first)!;
+    expect(debug.args).toContain(DELEGATED_DEBUG);
+    expect(debug.args.filter((a) => a.startsWith(DELEGATED_TOKEN))).toHaveLength(1);
+    expect((await gradleBootLaunch(first)).args.filter((a) => a.startsWith(DELEGATED_TOKEN))).toHaveLength(1);
   });
 });
 

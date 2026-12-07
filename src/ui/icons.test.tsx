@@ -1,12 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { render } from "@testing-library/react";
 import { activateFeatures } from "@/features";
 import { useContributions } from "@/workbench/contributions";
 import {
   Icon,
   ICON_NAMES,
+  addPathIconProvider,
   SymbolBadge,
   fileIconName,
   hasIcon,
@@ -15,6 +16,7 @@ import {
   iconMarkupOrFallback,
   registerExternalIcons,
   setFileIconTheme,
+  themedFolderIconName,
 } from "./icons";
 
 describe("tool window icons", () => {
@@ -47,6 +49,20 @@ describe("tool window icons", () => {
     const icons = windows.map((w) => w.icon);
     for (const icon of icons) expect(hasIcon(icon), icon).toBe(true);
     expect(new Set(icons).size).toBe(icons.length);
+  });
+
+  it("renders every tool window icon monochrome at menu (16px) and stripe (20px) sizes", () => {
+    const names = new Set<string>([
+      ...[...useContributions.getState().toolWindows.values()].map((w) => w.icon),
+      ...ICON_NAMES.filter((n) => n.startsWith("toolwindow-")),
+    ]);
+    for (const name of names) {
+      for (const size of [16, 20]) {
+        const html = iconMarkup(name, size) ?? "";
+        expect(html, `${name}@${size}`).toContain("currentColor");
+        expect(html, `${name}@${size}`).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+      }
+    }
   });
 });
 
@@ -107,6 +123,34 @@ describe("Icon", () => {
     expect(colour!.querySelectorAll("g")).toHaveLength(2);
   });
 
+  it("draws a theme's Rerun and Stop icons in the filled button's foreground", () => {
+    const unregister = registerExternalIcons([
+      ["ext:t/rerun", '<svg viewBox="0 0 16 16"><path fill="#91B859" d="M1 1h9z"/></svg>'],
+      ["ext:t/rerun-plain", '<svg viewBox="0 0 16 16"><path fill="#91B859" d="M2 2h9z"/></svg>'],
+    ]);
+    setFileIconTheme({
+      file: () => null,
+      folder: () => null,
+      icon: (n) => (n === "rerun-filled" ? "ext:t/rerun" : n === "rerun" ? "ext:t/rerun-plain" : null),
+    });
+    const { container, unmount } = render(
+      <>
+        <Icon name="rerun-filled" />
+        <Icon name="rerun" />
+      </>,
+    );
+    const [filled, plain] = container.querySelectorAll("svg");
+    expect(filled!.innerHTML).toContain("M1 1h9z");
+    expect(filled!.innerHTML).toContain("currentColor");
+    expect(filled!.innerHTML).not.toMatch(/#91B859/i);
+    expect(plain!.innerHTML).toMatch(/#91B859/i);
+    unmount();
+    setFileIconTheme(null);
+    unregister();
+    // The built-in ones are white already.
+    expect(iconMarkup("stop-filled")).toContain('stroke="white"');
+  });
+
   it("preserves the dedicated read/write palettes in both themes", () => {
     for (const [name, light, dark] of [
       ["show-read-access", "#369650", "#57965C"],
@@ -120,6 +164,32 @@ describe("Icon", () => {
       expect(svg.innerHTML).toContain(dark);
       unmount();
     }
+  });
+
+  it("keeps the Skills action monochrome without changing the editor intention bulb", () => {
+    const { container } = render(
+      <>
+        <Icon name="skills" />
+        <Icon name="bulb" />
+      </>,
+    );
+    const [skills, intention] = container.querySelectorAll("svg");
+    expect(skills!.innerHTML).toContain('stroke="currentColor"');
+    expect(skills!.innerHTML).not.toMatch(/#[0-9a-f]{6}/i);
+    expect(intention!.innerHTML).toContain("#FFAF0F");
+  });
+
+  it("uses a theme-coloured agent resume action without changing the debugger resume icon", () => {
+    const { container } = render(
+      <>
+        <Icon name="agent-resume" />
+        <Icon name="resume" />
+      </>,
+    );
+    const [agent, debuggerIcon] = container.querySelectorAll("svg");
+    expect(agent!.innerHTML).toContain('stroke="currentColor"');
+    expect(agent!.innerHTML).not.toMatch(/#[0-9a-f]{6}/i);
+    expect(debuggerIcon!.innerHTML).toContain("#208A3C");
   });
 
   it("uses the 20px variant for large tool window icons", () => {
@@ -165,6 +235,12 @@ describe("fileIconName", () => {
     ["api.ts", "file-ts"],
     ["types.d.ts", "file-ts"],
     ["App.TSX", "file-tsx"],
+    // Jinja2 templates: the icon of what they render, HTML when the name doesn't tell.
+    ["base.jinja", "file-html"],
+    ["page.html.j2", "file-html"],
+    ["nginx.conf.j2", "file-config"],
+    ["values.yaml.jinja2", "file-yaml"],
+    ["page.html.twig", "file-html"],
     ["package.json", "file-npm"],
     ["package-lock.json", "file-lock"],
     ["yarn.lock", "file-lock"],
@@ -196,6 +272,16 @@ describe("fileIconName", () => {
     ["schema.graphql", "file-graphql"],
     ["api.proto", "file-proto"],
     ["main.go", "file-go"],
+    ["cart_test.go", "file-go-test"],
+    // Only what `go test` builds as a test file: case-sensitive, not a file it ignores (`_…`, `.…`).
+    ["Cart_TEST.go", "file-go"],
+    ["_test.go", "file-go"],
+    [".cart_test.go", "file-go"],
+    ["test.go", "file-go"],
+    ["cart_test.go.tmpl", "file-go"],
+    ["page.gotmpl", "file-go"],
+    ["message.tmpl", "file-go"],
+    ["docker-stack.yaml.go.tmpl", "file-go"],
     ["main.c", "file-c"],
     ["util.h", "file-h"],
     ["util.hpp", "file-h"],
@@ -209,15 +295,24 @@ describe("fileIconName", () => {
     ["build.gradle.kts", "file-gradle-kts"],
     ["pom.xml", "file-maven"],
     ["App.swift", "file-swift"],
+    ["App.entitlements", "file-xml"],
+    ["PrivacyInfo.xcprivacy", "file-xml"],
+    ["Localizable.xcstrings", "file-json"],
+    ["Debug.xcconfig", "file-config"],
+    ["Localizable.strings", "file-properties"],
     ["app.rb", "file-ruby"],
     ["init.lua", "file-lua"],
     ["build.zig", "file-zig"],
+    ["main.odin", "file-odin"],
     ["main.dart", "file-dart"],
     ["App.vue", "file-vue"],
     ["App.svelte", "file-svelte"],
     ["index.jsp", "file-jsp"],
     ["footer.jspf", "file-jsp"],
     ["card.tag", "file-jsp"],
+    ["Index.cshtml", "file-razor"],
+    ["Counter.razor", "file-razor"],
+    ["orders.ftl", "file-freemarker"],
     ["styles.scss", "file-scss"],
     ["styles.sass", "file-sass"],
     ["styles.less", "file-less"],
@@ -254,7 +349,7 @@ describe("fileIconName", () => {
     expect(fileIconName(file)).toBe(icon);
   });
 
-  it("gives every detected language file a specific icon", () => {
+  it("gives every built-in filename and extension association a specific icon", () => {
     const dir = path.join(process.cwd(), "languages");
     const list = (src: string, key: string) =>
       [...(new RegExp(`^${key}\\s*=\\s*\\[([^\\]]*)\\]`, "m").exec(src)?.[1] ?? "").matchAll(/"([^"]+)"/g)].map(
@@ -264,7 +359,8 @@ describe("fileIconName", () => {
     const misses: string[] = [];
     for (const file of fs.readdirSync(dir).filter((f) => f.endsWith(".toml"))) {
       if (file === "plaintext.toml") continue;
-      const src = fs.readFileSync(path.join(dir, file), "utf8");
+      // Framework tables describe associations that require project context.
+      const src = fs.readFileSync(path.join(dir, file), "utf8").split(/^\[/m, 1)[0]!;
       const names = [
         ...list(src, "extensions").map((e) => `name.${e}`),
         ...list(src, "filenames").map((n) => n.replace("*", "x")),
@@ -282,5 +378,78 @@ describe("fileIconName", () => {
       expect(seen.get(markup), name).toBeUndefined();
       seen.set(markup, name);
     }
+  });
+});
+
+describe("image icons", () => {
+  const png =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+
+  it("renders a raster data URI as an image of the icon's size", () => {
+    const { container } = render(<Icon name={png} size={14} />);
+    const img = container.querySelector("img")!;
+    expect(img.getAttribute("src")).toBe(png);
+    expect([img.width, img.height]).toEqual([14, 14]);
+    expect(container.querySelector("svg")).toBeNull();
+  });
+
+  it("falls back to the file icon for other URIs and oversized images", () => {
+    for (const name of [
+      "https://example.com/avatar.png",
+      "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+      `data:image/png;base64,${"A".repeat(70 * 1024)}`,
+      "data:image/png;base64,not base64!",
+    ]) {
+      const { container, unmount } = render(<Icon name={name} />);
+      expect(container.querySelector("img")).toBeNull();
+      expect(container.querySelector("svg")).toBeTruthy();
+      unmount();
+    }
+  });
+});
+
+describe("themed folder icons", () => {
+  const removers: Array<() => void> = [];
+  afterEach(() => {
+    removers.splice(0).forEach((remove) => remove());
+    setFileIconTheme(null);
+  });
+
+  it("asks the theme for the role icon and returns its name match, or null to keep the role icon", () => {
+    const folder = vi.fn(
+      (name: string, _expanded: boolean, _open?: boolean, _path?: string | null, role?: string | null) =>
+        role === "package" && name === "api" ? "folder-github" : null,
+    );
+    setFileIconTheme({ file: () => null, folder });
+    expect(themedFolderIconName("api", true, true, "/p/api", "package")).toBe("folder-github");
+    expect(folder).toHaveBeenLastCalledWith("api", true, true, "/p/api", "package");
+    expect(themedFolderIconName("api", false, false, "/p/api", "folder-source")).toBeNull();
+    expect(themedFolderIconName("other", false, false, "/p/other", "package")).toBeNull();
+  });
+
+  it("returns null for a role without an icon theme", () => {
+    expect(themedFolderIconName("api", false, false, "/p/api", "package")).toBeNull();
+  });
+
+  it("does not ask plugin path icon providers about folders with a role, but still does for plain ones", () => {
+    const provide = vi.fn((path: string) => (path === "/p/api" ? "folder-resources" : null));
+    removers.push(addPathIconProvider(provide));
+    setFileIconTheme({
+      file: () => null,
+      folder: (_name, _expanded, _open, _path, role) => (role ? "folder-github" : null),
+    });
+    expect(themedFolderIconName("api", false, false, "/p/api")).toBe("folder-resources");
+    expect(provide).toHaveBeenCalledWith("/p/api");
+    provide.mockClear();
+    expect(themedFolderIconName("api", false, false, "/p/api", "package")).toBe("folder-github");
+    expect(provide).not.toHaveBeenCalled();
+  });
+
+  it("keeps the role icon for a folder with a role when only a path provider knows it", () => {
+    removers.push(addPathIconProvider(() => "folder-resources"));
+    expect(themedFolderIconName("api", false, false, "/p/api", "package")).toBeNull();
+    setFileIconTheme({ file: () => null, folder: () => null });
+    expect(themedFolderIconName("api", false, false, "/p/api", "package")).toBeNull();
+    expect(themedFolderIconName("api", false, false, "/p/api")).toBe("folder-resources");
   });
 });

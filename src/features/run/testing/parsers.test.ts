@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   cargoParser,
   createTestParser,
+  formatDuration,
   frameworkFor,
   goParser,
   jsParser,
@@ -14,7 +15,9 @@ import {
   TestResults,
   type TestOutputParser,
 } from "./index";
+import { parseComparison } from "./comparison";
 import { moveToReportedClasses } from "./jvm";
+import { failedTestPaths } from "./rerun";
 
 function results(parser: TestOutputParser, text: string) {
   const r = new TestResults();
@@ -36,6 +39,22 @@ describe("parseDuration", () => {
     expect(parseDuration("0.05 sec")).toBe(50);
     expect(parseDuration(undefined)).toBeUndefined();
     expect(parseDuration("soon")).toBeUndefined();
+  });
+});
+
+describe("formatDuration", () => {
+  it("shows milliseconds, seconds and minutes", () => {
+    expect(formatDuration(undefined)).toBe("");
+    expect(formatDuration(850)).toBe("850 ms");
+    expect(formatDuration(1250)).toBe("1.25 s");
+    expect(formatDuration(59_400)).toBe("59.4 s");
+    expect(formatDuration(125_000)).toBe("2 m 5 s");
+  });
+
+  it("carries seconds that round up to 60 into the minutes", () => {
+    expect(formatDuration(119_400)).toBe("1 m 59 s");
+    expect(formatDuration(119_600)).toBe("2 m 0 s");
+    expect(formatDuration(3_599_700)).toBe("60 m 0 s");
   });
 });
 
@@ -75,17 +94,17 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
   it("builds a tree per test binary and module", () => {
     const r = results(cargoParser(), fixture);
-    expect(r.roots.map((n) => n.name)).toEqual(["src/lib.rs", "tests/api.rs"]);
-    expect(leaf(r, "src/lib.rs", "tests", "adds")?.own).toBe("passed");
-    expect(leaf(r, "src/lib.rs", "tests", "slow")?.own).toBe("skipped");
-    expect(leaf(r, "tests/api.rs", "health")?.own).toBe("passed");
+    expect(r.roots.map((n) => n.name)).toEqual(["src/lib.rs (app)", "tests/api.rs (api)"]);
+    expect(leaf(r, "src/lib.rs (app)", "tests", "adds")?.own).toBe("passed");
+    expect(leaf(r, "src/lib.rs (app)", "tests", "slow")?.own).toBe("skipped");
+    expect(leaf(r, "tests/api.rs (api)", "health")?.own).toBe("passed");
     expect(nodeStatus(r.roots[0]!)).toBe("failed");
     expect(nodeStatus(r.roots[1]!)).toBe("passed");
   });
 
   it("captures failure output and panic location", () => {
     const r = results(cargoParser(), fixture);
-    const failed = leaf(r, "src/lib.rs", "tests", "subtracts")!;
+    const failed = leaf(r, "src/lib.rs (app)", "tests", "subtracts")!;
     expect(failed.own).toBe("failed");
     expect(failed.location).toEqual({ path: "src/lib.rs", line: 20, col: 9, resolve: "path" });
     expect(failed.output.join("\n")).toContain("left: 1");
@@ -328,9 +347,80 @@ FAILED tests/test_math.py::test_sub - assert 0 == 1
   it("parses verbose node ids into a tree", () => {
     const r = results(pytestParser(), verbose);
     expect(leaf(r, "tests/test_math.py", "test_add")?.own).toBe("passed");
-    expect(leaf(r, "tests/test_math.py", "TestDiv", "test_zero[1]")?.own).toBe("skipped");
+    expect(leaf(r, "tests/test_math.py", "TestDiv", "test_zero", "[1]")?.own).toBe("skipped");
     expect(leaf(r, "tests/test_math.py", "TestDiv", "test_ok")?.own).toBe("passed");
     expect(nodeStatus(r.get("tests/test_math.py")!)).toBe("failed");
+  });
+
+  it("locates tests without a failure line at their def", () => {
+    const r = results(pytestParser(), verbose);
+    expect(leaf(r, "tests/test_math.py", "test_add")?.location).toEqual({
+      path: "tests/test_math.py",
+      resolve: "path",
+      test: ["test_add"],
+    });
+    expect(leaf(r, "tests/test_math.py", "TestDiv", "test_zero", "[1]")?.location?.test).toEqual([
+      "TestDiv",
+      "test_zero",
+    ]);
+    expect(leaf(r, "tests/test_math.py", "TestDiv", "test_zero")?.location?.test).toEqual(["TestDiv", "test_zero"]);
+  });
+
+  it("groups parametrized cases under their test", () => {
+    const r = results(
+      pytestParser(),
+      `tests/test_p.py::test_div[1.5] FAILED                                    [ 20%]
+tests/test_p.py::test_div[a::b] PASSED                                   [ 40%]
+tests/test_p.py::test_div[x[0]] PASSED                                   [ 60%]
+tests/test_p.py::test_div[two words] SKIPPED (later)                     [ 80%]
+tests/test_p.py::TestK::test_m[0-0] PASSED                               [100%]
+
+=================================== FAILURES ===================================
+________________________________ test_div[1.5] _________________________________
+
+    def test_div(x):
+>       assert x == 2
+E       assert 1.5 == 2
+
+tests/test_p.py:4: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_p.py::test_div[1.5] - assert 1.5 == 2
+=================== 1 failed, 3 passed, 1 skipped in 0.02s ====================
+`,
+    );
+    const div = leaf(r, "tests/test_p.py", "test_div")!;
+    expect(div.children.map((c) => c.name)).toEqual(["[1.5]", "[a::b]", "[x[0]]", "[two words]"]);
+    expect(nodeStatus(div)).toBe("failed");
+    expect(div.location?.test).toEqual(["test_div"]);
+    const failed = leaf(r, "tests/test_p.py", "test_div", "[1.5]")!;
+    expect(failed.location).toEqual({
+      path: "tests/test_p.py",
+      line: 4,
+      resolve: "path",
+    });
+    expect(failed.output.some((l) => l.includes("assert 1.5 == 2"))).toBe(true);
+    expect(leaf(r, "tests/test_p.py", "test_div", "[two words]")?.own).toBe("skipped");
+    expect(leaf(r, "tests/test_p.py", "TestK", "test_m", "[0-0]")?.own).toBe("passed");
+    expect(r.roots.map((n) => n.name)).toEqual(["tests/test_p.py"]);
+    expect(r.counts()).toMatchObject({ passed: 3, failed: 1, skipped: 1 });
+  });
+
+  it("attaches a case's failure printed before its node id (non-verbose)", () => {
+    const r = results(
+      pytestParser(),
+      `tests/test_p.py F.                                                       [100%]
+
+=================================== FAILURES ===================================
+_____________________________ TestK.test_m[1.5] ______________________________
+
+tests/test_p.py:9: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_p.py::TestK::test_m[1.5] - assert False
+========================= 1 failed, 1 passed in 0.02s =========================
+`,
+    );
+    expect(leaf(r, "tests/test_p.py", "TestK", "test_m", "[1.5]")?.location?.line).toBe(9);
+    expect(r.roots.map((n) => n.name)).toEqual(["tests/test_p.py"]);
   });
 
   it("attaches failure sections and locations", () => {
@@ -501,6 +591,95 @@ CalcTest > fails() FAILED
     expect(r.hasResult(["demo.CalcTest", "other"])).toBe(false);
   });
 
+  it("keeps the parentheses of Kotlin and Spock test names", () => {
+    // As Gradle reports Kotlin tests named in backticks and Spock features, and as OpenIDEA's
+    // JUnit runner reports a Kotlin test (by its method name alone).
+    const r = results(
+      jvmParser(),
+      `##teamcity[testStarted name='parse (empty input)()' className='a.ParserTest' reportName='parse (empty input)()']
+##teamcity[testFailed name='parse (empty input)()' className='a.ParserTest' reportName='parse (empty input)()' message='no' details='org.opentest4j.AssertionFailedError: no|n\tat app//a.ParserTest.parse (empty input)(ParserTest.kt:16)|n']
+##teamcity[testFinished name='parse (empty input)()' className='a.ParserTest' reportName='parse (empty input)()' duration='11']
+##teamcity[testStarted name='parse (valid input)()' className='a.ParserTest' reportName='parse (valid input)()']
+##teamcity[testFinished name='parse (valid input)()' className='a.ParserTest' reportName='parse (valid input)()' duration='1']
+##teamcity[testStarted name='add(int, int, int)|[2|]' className='a.ParserTest' reportName='2 plus 2' invocation='2 plus 2']
+##teamcity[testFailed name='add(int, int, int)|[2|]' className='a.ParserTest' reportName='2 plus 2' invocation='2 plus 2' message='no' details='no']
+##teamcity[testFinished name='add(int, int, int)|[2|]' className='a.ParserTest' reportName='2 plus 2' invocation='2 plus 2' duration='1']
+##teamcity[testStarted name='parse (valid input)' className='a.ParserSpec' reportName='parse (valid input)']
+##teamcity[testFinished name='parse (valid input)' className='a.ParserSpec' reportName='parse (valid input)' duration='20']
+##teamcity[testStarted name='parse (empty input)' className='a.ParserSpec' reportName='parse (empty input)']
+##teamcity[testFailed name='parse (empty input)' className='a.ParserSpec' reportName='parse (empty input)' message='no' details='no']
+##teamcity[testFinished name='parse (empty input)' className='a.ParserSpec' reportName='parse (empty input)' duration='144']
+##teamcity[testStarted name='parse (empty input)' className='a.RunnerTest']
+##teamcity[testFailed name='parse (empty input)' className='a.RunnerTest' message='no' details='no']
+##teamcity[testFinished name='parse (empty input)' className='a.RunnerTest' duration='3']
+##teamcity[testStarted name='parse (valid input)' className='a.RunnerTest']
+##teamcity[testFinished name='parse (valid input)' className='a.RunnerTest' duration='1']
+`,
+    );
+    const tests = (cls: string) => r.get(cls)!.children.map((n) => [n.name, nodeStatus(n), n.reportName]);
+    expect(tests("a.ParserTest")).toEqual([
+      ["parse (empty input)", "failed", "parse (empty input)"],
+      ["parse (valid input)", "passed", "parse (valid input)"],
+      ["add", "failed", undefined],
+    ]);
+    expect(tests("a.ParserSpec")).toEqual([
+      ["parse (valid input)", "passed", "parse (valid input)"],
+      ["parse (empty input)", "failed", "parse (empty input)"],
+    ]);
+    expect(tests("a.RunnerTest")).toEqual([
+      ["parse (empty input)", "failed", undefined],
+      ["parse (valid input)", "passed", undefined],
+    ]);
+    expect(failedTestPaths(r)).toEqual([
+      ["a.ParserTest", "parse (empty input)"],
+      ["a.ParserTest", "add", "2 plus 2"],
+      ["a.ParserSpec", "parse (empty input)"],
+      ["a.RunnerTest", "parse (empty input)"],
+    ]);
+  });
+
+  it("shows each invocation of a parameterized test under its method", () => {
+    const r = results(
+      jvmParser(),
+      `##teamcity[testStarted name='accepts' className='demo.ParamTest' invocation='|[1|] a']
+##teamcity[testFinished name='accepts' className='demo.ParamTest' invocation='|[1|] a' duration='2']
+##teamcity[testStarted name='accepts' className='demo.ParamTest' invocation='|[2|] bb']
+##teamcity[testStdOut name='accepts' className='demo.ParamTest' invocation='|[2|] bb' out='checking bb|n']
+##teamcity[testFailed name='accepts' className='demo.ParamTest' invocation='|[2|] bb' message='no' details='org.opentest4j.AssertionFailedError: no|n\tat app//demo.ParamTest.accepts(ParamTest.java:12)|n']
+##teamcity[testFinished name='accepts' className='demo.ParamTest' invocation='|[2|] bb' duration='1']
+##teamcity[testStarted name='accepts(String)|[3|]' className='demo.ParamTest' invocation='|[3|] c']
+##teamcity[testFinished name='accepts(String)|[3|]' className='demo.ParamTest' invocation='|[3|] c' duration='1']
+`,
+    );
+    const method = leaf(r, "demo.ParamTest", "accepts")!;
+    expect(method.children.map((n) => n.name)).toEqual(["[1] a", "[2] bb", "[3] c"]);
+    expect(nodeStatus(method)).toBe("failed");
+    expect(leaf(r, "demo.ParamTest", "accepts", "[1] a")).toMatchObject({ own: "passed", durationMs: 2, output: [] });
+    const failed = leaf(r, "demo.ParamTest", "accepts", "[2] bb")!;
+    expect(failed.own).toBe("failed");
+    expect(failed.output.slice(0, 2)).toEqual(["checking bb", "org.opentest4j.AssertionFailedError: no"]);
+    expect(failed.location).toMatchObject({ path: "demo/ParamTest.java", line: 12 });
+    expect(leaf(r, "demo.ParamTest", "accepts", "[3] c")?.own).toBe("passed");
+    expect(failedTestPaths(r)).toEqual([["demo.ParamTest", "accepts", "[2] bb"]]);
+  });
+
+  it("gives a class's own output from the gradle init script to the class", () => {
+    const r = results(
+      jvmParser(),
+      `##teamcity[testStdOut className='demo.CalcTest' out='class setUp|n']
+##teamcity[testStarted name='adds()' className='demo.CalcTest']
+##teamcity[testStdOut name='adds()' className='demo.CalcTest' out='adding|n']
+##teamcity[testFinished name='adds()' className='demo.CalcTest' duration='1']
+##teamcity[testStdOut className='demo.CalcTest' out='class tearDown|n']
+`,
+    );
+    const cls = r.get("demo.CalcTest")!;
+    expect(cls.children.map((c) => c.name)).toEqual(["adds"]);
+    expect(cls.output).toEqual(["class setUp", "class tearDown"]);
+    expect(nodeOutput(cls)).toEqual(["class setUp", "class tearDown", "adding"]);
+    expect(leaf(r, "demo.CalcTest", "adds")?.output).toEqual(["adding"]);
+  });
+
   it("shows a test as running from its start", () => {
     const r = new TestResults();
     r.apply(jvmParser().feed("##teamcity[testStarted name='slow()' className='demo.SlowTest']"));
@@ -532,6 +711,35 @@ org.opentest4j.AssertionFailedError: expected: <3> but was: <2>
     });
     expect(r.get("com.acme.UserTest")?.own).toBe("passed");
     expect(r.summary).toMatchObject({ passed: 2, failed: 1 });
+  });
+
+  it("does not count an empty Surefire suite as an ignored test", () => {
+    const r = results(
+      jvmParser(),
+      `[INFO] Tests run: 0, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.152 s -- in com.acme.EmptyTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 2, Time elapsed: 0 s -- in com.acme.DisabledTest
+[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.01 s -- in com.acme.UserTest
+[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 2
+`,
+    );
+    r.apply([
+      { type: "result", path: ["com.acme.DisabledTest", "findAll"], status: "skipped" },
+      { type: "result", path: ["com.acme.DisabledTest", "ownerDetails"], status: "skipped" },
+      { type: "result", path: ["com.acme.UserTest", "findUser"], status: "passed" },
+    ]);
+    expect(r.get("com.acme.EmptyTest")).toBeUndefined();
+    expect(r.counts()).toEqual({ passed: 1, failed: 0, skipped: 2, running: 0, total: 3 });
+  });
+
+  it("leaves a Surefire run with no tests empty", () => {
+    const r = results(
+      jvmParser(),
+      `[INFO] Tests run: 0, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.001 s -- in com.acme.EmptyTest
+[INFO] Tests run: 0, Failures: 0, Errors: 0, Skipped: 0
+`,
+    );
+    expect(r.roots).toEqual([]);
+    expect(r.counts()).toEqual({ passed: 0, failed: 0, skipped: 0, running: 0, total: 0 });
   });
 
   it("locates a TestNG failure in the test, past TestNG's own frames", () => {
@@ -585,6 +793,45 @@ describe("parser selection", () => {
 });
 
 describe("TestResults", () => {
+  it("keeps the failure of a test that printed a lot, and the start and the end of what it printed", () => {
+    const own = "name='total()' className='a.NoisyTest' reportName='total()'";
+    const lines = [`##teamcity[testStarted ${own}]`];
+    for (let i = 0; i < 2000; i++) lines.push(`##teamcity[testStdOut ${own} out='step ${i}|n']`);
+    lines.push(
+      `##teamcity[testFailed ${own} message='order total ==> expected: <42> but was: <41>' details='org.opentest4j.AssertionFailedError: order total ==> expected: <42> but was: <41>|n\tat app//a.NoisyTest.total(NoisyTest.kt:10)|n']`,
+      `##teamcity[testFinished ${own} duration='5']`,
+    );
+    const r = results(jvmParser(), lines.join("\n"));
+    const output = leaf(r, "a.NoisyTest", "total")!.output;
+    expect(output.slice(0, 2)).toEqual(["step 0", "step 1"]);
+    const marker = output.find((l) => l.startsWith("… "));
+    expect(marker).toMatch(/^… [\d,]+ lines not shown …$/);
+    // Each printed line is shown or counted.
+    const shown = output.filter((l) => l.startsWith("step ")).length;
+    expect(Number(marker!.replace(/\D/g, "")) + shown).toBe(2000);
+    expect(output.slice(-5)).toEqual([
+      "step 1998",
+      "step 1999",
+      "org.opentest4j.AssertionFailedError: order total ==> expected: <42> but was: <41>",
+      "\tat app//a.NoisyTest.total(NoisyTest.kt:10)",
+      "",
+    ]);
+    expect(output.length).toBeLessThan(800);
+    expect(parseComparison(output)).toEqual({ expected: "42", actual: "41" });
+  });
+
+  it("keeps failure details at the end, whatever is printed after them", () => {
+    const r = new TestResults();
+    const path = ["a.B", "t"];
+    r.apply([
+      { type: "output", path, line: "before" },
+      { type: "output", path, line: "boom", failure: true },
+      { type: "output", path, line: "after" },
+    ]);
+    r.prependOutput(path, ["from the report"]);
+    expect(r.get("a.B\u0000t")!.output).toEqual(["from the report", "before", "after", "boom"]);
+  });
+
   it("marks unfinished tests when the process ends", () => {
     const r = new TestResults();
     r.apply([{ type: "start", path: ["s", "a"] }]);

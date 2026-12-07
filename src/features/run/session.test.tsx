@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { executeAction } from "@/platform/actions";
+import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import type { RunConfig } from "@/platform/ipc";
 import {
   useDebugRunSessions,
   providePluginTestSelector,
   provideNotificationService,
+  provideServicesActionService,
   provideToolWindowService,
   registerMenuGroup,
   type ToolWindowService,
@@ -16,12 +17,15 @@ import { ConsoleModel } from "./console";
 import { ConsoleView, type ConsoleInput } from "./ConsoleView";
 import { buildRows, mnemonics } from "./ConfigChooser";
 import { activate } from "./index";
+import { launchProduced } from "./contextRun";
 import {
   onRunExited,
   closeSessionTab,
   resetRuns,
   runtime,
   startRun,
+  debugSingleInstance,
+  stopRunningInstances,
   useRun,
   runSelectedTests,
   rerunFailed,
@@ -64,7 +68,7 @@ const running = (id: string, c: RunConfig, runId: number | null = null): RunSess
 
 beforeEach(() => {
   resetRuns();
-  useDebugRunSessions.setState({ sessions: [] });
+  useDebugRunSessions.setState({ sessions: [], serviceSessions: [] });
   confirm.mockClear();
   confirm.mockResolvedValue(true);
   provideToolWindowService({ show: vi.fn(), isVisible: () => true } as unknown as ToolWindowService);
@@ -94,6 +98,87 @@ describe("single-instance runs", () => {
     await startRun(app, "run1");
     expect(confirm).not.toHaveBeenCalled();
     expect(useRun.getState().sessions.map((s) => s.id)).toEqual(["run1"]);
+  });
+
+  const debugging = (c: RunConfig) => {
+    const stop = vi.fn(async () => {});
+    useDebugRunSessions.setState({
+      serviceSessions: [
+        { id: 1, config: c, startedAt: 0, status: "running", processId: null, rerun: null, stop, show: () => {} },
+      ],
+    });
+    return stop;
+  };
+
+  it("Debug on a configuration being debugged or run asks, then stops those instances", async () => {
+    const app = config("app");
+    const stop = debugging(app);
+    useRun.setState({ sessions: [running("run1", app)] });
+    expect(await stopRunningInstances(app)).toBe(true);
+    expect(confirm).toHaveBeenCalledWith("app", 2);
+    expect(stop).toHaveBeenCalled();
+    confirm.mockResolvedValue(false);
+    expect(await stopRunningInstances(app)).toBe(false);
+    expect(await stopRunningInstances(config("other"))).toBe(true);
+    expect(await stopRunningInstances(config("app", { allowParallel: true }))).toBe(true);
+  });
+
+  it("debugs one instance at a time: stops the debugged one first, ignores a Debug while preparing", async () => {
+    const app = config("app");
+    const stop = debugging(app);
+    let finish = () => {};
+    const launch = vi.fn(async () => {});
+    launch.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          expect(stop).toHaveBeenCalled();
+          finish = resolve;
+        }),
+    );
+    const first = debugSingleInstance(app, launch);
+    await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(1));
+    expect(confirm).toHaveBeenCalledWith("app", 1);
+    await debugSingleInstance(app, launch);
+    expect(launch).toHaveBeenCalledTimes(1);
+    finish();
+    await first;
+
+    confirm.mockResolvedValue(false);
+    await debugSingleInstance(app, launch);
+    expect(launch).toHaveBeenCalledTimes(1);
+    await debugSingleInstance(config("app", { allowParallel: true }), launch);
+    expect(launch).toHaveBeenCalledTimes(2);
+  });
+
+  it("Debug on a compiled single file being debugged asks before building it again", async () => {
+    const file = config("context:file:main.rs", { kind: "rustc", debugAdapter: "codelldb" });
+    const stop = debugging(file);
+    const produced = {
+      name: "main.rs",
+      scope: "file" as const,
+      config: file,
+      debug: {
+        build: config("context:build:main.rs", { name: "Build main.rs" }),
+        config: { ...file, kind: "native" },
+      },
+    };
+    confirm.mockResolvedValue(false);
+    await launchProduced(produced, true);
+    expect(confirm).toHaveBeenCalledWith("context:file:main.rs", 1);
+    expect(stop).not.toHaveBeenCalled();
+    expect(useRun.getState().sessions).toEqual([]);
+
+    confirm.mockResolvedValue(true);
+    await launchProduced(produced, true);
+    expect(stop).toHaveBeenCalled();
+  });
+
+  it("Run on a configuration being debugged asks and stops the debug session", async () => {
+    const app = config("app");
+    const stop = debugging(app);
+    await startRun(app);
+    expect(confirm).toHaveBeenCalledWith("app", 1);
+    expect(stop).toHaveBeenCalled();
   });
 
   it("starts another instance when parallel runs are allowed", async () => {
@@ -134,12 +219,43 @@ describe("HTTP port", () => {
 
 describe("Tomcat browser launch", () => {
   it.each([
-    ["true", undefined, "http://localhost:18080/demo/"],
-    ["true", "https://example.test/custom", "https://example.test/custom"],
-    ["false", undefined, null],
+    ["true", undefined, "Server startup in [800] milliseconds\n", "http://localhost:18080/demo/"],
+    ["true", "https://example.test/custom", "Server startup in [800] milliseconds\n", "https://example.test/custom"],
+    [
+      "true",
+      undefined,
+      "02-Dec-2026 12:00:00.123 信息 [main] org.apache.catalina.startup.Catalina.start 服务器在[12,345]毫秒内启动\n",
+      "http://localhost:18080/demo/",
+    ],
+    ["true", undefined, "信息: 服务器在 1234 毫秒内启动\n", "http://localhost:18080/demo/"],
+    [
+      "true",
+      undefined,
+      "資訊 [main] org.apache.catalina.startup.Catalina.start 伺服器在[980]毫秒內啟動\n",
+      "http://localhost:18080/demo/",
+    ],
+    [
+      "true",
+      undefined,
+      "情報 [main] org.apache.catalina.startup.Catalina.start サーバーは [1,200] ミリ秒で起動しました\n",
+      "http://localhost:18080/demo/",
+    ],
+    [
+      "true",
+      undefined,
+      "정보 [main] org.apache.catalina.startup.Catalina.start 서버가 [850] 밀리초 내에 시작되었습니다\n",
+      "http://localhost:18080/demo/",
+    ],
+    [
+      "true",
+      undefined,
+      "INFO [main] org.apache.catalina.startup.Catalina.start Avvio del server in [750] ms\n",
+      "http://localhost:18080/demo/",
+    ],
+    ["false", undefined, "Server startup in [800] milliseconds\n", null],
   ] as const)(
-    "opens the configured URL once after startup (openBrowser=%s)",
-    async (openBrowser, browserUrl, expected) => {
+    "opens the configured URL once after startup (openBrowser=%s, line=%s)",
+    async (openBrowser, browserUrl, startupLine, expected) => {
       const open = vi.spyOn(navigate, "openUrl").mockResolvedValue();
       try {
         const app = config("tomcat", {
@@ -149,9 +265,17 @@ describe("Tomcat browser launch", () => {
         const session = (await startRun(app))!;
         const console = runtime(session.id)!.console;
         console.append({ kind: "stdout", text: "Starting service Catalina\n" });
+        console.append({
+          kind: "stderr",
+          text: "严重 [main] org.apache.catalina.startup.Catalina.start 必需的服务组件启动失败\n",
+        });
+        console.append({
+          kind: "stderr",
+          text: "SEVERE [main] org.apache.catalina.startup.Catalina.start Failed in [500] ms\n",
+        });
         expect(open).not.toHaveBeenCalled();
-        console.append({ kind: "stdout", text: "Server startup in [800] milliseconds\n" });
-        console.append({ kind: "stdout", text: "Server startup in [900] milliseconds\n" });
+        console.append({ kind: "stderr", text: startupLine });
+        console.append({ kind: "stderr", text: startupLine });
         expect(useRun.getState().sessions[0]!.httpPort).toBe(18080);
         if (expected) {
           expect(open).toHaveBeenCalledOnce();
@@ -342,5 +466,66 @@ describe("Go SDK recovery", () => {
     await vi.waitFor(() => expect(useRun.getState().sessions[0]!.status).toBe("finished"));
     expect(notify).toHaveBeenCalledTimes(expected ? 1 : 0);
     if (expected) expect(notify.mock.calls[0]![0].actions[0].label).toBe("Go Settings…");
+  });
+});
+
+describe("Services shortcuts", () => {
+  let dispose: () => void;
+  beforeEach(() => {
+    dispose = activate();
+    setContext("projectOpen", true);
+  });
+  afterEach(() => {
+    dispose();
+    provideServicesActionService(undefined);
+    setContext("toolWindowFocus", false);
+    setContext("activeToolWindow", "");
+    setContext("projectOpen", false);
+  });
+
+  it("routes run.rerun, run.run, run.debug and run.stop to Services while Services has focus", async () => {
+    const trigger = vi.fn(() => true);
+    provideServicesActionService({ trigger });
+
+    setContext("toolWindowFocus", true);
+    setContext("activeToolWindow", "services");
+
+    expect(isActionEnabled(getAction("run.rerun")!)).toBe(true);
+    await executeAction("run.rerun");
+    expect(trigger).toHaveBeenLastCalledWith(["run", "restart-all", "restart"]);
+
+    await executeAction("run.run");
+    expect(trigger).toHaveBeenLastCalledWith(["run", "run-all", "start"], undefined);
+
+    await executeAction("run.debug");
+    expect(trigger).toHaveBeenLastCalledWith(["debug"], undefined);
+
+    await executeAction("run.stop");
+    expect(trigger).toHaveBeenLastCalledWith(["stop", "stop-all"], { onlyEnabled: true });
+
+    // Title-bar widget clicks target the widget selection even while Services holds focus.
+    trigger.mockClear();
+    await executeAction("run.run", "widget");
+    await executeAction("run.debug", "widget");
+    await executeAction("run.stop", "widget");
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
+  it("falls back to global stop when the selected service has no enabled stop action", async () => {
+    provideServicesActionService({ trigger: () => false });
+    const stopDebug = vi.fn();
+    const unregister = registerMenuGroup({
+      id: "test.services.stop",
+      menus: ["stopProcess"],
+      items: () => [{ label: "dbg", run: stopDebug }],
+    });
+    try {
+      setContext("toolWindowFocus", true);
+      setContext("activeToolWindow", "services");
+      await executeAction("run.stop");
+      expect(stopDebug).toHaveBeenCalledOnce();
+    } finally {
+      unregister();
+    }
   });
 });

@@ -165,6 +165,8 @@ export interface OpenTabOptions {
   index?: number;
   activate?: boolean;
   preservePreview?: boolean;
+  /** Previews the new regular tab leaves open (a diff, which a file opened from it must not close). */
+  keepPreview?: (tab: Tab) => boolean;
 }
 
 export function openTab(
@@ -195,7 +197,7 @@ export function openTab(
   } else {
     const pins = pinnedCount(pane);
     let index: number;
-    if (tab.pinned) index = pins;
+    if (tab.pinned) index = opts.index !== undefined ? Math.max(0, Math.min(opts.index, pins)) : pins;
     else if (opts.index !== undefined) index = Math.max(pins, Math.min(opts.index, tabs.length));
     else {
       const activeIdx = tabs.findIndex((t) => t.id === pane.active);
@@ -204,9 +206,9 @@ export function openTab(
     tabs.splice(index, 0, tab);
   }
   let active = pane.active;
-  if (!tab.preview && !opts.preservePreview && tabs.some((t) => t.preview)) {
+  if (!tab.preview && !opts.preservePreview && tabs.some((t) => t.preview && !opts.keepPreview?.(t))) {
     // A new regular editor closes the preview tab (IDEA trims previews on every open).
-    const previews = new Set(tabs.filter((t) => t.preview).map((t) => t.id));
+    const previews = new Set(tabs.filter((t) => t.preview && !opts.keepPreview?.(t)).map((t) => t.id));
     tabs.splice(0, tabs.length, ...tabs.filter((t) => !previews.has(t.id)));
     mru = mru.filter((id) => !previews.has(id));
     if (active && previews.has(active)) active = null;
@@ -503,6 +505,22 @@ export function changeSplitOrientation(s: TabsState, paneId: string): TabsState 
   })!;
   // The parent flattens a flipped split that now runs its way; the flipped one absorbs its children.
   return changed ? { ...s, layout: flipped } : s;
+}
+
+/** A layout node's id: the pane id or the split id (the panel id in the editor area). */
+export const nodeId = (n: LayoutNode): string => (n.kind === "pane" ? n.paneId : n.id);
+
+/** The splits around `paneId`, outermost first, each with its child on the way to the pane. */
+export function splitPath(
+  layout: LayoutNode,
+  paneId: string,
+): { split: Extract<LayoutNode, { kind: "split" }>; child: string }[] | null {
+  if (layout.kind === "pane") return layout.paneId === paneId ? [] : null;
+  for (const c of layout.children) {
+    const rest = splitPath(c, paneId);
+    if (rest) return [{ split: layout, child: nodeId(c) }, ...rest];
+  }
+  return null;
 }
 
 /** Removes every pane except `keepPane`. */

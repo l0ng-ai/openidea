@@ -9,9 +9,11 @@ OpenIDEA works with GitHub through the [GitHub CLI](https://cli.github.com) (`gh
 
 <Steps>
   <Step title="Install gh">
-    Install the GitHub CLI. OpenIDEA looks for it in `OPENIDEA_GH` (a full path), then on `PATH`, then in
-    `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/snap/bin` (macOS/Linux) or `C:\Program Files\GitHub CLI\gh.exe`
-    (Windows).
+    Install the GitHub CLI, either from OpenIDEA's **Install GitHub CLI** button (in the **Pull Requests** tool window,
+    **Clone Repository › GitHub**, **Settings › Agents › GitHub Copilot**, or **Settings › Languages & Frameworks ›
+    Language Servers › Other Tools**) or manually. OpenIDEA looks for it in `OPENIDEA_GH` (a full path), then on `PATH`
+    (including IDE-managed tools), then in `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/snap/bin` (macOS/Linux)
+    or `C:\Program Files\GitHub CLI\gh.exe` (Windows).
   </Step>
   <Step title="Sign in">
     Run `gh auth login` in a terminal. If you open the **Pull Requests** tool window while signed out, it shows **Not
@@ -19,13 +21,25 @@ OpenIDEA works with GitHub through the [GitHub CLI](https://cli.github.com) (`gh
     **Retry** when you are done.
   </Step>
   <Step title="Open a project with a GitHub remote">
-    The project needs a Git remote on `github.com`. With one GitHub remote, OpenIDEA connects to it automatically. With
+    The project needs a Git remote on `github.com` or on a GitHub Enterprise Server host. With one GitHub remote, OpenIDEA connects to it automatically. With
     several, the tool window asks you to pick a **Repository**; the choice is remembered per project. To switch later,
     use **Change Repository or Account…** in the tool window's `⋮` menu.
+
+    When multiple `github.com` accounts are signed into `gh`, **Automatic** uses `gh`'s own active account without
+    setting `GH_TOKEN`. In **Settings › Version Control › GitHub** and in the **Pull Requests** header, OpenIDEA can
+    suggest a matching account for the repository (**Use `<login>` for this project**) or let you choose one
+    explicitly (saved in `.openidea/settings.toml`). Choosing an account passes its `GH_TOKEN` to processes started in
+    that project (terminals, agents, Git, Pull Requests, and run configurations) without changing your global
+    `gh auth switch` selection.
+
   </Step>
 </Steps>
 
-<Note>Only `github.com` is supported. GitHub Enterprise hosts, GitLab and Bitbucket are not.</Note>
+### GitHub Enterprise Server
+
+Sign in to the server with `gh auth login --hostname ghe.example.com`. When gh resolves the project's repository on that host, its remotes there count as GitHub remotes, and every API call goes to that host with gh's active account for it. Choosing a project account (above) applies to `github.com` only; switch the Enterprise account with `gh auth switch --hostname ghe.example.com`. OpenIDEA doesn't handle the server's certificate itself: gh checks it against the system's trust store, so a server with a self-signed or internal CA certificate needs that certificate trusted there.
+
+<Note>GitLab is covered by the community plugin `aritti.gitlab`. Bitbucket is not supported.</Note>
 
 ## Menu and shortcuts
 
@@ -138,9 +152,13 @@ If the head branch exists only locally, OpenIDEA asks for a remote branch name a
 
 The Git log can show the GitHub check status of each commit. Turn on the **GitHub Commit Checks** column in the log's **View Options › Columns**, or in **Settings › Version Control › Log**. Click a commit's icon to list its check runs; click a run to open it on GitHub.
 
+## Open a file on GitHub
+
+In the editor or the Project view, **Open In › GitHub** opens the file (at the selected lines) or directory in the browser, and **Copy Path/Reference… › GitHub Link** copies its address. The link points at the current branch's upstream, or at the HEAD commit when the branch has none. GitLab and Bitbucket remotes get the same two items.
+
 ## Not supported
 
-- GitHub Enterprise, GitLab, Bitbucket.
+- Bitbucket. GitLab: see the community plugin `aritti.gitlab`.
+- Cloning from, and the commit checks column for, GitHub Enterprise Server.
 - Issues, gists, notifications and creating or sharing repositories.
-- Opening a file or line on GitHub, or copying a permalink.
 - Managing GitHub Actions (re-running jobs, reading logs).

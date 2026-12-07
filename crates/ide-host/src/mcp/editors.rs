@@ -1,6 +1,11 @@
+use super::page::{OFFSET, Page};
+use super::search::{PathScope, paths_param};
 use super::tool::{Call, Output, Param, ParamType, Tool};
 use ide_core::{Diagnostic, IdeResult, Severity};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
+
+/// Problems `get_project_problems` lists by default.
+const PROBLEMS_LIMIT: usize = 100;
 
 pub fn tools() -> Vec<Tool> {
     vec![
@@ -10,7 +15,8 @@ pub fn tools() -> Vec<Tool> {
 
 Use this tool to explore current open editors.",
             open_editors,
-        ),
+        )
+        .param(paths_param()),
         Tool::new(
             "get_current_file",
             "Returns the focused editor's file and selection reported by the IDE.
@@ -37,21 +43,36 @@ Lines and UTF-16 columns are 1-based.",
 and inspections after profile filtering. This reflects what the Problems view shows, rather than a fresh analysis.
 Lines and UTF-16 columns are 1-based.",
             project_problems,
-        ),
+        )
+        .param(Param::optional("errorsOnly", ParamType::Boolean, "Only errors (default) or warnings too"))
+        .param(paths_param())
+        .param(Param::optional("limit", ParamType::Integer, "Problems to return at most (default 100)"))
+        .param(Param::optional("offset", ParamType::Integer, OFFSET)),
     ]
 }
 
+/// [`Call::needs_window`] for the Problems view, which `check_files` stands in for.
+fn problems_reported_by_a_window(call: &Call) -> IdeResult<()> {
+    call.needs_window().map_err(|mut error| {
+        error.message.push_str(" Use check_files for diagnostics.");
+        error
+    })
+}
+
 async fn open_editors(call: Call) -> IdeResult<Output> {
+    call.needs_window()?;
+    let paths = PathScope::of(&call)?;
     let windows = call.host.mcp_windows(call.root());
     let open = call.host.mcp_reports.editors(&windows);
-    let active = call.host.mcp_reports.focused(call.window());
+    let active = call.host.mcp_reports.focused(call.window()).filter(|e| paths.matches_path(&e.path.0));
     Output::json(json!({
         "activeFilePath": active.map(|e| call.display(&e.path.0)),
-        "openFiles": open.iter().map(|p| call.display(p)).collect::<Vec<_>>(),
+        "openFiles": open.iter().filter(|p| paths.matches_path(p)).map(|p| call.display(p)).collect::<Vec<_>>(),
     }))
 }
 
 async fn current_file(call: Call) -> IdeResult<Output> {
+    call.needs_window()?;
     let editor = call.host.mcp_reports.focused(call.window());
     Output::json(match editor {
         None => json!({}),
@@ -65,7 +86,7 @@ async fn current_file(call: Call) -> IdeResult<Output> {
     })
 }
 
-fn problem(d: Diagnostic, text: &str) -> Value {
+pub(super) fn problem(d: Diagnostic, text: &str) -> Value {
     json!({
         "severity": d.severity, "description": d.message,
         "lineContent": text.lines().nth(d.range.start.line as usize).unwrap_or_default(),
@@ -74,6 +95,7 @@ fn problem(d: Diagnostic, text: &str) -> Value {
 }
 
 async fn file_problems(call: Call) -> IdeResult<Output> {
+    problems_reported_by_a_window(&call)?;
     let path = call.resolve_readable(&call.str("filePath")?).await?;
     let errors_only = call.flag("errorsOnly", true)?;
     let files = call.host.mcp_reports.problems(&call.host.mcp_windows(call.root()));
@@ -90,9 +112,28 @@ async fn file_problems(call: Call) -> IdeResult<Output> {
 }
 
 async fn project_problems(call: Call) -> IdeResult<Output> {
+    problems_reported_by_a_window(&call)?;
+    let page = Page::of(&call, PROBLEMS_LIMIT)?;
+    let errors_only = call.flag("errorsOnly", true)?;
+    let paths = PathScope::of(&call)?;
     let files = call.host.mcp_reports.problems(&call.host.mcp_windows(call.root()));
-    let files: Vec<_> = files.into_iter().map(|f| json!({
-        "filePath":call.display(&f.path.0), "problems": f.items.into_iter().map(|d| problem(d, "")).collect::<Vec<_>>()
-    })).collect();
-    Output::json(json!({"files":files}))
+    let problems: Vec<(String, Value)> = files
+        .into_iter()
+        .filter(|f| paths.matches_path(&f.path.0))
+        .flat_map(|f| {
+            let path = call.display(&f.path.0);
+            let wanted = f.items.into_iter().filter(|d| !errors_only || d.severity == Severity::Error);
+            wanted.map(move |d| (path.clone(), problem(d, "")))
+        })
+        .collect();
+    let mut out = Map::new();
+    let mut files: Vec<Value> = Vec::new();
+    for (path, problem) in page.take(problems, &mut out) {
+        match files.last_mut() {
+            Some(file) if file["filePath"] == path.as_str() => file["problems"].as_array_mut().unwrap().push(problem),
+            _ => files.push(json!({ "filePath": path, "problems": [problem] })),
+        }
+    }
+    out.insert("files".into(), files.into());
+    Output::json(Value::Object(out))
 }

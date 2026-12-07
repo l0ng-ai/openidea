@@ -1,18 +1,21 @@
 import type { AgentTask } from "@/bindings";
-import type { Action } from "@/platform/actions";
+import { executeActionFrom, type Action } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import type { MenuItem } from "@/ui";
 import { confirm, showError, confirmChecked } from "@/workbench/messages";
 import { promptInput } from "@/workbench/inputDialogs";
-import { isBusy } from "./model";
+import { canForkTask, isBusy, isInterrupted, isWaitingForNetwork } from "./model";
 import { groupNameError, type OrganizeGroup } from "./organize";
 import {
   archiveTask,
   deleteTaskGroup,
+  dismissInterruptedTask,
   moveTasksToGroup,
   newTaskGroup,
   pinTasks,
   renameTaskGroup,
+  resumeAllInterrupted,
+  resumeTask,
   taskGroups,
   unarchiveTask,
   deleteTask,
@@ -23,26 +26,68 @@ import {
   openTaskInEditorLocation,
   renameTask,
   setSessionLocation,
+  setTasksUnread,
+  showImportSessions,
   undockTask,
   useAgents,
 } from "./store";
+import { focusedTaskListSelection } from "./taskListFocus";
+import {
+  defaultAutomationsBackend,
+  openAutomationDialog,
+  openAutomations,
+  refreshAutomations,
+  useAutomations,
+} from "./automationsModel";
 
-/** The Agents tool window's options menu: where conversations open, and a new list group. */
+/** The Agents tool window's options menu: where conversations open, a new list group, importing sessions. */
 export function useAgentsHeaderMenu(): MenuItem[] {
   const location = useAgents((s) => s.sessionLocation);
+  const runFilter = useAutomations((s) => s.automatedRunFilter);
   return [
     // A radio pair: check marks only, no action icons beside them.
     { kind: "action", action: "agents.useToolWindow", icon: "", checked: location === "toolWindow" },
     { kind: "action", action: "agents.useEditor", icon: "", checked: location === "editor" },
     { kind: "separator" },
+    { kind: "action", action: "agents.automations", label: "Automations…", icon: "clock" },
+    {
+      kind: "item",
+      id: "automated-runs-filter",
+      label: "Automated Runs",
+      submenu: [
+        {
+          kind: "action",
+          action: "agents.automatedRunsAttention",
+          label: "Latest & Active",
+          icon: "",
+          checked: runFilter === "attention",
+        },
+        {
+          kind: "action",
+          action: "agents.automatedRunsAll",
+          label: "Show All",
+          icon: "",
+          checked: runFilter === "all",
+        },
+        {
+          kind: "action",
+          action: "agents.automatedRunsHidden",
+          label: "Hide All",
+          icon: "",
+          checked: runFilter === "hidden",
+        },
+      ],
+    },
+    { kind: "separator" },
     { kind: "action", action: "agents.newTaskGroup", label: "New Group…", icon: "plus" },
+    { kind: "action", action: "agents.importSessions", icon: "download" },
   ];
 }
 
-const canArchive = (task: AgentTask) => !isBusy(task.status) && task.status !== "archived";
-const canFork = (task: AgentTask) => canArchive(task) && !!task.capabilities?.fork;
+export const canArchive = (task: AgentTask) => !isBusy(task.status) && task.status !== "archived";
 
 function resolveTasks(arg: unknown): AgentTask[] {
+  if (arg == null) arg = focusedTaskListSelection();
   if (!Array.isArray(arg)) return [];
   return [...new Set(arg)].flatMap((id: unknown) => {
     const task = typeof id === "string" ? useAgents.getState().tasks.get(id) : undefined;
@@ -54,6 +99,7 @@ async function runTasks(tasks: AgentTask[], run: (task: AgentTask) => Promise<un
   const errors: string[] = [];
   for (const task of tasks) {
     try {
+      // oxlint-disable-next-line no-await-in-loop -- archive/unarchive/delete mutate shared task and worktree state one task at a time
       await run(task);
     } catch (error) {
       errors.push(`${task.title}: ${error instanceof Error ? error.message : String(error)}`);
@@ -129,10 +175,9 @@ async function confirmRemoveGroup(group: string) {
     deleteTaskGroup(group);
 }
 
-/** Pins and unpins of the selected tasks, then where they go. */
-function arrangeMenu(tasks: AgentTask[], ids: string[]): MenuItem[] {
-  const { groups, groupOf, pinned } = useAgents.getState().organize;
-  const isPinned = new Set(pinned);
+/** Pins and unpins of the selected tasks. */
+function pinMenu(tasks: AgentTask[]): MenuItem[] {
+  const isPinned = new Set(useAgents.getState().organize.pinned);
   const toPin = tasks.filter((t) => !isPinned.has(t.id));
   const toUnpin = tasks.filter((t) => isPinned.has(t.id));
   return [
@@ -158,18 +203,38 @@ function arrangeMenu(tasks: AgentTask[], ids: string[]): MenuItem[] {
           },
         ] satisfies MenuItem[])
       : []),
+  ];
+}
+
+/** Marks the tasks unread, or read when they all are unread already. */
+function unreadMenu(ids: string[]): MenuItem[] {
+  const unread = useAgents.getState().unread;
+  const allUnread = ids.every((id) => unread.has(id));
+  return [
     {
-      kind: "item",
-      id: "move-to-group",
-      label: "Move to Group",
-      icon: "folder",
-      submenu: groupSubmenu(
-        ids,
-        groups,
-        ids.map((id) => groupOf[id]),
-      ),
+      kind: "action",
+      action: allUnread ? "agents.markTasksRead" : "agents.markTasksUnread",
+      label: allUnread ? "Mark as Read" : "Mark as Unread",
+      icon: "",
+      arg: ids,
     },
   ];
+}
+
+/** Where the selected tasks go. */
+function groupMenuItem(ids: string[]): MenuItem {
+  const { groups, groupOf } = useAgents.getState().organize;
+  return {
+    kind: "item",
+    id: "move-to-group",
+    label: "Group",
+    icon: "folder",
+    submenu: groupSubmenu(
+      ids,
+      groups,
+      ids.map((id) => groupOf[id]),
+    ),
+  };
 }
 
 /** The groups to move the tasks into; the one they all belong to is checked. */
@@ -190,7 +255,7 @@ function groupSubmenu(ids: string[], groups: OrganizeGroup[], current: Array<str
           {
             kind: "item",
             id: "group:none",
-            label: "Remove from Group",
+            label: "No Group",
             run: () => moveTasksToGroup(ids, null),
           },
         ] satisfies MenuItem[])
@@ -206,7 +271,30 @@ export function groupMenu(group: OrganizeGroup): MenuItem[] {
   ];
 }
 
+/** The `Automations` status group header's context menu. */
+export function automationsGroupMenu(): MenuItem[] {
+  return [
+    { kind: "item", id: "automations:open", label: "Open Automations", icon: "clock", run: () => openAutomations() },
+    {
+      kind: "item",
+      id: "automations:new",
+      label: "New Automation",
+      icon: "plus",
+      run: () => openAutomationDialog(),
+    },
+  ];
+}
+
 export const taskActions: Action[] = [
+  {
+    id: "agents.importSessions",
+    title: "Import Sessions…",
+    category: "Agents",
+    icon: "download",
+    when: "projectOpen",
+    keywords: ["import", "other apps", "claude", "codex", "history", "transcript"],
+    run: showImportSessions,
+  },
   {
     id: "agents.retryConversation",
     title: "Retry Loading Conversation",
@@ -248,6 +336,11 @@ export const taskActions: Action[] = [
     hidden: true,
     run: ({ arg }) => {
       if (typeof arg === "string") openTask(arg);
+      // `{ task, focus: false }`: a click in the task list opens the session and keeps focus there.
+      else if (arg && typeof arg === "object" && typeof (arg as { task?: unknown }).task === "string") {
+        const { task, focus } = arg as { task: string; focus?: unknown };
+        openTask(task, { focus: focus !== false });
+      }
     },
   },
   {
@@ -291,15 +384,54 @@ export const taskActions: Action[] = [
     hidden: true,
     run: ({ arg }) => {
       const task = resolveTasks([arg])[0];
-      if (task && canFork(task))
+      if (task && canForkTask(task))
         return forkTask(task.id, null).catch((e: unknown) => showError(tx("Couldn't fork the task"), String(e)));
     },
+  },
+  {
+    id: "agents.resumeTasks",
+    title: "Resume Interrupted Agent Tasks",
+    category: "Agents",
+    hidden: true,
+    run: ({ arg }) =>
+      runTasks(
+        resolveTasks(arg).filter((task) => isInterrupted(task) || isWaitingForNetwork(task)),
+        (task) => resumeTask(task.id),
+        tx("Couldn't resume agent tasks"),
+      ),
+  },
+  {
+    id: "agents.resumeAllInterrupted",
+    title: "Resume All Interrupted Tasks",
+    category: "Agents",
+    icon: "agent-resume",
+    when: "projectOpen",
+    keywords: ["resume", "continue", "interrupted", "recover"],
+    run: async () => {
+      await resumeAllInterrupted().catch((e: unknown) =>
+        showError(tx("Couldn't resume agent tasks"), e instanceof Error ? e.message : String(e)),
+      );
+    },
+  },
+  {
+    id: "agents.dismissInterrupted",
+    title: "Dismiss Interrupted State",
+    category: "Agents",
+    hidden: true,
+    run: ({ arg }) =>
+      runTasks(
+        resolveTasks(arg).filter(isInterrupted),
+        (task) => dismissInterruptedTask(task.id),
+        tx("Couldn't update agent tasks"),
+      ),
   },
   {
     id: "agents.archiveTasks",
     title: "Archive Agent Tasks",
     category: "Agents",
     hidden: true,
+    // Without an argument the shortcut archives the task list's selection.
+    keyWhen: "agentTaskListFocus",
     run: ({ arg }) =>
       runTasks(resolveTasks(arg).filter(canArchive), (task) => archiveTask(task.id), tx("Cannot archive agent tasks")),
   },
@@ -320,6 +452,8 @@ export const taskActions: Action[] = [
     title: "Delete Agent Tasks",
     category: "Agents",
     hidden: true,
+    // Without an argument the shortcut deletes the task list's selection.
+    keyWhen: "agentTaskListFocus",
     run: ({ arg }) => confirmDelete(resolveTasks(arg)),
   },
   {
@@ -340,6 +474,28 @@ export const taskActions: Action[] = [
     hidden: true,
     run: ({ arg }) =>
       pinTasks(
+        resolveTasks(arg).map((task) => task.id),
+        false,
+      ),
+  },
+  {
+    id: "agents.markTasksUnread",
+    title: "Mark Agent Tasks as Unread",
+    category: "Agents",
+    hidden: true,
+    run: ({ arg }) =>
+      setTasksUnread(
+        resolveTasks(arg).map((task) => task.id),
+        true,
+      ),
+  },
+  {
+    id: "agents.markTasksRead",
+    title: "Mark Agent Tasks as Read",
+    category: "Agents",
+    hidden: true,
+    run: ({ arg }) =>
+      setTasksUnread(
         resolveTasks(arg).map((task) => task.id),
         false,
       ),
@@ -372,34 +528,87 @@ export const taskActions: Action[] = [
   },
 ];
 
-export function taskMenu(tasks: AgentTask[]): MenuItem[] {
+/**
+ * The task rows' menu. `below` lists the tasks under a single selected one in its section,
+ * for Archive All Below.
+ */
+export function taskMenu(tasks: AgentTask[], below: AgentTask[] = []): MenuItem[] {
   if (!tasks.length) return [];
   const ids = tasks.map((task) => task.id);
   const task = tasks[0]!;
   const multiple = tasks.length > 1;
   const archived = tasks.filter((task) => task.status === "archived").length;
+  const interrupted = tasks.filter(isInterrupted);
   const archivable = tasks.filter(canArchive).length;
+  const archivableBelow = multiple ? [] : below.filter(canArchive);
+  const parentAutomation =
+    !multiple && task.automation
+      ? useAutomations.getState().snapshot.automations.find((a) => a.id === task.automation!.automationId)
+      : undefined;
   return [
-    ...(!multiple
+    ...(interrupted.length
       ? ([
-          { kind: "action", action: "agents.renameTask", label: "Rename…", icon: "edit", arg: task.id },
-          { kind: "action", action: "terminal.openAt", label: "Terminal", icon: "terminal", arg: task.cwd },
-          ...(task.capabilities?.fork && task.status !== "archived"
-            ? ([
-                {
-                  kind: "action",
-                  action: "agents.forkTask",
-                  label: "Fork",
-                  icon: "branch",
-                  arg: task.id,
-                  disabled: !canFork(task),
-                },
-              ] satisfies MenuItem[])
-            : []),
+          {
+            kind: "action",
+            action: "agents.resumeTasks",
+            label: multiple ? tx`Resume (${interrupted.length})` : "Resume",
+            icon: "agent-resume",
+            arg: interrupted.map((t) => t.id),
+          },
+          {
+            kind: "action",
+            action: "agents.dismissInterrupted",
+            label: "Dismiss Interrupted State",
+            icon: "close",
+            arg: interrupted.map((t) => t.id),
+          },
           { kind: "separator" },
         ] satisfies MenuItem[])
       : []),
-    ...arrangeMenu(tasks, ids),
+    ...(parentAutomation
+      ? ([
+          {
+            kind: "item",
+            id: "automation:open",
+            label: "Open Automation",
+            icon: "clock",
+            run: () => openAutomations({ automationId: parentAutomation.id }),
+          },
+          {
+            kind: "item",
+            id: "automation:toggle",
+            label: parentAutomation.enabled ? "Pause Schedule" : "Resume Schedule",
+            icon: parentAutomation.enabled ? "pause" : "resume",
+            run: () =>
+              void defaultAutomationsBackend
+                .setEnabled(parentAutomation.id, !parentAutomation.enabled)
+                .then(() => refreshAutomations())
+                .catch((e: unknown) => showError(tx("Couldn't update automation"), String(e))),
+          },
+          { kind: "separator" },
+        ] satisfies MenuItem[])
+      : []),
+    ...pinMenu(tasks),
+    ...(!multiple
+      ? ([
+          { kind: "action", action: "agents.renameTask", label: "Rename…", icon: "edit", arg: task.id },
+        ] satisfies MenuItem[])
+      : []),
+    ...unreadMenu(ids),
+    { kind: "separator" },
+    ...(!multiple && task.capabilities?.fork && task.status !== "archived"
+      ? ([
+          {
+            kind: "action",
+            action: "agents.forkTask",
+            label: "Fork",
+            icon: "branch",
+            arg: task.id,
+            disabled: !canForkTask(task),
+          },
+        ] satisfies MenuItem[])
+      : []),
+    groupMenuItem(ids),
     { kind: "separator" },
     ...(archived
       ? ([
@@ -415,9 +624,26 @@ export function taskMenu(tasks: AgentTask[]): MenuItem[] {
       kind: "action",
       action: "agents.archiveTasks",
       label: multiple ? tx`Archive (${archivable})` : "Archive",
+      icon: "archive",
       arg: ids,
       disabled: !archivable,
     },
+    ...(archivableBelow.length
+      ? ([
+          {
+            kind: "item",
+            id: "archive-below",
+            label: "Archive All Below",
+            icon: "archive",
+            run: () =>
+              void executeActionFrom(
+                "menu",
+                "agents.archiveTasks",
+                archivableBelow.map((t) => t.id),
+              ),
+          },
+        ] satisfies MenuItem[])
+      : []),
     {
       kind: "action",
       action: "agents.deleteTasks",

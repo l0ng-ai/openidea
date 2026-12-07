@@ -53,6 +53,23 @@ it("shows a request as a command only when it carries one, whatever its title", 
 });
 
 describe("permission choices", () => {
+  it("names Codex project trust explicitly instead of a generic Always Allow", () => {
+    expect(
+      permissionDetails({
+        ...entry,
+        command: null,
+        title: "Trust /project in Codex?",
+        options: [{ id: "codex-trust-project", kind: "allow_always", name: "Trust Project in Codex" }],
+      }),
+    ).toEqual({ title: "Trust Project in Codex", command: undefined, detail: "Trust /project in Codex?" });
+    expect(
+      permissionOption({ id: "codex-trust-project", kind: "allow_always", name: "Trust Project in Codex" }, false)
+        .label,
+    ).toBe("Trust Project in Codex");
+    expect(
+      permissionOption({ id: "codex-keep-untrusted", kind: "reject_once", name: "Keep Untrusted" }, false).label,
+    ).toBe("Keep Untrusted");
+  });
   it.each([
     ["allow_once", "yes", "Allow Once", "primary"],
     ["allow_always", "policy", "Always Allow", "secondary"],
@@ -83,5 +100,53 @@ describe("permission choices", () => {
       label,
       allowed,
     });
+  });
+
+  it("marks answered questions and forms as accepted while keeping dismissals rejected", () => {
+    const questionEntry: PermissionEntry = {
+      type: "permission",
+      id: 3,
+      title: "Where should new worktrees be placed?",
+      options: [
+        { id: "submit", name: "Submit", kind: "allow_once" },
+        { id: "cancel", name: "Cancel", kind: "reject_once" },
+      ],
+      questions: [
+        {
+          header: "Location",
+          question: "Where should new worktrees be placed?",
+          multiSelect: false,
+          options: [],
+        },
+      ],
+      chosen: "Keep current default location; rely on auto-exclusion (Recommended)",
+    };
+    expect(permissionResult(questionEntry)).toEqual({
+      label: "Keep current default location; rely on auto-exclusion (Recommended)",
+      allowed: true,
+    });
+    expect(permissionResult({ ...questionEntry, chosen: "Submit" })).toEqual({
+      label: "Submit",
+      allowed: true,
+    });
+    expect(permissionResult({ ...questionEntry, chosen: "Cancelled" })).toEqual({
+      label: "Cancelled",
+      allowed: false,
+    });
+    expect(permissionResult({ ...questionEntry, chosen: "Skipped" })).toEqual({
+      label: "Skipped",
+      allowed: false,
+    });
+
+    const formEntry: PermissionEntry = {
+      type: "permission",
+      id: 4,
+      title: "Project details",
+      options: [{ id: "decline", name: "Decline", kind: "reject_once" }],
+      form: { fields: [{ name: "name", title: "Name", kind: "text" }] },
+      chosen: "Name: acme-api",
+    };
+    expect(permissionResult(formEntry)).toEqual({ label: "Name: acme-api", allowed: true });
+    expect(permissionResult({ ...formEntry, chosen: "Decline" })).toEqual({ label: "Declined", allowed: false });
   });
 });

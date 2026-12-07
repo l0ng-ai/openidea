@@ -33,9 +33,19 @@ export function splitCommandLine(line: string): string[] {
  * `windowsPaths`: a backslash only escapes a quote, so `C:\dir\app.jar` stays as typed.
  */
 export function parseArgs(input: string, windowsPaths = false): string[] {
+  return tokenizeArgs(input, windowsPaths, false);
+}
+
+/** Splits argument text without removing its quotes or escapes. */
+export function splitArgsText(input: string): string[] {
+  return tokenizeArgs(input, false, true);
+}
+
+function tokenizeArgs(input: string, windowsPaths: boolean, keepSyntax: boolean): string[] {
   const out: string[] = [];
   let cur = "";
   let has = false;
+  let start = 0;
   let quote: "'" | '"' | null = null;
   for (let i = 0; i < input.length; i++) {
     const ch = input[i]!;
@@ -56,14 +66,15 @@ export function parseArgs(input: string, windowsPaths = false): string[] {
       cur += input[++i];
       has = true;
     } else if (/\s/.test(ch)) {
-      if (has || cur) out.push(cur);
+      if (has || cur) out.push(keepSyntax ? input.slice(start, i) : cur);
       cur = "";
       has = false;
+      start = i + 1;
     } else {
       cur += ch;
     }
   }
-  if (has || cur) out.push(cur);
+  if (has || cur) out.push(keepSyntax ? input.slice(start) : cur);
   return out;
 }
 
@@ -92,4 +103,16 @@ export function quotePath(path: string): string {
 /** Inverse of `parseArgs` (quotes only when needed). */
 export function formatArgs(args: readonly string[]): string {
   return args.map((a) => (a === "" ? "''" : /[\s'"\\$`]/.test(a) ? `'${a.replace(/'/g, `'\\''`)}'` : a)).join(" ");
+}
+
+/**
+ * The interpreter of the Python environment a terminal's shell has active: `VIRTUAL_ENV`, else
+ * `CONDA_PREFIX` (from its environment, as shell integration reports it); null when none is.
+ */
+export function activePython(env: Readonly<Record<string, string>>, windows: boolean): string | null {
+  const venv = env.VIRTUAL_ENV;
+  const conda = env.CONDA_PREFIX;
+  if (venv) return windows ? `${venv}\\Scripts\\python.exe` : `${venv}/bin/python`;
+  if (conda) return windows ? `${conda}\\python.exe` : `${conda}/bin/python`;
+  return null;
 }

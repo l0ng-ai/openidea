@@ -10,46 +10,60 @@ import {
   CONTRIBUTED_DEFINITION,
   CONTRIBUTED_FORMAT,
   CONTRIBUTED_HOVER,
+  offsetToPos,
   type ContributedDefinition,
   type ContributedFormatter,
   type ContributedHover,
 } from "@/editor/api";
 import { setFileDiagnostics } from "@/editor/lsp/diagnostics";
 import { showHint } from "@/editor/lsp/hint";
-import { offsetToPos } from "@/editor/lsp/positions";
-import type { DbCompletion, DbCompletionTable, DbDriver } from "@/platform/ipc";
+import type { DbCompletion, DbCompletionTable } from "@/platform/ipc";
+import { sqlDriverOf, type SqlDriver } from "./sql/dialect";
 import { formatSql } from "./sql/format";
+import { editorPrefs, sqlCaseStyle } from "@/platform/editorSettings";
 import { SqlResolver, type SqlSymbol } from "./sql/resolve";
-import { consoleSchema, consoleSource, revealInTree, sourceById, useDatabase } from "./store";
+import { useProject } from "@/platform/project";
+import { consoleSchema, consoleSource, duckdbCatalogTree, revealInTree, sourceById, useDatabase } from "./store";
 
 /** Producer id of the console's diagnostics (Problems view, hover). */
 const INSPECTIONS = "sql-inspections";
 const INSPECT_DELAY = 400;
 
-function sourceOf(path: string): { id: string | null; driver: DbDriver; model: DbCompletion | null } {
+function sourceOf(path: string): { id: string | null; driver: SqlDriver; model: DbCompletion | null } {
   const id = consoleSource(path);
   const model = id ? (useDatabase.getState().completion[id] ?? null) : null;
   // Unqualified names resolve in the console's active schema (IDEA's schema dropdown).
   const schema = consoleSchema(path);
   return {
     id,
-    driver: sourceById(id)?.driver ?? "sqlite",
+    driver: sqlDriverOf(sourceById(id)),
     model: model && schema ? { ...model, defaultSchema: schema } : model,
   };
 }
 
-function resolver(path: string, state: EditorState): SqlResolver {
+/**
+ * Where the SQL of a file is: its text as the SQL tools read it (the file's offsets), and
+ * whether an offset is in SQL. A SQL file is SQL throughout; a MyBatis mapper only in its statements.
+ */
+export interface SqlText {
+  text(state: EditorState): string;
+  at?(state: EditorState, pos: number): boolean;
+}
+
+export const WHOLE_FILE: SqlText = { text: (state) => state.doc.toString() };
+
+function resolver(path: string, state: EditorState, sql: SqlText): SqlResolver {
   const { driver, model } = sourceOf(path);
-  return new SqlResolver(state.doc.toString(), driver, model);
+  return new SqlResolver(sql.text(state), driver, model);
 }
 
 /** Unresolved tables / columns / aliases as error diagnostics, re-checked after edits and schema loads. */
-function inspections(path: string): Extension {
+function inspections(path: string, sql: SqlText): Extension {
   return ViewPlugin.define((view) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const run = () => {
       const doc = view.state.doc;
-      const problems = sourceOf(path).model ? resolver(path, view.state).problems() : [];
+      const problems = sourceOf(path).model ? resolver(path, view.state, sql).problems() : [];
       setFileDiagnostics(
         path,
         INSPECTIONS,
@@ -69,8 +83,17 @@ function inspections(path: string): Extension {
     schedule();
     // The schema model arrives (or the console is bound to another source / schema) after the editor opens.
     const unsubscribe = useDatabase.subscribe((s, prev) => {
-      if (s.completion !== prev.completion || s.consoles !== prev.consoles || s.consoleSchemas !== prev.consoleSchemas)
+      if (
+        s.completion !== prev.completion ||
+        s.consoles !== prev.consoles ||
+        s.consoleSchemas !== prev.consoleSchemas ||
+        s.sources !== prev.sources
+      )
         schedule();
+    });
+    // SQL resolution scopes can move the file to another data source.
+    const unsubscribeSettings = useProject.subscribe((s, prev) => {
+      if (s.settings !== prev.settings) schedule();
     });
     return {
       update: (u) => {
@@ -79,17 +102,26 @@ function inspections(path: string): Extension {
       destroy: () => {
         clearTimeout(timer);
         unsubscribe();
+        unsubscribeSettings();
         setFileDiagnostics(path, INSPECTIONS, []);
       },
     };
   });
 }
 
-function definition(path: string): ContributedDefinition {
-  return (view, pos) => {
-    const r = resolver(path, view.state).resolveAt(pos);
+function definition(path: string, sql: SqlText): ContributedDefinition {
+  const handle: ContributedDefinition = (view, pos) => {
+    if (sql.at && !sql.at(view.state, pos)) return false;
+    const r = resolver(path, view.state, sql).resolveAt(pos);
     const sym = r?.symbol;
     const id = consoleSource(path);
+    if (r?.catalogTable && id && duckdbCatalogTree(sourceById(id))) {
+      const { catalog, schema, table } = r.catalogTable;
+      void revealInTree(id, schema, table, undefined, undefined, catalog);
+      return true;
+    }
+    // Outside SQL names, other providers (the XML language server) may know the place.
+    if (!sym && sql.at) return false;
     const reveal = (t: DbCompletionTable, column?: string) => {
       if (id) void revealInTree(id, t.schema, t.name, t.kind, column);
     };
@@ -118,6 +150,9 @@ function definition(path: string): ContributedDefinition {
         return true;
     }
   };
+  const at = sql.at;
+  if (at) handle.canHandle = (state, pos) => at(state, pos);
+  return handle;
 }
 
 const code = (s: string) => `\`${s.replace(/`/g, "")}\``;
@@ -128,6 +163,8 @@ function tableDoc(t: DbCompletionTable, model: DbCompletion | null): string {
     const k = fks.find((f) => f.columns.includes(c));
     return k ? `→ ${k.refTable} (${k.refColumns[k.columns.indexOf(c)] ?? ""})` : "";
   };
+  // A comment column only when some column has a comment.
+  const comments = t.columns.some((c) => c.comment);
   const rows = t.columns.map(
     (c) =>
       `| ${code(c.name)} | ${c.dataType} | ${[
@@ -137,15 +174,20 @@ function tableDoc(t: DbCompletionTable, model: DbCompletion | null): string {
         refOf(c.name),
       ]
         .filter(Boolean)
-        .join(", ")} |`,
+        .join(", ")} |${comments ? ` ${tableCell(c.comment ?? "")} |` : ""}`,
   );
   return [
     `${t.kind === "materializedView" ? "materialized view" : t.kind} **${t.name}** in ${code(t.schema)}`,
     "",
-    "| column | type | |",
-    "|---|---|---|",
+    comments ? "| column | type | | comment |" : "| column | type | |",
+    comments ? "|---|---|---|---|" : "|---|---|---|",
     ...rows,
   ].join("\n");
+}
+
+/** `text` as one Markdown table cell: pipes escaped, line breaks as spaces. */
+function tableCell(text: string): string {
+  return text.replace(/\s*\r?\n\s*/g, " ").replaceAll("|", "\\|");
 }
 
 function symbolDoc(sym: SqlSymbol, model: DbCompletion | null): string | null {
@@ -167,28 +209,31 @@ function symbolDoc(sym: SqlSymbol, model: DbCompletion | null): string | null {
         c.nullable ? "" : "not null",
         c.hasDefault ? "has default" : "",
       ].filter(Boolean);
-      return `column **${c.name}** ${code(c.dataType)}${traits.length ? ` ${traits.join(", ")}` : ""}\n\nof ${code(owner)}`;
+      const comment = c.comment ? `\n\n${c.comment}` : "";
+      return `column **${c.name}** ${code(c.dataType)}${traits.length ? ` ${traits.join(", ")}` : ""}${comment}\n\nof ${code(owner)}`;
     }
   }
 }
 
-function hover(path: string): ContributedHover {
+function hover(path: string, sql: SqlText): ContributedHover {
   return (state, pos) => {
-    const r = resolver(path, state).resolveAt(pos);
+    if (sql.at && !sql.at(state, pos)) return null;
+    const r = resolver(path, state, sql).resolveAt(pos);
     const markdown = r?.symbol ? symbolDoc(r.symbol, sourceOf(path).model) : null;
     return r && markdown ? { from: r.from, to: r.to, markdown } : null;
   };
 }
 
 function formatter(path: string): ContributedFormatter {
-  return (state, range) => formatSql(state.doc.toString(), sourceOf(path).driver, range);
+  return (state, range) => formatSql(state.doc.toString(), sourceOf(path).driver, range, sqlCaseStyle(editorPrefs()));
 }
 
-export function sqlSupport(path: string): Extension {
+/** Inspections, navigation and documentation for the SQL of `path` (and Reformat Code for SQL files). */
+export function sqlSupport(path: string, sql: SqlText = WHOLE_FILE): Extension {
   const data = {
-    [CONTRIBUTED_DEFINITION]: definition(path),
-    [CONTRIBUTED_HOVER]: hover(path),
-    [CONTRIBUTED_FORMAT]: formatter(path),
+    [CONTRIBUTED_DEFINITION]: definition(path, sql),
+    [CONTRIBUTED_HOVER]: hover(path, sql),
+    ...(sql === WHOLE_FILE ? { [CONTRIBUTED_FORMAT]: formatter(path) } : {}),
   };
-  return [inspections(path), EditorState.languageData.of(() => [data])];
+  return [inspections(path, sql), EditorState.languageData.of(() => [data])];
 }

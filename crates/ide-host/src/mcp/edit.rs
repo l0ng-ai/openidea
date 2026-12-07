@@ -20,7 +20,14 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 pub fn tools() -> Vec<Tool> {
-    vec![create_new_file(), apply_patch(), format::reformat_file(), rename::rename_refactoring(), open_file_in_editor()]
+    vec![
+        create_new_file(),
+        apply_patch(),
+        format::reformat_file(),
+        format::optimize_imports(),
+        rename::rename_refactoring(),
+        open_file_in_editor(),
+    ]
 }
 
 /// What tools without a result value answer (JetBrains renders `Unit` so).
@@ -87,7 +94,7 @@ async fn create_or_replace(call: &Call, path: PathBuf, text: Option<String>, ove
         return Ok(());
     }
     let edit = crate::ops::lsp::prepare_workspace_edit(&call.host, call.window(), edit).await?;
-    crate::ops::lsp::apply_workspace_edit(&call.host, call.window(), edit).await
+    crate::ops::lsp::apply_agent_workspace_edit(&call.host, call.window(), edit).await
 }
 
 /// The open document of `path`, or a transient one (`true`: close it after use).
@@ -317,7 +324,7 @@ async fn apply_op(call: &Call, op: FileOp, notes: &mut Vec<String>) -> IdeResult
                 preconditions: Vec::new(),
             };
             let edit = crate::ops::lsp::prepare_workspace_edit(&host, call.window(), edit).await?;
-            crate::ops::lsp::apply_workspace_edit(&host, call.window(), edit).await
+            crate::ops::lsp::apply_agent_workspace_edit(&host, call.window(), edit).await
         }
         FileOp::Update { path: first, move_to, hunks, or } => {
             // A plain diff's other names count when its `+++` path does not exist.
@@ -400,7 +407,7 @@ async fn apply_op(call: &Call, op: FileOp, notes: &mut Vec<String>) -> IdeResult
                 edit.files.push(FileEdit::Rename { from: path.into(), to: to.into() });
             }
             let edit = crate::ops::lsp::prepare_workspace_edit(&host, call.window(), edit).await?;
-            crate::ops::lsp::apply_workspace_edit(&host, call.window(), edit).await?;
+            crate::ops::lsp::apply_agent_workspace_edit(&host, call.window(), edit).await?;
             if dirty {
                 notes.push(format!("{shown}: patched the unsaved editor buffer"));
             }
@@ -422,6 +429,7 @@ Requires a filePath parameter containing the path to the file to open.
 The file path can be absolute or relative to the project root.
 Optionally puts the caret at a 1-based line and column.",
         |call| async move {
+            call.needs_window()?;
             let raw = call.str("filePath")?;
             // Opening shows the file to the user: outside the project the user agrees first.
             let path = call.resolve_readable(&raw).await?;

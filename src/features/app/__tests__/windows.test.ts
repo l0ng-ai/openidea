@@ -2,21 +2,26 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const projectTrustStatus = vi.fn();
 vi.mock("@/platform/projectTrust", () => ({ confirmProjectTrust: vi.fn(async () => {}) }));
-vi.mock("@/workbench/messages", () => ({ ask: vi.fn() }));
+vi.mock("@/workbench/messages", () => ({ ask: vi.fn(), confirm: vi.fn() }));
 const workspaceAttach = vi.fn();
 const workspaceUpdate = vi.fn();
 const projectCurrent = vi.fn();
 const windowOpenProject = vi.fn();
 const windowOpenFiles = vi.fn();
+const windowGroupJoin = vi.fn();
+const windowGroupSelect = vi.fn();
 const windowTakeLaunch = vi.fn();
 const windowCompleteLaunch = vi.fn();
 const wslResolve = vi.fn();
+const windowOpenRemote = vi.fn();
 const cancelClose = vi.fn();
 const notify = vi.fn();
 const listen = vi.fn();
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: () => ({ listen }),
 }));
+const holdSplash = vi.fn();
+vi.mock("@/platform/splash", () => ({ holdSplash: (...a: unknown[]) => holdSplash(...a) }));
 vi.mock("@/platform/remote", async (original) => ({
   ...(await original<typeof import("@/platform/remote")>()),
   isRemoteWindow: vi.fn(() => false),
@@ -24,6 +29,12 @@ vi.mock("@/platform/remote", async (original) => ({
 }));
 // The backend answers with the global settings, here: whatever the test set up.
 const lightEditOpen = vi.fn(async (_path: string) => ({ status: "ok", data: useProject.getState().settings ?? {} }));
+// Paths ending in `.txt` are files, the rest folders; `/gone` does not exist.
+const fsEntryKind = vi.fn(async (p: string) =>
+  p === "/gone"
+    ? { status: "error", error: { kind: "notFound", message: "gone" } }
+    : ok(p.endsWith(".txt") ? "file" : "dir"),
+);
 const fsReadDir = vi.fn(async (_path: string) => ({ status: "ok", data: [] }));
 const openProject = vi.fn(async (path: string) => {
   const project = { root: path, name: path, trusted: true, isGit: false, settings: {} };
@@ -44,11 +55,15 @@ vi.mock("@/platform/ipc", async (orig) => {
       projectCurrent: () => projectCurrent(),
       windowOpenProject: (...a: unknown[]) => windowOpenProject(...a),
       windowOpenFiles: (...a: unknown[]) => windowOpenFiles(...a),
+      windowGroupJoin: (...a: unknown[]) => windowGroupJoin(...a),
+      windowGroupSelect: (...a: unknown[]) => windowGroupSelect(...a),
       windowTakeLaunch: () => windowTakeLaunch(),
       windowCompleteLaunch: () => windowCompleteLaunch(),
       wslResolve: (p: string) => wslResolve(p),
+      windowOpenRemote: (...a: unknown[]) => windowOpenRemote(...a),
       lightEditOpen: (p: string) => lightEditOpen(p),
       fsReadDir: (p: string) => fsReadDir(p),
+      fsEntryKind: (p: string) => fsEntryKind(p),
     },
   };
 });
@@ -73,7 +88,7 @@ const {
 const { useProject, startupLaunchHandled, confirmLeaveProject } = await import("@/platform/project");
 const { provideEditorService, provideNotificationService } = await import("@/workbench/contributions");
 const { isRemoteWindow, connectRemote } = await import("@/platform/remote");
-const { ask } = await import("@/workbench/messages");
+const { ask, confirm } = await import("@/workbench/messages");
 const { confirmProjectTrust } = await import("@/platform/projectTrust");
 const { IpcError } = await import("@/platform/ipc");
 provideNotificationService({ notify });
@@ -106,12 +121,23 @@ function deferred() {
 
 beforeEach(() => {
   vi.mocked(ask).mockReset().mockResolvedValue({ button: "attach", checked: false });
+  vi.mocked(confirm).mockReset().mockResolvedValue(true);
   vi.mocked(confirmProjectTrust).mockReset().mockResolvedValue();
   projectTrustStatus.mockReset().mockResolvedValue(ok({ trusted: true }));
   workspaceAttach.mockReset();
   workspaceUpdate.mockReset();
   projectCurrent.mockReset();
-  for (const f of [windowOpenProject, windowOpenFiles, windowTakeLaunch, wslResolve]) f.mockReset();
+  for (const f of [
+    windowOpenProject,
+    windowOpenFiles,
+    windowGroupJoin,
+    windowGroupSelect,
+    windowTakeLaunch,
+    wslResolve,
+  ])
+    f.mockReset();
+  windowGroupJoin.mockResolvedValue(ok(null));
+  windowGroupSelect.mockResolvedValue(ok(null));
   windowTakeLaunch.mockResolvedValue(null);
   windowCompleteLaunch.mockReset().mockResolvedValue(ok(null));
   wslResolve.mockResolvedValue(null);
@@ -121,6 +147,7 @@ beforeEach(() => {
   vi.mocked(confirmLeaveProject).mockClear();
   notify.mockClear();
   listen.mockReset();
+  holdSplash.mockClear();
   openEditorFile.mockClear();
   openDiff.mockClear();
   vi.mocked(isRemoteWindow).mockReturnValue(false);
@@ -134,7 +161,7 @@ describe("openProjectInWindow", () => {
   it("opens in this window when the backend says `current`", async () => {
     windowOpenProject.mockResolvedValue(ok({ kind: "current" }));
     await openProjectInWindow("/p/a", false);
-    expect(windowOpenProject).toHaveBeenCalledWith("/p/a", false, []);
+    expect(windowOpenProject).toHaveBeenCalledWith("/p/a", false, [], false);
     expect(openProject).toHaveBeenCalledWith("/p/a");
   });
 
@@ -148,13 +175,15 @@ describe("openProjectInWindow", () => {
     expect(wslResolve).toHaveBeenCalledWith(share);
     expect(connectRemote).toHaveBeenCalledWith(target, linuxPath);
     expect(openProject).not.toHaveBeenCalled();
+    // The remote window doesn't keep untitled buffers, so the guard counts them.
+    expect(confirmLeaveProject).toHaveBeenCalledWith(false);
   });
 
   it("asks for a new window when this one already has a project", async () => {
     useProject.setState(projectState("/p/b") as never);
     windowOpenProject.mockResolvedValue(ok({ kind: "opened", label: "project-1" }));
     await openProjectInWindow("/p/a", false);
-    expect(windowOpenProject).toHaveBeenCalledWith("/p/a", true, []);
+    expect(windowOpenProject).toHaveBeenCalledWith("/p/a", true, [], false);
     expect(openProject).not.toHaveBeenCalled();
   });
 
@@ -162,7 +191,7 @@ describe("openProjectInWindow", () => {
     useProject.setState({ lightEdit: true });
     windowOpenProject.mockResolvedValue(ok({ kind: "opened", label: "project-1" }));
     await openProjectInWindow("/p/a", false);
-    expect(windowOpenProject).toHaveBeenCalledWith("/p/a", true, []);
+    expect(windowOpenProject).toHaveBeenCalledWith("/p/a", true, [], false);
   });
 
   it("does nothing locally when another window was focused", async () => {
@@ -190,6 +219,20 @@ describe("replacing a project in this window", () => {
     expect(useProject.getState().project?.root).toBe("/local");
   });
 
+  it("asks about trust before leaving, so Don't Open keeps the current project running", async () => {
+    useProject.setState({
+      ...projectState("/a"),
+      settings: { general: { openProjectIn: "same" } },
+    } as never);
+    windowOpenProject.mockResolvedValue(ok({ kind: "current" }));
+    vi.mocked(confirmProjectTrust).mockRejectedValueOnce(new IpcError({ kind: "cancelled", message: "Cancelled" }));
+    await openProjectWithPolicy("/b");
+    expect(confirmProjectTrust).toHaveBeenCalledWith("/b", "local");
+    expect(confirmLeaveProject).not.toHaveBeenCalled();
+    expect(openProject).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+  });
+
   it("opens the local project when its path matches the remote root", async () => {
     useProject.setState({
       ...projectState("/same"),
@@ -198,8 +241,59 @@ describe("replacing a project in this window", () => {
     vi.mocked(isRemoteWindow).mockReturnValue(true);
     windowOpenProject.mockResolvedValue(ok({ kind: "current" }));
     await openProjectWithPolicy("/same");
-    expect(windowOpenProject).toHaveBeenCalledWith("/same", false, []);
+    expect(windowOpenProject).toHaveBeenCalledWith("/same", false, [], false);
     expect(openProject).toHaveBeenCalledWith("/same");
+  });
+});
+
+describe("a recent project opened with a modifier key", () => {
+  it.each([
+    ["same", "new"],
+    ["new", "same"],
+    ["ask", "new"],
+    ["ask", "same"],
+  ] as const)("opens in the chosen window over 'Open project in: %s' without asking", async (policy, override) => {
+    const newWindow = override === "new";
+    useProject.setState({ ...projectState("/p/a"), settings: { general: { openProjectIn: policy } } } as never);
+    windowOpenProject.mockResolvedValue(ok(newWindow ? { kind: "opened", label: "project-2" } : { kind: "current" }));
+    await openProjectWithPolicy("/p/b", [], override);
+    expect(windowOpenProject).toHaveBeenCalledWith("/p/b", newWindow, [], false);
+    expect(ask).not.toHaveBeenCalled();
+    // Only the current window takes the project here; a new one leaves this project alone.
+    expect(openProject.mock.calls).toEqual(newWindow ? [] : [["/p/b"]]);
+  });
+
+  it("opens a new window from a window that has no project", async () => {
+    windowOpenProject.mockResolvedValue(ok({ kind: "opened", label: "project-2" }));
+    await openProjectWithPolicy("/p/b", [], "new");
+    expect(windowOpenProject).toHaveBeenCalledWith("/p/b", true, [], false);
+    expect(openProject).not.toHaveBeenCalled();
+  });
+
+  it("keeps asking for a plain open", async () => {
+    useProject.setState({ ...projectState("/p/a"), settings: { general: { openProjectIn: "ask" } } } as never);
+    vi.mocked(ask).mockResolvedValue({ button: "cancel", checked: false });
+    await openProjectWithPolicy("/p/b");
+    expect(ask).toHaveBeenCalledOnce();
+    expect(windowOpenProject).not.toHaveBeenCalled();
+  });
+
+  it("takes the window from the Open Recent action's argument", async () => {
+    useProject.setState({ ...projectState("/p/a"), settings: { general: { openProjectIn: "same" } } } as never);
+    windowOpenProject.mockResolvedValue(ok({ kind: "opened", label: "project-2" }));
+    const action = windowActions().find((a) => a.id === "file.openRecentProject")!;
+    await action.run({ arg: { path: "/p/b", window: "new" } } as never);
+    expect(windowOpenProject).toHaveBeenLastCalledWith("/p/b", true, [], false);
+    await action.run({ arg: "/p/b" } as never);
+    expect(windowOpenProject).toHaveBeenLastCalledWith("/p/b", false, [], false);
+  });
+
+  it("opens a Remote Development project from Open Recent on its host (#6124)", async () => {
+    windowOpenRemote.mockResolvedValue(ok({ kind: "focused" }));
+    const action = windowActions().find((a) => a.id === "file.openRecentProject")!;
+    await action.run({ arg: "wsl://Ubuntu/home/me/api" } as never);
+    expect(windowOpenRemote).toHaveBeenCalledWith({ kind: "wsl", distro: "Ubuntu" }, "/home/me/api", false, false);
+    expect(windowOpenProject).not.toHaveBeenCalled();
   });
 });
 
@@ -251,7 +345,7 @@ describe("loose files (LightEdit)", () => {
     useProject.setState({ settings: { general: { openProjectIn: "new" } } } as never);
     await openPaths(["/x/a.txt", "/work/app"], async (p) => p === "/work/app");
     expect(lightEditOpen).toHaveBeenCalledWith("/x/a.txt");
-    expect(windowOpenProject).toHaveBeenCalledWith("/work/app", true, []);
+    expect(windowOpenProject).toHaveBeenCalledWith("/work/app", true, [], false);
   });
 
   it("opens a dropped folder alone exactly as before", async () => {
@@ -269,6 +363,14 @@ describe("loose files (LightEdit)", () => {
     expect(fsReadDir).toHaveBeenCalledWith("/x/a.txt");
     expect(lightEditOpen).toHaveBeenCalledWith("/x/a.txt");
   });
+
+  it("opens the folder of a dropped .uproject instead of the file", async () => {
+    windowOpenProject.mockResolvedValue(ok({ kind: "current" }));
+    await openPaths(["/work/Game/Game.uproject"], async () => false);
+    expect(windowOpenFiles).not.toHaveBeenCalled();
+    expect(lightEditOpen).not.toHaveBeenCalled();
+    expect(openProject).toHaveBeenCalledWith("/work/Game");
+  });
 });
 
 describe("Open Containing Folder as Project", () => {
@@ -283,7 +385,7 @@ describe("Open Containing Folder as Project", () => {
     activePath = "/x/notes/a.txt";
     windowOpenProject.mockResolvedValue(ok({ kind: "opened", label: "project-1" }));
     await openLightEditFileAsProject();
-    expect(windowOpenProject).toHaveBeenCalledWith("/x/notes", true, ["/x/notes/a.txt"]);
+    expect(windowOpenProject).toHaveBeenCalledWith("/x/notes", true, ["/x/notes/a.txt"], false);
     expect(openProject).not.toHaveBeenCalled();
   });
 
@@ -292,7 +394,7 @@ describe("Open Containing Folder as Project", () => {
     activePath = "/x/notes/a.txt";
     windowOpenProject.mockResolvedValue(ok({ kind: "current" }));
     await openLightEditFileAsProject();
-    expect(windowOpenProject).toHaveBeenCalledWith("/x/notes", false, ["/x/notes/a.txt"]);
+    expect(windowOpenProject).toHaveBeenCalledWith("/x/notes", false, ["/x/notes/a.txt"], false);
     expect(openProject).toHaveBeenCalledWith("/x/notes");
     expect(useProject.getState()).toMatchObject({ lightEdit: false, project: { root: "/x/notes" } });
     expect(opened).toEqual(["/x/notes/a.txt (focus)"]);
@@ -348,6 +450,18 @@ describe("launch", () => {
     expect(opened).toEqual([]);
   });
 
+  it("does not report an error when a remote launch is cancelled", async () => {
+    windowTakeLaunch.mockResolvedValueOnce({
+      remote: { target: { kind: "ssh", config: "box" }, path: "/srv/idea" },
+    });
+    vi.mocked(connectRemote).mockRejectedValueOnce(
+      new IpcError({ kind: "cancelled", message: "Remote connection cancelled" }),
+    );
+    await consumeLaunch();
+    expect(connectRemote).toHaveBeenCalledWith({ kind: "ssh", config: "box" }, "/srv/idea");
+    expect(notify).not.toHaveBeenCalled();
+  });
+
   it("serializes launch events while their project is opening", async () => {
     const openedProject = deferred();
     openProject.mockImplementationOnce(async (path) => {
@@ -377,6 +491,43 @@ describe("launch", () => {
     } finally {
       openedProject.resolve();
       await startupLaunchHandled();
+      dispose();
+    }
+  });
+
+  it("uncovers the splash once the launch project starts opening, not only when it finishes", async () => {
+    const opening = deferred();
+    openProject.mockImplementationOnce(async (path) => {
+      useProject.setState({ opening: true, openingPath: path } as never);
+      await opening.promise;
+      const state = projectState(path);
+      useProject.setState({ ...state, opening: false, openingPath: null, lightEdit: false } as never);
+      return state.project;
+    });
+    listen.mockResolvedValue(() => {});
+    windowTakeLaunch.mockResolvedValueOnce({ project: "/p", files: [] });
+    const dispose = installLaunchHandling();
+    try {
+      const shown = holdSplash.mock.calls[0]![0] as Promise<void>;
+      await vi.waitFor(() => expect(openProject).toHaveBeenCalledOnce());
+      // The project is still opening, yet the splash hold has already released.
+      await shown;
+      expect(useProject.getState().opening).toBe(true);
+    } finally {
+      opening.resolve();
+      await startupLaunchHandled();
+      dispose();
+    }
+  });
+
+  it("uncovers the splash when launch setup fails", async () => {
+    listen.mockRejectedValueOnce(new Error("listener unavailable"));
+    const dispose = installLaunchHandling();
+    try {
+      await holdSplash.mock.calls[0]![0];
+      await startupLaunchHandled();
+      expect(windowTakeLaunch).not.toHaveBeenCalled();
+    } finally {
       dispose();
     }
   });
@@ -499,6 +650,7 @@ describe("launch", () => {
         path: "/x/b.txt",
         left: { type: "file", path: "/x/a.txt", label: "/x/a.txt" },
         right: { type: "worktree", label: "/x/b.txt" },
+        swappable: true,
       },
     ]);
   });
@@ -514,6 +666,7 @@ describe("launch", () => {
         path: "/p/b.txt",
         left: { type: "file", path: "/p/a.txt", label: "a.txt" },
         right: { type: "worktree", label: "b.txt" },
+        swappable: true,
       },
     ]);
   });
@@ -676,6 +829,78 @@ describe("Attach", () => {
   });
 });
 
+describe("Project tabs", () => {
+  it("opens the project directly into this window's tab group", async () => {
+    useProject.setState(projectState("/p/a"));
+    vi.mocked(ask).mockResolvedValueOnce({ button: "tab", checked: false });
+    windowOpenProject.mockResolvedValue(ok({ kind: "opened", label: "main-2" }));
+    await openProjectWithPolicy("/p/b", ["/p/b/file.txt"]);
+    expect(confirmProjectTrust).toHaveBeenCalledWith("/p/b", "local");
+    expect(windowOpenProject).toHaveBeenCalledWith("/p/b", true, ["/p/b/file.txt"], true);
+    expect(windowGroupJoin).not.toHaveBeenCalled();
+    // The new window opens its own files, and this window keeps its project.
+    expect(opened).toEqual([]);
+    expect(openProject).not.toHaveBeenCalled();
+    expect(confirmLeaveProject).not.toHaveBeenCalled();
+  });
+  it("groups the window that already has the project", async () => {
+    useProject.setState(projectState("/p/a"));
+    vi.mocked(ask).mockResolvedValueOnce({ button: "tab", checked: false });
+    windowOpenProject.mockResolvedValue(ok({ kind: "focused", label: "main-3" }));
+    await openProjectWithPolicy("/p/b");
+    expect(windowOpenProject).toHaveBeenCalledWith("/p/b", true, [], true);
+  });
+  it("reports a window it could not group", async () => {
+    useProject.setState(projectState("/p/a"));
+    vi.mocked(ask).mockResolvedValueOnce({ button: "tab", checked: false });
+    windowOpenProject.mockRejectedValueOnce(new Error("Window closed"));
+    await openProjectWithPolicy("/p/b");
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ level: "error", body: "Window closed" }));
+  });
+  it("keeps project-tab actions enabled while a project is opening in a grouped tab", async () => {
+    const { executeAction, isActionEnabled, isActionKeyEnabled, registerActions } = await import("@/platform/actions");
+    const { useWindowGroup } = await import("@/platform/windowGroups");
+    const dispose = registerActions(windowActions());
+    try {
+      useProject.setState({ project: null, opening: true, openingPath: "ssh://box/srv/idea" } as never);
+      useWindowGroup.setState({
+        tabs: [
+          { label: "main", name: "local", root: "/local", current: false },
+          { label: "project-1", name: "idea", root: "ssh://box/srv/idea", current: true },
+        ],
+      });
+      const tabActionIds = [
+        "window.selectTab",
+        "window.nextTab",
+        "window.previousTab",
+        "window.closeTab",
+        "window.closeOtherTabs",
+        "window.closeTabsToLeft",
+        "window.closeTabsToRight",
+        "window.detachTab",
+        "window.reorderTabs",
+        "window.setTabColor",
+      ];
+      for (const id of tabActionIds) {
+        const action = windowActions().find((a) => a.id === id)!;
+        expect(isActionEnabled(action), id).toBe(true);
+        expect(isActionKeyEnabled(action), id).toBe(true);
+      }
+      expect(isActionEnabled(windowActions().find((a) => a.id === "window.new")!)).toBe(false);
+      expect(await executeAction("window.selectTab", "main")).toBe(true);
+      expect(windowGroupSelect).toHaveBeenCalledWith("main");
+
+      // Outside a window group, tab actions still honour `when: "windowGrouped"`.
+      useWindowGroup.setState({ tabs: [] });
+      expect(isActionEnabled(windowActions().find((a) => a.id === "window.selectTab")!)).toBe(false);
+    } finally {
+      dispose();
+      useWindowGroup.setState({ tabs: [] });
+      useProject.setState({ project: null, opening: false, openingPath: null } as never);
+    }
+  });
+});
+
 it("removes the first workspace member while retaining the workspace state root", async () => {
   const project = {
     root: "/workspace",
@@ -714,13 +939,96 @@ it("confirms detaching an attachment and never removes the primary", async () =>
   expect(useProject.getState().project?.workspace).toBeUndefined();
 });
 
+describe("folders dropped on the Project view's blank area", () => {
+  const drop = (paths: unknown) =>
+    windowActions()
+      .find((a) => a.id === "project.attachDroppedFolders")!
+      .run({ arg: paths } as never);
+  const workspace = (projects: string[]) => {
+    const project = { ...projectState("/p/a").project, workspace: { version: 1, name: "a", projects } };
+    useProject.setState({ project } as never);
+    projectCurrent.mockResolvedValue(project);
+    workspaceAttach.mockResolvedValue(ok("/p/a"));
+  };
+
+  it("follows File › Attach Project's rules: local projects only, hidden from Find Action", () => {
+    const action = windowActions().find((a) => a.id === "project.attachDroppedFolders")!;
+    const attach = windowActions().find((a) => a.id === "project.attachFolder")!;
+    expect(action.when).toBe(attach.when);
+    expect(action.hidden).toBe(true);
+    expect(action.title).toBe("Attach Project…");
+  });
+  it("asks once, then attaches one folder", async () => {
+    workspace(["/p/a"]);
+    await drop(["/p/b"]);
+    expect(confirm).toHaveBeenCalledWith({
+      title: "Attach Project",
+      message: "Would you like to attach the project b?",
+      ok: "Attach",
+    });
+    expect(workspaceAttach).toHaveBeenCalledWith("/p/b");
+    expect(confirmProjectTrust).toHaveBeenCalledWith("/p/b", "local");
+  });
+  it("asks once for several folders and attaches each in order", async () => {
+    workspace(["/p/a"]);
+    await drop(["/p/b", "/p/c"]);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(confirm).mock.calls[0]![0].message).toBe("Would you like to attach 2 projects?\nb\nc");
+    expect(workspaceAttach.mock.calls).toEqual([["/p/b"], ["/p/c"]]);
+  });
+  it("attaches nothing when cancelled", async () => {
+    workspace(["/p/a"]);
+    vi.mocked(confirm).mockResolvedValueOnce(false);
+    await drop(["/p/b"]);
+    expect(workspaceAttach).not.toHaveBeenCalled();
+  });
+  it("ignores a drop that mixes files and folders", async () => {
+    workspace(["/p/a"]);
+    await drop(["/p/b", "/p/notes.txt"]);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(workspaceAttach).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+  });
+  it("ignores a path that no longer exists", async () => {
+    workspace(["/p/a"]);
+    await drop(["/gone"]);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+  it("skips the primary project and folders already attached, saying which", async () => {
+    workspace(["/p/a", "/p/b"]);
+    await drop(["/p/a", "/p/b", "/p/c"]);
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Project not attached", body: "a is the project opened in this window." }),
+    );
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ body: "b is already attached." }));
+    expect(vi.mocked(confirm).mock.calls[0]![0].message).toBe("Would you like to attach the project c?");
+    expect(workspaceAttach.mock.calls).toEqual([["/p/c"]]);
+  });
+  it("does not ask when every folder is already in the workspace", async () => {
+    workspace(["/p/a", "/p/b"]);
+    await drop(["/p/b"]);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(workspaceAttach).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+  it("reports a folder the backend rejects and goes on with the rest", async () => {
+    workspace(["/p/a"]);
+    workspaceAttach.mockRejectedValueOnce(new Error("Project folder does not exist: /p/b"));
+    await drop(["/p/b", "/p/c"]);
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ level: "error", title: "Cannot open b", body: "Project folder does not exist: /p/b" }),
+    );
+    expect(workspaceAttach.mock.calls).toEqual([["/p/b"], ["/p/c"]]);
+  });
+});
+
 describe("explicit project-window requests", () => {
   it("honours current-window requests even when a project is already open", async () => {
     useProject.setState(projectState("/p/old") as never);
     windowOpenProject.mockResolvedValue(ok({ kind: "current" }));
     const action = windowActions().find((a) => a.id === "file.openProjectPath")!;
     await action.run({ arg: { path: "/p/new", newWindow: false } } as never);
-    expect(windowOpenProject).toHaveBeenCalledWith("/p/new", false, []);
+    expect(windowOpenProject).toHaveBeenCalledWith("/p/new", false, [], false);
     expect(openProject).toHaveBeenCalledWith("/p/new");
   });
   it("opens a new window without replacing the current project", async () => {
@@ -728,7 +1036,7 @@ describe("explicit project-window requests", () => {
     windowOpenProject.mockResolvedValue(ok({ kind: "opened", label: "project-1" }));
     const action = windowActions().find((a) => a.id === "file.openProjectPath")!;
     await action.run({ arg: { path: "/p/new", newWindow: true } } as never);
-    expect(windowOpenProject).toHaveBeenCalledWith("/p/new", true, []);
+    expect(windowOpenProject).toHaveBeenCalledWith("/p/new", true, [], false);
     expect(openProject).not.toHaveBeenCalled();
     expect(useProject.getState().project?.root).toBe("/p/old");
   });
@@ -744,5 +1052,58 @@ describe("explicit project-window requests", () => {
     } finally {
       dispose();
     }
+  });
+});
+
+describe("trust is asked before a new project window opens", () => {
+  const openProjectPath = (arg: unknown) =>
+    windowActions()
+      .find((a) => a.id === "file.openProjectPath")!
+      .run({ arg } as never);
+  const newWindowEntries: [string, () => unknown][] = [
+    ["Open… from a project window", () => openProjectInWindow("/p/b", false)],
+    ["Open in New Window", () => openProjectInWindow("/p/b", true)],
+    ["Open project in: New Window", () => openProjectWithPolicy("/p/b")],
+    ["a plugin's new-window request", () => openProjectPath({ path: "/p/b", newWindow: true })],
+  ];
+
+  it.each(newWindowEntries)("%s asks in this window first", async (_, open) => {
+    useProject.setState({ ...projectState("/p/a"), settings: { general: { openProjectIn: "new" } } } as never);
+    windowOpenProject.mockResolvedValue(ok({ kind: "opened", label: "project-1" }));
+    await open();
+    expect(confirmProjectTrust).toHaveBeenCalledWith("/p/b", "local");
+    expect(vi.mocked(confirmProjectTrust).mock.invocationCallOrder[0]).toBeLessThan(
+      windowOpenProject.mock.invocationCallOrder[0]!,
+    );
+    expect(windowOpenProject).toHaveBeenCalledWith("/p/b", true, [], false);
+  });
+
+  it.each(newWindowEntries)("%s opens no window when the user chooses Don't Open", async (_, open) => {
+    useProject.setState({ ...projectState("/p/a"), settings: { general: { openProjectIn: "new" } } } as never);
+    vi.mocked(confirmProjectTrust).mockRejectedValueOnce(new IpcError({ kind: "cancelled", message: "Cancelled" }));
+    await open();
+    expect(windowOpenProject).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+    expect(useProject.getState().project?.root).toBe("/p/a");
+  });
+
+  it("leaves a WSL folder to the remote window, which asks about the distribution's project", async () => {
+    useProject.setState(projectState("/p/a") as never);
+    wslResolve.mockResolvedValue({ target: { kind: "wsl", distro: "Debian" }, path: "/srv/app" });
+    windowOpenProject.mockResolvedValue(ok({ kind: "opened", label: "project-1" }));
+    await openProjectInWindow("\\\\wsl.localhost\\Debian\\srv\\app", true);
+    expect(confirmProjectTrust).not.toHaveBeenCalled();
+    expect(windowOpenProject).toHaveBeenCalled();
+  });
+
+  it("asks once this window takes the project, before leaving its current one", async () => {
+    windowOpenProject.mockResolvedValue(ok({ kind: "current" }));
+    await openProjectInWindow("/p/b", false);
+    expect(windowOpenProject).toHaveBeenCalledWith("/p/b", false, [], false);
+    expect(confirmProjectTrust).toHaveBeenCalledOnce();
+    expect(vi.mocked(confirmProjectTrust).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(confirmLeaveProject).mock.invocationCallOrder[0]!,
+    );
+    expect(openProject).toHaveBeenCalledWith("/p/b");
   });
 });

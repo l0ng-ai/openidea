@@ -6,12 +6,16 @@
  * so DOM nodes (syntax-highlighted code blocks, Mermaid diagrams, links, and
  * active user selections) are never mutated or split.
  */
+import { useCallback } from "react";
+import { usePaneHighlights } from "@/ui/paneHighlights";
 import { MAX_COUNT } from "@/editor/core/cm/find";
 import type { LiveMarkdownFind } from "./live";
 
 export const SELECTION_MATCH_HIGHLIGHT = "markdown-selection-match";
 export const FIND_HIGHLIGHT = "markdown-find";
 export const FIND_CURRENT_HIGHLIGHT = "markdown-find-current";
+export const PREVIEW_FIND_HIGHLIGHT = "markdown-preview-find";
+export const PREVIEW_FIND_CURRENT_HIGHLIGHT = "markdown-preview-find-current";
 
 const MAX_SELECTION_MATCHES = 500;
 const MIN_SELECTION_LENGTH = 2;
@@ -97,6 +101,7 @@ function collectRuns(root: Node): TextRun[] {
     const el = node as Element;
     const tag = el.tagName.toUpperCase();
     if (SKIP_TAGS.has(tag)) return;
+    if (tag === "MJX-ASSISTIVE-MML" || el.classList.contains("katex-mathml")) return;
     if (tag === "PRE" && el.parentElement?.getAttribute("data-mermaid-state") === "ok") return;
     const isBlock = BLOCK_TAGS.has(tag);
     if (isBlock) flush();
@@ -197,7 +202,8 @@ export function invalidatePreviewIndex(root: HTMLElement) {
 function previewIndex(root: HTMLElement): PreviewIndex {
   let index = previewIndexes.get(root);
   if (!index) {
-    const els = [...root.querySelectorAll<HTMLElement>(":scope > [data-line]")];
+    const content = root.querySelector(":scope > [data-preview-blocks]") ?? root;
+    const els = [...content.querySelectorAll<HTMLElement>(":scope > [data-line]")];
     const blocks = els.map((el) => ({ startLine: Number(el.dataset.line), runs: collectRuns(el) }));
     index = { blocks, runs: blocks.length ? blocks.flatMap((b) => b.runs) : collectRuns(root) };
     previewIndexes.set(root, index);
@@ -275,9 +281,24 @@ export function previewSelectionOf(root: HTMLElement): { text: string; range: Ra
   if (typeof window === "undefined") return null;
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || sel.rangeCount !== 1) return null;
-  const range = sel.getRangeAt(0);
+  let range = sel.getRangeAt(0);
   if (!root.contains(range.commonAncestorContainer)) return null;
-  const text = sel.toString();
+  let text = sel.toString();
+  // Double-clicking a word on Windows selects the space after it too; the word is what was meant.
+  const trailing = /^\S+(\s+)$/.exec(text)?.[1];
+  if (trailing) {
+    text = text.slice(0, -trailing.length);
+    const end = range.endContainer;
+    if (end.nodeType === Node.TEXT_NODE && range.endOffset >= trailing.length) {
+      const trimmed = range.cloneRange();
+      trimmed.setEnd(end, range.endOffset - trailing.length);
+      if (trimmed.toString() === text) {
+        sel.removeAllRanges();
+        sel.addRange(trimmed);
+        range = trimmed;
+      }
+    }
+  }
   if (text.length < MIN_SELECTION_LENGTH || text.length > MAX_SELECTION_LENGTH || text.includes("\n") || !text.trim())
     return null;
   return { text, range: range.cloneRange() };
@@ -341,52 +362,25 @@ export function revealPreviewRange(range: Range, root: HTMLElement): boolean {
   return true;
 }
 
-interface HighlightSet {
-  priority?: number;
-  clear(): void;
-  add(range: Range): void;
-}
-
 const PRIORITIES: Record<string, number> = {
   [SELECTION_MATCH_HIGHLIGHT]: 0,
   [FIND_HIGHLIGHT]: 1,
   [FIND_CURRENT_HIGHLIGHT]: 2,
+  [PREVIEW_FIND_HIGHLIGHT]: 3,
+  [PREVIEW_FIND_CURRENT_HIGHLIGHT]: 4,
 };
 
-const highlightByRoot = new Map<string, Map<HTMLElement, readonly Range[]>>();
-
-/**
- * Updates `name` for `root` in `CSS.highlights`. One `Highlight` instance per
- * name is mutated in place so WebKit repaints removed ranges reliably.
- */
-export function setPreviewHighlight(name: string, root: HTMLElement, ranges: readonly Range[]) {
-  const shown = ranges.filter((r) => isRangeShown(r, root));
-  let byRoot = highlightByRoot.get(name);
-  if (!byRoot) {
-    byRoot = new Map();
-    highlightByRoot.set(name, byRoot);
-  }
-  if (shown.length) byRoot.set(root, shown);
-  else byRoot.delete(root);
-
-  const registry = (globalThis as { CSS?: { highlights?: Map<string, HighlightSet> } }).CSS?.highlights;
-  const HighlightCtor = (globalThis as { Highlight?: new () => HighlightSet }).Highlight;
-  if (!registry || !HighlightCtor) return;
-
-  let set = registry.get(name);
-  if (!set) {
-    set = new HighlightCtor();
-    if (PRIORITIES[name] !== undefined) set.priority = PRIORITIES[name];
-    registry.set(name, set);
-  }
-  set.clear();
-  for (const list of byRoot.values()) {
-    for (const r of list) set.add(r);
-  }
-}
-
-export function clearPreviewHighlights(root: HTMLElement) {
-  setPreviewHighlight(SELECTION_MATCH_HIGHLIGHT, root, []);
-  setPreviewHighlight(FIND_HIGHLIGHT, root, []);
-  setPreviewHighlight(FIND_CURRENT_HIGHLIGHT, root, []);
+export function usePreviewHighlights(enabled = true) {
+  const set = usePaneHighlights(enabled);
+  return useCallback(
+    (name: string, root: HTMLElement, ranges: readonly Range[]) => {
+      set(
+        name,
+        root,
+        ranges.filter((r) => isRangeShown(r, root)),
+        PRIORITIES[name],
+      );
+    },
+    [set],
+  );
 }

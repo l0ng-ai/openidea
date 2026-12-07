@@ -1,16 +1,20 @@
 /** Pure composer helpers: `@` / `/` completion, attachments, history recall, settings. */
 import type {
   AgentCommand,
+  AgentCommandChoice,
   AgentConfigOption,
+  AgentContextCategory,
   AgentCost,
   AgentEntry,
   AgentImage,
   AgentLimit,
   AgentPrompt,
   AgentRetry,
+  AgentTokens,
   AgentUsage,
 } from "@/bindings";
-import { tx } from "@/platform/i18n";
+import { tx, txPart } from "@/platform/i18n";
+import { imagesInPromptOrder } from "./composerImages";
 
 export interface FileRef {
   /** Absolute path (in the task's directory). */
@@ -25,21 +29,30 @@ export interface ComposerDraft {
   text: string;
   files: FileRef[];
   images: AgentImage[];
+  /** The highest label allocated in this draft, including images removed since. */
+  imageSequence?: number;
 }
 
-export const emptyDraft = (): ComposerDraft => ({ text: "", files: [], images: [] });
+export const emptyDraft = (): ComposerDraft => ({
+  text: "",
+  files: [],
+  images: [],
+});
 
 export type MessageToken = { kind: "text" | "file" | "command"; value: string };
 
 /**
  * A message's text split into plain runs, `@file` references and `/command` skills. A
  * command is a `/word` at the start or after whitespace; a reference likewise after `@`.
+ * Punctuation that ends either belongs to the text.
  */
 export function messageTokens(text: string): MessageToken[] {
   const out: MessageToken[] = [];
   let last = 0;
-  for (const match of text.matchAll(/(^|\s)([@/][^\s@]+)/g)) {
-    const token = match[2]!;
+  // Full-width punctuation ends one too, as Chinese text runs on without a space after it.
+  for (const match of text.matchAll(/(^|\s)([@/][^\s@，。；：！？、（）【】《》「」『』]+)/g)) {
+    // Punctuation after it ends the sentence, not the path: "see @a.ts, then /review."
+    const token = match[2]!.replace(/^(.+?)[,.;:!?)\]}>'"，。；：！？、）】》」』]+$/, "$1");
     const start = match.index! + match[1]!.length;
     const command = /^\/[A-Za-z][\w:.-]*$/.test(token);
     if (token.startsWith("/") && !command) continue;
@@ -53,15 +66,86 @@ export function messageTokens(text: string): MessageToken[] {
 
 export type Completion =
   | { kind: "file"; query: string; from: number; to: number }
-  | { kind: "command"; query: string; from: number; to: number };
+  | { kind: "command"; query: string; from: number; to: number }
+  /** First (or second) argument of a leading `/command …` at `caret`. */
+  | { kind: "commandArg"; command: string; subcommand?: string; query: string; from: number; to: number }
+  /** A `!` command line's completion: an earlier command, or a path for the word at the caret. */
+  | { kind: "shell"; query: string; from: number; to: number; command: boolean }
+  /** A `#` pull request reference (`#123` or `#auth`). */
+  | { kind: "pr"; query: string; from: number; to: number };
 
-/** The `@file` or `/command` being typed at `caret`, if any; both may follow other text. */
+/**
+ * The `@file` or `/command` being typed at `caret`, if any; both may follow other text. In a
+ * `!` command line, the word at `caret` instead. After a leading `/command `, completes the
+ * command's first (or second) argument.
+ */
 export function completionAt(text: string, caret: number): Completion | null {
   const before = text.slice(0, caret);
+  if (text.startsWith("!") && caret > 0) {
+    if (before.includes("\n")) return null;
+    const query = /\S*$/.exec(before.slice(1))![0];
+    const from = caret - query.length;
+    return { kind: "shell", query, from, to: caret, command: !before.slice(1, from).trim() };
+  }
   const word = /(^|\s)([@/])([^\s@]*)$/.exec(before);
-  if (!word) return null;
-  const from = caret - word[3]!.length - 1;
-  return { kind: word[2] === "/" ? "command" : "file", query: word[3]!, from, to: caret };
+  if (word) {
+    const from = caret - word[3]!.length - 1;
+    return {
+      kind: word[2] === "/" ? "command" : "file",
+      query: word[3]!,
+      from,
+      to: caret,
+    };
+  }
+  const pr = /(^|\s)#([^\s#@]*)$/.exec(before);
+  if (pr) {
+    const query = pr[2]!;
+    return {
+      kind: "pr",
+      query,
+      from: caret - query.length - 1,
+      to: caret,
+    };
+  }
+  if (before.includes("\n")) return null;
+  const firstArg = /^\s*\/([A-Za-z][\w:.-]*)\s+([^\s]*)$/.exec(before);
+  if (firstArg) {
+    const query = firstArg[2]!;
+    return {
+      kind: "commandArg",
+      command: firstArg[1]!,
+      query,
+      from: caret - query.length,
+      to: caret,
+    };
+  }
+  const secondArg = /^\s*\/([A-Za-z][\w:.-]*)\s+([^\s]+)\s+([^\s]*)$/.exec(before);
+  if (secondArg) {
+    const query = secondArg[3]!;
+    return {
+      kind: "commandArg",
+      command: secondArg[1]!,
+      subcommand: secondArg[2]!,
+      query,
+      from: caret - query.length,
+      to: caret,
+    };
+  }
+  return null;
+}
+
+/**
+ * The earlier `!` commands (newest first, without the `!`) that extend `query`, each once.
+ */
+export function shellHistoryMatches(history: readonly string[], query: string, max: number): string[] {
+  const out: string[] = [];
+  for (const line of history) {
+    if (!line.startsWith("!") || line.includes("\n")) continue;
+    const command = line.slice(1).trim();
+    if (command && command !== query.trim() && command.startsWith(query) && !out.includes(command)) out.push(command);
+    if (out.length >= max) break;
+  }
+  return out;
 }
 
 /** Replaces the completion with `insert` plus a space; returns the text and the caret after it. */
@@ -97,6 +181,105 @@ function inOrder(text: string, query: string): boolean {
   return i >= query.length;
 }
 
+const LITERAL_CHOICE = /^[a-z][a-z0-9_-]*$/;
+
+/**
+ * Fixed first-argument choices for `command`: structured `choices` reported by the agent, or
+ * literal pipe-separated options parsed from a leading `[a|b|c]` / `(a|b|c)` hint (skipping
+ * `<placeholder>` tokens and prose).
+ */
+export function commandChoices(command: AgentCommand): readonly AgentCommandChoice[] {
+  if (command.choices && command.choices.length > 0) return command.choices;
+  const hint = command.hint?.trim();
+  if (!hint) return [];
+  const group = /^[[(]([^\]()]+)[\])]/.exec(hint);
+  if (!group || !group[1]!.includes("|")) return [];
+  const seen = new Set<string>();
+  const out: AgentCommandChoice[] = [];
+  for (const raw of group[1]!.split("|")) {
+    const parts = raw.trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) continue;
+    const head = parts[0]!;
+    if (!LITERAL_CHOICE.test(head)) continue;
+    // Allow a literal subcommand followed by flags/placeholders (`collect --run`, `advance <commit>`),
+    // but skip multi-word prose (`pull request`).
+    if (parts.length > 1 && !/^[-<[]/.test(parts[1]!)) continue;
+    const key = head.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ name: head, description: "" });
+  }
+  return out;
+}
+
+/** Matches argument choices: prefix first, then segment prefix (`-`, `_`, `:`), then substring (2+ chars). */
+export function matchCommandChoices(choices: readonly AgentCommandChoice[], query: string): AgentCommandChoice[] {
+  if (!query) return [...choices];
+  const q = query.toLowerCase();
+  const rank = (name: string) => {
+    const n = name.toLowerCase();
+    if (n.startsWith(q)) return 0;
+    if (n.split(/[-_:]/).some((part) => part.startsWith(q))) return 1;
+    if (q.length >= 2 && n.includes(q)) return 2;
+    return -1;
+  };
+  return choices
+    .map((choice) => ({ choice, rank: rank(choice.name) }))
+    .filter((m) => m.rank >= 0)
+    .sort((a, b) => a.rank - b.rank)
+    .map((m) => m.choice);
+}
+
+function findCommand(commands: readonly AgentCommand[], name: string): AgentCommand | undefined {
+  const lower = name.toLowerCase();
+  return (
+    commands.find((c) => c.source !== "skill" && c.name.toLowerCase() === lower) ??
+    commands.find((c) => c.name.toLowerCase() === lower)
+  );
+}
+
+/**
+ * Suggestions for the first or second argument of a leading `/command …`.
+ * First-arg suggestions come from `commandChoices`; second-arg suggestions complete active
+ * skills for `/skills info <skill>` and `/skills remove <skill>` when supported by the command.
+ */
+export function commandArgSuggestions(
+  commands: readonly AgentCommand[],
+  commandName: string,
+  subcommand: string | undefined,
+  query: string,
+): AgentCommandChoice[] {
+  const cmd = findCommand(commands, commandName);
+  if (!cmd) return [];
+  const choices = commandChoices(cmd);
+  if (subcommand === undefined) return matchCommandChoices(choices, query);
+  const sub = subcommand.toLowerCase();
+  if (!choices.some((c) => c.name.toLowerCase() === sub)) return [];
+  if (cmd.name.toLowerCase() === "skills" && (sub === "info" || sub === "remove")) {
+    const seen = new Set<string>();
+    const skills: AgentCommandChoice[] = [];
+    for (const c of commands) {
+      if (c.source !== "skill") continue;
+      const name = c.name.replace(/^\$/, "");
+      const key = name.toLowerCase();
+      if (!name || seen.has(key)) continue;
+      seen.add(key);
+      skills.push({ name, description: c.description });
+    }
+    return matchCommandChoices(skills, query);
+  }
+  return [];
+}
+
+/** Inline argument hint shown after a leading `/command ` when the caret sits at the end. */
+export function commandArgHintAt(text: string, caret: number, commands: readonly AgentCommand[]): string | null {
+  if (caret !== text.length || text.includes("\n")) return null;
+  const match = /^\s*\/([A-Za-z][\w:.-]*)\s+$/.exec(text);
+  if (!match) return null;
+  const hint = findCommand(commands, match[1]!)?.hint?.trim();
+  return hint || null;
+}
+
 /** Whether an `@` query is a typed-out path (`../x`, `./x`, `/x`) rather than a project file search. */
 export const isPathQuery = (query: string) => /^(\.\.?(\/|$)|\/)/.test(query);
 
@@ -115,10 +298,46 @@ export function resolveTyped(root: string, rel: string): string {
   return isDrive(out[0]) ? out.join("/") : `/${out.join("/")}`;
 }
 
+/** `abs` relative to the first of `bases` it is under ("." for the base itself). */
+export function relativeTo(bases: readonly string[], abs: string): string | null {
+  const source = resolveTyped("", abs.replace(/\\/g, "/"));
+  const base = bases
+    .filter(Boolean)
+    .map((path) => resolveTyped(path, "."))
+    .find((path) => source === path || source.startsWith(`${path}/`));
+  if (!base) return null;
+  return source === base ? "." : source.slice(base.length + 1);
+}
+
+export interface ReferenceRoots {
+  /** The folder the agent works in. */
+  root: string;
+  /** The project `root` is a worktree of (or `root` itself): its files are referenced inside `root`. */
+  projectRoot: string;
+  /** The workspace's projects: the files of another one are referenced by path, named by that project. */
+  members?: readonly string[];
+}
+
+/** How the composer references `abs`: the path it sends and the name written after `@`. */
+export function referenceOf(roots: ReferenceRoots, abs: string): { path: string; rel: string } | null {
+  const own = relativeTo([roots.root, roots.projectRoot], abs);
+  if (own !== null) return { path: resolveTyped(roots.root, own), rel: own };
+  const source = resolveTyped("", abs.replace(/\\/g, "/"));
+  for (const member of roots.members ?? []) {
+    const rel = relativeTo([member], source);
+    if (rel === null) continue;
+    const name = resolveTyped(member, ".").split("/").pop() ?? "";
+    return { path: source, rel: rel === "." ? name : `${name}/${rel}` };
+  }
+  return null;
+}
+
 interface IndexMatch {
   path: string;
   relPath: string;
   score: number;
+  /** Matched characters of `relPath`. */
+  indices?: number[];
 }
 
 /**
@@ -129,13 +348,251 @@ export function mergeMatches(
   files: readonly IndexMatch[],
   dirs: readonly IndexMatch[],
   limit: number,
-): { path: string; rel: string; dir: boolean; score: number }[] {
+): {
+  path: string;
+  rel: string;
+  dir: boolean;
+  score: number;
+  indices: number[];
+}[] {
   return [
-    ...files.map((f) => ({ path: f.path, rel: f.relPath, dir: false, score: f.score })),
-    ...dirs.map((d) => ({ path: d.path, rel: d.relPath.replace(/\/$/, ""), dir: true, score: d.score })),
+    ...files.map((f) => ({
+      path: f.path,
+      rel: f.relPath,
+      dir: false,
+      score: f.score,
+      indices: f.indices ?? [],
+    })),
+    ...dirs.map((d) => ({
+      path: d.path,
+      rel: d.relPath.replace(/\/$/, ""),
+      dir: true,
+      score: d.score,
+      indices: d.indices ?? [],
+    })),
   ]
     .sort((a, b) => b.score - a.score || Number(a.dir) - Number(b.dir))
     .slice(0, limit);
+}
+
+export interface Mention {
+  /** As written after `@`; a folder keeps its trailing `/`. */
+  rel: string;
+  dir: boolean;
+  /** 1-based lines, when the mention names a range. */
+  lines?: { from: number; to: number };
+}
+
+/** `@src/a.rs:10-20` → its path and lines; `null` for an empty `@`. */
+export function parseMention(token: string): Mention | null {
+  const m = /^@(.+?)(?::(\d+)(?:-(\d+))?)?$/.exec(token);
+  if (!m) return null;
+  const rel = m[1]!;
+  const from = m[2] ? Number(m[2]) : undefined;
+  const lines = from === undefined ? undefined : { from, to: m[3] ? Math.max(from, Number(m[3])) : from };
+  return { rel, dir: rel.endsWith("/"), ...(lines && { lines }) };
+}
+
+/** "10" or "10–20". */
+export const linesLabel = (lines: { from: number; to: number }) =>
+  lines.from === lines.to ? String(lines.from) : `${lines.from}–${lines.to}`;
+
+/** Lines of `text` that start with `>`: a quoted reply or selection, drawn as a block. */
+export const isQuoteLine = (line: string) => /^>( |$)/.test(line);
+
+export interface Fence {
+  /** Line indexes (0-based) of the opening and the closing fence. */
+  open: number;
+  close: number;
+  /** After the opening fence: a language, or `terminal <title>`. */
+  info: string;
+}
+
+/** The closed ``` blocks among `lines`. */
+export function fencedBlocks(lines: readonly string[]): Fence[] {
+  const out: Fence[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const open = /^(`{3,})([^`]*)$/.exec(lines[i]!);
+    if (!open) continue;
+    const ticks = open[1]!.length;
+    const close = lines.findIndex((l, j) => j > i && new RegExp(`^\`{${ticks},}\\s*$`).test(l));
+    if (close < 0) break;
+    out.push({ open: i, close, info: open[2]!.trim() });
+    i = close;
+  }
+  return out;
+}
+
+/** Whether `pos` sits inside a fenced code block (including an unclosed fence being typed). */
+export function insideFencedBlock(text: string, pos: number): boolean {
+  const lines = text.slice(0, pos).split("\n");
+  let openTicks = 0;
+  for (let i = 0; i < lines.length - 1; i++) {
+    const line = lines[i]!;
+    if (openTicks === 0) {
+      const m = /^(`{3,})[^`]*$/.exec(line);
+      if (m) openTicks = m[1]!.length;
+    } else if (new RegExp(`^\`{${openTicks},}\\s*$`).test(line)) {
+      openTicks = 0;
+    }
+  }
+  return openTicks > 0;
+}
+
+const UNORDERED_LIST_LINE = /^([ \t]*)([-*+])( \[[ xX]\])? (.*)$/;
+const ORDERED_LIST_LINE = /^([ \t]*)(\d+)([.)]) (.*)$/;
+
+function lineBoundsAt(text: string, pos: number): { start: number; end: number; line: string } {
+  const start = text.lastIndexOf("\n", Math.max(0, pos - 1)) + 1;
+  const nextNl = text.indexOf("\n", pos);
+  const end = nextNl < 0 ? text.length : nextNl;
+  return { start, end, line: text.slice(start, end) };
+}
+
+/**
+ * Markdown list continuation for a newline at `pos`: continues `- `, `* `, `- [ ] `, `1. ` on the
+ * next line, or exits the list by clearing the marker when the current item is empty.
+ */
+export function listContinuationAt(
+  text: string,
+  pos: number,
+): { from: number; to: number; insert: string; caret: number } | null {
+  if (insideFencedBlock(text, pos)) return null;
+  const { start, line } = lineBoundsAt(text, pos);
+  const before = text.slice(start, pos);
+  const unordered = UNORDERED_LIST_LINE.exec(before);
+  if (unordered) {
+    const [, indent = "", bullet = "-", checkbox, body = ""] = unordered;
+    const after = text.slice(pos, lineBoundsAt(text, pos).end);
+    if (!body.trim() && !after.trim()) {
+      return { from: start, to: pos, insert: "", caret: start };
+    }
+    const prefix = checkbox ? `${indent}${bullet} [ ] ` : `${indent}${bullet} `;
+    const insert = `\n${prefix}`;
+    return { from: pos, to: pos, insert, caret: pos + insert.length };
+  }
+  const ordered = ORDERED_LIST_LINE.exec(before);
+  if (ordered) {
+    const [, indent = "", digits = "1", delim = ".", body = ""] = ordered;
+    const after = line.slice(pos - start);
+    if (!body.trim() && !after.trim()) {
+      return { from: start, to: pos, insert: "", caret: start };
+    }
+    const next = Number(digits) + 1;
+    const insert = `\n${indent}${next}${delim} `;
+    return { from: pos, to: pos, insert, caret: pos + insert.length };
+  }
+  return null;
+}
+
+/**
+ * Indents or outdents the line at `pos` when inside a fenced code block or on a Markdown list line.
+ * Returns `null` elsewhere so `Shift+Tab` keeps cycling the agent's mode.
+ */
+export function indentLineChange(
+  text: string,
+  pos: number,
+  outdent: boolean,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const { start, line } = lineBoundsAt(text, pos);
+  const inList = UNORDERED_LIST_LINE.test(line) || ORDERED_LIST_LINE.test(line);
+  if (!inList && !insideFencedBlock(text, pos)) return null;
+  if (!outdent) {
+    return { from: start, to: start, insert: "  ", caret: pos + 2 };
+  }
+  const leading = /^( {2}|\t| )/.exec(line)?.[0];
+  if (!leading) return { from: start, to: start, insert: "", caret: pos };
+  const removed = leading.length;
+  return { from: start, to: start + removed, insert: "", caret: Math.max(start, pos - removed) };
+}
+
+/** `text` as a ``` block on its own lines, fenced longer than any run of backticks in it. */
+export function fenced(text: string, info: string): string {
+  const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
+  const fence = "`".repeat(longest + 1);
+  return `${fence}${info}\n${text.replace(/\r\n?/g, "\n").replace(/\s+$/, "")}\n${fence}`;
+}
+
+export type FenceKind = "terminal" | "problems" | "trace" | "text" | "code";
+
+/**
+ * A block's kind and label: `terminal zsh` → a terminal named zsh, `problems`, `trace` (an
+ * error's stack), `text` (a long paste); anything else is code in that language (`ts`).
+ */
+export function fenceLabel(info: string): { kind: FenceKind; label: string; language: string | null } {
+  const [first = "", ...rest] = info.split(/\s+/);
+  if (first === "terminal" || first === "problems" || first === "trace" || first === "text")
+    return { kind: first, label: rest.join(" "), language: null };
+  return { kind: "code", label: info, language: first || null };
+}
+
+/** An error's stack trace or a crash: pasted as a block, its project lines as references. */
+export function looksLikeTrace(text: string): boolean {
+  if (!text.trim().includes("\n")) return false;
+  return [
+    /^\s+at\s+\S/m, // JavaScript, Java, C#
+    /^Traceback \(most recent call last\)/m,
+    /^\s*File ".+", line \d+/m,
+    /panicked at /,
+    /^goroutine \d+ \[/m,
+    /^\s*\d+: .+\n\s+at \S+:\d+/m, // Rust backtrace
+    /^(?:Uncaught |Unhandled )?[\w.$]*(?:Error|Exception)\b.*\n\s+(?:at|File|in) /m,
+  ].some((re) => re.test(text));
+}
+
+/** Long pasted text goes in as a block rather than filling the box. */
+export const LONG_PASTE_LINES = 30;
+
+/**
+ * `path:line` places in output (`src/a.ts:12`, `/abs/a.go:34:5`, `(a.js:3:9)`,
+ * `File "a.py", line 7`), each once, at most `limit`, dependency paths left out.
+ */
+export function placesInText(text: string, limit = 8): { path: string; line: number }[] {
+  const out: { path: string; line: number }[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string, line: string) => {
+    const path = raw.replace(/^file:\/\//, "");
+    if (/(^|[\\/])(node_modules|site-packages|\.cargo|\.rustup|go[\\/]pkg[\\/]mod)[\\/]/.test(path)) return;
+    const key = `${path}:${line}`;
+    if (seen.has(key) || out.length >= limit) return;
+    seen.add(key);
+    out.push({ path, line: Number(line) });
+  };
+  for (const m of text.matchAll(/File "([^"]+)", line (\d+)/g)) add(m[1]!, m[2]!);
+  for (const m of text.matchAll(/(?:file:\/\/)?((?:[A-Za-z]:)?[\w.@+\-\\/]*[\w-]\.[A-Za-z0-9]{1,8}):(\d+)(?::\d+)?/g))
+    add(m[1]!, m[2]!);
+  return out;
+}
+
+/**
+ * Pasted absolute paths, one per line (`/abs/a.rs`, `/abs/a.rs:10-20`, `/abs/a.rs:10:5`,
+ * quoted, or `file://` URLs); `null` when any line is something else.
+ */
+export function pastedPaths(text: string): { path: string; lines?: { from: number; to: number } }[] | null {
+  const rows = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (!rows.length) return null;
+  const out: { path: string; lines?: { from: number; to: number } }[] = [];
+  for (let row of rows) {
+    row = row.replace(/^(["'])(.*)\1$/, "$2");
+    if (row.startsWith("file://")) {
+      try {
+        row = decodeURIComponent(new URL(row).pathname).replace(/^\/([A-Za-z]:)/, "$1");
+      } catch {
+        return null;
+      }
+    }
+    const m = /^((?:\/|[A-Za-z]:[\\/]).*?)(?::(\d+)(?:(?:-(\d+))|(?::\d+))?)?$/.exec(row);
+    if (!m) return null;
+    const from = m[2] ? Number(m[2]) : undefined;
+    out.push({
+      path: m[1]!.replace(/[\\/]+$/, "") || m[1]!,
+      ...(from !== undefined && { lines: { from, to: m[3] ? Math.max(from, Number(m[3])) : from } }),
+    });
+  }
+  return out;
 }
 
 /** `@rel` with a line range suffix when given ("@src/a.rs:10-20"). */
@@ -143,6 +600,10 @@ export function mentionOf(rel: string, lines?: { from: number; to: number }): st
   if (!lines) return `@${rel}`;
   return lines.from === lines.to ? `@${rel}:${lines.from}` : `@${rel}:${lines.from}-${lines.to}`;
 }
+
+/** Whether `text` holds exactly `mention` (as made by {@link mentionOf}): same file, same lines. */
+export const hasMention = (text: string, mention: string) =>
+  new RegExp(`(?:^|\\s)${escapeRe(mention)}(?=\\s|$)`).test(text);
 
 /** Whether `text` still holds the `@rel` mention, with or without a line range. */
 export const isMentioned = (text: string, rel: string) =>
@@ -156,7 +617,20 @@ export function toPrompt(draft: ComposerDraft): AgentPrompt {
     seen.add(f.path);
     return true;
   });
-  return { text: draft.text.trim(), files: files.map((f) => f.path), images: draft.images };
+  return {
+    text: draft.text.trim(),
+    files: files.map((f) => f.path),
+    images: imagesInPromptOrder(draft.text, draft.images),
+  };
+}
+
+/**
+ * The shell command of a message starting with `!` (Claude Code's bash mode): it runs in the
+ * task's folder instead of going to the agent. `null` for any other message.
+ */
+export function shellCommand(d: ComposerDraft): string | null {
+  if (!d.text.startsWith("!") || d.images.length > 0 || d.files.some((f) => f.attached)) return null;
+  return d.text.slice(1).trim() || null;
 }
 
 export const canSend = (d: ComposerDraft) => !!d.text.trim() || d.images.length > 0 || d.files.some((f) => f.attached);
@@ -176,12 +650,34 @@ export function atEdgeLine(text: string, caret: number, dir: -1 | 1): boolean {
   return dir < 0 ? !text.slice(0, caret).includes("\n") : !text.slice(caret).includes("\n");
 }
 
-const matchesCategory = (o: AgentConfigOption, category: string) =>
-  o.category === category || (category === "model_config" && (o.category === "model_config" || o.id === "fast"));
+export const isContextOption = (id: string) => /^(context|context_tier|contextTier)$/.test(id);
 
-/** Cursor / ACP model parameters (`fast`, `context`…), separate from the model id itself. */
+export const isFastOption = (id: string) => id === "fast";
+
+/** Whether a raw config option id belongs to the selected model rather than the provider. */
+export const isPerModelOptionId = (id: string) =>
+  /^(effort|reasoning_effort|thinking|reasoning|service_tier)$/.test(id) || isFastOption(id) || isContextOption(id);
+
+/** Whether an option's available values and default belong to the selected model rather than the provider. */
+export const isPerModelOption = (o: AgentConfigOption) =>
+  o.category === "thought_level" ||
+  o.category === "context_tier" ||
+  o.category === "model_config" ||
+  isFastOption(o.id) ||
+  isContextOption(o.id) ||
+  o.id === "service_tier";
+
+const matchesCategory = (o: AgentConfigOption, category: string) =>
+  o.category === category ||
+  (category === "model_config" &&
+    (o.category === "model_config" || o.category === "context_tier" || isFastOption(o.id) || isContextOption(o.id)));
+
+/** Cursor / ACP model parameters (`fast`, `context`, `contextTier`…), separate from the model id itself. */
 export function modelConfigOptions(config: readonly AgentConfigOption[]): AgentConfigOption[] {
-  return config.filter((o) => o.category === "model_config" || o.id === "fast");
+  return config.filter(
+    (o) =>
+      o.category === "model_config" || o.category === "context_tier" || isFastOption(o.id) || isContextOption(o.id),
+  );
 }
 
 /** The settings shown in the composer: model, mode, collaboration mode, permissions, approvals, effort, fast. */
@@ -193,13 +689,13 @@ export function mainOptions(config: readonly AgentConfigOption[]): AgentConfigOp
   });
 }
 
-/** Cursor defaults to Fast; prefer standard Composer unless the user chose otherwise. */
+/** Cursor defaults to Fast; prefer standard speed unless the user chose otherwise. */
 export function cursorModelDefaults(
   providerId: string | undefined,
   config: readonly AgentConfigOption[],
 ): Record<string, string> {
   if (providerId !== "cursor") return {};
-  const fast = config.find((o) => o.id === "fast" || o.category === "model_config");
+  const fast = config.find((o) => isFastOption(o.id));
   if (fast?.values.some((v) => v.value === "false")) return { [fast.id]: "false" };
   return {};
 }
@@ -225,7 +721,14 @@ export function modeIcon(mode: string): string {
   return "lock";
 }
 
-/** The settings that approve everything without asking (a bypass mode, or approvals), by option id. */
+const isBypassOptionValue = (category: string | null | undefined, value: string): boolean => {
+  if (category === "mode") return modeIcon(value) === "unlock";
+  if (category === "permissions") return /^(on|true)$/i.test(value);
+  if (category === "approval") return value.toLowerCase() === "bypass";
+  return false;
+};
+
+/** The settings that approve everything without asking (a bypass mode, permissions, or approvals), by option id. */
 export function bypassDefaults(config: readonly AgentConfigOption[]): Record<string, string> {
   const out: Record<string, string> = {};
   const mode = modeOption(config);
@@ -237,6 +740,29 @@ export function bypassDefaults(config: readonly AgentConfigOption[]): Record<str
   const approval = config.find((o) => o.category === "approval");
   if (approval?.values.some((v) => v.value === "bypass")) out[approval.id] = "bypass";
   return out;
+}
+
+/** Moves approval-bearing options away from bypass when `agents.newTaskApprovals` is `"ask"`. */
+export function askApprovalDefaults(config: readonly AgentConfigOption[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const o of config) {
+    if (o.category !== "mode" && o.category !== "permissions" && o.category !== "approval") continue;
+    if (o.current !== null && !isBypassOptionValue(o.category, o.current)) continue;
+    const asking = o.values.filter((v) => !isBypassOptionValue(o.category, v.value));
+    const agentDefault = o.defaultValue && asking.find((v) => v.value === o.defaultValue);
+    const picked =
+      agentDefault ?? asking.find((v) => v.value === "default") ?? asking.find((v) => v.value === "ask") ?? asking[0];
+    if (picked) out[o.id] = picked.value;
+  }
+  return out;
+}
+
+/** Effective approval overrides from `agents.newTaskApprovals` (`"bypass"` or `"ask"`), by option id. */
+export function approvalDefaults(
+  config: readonly AgentConfigOption[],
+  newTaskApprovals: "bypass" | "ask" = "bypass",
+): Record<string, string> {
+  return newTaskApprovals === "ask" ? askApprovalDefaults(config) : bypassDefaults(config);
 }
 
 /** Shift+Tab: the mode after the current one. */
@@ -255,7 +781,11 @@ export function retryParts(r: AgentRetry, now: number): { attempt: string; wait:
 }
 
 /** "167k/1M (17%)" of the context window and a tooltip with the exact counts. */
-export function usageLabel(u: AgentUsage): { short: string; percent: number; detail: string } {
+export function usageLabel(u: AgentUsage): {
+  short: string;
+  percent: number;
+  detail: string;
+} {
   const percent = Math.min(100, Math.round((u.used / u.size) * 100));
   return {
     short: `${tokens(u.used)}/${tokens(u.size)} (${percent}%)`,
@@ -270,17 +800,125 @@ const LIMIT_WINDOWS: Record<string, { short: string; name: string }> = {
   seven_day: { short: "7d", name: "Weekly limit" },
   seven_day_opus: { short: "7d Opus", name: "Weekly Opus limit" },
   seven_day_sonnet: { short: "7d Sonnet", name: "Weekly Sonnet limit" },
+  chat: { short: "Chat", name: "Chat" },
+  completions: { short: "Completions", name: "Completions" },
+  premium_interactions: { short: "Premium", name: "Premium requests" },
 };
+
+const SYSTEM_CATEGORY_NAMES = new Set([
+  "System prompt",
+  "Custom instructions",
+  "Tool Definitions",
+  "System tools",
+  "System tools (deferred)",
+  "MCP tools",
+  "MCP tools (deferred)",
+  "MCP server instructions",
+  "Custom agents",
+]);
+
+/** Known user-context categories from Claude Code and Copilot (kept explicit so translations stay active). */
+const USER_CONTEXT_CATEGORY_NAMES = new Set([
+  "Tool Results",
+  "Messages",
+  "Memory files",
+  "Skills",
+  "Sub-agents",
+  "Plugins",
+]);
+
+const FREE_CATEGORY_NAMES = new Set(["Free space"]);
+
+/** Splits context categories into `System` and `User Context` sections plus any buffer tokens. */
+export function groupContextCategories(categories: readonly AgentContextCategory[]): {
+  system: AgentContextCategory[];
+  userContext: AgentContextCategory[];
+  bufferTokens: number;
+} {
+  const system: AgentContextCategory[] = [];
+  const userContext: AgentContextCategory[] = [];
+  let bufferTokens = 0;
+  for (const c of categories) {
+    if (
+      c.tokens <= 0 ||
+      c.kind === "free" ||
+      c.kind === "deferred" ||
+      FREE_CATEGORY_NAMES.has(c.name) ||
+      c.name.endsWith(" (deferred)")
+    ) {
+      continue;
+    }
+    if (c.name === "Autocompact buffer") {
+      bufferTokens += c.tokens;
+      continue;
+    }
+    const group =
+      c.group ??
+      (SYSTEM_CATEGORY_NAMES.has(c.name)
+        ? "System"
+        : USER_CONTEXT_CATEGORY_NAMES.has(c.name)
+          ? "User Context"
+          : "User Context");
+    if (group === "System") system.push(c);
+    else userContext.push(c);
+  }
+  return { system, userContext, bufferTokens };
+}
+
+/** Share of the context window as a compact percentage ("2.0%", "20.3%", "<0.1%"). */
+export function contextShareLabel(used: number, max: number): string {
+  if (max <= 0 || used <= 0) return "0.0%";
+  const pct = (used / max) * 100;
+  if (pct < 0.05) return "<0.1%";
+  return `${pct.toFixed(1)}%`;
+}
+
+/** Visual severity for a usage percentage meter: quiet until nearing the cap. */
+export type MeterTone = "warning" | "danger";
+
+export function meterTone(percent: number): MeterTone | undefined {
+  if (percent >= 95) return "danger";
+  if (percent >= 80) return "warning";
+  return undefined;
+}
+
+/** Structured fields for a usage-limit window, shared by inline badges and the detail popover. */
+export function limitParts(
+  l: AgentLimit,
+  now: number,
+): {
+  windowShort: string;
+  name: string;
+  percent: number;
+  resetIn: string | null;
+  detail: string;
+} {
+  const known = LIMIT_WINDOWS[l.window];
+  const windowShort = known?.short ?? l.window;
+  const percent = Math.min(100, Math.round(l.usedPercent ?? 0));
+  const name = known ? tx(known.name) : l.window;
+  const used = tx`${known ? txPart(known.name) : l.window}: ${percent}% used`;
+  if (l.resetsMs == null) {
+    return { windowShort, name, percent, resetIn: null, detail: used };
+  }
+  const resetIn = untilReset(Math.max(0, l.resetsMs - now));
+  return {
+    windowShort,
+    name,
+    percent,
+    resetIn,
+    detail: tx`${used}, resets in ${resetIn}`,
+  };
+}
 
 /** "5h 19%" for a usage-limit window, and a tooltip saying when it resets. */
 export function limitLabel(l: AgentLimit, now: number): { short: string; percent: number; detail: string } {
-  const known = LIMIT_WINDOWS[l.window];
-  const percent = Math.min(100, Math.round(l.usedPercent ?? 0));
-  const name = known ? tx(known.name) : l.window;
-  const used = tx`${name}: ${percent}% used`;
-  if (l.resetsMs == null) return { short: `${known?.short ?? l.window} ${percent}%`, percent, detail: used };
-  const reset = untilReset(Math.max(0, l.resetsMs - now));
-  return { short: `${known?.short ?? l.window} ${percent}%`, percent, detail: tx`${used}, resets in ${reset}` };
+  const { windowShort, percent, detail } = limitParts(l, now);
+  return {
+    short: `${windowShort} ${percent}%`,
+    percent,
+    detail,
+  };
 }
 
 /** `45m`, `2h 51m`, `5d 3h`. */
@@ -292,14 +930,33 @@ function untilReset(ms: number): string {
   return `${Math.floor(h / 24)}d ${h % 24}h`;
 }
 
-/** "$0.42": what the session has cost so far. */
+/** "$0.42" or "4,211.4 credits": what the session has cost so far. */
 export function costLabel(c: AgentCost): string {
+  if (c.currency === "credits") {
+    const amount = c.amount ?? 0;
+    const formatted = new Intl.NumberFormat("en-US", {
+      minimumFractionDigits: amount > 0 && amount < 10 ? 1 : 0,
+      maximumFractionDigits: 1,
+    }).format(amount);
+    return tx`${formatted} credits`;
+  }
   try {
-    return new Intl.NumberFormat("en-US", { style: "currency", currency: c.currency }).format(c.amount ?? 0);
+    return new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency: c.currency,
+    }).format(c.amount ?? 0);
   } catch {
     // Not an ISO 4217 code.
     return `${(c.amount ?? 0).toFixed(2)} ${c.currency}`;
   }
+}
+
+/** The last turn's tokens: "in 77.3k · cached 51.3k · out 509". */
+export function turnTokensLabel(t: AgentTokens): string {
+  const parts = [tx`in ${tokens(t.input)}`];
+  if (t.cached) parts.push(tx`cached ${tokens(t.cached)}`);
+  parts.push(tx`out ${tokens(t.output)}`);
+  return parts.join(" · ");
 }
 
 /** `850`, `83.1k`, `1M`. */

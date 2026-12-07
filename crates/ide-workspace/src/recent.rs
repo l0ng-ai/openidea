@@ -13,6 +13,10 @@ pub struct RecentProject {
     /// Git branch shown on the welcome screen. Persisted as of last open; [`RecentProjects::list_live`]
     /// refreshes it from `.git/HEAD` when the list is shown.
     pub branch: Option<String>,
+    /// The local folder no longer exists (set by [`with_live_branches`] when the list is shown): the
+    /// welcome screen shows the entry as unavailable.
+    #[serde(default)]
+    pub missing: bool,
 }
 
 pub const MAX_RECENT_PROJECTS: usize = 30;
@@ -139,9 +143,144 @@ pub fn with_live_branches(mut items: Vec<RecentProject>) -> Vec<RecentProject> {
     for item in &mut items {
         if let Ok(branch) = read_head_branch(item.path.as_ref()) {
             item.branch = branch;
+        } else if is_missing(item.path.as_ref()) {
+            // A deleted repository has no branch to show.
+            item.missing = true;
+            item.branch = None;
         }
     }
     items
+}
+
+/// A local project folder that is gone. Remote locations (`ssh://`, `wsl://`, `devcontainer://`)
+/// and WSL shares, which a stopped distribution only hides, never count as missing.
+fn is_missing(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    // Stored paths may use `/` (`//wsl.localhost/Ubuntu/...`); host names ignore case.
+    let unc = text.replace('/', r"\").to_ascii_lowercase();
+    let wsl = unc.starts_with(r"\\wsl$") || unc.starts_with(r"\\wsl.localhost");
+    path.is_absolute() && !text.contains("://") && !wsl && !path.exists()
+}
+
+fn folder_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
+}
+
+/// What importing a JetBrains IDE's recent projects did (or, as a preview, would do).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct JetBrainsRecentImport {
+    /// Projects added to the recent projects.
+    pub imported: u32,
+    /// Projects left out because their folder no longer exists.
+    pub missing: u32,
+    /// Project groups added.
+    pub groups: u32,
+}
+
+/// A recent project as a JetBrains IDE keeps it in `options/recentProjects.xml`.
+#[derive(Debug, Default, PartialEq)]
+struct JetBrainsRecent {
+    path: String,
+    name: Option<String>,
+    opened_at_ms: f64,
+    /// Opened but not listed (LightEdit, a file opened alone): the IDE does not show it.
+    hidden: bool,
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct JetBrainsGroup {
+    name: String,
+    paths: Vec<String>,
+    expanded: bool,
+}
+
+/// The `RecentProjectsManager` state: `additionalInfo` entries (path → `RecentProjectMetaInfo`) and
+/// `groups` (`ProjectGroup` with `name`, `expanded` and its `projects`).
+fn parse_jetbrains_recent(xml: &str) -> (Vec<JetBrainsRecent>, Vec<JetBrainsGroup>) {
+    use quick_xml::{Reader, XmlVersion, events::Event};
+    let mut reader = Reader::from_str(xml);
+    let (mut projects, mut groups) = (Vec::new(), Vec::new());
+    let mut project: Option<JetBrainsRecent> = None;
+    let mut group: Option<JetBrainsGroup> = None;
+    loop {
+        let (tag, empty) = match reader.read_event() {
+            Ok(Event::Start(tag)) => (tag, false),
+            Ok(Event::Empty(tag)) => (tag, true),
+            Ok(Event::End(tag)) => {
+                match tag.local_name().as_ref() {
+                    "entry" => projects.extend(project.take()),
+                    "ProjectGroup" => groups.extend(group.take()),
+                    _ => {}
+                }
+                continue;
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => continue,
+        };
+        let attr = |key: &str| {
+            tag.attributes()
+                .flatten()
+                .find(|a| a.key.as_ref() == key)
+                .and_then(|a| a.normalized_value(XmlVersion::Implicit1_0).ok().map(|v| v.into_owned()))
+        };
+        match tag.local_name().as_ref() {
+            "entry" if !empty && group.is_none() => {
+                project = attr("key").map(|path| JetBrainsRecent { path, ..Default::default() });
+            }
+            "RecentProjectMetaInfo" => {
+                if let Some(p) = &mut project {
+                    p.hidden = attr("hidden").as_deref() == Some("true");
+                }
+            }
+            "ProjectGroup" if !empty => group = Some(JetBrainsGroup::default()),
+            "option" => {
+                let (name, value) = (attr("name"), attr("value"));
+                if let Some(g) = &mut group {
+                    match (name.as_deref(), value) {
+                        (Some("name"), Some(v)) => g.name = v,
+                        (Some("expanded"), Some(v)) => g.expanded = v == "true",
+                        // `<option name="projects"><list><option value="…"/>`.
+                        (None, Some(v)) => g.paths.push(v),
+                        _ => {}
+                    }
+                } else if let Some(p) = &mut project {
+                    match (name.as_deref(), value) {
+                        (Some("customProjectName"), Some(v)) => p.name = Some(v),
+                        // Older IDEs.
+                        (Some("displayName"), Some(v)) if p.name.is_none() => p.name = Some(v),
+                        (Some("projectOpenTimestamp" | "activationTimestamp"), Some(v)) => {
+                            p.opened_at_ms = p.opened_at_ms.max(v.parse().unwrap_or(0.0));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (projects, groups)
+}
+
+/// A path of `recentProjects.xml`: `$USER_HOME$` is `home`, `$APPLICATION_CONFIG_DIR$` the IDE's settings
+/// folder `config`; Windows paths are stored with `/`. `None` for other path variables or a relative path.
+fn expand_jetbrains_path(raw: &str, home: Option<&Path>, config: &Path) -> Option<PathBuf> {
+    let (base, rest) = if let Some(rest) = raw.strip_prefix("$USER_HOME$") {
+        (Some(home?), rest)
+    } else if let Some(rest) = raw.strip_prefix("$APPLICATION_CONFIG_DIR$") {
+        (Some(config), rest)
+    } else {
+        (None, raw)
+    };
+    if rest.contains('$') {
+        return None;
+    }
+    let rest = if cfg!(windows) { rest.replace('/', "\\") } else { rest.to_owned() };
+    // `home` and `config` are absolute already; only a path without a variable is checked.
+    match base {
+        Some(base) => Some(base.join(rest.trim_start_matches(['/', '\\']))),
+        None => Some(PathBuf::from(rest)).filter(|p| p.is_absolute()),
+    }
 }
 
 impl RecentProjects {
@@ -190,9 +329,8 @@ impl RecentProjects {
     pub fn touch(&self, path: &Path, branch: Option<String>) -> IdeResult<()> {
         let mut items = self.items.lock();
         items.retain(|p| p.path != path);
-        let name =
-            path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
-        items.insert(0, RecentProject { path: path.into(), name, opened_at_ms: now_ms(), branch });
+        let name = folder_name(path);
+        items.insert(0, RecentProject { path: path.into(), name, opened_at_ms: now_ms(), branch, missing: false });
         cap(&mut items, &self.groups.lock());
         self.persist(&items)
     }
@@ -201,9 +339,7 @@ impl RecentProjects {
     pub fn rename(&self, path: &Path, name: Option<&str>) -> IdeResult<()> {
         let mut items = self.items.lock();
         let Some(item) = items.iter_mut().find(|p| p.path == path) else { return Ok(()) };
-        let name = name.map(str::to_owned).unwrap_or_else(|| {
-            path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
-        });
+        let name = name.map(str::to_owned).unwrap_or_else(|| folder_name(path));
         if item.name == name {
             return Ok(());
         }
@@ -229,6 +365,91 @@ impl RecentProjects {
         Ok(())
     }
 
+    /// Adds the recent projects and project groups of a JetBrains IDE (`xml`: its
+    /// `options/recentProjects.xml`; `config`: its settings folder). Projects already recent keep their
+    /// entry, folders that are gone are left out, and the groups made here are kept: an imported group
+    /// whose name is taken gets a number, and one whose projects are all grouped already is not added.
+    /// `dry_run` only counts.
+    pub fn import_jetbrains(
+        &self,
+        xml: &str,
+        home: Option<&Path>,
+        config: &Path,
+        dry_run: bool,
+    ) -> IdeResult<JetBrainsRecentImport> {
+        let (projects, jetbrains_groups) = parse_jetbrains_recent(xml);
+        let mut summary = JetBrainsRecentImport::default();
+        let mut items = self.items.lock();
+        let mut groups = self.groups.lock();
+        let mut new_items = items.clone();
+        let mut added = Vec::new();
+        for p in projects.into_iter().filter(|p| !p.hidden) {
+            let Some(path) = expand_jetbrains_path(&p.path, home, config).filter(|path| !is_missing(path)) else {
+                summary.missing += 1;
+                continue;
+            };
+            if new_items.iter().any(|i| i.path == path) {
+                continue;
+            }
+            let name = p.name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| folder_name(&path));
+            new_items.push(RecentProject {
+                path: path.as_path().into(),
+                name,
+                opened_at_ms: p.opened_at_ms,
+                branch: None,
+                missing: false,
+            });
+            added.push(path);
+        }
+        new_items.sort_by(|a, b| b.opened_at_ms.total_cmp(&a.opened_at_ms));
+
+        let mut new_groups = groups.clone();
+        for g in jetbrains_groups {
+            let base = g.name.trim().to_owned();
+            if base.is_empty() {
+                continue;
+            }
+            let mut name = base.clone();
+            for n in 2.. {
+                if !new_groups.iter().any(|existing| existing.name == name) {
+                    break;
+                }
+                name = format!("{base} {n}");
+            }
+            let paths = g
+                .paths
+                .iter()
+                .filter_map(|raw| expand_jetbrains_path(raw, home, config))
+                .filter(|path| new_items.iter().any(|i| i.path == *path))
+                .map(|path| path.as_path().into())
+                .collect();
+            new_groups.push(RecentProjectGroup { name, paths, expanded: g.expanded });
+        }
+        // Existing groups are normalized already, so they keep their place and their projects.
+        let mut new_groups = normalize(new_groups);
+        let existing = groups.len();
+        let mut index = 0;
+        new_groups.retain(|g| {
+            index += 1;
+            index <= existing || !g.paths.is_empty()
+        });
+        cap(&mut new_items, &new_groups);
+        summary.imported = added.iter().filter(|p| new_items.iter().any(|i| i.path == **p)).count() as u32;
+        summary.groups = (new_groups.len() - existing) as u32;
+        if dry_run {
+            return Ok(summary);
+        }
+        if summary.imported > 0 {
+            self.persist(&new_items)?;
+            *items = new_items;
+        }
+        if summary.groups > 0 {
+            write_json(&self.groups_file, &new_groups)?;
+            *groups = new_groups;
+        }
+        Ok(summary)
+    }
+
     pub fn paths(&self) -> Vec<PathBuf> {
         self.list().into_iter().map(|p| p.path.into_path_buf()).collect()
     }
@@ -241,6 +462,15 @@ impl RecentProjects {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wsl_shares_stored_with_forward_slashes_are_never_missing() {
+        for path in
+            [r"\\wsl.localhost\Ubuntu\home\me\gone", "//wsl.localhost/Ubuntu/home/me/gone", "//WSL$/Ubuntu/gone"]
+        {
+            assert!(!is_missing(Path::new(path)), "{path}");
+        }
+    }
 
     #[test]
     fn newest_first_capped_and_persisted() {
@@ -317,6 +547,142 @@ mod tests {
         assert_eq!(recent.list().len(), 1);
     }
 
+    const JETBRAINS_RECENT: &str = r#"<application>
+  <component name="RecentProjectsManager">
+    <option name="additionalInfo">
+      <map>
+        <entry key="$USER_HOME$/code/alpha">
+          <value>
+            <RecentProjectMetaInfo frameTitle="alpha – main.rs" projectWorkspaceId="w1">
+              <option name="activationTimestamp" value="1700000005000" />
+              <option name="colorInfo"><RecentProjectColorInfo associatedIndex="1" /></option>
+              <option name="customProjectName" value="Alpha Service" />
+              <option name="projectOpenTimestamp" value="1700000001000" />
+            </RecentProjectMetaInfo>
+          </value>
+        </entry>
+        <entry key="$USER_HOME$/code/beta">
+          <value>
+            <RecentProjectMetaInfo>
+              <option name="displayName" value="beta-old-name" />
+              <option name="projectOpenTimestamp" value="1700000003000" />
+            </RecentProjectMetaInfo>
+          </value>
+        </entry>
+        <entry key="$USER_HOME$/code/gone">
+          <value><RecentProjectMetaInfo /></value>
+        </entry>
+        <entry key="$APPLICATION_CONFIG_DIR$/light-edit">
+          <value><RecentProjectMetaInfo hidden="true" /></value>
+        </entry>
+        <entry key="$PROJECT_DIR$/x">
+          <value><RecentProjectMetaInfo /></value>
+        </entry>
+      </map>
+    </option>
+    <option name="groups">
+      <list>
+        <ProjectGroup>
+          <option name="expanded" value="true" />
+          <option name="name" value="Work" />
+          <option name="projects">
+            <list>
+              <option value="$USER_HOME$/code/alpha" />
+              <option value="$USER_HOME$/code/gone" />
+            </list>
+          </option>
+        </ProjectGroup>
+        <ProjectGroup>
+          <option name="name" value="Empty" />
+        </ProjectGroup>
+      </list>
+    </option>
+    <option name="lastOpenedProject" value="$USER_HOME$/code/alpha" />
+  </component>
+</application>"#;
+
+    #[test]
+    fn parses_jetbrains_recent_projects_and_groups() {
+        let (projects, groups) = parse_jetbrains_recent(JETBRAINS_RECENT);
+        assert_eq!(projects.len(), 5);
+        assert_eq!(
+            projects[0],
+            JetBrainsRecent {
+                path: "$USER_HOME$/code/alpha".into(),
+                name: Some("Alpha Service".into()),
+                opened_at_ms: 1700000005000.0,
+                hidden: false,
+            }
+        );
+        assert_eq!(projects[1].name.as_deref(), Some("beta-old-name"));
+        assert!(projects[3].hidden);
+        assert_eq!(
+            groups,
+            vec![
+                JetBrainsGroup {
+                    name: "Work".into(),
+                    paths: vec!["$USER_HOME$/code/alpha".into(), "$USER_HOME$/code/gone".into()],
+                    expanded: true,
+                },
+                JetBrainsGroup { name: "Empty".into(), paths: vec![], expanded: false },
+            ]
+        );
+    }
+
+    #[test]
+    fn expands_jetbrains_path_variables() {
+        let (home, config) = (Path::new("/home/me"), Path::new("/cfg/IDE"));
+        assert_eq!(expand_jetbrains_path("$USER_HOME$/a/b", Some(home), config), Some(home.join("a").join("b")));
+        assert_eq!(expand_jetbrains_path("$APPLICATION_CONFIG_DIR$/x", Some(home), config), Some(config.join("x")));
+        assert_eq!(expand_jetbrains_path("$USER_HOME$", Some(home), config), Some(home.to_path_buf()));
+        assert_eq!(expand_jetbrains_path("$USER_HOME$/a", None, config), None);
+        assert_eq!(expand_jetbrains_path("$PROJECT_DIR$/a", Some(home), config), None);
+        assert_eq!(expand_jetbrains_path("relative/a", Some(home), config), None);
+        #[cfg(windows)]
+        assert_eq!(expand_jetbrains_path("C:/Users/me/a", Some(home), config), Some(PathBuf::from(r"C:\Users\me\a")));
+    }
+
+    #[test]
+    fn jetbrains_import_merges_without_touching_existing_groups() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        for p in ["code/alpha", "code/beta", "mine"] {
+            std::fs::create_dir_all(home.join(p)).unwrap();
+        }
+        let (alpha, beta, mine) = (home.join("code/alpha"), home.join("code/beta"), home.join("mine"));
+        let cfg = tmp.path().join("config");
+        let recent = RecentProjects::load(&cfg);
+        recent.touch(&mine, None).unwrap();
+        recent.touch(&beta, None).unwrap();
+        let own = RecentProjectGroup { name: "Work".into(), paths: vec![mine.as_path().into()], expanded: true };
+        recent.set_groups(vec![own.clone()]).unwrap();
+        let ide = tmp.path().join("IDE");
+
+        let preview = recent.import_jetbrains(JETBRAINS_RECENT, Some(&home), &ide, true).unwrap();
+        let expected = JetBrainsRecentImport { imported: 1, missing: 2, groups: 1 };
+        assert_eq!(preview, expected);
+        assert_eq!(recent.list().len(), 2, "a preview changes nothing");
+
+        assert_eq!(recent.import_jetbrains(JETBRAINS_RECENT, Some(&home), &ide, false).unwrap(), expected);
+        let reloaded = RecentProjects::load(&cfg);
+        let list = reloaded.list();
+        let item = |p: &Path| list.iter().find(|i| i.path.as_ref() == p).unwrap();
+        assert_eq!(item(&alpha).name, "Alpha Service");
+        assert_eq!(item(&alpha).opened_at_ms, 1700000005000.0);
+        // Already recent: keeps its own entry.
+        assert_eq!(item(&beta).name, "beta");
+        assert_eq!(list.len(), 3);
+        // The group made here stays; the imported one gets a free name and only the imported projects.
+        let imported =
+            RecentProjectGroup { name: "Work 2".into(), paths: vec![alpha.as_path().into()], expanded: true };
+        assert_eq!(reloaded.groups(), vec![own.clone(), imported.clone()]);
+
+        // Importing again adds nothing.
+        let again = recent.import_jetbrains(JETBRAINS_RECENT, Some(&home), &ide, false).unwrap();
+        assert_eq!(again, JetBrainsRecentImport { imported: 0, missing: 2, groups: 0 });
+        assert_eq!(RecentProjects::load(&cfg).groups(), vec![own, imported]);
+    }
+
     fn write_head(git_dir: &Path, contents: &str) {
         std::fs::create_dir_all(git_dir).unwrap();
         std::fs::write(git_dir.join("HEAD"), contents).unwrap();
@@ -339,6 +705,33 @@ mod tests {
         assert_eq!(by_path(&repo).branch.as_deref(), Some("feature/list-live"));
         assert_eq!(by_path(&plain).branch.as_deref(), Some("kept"));
         assert_eq!(recent.list().iter().find(|i| i.path.as_ref() == repo).unwrap().branch.as_deref(), Some("stale"));
+    }
+
+    #[test]
+    fn list_live_marks_deleted_folders_missing_without_their_branch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gone = tmp.path().join("removed-worktree");
+        write_head(&gone.join(".git"), "ref: refs/heads/feature-x\n");
+        let plain = tmp.path().join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        let recent = RecentProjects::load(tmp.path().join("config").as_path());
+        recent.touch(&gone, Some("feature-x".into())).unwrap();
+        recent.touch(&plain, Some("kept".into())).unwrap();
+        recent.touch(Path::new("ssh://server/home/me/app"), None).unwrap();
+        std::fs::remove_dir_all(&gone).unwrap();
+
+        let live = recent.list_live();
+        let by_path = |p: &Path| live.iter().find(|i| i.path.as_ref() == p).unwrap();
+        assert!(by_path(&gone).missing);
+        assert_eq!(by_path(&gone).branch, None);
+        assert!(!by_path(&plain).missing);
+        assert_eq!(by_path(&plain).branch.as_deref(), Some("kept"));
+        assert!(!by_path(Path::new("ssh://server/home/me/app")).missing, "remote locations are not checked");
+        // Only the shown list: the saved one keeps the last branch.
+        let stored = recent.list();
+        let stored = stored.iter().find(|i| i.path.as_ref() == gone).unwrap();
+        assert!(!stored.missing);
+        assert_eq!(stored.branch.as_deref(), Some("feature-x"));
     }
 
     #[test]

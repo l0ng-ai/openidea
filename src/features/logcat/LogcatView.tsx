@@ -8,11 +8,22 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Channel } from "@tauri-apps/api/core";
 import { call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
 import type { LogcatLevel, LogcatLine } from "@/platform/ipc";
+import { useTx } from "@/platform/i18n";
 import { Input, IconButton, Select, T, EmptyState, showContextMenu, type MenuItem } from "@/ui";
 import { FILTER_LEVELS, LEVEL_CLASS, filterLines, shortTime } from "./model";
 import { compileQuery } from "./query";
 import { forgetFilters, rememberFilter } from "./history";
-import { appendLines, clearLines, setDevices, setDevicesError, setPaused, setStatus, useLogcat } from "./store";
+import {
+  IOS_PREFIX,
+  appendLines,
+  clearLines,
+  setDevices,
+  setDevicesError,
+  setPaused,
+  setStatus,
+  simulatorUdid,
+  useLogcat,
+} from "./store";
 import styles from "./Logcat.module.css";
 
 /** Rows are measured: a wrapped message makes its row taller. */
@@ -36,7 +47,9 @@ function message(e: unknown): string {
 }
 
 export function LogcatView() {
+  const tx = useTx();
   const devices = useLogcat((s) => s.devices);
+  const simulators = useLogcat((s) => s.simulators);
   const devicesError = useLogcat((s) => s.devicesError);
   const loadingDevices = useLogcat((s) => s.loadingDevices);
   const serial = useLogcat((s) => s.serial);
@@ -51,9 +64,17 @@ export function LogcatView() {
 
   const refreshDevices = useCallback(() => {
     useLogcat.setState({ loadingDevices: true });
-    call(commands.androidDevices())
-      .then(setDevices)
-      .catch((e) => setDevicesError(message(e)));
+    // adb missing is only an error when there are no simulators to show instead.
+    void Promise.all([
+      call(commands.androidDevices()).then(
+        (list) => ({ list, error: null }),
+        (e: unknown) => ({ list: [], error: message(e) }),
+      ),
+      call(commands.iosBootedSimulators()).catch(() => []),
+    ]).then(([android, simulators]) => {
+      if (android.error && !simulators.length) setDevicesError(android.error);
+      else setDevices(android.list, simulators);
+    });
   }, []);
 
   useEffect(() => {
@@ -99,19 +120,34 @@ export function LogcatView() {
       written.current = 0;
     }
     const request = nextRequestId();
-    const channel = new Channel<LogcatLine[]>();
-    channel.onmessage = (batch) => appendLines(batch);
+    let active = true;
+    const isCurrent = () => active && useLogcat.getState().serial === serial;
+    const channel = new Channel<LogcatLine[]>((batch) => {
+      if (isCurrent()) appendLines(batch);
+    });
     setStatus("running");
-    call(commands.androidLogcat(request, serial, false, channel))
-      .then(() => setStatus("idle"))
+    const udid = simulatorUdid(serial);
+    call(
+      udid !== null
+        ? commands.iosSimulatorLog(request, udid, channel)
+        : commands.androidLogcat(request, serial, false, channel),
+    )
+      .then(() => {
+        if (!isCurrent()) return;
+        setStatus("idle");
+        // A simulator's stream ends when it shuts down: drop it from the picker.
+        if (udid !== null) refreshDevices();
+      })
       .catch((e) => {
+        if (!isCurrent()) return;
         if (isCancelled(e)) setStatus("idle");
         else setStatus("error", message(e));
       });
     return () => {
+      active = false;
       void commands.cancelRequest(request);
     };
-  }, [serial]);
+  }, [serial, refreshDevices]);
 
   const rows = useMemo(() => filterLines(lines, level, query), [lines, level, query]);
   const filterError = useMemo(() => compileQuery(query).error, [query]);
@@ -138,10 +174,21 @@ export function LogcatView() {
 
   const deviceOptions = devices.map((d) => ({
     value: d.serial,
+    verbatim: true,
     label: d.model ? `${d.model} (${d.serial})` : d.serial,
     detail: d.state === "device" ? undefined : d.state,
     disabled: d.state !== "device",
   }));
+  for (const sim of simulators) {
+    deviceOptions.push({
+      value: IOS_PREFIX + sim.udid,
+      verbatim: true,
+      label: tx`${sim.name} (${sim.runtime} Simulator)`,
+      // Simulators often share a name ("iPhone 18 Pro Max" twice): the UDID tells them apart.
+      detail: sim.udid.slice(0, 8),
+      disabled: false,
+    });
+  }
 
   return (
     <div className={styles.view}>
@@ -217,7 +264,7 @@ export function LogcatView() {
         <EmptyState title="No Android devices">
           <span>{devicesError}</span>
         </EmptyState>
-      ) : !devices.length ? (
+      ) : !devices.length && !simulators.length ? (
         <EmptyState title={loadingDevices ? "Looking for devices…" : "No Android devices"}>
           <span>
             <T>Connect a device over USB, or start an emulator. Logcat uses the Android SDK's adb.</T>

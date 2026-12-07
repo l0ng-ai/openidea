@@ -1,6 +1,7 @@
 import { showBackgroundTasks } from "./StatusBar";
 import { executeAction, getAction, registerActions } from "@/platform/actions";
-import { isTauri } from "@/platform/ipc";
+import { commands, isCancelled, isTauri } from "@/platform/ipc";
+import { confirmProjectTrust } from "@/platform/projectTrust";
 import { closeProject, confirmLeaveProject, openProject, useProject } from "@/platform/project";
 import { runSearchFieldCommand, showContextMenu } from "@/ui";
 import { showCustomizeToolbar } from "./MainToolbarDialog";
@@ -32,10 +33,12 @@ export async function openProjectDialog() {
     await executeAction("file.openProjectPath", path);
     return;
   }
-  if (!(await confirmLeaveProject())) return;
   try {
+    await confirmProjectTrust(path, "local");
+    if (!(await confirmLeaveProject())) return;
     await openProject(path);
   } catch (e) {
+    if (isCancelled(e)) return;
     notify({ level: "error", title: "Could not open project", body: e instanceof Error ? e.message : String(e) });
   }
 }
@@ -69,12 +72,18 @@ export function registerShellActions(): () => void {
       category: "File",
       when: "projectOpen",
       run: async () => {
-        if (!useProject.getState().project || !(await confirmLeaveProject())) return;
+        if (!useProject.getState().project || !(await confirmLeaveProject(false))) return;
         try {
           await closeProject();
         } catch (e) {
           maybeEditorService()?.cancelClose?.();
           throw e;
+        }
+        // IDEA shows Welcome only when no other project is open (as `returnsToWelcome` does for the
+        // close button); otherwise the now empty window closes.
+        if (isTauri() && ((await commands.windowCloseContext().catch(() => null))?.windows ?? 1) > 1) {
+          const { getCurrentWindow } = await import("@tauri-apps/api/window");
+          await getCurrentWindow().close();
         }
       },
     },
@@ -98,7 +107,7 @@ export function registerShellActions(): () => void {
       title: "Quick Switch Scheme…",
       category: "View",
       keywords: ["theme", "color scheme", "keymap", "view mode"],
-      run: () => showQuickSwitch({ x: window.innerWidth / 2 - 120, y: 96 }),
+      run: showQuickSwitch,
     },
     {
       id: "toolbar.customize",

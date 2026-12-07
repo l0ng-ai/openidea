@@ -12,7 +12,7 @@ import type {
   DataSource,
 } from "@/platform/ipc";
 import type { SshConfigValid } from "@/platform/remoteSettings";
-import { blankSnowflake, vendorOf, vendorOfScheme } from "./vendors";
+import { DUCKDB_JDBC_PREFIX, blankSnowflake, vendorOf, vendorOfScheme } from "./vendors";
 
 export type Cell = string | null;
 
@@ -27,11 +27,9 @@ export function toTsv(header: readonly string[] | null, rows: ReadonlyArray<read
 /**
  * Every value on a single `, `-separated line (IDEA's One-Row extractor, for
  * `IN (…)` lists): NULL for nulls, numbers unquoted, everything else
- * single-quoted with `'` doubled. `numeric(c)` decides quoting per column.
+ * single-quoted with `'` doubled. `literal` writes a value of column `col`.
  */
-export function toOneRow(rows: ReadonlyArray<readonly Cell[]>, numeric: (col: number) => boolean): string {
-  const literal = (v: Cell, c: number) =>
-    v === null ? "NULL" : numeric(c) && Number.isFinite(Number(v)) ? v : `'${v.replace(/'/g, "''")}'`;
+export function toOneRow(rows: ReadonlyArray<readonly Cell[]>, literal: (v: Cell, col: number) => string): string {
   return rows.flatMap((r) => r.map(literal)).join(", ");
 }
 
@@ -129,6 +127,22 @@ export function hasEdits(e: PendingEdits): boolean {
   return e.updates.size > 0 || e.deletes.size > 0 || e.inserts.length > 0;
 }
 
+/** Whether any of `rows` has a pending change. Rows from `loaded` on are the inserted ones. */
+export function rowsHaveEdits(e: PendingEdits, rows: readonly number[], loaded: number): boolean {
+  return rows.some((r) => (r >= loaded ? r - loaded < e.inserts.length : e.deletes.has(r) || !!e.updates.get(r)?.size));
+}
+
+/** `e` without the pending changes of `rows` (Revert Selected): their edits and deletes, and the inserted rows among them. */
+export function revertRows(e: PendingEdits, rows: readonly number[], loaded: number): PendingEdits {
+  const picked = new Set(rows);
+  const insertsGone = new Set(rows.filter((r) => r >= loaded).map((r) => r - loaded));
+  return {
+    updates: new Map([...e.updates].filter(([r]) => !picked.has(r))),
+    deletes: new Set([...e.deletes].filter((r) => !picked.has(r))),
+    inserts: e.inserts.filter((_, i) => !insertsGone.has(i)),
+  };
+}
+
 /** The DML requests for `edits` of a page with `columns` / `rows`, keyed by `primaryKey`. */
 export function buildRowEdits(
   columns: readonly string[],
@@ -153,6 +167,10 @@ export function buildRowEdits(
 export function fileSourceName(file: string): string {
   const base = file.split(/[\\/]/).pop() ?? file;
   return base.replace(/\.[^.]+$/, "") || base;
+}
+
+export function supportsExplain(source?: Pick<DataSource, "vendor" | "driver"> | null): boolean {
+  return source?.driver !== "jdbc" || source.vendor === "duckdb";
 }
 
 /** The tree / menu icon of a data source (IDEA shows the vendor's mark). */
@@ -206,15 +224,6 @@ export function passesObjectFilter(name: string, filter: string | null | undefin
 }
 
 /**
- * The tree's quick filter (the toolbar's field): `name` contains it,
- * case-insensitively (`*` / `?` still work through `matchesPattern` callers).
- */
-export function passesTreeFilter(name: string, filter: string | null | undefined): boolean {
-  const q = (filter ?? "").trim().toLowerCase();
-  return !q || name.toLowerCase().includes(q);
-}
-
-/**
  * Whether a console of `driver` gets the active-schema dropdown (a server with
  * several schemas / databases to switch between; SQLite has one database only).
  */
@@ -260,12 +269,16 @@ export function idleTargets(
   now: number,
 ): string[] {
   const out: string[] = [];
+  const activeSiblings = new Set<string>();
   for (const t of connected) {
-    const secs = sources.find((s) => s.id === splitTarget(t).id)?.options?.autoDisconnectSecs;
-    if (!secs || busy(t)) continue;
-    if (now - (lastUsed.get(t) ?? now) >= secs * 1000) out.push(t);
+    const { id, database } = splitTarget(t);
+    const secs = sources.find((s) => s.id === id)?.options?.autoDisconnectSecs;
+    if (!secs) continue;
+    if (!busy(t) && now - (lastUsed.get(t) ?? now) >= secs * 1000) out.push(t);
+    else if (database) activeSiblings.add(id);
   }
-  return out;
+  // Disconnecting the source row also disconnects its other databases.
+  return out.filter((t) => !activeSiblings.has(t));
 }
 
 export function newSourceId(): string {
@@ -344,7 +357,28 @@ export function targetOf(id: string, database: string | null, current: string | 
 }
 
 /** Key of the Database tree node of database `name` of data source `id`. */
-export const databaseKey = (id: string, name: string) => `${id}/@${name}`;
+export const databaseKey = (id: string, name: string, catalog = false) =>
+  `${id}/@${catalog ? encodeURIComponent(name) : name}`;
+
+export const treeIdentifier = (name: string, catalog?: string) =>
+  catalog === undefined ? name : encodeURIComponent(name);
+
+export const schemaNodeKey = (id: string, schema: string, catalog?: string) =>
+  catalog === undefined ? `${id}/${schema}` : `${databaseKey(id, catalog, true)}/${treeIdentifier(schema, catalog)}`;
+
+/**
+ * `expanded` without the Database tree nodes that show what target `id` loaded (a data source
+ * id: the source and all its databases). Once that is forgotten, an expanded node would wait
+ * for children nothing loads until it is expanded again.
+ */
+export function collapseTarget(expanded: ReadonlySet<string>, id: string): Set<string> {
+  const { id: source, database } = splitTarget(id);
+  const under = (key: string, node: string) => key === node || key.startsWith(`${node}/`);
+  const shows = database
+    ? (key: string) => under(key, databaseKey(source, database)) || under(key, id)
+    : (key: string) => under(key, source) || key.startsWith(`${source}:`);
+  return new Set([...expanded].filter((key) => !shows(key)));
+}
 
 const SSL_MODES: Record<string, DbSslMode> = {
   disable: "disable",
@@ -401,11 +435,17 @@ function snowflakeParameter(source: Partial<DataSource>, name: string, value: st
 /**
  * Data Source from URL (and the General tab's URL field): `postgres://user:pass@host:5432/db`,
  * `mysql://…`, `mariadb://…`, wire-compatible products (`redshift://`, `tidb://`…), the
- * `jdbc:` forms of those, `jdbc:sqlite:path` / `sqlite:path`. SSL parameters fill the
- * SSL tab, other parameters become driver properties. Null when the URL names no supported driver.
+ * `jdbc:` forms of those, `jdbc:sqlite:path` / `sqlite:path` and `jdbc:duckdb:`.
+ * DuckDB keeps the explicit JDBC URL. For native drivers, SSL parameters fill
+ * the SSL tab and other parameters become driver properties.
  */
 export function parseSourceUrl(raw: string): { source: Partial<DataSource>; password: string | null } | null {
-  const url = raw.trim().replace(/^jdbc:/i, "");
+  const trimmed = raw.trim();
+  if (trimmed.startsWith(DUCKDB_JDBC_PREFIX)) {
+    if (/[\r\n]/.test(trimmed)) return null;
+    return { source: { driver: "jdbc", vendor: "duckdb", url: trimmed, urlOnly: true }, password: null };
+  }
+  const url = trimmed.replace(/^jdbc:/i, "");
   const sqlite = /^sqlite3?:(?:\/\/)?(.+)$/i.exec(url);
   if (sqlite) {
     const file = sqlite[1]!.replace(/^\/([A-Za-z]:)/, "$1");
@@ -478,4 +518,74 @@ export function parseSourceUrl(raw: string): { source: Partial<DataSource>; pass
   }
   if (properties.length) source.properties = properties;
   return { source, password };
+}
+
+/** A row of the console's database › schema switcher. */
+export interface SchemaTreeRow {
+  value: string;
+  label: string;
+  verbatim?: boolean;
+  icon?: string;
+  disabled?: boolean;
+  /** Searching a database's name keeps its schemas visible. */
+  keywords?: string;
+  tree: { depth: number; expanded?: boolean };
+}
+
+const TREE_SEP = "\u0000";
+
+/** The switcher value of database `database`, or of its schema `schema`. */
+export function schemaTreeValue(database: string, schema?: string): string {
+  return schema === undefined ? `d${TREE_SEP}${database}` : `s${TREE_SEP}${database}${TREE_SEP}${schema}`;
+}
+
+/** The database (and schema, for a schema row) a switcher value names. */
+export function parseSchemaTreeValue(value: string): { database: string; schema: string | null } {
+  const [kind, database = "", schema = ""] = value.split(TREE_SEP);
+  return { database, schema: kind === "s" ? schema : null };
+}
+
+/**
+ * Rows of the switcher (IDEA's `database.schema` popup): every database, each expanded one followed
+ * by its schemas, a "Loading…" row while `schemasOf` has none for it yet, or the error reading them.
+ */
+export function schemaTreeRows(
+  databases: readonly string[],
+  expanded: ReadonlySet<string>,
+  schemasOf: (database: string) => readonly string[] | { error: string } | undefined,
+): SchemaTreeRow[] {
+  const out: SchemaTreeRow[] = [];
+  for (const database of databases) {
+    const open = expanded.has(database);
+    out.push({
+      value: schemaTreeValue(database),
+      label: database,
+      verbatim: true,
+      icon: "toolwindow-database",
+      tree: { depth: 0, expanded: open },
+    });
+    if (!open) continue;
+    const schemas = schemasOf(database);
+    if (!schemas || "error" in schemas) {
+      out.push({
+        value: `l${TREE_SEP}${database}`,
+        label: schemas ? schemas.error : "Loading…",
+        verbatim: !!schemas,
+        disabled: true,
+        keywords: database,
+        tree: { depth: 1 },
+      });
+      continue;
+    }
+    for (const schema of schemas)
+      out.push({
+        value: schemaTreeValue(database, schema),
+        label: schema,
+        verbatim: true,
+        icon: "db-schema",
+        keywords: database,
+        tree: { depth: 1 },
+      });
+  }
+  return out;
 }

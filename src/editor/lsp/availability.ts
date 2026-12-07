@@ -15,6 +15,8 @@ const all = new Set<Map<number, number>>();
 export interface FeatureBackoff {
   /** Stop asking about `doc` for a while. */
   mark(doc: number): void;
+  /** Allow `doc` to ask again right away. */
+  clear(doc: number): void;
   /** Whether `doc` is still being left alone. */
   active(doc: number): boolean;
 }
@@ -27,6 +29,9 @@ export function featureBackoff(ms = DEFAULT_BACKOFF_MS): FeatureBackoff {
     mark(doc) {
       until.set(doc, Date.now() + ms);
     },
+    clear(doc) {
+      until.delete(doc);
+    },
     active(doc) {
       const t = until.get(doc);
       if (t === undefined) return false;
@@ -37,7 +42,7 @@ export function featureBackoff(ms = DEFAULT_BACKOFF_MS): FeatureBackoff {
   };
 }
 
-function clearBackoffs() {
+export function clearBackoffs() {
   for (const until of all) until.clear();
 }
 
@@ -75,6 +80,8 @@ type Settle = (server: number, spellStart: number, loading: boolean) => void;
 
 /** Servers starting (`-Infinity`) or busy since when. */
 const spells = new Map<number, number>();
+/** Each server's name (`clangd`, `jdtls`…), as its events report it. */
+const serverNames = new Map<number, string>();
 /** When servers became ready after starting, until their next spell ends. */
 const readyAfterStart = new Map<number, number>();
 const settles = new Set<Settle>();
@@ -88,6 +95,7 @@ function trackSpells() {
   if (tracking || !isTauri()) return;
   tracking = true;
   onIdeEvent("languageServer", (e) => {
+    serverNames.set(e.server, e.name);
     if (e.status === "starting") {
       spells.set(e.server, -Infinity);
       readyAfterStart.delete(e.server);
@@ -107,6 +115,23 @@ function trackSpells() {
       readyAfterStart.delete(e.server);
     }
   });
+}
+
+/**
+ * Whether any language server is mid-spell (starting or busy): answers given
+ * meanwhile may be partial, so background features keep what they show until
+ * it settles instead of replacing it with an empty or incomplete answer.
+ */
+export function anyServerBusy(): boolean {
+  trackSpells();
+  return spells.size > 0;
+}
+
+/** Whether one of the servers named `names` is mid-spell (starting or busy), like {@link anyServerBusy} for them only. */
+export function serverBusy(names: readonly string[]): boolean {
+  trackSpells();
+  for (const server of spells.keys()) if (names.includes(serverNames.get(server) ?? "")) return true;
+  return false;
 }
 
 /**

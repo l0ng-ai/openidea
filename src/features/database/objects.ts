@@ -3,7 +3,7 @@
  * Drop, Truncate, SQL Scripts › …, Modify Table, Copy Reference), per dialect.
  * Pure functions.
  */
-import type { DbColumnInfo, DbDriver } from "@/platform/ipc";
+import type { DbColumnInfo, DbDriver, DbIndexInfo, DbPersistence, DbTableDetails, DbTableGrant } from "@/platform/ipc";
 import { isReserved } from "./sql/dialect";
 
 export function quoteIdent(driver: DbDriver, name: string): string {
@@ -82,15 +82,19 @@ const exists = (driver: DbDriver, o: DbObjectRef) =>
   driver !== "snowflake" || (o.kind !== "index" && o.kind !== "trigger");
 
 export const canRename = (driver: DbDriver, o: DbObjectRef) =>
-  o.kind === "table" ||
-  o.kind === "column" ||
-  (o.kind === "view" && driver !== "sqlite") ||
-  (o.kind === "index" && driver === "postgres");
+  driver !== "jdbc" &&
+  (o.kind === "table" ||
+    o.kind === "column" ||
+    (o.kind === "view" && driver !== "sqlite") ||
+    (o.kind === "index" && driver === "postgres") ||
+    (o.kind === "schema" && (driver === "postgres" || driver === "snowflake")));
 
 /** The statement renaming `o` to `to`. */
 export function renameSql(driver: DbDriver, o: DbObjectRef, to: string): string {
   const q = qualifiedName(driver, o.schema, o.name);
   switch (o.kind) {
+    case "schema":
+      return `alter schema ${ident(driver, o.name)} rename to ${ident(driver, to)};`;
     case "column":
       return `alter table ${q} rename column ${ident(driver, o.column ?? "")} to ${ident(driver, to)};`;
     case "index":
@@ -116,11 +120,12 @@ export interface DropOptions {
 }
 
 export const canDrop = (driver: DbDriver, o: DbObjectRef) =>
-  driver === "clickhouse"
+  driver !== "jdbc" &&
+  (driver === "clickhouse"
     ? ["table", "view", "materializedView", "column", "schema"].includes(o.kind)
-    : !(o.kind === "schema" && driver === "sqlite") && exists(driver, o);
+    : !(o.kind === "schema" && driver === "sqlite") && exists(driver, o));
 
-export const canModifyTable = (driver: DbDriver) => driver !== "clickhouse";
+export const canModifyTable = (driver: DbDriver) => driver !== "clickhouse" && driver !== "jdbc";
 
 /** IDEA's Confirm Drop preview. */
 export function dropSql(driver: DbDriver, o: DbObjectRef, opts: DropOptions): string {
@@ -132,6 +137,9 @@ export function dropSql(driver: DbDriver, o: DbObjectRef, opts: DropOptions): st
     case "index":
       if (driver === "mysql")
         return `drop index ${ident(driver, o.name)} on ${qualifiedName(driver, o.schema, o.table ?? "")};`;
+      // SQL Server names an index within its table.
+      if (driver === "sqlServer")
+        return `drop index ${ifExists}${ident(driver, o.name)} on ${qualifiedName(driver, o.schema, o.table ?? "")};`;
       // Oracle's DROP INDEX takes no IF EXISTS.
       if (driver === "oracle") return `drop index ${qualifiedName(driver, o.schema, o.name)};`;
       return `drop index ${ifExists}${qualifiedName(driver, o.schema, o.name)}${cascade};`;
@@ -178,6 +186,69 @@ export function truncateSql(
   )
     return `truncate table ${q};`;
   return `truncate table ${q}${opts.restartIdentity ? " restart identity" : ""}${opts.cascade ? " cascade" : ""};`;
+}
+
+const literal = (value: string) => `'${value.replace(/'/g, "''")}'`;
+
+/** Options of New › Database / New › Schema; an empty or absent one is left to the server. */
+export interface CreateOptions {
+  owner?: string;
+  template?: string;
+  encoding?: string;
+  tablespace?: string;
+  charset?: string;
+  collation?: string;
+}
+
+/** New › Database (PostgreSQL, SQL Server). */
+export function createDatabaseSql(driver: DbDriver, name: string, opts: CreateOptions): string {
+  const clauses: string[] = [];
+  const add = (keyword: string, value: string | undefined, quote = (v: string) => ident(driver, v)) => {
+    if (value?.trim()) clauses.push(`${keyword} ${quote(value.trim())}`);
+  };
+  if (driver === "postgres") {
+    add("owner", opts.owner);
+    add("template", opts.template);
+    add("encoding", opts.encoding, literal);
+    add("tablespace", opts.tablespace);
+  } else if (driver === "sqlServer") {
+    add("collate", opts.collation, (v) => v);
+  }
+  return `create database ${ident(driver, name)}${clauses.map((c) => ` ${c}`).join("")};`;
+}
+
+/** The database the server copies for New › Database: the chosen template on PostgreSQL, `model` on SQL Server. */
+export function templateOf(driver: DbDriver, opts: CreateOptions): string {
+  return driver === "sqlServer" ? "model" : opts.template?.trim() || "template1";
+}
+
+/** New › Schema; on MySQL a schema is a database, with a character set and collation instead of an owner. */
+export function createSchemaSql(driver: DbDriver, name: string, opts: CreateOptions): string {
+  if (driver === "mysql") {
+    const charset = opts.charset?.trim() ? ` character set ${opts.charset.trim()}` : "";
+    const collation = opts.collation?.trim() ? ` collate ${opts.collation.trim()}` : "";
+    return `create database ${ident(driver, name)}${charset}${collation};`;
+  }
+  const owner = opts.owner?.trim() ? ` authorization ${ident(driver, opts.owner.trim())}` : "";
+  return `create schema ${ident(driver, name)}${owner};`;
+}
+
+/**
+ * Drop on a database node. `force` ends the sessions of other clients first:
+ * `with (force)` on PostgreSQL 13+, single-user mode on SQL Server.
+ */
+export function dropDatabaseSql(driver: DbDriver, name: string, force: boolean): string {
+  const db = ident(driver, name);
+  // One batch: the session that sets single-user mode is the single user, so it must drop too.
+  if (driver === "sqlServer" && force)
+    return `alter database ${db} set single_user with rollback immediate;\ndrop database ${db};`;
+  return `drop database ${db}${force && driver === "postgres" ? " with (force)" : ""};`;
+}
+
+/** The statement renaming database `name` of a server to `to` (PostgreSQL, SQL Server). */
+export function renameDatabaseSql(driver: DbDriver, name: string, to: string): string {
+  if (driver === "sqlServer") return `alter database ${ident(driver, name)} modify name = ${ident(driver, to)};`;
+  return `alter database ${ident(driver, name)} rename to ${ident(driver, to)};`;
 }
 
 export type ScriptKind = "selectAll" | "selectFirst" | "insert" | "update" | "delete";
@@ -237,6 +308,8 @@ export interface ColumnDraft {
   /** SQL expression; empty for none. */
   default: string;
   primaryKey: boolean;
+  /** Empty for none. */
+  comment: string;
   dropped: boolean;
 }
 
@@ -249,6 +322,7 @@ export function draftOf(c: DbColumnInfo, key: number): ColumnDraft {
     notNull: !c.nullable,
     default: c.default ?? "",
     primaryKey: c.primaryKey,
+    comment: c.comment ?? "",
     dropped: false,
   };
 }
@@ -267,7 +341,61 @@ function columnDefinition(driver: DbDriver, c: ColumnDraft): string {
   let s = `${ident(driver, c.name)} ${c.dataType.trim() || fallback}`;
   if (c.default.trim()) s += ` default ${c.default.trim()}`;
   if (c.notNull && driver !== "clickhouse") s += " not null";
+  // MySQL keeps a column's comment in its definition: `change column` without it drops the comment.
+  if (driver === "mysql" && c.comment) s += ` comment ${commentLiteral(driver, c.comment)}`;
   return s;
+}
+
+/** Engines whose table and column comments the Modify Table dialog reads and edits. */
+export function commentsSupported(driver: DbDriver): boolean {
+  return driver === "postgres" || driver === "mysql" || driver === "oracle" || driver === "snowflake";
+}
+
+/** A comment as a string literal (MySQL and Snowflake read backslash escapes). */
+function commentLiteral(driver: DbDriver, text: string): string {
+  const escaped = driver === "mysql" || driver === "snowflake" ? text.replace(/\\/g, "\\\\") : text;
+  return `'${escaped.replace(/'/g, "''")}'`;
+}
+
+/** A table comment as the dialog started (`original`) and as edited. */
+export interface CommentEdit {
+  original: string;
+  value: string;
+}
+
+/**
+ * The statements setting the table's comment and its columns' (`comment on …` where the
+ * engine has it; MySQL's column comments are part of the definition, see `columnDefinition`).
+ * Columns are named as they end up; the table as it is (a rename comes after).
+ */
+function commentSql(
+  driver: DbDriver,
+  schema: string,
+  table: string,
+  columns: readonly ColumnDraft[],
+  comment: CommentEdit | undefined,
+): string[] {
+  if (!commentsSupported(driver)) return [];
+  const q = qualifiedName(driver, schema, table);
+  const out: string[] = [];
+  if (comment && comment.value !== comment.original) {
+    const v = comment.value;
+    if (driver === "mysql") out.push(`alter table ${q} comment = ${commentLiteral(driver, v)};`);
+    else if (!v && driver === "snowflake") out.push(`alter table ${q} unset comment;`);
+    else out.push(`comment on table ${q} is ${v || driver !== "postgres" ? commentLiteral(driver, v) : "null"};`);
+  }
+  if (driver === "mysql") return out;
+  for (const c of columns) {
+    const name = c.name.trim() || c.original?.name;
+    if (c.dropped || !name || c.comment === (c.original?.comment ?? "")) continue;
+    const col = ident(driver, name);
+    if (!c.comment && driver === "snowflake") out.push(`alter table ${q} alter column ${col} unset comment;`);
+    else
+      out.push(
+        `comment on column ${q}.${col} is ${c.comment || driver !== "postgres" ? commentLiteral(driver, c.comment) : "null"};`,
+      );
+  }
+  return out;
 }
 
 /** `create table` for New › Table. */
@@ -276,12 +404,32 @@ export function createTableSql(
   schema: string,
   name: string,
   columns: readonly ColumnDraft[],
+  comment = "",
 ): string {
   const live = columns.filter((c) => !c.dropped && c.name.trim());
   const keys = live.filter((c) => c.primaryKey).map((c) => ident(driver, c.name));
   const items = live.map((c) => `    ${columnDefinition(driver, c)}`);
   if (keys.length && driver !== "clickhouse") items.push(`    primary key (${keys.join(", ")})`);
-  return `create table ${qualifiedName(driver, schema, name)}\n(\n${items.join(",\n")}\n)${driver === "clickhouse" ? "\nengine = MergeTree\norder by tuple()" : ""};\n`;
+  const options =
+    driver === "clickhouse"
+      ? "\nengine = MergeTree\norder by tuple()"
+      : driver === "mysql" && comment
+        ? `\ncomment = ${commentLiteral(driver, comment)}`
+        : "";
+  return `create table ${qualifiedName(driver, schema, name)}\n(\n${items.join(",\n")}\n)${options};\n`;
+}
+
+/** The `comment on` statements following New › Table's `create table` (MySQL takes them inline). */
+export function createTableCommentSql(
+  driver: DbDriver,
+  schema: string,
+  name: string,
+  columns: readonly ColumnDraft[],
+  comment: string,
+): string[] {
+  if (driver === "mysql") return [];
+  const live = columns.filter((c) => !c.dropped && c.name.trim());
+  return commentSql(driver, schema, name, live, { original: "", value: comment });
 }
 
 /** Whether `alterTableSql` can express changing column `c` (SQLite only renames, adds and drops). */
@@ -289,10 +437,301 @@ export function canAlterColumn(driver: DbDriver, c: ColumnDraft): boolean {
   return driver !== "sqlite" || !c.original;
 }
 
+// ---- Keys and indexes ----------------------------------------------------------
+
+/** What Modify Table adds, changes and drops besides columns, per engine. */
+export interface KeySupport {
+  /** The primary key of an existing table (a new table's is part of `create table`). */
+  primaryKey: boolean;
+  /** Unique constraints (the Keys group). */
+  uniqueKey: boolean;
+  /** Indexes, unique or not. */
+  index: boolean;
+}
+
+export function keySupport(driver: DbDriver): KeySupport {
+  switch (driver) {
+    case "postgres":
+    case "mysql":
+    case "sqlServer":
+    case "oracle":
+      return { primaryKey: true, uniqueKey: true, index: true };
+    // SQLite's ALTER TABLE adds and drops no constraint (that takes rebuilding the table); a unique index does a unique key's work.
+    case "sqlite":
+      return { primaryKey: false, uniqueKey: false, index: true };
+    // Snowflake has no indexes, and its unique keys (not enforced) are not read back.
+    case "snowflake":
+      return { primaryKey: true, uniqueKey: false, index: false };
+    default:
+      return { primaryKey: false, uniqueKey: false, index: false };
+  }
+}
+
+/** Engines that drop a primary key by its constraint name rather than with `drop primary key`. */
+const dropsKeyByName = (driver: DbDriver) => driver === "postgres" || driver === "sqlServer";
+
+/**
+ * Whether Modify Table can change the primary key of a table whose primary-key index is
+ * `pkIndex`: PostgreSQL and SQL Server drop the key by its name, which the index carries.
+ */
+export function canChangePrimaryKey(driver: DbDriver, columns: readonly ColumnDraft[], pkIndex?: string): boolean {
+  if (!keySupport(driver).primaryKey) return false;
+  return !dropsKeyByName(driver) || !!pkIndex || !columns.some((c) => c.original?.primaryKey);
+}
+
+/**
+ * A unique key or an index of the Modify Table dialog; `original` is the one it started as
+ * (absent: new). An existing one is kept or dropped, not edited: the catalog doesn't read
+ * everything that defines it (predicates, expressions, included columns), so it can't be rebuilt.
+ */
+export interface IndexDraft {
+  key: number;
+  /** `unique`: a unique constraint (Keys); `index`: an index (Indexes). */
+  kind: "unique" | "index";
+  original: DbIndexInfo | null;
+  name: string;
+  columns: string[];
+  /** A unique index (kind `index`; a unique key always is). */
+  unique: boolean;
+  dropped: boolean;
+}
+
+/** The draft of an existing index; `null` for the primary key's, which follows the columns' Primary key flags. */
+export function indexDraftOf(i: DbIndexInfo, key: number): IndexDraft | null {
+  if (i.key === "primary") return null;
+  const kind = i.key === "unique" ? "unique" : "index";
+  return { key, kind, original: i, name: i.name, columns: [...i.columns], unique: i.unique, dropped: false };
+}
+
+/** Whether Modify Table can drop the existing key or index `d` (SQLite's constraint indexes stay). */
+export function canAlterIndex(driver: DbDriver, d: IndexDraft): boolean {
+  const s = keySupport(driver);
+  return d.kind === "unique" ? s.uniqueKey : s.index;
+}
+
+/** A name for a new key or index of `table`, as DataGrip names them (`orders_pk`, `orders_name_uindex`). */
+export function keyName(driver: DbDriver, table: string, suffix: string): string {
+  const n = `${table}_${suffix}`;
+  // Oracle and Snowflake fold unquoted names to upper case.
+  return driver === "oracle" || driver === "snowflake" ? n.toUpperCase() : n;
+}
+
+const columnList = (driver: DbDriver, names: readonly string[]) => names.map((c) => ident(driver, c)).join(", ");
+
+/** `create [unique] index` on `table` (Modify Table, Compare Structure's migration). */
+export function createIndexSql(
+  driver: DbDriver,
+  schema: string,
+  table: string,
+  i: Pick<DbIndexInfo, "name" | "unique" | "columns">,
+): string {
+  const unique = i.unique ? "unique " : "";
+  const cols = columnList(driver, i.columns);
+  // SQLite and Oracle put the index in a schema by its name (SQLite's table is then unqualified);
+  // PostgreSQL, MySQL and SQL Server create it in the table's.
+  if (driver === "sqlite")
+    return `create ${unique}index ${qualifiedName(driver, schema, i.name)} on ${ident(driver, table)} (${cols});`;
+  const name = driver === "oracle" ? qualifiedName(driver, schema, i.name) : ident(driver, i.name);
+  return `create ${unique}index ${name} on ${qualifiedName(driver, schema, table)} (${cols});`;
+}
+
+/** `drop index` of `table`'s index `name`. */
+export function dropIndexSql(driver: DbDriver, schema: string, table: string, name: string): string {
+  return dropSql(driver, { kind: "index", schema, name, table }, { ifExists: false, cascade: false });
+}
+
+function primaryKeyChanged(columns: readonly ColumnDraft[]): boolean {
+  const before = columns.filter((c) => c.original?.primaryKey).map((c) => c.key);
+  const after = columns.filter((c) => c.primaryKey && !c.dropped && c.name.trim()).map((c) => c.key);
+  return before.length !== after.length || before.some((k) => !after.includes(k));
+}
+
+/** The keys and indexes Modify Table edits: the primary key's constraint name, and the unique keys and indexes. */
+export interface KeyEdits {
+  /** The primary key's index, named as its constraint (PostgreSQL, SQL Server drop it by that name). */
+  primaryKeyName?: string;
+  indexes: readonly IndexDraft[];
+}
+
+/**
+ * The statements dropping (`drops`, run before the column changes) and adding (`adds`, run
+ * after them, with the columns' new names) the primary key, unique keys and indexes of `table`.
+ * A changed primary key is dropped and added again.
+ */
+function keySql(
+  driver: DbDriver,
+  schema: string,
+  table: string,
+  columns: readonly ColumnDraft[],
+  keys: KeyEdits,
+): { drops: string[]; adds: string[] } {
+  const support = keySupport(driver);
+  const q = qualifiedName(driver, schema, table);
+  const drops: string[] = [];
+  const adds: string[] = [];
+  const pk = columns.filter((c) => c.primaryKey && !c.dropped && c.name.trim()).map((c) => c.name.trim());
+  if (canChangePrimaryKey(driver, columns, keys.primaryKeyName) && primaryKeyChanged(columns)) {
+    if (columns.some((c) => c.original?.primaryKey))
+      drops.push(
+        dropsKeyByName(driver)
+          ? `alter table ${q} drop constraint ${ident(driver, keys.primaryKeyName ?? "")};`
+          : `alter table ${q} drop primary key;`,
+      );
+    // MySQL names every primary key PRIMARY.
+    if (pk.length)
+      adds.push(
+        driver === "mysql"
+          ? `alter table ${q} add primary key (${columnList(driver, pk)});`
+          : `alter table ${q} add constraint ${ident(driver, keyName(driver, table, "pk"))} primary key (${columnList(driver, pk)});`,
+      );
+  }
+  for (const d of keys.indexes) {
+    if (d.kind === "unique" ? !support.uniqueKey : !support.index) continue;
+    const o = d.original;
+    if (o) {
+      if (d.dropped)
+        drops.push(
+          d.kind === "index"
+            ? dropIndexSql(driver, schema, table, o.name)
+            : // MySQL's unique key is its unique index.
+              driver === "mysql"
+              ? `alter table ${q} drop index ${ident(driver, o.name)};`
+              : `alter table ${q} drop constraint ${ident(driver, o.name)};`,
+        );
+      continue;
+    }
+    if (d.dropped || !d.name.trim() || !d.columns.length) continue;
+    adds.push(
+      d.kind === "index"
+        ? createIndexSql(driver, schema, table, { name: d.name.trim(), unique: d.unique, columns: d.columns })
+        : `alter table ${q} add constraint ${ident(driver, d.name.trim())} unique (${columnList(driver, d.columns)});`,
+    );
+  }
+  return { drops, adds };
+}
+
+/** The unique keys and indexes added with New › Table, after its `create table`. */
+export function createTableKeySql(
+  driver: DbDriver,
+  schema: string,
+  name: string,
+  indexes: readonly IndexDraft[],
+): string[] {
+  return keySql(driver, schema, name, [], { indexes: indexes.filter((d) => !d.original) }).adds;
+}
+
+// ---- Table properties ----------------------------------------------------------
+
+/**
+ * The table properties Modify Table changes, per engine. Access method and partitioning are
+ * shown read-only where the catalog reports them: changing either rewrites the table.
+ */
+export interface PropertySupport {
+  owner: boolean;
+  tablespace: boolean;
+  storageOptions: boolean;
+  /** Logged / unlogged (a temporary table stays temporary). */
+  persistence: boolean;
+}
+
+export function propertySupport(driver: DbDriver): PropertySupport {
+  // Only PostgreSQL's are read (`sql::table_properties`).
+  const on = driver === "postgres";
+  return { owner: on, tablespace: on, storageOptions: on, persistence: on };
+}
+
+/** The table properties Modify Table edits, as its fields show them. */
+export interface TableProperties {
+  owner: string;
+  tablespace: string;
+  /** `name=value, …`. */
+  storageOptions: string;
+  persistence: DbPersistence | null;
+}
+
+/** Whether the catalog reported any table property, so the dialog has a Properties tab. */
+export function hasTableProperties(d: DbTableDetails | undefined): boolean {
+  if (!d) return false;
+  return [d.owner, d.tablespace, d.accessMethod, d.storageOptions, d.partitioning, d.persistence].some(
+    (v) => v !== undefined && v !== null,
+  );
+}
+
+export function tablePropertiesOf(d: DbTableDetails | undefined): TableProperties {
+  return {
+    owner: d?.owner ?? "",
+    tablespace: d?.tablespace ?? "",
+    storageOptions: (d?.storageOptions ?? []).map(([k, v]) => `${k}=${v}`).join(", "),
+    persistence: d?.persistence ?? null,
+  };
+}
+
+/** `name=value, …` as typed: names trimmed, the last value of a name wins, entries without `=` left out. */
+function parseStorageOptions(text: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const entry of text.split(",")) {
+    const at = entry.indexOf("=");
+    const name = entry.slice(0, Math.max(0, at)).trim();
+    const value = entry.slice(at + 1).trim();
+    if (at > 0 && name && value) out.set(name, value);
+  }
+  return out;
+}
+
+/** A storage parameter's value: a word or number as is, anything else as a string literal. */
+const optionValue = (v: string) => (/^[\w.+-]+$/.test(v) ? v : `'${v.replace(/'/g, "''")}'`);
+
+/** The table's properties as the dialog started (`original`) and as edited. */
+export interface PropertyEdits {
+  original: TableProperties;
+  value: TableProperties;
+}
+
+/**
+ * The statements changing `table`'s properties: storage first (`storage`, naming the table as
+ * it was), the owner last (`owner`, after any rename: renaming needs the table's ownership).
+ */
+function propertySql(
+  driver: DbDriver,
+  schema: string,
+  table: string,
+  { original: o, value: v }: PropertyEdits,
+): { storage: string[]; owner: (name: string) => string[] } {
+  const s = propertySupport(driver);
+  const q = qualifiedName(driver, schema, table);
+  const storage: string[] = [];
+  if (s.persistence && v.persistence !== o.persistence && o.persistence !== "temporary") {
+    if (v.persistence === "unlogged") storage.push(`alter table ${q} set unlogged;`);
+    else if (v.persistence === "permanent") storage.push(`alter table ${q} set logged;`);
+  }
+  if (s.storageOptions) {
+    const before = parseStorageOptions(o.storageOptions);
+    const after = parseStorageOptions(v.storageOptions);
+    const reset = [...before.keys()].filter((k) => !after.has(k));
+    const set = [...after].filter(([k, value]) => before.get(k) !== value);
+    if (reset.length) storage.push(`alter table ${q} reset (${reset.join(", ")});`);
+    if (set.length)
+      storage.push(`alter table ${q} set (${set.map(([k, value]) => `${k} = ${optionValue(value)}`).join(", ")});`);
+  }
+  const tablespace = v.tablespace.trim();
+  if (s.tablespace && tablespace && tablespace !== o.tablespace)
+    storage.push(`alter table ${q} set tablespace ${ident(driver, tablespace)};`);
+  const owner = v.owner.trim();
+  return {
+    storage,
+    owner: (name) =>
+      s.owner && owner && owner !== o.owner
+        ? [`alter table ${qualifiedName(driver, schema, name)} owner to ${ident(driver, owner)};`]
+        : [],
+  };
+}
+
 /**
  * The statements turning the table `table` into `name` with `columns`
  * (Modify Table): renames, added / dropped columns, and — PostgreSQL / MySQL /
- * Oracle / Snowflake — type, nullability and default changes.
+ * Oracle / Snowflake — type, nullability, default and comment changes, and the table's comment;
+ * with `keys`, the primary key, unique keys and indexes (see `keySupport`); with `properties`,
+ * the owner, tablespace, storage options and persistence (see `propertySupport`).
  */
 export function alterTableSql(
   driver: DbDriver,
@@ -300,9 +739,14 @@ export function alterTableSql(
   table: string,
   name: string,
   columns: readonly ColumnDraft[],
+  comment?: CommentEdit,
+  keys?: KeyEdits,
+  properties?: PropertyEdits,
 ): string[] {
   if (!canModifyTable(driver)) return [];
-  const out: string[] = [];
+  const { drops, adds } = keys ? keySql(driver, schema, table, columns, keys) : { drops: [], adds: [] };
+  // Keys and indexes go first: a dropped column may be part of one.
+  const out: string[] = [...drops];
   const q = () => qualifiedName(driver, schema, table);
   for (const c of columns) {
     const o = c.original;
@@ -323,7 +767,10 @@ export function alterTableSql(
     }
     const renamed = c.name.trim() && c.name !== o.name;
     const changed =
-      c.dataType.trim() !== o.dataType || c.notNull !== !o.nullable || c.default.trim() !== (o.default ?? "").trim();
+      c.dataType.trim() !== o.dataType ||
+      c.notNull !== !o.nullable ||
+      c.default.trim() !== (o.default ?? "").trim() ||
+      (driver === "mysql" && c.comment !== (o.comment ?? ""));
     if (driver === "mysql" && (renamed || changed)) {
       out.push(`alter table ${q()} change column ${ident(driver, o.name)} ${columnDefinition(driver, c)};`);
       continue;
@@ -371,8 +818,65 @@ export function alterTableSql(
         `alter table ${q()} alter column ${col} ${c.default.trim() ? `set default ${c.default.trim()}` : "drop default"};`,
       );
   }
+  out.push(...adds);
+  out.push(...commentSql(driver, schema, table, columns, comment));
+  const props = properties && propertySql(driver, schema, table, properties);
+  if (props) out.push(...props.storage);
   // Renamed last: the column statements above name the table as it was.
-  if (name.trim() && name.trim() !== table)
-    out.push(renameSql(driver, { kind: "table", schema, name: table }, name.trim()));
+  const renamed = name.trim() && name.trim() !== table;
+  if (renamed) out.push(renameSql(driver, { kind: "table", schema, name: table }, name.trim()));
+  if (props) out.push(...props.owner(renamed ? name.trim() : table));
   return out;
+}
+
+// ---- Grants -------------------------------------------------------------------
+
+/** Engines whose table privileges the Modify Table dialog shows (others run no query). */
+export function grantsSupported(driver: DbDriver): boolean {
+  return driver === "postgres" || driver === "mysql";
+}
+
+/** Column order of the Grants table: the SQL standard's table privileges, then the engine's own. */
+const PRIVILEGE_ORDER = [
+  "SELECT",
+  "INSERT",
+  "UPDATE",
+  "DELETE",
+  "TRUNCATE",
+  "REFERENCES",
+  "TRIGGER",
+  "MAINTAIN",
+  "INDEX",
+  "ALTER",
+  "CREATE",
+  "DROP",
+  "CREATE VIEW",
+  "SHOW VIEW",
+  "DELETE HISTORY",
+];
+
+export interface GrantRow {
+  grantee: string;
+  grantor: string | null;
+  /** Privilege → granted with GRANT OPTION. */
+  privileges: Map<string, boolean>;
+}
+
+/** One row per grantee and grantor, with the privileges they hold as columns. */
+export function grantMatrix(grants: DbTableGrant[]): { privileges: string[]; rows: GrantRow[] } {
+  const rows = new Map<string, GrantRow>();
+  const seen = new Set<string>();
+  for (const g of grants) {
+    const key = JSON.stringify([g.grantee, g.grantor]);
+    let row = rows.get(key);
+    if (!row) rows.set(key, (row = { grantee: g.grantee, grantor: g.grantor, privileges: new Map() }));
+    row.privileges.set(g.privilege, (row.privileges.get(g.privilege) ?? false) || g.grantable);
+    seen.add(g.privilege);
+  }
+  const rank = (p: string) => {
+    const i = PRIVILEGE_ORDER.indexOf(p);
+    return i < 0 ? PRIVILEGE_ORDER.length : i;
+  };
+  const privileges = [...seen].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  return { privileges, rows: [...rows.values()] };
 }

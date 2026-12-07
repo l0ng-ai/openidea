@@ -1,12 +1,15 @@
 /** Shared controls of the interpreter / toolchain settings pages. */
-import { useEffect, useMemo, useState } from "react";
-import { IconButton, Select, Spinner, type SelectOption } from "@/ui";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { Icon, IconButton, Input, Popup, Select, Spinner, type SelectOption } from "@/ui";
+import { SelectListbox } from "@/ui/Select";
+import { isImeKey } from "@/platform/ime";
 import type { IconName } from "@/ui/icons";
 import { useProject } from "@/platform/project";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { useSetting } from "../components/context";
-import { choosePath, detectSdks, useSdks, type Sdk, type SdkKind } from "./api";
+import { detectSdks, useSdks, type Sdk, type SdkKind } from "./api";
+import { choosePath } from "@/platform/choosePath";
 import { DownloadJdkDialog } from "./DownloadJdkDialog";
 import styles from "./Sdk.module.css";
 
@@ -34,7 +37,8 @@ export function useDetected(kind: SdkKind): { list: Sdk[]; loading: boolean; err
   useEffect(() => {
     void detectSdks(kind);
   }, [kind]);
-  return { list: list ?? [], loading: loading || !list, error, refresh: () => void detectSdks(kind, true) };
+  // A failed detection is over too: it shows no choices instead of loading forever.
+  return { list: list ?? [], loading: loading || (!list && !error), error, refresh: () => void detectSdks(kind, true) };
 }
 
 export interface SdkFieldProps {
@@ -62,6 +66,11 @@ export interface SdkFieldProps {
   minJava?: number | null;
   /** The configured value no longer exists (PyCharm's "Invalid" SDK): kept selectable, marked as such. */
   invalid?: boolean;
+  /**
+   * IDEA's editable combo (Maven home): the path can be typed or pasted too. Returns why a committed
+   * path is unusable (shown under the field, the text is kept), or `null`.
+   */
+  validate?: (path: string) => Promise<string | null>;
 }
 
 /** The "Download JDK…" entry of JDK combos (not a value). */
@@ -81,6 +90,7 @@ export function SdkField({
   optionIcon,
   minJava,
   invalid,
+  validate,
   ...aria
 }: SdkFieldProps) {
   const { list, loading, refresh } = useDetected(kind);
@@ -96,7 +106,7 @@ export function SdkField({
       const tooOld = major !== null && !!minJava && major < minJava;
       const detail = tooOld ? tx`too old, needs JDK ${minJava}+ · ${tildify(sdk.path)}` : tildify(sdk.path);
       if (out.some((option) => option.value === sdk.path)) continue;
-      out.push({ value: sdk.path, label: sdk.name, detail, icon: optionIcon?.(sdk) });
+      out.push({ value: sdk.path, verbatim: true, label: sdk.name, detail, icon: optionIcon?.(sdk) });
     }
     if (value && !out.some((o) => o.value === value)) {
       out.push(
@@ -113,16 +123,29 @@ export function SdkField({
     const picked = await choosePath({ directory: !!directory, title: browseTitle, defaultPath: value || undefined });
     if (picked) onChange(picked);
   };
-  return (
+  const choose = (v: string) => (v === DOWNLOAD_JDK ? setDownloading(true) : onChange(v));
+  const problem = useSdkProblem(value, validate);
+  const field = (
     <span className={styles.sdkField}>
-      <Select
-        className={styles.sdkSelect}
-        value={value}
-        options={options}
-        onChange={(v) => (v === DOWNLOAD_JDK ? setDownloading(true) : onChange(v))}
-        aria-label={aria["aria-label"]}
-        placeholder={loading ? "Detecting…" : "<No interpreter>"}
-      />
+      {validate ? (
+        <EditableSdkCombo
+          value={value}
+          options={options}
+          onChange={choose}
+          placeholder={loading ? "Detecting…" : (emptyLabel ?? "")}
+          invalid={!!problem}
+          aria-label={aria["aria-label"]}
+        />
+      ) : (
+        <Select
+          className={styles.sdkSelect}
+          value={value}
+          options={options}
+          onChange={choose}
+          aria-label={aria["aria-label"]}
+          placeholder={loading ? "Detecting…" : "<No interpreter>"}
+        />
+      )}
       {loading ? (
         <Spinner size={14} label="Detecting installations" />
       ) : (
@@ -139,6 +162,139 @@ export function SdkField({
           }}
         />
       )}
+    </span>
+  );
+  return validate ? (
+    <span className={styles.sdkEditable}>
+      {field}
+      {problem && (
+        <span className={styles.sdkProblem} role="alert">
+          {problem}
+        </span>
+      )}
+    </span>
+  ) : (
+    field
+  );
+}
+
+/** Why the committed `value` is unusable, per `validate`; `null` while checked, when fine or empty. */
+function useSdkProblem(value: string, validate?: (path: string) => Promise<string | null>): string | null {
+  const [problem, setProblem] = useState<{
+    value: string;
+    text: string | null;
+  } | null>(null);
+  useEffect(() => {
+    if (!validate || !value) return;
+    let live = true;
+    validate(value)
+      .then((text) => live && setProblem({ value, text }))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [value, validate]);
+  return value && problem?.value === value ? problem.text : null;
+}
+
+/**
+ * The text field of IDEA's editable combo: Enter, blur or a paste commits the typed path (trimmed;
+ * empty is the empty choice), Escape restores the saved one, ↑ / ↓ and the chevron open the list.
+ */
+function EditableSdkCombo({
+  value,
+  options,
+  onChange,
+  placeholder,
+  invalid,
+  ...aria
+}: {
+  value: string;
+  options: SelectOption[];
+  onChange: (value: string) => void;
+  placeholder: string;
+  invalid: boolean;
+  "aria-label": string;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLSpanElement>(null);
+  const pasted = useRef(false);
+  const commit = (text: string | null) => {
+    setDraft(null);
+    const next = text?.trim();
+    if (next !== undefined && next !== value) onChange(next);
+  };
+  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (isImeKey(e.nativeEvent)) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      commit(draft);
+    } else if (e.key === "Escape" && draft !== null) {
+      // Only an edit is undone here; an untouched field lets Escape close the dialog.
+      e.preventDefault();
+      e.stopPropagation();
+      setDraft(null);
+    } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !e.altKey) {
+      e.preventDefault();
+      commit(draft);
+      setOpen(true);
+    }
+  };
+  return (
+    <span ref={anchor} className={styles.sdkCombo}>
+      <Input
+        mono
+        className={styles.sdkComboInput}
+        invalid={invalid}
+        value={draft ?? value}
+        placeholder={placeholder}
+        role="combobox"
+        aria-expanded={open}
+        aria-autocomplete="none"
+        aria-label={aria["aria-label"]}
+        onChange={(e) => {
+          if (pasted.current) {
+            pasted.current = false;
+            commit(e.target.value);
+          } else setDraft(e.target.value);
+        }}
+        onPaste={() => (pasted.current = true)}
+        onBlur={() => !open && commit(draft)}
+        onKeyDown={onKeyDown}
+      />
+      <button
+        type="button"
+        tabIndex={-1}
+        className={styles.sdkComboArrow}
+        aria-label={tx("Show list")}
+        // Keeps focus (and the draft) in the text field.
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => {
+          if (!open) commit(draft);
+          setOpen(!open);
+        }}
+      >
+        <Icon name="chevron-down" size={14} />
+      </button>
+      <Popup
+        open={open}
+        onClose={() => setOpen(false)}
+        anchor={anchor}
+        matchWidth
+        role="presentation"
+        className={styles.sdkComboPopup}
+      >
+        <SelectListbox
+          value={value}
+          options={options}
+          aria-label={aria["aria-label"]}
+          onChoose={(v) => {
+            setOpen(false);
+            onChange(v);
+          }}
+        />
+      </Popup>
     </span>
   );
 }

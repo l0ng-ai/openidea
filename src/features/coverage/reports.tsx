@@ -1,10 +1,12 @@
 /**
  * Coverage reports collected elsewhere: "Import a report collected in CI from
- * disk" (lcov, JaCoCo XML, Go cover profile, SimpleCov) and "Manage Coverage Reports"
+ * disk" (lcov, JaCoCo or Cobertura XML, Go cover profile, SimpleCov, coverage.py data) and "Manage Coverage Reports"
  * (choose the shown suite, delete suites and remembered imports).
  */
 import { useMemo, useState } from "react";
 import { create } from "zustand";
+import { choosePath } from "@/platform/choosePath";
+import { tx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { basename } from "@/platform/project";
 import { Dialog, Icon, List, T } from "@/ui";
@@ -12,6 +14,7 @@ import { notifications, toolWindowService } from "@/workbench/contributions";
 import { formatPercent } from "./model";
 import {
   addSuite,
+  captureCoverageProject,
   closeSuite,
   forgetImport,
   importedReports,
@@ -27,9 +30,7 @@ import styles from "./Coverage.module.css";
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 async function pickReport(): Promise<string | null> {
-  const { open } = await import("@/platform/dialog");
-  const file = await open({
-    multiple: false,
+  return choosePath({
     directory: false,
     title: "Import Coverage Report",
     filters: [
@@ -40,7 +41,18 @@ async function pickReport(): Promise<string | null> {
       { name: "All files", extensions: ["*"] },
     ],
   });
-  return typeof file === "string" ? file : null;
+}
+
+/** Says how many files of an import are not in the project; coverage.py data maps them with `[paths]`. */
+function outsideText(outside: number, runner: string): string | undefined {
+  if (!outside) return undefined;
+  if (runner === "coverage.py")
+    return outside === 1
+      ? "1 file of the data has no source in this project. Map it with [paths] in the coverage.py configuration."
+      : tx`${outside} files of the data have no source in this project. Map them with [paths] in the coverage.py configuration.`;
+  return outside === 1
+    ? "1 file of the report is not in this project."
+    : tx`${outside} files of the report are not in this project.`;
 }
 
 /** Imports `path` (asks for a file without one) and shows it like a run's suite. */
@@ -49,27 +61,35 @@ export async function importReport(path?: string): Promise<Suite | null> {
     notifications().notify({ group: "run", level: "warning", title: "Importing coverage needs the desktop app" });
     return null;
   }
+  const project = captureCoverageProject();
+  if (!project) return null;
   const file = path ?? (await pickReport());
-  if (!file) return null;
+  if (!file || !project.isCurrent()) return null;
   try {
     const data = await call(commands.coverageImport(file));
-    const suite = addSuite(basename(file), data, file);
-    rememberImport({ path: file, name: suite.name, importedAt: suite.createdAt });
+    const name = basename(file);
+    const suite = project.isCurrent() ? addSuite(name, data, file) : null;
+    rememberImport(project.root, { path: file, name, importedAt: suite?.createdAt ?? Date.now() });
+    if (!suite) return null;
     try {
       toolWindowService().show("coverage");
     } catch {
       /* no workbench (tests) */
     }
     const [covered, total] = data.files.reduce((a, f) => [a[0]! + f.linesCovered, a[1]! + f.linesTotal], [0, 0]);
+    // Paths the backend could not map into the project keep the machine's they were recorded on.
+    const prefix = project.root.replace(/\/$/, "") + "/";
+    const outside = data.files.filter((f) => !f.path.startsWith(prefix)).length;
     notifications().notify({
       group: "run",
-      level: "info",
+      level: outside ? "warning" : "info",
       key: "coverage-import",
       title: `Imported coverage '${suite.name}': ${formatPercent(covered!, total!)} lines`,
-      body: data.files.length ? undefined : "The report covers no files of this project.",
+      body: !data.files.length ? "The report covers no files of this project." : outsideText(outside, data.runner),
     });
     return suite;
   } catch (e) {
+    if (!project.isCurrent()) return null;
     notifications().notify({
       group: "run",
       level: "error",
@@ -84,10 +104,11 @@ export async function importReport(path?: string): Promise<Suite | null> {
 const useManageDialog = create<{ open: boolean }>(() => ({ open: false }));
 
 export const openManageReports = () => useManageDialog.setState({ open: true });
+export const closeManageReports = () => useManageDialog.setState({ open: false });
 
 export function ManageReportsOverlay() {
   const open = useManageDialog((s) => s.open);
-  return open ? <ManageReportsDialog onClose={() => useManageDialog.setState({ open: false })} /> : null;
+  return open ? <ManageReportsDialog onClose={closeManageReports} /> : null;
 }
 
 function ManageReportsDialog({ onClose }: { onClose: () => void }) {

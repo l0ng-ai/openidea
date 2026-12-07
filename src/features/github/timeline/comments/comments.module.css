@@ -31,7 +31,7 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
   min-width: 0;
   max-width: var(--gh-content-width, 42em);
 }
@@ -41,7 +41,7 @@
 .header {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   min-height: 20px;
 }
 .title {
@@ -49,7 +49,7 @@
   flex: 1;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   min-width: 0;
 }
 .author {
@@ -68,7 +68,7 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-0-5);
   margin-left: auto;
 }
 .tag {
@@ -109,7 +109,7 @@
 
 .status {
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
   min-width: 0;
 }
 .status::before {
@@ -149,7 +149,7 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-1-5);
   min-width: 0;
   max-width: var(--gh-content-width, 42em);
 }
@@ -163,38 +163,52 @@
 .field:focus-within {
   border-color: var(--focus-ring);
 }
+/* The comment field (an editor, `src/editor/TextField.tsx`): grows with its text up to 320px. */
 .textarea {
   flex: 1;
+  min-width: 0;
   min-height: 22px;
-  max-height: 320px;
-  padding: 4px 8px;
-  overflow-y: auto;
-  border: 0;
-  outline: none;
-  background: transparent;
   color: var(--fg);
   font: inherit;
   line-height: 1.4;
-  resize: none;
+}
+.textarea :global(.cm-scroller) {
+  max-height: 320px;
+}
+.textarea :global(.cm-content) {
+  padding: 4px 8px;
+}
+.textarea :global(.cm-editor.cm-focused) {
+  outline: none;
+}
+/* The enclosing code editor hides the native caret and selection to paint its own.
+   An inline comment uses native painting, except for Vim's block caret. */
+:global(.cm-lineInlay) .textarea :global(.cm-scroller:not(.cm-vimMode)) :is(:global(.cm-content), :global(.cm-line)) {
+  caret-color: var(--caret) !important;
+}
+:global(.cm-lineInlay) .textarea :global(.cm-content)::selection,
+:global(.cm-lineInlay) .textarea :global(.cm-line)::selection,
+:global(.cm-lineInlay) .textarea :global(.cm-line) ::selection {
+  background-color: var(--bg-editor-selection) !important;
 }
 .editorFooter {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: 12px;
+  gap: var(--space-3);
 }
 .hints {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: var(--space-3);
   min-width: 0;
   color: var(--fg-secondary);
   font-size: var(--fs-small);
 }
 .buttons {
   display: flex;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .mentions {
   max-height: 240px;
@@ -205,10 +219,9 @@
 .mention {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1-5);
   padding: 2px 8px;
   white-space: nowrap;
-  cursor: pointer;
 }
 .mention[data-active] {
   background: var(--bg-list-selected);
@@ -219,12 +232,12 @@
 .reactions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-1);
   height: 24px;
   padding: 0 8px 0 6px;
   border: 1px solid transparent;
@@ -233,7 +246,6 @@
   color: var(--fg);
   font: inherit;
   font-size: 11px;
-  cursor: pointer;
 }
 .pill:hover:not(:disabled) {
   background: var(--gh-reaction-bg-hover);
@@ -263,7 +275,6 @@
   background: none;
   font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
   font-size: 22px;
-  cursor: pointer;
 }
 .pickerEmoji:hover,
 .pickerEmoji[data-own] {
@@ -279,7 +290,7 @@
 .threadContent {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .preview {
   display: -webkit-box;
@@ -300,7 +311,7 @@
 .fileHeader {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1-5);
   min-height: 28px;
   padding: 2px 6px 2px 10px;
 }
@@ -364,7 +375,7 @@
 .foldedReplies {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .compactFooter {
   display: flex;
@@ -393,7 +404,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-2);
   padding: 4px 8px;
   border-bottom: 1px solid var(--gh-bubble-border);
   background: var(--bg-editor);
@@ -418,7 +429,7 @@
 .commitPopup {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
   width: 450px;
   padding: 10px;
 }

@@ -7,7 +7,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import type { ToolInfo } from "@/bindings";
-import { Checkbox, Dialog, Icon, IconButton, Input, Popup, SearchField, Select, T } from "@/ui";
+import { Checkbox, Dialog, Icon, IconButton, Input, Popup, SearchField, T } from "@/ui";
 import { tx } from "@/platform/i18n";
 import { useSettingsForm } from "@/workbench/contributions";
 import { toolsBackend, type LanguageChoice } from "./backend";
@@ -27,7 +27,6 @@ import {
   type ServerEntry,
   type ServerField,
 } from "./serverConfig";
-import { STATUS_LABEL, useTools } from "./store";
 import styles from "./ServerSettings.module.css";
 
 let languageList: Promise<LanguageChoice[]> | null = null;
@@ -64,7 +63,7 @@ export function languageNames(ids: readonly string[], known: readonly LanguageCh
 // Form building blocks (IDEA layout: "Label: [control]", titled separators)
 
 /** A titled separator; `collapsible` ones fold away like IDEA's hideable separators. */
-function Section({
+export function Section({
   title,
   note,
   collapsible,
@@ -344,6 +343,33 @@ function ExecutableRow({ tool, pending }: { tool: ToolInfo; pending: boolean }) 
   );
 }
 
+function VueVersionRow() {
+  const form = useSettingsForm();
+  const key = "toolDownloads.vueLanguageServerVersion";
+  const version = form.useValue(key) as string | undefined;
+  return (
+    <Field<string>
+      label="Vue Language Server version"
+      value={version}
+      format={(value) => value ?? ""}
+      parse={(text) => {
+        const value = text.trim();
+        if (!value) return null;
+        if (
+          value === "latest" ||
+          value === "3.0.x" ||
+          /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(value)
+        )
+          return value;
+        throw new Error(tx("Enter latest, 3.0.x, or an exact Vue Language Server version."));
+      }}
+      onChange={(value) => form.set(key, value)}
+      placeholder={tx("Auto-detect")}
+      hint={<T>Auto uses 3.0.x for Vue 2 projects and the latest release for Vue 3.</T>}
+    />
+  );
+}
+
 /** Debug adapters: only where the executable is. */
 export function ToolSettings({ tool }: { tool: ToolInfo }) {
   return (
@@ -354,73 +380,23 @@ export function ToolSettings({ tool }: { tool: ToolInfo }) {
 }
 
 /**
- * Interchangeable servers (a server and its `fallback`s): one picker for the
- * group instead of an on/off box per server. Automatic keeps them all on, so
- * the first one available runs.
+ * Stages a server on or off. On is the default, so only a project spells it out
+ * (to win over a global "off").
  */
-function AlternativesRow({ tool, names }: { tool: ToolInfo; names: string[] }) {
-  const form = useSettingsForm();
-  const tools = useTools((s) => s.tools);
-  const servers = (form.useValue("languageServers") ?? {}) as Record<string, ServerEntry>;
-  const members = names.map((name) => tools.find((t) => t.name === name));
-  const common = members.reduce<string[]>(
-    (acc, t) => (t ? acc.filter((l) => t.languages.includes(l)) : acc),
-    tool.languages,
-  );
-  const languages = common.join(", ");
-  // "ty (Python)" is just "ty" next to "Language server for Python".
-  const short = names.map((name, i) => {
-    const display = members[i]?.displayName ?? name;
-    const suffix = /^(.*) \((.+)\)$/.exec(display);
-    return suffix && common.includes(suffix[2]!) ? suffix[1]! : display;
-  });
-  const enabled = names.filter((name) => servers[name]?.enabled !== false);
-  const value =
-    enabled.length === names.length
-      ? "auto"
-      : enabled.length === 0
-        ? "none"
-        : enabled.length === 1
-          ? enabled[0]!
-          : null;
-  const options = [
-    { value: "auto", label: tx("Automatic") },
-    ...names.map((name, i) => {
-      const t = members[i];
-      return { value: name, label: short[i]!, detail: t ? tx(STATUS_LABEL[t.status]) : undefined };
-    }),
-    { value: "none", label: tx("None") },
-  ];
-  const order = short.join(" → ");
-  const label = languages ? tx`Language server for ${languages}` : tx("Language server");
-  return (
-    <Row label={label} hint={tx`Only one of these runs at a time. Automatic uses the first one available: ${order}.`}>
-      <Select
-        aria-label={label}
-        value={value}
-        placeholder={tx("Custom combination")}
-        options={options}
-        onChange={(choice) => {
-          for (const name of names) {
-            const on = choice === "auto" || choice === name;
-            // Same as the on/off box: on is the default, so only a project spells it out.
-            form.set(serverKey(name, "enabled"), on ? (form.scope === "project" ? true : null) : false);
-          }
-        }}
-      />
-    </Row>
-  );
+export function setServerEnabled(form: ReturnType<typeof useSettingsForm>, name: string, on: boolean) {
+  form.set(serverKey(name, "enabled"), on ? (form.scope === "project" ? true : null) : false);
 }
 
-/** A language server: on/off, executable, startup options, workspace configuration. */
+/**
+ * A language server: executable, startup options, workspace configuration.
+ * Whether it runs is chosen in the page's server table.
+ */
 export function ServerSettings({ tool, pending }: { tool: ToolInfo; pending: boolean }) {
   const form = useSettingsForm();
   const entry = useServerEntry(tool.name);
   const custom = (entry.languages?.length ?? 0) > 0;
   const set = (field: ServerField) => (value: unknown) => form.set(serverKey(tool.name, field), value);
-  const known = useLanguageChoices();
   const languagesId = useId();
-  const languages = custom ? languageNames(entry.languages ?? [], known) : tool.languages;
   const defaultOptions = useMemo(() => {
     try {
       return tool.defaultInitializationOptions ? JSON.parse(tool.defaultInitializationOptions) : null;
@@ -429,35 +405,12 @@ export function ServerSettings({ tool, pending }: { tool: ToolInfo; pending: boo
     }
   }, [tool.defaultInitializationOptions]);
   const overridden = !custom && Object.keys(entry).length > 0;
-  // A server can be an alternative for several languages (kmp-lsp: Java and Kotlin): one picker each.
-  const tools = useTools((s) => s.tools);
-  const groups = useMemo(() => {
-    const byKey = new Map<string, string[]>();
-    for (const t of [tool, ...tools])
-      if (t.alternatives.length > 1 && t.alternatives.includes(tool.name))
-        byKey.set(t.alternatives.join("\n"), t.alternatives);
-    return [...byKey.values()];
-  }, [tool, tools]);
 
   return (
     <div className={styles.form}>
-      {groups.length ? (
-        groups.map((names) => <AlternativesRow key={names.join("\n")} tool={tool} names={names} />)
-      ) : (
-        <Checkbox
-          checked={entry.enabled !== false}
-          label={
-            languages.length
-              ? tx`Use ${tool.displayName} for ${languages.join(", ")} files`
-              : tx`Use ${tool.displayName}`
-          }
-          // Enabled is the default; a project says so explicitly to win over a global "off".
-          onChange={(on) => set("enabled")(on ? (form.scope === "project" ? true : null) : false)}
-        />
-      )}
-
       <Section title="Executable">
         <ExecutableRow tool={tool} pending={pending} />
+        {tool.name === "vue-language-server" && <VueVersionRow />}
         {custom && (
           <>
             <Row label="Languages" htmlFor={languagesId}>
@@ -596,7 +549,13 @@ export function NewServerDialog({
       title={tx("New Language Server")}
       width={480}
       buttons={[
-        { label: "OK", role: "default", disabled: !!problem, title: problem ?? undefined, onClick: add },
+        {
+          label: "OK",
+          role: "default",
+          disabled: !!problem,
+          title: problem ?? undefined,
+          onClick: add,
+        },
         { label: "Cancel", role: "cancel" },
       ]}
     >

@@ -5,26 +5,34 @@
  * offers to disable hints of that kind.
  */
 import { StateEffect, StateField, type Extension } from "@codemirror/state";
-import { shownAgain } from "@/editor/api";
+import { openCodeLocation, shownAgain } from "@/editor/api";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { call, commands, isTauri, type InlayHint } from "@/platform/ipc";
 import { executeAction } from "@/platform/actions";
 import { isNavigationGesture, navigationModifierHeld, onNavigationModifier } from "@/platform/navigationModifier";
-import { maybeEditorService } from "@/workbench/contributions";
 import { showContextMenu, type MenuItem } from "@/ui";
 import { useProject } from "@/platform/project";
 import { editorPrefs } from "@/platform/editorSettings";
 import { debounce, docOf, isUnavailable, lspRequest } from "./lsp";
 import { offsetsToRange, posToOffset } from "./positions";
-import { featureBackoff, onLspRefresh } from "./availability";
+import { featureBackoff, onLspRefresh, onServerSettled, anyServerBusy } from "./availability";
 import { gotoTargets } from "./navigation";
-import { tx } from "@/platform/i18n";
+import { tx, txPart } from "@/platform/i18n";
 
 const KIND_LABEL: Record<InlayHint["kind"], string> = {
   type: "Type hints",
   parameter: "Parameter name hints",
   other: "Other hints",
+  closingLabel: "Closing labels",
 };
+
+/** The `editor.inlay.*` switch for each kind. */
+const KIND_SETTING = {
+  type: "types",
+  parameter: "parameters",
+  other: "other",
+  closingLabel: "closingLabels",
+} as const satisfies Record<InlayHint["kind"], string>;
 
 async function setEditorSetting(key: string, value: unknown) {
   if (!isTauri()) return;
@@ -43,10 +51,32 @@ function typeHintOffset(view: EditorView, at: number): number | null {
 /** Right-click on a hint: turn its kind off (IDEA's "Disable '…' hints"), or open the settings. */
 export function inlayMenuItems(kind: InlayHint["kind"]): MenuItem[] {
   return [
-    { label: tx`Disable ${KIND_LABEL[kind]}`, run: () => void setEditorSetting(`inlay.${kind}`, false) },
+    {
+      label: tx`Disable ${txPart(KIND_LABEL[kind])}`,
+      run: () => void setEditorSetting(`inlay.${KIND_SETTING[kind]}`, false),
+    },
     { kind: "separator" },
     { label: "Inlay Hints Settings…", run: () => void executeAction("file.settings", "editor.inlayHints") },
   ];
+}
+
+/** The longest label shown in full; longer ones end in "…" with the full text on hover, as in IDEA. */
+export const MAX_LABEL_LENGTH = 50;
+
+/** `values` cut to `max` characters in all, the last one kept ending in "…"; parts past it dropped. */
+export function truncateParts(values: readonly string[], max = MAX_LABEL_LENGTH): string[] {
+  if (values.reduce((n, v) => n + v.length, 0) <= max) return [...values];
+  const out: string[] = [];
+  let left = max - 1;
+  for (const value of values) {
+    if (value.length >= left) {
+      out.push(`${value.slice(0, left)}…`);
+      break;
+    }
+    out.push(value);
+    left -= value.length;
+  }
+  return out;
 }
 
 class InlayWidget extends WidgetType {
@@ -59,10 +89,16 @@ class InlayWidget extends WidgetType {
     return (
       a.label === b.label &&
       a.kind === b.kind &&
+      a.tooltip === b.tooltip &&
       a.paddingLeft === b.paddingLeft &&
       a.paddingRight === b.paddingRight &&
       (a.parts?.length ?? 0) === (b.parts?.length ?? 0) &&
-      (a.parts ?? []).every((p, i) => p.location?.path === b.parts[i]?.location?.path && p.value === b.parts[i]?.value)
+      (a.parts ?? []).every(
+        (p, i) =>
+          p.location?.path === b.parts[i]?.location?.path &&
+          p.value === b.parts[i]?.value &&
+          p.tooltip === b.parts[i]?.tooltip,
+      )
     );
   }
   toDOM(view: EditorView) {
@@ -71,11 +107,15 @@ class InlayWidget extends WidgetType {
     if (this.hint.paddingLeft) el.classList.add("cm-lsp-inlay-pl");
     if (this.hint.paddingRight) el.classList.add("cm-lsp-inlay-pr");
     const parts = this.hint.parts ?? [];
+    const cut = this.hint.label.length > MAX_LABEL_LENGTH;
     if (parts.some((p) => p.location || p.tooltip)) {
-      for (const part of parts) {
+      const shown = truncateParts(parts.map((p) => p.value));
+      for (const [i, value] of shown.entries()) {
+        const part = parts[i]!;
         const span = document.createElement("span");
-        span.textContent = part.value;
-        if (part.tooltip) span.title = part.tooltip;
+        span.textContent = value;
+        // A part's own tooltip hides the hint's: put the full label above it when the label is cut.
+        if (part.tooltip) span.title = cut ? `${this.hint.label}\n\n${part.tooltip}` : part.tooltip;
         if (part.location) {
           span.className = "cm-lsp-inlay-part";
           const loc = part.location;
@@ -84,15 +124,12 @@ class InlayWidget extends WidgetType {
             if (e.button !== 0 || !isNavigationGesture(e)) return;
             e.preventDefault();
             e.stopPropagation();
-            void maybeEditorService()?.openFile(loc.path, {
-              selection: { line: loc.range.start.line, col: loc.range.start.col },
-              focus: true,
-            });
+            void openCodeLocation(loc.path, { line: loc.range.start.line, col: loc.range.start.col });
           });
         }
         el.appendChild(span);
       }
-    } else el.textContent = this.hint.label;
+    } else el.textContent = truncateParts([this.hint.label])[0] ?? "";
     // A plain type hint (basedpyright's `: Series`) names no location: ⌘-click opens the preceding identifier's type.
     if (
       this.hint.kind === "type" &&
@@ -109,7 +146,9 @@ class InlayWidget extends WidgetType {
         void gotoTargets(view, "typeDefinition", offset);
       });
     }
-    if (this.hint.tooltip) el.title = this.hint.tooltip;
+    // A cut label shows in full on hover, above the server's own tooltip.
+    const title = [cut ? this.hint.label : "", this.hint.tooltip ?? ""].filter(Boolean).join("\n\n");
+    if (title) el.title = title;
     el.setAttribute("aria-hidden", "true");
     el.addEventListener("contextmenu", (e) => {
       e.preventDefault();
@@ -151,17 +190,16 @@ const enabled = (language: string) =>
   useProject.getState().settings?.editor?.inlayHints !== false &&
   !editorPrefs().inlay.disabledLanguages.includes(language);
 
-/** Inlay Hints settings: per kind (types / parameters / other). */
-function shownKind(kind: InlayHint["kind"]): boolean {
-  const p = editorPrefs().inlay;
-  return kind === "type" ? p.types : kind === "parameter" ? p.parameters : p.other;
-}
+/** Inlay Hints settings: per kind (types / parameters / other / closing labels). */
+const shownKind = (kind: InlayHint["kind"]): boolean => editorPrefs().inlay[KIND_SETTING[kind]];
 
 const inlayPlugin = ViewPlugin.fromClass(
   class {
-    private refresh = debounce(() => void this.run(), 400);
+    private generation = 0;
+    private schedule = debounce(() => void this.run(), 400);
     private unsubscribe: () => void;
     private offReady: () => void;
+    private offSettled: () => void;
     private offModifier: () => void;
     private skipped = false;
     constructor(private view: EditorView) {
@@ -178,9 +216,15 @@ const inlayPlugin = ViewPlugin.fromClass(
           this.refresh();
       });
       this.offReady = onLspRefresh("inlayHints", () => this.refresh());
+      // Answers given while the server was busy may have been partial; ask again once it settles.
+      this.offSettled = onServerSettled(() => this.refresh());
     }
     update(u: ViewUpdate) {
       if (u.docChanged || u.viewportChanged || (this.skipped && shownAgain(u))) this.refresh();
+    }
+    private refresh() {
+      this.generation++;
+      this.schedule();
     }
     async run() {
       const view = this.view;
@@ -188,33 +232,49 @@ const inlayPlugin = ViewPlugin.fromClass(
       if (this.skipped) return;
       const doc = docOf(view);
       if (!doc) return;
-      if (!enabled(doc.language) || inlayBackoff.active(doc.doc)) {
+      if (!enabled(doc.language)) {
         if (view.state.field(inlayField).size) view.dispatch({ effects: setInlays.of(Decoration.none) });
         return;
       }
+      // The server is unavailable. While a server is starting or busy (a restart), keep the
+      // hints shown — they map through edits, and the settled refresh re-queries — instead of
+      // wiping them on every pass; a server that stays down takes its hints with it.
+      if (inlayBackoff.active(doc.doc)) {
+        if (!anyServerBusy() && view.state.field(inlayField).size)
+          view.dispatch({ effects: setInlays.of(Decoration.none) });
+        return;
+      }
       const state = view.state;
+      const generation = this.generation;
+      const wanted = () => generation === this.generation && view.state.doc === state.doc;
       const { from, to } = view.viewport;
       const first = state.doc.lineAt(from).from;
       const last = state.doc.lineAt(to).to;
       try {
-        const hints = await lspRequest(() => commands.lspInlayHints(doc.doc, offsetsToRange(state.doc, first, last)));
-        if (view.state.doc !== state.doc) return this.refresh();
+        const hints = await lspRequest(
+          () => commands.lspInlayHints(doc.doc, offsetsToRange(state.doc, first, last)),
+          wanted,
+        );
+        if (!wanted()) return;
+        const fresh = hints.filter((h) => shownKind(h.kind));
+        // A busy server (indexing, loading a build) can answer with nothing: keep the
+        // hints shown until it settles, instead of blinking them away and reflowing
+        // text. A partial non-empty answer is applied as-is: a subset of hints given
+        // mid-spell is trusted until the settled refresh that follows replaces it.
+        if (!fresh.length && view.state.field(inlayField).size && anyServerBusy()) return;
         view.dispatch({
-          effects: setInlays.of(
-            inlayDecorations(
-              view,
-              hints.filter((h) => shownKind(h.kind)),
-            ),
-          ),
+          effects: setInlays.of(inlayDecorations(view, fresh)),
         });
       } catch (e) {
-        if (isUnavailable(e)) inlayBackoff.mark(doc.doc);
+        if (wanted() && isUnavailable(e)) inlayBackoff.mark(doc.doc);
       }
     }
     destroy() {
-      this.refresh.cancel();
+      this.generation++;
+      this.schedule.cancel();
       this.unsubscribe();
       this.offReady();
+      this.offSettled();
       this.offModifier();
       this.view.contentDOM.classList.remove("cm-lsp-navigation-modifier");
     }

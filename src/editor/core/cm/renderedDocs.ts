@@ -25,8 +25,13 @@
  * Off, which is the default, the icon still shows over a comment, so one comment can be
  * read rendered, as in IDEA. That costs typing nothing: while the file renders no
  * comments and none is flipped, its comments are found only once typing pauses
- * (`passiveScanner`), the Markdown parser is not loaded, and the gutter has a column
+ * (`deferredScanner`), the Markdown parser is not loaded, and the gutter has a column
  * only if the file has doc comments.
+ *
+ * On, typing costs about as little: a keystroke away from every comment's lines only
+ * moves the rendered comments along with the text, and the file is scanned again once
+ * typing pauses. Anything else that changes the text (paste, undo, a reload) rebuilds at
+ * once, so the comments it brings in render at once.
  */
 import {
   EditorState,
@@ -36,6 +41,7 @@ import {
   RangeSet,
   StateEffect,
   StateField,
+  type ChangeSet,
   type Extension,
   type Transaction,
 } from "@codemirror/state";
@@ -45,17 +51,17 @@ import {
   GutterMarker,
   ViewPlugin,
   WidgetType,
-  gutter,
   type DecorationSet,
   type ViewUpdate,
 } from "@codemirror/view";
 import { syntaxTree } from "@codemirror/language";
 import { gutterIconMarkup } from "@/ui/icons";
-import { emptyGutterSpacer } from "@/editor/api";
+import { iconAreaSource } from "./iconArea";
 import { tx, useI18n } from "@/platform/i18n";
 import { loadMarkdown, markupToHtml } from "@/editor/lsp/markdown";
 import { hasContent, renderDoc, type DocComment, type DocStyle, type RenderedDoc } from "./docRender";
 import { LINE_INSET } from "./lineInset";
+import { SPACE, spaceWidth } from "./spaceWidth";
 
 /** The file's default: render its doc comments or not. */
 export const renderDocComments = Facet.define<boolean, boolean>({
@@ -106,6 +112,10 @@ function adjoins(state: EditorState, from: number, to: number): boolean {
  * block in every language that has them.
  */
 export function docComments(state: EditorState): DocComment[] {
+  // Languages without a CodeMirror grammar (Zig, GDScript…) have no syntax tree to walk.
+  // Find their doc comments from the text instead: a `///` / `//!` run or a `/** */` block
+  // that owns its lines, exactly as the tree walk below would.
+  if (!syntaxTree(state).length) return textDocComments(state);
   const out: DocComment[] = [];
   /** The block comment being assembled, until a node ends it with the closing marker. */
   let open: DocComment | null = null;
@@ -155,6 +165,59 @@ export function docComments(state: EditorState): DocComment[] {
       return false;
     },
   });
+  return out;
+}
+
+/**
+ * Doc comments of a document with no syntax tree, from its lines alone. Zig's `///` and
+ * `//!` and other unparsed languages' doc comments are recognized by the same markers as
+ * the tree walk; `finish` applies the same "owns its line" rule.
+ */
+function textDocComments(state: EditorState): DocComment[] {
+  // Only where the language's own comments use these markers: not plain text, logs or `#` languages.
+  const tokens = state.languageDataAt<{ line?: string; block?: { open: string } }>("commentTokens", 0)[0];
+  const lineDocs = tokens?.line === "//";
+  const blockDocs = tokens?.block?.open === "/*";
+  if (!lineDocs && !blockDocs) return [];
+  const out: DocComment[] = [];
+  const ws = (text: string) => /^[ \t]*/.exec(text)![0].length;
+  const finish = (comment: DocComment) => {
+    comment.text = state.doc.sliceString(comment.from, comment.to);
+    out.push(comment);
+  };
+  let open: DocComment | null = null;
+  for (let n = 1; n <= state.doc.lines; n++) {
+    const line = state.doc.line(n);
+    const indent = ws(line.text);
+    const text = line.text.slice(indent);
+    if (open) {
+      open.to = line.to;
+      if (text.trimEnd().endsWith("*/")) {
+        finish(open);
+        open = null;
+      }
+      continue;
+    }
+    const from = line.from + indent;
+    if (blockDocs && blockDocAt(text)) {
+      const comment: DocComment = { from, to: line.to, style: "block", text: "" };
+      if (text.length > 3 && text.trimEnd().endsWith("*/")) finish(comment);
+      else open = comment;
+      continue;
+    }
+    if (!lineDocs || !lineDocAt(text)) continue;
+    const previous = out.at(-1);
+    if (
+      previous?.style === "line" &&
+      state.doc.lineAt(previous.to).number === n - 1 &&
+      adjoins(state, previous.to, from)
+    ) {
+      previous.to = line.to;
+      previous.text = state.doc.sliceString(previous.from, line.to);
+      continue;
+    }
+    finish({ from, to: line.to, style: "line", text: "" });
+  }
   return out;
 }
 
@@ -258,12 +321,13 @@ class DocWidget extends WidgetType {
     const titles = doc.sections.map(sectionTitle);
     const dom = document.createElement("div");
     dom.className = "cm-openidea-renderedDoc";
-    // In the code's character width, which `docMetrics` keeps current: the DOM stays
-    // right through a font size change or zoom, which does not draw the widget again.
-    const left = `(${this.indent} * var(--openidea-doc-char, 1ch) + ${LINE_INSET}px)`;
+    // In columns of the code's font (`spaceWidth`): the DOM stays right through a font
+    // size change or zoom, which does not draw the widget again.
+    const left = `(${this.indent} * ${SPACE} + ${LINE_INSET}px)`;
     dom.style.marginLeft = `calc${left}`;
-    // The content is as wide as its longest line; the comment wraps at the visible width instead.
-    dom.style.maxWidth = `calc(var(--openidea-doc-width, 100%) - ${left} - ${DOC_RIGHT_GAP}px)`;
+    // The content is as wide as its longest line; the comment wraps at `docBlockWidth` instead,
+    // which its indent is part of, as in IDEA. The widest one until the editor is measured.
+    dom.style.maxWidth = `calc(var(--openidea-doc-width, ${DOC_MAX_WIDTH}px) - ${left})`;
     dom.setAttribute("role", "note");
     if (doc.description) {
       const body = document.createElement("div");
@@ -352,28 +416,60 @@ function toggleMarker(rendered: boolean): ToggleMarker {
   return new ToggleMarker(rendered, tx("Toggle Rendered View"));
 }
 
-/** Reserves the toggles' width. Not a `ToggleMarker`: the spacer is in the DOM, hidden, and must not read as a button. */
-class ToggleSpacer extends GutterMarker {
-  override toDOM(): Node {
-    const el = document.createElement("span");
-    el.style.display = "inline-block";
-    el.style.width = "14px";
-    return el;
-  }
-}
-
-const toggleSpacer = new ToggleSpacer();
-
 /** A doc comment, with where its first line starts and its last line ends, and whether it is rendered now. */
 type PlacedComment = DocComment & { line: number; end: number; rendered: boolean };
 
 interface DocsView {
   decorations: DecorationSet;
-  /** Every doc comment, rendered or not. */
+  /** Every doc comment, rendered or not, in document order. */
   comments: ReadonlyArray<PlacedComment>;
+  /**
+   * Moved along with keystrokes since the last scan, instead of found again: what the
+   * parser made of them may differ, until `deferredScanner` rebuilds.
+   */
+  stale: boolean;
 }
 
-const INACTIVE: DocsView = { decorations: Decoration.none, comments: [] };
+const INACTIVE: DocsView = { decorations: Decoration.none, comments: [], stale: false };
+
+/** Asks for the scan a stale view is waiting for. */
+const rescanDocs = StateEffect.define<null>();
+
+/** Comments moved along with a change, as an edit elsewhere moves them; their text is unchanged. */
+function mapComments(comments: ReadonlyArray<PlacedComment>, changes: ChangeSet): PlacedComment[] {
+  return comments.map((c) => ({
+    ...c,
+    from: changes.mapPos(c.from, 1),
+    to: changes.mapPos(c.to, -1),
+    line: changes.mapPos(c.line, 1),
+    end: changes.mapPos(c.end, -1),
+  }));
+}
+
+/**
+ * Whether a change can skip the scan: a keystroke (typed or deleted characters) that
+ * touches no comment's lines. Everything else (paste, undo, formatting, a reload) brings
+ * comments in or out at once, so it rebuilds at once; a keystroke on a comment's line
+ * moves its edges. A keystroke elsewhere can still change comments (`/*` makes the rest of
+ * the file one), which the scan after the pause takes in.
+ */
+function typedOutsideComments(view: DocsView, tr: Transaction): boolean {
+  if (!(tr.isUserEvent("input.type") || tr.isUserEvent("delete"))) return false;
+  const { comments } = view;
+  let touches = false;
+  tr.changes.iterChangedRanges((fromA, toA) => {
+    // The first comment that does not end before the change.
+    let lo = 0;
+    let hi = comments.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (comments[mid]!.end < fromA) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo < comments.length && comments[lo]!.line <= toA) touches = true;
+  });
+  return !touches;
+}
 
 /**
  * Rendered comments by their source, shared by every editor, least recently used first.
@@ -442,7 +538,7 @@ function build(state: EditorState): DocsView {
       ),
     );
   }
-  return { decorations: Decoration.set(decorations), comments };
+  return { decorations: Decoration.set(decorations), comments, stale: false };
 }
 
 /** Start of the comment the mouse is over, or null. Cleared by any edit, which moves the text under it. */
@@ -476,7 +572,7 @@ const setPassive = StateEffect.define<readonly PlacedComment[]>();
 /**
  * The doc comments of a file that renders none, for their icons. Rescanning the file on
  * each keystroke would make typing in a large file several times slower for a feature
- * that is off, so `passiveScanner` rescans once typing pauses; meanwhile the comments
+ * that is off, so `deferredScanner` rescans once typing pauses; meanwhile the comments
  * found are mapped through the edits. Empty while the file renders comments: `docsField`
  * has them then.
  */
@@ -487,32 +583,29 @@ const passiveDocs = StateField.define<readonly PlacedComment[]>({
     // Switched off: the comments rendered a moment ago are known only to the last scan.
     if (active(tr.startState)) return placeComments(tr.state);
     for (const e of tr.effects) if (e.is(setPassive)) return e.value;
-    if (!tr.docChanged) return value;
-    const map = (pos: number, assoc: number) => tr.changes.mapPos(pos, assoc);
-    return value.map((c) => ({
-      ...c,
-      from: map(c.from, 1),
-      to: map(c.to, -1),
-      line: map(c.line, 1),
-      end: map(c.end, -1),
-    }));
+    return tr.docChanged ? mapComments(value, tr.changes) : value;
   },
 });
 
-/** Scans a file that renders no comments once the edits and the parser have paused. */
-const passiveScanner = ViewPlugin.fromClass(
+/**
+ * Scans the file once edits and the parser have paused: a file that renders no comments,
+ * for their icons; one that does, when keystrokes have only moved its comments along.
+ */
+const deferredScanner = ViewPlugin.fromClass(
   class {
     timer: ReturnType<typeof setTimeout> | null = null;
     constructor(readonly view: EditorView) {}
     update(update: ViewUpdate) {
-      if (active(update.state)) return this.cancel();
-      if (update.docChanged || syntaxTree(update.startState) !== syntaxTree(update.state)) {
-        this.cancel();
-        this.timer = setTimeout(() => {
-          this.timer = null;
-          if (!active(this.view.state)) this.view.dispatch({ effects: setPassive.of(placeComments(this.view.state)) });
-        }, PASSIVE_SCAN_DELAY);
-      }
+      if (!update.docChanged && syntaxTree(update.startState) === syntaxTree(update.state)) return;
+      // Rendering and up to date: the view was just built, nothing is waiting.
+      if (active(update.state) && !update.state.field(docsField).stale) return this.cancel();
+      this.cancel();
+      this.timer = setTimeout(() => {
+        this.timer = null;
+        const { state } = this.view;
+        if (!active(state)) this.view.dispatch({ effects: setPassive.of(placeComments(state)) });
+        else if (state.field(docsField).stale) this.view.dispatch({ effects: rescanDocs.of(null) });
+      }, RESCAN_DELAY);
     }
     cancel() {
       if (this.timer !== null) clearTimeout(this.timer);
@@ -524,8 +617,8 @@ const passiveScanner = ViewPlugin.fromClass(
   },
 );
 
-/** How long edits and parsing must pause before a file that renders no comments is scanned. */
-const PASSIVE_SCAN_DELAY = 300;
+/** How long edits and parsing must pause before the file is scanned again. */
+const RESCAN_DELAY = 300;
 
 /** Every doc comment of the file, as last found. */
 function placedComments(state: EditorState): ReadonlyArray<PlacedComment> {
@@ -587,19 +680,32 @@ const docsField = StateField.define<DocsView>({
   create: build,
   update(value, tr) {
     if (tr.effects.some((e) => e.is(markdownLoaded))) renderCache.clear();
-    const rebuild =
-      tr.docChanged ||
+    if (
       tr.reconfigured ||
-      tr.effects.some((e) => e.is(toggleRenderedView) || e.is(markdownLoaded) || e.is(relabel)) ||
-      // The parser finishing more of the file can bring comments it had not reached.
-      syntaxTree(tr.startState) !== syntaxTree(tr.state);
-    return rebuild ? build(tr.state) : value;
+      tr.effects.some((e) => e.is(toggleRenderedView) || e.is(markdownLoaded) || e.is(relabel) || e.is(rescanDocs))
+    )
+      return build(tr.state);
+    if (tr.docChanged) {
+      // A keystroke away from every comment moves them along; the scan waits for a pause.
+      if (active(tr.state) && typedOutsideComments(value, tr))
+        return {
+          decorations: value.decorations.map(tr.changes),
+          comments: mapComments(value.comments, tr.changes),
+          stale: true,
+        };
+      return build(tr.state);
+    }
+    // The parser finishing more of the file can bring comments it had not reached: built
+    // at once, so a file opens with the comments on screen rendered, unless keystrokes
+    // already have the scan waiting for a pause.
+    if (syntaxTree(tr.startState) !== syntaxTree(tr.state)) return value.stale ? value : build(tr.state);
+    return value;
   },
   provide: (f) => EditorView.decorations.from(f, (v) => v.decorations),
 });
 
-const toggleGutter = gutter({
-  class: "cm-openidea-docToggles",
+const toggleSource = iconAreaSource.of({
+  order: 90,
   // Comments left as source: their first line is a text line, which reads these markers.
   // Asked again on every update, so the icon follows the mouse.
   markers: (view) => sourceToggle(view.state),
@@ -614,24 +720,21 @@ const toggleGutter = gutter({
   lineMarkerChange: (update) =>
     update.startState.field(hovered) !== update.state.field(hovered) ||
     update.transactions.some((tr) => tr.effects.some((e) => e.is(relabel))),
-  // A file without doc comments gets no column at all; one with them keeps its column
-  // while the icon comes and goes, so the text does not shift.
-  initialSpacer: (view) => (placedComments(view.state).length ? toggleSpacer : emptyGutterSpacer),
-  updateSpacer: (_spacer, update) => (placedComments(update.state).length ? toggleSpacer : emptyGutterSpacer),
-  domEventHandlers: {
-    mousedown(view, block, event) {
-      const target = event.target instanceof Element ? event.target.closest(".cm-openidea-docToggle") : null;
-      if ((event as MouseEvent).button !== 0 || !target) return false;
-      // A file that renders none may not have been scanned since its last edit: the flip
-      // must land on where its comment starts now.
-      const comment = active(view.state)
-        ? commentOverlapping(view.state, block.from, block.to)
-        : (placeComments(view.state).find((c) => block.from <= c.to && block.to >= c.line)?.from ?? null);
-      if (comment === null) return false;
-      event.preventDefault();
-      view.dispatch({ effects: toggleRenderedView.of(comment) });
-      return true;
-    },
+  // A file with doc comments keeps an icon's width while the icon comes and goes, so the
+  // text does not shift; it shares the icon area with the run and inheritance icons.
+  reserve: (state) => placedComments(state).length > 0,
+  mousedown(view, block, event) {
+    const target = event.target instanceof Element ? event.target.closest(".cm-openidea-docToggle") : null;
+    if (event.button !== 0 || !target) return false;
+    // A file that renders none may not have been scanned since its last edit: the flip
+    // must land on where its comment starts now.
+    const comment = active(view.state)
+      ? commentOverlapping(view.state, block.from, block.to)
+      : (placeComments(view.state).find((c) => block.from <= c.to && block.to >= c.line)?.from ?? null);
+    if (comment === null) return false;
+    event.preventDefault();
+    view.dispatch({ effects: toggleRenderedView.of(comment) });
+    return true;
   },
 });
 
@@ -722,16 +825,25 @@ export function toggleRenderedViewAtCaret(view: EditorView): boolean {
  * are a tag value's (`--syn-doc-comment-tag-value`). So the rendered comment reads like
  * the source one, and follows the theme and any Color Scheme edit.
  */
-/** Space kept right of a rendered comment, before the visible edge. */
-const DOC_RIGHT_GAP = 24;
+/** IDEA's narrowest and (by default) widest rendered comment, DocRendererAppearanceSettings MIN_WIDTH / DEFAULT_MAX_WIDTH. */
+const DOC_MIN_WIDTH = 350;
+const DOC_MAX_WIDTH = 680;
 
 /**
- * Publishes on the content the visible width of the text area, `--openidea-doc-width`,
- * and the code's character width, `--openidea-doc-char`. A block widget is as wide as
- * the content, which without soft wraps is as wide as the longest line, so a rendered
- * comment needs the first to wrap where the reader can see, as IDEA's does; it indents
- * by the second, which a font size change or zoom changes. Horizontal scrolling leaves
- * both unchanged.
+ * How wide a rendered comment is, its indent included, in a text area `visible` pixels
+ * wide: IDEA's DocRenderer.calcWidth. Prose is read best in a column, so a wide editor
+ * doesn't stretch it to the edge; a narrow one doesn't squeeze it below 350.
+ */
+export function docBlockWidth(visible: number): number {
+  return Math.min(Math.max(visible, DOC_MIN_WIDTH), DOC_MAX_WIDTH);
+}
+
+/**
+ * Publishes on the content the width of a rendered comment, `--openidea-doc-width`, from
+ * the visible width of the text area (`docBlockWidth`). A block widget is as wide as the
+ * content, which without soft wraps is as wide as the longest line, so a rendered comment
+ * needs it to wrap where the reader can see.
+ * Scrolling leaves it unchanged, so lines are not restyled while scrolling.
  */
 const docMetrics = ViewPlugin.fromClass(
   class {
@@ -744,18 +856,12 @@ const docMetrics = ViewPlugin.fromClass(
     measure() {
       this.view.requestMeasure({
         key: this,
-        read: (view) => ({
-          width: view.scrollDOM.clientWidth - view.contentDOM.offsetLeft,
-          char: view.defaultCharacterWidth,
-        }),
-        write: ({ width, char }, view) => {
+        read: (view) => view.scrollDOM.clientWidth - view.contentDOM.offsetLeft,
+        write: (width, view) => {
           const style = view.contentDOM.style;
-          const widthValue = `${Math.max(0, Math.floor(width))}px`;
-          if (style.getPropertyValue("--openidea-doc-width") !== widthValue)
-            style.setProperty("--openidea-doc-width", widthValue);
-          const charValue = `${char}px`;
-          if (style.getPropertyValue("--openidea-doc-char") !== charValue)
-            style.setProperty("--openidea-doc-char", charValue);
+          const value = `${docBlockWidth(Math.floor(width))}px`;
+          if (style.getPropertyValue("--openidea-doc-width") !== value)
+            style.setProperty("--openidea-doc-width", value);
         },
       });
     }
@@ -768,11 +874,16 @@ const docsTheme = EditorView.theme({
     // margin would push every line below it away from its line number.
     margin: "0",
     // The content keeps its whitespace (`pre`); prose reflows instead, so the comment's
-    // own line breaks do not carry over and its paragraphs wrap at the visible width.
+    // own line breaks do not carry over and its paragraphs wrap at the comment's width.
     whiteSpace: "normal",
     overflowWrap: "break-word",
-    padding: "4px 0 6px 12px",
-    borderLeft: "2px solid var(--border)",
+    // IDEA's insets: the text starts 14px from the guide's left edge (the 2px guide and 12)
+    // and ends 12px before the comment's right edge.
+    padding: "4px 12px 6px 12px",
+    // The colour scheme's Doc comment guide (DOC_COMMENT_GUIDE).
+    borderLeftWidth: "2px",
+    borderLeftStyle: "solid",
+    borderLeftColor: "var(--border-doc-comment-guide, var(--border))",
     color: "var(--syn-doc-comment)",
     fontFamily: "var(--font-ui)",
     fontSize: "var(--fs-ui)",
@@ -814,15 +925,15 @@ const docsTheme = EditorView.theme({
   ".cm-openidea-renderedDocSections dt": { color: "var(--syn-doc-comment)" },
   ".cm-openidea-renderedDocSections dd": { margin: "0" },
   ".cm-openidea-renderedDocText p": { display: "inline", margin: "0" },
-  ".cm-openidea-docToggles .cm-gutterElement": {
-    display: "flex",
-    alignItems: "flex-start",
-    justifyContent: "center",
-    padding: "0 2px",
-  },
   ".cm-openidea-docToggle": {
+    // At the comment's first line, at the right of the icon area (IDEA aligns it right).
+    alignSelf: "flex-start",
+    marginLeft: "auto",
     display: "inline-flex",
     alignItems: "center",
+    justifyContent: "center",
+    // An icon's width, like the other icons of the area, so showing it doesn't widen the area.
+    width: "var(--openidea-gutter-icon-size, 14px)",
     height: "var(--openidea-editor-line-height, var(--lh-code))",
     padding: "0",
     border: "none",
@@ -838,13 +949,14 @@ export const renderedDocsExtension: Extension = [
   flipped,
   docsField,
   passiveDocs,
-  passiveScanner,
+  deferredScanner,
   hovered,
   hoverTracker,
   showSourceAtCaret,
-  toggleGutter,
+  toggleSource,
   markdownReady,
   languageWatcher,
   docMetrics,
+  spaceWidth,
   docsTheme,
 ];

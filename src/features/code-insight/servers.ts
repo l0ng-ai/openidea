@@ -5,10 +5,13 @@ import type { ServerId, ServerInfo, ServerStatus } from "@/bindings";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { notifications } from "@/workbench/contributions";
+import { tx } from "@/platform/i18n";
 
 export interface ServerEntry {
   id: ServerId;
   name: string;
+  /** What the user sees as the server when another program serves in its place (TypeScript 7 for vtsls). */
+  label?: string | null;
   status: ServerStatus;
   message: string | null;
   languages: string[];
@@ -34,6 +37,11 @@ const removedAt = new Map<ServerId, number>();
  */
 export const BUSY_SHOW_DELAY_MS = 500;
 const pendingBusy = new Map<ServerId, ReturnType<typeof setTimeout>>();
+
+/** The name shown for a server. */
+export function serverLabel(s: Pick<ServerEntry, "name" | "label">): string {
+  return s.label ?? s.name;
+}
 
 function notifyMissing(e: ServerEntry) {
   if (notifiedMissing.has(e.name)) return;
@@ -80,6 +88,7 @@ export async function refreshServers() {
       map.set(s.id, {
         id: s.id,
         name: s.name,
+        label: newer ? p.label : s.label,
         status: newer ? p.status : s.status,
         languages: s.languages,
         root: s.root,
@@ -94,16 +103,53 @@ export async function refreshServers() {
 }
 
 export async function restartServer(id: ServerId) {
+  const missing = useServers.getState().servers.get(id)?.status === "missing";
   try {
     await call(commands.lspRestart(id));
   } catch (e) {
+    const entry = useServers.getState().servers.get(id);
+    if (missing && entry?.status === "missing") {
+      notifications().notify({ group: "lsp", level: "warning", title: tx`${entry.name} is still not installed` });
+      return;
+    }
+    const message = e instanceof Error ? e.message : String(e);
+    // features/tools offers the update for a build that has expired.
+    if (/This build of .+ has expired/.test(message) && getAction("tools.install")) return;
     notifications().notify({
       group: "lsp",
       level: "error",
       title: "Failed to restart language server",
-      body: e instanceof Error ? e.message : String(e),
+      body: message,
     });
   }
+}
+
+/** Stops a server until it is needed again: opening a file it serves starts it. */
+export async function stopServer(id: ServerId) {
+  const entry = useServers.getState().servers.get(id);
+  const name = entry ? serverLabel(entry) : String(id);
+  try {
+    await call(commands.lspStop(id));
+  } catch (e) {
+    notifications().notify({
+      group: "lsp",
+      level: "error",
+      title: "Failed to stop language server",
+      body: e instanceof Error ? e.message : String(e),
+    });
+    return;
+  }
+  notifications().notify({
+    group: "lsp",
+    level: "info",
+    title: tx`${name} server stopped`,
+    body: tx("The server will restart automatically when needed"),
+  });
+}
+
+/** A server that is up (or coming up) and can be stopped. */
+export function canStop(status: ServerStatus): boolean {
+  return status === "ready" || status === "busy" || status === "starting";
 }
 
 export function installServerEvents(): () => void {
@@ -112,7 +158,7 @@ export function installServerEvents(): () => void {
     lastEvent.set(e.server, ++eventSeq);
     clearTimeout(pendingBusy.get(e.server));
     pendingBusy.delete(e.server);
-    const entry = { id: e.server, name: e.name, status: e.status, message: e.message };
+    const entry = { id: e.server, name: e.name, label: e.label, status: e.status, message: e.message };
     if (e.status === "busy" && useServers.getState().servers.get(e.server)?.status === "ready") {
       pendingBusy.set(
         e.server,
@@ -190,20 +236,20 @@ export function serversSummary(
   const tone = bad.length ? "error" : busy.length ? "busy" : servers.some((s) => s.status === "ready") ? "ok" : "idle";
   // A stopped server (one a preferred server took over from) isn't worth naming next to running ones.
   const active = servers.filter((s) => s.status !== "stopped");
-  const names = [...new Set((active.length ? active : servers).map((s) => s.name))];
+  const names = [...new Set((active.length ? active : servers).map(serverLabel))];
   const text = names.length === 1 ? names[0]! : `${names[0]} +${names.length - 1}`;
   return { text, tone };
 }
 
 const RUNNING: ReadonlySet<ServerStatus> = new Set(["ready", "busy"]);
 
-/** Whether a running ESLint server covers `path` (a `language` file below its configuration). */
-export function eslintCovers(path: string, language: string | null | undefined): boolean {
+/** Whether a running `server` (ESLint, Stylelint) covers `path`: a `language` file below its configuration. */
+export function linterCovers(server: string, path: string, language: string | null | undefined): boolean {
   if (!language) return false;
   const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
   const file = norm(path);
   for (const s of useServers.getState().servers.values()) {
-    if (s.name !== "eslint" || !RUNNING.has(s.status) || !s.languages.includes(language)) continue;
+    if (s.name !== server || !RUNNING.has(s.status) || !s.languages.includes(language)) continue;
     const root = s.root ? norm(s.root) : null;
     if (!root || file.startsWith(`${root}/`)) return true;
   }

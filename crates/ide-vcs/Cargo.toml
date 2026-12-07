@@ -10,10 +10,11 @@ encoding_rs.workspace = true
 dunce.workspace = true
 ide-core.workspace = true
 ignore.workspace = true
+notify.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 specta.workspace = true
-gix = { workspace = true, features = ["sha1", "sha256", "status", "blob-diff", "revision", "index", "dirwalk", "parallel"] }
+gix = { workspace = true, features = ["sha1", "sha256", "status", "blob-diff", "revision", "index", "dirwalk", "parallel", "mailmap"] }
 tracing.workspace = true
 redb.workspace = true
 blake3.workspace = true

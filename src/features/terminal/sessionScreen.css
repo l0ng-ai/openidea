@@ -1,0 +1,43 @@
+@import "@xterm/xterm/css/xterm.css";
+@import "./xtermInput.css";
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+.xterm-cursor-layer,
+.xterm-cursor {
+  visibility: var(--terminal-cursor-visibility, inherit);
+}
+
+.xterm {
+  height: 100%;
+}
+/* xterm's DOM renderer stretches the cursor cell over the whole row (line height
+   included); keep it to the font's own height, centred like the glyphs. */
+.xterm-rows .xterm-cursor {
+  position: relative;
+  top: 50%;
+  height: auto;
+  max-height: 100%;
+  line-height: normal;
+  transform: translateY(-50%);
+}
+/* xterm draws scrollback in a sibling of this background layer. */
+.xterm .xterm-viewport {
+  overflow-y: hidden;
+  background-color: var(--bg-island, var(--bg-app)) !important;
+}
+.xterm-screen {
+  isolation: isolate;
+}
+/* Run Highlighted Command: a typed command the IDE recognises. */
+.openidea-terminal-smart-command {
+  border-radius: 2px;
+  background-color: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.xterm-decoration-container {
+  pointer-events: none;
+}

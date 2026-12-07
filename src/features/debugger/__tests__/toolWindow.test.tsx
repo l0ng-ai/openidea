@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { useProject } from "@/platform/project";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const adapterData = vi.hoisted(() => ({
@@ -65,10 +66,24 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 const confirmTerminate = vi.hoisted(() => vi.fn(async () => false));
 vi.mock("@/workbench/confirmTerminate", () => ({ confirmTerminate }));
 
+const executeAction = vi.hoisted(() => vi.fn());
+vi.mock("@/platform/actions", async (orig) => {
+  const real = await orig<typeof import("@/platform/actions")>();
+  executeAction.mockImplementation(real.executeAction);
+  return { ...real, executeAction };
+});
+const readClipboardPlainText = vi.hoisted(() => vi.fn(async () => ""));
+vi.mock("@/platform/clipboard", async (orig) => ({
+  ...(await orig<typeof import("@/platform/clipboard")>()),
+  readClipboardPlainText,
+}));
+
 import type { RunConfig } from "@/platform/ipc";
 import { setLocale } from "@/platform/i18n";
+import { provideNotificationService, ToolWindowShownProvider } from "@/workbench/contributions";
 import { handleDebugEvent, setVariableValue, useDebug, type DebugSession } from "../state";
 import { DebugTabs, DebugToolWindow } from "../ui/DebugToolWindow";
+import { hideContextMenu, useContextMenuStore } from "@/ui/Menu";
 import { DebuggerOverlays } from "../ui/Overlays";
 import { useOverlays } from "../ui/popoverStore";
 
@@ -155,6 +170,16 @@ describe("debug tool window", () => {
     expect(screen.getByRole("tab", { name: "Memory" })).toBeTruthy();
   });
 
+  it("shows the Memory tab of a JVM session while it starts, before its capabilities arrive", () => {
+    const starting = { ...session, adapter: "java-debug", status: "starting" as const, caps: null };
+    useDebug.setState({ sessions: { 1: starting }, active: 1 });
+    render(<DebugToolWindow />);
+    fireEvent.click(screen.getByRole("tab", { name: "Memory" }));
+    expect(screen.getByText("The Memory view is available once the program has started.")).toBeTruthy();
+    act(() => useDebug.setState({ sessions: { 1: { ...starting, adapter: "debugpy" } } }));
+    expect(screen.queryByRole("tab", { name: "Memory" })).toBeNull();
+  });
+
   it("keeps the Memory tab selected when the session pauses", async () => {
     const caps = { jvmMemory: true } as DebugSession["caps"];
     useDebug.setState({ sessions: { 1: { ...session, caps, status: "running" } }, active: 1 });
@@ -228,6 +253,46 @@ describe("debug tool window", () => {
     expect(console.getAttribute("aria-selected")).toBe("true");
   });
 
+  it("keeps the chosen tab on a breakpoint hit when Focus On Breakpoint is off", () => {
+    const settings = useProject.getState().settings;
+    useDebug.setState({ sessions: { 1: { ...session, status: "running" } }, active: 1 });
+    render(<DebugToolWindow />);
+    const variables = screen.getByRole("tab", { name: "Threads & Variables" });
+    fireEvent.contextMenu(variables);
+    const item = useContextMenuStore.getState().menu?.items[0];
+    expect(item).toMatchObject({ label: "Focus On Breakpoint", checked: true });
+    act(() => hideContextMenu());
+    try {
+      act(() =>
+        useProject.setState({
+          settings: { debugger: { variablesOnBreakpoint: false } } as ReturnType<
+            typeof useProject.getState
+          >["settings"],
+        }),
+      );
+      const console = screen.getByRole("tab", { name: "Console" });
+      fireEvent.click(console);
+      act(() => useDebug.setState({ sessions: { 1: session } }));
+      expect(console.getAttribute("aria-selected")).toBe("true");
+    } finally {
+      act(() => useProject.setState({ settings }));
+    }
+  });
+
+  it("opens on Console for a running session, and on the view last picked when shown again", () => {
+    useDebug.setState({ sessions: { 1: { ...session, status: "running" } }, active: 1 });
+    const first = render(<DebugToolWindow />);
+    expect(screen.getByRole("tab", { name: "Console" }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(screen.getByRole("tab", { name: "Threads & Variables" }));
+    first.unmount();
+    const again = render(<DebugToolWindow />);
+    expect(screen.getByRole("tab", { name: "Threads & Variables" }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(screen.getByRole("tab", { name: "Console" }));
+    again.unmount();
+    render(<DebugToolWindow />);
+    expect(screen.getByRole("tab", { name: "Console" }).getAttribute("aria-selected")).toBe("true");
+  });
+
   it("renders session tabs, views, frames and typed variables", async () => {
     useDebug.setState({ sessions: { 1: session }, active: 1 });
     render(
@@ -239,8 +304,8 @@ describe("debug tool window", () => {
     expect(screen.getByRole("tab", { name: /main/ })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Threads & Variables" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Console" })).toBeTruthy();
-    expect(screen.getByText(", main.py:12")).toBeTruthy();
-    expect(screen.getByPlaceholderText("Evaluate expression (↩) or add a watch (⇧⌘↩)")).toBeTruthy();
+    expect(screen.getByRole("option", { selected: true })).toHaveTextContent("main:12, main.py");
+    expect(screen.getByRole("textbox", { name: "Evaluate expression" })).toBeTruthy();
     expect(await screen.findByText("{int}")).toBeTruthy();
     expect(screen.getByText("'hi'")).toBeTruthy();
     // A multi-line rendering stays on its row.
@@ -295,10 +360,10 @@ describe("debug tool window", () => {
 
 describe("variables the adapter computes after the stop", () => {
   const tick = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-  const setup = () => {
+  const setup = (current = session) => {
     adapterData.library = "Collecting data…";
     adapterData.scopes.mockClear();
-    useDebug.setState({ sessions: { 1: session }, active: 1, stopSeq: 1, variablesEpoch: 0 });
+    useDebug.setState({ sessions: { 1: current }, active: 1, stopSeq: 1, variablesEpoch: 0 });
     return render(<DebugToolWindow />);
   };
 
@@ -307,7 +372,7 @@ describe("variables the adapter computes after the stop", () => {
     expect(await screen.findByText("Collecting data…")).toBeTruthy();
     adapterData.library = "com.example.library.Library@1";
     act(() => handleDebugEvent(1, { kind: "invalidated", areas: ["variables"] }));
-    const value = await screen.findByText("com.example.library.Library@1");
+    const value = await screen.findByText("{Library@1}");
     expect(screen.queryByText("Collecting data…")).toBeNull();
     expect(value.closest("[role=treeitem]")?.querySelector("[class*=changed]")).toBeNull();
   });
@@ -343,12 +408,130 @@ describe("variables the adapter computes after the stop", () => {
     }
   });
 
+  it("groups variable and watch context menu actions", async () => {
+    useDebug.setState({ watches: ["count + 1", "label.upper()"] });
+    const menu = (text: string) => {
+      fireEvent.contextMenu(screen.getByText(text).closest("[role=treeitem]")!);
+      const items = useContextMenuStore.getState().menu?.items ?? [];
+      act(() => hideContextMenu());
+      return items;
+    };
+    const layout = (items: ReturnType<typeof menu>) =>
+      items.map((item) => (item.kind === "separator" ? "|" : item.label));
+    try {
+      setup({ ...session, caps: { dataBreakpoints: true } as DebugSession["caps"] });
+      await screen.findByText("label.upper()");
+      await screen.findByText("'hi'");
+      expect(layout(menu("label"))).toEqual([
+        "Set Value…",
+        "Copy Value",
+        "Compare Value with Clipboard",
+        "Copy Name",
+        "|",
+        "Add to Watches",
+        "Add Field Watchpoint",
+        "|",
+        "Jump to Source",
+      ]);
+      const items = menu("count + 1");
+      expect(layout(items)).toEqual([
+        "Remove Watch",
+        "Remove All Watches",
+        "|",
+        "Set Value…",
+        "Copy Value",
+        "Compare Value with Clipboard",
+        "Copy Name",
+        "|",
+        "Jump to Source",
+      ]);
+      const removeAll = items.find((i) => "label" in i && i.label === "Remove All Watches");
+      expect(removeAll).toBeTruthy();
+      act(() => (removeAll as { run: () => void }).run());
+      expect(useDebug.getState().watches).toEqual([]);
+      await waitFor(() => expect(screen.queryByText("label.upper()")).toBeNull());
+      expect(screen.getByText("'hi'")).toBeTruthy();
+    } finally {
+      useDebug.setState({ watches: [] });
+    }
+  });
+
+  describe("Compare Value with Clipboard", () => {
+    const compare = async (text: string) => {
+      fireEvent.contextMenu(screen.getByText(text).closest("[role=treeitem]")!);
+      const item = useContextMenuStore
+        .getState()
+        .menu?.items.find((i) => "label" in i && i.label === "Compare Value with Clipboard");
+      expect(item).toBeTruthy();
+      act(() => hideContextMenu());
+      await act(async () => (item as { run: () => Promise<void> | void }).run());
+    };
+    const diffs = () => executeAction.mock.calls.filter(([id]) => id === "diff.compareTexts");
+
+    it("diffs the clipboard against the whole value Copy Value would copy", async () => {
+      executeAction.mockClear();
+      readClipboardPlainText.mockResolvedValueOnce("'hello'");
+      // The variables list shows a long string cut short; evaluating it returns all of it.
+      debugEvaluateIn.mockImplementationOnce(async () => ({
+        status: "ok" as const,
+        data: { name: "label", value: "'hello, world'", typeName: "str", variablesReference: 0, evaluateName: null },
+      }));
+      setup();
+      await screen.findByText("'hi'");
+      await compare("label");
+      expect(debugEvaluateIn).toHaveBeenCalledWith(1, expect.anything(), "label", "clipboard");
+      expect(diffs()).toEqual([
+        [
+          "diff.compareTexts",
+          expect.objectContaining({
+            title: "Clipboard ↔ label",
+            left: { text: "'hello'", label: "From Clipboard" },
+            right: { text: "'hello, world'", label: "label" },
+          }),
+        ],
+      ]);
+    });
+
+    it("opens no diff when the clipboard cannot be read", async () => {
+      executeAction.mockClear();
+      readClipboardPlainText.mockRejectedValueOnce(new Error("denied"));
+      const notify = vi.fn();
+      provideNotificationService({ notify });
+      setup();
+      await screen.findByText("'hi'");
+      await compare("count");
+      expect(diffs()).toEqual([]);
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "The clipboard could not be read" }));
+    });
+
+    it("falls back to the shown value when evaluating it fails", async () => {
+      executeAction.mockClear();
+      readClipboardPlainText.mockResolvedValueOnce("3");
+      debugEvaluateIn.mockImplementationOnce(async () => {
+        throw new Error("evaluation failed");
+      });
+      setup();
+      await screen.findByText("'hi'");
+      await compare("count");
+      expect(debugEvaluateIn).toHaveBeenCalledWith(1, expect.anything(), "count", "clipboard");
+      expect(diffs()).toEqual([
+        [
+          "diff.compareTexts",
+          expect.objectContaining({
+            left: { text: "3", label: "From Clipboard" },
+            right: { text: "3", label: "count" },
+          }),
+        ],
+      ]);
+    });
+  });
+
   it("reloads after Set Value", async () => {
     setup();
     await screen.findByText("Collecting data…");
     adapterData.library = "Library@2";
     await act(() => setVariableValue({ container: 1, name: "count", evaluateName: "count" }, "4", session));
-    expect(await screen.findByText("Library@2")).toBeTruthy();
+    expect(await screen.findByText("{Library@2}")).toBeTruthy();
   });
 
   it("does nothing for an invalidation while the program runs", async () => {
@@ -374,5 +557,38 @@ describe("variables the adapter computes after the stop", () => {
     await tick();
     expect(useDebug.getState().variablesEpoch).toBe(1);
     expect(adapterData.memoryClasses).not.toHaveBeenCalled();
+  });
+
+  it("evaluates the watches of a running program only while the tool window is shown", async () => {
+    const caps = { liveEvaluate: true } as DebugSession["caps"];
+    const running: DebugSession = { ...session, id: 5, status: "running", frames: [], selectedFrame: null, caps };
+    useDebug.setState({ sessions: { 5: running }, active: 5, watches: ["count"] });
+    const settings = useProject.getState().settings;
+    useProject.setState({
+      settings: { debugger: { liveWatches: true } } as ReturnType<typeof useProject.getState>["settings"],
+    });
+    const watched = () => debugEvaluateIn.mock.calls.filter((c) => c[0] === 5 && c[3] === "watch");
+    const shown = (value: boolean) => {
+      const view = render(
+        <ToolWindowShownProvider value={value}>
+          <DebugToolWindow />
+        </ToolWindowShownProvider>,
+      );
+      fireEvent.click(screen.getByRole("tab", { name: "Threads & Variables" }));
+      return view;
+    };
+    try {
+      debugEvaluateIn.mockClear();
+      // A hidden tool window stays mounted.
+      const hidden = shown(false);
+      await tick();
+      expect(watched()).toEqual([]);
+      hidden.unmount();
+      shown(true);
+      await waitFor(() => expect(watched()).toEqual([[5, null, "count", "watch"]]));
+    } finally {
+      useDebug.setState({ watches: [] });
+      useProject.setState({ settings });
+    }
   });
 });

@@ -22,6 +22,18 @@ describe("response bodies", () => {
     expect(prettyBody("json", "{oops")).toBe("{oops");
   });
 
+  it("keeps numeric values exact while formatting (defaults over raw)", () => {
+    expect(prettyBody("json", '{"id":9007199254740993,"amount":1.0000000000000000002}')).toBe(
+      '{\n  "id": 9007199254740993,\n  "amount": 1.0000000000000000002\n}',
+    );
+    expect(prettyBody("json", "[1.0, -0, 1e-400, 1E5, 123456789012345678901234567890]")).toBe(
+      "[\n  1.0,\n  -0,\n  1e-400,\n  1E5,\n  123456789012345678901234567890\n]",
+    );
+    expect(prettyBody("json", '{"nested":{"deep":{"id":9007199254740993}}}')).toBe(
+      '{\n  "nested": {\n    "deep": {\n      "id": 9007199254740993\n    }\n  }\n}',
+    );
+  });
+
   it("re-indents XML, keeping text-only elements on one line", () => {
     expect(prettyMarkup('<?xml version="1.0"?><a><b>1</b><c/><d><e>x</e></d><f></f></a>')).toBe(
       [
@@ -55,6 +67,17 @@ describe("response bodies", () => {
         "</html>",
       ].join("\n"),
     );
+  });
+
+  it("keeps a `>` inside an attribute value within its tag", () => {
+    expect(prettyMarkup("<rules><rule when=\"a > b\"/><rule when='c > d'>x</rule></rules>")).toBe(
+      ["<rules>", '  <rule when="a > b"/>', "  <rule when='c > d'>x</rule>", "</rules>"].join("\n"),
+    );
+    expect(prettyMarkup('<div><button onclick="items.filter(i => i.done)">Go</button><p>after</p></div>', true)).toBe(
+      ["<div>", '  <button onclick="items.filter(i => i.done)">Go</button>', "  <p>after</p>", "</div>"].join("\n"),
+    );
+    // An unclosed quote still ends the tag at the first `>`.
+    expect(prettyMarkup('<a><b title="x>1</b></a>')).toBe(["<a>", '  <b title="x>1</b>', "</a>"].join("\n"));
   });
 
   it("formats sizes and durations", () => {
@@ -158,6 +181,16 @@ describe("http highlighting", () => {
     expect(t).toContainEqual(["propertyName", "Accept"]);
     expect(t).toContainEqual(["keyword", "GET"]);
     expect(t).toContainEqual(["link", "/next"]);
+  });
+
+  it("continues the URL on indented lines after a part ending in ? or &", () => {
+    const t = tokens(
+      "GET https://example.com/api/get/html?\n    firstname=John&\n    town=Freetown HTTP/1.1\nAccept: */*\n\n{}",
+    );
+    const url = t.filter(([name]) => name === "link").map(([, text]) => text.trim());
+    expect(url.join("")).toBe("https://example.com/api/get/html?firstname=John&town=Freetown");
+    expect(t).toContainEqual(["meta", " HTTP/1.1"]);
+    expect(t).toContainEqual(["propertyName", "Accept"]);
   });
 
   it("highlights variables inside JSON strings and unquoted values", () => {

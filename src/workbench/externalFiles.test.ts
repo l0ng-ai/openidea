@@ -1,10 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { openFileExternally, registerExternalFileOpenHandler, type ExternalFileOpenHandler } from "./contributions";
+import {
+  openFileExternally,
+  opensExternally,
+  registerExternalFileOpenHandler,
+  registerExternalOpenSuppression,
+  type ExternalFileOpenHandler,
+} from "./contributions";
 
 const disposers: Array<() => void> = [];
 
-function register(handler: ExternalFileOpenHandler) {
-  const dispose = registerExternalFileOpenHandler(handler);
+function register(handler: Omit<ExternalFileOpenHandler, "matches"> & Partial<ExternalFileOpenHandler>) {
+  const dispose = registerExternalFileOpenHandler({ matches: () => true, ...handler });
   disposers.push(dispose);
   return dispose;
 }
@@ -57,10 +63,32 @@ describe("external file openers", () => {
     expect(await openFileExternally("/p/a.ts")).toBe(false);
   });
 
+  it("skips handlers that do not match and reports whether one would", async () => {
+    const open = vi.fn(() => true);
+    register({ id: "pdf", matches: (p) => p.endsWith(".pdf"), open });
+    expect(opensExternally("/p/a.pdf")).toBe(true);
+    expect(opensExternally("/p/a.ts")).toBe(false);
+    expect(await openFileExternally("/p/a.ts")).toBe(false);
+    expect(open).not.toHaveBeenCalled();
+  });
+
   it("disposal removes a handler", async () => {
     const dispose = register({ id: "only", open: () => true });
     expect(await openFileExternally("/p/a.xlsx")).toBe(true);
     dispose();
     expect(await openFileExternally("/p/a.xlsx")).toBe(false);
+  });
+
+  it("skips associated apps when a default custom editor claims the path", async () => {
+    const open = vi.fn(() => true);
+    register({ id: "pdf", matches: (p) => p.endsWith(".pdf"), open });
+    const dispose = registerExternalOpenSuppression("plugin.pdf-reader", (p) => p.endsWith(".pdf"));
+    disposers.push(dispose);
+    expect(opensExternally("/p/a.pdf")).toBe(false);
+    expect(await openFileExternally("/p/a.pdf")).toBe(false);
+    expect(open).not.toHaveBeenCalled();
+    dispose();
+    expect(opensExternally("/p/a.pdf")).toBe(true);
+    expect(await openFileExternally("/p/a.pdf")).toBe(true);
   });
 });

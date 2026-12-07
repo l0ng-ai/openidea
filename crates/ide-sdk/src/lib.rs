@@ -9,22 +9,34 @@ mod angular;
 pub mod apply;
 pub mod arduino;
 mod astro;
+pub mod container_python;
+mod css_modules;
 mod discover;
+pub mod dotnet;
 mod exec;
+pub mod flutter;
 pub mod go;
 pub mod godot;
 pub mod java;
 pub mod jdtls;
+pub mod jdtls_workspaces;
+pub mod json_schemas;
 pub mod libraries;
 pub mod locate;
 pub mod lombok;
 pub mod maven_profiles;
+mod mdx;
+pub mod msvc;
 mod npm;
+mod path_aliases;
 pub mod php;
 pub mod pinned;
 pub mod python;
 pub mod ruby;
+mod styled;
+mod tsconfig_plugins;
 mod vue;
+mod zig;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -50,6 +62,14 @@ pub enum SdkKind {
     /// Maven homes.
     Maven,
     Ruby,
+    /// Zig toolchain directories.
+    Zig,
+    /// .NET SDKs of the `dotnet` on the search path; `version` is what `global.json` pins.
+    Dotnet,
+    /// Flutter SDK roots.
+    Flutter,
+    /// `Xcode.app` bundles.
+    Xcode,
 }
 
 /// One installed interpreter / toolchain.

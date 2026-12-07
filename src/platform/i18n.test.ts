@@ -13,6 +13,7 @@ import {
   SUPPORTED_LOCALES,
   t,
   tx,
+  txPart,
   txTemplate,
   useI18n,
 } from "./i18n";
@@ -81,6 +82,12 @@ describe("t / locales", () => {
   it("resolves locale tags", () => {
     expect(resolveLocale("zh-CN")).toBe("zh");
     expect(resolveLocale("zh_Hans")).toBe("zh");
+    expect(resolveLocale("zh-Hans-HK")).toBe("zh");
+    expect(resolveLocale("zh-TW")).toBe("zh-TW");
+    expect(resolveLocale("zh_tw")).toBe("zh-TW");
+    expect(resolveLocale("zh-HK")).toBe("zh-TW");
+    expect(resolveLocale("zh-Hant")).toBe("zh-TW");
+    expect(resolveLocale("zh-Hant-TW")).toBe("zh-TW");
     expect(resolveLocale("ko-KR")).toBe("ko");
     expect(resolveLocale("pt-BR")).toBe("pt");
     expect(resolveLocale("pt_PT")).toBe("pt");
@@ -88,9 +95,12 @@ describe("t / locales", () => {
     expect(resolveLocale("fr")).toBe("fr");
     expect(resolveLocale("fr-CA")).toBe("fr");
     expect(resolveLocale("pl_PL")).toBe("pl");
+    expect(resolveLocale("tr-TR")).toBe("tr");
     expect(resolveLocale("pl-PL")).toBe("pl");
     expect(resolveLocale("es-MX")).toBe("es");
     expect(resolveLocale("es_MX")).toBe("es");
+    expect(resolveLocale("ru-RU")).toBe("ru");
+    expect(resolveLocale("ru_RU")).toBe("ru");
     expect(resolveLocale("xx")).toBe("en");
     expect(resolveLocale(undefined)).toBe(resolveLocale(navigator.language));
   });
@@ -111,9 +121,15 @@ describe("t / locales", () => {
     );
     await setLocale("zh-CN");
     expect(t("app.keymap.count", { count: 1 })).toBe("1 个快捷键");
+    await setLocale("zh-Hant-TW");
+    expect(t("app.keymap.count", { count: 1 })).toBe("1 個快速鍵");
     await setLocale("pt-BR");
     expect(t("app.keymap.count", { count: 1 })).toBe("1 atalho");
     expect(t("app.keymap.count", { count: 5 })).toBe("5 atalhos");
+    await setLocale("ru-RU");
+    expect(t("app.keymap.count", { count: 1 })).toBe("1 сочетание");
+    expect(t("app.keymap.count", { count: 2 })).toBe("2 сочетания");
+    expect(t("app.keymap.count", { count: 5 })).toBe("5 сочетаний");
   });
 
   it("switches to Korean", async () => {
@@ -174,6 +190,26 @@ describe("t / locales", () => {
     ).toBe("语言服务器无法重命名此符号（Ruby 语言）；仅重命名插件索引的名称会导致重命名不完整");
   });
 
+  it("matches a count placeholder only with a number", async () => {
+    await setLocale("zh");
+    expect(txTemplate("12 found")).toBe("找到 12 项");
+    expect(txTemplate("Nothing like this found")).toBe("Nothing like this found");
+    expect(txTemplate("No implementations found")).toBe("未找到实现");
+  });
+
+  it("keeps known text a locale lacks in English rather than matching it with a template", async () => {
+    await setLocale("zh-TW");
+    const rearrange = "Nothing to rearrange: members are in order, or moving them could change the class";
+    expect(txTemplate(rearrange)).toBe(rearrange);
+    expect(txTemplate("Nothing to put in a gist")).toBe("Nothing to put in a gist");
+    // Also when a `tx` tag has built the same text.
+    expect(tx`${txPart("Amend commit")} failed`).toBe("Amend commit失敗");
+    expect(txTemplate("Amend commit failed")).toBe("Amend commit failed");
+    expect(tx("Amend commit failed")).toBe("Amend commit failed");
+    // Text built at runtime still matches templates.
+    expect(txTemplate("ruff is not installed")).toBe(tx`${"ruff"} is not installed`);
+  });
+
   it("translates text built by the tx tag, again after the locale changes", async () => {
     await setLocale("en");
     const name = "orders";
@@ -186,12 +222,17 @@ describe("t / locales", () => {
     expect(txTemplate(built)).toBe("运行 'orders'");
     const zh = tx`Run '${name}'`;
     expect(zh).toBe("运行 'orders'");
-    // Substituted text is translated when the catalog has it.
-    expect(tx`Run '${"Retry"}'`).toBe(`运行 '${tx("Retry")}'`);
+    // Values are inserted as written, even when the catalog has an entry for them…
+    expect(tx`Rename directory '${"tasks"}' and its usages to:`).toBe("将目录“tasks”及其用法重命名为：");
+    expect(tx`Run '${"Retry"}'`).toBe("运行 'Retry'");
+    // …unless they are marked as UI text, which is translated again after a locale change.
+    const marked = tx`Run '${txPart("Retry")}'`;
+    expect(marked).toBe(`运行 '${tx("Retry")}'`);
     // Values are inserted as they are, braces included.
     expect(tx`Drop ${"stash@{0}"}? This cannot be undone.`).toBe("是否丢弃 stash@{0}？此操作无法撤消。");
     await setLocale("en");
     expect(tx(zh)).toBe("Run 'orders'");
+    expect(tx(marked)).toBe("Run 'Retry'");
   });
 
   it("loads the Portuguese catalogs", async () => {
@@ -220,6 +261,13 @@ describe("t / locales", () => {
     expect(t("app.keymap.count", { count: 5 })).toBe("5 skrótów");
   });
 
+  it("loads the Turkish catalogs", async () => {
+    await setLocale("tr-TR");
+    expect(useI18n.getState().locale).toBe("tr");
+    expect(t("common.cancel")).toBe("İptal");
+    expect(t("app.keymap.count", { count: 1 })).toBe("1 kısayol");
+  });
+
   it("loads the Spanish catalogs", async () => {
     await setLocale("es-MX");
     expect(useI18n.getState().locale).toBe("es");
@@ -231,6 +279,7 @@ describe("t / locales", () => {
   it("lists keys by prefix", () => {
     const keys = keysWithPrefix("menu.");
     expect(keys).toContain("menu.file.save");
+    expect(keys).toContain("menu.file.saveAs");
     expect(keys.every((k) => k.startsWith("menu."))).toBe(true);
   });
 });
@@ -255,8 +304,48 @@ describe("catalogs", () => {
   const OWN_SCRIPT = new Set(["zh", "ko"]);
   /** Product names intentionally kept as written in every locale. */
   const SAME_AS_ENGLISH = new Set([
+    "SCREAMING_SNAKE_CASE",
+    "camelCase",
+    // PostgreSQL storage parameters, the placeholder of Modify Table's Storage options field.
+    "fillfactor=70, autovacuum_enabled=false",
+    // The placeholder of an Xcode run configuration's project or workspace field.
+    "App.xcodeproj",
+    // The Swift settings field naming the Xcode a project uses.
+    "Xcode",
+    // Apple platforms, the sections of the Xcode project wizard.
+    "iOS",
+    "macOS",
+    // GitHub's product name, the title of its tool window.
+    "GitHub Actions",
+    "Visual Studio",
+    // The version control system's name, and a property name as a field's placeholder.
+    "Subversion",
+    "svn:ignore",
+    "Flutter DevTools",
+    // The package index's name, as a project link in the Python Packages tool window.
+    "PyPI",
+    // Pub / Flutter command names on the pubspec.yaml banner.
+    "Pub get",
+    "Pub upgrade",
+    // The Settings window title joins the translated title and the project name, no words of its own.
+    "{title} – {project}",
+    "Pub outdated",
+    "Flutter doctor",
+    "4096 MB",
+    "6144 MB",
+    "8192 MB",
+    "12288 MB",
+    "16384 MB",
     "Docker",
+    // The OpenPGP signing format, in Configure GPG Signature.
+    "OpenPGP",
+    "URL",
+    // The character set's name, as the Memory View's text column header.
+    "ASCII",
+    "ID:",
+    "Code Vision",
     "JUnit",
+    "HotSwap",
     "⌘Enter",
     "Fork",
     "Shell",
@@ -264,21 +353,55 @@ describe("catalogs", () => {
     "my-agent",
     "Java",
     "Python",
+    "Python {short}",
+    "FastAPI",
+    // The FastAPI configuration's Application placeholder.
+    "main:app",
+    "Flutter {framework}",
+    "Dart {dart}",
     "C/C++",
     "C#",
     "Go",
     "Rust",
     "Kotlin",
+    "Swift",
+    "Claude Code",
+    "GitHub Copilot",
+    "Codex",
+    "SKILL.md",
+    "context: fork",
+    "paths ({count})",
+    "paths",
+    "Cursor",
     "PHP",
     "SQL",
+    "COPY",
+    "INSERT",
+    "pg_restore",
+    "psql",
     "JavaScript",
     "TypeScript",
+    "Vue Router",
+    // Python profilers (Settings › Python › Profiler).
+    "cProfile",
+    "py-spy",
+    "yappi",
+    // Python unittest: the runner's name and a dotted module placeholder.
+    "unittest",
+    "tests.test_models",
+    "calc.py",
+    "Pinia",
+    "Vitest",
+    "ESLint",
     "HTML",
     "CSS",
     "JSON",
     "YAML",
     "XML",
     "Maven",
+    "Flutter",
+    "Thymeleaf",
+    "sbt",
     "Gradle",
     "npm",
     "pnpm",
@@ -288,7 +411,25 @@ describe("catalogs", () => {
     "f-string",
     "Tailwind CSS",
     "Bun",
+    "Deno",
+    "Node.js",
     "bun-dap (Bun)",
+    // DuckDB and DuckLake product names, the JDBC URL field and its path placeholder.
+    "DuckDB",
+    "DuckLake",
+    "JDBC URL",
+    "path/to/database.duckdb",
+    // Unreal Engine projects: the product name and the .uproject path placeholder.
+    "Unreal Engine",
+    "…/Game.uproject",
+    // Celery run configuration: the product and its worker, and the module / task placeholders.
+    "Celery",
+    "Worker",
+    "proj",
+    "proj.tasks",
+    "add",
+    // Protocol acronym used as the Settings › Agents › MCP page title.
+    "MCP",
   ]);
   const translated = SUPPORTED_LOCALES.filter((locale) => locale !== "en").sort();
 
@@ -296,6 +437,12 @@ describe("catalogs", () => {
     expect(translated.length).toBeGreaterThan(0);
     expect(Object.keys(translations).sort()).toEqual(translated);
     expect(Object.keys(texts).sort()).toEqual([...SUPPORTED_LOCALES].sort());
+  });
+
+  it("are the locales the backend picks from the OS language on first launch", () => {
+    const rust = readFileSync(join(LOCALES_DIR, "../../../crates/ide-workspace/src/settings.rs"), "utf8");
+    const list = /pub const UI_LOCALES: &\[&str\] = &\[([^\]]*)\]/.exec(rust)?.[1] ?? "";
+    expect([...list.matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort()).toEqual([...SUPPORTED_LOCALES].sort());
   });
 
   it("list every key once", () => {

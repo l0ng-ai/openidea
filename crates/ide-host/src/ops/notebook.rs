@@ -2,12 +2,14 @@
 use crate::Host;
 pub use crate::notebook::NotebookOutputEvent;
 use crate::ops::Channel;
-use crate::rpc::Dispatcher;
+use ide_command::command;
 use ide_core::{IdeError, IdeResult, RequestId};
+use ide_notebook::kernel::{KernelSpec, KernelTarget, RemoteKernel, kernel_specs, normalize_server_url};
 use ide_notebook::{NotebookEdit, NotebookSnapshot};
 use std::path::PathBuf;
 
-pub async fn open(host: &Host, window: &str, path: String) -> IdeResult<NotebookSnapshot> {
+#[command(trust = always)]
+pub async fn notebook_open(host: &Host, window: &str, path: String) -> IdeResult<NotebookSnapshot> {
     let project = host.project(window)?;
     let path = PathBuf::from(path);
     let path = if path.is_absolute() { path } else { project.root.join(path) };
@@ -15,18 +17,21 @@ pub async fn open(host: &Host, window: &str, path: String) -> IdeResult<Notebook
     host.blocking(move || notebooks.open(&path)).await
 }
 
-pub fn get(host: &Host, window: &str, id: String) -> IdeResult<NotebookSnapshot> {
+#[command(trust = always)]
+pub fn notebook_get(host: &Host, window: &str, id: String) -> IdeResult<NotebookSnapshot> {
     host.project(window)?.notebooks.get(&id)
 }
 
-/// The language-server documents of the notebook's code cells (empty when no server syncs notebooks).
-pub fn cell_docs(host: &Host, window: &str, id: String) -> IdeResult<Vec<ide_lsp::NotebookCellDoc>> {
+#[command(trust = trusted)]
+pub fn notebook_cell_docs(host: &Host, window: &str, id: String) -> IdeResult<Vec<ide_lsp::NotebookCellDoc>> {
+    // The language-server documents of the notebook's code cells (empty when no server syncs notebooks).
     let project = host.project(window)?;
     let path = project.notebooks.path_of(&id)?;
     Ok(project.lsp.notebook_cells(&path))
 }
 
-pub async fn edit(
+#[command(trust = always)]
+pub async fn notebook_edit(
     host: &Host,
     window: &str,
     id: String,
@@ -37,22 +42,26 @@ pub async fn edit(
     host.blocking(move || notebooks.edit(&id, version, edit)).await
 }
 
-pub async fn save(host: &Host, window: &str, id: String) -> IdeResult<NotebookSnapshot> {
+#[command(trust = always)]
+pub async fn notebook_save(host: &Host, window: &str, id: String) -> IdeResult<NotebookSnapshot> {
     let notebooks = host.project(window)?.notebooks.clone();
     host.blocking(move || notebooks.save(&id)).await
 }
 
-pub async fn undo(host: &Host, window: &str, id: String) -> IdeResult<NotebookSnapshot> {
+#[command(trust = always)]
+pub async fn notebook_undo(host: &Host, window: &str, id: String) -> IdeResult<NotebookSnapshot> {
     let notebooks = host.project(window)?.notebooks.clone();
     host.blocking(move || notebooks.undo(&id, false)).await
 }
 
-pub async fn redo(host: &Host, window: &str, id: String) -> IdeResult<NotebookSnapshot> {
+#[command(trust = always)]
+pub async fn notebook_redo(host: &Host, window: &str, id: String) -> IdeResult<NotebookSnapshot> {
     let notebooks = host.project(window)?.notebooks.clone();
     host.blocking(move || notebooks.undo(&id, true)).await
 }
 
-pub async fn reload(host: &Host, window: &str, id: String) -> IdeResult<NotebookSnapshot> {
+#[command(trust = always)]
+pub async fn notebook_reload(host: &Host, window: &str, id: String) -> IdeResult<NotebookSnapshot> {
     let notebooks = host.project(window)?.notebooks.clone();
     // An abandoned IPC future must not leave a lifecycle transition half applied.
     tokio::spawn(async move { notebooks.reload(&id, false).await })
@@ -60,7 +69,16 @@ pub async fn reload(host: &Host, window: &str, id: String) -> IdeResult<Notebook
         .map_err(|error| IdeError::internal(error.to_string()))?
 }
 
-pub async fn restart(host: &Host, window: &str, id: String) -> IdeResult<NotebookSnapshot> {
+/// Takes the notebook file another program changed, unless it has unsaved changes or is
+/// running here; `None` when nothing was taken.
+#[command(trust = always)]
+pub async fn notebook_reload_external(host: &Host, window: &str, id: String) -> IdeResult<Option<NotebookSnapshot>> {
+    let notebooks = host.project(window)?.notebooks.clone();
+    host.blocking(move || notebooks.reload_external(&id)).await
+}
+
+#[command(trust = trusted)]
+pub async fn notebook_restart(host: &Host, window: &str, id: String) -> IdeResult<NotebookSnapshot> {
     host.require_trust(window)?;
     let notebooks = host.project(window)?.notebooks.clone();
     tokio::spawn(async move { notebooks.reload(&id, true).await })
@@ -68,22 +86,37 @@ pub async fn restart(host: &Host, window: &str, id: String) -> IdeResult<Noteboo
         .map_err(|error| IdeError::internal(error.to_string()))?
 }
 
-pub async fn close(host: &Host, window: &str, id: String) -> IdeResult<()> {
+#[command(trust = always)]
+pub async fn notebook_close(host: &Host, window: &str, id: String) -> IdeResult<()> {
     let notebooks = host.project(window)?.notebooks.clone();
     tokio::spawn(async move { notebooks.close(&id).await })
         .await
         .map_err(|error| IdeError::internal(error.to_string()))?
 }
 
-pub async fn interrupt(host: &Host, window: &str, id: String) -> IdeResult<()> {
+#[command(trust = always)]
+pub async fn notebook_interrupt(host: &Host, window: &str, id: String) -> IdeResult<()> {
     let notebooks = host.project(window)?.notebooks.clone();
     tokio::spawn(async move { notebooks.interrupt(&id).await })
         .await
         .map_err(|error| IdeError::internal(error.to_string()))?
 }
 
+#[command(trust = trusted)]
+pub async fn notebook_variables(
+    host: &Host,
+    window: &str,
+    id: String,
+) -> IdeResult<Option<Vec<crate::notebook::NotebookVariable>>> {
+    let notebooks = host.project(window)?.notebooks.clone();
+    tokio::spawn(async move { notebooks.variables(&id).await })
+        .await
+        .map_err(|error| IdeError::internal(error.to_string()))?
+}
+
 #[allow(clippy::too_many_arguments)]
-pub async fn execute(
+#[command(trust = trusted)]
+pub async fn notebook_execute(
     host: &Host,
     window: &str,
     id: String,
@@ -98,8 +131,23 @@ pub async fn execute(
     let _request = RequestGuard { host, request, cancel: cancel.clone() };
     // Reserve the WHOLE batch and capture source before asynchronous discovery.
     let admission = project.notebooks.admit(&id, cells, cancel.clone())?;
+    let target = kernel_target(host, &project, python, &cancel).await?;
+    project.notebooks.execute(admission, target, on_output).await
+}
+
+/// The kernel the notebook's drop-down chose: an interpreter (the project's when `None`) or
+/// `<server>#<kernel spec>` of a saved Jupyter server.
+async fn kernel_target(
+    host: &Host,
+    project: &crate::Project,
+    python: Option<String>,
+    cancel: &ide_core::CancellationToken,
+) -> IdeResult<KernelTarget> {
     let selected = match python {
         Some(path) if path.trim().is_empty() => return Err(IdeError::invalid("select a Python interpreter")),
+        Some(kernel) if kernel.starts_with("http://") || kernel.starts_with("https://") => {
+            return Ok(KernelTarget::Remote(remote_kernel(host, &kernel)?));
+        }
         Some(path) => PathBuf::from(path),
         None => {
             let root = project.root.clone();
@@ -118,8 +166,92 @@ pub async fn execute(
     };
     // Do not canonicalize this path: resolving a venv symlink to base Python
     // changes sys.prefix and executes in the wrong environment.
-    let python = if selected.is_absolute() { selected } else { project.root.join(selected) };
-    project.notebooks.execute(admission, python, on_output).await
+    Ok(KernelTarget::Local(if selected.is_absolute() { selected } else { project.root.join(selected) }))
+}
+
+/// Debug Cell: a debug session named `name` on the notebook's kernel, starting the kernel
+/// when none runs. The caller then runs the cell; ending the session leaves the kernel and
+/// its state running.
+#[command(trust = trusted)]
+pub async fn notebook_debug_start(
+    host: &Host,
+    window: &str,
+    id: String,
+    python: Option<String>,
+    name: String,
+    just_my_code: bool,
+) -> IdeResult<ide_core::DebugSessionId> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let cancel = project.closed.child_token();
+    let target = kernel_target(host, &project, python, &cancel).await?;
+    let (debugger, cells, notebook_cells) = project.notebooks.debugger(&id, target, cancel).await?;
+    let (reader, writer) = tokio::io::split(ide_notebook::kernel::debug::dap_stream(debugger, cells));
+    let io = ide_dap::adapter::AdapterIo {
+        launch_after_configuration: false,
+        reader: Box::new(reader),
+        writer: Box::new(writer),
+        child: None,
+        port: None,
+        stderr: Default::default(),
+        program_output: None,
+    };
+    let owner = ide_dap::SessionOwner::new(host.owner_window(window), host.window_sink(window));
+    let arguments = serde_json::json!({ "justMyCode": just_my_code });
+    host.debugger.start_over(io, name, ide_dap::NOTEBOOK_ADAPTER.into(), arguments, owner, Some(notebook_cells)).await
+}
+
+/// A kernel choice on a Jupyter server, `<server base URL>#<kernel spec>`, with its saved token.
+fn remote_kernel(host: &Host, choice: &str) -> IdeResult<RemoteKernel> {
+    let (base, spec) = choice
+        .split_once('#')
+        .filter(|(_, spec)| !spec.is_empty())
+        .ok_or_else(|| IdeError::invalid("select a kernel of the Jupyter server"))?;
+    let token = host.jupyter_tokens.get(base).ok_or_else(|| {
+        IdeError::unavailable(format!("connect to the Jupyter server {base} again: its token is not saved"))
+    })?;
+    Ok(RemoteKernel { base: base.to_owned(), token, spec: spec.to_owned() })
+}
+
+/// A Jupyter server notebooks can run on.
+#[derive(serde::Serialize, specta::Type)]
+pub struct JupyterServer {
+    /// Base URL, ending in `/`.
+    pub url: String,
+    pub kernels: Vec<KernelSpec>,
+}
+
+/// Checks `url` and `token` against the server and saves them. A `?token=` in the URL
+/// (as JupyterLab prints it) is used when `token` is empty.
+#[command(trust = trusted)]
+pub async fn jupyter_server_add(host: &Host, window: &str, url: String, token: String) -> IdeResult<JupyterServer> {
+    host.require_trust(window)?;
+    let (url, in_url) = normalize_server_url(&url)?;
+    let token = if token.trim().is_empty() { in_url.unwrap_or_default() } else { token.trim().to_owned() };
+    let kernels = kernel_specs(&url, &token).await?;
+    host.jupyter_tokens.set(&url, &token)?;
+    Ok(JupyterServer { url, kernels })
+}
+
+/// The saved servers and their kernel specs; a server that cannot be reached has none.
+#[command(trust = trusted)]
+pub async fn jupyter_servers(host: &Host, window: &str) -> IdeResult<Vec<JupyterServer>> {
+    host.require_trust(window)?;
+    let servers = host.jupyter_tokens.keys().into_iter().map(|url| async move {
+        let kernels = match host.jupyter_tokens.get(&url) {
+            Some(token) => kernel_specs(&url, &token).await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        JupyterServer { url, kernels }
+    });
+    Ok(futures::future::join_all(servers).await)
+}
+
+#[command(trust = always)]
+pub fn jupyter_server_remove(host: &Host, window: &str, url: String) -> IdeResult<()> {
+    let _ = window;
+    host.jupyter_tokens.delete(&url);
+    Ok(())
 }
 
 struct RequestGuard<'a> {
@@ -136,30 +268,24 @@ impl Drop for RequestGuard<'_> {
     }
 }
 
-pub(crate) fn register(d: &mut Dispatcher) {
-    d.add("notebook_open", |c| async move { open(&c.host, &c.window, c.arg("path")?).await });
-    d.add("notebook_get", |c| async move { get(&c.host, &c.window, c.arg("id")?) });
-    d.add("notebook_cell_docs", |c| async move { cell_docs(&c.host, &c.window, c.arg("id")?) });
-    d.add("notebook_edit", |c| async move {
-        edit(&c.host, &c.window, c.arg("id")?, c.arg("version")?, c.arg("edit")?).await
-    });
-    d.add("notebook_save", |c| async move { save(&c.host, &c.window, c.arg("id")?).await });
-    d.add("notebook_reload", |c| async move { reload(&c.host, &c.window, c.arg("id")?).await });
-    d.add("notebook_undo", |c| async move { undo(&c.host, &c.window, c.arg("id")?).await });
-    d.add("notebook_redo", |c| async move { redo(&c.host, &c.window, c.arg("id")?).await });
-    d.add("notebook_close", |c| async move { close(&c.host, &c.window, c.arg("id")?).await });
-    d.add("notebook_interrupt", |c| async move { interrupt(&c.host, &c.window, c.arg("id")?).await });
-    d.add("notebook_restart", |c| async move { restart(&c.host, &c.window, c.arg("id")?).await });
-    d.add("notebook_execute", |c| async move {
-        execute(
-            &c.host,
-            &c.window,
-            c.arg("id")?,
-            c.arg("cells")?,
-            c.arg("python")?,
-            c.arg("request")?,
-            c.sender("onOutput")?,
-        )
-        .await
-    });
-}
+ide_command::domain!(
+    notebook:
+    jupyter_server_add,
+    jupyter_server_remove,
+    jupyter_servers,
+    notebook_cell_docs,
+    notebook_close,
+    notebook_debug_start,
+    notebook_edit,
+    notebook_execute,
+    notebook_get,
+    notebook_interrupt,
+    notebook_open,
+    notebook_redo,
+    notebook_reload,
+    notebook_reload_external,
+    notebook_restart,
+    notebook_save,
+    notebook_undo,
+    notebook_variables,
+);

@@ -6,7 +6,15 @@
  */
 import type { ITheme, Terminal } from "@xterm/xterm";
 import { fontWeightOf } from "@/platform/editorSettings";
-import { familyFaces, fontsLoaded, monoStack, resolveMonoFont } from "@/platform/fonts";
+import {
+  CJK_FALLBACK_FACES,
+  LATIN_MONO_FALLBACK_FACES,
+  fontsLoaded,
+  monoStack,
+  nerdFontFaces,
+  quoteFontFamily,
+  resolveMonoFont,
+} from "@/platform/fonts";
 import { computedTokenColor, parseColor, type Rgba } from "@/platform/cssColor";
 
 export { parseColor, type Rgba };
@@ -122,6 +130,15 @@ export function buildSearchDecorations(read: TokenReader) {
   };
 }
 
+/** Terminal URL colour (`#rrggbb` for xterm decorations): the theme's `--link`, else the accent. */
+export function buildLinkColor(read: TokenReader): string {
+  return toHex(parseColor(read("--link")) ?? parseColor(read("--accent")) ?? parseColor(FALLBACK["--accent"]!)!);
+}
+
+export function readLinkColor() {
+  return buildLinkColor(documentTokenReader());
+}
+
 export function readSearchDecorations() {
   return buildSearchDecorations(documentTokenReader());
 }
@@ -140,18 +157,6 @@ export function documentTokenReader(): TokenReader {
 export function readTerminalTheme(): ITheme {
   return buildTheme(documentTokenReader());
 }
-
-const NERD_FONT_FALLBACKS = [
-  "Symbols Nerd Font Mono",
-  "JetBrainsMono Nerd Font Mono",
-  "JetBrainsMono Nerd Font",
-  "MesloLGS NF",
-  "MesloLGS Nerd Font",
-  "Hack Nerd Font",
-  "FiraCode Nerd Font",
-  "Hasklug Nerd Font",
-  "CaskaydiaCove Nerd Font",
-];
 
 export interface TerminalFontSettings {
   useEditorFont: boolean;
@@ -182,19 +187,24 @@ export interface TerminalFont {
 }
 
 /**
- * Prompt themes (powerlevel10k, starship) use Nerd Font private-use glyphs; list
- * common installs before the generic family so per-glyph fallback finds them.
+ * Nerd Fonts before the generic family, so per-glyph fallback finds prompt icons, then common
+ * Latin monospace faces (the CJK faces' Latin glyphs are proportional, see
+ * `LATIN_MONO_FALLBACK_FACES`), then the CJK faces: a wide character xterm only finds through the
+ * webview's own fallback measures one way and draws another (see `CJK_FALLBACK_FACES`), which
+ * drifts any row that mixes CJK with a background.
  */
 function withNerdFonts(family: string): string {
-  const fallbacks = NERD_FONT_FALLBACKS.flatMap(familyFaces).join(", ");
-  return `${family.replace(/,\s*monospace\s*$/i, "")}, ${fallbacks}, monospace`;
+  const latin = LATIN_MONO_FALLBACK_FACES.map(quoteFontFamily).join(", ");
+  const cjk = CJK_FALLBACK_FACES.map(quoteFontFamily).join(", ");
+  return `${family.replace(/,\s*monospace\s*$/i, "")}, ${nerdFontFaces().join(", ")}, ${latin}, ${cjk}, monospace`;
 }
 
 /**
  * Font from Settings › Tools › Terminal: the editor font (Editor › Font, with its
  * fallback and Typography Settings weights) or the terminal's own family / size. The line
  * height (a multiple of the cell height) is always the terminal's: the editor's roomier
- * spacing would stretch box drawing and ASCII art. The family resolves like the editor's (`monoFontFamily`), so the
+ * spacing would stretch box drawing and ASCII art. It is at least 1, xterm's minimum: a new
+ * terminal ignores a smaller value and setting one live throws. The family resolves like the editor's (`monoFontFamily`), so the
  * bundled JetBrains Mono is used where it isn't installed; `base` is the resolved
  * `--font-mono` stack, since xterm measures on a canvas and can't use `var()`.
  * The column width (a multiple of the cell width) becomes xterm's letter spacing,
@@ -217,7 +227,7 @@ export function terminalFont(
   return {
     family: withNerdFonts(chosen.family),
     size,
-    lineHeight: t.lineHeight,
+    lineHeight: Math.max(1, t.lineHeight),
     letterSpacing,
     weight,
     boldWeight,

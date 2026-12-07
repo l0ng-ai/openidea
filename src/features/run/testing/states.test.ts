@@ -34,6 +34,18 @@ describe("test states for the run gutter", () => {
     expect(testState({ path: ["OrderTest"] })).toBe("failed");
   });
 
+  it("keeps the parentheses of JVM test names, but not a JUnit 4 parameter set", () => {
+    run([
+      { type: "result", path: ["com.acme.ParserTest", "parse (valid input)"], status: "passed" },
+      { type: "result", path: ["com.acme.ParserTest", "parse (empty input)"], status: "failed" },
+      { type: "result", path: ["com.acme.AddTest", "adds[1 plus 2]"], status: "passed" },
+      { type: "result", path: ["com.acme.AddTest", "adds[2 plus 2]"], status: "failed" },
+    ]);
+    expect(testState({ path: ["ParserTest", "parse (valid input)"], jvm: true })).toBe("passed");
+    expect(testState({ path: ["ParserTest", "parse (empty input)"], jvm: true })).toBe("failed");
+    expect(testState({ path: ["AddTest", "adds"], jvm: true })).toBe("failed");
+  });
+
   it("checks the file for results rooted at it, and any parameter failing fails the test", () => {
     run([
       { type: "result", path: ["tests/test_math.py", "test_add[1]"], status: "passed" },
@@ -56,6 +68,19 @@ describe("test states for the run gutter", () => {
     expect(testState({ path: ["QuestionTests", "test_recent"], file: "/work/app/blog/tests.py" })).toBeNull();
     expect(testState({ path: ["ViewTests", "test_ok"], file: "/work/app/polls/tests/test_views.py" })).toBe("passed");
     expect(testState({ path: ["QTests", "test_a"], file: "/work/app/città/tests.py" })).toBe("passed");
+  });
+
+  it("matches Zig results rooted at the module stem of the file", () => {
+    run([
+      { type: "result", path: ["tally", "adds"], status: "passed" },
+      { type: "result", path: ["tally", "subs"], status: "failed" },
+      { type: "result", path: ["other", "adds"], status: "failed" },
+    ]);
+    expect(testState({ path: ["adds"], file: "src/tally.zig" })).toBe("passed");
+    expect(testState({ path: ["subs"], file: "/work/app/src/tally.zig" })).toBe("failed");
+    // Same-named tests of another module don't bleed over.
+    expect(testState({ path: ["adds"], file: "src/other.zig" })).toBe("failed");
+    expect(testState({ path: ["adds"], file: "src/tally/main.zig" })).toBeNull();
   });
 
   it("newer runs win and listeners hear about changes", () => {

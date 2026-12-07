@@ -1,35 +1,116 @@
-/** New Task page: one prompt box with the agent and its settings; where it works under it. */
+/** New Task page: one prompt box with the agent and its settings; where it works in a quiet line under it. */
 import clsx from "clsx";
-import { useEffect, useState } from "react";
-import type { AgentProbe, Branch } from "@/bindings";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { AgentProbe, AgentTask, Branch, Worktree } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
-import { useTx, useTxTemplate } from "@/platform/i18n";
+import { formatMessage, useTx, useTxTemplate } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
-import { Chip, Select, T, type SelectOption } from "@/ui";
+import { Icon, Select, T, tooltipAttrs, type SelectOption } from "@/ui";
 import { defaultTaskProject } from "./project";
-import { maybeEditorService, type EditorInput } from "@/workbench/contributions";
+import { maybeEditorService, usePaneShown, type EditorInput } from "@/workbench/contributions";
+import { AgentBranchPicker } from "./AgentBranchPicker";
 import { Composer } from "./Composer";
 import { SubmitButton } from "./SubmitButton";
 import { canSend, emptyDraft } from "./composerModel";
 import { ConfigPickers } from "./ConfigPickers";
-import { providerIcon } from "./model";
+import { HermesProfilePicker } from "./HermesProfilePicker";
+import { McpPicker } from "./McpPicker";
+import { MemoryPicker } from "./MemoryPicker";
+import { SkillsPicker } from "./SkillsPicker";
+import { useEffortFocus } from "./effortFocus";
+import { useAgentFontZoomSurface } from "./fontZoom";
+import { HOME_KEY, providerIcon } from "./model";
 import { ADD_AGENT, providerOptions as agentOptions } from "./providerOptions";
 import {
   HOME,
   NO_COMMANDS,
   draftConfig,
   refreshProviders,
+  refreshModels,
+  setDraftMcpOverrides,
+  setDraftMemoryOverrides,
+  setDraftSkillOverrides,
   setDraftOption,
   startTask,
   updateDraft,
   useAgentCommands,
   useAgents,
 } from "./store";
+import { useGitEnabled } from "@/platform/gitEnabled";
 import { useAgentSettings } from "./agentSettings";
+import { openAutomationDialog } from "./automationsModel";
 import styles from "./Home.module.css";
 
-export function HomeEditor({ docked = false }: { docked?: boolean; input?: EditorInput }) {
+const NO_WORKTREES: Worktree[] = [];
+
+/** Normalizes separators, trailing slashes, and Windows drive-letter casing for worktree matching. */
+export function normalizeWorktreePath(path: string): string {
+  const slashes = path.replace(/\\/g, "/").replace(/\/+$/, "");
+  return /^[A-Za-z]:(?:\/|$)/.test(slashes) ? `${slashes.slice(0, 1).toLowerCase()}${slashes.slice(1)}` : slashes;
+}
+
+function matchLiveWorktree(cwd: string, liveByPath: ReadonlyMap<string, Worktree>): Worktree | undefined {
+  const normCwd = normalizeWorktreePath(cwd);
+  const exact = liveByPath.get(normCwd);
+  if (exact) return exact;
+  for (const [wtRoot, wt] of liveByPath) {
+    if (normCwd.startsWith(`${wtRoot}/`)) return wt;
+  }
+  return undefined;
+}
+
+export interface ReusableWorktree {
+  cwd: string;
+  branch: string | null;
+  title: string;
+  updatedMs: number;
+}
+
+/**
+ * Picks up to 8 live reusable worktrees for `root`.
+ * When `worktreesLoaded` is true, strictly filters against `worktrees` (matching both exact
+ * worktree roots and subdirectory project checkouts across Windows/POSIX path formats) so
+ * deleted/pruned worktrees are never offered even when zero live secondary worktrees exist.
+ */
+export function selectReusableWorktrees(
+  tasks: Iterable<AgentTask>,
+  worktrees: readonly Worktree[],
+  worktreesLoaded: boolean,
+  root: string,
+  fallbackProjectRoot: string,
+): ReusableWorktree[] {
+  const liveByPath = new Map(
+    worktrees.filter((w) => !w.main && !w.prunable).map((w) => [normalizeWorktreePath(w.path), w]),
+  );
+  const normRoot = root ? normalizeWorktreePath(root) : "";
+  const seen = new Set<string>();
+  const out: ReusableWorktree[] = [];
+  const candidates = [...tasks]
+    .filter((t) => {
+      if (t.isolation !== "worktree") return false;
+      const taskRoot = t.projectRoot ?? fallbackProjectRoot;
+      if (normRoot && taskRoot && normalizeWorktreePath(taskRoot) !== normRoot) return false;
+      return worktreesLoaded ? matchLiveWorktree(t.cwd, liveByPath) !== undefined : t.status !== "archived";
+    })
+    .sort((a, b) => (b.updatedMs ?? b.createdMs ?? 0) - (a.updatedMs ?? a.createdMs ?? 0));
+  for (const t of candidates) {
+    const live = matchLiveWorktree(t.cwd, liveByPath);
+    const key = live ? normalizeWorktreePath(live.path) : normalizeWorktreePath(t.cwd);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      cwd: t.cwd,
+      branch: live?.branch ?? t.branch ?? null,
+      title: t.title,
+      updatedMs: t.updatedMs ?? t.createdMs ?? 0,
+    });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+export function HomeEditor({ docked = false, input }: { docked?: boolean; input?: EditorInput }) {
   const tx = useTx();
   const txTemplate = useTxTemplate();
   const draft = useAgents((s) => s.draft);
@@ -42,18 +123,34 @@ export function HomeEditor({ docked = false }: { docked?: boolean; input?: Edito
   );
   const members = project?.workspace?.projects ?? [];
   const root = members.includes(selected ?? "") ? selected! : (members[0] ?? project?.root ?? "");
+  // Send to Agent resolves references against the project picked here.
+  useEffect(() => {
+    if (members.length && draft.projectRoot !== root) updateDraft({ projectRoot: root });
+  }, [members.length, root, draft.projectRoot]);
   // A window without a project yet has no fact to show: the where row stays empty until it does.
   const projectLabel = members.length ? basename(root) : project?.name;
   const [repoState, setRepoState] = useState<{
     root: string;
     branches: Branch[];
+    worktrees: Worktree[];
+    worktreesLoaded: boolean;
     current: string | null;
     isGit: boolean;
   } | null>(null);
-  const branches = repoState?.root === root ? repoState.branches : [];
-  const current = repoState?.root === root ? repoState.current : null;
+  const [repoRefreshTick, setRepoRefreshTick] = useState(0);
+  const repoLoaded = repoState?.root === root;
+  const branches = repoLoaded ? repoState.branches : [];
+  const worktrees = repoLoaded ? repoState.worktrees : NO_WORKTREES;
+  const worktreesLoaded = repoLoaded && repoState.worktreesLoaded;
+  const current = repoLoaded ? repoState.current : null;
+  const tasks = useAgents((s) => s.tasks);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [mcpOpenRequest, setMcpOpenRequest] = useState(0);
+  const [skillsOpenRequest, setSkillsOpenRequest] = useState(0);
+  const [memoryOpenRequest, setMemoryOpenRequest] = useState(0);
+  // Kept mounted while another tab shows: what changed meanwhile is read again when it shows.
+  const shown = usePaneShown();
 
   // Agents installed in Settings (its own window) show up when this one is back in front.
   useEffect(() => {
@@ -64,132 +161,166 @@ export function HomeEditor({ docked = false }: { docked?: boolean; input?: Edito
   }, []);
 
   useEffect(() => {
+    if (!shown) return;
     let live = true;
     const repo = project?.workspace ? root : null;
-    void Promise.all([call(commands.vcsBranchInfo(repo)), call(commands.vcsBranches(repo))])
-      .then(([info, list]) => {
+    const loadWorktrees =
+      typeof commands.vcsWorktrees === "function"
+        ? call(commands.vcsWorktrees(repo)).then(
+            (list) => ({ list, loaded: true }),
+            () => ({ list: [] as Worktree[], loaded: false }),
+          )
+        : Promise.resolve({ list: [] as Worktree[], loaded: false });
+    void Promise.all([call(commands.vcsBranchInfo(repo)), call(commands.vcsBranches(repo)), loadWorktrees])
+      .then(([info, list, wt]) => {
         if (!live) return;
-        setRepoState({ root, branches: list.filter((b) => !b.remote), current: info.head, isGit: true });
+        setRepoState({
+          root,
+          branches: list,
+          worktrees: wt.list,
+          worktreesLoaded: wt.loaded,
+          current: info.head,
+          isGit: true,
+        });
       })
       .catch(() => {
-        if (live) setRepoState({ root, branches: [], current: null, isGit: false });
+        if (live)
+          setRepoState({
+            root,
+            branches: [],
+            worktrees: [],
+            worktreesLoaded: false,
+            current: null,
+            isGit: false,
+          });
       });
     return () => {
       live = false;
     };
-  }, [root, project?.workspace]);
+  }, [root, project?.workspace, shown, repoRefreshTick]);
 
   const provider = providers.find((p) => p.id === draft.provider) ?? providers[0];
-  const probe = useProbe(provider?.installed ? provider.id : null, provider?.command);
+  const probe = useProbe(provider?.installed ? provider.id : null, provider?.command, shown);
+  const catalog = useAgents((s) => s.modelCatalogs.get(provider?.id ?? ""));
+  const requestingModels = useAgents((s) => s.modelRequests.has(provider?.id ?? ""));
+  const requestTarget = useAgents((s) => s.modelRequestTargets.get(provider?.id ?? ""));
+  const { defaults, fitWindowWidth, newTaskApprovals } = useAgentSettings();
+  const providerDefaults = (provider && defaults[provider.id]) || {};
+  const config = draftConfig(provider, draft, providerDefaults, newTaskApprovals);
+  const model = config.find((o) => o.category === "model");
+  const selectedModel = model?.current ?? null;
+  const selectedModelRef = useRef(selectedModel);
+  useEffect(() => {
+    selectedModelRef.current = selectedModel;
+  }, [selectedModel]);
+  const attemptedModels = useRef(new Set<string>());
+  const launch = provider && JSON.stringify([provider.program, provider.args, provider.env, provider.command]);
+  useEffect(() => {
+    if (!provider?.installed) return;
+    const refresh = () => void refreshModels(provider.id, false, selectedModelRef.current);
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [provider?.id, provider?.installed, launch, project?.root]);
+  const unknownModelSettings =
+    !!selectedModel &&
+    !!model?.values.some((v) => v.value === selectedModel) &&
+    !Object.hasOwn((catalog ?? provider)?.thoughtLevels ?? {}, selectedModel);
+  useEffect(() => {
+    if (!provider?.installed || !selectedModel || !unknownModelSettings) return;
+    const key = JSON.stringify([provider.id, launch, project?.root, selectedModel]);
+    if (requestTarget === selectedModel) attemptedModels.current.add(key);
+    if (requestingModels || catalog?.refreshing || attemptedModels.current.has(key)) return;
+    attemptedModels.current.add(key);
+    void refreshModels(provider.id, false, selectedModel);
+  }, [
+    provider?.id,
+    provider?.installed,
+    launch,
+    project?.root,
+    selectedModel,
+    unknownModelSettings,
+    requestingModels,
+    catalog,
+    requestTarget,
+  ]);
+  const currentModelRequest = requestTarget === undefined || requestTarget === selectedModel;
+  const homeRoot = useRef<HTMLDivElement>(null);
+  const { zoomStyle } = useAgentFontZoomSurface(homeRoot, input?.key ?? HOME_KEY, docked);
+  const unavailableModel = config.some(
+    (o) =>
+      o.category === "model" &&
+      draft.config[o.id] !== undefined &&
+      !o.values.some((v) => v.value === draft.config[o.id]),
+  );
+  const effortAnnouncement = useEffortFocus(homeRoot, shown && !starting && !unavailableModel, config, setDraftOption);
   const agentCommands = useAgentCommands(provider?.id, null, provider?.commands ?? NO_COMMANDS);
   const providerOptions: SelectOption[] = agentOptions(providers, tx, providerIcon);
   // Without git under the project there are no worktrees: force the local checkout.
-  const isGit = project?.workspace ? repoState?.root === root && repoState.isGit : (project?.isGit ?? false);
+  const gitOn = useGitEnabled();
+  const isGit = gitOn && (project?.workspace ? repoState?.root === root && repoState.isGit : (project?.isGit ?? false));
   const isolation = isGit ? draft.isolation : "local";
   const base = draft.base ?? current;
+  const reusableWorktrees = useMemo(
+    () =>
+      isGit && repoLoaded
+        ? selectReusableWorktrees(tasks.values(), worktrees, worktreesLoaded, root, project?.root ?? "")
+        : [],
+    [isGit, repoLoaded, tasks, worktrees, worktreesLoaded, root, project?.root],
+  );
+  const selectedWorktree =
+    isolation === "worktree" && draft.worktreePath
+      ? (reusableWorktrees.find((w) => normalizeWorktreePath(w.cwd) === normalizeWorktreePath(draft.worktreePath!)) ??
+        null)
+      : null;
+  const isolationValue = selectedWorktree ? `wt:${selectedWorktree.cwd}` : isolation;
   const canStart =
-    canSend(composer) && !!provider?.installed && !starting && (!project?.workspace || repoState?.root === root);
+    canSend(composer) &&
+    !!provider?.installed &&
+    !unavailableModel &&
+    !starting &&
+    (!project?.workspace || repoState?.root === root);
+
+  const openMcp = () => setMcpOpenRequest((n) => n + 1);
+  const openSkills = () => setSkillsOpenRequest((n) => n + 1);
+  const openMemory = () => setMemoryOpenRequest((n) => n + 1);
+  // The agent shows as its icon; its name and version are in the tooltip.
+  const agentTitle = [provider?.name ?? tx("Agent"), probe?.version].filter(Boolean).join(" ");
 
   const start = () => {
     if (!canStart) return;
     setStarting(true);
     setError(null);
-    startTask(isolation, project?.workspace ? root : null)
+    startTask(isolation, project?.workspace ? root : null, selectedWorktree?.cwd ?? null)
       .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
       .finally(() => setStarting(false));
   };
-  const defaults = useAgentSettings().defaults;
-  const config = draftConfig(provider, draft, (provider && defaults[provider.id]) || {});
 
   return (
-    <div className={clsx(styles.home, docked && styles.docked)}>
+    <div
+      ref={homeRoot}
+      className={clsx(styles.home, docked && styles.docked, fitWindowWidth && styles.fitWidth)}
+      style={zoomStyle}
+    >
+      {/* In the tool window the box sits at the bottom, with the question as a hint line just above it. */}
+      {docked && (
+        <div className={styles.dockedIntro}>
+          <h1 className={styles.heading}>
+            <T>What should the agent do?</T>
+          </h1>
+        </div>
+      )}
       <div className={styles.inner}>
         {!docked && (
           <h1 className={styles.heading}>
             <T>What should the agent do?</T>
           </h1>
         )}
-        {/* Above the box, like the running session's state line. */}
-        <div className={styles.where}>
-          {members.length > 1 ? (
-            <Select
-              variant="chip"
-              aria-label={tx("Project")}
-              className={styles.projectPicker}
-              value={root}
-              options={members.map((path) => ({
-                value: path,
-                label: basename(path),
-                detail: path,
-                icon: "folder",
-              }))}
-              onChange={(path) => {
-                setSelected(path);
-                updateDraft({ base: null });
-              }}
-            />
-          ) : projectLabel ? (
-            <Chip icon="folder" title={root} className={styles.projectChip}>
-              {projectLabel}
-            </Chip>
-          ) : null}
-          {isGit && (
-            <Select
-              variant="chip"
-              aria-label="Isolation"
-              className={styles.isolation}
-              value={isolation}
-              options={[
-                { value: "worktree", label: tx("New worktree"), icon: "branch", detail: tx("away from your changes") },
-                {
-                  value: "local",
-                  label: tx("Local checkout"),
-                  icon: "folder",
-                  detail: tx("edits your files directly"),
-                },
-              ]}
-              onChange={(isolation) => updateDraft({ isolation, isolationChosen: true })}
-            />
-          )}
-          {/* A folder that isn't a repository has no branch: the one Git found below it isn't where the agent runs. */}
-          {isolation === "local" && isGit && current && (
-            <>
-              {!docked && (
-                <span className={styles.note}>
-                  <T>on</T>
-                </span>
-              )}
-              <Chip icon="branch" title={current} className={styles.branch}>
-                {current}
-              </Chip>
-            </>
-          )}
-          {isolation === "worktree" && branches.length > 0 && (
-            <>
-              {!docked && (
-                <span className={styles.note}>
-                  <T>from</T>
-                </span>
-              )}
-              <Select
-                variant="chip"
-                aria-label="Base branch"
-                className={styles.basePicker}
-                value={base}
-                options={branches.map((b) => ({ value: b.name, label: b.name, icon: "branch" }))}
-                onChange={(b) => updateDraft({ base: b === current ? null : b })}
-              />
-            </>
-          )}
-        </div>
         <Composer
           id={HOME}
-          autoFocus
-          placeholder={
-            docked
-              ? "Describe a task…"
-              : "Describe a task for the agent. @ references a file or folder, / runs a command"
-          }
+          className={docked ? undefined : styles.composer}
+          autoFocus={shown}
+          placeholder={docked ? "Describe a task…" : "Describe a task. @ for files, / for commands"}
           root={root}
           projectRoot={root}
           commands={agentCommands}
@@ -197,19 +328,107 @@ export function HomeEditor({ docked = false }: { docked?: boolean; input?: Edito
           config={config}
           onConfig={setDraftOption}
           onSubmit={start}
+          onOpenMcp={openMcp}
+          onOpenSkills={openSkills}
+          onOpenMemory={openMemory}
           disabled={!canStart}
+          addMenu={[
+            ...(provider
+              ? [
+                  { id: "mcp", label: "MCP Servers…", icon: "plugin", run: openMcp },
+                  { id: "skills", label: "Skills…", icon: "skills", run: openSkills },
+                  { id: "memory", label: "Memory…", icon: "memory", run: openMemory },
+                ]
+              : []),
+            { kind: "separator" },
+            {
+              id: "automation",
+              label: "New Agent Automation…",
+              icon: "clock",
+              run: () =>
+                openAutomationDialog({
+                  prefillPrompt: composer.text.trim(),
+                  prefillSettings: {
+                    projectRoot: root || null,
+                    isolation,
+                    base: isolation === "worktree" ? draft.base : null,
+                    provider: provider?.id ?? draft.provider,
+                    config: config.filter(
+                      (o) => o.category !== "permissions" && o.category !== "approval" && o.category !== "mode",
+                    ),
+                    mcpOverrides: draft.mcpOverrides,
+                    skillOverrides: draft.skillOverrides,
+                    memoryOverrides: draft.memoryOverrides,
+                  },
+                }),
+            },
+          ]}
           toolbar={
             <>
-              <Select
-                variant="ghost"
-                aria-label="Agent"
-                value={provider?.id ?? null}
-                options={providerOptions}
-                onChange={(id) =>
-                  id === ADD_AGENT ? void executeAction("agents.addAgent") : updateDraft({ provider: id, config: {} })
+              <span className={styles.agentPicker} {...tooltipAttrs(agentTitle, undefined, true)}>
+                <Select
+                  variant="ghost"
+                  aria-label="Agent"
+                  value={provider?.id ?? null}
+                  options={providerOptions}
+                  renderValue={(o) => (o?.icon ? <Icon name={o.icon} size={14} /> : <T>Agent</T>)}
+                  onChange={(id) =>
+                    id === ADD_AGENT ? void executeAction("agents.addAgent") : updateDraft({ provider: id, config: {} })
+                  }
+                />
+              </span>
+              <HermesProfilePicker
+                provider={provider?.id}
+                onChange={(id) => updateDraft({ provider: id, config: {} })}
+              />
+              <ConfigPickers
+                key={provider?.id}
+                config={config}
+                provider={provider?.id}
+                onChange={setDraftOption}
+                modelRefresh={
+                  provider?.installed
+                    ? {
+                        draft: true,
+                        refreshing: requestingModels || (catalog?.refreshing ?? false),
+                        loadingSettings: unknownModelSettings && (requestingModels || (catalog?.refreshing ?? false)),
+                        retryAtMs:
+                          currentModelRequest || (!unknownModelSettings && !catalog?.error)
+                            ? (catalog?.retryAtMs ?? null)
+                            : null,
+                        error: !requestingModels && currentModelRequest ? (catalog?.error ?? null) : null,
+                        onRefresh: () => void executeAction("agents.refreshModels", null),
+                      }
+                    : undefined
                 }
               />
-              <ConfigPickers config={config} onChange={setDraftOption} />
+              {provider && (
+                <McpPicker
+                  provider={provider.id}
+                  overrides={draft.mcpOverrides}
+                  onChange={setDraftMcpOverrides}
+                  openRequest={mcpOpenRequest}
+                  hideTrigger
+                />
+              )}
+              {provider && (
+                <SkillsPicker
+                  provider={provider.id}
+                  overrides={draft.skillOverrides}
+                  onChange={setDraftSkillOverrides}
+                  openRequest={skillsOpenRequest}
+                  hideTrigger
+                />
+              )}
+              {provider && (
+                <MemoryPicker
+                  provider={provider.id}
+                  overrides={draft.memoryOverrides}
+                  onChange={setDraftMemoryOverrides}
+                  openRequest={memoryOpenRequest}
+                  hideTrigger
+                />
+              )}
             </>
           }
           actions={
@@ -221,43 +440,166 @@ export function HomeEditor({ docked = false }: { docked?: boolean; input?: Edito
             />
           }
         />
-        {probe && (!docked || probe.error) && (
-          <p className={probe.error ? styles.warning : styles.note}>
-            {probe.error
-              ? txTemplate(`${provider?.name ?? probe.provider} didn't start: ${probe.error}`)
-              : [probe.name, probe.version, probe.protocol].filter(Boolean).join(" · ")}
-          </p>
-        )}
-        {(error || (provider && !provider.installed) || (provider && !provider.config.length)) && (
-          <p
-            className={error || !provider?.installed ? styles.warning : styles.note}
-            role={error ? "alert" : undefined}
-          >
-            {error ??
-              (provider && !provider.installed ? (
-                txTemplate(`${provider.command} was not found on PATH`)
-              ) : (
-                <T>Models and modes appear after this agent's first task.</T>
-              ))}
-          </p>
-        )}
+        {/* Under the box: where the agent works. Project and checkout on the left, the branch on the right. */}
+        <div className={styles.where}>
+          {members.length > 1 ? (
+            <Select
+              variant="ghost"
+              aria-label={tx("Project")}
+              className={styles.projectPicker}
+              value={root}
+              options={members.map((path) => ({
+                value: path,
+                label: basename(path),
+                verbatim: true,
+                detail: path,
+                icon: "folder",
+              }))}
+              onChange={(path) => {
+                setSelected(path);
+                updateDraft({ base: null, worktreePath: null });
+              }}
+            />
+          ) : projectLabel ? (
+            <span className={styles.project} title={root}>
+              <Icon name="folder" size={14} />
+              <span className={styles.label}>{projectLabel}</span>
+            </span>
+          ) : null}
+          {isGit && (
+            <Select
+              variant="ghost"
+              aria-label="Isolation"
+              alignDetails
+              value={isolationValue}
+              options={[
+                {
+                  value: "local",
+                  label: tx("Local checkout"),
+                  icon: "folder",
+                  detail: tx("edits your files directly"),
+                },
+                {
+                  value: "worktree",
+                  label: tx("New worktree"),
+                  icon: "branch",
+                  detail: tx("away from your changes"),
+                },
+                ...(reusableWorktrees.length > 0
+                  ? [
+                      { value: "__existing_worktrees__", label: "Existing worktrees", section: true },
+                      ...reusableWorktrees.map((wt) => ({
+                        value: `wt:${wt.cwd}`,
+                        label: wt.branch || basename(wt.cwd),
+                        verbatim: true,
+                        icon: "branch" as const,
+                        detail: wt.title,
+                        verbatimDetail: true,
+                      })),
+                    ]
+                  : []),
+              ]}
+              renderValue={(o) => {
+                if (o?.value.startsWith("wt:")) {
+                  return `${tx("Worktree")} · ${basename(o.value.slice(3))}`;
+                }
+                return o?.value === "worktree" ? tx("Worktree") : tx("Local");
+              }}
+              onChange={(next) => {
+                if (next.startsWith("wt:")) {
+                  updateDraft({ isolation: "worktree", isolationChosen: true, worktreePath: next.slice(3) });
+                } else {
+                  updateDraft({
+                    isolation: next as "local" | "worktree",
+                    isolationChosen: true,
+                    worktreePath: null,
+                  });
+                }
+              }}
+            />
+          )}
+          {/* A folder that isn't a repository has no branch: the one Git found below it isn't where the agent runs. */}
+          {isolation === "local" && isGit && current && (
+            <AgentBranchPicker
+              mode="checkout"
+              repo={project?.workspace ? root : null}
+              branches={branches}
+              value={current}
+              onCheckedOut={() => setRepoRefreshTick((n) => n + 1)}
+            />
+          )}
+          {isolation === "worktree" && !selectedWorktree && branches.length > 0 && (
+            <AgentBranchPicker
+              mode="base"
+              branches={branches}
+              value={base}
+              onSelectBase={(b) => updateDraft({ base: b === current ? null : b })}
+            />
+          )}
+          {isolation === "worktree" && selectedWorktree && (
+            <span className={styles.project} title={selectedWorktree.cwd}>
+              <Icon name="branch" size={13} />
+              <span className={styles.label}>{selectedWorktree.branch ?? basename(selectedWorktree.cwd)}</span>
+            </span>
+          )}
+        </div>
+        {/* Notes under the box don't take part in centring, so the box stays put as they come and go. */}
+        <div className={styles.notes}>
+          {effortAnnouncement && (
+            <p className={styles.note} role="status" aria-live="polite" aria-atomic="true">
+              {tx("Effort: {level}").replace("{level}", effortAnnouncement)}
+            </p>
+          )}
+          {unavailableModel && (
+            <p className={styles.warning} role="alert">
+              <T>Choose another model before starting.</T>
+            </p>
+          )}
+          {probe?.error && (
+            <p className={styles.warning}>
+              {formatMessage(tx("{provider} didn't start: {error}"), {
+                provider: provider?.name ?? probe.provider,
+                error: probe.error,
+              })}
+            </p>
+          )}
+          {(error || (provider && !provider.installed)) && (
+            <p
+              className={error || !provider?.installed ? styles.warning : styles.note}
+              role={error ? "alert" : undefined}
+            >
+              {error ?? txTemplate(`${provider?.command ?? ""} was not found on PATH`)}
+            </p>
+          )}
+        </div>
       </div>
     </div>
   );
 }
 
-/** What the agent reports about itself when it starts (no session is opened), once per agent. */
-function useProbe(provider: string | null, command?: string): AgentProbe | null {
+/** Rechecks the installed agent when this page is shown or its window regains focus; opens no session. */
+function useProbe(provider: string | null, command: string | undefined, shown: boolean): AgentProbe | null {
   const [probe, setProbe] = useState<AgentProbe | null>(null);
   useEffect(() => {
-    if (!provider) return;
+    if (!provider || !shown) return;
     let live = true;
-    call(commands.agentProbe(provider, false))
-      .then((p) => live && setProbe(p))
-      .catch(() => {});
+    let pending = false;
+    const refresh = () => {
+      if (pending) return;
+      pending = true;
+      call(commands.agentProbe(provider, true))
+        .then((p) => live && setProbe(p))
+        .catch(() => {})
+        .finally(() => {
+          pending = false;
+        });
+    };
+    refresh();
+    window.addEventListener("focus", refresh);
     return () => {
       live = false;
+      window.removeEventListener("focus", refresh);
     };
-  }, [provider, command]);
+  }, [provider, command, shown]);
   return probe?.provider === provider ? probe : null;
 }

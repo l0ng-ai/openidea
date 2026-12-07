@@ -9,8 +9,9 @@ use ide_extension::Package;
 use ide_extension::ledger::{Ledger, Subject};
 use ide_language::ProgramPin;
 use ide_plugin::{
-    CommitChange, CommitDraft, EventKind, HostApi, HostError, HttpRequest, HttpResponse, NotificationLevel,
-    ProcessChunk, ProcessCommand, ProcessOutput, Prompt, RepositoryStatus, StatusItem,
+    CommitChange, CommitDraft, EventKind, HostApi, HostError, HttpRequest, HttpResponse, HttpStreamHead,
+    NotificationLevel, ProcessChunk, ProcessCommand, ProcessOptions, ProcessOutput, Prompt, RepositoryStatus,
+    SettingsTarget, StatusItem,
 };
 use parking_lot::{Mutex, RwLock};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -68,6 +69,28 @@ pub trait PluginWorkspace: Send + Sync {
     fn problems(&self, _client: &str, _path: Option<&Path>) -> Result<Vec<ide_plugin::FileProblems>, HostError> {
         Ok(Vec::new())
     }
+    /// Fork a recorded native agent session into a new task in the invoking
+    /// window's project, returning the new task id (API 1.18).
+    fn fork_agent_session(
+        &self,
+        _client: &str,
+        _agent: &str,
+        _session_id: &str,
+        _cwd: &Path,
+    ) -> Result<String, HostError> {
+        Err(HostError::Failed("agent fork unavailable".into()))
+    }
+    /// Start a new agent task in the invoking window's project, unsent, and open it in
+    /// the Agents window for the user to review and send (API 1.21).
+    fn start_agent_task(
+        &self,
+        _client: &str,
+        _provider: &str,
+        _prompt: &str,
+        _fork: Option<(&str, &Path)>,
+    ) -> Result<String, HostError> {
+        Err(HostError::Failed("agent task unavailable".into()))
+    }
 
     /// Roots of the open projects.
     fn projects(&self) -> Vec<PathBuf>;
@@ -97,6 +120,35 @@ pub trait PluginWorkspace: Send + Sync {
     fn indexed_files(&self, _root: &Path, _matches: &dyn Fn(&Path) -> bool, _limit: usize) -> Option<Vec<PathBuf>> {
         None
     }
+    /// Sends `method` to the running language server named `server` of the project at
+    /// `root`: a request, or with `notify` a notification (the result is null).
+    #[allow(clippy::too_many_arguments)]
+    fn lsp_request(
+        &self,
+        _root: &Path,
+        server: &str,
+        _method: &str,
+        _params: Option<serde_json::Value>,
+        _notify: bool,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<serde_json::Value, HostError> {
+        Err(HostError::NotFound(format!("no language server `{server}` is running for this project")))
+    }
+    /// What the IDE has resolved of the Maven / Gradle builds of the project at `root`;
+    /// never runs a build tool.
+    fn build_graph(&self, _root: &Path) -> Result<super::BuildGraph, HostError> {
+        Ok(super::BuildGraph::default())
+    }
+    /// Installed interpreters / JDKs / toolchains relevant to `root` (API 1.21).
+    fn sdks(&self, _root: &Path, kind: Option<&str>) -> Result<Vec<ide_plugin::SdkInfo>, HostError> {
+        super::build_graph::parse_sdk_kind_list(kind)?;
+        Ok(Vec::new())
+    }
+    /// Project Structure › Artifacts definitions of the project at `root` (API 1.21).
+    fn artifacts(&self, _root: &Path) -> Result<Vec<ide_plugin::ArtifactInfo>, HostError> {
+        Ok(Vec::new())
+    }
     /// Current index of the project rooted at `root`; never reads disk or calls LSP.
     fn symbols(
         &self,
@@ -116,6 +168,23 @@ pub trait PluginWorkspace: Send + Sync {
     fn apply_edits(&self, path: &Path, version: u64, edits: &[TextEdit], background: bool) -> Result<u64, HostError>;
     /// Code from the project may run (git hooks and config on fetch).
     fn trusted(&self, root: &Path) -> bool;
+    /// Git roots with the same directory mappings as the VCS tool window.
+    fn repositories(&self, _root: &Path) -> Result<ide_vcs::Repos, HostError> {
+        Err(HostError::NotFound("no open project repositories".into()))
+    }
+    /// The invoking window's project, mapped Git roots, and project-close token.
+    fn git_comparison_project(&self, _window: &str) -> Result<(PathBuf, ide_vcs::Repos, CancellationToken), HostError> {
+        Err(HostError::NotFound("no open project repositories".into()))
+    }
+    /// The git executable of the project at `root` (see [`crate::Project::git_executable`]).
+    fn git_executable(&self, _root: &Path) -> Option<PathBuf> {
+        None
+    }
+    /// Settings › Version Control › Git › Enable Git integration of the project at `root`:
+    /// off, plugins find no repository there.
+    fn git_enabled(&self, _root: &Path) -> bool {
+        true
+    }
     /// Root of the project open in `window`.
     fn project_of(&self, window: &str) -> Option<PathBuf>;
     /// Windows showing the open project at `root`, the most recently focused first.
@@ -178,12 +247,83 @@ impl SecretStore for FileSecretStore {
     }
 }
 
+/// Plugin secrets in the OS credential store (Secret Service, Windows Credential
+/// Manager), like saved SSH and agent values. Without a credential store a value
+/// stays in the owner-only [`FileSecretStore`] file, which also still answers for
+/// values saved there by an older version until they are set again.
+pub struct CredentialSecretStore {
+    store: ide_ssh::secrets::SecretFile,
+    fallback: FileSecretStore,
+}
+
+impl CredentialSecretStore {
+    /// `dir`: the plugins' data directory (the index file and the fallback files live there).
+    pub fn new(dir: PathBuf) -> Self {
+        Self::with_store(ide_ssh::secrets::SecretFile::new(dir.join("plugin-secrets.json")), dir)
+    }
+
+    fn with_store(store: ide_ssh::secrets::SecretFile, dir: PathBuf) -> Self {
+        Self { store, fallback: FileSecretStore { dir } }
+    }
+
+    fn key(plugin: &str, name: &str) -> String {
+        format!("{plugin}/{name}")
+    }
+
+    /// Drops a value from the fallback file, writing it only when it held one.
+    fn forget_fallback(&self, plugin: &str, name: &str) -> Result<(), String> {
+        if self.fallback.get(plugin, name).is_none() {
+            return Ok(());
+        }
+        self.fallback.set(plugin, name, None)
+    }
+}
+
+impl SecretStore for CredentialSecretStore {
+    fn get(&self, plugin: &str, name: &str) -> Option<String> {
+        self.store.get(&Self::key(plugin, name)).or_else(|| self.fallback.get(plugin, name))
+    }
+
+    fn set(&self, plugin: &str, name: &str, value: Option<&str>) -> Result<(), String> {
+        let key = Self::key(plugin, name);
+        match value {
+            Some(v) => match self.store.set(&key, v) {
+                Ok(()) => self.forget_fallback(plugin, name),
+                Err(e) => {
+                    tracing::warn!("plugin secrets: {key} is kept in the plugin's data directory: {}", e.message);
+                    self.fallback.set(plugin, name, Some(v))
+                }
+            },
+            None => {
+                self.store.delete(&key);
+                self.forget_fallback(plugin, name)
+            }
+        }
+    }
+}
+
 /// Largest response body a plugin receives.
 const MAX_RESPONSE: usize = 16 << 20;
-/// Largest stdout / stderr kept from a process.
+/// Largest stdout / stderr kept from a process by default.
 const MAX_OUTPUT: usize = 16 << 20;
+/// Hard ceiling for configurable process output capture.
+const MAX_ALLOWED_OUTPUT: usize = 128 << 20;
+/// Default in-flight stream buffer for lossless streaming backpressure.
+const DEFAULT_STREAM_BUFFER: usize = 256 << 10;
+/// Default total lifetime stream output limit for lossless streaming.
+const DEFAULT_STREAM_MAX_TOTAL: usize = 32 << 20;
 /// Most processes one plugin keeps running at once.
 const MAX_PROCESSES: usize = 8;
+/// Pending `events.schedule` timers per plugin.
+const MAX_TIMERS: usize = 16;
+
+/// A pending `events.schedule` timer: fires `id` in window `client` at `due`.
+#[derive(Clone, Debug)]
+pub(super) struct Timer {
+    pub id: String,
+    pub due: Instant,
+    pub client: Option<String>,
+}
 /// Most output one stream of a handle holds until the plugin reads it.
 const MAX_PENDING: usize = 1 << 20;
 /// Most files `find-files` walks before giving up.
@@ -219,7 +359,15 @@ fn network_error(error: reqwest::Error) -> HostError {
         }
         source = e.source();
     }
-    HostError::Failed(error.to_string())
+    HostError::Failed(ide_http::client::describe(&error))
+}
+
+fn response_headers(response: &reqwest::Response) -> Vec<(String, String)> {
+    response
+        .headers()
+        .iter()
+        .map(|(k, v)| (k.as_str().to_owned(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
+        .collect()
 }
 
 fn redirect_capability(from: &reqwest::Url, to: &reqwest::Url) -> Result<Capability, String> {
@@ -265,13 +413,50 @@ pub(super) enum Waiter {
     Prompt(std::sync::mpsc::SyncSender<Option<Vec<String>>>),
     Commit(std::sync::mpsc::SyncSender<CommitAnswer>),
     Command(std::sync::mpsc::SyncSender<super::CommandAnswer>),
+    Clipboard(std::sync::mpsc::SyncSender<super::ClipboardAnswer>),
 }
 
-/// A process a plugin started and has not released (API 1.3 `process.start`).
+/// What a window read from its clipboard, as `ui.read-clipboard` returns it. Oversized text
+/// or images fail here, before the base64 is decoded.
+fn clipboard_content(answer: super::ClipboardAnswer) -> Result<ide_plugin::ClipboardContent, HostError> {
+    use base64::Engine;
+    let (text, png) = match answer {
+        super::ClipboardAnswer::Content { text, png } => (text, png),
+        super::ClipboardAnswer::Refused => return Err(HostError::Denied("clipboard.read (the user refused)".into())),
+        super::ClipboardAnswer::Failed { message } => return Err(HostError::Failed(message)),
+    };
+    let max = ide_plugin::MAX_CLIPBOARD_BYTES;
+    let too_large = || HostError::Failed(format!("the clipboard holds more than {} MiB", max >> 20));
+    // The longest base64 of `max` bytes.
+    if text.as_ref().is_some_and(|t| t.len() > max) || png.as_ref().is_some_and(|p| p.len() > max.div_ceil(3) * 4) {
+        return Err(too_large());
+    }
+    let image = match png.filter(|p| !p.is_empty()) {
+        Some(png) => Some(
+            base64::engine::general_purpose::STANDARD
+                .decode(png)
+                .map_err(|e| HostError::Failed(format!("the clipboard image is not valid base64: {e}")))?,
+        ),
+        None => None,
+    };
+    if image.as_ref().is_some_and(|i| i.len() > max) {
+        return Err(too_large());
+    }
+    Ok(ide_plugin::ClipboardContent { text: text.filter(|t| !t.is_empty()), image })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StreamMode {
+    Tail,
+    Lossless,
+}
+
+/// A process a plugin started and has not released (API 1.3 `process.start`, API 1.15 `process.start-stream`).
 /// Two reader threads copy its output into bounded buffers; the handle lives
 /// as long as the plugin instance that started it.
 struct Proc {
     client: Option<String>,
+    can_read: parking_lot::Condvar,
     state: Mutex<ProcState>,
 }
 
@@ -285,6 +470,29 @@ struct ProcState {
     status: Option<i32>,
     /// Reader threads still copying its pipes into the buffers above.
     readers: usize,
+    /// Active wait_process callers. While positive, reader threads buffer up to
+    /// max_total instead of buffer_limit so producers emitting more than the chunk
+    /// buffer do not deadlock waiting for process exit.
+    waiters: usize,
+    mode: StreamMode,
+    buffer_limit: usize,
+    max_total: usize,
+    total_stdout: usize,
+    total_stderr: usize,
+    overflow_err: Option<String>,
+    stopped: bool,
+}
+
+impl ProcState {
+    /// Ends a child whose output went over the limit. `kill_tree` reaps it, so its status
+    /// is noted here: a later reap must not wait on a process id that is already gone.
+    fn stop_overflowed(&mut self) {
+        self.stdin = None;
+        ide_core::process::kill_tree(&mut self.child);
+        if self.status.is_none() {
+            self.status = Some(self.child.try_wait().ok().flatten().and_then(|s| s.code()).unwrap_or(-1));
+        }
+    }
 }
 
 /// Which pipe a reader thread drains.
@@ -296,34 +504,100 @@ enum Stream {
 
 impl Proc {
     /// Copies `pipe` into the matching buffer until it closes, keeping the last
-    /// [`MAX_PENDING`] bytes, then notes that the reader finished.
+    /// [`MAX_PENDING`] bytes (in tail mode) or pausing on backpressure (in lossless mode),
+    /// then notes that the reader finished.
     fn read(self: &Arc<Self>, mut pipe: impl Read + Send + 'static, stream: Stream) {
         self.state.lock().readers += 1;
         let this = Arc::clone(self);
         std::thread::spawn(move || {
             let mut buf = [0u8; 8 << 10];
             loop {
+                {
+                    let mut state = this.state.lock();
+                    while state.mode == StreamMode::Lossless
+                        && !state.stopped
+                        && state.overflow_err.is_none()
+                        && match stream {
+                            Stream::Out => {
+                                // While wait_process is active, allow readers to buffer up to max_total
+                                // to prevent pipe write backpressure from hanging the child process.
+                                if state.waiters > 0 {
+                                    state.stdout.len() >= state.max_total
+                                } else {
+                                    state.stdout.len() >= state.buffer_limit
+                                }
+                            }
+                            Stream::Err => {
+                                if state.waiters > 0 {
+                                    state.stderr.len() >= state.max_total
+                                } else {
+                                    state.stderr.len() >= state.buffer_limit
+                                }
+                            }
+                        }
+                    {
+                        this.can_read.wait(&mut state);
+                    }
+                    if state.stopped || state.overflow_err.is_some() {
+                        break;
+                    }
+                }
+
                 match pipe.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
                         let mut state = this.state.lock();
-                        let out = match stream {
-                            Stream::Out => &mut state.stdout,
-                            Stream::Err => &mut state.stderr,
-                        };
-                        out.extend_from_slice(&buf[..n]);
-                        let over = out.len().saturating_sub(MAX_PENDING);
-                        if over > 0 {
-                            out.drain(..over);
-                            let continuation = out.iter().take_while(|b| (**b & 0xC0) == 0x80).count();
-                            out.drain(..continuation);
+                        if state.stopped || state.overflow_err.is_some() {
+                            break;
+                        }
+                        if state.mode == StreamMode::Lossless {
+                            match stream {
+                                Stream::Out => {
+                                    state.total_stdout = state.total_stdout.saturating_add(n);
+                                    if state.total_stdout > state.max_total {
+                                        let limit_mib = (state.max_total + (1 << 20) - 1) >> 20;
+                                        state.overflow_err =
+                                            Some(format!("process stdout exceeded {limit_mib} MiB limit"));
+                                        state.stop_overflowed();
+                                        this.can_read.notify_all();
+                                        break;
+                                    }
+                                    state.stdout.extend_from_slice(&buf[..n]);
+                                }
+                                Stream::Err => {
+                                    state.total_stderr = state.total_stderr.saturating_add(n);
+                                    if state.total_stderr > state.max_total {
+                                        let limit_mib = (state.max_total + (1 << 20) - 1) >> 20;
+                                        state.overflow_err =
+                                            Some(format!("process stderr exceeded {limit_mib} MiB limit"));
+                                        state.stop_overflowed();
+                                        this.can_read.notify_all();
+                                        break;
+                                    }
+                                    state.stderr.extend_from_slice(&buf[..n]);
+                                }
+                            }
+                        } else {
+                            let out = match stream {
+                                Stream::Out => &mut state.stdout,
+                                Stream::Err => &mut state.stderr,
+                            };
+                            out.extend_from_slice(&buf[..n]);
+                            let over = out.len().saturating_sub(MAX_PENDING);
+                            if over > 0 {
+                                out.drain(..over);
+                                let continuation = out.iter().take_while(|b| (**b & 0xC0) == 0x80).count();
+                                out.drain(..continuation);
+                            }
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
                 }
             }
-            this.state.lock().readers -= 1;
+            let mut state = this.state.lock();
+            state.readers -= 1;
+            this.can_read.notify_all();
         });
     }
 
@@ -347,6 +621,7 @@ impl Proc {
     /// does nothing.
     fn kill(&self) {
         let mut state = self.state.lock();
+        state.stopped = true;
         state.stdin = None;
         if state.status.is_none() {
             ide_core::process::kill_tree(&mut state.child);
@@ -354,17 +629,23 @@ impl Proc {
                 state.status = Some(status.code().unwrap_or(-1));
             }
         }
+        self.can_read.notify_all();
     }
 
-    /// What it printed since the last call, each stream at most `max` bytes.
-    fn chunk(&self, max: usize) -> ProcessChunk {
+    /// What it printed since the last call, each stream at most `max` bytes. The status
+    /// comes with the last chunk only: once it ended, its pipes reached the end and
+    /// nothing is left to read, so a caller can stop at the first chunk that has one.
+    fn chunk(&self, max: usize) -> Result<ProcessChunk, HostError> {
         let mut state = self.state.lock();
-        let eof = state.readers == 0;
-        ProcessChunk {
-            stdout: take_text(&mut state.stdout, max, eof),
-            stderr: take_text(&mut state.stderr, max, eof),
-            status: state.status,
+        if let Some(err) = state.overflow_err.clone() {
+            return Err(HostError::Failed(err));
         }
+        let eof = state.readers == 0;
+        let stdout = take_text(&mut state.stdout, max, eof);
+        let stderr = take_text(&mut state.stderr, max, eof);
+        let drained = eof && state.stdout.is_empty() && state.stderr.is_empty();
+        self.can_read.notify_all();
+        Ok(ProcessChunk { stdout, stderr, status: state.status.filter(|_| drained) })
     }
 }
 
@@ -499,6 +780,7 @@ pub(super) struct Shared {
     processes: Mutex<HashMap<(String, u64), Arc<Proc>>>,
     next_process: AtomicU64,
     connections: super::ipc::Connections,
+    http_streams: super::http_stream::HttpStreams,
     pub loopbacks: RwLock<Arc<dyn super::auth::Service>>,
     process_shutdowns: Mutex<Vec<std::thread::JoinHandle<()>>>,
     pub(super) prompts: Mutex<HashMap<u64, PromptEntry>>,
@@ -508,26 +790,41 @@ pub(super) struct Shared {
     net_prompts: Mutex<HashMap<String, Option<Instant>>>,
     pub net_hosts_session_only: AtomicBool,
     session_net_hosts: Mutex<HashMap<String, BTreeSet<String>>>,
+    /// Setting-derived approvals kept for the session only (remote hosts),
+    /// plugin → `net:setting:` grant → its approved host.
+    pub(super) session_setting_hosts: Mutex<HashMap<String, BTreeMap<String, String>>>,
     pub(super) next_prompt: AtomicU64,
     pub(super) run_configurations: super::run_detectors::DynamicConfigurations,
     pub(super) run_targets: Mutex<super::run_targets::Targets>,
     pub(super) operations: Mutex<BTreeMap<String, super::execution::Operation>>,
+    pub(super) active_plugin_runs: Mutex<BTreeMap<ide_core::RunId, super::execution::ActivePluginRun>>,
     pub(super) content_tabs: Mutex<BTreeMap<(String, String, String), ide_plugin::ContentTab>>,
     pub(super) content_requests: Mutex<ContentRequests>,
 
     /// (plugin, item id) → item, for windows opened later.
     output: Mutex<BTreeMap<(String, String), String>>,
     decorations: Mutex<BTreeMap<String, Vec<super::DecorationSet>>>,
+    /// plugin → its console highlight rules, in order.
+    console_rules: Mutex<BTreeMap<String, Vec<ide_plugin::ConsoleRule>>>,
+    /// plugin → its clickable console link rules, in order (API 1.21).
+    console_links: Mutex<BTreeMap<String, Vec<ide_plugin::ConsoleLinkRule>>>,
     status: Mutex<BTreeMap<(String, String), StatusItem>>,
     setting_snapshots: Mutex<SettingSnapshots>,
     window_status: Mutex<BTreeMap<(String, String, String), StatusItem>>,
+    /// (window, plugin, view) → normalized stripe badge text (API 1.21).
+    view_badges: Mutex<BTreeMap<(String, String, String), String>>,
     /// (scope, plugin, key) → JSON value.
     contexts: Mutex<BTreeMap<ContextKey, String>>,
     pub(super) closed_clients: Mutex<BTreeSet<String>>,
     /// plugin → kinds subscribed at run time (kept across idle reclaim).
     pub subscriptions: Mutex<super::event_paths::Subscriptions>,
+    /// Paths outside their project that plugins watch (kept across idle reclaim).
+    pub(super) external_watches: super::external_watch::ExternalWatches,
+    /// plugin → its pending `events.schedule` timers (kept across idle reclaim).
+    pub(super) timers: Mutex<HashMap<String, Vec<Timer>>>,
     /// plugin → files it shows problems for, withdrawn when it stops.
     diagnostics: Mutex<HashMap<String, BTreeSet<PathBuf>>>,
+    project_generations: Mutex<HashMap<PathBuf, u64>>,
     pub secrets: RwLock<Arc<dyn SecretStore>>,
     /// (plugin, `process:` capability) → the approved program.
     pub pins: Arc<RwLock<HashMap<(String, String), ProgramPin>>>,
@@ -549,6 +846,29 @@ pub(super) struct Shared {
 
 /// A window's log tabs of one plugin: key → what it runs, oldest first.
 type LogTabs = Vec<(String, ide_plugin::ServiceLog)>;
+
+/// The settings key a `net:setting:` grant derives its host from.
+fn setting_key(cap: &Capability) -> String {
+    match cap {
+        Capability::NetSetting { key, .. } => key.clone(),
+        _ => String::new(),
+    }
+}
+
+/// The host a setting value names: a bare host, or a URL the user pasted
+/// (`https://jira.corp.example/`), checked with the manifest host rules — a `*`
+/// is refused. `Ok(None)` when the value is empty (the setting is cleared).
+pub(super) fn setting_host(value: &str) -> Result<Option<String>, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let host =
+        if value.contains("://") { ide_plugin::net_host(value)? } else { value.trim_end_matches('.').to_owned() };
+    ide_extension::manifest_host(&host)
+        .map(Some)
+        .map_err(|_| format!("{value:?} is not a host (example.com) or a URL (https://example.com/)"))
+}
 
 /// Log tabs a plugin's code may have open in one window; opening more forgets
 /// the oldest (that tab can no longer start its program).
@@ -581,6 +901,7 @@ impl Shared {
             processes: Mutex::default(),
             next_process: AtomicU64::new(1),
             connections: super::ipc::Connections::default(),
+            http_streams: super::http_stream::HttpStreams::default(),
             loopbacks: RwLock::new(Arc::new(super::auth::Loopbacks::default())),
             process_shutdowns: Mutex::default(),
             prompts: Mutex::default(),
@@ -588,24 +909,54 @@ impl Shared {
             net_prompts: Mutex::default(),
             net_hosts_session_only: AtomicBool::new(false),
             session_net_hosts: Mutex::default(),
+            session_setting_hosts: Mutex::default(),
             next_prompt: AtomicU64::new(1),
             run_configurations: Arc::default(),
             run_targets: Mutex::default(),
             operations: Mutex::default(),
+            active_plugin_runs: Mutex::default(),
             content_tabs: Mutex::default(),
             content_requests: Mutex::default(),
 
             status: Mutex::default(),
             output: Mutex::default(),
             decorations: Mutex::default(),
+            console_rules: Mutex::default(),
+            console_links: Mutex::default(),
             window_status: Mutex::default(),
+            view_badges: Mutex::default(),
             setting_snapshots: Mutex::default(),
             contexts: Mutex::default(),
             closed_clients: Mutex::default(),
             subscriptions: Mutex::default(),
+            external_watches: Default::default(),
+            timers: Mutex::default(),
             diagnostics: Mutex::default(),
+            project_generations: Mutex::default(),
             log_tabs: Mutex::default(),
         })
+    }
+
+    pub(super) fn project_generation(&self, root: &Path) -> Result<u64, HostError> {
+        let workspace = self.workspace().ok_or(HostError::Cancelled)?;
+        if !workspace.projects().iter().any(|r| r == root) {
+            return Err(HostError::NotFound("project is not open".into()));
+        }
+        let mut gens = self.project_generations.lock();
+        Ok(*gens.entry(root.to_path_buf()).or_insert(1))
+    }
+
+    pub(super) fn bump_project_generation(&self, root: &Path) -> u64 {
+        let mut gens = self.project_generations.lock();
+        let cur = gens.entry(root.to_path_buf()).or_insert(1);
+        *cur = cur.saturating_add(1);
+        *cur
+    }
+
+    /// Moves a closed project's generation on rather than forgetting it, so a handle
+    /// taken before the close stays stale if the project is opened again.
+    pub(super) fn close_project_generation(&self, root: &Path) {
+        self.bump_project_generation(root);
     }
 
     pub(super) fn workspace(&self) -> Option<Arc<dyn PluginWorkspace>> {
@@ -662,9 +1013,14 @@ impl Shared {
         }
         let previous =
             self.setting_snapshots.lock().insert((client.map(str::to_owned), pkg.id().into()), current.clone());
-        previous
-            .map(|old| current.into_iter().filter(|(k, v)| old.get(k) != Some(v)).map(|(k, _)| k).collect())
-            .unwrap_or_default()
+        match previous {
+            // First contact since the plugin loaded (fresh install, update,
+            // re-enable): hand over every current key, so the synthetic
+            // post-install `settings-changed` wakes the plugin instead of being
+            // dropped for having no diff yet.
+            None => current.into_keys().collect(),
+            Some(old) => current.into_iter().filter(|(k, v)| old.get(k) != Some(v)).map(|(k, _)| k).collect(),
+        }
     }
 
     pub fn status_snapshot(&self, client: &str) -> Vec<super::PluginStatusItem> {
@@ -682,6 +1038,19 @@ impl Shared {
             },
         ));
         items
+    }
+
+    pub fn view_badges_snapshot(&self, client: &str) -> Vec<super::PluginViewBadge> {
+        self.view_badges
+            .lock()
+            .iter()
+            .filter(|((w, ..), _)| w == client)
+            .map(|((_, plugin_id, view), badge)| super::PluginViewBadge {
+                plugin_id: plugin_id.clone(),
+                view: view.clone(),
+                badge: badge.clone(),
+            })
+            .collect()
     }
 
     pub fn context_keys(&self, client: Option<&str>) -> Vec<PluginContextKey> {
@@ -708,8 +1077,12 @@ impl Shared {
         self.prompts.lock().retain(|_, entry| entry.client != client);
         drop(closed);
         self.contexts.lock().retain(|(scope, ..), _| scope.as_deref() != Some(client));
+        for timers in self.timers.lock().values_mut() {
+            timers.retain(|t| t.client.as_deref() != Some(client));
+        }
         self.loopbacks.read().forget_window(client);
         self.window_status.lock().retain(|(window, ..), _| window != client);
+        self.view_badges.lock().retain(|(window, ..), _| window != client);
         self.operations.lock().retain(|_, op| op.client != client);
         self.content_tabs.lock().retain(|(_, window, _), _| window != client);
         self.content_requests.lock().retain(|(_, window, _), _| window != client);
@@ -763,6 +1136,24 @@ impl Shared {
             .retain(|(p, w), _| plugin.is_some_and(|plugin| plugin != p) || window.is_some_and(|window| window != w));
     }
 
+    /// Removes the timers due at `now`: (plugin, window, id), earliest first.
+    pub(super) fn take_due_timers(&self, now: Instant) -> Vec<(String, Option<String>, String)> {
+        let mut due = Vec::new();
+        let mut all = self.timers.lock();
+        for (plugin, timers) in all.iter_mut() {
+            timers.retain(|t| {
+                if t.due > now {
+                    return true;
+                }
+                due.push((t.due, plugin.clone(), t.client.clone(), t.id.clone()));
+                false
+            });
+        }
+        all.retain(|_, timers| !timers.is_empty());
+        due.sort_by_key(|(at, ..)| *at);
+        due.into_iter().map(|(_, plugin, client, id)| (plugin, client, id)).collect()
+    }
+
     pub fn client_closed(&self, client: &str) -> bool {
         self.closed_clients.lock().contains(client)
     }
@@ -778,6 +1169,7 @@ impl Shared {
 
         self.kill_processes(plugin);
         self.connections.clear(plugin);
+        self.http_streams.clear(plugin);
         self.websockets.disconnect_plugin(plugin);
         self.setting_snapshots.lock().retain(|(_, p), _| p != plugin);
         let channels: Vec<_> = {
@@ -816,12 +1208,31 @@ impl Shared {
             self.sink
                 .emit(Some(&window), PluginEvent::WindowStatusItemChanged { plugin_id: plugin.into(), id, item: None });
         }
+        let removed: Vec<_> = {
+            let mut badges = self.view_badges.lock();
+            let keys: Vec<_> = badges.keys().filter(|(_, p, _)| p == plugin).cloned().collect();
+            for key in &keys {
+                badges.remove(key);
+            }
+            keys
+        };
+        for (window, _, view) in removed {
+            self.sink
+                .emit(Some(&window), PluginEvent::ViewBadgeChanged { plugin_id: plugin.into(), view, badge: None });
+        }
         if self.decorations.lock().remove(plugin).is_some() {
             self.sink.emit(None, PluginEvent::DecorationsChanged { plugin_id: plugin.into(), sets: Vec::new() });
+        }
+        if self.console_rules.lock().remove(plugin).is_some() {
+            self.sink.emit(None, PluginEvent::ConsoleRulesChanged { plugin_id: plugin.into(), rules: Vec::new() });
+        }
+        if self.console_links.lock().remove(plugin).is_some() {
+            self.sink.emit(None, PluginEvent::ConsoleLinksChanged { plugin_id: plugin.into(), rules: Vec::new() });
         }
         self.withdraw_prompts(plugin);
         self.net_prompts.lock().remove(plugin);
         self.session_net_hosts.lock().remove(plugin);
+        self.session_setting_hosts.lock().remove(plugin);
         let removed: Vec<(Option<String>, String)> = {
             let mut contexts = self.contexts.lock();
             let keys: Vec<_> = contexts.keys().filter(|(_, p, _)| p == plugin).cloned().collect();
@@ -844,6 +1255,10 @@ impl Shared {
             for path in paths {
                 let _ = workspace.publish_diagnostics(plugin, &path, Vec::new());
             }
+        }
+        if subscriptions {
+            self.external_watches.remove_plugin(plugin);
+            self.timers.lock().remove(plugin);
         }
         if subscriptions && self.subscriptions.lock().remove(plugin) {
             self.sink.emit(None, PluginEvent::SubscriptionsChanged);
@@ -925,6 +1340,17 @@ impl Shared {
             return false;
         }
         let Some(PromptEntry { answer: Waiter::Command(tx), .. }) = prompts.remove(&id) else { return false };
+        tx.try_send(answer).is_ok()
+    }
+
+    /// The window a [`PluginEvent::ClipboardRequested`] went to answered it.
+    pub fn answer_clipboard(&self, client: &str, id: u64, answer: super::ClipboardAnswer) -> bool {
+        let mut prompts = self.prompts.lock();
+        if !matches!(prompts.get(&id), Some(PromptEntry { client: window, answer: Waiter::Clipboard(_), .. }) if window == client)
+        {
+            return false;
+        }
+        let Some(PromptEntry { answer: Waiter::Clipboard(tx), .. }) = prompts.remove(&id) else { return false };
         tx.try_send(answer).is_ok()
     }
 
@@ -1017,6 +1443,14 @@ impl PluginApi {
         self.pkg.id()
     }
 
+    fn project_view_pane(&self, view: &str, allow_project: bool) -> Result<(), HostError> {
+        let panes = self.shared.ui.items(super::ui_points::PROJECT_VIEW_PANES, Some(self.id()));
+        if (allow_project && view == "project" && !panes.is_empty()) || panes.iter().any(|pane| pane.key == view) {
+            return Ok(());
+        }
+        Err(HostError::NotFound(format!("the plugin declares no project view pane {view:?}")))
+    }
+
     /// The storage directory, after moving a `storage.json` written by an
     /// older version into it.
     fn storage(&self) -> Result<PathBuf, HostError> {
@@ -1045,6 +1479,47 @@ impl PluginApi {
     #[cfg(test)]
     fn approved_program(&self, program: &str) -> Result<PathBuf, HostError> {
         self.approved_program_in_project(program, None)
+    }
+
+    /// `request` with its secrets filled in and a redirect policy that checks
+    /// every hop against its grants; the caller sets the timeout.
+    fn http_request(&self, request: HttpRequest) -> Result<reqwest::RequestBuilder, HostError> {
+        let secrets = self.shared.secrets.read().clone();
+        let id = self.id().to_owned();
+        let mut headers = reqwest::header::HeaderMap::new();
+        for (name, value) in &request.headers {
+            let value = fill_secrets(value, |n| secrets.get(&id, n))?;
+            let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+                .map_err(|e| HostError::Invalid(format!("header {name:?}: {e}")))?;
+            let mut value = reqwest::header::HeaderValue::from_str(&value)
+                .map_err(|e| HostError::Invalid(format!("header {name}: {e}")))?;
+            value.set_sensitive(true);
+            headers.append(name, value);
+        }
+        let method = reqwest::Method::from_bytes(request.method.to_ascii_uppercase().as_bytes())
+            .map_err(|_| HostError::Invalid(format!("method {:?}", request.method)))?;
+        let grants = request.grants.clone();
+        let policy = reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= 10 {
+                return attempt.error("too many redirects");
+            }
+            let wanted = attempt.previous().last().map_or_else(
+                || ide_plugin::net_capability(attempt.url().as_str()),
+                |from| redirect_capability(from, attempt.url()),
+            );
+            match wanted {
+                Ok(wanted) if grants.iter().any(|g| g.covers(&wanted)) => attempt.follow(),
+                Ok(wanted) => attempt.error(RedirectDenied(wanted.to_string())),
+                Err(error) => attempt.error(error),
+            }
+        });
+        let client = ide_http::client::build_with_redirect(&ide_core::proxy_settings::proxy(), policy)
+            .map_err(|e| HostError::Failed(e.message))?;
+        let builder = client.request(method, &request.url).headers(headers);
+        Ok(match request.body {
+            Some(body) => builder.body(body),
+            None => builder,
+        })
     }
 
     pub(super) fn approved_program_in_project(&self, program: &str, root: Option<&Path>) -> Result<PathBuf, HostError> {
@@ -1271,11 +1746,15 @@ pub(super) fn commit_draft(
         if cancel.is_cancelled() {
             return Err(HostError::Cancelled);
         }
+        if !workspace.git_enabled(&repo.root.0) {
+            return Err(HostError::Failed("Git integration is disabled".into()));
+        }
         let Some(r) = ide_vcs::Repo::discover(&repo.root.0).map_err(failed)? else {
             return Err(HostError::NotFound(format!("{} is not in a git repository", repo.root.0.display())));
         };
         // Both callers have checked that the window's project is trusted.
         r.set_execution_allowed(true);
+        r.set_git_executable(workspace.git_executable(&repo.root.0).as_deref());
         let backend = &r as &dyn ide_vcs::Backend;
         let pending = backend
             .pending_changes(&repo.options, budget, &|path| Ok(workspace.vcs_encoding(path)))
@@ -1303,7 +1782,239 @@ fn failed(e: impl std::fmt::Display) -> HostError {
     HostError::Failed(e.to_string())
 }
 
+/// `cwd` of `open-terminal-session-in`: a directory of the project, relative to `root`
+/// (`""` is the root), that exists and stays inside the project once symlinks are resolved.
+fn project_subdirectory(root: &Path, cwd: &str) -> Result<PathBuf, HostError> {
+    let invalid = |why: &str| HostError::Invalid(format!("terminal directory {cwd:?}: {why}"));
+    if cwd.len() > 4096 || cwd.contains('\0') {
+        return Err(invalid("not a path"));
+    }
+    let relative = Path::new(cwd);
+    if relative.is_absolute() || relative.has_root() {
+        return Err(invalid("must be relative to the project root"));
+    }
+    let base = dunce::canonicalize(root).map_err(|_| invalid("the project root is gone"))?;
+    let dir = dunce::canonicalize(base.join(relative)).map_err(|_| invalid("no such directory"))?;
+    if !dir.starts_with(&base) {
+        return Err(invalid("outside the project"));
+    }
+    if !dir.is_dir() {
+        return Err(invalid("not a directory"));
+    }
+    Ok(dir)
+}
+
+impl PluginApi {
+    /// The value of `key` the user set for this plugin, as a plain string
+    /// (`None` when unset or not a string).
+    pub(super) fn setting_value(&self, key: &str) -> Option<String> {
+        let raw = self.setting(None, key)?;
+        serde_json::from_str::<String>(&raw).ok()
+    }
+
+    /// The plugin's `net:setting:` grants with their hosts: the approved host
+    /// while the setting still holds it, and the pending one to approve
+    /// otherwise (`None` when the value is unset or not a host).
+    pub(super) fn net_setting_hosts(&self, subject: &Subject) -> Vec<(Capability, Option<String>, Option<String>)> {
+        let derived: Vec<Capability> = self
+            .pkg
+            .manifest
+            .capabilities
+            .all()
+            .filter(|c| matches!(c, Capability::NetSetting { .. }))
+            .cloned()
+            .collect();
+        if derived.is_empty() {
+            return Vec::new();
+        }
+        let ledger = self.shared.ledger.lock();
+        let grant = ledger.get(subject).filter(|g| g.confirmed);
+        let session = self.shared.session_setting_hosts.lock().get(self.id()).cloned().unwrap_or_default();
+        derived
+            .into_iter()
+            .map(|cap| {
+                let current = self.setting_value(&setting_key(&cap)).and_then(|v| setting_host(&v).ok()).flatten();
+                let record = grant.and_then(|g| g.setting_hosts.get(&cap.to_string())).map(String::as_str);
+                let session_host = session.get(&cap.to_string()).map(String::as_str);
+                // An approval covers requests only while the setting still holds it.
+                let approved = [record, session_host]
+                    .into_iter()
+                    .flatten()
+                    .find(|host| current.as_deref() == Some(host))
+                    .map(str::to_owned);
+                let pending = current.filter(|host| approved.as_deref() != Some(host));
+                (cap, approved, pending)
+            })
+            .collect()
+    }
+}
+
+impl PluginApi {
+    fn database_for_client(
+        &self,
+        root: &Path,
+        client: Option<&str>,
+        source_id: Option<&str>,
+    ) -> Result<(Arc<crate::Host>, Arc<ide_db::DbManager>), HostError> {
+        let (host, fallback) = self.database_host(root)?;
+        // Connections belong to windows, even when several windows open the same root.
+        // Prefer the invoking window; background calls may use any matching connected instance.
+        let db = client
+            .and_then(|client| host.project(client).ok())
+            .filter(|project| project.root == root)
+            .map(|project| project.db.clone())
+            .or_else(|| {
+                let target = source_id?;
+                host.projects()
+                    .into_iter()
+                    .find(|project| project.root == root && project.db.is_connected(target))
+                    .map(|project| project.db.clone())
+            })
+            .unwrap_or(fallback);
+        Ok((host, db))
+    }
+}
+
 impl HostApi for PluginApi {
+    fn database_table_schema(
+        &self,
+        root: &Path,
+        client: Option<&str>,
+        table: &ide_plugin::PluginDatabaseTableRef,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<ide_plugin::PluginDatabaseTableSchema, HostError> {
+        self.require_api("database table schema", 20)?;
+        let (host, db) = self.database_for_client(root, client, Some(&table.source_id))?;
+        host.runtime.block_on(super::database::table_schema(&db, table, cancel, timeout))
+    }
+    fn database_connected_sources(
+        &self,
+        root: &Path,
+        client: Option<&str>,
+    ) -> Result<Vec<ide_plugin::PluginConnectedDataSource>, HostError> {
+        self.require_api("database connected sources", 21)?;
+        let (host, _) = self.database_host(root)?;
+        if let Some(db) = client
+            .and_then(|client| host.project(client).ok())
+            .filter(|project| project.root == root)
+            .map(|project| project.db.clone())
+        {
+            return super::database::connected_sources(&db);
+        }
+        let dbs: Vec<_> = host
+            .projects()
+            .into_iter()
+            .filter(|project| project.root == root)
+            .map(|project| project.db.clone())
+            .collect();
+        super::database::connected_sources_across(&dbs)
+    }
+    fn database_list_schemas(
+        &self,
+        root: &Path,
+        client: Option<&str>,
+        source_id: &str,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<Vec<String>, HostError> {
+        self.require_api("database schema listing", 21)?;
+        let (host, db) = self.database_for_client(root, client, Some(source_id))?;
+        host.runtime.block_on(super::database::list_schemas(&db, source_id, cancel, timeout))
+    }
+    fn database_list_tables(
+        &self,
+        root: &Path,
+        client: Option<&str>,
+        source_id: &str,
+        schema: &str,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<Vec<ide_plugin::PluginDatabaseTableSummary>, HostError> {
+        self.require_api("database table listing", 21)?;
+        let (host, db) = self.database_for_client(root, client, Some(source_id))?;
+        host.runtime.block_on(super::database::list_tables(&db, source_id, schema, cancel, timeout))
+    }
+    fn database_execute_query(
+        &self,
+        root: &Path,
+        client: Option<&str>,
+        source_id: &str,
+        sql: &str,
+        max_rows: Option<u32>,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<ide_plugin::PluginDatabaseQueryResult, HostError> {
+        self.require_api("database query execution", 21)?;
+        let (host, db) = self.database_for_client(root, client, Some(source_id))?;
+        host.runtime.block_on(super::database::execute_query(&db, source_id, sql, max_rows, cancel, timeout))
+    }
+    fn database_open_console(
+        &self,
+        root: &Path,
+        client: &str,
+        source_id: &str,
+        sql: Option<&str>,
+        schema: Option<&str>,
+    ) -> Result<(), HostError> {
+        self.require_api("database open console", 21)?;
+        if source_id.is_empty()
+            || source_id.len() > 256
+            || source_id.contains('\0')
+            || schema.is_some_and(|s| s.len() > 256 || s.contains('\0'))
+            || sql.is_some_and(|s| s.len() > (1 << 20) || s.contains('\0'))
+        {
+            return Err(HostError::Invalid("invalid database console request".into()));
+        }
+        let (_, db) = self.database_for_client(root, Some(client), Some(source_id))?;
+        let exists = db.sources().map_err(super::database::error)?.iter().any(|s| s.id == source_id);
+        if !exists {
+            return Err(HostError::NotFound(format!("unknown data source `{source_id}`")));
+        }
+        self.shared.sink.emit(
+            Some(client),
+            PluginEvent::OpenDatabaseConsole {
+                plugin_id: self.id().to_owned(),
+                source_id: source_id.to_owned(),
+                sql: sql.map(str::to_owned),
+                schema: schema.map(str::to_owned),
+            },
+        );
+        Ok(())
+    }
+    fn database_open_table_data(
+        &self,
+        root: &Path,
+        client: &str,
+        table: &ide_plugin::PluginDatabaseTableRef,
+    ) -> Result<(), HostError> {
+        self.require_api("database open table data", 21)?;
+        if table.source_id.is_empty()
+            || table.table.is_empty()
+            || [&table.source_id, &table.schema, &table.table]
+                .into_iter()
+                .chain(table.catalog.iter())
+                .any(|v| v.len() > 256 || v.contains('\0'))
+        {
+            return Err(HostError::Invalid("invalid database table reference".into()));
+        }
+        let (_, db) = self.database_for_client(root, Some(client), Some(&table.source_id))?;
+        let exists = db.sources().map_err(super::database::error)?.iter().any(|s| s.id == table.source_id);
+        if !exists {
+            return Err(HostError::NotFound(format!("unknown data source `{}`", table.source_id)));
+        }
+        self.shared.sink.emit(
+            Some(client),
+            PluginEvent::OpenDatabaseTable {
+                plugin_id: self.id().to_owned(),
+                source_id: table.source_id.clone(),
+                catalog: table.catalog.clone(),
+                schema: table.schema.clone(),
+                table: table.table.clone(),
+            },
+        );
+        Ok(())
+    }
     fn database_upsert(&self, root: &Path, source: ide_plugin::PluginDataSource) -> Result<(), HostError> {
         let (host, db) = self.database_host(root)?;
         let id = source.id.clone();
@@ -1371,8 +2082,13 @@ impl HostApi for PluginApi {
         }
     }
 
-    fn register_run_target(&self, root: &Path, target: ide_plugin::PluginRunTarget) -> Result<(), HostError> {
-        self.register_target(root, target)
+    fn register_run_target(
+        &self,
+        root: &Path,
+        target: ide_plugin::PluginRunTarget,
+        generation: Option<u64>,
+    ) -> Result<(), HostError> {
+        self.register_target(root, target, generation)
     }
     fn unregister_run_target(&self, root: &Path, id: &str) {
         self.unregister_target(root, id);
@@ -1383,7 +2099,7 @@ impl HostApi for PluginApi {
         client: &str,
         config: &str,
         args: Vec<String>,
-        debug: bool,
+        options: ide_plugin::PluginRunStartOptions,
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<String, HostError> {
@@ -1394,20 +2110,50 @@ impl HostApi for PluginApi {
         let mut run =
             self.shared.workspace().ok_or(HostError::Cancelled)?.run_configuration(client, self.id(), config)?;
         let binary = self.approved_program_in_project(&run.command, self.shared.project_of(client).as_deref())?;
+        let user_override = !run.detected;
+        let debug = options.debug;
         if debug && run.debug_adapter.is_none() {
             return Err(HostError::Invalid("this configuration has no debugger".into()));
         }
         let program = run.command.clone();
-        if debug && run.extras.target.as_ref().is_some_and(|t| !t.is_empty()) {
+        let has_target = run.extras.target.as_ref().is_some_and(|t| !t.is_empty());
+        if debug && has_target {
             return Err(HostError::Invalid("debugging this target is not supported".into()));
         }
+        if debug && options.output_mode == Some(ide_plugin::PluginOutputMode::Pty) {
+            return Err(HostError::Invalid("terminal emulation cannot be used when debugging".into()));
+        }
         if debug {
+            run.extras.emulate_terminal = false;
             run.command = binary.to_string_lossy().into_owned();
+        } else {
+            // Precedence: user-saved override > per-invocation override > plugin default.
+            if !user_override && let Some(mode) = options.output_mode {
+                run.extras.emulate_terminal = mode == ide_plugin::PluginOutputMode::Pty;
+            }
+            if run.extras.emulate_terminal {
+                if run.is_test {
+                    return Err(HostError::Invalid("terminal emulation cannot be used for test configurations".into()));
+                }
+                if run.extras.stdin_file.is_some() {
+                    return Err(HostError::Invalid(
+                        "input cannot be redirected from a file when emulating a terminal".into(),
+                    ));
+                }
+                if has_target {
+                    return Err(HostError::Invalid("terminal emulation on this target is not supported".into()));
+                }
+            }
         }
         run.args.extend(args);
         let id = self.new_operation(
             client,
-            super::execution::OperationKind::Run { config: config.into(), configuration: run.id.clone(), program },
+            super::execution::OperationKind::Run {
+                config: config.into(),
+                configuration: run.id.clone(),
+                program,
+                debug,
+            },
         )?;
         run.extras.params.insert(super::execution::RUN_OPERATION.into(), id.clone());
         let request = super::WindowRequest::Run { operation: id.clone(), config: Box::new(run), debug };
@@ -1417,12 +2163,87 @@ impl HostApi for PluginApi {
         );
         Ok(id)
     }
+
+    fn stop_run(&self, client: &str, id: &str, cancel: &CancellationToken, timeout: Duration) -> Result<(), HostError> {
+        self.require_api("`run.stop`", 21)?;
+        let target_id = {
+            let mut ops = self.shared.operations.lock();
+            if let Some(op) = ops.get_mut(id).filter(|op| {
+                op.plugin == self.id()
+                    && op.client == client
+                    && matches!(op.kind, super::execution::OperationKind::Run { .. })
+            }) {
+                op.closed = true;
+                Some(op.run.map_or_else(|| id.to_owned(), |r| r.0.to_string()))
+            } else {
+                None
+            }
+        }
+        .or_else(|| {
+            let mut runs = self.shared.active_plugin_runs.lock();
+            runs.values_mut()
+                .find(|r| {
+                    r.plugin == self.id()
+                        && r.client == client
+                        && (format!("run-{}", r.run_id.0) == id || r.run_id.0.to_string() == id)
+                })
+                .map(|r| {
+                    r.killed = true;
+                    r.run_id.0.to_string()
+                })
+        });
+        let Some(target_id) = target_id else {
+            return Err(HostError::NotFound(format!("no active run `{id}`")));
+        };
+        let _ = self.window_request(client, super::WindowRequest::StopRun { id: target_id }, cancel, timeout)?;
+        Ok(())
+    }
+
+    fn upsert_run_configuration(
+        &self,
+        client: &str,
+        draft: ide_plugin::RunConfigDraft,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<String, HostError> {
+        self.require_api("`run.upsert-configuration`", 21)?;
+        if !self
+            .shared
+            .ui
+            .items(super::ui_points::RUN_CONFIG_TYPES, Some(self.id()))
+            .iter()
+            .any(|i| i.key == draft.type_id)
+        {
+            return Err(HostError::Denied(format!(
+                "plugin {:?} does not declare run configuration type {:?}",
+                self.id(),
+                draft.type_id
+            )));
+        }
+        self.window_request(client, super::WindowRequest::UpsertRunConfiguration { draft }, cancel, timeout)?
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| HostError::Failed("window did not return saved configuration id".into()))
+    }
+
+    fn open_edit_configurations(
+        &self,
+        client: &str,
+        config_id: Option<String>,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<(), HostError> {
+        self.require_api("`run.open-edit-configurations`", 21)?;
+        let _ =
+            self.window_request(client, super::WindowRequest::OpenEditConfigurations { config_id }, cancel, timeout)?;
+        Ok(())
+    }
     fn open_terminal_session(
         &self,
         client: &str,
         key: String,
         title: String,
         cmd: ProcessCommand,
+        cwd: Option<String>,
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<String, HostError> {
@@ -1433,6 +2254,11 @@ impl HostApi for PluginApi {
         if !self.shared.workspace().is_some_and(|w| w.trusted(&root)) {
             return Err(HostError::Denied("project is not trusted".into()));
         }
+        // Trust and the program pin stay the project's; the directory only moves the shell.
+        let dir = match &cwd {
+            Some(cwd) => project_subdirectory(&root, cwd)?,
+            None => root.clone(),
+        };
         let binary = self.approved_program_in_project(&cmd.program, Some(&root))?;
         let mut command = StdCommand::new(&binary);
         append_process_env(&mut command, &cmd.env)?;
@@ -1464,7 +2290,7 @@ impl HostApi for PluginApi {
             program: binary.into(),
             args: cmd.args,
             env: cmd.env.into_iter().collect(),
-            cwd: root.into(),
+            cwd: dir.into(),
         };
         if let Err(error) = self.window_request(client, request, cancel, timeout) {
             self.shared.operations.lock().remove(&id);
@@ -1531,6 +2357,23 @@ impl HostApi for PluginApi {
         }
         Ok(())
     }
+    fn open_diff(&self, client: &str, diff: ide_plugin::FileDiff, file_name: Option<String>) -> Result<(), HostError> {
+        super::execution::validate_file_diff(&diff)?;
+        if let Some(name) = &file_name {
+            super::execution::label(name, 256)?;
+        }
+        self.shared.sink.emit(Some(client), PluginEvent::OpenDiff { plugin_id: self.id().into(), diff, file_name });
+        Ok(())
+    }
+    fn open_revision_comparison(
+        &self,
+        invocation: &ide_plugin::Invocation,
+        comparison: ide_plugin::RevisionComparison,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<(), HostError> {
+        self.open_git_comparison(invocation, comparison, cancel, timeout)
+    }
     fn reply_content_tab(
         &self,
         client: &str,
@@ -1557,8 +2400,14 @@ impl HostApi for PluginApi {
     fn open_editors(&self, client: &str) -> Result<Vec<ide_plugin::OpenEditor>, HostError> {
         self.shared.workspace().ok_or_else(|| HostError::NotFound("window project".into()))?.open_editors(client)
     }
-    fn editor_open(&self, client: &str, path: &Path, selection: Option<ide_core::Range>) -> Result<(), HostError> {
-        self.shared.sink.emit(Some(client), PluginEvent::EditorOpen { path: path.into(), selection });
+    fn editor_open(
+        &self,
+        client: &str,
+        path: &Path,
+        selection: Option<ide_core::Range>,
+        as_text: bool,
+    ) -> Result<(), HostError> {
+        self.shared.sink.emit(Some(client), PluginEvent::EditorOpen { path: path.into(), selection, as_text });
         Ok(())
     }
     fn editor_ranges(
@@ -1628,6 +2477,65 @@ impl HostApi for PluginApi {
         item: Option<ide_plugin::FileDecoration>,
     ) -> Result<(), HostError> {
         self.set_decorations(path, set, Vec::new(), item, true)
+    }
+    fn file_icon_decorations(&self, set: &str, items: Vec<(PathBuf, String)>) -> Result<(), HostError> {
+        self.set_file_icon_decorations(set, items)
+    }
+    fn fork_agent_session(&self, client: &str, agent: &str, session_id: &str, cwd: &Path) -> Result<String, HostError> {
+        self.shared
+            .workspace()
+            .ok_or_else(|| HostError::NotFound("window project".into()))?
+            .fork_agent_session(client, agent, session_id, cwd)
+    }
+    fn start_agent_task(
+        &self,
+        client: &str,
+        provider: &str,
+        prompt: &str,
+        fork: Option<(&str, &Path)>,
+    ) -> Result<String, HostError> {
+        let task_id = self
+            .shared
+            .workspace()
+            .ok_or_else(|| HostError::NotFound("window project".into()))?
+            .start_agent_task(client, provider, prompt, fork)?;
+        self.shared
+            .sink
+            .emit(Some(client), PluginEvent::OpenAgentTask { task_id: task_id.clone(), prompt: prompt.to_owned() });
+        Ok(task_id)
+    }
+    fn console_rules(&self, rules: Vec<ide_plugin::ConsoleRule>) -> Result<(), HostError> {
+        let rules = super::console_rules::normalize(rules).map_err(HostError::Invalid)?;
+        let mut all = self.shared.console_rules.lock();
+        if rules.is_empty() {
+            all.remove(self.id());
+        } else {
+            all.insert(self.id().into(), rules.clone());
+        }
+        // Emitted under the lock so replacements cannot arrive out of order.
+        self.shared.sink.emit(None, PluginEvent::ConsoleRulesChanged { plugin_id: self.id().into(), rules });
+        Ok(())
+    }
+    fn console_links(&self, rules: Vec<ide_plugin::ConsoleLinkRule>) -> Result<(), HostError> {
+        self.require_api("console link rules", 21)?;
+        let rules = super::console_rules::normalize_links(rules).map_err(HostError::Invalid)?;
+        let actions: Vec<ide_plugin::NotificationAction> = rules
+            .iter()
+            .map(|r| ide_plugin::NotificationAction {
+                label: r.command.clone(),
+                command: r.command.clone(),
+                argument: r.argument.clone(),
+            })
+            .collect();
+        check_actions(self, &actions)?;
+        let mut all = self.shared.console_links.lock();
+        if rules.is_empty() {
+            all.remove(self.id());
+        } else {
+            all.insert(self.id().into(), rules.clone());
+        }
+        self.shared.sink.emit(None, PluginEvent::ConsoleLinksChanged { plugin_id: self.id().into(), rules });
+        Ok(())
     }
     fn vcs_log(
         &self,
@@ -1852,6 +2760,49 @@ impl HostApi for PluginApi {
         Ok(())
     }
 
+    fn read_clipboard(
+        &self,
+        client: &str,
+        cancel: &CancellationToken,
+    ) -> Result<ide_plugin::ClipboardContent, HostError> {
+        let id = self.shared.next_prompt.fetch_add(1, Ordering::Relaxed);
+        let (answer, answers) = std::sync::mpsc::sync_channel(1);
+        {
+            let closed = self.shared.closed_clients.lock();
+            let blocked = self.shared.prompts_blocked.lock();
+            if closed.contains(client) || blocked.contains(self.id()) {
+                return Err(HostError::Cancelled);
+            }
+            self.shared.prompts.lock().insert(
+                id,
+                PromptEntry {
+                    plugin: self.id().to_owned(),
+                    client: client.to_owned(),
+                    answer: Waiter::Clipboard(answer),
+                },
+            );
+        }
+        let request_id = id.to_string();
+        self.shared.sink.emit(
+            Some(client),
+            PluginEvent::ClipboardRequested { plugin_id: self.id().to_owned(), request_id: request_id.clone() },
+        );
+        // A remote window asks the user first, so there is no deadline: the call's own
+        // cancellation, the plugin stopping or the window closing ends the wait.
+        let answer = loop {
+            match answers.recv_timeout(Duration::from_millis(100)) {
+                Ok(answer) => break answer,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !cancel.is_cancelled() => {}
+                Err(_) => {
+                    self.shared.prompts.lock().remove(&id);
+                    self.shared.sink.emit(Some(client), PluginEvent::PromptClosed { prompt_id: request_id });
+                    return Err(HostError::Cancelled);
+                }
+            }
+        };
+        clipboard_content(answer)
+    }
+
     fn open_url(&self, client: Option<&str>, url: String) -> Result<(), HostError> {
         let client = from_window(client, "open a URL")?;
         self.shared.sink.emit(Some(client), PluginEvent::OpenUrl { plugin_id: self.id().to_owned(), url });
@@ -1940,13 +2891,79 @@ impl HostApi for PluginApi {
 
     fn reveal_view(&self, client: Option<&str>, view: &str) -> Result<(), HostError> {
         let client = from_window(client, "reveal a view")?;
-        let declared = self.shared.ui.items(super::ui_points::VIEWS, Some(self.id())).iter().any(|i| i.key == view);
+        // A tool window comes to the front; a dialog (API 1.18) opens.
+        let declared = [super::ui_points::VIEWS, super::ui_points::DIALOGS]
+            .into_iter()
+            .any(|point| self.shared.ui.items(point, Some(self.id())).iter().any(|i| i.key == view));
         if !declared {
             return Err(HostError::NotFound(format!("the plugin declares no view {view:?}")));
         }
         self.shared
             .sink
             .emit(Some(client), PluginEvent::RevealView { plugin_id: self.id().to_owned(), view: view.to_owned() });
+        Ok(())
+    }
+
+    fn set_view_badge(&self, client: Option<&str>, view: &str, badge: Option<String>) -> Result<(), HostError> {
+        let client = from_window(client, "set a view badge")?;
+        let declared = self.shared.ui.items(super::ui_points::VIEWS, Some(self.id())).iter().any(|i| i.key == view);
+        if !declared {
+            return Err(HostError::NotFound(format!("the plugin declares no view {view:?}")));
+        }
+        let badge = ide_plugin::normalize_view_badge(badge.as_deref()).map_err(HostError::Invalid)?;
+        let closed = self.shared.closed_clients.lock();
+        let blocked = self.shared.prompts_blocked.lock();
+        if closed.contains(client) || blocked.contains(self.id()) {
+            return Err(HostError::Cancelled);
+        }
+        let key = (client.to_owned(), self.id().to_owned(), view.to_owned());
+        let changed = {
+            let mut badges = self.shared.view_badges.lock();
+            match &badge {
+                Some(value) => {
+                    if badges.get(&key) == Some(value) {
+                        false
+                    } else {
+                        badges.insert(key, value.clone());
+                        true
+                    }
+                }
+                None => badges.remove(&key).is_some(),
+            }
+        };
+        drop(blocked);
+        drop(closed);
+        if changed {
+            self.shared.sink.emit(
+                Some(client),
+                PluginEvent::ViewBadgeChanged { plugin_id: self.id().to_owned(), view: view.to_owned(), badge },
+            );
+        }
+        Ok(())
+    }
+
+    fn open_settings(&self, client: Option<&str>, target: SettingsTarget) -> Result<(), HostError> {
+        let client = from_window(client, "open Settings")?;
+        let (page, permissions) = match target {
+            SettingsTarget::Permissions => (None, true),
+            SettingsTarget::Page(page) => {
+                let decls = self.shared.ui.items(super::ui_points::SETTINGS, Some(self.id()));
+                let Some(decl) = decls.first().map(|i| &i.decl) else {
+                    return Err(HostError::NotFound("the plugin declares no [contributes.settings]".into()));
+                };
+                if let Some(page) = &page {
+                    let pages = decl.get("pages").and_then(|p| p.as_array());
+                    if !pages.is_some_and(|ps| ps.iter().any(|p| p.get("id").and_then(|id| id.as_str()) == Some(page)))
+                    {
+                        return Err(HostError::NotFound(format!("the plugin declares no settings page {page:?}")));
+                    }
+                }
+                (page, false)
+            }
+        };
+        self.shared
+            .sink
+            .emit(Some(client), PluginEvent::OpenSettings { plugin_id: self.id().to_owned(), page, permissions });
         Ok(())
     }
 
@@ -1976,6 +2993,23 @@ impl HostApi for PluginApi {
         self.shared
             .sink
             .emit(None, PluginEvent::StatusItemChanged { plugin_id: self.id().to_owned(), id: id.to_owned(), item });
+    }
+
+    fn check_status_menu(&self, menu: &[ide_plugin::StatusMenuEntry]) -> Result<(), HostError> {
+        let actions: Vec<ide_plugin::NotificationAction> = menu
+            .iter()
+            .filter_map(|entry| match entry {
+                ide_plugin::StatusMenuEntry::Action { label, command, argument, .. } => {
+                    Some(ide_plugin::NotificationAction {
+                        label: label.clone(),
+                        command: command.clone(),
+                        argument: argument.clone(),
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        check_actions(self, &actions)
     }
 
     fn window_status_item(&self, client: &str, id: &str, item: Option<StatusItem>) -> Result<(), HostError> {
@@ -2124,9 +3158,44 @@ impl HostApi for PluginApi {
     }
 
     fn vcs_remotes(&self, root: &Path) -> Result<Vec<(String, String)>, HostError> {
+        if self.shared.workspace().is_some_and(|w| !w.git_enabled(root)) {
+            return Ok(Vec::new());
+        }
         let Some(repo) = ide_vcs::Repo::discover(root).map_err(failed)? else { return Ok(Vec::new()) };
-        let remotes = repo.remotes().map_err(failed)?;
-        Ok(remotes.into_iter().map(|r| (r.name, without_credentials(&r.url))).collect())
+        plugin_remotes(&repo)
+    }
+
+    fn vcs_roots(&self, root: &Path) -> Result<Vec<String>, HostError> {
+        let workspace = self.shared.workspace().ok_or(HostError::Cancelled)?;
+        Ok(workspace
+            .repositories(root)?
+            .roots()
+            .iter()
+            .filter(|r| r.starts_with(root) || root.starts_with(r))
+            .map(|r| to_ipc(r))
+            .collect())
+    }
+
+    fn vcs_repository_at(&self, root: &Path, path: &str) -> Result<Option<ide_plugin::RepositoryInfo>, HostError> {
+        let workspace = self.shared.workspace().ok_or(HostError::Cancelled)?;
+        if !workspace.trusted(root) {
+            return Err(HostError::Failed("the project is in Restricted Mode: git does not run there".into()));
+        }
+        let path = ide_plugin::resolve_in_root(root, path).map_err(HostError::Invalid)?;
+        let repos = workspace.repositories(root)?;
+        // A link to a nested worktree directory denotes that worktree, not its entry in the parent.
+        let Some(repo) = repos.at_root(&path).or_else(|| repos.for_path(&path)) else { return Ok(None) };
+        let relative = path.strip_prefix(repo.root()).map_err(failed)?;
+        let info = repo.branch_info().map_err(failed)?;
+        Ok(Some(ide_plugin::RepositoryInfo {
+            root: to_ipc(repo.root()),
+            relative_path: to_ipc(relative),
+            branch: info.head,
+            commit: info.head_commit,
+            upstream: info.upstream,
+            ahead: info.ahead,
+            remotes: plugin_remotes(repo)?,
+        }))
     }
 
     fn vcs_fetch(&self, root: &Path, cancel: &CancellationToken) -> Result<(), HostError> {
@@ -2162,6 +3231,172 @@ impl HostApi for PluginApi {
             cancel,
             deadline,
         )
+    }
+
+    fn lsp_request(
+        &self,
+        root: &Path,
+        server: &str,
+        method: &str,
+        params: Option<String>,
+        notify: bool,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<String, HostError> {
+        self.require_api("`language-servers`", 9)?;
+        if !ide_lsp::plugin_method_allowed(method) {
+            return Err(HostError::Invalid(format!("`{method}` is not one of the server's own methods")));
+        }
+        let workspace = self
+            .shared
+            .workspace()
+            .ok_or_else(|| HostError::NotFound(format!("no language server `{server}` is running for this project")))?;
+        // The server reads and edits the project on the plugin's behalf, as a process would.
+        if !workspace.trusted(root) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        let params = params
+            .map(|p| serde_json::from_str(&p).map_err(|e| HostError::Invalid(format!("params are not JSON: {e}"))))
+            .transpose()?;
+        let result = workspace.lsp_request(root, server, method, params, notify, cancel, timeout)?;
+        Ok(result.to_string())
+    }
+
+    fn lsp_definition(
+        &self,
+        root: &Path,
+        path: &str,
+        at: ide_core::Pos,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<Vec<ide_plugin::Location>, HostError> {
+        self.lsp_semantic_goto(root, path, at, ide_lsp::types::GotoKind::Definition, cancel, timeout)
+    }
+
+    fn lsp_type_definition(
+        &self,
+        root: &Path,
+        path: &str,
+        at: ide_core::Pos,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<Vec<ide_plugin::Location>, HostError> {
+        self.lsp_semantic_goto(root, path, at, ide_lsp::types::GotoKind::TypeDefinition, cancel, timeout)
+    }
+
+    fn lsp_implementations(
+        &self,
+        root: &Path,
+        path: &str,
+        at: ide_core::Pos,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<Vec<ide_plugin::Location>, HostError> {
+        self.lsp_semantic_goto(root, path, at, ide_lsp::types::GotoKind::Implementation, cancel, timeout)
+    }
+
+    fn lsp_references(
+        &self,
+        root: &Path,
+        path: &str,
+        at: ide_core::Pos,
+        limit: usize,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<Vec<ide_plugin::Location>, HostError> {
+        let (host, project, doc) = self.open_semantic_doc(root, path, true)?;
+        let res = host.runtime.block_on(async {
+            let fut = project.lsp.references_streaming(doc.1, at, true, true, false, cancel.clone(), None);
+            tokio::select! {
+                _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
+                out = tokio::time::timeout(timeout, fut) => out.map_err(|_| ide_core::IdeError::cancelled())?,
+            }
+        });
+        drop(doc);
+        let refs = res.map_err(map_lsp_err)?;
+        Ok(refs
+            .locations
+            .into_iter()
+            .filter(|l| location_allowed_for_semantics(root, &project, l))
+            .take(limit)
+            .map(|l| ide_plugin::Location { path: l.path.0, range: l.range })
+            .collect())
+    }
+
+    fn lsp_hover_info(
+        &self,
+        root: &Path,
+        path: &str,
+        at: ide_core::Pos,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<Option<String>, HostError> {
+        let (host, project, doc) = self.open_semantic_doc(root, path, true)?;
+        let res = host.runtime.block_on(async {
+            let fut = project.lsp.hover(doc.1, at, cancel.clone());
+            tokio::select! {
+                _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
+                out = tokio::time::timeout(timeout, fut) => out.map_err(|_| ide_core::IdeError::cancelled())?,
+            }
+        });
+        drop(doc);
+        let hover = res.map_err(map_lsp_err)?;
+        Ok(hover.map(|h| h.contents.value))
+    }
+
+    fn lsp_document_symbols(
+        &self,
+        root: &Path,
+        path: &str,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<Vec<ide_plugin::SymbolInfo>, HostError> {
+        let (host, project, doc) = self.open_semantic_doc(root, path, true)?;
+        let resolved_path = doc.2.clone();
+        let res = host.runtime.block_on(async {
+            let fut = project.lsp.document_symbols(doc.1);
+            tokio::select! {
+                _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
+                out = tokio::time::timeout(timeout, fut) => out.map_err(|_| ide_core::IdeError::cancelled())?,
+            }
+        });
+        drop(doc);
+        let items = res.map_err(map_lsp_err)?.unwrap_or_default();
+        let mut out = Vec::new();
+        flatten_outline_symbols(&resolved_path, None, &items, &mut out);
+        Ok(out)
+    }
+
+    fn build_dependencies(
+        &self,
+        root: &Path,
+        module: Option<&str>,
+    ) -> Result<Vec<ide_plugin::DependencyNode>, HostError> {
+        self.require_api("`build`", 10)?;
+        let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
+        // The graph comes from running the project's build, as `vcs.read` does git.
+        if !workspace.trusted(root) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        super::build_graph::dependency_nodes(&workspace.build_graph(root)?, module)
+    }
+
+    fn build_sdks(&self, root: &Path, kind: Option<&str>) -> Result<Vec<ide_plugin::SdkInfo>, HostError> {
+        self.require_api("`build.sdks`", 21)?;
+        let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
+        if !workspace.trusted(root) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        workspace.sdks(root, kind)
+    }
+
+    fn build_artifacts(&self, root: &Path) -> Result<Vec<ide_plugin::ArtifactInfo>, HostError> {
+        self.require_api("`build.artifacts`", 21)?;
+        let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
+        if !workspace.trusted(root) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        workspace.artifacts(root)
     }
 
     fn find_files(&self, root: &Path, glob: &str, limit: usize) -> Result<Vec<String>, HostError> {
@@ -2218,52 +3453,14 @@ impl HostApi for PluginApi {
     }
 
     fn fetch(&self, request: HttpRequest, cancel: &CancellationToken) -> Result<HttpResponse, HostError> {
-        let secrets = self.shared.secrets.read().clone();
-        let id = self.id().to_owned();
-        let mut headers = reqwest::header::HeaderMap::new();
-        for (name, value) in &request.headers {
-            let value = fill_secrets(value, |n| secrets.get(&id, n))?;
-            let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
-                .map_err(|e| HostError::Invalid(format!("header {name:?}: {e}")))?;
-            let mut value = reqwest::header::HeaderValue::from_str(&value)
-                .map_err(|e| HostError::Invalid(format!("header {name}: {e}")))?;
-            value.set_sensitive(true);
-            headers.append(name, value);
-        }
-        let method = reqwest::Method::from_bytes(request.method.to_ascii_uppercase().as_bytes())
-            .map_err(|_| HostError::Invalid(format!("method {:?}", request.method)))?;
-        let grants = request.grants.clone();
-        let policy = reqwest::redirect::Policy::custom(move |attempt| {
-            if attempt.previous().len() >= 10 {
-                return attempt.error("too many redirects");
-            }
-            let wanted = attempt.previous().last().map_or_else(
-                || ide_plugin::net_capability(attempt.url().as_str()),
-                |from| redirect_capability(from, attempt.url()),
-            );
-            match wanted {
-                Ok(wanted) if grants.iter().any(|g| g.covers(&wanted)) => attempt.follow(),
-                Ok(wanted) => attempt.error(RedirectDenied(wanted.to_string())),
-                Err(error) => attempt.error(error),
-            }
-        });
-        let client = ide_http::client::build_with_redirect(&ide_core::proxy_settings::proxy(), policy)
-            .map_err(|e| HostError::Failed(e.message))?;
-        let builder = client.request(method, &request.url).headers(headers).timeout(request.timeout);
-        let builder = match request.body {
-            Some(body) => builder.body(body),
-            None => builder,
-        };
+        let timeout = request.timeout;
+        let builder = self.http_request(request)?.timeout(timeout);
         let cancel = cancel.clone();
         net_runtime().block_on(async move {
             let send = async {
                 let response = builder.send().await.map_err(network_error)?;
                 let status = response.status().as_u16();
-                let headers = response
-                    .headers()
-                    .iter()
-                    .map(|(k, v)| (k.as_str().to_owned(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
-                    .collect();
+                let headers = response_headers(&response);
                 let mut body = Vec::new();
                 let mut response = response;
                 while let Some(chunk) = response.chunk().await.map_err(|e| HostError::Failed(e.to_string()))? {
@@ -2279,6 +3476,40 @@ impl HostApi for PluginApi {
                 () = cancel.cancelled() => Err(HostError::Cancelled),
             }
         })
+    }
+
+    fn fetch_stream(&self, request: HttpRequest, cancel: &CancellationToken) -> Result<HttpStreamHead, HostError> {
+        self.shared.http_streams.check(self.id())?;
+        // Only the wait for the headers is bounded: the body may keep coming.
+        let timeout = request.timeout;
+        let builder = self.http_request(request)?;
+        let cancel = cancel.clone();
+        let response = net_runtime().block_on(async move {
+            tokio::select! {
+                r = tokio::time::timeout(timeout, builder.send()) => r
+                    .map_err(|_| HostError::Failed("timed out waiting for the response headers".into()))?
+                    .map_err(network_error),
+                () = cancel.cancelled() => Err(HostError::Cancelled),
+            }
+        })?;
+        let status = response.status().as_u16();
+        let headers = response_headers(&response);
+        let id = self.shared.http_streams.insert(self.id(), response)?;
+        Ok(HttpStreamHead { id, status, headers })
+    }
+
+    fn http_stream_read(
+        &self,
+        id: u64,
+        max: usize,
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<(Vec<u8>, bool), HostError> {
+        self.shared.http_streams.read(self.id(), id, max, timeout, cancel)
+    }
+
+    fn http_stream_close(&self, id: u64) {
+        self.shared.http_streams.close(self.id(), id);
     }
 
     fn websocket_connect(
@@ -2342,6 +3573,16 @@ impl HostApi for PluginApi {
             return Ok(None);
         }
         let host = host.trim_end_matches('.').to_ascii_lowercase();
+        // A host the plugin derives from a setting is approved in Settings,
+        // not asked about here: pending or revoked, it stays denied without a
+        // dialog (#3809).
+        if self.pkg.manifest.capabilities.all().any(|cap| {
+            matches!(cap, Capability::NetSetting { http: false, key: _ })
+                && self.setting_value(&setting_key(cap)).and_then(|v| setting_host(&v).ok()).flatten().as_deref()
+                    == Some(host.as_str())
+        }) {
+            return Ok(None);
+        }
         {
             let ledger = self.shared.ledger.lock();
             if let Some(grant) = ledger.get(subject)
@@ -2469,6 +3710,22 @@ impl HostApi for PluginApi {
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<ProcessOutput, HostError> {
+        self.run_process_with_options(cmd, cwd, stdin, cancel, timeout, None)
+    }
+
+    fn run_process_with_options(
+        &self,
+        cmd: ProcessCommand,
+        cwd: Option<&Path>,
+        stdin: Option<String>,
+        cancel: &CancellationToken,
+        timeout: Duration,
+        options: Option<ProcessOptions>,
+    ) -> Result<ProcessOutput, HostError> {
+        let max_output = options
+            .and_then(|o| o.max_output_bytes)
+            .map(|b| (b as usize).clamp(1 << 10, MAX_ALLOWED_OUTPUT))
+            .unwrap_or(MAX_OUTPUT);
         let binary = self.approved_program_in_project(&cmd.program, cwd.or(cmd.approval_root.as_deref()))?;
         let cwd = self.spawn_dir(cwd);
         let mut command = StdCommand::new(&binary);
@@ -2495,15 +3752,15 @@ impl HostApi for PluginApi {
                 let mut overflow = false;
                 if let Some(p) = pipe {
                     let mut p = p;
-                    let _ = p.by_ref().take((MAX_OUTPUT + 1) as u64).read_to_end(&mut out);
-                    if out.len() > MAX_OUTPUT {
+                    let _ = p.by_ref().take((max_output + 1) as u64).read_to_end(&mut out);
+                    if out.len() > max_output {
                         overflow = true;
-                        out.truncate(MAX_OUTPUT);
+                        out.truncate(max_output);
                     }
                     let _ = std::io::copy(&mut p, &mut std::io::sink());
                 }
                 let mut text = String::from_utf8_lossy(&out).into_owned();
-                let mut end = text.len().min(MAX_OUTPUT);
+                let mut end = text.len().min(max_output);
                 while !text.is_char_boundary(end) {
                     end -= 1;
                 }
@@ -2529,15 +3786,35 @@ impl HostApi for PluginApi {
             std::thread::sleep(Duration::from_millis(10));
         };
         let (stdout, stdout_overflow) = stdout.join().unwrap_or_default();
-        let (stderr, _) = stderr.join().unwrap_or_default();
-        if stdout_overflow {
+        let (stderr, stderr_overflow) = stderr.join().unwrap_or_default();
+        if options.is_some() {
+            // run_captured fails explicitly if either stdout or stderr exceeds the configured limit.
+            if stdout_overflow || stderr_overflow {
+                let stream = match (stdout_overflow, stderr_overflow) {
+                    (true, true) => "stdout and stderr",
+                    (true, false) => "stdout",
+                    (false, true) => "stderr",
+                    (false, false) => unreachable!(),
+                };
+                let limit_mib = (max_output + (1 << 20) - 1) >> 20;
+                tracing::warn!(
+                    plugin = %self.id(),
+                    program = %cmd.program,
+                    limit_mib,
+                    "process {stream} exceeded limit"
+                );
+                return Err(HostError::Failed(format!("{} {stream} exceeded {} MiB limit", cmd.program, limit_mib)));
+            }
+        } else if stdout_overflow {
+            // Documented legacy behavior for run / run-command: stdout overflow fails, but
+            // stderr overflow is silently truncated to 16 MiB.
             tracing::warn!(
                 plugin = %self.id(),
                 program = %cmd.program,
-                limit_mib = MAX_OUTPUT >> 20,
+                limit_mib = (max_output >> 20),
                 "process stdout exceeded limit"
             );
-            return Err(HostError::Failed(format!("{} stdout exceeded {} MiB limit", cmd.program, MAX_OUTPUT >> 20)));
+            return Err(HostError::Failed(format!("{} stdout exceeded 16 MiB limit", cmd.program)));
         }
         Ok(ProcessOutput { status: status.code(), stdout, stderr })
     }
@@ -2548,12 +3825,34 @@ impl HostApi for PluginApi {
         }
     }
 
-    fn subscribe_paths(&self, kind: &str, globs: Vec<String>) -> Result<(), HostError> {
-        let filter = super::event_paths::PathFilter::new(kind, globs)?;
+    fn subscribe_paths_with_options(
+        &self,
+        kind: &str,
+        globs: Vec<String>,
+        debounce_ms: Option<u32>,
+    ) -> Result<(), HostError> {
+        let debounce = match debounce_ms {
+            Some(ms) if ms > 60_000 => return Err(HostError::Invalid("debounce must not exceed 60000 ms".into())),
+            Some(ms) => Some(Duration::from_millis(ms as u64)),
+            None => None,
+        };
+        let filter = super::event_paths::PathFilter::with_debounce(kind, globs, debounce)?;
         if self.shared.subscriptions.lock().set_paths(self.id(), kind, filter) {
             self.shared.sink.emit(None, PluginEvent::SubscriptionsChanged);
         }
         Ok(())
+    }
+
+    fn subscribe_paths(&self, kind: &str, globs: Vec<String>) -> Result<(), HostError> {
+        self.subscribe_paths_with_options(kind, globs, None)
+    }
+
+    fn project_generation(&self, root: &Path) -> Result<u64, HostError> {
+        self.shared.project_generation(root)
+    }
+
+    fn watch_paths(&self, client: &str, project: &Path, paths: Vec<PathBuf>) -> Result<(), HostError> {
+        self.shared.external_watches.set(self.id(), client, project, paths)
     }
 
     fn unsubscribe(&self, kind: &str) {
@@ -2561,7 +3860,38 @@ impl HostApi for PluginApi {
             self.shared.sink.emit(None, PluginEvent::SubscriptionsChanged);
         }
     }
+
+    fn schedule(&self, client: Option<&str>, id: &str, after: Duration) -> Result<(), HostError> {
+        if client.is_some_and(|c| self.shared.client_closed(c)) {
+            return Err(HostError::Cancelled);
+        }
+        let mut timers = self.shared.timers.lock();
+        let mine = timers.entry(self.id().to_owned()).or_default();
+        mine.retain(|t| t.id != id);
+        if mine.len() >= MAX_TIMERS {
+            return Err(HostError::Invalid(format!("at most {MAX_TIMERS} timers may be pending: cancel one first")));
+        }
+        mine.push(Timer { id: id.to_owned(), due: Instant::now() + after, client: client.map(str::to_owned) });
+        Ok(())
+    }
+
+    fn cancel_schedule(&self, id: &str) {
+        let mut timers = self.shared.timers.lock();
+        if let Some(mine) = timers.get_mut(self.id()) {
+            mine.retain(|t| t.id != id);
+        }
+    }
     fn start_process(&self, cmd: ProcessCommand, cwd: Option<&Path>, client: Option<&str>) -> Result<u64, HostError> {
+        self.start_process_stream(cmd, cwd, client, None)
+    }
+
+    fn start_process_stream(
+        &self,
+        cmd: ProcessCommand,
+        cwd: Option<&Path>,
+        client: Option<&str>,
+        options: Option<ProcessOptions>,
+    ) -> Result<u64, HostError> {
         let binary = self.approved_program_in_project(&cmd.program, cwd.or(cmd.approval_root.as_deref()))?;
         let cwd = self.spawn_dir(cwd);
         if client.is_some_and(|c| self.shared.closed_clients.lock().contains(c)) {
@@ -2591,8 +3921,21 @@ impl HostApi for PluginApi {
             .spawn()
             .map_err(|e| HostError::Failed(format!("{}: {e}", binary.display())))?;
         let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+        let (mode, buffer_limit, max_total) = match options {
+            Some(opts) => {
+                let buf =
+                    opts.buffer_bytes.map(|b| (b as usize).clamp(4 << 10, 4 << 20)).unwrap_or(DEFAULT_STREAM_BUFFER);
+                let total = opts
+                    .max_output_bytes
+                    .map(|b| (b as usize).clamp(1 << 20, MAX_ALLOWED_OUTPUT))
+                    .unwrap_or(DEFAULT_STREAM_MAX_TOTAL);
+                (StreamMode::Lossless, buf, total)
+            }
+            None => (StreamMode::Tail, MAX_PENDING, usize::MAX),
+        };
         let proc = Arc::new(Proc {
             client: client.map(str::to_owned),
+            can_read: parking_lot::Condvar::new(),
             state: Mutex::new(ProcState {
                 stdin: child.stdin.take(),
                 child,
@@ -2600,6 +3943,14 @@ impl HostApi for PluginApi {
                 stderr: Vec::new(),
                 status: None,
                 readers: 0,
+                waiters: 0,
+                mode,
+                buffer_limit,
+                max_total,
+                total_stdout: 0,
+                total_stderr: 0,
+                overflow_err: None,
+                stopped: false,
             }),
         });
         if let Some(pipe) = stdout {
@@ -2623,7 +3974,7 @@ impl HostApi for PluginApi {
     fn poll_process(&self, id: u64, max: usize) -> Result<ProcessChunk, HostError> {
         let proc = self.process(id)?;
         proc.reap()?;
-        Ok(proc.chunk(max))
+        proc.chunk(max)
     }
 
     fn write_process(
@@ -2703,13 +4054,32 @@ impl HostApi for PluginApi {
         cancel: &CancellationToken,
     ) -> Result<ProcessChunk, HostError> {
         let proc = self.process(id)?;
+        // Track active waiters and wake reader threads so lossless streams continue
+        // draining into the retained buffer up to max_total without pipe deadlock.
+        struct WaitGuard<'a>(&'a Proc);
+        impl Drop for WaitGuard<'_> {
+            fn drop(&mut self) {
+                let mut state = self.0.state.lock();
+                state.waiters = state.waiters.saturating_sub(1);
+                self.0.can_read.notify_all();
+            }
+        }
+        let _guard = {
+            let mut state = proc.state.lock();
+            state.waiters += 1;
+            proc.can_read.notify_all();
+            WaitGuard(&proc)
+        };
         let deadline = Instant::now() + timeout;
         loop {
             proc.reap()?;
-            let (ended, readers) = {
+            let (ended, readers, overflow) = {
                 let state = proc.state.lock();
-                (state.status.is_some(), state.readers)
+                (state.status.is_some(), state.readers, state.overflow_err.clone())
             };
+            if let Some(err) = overflow {
+                return Err(HostError::Failed(err));
+            }
             // Its output is only complete once its pipes reached the end too.
             if ended && readers == 0 {
                 break;
@@ -2722,7 +4092,7 @@ impl HostApi for PluginApi {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        Ok(proc.chunk(max))
+        proc.chunk(max)
     }
 
     fn task_begin(&self, client: Option<&str>, title: String, cancellable: bool, cancel: CancellationToken) -> u64 {
@@ -2765,15 +4135,59 @@ impl HostApi for PluginApi {
             .emit(None, PluginEvent::ViewChanged { plugin_id: self.id().to_owned(), view: view.to_owned() });
     }
 
-    fn post_view_message(&self, view: &str, message: String) -> Result<(), HostError> {
-        let declared = [super::ui_points::VIEWS, super::ui_points::CUSTOM_EDITORS]
+    fn refresh_project_view(
+        &self,
+        client: Option<&str>,
+        root: Option<&Path>,
+        view: &str,
+        directory: Option<String>,
+    ) -> Result<(), HostError> {
+        self.project_view_pane(view, false)?;
+        let directory = directory
+            .map(|directory| {
+                let root = root.ok_or_else(|| HostError::NotFound("the invoking project is closed".into()))?;
+                let path = super::project_view::resolve_path(root, &directory)?;
+                if !path.is_dir() {
+                    return Err(HostError::Invalid("project view refresh requires a directory".into()));
+                }
+                Ok(path.into())
+            })
+            .transpose()?;
+        self.shared.sink.emit(
+            client,
+            PluginEvent::ProjectViewRefresh { plugin_id: self.id().into(), view_id: view.into(), directory },
+        );
+        Ok(())
+    }
+
+    fn select_in_project_view(&self, client: &str, view: &str, path: String, focus: bool) -> Result<(), HostError> {
+        self.project_view_pane(view, true)?;
+        let root = self
+            .shared
+            .project_of(client)
+            .ok_or_else(|| HostError::NotFound("the window's project is closed".into()))?;
+        let path = super::project_view::resolve_path(&root, &path)?;
+        self.shared.sink.emit(
+            Some(client),
+            PluginEvent::ProjectViewSelect {
+                plugin_id: self.id().into(),
+                view_id: view.into(),
+                path: path.into(),
+                focus,
+            },
+        );
+        Ok(())
+    }
+
+    fn post_view_message(&self, client: Option<&str>, view: &str, message: String) -> Result<(), HostError> {
+        let declared = super::ui_points::WEB_POINTS
             .iter()
             .any(|point| self.shared.ui.items(point, Some(self.id())).iter().any(|i| i.key == view));
         if !declared {
             return Err(HostError::NotFound(format!("the plugin declares no view {view:?}")));
         }
         let event = PluginEvent::ViewMessage { plugin_id: self.id().to_owned(), view: view.to_owned(), message };
-        self.shared.sink.emit(None, event);
+        self.shared.sink.emit(client, event);
         Ok(())
     }
 
@@ -2860,6 +4274,10 @@ impl HostApi for PluginApi {
         dunce::canonicalize(files).map_err(failed)
     }
 
+    fn install_dir(&self) -> Result<PathBuf, HostError> {
+        dunce::canonicalize(&self.pkg.dir).map_err(failed)
+    }
+
     fn read_text_file(&self, real: &Path, max: usize) -> Result<String, HostError> {
         // Unsaved editor contents win, as they do for project files.
         if let Some(text) = self.shared.workspace().and_then(|w| w.buffer_text(real)) {
@@ -2908,7 +4326,7 @@ impl HostApi for PluginApi {
         if private {
             ide_vfs::write_atomic_private(real, bytes).map(drop).map_err(|e| not_writable(real, e))
         } else {
-            ide_vfs::write_atomic(real, bytes).map(drop).map_err(|e| not_writable(real, e))
+            ide_vfs::save_file(real, bytes).map(drop).map_err(|e| not_writable(real, e))
         }
     }
 }
@@ -3031,7 +4449,16 @@ impl PluginWorkspace for HostWorkspace {
             &project.root,
             &project.settings.effective(),
         );
-        if config.debug_adapter.is_none() {
+        if config.debug_adapter.is_none()
+            && let Some(language) = config.extras.params.get(super::run_detectors::DEBUG_LANGUAGE)
+        {
+            config.debug_adapter = project
+                .languages
+                .get(&ide_core::LanguageId::new(language.as_str()))
+                .and_then(|l| l.debugger)
+                .map(|d| d.adapter);
+        }
+        if config.debug_adapter.is_none() && !config.extras.params.contains_key(super::run_detectors::DEBUG_ATTACH) {
             let cwd = config.cwd.as_ref().map(|p| p.as_ref()).unwrap_or(&project.root);
             config.debug_adapter =
                 config.args.iter().map(|arg| cwd.join(arg)).filter(|path| path.is_file()).find_map(|path| {
@@ -3040,6 +4467,39 @@ impl PluginWorkspace for HostWorkspace {
                 });
         }
         Ok(config)
+    }
+
+    fn fork_agent_session(&self, client: &str, agent: &str, session_id: &str, cwd: &Path) -> Result<String, HostError> {
+        let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
+        let project = host.project(client).map_err(failed)?;
+        project.require_trust().map_err(failed)?;
+        // Scans the recorded transcripts on disk; plugin calls already run off the UI thread.
+        Ok(project.agents.fork_session(agent, session_id, cwd).map_err(failed)?.id)
+    }
+
+    fn start_agent_task(
+        &self,
+        client: &str,
+        provider: &str,
+        prompt: &str,
+        fork: Option<(&str, &Path)>,
+    ) -> Result<String, HostError> {
+        let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
+        let project = host.project(client).map_err(failed)?;
+        project.require_trust().map_err(failed)?;
+        if let Some((session_id, cwd)) = fork {
+            // The fork path validates the recording and builds the invocation itself.
+            return Ok(project.agents.fork_session(provider, session_id, cwd).map_err(failed)?.id);
+        }
+        let request = ide_agent::NewAgentTask {
+            prompt: ide_agent::AgentPrompt { text: prompt.to_owned(), ..Default::default() },
+            provider: provider.to_owned(),
+            isolation: ide_agent::Isolation::Local,
+            // Unsent: the prompt only names the task; the user reviews it in the Agents window and sends.
+            idle: true,
+            ..Default::default()
+        };
+        Ok(host.runtime.block_on(project.agents.create(request)).map_err(failed)?.id)
     }
 
     fn buffer_text_in(&self, client: Option<&str>, path: &Path) -> Option<String> {
@@ -3104,6 +4564,8 @@ impl PluginWorkspace for HostWorkspace {
             scope: ide_search::SearchScope::Project,
             max_matches: limit.min(10_000).saturating_add(1),
             context: Default::default(),
+            include_excluded: false,
+            skip_large_files: false,
         };
         query.exclude.extend(project.search_excludes());
         let files = Mutex::new(Vec::new());
@@ -3163,26 +4625,17 @@ impl PluginWorkspace for HostWorkspace {
         Ok(out)
     }
     fn problems(&self, client: &str, path: Option<&Path>) -> Result<Vec<ide_plugin::FileProblems>, HostError> {
+        // The host records every `Diagnostics` event it emits (language servers,
+        // builds, spelling, plugin providers), so this sees a file's problems
+        // whatever window opened it — not just the ones its UI reported.
         let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
-        let root = host.project(client).map_err(failed)?.root.clone();
-        let windows = host.windows_for_root(&root);
+        host.project(client).map_err(failed)?;
         let mut out = Vec::new();
-        for file in host.mcp_reports.problems(&windows) {
-            if path.is_some_and(|p| p != file.path.0) {
+        for (file, source, diagnostics) in host.diagnostics.problems() {
+            if path.is_some_and(|p| p != file) {
                 continue;
             }
-            if ide_plugin::resolve_new_in_root(&root, &to_ipc(&file.path.0)).is_err() {
-                continue;
-            }
-            let mut sources: BTreeMap<String, Vec<ide_core::Diagnostic>> = BTreeMap::new();
-            for d in file.items {
-                sources.entry(d.server.clone().or_else(|| d.source.clone()).unwrap_or_default()).or_default().push(d);
-            }
-            out.extend(sources.into_iter().map(|(source, diagnostics)| ide_plugin::FileProblems {
-                path: to_ipc(&file.path.0),
-                source,
-                diagnostics,
-            }));
+            out.push(ide_plugin::FileProblems { path: to_ipc(&file), source, diagnostics });
         }
         Ok(out)
     }
@@ -3286,9 +4739,90 @@ impl PluginWorkspace for HostWorkspace {
         }
     }
 
+    fn lsp_request(
+        &self,
+        root: &Path,
+        server: &str,
+        method: &str,
+        params: Option<serde_json::Value>,
+        notify: bool,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, HostError> {
+        use ide_core::error::ErrorKind;
+        let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
+        let project = HostWorkspace::project_covering(self, root)
+            .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
+        let result = if notify {
+            project.lsp.server_notify(root, server, method, params).map(|()| serde_json::Value::Null)
+        } else {
+            host.runtime.block_on(project.lsp.server_request(root, server, method, params, cancel, timeout))
+        };
+        result.map_err(|e| match e.kind {
+            // A server that stopped while the request was on its way is as absent as one never started.
+            ErrorKind::NotFound | ErrorKind::Unavailable => HostError::NotFound(e.message),
+            ErrorKind::InvalidInput => HostError::Invalid(e.message),
+            ErrorKind::Cancelled => HostError::Cancelled,
+            _ => HostError::Failed(e.message),
+        })
+    }
+
+    fn build_graph(&self, root: &Path) -> Result<super::BuildGraph, HostError> {
+        let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
+        let project = HostWorkspace::project_covering(self, root)
+            .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
+        crate::ops::build::analyzed_dependencies(&project, &host.config_dir, root).map_err(failed)
+    }
+
+    fn sdks(&self, root: &Path, kind: Option<&str>) -> Result<Vec<ide_plugin::SdkInfo>, HostError> {
+        let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
+        let project = HostWorkspace::project_covering(self, root)
+            .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
+        let settings = project.settings.effective();
+        super::build_graph::discover_sdks(&host, &project.root, &settings, kind)
+    }
+
+    fn artifacts(&self, root: &Path) -> Result<Vec<ide_plugin::ArtifactInfo>, HostError> {
+        let project = HostWorkspace::project_covering(self, root)
+            .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
+        let settings = project.settings.effective();
+        let model = crate::ops::build::load(&project.root, &project.build_cache_dir(), &settings);
+        Ok(super::build_graph::discover_artifacts(&project.root, &model, &settings))
+    }
+
     fn trusted(&self, root: &Path) -> bool {
         // A workspace member is as trusted as the group's project it was opened with.
         HostWorkspace::project_covering(self, root).is_some_and(|p| p.is_trusted())
+    }
+
+    fn repositories(&self, root: &Path) -> Result<ide_vcs::Repos, HostError> {
+        Ok(self
+            .project_covering(root)
+            .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?
+            .repos())
+    }
+
+    fn git_comparison_project(&self, window: &str) -> Result<(PathBuf, ide_vcs::Repos, CancellationToken), HostError> {
+        let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
+        let project = host.project(window).map_err(|error| HostError::NotFound(error.message))?;
+        if !project.is_trusted() {
+            return Err(HostError::Denied("the project is not trusted".into()));
+        }
+        if !project.git_enabled() {
+            return Err(HostError::NotFound("Git integration is disabled".into()));
+        }
+        Ok((project.root.clone(), project.repos(), project.closed.clone()))
+    }
+
+    fn git_executable(&self, root: &Path) -> Option<PathBuf> {
+        HostWorkspace::project_covering(self, root)?.git_executable()
+    }
+
+    fn git_enabled(&self, root: &Path) -> bool {
+        match HostWorkspace::project_covering(self, root) {
+            Some(project) => project.git_enabled(),
+            None => self.0.upgrade().is_none_or(|host| host.global_settings.read_effective(|s| s.vcs.git.enabled)),
+        }
     }
 
     fn project_of(&self, window: &str) -> Option<PathBuf> {
@@ -3308,6 +4842,8 @@ impl PluginWorkspace for HostWorkspace {
         path: &Path,
         items: Vec<ide_core::Diagnostic>,
     ) -> Result<(), HostError> {
+        // Any open project may publish problems for any file: annotations follow the
+        // file, not the window (an editor can show a file outside every project root).
         let projects = HostWorkspace::projects(self);
         let project = projects
             .iter()
@@ -3319,7 +4855,8 @@ impl PluginWorkspace for HostWorkspace {
                     .iter()
                     .find(|p| crate::project::workspace_member_roots(&p.root).iter().any(|m| path.starts_with(m)))
             })
-            .ok_or_else(|| HostError::Invalid(format!("{} is not in an open project", path.display())))?;
+            .or_else(|| projects.first())
+            .ok_or_else(|| HostError::NotFound("no project is open".into()))?;
         project.sink.emit(ide_core::IdeEvent::Diagnostics {
             path: path.to_path_buf().into(),
             source: format!("plugin:{source}"),
@@ -3360,6 +4897,29 @@ impl PluginWorkspace for HostWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_directories_stay_inside_the_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+        std::fs::create_dir_all(root.join("sub/deeper")).unwrap();
+        std::fs::write(root.join("file.txt"), "").unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        assert_eq!(project_subdirectory(&root, "").unwrap(), root);
+        assert_eq!(project_subdirectory(&root, "sub/deeper").unwrap(), root.join("sub/deeper"));
+        assert_eq!(project_subdirectory(&root, "sub/../sub").unwrap(), root.join("sub"));
+        for bad in ["/tmp", "../outside", "sub/../../outside", "missing", "file.txt", "a\0b"] {
+            assert!(matches!(project_subdirectory(&root, bad), Err(HostError::Invalid(_))), "{bad:?}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
+            assert!(project_subdirectory(&root, "escape").is_err(), "a link out of the project");
+            std::os::unix::fs::symlink(root.join("sub"), root.join("inside")).unwrap();
+            assert_eq!(project_subdirectory(&root, "inside").unwrap(), root.join("sub"));
+        }
+    }
 
     fn api(dir: &Path, pins: Arc<RwLock<HashMap<(String, String), ProgramPin>>>) -> PluginApi {
         let manifest = ide_extension::Manifest::parse(
@@ -3477,6 +5037,67 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "unchanged");
     }
 
+    /// Plugin secrets go to the credential store; a value an older version left in
+    /// the owner-only file keeps working until it is set again, and then leaves the file.
+    #[test]
+    fn plugin_secrets_go_to_the_credential_store() {
+        ide_ssh::secrets::testing::use_memory_store();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("plugins");
+        FileSecretStore { dir: dir.clone() }.set("acme.lint", "old", Some("legacy-3f9a")).unwrap();
+        let secrets = CredentialSecretStore::new(dir.clone());
+        assert_eq!(secrets.get("acme.lint", "old").as_deref(), Some("legacy-3f9a"));
+
+        secrets.set("acme.lint", "token", Some("value-7c1e")).unwrap();
+        secrets.set("acme.lint", "old", Some("moved-5d2b")).unwrap();
+        let on_disk = ide_ssh::secrets::testing::files_containing(tmp.path(), "value-7c1e");
+        assert_eq!(on_disk, Vec::<PathBuf>::new());
+        assert_eq!(ide_ssh::secrets::testing::files_containing(tmp.path(), "legacy-3f9a"), Vec::<PathBuf>::new());
+        let again = CredentialSecretStore::new(dir);
+        assert_eq!(again.get("acme.lint", "token").as_deref(), Some("value-7c1e"));
+        assert_eq!(again.get("acme.lint", "old").as_deref(), Some("moved-5d2b"));
+        assert_eq!(again.get("other.plugin", "token"), None);
+
+        again.set("acme.lint", "token", None).unwrap();
+        assert_eq!(again.get("acme.lint", "token"), None);
+    }
+
+    /// Without a credential store a value stays in the owner-only file.
+    #[test]
+    fn plugin_secrets_without_a_credential_store_stay_in_the_file() {
+        struct NoStore;
+        impl ide_ssh::secrets::Vault for NoStore {
+            fn available(&self) -> bool {
+                false
+            }
+            fn get(&self, _: &str, _: &str) -> ide_ssh::secrets::StoreResult<String> {
+                Err(ide_ssh::secrets::StoreError::NoDefaultStore)
+            }
+            fn set(&self, _: &str, _: &str, _: &str) -> ide_ssh::secrets::StoreResult<()> {
+                Err(ide_ssh::secrets::StoreError::NoDefaultStore)
+            }
+            fn delete(&self, _: &str, _: &str) -> ide_ssh::secrets::StoreResult<()> {
+                Err(ide_ssh::secrets::StoreError::NoDefaultStore)
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("plugins");
+        let store = ide_ssh::secrets::SecretFile::with_vault(
+            dir.join("plugin-secrets.json"),
+            |v| serde_json::from_value(v).ok(),
+            Arc::new(NoStore),
+        );
+        let secrets = CredentialSecretStore::with_store(store, dir.clone());
+        secrets.set("acme.lint", "token", Some("value-7c1e")).unwrap();
+        assert_eq!(
+            ide_ssh::secrets::testing::files_containing(tmp.path(), "value-7c1e"),
+            [dir.join("acme.lint").join("secrets.json")]
+        );
+        assert_eq!(secrets.get("acme.lint", "token").as_deref(), Some("value-7c1e"));
+        secrets.set("acme.lint", "token", None).unwrap();
+        assert_eq!(secrets.get("acme.lint", "token"), None);
+    }
+
     #[cfg(unix)]
     #[test]
     fn storage_and_secrets_refuse_symlinked_private_directories() {
@@ -3509,6 +5130,19 @@ mod tests {
             api.write_bytes_file(&path, b"bytes").unwrap();
             assert_eq!(std::fs::read(&path).unwrap(), b"bytes");
         }
+    }
+
+    #[test]
+    fn install_dir_is_the_canonical_package_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg = tmp.path().join("acme.lint");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::write(pkg.join("readme.pdf"), b"%PDF").unwrap();
+        let api = api(&pkg, Arc::default());
+        let install = api.install_dir().unwrap();
+        assert_eq!(install, dunce::canonicalize(&pkg).unwrap());
+        assert!(install.join("readme.pdf").is_file());
+        assert_ne!(install, api.plugin_dir().unwrap());
     }
 
     #[test]
@@ -3889,6 +5523,202 @@ mod tests {
         api.release_process(id);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_status_comes_with_the_last_of_the_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let api = shell_api(tmp.path());
+        let token = CancellationToken::new();
+        let id = api.start_process(shell("printf 'abcdefghij'; printf 'xyz' >&2"), None, None).unwrap();
+        let first = api.wait_process(id, 4, Duration::from_secs(5), &token).unwrap();
+        assert_eq!((first.stdout.as_str(), first.stderr.as_str(), first.status), ("abcd", "xyz", None));
+        let mut stdout = first.stdout;
+        let status = loop {
+            let chunk = api.poll_process(id, 4).unwrap();
+            stdout.push_str(&chunk.stdout);
+            if let Some(status) = chunk.status {
+                break status;
+            }
+        };
+        assert_eq!((stdout.as_str(), status), ("abcdefghij", 0));
+        api.release_process(id);
+    }
+
+    fn test_proc_api(dir: &Path) -> (PluginApi, impl Fn(&str, &str) -> ProcessCommand) {
+        let pins: Arc<RwLock<HashMap<(String, String), ProgramPin>>> = Arc::default();
+        #[cfg(unix)]
+        let (prog, path) = ("sh", PathBuf::from("/bin/sh"));
+        #[cfg(windows)]
+        let (prog, path) = {
+            let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+            ("powershell", PathBuf::from(sysroot).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+        };
+
+        pins.write().insert(("acme.lint".into(), format!("process:{prog}")), ProgramPin::approve(&path).unwrap());
+        let api = api(dir, pins);
+        let cmd = move |unix_script: &str, win_script: &str| {
+            #[cfg(unix)]
+            {
+                let _ = win_script;
+                ProcessCommand {
+                    program: prog.into(),
+                    args: vec!["-c".into(), unix_script.into()],
+                    env: Vec::new(),
+                    approval_root: None,
+                }
+            }
+            #[cfg(windows)]
+            {
+                let _ = unix_script;
+                ProcessCommand {
+                    program: prog.into(),
+                    args: vec!["-NoProfile".into(), "-Command".into(), win_script.into()],
+                    env: Vec::new(),
+                    approval_root: None,
+                }
+            }
+        };
+        (api, cmd)
+    }
+
+    #[test]
+    fn start_stream_lossless_backpressure_fast_producer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (api, make_cmd) = test_proc_api(tmp.path());
+        let cmd = make_cmd("head -c 65536 /dev/zero | tr '\\0' 'A'", "[Console]::Out.Write('A' * 65536)");
+        let options = ProcessOptions { buffer_bytes: Some(4096), max_output_bytes: Some(1 << 20) };
+        let id = api.start_process_stream(cmd, None, None, Some(options)).unwrap();
+        let mut total_out = String::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            let chunk = api.poll_process(id, 1024).unwrap();
+            total_out.push_str(&chunk.stdout);
+            if let Some(status) = chunk.status {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for process completion");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(status, 0);
+        assert_eq!(total_out.len(), 65536);
+        assert!(total_out.chars().all(|c| c == 'A'));
+        api.release_process(id);
+    }
+
+    #[test]
+    fn start_stream_dual_stream_concurrency() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (api, make_cmd) = test_proc_api(tmp.path());
+        let cmd = make_cmd(
+            "head -c 10000 /dev/zero | tr '\\0' 'O'; head -c 10000 /dev/zero | tr '\\0' 'E' >&2",
+            "[Console]::Out.Write('O' * 10000); [Console]::Error.Write('E' * 10000)",
+        );
+        let options = ProcessOptions { buffer_bytes: Some(4096), max_output_bytes: Some(1 << 20) };
+        let id = api.start_process_stream(cmd, None, None, Some(options)).unwrap();
+        let mut total_stdout = String::new();
+        let mut total_stderr = String::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            let chunk = api.poll_process(id, 1024).unwrap();
+            total_stdout.push_str(&chunk.stdout);
+            total_stderr.push_str(&chunk.stderr);
+            if let Some(status) = chunk.status {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for dual streams");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(status, 0);
+        assert_eq!(total_stdout.len(), 10000);
+        assert_eq!(total_stderr.len(), 10000);
+        assert!(total_stdout.chars().all(|c| c == 'O'));
+        assert!(total_stderr.chars().all(|c| c == 'E'));
+        api.release_process(id);
+    }
+
+    #[test]
+    fn start_stream_total_limit_overflow() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (api, make_cmd) = test_proc_api(tmp.path());
+        let cmd = make_cmd("head -c 2097152 /dev/zero | tr '\\0' 'X'", "[Console]::Out.Write('X' * 2097152)");
+        let options = ProcessOptions { buffer_bytes: Some(4096), max_output_bytes: Some(1 << 20) };
+        let id = api.start_process_stream(cmd, None, None, Some(options)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut err = None;
+        while Instant::now() < deadline {
+            match api.poll_process(id, 65536) {
+                Ok(chunk) => {
+                    if chunk.status.is_some() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    err = Some(e);
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let err = err.expect("expected overflow error");
+        assert!(matches!(err, HostError::Failed(ref msg) if msg.contains("exceeded 1 MiB limit")), "{err}");
+        api.release_process(id);
+    }
+
+    #[test]
+    fn run_captured_configurable_limits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (api, make_cmd) = test_proc_api(tmp.path());
+        let token = CancellationToken::new();
+        let cmd = make_cmd("head -c 2097152 /dev/zero | tr '\\0' 'Z'", "[Console]::Out.Write('Z' * 2097152)");
+        let opts_ok = ProcessOptions { max_output_bytes: Some(4 << 20), buffer_bytes: None };
+        let out = api
+            .run_process_with_options(cmd.clone(), None, None, &token, Duration::from_secs(10), Some(opts_ok))
+            .unwrap();
+        assert_eq!(out.status, Some(0));
+        assert_eq!(out.stdout.len(), 2097152);
+
+        let opts_fail = ProcessOptions { max_output_bytes: Some(1 << 20), buffer_bytes: None };
+        let err = api
+            .run_process_with_options(cmd, None, None, &token, Duration::from_secs(10), Some(opts_fail))
+            .unwrap_err();
+        assert!(matches!(err, HostError::Failed(ref msg) if msg.contains("stdout exceeded 1 MiB limit")), "{err}");
+
+        // Stderr overflow in run_captured also fails explicitly
+        let cmd_err = make_cmd("head -c 2097152 /dev/zero >&2", "[Console]::Error.Write('E' * 2097152)");
+        let err = api
+            .run_process_with_options(cmd_err, None, None, &token, Duration::from_secs(10), Some(opts_fail))
+            .unwrap_err();
+        assert!(matches!(err, HostError::Failed(ref msg) if msg.contains("stderr exceeded 1 MiB limit")), "{err}");
+    }
+
+    #[test]
+    fn start_stream_wait_drains_producer_larger_than_buffer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (api, make_cmd) = test_proc_api(tmp.path());
+        let token = CancellationToken::new();
+        // Emits 64 KiB, which is 16x larger than the 4 KiB buffer. Calling wait drains without blocking on pipe.
+        let cmd = make_cmd("head -c 65536 /dev/zero | tr '\\0' 'W'", "[Console]::Out.Write('W' * 65536)");
+        let options = ProcessOptions { buffer_bytes: Some(4096), max_output_bytes: Some(1 << 20) };
+        let id = api.start_process_stream(cmd, None, None, Some(options)).unwrap();
+        let chunk = api.wait_process(id, 100_000, Duration::from_secs(10), &token).unwrap();
+        assert_eq!(chunk.status, Some(0));
+        assert_eq!(chunk.stdout.len(), 65536);
+        assert!(chunk.stdout.chars().all(|c| c == 'W'));
+        api.release_process(id);
+    }
+
+    #[test]
+    fn start_stream_cancellation_terminates_child() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (api, make_cmd) = test_proc_api(tmp.path());
+        let cmd = make_cmd("sleep 60", "Start-Sleep -Seconds 60");
+        let id = api.start_process_stream(cmd, None, None, None).unwrap();
+        let proc = api.process(id).unwrap();
+        api.kill_process(id).unwrap();
+        assert!(proc.state.lock().child.try_wait().unwrap().is_some());
+        api.release_process(id);
+    }
+
     #[test]
     fn programs_run_only_as_approved() {
         let tmp = tempfile::tempdir().unwrap();
@@ -4039,6 +5869,10 @@ fn from_window<'a>(client: Option<&'a str>, what: &str) -> Result<&'a str, HostE
     client.ok_or_else(|| HostError::Invalid(format!("can only {what} from a command the user invoked")))
 }
 
+fn plugin_remotes(repo: &ide_vcs::Repo) -> Result<Vec<(String, String)>, HostError> {
+    Ok(repo.remotes().map_err(failed)?.into_iter().map(|r| (r.name, without_credentials(&r.url))).collect())
+}
+
 /// `url` without the `user:password@` a remote may carry (`https://user:token@host/…`):
 /// `vcs.read` must not hand out credentials. scp-style `git@host:path` has no password.
 fn without_credentials(url: &str) -> String {
@@ -4082,15 +5916,25 @@ impl PluginApi {
     /// Status needs it there: a restricted repository is read without its config, so it knows
     /// no upstream. The other reads use [`Self::read_repo`] and never execute.
     fn repo(&self, root: &Path) -> Result<Option<ide_vcs::Repo>, HostError> {
+        if self.shared.workspace().is_some_and(|w| !w.git_enabled(root)) {
+            return Ok(None);
+        }
         let repo = ide_vcs::Repo::discover(root).map_err(failed)?;
-        if let Some(repo) = &repo {
-            repo.set_execution_allowed(self.shared.workspace().is_some_and(|w| w.trusted(root)));
+        if let Some(repo) = &repo
+            && let Some(workspace) = self.shared.workspace()
+            && workspace.trusted(root)
+        {
+            repo.set_execution_allowed(true);
+            repo.set_git_executable(workspace.git_executable(root).as_deref());
         }
         Ok(repo)
     }
     fn read_repo(&self, root: &Path) -> Result<Option<ide_vcs::Repo>, HostError> {
         if !self.shared.workspace().is_some_and(|w| w.trusted(root)) {
             return Err(HostError::Failed("the project is in Restricted Mode: git does not run there".into()));
+        }
+        if self.shared.workspace().is_some_and(|w| !w.git_enabled(root)) {
+            return Ok(None);
         }
         let repo = ide_vcs::Repo::discover(root).map_err(failed)?;
         if let Some(repo) = &repo {
@@ -4112,25 +5956,68 @@ impl PluginApi {
         if items.len() > 10_000 || file.as_ref().and_then(|f| f.badge.as_ref()).is_some_and(|b| b.chars().count() > 2) {
             return Err(HostError::Invalid("decoration limit exceeded".into()));
         }
-        items.retain(|d| decoration_style(&d.style));
+        if let Some(note) = file.as_ref().and_then(|f| f.note.as_ref())
+            && (note.trim().is_empty() || note.chars().count() > 200 || note.contains(['\n', '\r']))
+        {
+            return Err(HostError::Invalid("a file note is one non-empty line of at most 200 characters".into()));
+        }
+        if let Some(icon) = file.as_ref().and_then(|f| f.icon.as_ref()) {
+            ide_extension::validate_item_id(icon, "file icon id").map_err(HostError::Invalid)?;
+        }
+        for colors in items.iter_mut().filter_map(|d| d.colors.as_mut()) {
+            for color in [&mut colors.foreground, &mut colors.background].into_iter().flatten() {
+                *color = decoration_color(color).ok_or_else(|| {
+                    HostError::Invalid(format!("decoration color '{color}' is not #rrggbb or #rrggbbaa"))
+                })?;
+            }
+        }
+        items
+            .iter_mut()
+            .for_each(|d| d.colors = d.colors.take().filter(|c| c.foreground.is_some() || c.background.is_some()));
+        // Hover-card actions (API 1.21): bounded, and each command must be one the plugin declares.
+        for item in &items {
+            if item.actions.len() > 4 {
+                return Err(HostError::Invalid("at most 4 actions per decoration".into()));
+            }
+            for a in &item.actions {
+                if a.label.is_empty() || a.label.len() > 64 || a.label.chars().any(char::is_control) {
+                    return Err(HostError::Invalid(
+                        "action label must be 1-64 bytes without control characters".into(),
+                    ));
+                }
+                if a.tooltip.as_ref().is_some_and(|t| t.len() > 256) {
+                    return Err(HostError::Invalid("action tooltip is at most 256 bytes".into()));
+                }
+                if a.argument.as_ref().is_some_and(|s| s.len() > 4096) {
+                    return Err(HostError::Invalid("action argument is at most 4 KiB".into()));
+                }
+            }
+        }
+        if items.iter().any(|d| !d.actions.is_empty()) {
+            let commands = self.shared.ui.items("commands", Some(self.id()));
+            for a in items.iter().flat_map(|d| &d.actions) {
+                if !commands.iter().any(|c| c.key == a.command) {
+                    return Err(HostError::NotFound(format!("the plugin declares no command {:?}", a.command)));
+                }
+            }
+        }
+        // An item with its own colors (API 1.17) may leave the style empty.
+        items.retain(|d| decoration_style(&d.style) || (d.style.is_empty() && d.colors.is_some()));
         if items.iter().any(|d| d.range.start > d.range.end) {
             return Err(HostError::Invalid("reversed decoration range".into()));
         }
         let replacement = if let Some(path) = path {
-            let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project open".into()))?;
-            let (root, real) = workspace
-                .projects()
-                .into_iter()
-                .filter_map(|root| ide_plugin::resolve_new_in_root(&root, &to_ipc(path)).ok().map(|real| (root, real)))
-                .max_by_key(|(root, _)| root.components().count())
-                .ok_or_else(|| HostError::Invalid("path outside open projects".into()))?;
+            // The decoration follows the file, not the window's project: editors render
+            // whatever they have open, including files outside every project root. The
+            // set's root stays the path's own (deepest open) project for tree filtering.
+            let root = self.decoration_root(path);
             Some(super::DecorationSet {
                 root: root.into(),
-                path: real.into(),
+                path: ide_core::IpcPath(path.to_path_buf()),
                 set_id: set.into(),
                 tree,
                 items,
-                file: file.filter(|f| decoration_style(&f.style)),
+                file: file.filter(|f| f.note.is_some() || f.icon.is_some() || decoration_style(&f.style)),
             })
         } else {
             None
@@ -4158,7 +6045,68 @@ impl PluginApi {
         self.shared.sink.emit(None, PluginEvent::DecorationsChanged { plugin_id: self.id().into(), sets });
         Ok(())
     }
+
+    fn decoration_root(&self, path: &Path) -> PathBuf {
+        self.shared
+            .workspace()
+            .map(|w| {
+                w.projects()
+                    .into_iter()
+                    .filter(|root| path.starts_with(root))
+                    .max_by_key(|root| root.components().count())
+            })
+            .unwrap_or_default()
+            .unwrap_or_else(|| path.parent().map(Path::to_path_buf).unwrap_or_else(|| path.to_path_buf()))
+    }
+
+    fn set_file_icon_decorations(&self, set: &str, items: Vec<(PathBuf, String)>) -> Result<(), HostError> {
+        if set.is_empty() || set.len() > 128 {
+            return Err(HostError::Invalid("set id must be 1-128 bytes".into()));
+        }
+        if items.len() > 10_000 {
+            return Err(HostError::Invalid("at most 10000 file icons per set".into()));
+        }
+        let mut by_path = BTreeMap::new();
+        for (path, icon) in items {
+            ide_extension::validate_item_id(&icon, "file icon id").map_err(HostError::Invalid)?;
+            by_path.insert(path, icon);
+        }
+        let mut all = self.shared.decorations.lock();
+        let mut sets = all.get(self.id()).cloned().unwrap_or_default();
+        sets.retain(|s| !(s.tree && s.set_id == set));
+        for (path, icon) in by_path {
+            let root = self.decoration_root(&path);
+            sets.push(super::DecorationSet {
+                root: root.into(),
+                path: ide_core::IpcPath(path),
+                set_id: set.into(),
+                tree: true,
+                items: Vec::new(),
+                file: Some(ide_plugin::FileDecoration {
+                    badge: None,
+                    style: String::new(),
+                    tooltip: None,
+                    note: None,
+                    icon: Some(icon),
+                }),
+            });
+        }
+        let names: BTreeSet<_> = sets.iter().filter(|s| s.tree).map(|s| &s.set_id).collect();
+        if names.len() > 50 || serde_json::to_vec(&sets).map_err(failed)?.len() > 4 << 20 {
+            return Err(HostError::Invalid("decoration sets exceed plugin limits".into()));
+        }
+        all.insert(self.id().into(), sets.clone());
+        self.shared.sink.emit(None, PluginEvent::DecorationsChanged { plugin_id: self.id().into(), sets });
+        Ok(())
+    }
 }
+/// A `set-styled` color as the editor renders it: `#rrggbb` or `#rrggbbaa`, lower case.
+fn decoration_color(color: &str) -> Option<String> {
+    let hex = color.strip_prefix('#')?;
+    ((hex.len() == 6 || hex.len() == 8) && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| format!("#{}", hex.to_ascii_lowercase()))
+}
+
 fn decoration_style(style: &str) -> bool {
     matches!(
         style,
@@ -4170,6 +6118,8 @@ fn decoration_style(style: &str) -> bool {
             | "warning"
             | "error"
             | "info"
+            | "typo"
+            | "weak"
             | "underline"
             | "strikethrough"
             | "muted"
@@ -4178,6 +6128,120 @@ fn decoration_style(style: &str) -> bool {
 impl Shared {
     pub(super) fn decoration_sets(&self) -> BTreeMap<String, Vec<super::DecorationSet>> {
         self.decorations.lock().clone()
+    }
+    pub(super) fn console_rules(&self) -> BTreeMap<String, Vec<ide_plugin::ConsoleRule>> {
+        self.console_rules.lock().clone()
+    }
+    pub(super) fn console_links(&self) -> BTreeMap<String, Vec<ide_plugin::ConsoleLinkRule>> {
+        self.console_links.lock().clone()
+    }
+}
+
+struct SemanticDocGuard(Arc<crate::project::Project>, ide_core::DocId, PathBuf);
+impl Drop for SemanticDocGuard {
+    fn drop(&mut self) {
+        self.0.documents.close(self.1);
+    }
+}
+
+impl PluginApi {
+    fn open_semantic_doc(
+        &self,
+        root: &Path,
+        path: &str,
+        allow_virtual_jdt: bool,
+    ) -> Result<(Arc<crate::Host>, Arc<crate::project::Project>, SemanticDocGuard), HostError> {
+        self.require_api("language server semantic queries", 21)?;
+        let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
+        if !workspace.trusted(root) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        let host = workspace
+            .database_host()
+            .ok_or_else(|| HostError::Failed("semantic queries unavailable on this host".into()))?;
+        let project = HostWorkspace::project_covering(&HostWorkspace(Arc::downgrade(&host)), root)
+            .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
+        if allow_virtual_jdt && path.starts_with("jdt://") {
+            let vd = host.runtime.block_on(project.lsp.virtual_document(path)).map_err(map_lsp_err)?;
+            let doc = project
+                .documents
+                .open_virtual(&vd.uri, vd.language_id, &vd.text, &vd.encoding, vd.has_bom, vd.can_reload_encoding)
+                .map_err(failed)?;
+            return Ok((host, project.clone(), SemanticDocGuard(project, doc.id, PathBuf::from(&vd.uri))));
+        }
+        let mut roots = vec![root.to_path_buf()];
+        roots.extend(workspace.member_roots(root));
+        let resolved = ide_plugin::resolve_in_roots(&roots, path).map_err(HostError::Invalid)?;
+        let doc = project.documents.open(&resolved).map_err(failed)?;
+        Ok((host, project.clone(), SemanticDocGuard(project, doc.id, resolved)))
+    }
+
+    fn lsp_semantic_goto(
+        &self,
+        root: &Path,
+        path: &str,
+        at: ide_core::Pos,
+        kind: ide_lsp::types::GotoKind,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<Vec<ide_plugin::Location>, HostError> {
+        let (host, project, doc) = self.open_semantic_doc(root, path, true)?;
+        let res = host.runtime.block_on(async {
+            let fut = project.lsp.goto(doc.1, at, kind);
+            tokio::select! {
+                _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
+                out = tokio::time::timeout(timeout, fut) => out.map_err(|_| ide_core::IdeError::cancelled())?,
+            }
+        });
+        drop(doc);
+        let locs = res.map_err(map_lsp_err)?;
+        Ok(locs
+            .into_iter()
+            .filter(|l| location_allowed_for_semantics(root, &project, l))
+            .map(|l| ide_plugin::Location { path: l.path.0, range: l.range })
+            .collect())
+    }
+}
+
+fn location_allowed_for_semantics(root: &Path, project: &crate::project::Project, loc: &ide_core::Location) -> bool {
+    if loc.uri.as_deref().is_some_and(|u| u.starts_with("jdt://")) || loc.path.0.to_string_lossy().starts_with("jdt://")
+    {
+        return true;
+    }
+    let mut roots = vec![root.to_path_buf()];
+    roots.extend(crate::project::workspace_member_roots(&project.root));
+    ide_plugin::inside_roots(&roots, &loc.path.0.to_string_lossy()).unwrap_or(false)
+}
+
+fn flatten_outline_symbols(
+    path: &Path,
+    container: Option<&str>,
+    items: &[ide_core::OutlineItem],
+    out: &mut Vec<ide_plugin::SymbolInfo>,
+) {
+    for item in items {
+        let kind = serde_json::to_value(item.kind)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "unknown".into());
+        out.push(ide_plugin::SymbolInfo {
+            name: item.name.clone(),
+            kind,
+            container: container.map(str::to_owned),
+            location: ide_plugin::Location { path: path.to_path_buf(), range: item.range },
+        });
+        flatten_outline_symbols(path, Some(&item.name), &item.children, out);
+    }
+}
+
+fn map_lsp_err(e: ide_core::IdeError) -> HostError {
+    use ide_core::error::ErrorKind;
+    match e.kind {
+        ErrorKind::NotFound | ErrorKind::Unavailable => HostError::NotFound(e.message),
+        ErrorKind::InvalidInput => HostError::Invalid(e.message),
+        ErrorKind::Cancelled => HostError::Cancelled,
+        ErrorKind::PermissionDenied => HostError::Denied(e.message),
+        _ => HostError::Failed(e.message),
     }
 }
 
@@ -4287,11 +6351,45 @@ mod workbench_tests {
             style: style.into(),
             hover: None,
             after: Some("after".into()),
+            markdown_hover: None,
+            colors: None,
+            actions: vec![],
         };
         api.decorations(Some(&path), "set", vec![item("highlight"), item("unknown")]).unwrap();
         assert_eq!(api.shared.decoration_sets()["test"][0].items.len(), 1);
-        assert!(api.decorations(Some(&root.join("../outside.txt")), "set", vec![]).is_err());
+        // Styled items (API 1.17): colors are validated and normalized; an empty style needs colors.
+        let colored = |style: &str, foreground: Option<&str>, background: Option<&str>| ide_plugin::Decoration {
+            colors: Some(ide_plugin::DecorationColors {
+                foreground: foreground.map(Into::into),
+                background: background.map(Into::into),
+            }),
+            ..item(style)
+        };
+        api.decorations(
+            Some(&path),
+            "styled",
+            vec![
+                colored("", Some("#1A1A1A"), Some("#FFEB3BFF")),
+                colored("highlight", None, Some("#00e5ff")),
+                colored("", None, None),
+                item(""),
+            ],
+        )
+        .unwrap();
+        let styled = api.shared.decoration_sets()["test"].iter().find(|s| s.set_id == "styled").unwrap().items.clone();
+        assert_eq!(styled.len(), 2);
+        let first = styled[0].colors.as_ref().unwrap();
+        assert_eq!((first.foreground.as_deref(), first.background.as_deref()), (Some("#1a1a1a"), Some("#ffeb3bff")));
+        for bad in ["red", "#fff", "#12345g", "rgb(0,0,0)", "#1234567", "#ffffff; x: y"] {
+            let err = api.decorations(Some(&path), "styled", vec![colored("", Some(bad), None)]).unwrap_err();
+            assert!(matches!(err, HostError::Invalid(ref m) if m.contains("#rrggbb")), "{bad}: {err}");
+        }
+        api.decorations(None, "styled", vec![]).unwrap();
+        // Decorations follow the file: a path outside the open project is accepted too.
+        api.decorations(Some(&root.join("../outside.txt")), "set", vec![]).unwrap();
+        assert_eq!(api.shared.decoration_sets()["test"].len(), 2);
         api.decorations(None, "set", vec![]).unwrap();
+        assert!(api.shared.decoration_sets()["test"].is_empty());
         for i in 0..50 {
             api.decorations(Some(&path), &format!("s{i}"), vec![]).unwrap();
         }
@@ -4302,12 +6400,100 @@ mod workbench_tests {
             api.file_decorations(
                 Some(&path),
                 "tree",
-                Some(ide_plugin::FileDecoration { badge: Some("abc".into()), style: "info".into(), tooltip: None })
+                Some(ide_plugin::FileDecoration {
+                    badge: Some("abc".into()),
+                    style: "info".into(),
+                    tooltip: None,
+                    note: None,
+                    icon: None,
+                })
             )
             .is_err()
         );
+        let note = |text: &str| ide_plugin::FileDecoration {
+            badge: None,
+            style: String::new(),
+            tooltip: Some("why".into()),
+            note: Some(text.into()),
+            icon: None,
+        };
+        api.file_decorations(Some(&path), "notes", Some(note("entry point"))).unwrap();
+        let notes = |api: &PluginApi| {
+            api.shared.decoration_sets()["test"]
+                .iter()
+                .filter(|s| s.tree && s.set_id == "notes")
+                .map(|s| s.file.as_ref().and_then(|f| f.note.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(notes(&api), [Some("entry point".to_string())], "kept without a style");
+        for bad in ["", "two\nlines", &"x".repeat(201)] {
+            assert!(api.file_decorations(Some(&path), "notes", Some(note(bad))).is_err(), "{bad:?}");
+        }
+        api.file_icon_decorations(
+            "icons",
+            vec![(path.clone(), "helm-chart".into()), (root.join("chart"), "helm-dir".into())],
+        )
+        .unwrap();
+        let icons = api.shared.decoration_sets()["test"]
+            .iter()
+            .filter(|s| s.tree && s.set_id == "icons")
+            .filter_map(|s| s.file.as_ref().and_then(|f| f.icon.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(icons.len(), 2);
+        assert!(api.file_icon_decorations("icons", vec![(path.clone(), "BAD ID".into())]).is_err());
         api.shared.clear_plugin("test", true);
         assert!(api.shared.decoration_sets().is_empty());
+    }
+    #[test]
+    fn console_rules_replace_keep_the_last_valid_list_and_go_with_the_plugin() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = api(dir.path(), false, None);
+        let rule = |pattern: &str| ide_plugin::ConsoleRule {
+            pattern: pattern.into(),
+            ignore_case: false,
+            foreground: Some("bright-yellow".into()),
+            background: Some("navy".into()),
+            styles: vec!["bold".into()],
+            whole_line: true,
+            enabled: true,
+        };
+        // No capability, and no trusted project, is needed: the rules read nothing.
+        api.console_rules(vec![rule(r"\[AUDIT\]"), rule(r"JOB-\d+")]).unwrap();
+        let rules = &api.shared.console_rules()["test"];
+        assert_eq!(rules.len(), 2);
+        assert_eq!((rules[0].foreground.as_deref(), rules[0].background.as_deref()), (Some("bright-yellow"), None));
+        assert!(matches!(api.console_rules(vec![rule("(a+)+b")]), Err(HostError::Invalid(_))));
+        assert_eq!(api.shared.console_rules()["test"].len(), 2);
+        api.console_rules(vec![rule("x")]).unwrap();
+        assert_eq!(api.shared.console_rules()["test"].len(), 1);
+        api.console_rules(Vec::new()).unwrap();
+        assert!(api.shared.console_rules().is_empty());
+        api.console_rules(vec![rule("x")]).unwrap();
+        api.shared.clear_plugin("test", true);
+        assert!(api.shared.console_rules().is_empty());
+    }
+    #[test]
+    fn decoration_styles_keep_the_severity_palette_the_editor_renders() {
+        // Inspection Lens colours typos and weak warnings with their own styles; the
+        // host must keep them, not silently drop them the way an unknown style is dropped.
+        for style in [
+            "highlight",
+            "search",
+            "added",
+            "modified",
+            "removed",
+            "warning",
+            "error",
+            "info",
+            "typo",
+            "weak",
+            "underline",
+            "strikethrough",
+            "muted",
+        ] {
+            assert!(decoration_style(style), "{style} should be a known style");
+        }
+        assert!(!decoration_style("unknown"));
     }
     fn git(root: &Path, args: &[&str]) {
         let out = StdCommand::new("git").current_dir(root).args(args).output().unwrap();
@@ -4417,5 +6603,30 @@ mod workbench_tests {
         assert!(!marker.exists(), "blame ran helper");
         api.vcs_diff(&root, None, None, &cancel).unwrap();
         assert!(!marker.exists());
+    }
+
+    #[test]
+    fn build_sdks_and_artifacts_gate_api_version_and_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+
+        // Older plugin (`^1.4`) cannot call API 1.21 build.sdks / build.artifacts.
+        let old = api(&root, true, None);
+        assert!(matches!(old.build_sdks(&root, None), Err(HostError::Invalid(_))));
+        assert!(matches!(old.build_artifacts(&root), Err(HostError::Invalid(_))));
+
+        let manifest21 = ide_extension::Manifest::parse(
+            "id = \"test\"\nname = \"Test\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.21\"\n",
+        )
+        .unwrap();
+        let new = PluginApi { pkg: Package::new(manifest21.clone(), root.clone()), shared: old.shared.clone() };
+        assert!(new.build_sdks(&root, Some("jdk")).unwrap().is_empty());
+        assert!(matches!(new.build_sdks(&root, Some("cobol")), Err(HostError::Invalid(_))));
+        assert!(new.build_artifacts(&root).unwrap().is_empty());
+
+        let untrusted = api(&root, false, None);
+        let new_untrusted = PluginApi { pkg: Package::new(manifest21, root.clone()), shared: untrusted.shared.clone() };
+        assert!(matches!(new_untrusted.build_sdks(&root, None), Err(HostError::Denied(_))));
+        assert!(matches!(new_untrusted.build_artifacts(&root), Err(HostError::Denied(_))));
     }
 }

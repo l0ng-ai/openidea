@@ -1,0 +1,114 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.body {
+  display: flex;
+  flex: 1;
+  gap: var(--space-1);
+  min-width: 0;
+  min-height: 0;
+  font-size: var(--fs-ui);
+}
+
+.toolbar {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-0-5);
+  padding-inline-end: var(--space-1);
+  border-inline-end: 1px solid var(--border);
+}
+
+.tree {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* A single repository's worktrees are a flat list: no expander column before the check. */
+.flat [data-tree-toggle] {
+  display: none;
+}
+
+.icon {
+  flex: none;
+  color: var(--fg-muted);
+}
+
+/* The check column stays when a worktree isn't current, so names line up. */
+.blank {
+  width: 16px;
+  height: 16px;
+}
+
+/* Name, branch and path are columns: the first two take the widest entry's width, up to a cap. */
+.name {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  width: calc(var(--worktree-name-width) + var(--space-4) * 2);
+  max-width: 35%;
+  min-width: 0;
+  padding-inline-end: var(--space-4);
+}
+
+.name > svg {
+  flex: none;
+}
+
+.branch {
+  flex: none;
+  width: calc(var(--worktree-branch-width) + var(--space-4) * 2);
+  max-width: 30%;
+  padding-inline-end: var(--space-4);
+  color: var(--fg-muted);
+}
+
+.path {
+  flex: 1 1 0;
+  color: var(--fg-muted);
+}
+
+/* When any row has an open review, keep path to a fixed column so review titles line up. */
+.hasReviews .path {
+  flex: 0 1 auto;
+  width: calc(var(--worktree-path-width) + var(--space-4) * 2);
+  max-width: 35%;
+  padding-inline-end: var(--space-4);
+}
+
+.truncated {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.main {
+  font-weight: 600;
+}
+
+.kind {
+  flex: none;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+
+.review {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--fg-secondary);
+}
+
+.review > svg {
+  flex: none;
+}

@@ -2,18 +2,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type {
   AcpImportOutcome,
+  AgentLoginEvent,
   AgentProvider,
   AgentRegistry,
+  CopilotAuthStatus,
   InstallEvent,
   RegistryAgent,
   RequestId,
 } from "@/bindings";
-import { IpcError } from "@/platform/ipc";
+import { IpcError, commands as ipcCommands } from "@/platform/ipc";
+import * as openUrlMod from "@/platform/openUrl";
+import { disableRemote, enableRemote } from "@/platform/remote";
 import { setLocale, tx } from "@/platform/i18n";
 import { iconMarkup } from "@/ui/icons";
 import { MessagesHost } from "@/workbench/messages";
 import { AgentRegistryPage as RegistryPage } from "./AgentRegistryPage";
-import { SettingsFormContext, registerSettingsPage } from "@/workbench/contributions";
+import { provideEmbeddedTerminal, SettingsFormContext, registerSettingsPage } from "@/workbench/contributions";
 import { useSettingsFormFor } from "@/features/settings/components/context";
 import { closeSettings, openSettings, selectPage } from "@/features/settings/model/staging";
 import { SettingsDialog } from "@/features/settings/dialog/SettingsDialog";
@@ -366,14 +370,68 @@ describe("the ACP Registry in the agent list", () => {
     renderRegistry(backend);
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Cannot load the ACP Registry: offline"));
   });
+
+  it("prefers the live registry update version over a stale cached provider snapshot", async () => {
+    const backend = new FakeBackend();
+    backend.registry = {
+      agents: [
+        agent({ id: "copilot", name: "GitHub Copilot", version: "1.0.114", installed: "1.0.112", update: true }),
+        agent({ id: "cline", name: "Cline", version: "3.0.74", installed: "3.0.70", update: true }),
+      ],
+      warning: null,
+    };
+    const commands = new FakeCommands();
+    commands.list = [
+      {
+        ...claudeProvider("/tools/copilot/1.0.112/copilot"),
+        id: "copilot",
+        name: "GitHub Copilot",
+        commandEditable: false,
+        commandReadOnlyReason: "registry",
+        source: { kind: "registry", version: "1.0.112", update: "1.0.113" },
+      },
+      {
+        ...claudeProvider("/tools/cline/3.0.70/cline"),
+        id: "cline",
+        name: "Cline",
+        commandEditable: false,
+        commandReadOnlyReason: "registry",
+        source: { kind: "registry", version: "3.0.70", update: null },
+      },
+    ];
+    render(
+      <>
+        <AgentRegistryPage backend={backend} commandBackend={commands} />
+        <MessagesHost />
+      </>,
+    );
+
+    await waitFor(() => expect(within(row("GitHub Copilot")).getByText("1.0.114 is available")).toBeInTheDocument());
+    expect(within(row("GitHub Copilot")).queryByText("1.0.113 is available")).toBeNull();
+    expect(within(item("GitHub Copilot")).getByText("Update")).toBeInTheDocument();
+
+    await waitFor(() => expect(within(item("Cline")).getByText("Update")).toBeInTheDocument());
+    expect(within(row("Cline")).getByText("3.0.74 is available")).toBeInTheDocument();
+    expect(within(row("Cline")).getByRole("button", { name: "Update" })).toBeEnabled();
+  });
 });
 
 class FakeCommands implements CommandsBackend {
+  installCli = vi.fn<CommandsBackend["installCli"]>();
+  checkCli = vi.fn<CommandsBackend["checkCli"]>();
+  updateCli = vi.fn<CommandsBackend["updateCli"]>();
+  cancel = vi.fn<CommandsBackend["cancel"]>();
   list: AgentProvider[] = [];
   saved: [string, string | null][] = [];
   providers = vi.fn(async () => this.list);
+  copilotAuthStatus?: () => Promise<CopilotAuthStatus>;
+  loginSpawn?: CommandsBackend["loginSpawn"];
+  ghLoginSpawn?: CommandsBackend["ghLoginSpawn"];
+  refreshModels?: CommandsBackend["refreshModels"];
+  previewCopilotModels?: CommandsBackend["previewCopilotModels"];
   chooseExecutable = vi.fn(async () => "/chosen/agent");
   saveCustom = vi.fn(async () => {});
+  setAdditionalArgs = vi.fn<CommandsBackend["setAdditionalArgs"]>();
   removeCustom = vi.fn(async () => {});
   importAcp = vi.fn(async (): Promise<AcpImportOutcome[]> => []);
   pickAcpJson = vi.fn(async (): Promise<string | null> => null);
@@ -411,6 +469,7 @@ const claudeProvider = (command: string): AgentProvider => ({
   commandEditable: true,
   commandReadOnlyReason: null,
   installed: true,
+  canCheckCliUpdate: true,
   env: {},
   config: [],
   commands: [],
@@ -425,7 +484,7 @@ describe("Built-in executable overrides", () => {
     dispose();
   });
 
-  const openCommands = async (commands: FakeCommands, onChanged = vi.fn()) => {
+  const openCommands = async (commands: FakeCommands, onChanged = vi.fn(), name = "Claude Code") => {
     const backend = new FakeBackend();
     dispose = registerSettingsPage({
       id: REGISTRY_PAGE,
@@ -434,10 +493,99 @@ describe("Built-in executable overrides", () => {
       component: () => <RegistryPage backend={backend} commandBackend={commands} onChanged={onChanged} />,
     });
     render(<SettingsDialog />);
-    return screen.findByRole("region", { name: "Claude Code" });
+    if (!screen.queryByRole("region", { name })) {
+      fireEvent.mouseDown(await screen.findByRole("option", { name: (label) => label.startsWith(name) }));
+    }
+    return screen.findByRole("region", { name });
   };
   const apply = () => screen.getByRole("button", { name: "Apply" });
   const field = () => screen.getByRole("textbox", { name: "Executable" });
+
+  it("shows the remote command before installing and enables sign-in once the CLI is found", async () => {
+    enableRemote({
+      target: { kind: "ssh", config: "devbox" },
+      root: "/home/alice/repo",
+      host: "devbox",
+      os: "linux",
+      commands: ["agent_cli_install"],
+    });
+    try {
+      const commands = new FakeCommands();
+      const provider = claudeProvider("claude");
+      const command = "npm install -g --prefix /home/alice/.openidea/data/agents/cli/claude @anthropic-ai/claude-code";
+      commands.list = [{ ...provider, installed: false, cliInstallCommand: command }];
+      commands.installCli.mockResolvedValueOnce({ status: "nodeRequired" });
+      let finish!: () => void;
+      commands.installCli.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () => {
+              commands.list = [{ ...provider, canSignIn: true }];
+              resolve({ status: "installed" });
+            };
+          }),
+      );
+      const panel = within(await openCommands(commands));
+      expect(panel.getByText("Claude Code is not installed on devbox.")).toBeInTheDocument();
+      expect(panel.getByText(command)).toBeInTheDocument();
+      expect(panel.getByRole("button", { name: "Sign In…" })).toBeDisabled();
+      expect(commands.installCli).not.toHaveBeenCalled();
+
+      fireEvent.click(panel.getByRole("button", { name: "Install CLI" }));
+      expect(await panel.findByRole("alert")).toHaveTextContent("Install Node.js with npm on the project host");
+      const install = panel.getByRole("button", { name: "Install CLI" });
+      install.focus();
+      fireEvent.click(install);
+      install.blur();
+      expect(panel.getByRole("progressbar")).toBeInTheDocument();
+      expect(commands.installCli).toHaveBeenLastCalledWith(provider.id, command, expect.any(Number));
+      act(finish);
+      await waitFor(() => expect(panel.getByRole("button", { name: "Sign In…" })).toHaveFocus());
+      expect(panel.getByRole("button", { name: "Sign In…" })).toBeEnabled();
+      expect(panel.getByRole("button", { name: "Check for updates" })).toBeEnabled();
+    } finally {
+      disableRemote();
+    }
+  });
+
+  it("checks only on click and updates only after the user chooses the offered version", async () => {
+    const commands = new FakeCommands();
+    const provider = claudeProvider("claude");
+    const offer = { status: "available" as const, current: "1.0.0", latest: "1.1.0", prefix: "/usr/local" };
+    commands.list = [provider];
+    commands.checkCli.mockResolvedValueOnce(offer);
+    commands.updateCli.mockResolvedValueOnce({ status: "updated", current: "1.1.0" });
+    const panel = within(await openCommands(commands));
+    expect(commands.checkCli).not.toHaveBeenCalled();
+    fireEvent.click(panel.getByRole("button", { name: "Check for updates" }));
+    const update = await panel.findByRole("button", { name: "Update to 1.1.0" });
+    expect(commands.checkCli).toHaveBeenCalledOnce();
+    fireEvent.click(update);
+    await panel.findByText("Updated to 1.1.0. New sessions will use this version.");
+    expect(commands.updateCli).toHaveBeenCalledWith(provider.id, offer, expect.any(Number));
+    expect(commands.saved).toEqual([]);
+  });
+
+  it("cancels the in-progress update by its request id", async () => {
+    const commands = new FakeCommands();
+    commands.list = [claudeProvider("claude")];
+    commands.checkCli.mockResolvedValue({ status: "available", current: "1.0.0", latest: "1.1.0", prefix: "/test" });
+    let cancel!: () => void;
+    commands.updateCli.mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          cancel = () => reject(new IpcError({ kind: "cancelled", message: "cancelled" }));
+        }),
+    );
+    const panel = within(await openCommands(commands));
+    fireEvent.click(panel.getByRole("button", { name: "Check for updates" }));
+    fireEvent.click(await panel.findByRole("button", { name: "Update to 1.1.0" }));
+    fireEvent.click(panel.getByRole("button", { name: "Cancel" }));
+    expect(commands.cancel).toHaveBeenCalledWith(commands.updateCli.mock.calls[0]![2]);
+    await act(async () => cancel());
+    await waitFor(() => expect(panel.getByRole("button", { name: "Check for updates" })).toBeEnabled());
+    expect(panel.queryByRole("alert")).toBeNull();
+  });
 
   it("follows locale changes and renders login commands as inline code", async () => {
     const commands = new FakeCommands();
@@ -518,6 +666,473 @@ describe("Built-in executable overrides", () => {
     fireEvent.change(env(), { target: { value: "" } });
     await act(async () => fireEvent.click(apply()));
     expect(commands.savedEnv.at(-1)).toEqual(["claude", {}]);
+  });
+
+  it("writes a Copilot GitHub account from the dropdown without storing a token or exposing the control variable", async () => {
+    const commands = new FakeCommands();
+    commands.copilotAuthStatus = vi.fn(async () => ({
+      authenticated: true,
+      login: "alice",
+      authType: "gh-cli",
+      statusMessage: "alice (via gh)",
+      ghInstalled: true,
+      ghAccounts: [
+        { login: "alice", active: true },
+        { login: "alice-work", active: false },
+      ],
+    }));
+    commands.list = [
+      {
+        ...claudeProvider("copilot"),
+        id: "copilot",
+        name: "GitHub Copilot",
+        command: "copilot --acp",
+        defaultProgram: "copilot",
+        commandReadOnlyReason: "registry",
+        env: { COPILOT_TELEMETRY_OPTOUT: "1" },
+      },
+    ];
+    await openCommands(commands, vi.fn(), "GitHub Copilot");
+    const signInSection = screen.getByRole("region", { name: "Sign In" });
+    const launchSection = screen.getByRole("region", { name: "Launch" });
+    const account = await within(signInSection).findByRole("button", { name: "GitHub account" });
+    expect(within(launchSection).queryByRole("button", { name: "GitHub account" })).toBeNull();
+    await waitFor(() => expect(account).toHaveTextContent("Copilot CLI default (alice via GitHub CLI)"));
+    expect(screen.queryByRole("textbox", { name: "Environment variables" })).toBeNull();
+    fireEvent.click(account);
+    fireEvent.click(await screen.findByRole("option", { name: "alice-work" }));
+    expect(account).toHaveTextContent("alice-work");
+    expect(commands.savedEnv).toEqual([]);
+    expect(apply()).toBeEnabled();
+
+    await act(async () => fireEvent.click(apply()));
+
+    expect(commands.savedEnv).toEqual([
+      [
+        "copilot",
+        {
+          COPILOT_TELEMETRY_OPTOUT: "1",
+          OPENIDEA_COPILOT_GITHUB_ACCOUNT: "alice-work",
+        },
+      ],
+    ]);
+    expect(JSON.stringify(commands.savedEnv)).not.toMatch(/gho_|ghp_|token/i);
+  });
+
+  it("hides stale Copilot models until authenticated and previews per-account models immediately on switch", async () => {
+    const staleModel: AgentProvider["config"][number] = {
+      id: "model",
+      name: "Model",
+      description: null,
+      category: "model",
+      current: "gemini-4-neon",
+      values: [
+        { value: "gemini-4-neon", name: "Gemini 4 Neon", description: null },
+        { value: "gpt-5", name: "GPT-5", description: null },
+      ],
+      via: "option",
+    };
+    const personalModel: AgentProvider["config"][number] = {
+      id: "model",
+      name: "Model",
+      description: null,
+      category: "model",
+      current: "claude-sonnet-4.5",
+      values: [
+        { value: "claude-sonnet-4.5", name: "Claude Sonnet 4.5", description: null },
+        { value: "gpt-5", name: "GPT-5", description: null },
+      ],
+      via: "option",
+    };
+    const commands = new FakeCommands();
+    commands.copilotAuthStatus = vi.fn(async () => ({
+      authenticated: false,
+      login: null,
+      authType: null,
+      statusMessage: null,
+      ghInstalled: true,
+      ghAccounts: [
+        { login: "alice", active: true },
+        { login: "alice-work", active: false },
+      ],
+    }));
+    commands.refreshModels = vi.fn(async () => {
+      const currentAccount = commands.list[0]?.env.OPENIDEA_COPILOT_GITHUB_ACCOUNT ?? "";
+      return {
+        provider: "copilot",
+        config: [currentAccount === "alice-work" ? staleModel : personalModel],
+        thoughtLevels: {},
+        refreshing: false,
+        refreshedAtMs: Date.now(),
+        retryAtMs: null,
+        error: null,
+      };
+    });
+    commands.previewCopilotModels = vi.fn(async (account) => ({
+      provider: "copilot",
+      config: [account === "alice-work" ? staleModel : personalModel],
+      thoughtLevels: {},
+      refreshing: false,
+      refreshedAtMs: Date.now(),
+      retryAtMs: null,
+      error: null,
+    }));
+    commands.list = [
+      {
+        ...claudeProvider("copilot"),
+        id: "copilot",
+        name: "GitHub Copilot",
+        command: "copilot --headless --no-auto-update --stdio",
+        defaultProgram: "copilot",
+        installed: true,
+        canSignIn: true,
+        commandReadOnlyReason: "registry",
+        config: [staleModel],
+      },
+    ];
+    await openCommands(commands, vi.fn(), "GitHub Copilot");
+
+    // Signed-out default account never leaks cached models from a previous session/account.
+    await screen.findByText("Sign in above to view and choose models available for this account.");
+    expect(screen.queryByRole("button", { name: "Model" })).toBeNull();
+
+    // Selecting `alice` immediately previews `alice`'s subscription models before Apply, while keeping Apply enabled.
+    const account = screen.getByRole("button", { name: "GitHub account" });
+    fireEvent.click(account);
+    fireEvent.click(await screen.findByRole("option", { name: "alice" }));
+    const modelButton = await screen.findByRole("button", { name: "Model" });
+    expect(modelButton).toHaveTextContent("Agent's default (Claude Sonnet 4.5)");
+    expect(commands.previewCopilotModels).toHaveBeenCalledWith("alice", null);
+    expect(commands.savedEnv).toEqual([]);
+    expect(apply()).toBeEnabled();
+
+    // Switching to `alice-work` immediately previews `alice-work`'s subscription models too.
+    fireEvent.click(screen.getByRole("button", { name: "GitHub account" }));
+    fireEvent.click(await screen.findByRole("option", { name: "alice-work" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Model" })).toHaveTextContent("Agent's default (Gemini 4 Neon)"),
+    );
+    expect(commands.previewCopilotModels).toHaveBeenCalledWith("alice-work", null);
+    expect(commands.savedEnv).toEqual([]);
+
+    // Applying saves the staged account without losing the loaded models.
+    await act(async () => fireEvent.click(apply()));
+    expect(commands.savedEnv).toEqual([["copilot", { OPENIDEA_COPILOT_GITHUB_ACCOUNT: "alice-work" }]]);
+    expect(screen.getByRole("button", { name: "Model" })).toHaveTextContent("Agent's default (Gemini 4 Neon)");
+  });
+
+  it("runs in-IDE Sign In and Add account PTY dialogs and selects the newly added gh account", async () => {
+    const written: string[] = [];
+    provideEmbeddedTerminal(async () => ({
+      write: (d) => written.push(d),
+      clear: vi.fn(),
+      focus: vi.fn(),
+      fit: vi.fn(),
+      dispose: vi.fn(),
+    }));
+    let onLoginEvent: ((e: AgentLoginEvent) => void) | null = null;
+    try {
+      const commands = new FakeCommands();
+      commands.loginSpawn = vi.fn(async (_id, _cols, _rows, cb) => {
+        onLoginEvent = cb;
+        return 101;
+      });
+      commands.ghLoginSpawn = vi.fn(async (_cols, _rows, cb) => {
+        onLoginEvent = cb;
+        return 102;
+      });
+      const refreshModels = vi.fn().mockResolvedValue({
+        provider: "copilot",
+        config: [],
+        thoughtLevels: {},
+        refreshing: false,
+        refreshedAtMs: Date.now(),
+        retryAtMs: null,
+        error: null,
+      });
+      commands.refreshModels = refreshModels;
+      commands.copilotAuthStatus = vi
+        .fn<() => Promise<CopilotAuthStatus>>()
+        .mockResolvedValueOnce({
+          authenticated: false,
+          login: null,
+          authType: null,
+          statusMessage: null,
+          ghInstalled: true,
+          ghAccounts: [{ login: "alice", active: true }],
+        })
+        .mockResolvedValueOnce({
+          authenticated: true,
+          login: "alice",
+          authType: "oauth",
+          statusMessage: "alice",
+          ghInstalled: true,
+          ghAccounts: [{ login: "alice", active: true }],
+        })
+        .mockResolvedValueOnce({
+          authenticated: true,
+          login: "alice",
+          authType: "oauth",
+          statusMessage: "alice",
+          ghInstalled: true,
+          ghAccounts: [
+            { login: "alice", active: true },
+            { login: "alice-work", active: false },
+          ],
+        });
+      commands.list = [
+        {
+          ...claudeProvider("copilot"),
+          id: "copilot",
+          name: "GitHub Copilot",
+          command: "copilot --headless --no-auto-update --stdio",
+          defaultProgram: "copilot",
+          loginHint: "Run `copilot login` in a terminal.",
+          installed: true,
+          canSignIn: true,
+          commandReadOnlyReason: "registry",
+        },
+      ];
+      await openCommands(commands, vi.fn(), "GitHub Copilot");
+
+      // 1) Agent Sign In dialog (`copilot login`)
+      fireEvent.click(await screen.findByRole("button", { name: "Sign In…" }));
+      expect(await screen.findByRole("dialog", { name: "Sign In to GitHub Copilot" })).toBeInTheDocument();
+      await waitFor(() =>
+        expect(commands.loginSpawn).toHaveBeenCalledWith(
+          "copilot",
+          expect.any(Number),
+          expect.any(Number),
+          expect.any(Function),
+        ),
+      );
+      act(() => {
+        onLoginEvent?.({ type: "output", data: "Opening browser…\r\n" });
+        onLoginEvent?.({ type: "exited", code: 0 });
+      });
+      expect(written).toContain("Opening browser…\r\n");
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Sign In to GitHub Copilot" })).toBeNull());
+      expect(refreshModels).toHaveBeenCalledWith("copilot", null, true);
+
+      // 2) Add GitHub CLI account (`gh auth login`) auto-selects newly added account
+      fireEvent.click(await screen.findByRole("button", { name: "Add account…" }));
+      expect(await screen.findByRole("dialog", { name: "Sign In to GitHub CLI" })).toBeInTheDocument();
+      await waitFor(() => expect(commands.ghLoginSpawn).toHaveBeenCalled());
+      act(() => {
+        onLoginEvent?.({ type: "exited", code: 0 });
+      });
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Sign In to GitHub CLI" })).toBeNull());
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "GitHub account" })).toHaveTextContent("alice-work"),
+      );
+    } finally {
+      provideEmbeddedTerminal(undefined);
+    }
+  });
+
+  it("surfaces a device-code banner in Sign In dialog, copies locally, opens browser, and advances remote gh login", async () => {
+    provideEmbeddedTerminal(async () => ({
+      write: vi.fn(),
+      clear: vi.fn(),
+      focus: vi.fn(),
+      fit: vi.fn(),
+      dispose: vi.fn(),
+    }));
+    const openSpy = vi.spyOn(openUrlMod, "openExternalUrl").mockResolvedValue();
+    const termWriteSpy = vi.spyOn(ipcCommands, "termWrite").mockResolvedValue({ status: "ok", data: null });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    enableRemote({
+      target: { kind: "ssh", configId: "devbox" } as never,
+      root: "/home/alice/repo",
+      host: "devbox",
+      os: "linux",
+      commands: ["agent_gh_login_spawn", "term_write", "term_resize", "term_kill"],
+    });
+    let onLoginEvent: ((e: AgentLoginEvent) => void) | null = null;
+    try {
+      const commands = new FakeCommands();
+      commands.ghLoginSpawn = vi.fn(async (_cols, _rows, cb) => {
+        onLoginEvent = cb;
+        return 202;
+      });
+      commands.copilotAuthStatus = vi.fn<() => Promise<CopilotAuthStatus>>().mockResolvedValue({
+        authenticated: false,
+        login: null,
+        authType: null,
+        statusMessage: null,
+        ghInstalled: true,
+        ghAccounts: [],
+      });
+      commands.list = [
+        {
+          ...claudeProvider("copilot"),
+          id: "copilot",
+          name: "GitHub Copilot",
+          command: "copilot --headless --no-auto-update --stdio",
+          defaultProgram: "copilot",
+          loginHint: "Run `copilot login` in a terminal.",
+          installed: true,
+          canSignIn: true,
+          commandReadOnlyReason: "registry",
+        },
+      ];
+      await openCommands(commands, vi.fn(), "GitHub Copilot");
+
+      fireEvent.click(await screen.findByRole("button", { name: "Add account…" }));
+      expect(await screen.findByRole("dialog", { name: "Sign In to GitHub CLI" })).toBeInTheDocument();
+      await waitFor(() => expect(commands.ghLoginSpawn).toHaveBeenCalled());
+
+      act(() => {
+        onLoginEvent?.({
+          type: "output",
+          data: "! First copy your one-time code: \u001b[1mWDJB-MJHT\u001b[0m\r\nPress Enter to open https://github.com/login/device in your browser... ",
+        });
+      });
+
+      const banner = await screen.findByRole("region", { name: "Device verification code" });
+      expect(within(banner).getByText("WDJB-MJHT")).toBeInTheDocument();
+      expect(within(banner).getByText("github.com/login/device")).toBeInTheDocument();
+
+      await act(async () => {
+        fireEvent.click(within(banner).getByRole("button", { name: "Copy Code & Open Browser" }));
+      });
+
+      expect(writeText).toHaveBeenCalledWith("WDJB-MJHT");
+      expect(openSpy).toHaveBeenCalledWith("https://github.com/login/device");
+      expect(termWriteSpy).toHaveBeenCalledWith(202, "\r");
+      expect(within(banner).getByRole("button", { name: "Copied" })).toBeInTheDocument();
+
+      // Clicking again does not send a second Enter for the same code.
+      termWriteSpy.mockClear();
+      await act(async () => {
+        fireEvent.click(within(banner).getByRole("button", { name: "Copy Code & Open Browser" }));
+      });
+      expect(termWriteSpy).not.toHaveBeenCalled();
+    } finally {
+      disableRemote();
+      openSpy.mockRestore();
+      termWriteSpy.mockRestore();
+      provideEmbeddedTerminal(undefined);
+    }
+  });
+
+  it("drops OSC 10/11/12 color-query replies, buffers pre-spawn replies in FIFO order, and keeps auto-Enter intact", async () => {
+    const emitTermData: { current: ((data: string) => void) | null } = { current: null };
+    provideEmbeddedTerminal(async (_host, options) => {
+      emitTermData.current = options.onData;
+      return {
+        write: vi.fn(),
+        clear: vi.fn(),
+        focus: vi.fn(),
+        fit: vi.fn(),
+        dispose: vi.fn(),
+      };
+    });
+    const openSpy = vi.spyOn(openUrlMod, "openExternalUrl").mockResolvedValue();
+    let resolveFirstWrite!: () => void;
+    const termWriteSpy = vi
+      .spyOn(ipcCommands, "termWrite")
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirstWrite = () => resolve({ status: "ok", data: null });
+          }),
+      )
+      .mockResolvedValue({ status: "ok", data: null });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: vi.fn().mockResolvedValue(undefined) },
+    });
+    enableRemote({
+      target: { kind: "ssh", configId: "devbox" } as never,
+      root: "/home/alice/repo",
+      host: "devbox",
+      os: "linux",
+      commands: ["agent_gh_login_spawn", "term_write", "term_resize", "term_kill"],
+    });
+    let resolveSpawn!: (id: number) => void;
+    let onLoginEvent: ((e: AgentLoginEvent) => void) | null = null;
+    try {
+      const commands = new FakeCommands();
+      commands.ghLoginSpawn = vi.fn((_cols, _rows, cb) => {
+        onLoginEvent = cb;
+        return new Promise<number>((resolve) => {
+          resolveSpawn = resolve;
+        });
+      });
+      commands.copilotAuthStatus = vi.fn<() => Promise<CopilotAuthStatus>>().mockResolvedValue({
+        authenticated: true,
+        login: "alice",
+        authType: "user",
+        statusMessage: null,
+        ghInstalled: true,
+        ghAccounts: [{ login: "alice", active: true }],
+      });
+      commands.list = [
+        {
+          ...claudeProvider("copilot"),
+          id: "copilot",
+          name: "GitHub Copilot",
+          command: "copilot --headless --no-auto-update --stdio",
+          defaultProgram: "copilot",
+          loginHint: "Run `copilot login` in a terminal.",
+          installed: true,
+          canSignIn: true,
+          commandReadOnlyReason: "registry",
+        },
+      ];
+      await openCommands(commands, vi.fn(), "GitHub Copilot");
+      fireEvent.click(await screen.findByRole("button", { name: "Add account…" }));
+      await waitFor(() => expect(commands.ghLoginSpawn).toHaveBeenCalled());
+
+      // While spawn is still pending, xterm emits an OSC 11 color reply and a CSI 6n cursor reply.
+      emitTermData.current?.("\u001b]11;rgb:ffff/ffff/ffff\u001b\\");
+      emitTermData.current?.("\u001b]10;rgb:0000/0000/0000\u0007");
+      emitTermData.current?.("\u001b[1;1R");
+      expect(termWriteSpy).not.toHaveBeenCalled();
+
+      // Resolving spawn flushes only the buffered CSI 6n reply (OSC 10/11 replies were dropped).
+      await act(async () => {
+        resolveSpawn(303);
+      });
+      await waitFor(() => expect(termWriteSpy).toHaveBeenCalledTimes(1));
+      expect(termWriteSpy).toHaveBeenNthCalledWith(1, 303, "\u001b[1;1R");
+
+      // Concurrent writes while the first termWrite is still in flight queue in strict FIFO order.
+      emitTermData.current?.("a");
+      emitTermData.current?.("b");
+      expect(termWriteSpy).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        resolveFirstWrite();
+      });
+      await waitFor(() => expect(termWriteSpy).toHaveBeenCalledTimes(2));
+      expect(termWriteSpy).toHaveBeenNthCalledWith(2, 303, "ab");
+
+      // An automated CPR reply arriving while the device-code banner is visible must not suppress auto-Enter.
+      act(() => {
+        onLoginEvent?.({
+          type: "output",
+          data: "! First copy your one-time code: AB12-CD34\r\nPress Enter to open https://github.com/login/device in your browser... ",
+        });
+      });
+      const banner = await screen.findByRole("region", { name: "Device verification code" });
+      emitTermData.current?.("\u001b[5;1R");
+      await waitFor(() => expect(termWriteSpy).toHaveBeenCalledWith(303, "\u001b[5;1R"));
+
+      await act(async () => {
+        fireEvent.click(within(banner).getByRole("button", { name: "Copy Code & Open Browser" }));
+      });
+      await waitFor(() => expect(termWriteSpy).toHaveBeenCalledWith(303, "\r"));
+    } finally {
+      disableRemote();
+      openSpy.mockRestore();
+      termWriteSpy.mockRestore();
+      provideEmbeddedTerminal(undefined);
+    }
   });
 
   it("Cancel discards command edits without writing", async () => {
@@ -694,7 +1309,7 @@ describe("the agent list", () => {
     closeSettings();
     dispose();
   });
-  const open = async (commands: FakeCommands, backend = new FakeBackend()) => {
+  const open = async (commands: FakeCommands, backend = new FakeBackend(), regionName = "Claude Code") => {
     dispose = registerSettingsPage({
       id: REGISTRY_PAGE,
       title: "Agents",
@@ -706,7 +1321,7 @@ describe("the agent list", () => {
         <MessagesHost />
       </>,
     );
-    await screen.findByRole("region", { name: "Claude Code" });
+    await screen.findByRole("region", { name: regionName });
     return backend;
   };
   const model = {
@@ -785,6 +1400,129 @@ describe("the agent list", () => {
     fireEvent.click(select);
     fireEvent.click(await screen.findByRole("option", { name: "Opus" }));
     expect(screen.getByRole("button", { name: "Model" })).toHaveTextContent("Opus");
+  });
+
+  it("shows Cursor per-model defaults, prunes stale choices on model switch, and fetches unknown models", async () => {
+    const commands = new FakeCommands();
+    const refreshModels = vi.fn().mockResolvedValue({
+      provider: "cursor",
+      config: [],
+      thoughtLevels: {
+        "gemini-4-neon": [
+          {
+            id: "context",
+            name: "Context",
+            description: null,
+            category: "model_config",
+            current: "300k",
+            defaultValue: "300k",
+            via: "option",
+            values: [
+              { value: "300k", name: "300K", description: null },
+              { value: "1m", name: "1M", description: null },
+            ],
+          },
+        ],
+      },
+      refreshing: false,
+      refreshedAtMs: Date.now(),
+      retryAtMs: null,
+      error: null,
+    });
+    Object.assign(commands, { refreshModels });
+    commands.list = [
+      {
+        ...claudeProvider("cursor"),
+        id: "cursor",
+        name: "Cursor",
+        config: [
+          {
+            id: "model",
+            name: "Model",
+            description: null,
+            category: "model",
+            current: "grok-4.7",
+            defaultValue: "grok-4.7",
+            via: "option",
+            values: [
+              { value: "grok-4.7", name: "Grok 4.7", description: null },
+              { value: "gemini-4-neon", name: "Gemini 4 Neon", description: null },
+            ],
+          },
+          {
+            id: "openidea.cursor.approval",
+            name: "Approvals",
+            description: null,
+            category: "approval",
+            current: "bypass",
+            defaultValue: "ask",
+            via: "option",
+            values: [
+              { value: "ask", name: "Ask for approval", description: null },
+              { value: "bypass", name: "Bypass approvals", description: null },
+            ],
+          },
+        ],
+        thoughtLevels: {
+          "grok-4.7": [
+            {
+              id: "context",
+              name: "Context",
+              description: null,
+              category: "model_config",
+              current: "256k",
+              defaultValue: "256k",
+              via: "option",
+              values: [
+                { value: "256k", name: "256K", description: null },
+                { value: "500k", name: "500K", description: null },
+              ],
+            },
+            {
+              id: "fast",
+              name: "Fast",
+              description: null,
+              category: "model_config",
+              current: "true",
+              defaultValue: "true",
+              via: "option",
+              values: [
+                { value: "false", name: "Off", description: null },
+                { value: "true", name: "Fast", description: null },
+              ],
+            },
+          ],
+        },
+      },
+    ];
+    await open(commands, new FakeBackend(), "Cursor");
+    // Policy-overridden defaults say "Default (...)" rather than claiming to be the agent's own default.
+    expect(screen.getByRole("button", { name: "Approvals" })).toHaveTextContent("Default (Bypass approvals)");
+    expect(screen.getByRole("button", { name: "Fast" })).toHaveTextContent("Default (Off)");
+    expect(screen.getByRole("button", { name: "Context" })).toHaveTextContent("Agent's default (256K)");
+
+    // Pick a Grok-only context value and Fast=On, then switch to Gemini 4 Neon.
+    fireEvent.click(screen.getByRole("button", { name: "Context" }));
+    fireEvent.click(await screen.findByRole("option", { name: "500K" }));
+    expect(screen.getByRole("button", { name: "Context" })).toHaveTextContent("500K");
+
+    // Switch to a model whose per-model options aren't cached yet: Settings fetches them lazily.
+    fireEvent.click(screen.getByRole("button", { name: "Model" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Gemini 4 Neon" }));
+    await waitFor(() => expect(refreshModels).toHaveBeenCalledWith("cursor", "gemini-4-neon"));
+    // The stale Grok-only choice (`500k`) is surfaced clearly as unavailable until reset or changed.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Context" })).toHaveTextContent("500k (unavailable)"),
+    );
+    expect(screen.queryByRole("button", { name: "Fast" })).toBeNull();
+
+    // Switching back to a known model (Grok 4.7) after picking a Gemini-only value (`1m`) prunes the stale choice.
+    fireEvent.click(screen.getByRole("button", { name: "Context" }));
+    fireEvent.click(await screen.findByRole("option", { name: "1M" }));
+    expect(screen.getByRole("button", { name: "Context" })).toHaveTextContent("1M");
+    fireEvent.click(screen.getByRole("button", { name: "Model" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Grok 4.7" }));
+    expect(screen.getByRole("button", { name: "Context" })).toHaveTextContent("Agent's default (256K)");
   });
 
   it("says when an agent's settings aren't known yet", async () => {
@@ -884,5 +1622,173 @@ describe("custom agents", () => {
       "Imported My Agent from acp.json. Skipped Taken (there is already a custom agent 'taken').",
     );
     expect(commands.importAcp).toHaveBeenCalledTimes(1);
+  });
+
+  describe("copies of a built-in agent", () => {
+    const claude = (): AgentProvider => ({ ...claudeProvider("claude"), canDuplicate: true });
+    const copy = (partial: Partial<AgentProvider> = {}): AgentProvider => ({
+      ...claudeProvider("claude"),
+      id: "claude-work",
+      name: "Claude Work",
+      base: "claude",
+      defaultProgram: null,
+      defaultArgs: [],
+      commandOverridden: false,
+      commandEditable: false,
+      commandReadOnlyReason: "customAgent",
+      canSignIn: true,
+      canCheckCliUpdate: false,
+      env: { CLAUDE_CONFIG_DIR: "/Users/me/.claude-work" },
+      source: { kind: "custom" },
+      ...partial,
+    });
+    const duplicate = async () => {
+      await waitFor(() => expect(row("Claude Code")).toBeInTheDocument());
+      fireEvent.click(within(row("Claude Code")).getByRole("button", { name: "Duplicate…" }));
+      return screen.findByRole("dialog", { name: "Duplicate Claude Code" });
+    };
+    const logo = (id: string) => {
+      const expected = document.createElement("div");
+      expected.innerHTML = iconMarkup(id)!;
+      return expected.querySelector("svg")?.innerHTML;
+    };
+
+    it("offers Duplicate… only on agents that can be duplicated", async () => {
+      const commands = new FakeCommands();
+      commands.list = [
+        claude(),
+        { ...claudeProvider("gemini"), id: "gemini", name: "Gemini CLI", defaultProgram: "gemini" },
+        customProvider(),
+        copy(),
+      ];
+      openList(commands);
+      await waitFor(() => expect(row("Claude Code")).toBeInTheDocument());
+      expect(within(row("Claude Code")).getByRole("button", { name: "Duplicate…" })).toBeEnabled();
+      for (const name of ["Gemini CLI", "Mine", "Claude Work"])
+        expect(within(row(name)).queryByRole("button", { name: "Duplicate…" })).toBeNull();
+    });
+
+    it("suggests a free name and id, and follows the name until the id is edited", async () => {
+      const commands = new FakeCommands();
+      commands.list = [claude(), copy({ id: "claude-code-2", name: "Claude Code 2" })];
+      openList(commands);
+      const dialog = await duplicate();
+      const name = within(dialog).getByRole("textbox", { name: "Name" });
+      const id = within(dialog).getByRole("textbox", { name: "ID" });
+      expect(name).toHaveValue("Claude Code 3");
+      expect(id).toHaveValue("claude-code-3");
+      expect(name).toHaveFocus();
+      expect(within(dialog).queryByRole("textbox", { name: "Command" })).toBeNull();
+      expect(within(dialog).queryByRole("textbox", { name: "Arguments" })).toBeNull();
+      expect(dialog).toHaveTextContent("Set CLAUDE_CONFIG_DIR to give this copy its own configuration and sign-in.");
+      expect(dialog).toHaveTextContent("Paths must be absolute: ~ is not expanded.");
+      fireEvent.change(name, { target: { value: "Claude Work" } });
+      expect(id).toHaveValue("claude-work");
+      fireEvent.change(id, { target: { value: "work" } });
+      fireEvent.change(name, { target: { value: "Claude at Work" } });
+      expect(id).toHaveValue("work");
+      fireEvent.change(id, { target: { value: "" } });
+      expect(within(dialog).getByRole("button", { name: "Duplicate" })).toBeDisabled();
+    });
+
+    it("keeps the environment hint generic for an agent without a known configuration variable", async () => {
+      const commands = new FakeCommands();
+      commands.list = [{ ...claudeProvider("gemini"), id: "gemini", name: "Gemini CLI", canDuplicate: true }];
+      openList(commands);
+      await waitFor(() => expect(row("Gemini CLI")).toBeInTheDocument());
+      fireEvent.click(within(row("Gemini CLI")).getByRole("button", { name: "Duplicate…" }));
+      const dialog = await screen.findByRole("dialog", { name: "Duplicate Gemini CLI" });
+      expect(dialog).toHaveTextContent(
+        "Variables this copy starts with, such as its own configuration directory. Paths must be absolute: ~ is not expanded.",
+      );
+    });
+
+    it("saves the copy with its base and no command, then selects it", async () => {
+      const onChanged = vi.fn();
+      const commands = new FakeCommands();
+      commands.list = [claude()];
+      commands.saveCustom.mockImplementation(async () => {
+        commands.list = [...commands.list, copy()];
+      });
+      const backend = new FakeBackend();
+      dispose = registerSettingsPage({
+        id: REGISTRY_PAGE,
+        title: "Agents",
+        group: "Tools",
+        component: () => <RegistryPage backend={backend} commandBackend={commands} onChanged={onChanged} />,
+      });
+      render(<SettingsDialog />);
+      const dialog = await duplicate();
+      fireEvent.change(within(dialog).getByRole("textbox", { name: "Name" }), { target: { value: "Claude Work" } });
+      fireEvent.change(within(dialog).getByRole("textbox", { name: "Environment variables" }), {
+        target: { value: "CLAUDE_CONFIG_DIR=/Users/me/.claude-work" },
+      });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Duplicate" }));
+      await waitFor(() =>
+        expect(commands.saveCustom).toHaveBeenCalledWith({
+          id: "claude-work",
+          name: "Claude Work",
+          command: "",
+          base: "claude",
+          env: { CLAUDE_CONFIG_DIR: "/Users/me/.claude-work" },
+        }),
+      );
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Duplicate Claude Code" })).toBeNull());
+      expect(await screen.findByRole("region", { name: "Claude Work" })).toBeInTheDocument();
+      expect(item("Claude Work")).toHaveAttribute("aria-selected", "true");
+      await waitFor(() => expect(screen.getByRole("listbox", { name: "Agents" })).toHaveFocus());
+      expect(onChanged).toHaveBeenCalled();
+    });
+
+    it("shows why the copy cannot be saved and keeps the dialog open", async () => {
+      const commands = new FakeCommands();
+      commands.list = [claude()];
+      commands.saveCustom.mockRejectedValueOnce(new Error("there is already an agent 'claude-code-2'"));
+      openList(commands);
+      const dialog = await duplicate();
+      const env = within(dialog).getByRole("textbox", { name: "Environment variables" });
+      fireEvent.change(env, { target: { value: "BROKEN" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Duplicate" }));
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent("Expected NAME=value: BROKEN");
+      expect(commands.saveCustom).not.toHaveBeenCalled();
+      fireEvent.change(env, { target: { value: "" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Duplicate" }));
+      await waitFor(() =>
+        expect(within(dialog).getByRole("alert")).toHaveTextContent("there is already an agent 'claude-code-2'"),
+      );
+      expect(screen.getByRole("dialog", { name: "Duplicate Claude Code" })).toBeInTheDocument();
+    });
+
+    it("names the copy's base, edits its environment, signs it in and removes it", async () => {
+      const commands = new FakeCommands();
+      commands.list = [claude(), copy()];
+      openList(commands);
+      await waitFor(() => expect(row("Claude Work")).toBeInTheDocument());
+      const page = row("Claude Work");
+      expect(within(page).getByText("Based on Claude Code · Agent file")).toBeInTheDocument();
+      expect(within(page).getByText("Runs the same command as Claude Code.")).toBeInTheDocument();
+      const launch = within(page).getByRole("region", { name: "Launch" });
+      expect(within(launch).getByText("claude", { selector: "code" })).toBeInTheDocument();
+      expect(within(page).getByRole("button", { name: "Sign In…" })).toBeEnabled();
+      const env = within(page).getByRole("textbox", { name: "Environment variables" });
+      expect(env).toHaveValue("CLAUDE_CONFIG_DIR=/Users/me/.claude-work");
+      fireEvent.change(env, { target: { value: "CLAUDE_CONFIG_DIR=/Users/me/.claude-other" } });
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Apply" })));
+      expect(commands.savedEnv).toEqual([["claude-work", { CLAUDE_CONFIG_DIR: "/Users/me/.claude-other" }]]);
+      fireEvent.click(within(row("Claude Work")).getByRole("button", { name: "Remove" }));
+      const confirm = await screen.findByRole("dialog", { name: "Remove Claude Work" });
+      fireEvent.click(within(confirm).getByRole("button", { name: "Remove" }));
+      await waitFor(() => expect(commands.removeCustom).toHaveBeenCalledWith("claude-work"));
+    });
+
+    it("shows a copy with the logo of the agent it copies", async () => {
+      const commands = new FakeCommands();
+      commands.list = [claude(), copy(), customProvider()];
+      openList(commands);
+      await waitFor(() => expect(row("Claude Work")).toBeInTheDocument());
+      expect(item("Claude Work").querySelector("svg")?.innerHTML).toBe(logo("agent-claude"));
+      expect(row("Claude Work").querySelector("header svg")?.innerHTML).toBe(logo("agent-claude"));
+      expect(item("Mine").querySelector("svg")?.innerHTML).toBe(logo("toolwindow-agents"));
+    });
   });
 });

@@ -1,13 +1,29 @@
 id = "settings-pages"
 name = "Model Profiles"
 version = "0.1.0"
-engines.openidea = "^1.3"
+engines.openidea = "^1.19"
 wasm = "dist/plugin.wasm"
 activation = ["on-command:*"]
+
+[capabilities]
+optional = ["net:api.example.com"]
+
+# API 1.19: shown below the host's description of the permission.
+[capabilities.reasons]
+"net:api.example.com" = "Tests a model profile against the provider's API."
 
 [[contributes.commands]]
 id = "test"
 title = "Test model profile"
+
+# API 1.19: `settings.open` and `settings.open-permissions`.
+[[contributes.commands]]
+id = "open-settings"
+title = "Open Model Profiles settings"
+
+[[contributes.commands]]
+id = "open-permissions"
+title = "Open Model Profiles permissions"
 
 [contributes.settings]
 title = "Model Profiles"

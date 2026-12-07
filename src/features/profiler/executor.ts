@@ -1,4 +1,4 @@
-/** The "Profile" executor: runs a configuration under a sampling profiler, then opens the snapshot. */
+/** The "Profile" executor: runs a configuration under a profiler, then opens the snapshot. */
 import { executeAction } from "@/platform/actions";
 import { call, commands, isTauri, type ProfileMode, type ProfilerInstall, type RunConfig } from "@/platform/ipc";
 import {
@@ -7,7 +7,7 @@ import {
   type ExecutorLaunch,
   type RunExecutorContribution,
 } from "@/workbench/contributions";
-import { allocationProfilerSupports, profilerSupports } from "./model";
+import { allocationProfilerSupports, liveObjectProfilerSupports, profilerSupports, treeNotice } from "./model";
 import { addSnapshot } from "./store";
 import { tx } from "@/platform/i18n";
 
@@ -43,6 +43,7 @@ function notifyMissing(tool: string, message: string, install: ProfilerInstall |
     title: `${tool} is not installed`,
     body: line ? tx`${message} Install it with: ${line}` : homepage ? `${message} ${homepage}` : message,
     sticky: true,
+    userInitiated: true,
     actions,
   });
 }
@@ -55,7 +56,12 @@ export const LIVE_NOT_COLLECTED =
 
 async function prepare(config: RunConfig, mode: ProfileMode): Promise<ExecutorLaunch | null> {
   if (!isTauri()) {
-    notifications().notify({ group: "run", level: "warning", title: "Profiling needs the desktop app" });
+    notifications().notify({
+      group: "run",
+      level: "warning",
+      title: "Profiling needs the desktop app",
+      userInitiated: true,
+    });
     return null;
   }
   const plan = await call(commands.profilerPrepare(config, mode));
@@ -66,6 +72,7 @@ async function prepare(config: RunConfig, mode: ProfileMode): Promise<ExecutorLa
       key: "profiler-unsupported",
       title: `Cannot profile '${config.name}'`,
       body: plan.reason,
+      userInitiated: true,
     });
     return null;
   }
@@ -84,7 +91,13 @@ async function prepare(config: RunConfig, mode: ProfileMode): Promise<ExecutorLa
       void (async () => {
         try {
           const profile = await call(commands.profilerCollect(spec));
-          addSnapshot(config.name, profile, mode === "liveObjects" ? liveNotice(stopped) : null);
+          addSnapshot(
+            config.name,
+            profile,
+            mode === "liveObjects" ? liveNotice(stopped) : treeNotice(profile),
+            undefined,
+            spec,
+          );
           try {
             toolWindowService().show("profiler", true);
           } catch {
@@ -133,14 +146,14 @@ const EXECUTORS: Record<
     label: (name) => tx`Profile '${name}' Allocations`,
     action: "run.profileAllocations",
     order: 21,
-    supports: allocationProfilerSupports,
+    supports: (c) => allocationProfilerSupports(c),
   },
   liveObjects: {
     id: "profilerLiveObjects",
     label: (name) => tx`Profile '${name}' Live Objects`,
     action: "run.profileLiveObjects",
     order: 22,
-    supports: allocationProfilerSupports,
+    supports: liveObjectProfilerSupports,
   },
 };
 

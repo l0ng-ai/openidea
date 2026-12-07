@@ -37,11 +37,16 @@ Use **File › Manage IDE Settings › Import Settings from JetBrains IDE…** a
 A confirmation lists what will be imported before anything changes:
 
 - Color schemes (the `.icls` files) and the color scheme in use
+- Keymaps and the active keymap
 - Editor font: family, size, line spacing (as line height) and ligatures
 - Trailing-space stripping, final newline on save, sticky lines, whitespace display, soft wraps
+- Tabs and indents from the current code style scheme
+- Live templates from `templates/*.xml`, including their groups, abbreviations, `$VAR$` bodies, variables and mapped language contexts
 - **Confirm before exiting the IDE**
 
-Keymaps, code styles, live templates, inspection profiles and plugins are not imported; the confirmation lists the ones it skipped. Imported values go to the global settings.
+The confirmation shows imported and skipped live-template counts before anything is written. Cancelling changes nothing. Imported templates join the per-user custom templates without replacing built-ins or unrelated templates; importing again updates the same `jetbrains.*` ids instead of adding duplicates. Unknown or ambiguous contexts are listed as skipped rather than made global. Unsupported macro expressions are preserved as text for editing but are not evaluated; imported defaults still apply, otherwise the field remains editable.
+
+Inspection profiles, plugins and code style options other than Tabs and Indents are not imported; the confirmation lists them as skipped. Imported settings go to the global settings layer.
 
 ### Import a theme
 
@@ -75,7 +80,7 @@ Pick **VS Code (macOS)** or **VS Code (Windows)** as the keymap; then `⇧⌘P` 
 | Extensions           | **Settings › Plugins**                                                                                         |
 | `settings.json`      | **Settings** (`⌘,` / `Ctrl+Alt+S`), stored in `settings.toml`; per-project values in `.openidea/settings.toml` |
 | `launch.json`        | Run configurations: **Import Run Configurations from .vscode/launch.json**                                     |
-| Multi-root workspace | **File › New Workspace…** and **Attach Project…**                                                              |
+| Multi-root workspace | **File › New › Workspace…** and **Attach Project…**                                                            |
 
 `.editorconfig` files are applied. VS Code settings and extensions are not imported.
 
@@ -84,7 +89,7 @@ Pick **VS Code (macOS)** or **VS Code (Windows)** as the keymap; then `⇧⌘P` 
 Pick **Eclipse (macOS)** or **Eclipse** as the keymap.
 
 - **Formatter.** To keep using an Eclipse formatter profile for Java, open **Settings › Editor › Code Style › Java**, set **Formatting profile** to **Custom Eclipse formatter XML** and choose the exported XML file.
-- **Workspaces and projects.** Eclipse opens many projects in one workspace. OpenIDEA opens one project per window; to work on several folders together, create a workspace with **File › New Workspace…** or add folders with **Attach Project…**.
+- **Workspaces and projects.** Eclipse opens many projects in one workspace. OpenIDEA opens one project per window; to work on several folders together, create a workspace with **File › New › Workspace…** or add folders with **Attach Project…**.
 - **Perspectives.** OpenIDEA has no perspectives. Arrange tool windows the way you like and save the arrangement with **Window › Tool Window Layouts › Save Current Layout as…**.
 
 ## Concepts at a glance

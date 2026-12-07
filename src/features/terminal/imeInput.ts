@@ -8,13 +8,20 @@
  * keydown that started the commit is still waiting for its keyup, so the commit is dropped.
  * `CompositionHelper` has the same problem from the other side: it reads a keyCode-229
  * commit from a `setTimeout(0)` snapshot diff of the textarea, which misses text inserted
- * after the timer and emits DEL when an IME clears the textarea first.
+ * after that timer. (xterm 6.1 guards that diff with a single timer and no longer sends DEL
+ * when an IME clears the textarea first; text inserted later is still missed.)
  *
  * So only the commits xterm would lose are taken over:
  * - a keyCode-229 keydown never reaches xterm, so its deferred textarea diff cannot run;
  * - while such a keydown is pending, an `insertText` is sent from the event's own `data`
  *   (not from a value diff), then the textarea is cleared;
- * - composition input that arrives without a `compositionstart` is sent the same way.
+ * - composition input that arrives without a `compositionstart` is sent the same way;
+ * - so is an `insertText` while only a modifier is down: an IME that commits a shifted
+ *   character directly (`？` from Shift+/ with WeChat or Pinyin) delivers it before the
+ *   character's keydown, and the Shift keydown armed xterm's gate, so the first press was
+ *   dropped. xterm 6.1 stops arming that gate for a modifier keydown, but the textarea is
+ *   ours for as long as an IME key is pending on every version, so the commit is taken over
+ *   either way — and still sent exactly once.
  *
  * Everything else stays xterm's: real compositions (`compositionstart` … `compositionend`),
  * input events for keys xterm already sent, and input with no IME keydown behind it.
@@ -26,7 +33,9 @@
  * - the letters committed by that switch keep the spaces the IME showed between syllables
  *   (`awd` arrives as `aw d`), so the textarea is rewritten to what was typed.
  */
-import { isImeKey } from "@/platform/ime";
+import { isImeKey, typedImeCommit } from "@/platform/ime";
+
+const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta"]);
 
 /** Commit-shaped input events that xterm's own input path ignores entirely. */
 const COMPOSITION_COMMITS = new Set(["insertFromComposition", "insertCompositionText"]);
@@ -36,16 +45,6 @@ export interface TerminalInputOptions {
   host: HTMLElement;
   textarea: HTMLTextAreaElement;
   send: (data: string) => void;
-}
-
-/**
- * The text a composition commits, without the syllable spaces an IME displays when it commits
- * its raw letters (the commit is the composition text itself and plain ASCII). The user never
- * typed those spaces: Space picks a candidate while composing.
- */
-function typedCommit(commit: string, composition: string): string {
-  if (commit !== composition || !/^[\x20-\x7e]+$/.test(commit)) return commit;
-  return commit.replaceAll(" ", "");
 }
 
 /**
@@ -62,6 +61,9 @@ export function ownTerminalInput({ host, textarea, send }: TerminalInputOptions)
   let imeKey = false;
   /** The pending key belongs to an IME: its commit is ours to deliver. */
   let imeDown = false;
+  /** Since the last keyup: a modifier went down, and any other key went down. */
+  let modifierDown = false;
+  let keyDown = false;
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (composing) {
@@ -69,6 +71,8 @@ export function ownTerminalInput({ host, textarea, send }: TerminalInputOptions)
       if (e.keyCode === 0) e.stopPropagation();
       return;
     }
+    if (MODIFIERS.has(e.key)) modifierDown = true;
+    else keyDown = true;
     imeKey = isImeKey(e);
     imeDown = imeKey;
     if (imeKey) {
@@ -90,6 +94,8 @@ export function ownTerminalInput({ host, textarea, send }: TerminalInputOptions)
   const onKeyUp = () => {
     imeKey = false;
     imeDown = false;
+    modifierDown = false;
+    keyDown = false;
   };
 
   const onInput = (e: InputEvent) => {
@@ -97,7 +103,8 @@ export function ownTerminalInput({ host, textarea, send }: TerminalInputOptions)
     if (e.inputType === "insertText") {
       // Without an IME keydown behind it this is xterm's: it drops the event for a key it
       // already sent (Option/AltGr, plain typing) and delivers the rest (dictation, emoji).
-      if (!imeDown) return;
+      // With only a modifier down, no key of xterm's is behind it: xterm would drop it too.
+      if (!imeDown && !(modifierDown && !keyDown)) return;
     } else if (!COMPOSITION_COMMITS.has(e.inputType)) {
       return;
     }
@@ -116,7 +123,7 @@ export function ownTerminalInput({ host, textarea, send }: TerminalInputOptions)
   // Runs before xterm reads the commit from the textarea, which it defers by a task.
   const onCompositionEnd = (e: CompositionEvent) => {
     composing = false;
-    const commit = typedCommit(e.data, composition);
+    const commit = typedImeCommit(e.data, composition);
     if (commit !== e.data && textarea.value.endsWith(e.data)) {
       textarea.value = textarea.value.slice(0, -e.data.length) + commit;
     }

@@ -147,6 +147,15 @@ impl LspManager {
                     tokio::time::sleep(Duration::from_millis(250 * u64::from(attempt.min(8)))).await;
                     continue;
                 }
+                // The server's text moved on while the request was in flight
+                // (`ContentModified`, e.g. rust-analyzer mid-analysis after an edit): ask again
+                // like a cancel, else an edit that interrupted the pull leaves the file stale
+                // until the next edit or save.
+                Ok(Err(RpcError::Server { code: ide_jsonrpc::codes::CONTENT_MODIFIED, .. })) if attempt < RETRIES => {
+                    attempt += 1;
+                    tokio::time::sleep(Duration::from_millis(250 * u64::from(attempt.min(8)))).await;
+                    continue;
+                }
                 Ok(Err(e)) => {
                     tracing::debug!("{}: textDocument/diagnostic: {e}", t.server.name);
                     return;
@@ -166,13 +175,10 @@ impl LspManager {
             let result_id = report.get("resultId").and_then(Value::as_str).map(str::to_owned);
             let items = match report.get("kind").and_then(Value::as_str) {
                 Some("unchanged") => None,
-                _ => match serde_json::from_value(report.get("items").cloned().unwrap_or(json!([]))) {
-                    Ok(items) => Some(items),
-                    Err(e) => {
-                        tracing::debug!("{}: bad textDocument/diagnostic report: {e}", t.server.name);
-                        return;
-                    }
-                },
+                _ => Some(crate::handler::lenient_diagnostics(
+                    &t.server.name,
+                    report.get("items").cloned().unwrap_or(json!([])),
+                )),
             };
             let shown = t.server.set_pulled(t.path.clone(), result_id, items);
             let enc = t.run.caps.read().encoding;

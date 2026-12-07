@@ -16,7 +16,7 @@ Problems are underlined in the editor and marked in the scrollbar. The widget at
 | **Error Description**          | `⌘F1` | `Ctrl+F1`       |
 | **Problems** tool window       | `⌘6`  | `Alt+6`         |
 
-The **Problems** tool window has two tabs: **File** (the current editor) and **Project Errors**. Its options menu sorts by severity or name, shows a preview and can autoscroll to the source.
+The **Problems** tool window has two tabs: **File** (the current editor) and **Project Errors**. Problems are grouped by file; the toolbar has **Expand All** / **Collapse All** for the files. Its options menu sorts by severity or name, shows a preview and can autoscroll to the source.
 
 ## Quick fixes and intentions
 
@@ -30,6 +30,8 @@ A light bulb appears on the caret line when something can be done there. **Show 
 **Apply Quick Fix** applies the preferred (or first) fix of the most severe problem at the caret or on the caret line, without opening the list.
 
 From the submenu of a problem's entry (`→`) you can also open the inspection's settings, disable the inspection, or change its severity. These changes are written to the inspection profile in effect.
+
+The submenu's **Suppressed rules** lists the codes the profile in effect turns off for the inspection: uncheck an entry to remove that rule, and **Add rule…** suppresses a code before it has ever reported (for example Ruff's `UP045`). Rules are written to the inspection profile in effect too; the editor, the Problems tool window and Inspect Code no longer show problems of those codes.
 
 ## Inspection profiles
 
@@ -52,6 +54,7 @@ These commands are in the **Code** menu:
 - **Code › Inspect Code…** runs the language servers' diagnostics over a scope and lists the results in the **Inspection Results** tool window, grouped by severity, inspection and file. The scope can be the whole project, a module or directory, the current file, the uncommitted files or a custom scope. Files whose language has no server are skipped.
 - **Code › Analyze Code › Inspect Current File** does the same for the open file.
 - **Code › Code Cleanup…** applies the language servers' automatic fixes, optimizes imports and reformats over a scope, file by file, and saves the files. Above 100 files it asks first. It can be cancelled from the background tasks popup.
+- **Reformat Code** (`⌥⌘L` / `Ctrl+Alt+L`, or the context menu) on a directory or on several files in the Project view opens the **Reformat Code** dialog: include subdirectories, optimize imports, a file mask (`*.sh, *.py`) and **Only VCS changed text**. The files are reformatted and saved the same way; files without a formatter are skipped and listed in the result. A single file is reformatted at once.
 - **Code › Analyze Code › Locate Duplicates…** finds repeated code with a token-based clone detector. Set the minimum size in tokens and whether identifiers and literals are anonymized (so that code differing only in names still matches). Results open in the **Duplicates** tool window.
 
 ## Structural search and replace
@@ -71,9 +74,10 @@ The **Proofreading › Typo** inspection checks words in comments, string litera
 On a typo, `⌥↵` / `Alt+Enter` offers:
 
 - **Typo: Change to…** (comments, strings, text) or **Typo: Rename to…** (a declared name, done through Rename so references follow);
-- saving the word to the project-level or application-level dictionary.
+- saving the word to the project-level or application-level dictionary, or to one of your custom dictionaries (listed by their configured paths; the word is appended to the file, created when missing — a Hunspell `.dic` keeps its word count line);
+- when no custom dictionary is configured, opening the Spelling settings to add one.
 
-Manage the project and application dictionaries, and add your own dictionary files, in **Settings › Editor › Natural Languages › Spelling**. Typo's severity and options are in **Settings › Editor › Inspections** like any other inspection.
+Manage the project and application dictionaries, and add your own dictionary files, in **Settings › Editor › Natural Languages › Spelling**. The page's **Default dictionary** selects where the plain "Save '…' to dictionary" row writes (project dictionary by default); the → submenu always offers every dictionary. Typo's severity and options are in **Settings › Editor › Inspections** like any other inspection.
 
 ## Before committing
 

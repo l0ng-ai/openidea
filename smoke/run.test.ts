@@ -1,10 +1,10 @@
 /**
- * Running and testing each language's `fixtures/` project the way the Run tool window does:
+ * Running and testing each language's `fixtures/` projects the way the Run tool window does:
  * the backend detects the configurations, the run store starts them (with its test
  * reporting), parses the output into the test tree, and reruns the failed tests.
  */
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -50,34 +50,97 @@ const env = (config: RunConfig, vars: Record<string, string>): RunConfig => ({
 });
 const args = (config: RunConfig, extra: string[]): RunConfig => ({ ...config, args: [...config.args, ...extra] });
 
-const CASES: Record<string, Case> = {
-  typescript: {
-    fixture: "ts-app",
-    setup: (root) => execFileSync("npm", ["install", "--no-audit", "--no-fund"], { cwd: root, stdio: "ignore" }),
-    run: { config: "npm:start", prints: "Total: $134.97" },
-    tests: {
-      config: "npm:test",
-      failing: (c) => env(c, { OPENIDEA_FAIL: "1" }),
-      passed: 4,
-      failed: "intentionally fails (set OPENIDEA_FAIL=1)",
-      file: "tests/cart.test.ts",
+const npmInstall = (root: string) =>
+  execFileSync("npm", ["install", "--no-audit", "--no-fund"], { cwd: root, stdio: "ignore" });
+
+/** Each language's fixtures, run one after the other (the JavaScript test runners' in the TypeScript job). */
+const CASES: Record<string, Case | Case[]> = {
+  typescript: [
+    {
+      fixture: "ts-app",
+      setup: npmInstall,
+      run: { config: "npm:start", prints: "Total: $134.97" },
+      tests: {
+        config: "npm:test",
+        failing: (c) => env(c, { OPENIDEA_FAIL: "1" }),
+        passed: 4,
+        failed: "intentionally fails (set OPENIDEA_FAIL=1)",
+        file: "tests/cart.test.ts",
+      },
     },
-  },
-  python: {
-    fixture: "python-app",
-    // A project venv with pytest, as the fixture's README sets it up.
-    setup: (root) => {
-      execFileSync("python3", ["-m", "venv", ".venv"], { cwd: root, stdio: "ignore" });
-      execFileSync(join(root, ".venv", "bin", "pip"), ["install", "-q", "pytest"], { cwd: root, stdio: "ignore" });
+    {
+      fixture: "playwright-app",
+      setup: npmInstall,
+      tests: {
+        config: "npm:test",
+        failing: (c) => env(c, { OPENIDEA_FAIL: "1" }),
+        passed: 5,
+        failed: "intentionally fails (set OPENIDEA_FAIL=1)",
+        file: "tests/checkout.spec.ts",
+      },
     },
-    tests: {
-      config: "pytest",
-      failing: (c) => env(c, { OPENIDEA_FAIL: "1" }),
-      passed: 4,
-      failed: "test_intentionally_failing",
-      file: "tests/test_models.py",
+    {
+      fixture: "node-test-app",
+      tests: {
+        config: "npm:test",
+        failing: (c) => env(c, { OPENIDEA_FAIL: "1" }),
+        passed: 4,
+        failed: "intentionally fails (set OPENIDEA_FAIL=1)",
+        file: "test/inventory.test.js",
+      },
     },
-  },
+    {
+      fixture: "mocha-app",
+      setup: npmInstall,
+      tests: {
+        config: "npm:test",
+        failing: (c) => env(c, { OPENIDEA_FAIL: "1" }),
+        passed: 4,
+        failed: "intentionally fails (set OPENIDEA_FAIL=1)",
+        file: "test/pricing.spec.js",
+      },
+    },
+    {
+      fixture: "jasmine-app",
+      setup: npmInstall,
+      tests: {
+        config: "npm:test",
+        failing: (c) => env(c, { OPENIDEA_FAIL: "1" }),
+        passed: 4,
+        failed: "intentionally fails (set OPENIDEA_FAIL=1)",
+        file: "spec/cartSpec.js",
+      },
+    },
+  ],
+  python: [
+    {
+      fixture: "python-app",
+      // A project venv with pytest, as the fixture's README sets it up.
+      setup: (root) => {
+        execFileSync("python3", ["-m", "venv", ".venv"], { cwd: root, stdio: "ignore" });
+        execFileSync(join(root, ".venv", "bin", "pip"), ["install", "-q", "pytest"], { cwd: root, stdio: "ignore" });
+      },
+      tests: {
+        config: "pytest",
+        failing: (c) => env(c, { OPENIDEA_FAIL: "1" }),
+        passed: 9,
+        failed: "test_intentionally_failing",
+        file: "tests/test_models.py",
+      },
+    },
+    {
+      // The standard library's unittest, no pytest: `python -m unittest` through the IDE's reporter.
+      fixture: "unittest-app",
+      tests: {
+        config: "unittest",
+        failing: (c) => env(c, { OPENIDEA_FAIL: "1" }),
+        // Three subtests, an expected failure and the other five tests; one skipped.
+        passed: 9,
+        failed: "test_failing",
+        file: "tests/test_stock.py",
+      },
+    },
+  ],
   rust: {
     fixture: "rust-app",
     run: { config: "cargo:run:inventory", prints: "Sold 3 mice, 9 left" },
@@ -103,10 +166,27 @@ const CASES: Record<string, Case> = {
   },
   java: {
     fixture: "java-app",
+    setup: (root) => {
+      // The rerun should leave this suite's prior report alone without including its results.
+      writeFileSync(
+        join(root, "src/test/java/com/example/orders/PassingOrderBookTest.java"),
+        `package com.example.orders;
+
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+class PassingOrderBookTest {
+    @Test void startsEmpty() {
+        assertEquals(0, new OrderBook().size());
+    }
+}
+`,
+      );
+    },
     tests: {
       config: "maven:test",
       failing: (c) => args(c, ["-DopenideaFail=true"]),
-      passed: 2,
+      passed: 3,
       failed: "intentionallyFails",
       file: "OrderBookTest.java",
     },
@@ -135,21 +215,39 @@ const CASES: Record<string, Case> = {
       file: "ThresholdCustomsTest.php",
     },
   },
+  // The failing run uses the fixture's dedicated `test-failing` step (`zig build` forwards
+  // no args to the test binary, so a failing test can't be switched on through the config).
+  zig: {
+    fixture: "zig-app",
+    run: { config: "zig:run", prints: "Total: $134.97" },
+    tests: {
+      config: "zig:test-failing",
+      failing: (c) => c,
+      passed: 0,
+      failed: "intentionally fails",
+      file: "src/failing.zig",
+    },
+  },
 };
 
 let server: Server | null = null;
 let disconnect: (() => void) | null = null;
 let base = "";
 
-afterEach(async () => {
+async function close() {
   // As switching projects does: run ids restart with each server.
   resetRuns();
   disconnect?.();
+  disconnect = null;
   await server?.close();
+  server = null;
   // A language server's own process (jdtls's JVM) can outlive the server's for a moment:
   // deleting its data directory has to wait for it.
   if (base) rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 1000 });
-});
+  base = "";
+}
+
+afterEach(close);
 
 async function open(c: Case): Promise<string> {
   base = realpathSync(mkdtempSync(join(tmpdir(), "openidea-smoke-")));
@@ -195,8 +293,7 @@ async function runToEnd(config: RunConfig, timeoutMs = 8 * 60_000): Promise<{ id
   return { id: session.id, output };
 }
 
-async function smoke(language: string) {
-  const c = CASES[language]!;
+async function smoke(c: Case) {
   await open(c);
 
   if (c.run) {
@@ -231,7 +328,6 @@ async function smoke(language: string) {
   expect(failedTests(id)).toHaveLength(1);
 
   // Rerun Failed Tests runs that one test only.
-  const rerunOutput: string[] = [];
   const before = useRun.getState().sessions.find((s) => s.id === id)!.startedAt;
   expect(await rerunFailed(id), "Rerun Failed Tests is offered").toBe(true);
   const ended = () => {
@@ -239,12 +335,21 @@ async function smoke(language: string) {
     return s.startedAt > before && s.endedAt !== null && s.endedAt >= s.startedAt;
   };
   await expect.poll(ended, { timeout: 8 * 60_000 }).toBe(true);
-  const again = runtime(id)!.tests!;
-  rerunOutput.push(...again.roots.map((r) => `${r.name}: ${nodeStatus(r)}`));
+  const rerun = runtime(id)!;
+  const again = rerun.tests!;
+  const rerunOutput = again.roots.map((r) => `${r.name}: ${nodeStatus(r)}`);
+  rerunOutput.push("--- output ---", ...rerun.console.text().split("\n").slice(-80));
   expect(again.counts(), rerunOutput.join("\n")).toMatchObject({ passed: 0, failed: 1 });
   expect(again.firstFailure()?.name).toBe(c.tests.failed);
 }
 
-for (const language of Object.keys(CASES)) {
-  test(language, () => smoke(language));
+for (const [language, cases] of Object.entries(CASES)) {
+  test(language, async () => {
+    for (const [i, c] of [cases].flat().entries()) {
+      // oxlint-disable-next-line no-await-in-loop -- the previous case's server and run state must be torn down before the next starts.
+      if (i > 0) await close();
+      // oxlint-disable-next-line no-await-in-loop -- cases share the global server, project and run store, so they run one at a time.
+      await smoke(c);
+    }
+  });
 }

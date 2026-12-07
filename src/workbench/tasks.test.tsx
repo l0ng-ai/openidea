@@ -1,10 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { useRemote } from "@/platform/remote";
 
-const cancelTaskCommand = vi.fn(async (_id: number) => true);
+const cancelTaskCommand = vi.hoisted(() => vi.fn(async (_id: number) => true));
+const activeTasksCommand = vi.hoisted(() => vi.fn(async () => [] as unknown[]));
+const isTauriMock = vi.hoisted(() => vi.fn(() => false));
 vi.mock("@/platform/ipc", async (orig) => {
   const actual = await orig<typeof import("@/platform/ipc")>();
-  return { ...actual, commands: { ...actual.commands, cancelTask: cancelTaskCommand } };
+  return {
+    ...actual,
+    isTauri: isTauriMock,
+    commands: { ...actual.commands, cancelTask: cancelTaskCommand, activeTasks: activeTasksCommand },
+  };
 });
 
 const { emitLocalIdeEvent, isCancelled } = await import("@/platform/ipc");
@@ -21,6 +28,9 @@ function deferred() {
 
 afterEach(() => {
   useTasks.setState({ tasks: [], indexing: null });
+  useRemote.setState({ session: null, lost: null });
+  isTauriMock.mockReturnValue(false);
+  activeTasksCommand.mockResolvedValue([]);
   vi.useRealTimers();
   vi.clearAllMocks();
 });
@@ -74,6 +84,49 @@ describe("task queues", () => {
     expect(task("y")?.cancel).toBeUndefined();
     second.resolve();
     await y;
+  });
+});
+
+describe("remote task lifetime", () => {
+  it.each(["disconnect", "replace"])("clears server tasks on %s", (transition) => {
+    vi.useFakeTimers();
+    const session = {
+      host: "Ubuntu",
+      root: "/project",
+      os: "linux",
+      target: { kind: "wsl" as const, distro: "Ubuntu" },
+      commands: [],
+    };
+    useRemote.setState({ session });
+    const uninstall = installTaskEvents();
+    try {
+      const backendTask = {
+        type: "task" as const,
+        title: "Find References",
+        message: null,
+        fraction: null,
+        done: false,
+        cancellable: false,
+      };
+      upsertTask({ ...backendTask, id: "client-task" });
+      emitLocalIdeEvent({ ...backendTask, id: 1 });
+      vi.advanceTimersByTime(500);
+      expect(useTasks.getState().tasks.map((t) => t.id)).toEqual(["client-task", 1]);
+      emitLocalIdeEvent({ ...backendTask, id: 2 });
+      setIndexing(true, 1, 1);
+
+      useRemote.setState(transition === "disconnect" ? { lost: session.host } : { session: { ...session } });
+      vi.advanceTimersByTime(500);
+      expect(useTasks.getState().tasks.map((t) => t.id)).toEqual(["client-task"]);
+      expect(useTasks.getState().indexing).toBeNull();
+
+      useRemote.setState({ session: { ...session }, lost: null });
+      emitLocalIdeEvent({ ...backendTask, id: 1, title: "New backend task" });
+      vi.advanceTimersByTime(500);
+      expect(useTasks.getState().tasks.map((t) => t.id)).toEqual(["client-task", 1]);
+    } finally {
+      uninstall();
+    }
   });
 });
 
@@ -141,6 +194,23 @@ describe("cancelling", () => {
     expect(off.parentElement).toHaveAttribute("data-tooltip", "This step can't be cancelled");
   });
 
+  it("cancelling the last task from the popup closes it", () => {
+    const cancel = vi.fn(() => upsertTask({ id: "dl", title: "Installing", message: null, fraction: 1, done: true }));
+    upsertTask({ id: "dl", title: "Installing", message: null, fraction: null, done: false, cancel });
+    render(
+      <>
+        <TaskStatus />
+        <BackgroundTasksHost />
+      </>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Background tasks/ }));
+    expect(screen.getByRole("dialog", { name: "Background tasks" })).toBeVisible();
+    act(() => fireEvent.click(screen.getByRole("button", { name: "Cancel Installing" })));
+    expect(useTasks.getState().tasks).toEqual([]);
+    expect(screen.queryByRole("dialog", { name: "Background tasks" })).toBeNull();
+    expect(screen.queryByText("No background tasks")).toBeNull();
+  });
+
   it("indexing says why it can't be stopped", () => {
     setIndexing(true, 10, 20);
     expect(task("indexing")).toMatchObject({ uncancellable: expect.any(String) });
@@ -162,6 +232,23 @@ describe("cancelling", () => {
       cancel: undefined,
       uncancellable: "This task can't be cancelled",
     });
+    uninstall();
+  });
+
+  it("loads active host tasks on mount so newly opened windows show running background clones", async () => {
+    isTauriMock.mockReturnValue(true);
+    activeTasksCommand.mockResolvedValueOnce([
+      { id: 99, title: "Checking out", message: "weather: A trunk", fraction: null, cancellable: true },
+    ]);
+    const uninstall = installTaskEvents();
+    await vi.waitFor(() =>
+      expect(useTasks.getState().tasks.find((t) => t.id === 99)).toMatchObject({
+        title: "Checking out",
+        message: "weather: A trunk",
+      }),
+    );
+    cancelTask(99);
+    expect(cancelTaskCommand).toHaveBeenCalledWith(99);
     uninstall();
   });
 });

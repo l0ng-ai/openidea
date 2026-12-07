@@ -1,13 +1,15 @@
 //! Diagnostics for the memory indicator / performance overlay.
 
-use crate::commands::doc::blocking;
 use crate::state::AppState;
+use ide_command::desktop_command;
 use ide_core::IdeResult;
 use ide_core::event::ServerStatus;
+use ide_host::ops::blocking;
 use ide_language::SyntaxCacheStats;
-use ide_workspace::memory::{self, MemoryCategory, MemoryRoot, ProcessMemory, ProcessTable};
+use ide_workspace::memory::{self, CpuSampler, MemoryCategory, MemoryRoot, ProcessMemory, ProcessTable};
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::sync::{LazyLock, Mutex};
 use tauri::{AppHandle, State, Window};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
@@ -55,8 +57,12 @@ fn ms(d: std::time::Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
 
+/// CPU time of every measured process at the previous `app_metrics` call, shared by all windows.
+static CPU: LazyLock<Mutex<CpuSampler>> = LazyLock::new(Default::default);
+
 /// Snapshot of process memory and subsystem sizes, summed over all projects.
 /// Async: the process walk runs on the blocking pool, not the main thread.
+#[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
 pub async fn app_metrics(app: AppHandle, state: State<'_, AppState>) -> IdeResult<AppMetrics> {
@@ -129,7 +135,9 @@ pub async fn app_metrics(app: AppHandle, state: State<'_, AppState>) -> IdeResul
                     .map(|(pid, label)| openidea_root(pid, label.into(), None)),
             );
         }
-        Ok(memory::attribute(&table, me, &roots, memory::footprint_bytes))
+        let mut cpu = CPU.lock().unwrap_or_else(|e| e.into_inner());
+        cpu.retain(&table);
+        Ok(memory::attribute(&table, me, &roots, memory::footprint_bytes, |pid| cpu.percent(pid)))
     })
     .await?;
     Ok(m)
@@ -162,9 +170,9 @@ async fn webview_processes(app: &AppHandle, state: &AppState) -> Vec<MemoryRoot>
     let mut pending = Vec::new();
     for (label, w) in app.webview_windows() {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let sent = w.with_webview(move |pv| {
-            // SAFETY: `with_webview` runs on the main thread with the live WKWebView.
-            let _ = tx.send(unsafe { memory::webkit_process_ids(pv.inner()) });
+        let sent = w.with_webview(move |view| {
+            // SAFETY: runs on the main thread with the live WKWebView.
+            let _ = tx.send(unsafe { memory::webkit_process_ids(view.inner()) });
         });
         if sent.is_ok() {
             pending.push((label, rx));
@@ -219,6 +227,17 @@ pub struct ClearCachesResult {
 
 /// "Clear caches": drops syntax trees and EditorConfig files of the window's
 /// project, shrinks the in-memory index and compacts its on-disk cache.
+/// Ends a process OpenIDEA started (a row of the memory breakdown) and its
+/// children; its owner (language server, run, terminal) sees it exit. Returns
+/// false for a process that isn't ours.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn end_process(pid: u32) -> IdeResult<bool> {
+    blocking(move || Ok(memory::end_process_tree(std::process::id(), pid, std::time::Duration::from_secs(3)))).await
+}
+
+#[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
 pub async fn clear_caches(window: Window, state: State<'_, AppState>) -> IdeResult<ClearCachesResult> {
@@ -256,3 +275,5 @@ mod tests {
         assert_eq!(project_name(&megatron), "Megatron-LM");
     }
 }
+
+ide_command::desktop_domain!(app_metrics, clear_caches, end_process);

@@ -26,7 +26,7 @@
   flex: none;
   display: flex;
   align-items: flex-start;
-  gap: 6px;
+  gap: var(--space-1-5);
   padding: 4px 10px;
   border-bottom: 1px solid var(--border);
   font-size: var(--fs-small);
@@ -60,7 +60,7 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1-5);
   padding: 2px 8px;
   border-bottom: 1px solid var(--border);
 }
@@ -90,6 +90,13 @@
 .frame:hover {
   outline: 1px solid var(--fg-muted);
   outline-offset: -1px;
+}
+.flame:focus {
+  outline: none;
+}
+.flame:focus .current {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .c1 {
   background: var(--flame-1);
@@ -136,7 +143,7 @@
 .treeRow {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   min-width: 0;
   flex: 1;
   white-space: nowrap;
@@ -161,6 +168,30 @@
 }
 
 /* method list */
+.methodPane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.callSites {
+  flex: 0 0 40%;
+  min-height: 0;
+  display: flex;
+  border-top: 1px solid var(--border);
+}
+.callSites > .tableScroll + .tableScroll {
+  border-left: 1px solid var(--border);
+}
+.selectedRow,
+.table tbody tr.selectedRow:hover {
+  background: var(--bg-active);
+}
+.count {
+  width: 90px;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-secondary);
+}
 .tableScroll {
   flex: 1;
   min-height: 0;
