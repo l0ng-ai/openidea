@@ -1238,6 +1238,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
         className={styles.treeWrap}
         data-changes-tree={mode}
         onKeyDown={(e) => {
+          if (e.defaultPrevented) return;
           if (e.key === " " && !e.metaKey && !e.ctrlKey && selectedNodes().some(checkable)) {
             const nodes = selectedNodes().filter(checkable);
             if (!nodes.length) return;

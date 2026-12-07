@@ -16,6 +16,7 @@ vi.mock("../dialogs", async (importOriginal) => ({
 }));
 
 import { ChangesTree } from "../CommitView";
+import { useCommit } from "../commitStore";
 import { useVcs } from "../store";
 
 const status: FileStatus[] = [
@@ -32,6 +33,7 @@ const renderAndSelect = async () => {
 beforeEach(() => {
   vi.clearAllMocks();
   confirm.mockResolvedValue(false);
+  useCommit.setState({ checks: new Map() });
   useVcs.setState({ available: true, root: "/p", repo: "/p", roots: ["/p"], status });
 });
 
@@ -53,5 +55,40 @@ describe("Delete in the changes tree follows project.delete keymap binding", () 
     const row = await renderAndSelect();
     act(() => fireEvent.keyDown(row, { key: "Backspace", code: "Backspace" }));
     expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("edits the active search instead of deleting on Backspace with the macOS keymap", async () => {
+    usePlatform.setState({ os: "macos" });
+    useKeymap.setState({ preset: "intellij-macos", overrides: {} });
+    const row = await renderAndSelect();
+    act(() => fireEvent.keyDown(row, { key: "a", code: "KeyA" }));
+    act(() => fireEvent.keyDown(row, { key: ".", code: "Period" }));
+    expect(screen.getByRole("status").textContent).toBe("a.");
+
+    act(() => fireEvent.keyDown(row, { key: "Backspace", code: "Backspace" }));
+    expect(screen.getByRole("status").textContent).toBe("a");
+    expect(confirm).not.toHaveBeenCalled();
+  });
+});
+
+describe("Space in the changes tree", () => {
+  it("toggles inclusion when the search query is empty", async () => {
+    const row = await renderAndSelect();
+    const checkbox = screen.getByRole("checkbox", { name: "Include a.ts in commit" });
+    expect(checkbox).toBeChecked();
+
+    act(() => fireEvent.keyDown(row, { key: " ", code: "Space" }));
+    expect(checkbox).not.toBeChecked();
+  });
+
+  it("appends a space to the active search without toggling inclusion", async () => {
+    const row = await renderAndSelect();
+    const checkbox = screen.getByRole("checkbox", { name: "Include a.ts in commit" });
+    expect(checkbox).toBeChecked();
+    act(() => fireEvent.keyDown(row, { key: "a", code: "KeyA" }));
+
+    act(() => fireEvent.keyDown(row, { key: " ", code: "Space" }));
+    expect(screen.getByRole("status").textContent).toBe("a ");
+    expect(checkbox).toBeChecked();
   });
 });
