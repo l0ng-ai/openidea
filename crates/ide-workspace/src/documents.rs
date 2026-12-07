@@ -6,6 +6,7 @@ use ide_text::{AppliedChange, ByteEdit, Document, LineEnding};
 use parking_lot::{Mutex, ReentrantMutex, RwLock};
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -961,7 +962,10 @@ impl Documents {
         if !st.observed {
             return;
         }
-        let full_text = || st.doc.text();
+        // Several observers (language servers, linters) may ask for the whole
+        // text of the same edit: convert the rope once and hand out copies.
+        let text = OnceCell::new();
+        let full_text = || text.get_or_init(|| st.doc.text()).clone();
         for o in self.observers() {
             o.changed(doc, &st.path, st.doc.version(), applied, &full_text);
             o.edited(doc, st.doc.version(), edits);
