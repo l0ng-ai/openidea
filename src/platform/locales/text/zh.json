@@ -12873,5 +12873,11 @@
   "Session resources": "会话资源",
   "1 other action": "另有 1 项操作",
   "{count} other actions": "另有 {count} 项操作",
-  "Worked {duration}": "工作了 {duration}"
+  "Worked {duration}": "工作了 {duration}",
+  "Repositories:": "仓库:",
+  "Subversion repositories": "Subversion 仓库",
+  "Add Repository Location": "添加仓库位置",
+  "Edit Repository Location": "编辑仓库位置",
+  "Remove Repository Location": "移除仓库位置",
+  "No repository locations added. Click + to add one.": "尚未添加仓库位置。点击 + 添加。"
 }

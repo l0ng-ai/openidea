@@ -12,6 +12,7 @@ import { OverlayHost } from "@/workbench/OverlayHost";
 import { useApplyTheme } from "@/workbench/theme";
 import { WindowResizeHandles } from "@/workbench/WindowResizeHandles";
 import { CLONED, CloneDialog } from "./clone";
+import { VcsDialogHost } from "./dialogs";
 
 /** Same event as `windows::LAUNCH_EVENT`: a pending launch (URL) is waiting. */
 const LAUNCH_EVENT = "openidea://launch";
@@ -62,6 +63,7 @@ export function CloneWindow() {
         />
       )}
       <OverlayHost />
+      <VcsDialogHost />
       <WindowResizeHandles />
     </>
   );

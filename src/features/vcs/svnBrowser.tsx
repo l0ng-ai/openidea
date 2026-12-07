@@ -133,6 +133,27 @@ export function removeSavedSvnRepoUrl(url: string): string[] {
   return next;
 }
 
+export function replaceSavedSvnRepoUrl(oldUrl: string, newUrl: string): string[] {
+  const cleanOld = normalizeSvnUrl(oldUrl);
+  const cleanNew = normalizeSvnUrl(newUrl);
+  const existing = savedSvnRepoUrls();
+  if (!cleanNew) return existing;
+  const replaced = existing.map((u) => (u === cleanOld ? cleanNew : u));
+  if (!replaced.includes(cleanNew)) replaced.unshift(cleanNew);
+  const seen = new Set<string>();
+  const next = replaced.filter((u) => {
+    if (seen.has(u)) return false;
+    seen.add(u);
+    return true;
+  });
+  try {
+    localStorage.setItem(SAVED_REPO_URLS_KEY, JSON.stringify(next.slice(0, MAX_SAVED_REPO_URLS)));
+  } catch {
+    // non-fatal persistence failure
+  }
+  return next.slice(0, MAX_SAVED_REPO_URLS);
+}
+
 export function openSvnRepositoryBrowser(initialUrl?: string, initialRevision?: string) {
   openDialog((close) => (
     <SvnRepositoryBrowserDialog initialUrl={initialUrl} initialRevision={initialRevision} onClose={close} />

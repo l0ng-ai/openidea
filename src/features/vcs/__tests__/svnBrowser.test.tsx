@@ -294,4 +294,61 @@ describe("Subversion Repository Browser, Export, and Checkout options", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(await pickedPromise).toBeNull();
   });
+
+  it("adds, edits, selects, and removes Subversion repositories in the table before checkout", async () => {
+    localStorage.setItem("openidea.vcs.cloneParent", "/work");
+    render(
+      <>
+        <VcsDialogHost />
+        <CloneDialog onClose={() => {}} initialUrl="" initialSystem="subversion" />
+      </>,
+    );
+
+    expect(screen.getByText("No repository locations added. Click + to add one.")).toBeInTheDocument();
+
+    // Add a repository URL with +: saved immediately to localStorage without running checkout.
+    fireEvent.click(screen.getByRole("button", { name: "Add Repository Location" }));
+    const repoInput = screen.getByRole("textbox", { name: "Repository URL" });
+    fireEvent.change(repoInput, { target: { value: `${ROOT_URL}/` } });
+    fireEvent.keyDown(repoInput, { key: "Enter" });
+
+    expect(JSON.parse(localStorage.getItem("openidea.svn.repoUrls")!)).toEqual([ROOT_URL]);
+    expect((screen.getByLabelText("URL:") as HTMLInputElement).value).toBe(ROOT_URL);
+    await waitFor(() => expect((screen.getByLabelText("Directory:") as HTMLInputElement).value).toBe("/work/app"));
+
+    // Edit the selected repository URL in-place.
+    fireEvent.click(screen.getByRole("button", { name: "Edit Repository Location" }));
+    const editInput = screen.getByRole("textbox", { name: "Repository URL" });
+    fireEvent.change(editInput, { target: { value: `${ROOT_URL}/trunk` } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(JSON.parse(localStorage.getItem("openidea.svn.repoUrls")!)).toEqual([`${ROOT_URL}/trunk`]);
+    expect((screen.getByLabelText("URL:") as HTMLInputElement).value).toBe(`${ROOT_URL}/trunk`);
+
+    // Add a second repository, then click the first row to switch URL.
+    fireEvent.click(screen.getByRole("button", { name: "Add Repository Location" }));
+    const secondInput = screen.getByRole("textbox", { name: "Repository URL" });
+    fireEvent.change(secondInput, { target: { value: "https://svn.example.com/other/trunk" } });
+    fireEvent.keyDown(secondInput, { key: "Enter" });
+    fireEvent.click(screen.getByText(`${ROOT_URL}/trunk`));
+    expect((screen.getByLabelText("URL:") as HTMLInputElement).value).toBe(`${ROOT_URL}/trunk`);
+
+    // Remove the selected repository.
+    fireEvent.click(screen.getByRole("button", { name: "Remove Repository Location" }));
+    expect(JSON.parse(localStorage.getItem("openidea.svn.repoUrls")!)).toEqual(["https://svn.example.com/other/trunk"]);
+  });
+
+  it("remembers the repository URL even when checkout fails", async () => {
+    localStorage.setItem("openidea.vcs.cloneParent", "/work");
+    desktop.mockRejectedValueOnce(new Error("svn: E170013: Unable to connect"));
+    render(<CloneDialog onClose={() => {}} initialUrl={`${ROOT_URL}/trunk`} initialSystem="subversion" />);
+
+    const checkoutButton = screen.getByRole("button", { name: "Checkout" });
+    await waitFor(() => expect(checkoutButton).toBeEnabled());
+    await act(async () => {
+      fireEvent.click(checkoutButton);
+    });
+
+    expect(await screen.findByText(/Unable to connect/)).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem("openidea.svn.repoUrls")!)).toEqual([`${ROOT_URL}/trunk`]);
+  });
 });

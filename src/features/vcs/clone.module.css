@@ -89,11 +89,22 @@
 .versionSelect {
   width: min(138px, 100%);
 }
+.urlRow {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.growInput {
+  flex: 1;
+  min-width: 0;
+}
 .comboField {
   min-width: 0;
   height: var(--h-field, 28px);
   display: flex;
   align-items: center;
+  overflow: hidden;
   border-radius: var(--radius-control, 4px);
   background: var(--bg-field, var(--bg-button));
   box-shadow: inset 0 0 0 1px var(--border-button);
@@ -111,14 +122,113 @@
 }
 .fieldButton {
   width: 34px;
-  height: 26px;
-  border-radius: 0 var(--radius-control, 4px) var(--radius-control, 4px) 0;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
   border-left: 1px solid var(--border);
 }
-.fieldButtonWide {
-  height: 26px;
-  border-radius: 0 var(--radius-control, 4px) var(--radius-control, 4px) 0;
-  border-left: 1px solid var(--border);
+.repoRow {
+  align-items: start;
+}
+.repoRow > label {
+  padding-top: var(--space-1-5);
+}
+.svnRepoBox {
+  min-width: 0;
+  border-radius: var(--radius-control, 4px);
+  border: 1px solid var(--border);
+  background: var(--bg-field, var(--bg-editor));
+  overflow: hidden;
+}
+.svnRepoToolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-1-5);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-island);
+}
+.svnRepoTable {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: var(--fs-ui);
+}
+.svnRepoTable thead th {
+  height: 24px;
+  padding: 0 var(--space-2);
+  text-align: left;
+  font-weight: 500;
+  font-size: var(--fs-small);
+  color: var(--fg-subtle);
+  background: var(--bg-island);
+  border-bottom: 1px solid var(--border);
+}
+.svnRepoBody {
+  max-height: 150px;
+  overflow: auto;
+}
+.svnRepoRow {
+  cursor: default;
+}
+.svnRepoRow td {
+  height: var(--h-list-row);
+  padding: 0 var(--space-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+  border-bottom: 1px solid var(--border-subtle, var(--border));
+}
+.svnRepoRow:last-child td {
+  border-bottom: 0;
+}
+.svnRepoRow:hover td {
+  background: var(--bg-hover);
+}
+.svnRepoRow[data-selected] td {
+  background: var(--bg-list-selected);
+  color: var(--fg-strong);
+}
+.svnRepoRow:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.svnRepoCell {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+.svnRepoUrl {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.svnRepoEmpty {
+  padding: var(--space-3) var(--space-2);
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+  text-align: center;
+}
+.svnRepoEditor {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: var(--space-1-5) var(--space-2);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-island);
+}
+.svnRepoEditorInput {
+  flex: 1;
+  min-width: 0;
+}
+.svnRepoEditorError {
+  padding: var(--space-1) var(--space-2);
+  color: var(--danger);
+  font-size: var(--fs-small);
+  border-bottom: 1px solid var(--border);
 }
 .shallowRow {
   min-width: 0;

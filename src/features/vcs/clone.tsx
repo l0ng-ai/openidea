@@ -29,7 +29,16 @@ import { windowBackgroundHex } from "@/workbench/theme";
 import { WindowDialogFrame } from "@/workbench/WindowDialogFrame";
 import { openDialog } from "./dialogs";
 import { progressFraction } from "./model";
-import { SVN_DEPTH_OPTIONS, pickSvnRemoteTarget, validateSvnRevision } from "./svnBrowser";
+import {
+  SVN_DEPTH_OPTIONS,
+  addSavedSvnRepoUrl,
+  normalizeSvnUrl,
+  pickSvnRemoteTarget,
+  removeSavedSvnRepoUrl,
+  replaceSavedSvnRepoUrl,
+  savedSvnRepoUrls,
+  validateSvnRevision,
+} from "./svnBrowser";
 import logo from "@/assets/openidea-logo.png";
 import styles from "./clone.module.css";
 
@@ -314,7 +323,19 @@ export function CloneDialog({
   const urlField = useRef<HTMLDivElement>(null);
   const layout = useRef<HTMLDivElement>(null);
   const [compact, setCompact] = useState(false);
-  const [recentUrls] = useState(readRecentUrls);
+  const [recentUrls, setRecentUrls] = useState(readRecentUrls);
+  const [svnRepos, setSvnRepos] = useState(savedSvnRepoUrls);
+  const [selectedRepo, setSelectedRepo] = useState<string | null>(() => {
+    const clean = initialUrl ? normalizeSvnUrl(initialUrl) : "";
+    const saved = savedSvnRepoUrls();
+    return clean && saved.includes(clean) ? clean : (saved[0] ?? null);
+  });
+  const [repoDraft, setRepoDraft] = useState<{
+    mode: "add" | "edit";
+    original?: string;
+    value: string;
+    error: string | null;
+  } | null>(null);
   const sources = cloneSourceList(useCloneSources((s) => s.sources));
   const source = sources.find((s) => s.id === sourceId);
 
@@ -396,10 +417,82 @@ export function CloneDialog({
     };
   }, [standalone]);
 
+  const validateRepoUrl = (raw: string): string | null => {
+    const clean = normalizeSvnUrl(raw);
+    if (!clean || /\s/.test(clean) || clean.startsWith("-") || !clean.includes("://")) {
+      return "Enter a valid Subversion repository URL";
+    }
+    return null;
+  };
+
+  const selectSvnRepo = (repoUrl: string) => {
+    setSelectedRepo(repoUrl);
+    setUrl(repoUrl);
+    setCustomDir(null);
+  };
+
+  const browseSvnRepo = (seedUrl?: string) => {
+    void pickSvnRemoteTarget(seedUrl || url || undefined, svnRevision.trim() || undefined).then((picked) => {
+      if (!picked) return;
+      const clean = normalizeSvnUrl(picked.url);
+      if (clean) {
+        setSvnRepos(addSavedSvnRepoUrl(clean));
+        setSelectedRepo(clean);
+      }
+      setUrl(picked.url);
+      if (picked.revision) setSvnRevision(picked.revision);
+    });
+  };
+
+  const startAddRepo = () => {
+    const seed = normalizeSvnUrl(url);
+    setRepoDraft({
+      mode: "add",
+      value: seed && !svnRepos.includes(seed) ? seed : "https://",
+      error: null,
+    });
+  };
+
+  const startEditRepo = () => {
+    if (!selectedRepo) return;
+    setRepoDraft({ mode: "edit", original: selectedRepo, value: selectedRepo, error: null });
+  };
+
+  const commitRepoDraft = () => {
+    if (!repoDraft) return;
+    const err = validateRepoUrl(repoDraft.value);
+    if (err) {
+      setRepoDraft({ ...repoDraft, error: err });
+      return;
+    }
+    const clean = normalizeSvnUrl(repoDraft.value);
+    const next =
+      repoDraft.mode === "edit" && repoDraft.original
+        ? replaceSavedSvnRepoUrl(repoDraft.original, clean)
+        : addSavedSvnRepoUrl(clean);
+    setSvnRepos(next);
+    selectSvnRepo(clean);
+    setRepoDraft(null);
+  };
+
+  const removeSelectedRepo = () => {
+    if (!selectedRepo) return;
+    const next = removeSavedSvnRepoUrl(selectedRepo);
+    setSvnRepos(next);
+    setSelectedRepo(next[0] ?? null);
+  };
+
   const clone = async (picked?: string) => {
     const cloneUrl = picked ?? url;
     const target = (customDir ?? joinPath(parent, dirName(cloneUrl))).trim();
     if (validateClone(cloneUrl, target) || (shallow && !svn && depth === null) || svnRevInvalid || busy) return;
+    if (svn) {
+      const clean = normalizeSvnUrl(cloneUrl);
+      if (clean) {
+        setSvnRepos(addSavedSvnRepoUrl(clean));
+        setSelectedRepo(clean);
+      }
+    }
     setBusy(true);
     setError(null);
     setHttpsRetry(null);
@@ -431,6 +524,7 @@ export function CloneDialog({
         });
       writeParent(parentOf(target));
       rememberUrl(cloneUrl.trim());
+      setRecentUrls(readRecentUrls());
       if (onCloned) {
         await onCloned(target);
         return;
@@ -516,44 +610,159 @@ export function CloneDialog({
             <label htmlFor="vcs-clone-url">
               <T>URL:</T>
             </label>
-            <div ref={urlField} className={styles.comboField}>
-              <Input
-                id="vcs-clone-url"
-                data-autofocus
-                variant="bare"
-                className={styles.fieldInput}
-                value={url}
-                disabled={busy}
-                placeholder={
-                  svn ? "https://svn.example.com/repos/project/trunk" : "https://github.com/user/repository.git"
-                }
-                onChange={(e) => setUrl(e.target.value)}
-              />
-              <IconButton
-                icon="chevron-down"
-                size="normal"
-                className={styles.fieldButton}
-                title={recentUrls.length ? "Recent repository URLs" : "No recent repository URLs"}
-                disabled={busy || !recentUrls.length}
-                onClick={showUrlHistory}
-              />
-              {svn && (
-                <Button
-                  className={styles.fieldButtonWide}
+            {svn ? (
+              <div className={styles.urlRow}>
+                <Input
+                  id="vcs-clone-url"
+                  data-autofocus
+                  className={styles.growInput}
+                  value={url}
                   disabled={busy}
-                  onClick={() => {
-                    void pickSvnRemoteTarget(url || undefined, svnRevision.trim() || undefined).then((picked) => {
-                      if (!picked) return;
-                      setUrl(picked.url);
-                      if (picked.revision) setSvnRevision(picked.revision);
-                    });
-                  }}
-                >
+                  placeholder="https://svn.example.com/repos/project/trunk"
+                  onChange={(e) => setUrl(e.target.value)}
+                />
+                <Button disabled={busy} onClick={() => browseSvnRepo()}>
                   <T>Browse…</T>
                 </Button>
-              )}
-            </div>
+              </div>
+            ) : (
+              <div ref={urlField} className={styles.comboField}>
+                <Input
+                  id="vcs-clone-url"
+                  data-autofocus
+                  variant="bare"
+                  className={styles.fieldInput}
+                  value={url}
+                  disabled={busy}
+                  placeholder="https://github.com/user/repository.git"
+                  onChange={(e) => setUrl(e.target.value)}
+                />
+                <IconButton
+                  icon="chevron-down"
+                  size="normal"
+                  className={styles.fieldButton}
+                  title={recentUrls.length ? "Recent repository URLs" : "No recent repository URLs"}
+                  disabled={busy || !recentUrls.length}
+                  onClick={showUrlHistory}
+                />
+              </div>
+            )}
           </div>
+
+          {svn && (
+            <div className={`${styles.fieldRow} ${styles.repoRow}`}>
+              <label>
+                <T>Repositories:</T>
+              </label>
+              <div className={styles.svnRepoBox}>
+                <div className={styles.svnRepoToolbar} role="toolbar" aria-label={tx("Subversion repositories")}>
+                  <IconButton
+                    icon="plus"
+                    size="small"
+                    title="Add Repository Location"
+                    disabled={busy}
+                    onClick={startAddRepo}
+                  />
+                  <IconButton
+                    icon="edit"
+                    size="small"
+                    title="Edit Repository Location"
+                    disabled={busy || !selectedRepo}
+                    onClick={startEditRepo}
+                  />
+                  <IconButton
+                    icon="minus"
+                    size="small"
+                    title="Remove Repository Location"
+                    disabled={busy || !selectedRepo}
+                    onClick={removeSelectedRepo}
+                  />
+                </div>
+                {repoDraft && (
+                  <>
+                    <div className={styles.svnRepoEditor}>
+                      <Input
+                        aria-label={tx("Repository URL")}
+                        className={styles.svnRepoEditorInput}
+                        value={repoDraft.value}
+                        autoFocus
+                        invalid={!!repoDraft.error}
+                        placeholder="https://svn.example.com/repos/project"
+                        onChange={(e) => setRepoDraft({ ...repoDraft, value: e.target.value, error: null })}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            commitRepoDraft();
+                          } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setRepoDraft(null);
+                          }
+                        }}
+                      />
+                      <IconButton icon="check" size="small" title="Save" onClick={commitRepoDraft} />
+                      <IconButton icon="close" size="small" title="Cancel" onClick={() => setRepoDraft(null)} />
+                    </div>
+                    {repoDraft.error && (
+                      <div className={styles.svnRepoEditorError}>
+                        <T>{repoDraft.error}</T>
+                      </div>
+                    )}
+                  </>
+                )}
+                <div className={styles.svnRepoBody}>
+                  <table className={styles.svnRepoTable} aria-label={tx("Repositories")}>
+                    <thead>
+                      <tr>
+                        <th scope="col">
+                          <T>Repository URL</T>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {svnRepos.length === 0 ? (
+                        <tr>
+                          <td className={styles.svnRepoEmpty}>
+                            <T>No repository locations added. Click + to add one.</T>
+                          </td>
+                        </tr>
+                      ) : (
+                        svnRepos.map((repoUrl) => {
+                          const isSelected = selectedRepo === repoUrl || normalizeSvnUrl(url) === repoUrl;
+                          return (
+                            <tr
+                              key={repoUrl}
+                              className={styles.svnRepoRow}
+                              data-selected={isSelected || undefined}
+                              aria-selected={isSelected}
+                              tabIndex={0}
+                              onClick={() => !busy && selectSvnRepo(repoUrl)}
+                              onDoubleClick={() => !busy && browseSvnRepo(repoUrl)}
+                              onKeyDown={(e) => {
+                                if (busy) return;
+                                if (e.key === "Enter") {
+                                  e.preventDefault();
+                                  selectSvnRepo(repoUrl);
+                                }
+                              }}
+                            >
+                              <td>
+                                <div className={styles.svnRepoCell} title={repoUrl}>
+                                  <Icon name="branch" size={14} />
+                                  <span className={styles.svnRepoUrl}>{repoUrl}</span>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
         </>
       )}
 

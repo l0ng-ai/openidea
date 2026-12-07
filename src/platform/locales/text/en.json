@@ -5986,5 +5986,12 @@
   "Session resources": "Session resources",
   "1 other action": "1 other action",
   "{count} other actions": "{count} other actions",
-  "Worked {duration}": "Worked {duration}"
+  "Worked {duration}": "Worked {duration}",
+  "Repositories:": "Repositories:",
+  "Repositories": "Repositories",
+  "Subversion repositories": "Subversion repositories",
+  "Add Repository Location": "Add Repository Location",
+  "Edit Repository Location": "Edit Repository Location",
+  "Remove Repository Location": "Remove Repository Location",
+  "No repository locations added. Click + to add one.": "No repository locations added. Click + to add one."
 }
