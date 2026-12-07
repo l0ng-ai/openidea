@@ -1146,3 +1146,160 @@ fn recompiles_a_single_file_through_either_the_plain_or_linked_spelling() {
 
     assert!(second.is_empty(), "{second:?}");
 }
+
+#[test]
+fn generated_sources_compile_their_originating_source() {
+    let root = PathBuf::from("/p");
+    let mut sources = BTreeMap::new();
+    sources.insert(root.join("A.java"), (1, 2));
+    let mut origins = BTreeMap::new();
+    origins.insert(root.join("gen/AImpl.java"), root.join("A.java"));
+    assert_eq!(compile_source(root.join("gen/AImpl.java"), &origins, &sources), Some(root.join("A.java")));
+    // A processor's output may be another processor's input.
+    origins.insert(root.join("gen/B.java"), root.join("gen/AImpl.java"));
+    assert_eq!(compile_source(root.join("gen/B.java"), &origins, &sources), Some(root.join("A.java")));
+    assert_eq!(compile_source(root.join("gen/C.java"), &origins, &sources), None);
+}
+
+#[test]
+fn a_generated_source_without_a_known_origin_is_unattributed() {
+    let root = PathBuf::from("/p");
+    let mut origins = BTreeMap::new();
+    origins.insert(root.join("gen/AImpl.java"), root.join("A.java"));
+    let known = |path: &Path| (path == root.join("A.java").as_path()).then(|| path.to_path_buf());
+    assert_eq!(resolve_generated(&root.join("gen/AImpl.java"), &origins, &known), Some(root.join("A.java")));
+    assert_eq!(resolve_generated(&root.join("gen/Orphan.java"), &origins, &known), None);
+}
+
+/// Compiles annotation processor `proc.P` from `source` into a directory for `-processorpath`.
+fn processor_dir(root: &Path, source: &str) -> PathBuf {
+    let home = PathBuf::from(std::env::var_os("JAVA_HOME").unwrap());
+    let src = root.join("processor/proc/P.java");
+    write(root, "processor/proc/P.java", source);
+    let out = root.join("processor-classes");
+    let status = std::process::Command::new(home.join("bin/javac")).arg("-d").arg(&out).arg(&src).status().unwrap();
+    assert!(status.success());
+    out
+}
+
+/// `app`'s POM running `proc.P` from `dir` over its sources.
+fn app_pom_with_processor(dir: &Path) -> String {
+    APP_POM.replace(
+        "</build>",
+        &format!(
+            concat!(
+                "<plugins><plugin><artifactId>maven-compiler-plugin</artifactId><configuration><compilerArgs>",
+                "<arg>-processorpath</arg><arg>{}</arg><arg>-processor</arg><arg>proc.P</arg>",
+                "</compilerArgs></configuration></plugin></plugins></build>",
+            ),
+            dir.display()
+        ),
+    )
+}
+
+const PROCESSOR_IMPORTS: &str = "package proc;\nimport java.io.Writer;\nimport java.util.*;\nimport javax.annotation.processing.*;\nimport javax.lang.model.SourceVersion;\nimport javax.lang.model.element.*;\nimport javax.tools.StandardLocation;\n";
+
+#[test]
+fn an_aggregating_processors_resource_keeps_every_source_after_an_incremental_change() {
+    let tmp = tempfile::tempdir().unwrap();
+    if tools().is_none() {
+        return;
+    }
+    // Like AutoService: one resource listing every annotated class of the compilation.
+    let dir = processor_dir(
+        tmp.path(),
+        &format!(
+            "{PROCESSOR_IMPORTS}@SupportedAnnotationTypes(\"p.Svc\")\npublic class P extends AbstractProcessor {{\n  private final Set<String> names = new TreeSet<>();\n  @Override public SourceVersion getSupportedSourceVersion() {{ return SourceVersion.latestSupported(); }}\n  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {{\n    for (TypeElement a : annotations) for (Element e : env.getElementsAnnotatedWith(a)) names.add(((TypeElement) e).getQualifiedName().toString());\n    if (env.processingOver()) {{\n      try (Writer w = processingEnv.getFiler().createResource(StandardLocation.CLASS_OUTPUT, \"\", \"META-INF/services/p.Api\").openWriter()) {{\n        for (String n : names) w.write(n + \"\\n\");\n      }} catch (Exception ex) {{ throw new RuntimeException(ex); }}\n    }}\n    return false;\n  }}\n}}\n"
+        ),
+    );
+    let pom = app_pom_with_processor(&dir);
+    let Some(f) = Fixture::new(&[
+        ("app/pom.xml", &pom),
+        ("app/src/main/java/p/Svc.java", "package p;\npublic @interface Svc {}\n"),
+        ("app/src/main/java/p/A.java", "package p;\n@Svc public class A {}\n"),
+        ("app/src/main/java/p/B.java", "package p;\n@Svc public class B {}\n"),
+    ]) else {
+        return;
+    };
+    let services = f.out("t.app/classes/META-INF/services/p.Api");
+    f.steps_of_launch();
+    assert_eq!(fs::read_to_string(&services).unwrap(), "p.A\np.B\n");
+    f.write("app/src/main/java/p/A.java", "package p;\n@Svc public class A { int changed; }\n");
+    f.steps_of_launch();
+    assert_eq!(fs::read_to_string(&services).unwrap(), "p.A\np.B\n");
+}
+
+#[test]
+fn a_processor_that_merges_its_previous_metadata_keeps_the_build_incremental() {
+    let tmp = tempfile::tempdir().unwrap();
+    if tools().is_none() {
+        return;
+    }
+    // Like spring-boot-configuration-processor: one metadata file for every annotated class,
+    // merged with the file the previous compilation wrote for the classes not compiled now.
+    let dir = processor_dir(
+        tmp.path(),
+        &format!(
+            "{PROCESSOR_IMPORTS}@SupportedAnnotationTypes(\"p.Svc\")\npublic class P extends AbstractProcessor {{\n  private final Set<String> names = new TreeSet<>();\n  private boolean read;\n  @Override public SourceVersion getSupportedSourceVersion() {{ return SourceVersion.latestSupported(); }}\n  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {{\n    String file = \"META-INF/spring-configuration-metadata.json\";\n    if (!read) {{\n      read = true;\n      try {{ for (String n : processingEnv.getFiler().getResource(StandardLocation.CLASS_OUTPUT, \"\", file).getCharContent(false).toString().split(\"\\n\")) if (!n.isEmpty()) names.add(n); }} catch (Exception ex) {{}}\n    }}\n    for (TypeElement a : annotations) for (Element e : env.getElementsAnnotatedWith(a)) names.add(((TypeElement) e).getQualifiedName().toString());\n    if (env.processingOver()) {{\n      try (Writer w = processingEnv.getFiler().createResource(StandardLocation.CLASS_OUTPUT, \"\", file).openWriter()) {{\n        for (String n : names) w.write(n + \"\\n\");\n      }} catch (Exception ex) {{ throw new RuntimeException(ex); }}\n    }}\n    return false;\n  }}\n}}\n"
+        ),
+    );
+    let pom = app_pom_with_processor(&dir);
+    let Some(f) = Fixture::new(&[
+        ("app/pom.xml", &pom),
+        ("app/src/main/java/p/Svc.java", "package p;\npublic @interface Svc {}\n"),
+        ("app/src/main/java/p/A.java", "package p;\n@Svc public class A {}\n"),
+        ("app/src/main/java/p/B.java", "package p;\n@Svc public class B {}\n"),
+    ]) else {
+        return;
+    };
+    let metadata = f.out("t.app/classes/META-INF/spring-configuration-metadata.json");
+    f.steps_of_launch();
+    assert_eq!(fs::read_to_string(&metadata).unwrap(), "p.A\np.B\n");
+    f.write("app/src/main/java/p/A.java", "package p;\n@Svc public class A { void changed() {} }\n");
+    assert_eq!(f.steps_of_launch(), ["javac app (main, 1 of 3 files)"]);
+    assert_eq!(fs::read_to_string(&metadata).unwrap(), "p.A\np.B\n");
+}
+
+#[test]
+fn a_generated_source_follows_the_source_it_was_generated_from() {
+    let tmp = tempfile::tempdir().unwrap();
+    if tools().is_none() {
+        return;
+    }
+    // Like MapStruct: one generated source per annotated class, naming it as the originating element.
+    let dir = processor_dir(
+        tmp.path(),
+        &format!(
+            "{PROCESSOR_IMPORTS}@SupportedAnnotationTypes(\"p.Svc\")\npublic class P extends AbstractProcessor {{\n  @Override public SourceVersion getSupportedSourceVersion() {{ return SourceVersion.latestSupported(); }}\n  @Override public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment env) {{\n    for (TypeElement a : annotations) for (Element e : env.getElementsAnnotatedWith(a)) {{\n      String name = e.getSimpleName() + \"Impl\";\n      try (Writer w = processingEnv.getFiler().createSourceFile(\"p.\" + name, e).openWriter()) {{\n        w.write(\"package p;\\npublic class \" + name + \" {{ \" + e.getSimpleName() + \" of; }}\\n\");\n      }} catch (Exception ex) {{ throw new RuntimeException(ex); }}\n    }}\n    return false;\n  }}\n}}\n"
+        ),
+    );
+    let pom = app_pom_with_processor(&dir);
+    let Some(f) = Fixture::new(&[
+        ("app/pom.xml", &pom),
+        ("app/src/main/java/p/Svc.java", "package p;\npublic @interface Svc {}\n"),
+        ("app/src/main/java/p/A.java", "package p;\n@Svc public class A {}\n"),
+        ("app/src/main/java/p/B.java", "package p;\n@Svc public class B {}\n"),
+    ]) else {
+        return;
+    };
+    f.steps_of_launch();
+    let a_impl = f.out("t.app/classes/p/AImpl.class");
+    assert!(a_impl.is_file() && f.out("t.app/classes/p/BImpl.class").is_file());
+
+    // A change to A compiles A alone, and regenerates AImpl with it.
+    f.write("app/src/main/java/p/A.java", "package p;\n@Svc public class A { void changed() {} }\n");
+    let steps = f.steps_of_launch();
+    // On Windows the generated source isn't matched to its origin yet, so the change compiles
+    // every source, as before generated origins were tracked (#8422).
+    if !cfg!(windows) {
+        assert_eq!(steps, ["javac app (main, 1 of 3 files)"]);
+    }
+    assert!(a_impl.is_file());
+
+    // Deleting A takes AImpl's source and class with it.
+    fs::remove_file(f.root.join("app/src/main/java/p/A.java")).unwrap();
+    f.steps_of_launch();
+    assert!(!a_impl.exists());
+    assert!(!f.out("t.app/classes/p/A.class").exists());
+    assert!(f.out("t.app/classes/p/BImpl.class").is_file());
+}

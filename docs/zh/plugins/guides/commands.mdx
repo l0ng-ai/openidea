@@ -30,6 +30,7 @@ when = "editorFocus"                  # 可选：启用条件
 | `category` | 否   | 最多 256 字节。在查找操作和 **设置 › 按键映射** 中作为分组。                                                              |
 | `when`     | 否   | `when` 子句（见下）。为假时命令不可用，菜单项显示为灰色。                                                                 |
 | `icon`     | 否   | API 1.4（`engines.openidea = "^1.4"`）。内置图标名或包内 `.svg` 路径，工具栏菜单（`editor.title`、`mainToolbar`）会用到。 |
+| `hidden`   | 否   | API 1.22。为 `true` 时命令不出现在随处搜索和 **设置 › 键位映射** 中；gutter 动作、链接、菜单等插件入口仍可运行它。        |
 
 ### `when` 子句
 

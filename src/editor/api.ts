@@ -965,10 +965,10 @@ export function markLibraryFile(path: string): void {
 export async function openCodeLocation(
   path: string,
   selection?: { line: number; col: number; endLine?: number; endCol?: number },
-  options: { focus?: boolean } = {},
+  options: { focus?: boolean; scroll?: "center" | "visible" } = {},
 ): Promise<void> {
   if (!isVirtualUri(path) && outsideProject(path)) navigatedLibraryFiles.add(path);
-  await maybeEditorService()?.openFile(path, { selection, focus: options.focus ?? true });
+  await maybeEditorService()?.openFile(path, { selection, scroll: options.scroll, focus: options.focus ?? true });
 }
 
 /**

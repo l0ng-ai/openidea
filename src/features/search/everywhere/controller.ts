@@ -40,6 +40,7 @@ import {
   type OutsideFile,
   type SeItem,
   type SeTab,
+  type SymbolItem,
   type SectionId,
   type SectionState,
 } from "./model";
@@ -423,26 +424,43 @@ export class SeController {
     let indexDone = false;
     let lspDone = !this.deps.workspaceSymbols;
     const keep = this.scopeFilter(req);
+    const mergeOpts = { ...opts, limit: filter ? fetch : limit };
+    const shown = (items: SymbolItem[]) =>
+      items.filter((i) => (!keep || keep(i.path)) && (!filter || passesFilter(filter, i.path, i.symbolKind)));
+    // As Files does: when nothing is shown for the query as typed, search again without its `*` wildcards.
+    const bare = withoutWildcards(text);
+    const shows = (idx: readonly SymbolMatch[], srv: readonly WorkspaceSymbol[]) =>
+      shown(mergeSymbols(idx, srv, text, mergeOpts).items).length > 0;
+    let indexBare: SymbolMatch[] | null = null;
     const publish = () => {
-      const merged = mergeSymbols(index, lsp, text, { ...opts, limit: filter ? fetch : limit });
-      const passed = merged.items.filter(
-        (i) => (!keep || keep(i.path)) && (!filter || passesFilter(filter, i.path, i.symbolKind)),
-      );
+      let used = index;
+      let merged = mergeSymbols(index, lsp, text, mergeOpts);
+      let passed = shown(merged.items);
+      if (!passed.length && bare !== null) {
+        used = indexBare ?? index;
+        merged = mergeSymbols(used, lsp, bare, mergeOpts);
+        passed = shown(merged.items);
+      }
       const items = filter ? passed.slice(0, limit) : passed;
       this.set(
         id,
         gen,
         items,
-        merged.hasMore || index.length >= fetch || passed.length > items.length,
+        merged.hasMore || used.length >= fetch || passed.length > items.length,
         !(indexDone && lspDone),
       );
     };
-    const lspPromise = this.deps.workspaceSymbols
-      ? this.deps
-          // Servers match names, not `Class::method`: ask for the name and filter by container.
-          .workspaceSymbols(this.track(id), splitSymbolQuery(text).name || text)
-          .then((r) => {
-            lsp = r;
+    const ws = this.deps.workspaceSymbols;
+    // Servers match names, not `Class::method`: ask for the name and filter by container.
+    const askServer = (query: string) => ws!(this.track(id), splitSymbolQuery(query).name || query);
+    const lspPromise = ws
+      ? askServer(text)
+          .then(async (r) => {
+            const retry =
+              bare !== null &&
+              !shows([], r) &&
+              (splitSymbolQuery(bare).name || bare) !== (splitSymbolQuery(text).name || text);
+            lsp = retry && this.isLive(id, gen) ? [...r, ...(await askServer(bare).catch(() => []))] : r;
           })
           .catch(() => {
             /* no language server / cancelled */
@@ -454,6 +472,8 @@ export class SeController {
       : Promise.resolve();
     try {
       index = await this.deps.findSymbols(text, typesOnly ? "types" : "all", fetch);
+      if (bare !== null && !shows(index, []) && this.isLive(id, gen))
+        indexBare = await this.deps.findSymbols(bare, typesOnly ? "types" : "all", fetch);
     } catch {
       index = [];
     }

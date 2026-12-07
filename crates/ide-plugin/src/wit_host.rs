@@ -2677,7 +2677,8 @@ impl views::Host for StoreData {
         if message.len() > MAX_VIEW_MESSAGE {
             return Ok(Err(wit::Error::Invalid(format!("messages are limited to {MAX_VIEW_MESSAGE} bytes"))));
         }
-        Ok(self.host.post_view_message(&clip(view, 64), message).map_err(to_wit))
+        let client = self.invocation.client.clone();
+        Ok(self.host.post_view_message(client.as_deref(), &clip(view, 64), message).map_err(to_wit))
     }
 
     fn open_terminal(&mut self, title: String, program: String, args: Vec<String>) -> Fallible<()> {
@@ -3389,9 +3390,14 @@ impl ipc::Host for StoreData {
             Ok(name) => name,
             Err(e) => return Ok(Err(wit::Error::Invalid(e))),
         };
-        match self.host.ipc_connect(&name, &self.cancel.token(), self.remaining()) {
+        // Like `process.run` and `net.fetch`, an IPC operation stops before the call's deadline so
+        // a stalled peer comes back to the guest as an error instead of trapping the instance.
+        match self.host.ipc_connect(&name, &self.cancel.token(), self.io_timeout()) {
             Ok(id) => self.push(ConnectionRes { id, host: self.host.clone() }).map(Ok),
-            Err(e) => Ok(Err(to_wit(e))),
+            Err(e) => {
+                self.grant_io_error_grace();
+                Ok(Err(to_wit(e)))
+            }
         }
     }
 }
@@ -3401,12 +3407,23 @@ impl ipc::HostConnection for StoreData {
             return Ok(Err(wit::Error::Invalid("at most 1 MiB per write".into())));
         }
         let id = self.table.get(&this)?.id;
-        Ok(self.host.ipc_write(id, bytes, &self.cancel.token(), self.remaining()).map_err(to_wit))
+        let result = self.host.ipc_write(id, bytes, &self.cancel.token(), self.io_timeout());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result.map_err(to_wit))
     }
     fn read(&mut self, this: Resource<ConnectionRes>, max_bytes: u32, timeout_ms: u32) -> Fallible<Vec<u8>> {
         let id = self.table.get(&this)?.id;
-        let timeout = Duration::from_millis(u64::from(timeout_ms)).min(self.remaining());
-        Ok(self.host.ipc_read(id, (max_bytes as usize).min(1 << 20), timeout, &self.cancel.token()).map_err(to_wit))
+        let budget = self.io_timeout();
+        let wanted = Duration::from_millis(u64::from(timeout_ms));
+        let result =
+            self.host.ipc_read(id, (max_bytes as usize).min(1 << 20), wanted.min(budget), &self.cancel.token());
+        // Nothing arrived before the call's budget ran out: the guest still gets its empty read.
+        if result.as_ref().map_or(true, |bytes| bytes.is_empty() && wanted >= budget) {
+            self.grant_io_error_grace();
+        }
+        Ok(result.map_err(to_wit))
     }
     fn close(&mut self, this: Resource<ConnectionRes>) -> Fallible<()> {
         let id = self.table.get(&this)?.id;

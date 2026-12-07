@@ -128,7 +128,9 @@ pub(crate) fn blame(
         None => "HEAD",
     };
     // A staged rename's history is under the name HEAD has; the lines stay this file's, so their
-    // origin is reported against `rel`.
+    // origin is reported against the path as given. So is a name Git spells otherwise (the index's
+    // case on a case-insensitive disk, NFC for NFD): the origin then gives Git's spelling.
+    let given = r.literal_rel_path(path)?;
     let committed = (revision == "HEAD").then(|| r.committed_path(&rel)).flatten();
     let history = committed.as_deref().unwrap_or(&rel);
     let history_path = committed.as_deref().map_or_else(|| path.to_path_buf(), |name| r.abs_path(name));
@@ -158,7 +160,7 @@ pub(crate) fn blame(
         return converted_blame(
             r,
             &history_path,
-            (&rel, revision),
+            (&given, revision),
             &text,
             encoding,
             &plain_args,
@@ -212,7 +214,7 @@ pub(crate) fn blame(
     } else {
         (run(r.root(), &plain_args, None)?, false)
     };
-    let mut lines = crate::blame::parse_porcelain(&out.stdout_str(), r.root(), &rel);
+    let mut lines = crate::blame::parse_porcelain(&out.stdout_str(), r.root(), &given);
     for line in &mut lines {
         if line.commit.bytes().all(|b| b == b'0') {
             line.author = UNCOMMITTED_AUTHOR.to_string();

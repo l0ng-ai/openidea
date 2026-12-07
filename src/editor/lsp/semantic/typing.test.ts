@@ -24,6 +24,31 @@ afterEach(() => {
 });
 
 describe("semantic colours while typing", () => {
+  it.each([
+    ["TypeScript", "demo.ts", "typescript", "@x.() class C {}", "x"],
+    ["Java", "A.java", "java", "class A { void run() {} }", "run"],
+  ])("ignores the empty recovery node of a name deleted in %s", async (name, file, language, source, deleted) => {
+    const support = await loadSupport(findLanguageDescription(name, file)!);
+    vi.useFakeTimers();
+    const view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({
+        doc: source,
+        extensions: [support!, lspDoc.of({ doc: 93, language } as EditorDocContext), semanticExtension()],
+      }),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const from = source.indexOf(deleted);
+      view.dispatch({ changes: { from, to: from + deleted.length } });
+      // The syntax colours refresh in a microtask; an empty mark range there was an uncaught RangeError.
+      await vi.advanceTimersByTimeAsync(0);
+      expect(view.state.doc.toString()).toBe(source.replace(deleted, ""));
+    } finally {
+      view.destroy();
+    }
+  });
+
   it("colours a newly completed builtin and parameters before any LSP response", async () => {
     const support = await loadSupport(findLanguageDescription("Python", "demo.py")!);
     vi.useFakeTimers();

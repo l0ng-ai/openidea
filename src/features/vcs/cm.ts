@@ -411,6 +411,7 @@ export const viewerTheme = EditorView.theme(
       ...findLocals,
     },
     ".cm-scroller": {
+      backgroundColor: "inherit",
       fontFamily: "var(--openidea-editor-font, var(--font-mono))",
       fontWeight: "var(--fw-code, 400)",
       lineHeight: "var(--openidea-editor-line-height, var(--lh-code))",

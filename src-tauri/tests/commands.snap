@@ -227,6 +227,7 @@ debug_disassemble                            trusted            project_host bin
 debug_evaluate                               trusted            project_host bindings async
 debug_evaluate_in                            trusted            project_host bindings async
 debug_exception_filters                      trusted            project_host bindings sync
+debug_fetch_source                           trusted            project_host bindings async
 debug_force_step_over                        trusted            project_host bindings async
 debug_free_port                              trusted            project_host bindings async
 debug_heap_capture                           trusted            project_host bindings async
@@ -501,6 +502,7 @@ lsp_snapshot_completion                      trusted            project_host bin
 lsp_snapshot_diagnostics                     trusted            project_host bindings async
 lsp_source_action_text                       trusted            project_host bindings async
 lsp_source_definition                        trusted            project_host bindings async
+lsp_spring_aop_advised                       trusted            project_host bindings async
 lsp_spring_aop_markers                       trusted            project_host bindings async
 lsp_spring_bean_markers                      trusted            project_host bindings async
 lsp_stop                                     trusted            project_host bindings async
@@ -587,6 +589,7 @@ plugin_finish_operation                      trusted            project_host bin
 plugin_forget_net_setting                    outside_restricted desktop      bindings async
 plugin_formatters                            trusted            project_host bindings sync
 plugin_grant                                 outside_restricted desktop      bindings async
+plugin_gutter_actions                        trusted            project_host bindings async
 plugin_install_dir                           outside_restricted desktop      bindings async
 plugin_installed_intellij_themes             always             desktop      bindings async
 plugin_language_visuals                      trusted            project_host bindings async

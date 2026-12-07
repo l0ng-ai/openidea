@@ -1728,7 +1728,7 @@ describe("CMake file context", () => {
   it("never compiles a CMake source as a standalone file when the target is unknown", () => {
     const p = produceContext({ ...input, configs: [configure] }, OPTIMISTIC);
     expect(p?.config).toBeUndefined();
-    expect(p?.missing?.body).toContain("CMake Configure");
+    expect(p?.missing?.body).toContain("Reload CMake Project");
   });
 });
 

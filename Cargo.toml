@@ -5,7 +5,7 @@ members = ["crates/*", "src-tauri"]
 exclude = ["sdk", "plugins", "vendor"]
 
 [workspace.package]
-version = "0.1.57"
+version = "0.1.58"
 edition = "2024"
 rust-version = "1.96"
 license = "Apache-2.0"

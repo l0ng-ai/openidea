@@ -140,7 +140,16 @@ impl JavaBuildService {
                             changed.insert(src.clone());
                         }
                         Some(src) if removed.contains(src) => {}
-                        _ => {
+                        Some(src) => match previous.generated_origins.get(src) {
+                            Some(origin) if source_stamps.contains_key(origin) => {
+                                changed.insert(origin.clone());
+                            }
+                            _ => {
+                                from_scratch = true;
+                                break;
+                            }
+                        },
+                        None => {
                             from_scratch = true;
                             break;
                         }
@@ -149,12 +158,24 @@ impl JavaBuildService {
             }
         }
         if !from_scratch && changed.is_empty() && removed.is_empty() && upstream_changed.is_empty() {
-            return Ok(IncrementalOutcome { failed: false, compiled_files: 0, outputs_changed: false });
+            return Ok(IncrementalOutcome {
+                failed: false,
+                compiled_files: 0,
+                outputs_changed: false,
+                ..Default::default()
+            });
         }
-        // Processors that aggregate (or name no originating source) can't be followed class by class.
+        // Aggregating processors: any file they wrote without an origin (a generated source, a
+        // class, or a resource such as `META-INF/services` or configuration metadata, which they
+        // rewrite from the sources of the compilation alone) can't be followed class by class,
+        // unless the processor merges its previous output itself.
         let has_changes = !changed.is_empty() || !removed.is_empty() || !upstream_changed.is_empty();
-        let from_scratch =
-            from_scratch || ((!previous.generated.is_empty() || !previous.unowned.is_empty()) && has_changes);
+        let unattributed = previous
+            .generated
+            .iter()
+            .any(|g| !previous.generated_origins.contains_key(g) && !merges_previous_output(g))
+            || previous.unowned.iter().any(|path| !merges_previous_output(path));
+        let from_scratch = from_scratch || (unattributed && has_changes);
 
         let mut state = SetState {
             stamp,
@@ -163,15 +184,38 @@ impl JavaBuildService {
             upstream,
             classes: previous.classes,
             changes: previous.changes,
+            generated: previous.generated.clone(),
+            generated_origins: previous.generated_origins.clone(),
+            unowned: previous.unowned.clone(),
             ..Default::default()
         };
         let mut api_changed = BTreeSet::new();
         let mut constants_changed = false;
+        // A removed source takes the generated sources it produced with it.
+        let mut removed_sources = removed.clone();
+        for (generated, origin) in &state.generated_origins {
+            if removed.contains(origin) {
+                removed_sources.insert(generated.clone());
+            }
+        }
+        if !removed_sources.is_empty() {
+            let removed_generated: Vec<PathBuf> = state
+                .generated_origins
+                .iter()
+                .filter(|(_, origin)| removed.contains(*origin))
+                .map(|(generated, _)| generated.clone())
+                .collect();
+            for file in &removed_generated {
+                let _ = std::fs::remove_file(file);
+                state.generated_origins.remove(file);
+            }
+            state.generated.retain(|g| !removed_generated.contains(g));
+        }
         // Classes of removed sources go first, and count as changed.
         let gone: Vec<String> = state
             .classes
             .iter()
-            .filter(|(_, r)| r.source.as_ref().is_some_and(|s| removed.contains(s)))
+            .filter(|(_, r)| r.source.as_ref().is_some_and(|s| removed_sources.contains(s)))
             .map(|(n, _)| n.clone())
             .collect();
         let gone_empty = gone.is_empty();
@@ -187,18 +231,31 @@ impl JavaBuildService {
                 let _ = std::fs::remove_file(file);
             }
             let _ = std::fs::remove_dir_all(&set.generated_dir);
-            state.classes.retain(|_, r| r.source.is_some());
+            state.generated.clear();
+            state.generated_origins.clear();
+            state.unowned.clear();
+            state.classes.retain(|_, r| r.source.as_ref().is_some_and(|s| source_stamps.contains_key(s)));
             source_stamps.keys().cloned().collect()
         } else {
             let affected =
                 incremental::with_subclasses(&state.classes, &upstream_changed.union(&api_changed).cloned().collect());
-            changed.iter().cloned().chain(incremental::dependent_sources(&state.classes, &affected)).collect()
+            let dependents = incremental::dependent_sources(&state.classes, &affected);
+            changed
+                .iter()
+                .cloned()
+                .chain(
+                    dependents
+                        .into_iter()
+                        .filter_map(|source| compile_source(source, &state.generated_origins, &source_stamps)),
+                )
+                .collect()
         };
         std::fs::create_dir_all(&set.output)?;
         std::fs::create_dir_all(&set.generated_dir)?;
 
         let total = source_stamps.len();
         let mut compiled: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut written_classes: Vec<PathBuf> = Vec::new();
         let mut server = None;
         loop {
             if cancel.is_cancelled() {
@@ -213,16 +270,28 @@ impl JavaBuildService {
                 break;
             }
             // The classes the batch replaces: their files go first, so nothing stale is left.
+            // A generated source's classes go with the source that regenerates it.
+            let generated_of_batch: Vec<PathBuf> = state
+                .generated_origins
+                .iter()
+                .filter(|(_, origin)| batch.contains(*origin))
+                .map(|(generated, _)| generated.clone())
+                .collect();
             let replaced: BTreeMap<String, ClassRecord> = state
                 .classes
                 .iter()
-                .filter(|(_, r)| r.source.as_ref().is_some_and(|s| batch.contains(s)))
+                .filter(|(_, r)| r.source.as_ref().is_some_and(|s| batch.contains(s) || generated_of_batch.contains(s)))
                 .map(|(n, r)| (n.clone(), r.clone()))
                 .collect();
             for (name, record) in &replaced {
                 let _ = std::fs::remove_file(&record.file);
                 state.classes.remove(name);
             }
+            for generated in &generated_of_batch {
+                let _ = std::fs::remove_file(generated);
+                state.generated_origins.remove(generated);
+            }
+            state.generated.retain(|g| !generated_of_batch.contains(g));
             let files: Vec<PathBuf> = batch.iter().cloned().collect();
             let noun = if total == 1 { "file" } else { "files" };
             let count = if files.len() == total {
@@ -239,11 +308,12 @@ impl JavaBuildService {
                 server = Some(self.servers.server(set.jar, &key)?);
             }
             let mut written: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+            let mut generated_now: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
             let result =
                 server.as_ref().expect("started").compile(&set.options, &files, set.encoding, cancel, |reply| {
                     match reply {
                         Reply::Output { path, source } => written.push((path.clone(), source.clone())),
-                        Reply::Generated { path, .. } => state.generated.push(path.clone()),
+                        Reply::Generated { path, source } => generated_now.push((path.clone(), source.clone())),
                         Reply::OutputText { text } => {
                             on_event(BuildEvent::Output { text: text.clone(), stderr: false })
                         }
@@ -276,17 +346,49 @@ impl JavaBuildService {
                     failed: true,
                     compiled_files: compiled.len(),
                     outputs_changed: false,
+                    ..Default::default()
                 });
             }
+            written_classes.extend(
+                written
+                    .iter()
+                    .filter(|(path, _)| path.extension().is_some_and(|e| e == "class"))
+                    .map(|(path, _)| path.clone()),
+            );
             // javac names sources as they were passed; other spellings are matched canonically,
             // and classes of sources outside the set (processors' output) are unowned.
             let canonical: HashMap<PathBuf, &PathBuf> =
                 batch.iter().filter_map(|s| Some((dunce::canonicalize(s).ok()?, s))).collect();
-            let own = |source: PathBuf| -> Option<PathBuf> {
-                if source_stamps.contains_key(&source) {
-                    return Some(source);
+            let own_real = |source: &Path| -> Option<PathBuf> {
+                if source_stamps.contains_key(source) {
+                    return Some(source.to_path_buf());
                 }
-                canonical.get(&dunce::canonicalize(&source).ok()?).map(|s| (*s).clone())
+                canonical.get(&dunce::canonicalize(source).ok()?).map(|s| (*s).clone())
+            };
+            // Generated sources javac names an originating source for (JDK 18+) are tracked as
+            // their own source, so a change to their API reaches the sources that use them; the
+            // origin source regenerates them when it compiles.
+            let mut origins = std::mem::take(&mut state.generated_origins);
+            for (generated, source) in &generated_now {
+                state.generated.push(generated.clone());
+                if let Some(source) = source {
+                    origins.insert(generated.clone(), source.clone());
+                }
+            }
+            for (generated, _) in &generated_now {
+                if let Some(origin) = resolve_generated(generated, &origins, &own_real) {
+                    origins.insert(generated.clone(), origin);
+                } else {
+                    origins.remove(generated);
+                }
+            }
+            state.generated_origins = origins;
+            let own = |source: PathBuf| -> Option<PathBuf> {
+                if let Some(real) = own_real(&source) {
+                    return Some(real);
+                }
+                // A generated source whose origin javac named.
+                state.generated_origins.get(&source).map(|_| source.clone())
             };
             let mut fresh = BTreeMap::new();
             for (path, source) in written {
@@ -315,9 +417,27 @@ impl JavaBuildService {
             }
             let affected =
                 incremental::with_subclasses(&state.classes, &round.api.union(&upstream_changed).cloned().collect());
-            to_compile.extend(incremental::dependent_sources(&state.classes, &affected));
-            to_compile.extend(incremental::shadowed_sources(&state.classes, &round.added));
+            let dependents = incremental::dependent_sources(&state.classes, &affected);
+            to_compile.extend(
+                dependents
+                    .into_iter()
+                    .filter_map(|source| compile_source(source, &state.generated_origins, &source_stamps)),
+            );
+            let shadowed = incremental::shadowed_sources(&state.classes, &round.added);
+            to_compile.extend(
+                shadowed
+                    .into_iter()
+                    .filter_map(|source| compile_source(source, &state.generated_origins, &source_stamps)),
+            );
         }
+        state.generated.sort();
+        state.generated.dedup();
+        state.unowned.sort();
+        state.unowned.dedup();
+        // A class javac now attributes to a generated source is tracked in `classes`, not as an
+        // unowned output, even when an earlier build recorded it as one.
+        let class_files: BTreeSet<PathBuf> = state.classes.values().map(|r| r.file.clone()).collect();
+        state.unowned.retain(|path| !class_files.contains(path));
         state.success = true;
         if !compiled.is_empty() || !api_changed.is_empty() {
             let changed =
@@ -325,10 +445,14 @@ impl JavaBuildService {
             state.log(now_generation(), changed, !had_state || constants_changed);
         }
         model::write_json(&set.state_file, &state)?;
+        written_classes.sort();
+        written_classes.dedup();
+        written_classes.retain(|path| path.is_file());
         Ok(IncrementalOutcome {
             failed: false,
             compiled_files: compiled.len(),
             outputs_changed: !compiled.is_empty() || !gone_empty,
+            written_classes,
         })
     }
 }
@@ -361,6 +485,8 @@ pub struct IncrementalOutcome {
     pub failed: bool,
     pub compiled_files: usize,
     pub outputs_changed: bool,
+    /// The class files javac wrote in this build: what a hot swap reloads.
+    pub written_classes: Vec<PathBuf>,
 }
 
 /// One build of the IDE's Java build service.
@@ -447,6 +573,9 @@ pub struct LaunchOutputs {
     /// Why the build failed; the class folders keep the last successful classes.
     pub failure: Option<String>,
     pub messages: Vec<BuildMessage>,
+    /// The class files javac wrote in this build, dependencies included: a hot swap reloads
+    /// exactly these instead of scanning the output folders for changes.
+    pub written_classes: Vec<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -700,6 +829,48 @@ fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_m
     args
 }
 
+/// The source javac must compile for `source`: itself when it is a source of the set, or the
+/// Outputs whose processor reads its previous version back and keeps the entries of sources the
+/// compilation doesn't include, so an incremental compilation updates them correctly. Spring
+/// Boot's configuration processor does this for its metadata (`MetadataStore` reads the file from
+/// the class output; `MetadataCollector` keeps the items of types that weren't recompiled).
+fn merges_previous_output(path: &Path) -> bool {
+    path.ends_with("META-INF/spring-configuration-metadata.json")
+}
+
+/// source javac named as the origin of a generated source, following chained processors.
+fn compile_source(
+    source: PathBuf,
+    origins: &BTreeMap<PathBuf, PathBuf>,
+    sources: &BTreeMap<PathBuf, FileStamp>,
+) -> Option<PathBuf> {
+    let mut source = source;
+    for _ in 0..8 {
+        if sources.contains_key(&source) {
+            return Some(source);
+        }
+        source = origins.get(&source)?.clone();
+    }
+    None
+}
+
+/// The real source `generated` traces back to through `origins`; `None` when javac named no
+/// origin for it (a processor that aggregates, or a JDK that reports no originating file).
+fn resolve_generated(
+    generated: &Path,
+    origins: &BTreeMap<PathBuf, PathBuf>,
+    own_real: &dyn Fn(&Path) -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    let mut at = generated.to_path_buf();
+    for _ in 0..8 {
+        if let Some(real) = own_real(&at) {
+            return Some(real);
+        }
+        at = origins.get(&at)?.clone();
+    }
+    None
+}
+
 /// `.mvn/jvm.config` of the reactor: the options Maven's JVM (and so its in-process javac) runs with.
 fn jvm_config(top: Reactor, top_dir: &Path) -> Vec<String> {
     if matches!(top, Reactor::Gradle(_)) {
@@ -860,6 +1031,7 @@ impl JavaBuild<'_> {
         };
         let mut messages = Vec::new();
         let mut class_path = Vec::new();
+        let mut written_classes = Vec::new();
         for top in tops {
             let dir = model::reactor_dir(self.cache, &top.key());
             let lock = self.service.lock(&dir);
@@ -952,7 +1124,7 @@ impl JavaBuild<'_> {
                     fraction: Some(i as f32 / total.max(1) as f32),
                 });
                 let set = SetBuild { top, dir: &dir, project, test: *tests, outputs: &outputs, force: &force };
-                if self.compile_set(&set, cancel, on_event, &mut messages)? {
+                if self.compile_set(&set, cancel, on_event, &mut messages, &mut written_classes)? {
                     let errors: Vec<String> = messages
                         .iter()
                         .filter(|m| m.severity == Severity::Error)
@@ -964,11 +1136,12 @@ impl JavaBuild<'_> {
                         class_paths: class_path,
                         failure: Some(failure),
                         messages,
+                        written_classes,
                     }));
                 }
             }
         }
-        Ok(Built::Done(LaunchOutputs { class_paths: class_path, failure: None, messages }))
+        Ok(Built::Done(LaunchOutputs { class_paths: class_path, failure: None, messages, written_classes }))
     }
 
     /// The reactor's model, from the record when it is current, else from a prepare run.
@@ -1097,6 +1270,7 @@ impl JavaBuild<'_> {
                 class_paths: Vec::new(),
                 failure: Some(format!("{} could not process the resources", top.name())),
                 messages: result.messages,
+                ..Default::default()
             }));
         }
         for (project, test, stamp) in changed {
@@ -1152,6 +1326,7 @@ impl JavaBuild<'_> {
         cancel: &CancellationToken,
         on_event: &(dyn Fn(BuildEvent) + Sync),
         messages: &mut Vec<BuildMessage>,
+        written_classes: &mut Vec<PathBuf>,
     ) -> IdeResult<bool> {
         let SetBuild { top, dir, project, test, outputs, force } = *build;
         let set = project.set(test);
@@ -1198,6 +1373,7 @@ impl JavaBuild<'_> {
             clean: false,
         };
         let outcome = self.service.compile_incremental(&incremental_set, cancel, on_event, messages)?;
+        written_classes.extend(outcome.written_classes);
         Ok(outcome.failed)
     }
 

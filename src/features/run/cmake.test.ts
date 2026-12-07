@@ -6,6 +6,7 @@ import { provideNotificationService } from "@/workbench/contributions";
 import { validateConfig } from "./configs";
 import {
   cmakeBuildId,
+  cmakeChooserConfigs,
   cmakeConfigureConfigs,
   isCMakeBuild,
   NEEDS_CONFIGURE,
@@ -54,6 +55,19 @@ it("selects the target build, configure's build directory, and CTest's prerequis
   expect(cmakeBuildId(config("script", "shell"), configs)).toBeNull();
   expect(cmakeBuildId(undefined, configs)).toBeNull();
   expect(isCMakeBuild(config("test", "cmake", ["--test-dir", "build"]))).toBe(false);
+});
+
+it("pairs build and executable IDs in nested CMake projects", () => {
+  const module = "tools/hello";
+  const nestedApp = { ...app, id: `cmake:release:hello:${module}`, module, beforeLaunch: [] };
+  const nestedBuild = {
+    ...target,
+    id: `${target.id}:${module}`,
+    module,
+    params: { cmakeTargetKind: "EXECUTABLE" },
+  };
+  expect(cmakeChooserConfigs([nestedBuild, nestedApp])).toEqual([nestedApp]);
+  expect(cmakeBuildId(nestedApp, [nestedBuild, nestedApp])).toBe(nestedBuild.id);
 });
 
 it.each(["success", "failed", "cancelled"])(
