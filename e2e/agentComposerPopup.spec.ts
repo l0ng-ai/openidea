@@ -1,4 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
+import type { EditorView } from "@codemirror/view";
 import type { AgentMemoryCatalog, AgentTask } from "../src/bindings";
 import { expect, test } from "./fixtures";
 
@@ -95,7 +96,11 @@ function geometry(list: Locator) {
   return list.evaluate((list) => {
     const popup = list.closest<HTMLElement>("[data-popup]")!;
     const rect = popup.getBoundingClientRect();
-    const caret = getSelection()!.getRangeAt(0).getBoundingClientRect();
+    // A collapsed native Range can have a zero rect in WebKit; CodeMirror owns the caret.
+    const editor = document.activeElement as HTMLElement & { cmTile: { view: EditorView } };
+    const view = editor.cmTile.view;
+    const selection = view.state.selection.main;
+    const caret = view.coordsAtPos(selection.head, selection.assoc || -1)!;
     const footer = popup.querySelector("span:last-child > kbd")!.getBoundingClientRect();
     return {
       side: rect.bottom <= caret.top ? "above" : rect.top >= caret.bottom ? "below" : "overlap",
