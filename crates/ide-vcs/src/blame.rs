@@ -6,19 +6,25 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Component, Path};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
-/// Revision blames kept so far, newest first. Each takes about 100 bytes per line.
-const KEPT: usize = 16;
+/// Lines of revision blame kept per repository, about 200 bytes each; a larger blame isn't kept.
+const KEPT_LINES: usize = 200_000;
 
-/// A revision's blame, run once and kept: editing a file maps its text onto this blame instead of
-/// blaming the text again. The key is the whole `git blame` command line, with the commit the
-/// revision resolved to. Identical requests share one running blame; a request for the same file
-/// and revision that resolves to another commit (HEAD moved) cancels the older one.
 /// A revision's blame and the commit it was blamed at.
 pub(crate) struct Blamed {
     pub(crate) commit: String,
     pub(crate) lines: Vec<BlameLine>,
 }
 
+/// A request's blame: `key` is the whole `git blame` command line with the commit the revision
+/// resolved to, `slot` the same with the revision as requested (`HEAD`).
+pub(crate) struct BlameKey {
+    pub(crate) slot: Vec<String>,
+    pub(crate) key: Vec<String>,
+}
+
+/// Revision blames, run once and kept: editing a file maps its text onto the kept blame instead
+/// of blaming the text again. Identical requests share one running blame; a request whose
+/// revision now resolves to another commit (HEAD moved) cancels the older one.
 #[derive(Default)]
 pub(crate) struct BlameCache {
     state: Mutex<State>,
@@ -28,37 +34,39 @@ pub(crate) struct BlameCache {
 #[derive(Default)]
 struct State {
     epoch: u64,
+    /// Newest first.
     kept: VecDeque<(Vec<String>, Arc<Blamed>)>,
     running: Vec<Arc<Flight>>,
 }
 
 struct Flight {
-    /// The history path and the revision as requested (`HEAD`).
-    file: (String, String),
+    slot: Vec<String>,
     key: Vec<String>,
+    /// Started before the inputs last changed when older than [`State::epoch`]: not shared.
+    epoch: u64,
     cancel: CancellationToken,
     result: OnceLock<IdeResult<Arc<Blamed>>>,
 }
 
 impl BlameCache {
     /// The kept blame of `key()`, or the one running for it, or `run`'s. `key` is asked again
-    /// when the blame it waited for was cancelled for a newer commit.
+    /// when the blame it waited for was cancelled.
     pub(crate) fn get(
         &self,
-        file: (&str, &str),
-        key: impl Fn() -> IdeResult<Vec<String>>,
+        key: impl Fn() -> IdeResult<BlameKey>,
         run: impl Fn(&[String], &CancellationToken) -> IdeResult<Blamed>,
     ) -> IdeResult<Arc<Blamed>> {
         loop {
-            let key = key()?;
+            let BlameKey { slot, key } = key()?;
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(at) = state.kept.iter().position(|(k, _)| *k == key) {
                 let entry = state.kept.remove(at).expect("position is in range");
-                let lines = entry.1.clone();
+                let blamed = entry.1.clone();
                 state.kept.push_front(entry);
-                return Ok(lines);
+                return Ok(blamed);
             }
-            if let Some(flight) = state.running.iter().find(|f| f.key == key).cloned() {
+            let epoch = state.epoch;
+            if let Some(flight) = state.running.iter().find(|f| f.key == key && f.epoch == epoch).cloned() {
                 while flight.result.get().is_none() && !flight.cancel.is_cancelled() {
                     state = self.done.wait(state).unwrap_or_else(|p| p.into_inner());
                 }
@@ -67,22 +75,19 @@ impl BlameCache {
                     _ => continue,
                 }
             }
+            // Blames of this file and revision at another commit are of no use: their callers ask
+            // again and join this one. One started before the inputs changed finishes for its own.
             let mut cancelled = false;
-            for older in state.running.iter().filter(|f| f.file.0 == file.0 && f.file.1 == file.1) {
+            for older in state.running.iter().filter(|f| f.slot == slot && f.key != key) {
                 older.cancel.cancel();
                 cancelled = true;
             }
             if cancelled {
                 self.done.notify_all();
             }
-            let flight = Arc::new(Flight {
-                file: (file.0.to_owned(), file.1.to_owned()),
-                key,
-                cancel: CancellationToken::new(),
-                result: OnceLock::new(),
-            });
+            let flight =
+                Arc::new(Flight { slot, key, epoch, cancel: CancellationToken::new(), result: OnceLock::new() });
             state.running.push(flight.clone());
-            let epoch = state.epoch;
             drop(state);
             let result = run(&flight.key, &flight.cancel).map(Arc::new);
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -92,18 +97,25 @@ impl BlameCache {
             if flight.cancel.is_cancelled() {
                 continue;
             }
-            // Inputs that changed while it ran (config, mailmap) leave it out of the cache.
-            if let Ok(lines) = &result
+            if let Ok(blamed) = &result
                 && state.epoch == epoch
+                && blamed.lines.len() <= KEPT_LINES
             {
-                state.kept.push_front((flight.key.clone(), lines.clone()));
-                state.kept.truncate(KEPT);
+                state.kept.push_front((flight.key.clone(), blamed.clone()));
+                let mut total = 0;
+                let keep = state.kept.iter().take_while(|(_, b)| {
+                    total += b.lines.len();
+                    total <= KEPT_LINES
+                });
+                let keep = keep.count();
+                state.kept.truncate(keep);
             }
             return result;
         }
     }
 
-    /// Drops the kept blames. Running ones finish for their callers but aren't kept.
+    /// Drops the kept blames. Running ones finish for their callers, aren't kept, and aren't
+    /// shared with later requests.
     pub(crate) fn forget(&self) {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         state.epoch = state.epoch.wrapping_add(1);

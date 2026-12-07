@@ -274,3 +274,49 @@ fn a_changed_mailmap_drops_the_kept_blame() {
     author(&repo);
     assert_eq!(fx.blames(), 3);
 }
+
+#[test]
+fn concurrent_requests_with_other_annotate_options_both_finish() {
+    use ide_core::workflow_settings::{GitAnnotateMovement, GitAnnotateSettings};
+    let fx = Fixture::new();
+    let first = fx.commit("a.txt", "one\ntwo\n", "first");
+    let repo = std::sync::Arc::new(fx.repo());
+    let path = fx.dir.join("a.txt");
+    std::fs::write(&fx.slow, "").unwrap();
+    let options = |ignore_whitespace, movement| GitAnnotateSettings { ignore_whitespace, movement };
+    let threads: Vec<_> = [options(false, GitAnnotateMovement::None), options(true, GitAnnotateMovement::WithinFile)]
+        .into_iter()
+        .map(|options| {
+            let (repo, path) = (repo.clone(), path.clone());
+            std::thread::spawn(move || {
+                let lines = repo.blame_with_options(&path, Some("one\ntwo\n"), None, UTF8.into(), options).unwrap();
+                lines.into_iter().map(|l| l.commit).collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    for thread in threads {
+        assert_eq!(thread.join().unwrap(), [first.as_str(), first.as_str()]);
+    }
+    assert_eq!(fx.blames(), 2);
+}
+
+#[test]
+fn a_request_after_the_inputs_changed_does_not_share_the_running_blame() {
+    let fx = Fixture::new();
+    fx.commit("a.txt", "one\n", "first");
+    let repo = std::sync::Arc::new(fx.repo());
+    let path = fx.dir.join("a.txt");
+    std::fs::write(&fx.slow, "").unwrap();
+    let stale = {
+        let (repo, path) = (repo.clone(), path.clone());
+        std::thread::spawn(move || repo.blame(&path, Some("one\n"), None, UTF8).unwrap()[0].author.clone())
+    };
+    while fx.blames() == 0 {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::write(fx.dir.join(".mailmap"), "Mapped Name <test@example.com>\n").unwrap();
+    repo.forget_blames_on_change(&[fx.dir.join(".mailmap")]);
+    assert_eq!(repo.blame(&path, Some("one\n"), None, UTF8).unwrap()[0].author, "Mapped Name");
+    stale.join().unwrap();
+    assert_eq!(fx.blames(), 2);
+}

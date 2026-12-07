@@ -179,19 +179,22 @@ pub(crate) fn blame(
     // The revision is blamed once and kept; edited text is mapped onto it with the gutter's
     // line diff, so unchanged lines keep their commit and edited ones show as not committed.
     let blamed = revision_blame(r, (history, &given, revision), &args)?;
-    let mut lines = blamed.lines.clone();
+    let base = r.file_at(&history_path, Some(&blamed.commit), encoding)?.unwrap_or_default();
+    let kept = &blamed.lines;
+    let mut lines = Vec::with_capacity(line_count);
+    let mut old = 0;
+    for hunk in blame_hunks(&base, &text, options.ignore_whitespace) {
+        lines.extend_from_slice(&kept[old.min(kept.len())..(hunk.old_start as usize).min(kept.len())]);
+        lines.extend(uncommitted_lines(hunk.lines as usize));
+        old = (hunk.old_start + hunk.old_lines) as usize;
+    }
+    lines.extend_from_slice(&kept[old.min(kept.len())..]);
     for line in &mut lines {
         if line.commit.bytes().all(|b| b == b'0') {
             line.author = UNCOMMITTED_AUTHOR.to_string();
             line.summary = String::new();
             line.origin_path = None;
         }
-    }
-    let base = r.file_at(&history_path, Some(&blamed.commit), encoding)?.unwrap_or_default();
-    for hunk in blame_hunks(&base, &text, options.ignore_whitespace).into_iter().rev() {
-        let start = (hunk.old_start as usize).min(lines.len());
-        let end = (start + hunk.old_lines as usize).min(lines.len());
-        lines.splice(start..end, uncommitted_lines(hunk.lines as usize));
     }
     // Defensive: always exactly one entry per line.
     lines.truncate(line_count);
@@ -209,14 +212,16 @@ fn revision_blame(
 ) -> IdeResult<std::sync::Arc<crate::blame::Blamed>> {
     let key = || {
         let commit = resolve(&r.gix()?, revision)?.to_string();
-        let mut key = args.to_vec();
-        key.extend(ignore_revs_args(r));
-        key.extend([commit, "--".into(), history.into(), given.into()]);
-        // The key ends with the commit, `--`, the history path and the name the lines' origin is
+        let mut slot = args.to_vec();
+        slot.extend(ignore_revs_args(r));
+        let mut key = slot.clone();
+        // Both end with the revision, `--`, the history path and the name the lines' origin is
         // reported against, which isn't an argument.
-        Ok(key)
+        slot.extend([revision.into(), "--".into(), history.into(), given.into()]);
+        key.extend([commit, "--".into(), history.into(), given.into()]);
+        Ok(crate::blame::BlameKey { slot, key })
     };
-    r.blames.get((history, revision), key, |key, cancel| {
+    r.blames.get(key, |key, cancel| {
         let (given, args) = key.split_last().expect("the key ends with the given name");
         let commit = args[args.len() - 3].clone();
         let args = args.iter().map(String::as_str).collect::<Vec<_>>();

@@ -601,7 +601,7 @@ impl Host {
         for repo in repos.read().all() {
             repo.set_execution_allowed(trusted.load(Ordering::Acquire));
         }
-        let git_metadata = git_metadata_watch(&root, &sink, &backends);
+        let git_metadata = git_metadata_watch(&root, &sink, &repos);
         if let Some(watch) = &git_metadata {
             watch.set_repos(repos.read().all(), &root);
         }
@@ -820,7 +820,7 @@ impl Host {
                     }
                     let vcs_moved = batch.vcs.iter().any(|p| vcs_path_changed(p));
                     let vcs: Vec<PathBuf> = batch.vcs.iter().filter(|p| vcs_path_changed(p)).cloned().collect();
-                    forget_blames(&backends.read(), &[&changed[..], &batch.removed, &vcs].concat());
+                    forget_blames(repos.read().all(), &[&changed[..], &batch.removed, &vcs].concat());
                     if git_dirs || vcs_moved {
                         sink.emit(IdeEvent::VcsChanged { root: root.clone().into() });
                     }
@@ -3525,13 +3525,13 @@ mod maven_linkage_tests {
 fn git_metadata_watch(
     root: &Path,
     sink: &SharedSink,
-    backends: &Arc<RwLock<Vec<Arc<dyn Backend>>>>,
+    repos: &Arc<RwLock<Repos>>,
 ) -> Option<Arc<ide_vcs::MetadataWatch>> {
-    let (root, sink, backends) = (root.to_path_buf(), sink.clone(), Arc::downgrade(backends));
+    let (root, sink, repos) = (root.to_path_buf(), sink.clone(), Arc::downgrade(repos));
     ide_vcs::MetadataWatch::new(move |paths| {
-        if let Some(backends) = backends.upgrade() {
+        if let Some(repos) = repos.upgrade() {
             let paths: Vec<PathBuf> = paths.iter().filter(|p| vcs_path_changed(p)).cloned().collect();
-            forget_blames(&backends.read(), &paths);
+            forget_blames(repos.read().all(), &paths);
         }
         if paths.iter().any(|p| vcs_path_changed(p)) {
             sink.emit(IdeEvent::VcsChanged { root: root.clone().into() });
@@ -3544,11 +3544,11 @@ fn git_metadata_watch(
 
 /// Drops the kept revision blames (Annotate, inline blame) that `changed` makes stale; the IDE's
 /// own index refreshes are left out, as for `VcsChanged`.
-fn forget_blames(backends: &[Arc<dyn Backend>], changed: &[PathBuf]) {
+fn forget_blames(repos: &[Arc<Repo>], changed: &[PathBuf]) {
     if changed.is_empty() {
         return;
     }
-    for repo in backends.iter().filter_map(|b| b.as_git()) {
+    for repo in repos {
         repo.forget_blames_on_change(changed);
     }
 }
