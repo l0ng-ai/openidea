@@ -9,7 +9,7 @@ import styles from "./Build.module.css";
 /** Run configuration kinds a project build precedes; scripts (Python, shell, Node…) have nothing to compile. */
 const COMPILED_KINDS = new Set(["", "spring-boot", "application", "junit", "tomcat", "maven", "gradle"]);
 
-/** Main toolbar hammer, targeting the selected run configuration when possible. */
+/** Main toolbar hammer, left of the run widget, targeting the selected run configuration when possible. */
 export function BuildTitleItem() {
   const tx = useTx();
   const cmake = useContextKeys((c) => (typeof c["run.cmakeBuild"] === "string" ? c["run.cmakeBuild"] : null));

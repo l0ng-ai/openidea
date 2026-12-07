@@ -1,5 +1,5 @@
 import { ContributedToolbar } from "./ContributedToolbar";
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { useActions } from "@/platform/actions";
 import { isWebMode } from "@/platform/webBridge";
@@ -8,12 +8,7 @@ import { useProject } from "@/platform/project";
 import { openingDisplayName, openingDisplayPath } from "@/platform/remote";
 import { BarButton, Icon, IconButton, Menu, type MenuItem, showContextMenu, T } from "@/ui";
 import { useChromeIconSize } from "@/ui/density";
-import {
-  TitleItemBeforeActions,
-  useContributions,
-  useWorkbenchSlots,
-  type TitleItemContribution,
-} from "./contributions";
+import { useContributions, useWorkbenchSlots, type TitleItemContribution } from "./contributions";
 import { ErrorBoundary, Slot } from "./ErrorBoundary";
 import { MainMenu } from "./MainMenu";
 import {
@@ -54,25 +49,14 @@ export function orderTitleItems(items: Iterable<TitleItemContribution>) {
   };
 }
 
-function TitleItem({
-  item,
-  beforeActions,
-  inline,
-}: {
-  item: TitleItemContribution;
-  beforeActions?: ReactNode;
-  inline?: boolean;
-}) {
+function TitleItem({ item }: { item: TitleItemContribution }) {
   const C = item.component;
-  const Wrapper = inline ? "span" : "div";
   return (
-    <Wrapper className={styles.item} data-title-item={item.id}>
+    <div className={styles.item} data-title-item={item.id}>
       <ErrorBoundary name={`title item ${item.id}`}>
-        <TitleItemBeforeActions.Provider value={beforeActions}>
-          <C />
-        </TitleItemBeforeActions.Provider>
+        <C />
       </ErrorBoundary>
-    </Wrapper>
+    </div>
   );
 }
 
@@ -291,20 +275,12 @@ function GearButton({ customize }: { customize: MenuItem[] }) {
 }
 
 /** One main toolbar entry: a built-in widget, a contributed one or an added action. */
-function ToolbarEntry({
-  id,
-  items,
-  beforeActions,
-}: {
-  id: string;
-  items: ReadonlyMap<string, TitleItemContribution>;
-  beforeActions?: ReactNode;
-}) {
+function ToolbarEntry({ id, items }: { id: string; items: ReadonlyMap<string, TitleItemContribution> }) {
   const actions = useActions((s) => s.actions);
   const iconSize = useChromeIconSize();
   if (id === PROJECT_WIDGET) return <ProjectButton />;
   const item = items.get(id);
-  if (item) return <TitleItem item={item} beforeActions={beforeActions} />;
+  if (item) return <TitleItem item={item} />;
   if (id === VCS_WIDGET) return <VcsFallback />;
   if (!isActionEntry(id)) return null;
   const action = actions.get(entryAction(id));
@@ -398,15 +374,7 @@ export function TitleBar({
         {frameless && <WindowControls side="right" />}
       </header>
     );
-  const entries = (ids: string[]) =>
-    ids.map((id, index) => {
-      const item = map.get(id);
-      if (item?.beforeActionsOf && item.beforeActionsOf === ids[index + 1] && map.has(item.beforeActionsOf))
-        return null;
-      const previous = index > 0 ? map.get(ids[index - 1]!) : undefined;
-      const beforeActions = previous?.beforeActionsOf === id ? <TitleItem item={previous} inline /> : undefined;
-      return <ToolbarEntry key={id} id={id} items={map} beforeActions={beforeActions} />;
-    });
+  const entry = (id: string) => <ToolbarEntry key={id} id={id} items={map} />;
   const menuRow = showMainMenu && !minimal && separateMenu;
   const header = (
     <header
@@ -426,7 +394,7 @@ export function TitleBar({
           {typeof title === "string" ? <T>{title}</T> : title}
         </span>
       )}
-      {toolbar && !menuExpanded && entries(shown.left)}
+      {toolbar && !menuExpanded && shown.left.map(entry)}
       <div
         className={styles.drag}
         {...windowDragRegion}
@@ -436,14 +404,14 @@ export function TitleBar({
       {centered && (
         <>
           <div className={styles.centerGroup} data-toolbar-center="">
-            {entries(shown.center)}
+            {shown.center.map(entry)}
           </div>
           <div className={styles.drag} {...windowDragRegion} data-toolbar-spacer="" />
         </>
       )}
       {!minimal && (
         <>
-          {toolbar && !menuExpanded && entries(shown.right)}
+          {toolbar && !menuExpanded && shown.right.map(entry)}
           {toolbar && !menuExpanded && <ContributedToolbar slot="mainToolbar" />}
           {!menuExpanded && (
             <div className={styles.tools}>
