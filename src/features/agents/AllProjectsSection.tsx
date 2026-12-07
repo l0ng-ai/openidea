@@ -18,7 +18,7 @@ import { Badge, Icon, Spinner, T } from "@/ui";
 import { useTx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { useWindowGroup } from "@/platform/windowGroups";
-import { useToolWindowShown } from "@/workbench/contributions";
+import { usePaneShown } from "@/workbench/contributions";
 import { branchLabel, providerIcon, taskDisplayTitle, taskStatusLabel } from "./model";
 import { basename } from "@/platform/project";
 import { attentionRank, compareSwitcherTasks, dedupeTasks, type SwitcherTask } from "./taskSwitcher/taskSwitcherModel";
@@ -56,7 +56,7 @@ export function decorateSwitcherTasks(
 
 export function AllProjectsSection() {
   const tx = useTx();
-  const shown = useToolWindowShown();
+  const shown = usePaneShown();
   const root = useProject((s) => s.project?.root) ?? null;
   const tasks = useAgents((s) => s.tasks);
   const unread = useAgents((s) => s.unread);
