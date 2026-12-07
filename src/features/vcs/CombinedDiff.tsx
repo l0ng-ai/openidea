@@ -29,11 +29,12 @@ import { relativeDir, useProject } from "@/platform/project";
 import { Icon, IconButton, SplitGroup, SplitHandle, SplitPanel, T, fileIconName } from "@/ui";
 import { editorService, type EditorInput } from "@/workbench/contributions";
 import { combinedDiffDocumentOwner, setAllInOneDiff, type CombinedDiffData } from "./allInOneDiff";
-import { ResolvedDiffEditor, type DiffViewState } from "./DiffEditor";
+import { ResolvedDiffEditor, type DiffSidesCache, type DiffViewState } from "./DiffEditor";
 import { diffInput, hasGitlink, openDiff, withChain, type DiffData } from "./diffInput";
 import { loadDiffOptions, saveDiffOptions } from "./diffOptions";
 import { useGitDiffEntries, type DiffEntriesCache } from "./gitDiffEntries";
-import { KIND_COLOR, KIND_LABEL, baseName, fileCount } from "./model";
+import { KIND_COLOR, KIND_LABEL, baseName, fileCount, stripSlash } from "./model";
+import { useVcs } from "./store";
 import { ownedStagedDocument } from "./stagedDocument";
 import styles from "./CombinedDiff.module.css";
 
@@ -80,6 +81,7 @@ const Block = memo(function Block({
   heights,
   viewStates,
   entriesCache,
+  sidesCache,
   onFirstChangeShown,
 }: {
   entry: CombinedDiffItem;
@@ -95,6 +97,8 @@ const Block = memo(function Block({
   viewStates: Map<string, DiffViewState>;
   /** Git entries of the blocks, so a block back in view shows without asking Git again. */
   entriesCache: DiffEntriesCache;
+  /** Immutable revision contents of the blocks, so blocks back in view render synchronously. */
+  sidesCache: DiffSidesCache;
   /** Set on the block the diff opened at, until it has shown its first difference. */
   onFirstChangeShown?: () => void;
 }) {
@@ -119,8 +123,9 @@ const Block = memo(function Block({
     const content = bodyRef.current?.firstElementChild;
     if (!(content instanceof HTMLElement)) return;
     const timer = hold ? setTimeout(() => setHold(0), 1000) : undefined;
-    const observer = new ResizeObserver(() => {
-      const height = content.offsetHeight;
+    const observer = new ResizeObserver((entries) => {
+      const box = entries[0]?.borderBoxSize?.[0];
+      const height = box ? Math.round(box.blockSize) : content.offsetHeight;
       // Collapsed (hidden), or still loading.
       if (!height || height < hold) return;
       if (hold) setHold(0);
@@ -137,6 +142,7 @@ const Block = memo(function Block({
   const name = baseName(item.path);
   const root = useProject((s) => s.project?.root ?? "");
   const dir = entry.detail ?? relativeDir(root, item.path);
+  const statusDir = useVcs((s) => s.status.some((f) => stripSlash(f.path) === stripSlash(item.path) && f.dir));
   return (
     <section
       className={styles.block}
@@ -159,7 +165,7 @@ const Block = memo(function Block({
           // The file's own diff, still knowing its siblings for Compare Next File.
           onClick={() => void editorService().openInput(diffInput(withChain(items, index)), { focus: true })}
         />
-        {!diff.loading && !gitlink && item.right.type === "worktree" && (
+        {!diff.loading && !gitlink && !statusDir && item.right.type === "worktree" && (
           <IconButton
             icon="edit"
             title="Jump to Source"
@@ -188,6 +194,7 @@ const Block = memo(function Block({
             input={input}
             documentOwner={combinedDiffDocumentOwner(tabKey, input.key)}
             viewState={viewState}
+            sidesCache={sidesCache}
             onFirstChangeShown={onFirstChangeShown}
             fit
           />
@@ -255,6 +262,7 @@ export function CombinedDiffView({
   const [heights] = useState(() => new Map<string, number>());
   const [viewStates] = useState(() => new Map<string, DiffViewState>());
   const [entriesCache] = useState<DiffEntriesCache>(() => new Map());
+  const [sidesCache] = useState<DiffSidesCache>(() => new Map());
   // IDEA's combined diff opens at the first difference of the file it was opened for.
   const firstChange = useRef<string | null>(reveal ?? entries[0]?.key ?? null);
   const firstChangeShown = useCallback(() => {
@@ -285,7 +293,7 @@ export function CombinedDiffView({
     getScrollElement: () => scrollRef.current,
     getItemKey: (index) => keys[index]!,
     estimateSize: () => ESTIMATE,
-    overscan: 4,
+    overscan: 2,
     rangeExtractor,
     // A view with no height (hidden behind a maximized tool window) makes the library render nothing,
     // skipping `rangeExtractor`: report at least 1 px so the focused and unsaved blocks stay mounted.
@@ -373,6 +381,7 @@ export function CombinedDiffView({
                 heights={heights}
                 viewStates={viewStates}
                 entriesCache={entriesCache}
+                sidesCache={sidesCache}
                 onFirstChangeShown={firstChange.current === key ? firstChangeShown : undefined}
               />
             </div>

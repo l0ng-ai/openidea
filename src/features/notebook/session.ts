@@ -23,6 +23,7 @@ export const notebookBackend = {
   edit: (id: string, version: number, edit: NotebookEdit) => call(commands.notebookEdit(id, version, edit)),
   save: (id: string) => call(commands.notebookSave(id)),
   reload: (id: string) => call(commands.notebookReload(id)),
+  reloadExternal: (id: string) => call(commands.notebookReloadExternal(id)),
   undo: (id: string) => call(commands.notebookUndo(id)),
   redo: (id: string) => call(commands.notebookRedo(id)),
   close: (id: string) => call(commands.notebookClose(id)),
@@ -322,11 +323,21 @@ export class NotebookSession {
       }
       this.accept(snapshot);
       this.recover("load");
-      this.stopEvents = onIdeEvent("notebookKernel", (event) => {
+      const offKernel = onIdeEvent("notebookKernel", (event) => {
         if (this.disposed || event.path !== snapshot.path || event.id !== snapshot.id) return;
         this.publish({ kernel: event.state });
         if (event.message) this.reportOperation(event.message, "kernel");
       });
+      // Another program wrote the file (a save replaces it, so it can arrive as created).
+      const paths = new Set([this.path, snapshot.path]);
+      const offFiles = onIdeEvent("fsChanged", (event) => {
+        if (!this.disposed && [...event.created, ...event.modified].some((p) => paths.has(p)))
+          void this.reloadExternal();
+      });
+      this.stopEvents = () => {
+        offKernel();
+        offFiles();
+      };
       void this.detectEnvironments();
     })()
       .catch((error) => {
@@ -336,6 +347,24 @@ export class NotebookSession {
       })
       .finally(() => this.publish({ loading: false }));
     return this.loading;
+  }
+  /**
+   * Takes a change another program made to the file, as an editor reloads a file it has no
+   * unsaved changes in. With unsaved changes, a run or a lifecycle operation here, the file is
+   * left alone and Save reports the conflict; the backend checks again under its lock.
+   */
+  private async reloadExternal() {
+    const snapshot = this.state.snapshot;
+    if (!snapshot || this.isDirty() || this.pumping || this.state.running || this.state.frozen) return;
+    try {
+      const reloaded = await this.backend.reloadExternal(snapshot.id);
+      if (!reloaded || this.disposed || this.state.snapshot?.id !== reloaded.id) return;
+      this.editors.clear();
+      this.output.reset();
+      this.accept(reloaded);
+    } catch {
+      // A closed or retired notebook has nothing to take; Reload from Disk still works.
+    }
   }
   async detectEnvironments(refreshServers = false) {
     // Saved servers answer over the network, or not at all: local interpreters do not wait.

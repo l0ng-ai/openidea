@@ -14,6 +14,14 @@ command = "bash-language-server"
 args = ["start"]
 install-hint = "npm i -g bash-language-server (optionally install shellcheck and shfmt)"
 
+# Rust shell linter/formatter (bash, zsh, POSIX sh): only while bash-language-server is missing.
+[[language-servers]]
+name = "shuck"
+fallback = true
+command = "shuck"
+args = ["server"]
+install-hint = "https://github.com/ewhauser/shuck/releases"
+
 [debugger]
 adapter = "bash-debug"
 command = "bash-debug-adapter"

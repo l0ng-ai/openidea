@@ -14,7 +14,7 @@ const PACKAGE: &str = "@vue/language-server";
 pub(crate) const PLUGIN: &str = "@vue/typescript-plugin";
 /// The companion plugin's package name under the IDE's data dir.
 pub(crate) const MODULE_RESOLUTION_PLUGIN: &str = "openidea-vue-module-resolution";
-/// The TS plugin shipped as an asset: retries extension-less relative imports with `.vue`.
+/// The TS plugin shipped as an asset: retries extension-less imports with `.vue`.
 const MODULE_RESOLUTION_JS: &str = include_str!("vue-module-resolution.js");
 /// The file extension the plugin adds to tsserver.
 pub(crate) const EXTENSION: &str = "vue";

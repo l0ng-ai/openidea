@@ -141,3 +141,21 @@ describe("the included-changes legend", () => {
     expect(commitLegend([])).toEqual([]);
   });
 });
+
+describe("the Commit Changes dialog's size", () => {
+  afterEach(() => {
+    act(() => fireEvent.click(within(dialog()).getByRole("button", { name: "Cancel" })));
+    useVcs.setState({ roots: [], root: null, status: [], kinds: {} });
+  });
+
+  it("can be resized and reopens at the size it was last resized to", () => {
+    open(twoLists, "git");
+    expect(dialog().querySelector("[data-resize]")).not.toBeNull();
+    expect(dialog().hasAttribute("data-resized")).toBe(false);
+    act(() => fireEvent.click(within(dialog()).getByRole("button", { name: "Cancel" })));
+
+    localStorage.setItem("openidea.vcs.commitDialogSize", JSON.stringify({ w: 900, h: 700 }));
+    act(() => showCommitDialog());
+    expect(dialog().hasAttribute("data-resized")).toBe(true);
+  });
+});

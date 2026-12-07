@@ -1,6 +1,7 @@
 /**
  * WebStorm's "Custom tag name" colour: component tags in Vue templates (`<Icon>`, `<el-input>`)
- * stand apart from HTML elements (`--syn-custom-tag`, the tag colour when a theme has none).
+ * and the blocks of a single-file component (`<template>`, `<script>`, `<style>`) stand apart
+ * from HTML elements (`--syn-custom-tag`, the tag colour when a theme has none).
  */
 import { syntaxTree } from "@codemirror/language";
 import { RangeSetBuilder } from "@codemirror/state";
@@ -22,7 +23,10 @@ function decorations(view: EditorView): DecorationSet {
       to,
       enter: (node) => {
         if (node.name !== "TagName") return;
-        if (isCustomTagName(view.state.sliceDoc(node.from, node.to))) builder.add(node.from, node.to, customTag);
+        // A top-level element is a block of the component, not an HTML element.
+        const block = node.node.parent?.parent?.parent?.name === "Document";
+        if (block || isCustomTagName(view.state.sliceDoc(node.from, node.to)))
+          builder.add(node.from, node.to, customTag);
       },
     });
   }

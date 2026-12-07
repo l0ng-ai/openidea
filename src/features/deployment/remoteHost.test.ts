@@ -6,6 +6,7 @@ import {
   downloadTo,
   downloadToProject,
   ensureRoot,
+  syncWithLocal,
   uploadLocalInto,
 } from "./remoteHost";
 import { useDeployment } from "./store";
@@ -22,9 +23,11 @@ const ipc = vi.hoisted(() => ({
   upload: vi.fn(),
   report: vi.fn(),
   confirm: vi.fn(),
+  compare: vi.fn(),
 }));
 vi.mock("./actions", () => ({
   downloadPaths: ipc.download,
+  openComparison: ipc.compare,
   downloadRemoteInto: ipc.downloadInto,
   showReport: ipc.report,
 }));
@@ -238,4 +241,30 @@ it("Download to… preselects the Project view folder and downloads by remote ba
   await downloadTo(server, [entry]);
   expect(ipc.openDialog).toHaveBeenLastCalledWith(expect.objectContaining({ defaultPath: "/project/src" }));
   expect(ipc.downloadInto).toHaveBeenLastCalledWith(server, [entry.path], "/chosen");
+});
+
+it("Sync with Local… compares the selected remote path with the local path its mapping gives", async () => {
+  const server = { ...uploadServer, id: "sync-local" };
+  ipc.root.mockResolvedValue({
+    status: "ok",
+    data: { root: "/srv", mappings: [{ local: "/project/site", deployment: "/srv/www" }] },
+  });
+  await syncWithLocal(server, "/srv/www/css");
+  expect(ipc.compare).toHaveBeenCalledWith(server, ["/project/site/css"]);
+
+  await syncWithLocal(server, "/srv/www");
+  expect(ipc.compare).toHaveBeenLastCalledWith(server, ["/project/site"]);
+});
+
+it("Sync with Local… on an unmapped path says so and compares nothing", async () => {
+  const server = { ...uploadServer, id: "sync-unmapped" };
+  ipc.root.mockResolvedValue({
+    status: "ok",
+    data: { root: "/srv", mappings: [{ local: "/project/site", deployment: "/srv/www" }] },
+  });
+  await syncWithLocal(server, "/srv/logs");
+  expect(ipc.compare).not.toHaveBeenCalled();
+  expect(ipc.notify).toHaveBeenCalledWith(
+    expect.objectContaining({ level: "warning", title: "Not mapped to a project path", body: "logs" }),
+  );
 });
