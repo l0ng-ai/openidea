@@ -259,10 +259,31 @@ async function perform(p: Prepared, expr: SyntaxNode): Promise<void> {
   else await introduceConstant(p, expr, at.chain, at.self);
 }
 
+/** `text` with string literals and comments blanked out, so their contents aren't read as code. */
+const codeOnly = (text: string) =>
+  text.replace(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, " ");
+
 /** `right` is the operand of `a && right` (`||`, `??`, `?:`, `and`, `or`): evaluated only sometimes. */
 function shortCircuits(doc: Text, parent: SyntaxNode, right: SyntaxNode): boolean {
   const op = doc.sliceString(rangeToOffsets(doc, parent.range).from, rangeToOffsets(doc, right.range).from);
-  return /(&&|\|\||\?\?|\?:|\band|\bor)\s*$/.test(op);
+  return /(&&|\|\||\?\?|\?:|\band|\bor)\s*$/.test(codeOnly(op));
+}
+
+/**
+ * Whether code of the statement before `from` may run before the expression and change what it
+ * gives once declared above the statement: a call, `++` / `--`, or an assignment inside parentheses
+ * (`sink(i++, i)`, `f(next(), it.value)`). Cautious: a refusal costs less than reordering.
+ */
+function runsEarlier(doc: Text, stmtFrom: number, from: number): boolean {
+  const text = codeOnly(doc.sliceString(stmtFrom, from));
+  if (/\+\+|--|\)/.test(text)) return true;
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "(") depth++;
+    else if (c === "=" && depth > 0 && text[i + 1] !== "=" && !"=!<>".includes(text[i - 1] ?? "")) return true;
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -302,7 +323,11 @@ export async function hoistRefusal(view: EditorView, from: number, to: number): 
   if (at.functionBoundary)
     return "the expression is in a lambda with an expression body; convert it to a block body first";
   const c = chainOf(await structure.nodeAt(ctx.doc, at.expression.range), at.expression.range, at.expression.kind);
-  return c && hoistBlocker(doc, c.chain, c.self, at.statement);
+  const blocked = c && hoistBlocker(doc, c.chain, c.self, at.statement);
+  if (blocked) return blocked;
+  return runsEarlier(doc, rangeToOffsets(doc, at.statement.range).from, rangeToOffsets(doc, at.expression.range).from)
+    ? "code before the expression in its statement may run first or change its value"
+    : null;
 }
 
 async function introduceVariable(p: Prepared, expr: SyntaxNode, chain: SyntaxNode[], self: number) {

@@ -20,7 +20,7 @@ import { EditorSelection, EditorState, Facet, Prec, StateEffect, StateField, typ
 import { EditorView, keymap, type Command } from "@codemirror/view";
 import { executeAction, getAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
-import { offsetToPos, posToOffset, whenSynced, type EditorDocContext } from "@/editor/api";
+import { activeEditor, offsetToPos, posToOffset, whenSynced, type EditorDocContext } from "@/editor/api";
 import { structure, type StructuralRanges } from "@/editor/structure";
 import { showHint } from "@/editor/lsp/hint";
 import { hoistRefusal } from "@/editor/refactor/introduce";
@@ -545,7 +545,8 @@ export function applyPostfix(view: EditorView, t: PostfixTemplate, target: Postf
       void (async () => {
         // Inside an expression the declaration goes before the statement; not where that changes when it runs.
         const why = t.statement && !c.statement ? await hoistRefusal(view, c.from, target.dot).catch(() => null) : null;
-        if (view.state.doc !== doc) return;
+        // The action runs in the active editor: not if focus moved to another one meanwhile.
+        if (view.state.doc !== doc || (activeEditor() ?? { view }).view !== view) return;
         if (why) return showHint(view, `Cannot perform refactoring: ${why}`);
         const ran = await runPostfixAction(view, t.action!, c.from, target.dot, end, statement);
         // A statement template's body can't go inside an expression.

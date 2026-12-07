@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerAction } from "@/platform/actions";
 import { hoistRefusal } from "@/editor/refactor/introduce";
+import { activeEditor } from "@/editor/api";
 
+vi.mock("@/editor/api", async (original) => ({
+  ...(await original<typeof import("@/editor/api")>()),
+  activeEditor: vi.fn(() => null),
+}));
 vi.mock("@/editor/refactor/introduce", async (original) => ({
   ...(await original<typeof import("@/editor/refactor/introduce")>()),
   hoistRefusal: vi.fn(async () => null),
@@ -334,6 +339,26 @@ describe("Java .var", () => {
           "",
         );
       await vi.waitFor(() => expect(hoistRefusal).toHaveBeenCalled());
+      await new Promise((r) => setTimeout(r, 0));
+      expect(run).not.toHaveBeenCalled();
+      expect(v.state.doc.toString()).toBe(doc);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("doesn't run Introduce Variable once another editor became active", async () => {
+    const run = vi.fn();
+    const dispose = registerAction({ id: "refactor.extractVariable", title: "Introduce Variable…", run });
+    let answer!: (why: string | null) => void;
+    vi.mocked(hoistRefusal).mockReturnValueOnce(new Promise((r) => (answer = r)));
+    try {
+      const doc = "class A { void f() {\n  a.setName(b.getName().var);\n} }";
+      const v = await editor("java", doc, doc.indexOf(".var") + 4);
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      await vi.waitFor(() => expect(hoistRefusal).toHaveBeenCalled());
+      vi.mocked(activeEditor).mockReturnValueOnce({ view: new EditorView() } as ReturnType<typeof activeEditor>);
+      answer(null);
       await new Promise((r) => setTimeout(r, 0));
       expect(run).not.toHaveBeenCalled();
       expect(v.state.doc.toString()).toBe(doc);

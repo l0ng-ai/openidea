@@ -357,35 +357,44 @@ describe("Introduce Variable fallback", () => {
   });
 
   it("tells postfix .var where a declaration before the statement would change evaluation", async () => {
-    const src = "class A {\n  void f() {\n    sink(ready && check().var, check().var);\n  }\n}\n";
-    const v = editor(src, "java", "/p/A.java", { anchor: 0 });
-    tree([
-      ["program", src],
-      ["block", src.slice(src.indexOf("{\n    sink"), src.indexOf("}\n}") + 1)],
-      ["expression_statement", "sink(ready && check().var, check().var);"],
-      ["method_invocation", "sink(ready && check().var, check().var)"],
-      ["argument_list", "(ready && check().var, check().var)", 0, "arguments"],
-      ["binary_expression", "ready && check().var"],
-      ["field_access", "check().var", 0, "right"],
-      ["method_invocation", "check()", 0, "object"],
-      ["field_access", "check().var", 1],
-      ["method_invocation", "check()", 1, "object"],
-    ]);
-    const at = (nth: number): ExpressionAt => ({
-      expression: syn("method_invocation", nth),
-      exact: true,
-      candidates: [],
-      statement: syn("expression_statement"),
-      block: syn("block"),
-      functionBoundary: null,
-      hasError: false,
-    });
-    const first = src.indexOf("check()");
-    const second = src.indexOf("check()", first + 1);
-    expressionAt = () => at(1);
-    expect(await hoistRefusal(v, first, first + 7)).toMatch(/evaluated conditionally/);
-    expressionAt = () => at(2);
-    expect(await hoistRefusal(v, second, second + 7)).toBeNull();
+    // `call` is `sink(<args>)` with `x.var` as its last argument; `right` marks it as the right operand.
+    const refusal = async (args: string, right: boolean) => {
+      const stmt = `sink(${args});`;
+      const src = `class A {\n  void f() {\n    ${stmt}\n  }\n}\n`;
+      const v = editor(src, "java", "/p/A.java", { anchor: 0 });
+      const last = args.slice(args.lastIndexOf(" ") + 1);
+      const name = last.slice(0, -4);
+      const operand = args.includes("&&") ? args.slice(args.lastIndexOf("ready")) : null;
+      tree([
+        ["program", src],
+        ["block", src.slice(src.indexOf("{\n    sink"), src.indexOf("}\n}") + 1)],
+        ["expression_statement", stmt],
+        ["method_invocation", stmt.slice(0, -1)],
+        ["argument_list", `(${args})`, 0, "arguments"],
+        ...(operand ? ([["binary_expression", operand]] as Array<[string, string]>) : []),
+        ["field_access", last, 0, right ? "right" : undefined],
+        ["identifier", name, src.slice(0, src.lastIndexOf(last)).split(name).length - 1, "object"],
+      ]);
+      const expr = syn("identifier");
+      expressionAt = () => ({
+        expression: expr,
+        exact: true,
+        candidates: [],
+        statement: syn("expression_statement"),
+        block: syn("block"),
+        functionBoundary: null,
+        hasError: false,
+      });
+      const from = src.lastIndexOf(last);
+      return hoistRefusal(v, from, from + last.length - 4);
+    };
+    expect(await refusal("other.var", false)).toBeNull();
+    expect(await refusal("ready && check.var", true)).toMatch(/evaluated conditionally/);
+    expect(await refusal("ready && /* why */ check.var", true)).toMatch(/evaluated conditionally/);
+    expect(await refusal("count++, count.var", false)).toMatch(/may run first/);
+    expect(await refusal("next(), item.var", false)).toMatch(/may run first/);
+    expect(await refusal("num = 1, num.var", false)).toMatch(/may run first/);
+    expect(await refusal('"a)b", str.var', false)).toBeNull();
   });
 
   it("refuses selections that are not an expression, lambda bodies and loop conditions", async () => {
