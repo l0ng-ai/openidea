@@ -7,6 +7,7 @@ import { isPluginProjectViewPane, projectViewPanes, useProjectViewPanes } from "
 import {
   VIEW_MODES,
   hasVisibleSelection,
+  modeAvailable,
   previewTabEnabled,
   setPreviewTabEnabled,
   setScopeView,
@@ -23,18 +24,19 @@ export function useProjectTitleMenu(): { label: string; items: MenuItem[]; verba
   const scope = useProjectTree((s) => s.scope);
   const unity = useProjectTree((s) => s.unity);
   const unreal = useProjectTree((s) => s.unreal);
+  const dotnet = useProjectTree((s) => s.dotnet);
   const pluginPanes = useProjectViewPanes((s) => s.panes);
   const pluginPane = isPluginProjectViewPane(mode) ? pluginPanes.get(mode) : undefined;
-  // The engine panes only exist in a project of that engine.
-  const available = (id: string) => (id !== "unity" || Boolean(unity)) && (id !== "unreal" || Boolean(unreal));
   // User scopes (Settings › Scopes) follow the built-in panes, as in IDEA.
   const scopes = userScopes(useProject((s) => (s.settings as { scopes?: unknown } | null)?.scopes));
-  const items: MenuItem[] = VIEW_MODES.filter(([id]) => available(id)).map(([id, label]) => ({
-    id,
-    label,
-    checked: id === mode,
-    run: () => setViewMode(id),
-  }));
+  const items: MenuItem[] = VIEW_MODES.filter(([id]) => modeAvailable({ unity, unreal, dotnet }, id)).map(
+    ([id, label]) => ({
+      id,
+      label,
+      checked: id === mode,
+      run: () => setViewMode(id),
+    }),
+  );
   for (const pane of projectViewPanes(pluginPanes))
     items.push({
       id: pane.id,
@@ -103,15 +105,29 @@ const BEHAVIOR_OPTIONS: Array<[ToggleOption, string]> = [
   ["previewTab", "Enable Preview Tab"],
 ];
 
-export const OPTION_LABELS = [...APPEARANCE_OPTIONS, FOLDERS_FIRST, ...BEHAVIOR_OPTIONS];
+/** The Solution pane's header button (Rider): `bin`, `obj` and the rest its projects leave out. */
+const SHOW_ALL_FILES: [ToggleOption, string] = ["showAllFiles", "Show All Files"];
+
+export const OPTION_LABELS = [...APPEARANCE_OPTIONS, FOLDERS_FIRST, ...BEHAVIOR_OPTIONS, SHOW_ALL_FILES];
 
 /** Header controls of the Project tool window. */
 export function ProjectHeaderActions() {
   // IDEA hides Select Opened File while Always Select Opened File keeps the tree in sync.
   const alwaysSelect = useProjectTree((s) => s.options.autoscrollFromSource);
   const hasSelection = useProjectTree(hasVisibleSelection);
+  const solution = useProjectTree((s) => s.mode === "solution");
+  const showAllFiles = useProjectTree((s) => s.options.showAllFiles);
   return (
     <>
+      {solution && (
+        <IconButton
+          icon="show-all-files"
+          action="project.option.showAllFiles"
+          title="Show All Files"
+          size="small"
+          pressed={showAllFiles}
+        />
+      )}
       {!alwaysSelect && (
         <IconButton
           icon="locate"

@@ -472,7 +472,8 @@ describe("catalogs", () => {
   });
 
   it("keep the placeholders of source-text templates", () => {
-    const names = (m: string) => [...m.matchAll(/\{(\w+)\}/g)].map((x) => x[1]).sort();
+    // `{count}` may become `{count, plural, …}` where the language needs plural forms.
+    const names = (m: string) => [...new Set([...m.matchAll(/\{(\w+)(?:\}|\s*,)/g)].map((x) => x[1]))].sort();
     for (const [locale, catalog] of Object.entries(texts))
       for (const [source, text] of Object.entries(catalog))
         expect(names(text), `${locale}:${source}`).toEqual(names(source));

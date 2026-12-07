@@ -75,6 +75,7 @@ import {
   useProjectViewRoots,
   type ProjectViewLead,
   type ProjectViewRootContribution,
+  type ProjectViewRootEntry,
 } from "@/workbench/contributions";
 import { ancestorsWithin, insideAnyOf, isInside, isSameOrInside, nameOf, type PackageKind } from "./paths";
 
@@ -97,6 +98,8 @@ export interface ViewOptions extends TreeOptions {
   showScratches: boolean;
   /** Rows wider than the pane scroll sideways; off clips long names (VS Code's horizontal scrolling). */
   horizontalScroll: boolean;
+  /** The Solution pane lists what its projects leave out (`bin`, `obj`), as Rider's Show All Files. */
+  showAllFiles: boolean;
 }
 
 export const DEFAULT_VIEW_OPTIONS: ViewOptions = {
@@ -110,6 +113,7 @@ export const DEFAULT_VIEW_OPTIONS: ViewOptions = {
   showFileDetails: false,
   showScratches: true,
   horizontalScroll: true,
+  showAllFiles: false,
 };
 
 function storedOptions(): ViewOptions {
@@ -124,6 +128,7 @@ function storedOptions(): ViewOptions {
 type BuiltinViewMode =
   | "unity"
   | "unreal"
+  | "solution"
   | "project"
   | "projectFiles"
   | "openFiles"
@@ -137,6 +142,7 @@ type CachedDirectoryProjection = DirectoryProjection & { options: ViewOptions };
 export const VIEW_MODES: ReadonlyArray<[BuiltinViewMode, string]> = [
   ["unity", "Unity"],
   ["unreal", "Unreal"],
+  ["solution", "Solution"],
   ["project", "Project"],
   ["projectFiles", "Project Files"],
   ["openFiles", "Open Files"],
@@ -163,6 +169,8 @@ export interface Clipboard {
 interface ProjectTreeState {
   unity: UnityProjectInfo | null;
   unreal: UnrealProjectInfo | null;
+  /** A project root holds a .NET solution or project file (the Solution pane); null until every root was read. */
+  dotnet: boolean | null;
   root: string | null;
   name: string;
   members: readonly string[] | null;
@@ -210,6 +218,7 @@ const OPTIONS_KEY = "openidea.projectTree.options";
 const MODE_KEY = "openidea.projectTree.mode";
 const SCOPE_KEY = "openidea.projectTree.scope";
 const expandedKey = (root: string) => `openidea.projectTree.expanded:${root}`;
+const solutionExpandedKey = (root: string) => `openidea.projectTree.expanded.solution:${root}`;
 const MAX_PERSISTED = 3000;
 
 function readJson<T>(key: string): T | null {
@@ -232,6 +241,7 @@ function writeJson(key: string, value: unknown) {
 export const useProjectTree = create<ProjectTreeState>(() => ({
   unity: null,
   unreal: null,
+  dotnet: null,
   root: null,
   name: "",
   members: null,
@@ -297,6 +307,31 @@ const filesOf = (s: ProjectTreeState) =>
         ? s.scopeFiles
         : null;
 
+/** The Solution pane exists in a .NET project; an engine project's generated solution belongs to its engine pane. */
+export const solutionAvailable = (s: Pick<ProjectTreeState, "dotnet" | "unity" | "unreal">) =>
+  !!s.dotnet && !s.unity && !s.unreal;
+
+/** Whether a pane exists: an engine pane in a project of that engine, Solution in a .NET one, a plugin pane while registered. */
+export function modeAvailable(s: Pick<ProjectTreeState, "dotnet" | "unity" | "unreal">, mode: ViewMode): boolean {
+  if (mode === "unity") return !!s.unity;
+  if (mode === "unreal") return !!s.unreal;
+  if (mode === "solution") return solutionAvailable(s);
+  return !isPluginProjectViewPane(mode) || useProjectViewPanes.getState().panes.has(mode);
+}
+
+/** An entry and its children without the names their folders leave out. */
+const withAllFiles = <T extends ProjectViewRootEntry>(entry: T): T => {
+  const all: T = { ...entry, ...(entry.children && { children: entry.children.map(withAllFiles) }) };
+  delete all.excludeNames;
+  return all;
+};
+
+/** The roots the Solution pane lists: the solutions and standalone projects, `bin` and `obj` too with Show All Files. */
+const solutionRoots = (contributed: readonly ProjectViewRootContribution[], showAll = get().options.showAllFiles) => {
+  const roots = contributed.filter((r) => r.scope === "solution");
+  return showAll ? roots.map(withAllFiles) : roots;
+};
+
 function treeOptions(s: ProjectTreeState): TreeOptions {
   if (s.mode === "unity" && s.unity && s.root) return { ...s.options, compact: false, unityRoot: s.root };
   if (s.mode === "unreal" && s.unreal && s.root) return { ...s.options, compact: false, unrealRoot: s.root };
@@ -353,6 +388,14 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
   let model = EMPTY_MODEL;
   if (s.root) {
     if (s.mode === "projectFiles") model = project();
+    else if (s.mode === "solution")
+      model = withExtraRoots(
+        EMPTY_MODEL,
+        solutionRoots(contributed, s.options.showAllFiles),
+        s.listings,
+        options,
+        placeholder,
+      );
     else if (s.mode === "scratches")
       model = withExtraRoots(
         EMPTY_MODEL,
@@ -532,11 +575,13 @@ export function initProjectTree(
   clearTimeout(persistTimer);
   modeExpanded.clear();
   autoExpanded.clear();
+  solutionRootsPending = false;
   const previous = get();
   const previousMode = previous.mode;
   const engineMode: ViewMode | null = unreal ? "unreal" : unity ? "unity" : null;
+  // "solution" stays while the new roots are read: `dotnet` then keeps it or falls back to "project".
   const mode =
-    engineMode && previousMode === "project"
+    engineMode && (previousMode === "project" || previousMode === "solution")
       ? engineMode
       : !engineMode && (previousMode === "unity" || previousMode === "unreal")
         ? "project"
@@ -552,6 +597,7 @@ export function initProjectTree(
   set({
     unity,
     unreal,
+    dotnet: null,
     mode,
     projectViewProjections: EMPTY_PROJECTIONS,
     root,
@@ -578,6 +624,9 @@ const modeExpanded = new Map<ViewMode, ReadonlySet<string>>();
 /** Folders of a filtered mode already expanded once (collapsing them sticks). */
 const autoExpanded = new Set<string>();
 
+const persistsExpansion = (mode: ViewMode) =>
+  mode === "project" || mode === "unity" || mode === "unreal" || mode === "solution";
+
 /** "Project" restores the persisted expansion; other panes start with their roots open. */
 function initialExpanded(root: string | null, mode: ViewMode, members = get().members): Set<string> {
   if (!root || isFilteredMode(mode)) return new Set();
@@ -591,31 +640,69 @@ function initialExpanded(root: string | null, mode: ViewMode, members = get().me
   // nodes outside it (content roots, contributed roots) stay open.
   // Keys of nodes that no longer exist are inert. Only a first open expands the roots.
   const scope = projectLocation(root) ?? root;
-  const persisted =
-    mode === "project" || mode === "unity" || mode === "unreal"
-      ? (readJson<string[]>(expandedKey(scope)) ?? (scope !== root ? readJson<string[]>(expandedKey(root)) : null))
-      : null;
+  if (mode === "solution") {
+    // Its roots come with the .NET scan: `expandSolutionRoots` opens them on a first open.
+    const persisted = readJson<string[]>(solutionExpandedKey(scope));
+    solutionRootsPending = !persisted;
+    return new Set(persisted ?? []);
+  }
+  const persisted = persistsExpansion(mode)
+    ? (readJson<string[]>(expandedKey(scope)) ?? (scope !== root ? readJson<string[]>(expandedKey(root)) : null))
+    : null;
   if (persisted) return new Set(persisted);
   return new Set(members ?? [root]);
 }
 
 function persistExpanded() {
-  if (get().mode !== "project" && get().mode !== "unity" && get().mode !== "unreal") return;
+  if (!persistsExpansion(get().mode)) return;
   clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
     const { root, expanded, mode } = get();
-    if (root && (mode === "project" || mode === "unity" || mode === "unreal"))
-      writeJson(expandedKey(projectLocation(root) ?? root), [...expanded].slice(0, MAX_PERSISTED));
+    if (!root || !persistsExpansion(mode)) return;
+    const scope = projectLocation(root) ?? root;
+    writeJson(
+      mode === "solution" ? solutionExpandedKey(scope) : expandedKey(scope),
+      [...expanded].slice(0, MAX_PERSISTED),
+    );
   }, 300);
+}
+
+/** The Solution pane's roots still wait to be opened: a first open, before the .NET scan registered them. */
+let solutionRootsPending = false;
+
+/**
+ * Opens the Solution pane's roots once they are registered, on a first open of the pane, as
+ * Rider shows the solution expanded. The scan's placeholder root does not count.
+ */
+export function expandSolutionRoots() {
+  const s = get();
+  if (!solutionRootsPending || s.mode !== "solution") return;
+  const roots = solutionRoots(projectViewRoots(useProjectViewRoots.getState().roots));
+  if (!roots.some((r) => r.children?.length || r.path !== undefined)) return;
+  solutionRootsPending = false;
+  const keys = currentModel().roots.map((n) => n.key);
+  set({ expanded: new Set([...s.expanded, ...keys]) });
+}
+
+const solutionShownKey = (root: string) => `openidea.projectTree.solutionShown:${root}`;
+
+/**
+ * Opens the Solution pane in place of "Project" on the first open of a .NET project, as Rider
+ * shows the solution; once per project (whichever pane it opened in), so a later choice of "Project" stays.
+ */
+export function showSolutionOnFirstOpen() {
+  const s = get();
+  if (!s.root || !solutionAvailable(s)) return;
+  const key = solutionShownKey(projectLocation(s.root) ?? s.root);
+  if (readJson<boolean>(key)) return;
+  writeJson(key, true);
+  if (s.mode === "project") setViewMode("solution");
 }
 
 /** Switches the pane ("Project ▾"), remembered across sessions. */
 export function setViewMode(mode: ViewMode) {
   const s = get();
-  if (mode === "unity" && !s.unity) return;
-  if (mode === "unreal" && !s.unreal) return;
-  if (isPluginProjectViewPane(mode) && !useProjectViewPanes.getState().panes.has(mode)) return;
-  if (s.mode === mode) return;
+  if (!modeAvailable(s, mode) || s.mode === mode) return;
   cancelExpansion();
   if (!isPluginProjectViewPane(s.mode) || useProjectViewPanes.getState().panes.has(s.mode))
     modeExpanded.set(s.mode, s.expanded);
@@ -631,6 +718,7 @@ export function setViewMode(mode: ViewMode) {
     dropTarget: null,
     revealRequest: null,
   });
+  expandSolutionRoots();
 }
 
 /** Providers are queried only for loaded, expanded directories in the active plugin pane. */
@@ -1500,8 +1588,10 @@ function resolveRevealTarget(requested: string, origin?: SourceOrigin): RevealTa
   const project = state.root;
   if (!project) return null;
   const contributed = projectViewRoots(useProjectViewRoots.getState().roots);
-  const folders = extraFolders(contributed);
-  const usesBeforeProject = state.mode === "project" || state.mode === "unity" || state.mode === "unreal";
+  const solution = state.mode === "solution";
+  // The Solution pane shows nothing but its projects: a file outside them has no node there.
+  const folders = extraFolders(solution ? solutionRoots(contributed) : contributed);
+  const usesBeforeProject = state.mode === "project" || state.mode === "unity" || state.mode === "unreal" || solution;
   const beforeFolders = usesBeforeProject ? folders.filter((r) => r.beforeProject && r.path !== undefined) : [];
   // Registered archive roots by their `/`-separated form, which candidate paths use.
   const archiveRoots = new Map(
@@ -1519,6 +1609,7 @@ function resolveRevealTarget(requested: string, origin?: SourceOrigin): RevealTa
       if (isSameOrInside(p, r.path!) && !excludedInFolder(p, r) && (!best || r.path!.length > best.length))
         best = r.path!;
     if (best) return { root: best, beforeProject: true };
+    if (solution) return null;
     const fallback = memberRootOf(p) ?? (isSameOrInside(p, project) ? project : extraRootOf(p));
     return fallback ? { root: fallback } : null;
   };
@@ -1776,6 +1867,13 @@ export function modeShows(path: string, mode = get().mode): boolean {
       return !!state.unreal && unrealPathVisible(path, treeOptions({ ...state, mode })) && !hiddenScratch(path, state);
     case "project":
       return !hiddenScratch(path, state);
+    case "solution":
+      return (
+        solutionAvailable(state) &&
+        extraFolders(solutionRoots(projectViewRoots(useProjectViewRoots.getState().roots))).some(
+          (r) => r.path !== undefined && isSameOrInside(path, r.path) && !excludedInFolder(path, r),
+        )
+      );
     case "projectFiles":
       return memberRootOf(path) !== null || (!state.members && isSameOrInside(path, state.root));
     case "scratches":

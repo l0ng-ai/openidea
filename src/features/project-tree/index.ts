@@ -43,6 +43,7 @@ import { initProjectTypes } from "./projectTypes";
 import {
   applyFsChange,
   dropOutlines,
+  expandSolutionRoots,
   expandedFolderPaths,
   initProjectTree,
   leadSelection,
@@ -54,6 +55,8 @@ import {
   setOpenFiles,
   setScopeFiles,
   setViewMode,
+  showSolutionOnFirstOpen,
+  solutionAvailable,
   startProjectViewPanes,
   useProjectTree,
 } from "./store";
@@ -78,9 +81,9 @@ export function activate(): () => void {
       );
     else if (p) {
       useProjectTree.setState({ name: p.name, unity: p.unity ?? null, unreal: p.unreal ?? null });
-      if (p.unity && !s.unity && s.mode === "project") setViewMode("unity");
+      if (p.unity && !s.unity && (s.mode === "project" || s.mode === "solution")) setViewMode("unity");
       if (!p.unity && s.mode === "unity") setViewMode("project");
-      if (p.unreal && !s.unreal && s.mode === "project") setViewMode("unreal");
+      if (p.unreal && !s.unreal && (s.mode === "project" || s.mode === "solution")) setViewMode("unreal");
       if (!p.unreal && s.mode === "unreal") setViewMode("project");
     }
   };
@@ -205,9 +208,19 @@ export function activate(): () => void {
   });
 
   // Contributed roots (Scratches) are part of the derived model: re-render.
-  const unsubExtraRoots = useProjectViewRoots.subscribe(() =>
-    useProjectTree.setState((s) => ({ listings: new Map(s.listings) })),
-  );
+  const unsubExtraRoots = useProjectViewRoots.subscribe(() => {
+    useProjectTree.setState((s) => ({ listings: new Map(s.listings) }));
+    expandSolutionRoots();
+  });
+
+  // The Solution pane: shown on the first open of a .NET project, left for "Project" when the
+  // project has no solution or project file (any more).
+  const unsubSolution = useProjectTree.subscribe((s, prev) => {
+    if (s.dotnet === prev.dotnet || s.dotnet === null) return;
+    if (solutionAvailable(s)) {
+      if (prev.dotnet === null) showSolutionOnFirstOpen();
+    } else if (s.mode === "solution") setViewMode("project");
+  });
 
   // Open Files / All Changed Files panes: editor tabs and VCS changes, via the editor API and decorations.
   let openTimer: ReturnType<typeof setTimeout> | undefined;
@@ -310,6 +323,7 @@ export function activate(): () => void {
     },
     unsubProject,
     unsubExtraRoots,
+    unsubSolution,
     unsubExcludes,
     unsubContentRoots,
     unsubGradleRoots,

@@ -1,18 +1,17 @@
 /** Bounded, read-only detection for project roots, including collapsed workspace members. */
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
-import { detectProjectType, isProjectMarker } from "@/ui/projectType";
+import { detectProjectType, hasDotnetMarker, isProjectMarker } from "@/ui/projectType";
 import { useProjectTree } from "./store";
 
 async function detect(root: string) {
   const entries = await call(commands.fsReadDir(root));
-  return detectProjectType(
-    new Set(
-      entries.flatMap((e) => {
-        const kind = e.kind === "symlink" ? e.targetKind : e.kind;
-        return kind === "file" ? [e.name] : kind === "dir" ? [`${e.name}/`] : [];
-      }),
-    ),
+  const files = new Set(
+    entries.flatMap((e) => {
+      const kind = e.kind === "symlink" ? e.targetKind : e.kind;
+      return kind === "file" ? [e.name] : kind === "dir" ? [`${e.name}/`] : [];
+    }),
   );
+  return { type: detectProjectType(files), dotnet: hasDotnetMarker(files) };
 }
 
 export function initProjectTypes(): () => void {
@@ -24,6 +23,8 @@ export function initProjectTypes(): () => void {
     const roots = members ?? [root];
     const pending = new Set(roots);
     const versions = new Map<string, number>();
+    /** Per root: holds a .NET solution or project. Known for every root once each was read. */
+    const dotnetRoots = new Map<string, boolean>();
     let active = 0;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -34,15 +35,21 @@ export function initProjectTypes(): () => void {
         const version = versions.get(path) ?? 0;
         active++;
         void detect(path)
-          .catch(() => null)
-          .then((type) => {
+          .catch(() => ({ type: null, dotnet: false }))
+          .then(({ type, dotnet }) => {
             if (disposed || (versions.get(path) ?? 0) !== version) return;
+            dotnetRoots.set(path, dotnet);
+            const anyDotnet = dotnetRoots.size === roots.length ? [...dotnetRoots.values()].some(Boolean) : null;
             useProjectTree.setState((s) => {
-              if (s.projectTypes.get(path) === (type ?? undefined)) return s;
-              const projectTypes = new Map(s.projectTypes);
-              if (type) projectTypes.set(path, type);
-              else projectTypes.delete(path);
-              return { projectTypes };
+              const patch: Partial<typeof s> = {};
+              if (s.projectTypes.get(path) !== (type ?? undefined)) {
+                const projectTypes = new Map(s.projectTypes);
+                if (type) projectTypes.set(path, type);
+                else projectTypes.delete(path);
+                patch.projectTypes = projectTypes;
+              }
+              if (anyDotnet !== null && anyDotnet !== s.dotnet) patch.dotnet = anyDotnet;
+              return Object.keys(patch).length ? patch : s;
             });
           })
           .finally(() => {

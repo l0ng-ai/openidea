@@ -1,6 +1,6 @@
 /**
  * Discovered .NET solutions and projects (#5635) as Project view nodes: one
- * `Solution '<name>'` group per solution with a leaf per project, standalone
+ * group per solution, named as the solution, with a leaf per project, standalone
  * projects as roots of their own — above the project folder, like the module
  * groups of a build — for solution and project files directly in a content root
  * only: a repository holding .NET code in subfolders keeps it in its folders. The model comes from the one shared workspace scan
@@ -25,6 +25,17 @@ import { ensureDotnetModel, useDotnet } from "./store";
 import { isDotnetProjectPath, isDotnetSolutionPath } from "./target";
 
 const ICON = "project-dotnet";
+const SOLUTION_ICON = "project-solution";
+const SOLUTION_FOLDER_ICON = "project-solution-folder";
+
+const PROJECT_ICONS: Record<string, string> = {
+  csproj: "project-csharp",
+  fsproj: "project-fsharp",
+  vbproj: "project-vb",
+};
+
+/** A project's icon, as in Rider: the language of its project file. */
+const projectIcon = (path: string) => PROJECT_ICONS[path.slice(path.lastIndexOf(".") + 1).toLowerCase()] ?? ICON;
 const PROJECT_EXCLUDED_DIRS = ["bin", "obj"];
 
 const solutionId = (path: string) => `dotnetSolution:${path}`;
@@ -62,11 +73,15 @@ async function dotnetCandidates(): Promise<string[]> {
 const stateRoot = (detail: string): ProjectViewRootContribution => ({
   id: "dotnetDiscovery",
   label: ".NET",
-  icon: ICON,
+  icon: SOLUTION_ICON,
   beforeProject: true,
+  scope: "solution",
   order: -200,
   detail,
 });
+
+/** Rider's count after a solution's or solution folder's name. */
+const projectCount = (count: number) => (count === 1 ? tx`1 project` : tx`${count} projects`);
 
 /**
  * The Dependencies node of a project (#7429): its direct packages, project references and framework
@@ -97,10 +112,12 @@ export function dependencies(
       id: "projects",
       label: tx`Projects`,
       icon: ICON,
-      children: rows(
-        project.references.map((reference) => ({ id: encodeURIComponent(reference), label: nameOf(reference) })),
-        ICON,
-      ),
+      children: project.references.map((reference) => ({
+        id: encodeURIComponent(reference),
+        label: nameOf(reference),
+        icon: projectIcon(reference),
+        leaf: true,
+      })),
     },
     {
       id: "frameworks",
@@ -153,6 +170,8 @@ export function solutionChildren(
   });
   const roots: ProjectViewRootEntry[] = [];
   const foldersByPath = new Map<string, ProjectViewRootEntry[]>();
+  /** Per folder: its node and the projects in it and its subfolders, counted after its name as in Rider. */
+  const counted = new Map<string, { node: ProjectViewRootEntry; projects: Set<string> }>();
   const pathId = (path: string[]) => path.map(encodeURIComponent).join("/");
   // SLNX can declare "/src/libs/" without a separate element for "/src/".
   for (const folder of folders) {
@@ -163,14 +182,19 @@ export function solutionChildren(
       if (!children) {
         children = [];
         foldersByPath.set(id, children);
-        siblings.push({ id: `folder:${id}`, label: name, icon: "folder", children });
+        const node: ProjectViewRootEntry = { id: `folder:${id}`, label: name, icon: SOLUTION_FOLDER_ICON, children };
+        siblings.push(node);
+        counted.set(id, { node, projects: new Set() });
       }
+      const { projects } = counted.get(id)!;
+      folder.projects.forEach((p) => projects.add(p));
       siblings = children;
     }
   }
   for (const folder of folders) {
     foldersByPath.get(pathId(folder.path))?.push(...folder.projects.map(leaf), ...folder.files.map(file));
   }
+  for (const { node, projects } of counted.values()) if (projects.size) node.detail = projectCount(projects.size);
   return [...roots, ...solution.projects.filter((project) => !inFolders.has(project)).map(leaf)];
 }
 
@@ -187,21 +211,26 @@ export function solutionChildren(
  */
 export function treeRoots(
   {
-    model,
+    model: scanned,
+    discovered,
     busy,
     error,
   }: {
     model: DotnetWorkspace;
+    /** The solutions of a scan still evaluating projects: shown without names from MSBuild or Dependencies. */
+    discovered: readonly DotnetSolution[];
     busy: boolean;
     error: string;
   },
   contentRoots: readonly string[],
 ): ProjectViewRootContribution[] {
-  if (!model.projects.length && !model.solutions.length) {
+  const loading = !scanned.projects.length && !scanned.solutions.length;
+  if (loading && !(busy && discovered.length)) {
     if (busy) return [stateRoot(tx`Scanning…`)];
     if (error) return [stateRoot(tx`Scan failed`)];
     return [];
   }
+  const model: DotnetWorkspace = loading ? { projects: [], solutions: [...discovered] } : scanned;
   // Only a solution or project file directly in a content root is the project itself and earns a
   // node above the folder. Nested ones (a .NET part of a larger repository) stay in their folders.
   const topLevel = (path: string) => contentRoots.includes(dirname(path));
@@ -214,7 +243,7 @@ export function treeRoots(
     return {
       id: projectId(path),
       label: projectName(path),
-      icon: ICON,
+      icon: projectIcon(path),
       path: dirname(path),
       menuPath: path,
       excludeNames: PROJECT_EXCLUDED_DIRS,
@@ -227,10 +256,15 @@ export function treeRoots(
     if (!(solution.projects.length || solution.folders?.length) || !topLevel(solution.path)) continue;
     roots.push({
       id: solutionId(solution.path),
-      label: tx`Solution '${solutionName(solution.path)}'`,
-      icon: ICON,
+      // Rider shows the solution by its name, the project count after it.
+      label: solutionName(solution.path),
+      detail: projectCount(
+        new Set([...solution.projects, ...(solution.folders ?? []).flatMap((f) => f.projects)]).size,
+      ),
+      icon: SOLUTION_ICON,
       menuPath: solution.path,
       beforeProject: true,
+      scope: "solution",
       children: solutionChildren(solution, projectEntry),
     });
   }
@@ -239,8 +273,11 @@ export function treeRoots(
       roots.push({
         id: projectId(project.path),
         beforeProject: true,
+        scope: "solution",
         ...projectEntry(project.path),
       });
+  // Discovered solutions nested deeper than a content root have no node: the scan state stays.
+  if (loading && !roots.length) return [stateRoot(tx`Scanning…`)];
   return roots.map((root, i) => ({ ...root, order: -200 + i }));
 }
 

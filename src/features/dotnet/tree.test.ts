@@ -4,7 +4,7 @@ import { setLocale } from "@/platform/i18n";
 import type { FileMatch } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useProjectViewRoots } from "@/workbench/contributions";
-import { reloadDotnet, resetDotnet, useDotnet } from "./store";
+import { cancelDotnet, reloadDotnet, resetDotnet, useDotnet } from "./store";
 import { activateTree } from "./tree";
 
 const mocks = vi.hoisted(() => ({
@@ -75,6 +75,73 @@ describe("the .NET solution tree", () => {
   const dotnetRoots = () =>
     rootIds().filter((id) => id.startsWith("dotnetSolution:") || id.startsWith("dotnetProject:"));
 
+  it("shows the solution as read from its file while MSBuild evaluates the projects", async () => {
+    indexed(["/repo/App.sln"]);
+    let finish!: (model: platform.DotnetWorkspace) => void;
+    const solution = { path: "/repo/App.sln", projects: ["/repo/App/App.csproj"] };
+    vi.spyOn(platform, "dotnetWorkspace").mockImplementation(
+      (_root, _signal, onSolutions) =>
+        new Promise((resolve) => {
+          onSolutions?.([solution]);
+          finish = resolve;
+        }),
+    );
+    dispose = activateTree();
+    await vi.waitFor(() => expect(dotnetRoots()).toEqual(["dotnetSolution:/repo/App.sln"]));
+    const early = useProjectViewRoots.getState().roots.get("dotnetSolution:/repo/App.sln")!;
+    expect(early.children!.map((p) => [p.label, p.path, p.children])).toEqual([["App", "/repo/App", undefined]]);
+    finish({
+      projects: [{ ...project("/repo/App/App.csproj", "App"), packages: [{ id: "Serilog", version: "4.0.0" }] }],
+      solutions: [solution],
+    });
+    await vi.waitFor(() =>
+      expect(
+        useProjectViewRoots.getState().roots.get("dotnetSolution:/repo/App.sln")!.children![0]!.children?.[0]?.label,
+      ).toBe("Dependencies"),
+    );
+  });
+
+  it("drops the solutions of a scan that failed or was cancelled", async () => {
+    const solution = { path: "/repo/App.sln", projects: ["/repo/App/App.csproj"] };
+    const scan = vi.spyOn(platform, "dotnetWorkspace").mockImplementation(async (_root, _signal, onSolutions) => {
+      onSolutions?.([solution]);
+      throw new Error("MSBuild failed");
+    });
+    await reloadDotnet();
+    expect(useDotnet.getState()).toMatchObject({ discovered: [], error: "Error: MSBuild failed" });
+    scan.mockImplementation(
+      (_root, signal, onSolutions) =>
+        new Promise((_resolve, reject) => {
+          onSolutions?.([solution]);
+          signal?.addEventListener("abort", () => reject(signal.reason));
+        }),
+    );
+    const cancelled = reloadDotnet();
+    expect(useDotnet.getState().discovered).toEqual([solution]);
+    cancelDotnet();
+    await cancelled;
+    expect(useDotnet.getState().discovered).toEqual([]);
+  });
+
+  it("keeps a loaded model's solutions out of `discovered` while it is scanned again", async () => {
+    const solution = { path: "/repo/App.sln", projects: ["/repo/App/App.csproj"] };
+    const loaded = { projects: [project("/repo/App/App.csproj", "App")], solutions: [solution] };
+    const scan = vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue(loaded);
+    await reloadDotnet();
+    let finish!: (model: platform.DotnetWorkspace) => void;
+    scan.mockImplementation(
+      (_root, _signal, onSolutions) =>
+        new Promise((resolve) => {
+          onSolutions?.([solution]);
+          finish = resolve;
+        }),
+    );
+    const again = reloadDotnet();
+    expect(useDotnet.getState().discovered).toEqual([]);
+    finish(loaded);
+    await again;
+  });
+
   it("registers one solution group per solution with a project folder node per project", async () => {
     indexed(["/repo/App.sln"]);
     const scan = vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
@@ -94,7 +161,7 @@ describe("the .NET solution tree", () => {
     // The gate starts the one shared scan once, not per root or per subscription.
     expect(scan).toHaveBeenCalledTimes(1);
     const solution = useProjectViewRoots.getState().roots.get("dotnetSolution:/repo/App.sln")!;
-    expect([solution.label, solution.icon, solution.beforeProject]).toEqual(["Solution 'App'", "project-dotnet", true]);
+    expect([solution.label, solution.icon, solution.beforeProject]).toEqual(["App", "project-solution", true]);
     expect(solution.children?.map((c) => [c.label, c.path, c.menuPath, c.file, c.excludeNames])).toEqual([
       ["App", "/repo/src/App", "/repo/src/App/App.csproj", undefined, ["bin", "obj"]],
       ["App.Tests", "/repo/tests/App.Tests", "/repo/tests/App.Tests/App.Tests.csproj", undefined, ["bin", "obj"]],
@@ -120,7 +187,12 @@ describe("the .NET solution tree", () => {
     });
     dispose = activateTree();
     await vi.waitFor(() => expect(dotnetRoots()).toHaveLength(1));
-    const [app, lib] = useProjectViewRoots.getState().roots.get("dotnetSolution:/repo/App.sln")!.children!;
+    const solution = useProjectViewRoots.getState().roots.get("dotnetSolution:/repo/App.sln")!;
+    // Rider's header, and the root the Solution pane lists.
+    expect([solution.detail, solution.scope]).toEqual(["2 projects", "solution"]);
+    const [app, lib] = solution.children!;
+    // Rider's project icon: the language of the project file.
+    expect([solution.icon, app!.icon]).toEqual(["project-solution", "project-csharp"]);
     expect(lib!.children).toBeUndefined();
     const deps = app!.children!;
     expect(deps.map((d) => d.label)).toEqual(["Dependencies"]);
@@ -165,6 +237,15 @@ describe("the .NET solution tree", () => {
       ["empty", []],
       ["App", "dir"],
     ]);
+    // As Rider: a badged folder icon, and the projects of the folder and its subfolders after its name.
+    const [src, empty] = solution.children!;
+    expect([src!.icon, src!.detail, src!.children![0]!.detail, empty!.detail]).toEqual([
+      "project-solution-folder",
+      "1 project",
+      "1 project",
+      undefined,
+    ]);
+    expect(solution.detail).toBe("2 projects");
   });
 
   it("lists a solution that only has folders", async () => {
@@ -179,7 +260,7 @@ describe("the .NET solution tree", () => {
     await vi.waitFor(() => expect(dotnetRoots()).toHaveLength(1));
   });
 
-  it("shows the solution label through the tx template", async () => {
+  it("names the solution as Rider does, its project count translated", async () => {
     indexed(["/repo/App.sln"]);
     vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
       projects: [project("/repo/src/App/App.csproj", "App")],
@@ -188,7 +269,23 @@ describe("the .NET solution tree", () => {
     await setLocale("zh");
     dispose = activateTree();
     await vi.waitFor(() => expect(rootIds()).toContain("dotnetSolution:/repo/App.sln"));
-    expect(useProjectViewRoots.getState().roots.get("dotnetSolution:/repo/App.sln")!.label).toBe("解决方案 'App'");
+    const solution = useProjectViewRoots.getState().roots.get("dotnetSolution:/repo/App.sln")!;
+    expect([solution.label, solution.detail]).toEqual(["App", "1 个项目"]);
+  });
+
+  it("counts the projects in Russian with its plural forms", async () => {
+    const counts = [1, 2, 5, 21];
+    const paths = (n: number) => Array.from({ length: n }, (_, i) => `/repo/s${n}/P${i}/P${i}.csproj`);
+    indexed(counts.map((n) => `/repo/S${n}.sln`));
+    vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
+      projects: counts.flatMap((n) => paths(n).map((path, i) => project(path, `P${i}`))),
+      solutions: counts.map((n) => ({ path: `/repo/S${n}.sln`, projects: paths(n) })),
+    });
+    await setLocale("ru");
+    dispose = activateTree();
+    await vi.waitFor(() => expect(rootIds()).toContain("dotnetSolution:/repo/S21.sln"));
+    const detail = (n: number) => useProjectViewRoots.getState().roots.get(`dotnetSolution:/repo/S${n}.sln`)!.detail;
+    expect(counts.map(detail)).toEqual(["1 проект", "2 проекта", "5 проектов", "21 проект"]);
   });
 
   it("registers standalone projects as project folder roots of their own", async () => {
