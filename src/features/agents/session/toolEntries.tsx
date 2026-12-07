@@ -131,8 +131,8 @@ function InlineDiffOutput({ text }: { text: string }) {
     );
   }
   return (
-    <div className={styles.inlineDiff} role="region">
-      {lines.slice(0, 120).map((line, i) => {
+    <div className={styles.inlineDiff}>
+      {lines.map((line, i) => {
         const isAdd = line.startsWith("+") && !line.startsWith("+++");
         const isDel = line.startsWith("-") && !line.startsWith("---");
         const isHunk = line.startsWith("@@ ");
@@ -159,11 +159,13 @@ function InlineDiffOutput({ text }: { text: string }) {
 function SearchOutput({ text, cwd }: { text: string; cwd: string }) {
   const rawLines = text.split("\n").filter((l) => l.trim().length > 0);
   const parsed: Array<{ path: string; line: number; snippet: string }> = [];
-  for (const raw of rawLines.slice(0, 40)) {
+  for (const raw of rawLines.slice(0, 200)) {
     const m = /^([^\s:][^:\n]*):(\d+):(.*)$/.exec(raw);
     if (!m) break;
     parsed.push({ path: m[1]!, line: Number(m[2]), snippet: m[3]!.trim() });
   }
+  // Lines past the parsed matches (a summary, a cap, an unparsable tail) stay as plain output.
+  const rest = rawLines.slice(parsed.length).join("\n");
   if (parsed.length === 0 || parsed.length < Math.min(rawLines.length, 3)) {
     return (
       <pre className={styles.output}>
@@ -191,6 +193,11 @@ function SearchOutput({ text, cwd }: { text: string; cwd: string }) {
           </button>
         );
       })}
+      {rest && (
+        <pre className={styles.searchMatchRest}>
+          <ToolOutput text={rest} />
+        </pre>
+      )}
     </div>
   );
 }

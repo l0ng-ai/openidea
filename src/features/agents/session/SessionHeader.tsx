@@ -63,6 +63,7 @@ export function SessionHeader({
       .catch(() => undefined);
   }, [currentRepo]);
 
+  const pickedModel = task.status !== "archived" && task.config.some((o) => o.category === "model");
   return (
     <div
       className={styles.sessionHeader}
@@ -117,6 +118,7 @@ export function SessionHeader({
             <T>Worktree</T>
           </button>
         )}
+        {task.model && !pickedModel && <span className={styles.fact}>{task.model}</span>}
         {!!task.stats?.compressions && (
           <span className={styles.fact} title={tx("The agent compressed the conversation to fit its context")}>
             {tx("compressed ×{count}").replace("{count}", String(task.stats.compressions))}
