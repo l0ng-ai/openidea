@@ -26,6 +26,7 @@ import { useDocMeta } from "@/editor/core/model/document";
 import { closeFilePreview, openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { formatDateTime } from "@/platform/dateFormat";
+import { CachedStatus } from "./CachedTreePreview";
 import { tx, useTxTemplate } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { canDragOut, canDragOutRemote, dragOut, dragOutRemote, isDraggingOut } from "@/platform/dragOut";
@@ -905,6 +906,7 @@ export function ProjectView() {
   const dropTarget = useProjectTree((s) => s.dropTarget);
   const revealRequest = useProjectTree((s) => s.revealRequest);
   const options = useProjectTree((s) => s.options);
+  const cached = useProjectTree((s) => s.cached);
   const home = useHomeDir((s) => s.home);
   const handle = useRef<TreeHandle | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -1635,6 +1637,7 @@ export function ProjectView() {
       onCut={(e) => onClipboard(e, "project.cut")}
       onPaste={(e) => onClipboard(e, "project.paste")}
     >
+      {cached && <CachedStatus savedAtMs={cached.savedAtMs} connected />}
       {mode === "unity" && unity && unityLocation && (
         <UnityNotice key={unityLocation} location={unityLocation} unity={unity} onDone={focusTree} />
       )}
