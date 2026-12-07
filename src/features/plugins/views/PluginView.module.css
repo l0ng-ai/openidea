@@ -175,8 +175,9 @@
   position: relative;
 }
 
-/* Draggable column divider on the right edge of a header cell. Sits inside the
-   cell (which clips overflow), so the 8px hit strip is fully inside the edge. */
+/* Invisible hit strip on the right edge of a header cell: dragging changes the
+   cursor, but we draw no grip or divider line — the cell's own border already
+   marks the boundary. Kept focusable for keyboard resizing. */
 .columnDivider {
   position: absolute;
   inset-block: 0;
@@ -187,23 +188,8 @@
   z-index: 2;
 }
 
-.columnDivider::before {
-  content: "";
-  position: absolute;
-  inset-block: 0;
-  inset-inline-start: 3px;
-  width: 1px;
-  background: transparent;
-}
-
-.columnDivider:hover::before,
-.columnDivider:focus-visible::before {
-  background: var(--accent, var(--border-strong, var(--fg-muted)));
-}
-
 .columnDivider:focus-visible {
-  outline: 1px solid var(--accent, var(--fg-muted));
-  outline-offset: -1px;
+  outline: none;
 }
 
 /* A sortable table's header: clickable, the sorted one marked by an arrow. */
