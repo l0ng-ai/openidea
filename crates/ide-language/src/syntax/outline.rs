@@ -449,8 +449,13 @@ fn explicit_visibility(node: &Node, text: &str) -> Option<Visibility> {
             continue;
         }
         let t = node_text(&child, text);
-        if child.kind() == "visibility_modifier" && t.starts_with("pub") {
-            // Rust: `pub` / `pub(crate)` / `pub(super)` / `pub(in path)`.
+        // Rust `pub` / `pub(crate)` / `pub(super)` / `pub(in path)` — not PHP/Java
+        // `public`, which also starts with "pub" and would otherwise be Package.
+        let rust_pub = {
+            let t = t.trim();
+            t == "pub" || t.starts_with("pub(") || t.starts_with("pub ")
+        };
+        if child.kind() == "visibility_modifier" && rust_pub {
             let v = if t.trim() == "pub" { Visibility::Public } else { Visibility::Package };
             found = Some(found.map_or(v, |f| narrower(f, v)));
             continue;

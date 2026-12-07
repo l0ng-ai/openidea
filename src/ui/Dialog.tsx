@@ -7,7 +7,7 @@ import { FOCUSABLE, dismissPopups, onWindowDeactivate, openLayer, trapTab, type 
 import { PopupAncestry } from "./Popup";
 import { tx, useGivenTx } from "@/platform/i18n";
 import { selectableText } from "./selectableText";
-import logo from "@/assets/openidea-logo.png";
+import logo from "@/assets/openidea-logo.svg";
 import styles from "./Dialog.module.css";
 import { isImeKey } from "@/platform/ime";
 import { lockDragCursor, type DragCursor } from "./dragCursor";

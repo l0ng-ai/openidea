@@ -327,7 +327,6 @@ describe("inline Interrupted banner, Waiting for network banner, and RecoveryTur
         focusRequest={0}
         focusRoot={focusRoot}
         entries={[]}
-        head={null}
         changes={null}
         commits={[]}
         onOpenChanges={() => {}}
@@ -367,7 +366,6 @@ describe("inline Interrupted banner, Waiting for network banner, and RecoveryTur
           focusRequest={0}
           focusRoot={focusRoot}
           entries={[]}
-          head={null}
           changes={null}
           commits={[]}
           onOpenChanges={() => {}}
@@ -407,7 +405,6 @@ describe("inline Interrupted banner, Waiting for network banner, and RecoveryTur
         focusRequest={0}
         focusRoot={{ current: null }}
         entries={[]}
-        head={null}
         changes={null}
         commits={[]}
         onOpenChanges={() => {}}

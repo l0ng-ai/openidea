@@ -12,8 +12,17 @@ import { tx } from "@/platform/i18n";
 import { bindingsFor, normalizeBinding, registerKeyClaim } from "@/platform/keymap";
 import { Checkbox, Tabs, T } from "@/ui";
 import { csvCellAt, type CsvTable } from "./csv";
-import { initialCsvMode, selectCsvMode, useCsvModes, useCsvReveals, useCsvVersions, type CsvMode } from "./csvModes";
-import { DataView, type DataPanel, type DataViewProps } from "./DataView";
+import {
+  initialCsvMode,
+  selectCsvMode,
+  useCsvLastSearch,
+  useCsvModes,
+  useCsvReveals,
+  useCsvSearches,
+  useCsvVersions,
+  type CsvMode,
+} from "./csvModes";
+import { DataView, EMPTY_SEARCH, type DataPanel, type DataSearch, type DataViewProps } from "./DataView";
 import styles from "./Database.module.css";
 
 const DELIMITER_NAMES: Record<string, string> = { ",": "Comma", ";": "Semicolon", "\t": "Tab", "|": "Pipe" };
@@ -24,7 +33,17 @@ function CsvData({ path }: { path: string }) {
   const [table, setTable] = useState<CsvTable | null>(null);
   const [failed, setFailed] = useState(false);
   const [panel, setPanel] = useState<DataPanel | null>(null);
-  const [searchOpen, setSearchOpen] = useState(false);
+  const saved = useCsvSearches((s) => s[path]);
+  const searchOpen = saved?.open ?? false;
+  const keepSearch = (next: { open: boolean; search: DataSearch }) => {
+    useCsvSearches.setState({ [path]: next });
+    if (next.search.query) useCsvLastSearch.setState({ search: { ...next.search, current: 0 } });
+  };
+  const setSearchOpen = (open: boolean) => {
+    const current = useCsvSearches.getState()[path]?.search;
+    keepSearch({ open, search: current ?? useCsvLastSearch.getState().search ?? EMPTY_SEARCH });
+  };
+  const onSearchChange = (search: DataSearch) => keepSearch({ open: searchOpen, search });
   const [findRequest, setFindRequest] = useState<DataViewProps["findRequest"]>(null);
   const root = useRef<HTMLDivElement>(null);
   // Find searches the table, as in IDEA's CSV table editor, instead of the hidden text's Find bar.
@@ -114,6 +133,8 @@ function CsvData({ path }: { path: string }) {
           onPanelChange={setPanel}
           searchOpen={searchOpen}
           onSearchOpenChange={setSearchOpen}
+          search={saved?.search ?? EMPTY_SEARCH}
+          onSearchChange={onSearchChange}
           findRequest={findRequest}
           revealCell={revealCell}
           aria-label={tx("Table view of the file")}

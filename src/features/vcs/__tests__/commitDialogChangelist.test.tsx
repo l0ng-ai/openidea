@@ -15,7 +15,8 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 vi.mock("../DiffEditor", () => ({ DiffEditor: () => <div /> }));
 
 import type { ChangelistState, FileStatus } from "@/bindings";
-import { commitLegend, showCommitDialog } from "../CommitDialog";
+import { showCommitDialog } from "../CommitDialog";
+import { commitLegend } from "../commitLegend";
 import { initialChangelists, useChangelists } from "../changelists";
 import { currentPlan } from "../commitSelection";
 import { useCommit } from "../commitStore";
@@ -108,6 +109,14 @@ describe.each(["git", "subversion"] as const)("the Commit Changes dialog in a %s
     expect(within(dialog()).queryByRole("status", { name: "Included changes" })).toBeNull();
   });
 
+  it("lays the options out beside both the changes and the message, as IDEA's dialog (#7433)", () => {
+    open(twoLists, kind);
+    const options = within(dialog()).getByRole("group", { name: "Commit Options" });
+    const row = options.parentElement!;
+    expect(row.contains(within(dialog()).getByRole("textbox", { name: "Commit message" }))).toBe(true);
+    expect(row.contains(within(dialog()).getByRole("tree", { name: "Changes" }))).toBe(true);
+  });
+
   it("works with a single list", () => {
     open(initialChangelists(), kind);
     expect(within(dialog()).getByRole("button", { name: "Changelist" }).textContent).toContain("Changes");
@@ -128,6 +137,7 @@ describe("the included-changes legend", () => {
     ];
     expect(commitLegend(files).map((c) => c.text)).toEqual(["1+2 added", "1 modified", "1 deleted"]);
     expect(commitLegend(files.slice(1, 3)).map((c) => c.text)).toEqual(["2 added"]);
+    expect(commitLegend(files).map((c) => c.compact)).toEqual(["+1+2", "*1", "-1"]);
     expect(commitLegend([])).toEqual([]);
   });
 });

@@ -31,6 +31,7 @@ vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }),
 }));
 
+import { setLocale } from "@/platform/i18n";
 import { registerActions } from "@/platform/actions";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { usePlatform } from "@/platform/platformInfo";
@@ -390,6 +391,25 @@ describe("Welcome › navigation", () => {
     expect(screen.getByText("plugin page")).toBeTruthy();
     act(() => dispose());
     expect(screen.getByRole("button", { name: "Projects" }).getAttribute("aria-current")).toBe("page");
+  });
+
+  it("updates the navigation and selected page name when the language changes", async () => {
+    const dispose = registerSettingsPage({ id: "plugins", title: "Plugins", component: () => null });
+    try {
+      await renderWelcome();
+      const nav = screen.getByRole("navigation", { name: "Welcome" });
+      expect(within(nav).getByRole("button", { name: "Projects" })).toBeVisible();
+      await act(() => setLocale("zh"));
+      for (const name of ["项目", "自定义", "插件"]) {
+        const button = within(nav).getByRole("button", { name });
+        fireEvent.click(button);
+        expect(button).toHaveAttribute("aria-current", "page");
+        expect(screen.getByRole("region", { name })).toBeVisible();
+      }
+    } finally {
+      act(() => dispose());
+      await act(() => setLocale("en"));
+    }
   });
 
   it("Customize writes the global settings keys", async () => {
