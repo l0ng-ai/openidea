@@ -144,6 +144,7 @@ const CASES: Record<string, Case> = {
   java: {
     fixture: "java-app",
     tools: ["java-debug"],
+    settings: { "languageServers.java-analyzer.enabled": false },
     adapter: "java-debug",
     file: "src/main/java/com/example/orders/App.java",
     variable: "book",

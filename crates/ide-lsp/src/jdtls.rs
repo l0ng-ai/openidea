@@ -267,7 +267,7 @@ fn cache_owned_maven_settings(root: &Path) -> bool {
     root.join("pom.xml").is_file() && matches!(root.join(".settings").try_exists(), Ok(false))
 }
 
-fn project_path(uri: &str) -> Option<PathBuf> {
+pub(crate) fn project_path(uri: &str) -> Option<PathBuf> {
     // jdtls commands use Java's `file:/p` as well as LSP's `file:///p`.
     let normalized = match uri.strip_prefix("file:") {
         Some(rest) if !rest.starts_with("//") => format!("file://{rest}"),
@@ -350,6 +350,7 @@ pub struct JavaExternalBuild {
     server: Arc<Server>,
     run: Running,
     _lock: tokio::sync::OwnedMutexGuard<()>,
+    _permit: crate::java_build_coordinator::BuildPermit,
 }
 
 impl Drop for JavaExternalBuild {
@@ -697,6 +698,9 @@ impl LspManager {
     }
 
     pub(crate) fn java_import_ready(self: &Arc<Self>, server: Arc<Server>, generation: u64) {
+        // Files opened before this import never rebind to the imported project on the
+        // server side; reopen them so their changes and diagnostics flow again.
+        self.rebind_java_documents(&server, generation);
         let mgr = self.clone();
         self.runtime.spawn(async move {
             let Some(run) = server.running_gen(generation) else { return };
@@ -939,6 +943,19 @@ impl LspManager {
         let started = Instant::now();
         let (server, run) = self.jdtls(path, cancel).await?;
         let ready_ms = started.elapsed().as_millis();
+        Self::jdtls_instance_request(&server, &run, method, params, timeout, cancel, ready_ms).await
+    }
+
+    async fn jdtls_instance_request(
+        server: &Server,
+        run: &Running,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        cancel: &CancellationToken,
+        ready_ms: u128,
+    ) -> IdeResult<Value> {
+        let started = Instant::now();
         let phase = params.get("command").and_then(Value::as_str).unwrap_or(method).to_owned();
         let fut = run.peer.request::<Value, Value>(method, params, Some(cancel.clone()));
         let result = match tokio::time::timeout(timeout, fut).await {
@@ -954,7 +971,7 @@ impl LspManager {
         tracing::info!(
             phase,
             ready_ms,
-            request_ms = started.elapsed().as_millis() - ready_ms,
+            request_ms = started.elapsed().as_millis(),
             success = result.is_ok(),
             "Java launch request"
         );
@@ -1131,9 +1148,14 @@ impl LspManager {
     /// Keep this guard until Maven outputs have been copied out of JDT's reach.
     pub async fn java_external_build(&self, path: &Path, cancel: &CancellationToken) -> IdeResult<JavaExternalBuild> {
         let (server, run) = self.jdtls(path, cancel).await?;
+        let coordinator = self.java_build_coordinator.read().clone();
+        let permit = coordinator.acquire(&server, run.generation, cancel).await?;
         let lock = cancellable_wait(cancel, server.java_build_lock.clone().lock_owned()).await?;
+        if !server.is_live(run.generation) {
+            return Err(IdeError::unavailable("Java workspace stopped before building"));
+        }
         server.java_autobuild_suspended.store(true, std::sync::atomic::Ordering::SeqCst);
-        let guard = JavaExternalBuild { server, run, _lock: lock };
+        let guard = JavaExternalBuild { server, run, _lock: lock, _permit: permit };
         let settings = crate::handler::all_settings(&guard.server.effective_config());
         guard
             .run
@@ -1147,19 +1169,28 @@ impl LspManager {
     /// class files are up to date before a launch.
     /// `full` asks jdtls for a clean build (`java/buildWorkspace(true)`, IDEA's Rebuild).
     pub async fn java_build(&self, path: &Path, full: bool, cancel: &CancellationToken) -> IdeResult<JavaBuildStatus> {
-        let (server, _) = self.jdtls(path, cancel).await?;
-        let _lock = cancellable_wait(cancel, server.java_build_lock.lock()).await?;
-        let mut v = self.jdtls_request(path, "java/buildWorkspace", json!(full), BUILD_TIMEOUT, cancel).await?;
-        // The first build can finish the Maven import before ServiceReady is handled.
         let (server, run) = self.jdtls(path, cancel).await?;
+        let coordinator = self.java_build_coordinator.read().clone();
+        let mut permit = coordinator.acquire(&server, run.generation, cancel).await?;
+        let _lock = cancellable_wait(cancel, server.java_build_lock.lock()).await?;
+        permit.started(&run);
+        let request = || {
+            Self::jdtls_instance_request(&server, &run, "java/buildWorkspace", json!(full), BUILD_TIMEOUT, cancel, 0)
+        };
+        let mut v = request().await?;
+        // The first build can finish the Maven import before ServiceReady is handled.
         let changed = cancellable_wait(cancel, self.java_configure_compiler(&server, &run)).await??;
         // ServiceReady can update the options concurrently with that first build.
         let recheck = v.as_i64() == Some(2)
             && compiler_defaults(&server.effective_config()).as_object().is_some_and(|o| !o.is_empty());
         if changed || recheck {
-            v = self.jdtls_request(path, "java/buildWorkspace", json!(full), BUILD_TIMEOUT, cancel).await?;
+            v = request().await?;
         }
-        Ok(JavaBuildStatus::from_code(v.as_i64().unwrap_or(0)))
+        let status = JavaBuildStatus::from_code(v.as_i64().unwrap_or(0));
+        if status != JavaBuildStatus::Cancelled {
+            permit.finished();
+        }
+        Ok(status)
     }
 
     /// Runtime (`test == false`) or test classpath of the project containing `path`.
@@ -1534,7 +1565,7 @@ mod tests {
     fn java_config() -> ide_language::LanguageServerConfig {
         let language: ide_language::LanguageConfig =
             toml::from_str(include_str!("../../../languages/java.toml")).unwrap();
-        language.language_servers.into_iter().next().unwrap()
+        language.language_servers.into_iter().find(|s| s.name == "jdtls").unwrap()
     }
 
     #[test]

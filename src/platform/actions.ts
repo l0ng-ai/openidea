@@ -45,7 +45,8 @@ export interface Action {
   enabled?: (c: ActionContext) => boolean;
   /**
    * Stays enabled while a project opens (`projectOpening`), when every other action is off:
-   * the answers to a prompt the open itself waits for (Trust and Open Project?).
+   * answers to a prompt the open itself waits for (Trust and Open Project?), or grouped
+   * project-tab navigation and management while a tab opens in the background.
    */
   whileProjectOpens?: boolean;
   /**

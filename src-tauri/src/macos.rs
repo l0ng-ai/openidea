@@ -204,6 +204,15 @@ fn detach_if_background(window: &WebviewWindow, generation: u64) {
         BACKGROUND.with_borrow_mut(|tabs| tabs.cancel(window.label()));
         return;
     }
+    // Keep an opening tab attached while its launch or remote backend install finishes
+    // in the background; check again later so it still reclaims memory once open.
+    if window.state::<WindowsState>().is_opening(window.label())
+        || window.try_state::<crate::state::AppState>().is_some_and(|s| s.remote_dev.is_connecting(window.label()))
+    {
+        BACKGROUND.with_borrow_mut(|tabs| tabs.cancel(window.label()));
+        schedule_detach(window);
+        return;
+    }
     let Some(native) = native(window) else { return };
     // A visible window is never a background tab.
     if native.occlusionState().contains(NSWindowOcclusionState::Visible) {

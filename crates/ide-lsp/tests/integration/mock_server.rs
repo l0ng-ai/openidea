@@ -315,7 +315,14 @@ type MockLanguage<'a> = (&'a str, &'a str, &'a [(&'a str, Value)]);
 
 /// Several languages; documents open as the first.
 fn harness_languages(languages: &[MockLanguage<'_>], adjust: impl Fn(&mut LanguageServerConfig)) -> Harness {
-    let dir = tempfile::tempdir().unwrap();
+    harness_languages_in(tempfile::tempdir().unwrap(), languages, adjust)
+}
+
+fn harness_languages_in(
+    dir: tempfile::TempDir,
+    languages: &[MockLanguage<'_>],
+    adjust: impl Fn(&mut LanguageServerConfig),
+) -> Harness {
     // Edits and references report canonical paths.
     let root = dunce::canonicalize(dir.path()).unwrap();
     let configs = languages
@@ -508,6 +515,29 @@ async fn java_sources_changed_on_disk_send_the_open_files_to_jdtls_again() {
     h.mgr.watched_files_changed(&[], &[h.root.join("pom.xml")], &[], &[]);
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(resent(), 1);
+    h.mgr.shutdown_all().await;
+}
+
+// jdtls never rebinds a file opened before the Maven import to the imported project: its
+// changes drop and its diagnostics go stale. ServiceReady reopens the open Java files.
+#[tokio::test(flavor = "multi_thread")]
+async fn java_files_open_before_the_import_are_reopened_when_it_finishes() {
+    let h = harness_for("java", "java", &[("jdtls", incremental_caps())], &[]);
+    let (_, main) = h.open("Main.java", "class Main { String s = Helper.greet(); }");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let s = h.launcher.state("jdtls");
+    let closed =
+        || s.notified("textDocument/didClose").iter().filter(|v| v["textDocument"]["uri"] == uri_of(&main)).count();
+    let opened =
+        || s.notified("textDocument/didOpen").iter().filter(|v| v["textDocument"]["uri"] == uri_of(&main)).count();
+    assert_eq!(closed(), 0);
+    assert_eq!(opened(), 1);
+    s.peer().notify("language/status", json!({"type": "ServiceReady", "message": "ServiceReady"})).unwrap();
+    eventually(|| closed() == 1 && opened() == 2).await;
+    // The reopen carries the buffer's current text and version.
+    let reopen =
+        s.notified("textDocument/didOpen").iter().rfind(|v| v["textDocument"]["uri"] == uri_of(&main)).unwrap().clone();
+    assert_eq!(reopen["textDocument"]["text"], "class Main { String s = Helper.greet(); }");
     h.mgr.shutdown_all().await;
 }
 
@@ -1591,7 +1621,8 @@ async fn unsupported_feature_names_the_running_servers_that_lack_it() {
     let e = h.mgr.inline_completion(doc, Pos::new(0, 10), false, Default::default()).await.unwrap_err();
     assert_eq!(e.kind, ide_core::error::ErrorKind::Unavailable);
     assert_eq!(e.message, "plain, other doesn't support inline completion");
-    let e = h.mgr.type_hierarchy(doc, Pos::new(0, 4), HierarchyDirection::Incoming).await.unwrap_err();
+    let e =
+        h.mgr.type_hierarchy(doc, Pos::new(0, 4), HierarchyDirection::Incoming, Default::default()).await.unwrap_err();
     assert_eq!(e.message, "plain, other doesn't support type hierarchy");
 }
 
@@ -3318,6 +3349,91 @@ async fn java_build_waits_for_a_reconfigured_server_to_restart() {
     assert_eq!(build.await.unwrap().unwrap(), ide_lsp::jdtls::JavaBuildStatus::Succeeded);
     assert_eq!(state.launches.load(Ordering::SeqCst), 2);
     h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn java_overlapping_windows_coordinate_autobuild_and_explicit_builds() {
+    let configure = |cfg: &mut LanguageServerConfig| {
+        cfg.settings = Some(json!({"java": {"autobuild": {"enabled": true}}}));
+    };
+    let parent = harness_configured("java", "java", &[("jdtls", incremental_caps())], configure);
+    let child = harness_languages_in(
+        tempfile::tempdir_in(&parent.root).unwrap(),
+        &[("java", "java", &[("jdtls", incremental_caps())])],
+        configure,
+    );
+    let coordinator = Arc::new(ide_lsp::JavaBuildCoordinator::default());
+    parent.mgr.set_java_build_coordinator(coordinator.clone());
+    child.mgr.set_java_build_coordinator(coordinator);
+    parent.open("Parent.java", "class Parent {}");
+    parent.wait_status("jdtls", ServerStatus::Ready).await;
+    child.open("Child.java", "class Child {}");
+    child.wait_status("jdtls", ServerStatus::Ready).await;
+    let (primary, secondary) = (parent.launcher.state("jdtls"), child.launcher.state("jdtls"));
+    assert_eq!(
+        primary.requested("initialize")[0]["initializationOptions"]["settings"]["java"]["autobuild"]["enabled"],
+        true
+    );
+    assert_eq!(
+        secondary.requested("initialize")[0]["initializationOptions"]["settings"]["java"]["autobuild"]["enabled"],
+        false
+    );
+    child.mgr.reconfigure().await;
+    assert_eq!(secondary.launches.load(Ordering::SeqCst), 1);
+
+    primary.respond("workspace/executeCommand", json!({}));
+    primary.peer().notify("language/status", json!({"type": "ServiceReady", "message": "ServiceReady"})).unwrap();
+    secondary.respond("java/buildWorkspace", json!(1));
+    assert_eq!(
+        child.mgr.java_build(&child.root, false, &Default::default()).await.unwrap(),
+        ide_lsp::jdtls::JavaBuildStatus::Succeeded
+    );
+    assert!(primary.requested("workspace/executeCommand").iter().any(|p| p["command"] == "java.project.getClasspaths"));
+    eventually(|| {
+        primary
+            .notified("workspace/didChangeConfiguration")
+            .last()
+            .is_some_and(|p| p["settings"]["java"]["autobuild"]["enabled"] == true)
+    })
+    .await;
+    assert!(
+        primary
+            .notified("workspace/didChangeConfiguration")
+            .iter()
+            .any(|p| p["settings"]["java"]["autobuild"]["enabled"] == false)
+    );
+    assert!(
+        secondary
+            .notified("workspace/didChangeConfiguration")
+            .iter()
+            .all(|p| p["settings"]["java"]["autobuild"]["enabled"] == false)
+    );
+    // Down is published before the JVM has exited. A child build must wait
+    // for the old writer to release the workspace, not just for that status.
+    let exit = Arc::new(Gate::default());
+    *primary.held.lock() = Some(("exit".into(), exit.clone()));
+    let shutdown = tokio::spawn({
+        let mgr = parent.mgr.clone();
+        async move { mgr.shutdown_all().await }
+    });
+    eventually(|| exit.entered()).await;
+    let mut build = tokio::spawn({
+        let (mgr, root) = (child.mgr.clone(), child.root.clone());
+        async move { mgr.java_build(&root, false, &Default::default()).await }
+    });
+    let early = tokio::time::timeout(Duration::from_millis(100), &mut build).await;
+    exit.open();
+    shutdown.await.unwrap();
+    assert!(early.is_err(), "the child must wait for the first writer to exit: {early:?}");
+    assert_eq!(build.await.unwrap().unwrap(), ide_lsp::jdtls::JavaBuildStatus::Succeeded);
+    eventually(|| {
+        secondary
+            .notified("workspace/didChangeConfiguration")
+            .last()
+            .is_some_and(|p| p["settings"]["java"]["autobuild"]["enabled"] == true)
+    })
+    .await;
+    child.mgr.shutdown_all().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -5620,6 +5736,41 @@ async fn csharp_metadata_failures_can_be_retried() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_cancelled_type_hierarchy_stops_the_servers_subtypes_search() {
+    let mut caps = incremental_caps();
+    caps["typeHierarchyProvider"] = json!(true);
+    let h = harness(&[("mock", caps)]);
+    let (doc, path) = h.open("a.mk", "type Thing\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    let r = json!({ "start": { "line": 0, "character": 5 }, "end": { "line": 0, "character": 10 } });
+    s.respond(
+        "textDocument/prepareTypeHierarchy",
+        json!([{ "name": "Thing", "kind": 11, "uri": uri_of(&path), "range": r, "selectionRange": r }]),
+    );
+    let gate = Arc::new(Gate::default());
+    let held = gate.clone();
+    *s.responder.lock() = Some(Arc::new(move |_, method, _| {
+        if method == "typeHierarchy/subtypes" {
+            held.hold();
+        }
+        None
+    }));
+    let cancel = ide_core::CancellationToken::new();
+    let search = tokio::spawn({
+        let (mgr, cancel) = (h.mgr.clone(), cancel.clone());
+        async move { mgr.type_hierarchy(doc, Pos::new(0, 6), HierarchyDirection::Outgoing, cancel).await }
+    });
+    eventually(|| gate.entered()).await;
+    cancel.cancel();
+    // Returns while the server still holds the answer, and tells the server to stop.
+    let err = search.await.unwrap().unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled);
+    eventually(|| !s.notified("$/cancelRequest").is_empty()).await;
+    gate.open();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn virtual_locations_and_text_document_content() {
     let mut caps = incremental_caps();
     caps["typeHierarchyProvider"] = json!(true);
@@ -5654,7 +5805,8 @@ async fn virtual_locations_and_text_document_content() {
         "typeHierarchy/supertypes",
         json!([{ "name": "Base", "kind": 5, "uri": lib, "range": r(1,0,3,1), "selectionRange": r(1,6,1,10) }]),
     );
-    let supers = h.mgr.type_hierarchy(doc, Pos::new(0, 5), HierarchyDirection::Incoming).await.unwrap();
+    let supers =
+        h.mgr.type_hierarchy(doc, Pos::new(0, 5), HierarchyDirection::Incoming, Default::default()).await.unwrap();
     assert_eq!(supers[0].uri.as_deref(), Some(lib));
     assert_eq!(supers[0].selection_range, rng(1, 6, 1, 10));
 

@@ -1751,13 +1751,27 @@ fn edit_path_calls_have_soft_and_hard_deadlines() {
     assert_eq!((info.stats.crashes, info.stats.activations), (0, 1));
 
     // Past the hard deadline: interrupted; the next call gets a new instance.
-    assert!(provider.highlights(&mis, "spin").is_none());
-    std::thread::sleep(Duration::from_millis(450));
-    // A slow runner may interrupt the spinning call a little after its deadline.
-    assert!(eventually(|| {
-        host.tick();
-        host.info_of("misbehave").unwrap().stats.crashes > 0
-    }));
+    // Nothing waits for the spin, so only `tick` can notice the crash. A call the
+    // plugin's thread starts after the soft deadline is skipped, so a loaded runner
+    // can drop the spin: if no crash comes, the instance must be idle, and the spin
+    // is sent again.
+    let mut crashed = false;
+    for _ in 0..3 {
+        assert!(provider.highlights(&mis, "spin").is_none());
+        std::thread::sleep(Duration::from_millis(450));
+        // A slow runner may interrupt the spinning call a little after its deadline.
+        crashed = eventually(|| {
+            host.tick();
+            host.info_of("misbehave").unwrap().stats.crashes > 0
+        });
+        if crashed {
+            break;
+        }
+        assert!(eventually(|| provider.highlights(&mis, "fast").is_some()));
+        let stats = host.info_of("misbehave").unwrap().stats;
+        assert_eq!((stats.crashes, stats.activations), (0, 1), "{stats:?}");
+    }
+    assert!(crashed, "{:?}", host.info_of("misbehave").unwrap().stats);
     let info = host.info_of("misbehave").unwrap();
     assert_eq!(info.stats.crashes, 1, "{:?}", info.error);
     assert!(info.error.as_deref().is_some_and(|e| e.contains("timed out after 400ms")), "{:?}", info.error);
@@ -6164,6 +6178,42 @@ fn view_messages_accept_multi_megabyte_snapshots_and_cap_at_8_mib() {
     assert!(err.message.contains("limited to"), "{}", err.message);
 }
 
+/// `post-message` 来自窗口的命令或事件时，消息只进那个窗口（与 `open-terminal`、
+/// `reveal`、`set-badge` 一致）；没有调用窗口时（激活、后台任务）保持广播。
+#[test]
+fn view_message_follows_the_invoking_window() {
+    let f = fixture(Limits::default());
+    f.install(&sample("jobs"));
+    f.take_events();
+
+    // 从窗口 `main` 的命令里推送：事件的目标是 `main`，不再广播
+    f.host.view_event("jobs", "jobs", ide_plugin::ViewEvent::Message { text: "waiting".into() }, f.inv()).unwrap();
+    let events = f.take_events();
+    let hit = events
+        .iter()
+        .find(|(_, e)| matches!(e, PluginEvent::ViewMessage { view, .. } if view == "jobs"))
+        .expect("the view message is emitted");
+    assert_eq!(hit.0.as_deref(), Some("main"), "{events:?}");
+
+    // 没有窗口上下文（激活、后台任务）：仍是广播
+    let background = Invocation {
+        command_chain: Vec::new(),
+        client: None,
+        workspace_root: Some(f.project.clone()),
+        editor: None,
+        selected_paths: Vec::new(),
+        global_settings: false,
+        git_action: None,
+    };
+    f.host.view_event("jobs", "jobs", ide_plugin::ViewEvent::Message { text: "tick".into() }, background).unwrap();
+    let events = f.take_events();
+    let hit = events
+        .iter()
+        .find(|(_, e)| matches!(e, PluginEvent::ViewMessage { view, .. } if view == "jobs"))
+        .expect("the background view message is emitted");
+    assert_eq!(hit.0, None, "{events:?}");
+}
+
 #[test]
 fn web_content_fixture_installs_and_bridges_view_messages() {
     let f = fixture(Limits::default());
@@ -6886,6 +6936,38 @@ fn api14_denies_new_privileges_and_requires_an_invoking_window() {
     assert!(f.run("api14", "undeclared-secret", Some("value")).unwrap_err().contains("undeclared"));
     f.run("api14", "delete-secret", None).unwrap();
     assert_eq!(f.host.declared_secret("api14", "token"), None);
+}
+
+#[test]
+fn remote_secret_requests_need_an_enabled_plugin_with_the_secrets_grant() {
+    use ide_host::plugins::remote_host::{AuthOperation, AuthRequest, SecretWrite};
+    let f = fixture(Limits::default());
+    f.host.install_from_dir(&sample("api14"), &Consent::default()).unwrap();
+    f.host.set_capability("api14", "secrets", true).unwrap();
+    f.run("api14", "secret", Some("stored")).unwrap();
+    let write = |value: &str| {
+        f.host.remote_secret_write(SecretWrite {
+            plugin: "api14".into(),
+            name: "token".into(),
+            value: Some(value.into()),
+        })
+    };
+    assert_eq!(f.host.declared_secret("api14", "token").as_deref(), Some("stored"));
+
+    f.host.set_capability("api14", "secrets", false).unwrap();
+    assert_eq!(f.host.declared_secret("api14", "token"), None);
+    assert!(write("other").is_err());
+
+    f.host.set_capability("api14", "secrets", true).unwrap();
+    f.host.set_enabled("api14", false).unwrap();
+    assert_eq!(f.host.declared_secret("api14", "token"), None);
+    assert!(write("other").is_err());
+    let begin = AuthRequest { plugin: "api14".into(), operation: AuthOperation::Begin { path: "/cb".into() } };
+    assert!(f.host.remote_auth("main", begin).is_err());
+
+    f.host.set_enabled("api14", true).unwrap();
+    assert_eq!(f.host.declared_secret("api14", "token").as_deref(), Some("stored"));
+    assert_eq!(f.host.declared_secret("missing", "token"), None);
 }
 
 /// `net.fetch-stream`: the body is read as it arrives, so a plugin gets the

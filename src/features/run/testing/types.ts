@@ -11,8 +11,8 @@ export interface TestLocation {
   /** 1-based, as printed. */
   line?: number;
   col?: number;
-  /** `name`: a file name to look up in the project (JVM / Go frames); `rubyTest`: a test to search for (`rubyTests.ts`). */
-  resolve: "path" | "name" | "rubyTest";
+  /** `name`: a file name to look up in the project; `pythonModule` or `rubyTest`: a test without a reported file. */
+  resolve: "path" | "name" | "rubyTest" | "pythonModule";
   /** JVM frames: the class's binary name; `path` is then the file under its package directory. */
   className?: string;
   /** No line: the describe chain and name of a JS test to find in the file (Cypress reports none). */

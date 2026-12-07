@@ -373,7 +373,7 @@ html[data-os="windows"] {
   --h-list-row: 24px;
   /* IdeStatusBarImpl: a widget's label height + StatusBar.Widget.widgetInsets 6,8, at least 20;
      the islands end 3px above it (Island.borderWidth 6 / 2), as they do below the toolbar. */
-  --h-statusbar: 30px;
+  --h-statusbar: 32px;
   /* StatusBar.Breadcrumbs.navBarInsets 3,0,4,4 put the breadcrumbs half a pixel above the
      middle; compact mode's navBarInsets.compact 1,0,1,4 centres them. */
   --statusbar-crumbs-lift: 1px;

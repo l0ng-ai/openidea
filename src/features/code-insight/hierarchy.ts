@@ -170,7 +170,7 @@ export function pinHierarchyTab(id: number, pinned: boolean) {
   useHierarchy.setState((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, pinned } : t)) }));
 }
 
-/** Call hierarchy requests the current tree still waits for. */
+/** Hierarchy requests the current tree still waits for. */
 const inflight = new Set<RequestId>();
 
 function cancelInflight() {
@@ -239,7 +239,7 @@ async function typeHierarchyItems(
   let served: HierarchyItem[] = [];
   let unavailable = false;
   try {
-    served = await lspRequest(() => commands.lspTypeHierarchy(doc, pos, direction));
+    served = await inflightRequest((id) => lspRequest(() => commands.lspTypeHierarchy(id, doc, pos, direction)));
   } catch (e) {
     if (!python || !isUnavailable(e)) throw e;
     unavailable = true;
@@ -266,10 +266,14 @@ async function request(
 ) {
   if (mode === "type")
     return { items: await typeHierarchyItems(path, doc, { line, col }, direction), incomplete: null };
+  return inflightRequest((id) => lspRequest(() => commands.lspCallHierarchy(id, doc, { line, col }, direction)));
+}
+
+async function inflightRequest<T>(run: (id: RequestId) => Promise<T>): Promise<T> {
   const id = nextRequestId();
   inflight.add(id);
   try {
-    return await lspRequest(() => commands.lspCallHierarchy(id, doc, { line, col }, direction));
+    return await run(id);
   } finally {
     inflight.delete(id);
   }

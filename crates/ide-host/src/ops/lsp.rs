@@ -2553,11 +2553,16 @@ pub async fn lsp_call_hierarchy(
 pub async fn lsp_type_hierarchy(
     host: &Host,
     window: &str,
+    request: RequestId,
     doc: DocId,
     pos: Pos,
     direction: HierarchyDirection,
 ) -> IdeResult<Vec<HierarchyItem>> {
-    host.project(window)?.lsp.type_hierarchy(doc, pos, direction).await
+    let lsp = host.project(window)?.lsp.clone();
+    let cancel = host.begin_request(request);
+    let result = lsp.type_hierarchy(doc, pos, direction, cancel).await;
+    host.end_request(request);
+    result
 }
 
 #[command(trust = trusted)]
@@ -2843,6 +2848,9 @@ pub struct PluginLanguageVisuals {
     pub colors: Vec<(String, ide_plugin::language_features::ColorInfo)>,
     pub gutter_actions: Vec<(String, ide_plugin::language_features::GutterAction)>,
     pub hover_actions: Vec<(String, ide_plugin::language_features::HoverAction)>,
+    /// Plugins whose gutter-actions call ran past the edit-path budget and was dropped: they
+    /// gave no answer, so the editor asks again.
+    pub late_gutter_actions: Vec<String>,
 }
 #[command(trust = trusted)]
 pub async fn plugin_language_visuals(host: &Host, window: &str, doc: DocId) -> IdeResult<PluginLanguageVisuals> {
@@ -2863,13 +2871,14 @@ pub async fn plugin_language_visuals(host: &Host, window: &str, doc: DocId) -> I
             colors: vec![],
             gutter_actions: vec![],
             hover_actions: vec![],
+            late_gutter_actions: vec![],
         };
         if d.text.len() <= crate::plugins::navigation::MAX_DOCUMENT_BYTES
             && let Some(plugins) = crate::plugins::editor_plugin_host()
         {
             out.injections = plugins.provide_injections(&d);
             out.colors = plugins.language_colors(&d);
-            out.gutter_actions = plugins.language_gutter_actions(&d, Some(&root));
+            (out.gutter_actions, out.late_gutter_actions) = plugins.language_gutter_actions(&d, Some(&root));
             out.hover_actions = plugins.language_hover_actions(&d, Some(&root));
         }
         project.lsp.set_injections_at(
@@ -2885,6 +2894,37 @@ pub async fn plugin_language_visuals(host: &Host, window: &str, doc: DocId) -> I
             generation,
         );
         Ok(out)
+    })
+    .await
+}
+/// The gutter actions of plugin language visuals alone: asking again for the plugins that were
+/// too late leaves the document's injections, colors and hover actions as they are.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginGutterActions {
+    pub actions: Vec<(String, ide_plugin::language_features::GutterAction)>,
+    /// As [`PluginLanguageVisuals::late_gutter_actions`].
+    pub late: Vec<String>,
+}
+#[command(trust = trusted)]
+pub async fn plugin_gutter_actions(host: &Host, window: &str, doc: DocId) -> IdeResult<PluginGutterActions> {
+    let project = host.project(window)?;
+    let snap = project.documents.snapshot(doc)?;
+    let root = project.root.clone();
+    blocking(move || {
+        let d = ProviderDocument {
+            path: snap.path.0,
+            language: snap.language.0,
+            version: u64::from(snap.version),
+            text: snap.text,
+        };
+        let (actions, late) = match crate::plugins::editor_plugin_host() {
+            Some(plugins) if d.text.len() <= crate::plugins::navigation::MAX_DOCUMENT_BYTES => {
+                plugins.language_gutter_actions(&d, Some(&root))
+            }
+            _ => Default::default(),
+        };
+        Ok(PluginGutterActions { actions, late })
     })
     .await
 }
@@ -3870,6 +3910,7 @@ ide_command::domain!(
     plugin_color_presentations,
     plugin_formatters,
     plugin_language_visuals,
+    plugin_gutter_actions,
     plugin_line_marker_languages,
     plugin_line_markers,
     prepare_workspace_edit,

@@ -3,9 +3,9 @@
 //!
 //! Each ACP session runs its own `claude` process, whose session id is the ACP one.
 //! The CLI writes a session's transcript only once it has a message, so a fork or an
-//! undo that has not been prompted yet is kept as a pending start (`<temp>/openidea-claude/
-//! <id>.json`): loading that session, from this connection or a fresh one, starts it that
-//! way.
+//! undo that has not been prompted yet is kept as a pending start (`claude/<id>.json` in this
+//! user's temporary folder, `ide_core::private_temp`): loading that session, from this
+//! connection or a fresh one, starts it that way.
 
 pub(crate) mod cli;
 pub(crate) mod history;
@@ -62,7 +62,7 @@ pub(crate) fn connect(
         args: spec.args.clone(),
         env: spec.env.clone(),
         config_dir: cli::config_dir(&spec.env),
-        pending_dir: std::env::temp_dir().join("openidea-claude"),
+        pending_dir: ide_core::private_temp::dir("claude")?,
         cwd: cwd.to_path_buf(),
     };
     let shim = Shim::new(config, Arc::new(cli::Process), Arc::from(on_stderr));

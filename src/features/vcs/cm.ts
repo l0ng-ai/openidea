@@ -411,6 +411,7 @@ export const viewerTheme = EditorView.theme(
       ...findLocals,
     },
     ".cm-scroller": {
+      backgroundColor: "inherit",
       fontFamily: "var(--openidea-editor-font, var(--font-mono))",
       fontWeight: "var(--fw-code, 400)",
       lineHeight: "var(--openidea-editor-line-height, var(--lh-code))",
@@ -549,18 +550,6 @@ export const viewerTheme = EditorView.theme(
     },
     ".cm-collapsedLines:before": { content: "none" },
     ".cm-collapsedLines:after": { content: "none" },
-    // Clear of the overview lane over the scrollbar (12px wide).
-    "&.cm-openidea-withOverview .cm-deletedChunk .cm-chunkButtons": { insetInlineEnd: "17px" },
-    ".cm-chunkButtons button": {
-      font: "inherit",
-      fontFamily: "var(--font-ui)",
-      fontSize: "var(--fs-tiny)",
-      padding: "0 6px",
-      border: "1px solid var(--border-strong)",
-      borderRadius: "var(--radius-small)",
-      background: "var(--bg-elev)",
-      color: "var(--fg-secondary)",
-    },
     ".cm-panels": { backgroundColor: "var(--bg-elev)", color: "var(--fg)" },
     ".cm-searchMatch": inlineBackground("color-mix(in srgb, var(--accent) 22%, transparent)"),
     ...findStyles,
