@@ -2776,6 +2776,21 @@ async fn dev_container_tools_work_on_the_containers_of_the_project_only() {
 
     let status = h.json("devcontainer_status", json!({})).await;
     assert_eq!(status["docker"], "ready", "{status}");
+    assert!(status["resources"]["localOverride"].is_null(), "{status}");
+    ide_host::ops::devcontainer::save_override(
+        &h.host.local_data_dir,
+        &h.root,
+        "",
+        Some(ide_workspace::devcontainer::LocalResourceOverride {
+            cpus: Some(4.0),
+            memory_bytes: Some(8u64 * 1024 * 1024 * 1024),
+        }),
+    )
+    .unwrap();
+    let overridden = h.json("devcontainer_status", json!({})).await;
+    assert_eq!(overridden["resources"]["localOverride"]["cpus"], 4.0, "{overridden}");
+    assert_eq!(overridden["resources"]["localOverride"]["memoryBytes"], 8u64 * 1024 * 1024 * 1024, "{overridden}");
+    ide_host::ops::devcontainer::save_override(&h.host.local_data_dir, &h.root, "", None).unwrap();
     assert_eq!(
         (status["dockerLocal"].as_bool(), status["configFile"].as_str()),
         (Some(true), Some(".devcontainer/devcontainer.json"))
