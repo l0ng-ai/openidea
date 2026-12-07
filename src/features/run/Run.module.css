@@ -601,6 +601,14 @@
   margin-left: 6px;
   color: var(--fg-faint);
 }
+/* A collapsible group header (chevron + label + count) in the chooser. */
+.chooserGroup {
+  cursor: pointer;
+  user-select: none;
+}
+.chooserGroup:hover {
+  color: var(--fg-secondary);
+}
 .badge {
   flex: none;
   padding: 0 5px;

@@ -12728,6 +12728,8 @@
   "{rel}:{suggestedLines} is added to your request": "{rel}:{suggestedLines} 已添加到你的请求中",
   "Collapse editor": "收起编辑器",
   "Expand editor": "展开编辑器",
+  "Collapse {label}": "折叠 {label}",
+  "Expand {label}": "展开 {label}",
   "Steer ({altShortcut} to queue)": "立即引导（{altShortcut} 加入队列）",
   "Send now ({altShortcut} to queue)": "立即发送（{altShortcut} 加入队列）",
   "Queue ({altShortcut} to steer)": "加入队列（{altShortcut} 立即引导）",

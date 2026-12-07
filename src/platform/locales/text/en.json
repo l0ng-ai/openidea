@@ -5839,6 +5839,8 @@
   "{rel}:{suggestedLines} is added to your request": "{rel}:{suggestedLines} is added to your request",
   "Collapse editor": "Collapse editor",
   "Expand editor": "Expand editor",
+  "Collapse {label}": "Collapse {label}",
+  "Expand {label}": "Expand {label}",
   "Steer ({altShortcut} to queue)": "Steer ({altShortcut} to queue)",
   "Send now ({altShortcut} to queue)": "Send now ({altShortcut} to queue)",
   "Queue ({altShortcut} to steer)": "Queue ({altShortcut} to steer)",

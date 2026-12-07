@@ -190,6 +190,50 @@ it("folds the other configurations under All Configurations once some are pinned
   expect(names(buildRows(many, "e", null, [], ["b"], ["d"]))).toEqual(["[npm]", "e", "---", "current", "---", "edit"]);
 });
 
+it("folds a collapsed group's configurations under its header, a search still finds them", () => {
+  expect(names(buildRows(many, "", null, [], [], [], true, ["npm"]))).toEqual([
+    "[npm]",
+    "---",
+    "current",
+    "---",
+    "edit",
+  ]);
+  expect(names(buildRows(many, "e", null, [], [], [], false, ["npm"]))).toEqual([
+    "[npm]",
+    "e",
+    "---",
+    "current",
+    "---",
+    "edit",
+  ]);
+});
+
+it("collapses a labelled group from its header and remembers it per project", async () => {
+  ipc.runConfigs.mockImplementation(async () => ({ status: "ok", data: many }));
+  await loadConfigs();
+  togglePinned("a");
+  useRun.setState({ chooserOpen: true, allExpanded: true });
+  render(<ConfigChooserOverlay />);
+  expect(screen.getByRole("option", { name: /^b$/ })).toBeInTheDocument();
+  fireEvent.click(screen.getByText("npm"));
+  expect(useRun.getState().collapsedGroups).toEqual(["npm"]);
+  expect(screen.queryByRole("option", { name: /^b$/ })).not.toBeInTheDocument();
+  cleanup();
+  resetRuns();
+  await loadConfigs();
+  expect(useRun.getState().collapsedGroups).toEqual(["npm"]);
+  // A search ignores the folding and still lists the group's matches.
+  useRun.setState({ chooserOpen: true, allExpanded: true });
+  render(<ConfigChooserOverlay />);
+  fireEvent.change(screen.getByLabelText("Search configurations"), { target: { value: "b" } });
+  expect(screen.getByRole("option", { name: /^b$/ })).toBeInTheDocument();
+  // Unfolding restores the configurations and forgets the fold.
+  fireEvent.change(screen.getByLabelText("Search configurations"), { target: { value: "" } });
+  fireEvent.click(screen.getByText("npm"));
+  expect(useRun.getState().collapsedGroups).toEqual([]);
+  expect(screen.getByRole("option", { name: /^b$/ })).toBeInTheDocument();
+});
+
 it("expands All Configurations in place and remembers it per project", async () => {
   ipc.runConfigs.mockImplementation(async () => ({ status: "ok", data: many }));
   await loadConfigs();
