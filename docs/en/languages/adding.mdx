@@ -100,6 +100,27 @@ angle = ["TypeArgList", "TypeParamList"]
 tags = ["JSXOpenTag", "JSXCloseTag", "JSXSelfClosingTag", "JSXFragmentTag"]
 ```
 
+### `[editing]`
+
+Typing rules for the editor's generic behaviour, for languages without a `ui-mode` of their own (typically plugin languages). Indentation rules apply where the language has no `ui-mode`; pairing applies everywhere. Each list holds at most 16 entries of 1–8 characters without whitespace.
+
+| Field               | Type         | Description                                                                                                               |
+| ------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| `indent-after`      | string array | A line whose code (strings and line comments removed) ends with one of these indents the next line. `{ ( [` always do.    |
+| `dedent-after`      | string array | Words: a statement starting with one of them dedents the next line, unless it ends with `,` or `\`.                       |
+| `pairs`             | string array | Quotes auto-closed on top of `'` and `"`, such as `"""`. Follows **Insert pair quote** in Settings › Editor › Smart Keys. |
+| `string-prefixes`   | string array | Letters that may come right before a paired quote (`r`, `b`).                                                             |
+| `indentation-based` | boolean      | Backspace in leading whitespace goes to the nearest indent position, as in Python and YAML.                               |
+
+```toml
+[editing]
+indent-after = [":"]
+dedent-after = ["return", "pass", "break", "continue", "fail"]
+pairs = ['"""', "'''"]
+string-prefixes = ["r", "b"]
+indentation-based = true
+```
+
 ## `[[language-servers]]`
 
 Each entry starts one LSP server. Servers are listed in order; all regular servers run side by side, and a `fallback` server runs only while every server listed before it is missing.
