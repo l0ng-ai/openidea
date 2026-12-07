@@ -158,7 +158,16 @@ import { OperationBanner } from "./operations";
 import { UnavailableReposBanner } from "./UnavailableReposBanner";
 import { runOp } from "./ops";
 import { ShelfPanel, loadShelves, useShelf } from "./shelf";
-import { annotateLabel, existsOnDisk, refreshNow, repoOf, useAnyGit, useVcs, vcsKindOf } from "./store";
+import {
+  annotateLabel,
+  existsOnDisk,
+  localChangesMayBeAside,
+  refreshNow,
+  repoOf,
+  useAnyGit,
+  useVcs,
+  vcsKindOf,
+} from "./store";
 import { svnIgnoreSubmenuItems } from "./svnWcOps";
 import { useCommitTargetsGit } from "./commitSelection";
 import { StashesPanel } from "./StashesPanel";
@@ -1064,8 +1073,11 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
     return s;
   }, [byKey, collapsed]);
 
-  // Forget overrides for files that are no longer changed.
+  // An update, merge or rebase puts the local changes aside and restores them afterwards
+  // (`localChangesMayBeAside`): a status read meanwhile lists none of them, so the overrides
+  // wait for a status with no operation running, or the files would come back checked.
   useEffect(() => {
+    if (localChangesMayBeAside()) return;
     const live = new Set(status.map((f) => f.path));
     const cur = useCommit.getState().checks;
     if ([...cur.keys()].some((k) => !live.has(k))) {
