@@ -15,7 +15,7 @@ description: "用 cargo nextest 运行和编写 Rust 测试，用 Vitest 测前�
 ```sh
 cargo nextest run --workspace              # 全部，与 CI 相同
 cargo nextest run -p ide-text              # 单个 crate
-cargo nextest run -p ide-host --test vcs_flow   # 单个集成测试文件
+cargo nextest run -p ide-host --test integration vcs_flow::   # 单个集成测试模块
 ```
 
 - 单元测试放在代码旁边（`#[cfg(test)]` 模块或 `tests.rs`）；集成测试放在 `crates/<crate>/tests/`。`ide-host` 的集成测试最多：打开项目、信任、VCS 流程、运行配置、插件、远程协议。

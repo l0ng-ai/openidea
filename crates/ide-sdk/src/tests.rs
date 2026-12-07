@@ -768,6 +768,37 @@ fn project_jdk_and_maven_settings() {
     assert_eq!(project_jdk(tmp.path(), &s), None);
 }
 
+/// A plugin's run of `mvn` (a Maven Helper goal) gets the Maven runner JRE like the IDE's own
+/// Maven runs; its approved program is not replaced, and other programs keep their environment.
+#[test]
+fn a_plugin_maven_goal_runs_on_the_maven_runner_jre() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    for name in ["project-jdk", "runner-jdk"] {
+        fake_jdk(&root.join(name));
+    }
+    let settings: Settings = serde_json::from_value(serde_json::json!({
+        "languages": { "java": { "jdk": "project-jdk", "maven": { "runnerJre": "runner-jdk" } } }
+    }))
+    .unwrap();
+    for program in ["/opt/maven/bin/mvn", "mvnw", "C:\\maven\\bin\\mvn.cmd"] {
+        let mut config = run("plugin", program, &["package"]);
+        crate::apply::apply_build_tool_env(&mut config, &root, &settings);
+        assert_eq!(config.env["JAVA_HOME"], root.join("runner-jdk").to_string_lossy(), "{program}");
+        assert_eq!(config.command, program);
+    }
+    let mut gradle = run("plugin", "gradlew", &["build"]);
+    crate::apply::apply_build_tool_env(&mut gradle, &root, &settings);
+    assert_eq!(gradle.env["JAVA_HOME"], root.join("project-jdk").to_string_lossy());
+    let mut other = run("plugin", "bazel", &["build"]);
+    crate::apply::apply_build_tool_env(&mut other, &root, &settings);
+    assert!(other.env.is_empty());
+    let mut explicit = run("plugin", "mvn", &["package"]);
+    explicit.env.insert("JAVA_HOME".into(), "/plugin/chosen-jdk".into());
+    crate::apply::apply_build_tool_env(&mut explicit, &root, &settings);
+    assert_eq!(explicit.env["JAVA_HOME"], "/plugin/chosen-jdk");
+}
+
 #[test]
 fn maven_runner_jre_overrides_the_project_jdk() {
     let tmp = tempfile::tempdir().unwrap();

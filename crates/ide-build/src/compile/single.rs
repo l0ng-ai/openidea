@@ -603,17 +603,16 @@ pub fn gradle_compile_file_plan(
     fs::create_dir_all(cache)?;
     let init_script = cache.join("gradle-compile-cp.init.gradle");
     fs::write(&init_script, GRADLE_COMPILE_CP_INIT_SCRIPT)?;
-    let args = vec![
-        "--console=plain".into(),
-        "-q".into(),
-        "-Dorg.gradle.configuration-cache=false".into(),
+    let gradle_dir = subdir(root, &gradle.dir);
+    let mut args = vec!["--console=plain".into(), "-q".into(), "-Dorg.gradle.configuration-cache=false".into()];
+    args.extend(crate::gradle::no_isolated_projects(&gradle_dir, &gradle.env));
+    args.extend([
         "--init-script".into(),
         init_script.to_string_lossy().into_owned(),
         format!("-Popenidea.target={}", project.path),
         format!("-Popenidea.scope={scope}"),
         "help".into(),
-    ];
-    let gradle_dir = subdir(root, &gradle.dir);
+    ]);
     let mut reported: Option<String> = None;
     let out = process::run_bounded(&gradle.command, &args, &gradle_dir, &gradle.env, cancel, |_, line| {
         if let Some(json) = line.strip_prefix("@openidea-compile-cp\t") {

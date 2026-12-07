@@ -34,7 +34,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub const MANIFEST_FILE: &str = "plugin.toml";
 /// The plugin API (engine) version this host implements.
-pub const ENGINE_VERSION: &str = "1.21.0";
+pub const ENGINE_VERSION: &str = "1.22.0";
 /// The longest `[capabilities.reasons]` entry, in characters: a sentence or two.
 pub const MAX_CAPABILITY_REASON: usize = 500;
 /// The 0.1 API, still accepted for contribution-only packages and 0.1 components.
@@ -187,6 +187,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "problems-changed",
     "project-closed",
     "watched-files-changed",
+    "project-tree-expanded",
 ];
 
 impl std::fmt::Display for ActivationEvent {
@@ -483,7 +484,8 @@ impl Manifest {
             {
                 self.needs_api(&format!("`{event}`"), 18)?;
             }
-            if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "run-started" | "run-output")) {
+            if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "run-started" | "run-output" | "project-tree-expanded"))
+            {
                 self.needs_api(&format!("`{event}`"), 21)?;
             }
             if !seen.insert(event) {
@@ -705,6 +707,10 @@ mod tests {
         );
         assert!(ActivationEvent::parse("on-event:document-changed").is_ok());
         assert!(ActivationEvent::parse("on-event:websocket-ready").is_ok());
+        assert_eq!(
+            ActivationEvent::parse("on-event:project-tree-expanded"),
+            Ok(ActivationEvent::Event("project-tree-expanded".into()))
+        );
         let err = ActivationEvent::parse("on-event:keystroke").unwrap_err();
         assert!(err.contains("unknown event kind") && err.contains("action-performed"), "{err}");
         assert!(ActivationEvent::parse("on-event:scheduled").is_err(), "declared with on-schedule");
@@ -1122,6 +1128,21 @@ mod net_ask_api_tests {
                 } else {
                     assert!(parsed.unwrap_err().contains("new in plugin API 1.18"), "{kind} {engine}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn project_tree_expanded_requires_api_1_21() {
+        for engine in ["^1.20", "^1.21"] {
+            let manifest = format!(
+                "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nwasm = 'plugin.wasm'\nengines.openidea = '{engine}'\nactivation = [\"on-event:project-tree-expanded\"]\n"
+            );
+            let parsed = Manifest::parse(&manifest);
+            if engine == "^1.21" {
+                parsed.unwrap();
+            } else {
+                assert!(parsed.unwrap_err().contains("new in plugin API 1.21"), "{engine}");
             }
         }
     }

@@ -379,8 +379,9 @@ describe("tool window stripe", () => {
     expect(ids("bottom")).toEqual(["terminal"]);
     expect(ids("right")).toEqual(["db"]);
     expect(ids("bottom-split")).toEqual(["services"]);
-    // The separator only shows while a button is dragged.
-    expect(document.querySelectorAll("[data-stripe-separator]")).toHaveLength(0);
+    // The separator shows between non-empty primary and split groups (left has both; right has no split).
+    expect(document.querySelectorAll('[data-stripe-side="left"] [data-stripe-separator]')).toHaveLength(1);
+    expect(document.querySelectorAll('[data-stripe-side="right"] [data-stripe-separator]')).toHaveLength(0);
     unmount();
   });
 });
@@ -591,6 +592,46 @@ describe("workbench shell", () => {
       expect(screen.getByRole("tab", { name: /idea/ })).toHaveAttribute("aria-selected", "true");
     } finally {
       unmount();
+      useWindowGroup.setState({ tabs: [] });
+    }
+  });
+
+  it("lets the user switch to another project tab while a remote backend is installing", async () => {
+    const { registerActions } = await import("@/platform/actions");
+    const { windowActions } = await import("@/features/app/windows");
+    const { useProject } = await import("@/platform/project");
+    const { useRemoteProgress } = await import("@/platform/remote");
+    const { useWindowGroup } = await import("@/platform/windowGroups");
+    const { Workbench } = await import("./Workbench");
+    const invoke = vi.fn().mockResolvedValue(null);
+    const tauriWindow = window as unknown as { __TAURI_INTERNALS__?: Record<string, unknown> };
+    const previousTauri = tauriWindow.__TAURI_INTERNALS__;
+    tauriWindow.__TAURI_INTERNALS__ = {
+      invoke,
+      metadata: { currentWindow: { label: "project-2" }, currentWebview: { windowLabel: "project-2" } },
+    };
+    const dispose = registerActions(windowActions());
+    const location = "ssh://mac@100.89.104.17/Users/mac/repo/idea";
+    useWindowGroup.setState({
+      tabs: [
+        { label: "main", name: "opengui", root: "/Users/me/opengui", current: false },
+        { label: "project-2", name: "idea", root: location, current: true },
+      ],
+    });
+    useProject.setState({ project: null, opening: true, openingPath: location });
+    useRemoteProgress.setState({ location, progress: { stage: "uploading", fraction: 0.74 } });
+    const { container, unmount } = render(<Workbench />);
+    try {
+      const opening = container.querySelector<HTMLElement>("[data-project-opening]")!;
+      fireEvent.click(within(opening).getByRole("tab", { name: "opengui" }));
+      await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith("window_group_select", { label: "main" }, undefined));
+    } finally {
+      unmount();
+      dispose();
+      if (previousTauri === undefined) delete tauriWindow.__TAURI_INTERNALS__;
+      else tauriWindow.__TAURI_INTERNALS__ = previousTauri;
+      useProject.setState({ project: null, opening: false, openingPath: null });
+      useRemoteProgress.setState({ progress: null, location: null });
       useWindowGroup.setState({ tabs: [] });
     }
   });

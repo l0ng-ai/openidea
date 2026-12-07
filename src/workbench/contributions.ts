@@ -81,7 +81,7 @@ export interface ToolWindowContribution {
    * returning the current view's label and the items the title opens instead
    * of `headerMenu`'s.
    */
-  titleMenu?: (id: string) => { label: string; items: MenuItem[] };
+  titleMenu?: (id: string) => { label: string; items: MenuItem[]; verbatim?: boolean };
   /** Badge (e.g. problem count) shown on the stripe button. */
   useBadge?: () => number | string | null;
   /** Only shown when a project is open (default true). */
@@ -908,6 +908,8 @@ export interface EditorService {
   closePath?(path: string): Promise<boolean>;
   /** Closes the tab of the input with this `key` (e.g. a merge editor once applied), like `closePath`. */
   closeInput?(key: string): Promise<boolean>;
+  /** Reloads clean open file buffers from disk (e.g. after a server replaces a stub in place). */
+  reloadFromDisk?(paths: string[]): Promise<void>;
   /** Reformat Code on the whole open document at `path` (quietly); whether anything changed. */
   reformat?(path: string): Promise<boolean>;
   /**
@@ -987,6 +989,12 @@ export interface NotificationService {
     userInitiated?: boolean;
     /** Skip the chime even when "Play sound" is on (e.g. native OS sound already played). */
     silent?: boolean;
+    /**
+     * Set to false to keep it inside the IDE: no OS notification (or the dock badge that comes
+     * with one) and no chime while OpenIDEA is in the background. For state the user only needs
+     * on return, such as dependencies to install after a branch switch.
+     */
+    system?: boolean;
   }): void;
   /** Hides the balloon of the notification with `key` (it stays in the log), e.g. once its cause is gone. */
   expire?(key: string): void;
@@ -1123,6 +1131,16 @@ export interface DatabaseService {
 let databaseServiceImpl: DatabaseService | undefined;
 export const provideDatabaseService = (s: DatabaseService | undefined) => void (databaseServiceImpl = s);
 export const maybeDatabaseService = (): DatabaseService | undefined => databaseServiceImpl;
+
+/** Opening an agent task, provided by the Agents feature (plugins' `agents.start-task`). */
+export interface AgentsService {
+  /** The existing task's session with `prompt` in its message field, focused, not sent. */
+  openTaskWithPrompt(taskId: string, prompt: string): void;
+}
+
+let agentsServiceImpl: AgentsService | undefined;
+export const provideAgentsService = (s: AgentsService | undefined) => void (agentsServiceImpl = s);
+export const maybeAgentsService = (): AgentsService | undefined => agentsServiceImpl;
 
 let commitServiceImpl: CommitService | undefined;
 export const provideCommitService = (s: CommitService | undefined) => void (commitServiceImpl = s);
@@ -1738,11 +1756,17 @@ export function registerMenuSlotItem(slot: string, item: MenuSlotItem): () => vo
     }));
 }
 
+export interface ProjectViewMenuContext {
+  viewId: string;
+  nodes: { id: string; kind: "file" | "directory" | "virtualFolder"; path?: string }[];
+}
+
 export interface MenuGroupContext {
   /** Files / directories the menu is for (absolute paths; a virtual URI for virtual documents). */
   paths: string[];
   /** Per path: whether it is a directory (project view). */
   dirs?: boolean[];
+  projectView?: ProjectViewMenuContext;
   /** New menu: the detected type of the project owning the target directory. */
   projectType?: ProjectType;
   /** The document text, when the menu is for an open document. */
@@ -1762,6 +1786,8 @@ export interface MenuGroupContribution {
   menus: ContextMenuId[];
   /** Lower first. */
   order?: number;
+  /** Accepts project-view selections containing virtual folders without a filesystem target. */
+  virtualProjectFolders?: boolean;
   /** Items for this menu (empty for none); called synchronously while the menu is built. */
   items(menu: ContextMenuId, ctx: MenuGroupContext): MenuItem[];
   /** Optional async preparation before the menu opens (e.g. reading the file), bounded by the caller. */
@@ -1777,16 +1803,17 @@ export function registerMenuGroup(group: MenuGroupContribution): () => void {
   };
 }
 
-function groupsFor(menu: ContextMenuId): MenuGroupContribution[] {
+function groupsFor(menu: ContextMenuId, ctx: MenuGroupContext): MenuGroupContribution[] {
+  const virtualOnly = menu === "projectView" && !ctx.paths.length && !!ctx.projectView?.nodes.length;
   return [...menuGroups.values()]
-    .filter((g) => g.menus.includes(menu))
+    .filter((g) => g.menus.includes(menu) && (!virtualOnly || g.virtualProjectFolders))
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.id.localeCompare(b.id));
 }
 
 /** Contributed items for `menu`, each non-empty group followed by a separator. */
 export function menuGroupItems(menu: ContextMenuId, ctx: MenuGroupContext): MenuItem[] {
   const out: MenuItem[] = [];
-  for (const g of groupsFor(menu)) {
+  for (const g of groupsFor(menu, ctx)) {
     let items: MenuItem[] = [];
     try {
       items = g.items(menu, ctx);
@@ -1952,6 +1979,31 @@ export function provideProjectViewSelection(get: () => string[]): () => void {
 /** Selected project view paths (absolute); empty without a project view. */
 export const projectViewSelection = (): string[] => projectSelection?.() ?? [];
 
+// Project view folders whose contents are shown, for plugins that decorate the tree as it
+// opens (the `project-tree-expanded` event). Provided by features/project-tree.
+let projectExpanded: (() => string[]) | undefined;
+const projectExpandedListeners = new Set<(paths: readonly string[]) => void>();
+
+export function provideProjectViewExpanded(get: () => string[]): () => void {
+  projectExpanded = get;
+  return () => {
+    if (projectExpanded === get) projectExpanded = undefined;
+  };
+}
+
+/** Expanded project view folders (absolute paths); empty without a project view. */
+export const projectViewExpanded = (): string[] => projectExpanded?.() ?? [];
+
+/** Called by the project view with the folders it newly expanded. */
+export function notifyProjectViewExpanded(paths: readonly string[]): void {
+  for (const listener of projectExpandedListeners) listener(paths);
+}
+
+export function onProjectViewExpanded(listener: (paths: readonly string[]) => void): () => void {
+  projectExpandedListeners.add(listener);
+  return () => projectExpandedListeners.delete(listener);
+}
+
 // Commit / Local Changes selection while that tool window has focus. Provided by
 // features/vcs so Deployment (and similar) shortcuts see multi-file picks there.
 let changesSelection: (() => string[]) | undefined;
@@ -1997,7 +2049,7 @@ export function clearProjectViewLead() {
 
 /** Runs the groups' `prepare` hooks, giving up after `timeoutMs` so the menu never waits long. */
 export async function prepareMenuGroups(menu: ContextMenuId, ctx: MenuGroupContext, timeoutMs = 200): Promise<void> {
-  const pending = groupsFor(menu)
+  const pending = groupsFor(menu, ctx)
     .map((g) => g.prepare?.(menu, ctx).catch(() => undefined))
     .filter((p): p is Promise<void> => !!p);
   if (!pending.length) return;

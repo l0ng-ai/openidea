@@ -238,8 +238,8 @@ pub fn shorten_classpath_to_jar(
 }
 
 /// Where launches put their pathing jars / argfiles.
-pub fn default_temp_dir() -> PathBuf {
-    std::env::temp_dir().join("openidea-classpath")
+pub fn default_temp_dir() -> std::io::Result<PathBuf> {
+    ide_core::private_temp::dir("classpath")
 }
 
 fn temp_file(dir: &Path, ext: &str) -> PathBuf {

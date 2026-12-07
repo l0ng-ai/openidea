@@ -10,6 +10,7 @@ import clsx from "clsx";
 import guestBundleCode from "virtual:mdx-guest-bundle";
 import { tx } from "@/platform/i18n";
 import { isTauri, onIdeEvent } from "@/platform/ipc";
+import { dispatchForwardedKey } from "@/platform/keymap";
 import { isOpenable, openExternalUrl } from "@/platform/openUrl";
 import { dirname, useProject } from "@/platform/project";
 import {
@@ -298,6 +299,15 @@ export function MdxLivePreview({
       lastFramePointerDownAtRef.current = 0;
     };
 
+    /** Whether the frame has the focus and the user just pressed a key or clicked in it. */
+    const frameHasUserInput = () => {
+      const frame = frameRef.current;
+      if (!frame) return false;
+      const host = frame.ownerDocument;
+      const activation = host.defaultView?.navigator.userActivation;
+      return host.activeElement === frame && host.hasFocus() && (!activation || activation.isActive);
+    };
+
     const handlePortMessage = (activePort: MessagePort, e: MessageEvent) => {
       if (portRef.current !== activePort) return;
       const d = e.data as {
@@ -308,6 +318,12 @@ export function MdxLivePreview({
         reqId?: unknown;
         src?: unknown;
         source?: unknown;
+        key?: unknown;
+        code?: unknown;
+        metaKey?: unknown;
+        ctrlKey?: unknown;
+        altKey?: unknown;
+        shiftKey?: unknown;
         error?: MdxPreviewError;
       } | null;
       if (!d || d.tag !== MDX_FRAME_TAG) return;
@@ -334,7 +350,7 @@ export function MdxLivePreview({
         if (dialogOpenRef.current || usedClickIdsRef.current.has(d.clickId)) return;
         const hasFramePointer =
           pointerInFrameRef.current || Date.now() - lastFramePointerDownAtRef.current <= FRAME_GESTURE_WINDOW_MS;
-        if (!hasFramePointer) return;
+        if (!hasFramePointer || !frameHasUserInput()) return;
         usedClickIdsRef.current.add(d.clickId);
         lastFramePointerDownAtRef.current = 0;
 
@@ -381,6 +397,23 @@ export function MdxLivePreview({
             ),
           () => postToGuest({ op: "mediaResolved", reqId, bytes: null, mime: null }, activePort),
         );
+      } else if (d.op === "keydown" && typeof d.key === "string" && typeof d.code === "string") {
+        // The guest runs the document's own code, which can post a key at any time: it counts
+        // only while the user is typing in the frame.
+        if (frameRef.current && frameHasUserInput()) {
+          dispatchForwardedKey(
+            frameRef.current,
+            {
+              key: d.key,
+              code: d.code,
+              metaKey: d.metaKey === true,
+              ctrlKey: d.ctrlKey === true,
+              altKey: d.altKey === true,
+              shiftKey: d.shiftKey === true,
+            },
+            false,
+          );
+        }
       } else if (d.op === "renderMermaid" && typeof d.reqId === "number" && typeof d.source === "string") {
         const reqId = d.reqId;
         void renderMermaidSvg(d.source).then(

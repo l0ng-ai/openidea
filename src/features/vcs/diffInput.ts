@@ -182,6 +182,19 @@ export function withChain(items: readonly DiffData[], index: number): DiffData {
   return { ...items[index]!, chain };
 }
 
+/** Where `data` is in its chain: the files counter of the diff toolbar ("2/5 files"). */
+export function chainPosition(data: DiffData): { index: number; count: number } | null {
+  const chain = data.chain;
+  if (!chain) return null;
+  const index = chain.findIndex((d) => diffKey(d) === diffKey(data));
+  return index < 0 ? null : { index, count: chain.length };
+}
+
+/** `entry` of `data`'s chain, to show in its place. */
+export function chainEntry(data: DiffData, entry: DiffData): DiffData {
+  return { ...entry, chain: data.chain, reveal: "first" };
+}
+
 /** The neighbour of `data` in its chain (`dir` 1: next, -1: previous), revealing the nearest difference. */
 export function chainNeighbour(data: DiffData, dir: 1 | -1): DiffData | null {
   const chain = data.chain;

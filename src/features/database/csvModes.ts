@@ -9,6 +9,27 @@ export type CsvMode = "text" | "data";
 export const useCsvModes = create<Record<string, CsvMode | undefined>>(() => ({}));
 export const useCsvSourceHidden = (tabId: string) => useCsvModes((s) => s[tabId] === "data");
 
+const LAST_MODE_KEY = "openidea.csv.lastMode.v1";
+
+/** The view a newly opened CSV editor starts in: the one last chosen in any CSV editor, else Text. */
+export function initialCsvMode(): CsvMode {
+  try {
+    return localStorage.getItem(LAST_MODE_KEY) === "data" ? "data" : "text";
+  } catch {
+    return "text";
+  }
+}
+
+/** Switches one CSV editor's view; later CSV editors open in it too. */
+export function selectCsvMode(tabId: string, mode: CsvMode): void {
+  useCsvModes.setState({ [tabId]: mode });
+  try {
+    localStorage.setItem(LAST_MODE_KEY, mode);
+  } catch {
+    // The choice still holds for this editor.
+  }
+}
+
 /** The last caret a navigation placed in each CSV file's text (Find in Files, Go to Line…). */
 export const useCsvReveals = create<Record<string, { offset: number; seq: number } | undefined>>(() => ({}));
 let revealSeq = 0;

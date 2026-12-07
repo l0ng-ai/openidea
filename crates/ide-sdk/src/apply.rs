@@ -2070,6 +2070,26 @@ pub fn apply_maven_env(c: &mut RunConfig, root: &Path, s: &Settings) {
     }
 }
 
+/// The JDK environment of the Maven or Gradle build a command line runs (`mvn`, `mvnw`,
+/// `mvnd`, `gradle`, `gradlew`): the Maven runner JRE or the Gradle JVM, as the IDE's own runs
+/// of that build use. Other commands are left alone.
+pub fn apply_build_tool_env(c: &mut RunConfig, root: &Path, s: &Settings) {
+    // Either separator: a Windows path in a configuration is matched on every host.
+    let name = ide_run::wrap::program_name(&c.command).to_ascii_lowercase();
+    match name.as_str() {
+        n if n.starts_with("mvn") => apply_maven_env(c, root, s),
+        n if n.starts_with("gradle") => {
+            let build_dir = c.cwd.as_ref().map(|p| root.join(p.as_ref())).unwrap_or_else(|| root.to_path_buf());
+            let env = gradle_build_env(root, &build_dir, &c.command, s, None);
+            apply_java_home(c, &env, java_home_is_derived(c));
+            for (key, value) in env {
+                c.env.entry(key).or_insert(value);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Points run configurations at the selected toolchains: Python configs use the
 /// project interpreter, npm scripts the chosen package manager and Node.js,
 /// cargo / go configs the selected toolchain, Maven / Gradle their runner JDK
@@ -2288,22 +2308,7 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
             }
             // A JUnit configuration runs the module's own Maven or Gradle command line: it needs
             // that build's environment (its JDK), not another launcher or extra options.
-            "junit" => {
-                let name = Path::new(&c.command).file_name().map(|n| n.to_string_lossy().to_ascii_lowercase());
-                match name.as_deref() {
-                    Some(n) if n.starts_with("mvn") => apply_maven_env(c, root, s),
-                    Some(n) if n.starts_with("gradle") => {
-                        let build_dir =
-                            c.cwd.as_ref().map(|p| root.join(p.as_ref())).unwrap_or_else(|| root.to_path_buf());
-                        let env = gradle_build_env(root, &build_dir, &c.command, s, None);
-                        apply_java_home(c, &env, java_home_is_derived(c));
-                        for (key, value) in env {
-                            c.env.entry(key).or_insert(value);
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            "junit" => apply_build_tool_env(c, root, s),
             "maven" => {
                 apply_maven_env(c, root, s);
                 if let Some(mvn) = &mvn

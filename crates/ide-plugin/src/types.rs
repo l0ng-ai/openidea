@@ -36,6 +36,54 @@ pub struct Invocation {
     pub editor: Option<EditorContext>,
     /// Files and folders the command was run on.
     pub selected_paths: Vec<PathBuf>,
+    /// Git menu selection captured by the invoking workbench.
+    pub git_action: Option<GitActionContext>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GitActionBranch {
+    pub name: String,
+    pub full_ref: String,
+    pub remote: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct GitActionContext {
+    pub repositories: Vec<String>,
+    pub branch: Option<GitActionBranch>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RevisionComparison {
+    pub repository: String,
+    pub left: String,
+    pub right: String,
+    pub left_label: Option<String>,
+    pub right_label: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ProjectViewNodeKind {
+    File,
+    Directory,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct ProjectViewNativeNode {
+    pub id: String,
+    pub path: String,
+    pub label: String,
+    pub kind: ProjectViewNodeKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ProjectViewProjectionNode {
+    ExistingNode { id: String, parent: Option<String> },
+    VirtualFolder { id: String, parent: Option<String>, label: String, icon: Option<String> },
 }
 
 /// A failed host call, as the plugin sees it (WIT `types.error`).
@@ -191,11 +239,16 @@ pub enum EventKind {
     ProjectClosed,
     /// Paths outside the project watched with `events.watch-paths` changed (API 1.18).
     WatchedFilesChanged,
+    /// Project tree folders newly expanded, or already expanded when a plugin subscribes (API 1.21):
+    /// a JSON array of absolute paths (`Event::Other`).
+    ProjectTreeExpanded,
     Scheduled,
+    /// A timer the plugin set with `events.schedule` fired (API 1.21); delivered without subscribing.
+    Timer,
 }
 
 impl EventKind {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 24] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
@@ -217,7 +270,9 @@ impl EventKind {
         Self::ProblemsChanged,
         Self::ProjectClosed,
         Self::WatchedFilesChanged,
+        Self::ProjectTreeExpanded,
         Self::Scheduled,
+        Self::Timer,
     ];
 
     pub fn name(self) -> &'static str {
@@ -243,7 +298,9 @@ impl EventKind {
             Self::ProblemsChanged => "problems-changed",
             Self::ProjectClosed => "project-closed",
             Self::WatchedFilesChanged => "watched-files-changed",
+            Self::ProjectTreeExpanded => "project-tree-expanded",
             Self::Scheduled => "scheduled",
+            Self::Timer => "timer",
         }
     }
 
@@ -258,6 +315,7 @@ impl EventKind {
             Self::ActionPerformed | Self::InputModeChanged => Some(ide_extension::Capability::InputEvents),
             Self::RunOutput => Some(ide_extension::Capability::RunOutput),
             Self::Scheduled
+            | Self::Timer
             | Self::RunStarted
             | Self::RunExited
             | Self::TerminalExited
@@ -436,7 +494,11 @@ pub enum WorkbenchEvent {
     /// Changes to paths outside the project watched with `events.watch-paths` (API 1.18);
     /// `project` is the project the watch belongs to, `generation` is unset.
     WatchedFilesChanged(FilesChanged),
+    /// Project tree folders newly expanded, or already expanded when a plugin subscribes (API 1.21).
+    ProjectTreeExpanded(Vec<String>),
     Scheduled,
+    /// A timer this plugin set with `events.schedule` fired (API 1.21): its id.
+    Timer(String),
 }
 
 impl WorkbenchEvent {
@@ -463,7 +525,9 @@ impl WorkbenchEvent {
             Self::ProblemsChanged => EventKind::ProblemsChanged,
             Self::ProjectClosed(_) => EventKind::ProjectClosed,
             Self::WatchedFilesChanged(_) => EventKind::WatchedFilesChanged,
+            Self::ProjectTreeExpanded(_) => EventKind::ProjectTreeExpanded,
             Self::Scheduled => EventKind::Scheduled,
+            Self::Timer(_) => EventKind::Timer,
         }
     }
 }
@@ -1167,12 +1231,27 @@ pub struct Decoration {
     /// The item's own colors (API 1.17 `set-styled`), validated `#rrggbb` / `#rrggbbaa`.
     #[serde(default)]
     pub colors: Option<DecorationColors>,
+    /// Hover-card actions (API 1.21 `set-actionable`); each runs one of the plugin's
+    /// declared commands as if from Find Action, then closes the card.
+    #[serde(default)]
+    pub actions: Vec<CardAction>,
 }
 /// Colors of a styled editor decoration (API 1.17).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct DecorationColors {
     pub foreground: Option<String>,
     pub background: Option<String>,
+}
+/// A hover-card action button (API 1.21): runs one of the plugin's declared commands
+/// as if the user ran it from Find Action, then closes the card. No new capability.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CardAction {
+    pub icon: Option<String>,
+    pub label: String,
+    pub tooltip: Option<String>,
+    pub command: String,
+    pub argument: Option<String>,
 }
 /// A tree decoration.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

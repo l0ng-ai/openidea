@@ -358,6 +358,20 @@ fn streams_merge_only_adjacent_same_names_and_errors_and_mime_data_are_retained(
 }
 
 #[test]
+fn saving_writes_the_notebook_file_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("document.ipynb");
+    let twin = dir.path().join("twin.ipynb");
+    std::fs::write(&path, ORIGINAL).unwrap();
+    std::fs::hard_link(&path, &twin).unwrap();
+    let mut doc = NotebookDocument::load(&path).unwrap();
+    apply(&mut doc, NotebookEdit::SetSource { cell: "second".into(), source: "saved".into() });
+    doc.save().unwrap();
+    let twin = std::fs::read_to_string(&twin).unwrap();
+    assert!(twin == doc.to_text(), "the other link still reads the notebook from before the save");
+}
+
+#[test]
 fn save_undo_and_reload_track_the_exact_disk_baseline_and_document_incarnation() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("document.ipynb");

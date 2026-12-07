@@ -4,15 +4,27 @@ import { executeAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import type { EditorService } from "@/workbench/contributions";
 import * as contributions from "@/workbench/contributions";
+import { resetLibrarySourceOrigins } from "@/platform/libraryOrigin";
 import { invalidateVirtualDocument } from "@/platform/virtualDocs";
 import { registerLibrarySourcesActions } from "./librarySources";
-import { VirtualBanner } from "./view/Banner";
+import { EditorBanners, VirtualBanner } from "./view/Banner";
 
-const ipc = vi.hoisted(() => ({ support: vi.fn(), sources: vi.fn(), cancel: vi.fn(), choose: vi.fn() }));
+const ipc = vi.hoisted(() => ({
+  support: vi.fn(),
+  sources: vi.fn(),
+  origin: vi.fn(),
+  cancel: vi.fn(),
+  choose: vi.fn(),
+}));
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   isTauri: () => true,
-  commands: { lspCanDownloadSources: ipc.support, lspLibrarySources: ipc.sources, cancelRequest: ipc.cancel },
+  commands: {
+    lspCanDownloadSources: ipc.support,
+    lspLibrarySources: ipc.sources,
+    lspLibrarySourceOrigin: ipc.origin,
+    cancelRequest: ipc.cancel,
+  },
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: ipc.choose }));
 vi.mock("@/platform/virtualDocs", async (original) => ({
@@ -26,25 +38,32 @@ const openFile = vi.fn(async (p: string) => {
   active = p;
 });
 const closePath = vi.fn(async () => true);
+const reloadFromDisk = vi.fn(async () => {});
+let openPathsList = [path];
 let off: () => void;
 
 beforeEach(() => {
+  resetLibrarySourceOrigins();
   ipc.support.mockResolvedValue({ status: "ok", data: true });
+  ipc.origin.mockResolvedValue({ status: "ok", data: null });
   ipc.cancel.mockResolvedValue(undefined);
   active = path;
+  openPathsList = [path];
   useProject.setState({ project: { root: "/p", trusted: true } as never });
   vi.spyOn(contributions, "maybeEditorService").mockReturnValue({
     activePath: () => active,
-    activeCursor: () => ({ path, line: 8, col: 12 }),
-    openPaths: () => [path],
+    activeCursor: () => ({ path: active, line: 8, col: 12 }),
+    openPaths: () => openPathsList,
     openFile,
     closePath,
+    reloadFromDisk,
   } as unknown as EditorService);
   off = registerLibrarySourcesActions();
 });
 
 afterEach(() => {
   off();
+  resetLibrarySourceOrigins();
   useProject.setState({ project: null });
   vi.restoreAllMocks();
   vi.clearAllMocks();
@@ -137,4 +156,36 @@ it("cancels on project change and ignores the previous project's result", async 
   finish({ status: "ok", data: null });
   await running;
   expect(openFile).not.toHaveBeenCalled();
+});
+
+it("shows the decompiled banner for a java-analyzer stub and reloads it in place after attaching sources", async () => {
+  const stub = "/Caches/java-analyzer/sources/stubs/0123456789abcdef/org/demo/Bar.java";
+  active = stub;
+  openPathsList = [stub];
+  let decompiled = true;
+  ipc.origin.mockImplementation(async () => ({
+    status: "ok",
+    data: decompiled
+      ? { archive: "/m2/demo-1.0.jar", entry: "org/demo/Bar.class", binaryArchive: null, decompiled: true }
+      : {
+          archive: "/m2/demo-1.0-sources.jar",
+          entry: "org/demo/Bar.java",
+          binaryArchive: "/m2/demo-1.0.jar",
+          decompiled: false,
+        },
+  }));
+  ipc.sources.mockImplementation(async () => {
+    decompiled = false;
+    return { status: "ok", data: { path: stub, range: { start: { line: 15, col: 4 } } } };
+  });
+
+  render(<EditorBanners path={stub} />);
+  expect(await screen.findByText(/Decompiled \.class file: sources are not available\./)).toBeTruthy();
+  expect(screen.getByText("demo-1.0.jar")).toBeTruthy();
+
+  fireEvent.click(await screen.findByRole("button", { name: "Download Sources" }));
+  await waitFor(() => expect(reloadFromDisk).toHaveBeenCalledWith([stub]));
+  expect(openFile).toHaveBeenCalledWith(stub, { selection: { line: 15, col: 4 } });
+  expect(closePath).not.toHaveBeenCalled();
+  await waitFor(() => expect(screen.queryByText(/Decompiled \.class file/)).toBeNull());
 });

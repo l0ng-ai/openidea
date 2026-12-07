@@ -40,6 +40,15 @@ def describe = { Project p ->
         try { p.extensions.findByName('testing')?.suites?.each { suites << it.sources.name } } catch (ignored) {}
         def ideaTests = [] as Set
         try { p.extensions.findByName('idea')?.module?.testSources?.files?.each { ideaTests << canon(it) } } catch (ignored) {}
+        // The `Test` tasks running each classes folder, as IDEA maps tests to tasks: a JVM test
+        // suite's tests run with its own task (`integrationTest`), not with `test`.
+        def testTasks = [:]
+        try {
+            p.tasks.withType(Test).each { t ->
+                def dirs = t.hasProperty('testClassesDirs') ? t.testClassesDirs.files : [t.testClassesDir]
+                dirs.findAll { it != null }.each { testTasks.get(canon(it), []) << t.name }
+            }
+        } catch (ignored) {}
         m.sourceSets = sets.collect { s ->
             def res = s.resources.srcDirs.collect(canon)
             def src = s.allSource.srcDirs.collect(canon) - res
@@ -49,6 +58,11 @@ def describe = { Project p ->
             def set = [name: s.name, test: test, src: src, res: res]
             def processed = processedResources(p, s)
             if (processed != null) set.processed = processed
+            try {
+                def classes = s.output.hasProperty('classesDirs') ? s.output.classesDirs.files : [s.output.classesDir]
+                def tasks = classes.findAll { it != null }.collectMany { testTasks[canon(it)] ?: [] }.unique()
+                if (!tasks.isEmpty()) set.testTasks = tasks
+            } catch (ignored) {}
             set
         }
     }

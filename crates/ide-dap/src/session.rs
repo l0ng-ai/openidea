@@ -118,6 +118,7 @@ pub(crate) struct Session {
     /// Kotlin link), just before the `launch`/`attach` request goes out.
     pub jvm_located: watch::Sender<bool>,
     pub kotlin_mirror: Mutex<Option<crate::kotlin::SourceMirror>>,
+    pub(crate) dotnet: Mutex<crate::dotnet_symbols::DotnetState>,
     pub jvm_memory: tokio::sync::Mutex<crate::JvmMemoryState>,
     /// The run whose JVM this session attached to (Debug of a build tool's run, Attach to
     /// Process on a run): that run's thread dumps go through this session.
@@ -363,6 +364,7 @@ impl Session {
             attach_target: std::sync::OnceLock::new(),
             jvm_located: watch::channel(false).0,
             kotlin_mirror: Mutex::new(None),
+            dotnet: Mutex::default(),
             jvm_memory: tokio::sync::Mutex::default(),
             run: None,
             stream_tracer: parking_lot::Mutex::new(None),
@@ -932,6 +934,7 @@ async fn on_event(mgr: &Arc<DebugManager>, s: &Arc<Session>, event: &str, mut bo
                 s.debuggee_pid.store(pid, Ordering::Release);
             }
         }
+        "module" if s.adapter == crate::dotnet_symbols::ADAPTER => crate::dotnet_symbols::on_module_event(s, &body),
         "thread" => s.emit(DebugEvent::Thread {
             thread_id: int("threadId").unwrap_or(0),
             started: body.get("reason").and_then(Value::as_str) != Some("exited"),
@@ -1373,7 +1376,7 @@ fn json_args_len(args: &Value, key: &str) -> usize {
 pub(crate) fn shorten_java_analyzer_classpath(s: &Arc<Session>, args: &mut Value) -> ide_core::IdeResult<()> {
     let cwd = args.get("cwd").and_then(Value::as_str).map(PathBuf::from).unwrap_or_else(|| s.spec.cwd.clone());
     if let Some(jar) =
-        shorten_java_analyzer_classpath_with(args, &cwd, cfg!(windows), &ide_run::java_cmdline::default_temp_dir())?
+        shorten_java_analyzer_classpath_with(args, &cwd, cfg!(windows), &ide_run::java_cmdline::default_temp_dir()?)?
     {
         s.temp_files.lock().push(TempFile(jar));
     }
@@ -1444,7 +1447,7 @@ pub(crate) async fn start_kotlin_debuggee(s: &Arc<Session>, args: &mut Value) ->
         &java_args,
         &s.spec.cwd,
         cfg!(windows),
-        &ide_run::java_cmdline::default_temp_dir(),
+        &ide_run::java_cmdline::default_temp_dir()?,
     )? {
         java_args = shortened.args;
         s.temp_files.lock().push(TempFile(shortened.file));

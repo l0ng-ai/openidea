@@ -40,7 +40,9 @@ interface SessionPickerProps {
   /** Reloads the catalog whenever the popup opens; omit when the data is supplied. */
   refresh?: () => void;
   onReset: () => void;
-  /** Extra footer lines below the "applies to this session" note. */
+  /** Replaces the default "Toggles here apply to this session only." line when provided. */
+  footerLead?: ReactNode;
+  /** Extra footer lines below the lead note. */
   footerNote?: ReactNode;
   /** Receives the popup's filter query and controls. */
   children: (query: string, controls: SessionPickerControls) => ReactNode;
@@ -61,6 +63,7 @@ export function SessionPicker({
   hideTrigger,
   refresh,
   onReset,
+  footerLead,
   footerNote,
   children,
   settingsPage,
@@ -180,7 +183,8 @@ export function SessionPicker({
 
         <div className={styles.footer}>
           <span>
-            {busy ? <T>Changes apply on the next message.</T> : <T>Toggles here apply to this session only.</T>}
+            {footerLead ??
+              (busy ? <T>Changes apply on the next message.</T> : <T>Toggles here apply to this session only.</T>)}
           </span>
           {footerNote}
         </div>

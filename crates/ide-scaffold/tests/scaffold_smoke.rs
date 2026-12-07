@@ -17,7 +17,7 @@ fn smoke(generator: &str, values: &[(&str, &str)], build: &[&str]) {
         git: true,
         values: values.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
     };
-    let dir = create(&req, &CancellationToken::new(), &|e| match e {
+    let dir = create(&req, None, &CancellationToken::new(), &|e| match e {
         ScaffoldEvent::Step { text } => eprintln!("== {text}"),
         ScaffoldEvent::Line { text } => eprintln!("   {text}"),
     })
@@ -73,6 +73,8 @@ smoke! {
     nestjs: "nestjs", [], ["npm", "run", "build"];
     express: "express", [], ["node", "--check", "index.js"];
     fastify: "fastify", [], ["npm", "test"];
+    hono: "hono", [], ["npm", "run", "build"];
+    elysia: "elysia", [], ["bun", "build", "src/index.ts", "--target", "bun", "--outdir", "dist"];
     vue: "vue", [("router", "true"), ("pinia", "true"), ("vitest", "true"), ("eslint", "true")], ["npm", "run", "build"];
     expo: "expo", [], ["npx", "tsc", "--noEmit"];
     electron: "electron", [], ["npx", "tsc", "--noEmit"];

@@ -118,7 +118,7 @@ struct StopCommand {
 
 struct Entry {
     project_root: PathBuf,
-    test_reports: Option<ReportSnapshot>,
+    test_reports: Option<Arc<ReportSnapshot>>,
     id: RunId,
     config: RunConfig,
     config_id: String,
@@ -169,8 +169,8 @@ pub struct StartOptions {
     pub ruby_reporter: Option<PathBuf>,
     /// The Plots tool window's matplotlib backend (see [`crate::plots`]); Python runs use it.
     pub plots: Option<crate::plots::Plots>,
-    /// Capture the existing JUnit XML before this build-tool test run starts.
-    pub capture_junit_reports: bool,
+    /// JUnit XML snapshot captured before this test run starts.
+    pub junit_report_snapshot: Option<Arc<ReportSnapshot>>,
     /// The conda environment of a Python run's interpreter, activated for the run.
     pub conda_prefix: Option<PathBuf>,
     /// Shell-free stop command (argv) authorized by the host (used for plugin-owned configs).
@@ -179,9 +179,10 @@ pub struct StartOptions {
     pub plugin_authorized: bool,
 }
 
-#[derive(Clone, Default)]
+/// Owns the run process trees and kills any remaining processes on drop.
+#[derive(Default)]
 pub struct ProcessManager {
-    runs: Arc<Mutex<BTreeMap<RunId, Arc<Entry>>>>,
+    runs: Mutex<BTreeMap<RunId, Arc<Entry>>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -270,7 +271,8 @@ fn shorten_java(inv: &mut Invocation, config: &RunConfig, cwd: &Path) -> IdeResu
     } else {
         inv.program.clone()
     };
-    let dir = crate::java_cmdline::default_temp_dir();
+    let dir = crate::java_cmdline::default_temp_dir()
+        .map_err(|e| IdeError::internal(format!("cannot shorten the command line: {e}")))?;
     let shortened = crate::java_cmdline::shorten(&java, &inv.args, cwd, cfg!(windows), &dir)
         .map_err(|e| IdeError::internal(format!("cannot shorten the command line: {e}")))?;
     let Some(s) = shortened else { return Ok(TempFile(None)) };
@@ -306,11 +308,9 @@ fn match_console_encoding(
     env.vars.extend(fix.env);
     let mut prepend = fix.java_args;
     if fix.gradle_init_script {
-        match crate::gradle_jvm::write_script(
-            &crate::gradle_jvm::default_dir(),
-            "file-encoding",
-            output_encoding::GRADLE_FILE_ENCODING_SCRIPT,
-        ) {
+        match crate::gradle_jvm::default_dir().and_then(|dir| {
+            crate::gradle_jvm::write_script(&dir, "file-encoding", output_encoding::GRADLE_FILE_ENCODING_SCRIPT)
+        }) {
             Ok(script) => prepend.extend(["--init-script".to_owned(), script.to_string_lossy().into_owned()]),
             Err(e) => tracing::warn!("cannot write the Gradle file.encoding init script: {e}"),
         }
@@ -565,7 +565,7 @@ impl ProcessManager {
             cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | ide_core::process::CREATE_NO_WINDOW);
         }
 
-        let test_reports = options.capture_junit_reports.then(|| ReportSnapshot::capture(&cwd));
+        let test_reports = options.junit_report_snapshot.clone();
         let mut child = cmd.spawn().map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => IdeError::unavailable(format!("command not found: {}", config.command)),
             _ => IdeError::from(e),
@@ -725,7 +725,7 @@ impl ProcessManager {
         let wait_readable = ide_core::input::readable(
             pair.master.as_raw_fd().ok_or_else(|| std::io::Error::other("PTY has no file descriptor"))?,
         )?;
-        let test_reports = options.capture_junit_reports.then(|| ReportSnapshot::capture(cwd));
+        let test_reports = options.junit_report_snapshot.clone();
         let mut child = pair.slave.spawn_command(cmd).map_err(|e| {
             let text = e.to_string();
             if text.contains("No such file") || text.contains("not found") {
@@ -832,7 +832,7 @@ impl ProcessManager {
         self.runs.lock().get(&id).cloned().ok_or_else(|| IdeError::not_found(format!("no such run: {id}")))
     }
 
-    /// Reads reports in the completed run's working directory for the same project.
+    /// Reads reports in the completed run's report folders for the same project.
     pub fn test_reports(&self, id: RunId, root: &Path, since: SystemTime) -> Vec<TestCaseReport> {
         let Ok(entry) = self.entry(id) else { return Vec::new() };
         if entry.project_root != root || !entry.exited.load(Ordering::Acquire) {

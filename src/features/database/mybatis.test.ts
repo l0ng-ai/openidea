@@ -1,6 +1,9 @@
 import { CompletionContext, type CompletionResult, type CompletionSource } from "@codemirror/autocomplete";
-import { EditorState } from "@codemirror/state";
+import { PostgreSQL } from "@codemirror/lang-sql";
+import { syntaxHighlighting } from "@codemirror/language";
+import { EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { classHighlighter } from "@lezer/highlight";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONTRIBUTED_HOVER, type ContributedHover } from "@/editor/api";
 import { useProject } from "@/platform/project";
@@ -65,10 +68,13 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function open(doc: string) {
+function open(doc: string, extensions: Extension = []) {
   view = new EditorView({
     parent: document.body,
-    state: EditorState.create({ doc, extensions: mapperExtension({ path: PATH, language: "xml" } as never) }),
+    state: EditorState.create({
+      doc,
+      extensions: [mapperExtension({ path: PATH, language: "xml" } as never), extensions],
+    }),
   });
   return view;
 }
@@ -124,6 +130,32 @@ describe("SQL in MyBatis mappers", () => {
     const result = await completionAt(v.state, doc.indexOf("select n") + "select n".length);
     expect(result?.options.map((o) => o.label)).toContain("name");
     expect(await completionAt(v.state, doc.indexOf("namespace") + 4)).toBeNull();
+  });
+
+  it("parses the statements once per document version, not on every scroll", () => {
+    const statements = Array.from({ length: 3000 }, (_, i) => `  <select id="s${i}">select * from users</select>`);
+    const doc = DOC.replace("</mapper>", `${statements.join("\n")}\n</mapper>`);
+    const v = open(doc);
+    const parse = vi.spyOn(PostgreSQL.language.parser, "parse");
+    v.dispatch({ effects: EditorView.scrollIntoView(doc.length - 10, { y: "start" }) });
+    expect(v.viewport.from).toBeGreaterThan(doc.length / 2);
+    expect(parse).not.toHaveBeenCalled();
+    v.dispatch({ changes: { from: doc.indexOf("users"), insert: "x" } });
+    expect(parse).toHaveBeenCalledTimes(1);
+    parse.mockRestore();
+  });
+
+  it("colours the statements in the new dialect when the data source changes", async () => {
+    const doc = DOC.replace("where id = #{id}", "where nam ilike #{id}");
+    const v = open(doc, syntaxHighlighting(classHighlighter));
+    const classOf = (word: string) =>
+      [...v.contentDOM.querySelectorAll("span")].find((s) => s.textContent === word)?.className;
+    expect(classOf("where")).toBe("tok-keyword");
+    expect(classOf("ilike")).toBe("tok-keyword");
+    useDatabase.setState({ sources: [{ id: "pg", name: "Local", driver: "mysql" }] });
+    await Promise.resolve();
+    expect(classOf("where")).toBe("tok-keyword");
+    expect(classOf("ilike")).not.toBe("tok-keyword");
   });
 
   it("leaves other XML files alone", () => {

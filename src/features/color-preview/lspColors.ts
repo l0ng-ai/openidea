@@ -2,9 +2,12 @@
  * Colors the language servers report (`textDocument/documentColor`: Tailwind classes, CSS values…).
  * A color the built-in literal preview already shows at the same range gets no second swatch, and
  * picking a color writes it the way the server presents it (`textDocument/colorPresentation`).
+ * A color on a literal the built-in preview recognises (a CSS value) is a gutter icon, like the
+ * built-in ones; any other (a Tailwind class) is a swatch in the text before it, as WebStorm shows
+ * Tailwind CSS colors.
  */
 import { RangeSet, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
-import { ViewPlugin, type ViewUpdate } from "@codemirror/view";
+import { Decoration, EditorView, ViewPlugin, WidgetType, type ViewUpdate } from "@codemirror/view";
 import {
   offsetsToRange,
   rangeToOffsets,
@@ -22,6 +25,7 @@ import { useProject } from "@/platform/project";
 import { colorGutter, colorMarkers, limitSwatches, lineSwatches } from "./gutter";
 import { pluginSwatches } from "./pluginColors";
 import { ProviderSwatch, mapColors } from "./providerSwatch";
+import styles from "./ColorPreview.module.css";
 
 const setColors = StateEffect.define<DocumentColor[]>();
 const colors = StateField.define<DocumentColor[]>({
@@ -62,8 +66,43 @@ export function serverOnlyColors(state: EditorState, language: string, list: Doc
   });
 }
 
+/** Whether `color` covers text the built-in preview shows as a color (a literal or a variable). */
+function onLiteral(state: EditorState, language: string, color: DocumentColor): boolean {
+  const { from, to } = rangeToOffsets(state.doc, color.range);
+  const line = state.doc.lineAt(from);
+  return lineSwatches(state, line.from, language, Infinity).some(
+    (s) => line.from + s.from < to && line.from + s.to > from,
+  );
+}
+
+/** A server color's swatch in the text, before the class or value it colors. */
+class InlineSwatch extends WidgetType {
+  constructor(
+    readonly color: DocumentColor,
+    readonly make: (view: EditorView, color: DocumentColor) => ProviderSwatch<DocumentColor>,
+  ) {
+    super();
+  }
+  override eq(other: WidgetType) {
+    return other instanceof InlineSwatch && JSON.stringify(this.color) === JSON.stringify(other.color);
+  }
+  override toDOM(view: EditorView) {
+    const el = this.make(view, this.color).toDOM();
+    el.classList.add(styles.inline!);
+    return el;
+  }
+  override ignoreEvent() {
+    return true;
+  }
+}
+
 export function lspColorPreview(ctx: EditorDocContext): Extension {
   if (ctx.doc < 0) return [];
+  const swatch = (view: EditorView, c: DocumentColor) =>
+    new ProviderSwatch(`lsp:${c.server}`, c, view, async (chosen) => {
+      const list = await call(commands.lspColorPresentations(ctx.doc, chosen));
+      return list.map((p) => ({ label: p.label, changes: textEditsToChanges(view.state.doc, p.edits) }));
+    });
   return [
     colors,
     colorGutter,
@@ -73,18 +112,29 @@ export function lspColorPreview(ctx: EditorDocContext): Extension {
             limitSwatches(
               view.state,
               ctx.language,
-              view.state.field(colors),
+              view.state.field(colors).filter((c) => onLiteral(view.state, ctx.language, c)),
               (c) => c.range,
               pluginSwatches(view.state, ctx.language).map(([, c]) => c.range),
-            ).map((c) =>
-              new ProviderSwatch(`lsp:${c.server}`, c, view, async (chosen) => {
-                const list = await call(commands.lspColorPresentations(ctx.doc, chosen));
-                return list.map((p) => ({ label: p.label, changes: textEditsToChanges(view.state.doc, p.edits) }));
-              }).range(view.state.doc.line(c.range.start.line + 1).from),
-            ),
-            true,
+            ).map((c) => swatch(view, c).range(view.state.doc.line(c.range.start.line + 1).from)),
           )
         : RangeSet.empty,
+    ),
+    // Recomputed when the server answers or an edit moves the colors; hidden colors are cleared.
+    EditorView.decorations.compute([colors], (state) =>
+      Decoration.set(
+        state
+          .field(colors)
+          .flatMap((c) =>
+            onLiteral(state, ctx.language, c)
+              ? []
+              : [
+                  Decoration.widget({ widget: new InlineSwatch(c, swatch), side: -1 }).range(
+                    rangeToOffsets(state.doc, c.range).from,
+                  ),
+                ],
+          ),
+        true,
+      ),
     ),
     ViewPlugin.define(
       (view) =>

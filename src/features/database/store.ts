@@ -70,7 +70,7 @@ import type { DbObjectRef } from "./objects";
 import type { SqlCatalog } from "./sql/complete";
 import { nameMatcher, sqlDriverOf } from "./sql/dialect";
 import { formatted } from "./sql/format";
-import { lex } from "./sql/lexer";
+import { lex, type Token } from "./sql/lexer";
 import { bindParams, findParams, unbindRange } from "./sql/params";
 import { unsafeStatement, type UnsafeStatement } from "./sql/unsafe";
 import { isReadOnlyQuery } from "./sql/readOnly";
@@ -2589,22 +2589,59 @@ export async function loadResultPage(tabId: number, page: number, pageSize: numb
 }
 
 /** `SELECT COUNT(*)` over a query, for queries that can be a subquery. */
-function countQuery(text: string): string | null {
+function countQuery(text: string, driver: DbDriver): string | null {
   if (!/^\s*(\(|select\b|with\b|values\b|table\b)/i.test(text)) return null;
+  const query = text.trim();
+  const { lead, counted, tail } =
+    driver === "sqlServer" ? sqlServerCount(query) : { lead: "", counted: query, tail: "" };
   // `)` on its own line: a trailing line comment (`… from t -- note`) would swallow it.
-  return `select count(*) from (\n${text.trim()}\n) q`;
+  return `${lead}select count(*) from (\n${counted}\n) q${tail}`;
 }
+
+/**
+ * What of SQL Server `query` goes before and after the derived table that counts it, which can hold
+ * neither a leading WITH (CTEs start a statement) nor an OPTION clause (it ends one), nor an ORDER BY
+ * without TOP, OFFSET or FOR XML / JSON (error 1033); such an ORDER BY does not change the count.
+ */
+function sqlServerCount(query: string): { lead: string; counted: string; tail: string } {
+  const outer: Token[] = [];
+  let depth = 0;
+  for (const t of lex(query, "sqlServer").tokens) {
+    if (t.text === ")") depth = Math.max(0, depth - 1);
+    else if (depth === 0) outer.push(t);
+    if (t.text === "(") depth++;
+  }
+  const is = (t: Token | undefined, word: string) => t?.kind === "word" && t.upper === word;
+  const select = is(outer[0], "WITH") ? outer.findIndex((t) => is(t, "SELECT")) : -1;
+  const main = select > 0 ? outer.slice(select) : outer;
+  const from = select > 0 ? main[0]!.from : 0;
+  const option = main.find((t) => is(t, "OPTION"));
+  const order = main.findIndex((t, i) => is(t, "ORDER") && is(main[i + 1], "BY"));
+  const sorted = order < 0 ? [] : main.slice(order);
+  // Valid with TOP, OFFSET … FETCH or FOR XML / JSON, which take or lay out rows in that order.
+  const keepOrder =
+    main.some((t) => is(t, "TOP")) ||
+    sorted.some((t, i) => is(t, "OFFSET") || (is(t, "FOR") && ["XML", "JSON"].some((w) => is(sorted[i + 1], w))));
+  const end = order >= 0 && !keepOrder ? main[order]!.from : (option?.from ?? query.length);
+  return {
+    lead: query.slice(0, from),
+    counted: query.slice(from, end).trimEnd(),
+    tail: option ? ` ${query.slice(option.from)}` : "",
+  };
+}
+
+const resultDriver = (tab: ResultTab): DbDriver => sourceById(tab.sourceId)?.driver ?? "sqlite";
 
 /** Whether the rows of result tab `tab` can be counted. */
 export function countable(tab: ResultTab): boolean {
-  return pageable(tab) && countQuery(tab.outcome.statement.text) !== null;
+  return pageable(tab) && countQuery(tab.outcome.statement.text, resultDriver(tab)) !== null;
 }
 
 /** Counts the rows of result tab `tabId`'s whole query (the pager's "of 501+"). */
 export async function countResult(tabId: number): Promise<number | null> {
   const tab = findResult(tabId);
   if (!tab || tab.busy || !countable(tab)) return null;
-  const text = countQuery(tab.outcome.statement.text)!;
+  const text = countQuery(tab.outcome.statement.text, resultDriver(tab))!;
   patchResult(tabId, { busy: true });
   try {
     const [outcome] = await run(
