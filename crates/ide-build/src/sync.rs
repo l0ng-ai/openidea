@@ -1363,6 +1363,45 @@ mod tests {
         assert!(args.contains("maven-help-plugin:"), "args: {args}");
     }
 
+    /// Needs sbt (`OPENIDEA_TEST_SBT`, else `sbt` on the search path) and a JDK.
+    #[test]
+    fn sbt_sync_reports_projects_the_root_does_not_aggregate() {
+        let sbt = std::env::var_os("OPENIDEA_TEST_SBT")
+            .map(PathBuf::from)
+            .or_else(|| ide_core::process::find_executable("sbt", &ide_core::tool_path::search_path()));
+        let Some(sbt) = sbt else {
+            eprintln!("skipped: needs sbt (OPENIDEA_TEST_SBT)");
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        // A quote in the path: the plugin must escape it like the parser expects.
+        let root = dunce::canonicalize(temp.path()).unwrap().join("a\"build");
+        let files = [
+            ("project/build.properties", "sbt.version=1.10.7\n"),
+            (
+                "build.sbt",
+                "lazy val core = project\nlazy val bench = project\nlazy val root = (project in file(\".\")).aggregate(core)\n",
+            ),
+        ];
+        for (rel, text) in files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let mut build = crate::sbt::load(&root).remove(0);
+        build.command = sbt.to_string_lossy().into_owned();
+        let cache = root.join(".cache");
+        let error =
+            sync_sbt(&root, &cache, &build, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
+        assert_eq!(error, None);
+        let projects = reported_sbt_projects(&crate::sbt::cache_dir(&cache, ""));
+        let mut ids: Vec<&str> = projects.iter().map(|p| p.id.as_str()).collect();
+        ids.sort();
+        assert_eq!(ids, ["bench", "core", "root"], "each project once, aggregated or not");
+        let bench = projects.iter().find(|p| p.id == "bench").unwrap();
+        assert_eq!(PathBuf::from(&bench.base), root.join("bench"));
+    }
+
     /// Needs `JAVA_HOME` and Gradle (`OPENIDEA_TEST_GRADLE`, else `gradle` on the search path).
     #[test]
     fn gradle_sync_lists_tasks_of_builds_that_enable_isolated_projects() {
