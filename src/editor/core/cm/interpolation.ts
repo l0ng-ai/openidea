@@ -99,8 +99,10 @@ export function interpolationParser<S>(base: StreamParser<S>, dialect: Interpola
       let verbatim = false;
       let braces = 1;
       if (dialect === "C#") {
-        const raw = text.match(/^(\$+)("{3,})/);
+        // Raw `"""` strings too, interpolated or not: the clike mode does not know them.
+        const raw = text.match(/^(\$*)("{3,})/);
         opening = raw?.[0] ?? text.match(/^(?:\$@|@\$|\$)"/)?.[0];
+        interpolate = !!opening?.includes("$");
         if (raw) {
           quote = raw[2]!;
           braces = raw[1]!.length;

@@ -130,6 +130,12 @@ describe("frontend string interpolation", () => {
     expect(out.some((t) => t.text.includes("{brace}") && t.style === "tok-string")).toBe(true);
   });
 
+  it("reads a C# raw string to its closing quotes, not as code", async () => {
+    const out = await tokens("C#", 'var s = """\n    text as int\n    """;\nint x = 1;');
+    expect(out.some((t) => t.text.includes("text as int") && t.style === "tok-string")).toBe(true);
+    expect(out).toContainEqual(expect.objectContaining({ text: "int", style: "tok-typeName", from: 37 }));
+  });
+
   it.each(["Kotlin", "Scala", "Dart", "Groovy", "C#"])(
     "%s indents brackets opened after a string from the line's indentation",
     async (mode) => {

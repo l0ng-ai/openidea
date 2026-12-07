@@ -301,6 +301,14 @@ export function activate(): () => void {
         () => import("./mybatis").then((m) => m.mapperExtension),
       ),
     }),
+    registerEditorContribution({
+      id: "database.csharp",
+      order: 59,
+      extensions: lazyEditorExtension(
+        (ctx) => ctx.language === "csharp" && !ctx.virtual,
+        () => import("./csharpSql").then((m) => m.csharpSqlExtension),
+      ),
+    }),
     // A reopened project starts with a fresh backend: forget the old one's state.
     useProject.subscribe((s, prev) => {
       if (s.project?.root === prev.project?.root) return;

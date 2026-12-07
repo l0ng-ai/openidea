@@ -35,7 +35,7 @@ import {
   overrideDeclarations,
   effectiveScheme,
   resolvedSchemeTokens,
-  schemeLanguageAttributes,
+  fileLanguageAttributes,
   resolvedAttribute,
   CLEAR_COLOR,
   listSchemes,
@@ -158,7 +158,7 @@ function previewVars(
   vars["--bg-editor"] = tokens.get("--bg-editor") ?? tokens.get("--bg-island") ?? "";
   for (const [key, value] of overrideDeclarations(o)) vars[key] = value;
   if (language) {
-    for (const [key, value] of overrideDeclarations(schemeLanguageAttributes(id, customs), language)) vars[key] = value;
+    for (const [key, value] of overrideDeclarations(fileLanguageAttributes(id, customs), language)) vars[key] = value;
     for (const [key, value] of overrideDeclarations(o, language)) vars[key] = value;
   }
   return vars as CSSProperties;
@@ -1290,6 +1290,64 @@ const SAMPLES: Record<string, CodeSample> = {
       ],
       [["    }", "csharp.operator"]],
       [["}", "csharp.operator"]],
+    ],
+  },
+  SQL: {
+    code: [
+      [["-- Adult users and their orders", "sql.lineComment"]],
+      [
+        ["SELECT ", "sql.keyword"],
+        ["u", "sql.alias"],
+        [".", "sql.operator"],
+        ["name", "sql.column"],
+        [", ", "sql.operator"],
+        ["count", "sql.functionCall"],
+        ["(", "sql.operator"],
+        ["o", "sql.alias"],
+        [".", "sql.operator"],
+        ["id", "sql.column"],
+        [") ", "sql.operator"],
+        ["AS ", "sql.keyword"],
+        ["total", "sql.alias"],
+      ],
+      [
+        ["FROM ", "sql.keyword"],
+        ["users", "sql.table"],
+        [" ", "sql.operator"],
+        ["u", "sql.alias"],
+        [" JOIN ", "sql.keyword"],
+        ["orders", "sql.table"],
+        [" ", "sql.operator"],
+        ["o", "sql.alias"],
+        [" ON ", "sql.keyword"],
+        ["o", "sql.alias"],
+        [".", "sql.operator"],
+        ["user_id", "sql.column"],
+        [" = ", "sql.operator"],
+        ["u", "sql.alias"],
+        [".", "sql.operator"],
+        ["id", "sql.column"],
+      ],
+      [
+        ["WHERE ", "sql.keyword"],
+        ["u", "sql.alias"],
+        [".", "sql.operator"],
+        ["age", "sql.column"],
+        [" >= ", "sql.operator"],
+        ["18", "sql.number"],
+        [" AND ", "sql.keyword"],
+        ["u", "sql.alias"],
+        [".", "sql.operator"],
+        ["role", "sql.column"],
+        [" <> ", "sql.operator"],
+        ["'admin'", "sql.string"],
+        [" AND ", "sql.keyword"],
+        ["u", "sql.alias"],
+        [".", "sql.operator"],
+        ["city", "sql.column"],
+        [" = ", "sql.operator"],
+        ["@city", "sql.parameter"],
+      ],
     ],
   },
   "C/C++": {

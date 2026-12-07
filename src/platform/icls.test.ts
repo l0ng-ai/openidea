@@ -28,7 +28,11 @@ function languageDefaultsCss(id: string): string {
     return `${selectors.join(", ")} {\n${decls.join("\n")}\n}\n`;
   };
   const editor = (name: string) => [`.cm-editor[data-language="${name}"]`, `.cm-editor [data-language="${name}"]`];
-  return rule(editor("C#"), "C#") + rule(editor("Rust"), "Rust");
+  return (
+    rule(editor("C#"), "C#") +
+    rule(editor("Rust"), "Rust") +
+    rule(['.cm-editor .cm-embedded-sql[data-language="SQL"]'], "SQL")
+  );
 }
 
 const fixture = (name: string, ext = "icls") =>

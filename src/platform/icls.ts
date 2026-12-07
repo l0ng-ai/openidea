@@ -17,6 +17,7 @@ import { DARCULA_ATTRIBUTES } from "./iclsDarcula";
 const ATTRIBUTE_NAMES: Record<string, string> = {
   TEXT: "text",
   DEFAULT_TEXT: "text",
+  INJECTED_LANGUAGE_FRAGMENT: "injectedFragment",
   DEFAULT_KEYWORD: "keyword",
   DEFAULT_IDENTIFIER: "identifier",
   DEFAULT_LOCAL_VARIABLE: "identifier",

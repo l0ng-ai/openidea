@@ -11,6 +11,7 @@ import {
   resolvedSchemeTokens,
   schemeAfterThemeChange,
   schemeCss,
+  fileLanguageAttributes,
   schemeLanguageAttributes,
   schemeTokens,
 } from "./colorScheme";
@@ -19,7 +20,10 @@ import type { Settings } from "./ipc";
 import { useProject } from "./project";
 import { installColorScheme } from "@/editor/core/colorSchemeRuntime";
 
-/** The language rules a built-in scheme emits with nothing overridden: Rider's C# and RustRover's Rust. */
+/**
+ * The language rules a built-in scheme emits with nothing overridden: Rider's C#, RustRover's Rust, and Rider's
+ * SQL on the SQL fragment of a C# string only.
+ */
 function languageDefaultsCss(id: string): string {
   const attrs = schemeLanguageAttributes(id);
   if (!attrs) return "";
@@ -28,7 +32,11 @@ function languageDefaultsCss(id: string): string {
     return `${selectors.join(", ")} {\n${decls.join("\n")}\n}\n`;
   };
   const editor = (name: string) => [`.cm-editor[data-language="${name}"]`, `.cm-editor [data-language="${name}"]`];
-  return rule(editor("C#"), "C#") + rule(editor("Rust"), "Rust");
+  return (
+    rule(editor("C#"), "C#") +
+    rule(editor("Rust"), "Rust") +
+    rule(['.cm-editor .cm-embedded-sql[data-language="SQL"]'], "SQL")
+  );
 }
 
 describe("color schemes", () => {
@@ -308,6 +316,71 @@ describe("color schemes", () => {
     });
     // Schemes Rider has no counterpart of keep the Language Defaults.
     expect(schemeCss("solarized-dark", undefined)).not.toContain('data-language="C#"');
+  });
+
+  it("colours SQL as Rider shows it injected into C#, on the injected fragment only", () => {
+    const fragment = '.cm-editor .cm-embedded-sql[data-language="SQL"] {';
+    const rule = (css: string, head: string) => (css.includes(head) ? css.slice(css.indexOf(head)).split("}")[0] : "");
+    const sqlEditor = '.cm-editor[data-language="SQL"], .cm-editor [data-language="SQL"] {';
+    // SQL files and database consoles keep the scheme's own SQL colours; only the fragment takes Rider's.
+    const builtIn = schemeCss("dark", undefined, null);
+    expect(builtIn).not.toContain('.cm-editor[data-language="SQL"]');
+    expect(rule(builtIn, fragment)).toContain("--syn-keyword: #6c95eb !important");
+    expect(builtIn.endsWith(languageDefaultsCss("dark"))).toBe(true);
+    // The user's SQL colour applies to SQL editors and, over Rider's, to the fragment.
+    const user = schemeCss("dark", { dark: { "sql.keyword": { foreground: "#123456" } } }, null);
+    expect(rule(user, sqlEditor)).toBe(`${sqlEditor}\n  --syn-keyword: #123456 !important;\n`);
+    expect(rule(user, fragment)).toContain("--syn-keyword: #123456 !important");
+    expect(rule(user, fragment)).not.toContain("--syn-keyword: #6c95eb");
+    expect(rule(user, fragment)).toContain("--syn-sql-table: #c191ff !important");
+    // An imported scheme's own SQL colours apply to SQL editors too, and win on the fragment.
+    const customs = {
+      "custom-rider": {
+        name: "Rider Islands Dark",
+        parent: "dark" as const,
+        attributes: { "sql.table": { foreground: "#aabbcc" } },
+      },
+    };
+    const css = schemeCss("custom-rider", undefined, undefined, customs);
+    expect(rule(css, sqlEditor)).toBe(`${sqlEditor}\n  --syn-sql-table: #aabbcc !important;\n`);
+    const sql = rule(css, fragment);
+    expect(sql).toContain("--syn-keyword: #6c95eb !important");
+    expect(sql).toContain("--syn-sql-table: #aabbcc !important");
+    expect(sql).not.toContain("#c191ff");
+    expect(sql).toContain("--syn-sql-alias-italic: italic !important");
+    // The fragment's background is a general key, as in JetBrains: the scheme's own wins over Rider's.
+    expect(css.split(".cm-editor")[0]).toContain("--bg-injected-fragment: #332c29 !important");
+    const own = { ...customs["custom-rider"], attributes: { injectedFragment: { background: "#101010" } } };
+    const mine = schemeCss("custom-rider", undefined, undefined, { "custom-rider": own });
+    expect(mine.split(".cm-editor")[0]).toContain("--bg-injected-fragment: #101010 !important");
+  });
+
+  it("resolves and previews SQL as a .sql file shows it, not as Rider's injected fragment", () => {
+    // The SQL settings page shows the Language Defaults that SQL files get, not Rider's #6c95eb.
+    const keyword = resolvedAttribute("dark", "sql.keyword").foreground;
+    expect(keyword).toBe(resolvedAttribute("dark", "keyword").foreground);
+    expect(keyword).toBe("#cf8e6d");
+    expect(resolvedAttribute("light", "sql.table").foreground).not.toBe("#6b2fba");
+    // The preview's SQL colours (previewVars) carry none of Rider's built-in SQL defaults.
+    for (const id of ["dark", "light"]) {
+      expect(overrideDeclarations(fileLanguageAttributes(id), "SQL")).toEqual([]);
+      expect(overrideDeclarations(fileLanguageAttributes(id), "C#")).not.toEqual([]);
+    }
+    // An imported scheme's own SQL colours still apply (the user's are added on top by the page itself).
+    const customs = {
+      "custom-rider": {
+        name: "Rider Islands Dark",
+        parent: "dark" as const,
+        attributes: { "sql.table": { foreground: "#aabbcc" } },
+      },
+    };
+    expect(resolvedAttribute("custom-rider", "sql.table", customs).foreground).toBe("#aabbcc");
+    expect(overrideDeclarations(fileLanguageAttributes("custom-rider", customs), "SQL")).toEqual([
+      ["--syn-sql-table", "#aabbcc"],
+    ]);
+    expect(resolvedAttribute("custom-rider", "sql.keyword", customs).foreground).toBe("#cf8e6d");
+    // The scheme's CSS still has them, for the fragment of a C# string.
+    expect(overrideDeclarations(schemeLanguageAttributes("dark"), "SQL")).toContainEqual(["--syn-keyword", "#6c95eb"]);
   });
 
   it("groups Python attributes as PyCharm's color settings page does", () => {
@@ -639,6 +712,30 @@ describe("color schemes", () => {
     } finally {
       delete root.dataset.pluginTheme;
     }
+  });
+
+  it("keeps an imported scheme's own language colours over a plugin theme, without the built-in defaults", () => {
+    const root = document.createElement("div");
+    root.dataset.theme = "dark";
+    root.dataset.pluginTheme = "theme-one/one-dark";
+    const customs = {
+      "custom-rider": {
+        name: "Rider Islands Dark",
+        parent: "dark" as const,
+        attributes: { "csharp.number": { foreground: "#aabbcc" } },
+      },
+    };
+    // The plugin theme's own colours: neither the built-in defaults nor anything else.
+    expect(schemeCss("theme-default", undefined, root, customs)).toBe("");
+    // The user's language overrides still apply over the plugin theme.
+    expect(schemeCss("theme-default", { dark: { "rust.keyword": { foreground: "#123456" } } }, root, customs)).toBe(
+      '.cm-editor[data-language="Rust"], .cm-editor [data-language="Rust"] {\n  --syn-keyword: #123456 !important;\n}\n',
+    );
+    // A chosen imported scheme replaces the plugin theme: its own C# colours over Rider's, by its parent.
+    const css = schemeCss("custom-rider", undefined, root, customs);
+    const csharp = css.slice(css.indexOf('.cm-editor[data-language="C#"]')).split("}")[0];
+    expect(csharp).toContain("--syn-number: #aabbcc !important");
+    expect(csharp).toContain("--syn-csharp-struct: #e1bfff !important");
   });
 
   it("re-applies the scheme when a plugin theme of the same base is selected", async () => {

@@ -16,6 +16,7 @@
     "--bg-selected": "#22484b",
     "--bg-selected-strong": "#285a5d",
     "--bg-current-line": "#191e25",
+    "--bg-injected-fragment": "#2b2622",
     "--bg-debug-line": "#245a5c",
     "--bg-backdrop": "#1f252e",
     "--bg-input": "#14171c",
