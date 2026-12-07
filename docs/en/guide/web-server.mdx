@@ -41,6 +41,8 @@ Or invoke `openidea-server --web` directly on any host and port (default: `127.0
 
 Then open `http://localhost:8787/` in a browser.
 
+This example binds `0.0.0.0`, which the server refuses until the sign-in password is changed from the default — set a password first ([webServer] in `settings.toml` or Settings › Tools › Web Server), or keep `--host 127.0.0.1` and tunnel.
+
 ## CLI Options & Environment Variables
 
 | Flag                     | Environment Variable     | Default                    | Description                                                                 |
@@ -76,7 +78,8 @@ Web mode is **authenticated by default**:
 - The startup URL with `?token=...` still works: it sets the same session cookie and redirects to strip the token from the URL. A fixed token can be configured in Settings (Settings › Tools › Web Server › Access token) or pinned with `--token <secret>`.
 - WebSocket upgrades (`/api/ws`) enforce same-origin validation (`Origin` against `Host` / `X-Forwarded-Host`) to block Cross-Site WebSocket Hijacking (CSWSH).
 - Failed sign-ins are throttled (5 failures per minute lock the endpoint briefly).
-- When running behind a reverse proxy that already authenticates every request, disable built-in token auth explicitly with `--no-auth` or `OPENIDEA_WEB_NO_AUTH=1`. Never expose the server without authentication: anyone who reaches it can read and write files and run commands. The password is stored in plaintext in `settings.toml`; change it if the machine is shared.
+- Listening beyond loopback (for example `--host 0.0.0.0` in a container) is refused while the sign-in password is still the default `user`, even with a token: change the password first (Settings › Tools › Web Server, or `[webServer]` in `settings.toml`), then bind.
+- When running behind a reverse proxy that already authenticates every request, disable built-in token auth explicitly with `--no-auth` or `OPENIDEA_WEB_NO_AUTH=1`; set a non-default password too — it is what the bind check looks at, even though `--no-auth` ignores it for signing in. Never expose the server without authentication: anyone who reaches it can read and write files and run commands. The password is stored in plaintext in `settings.toml`; change it if the machine is shared.
 
 ## Session Lifecycle & Browser Tabs
 
