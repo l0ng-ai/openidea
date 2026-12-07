@@ -544,7 +544,10 @@ export function applyPostfix(view: EditorView, t: PostfixTemplate, target: Postf
       const doc = view.state.doc;
       void (async () => {
         // Inside an expression the declaration goes before the statement; not where that changes when it runs.
-        const why = t.statement && !c.statement ? await hoistRefusal(view, c.from, target.dot).catch(() => null) : null;
+        const why =
+          t.statement && !c.statement
+            ? await hoistRefusal(view, c.from, target.dot).catch(() => "the code could not be analyzed")
+            : null;
         // The action runs in the active editor: not if focus moved to another one meanwhile.
         if (view.state.doc !== doc || (activeEditor() ?? { view }).view !== view) return;
         if (why) return showHint(view, `Cannot perform refactoring: ${why}`);

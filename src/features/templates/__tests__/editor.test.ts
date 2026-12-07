@@ -347,6 +347,23 @@ describe("Java .var", () => {
     }
   });
 
+  it("doesn't run Introduce Variable when the syntax can't be checked", async () => {
+    const run = vi.fn();
+    const dispose = registerAction({ id: "refactor.extractVariable", title: "Introduce Variable…", run });
+    vi.mocked(hoistRefusal).mockRejectedValueOnce(new Error("syntax service down"));
+    try {
+      const doc = "class A { void f() {\n  a.setName(b.getName().var);\n} }";
+      const v = await editor("java", doc, doc.indexOf(".var") + 4);
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      await vi.waitFor(() => expect(hoistRefusal).toHaveBeenCalled());
+      await new Promise((r) => setTimeout(r, 0));
+      expect(run).not.toHaveBeenCalled();
+      expect(v.state.doc.toString()).toBe(doc);
+    } finally {
+      dispose();
+    }
+  });
+
   it("doesn't run Introduce Variable once another editor became active", async () => {
     const run = vi.fn();
     const dispose = registerAction({ id: "refactor.extractVariable", title: "Introduce Variable…", run });

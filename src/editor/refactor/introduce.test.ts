@@ -358,7 +358,7 @@ describe("Introduce Variable fallback", () => {
 
   it("tells postfix .var where a declaration before the statement would change evaluation", async () => {
     // `call` is `sink(<args>)` with `x.var` as its last argument; `right` marks it as the right operand.
-    const refusal = async (args: string, right: boolean) => {
+    const refusal = async (args: string, right: boolean, statementKind = "expression_statement") => {
       const stmt = `sink(${args});`;
       const src = `class A {\n  void f() {\n    ${stmt}\n  }\n}\n`;
       const v = editor(src, "java", "/p/A.java", { anchor: 0 });
@@ -368,7 +368,7 @@ describe("Introduce Variable fallback", () => {
       tree([
         ["program", src],
         ["block", src.slice(src.indexOf("{\n    sink"), src.indexOf("}\n}") + 1)],
-        ["expression_statement", stmt],
+        [statementKind, stmt],
         ["method_invocation", stmt.slice(0, -1)],
         ["argument_list", `(${args})`, 0, "arguments"],
         ...(operand ? ([["binary_expression", operand]] as Array<[string, string]>) : []),
@@ -380,7 +380,7 @@ describe("Introduce Variable fallback", () => {
         expression: expr,
         exact: true,
         candidates: [],
-        statement: syn("expression_statement"),
+        statement: syn(statementKind),
         block: syn("block"),
         functionBoundary: null,
         hasError: false,
@@ -395,6 +395,9 @@ describe("Introduce Variable fallback", () => {
     expect(await refusal("next(), item.var", false)).toMatch(/may run first/);
     expect(await refusal("num = 1, num.var", false)).toMatch(/may run first/);
     expect(await refusal('"a)b", str.var', false)).toBeNull();
+    expect(await refusal("counter, bump().var", false)).toMatch(/may run first/);
+    expect(await refusal("counter, value.var", false)).toBeNull();
+    expect(await refusal("check().var", false, "assert_statement")).toMatch(/evaluated conditionally/);
   });
 
   it("refuses selections that are not an expression, lambda bodies and loop conditions", async () => {

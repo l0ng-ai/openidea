@@ -269,21 +269,33 @@ function shortCircuits(doc: Text, parent: SyntaxNode, right: SyntaxNode): boolea
   return /(&&|\|\||\?\?|\?:|\band|\bor)\s*$/.test(codeOnly(op));
 }
 
+const isAssignment = (text: string, i: number) =>
+  text[i] === "=" && text[i + 1] !== "=" && !"=!<>".includes(text[i - 1] ?? "");
+
 /**
- * Whether code of the statement before `from` may run before the expression and change what it
- * gives once declared above the statement: a call, `++` / `--`, or an assignment inside parentheses
- * (`sink(i++, i)`, `f(next(), it.value)`). Cautious: a refusal costs less than reordering.
+ * Whether code of the statement before the expression at `from`–`to` may run before it and change
+ * what it gives once declared above the statement — a call, `++` / `--`, or an assignment inside
+ * parentheses (`sink(i++, i)`, `f(next(), it.value)`) — or, when the expression itself may change
+ * something, read a value before it (`sink(counter, bump())`). Cautious: a refusal costs less than
+ * reordering.
  */
-function runsEarlier(doc: Text, stmtFrom: number, from: number): boolean {
+function runsEarlier(doc: Text, stmtFrom: number, from: number, to: number): boolean {
   const text = codeOnly(doc.sliceString(stmtFrom, from));
   if (/\+\+|--|\)/.test(text)) return true;
   let depth = 0;
+  let rhs = 0;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (c === "(") depth++;
-    else if (c === "=" && depth > 0 && text[i + 1] !== "=" && !"=!<>".includes(text[i - 1] ?? "")) return true;
+    else if (isAssignment(text, i)) {
+      if (depth > 0) return true;
+      rhs = i + 1;
+    }
   }
-  return false;
+  const expr = codeOnly(doc.sliceString(from, to));
+  const changes = /\(|\+\+|--/.test(expr) || [...expr].some((_, i) => isAssignment(expr, i));
+  // An operand evaluated before it: an earlier argument or the left side of an operator.
+  return changes && /[,+\-*/%<>&|^!?:~[]/.test(text.slice(rhs));
 }
 
 // ---------------------------------------------------------------------------
@@ -320,12 +332,16 @@ export async function hoistRefusal(view: EditorView, from: number, to: number): 
   const doc = view.state.doc;
   const at = await structure.expressionAt(ctx.doc, offsetsToRange(doc, from, to));
   if (!at.expression || !at.statement) return null;
+  // `assert` evaluates its expressions only when assertions are enabled.
+  if (/assert/.test(at.statement.kind))
+    return "the expression is evaluated conditionally or repeatedly by its statement";
   if (at.functionBoundary)
     return "the expression is in a lambda with an expression body; convert it to a block body first";
   const c = chainOf(await structure.nodeAt(ctx.doc, at.expression.range), at.expression.range, at.expression.kind);
   const blocked = c && hoistBlocker(doc, c.chain, c.self, at.statement);
   if (blocked) return blocked;
-  return runsEarlier(doc, rangeToOffsets(doc, at.statement.range).from, rangeToOffsets(doc, at.expression.range).from)
+  const expr = rangeToOffsets(doc, at.expression.range);
+  return runsEarlier(doc, rangeToOffsets(doc, at.statement.range).from, expr.from, expr.to)
     ? "code before the expression in its statement may run first or change its value"
     : null;
 }
