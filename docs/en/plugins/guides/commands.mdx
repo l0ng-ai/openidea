@@ -32,6 +32,7 @@ when = "editorFocus"                  # optional enablement
 | `category` | no       | Up to 256 bytes. Groups the command in Find Action and **Settings › Keymap**.                                                                |
 | `when`     | no       | A `when` clause (below). When it is false the command is disabled; menu entries show greyed out.                                             |
 | `icon`     | no       | API 1.4 (`engines.openidea = "^1.4"`). A built-in icon name or a package `.svg` path; used by toolbar menus (`editor.title`, `mainToolbar`). |
+| `hidden`   | no       | API 1.22. `true` keeps it out of Search Everywhere and **Settings › Keymap**; gutter actions, links and menus still run it.                  |
 
 ### `when` clauses
 

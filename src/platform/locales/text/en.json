@@ -5932,5 +5932,7 @@
   "A newer format cannot be changed back, and older Subversion clients cannot read the working copy.": "A newer format cannot be changed back, and older Subversion clients cannot read the working copy.",
   "Other files ({count})": "Other files ({count})",
   "Plugin actions are updating for the edited text": "Plugin actions are updating for the edited text",
-  "'{title}' failed: {reason}": "'{title}' failed: {reason}"
+  "'{title}' failed: {reason}": "'{title}' failed: {reason}",
+  "Hidden": "Hidden",
+  "Not listed in Search Everywhere or the Keymap": "Not listed in Search Everywhere or the Keymap"
 }
