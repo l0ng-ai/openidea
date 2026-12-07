@@ -28,3 +28,12 @@ export function joinSvnUrl(base: string, child: string): string {
   const encoded = segments.join("/");
   return cleanBase.endsWith("/") ? `${cleanBase}${encoded}` : `${cleanBase}/${encoded}`;
 }
+
+/** Validates an optional SVN revision (`HEAD`, numeric, or `{YYYY-MM-DD}`). */
+export function validateSvnRevision(value: string): string | null {
+  const rev = value.trim();
+  if (!rev) return null;
+  if (/^\d+$/.test(rev) || rev.toUpperCase() === "HEAD") return null;
+  if (/^\{\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?Z?\}$/.test(rev)) return null;
+  return "Enter HEAD, a numeric revision, or {YYYY-MM-DD}";
+}

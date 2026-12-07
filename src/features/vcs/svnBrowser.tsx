@@ -27,10 +27,10 @@ import { errorMessage, logConsole, runOp } from "./ops";
 import { askSvnCheckout, SvnRepositoryTree, type SvnTreeSelection } from "./svnCheckout";
 import { discardSvnLocation } from "./svnLocations";
 import clsx from "clsx";
-import { joinSvnUrl, normalizeSvnUrl } from "./svnUrls";
+import { joinSvnUrl, normalizeSvnUrl, validateSvnRevision } from "./svnUrls";
 import commonStyles from "./common.module.css";
 
-export { joinSvnUrl, normalizeSvnUrl };
+export { joinSvnUrl, normalizeSvnUrl, validateSvnRevision };
 import styles from "./svn.module.css";
 
 export const SVN_DEPTH_OPTIONS: readonly SelectOption[] = [
@@ -45,15 +45,6 @@ function parentUrl(url: string): string {
   const idx = clean.lastIndexOf("/");
   if (idx <= clean.indexOf("://") + 2) return clean;
   return clean.slice(0, idx);
-}
-
-/** Validates an optional SVN revision (`HEAD`, numeric, or `{YYYY-MM-DD}`). */
-export function validateSvnRevision(value: string): string | null {
-  const rev = value.trim();
-  if (!rev) return null;
-  if (/^\d+$/.test(rev) || rev.toUpperCase() === "HEAD") return null;
-  if (/^\{\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?Z?\}$/.test(rev)) return null;
-  return "Enter HEAD, a numeric revision, or {YYYY-MM-DD}";
 }
 
 export function openSvnRepositoryBrowser(initialUrl?: string, initialRevision?: string) {

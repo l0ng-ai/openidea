@@ -218,6 +218,17 @@ describe("Get from VCS › Subversion", () => {
     );
   });
 
+  it("passes a specified date revision unchanged to svn_checkout", async () => {
+    const dialog = await checkOutTrunk();
+    fireEvent.click(within(dialog).getByLabelText("Specified"));
+    const date = "{2024-01-31}";
+    fireEvent.change(within(dialog).getByLabelText("Revision"), { target: { value: date } });
+    const ok = within(dialog).getByRole("button", { name: "OK" });
+    expect(ok).toBeEnabled();
+    await act(async () => fireEvent.click(ok));
+    expect(desktop).toHaveBeenCalledWith("svn_checkout", expect.objectContaining({ revision: date }));
+  });
+
   it("stops when the destination directory or the options are cancelled", async () => {
     mocks.chooseFolder.mockResolvedValueOnce(null);
     openGetFromVcs();

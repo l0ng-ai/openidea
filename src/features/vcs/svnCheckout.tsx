@@ -27,7 +27,7 @@ import { confirmDialog, openDialog } from "./dialogs";
 import { formatTime } from "./model";
 import { errorMessage } from "./ops";
 import { addSvnLocation, discardSvnLocation, editSvnLocation, loadSvnLocations, useSvnLocations } from "./svnLocations";
-import { joinSvnUrl, normalizeSvnUrl } from "./svnUrls";
+import { joinSvnUrl, normalizeSvnUrl, validateSvnRevision } from "./svnUrls";
 import commonStyles from "./common.module.css";
 import styles from "./svn.module.css";
 import checkoutStyles from "./svnCheckout.module.css";
@@ -640,7 +640,7 @@ export function SvnCheckoutOptionsDialog({
   const [depth, setDepth] = useState<SvnDepth>("infinity");
   const [externals, setExternals] = useState(true);
   const revisionText = specified ? revision.trim() || "HEAD" : "HEAD";
-  const revisionInvalid = !/^(HEAD|\d+)$/i.test(revisionText);
+  const revisionInvalid = validateSvnRevision(revisionText) !== null;
   const ok = !!target && !revisionInvalid;
   const finish = () => {
     if (!ok) return;
