@@ -31,6 +31,7 @@ import { openTaskChanges, useChangesRefresh, useLocalHead, useTaskChanges } from
 import { FoldedContent } from "./session/Folds";
 import { QuestionCard, type QuestionAnswer } from "./session/QuestionForm";
 import { SessionComposer } from "./session/SessionComposer";
+import { SessionHeader } from "./session/SessionHeader";
 import { Stream } from "./session/Stream";
 import { focusedSession, registerReachableSession, setFocusedSession, type FocusedSession } from "./sessionFocus";
 import { cancelTask, loadEntries, markVisible, useAgents } from "./store";
@@ -137,6 +138,14 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
       }}
     >
       <div className={styles.conversation}>
+        {!view && (
+          <SessionHeader
+            task={task}
+            entries={entries ?? null}
+            head={head}
+            onFocusComposer={() => setInputFocus((n) => n + 1)}
+          />
+        )}
         {task.automation && <AutomationProvenanceBanner task={task} />}
         {view && <SubagentBar task={task} path={path} cards={cards} onNavigate={setPath} />}
         <FoldedContent.Provider value={finding && shown}>
@@ -166,7 +175,6 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
               focusRequest={inputFocus}
               focusRoot={sessionRoot}
               entries={entries ?? null}
-              head={head}
               changes={changes ?? null}
               commits={commits}
               onOpenChanges={() => openTaskChanges(id)}
