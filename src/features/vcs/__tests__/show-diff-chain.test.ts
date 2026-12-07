@@ -8,19 +8,26 @@ import { useVcs } from "../store";
 import { useCommit } from "../commitStore";
 import { initialChangelists, useChangelists } from "../changelists";
 import { useGitLog } from "../logStore";
-import { compareChangeWithLocal } from "../logChanges";
+import { compareChangesWithLocal, type LogChange } from "../logChanges";
 import { chainNeighbour, openVcsDiff, type DiffData } from "../diffInput";
 
 const opened = vi.hoisted(() => vi.fn());
 const diffWindow = vi.hoisted(() => vi.fn());
+const separateWindow = vi.hoisted(() => vi.fn());
+const closeOpenDiffDialog = vi.hoisted(() => vi.fn());
 const project = vi.hoisted(() => ({ paths: [] as string[] }));
+const active = vi.hoisted(() => ({ path: null as string | null }));
+const notify = vi.hoisted(() => vi.fn());
 vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<typeof import("@/workbench/contributions")>()),
+  notifications: () => ({ notify }),
   editorService: () => ({ openInput: opened }),
+  maybeEditorService: () => (active.path ? { activePath: () => active.path } : undefined),
   projectViewSelection: () => project.paths,
 }));
 vi.mock("../comparePaths", () => ({ showDirectoryWorkingDiff: async () => false }));
-vi.mock("../diffDialog", () => ({ openDiffDialog: diffWindow }));
+vi.mock("../diffDialog", () => ({ openDiffDialog: diffWindow, closeOpenDiffDialog }));
+vi.mock("../DiffWindow", () => ({ showDiffWindow: separateWindow }));
 
 const status = (name: string): FileStatus => ({
   path: `/repo/${name}`,
@@ -39,7 +46,12 @@ let unregister: () => void;
 
 beforeEach(() => {
   opened.mockClear();
+  diffWindow.mockClear();
+  separateWindow.mockReset();
+  closeOpenDiffDialog.mockClear();
+  notify.mockClear();
   project.paths = [];
+  active.path = null;
   setContext("activeToolWindow", "");
   const files = [status("z.ts"), status("b.ts"), status("a.ts"), status("other.ts")];
   useVcs.setState({ root: "/repo", roots: ["/repo"], status: files, byPath: new Map(files.map((f) => [f.path, f])) });
@@ -119,8 +131,69 @@ it("shows the selected change rather than a Project view selection kept from ear
 it("shows a Project view selection outside the changes tree", async () => {
   project.paths = ["/repo/z.ts"];
   setContext("activeToolWindow", "project");
-  await getAction("vcs.showDiff")!.run({ arg: undefined, ctx: { vcsAvailable: true } });
+  await getAction("vcs.showDiff")!.run({ arg: undefined, ctx: { vcsAvailable: true, projectViewFocus: true } });
   expect(opened.mock.calls[0]![0].data.path).toBe("/repo/z.ts");
+});
+
+it("shows the active editor file, not a Project view selection kept from earlier", async () => {
+  // ⌃V opens the VCS Operations popup over the editor: the editor keeps no focus, but the
+  // Project view still lists the file the user selected before. Show Diff must target the
+  // editor's file.
+  project.paths = ["/repo/z.ts"];
+  active.path = "/repo/b.ts";
+  await getAction("vcs.showDiff")!.run({ arg: undefined, ctx: { vcsAvailable: true } });
+  expect(opened.mock.calls[0]![0].data.path).toBe("/repo/b.ts");
+});
+
+it("opens the active editor file, not a Project view selection kept from earlier, in a new window", async () => {
+  project.paths = ["/repo/z.ts"];
+  active.path = "/repo/b.ts";
+  await getAction("vcs.showDiffInNewWindow")!.run({ arg: undefined, ctx: { vcsAvailable: true } });
+  expect(separateWindow.mock.calls[0]![0]).toMatchObject({ path: "/repo/b.ts" });
+});
+
+it("opens the new window with the files of the change set it was opened from (issue #7433)", async () => {
+  // From the editor: the file's changelist, as Show Diff.
+  active.path = "/repo/b.ts";
+  await getAction("vcs.showDiffInNewWindow")!.run({ arg: undefined, ctx: { vcsAvailable: true } });
+  const fromEditor = separateWindow.mock.calls[0]![0] as DiffData;
+  expect(fromEditor.path).toBe("/repo/b.ts");
+  expect(fromEditor.chain?.map((d) => d.path)).toEqual(["/repo/a.ts", "/repo/b.ts", "/repo/z.ts"]);
+
+  // From the Commit window's selection of several files: those files.
+  active.path = null;
+  setContext("activeToolWindow", "commit");
+  useCommit.setState({ selection: ["/repo/z.ts", "/repo/other.ts"] });
+  await getAction("vcs.showDiffInNewWindow")!.run({ arg: undefined, ctx: { vcsAvailable: true } });
+  const fromSelection = separateWindow.mock.calls[1]![0] as DiffData;
+  expect(fromSelection.chain?.map((d) => d.path)).toEqual(["/repo/z.ts", "/repo/other.ts"]);
+});
+
+it("closes the front diff dialog once the diff moved to a window", async () => {
+  modal();
+  active.path = "/repo/b.ts";
+  separateWindow.mockResolvedValue(true);
+  await getAction("vcs.showDiffInNewWindow")!.run({ arg: undefined, ctx: { vcsAvailable: true } });
+  expect(separateWindow).toHaveBeenCalledTimes(1);
+  expect(closeOpenDiffDialog).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the front diff dialog when the diff window cannot open", async () => {
+  modal();
+  active.path = "/repo/b.ts";
+  separateWindow.mockResolvedValue(false);
+  await getAction("vcs.showDiffInNewWindow")!.run({ arg: undefined, ctx: { vcsAvailable: true } });
+  expect(closeOpenDiffDialog).not.toHaveBeenCalled();
+});
+
+it("opens a changelist-node selection of several changed files as one diff chain", async () => {
+  setContext("activeToolWindow", "commit");
+  useCommit.setState({ selection: ["/repo/a.ts", "/repo/b.ts", "/repo/z.ts"] });
+  await getAction("vcs.showDiff")!.run({ arg: undefined, ctx: { vcsAvailable: true } });
+  expect(opened).toHaveBeenCalledTimes(1);
+  const data = opened.mock.calls[0]![0].data;
+  expect(data.path).toBe("/repo/a.ts");
+  expect(data.chain.map((d: { path: string }) => d.path)).toEqual(["/repo/a.ts", "/repo/b.ts", "/repo/z.ts"]);
 });
 
 it("opens the front diff window from the modal Local Changes selection (⌘D)", async () => {
@@ -145,6 +218,14 @@ it("keeps the editor diff outside the modal interface with the Commit window foc
   expect(opened).toHaveBeenCalled();
 });
 
+it("opens Show Diff in a separate window when Open diff as editor tab is off", async () => {
+  useProject.setState({ settings: { vcs: { diffAsEditorTab: false } } as Settings });
+  await getAction("vcs.showDiff")!.run({ arg: "/repo/b.ts", ctx: { vcsAvailable: true } });
+  expect(separateWindow).toHaveBeenCalledTimes(1);
+  expect(separateWindow.mock.calls[0]![0]).toMatchObject({ path: "/repo/b.ts" });
+  expect(opened).not.toHaveBeenCalled();
+});
+
 it("openVcsDiff opens the front window under the modal interface", async () => {
   modal();
   await openVcsDiff({ path: "/repo/b.ts", left: { type: "rev", rev: "HEAD" }, right: { type: "worktree" } });
@@ -160,9 +241,9 @@ it("openVcsDiff keeps editor tabs without the modal interface", async () => {
   expect(opened).toHaveBeenCalled();
 });
 
-it("Compare with Local opens the front window under the modal interface", async () => {
+it("Compare with Local opens selected files as a chain in the front window under the modal interface", async () => {
   modal();
-  await compareChangeWithLocal({
+  const change: LogChange = {
     path: "b.ts",
     repo: "/repo",
     oldPath: null,
@@ -172,9 +253,16 @@ it("Compare with Local opens the front window under the modal interface", async 
     statsFrom: "p",
     statsTo: "c",
     diff: { path: "/repo/b.ts", left: { type: "rev", rev: "p" }, right: { type: "rev", rev: "c" } },
-  });
+  };
+  await compareChangesWithLocal([change, { ...change, path: "z.ts", after: "def456" }]);
   expect(diffWindow).toHaveBeenCalledTimes(1);
-  expect(diffWindow.mock.calls[0]![0]).toMatchObject({ path: "/repo/b.ts" });
+  const data = diffWindow.mock.calls[0]![0];
+  expect(data).toMatchObject({ path: "/repo/b.ts", left: { rev: "abc123" }, right: { type: "worktree" } });
+  expect(chainNeighbour(data, 1)).toMatchObject({
+    path: "/repo/z.ts",
+    left: { rev: "def456" },
+    right: { type: "worktree" },
+  });
 });
 
 it("keeps the hunk's line when Show Diff opens the front window (gutter popup)", async () => {
@@ -230,5 +318,25 @@ it.each<DiffData>([
   { path: "/repo/b.ts", left: { type: "rev", rev: "parent" }, right: { type: "rev", rev: "commit" } },
 ])("keeps the requested diff sides when opening a separate window: %j", async (data) => {
   await getAction("vcs.showDiffInNewWindow")!.run({ arg: data, ctx: { vcsAvailable: true } });
-  expect(opened.mock.calls[0]![0].data).toBe(data);
+  expect(separateWindow.mock.calls[0]![0]).toBe(data);
+});
+
+describe("a guessed file without local changes", () => {
+  // The diff actions guess the Project view's or the editor's file when no view around the
+  // focus has a diff of its own: an unchanged guess says so rather than open an empty diff.
+  it("tells Show Diff and Show Diff in New Window instead of opening an identical diff", async () => {
+    active.path = "/repo/clean.ts";
+    await getAction("vcs.showDiff")!.run({ arg: undefined, ctx: { vcsAvailable: true } });
+    await getAction("vcs.showDiffInNewWindow")!.run({ arg: undefined, ctx: { vcsAvailable: true } });
+    expect(opened).not.toHaveBeenCalled();
+    expect(separateWindow).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ title: "No local changes in /repo/clean.ts" }));
+  });
+
+  it("still opens a file the action is given, changed or not", async () => {
+    await getAction("vcs.showDiffInNewWindow")!.run({ arg: "/repo/clean.ts", ctx: { vcsAvailable: true } });
+    expect(separateWindow.mock.calls[0]![0]).toMatchObject({ path: "/repo/clean.ts" });
+    expect(notify).not.toHaveBeenCalled();
+  });
 });

@@ -134,13 +134,14 @@ impl Cli for Process {
     }
 }
 
-/// Claude Code's configuration directory (`CLAUDE_CONFIG_DIR`, else `~/.claude`).
+/// Claude Code's configuration directory (`CLAUDE_CONFIG_DIR`, else `~/.claude`); an empty value counts as
+/// unset, and a leading `~` is the user's home.
 pub(crate) fn config_dir(env: &[(String, String)]) -> Option<PathBuf> {
     let set = env
         .iter()
-        .find(|(k, _)| k == "CLAUDE_CONFIG_DIR")
-        .map(|(_, v)| PathBuf::from(v))
-        .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from));
+        .find(|(k, v)| k == "CLAUDE_CONFIG_DIR" && !v.is_empty())
+        .map(|(_, v)| PathBuf::from(crate::provider::expand_home(v)))
+        .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()).map(PathBuf::from));
     set.or_else(|| {
         std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(|h| Path::new(&h).join(".claude"))
     })
@@ -159,5 +160,20 @@ mod tests {
             tail(Start::Fork { from: "a".into(), id: "b".into(), at: None }),
             "--resume a --fork-session --session-id b"
         );
+    }
+
+    #[test]
+    fn an_empty_config_dir_is_unset() {
+        let dir = config_dir(&[("CLAUDE_CONFIG_DIR".into(), String::new())]);
+        assert!(dir.is_some_and(|d| d.is_absolute()));
+        let set = config_dir(&[("CLAUDE_CONFIG_DIR".into(), "/home/me/.claude-work".into())]);
+        assert_eq!(set, Some(PathBuf::from("/home/me/.claude-work")));
+    }
+
+    #[test]
+    fn a_config_dir_under_the_home_folder_can_start_with_a_tilde() {
+        let home = crate::home_dir().unwrap();
+        let dir = config_dir(&[("CLAUDE_CONFIG_DIR".into(), "~/.claude-work".into())]);
+        assert_eq!(dir, Some(home.join(".claude-work")));
     }
 }

@@ -1,13 +1,24 @@
 /** Built-in MCP server status and client configurations. */
+import clsx from "clsx";
 import { useEffect, useState } from "react";
 import { commands, call, isTauri, onIdeEvent, type McpServerStatus } from "@/platform/ipc";
-import { useProject } from "@/platform/project";
+import { backgroundProjectState, unloadBackgroundProject, useBackgroundProjects } from "@/platform/mcpBackground";
+import { basename, useProject } from "@/platform/project";
 import { WORKFLOW_LIMITS } from "@/platform/workflowSettings";
 import { useTx } from "@/platform/i18n";
+import { ProjectBadge } from "@/workbench/ProjectBadge";
+import { useRemote } from "@/platform/remote";
 import { Button, Input, T, copyText } from "@/ui";
-import { Row } from "../components/Form";
+import { GlobListEditor, Row, SettingNumber, SettingSelect } from "../components/Form";
 import { useSetting } from "../components/context";
-import { DEFAULT_MCP_ADDRESS, MCP_PORT_LIMITS } from "../model/schema";
+import {
+  DEFAULT_MCP_ADDRESS,
+  MCP_BACKGROUND_IDLE_LIMITS,
+  MCP_BACKGROUND_MODES,
+  MCP_BACKGROUND_PROJECT_LIMITS,
+  MCP_PORT_LIMITS,
+} from "../model/schema";
+import { useSettingsDialog } from "../model/staging";
 import type { PageSpec } from "./spec";
 import styles from "./McpServer.module.css";
 
@@ -38,13 +49,18 @@ function useStatus(): [McpServerStatus | null, () => void] {
         () => undefined,
       );
     load();
-    // Turning the server on or off takes effect on Apply.
+    // Turning the server on or off takes effect on Apply. A remote host's server reports its
+    // settings changes to the project window only, so the end of Apply reloads too.
     const off = onIdeEvent("settingsChanged", (e) => {
       if (!e.key || e.key.startsWith("mcpServer")) load();
+    });
+    const offApplied = useSettingsDialog.subscribe((s, prev) => {
+      if (prev.saving && !s.saving) load();
     });
     return () => {
       live = false;
       off();
+      offApplied();
     };
   }, [root, loads]);
   return [status, () => setLoads((n) => n + 1)];
@@ -90,7 +106,7 @@ function McpServerEndpoint() {
         label="Endpoint"
         hint={
           status.project
-            ? "For this window's project. Agents name the project with the X-OpenIDEA-Project header or the ?project= query."
+            ? "For this window's project. Other projects: the X-OpenIDEA-Project header or ?project= query."
             : "Open a project to get its endpoint."
         }
       >
@@ -106,7 +122,7 @@ function McpServerEndpoint() {
       <Row
         label="Client configuration"
         stacked
-        hint="The HTTP configuration holds the token: it keeps working after OpenIDEA restarts only with a fixed port and a kept token. The stdio one starts OpenIDEA's executable, which relays to the running IDE."
+        hint="HTTP survives restarts only with a fixed port and a kept token. Stdio relays through OpenIDEA's executable."
       >
         <div className={styles.buttons}>
           <Button size="small" disabled={!http} onClick={() => copy("http", http)}>
@@ -123,7 +139,7 @@ function McpServerEndpoint() {
         </div>
       </Row>
       {fixedToken && (
-        <Row label="Token" hint="Clients configured with the current token stop working.">
+        <Row label="Token" hint="Clients using the current token stop working.">
           <Button size="small" disabled={!status.running} onClick={regenerate}>
             <T>Regenerate Token</T>
           </Button>
@@ -133,11 +149,148 @@ function McpServerEndpoint() {
   );
 }
 
+/**
+ * Background projects belong to OpenIDEA on this computer: a remote window's settings are its
+ * host's, whose server serves only the project open in that window.
+ */
+function useRemoteHost(): boolean {
+  return useRemote((s) => s.session !== null);
+}
+
+/** The folders, the idle time and the limit apply only while a mode serves something. */
+function useBackgroundOff(): boolean {
+  const [mode] = useSetting<string>("mcpServer.backgroundProjects");
+  return useRemoteHost() || mode === "off";
+}
+
+function BackgroundMode() {
+  return (
+    <SettingSelect
+      k="mcpServer.backgroundProjects"
+      label="Serve without a window"
+      options={BACKGROUND_MODES}
+      disabled={useRemoteHost()}
+      hint="A folder opens on the first tool call inside it and unloads when idle. Trusted projects also serves trusted projects and locations. Untrusted folders get read-only tools."
+    />
+  );
+}
+
+function BackgroundFolders() {
+  const [paths, setPaths] = useSetting<string[]>("mcpServer.backgroundProjectPaths");
+  const off = useBackgroundOff();
+  return (
+    <Row label="Folders" stacked disabled={off} hint="Served without a window.">
+      <div inert={off} className={clsx(styles.folders, off && styles.off)}>
+        <GlobListEditor
+          fullWidth
+          value={paths}
+          onChange={setPaths}
+          placeholder="/path/to/project"
+          emptyText="No folders listed"
+          itemLabel="Folder"
+          aria-label="Folders"
+          browse={{ directory: true, title: "Choose Folder to Serve" }}
+        />
+      </div>
+    </Row>
+  );
+}
+
+function BackgroundIdleMinutes() {
+  return (
+    <SettingNumber
+      k="mcpServer.backgroundIdleMinutes"
+      label="Unload after"
+      {...MCP_BACKGROUND_IDLE_LIMITS}
+      integer
+      unit="min"
+      disabled={useBackgroundOff()}
+      hint="0 never unloads."
+    />
+  );
+}
+
+function BackgroundProjectLimit() {
+  return (
+    <SettingNumber
+      k="mcpServer.backgroundProjectLimit"
+      label="Project limit"
+      {...MCP_BACKGROUND_PROJECT_LIMITS}
+      integer
+      disabled={useBackgroundOff()}
+      hint="At the limit, the longest idle project unloads."
+    />
+  );
+}
+
+/** The projects loaded now. Unloading acts at once: it is not an edit of the settings. */
+function BackgroundOpenNow() {
+  const tx = useTx();
+  const loaded = useBackgroundProjects();
+  const remote = useRemoteHost();
+  const projects = remote ? [] : loaded;
+  const [mode] = useSetting<string>("mcpServer.backgroundProjects");
+  const [enabled] = useSetting<boolean>("mcpServer.enabled");
+  return (
+    <Row label="Open now" stacked hint="Unloading takes effect at once; the next tool call loads the project again.">
+      {projects.length === 0 ? (
+        <span className={styles.status}>
+          {remote ? (
+            <T>A remote host serves only the project open in its window</T>
+          ) : !enabled ? (
+            <T>The MCP server is off</T>
+          ) : mode === "off" ? (
+            <T>Background projects are off</T>
+          ) : (
+            <T>No background projects are loaded</T>
+          )}
+        </span>
+      ) : (
+        <ul className={styles.projects}>
+          {projects.map((project) => {
+            const name = basename(project.root) || project.root;
+            return (
+              <li key={project.root} className={styles.project}>
+                <ProjectBadge name={name} path={project.root} />
+                <div className={styles.projectText}>
+                  <span className={styles.projectName} title={name}>
+                    {name}
+                  </span>
+                  <span className={styles.projectPath} title={project.root}>
+                    {project.root}
+                  </span>
+                  <span className={styles.projectState}>{backgroundProjectState(project)}</span>
+                </div>
+                <Button
+                  size="small"
+                  className={styles.unload}
+                  aria-label={tx`Unload ${project.root}`}
+                  onClick={() => unloadBackgroundProject(project.root)}
+                >
+                  <T>Unload</T>
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Row>
+  );
+}
+
+const BACKGROUND_MODE_LABELS: Record<(typeof MCP_BACKGROUND_MODES)[number], string> = {
+  off: "Off",
+  trusted: "Trusted projects",
+  listed: "Listed projects",
+};
+const BACKGROUND_MODES = MCP_BACKGROUND_MODES.map((value) => ({ value, label: BACKGROUND_MODE_LABELS[value] }));
+
+/** Settings › Agents › MCP › IDE Server: rendered by the Agents feature, indexed for search by the registry. */
 export const MCP_SERVER_PAGE: PageSpec = {
-  id: "agents.mcpServer",
-  title: "IDE MCP Server",
-  group: "Agents",
-  order: 470,
+  id: "agents.mcp.server",
+  title: "IDE Server",
+  order: 2,
+  alignFields: true,
   keywords: [
     "mcp",
     "model context protocol",
@@ -151,6 +304,9 @@ export const MCP_SERVER_PAGE: PageSpec = {
     "listen",
     "port",
     "token",
+    "brave mode",
+    "run tool window",
+    "archive",
   ],
   sections: [
     {
@@ -159,62 +315,97 @@ export const MCP_SERVER_PAGE: PageSpec = {
           kind: "toggle",
           key: "mcpServer.enabled",
           label: "Enable MCP server",
-          hint: "Agents can read, edit, and run projects open in OpenIDEA through its built-in tools. Run tools ask for confirmation. The server listens on 127.0.0.1 unless Listen address says otherwise, and requires a token.",
+          hint: "Agents can read, edit and run the projects open in OpenIDEA.",
         },
         {
           kind: "toggle",
           key: "mcpServer.runWithoutConfirmation",
-          label: "Run tools without confirmation (brave mode)",
-          hint: "Run configurations, terminal commands and other tools that change a project start without asking, for unattended agents. Only the IDE's own settings can turn this on, not a project's.",
-        },
-        {
-          kind: "text",
-          key: "mcpServer.address",
-          label: "Listen address",
-          placeholder: DEFAULT_MCP_ADDRESS,
-          hint: "The IP address the server listens on: 127.0.0.1 for this computer only (the default); another address of this computer, such as a LAN or VPN one, or 0.0.0.0 for every address, so that agents on other computers can connect. Anyone who can reach the address and has the token can use the tools.",
-        },
-        {
-          kind: "toggle",
-          key: "mcpServer.fixedPort",
-          label: "Use a fixed port",
-          hint: "Listen on the same port in every run, so HTTP clients and port forwards keep working after OpenIDEA restarts. When the port is in use, this run takes a free one and Status says so. Off: a free port in every run.",
-        },
-        {
-          kind: "number",
-          key: "mcpServer.port",
-          label: "Port",
-          ...MCP_PORT_LIMITS,
-          integer: true,
-          hint: "The fixed port, used while Use a fixed port is on.",
-        },
-        {
-          kind: "toggle",
-          key: "mcpServer.fixedToken",
-          label: "Keep the token",
-          hint: "Keep the same bearer token in every run, stored for your account only. Off: a new token in every run. Anyone with the token can use the tools while OpenIDEA runs, so regenerate it if it leaks.",
-        },
-        {
-          kind: "number",
-          key: "mcpServer.agentTabLimit",
-          label: "Finished agent tabs to show",
-          ...WORKFLOW_LIMITS.agentTabLimit,
-          integer: true,
-          hint: "Commands agents run appear in the Run tool window as _agent_ tabs. Beyond this many finished ones, the oldest move to the archive at the end of the tab strip. Running commands are never archived.",
-        },
-        {
-          kind: "number",
-          key: "mcpServer.agentArchiveLimit",
-          label: "Archived agent tabs to keep",
-          ...WORKFLOW_LIMITS.agentArchiveLimit,
-          integer: true,
-          hint: "Beyond this many archived agent tabs, the oldest are closed.",
+          label: "Run tools without confirmation",
+          hint: "For unattended agents. Only the IDE settings can turn this on, not a project.",
         },
         {
           kind: "custom",
           label: "Endpoint",
           keywords: ["Copy HTTP Config", "Copy Stdio Config", "Client configuration", "Status"],
           component: McpServerEndpoint,
+        },
+      ],
+    },
+    {
+      title: "Connection",
+      options: [
+        {
+          kind: "text",
+          key: "mcpServer.address",
+          label: "Listen address",
+          placeholder: DEFAULT_MCP_ADDRESS,
+          hint: "127.0.0.1 is this computer only. Use 0.0.0.0 or a LAN address to let other computers connect.",
+        },
+        {
+          kind: "toggle",
+          key: "mcpServer.fixedPort",
+          label: "Use a fixed port",
+          hint: "Keeps HTTP clients working after a restart. Falls back to a free port when it's taken.",
+          children: [
+            {
+              kind: "number",
+              key: "mcpServer.port",
+              label: "Port",
+              ...MCP_PORT_LIMITS,
+              integer: true,
+            },
+          ],
+        },
+        {
+          kind: "toggle",
+          key: "mcpServer.fixedToken",
+          label: "Keep the token",
+          hint: "Off: a new token in every run.",
+        },
+      ],
+    },
+    {
+      title: "Agent Tabs",
+      options: [
+        {
+          kind: "number",
+          key: "mcpServer.agentTabLimit",
+          label: "Finished tabs to show",
+          ...WORKFLOW_LIMITS.agentTabLimit,
+          integer: true,
+          hint: "Older finished _agent_ tabs in the Run tool window move to the archive.",
+        },
+        {
+          kind: "number",
+          key: "mcpServer.agentArchiveLimit",
+          label: "Archived tabs to keep",
+          ...WORKFLOW_LIMITS.agentArchiveLimit,
+          integer: true,
+        },
+      ],
+    },
+    {
+      title: "Background Projects",
+      options: [
+        {
+          kind: "custom",
+          label: "Serve without a window",
+          keywords: Object.values(BACKGROUND_MODE_LABELS),
+          component: BackgroundMode,
+        },
+        {
+          kind: "custom",
+          label: "Folders",
+          keywords: ["Choose Folder to Serve", "background projects", "listed"],
+          component: BackgroundFolders,
+        },
+        { kind: "custom", label: "Unload after", component: BackgroundIdleMinutes },
+        { kind: "custom", label: "Project limit", component: BackgroundProjectLimit },
+        {
+          kind: "custom",
+          label: "Open now",
+          keywords: ["Unload", "background projects", "No background projects are loaded"],
+          component: BackgroundOpenNow,
         },
       ],
     },

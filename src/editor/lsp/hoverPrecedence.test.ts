@@ -4,6 +4,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView, activateHover, hasHoverTooltips } from "@codemirror/view";
 import { CONTRIBUTED_HOVER, type ContributedHover } from "@/editor/api";
 import { usePlatform } from "@/platform/platformInfo";
+import { useKeymap, defaultPreset } from "@/platform/keymap";
 import {
   isNavigationGesture,
   navigationModifierHeld,
@@ -44,6 +45,7 @@ describe.each([
     view = null;
     document.body.replaceChildren();
     resetNavigationModifier();
+    useKeymap.setState({ preset: defaultPreset(), overrides: {} });
   });
 
   it("tracks the platform's modifier alone, pressed and released", () => {
@@ -52,7 +54,7 @@ describe.each([
     expect(navigationModifierHeld()).toBe(true);
     key("keyup", mod);
     expect(navigationModifierHeld()).toBe(false);
-    // With ⇧/⌥ it is another gesture; the other platform's Ctrl/⌘ is not it.
+    // With ⇧ it is another gesture; the other platform's Ctrl/⌘ is not it.
     key("keydown", "Shift", { [flag]: true, shiftKey: true });
     expect(navigationModifierHeld()).toBe(false);
     key("keydown", mod === "Meta" ? "Control" : "Meta", { [other]: true });
@@ -60,6 +62,22 @@ describe.each([
     const both = new MouseEvent("mousemove", { [flag]: true, [other]: true });
     expect(isNavigationGesture(both)).toBe(false);
     expect(isNavigationGesture(new MouseEvent("mousemove", { [flag]: true }))).toBe(true);
+  });
+
+  it("tracks a bound navigation click's modifiers (⌘⌥ / Ctrl+Alt), as the hover affordance", () => {
+    useKeymap.setState({ preset: os === "macos" ? "intellij-macos" : "intellij-windows", overrides: {} });
+    expect(navigationModifierHeld()).toBe(false);
+    key("keydown", mod, { [flag]: true });
+    key("keydown", "Alt", { [flag]: true, altKey: true });
+    expect(navigationModifierHeld()).toBe(true);
+    key("keyup", "Alt", { [flag]: true });
+    expect(navigationModifierHeld()).toBe(true);
+    key("keyup", mod);
+    expect(navigationModifierHeld()).toBe(false);
+    // Without the mouse binding the gesture clicks nowhere, so it advertises nothing.
+    useKeymap.setState({ overrides: { "navigate.implementation": [] } });
+    key("keydown", mod, { [flag]: true, altKey: true });
+    expect(navigationModifierHeld()).toBe(false);
   });
 
   it("learns the state from mouse moves and forgets it when the window loses focus", () => {

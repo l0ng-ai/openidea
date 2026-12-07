@@ -5,11 +5,72 @@
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 pub const SETTINGS_FILES: &[&str] = &["settings.gradle.kts", "settings.gradle"];
 pub const BUILD_FILES: &[&str] = &["build.gradle.kts", "build.gradle"];
+const ISOLATED_PROJECTS: [&str; 2] = ["org.gradle.isolated-projects", "org.gradle.unsafe.isolated-projects"];
+
+/// Arguments turning Isolated Projects off for the IDE's own model reads of the build at `dir`, when
+/// the build enables it: Gradle refuses them without the configuration cache, and their init scripts
+/// read projects across the build. Other builds keep their command line. Gradle 9 still reads the
+/// Gradle 8 name.
+pub(crate) fn no_isolated_projects(dir: &Path, env: &BTreeMap<String, String>) -> Vec<String> {
+    // The variable as the Gradle process gets it: the project's and the login shell's environment too.
+    let inherited = ide_core::process::host_vars_in(dir)
+        .chain(ide_core::process::shell_env_in(dir))
+        .find(|(key, _)| key == "GRADLE_USER_HOME")
+        .map(|(_, value)| value);
+    let home = user_home(dir, env, inherited, dirs::home_dir());
+    if !isolated_projects(dir, home.as_deref()) {
+        return Vec::new();
+    }
+    ISOLATED_PROJECTS.iter().map(|key| format!("-D{key}=false")).collect()
+}
+
+fn user_home(
+    dir: &Path,
+    env: &BTreeMap<String, String>,
+    inherited: Option<std::ffi::OsString>,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    let set = env.get("GRADLE_USER_HOME").map(PathBuf::from).or_else(|| inherited.map(PathBuf::from));
+    set.map(|path| dir.join(path)).or_else(|| Some(home?.join(".gradle")))
+}
+
+/// The user home's `gradle.properties` overrides the build's; when the two names disagree, Gradle
+/// keeps Isolated Projects off.
+fn isolated_projects(dir: &Path, user_home: Option<&Path>) -> bool {
+    let user = user_home.map(file_properties).unwrap_or_default();
+    let build = file_properties(dir);
+    let values: Vec<bool> = ISOLATED_PROJECTS
+        .iter()
+        .filter_map(|key| user.get(*key).or_else(|| build.get(*key)))
+        .map(|value| value.eq_ignore_ascii_case("true"))
+        .collect();
+    values.contains(&true) && !values.contains(&false)
+}
+
+/// Groovy for init scripts that add a task to one project (needs `GradleVersion` imported): `isolated`
+/// is whether the build enables Isolated Projects on Gradle 8.8+, where such a script must register
+/// it from `gradle.lifecycle` instead of reading the project from the root. `BuildFeatures` (8.5+) is
+/// only injected, so a class compiled at run time reads it.
+pub(crate) const ISOLATED_PROJECTS_SCRIPT: &str = r#"def isolated = false
+// When that fails, the build is treated as one without Isolated Projects.
+if (GradleVersion.current() >= GradleVersion.version('8.8')) try {
+    def features = new GroovyClassLoader(Gradle.classLoader).parseClass('''
+        abstract class OpenideaIsolatedProjects implements org.gradle.api.Plugin<org.gradle.api.invocation.Gradle> {
+            @javax.inject.Inject abstract org.gradle.api.configuration.BuildFeatures getFeatures()
+            boolean active
+            void apply(org.gradle.api.invocation.Gradle gradle) { active = features.isolatedProjects.active.getOrElse(false) }
+        }''')
+    gradle.pluginManager.apply(features)
+    isolated = gradle.plugins.getPlugin(features).active
+} catch (Throwable ignored) {}
+"#;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -41,10 +102,28 @@ pub struct GradleProject {
     /// Project-relative build script, if any.
     pub build_file: Option<String>,
     pub tasks: Vec<GradleTask>,
+    /// Configurations Gradle can resolve, or null before Gradle reports the project.
+    #[serde(default)]
+    #[specta(optional)]
+    pub resolvable_configurations: Option<Vec<String>>,
     /// Identity path of the nested build holding the project (`:lib` for `includeBuild`,
     /// `:buildSrc`); null for the opened build.
     #[serde(default)]
     pub build: Option<String>,
+    /// The project's `Test` tasks, or null before Gradle reports the project.
+    #[serde(default)]
+    #[specta(optional)]
+    pub test_tasks: Option<Vec<GradleTestTask>>,
+}
+
+/// A `Test` task and the source folders of the source sets whose test classes it runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GradleTestTask {
+    /// Name in its project (`test`, `integrationTest`).
+    pub name: String,
+    /// Project-relative.
+    pub source_folders: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -223,9 +302,41 @@ pub fn build_dir(root: &Path) -> Option<PathBuf> {
     build_dirs(root).into_iter().next()
 }
 
+/// How long [`cached_build_dirs`] reuses a walk. Project roots, content roots and the index
+/// ask for the builds many times while a project opens; on a network share each walk is
+/// thousands of round trips. A build file changing in a project calls [`forget_build_dirs`].
+const BUILD_DIRS_TTL: Duration = Duration::from_secs(30);
+
+type BuildDirsCache = HashMap<PathBuf, (Instant, Vec<PathBuf>)>;
+
+static BUILD_DIRS: Mutex<Option<BuildDirsCache>> = Mutex::new(None);
+
+/// Walks for builds now; the result also refreshes [`cached_build_dirs`].
 fn build_dirs(root: &Path) -> Vec<PathBuf> {
     let markers: Vec<_> = SETTINGS_FILES.iter().chain(BUILD_FILES).copied().collect();
-    ide_core::project_roots::discover(root, &markers)
+    let dirs = ide_core::project_roots::discover(root, &markers);
+    let now = Instant::now();
+    let mut guard = BUILD_DIRS.lock().unwrap_or_else(|e| e.into_inner());
+    let map = guard.get_or_insert_with(HashMap::new);
+    map.retain(|_, (at, _)| now.duration_since(*at) < BUILD_DIRS_TTL);
+    map.insert(root.to_path_buf(), (now, dirs.clone()));
+    dirs
+}
+
+fn cached_build_dirs(root: &Path) -> Vec<PathBuf> {
+    let cached = BUILD_DIRS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(root)).cloned();
+    match cached {
+        Some((at, dirs)) if at.elapsed() < BUILD_DIRS_TTL => dirs,
+        _ => build_dirs(root),
+    }
+}
+
+/// Forgets the discovered Gradle builds of `root`, and of folders above or below it
+/// (after a build or settings script appeared, changed or was removed there).
+pub fn forget_build_dirs(root: &Path) {
+    if let Some(map) = BUILD_DIRS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        map.retain(|dir, _| !dir.starts_with(root) && !root.starts_with(dir));
+    }
 }
 
 fn wrapper(dir: &Path) -> String {
@@ -301,7 +412,9 @@ fn project_at(root: &Path, path: String, name: String, pdir: &Path) -> GradlePro
         path,
         name,
         tasks,
+        resolvable_configurations: None,
         build: None,
+        test_tasks: None,
     }
 }
 
@@ -317,6 +430,8 @@ pub struct ReportedProject {
     pub build_dir: Option<String>,
     #[serde(default)]
     pub source_sets: Vec<ReportedSourceSet>,
+    #[serde(default)]
+    pub resolvable_configurations: Option<Vec<String>>,
     /// Toolchain language version, else target compatibility.
     #[serde(default)]
     pub java: Option<u32>,
@@ -339,6 +454,9 @@ pub struct ReportedSourceSet {
     /// includes / excludes, extra sources), which the Java language server's copy does not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub processed: Option<ProcessedResources>,
+    /// The `Test` tasks whose `testClassesDirs` hold the set's classes.
+    #[serde(default, rename = "testTasks", skip_serializing_if = "Vec::is_empty")]
+    pub test_tasks: Vec<String>,
 }
 
 /// The task that copies a source set's resources, and where it writes them.
@@ -357,9 +475,9 @@ pub fn parse_reported_projects(output: &str) -> Vec<ReportedProject> {
     output.lines().filter_map(|l| serde_json::from_str(l.trim_end().strip_prefix(MODEL_LINE)?).ok()).collect()
 }
 
-/// Source roots of the reported source sets: `(absolute folder, is test, is resources)`.
-pub fn reported_source_roots(reported: &[ReportedProject]) -> Vec<(PathBuf, ReportedRoot)> {
-    let mut out: Vec<(PathBuf, ReportedRoot)> = Vec::new();
+/// Source roots of the reported source sets: `(absolute folder, role, absolute folder of its project)`.
+pub fn reported_source_roots(reported: &[ReportedProject]) -> Vec<(PathBuf, ReportedRoot, PathBuf)> {
+    let mut out: Vec<(PathBuf, ReportedRoot, PathBuf)> = Vec::new();
     for p in reported {
         for set in &p.source_sets {
             let (src, res) = if set.test {
@@ -370,14 +488,14 @@ pub fn reported_source_roots(reported: &[ReportedProject]) -> Vec<(PathBuf, Repo
             for (dir, kind) in set.src.iter().map(|d| (d, src)).chain(set.res.iter().map(|d| (d, res))) {
                 let dir = PathBuf::from(dir);
                 // A folder shared by `main` and another set is `main`'s, as in IDEA.
-                if !out.iter().any(|(d, _)| *d == dir) {
-                    out.push((dir, kind));
+                if !out.iter().any(|(d, _, _)| *d == dir) {
+                    out.push((dir, kind, PathBuf::from(&p.dir)));
                 }
             }
         }
         // IDEA excludes the build folder of every module.
         if let Some(b) = &p.build_dir {
-            out.push((PathBuf::from(b), ReportedRoot::Excluded));
+            out.push((PathBuf::from(b), ReportedRoot::Excluded, PathBuf::from(&p.dir)));
         }
     }
     out
@@ -412,7 +530,9 @@ pub fn merge_reported_projects(root: &Path, model: &mut GradleModel, reported: &
             if p.build.as_deref().is_some_and(|b| b.ends_with(":buildSrc")) {
                 project.tasks.clear();
             }
+            project.resolvable_configurations = p.resolvable_configurations.clone();
             project.build = p.build.clone();
+            project.test_tasks = Some(test_tasks(root, p));
             project
         })
         .collect();
@@ -422,6 +542,20 @@ pub fn merge_reported_projects(root: &Path, model: &mut GradleModel, reported: &
     if let Some(v) = reported.iter().filter_map(|p| p.java).max() {
         model.java_version = Some(v);
     }
+}
+
+fn test_tasks(root: &Path, p: &ReportedProject) -> Vec<GradleTestTask> {
+    let mut out: Vec<GradleTestTask> = Vec::new();
+    for set in &p.source_sets {
+        for name in &set.test_tasks {
+            let folders = set.src.iter().map(|dir| rel(root, Path::new(dir)));
+            match out.iter_mut().find(|t| t.name == *name) {
+                Some(task) => task.source_folders.extend(folders),
+                None => out.push(GradleTestTask { name: name.clone(), source_folders: folders.collect() }),
+            }
+        }
+    }
+    out
 }
 
 /// Project directories outside `root`, outermost only (`../svc`, not also `../svc/sources/app`):
@@ -498,10 +632,23 @@ pub fn linked_project_key(root: &Path, dir: &str) -> String {
     }
 }
 
-/// Linked build identities without reading their scripts (also used by index hot paths).
+/// Linked build identities without reading their scripts, as of now (a sync, a build).
 pub(crate) fn linked_dirs(root: &Path, settings: &ide_core::settings::GradleSettings) -> Vec<String> {
+    linked_dirs_from(root, settings, build_dirs)
+}
+
+/// [`linked_dirs`] for hot paths (project and index roots): discovered builds are reused for a while.
+pub(crate) fn linked_dirs_cached(root: &Path, settings: &ide_core::settings::GradleSettings) -> Vec<String> {
+    linked_dirs_from(root, settings, cached_build_dirs)
+}
+
+fn linked_dirs_from(
+    root: &Path,
+    settings: &ide_core::settings::GradleSettings,
+    discover: fn(&Path) -> Vec<PathBuf>,
+) -> Vec<String> {
     match &settings.linked_projects {
-        None => build_dirs(root).iter().map(|dir| rel(root, dir)).collect(),
+        None => discover(root).iter().map(|dir| rel(root, dir)).collect(),
         Some(dirs) => {
             let mut out = Vec::new();
             for dir in dirs {
@@ -1037,8 +1184,93 @@ pub(crate) fn has_war_plugin(script: &str) -> bool {
     script.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word == "war")
 }
 
+/// A real Gradle for tests (`OPENIDEA_TEST_GRADLE`, else `gradle` on the search path) and its
+/// version as (major, minor); `None` without it or without `JAVA_HOME`.
+#[cfg(test)]
+pub(crate) fn test_gradle() -> Option<(PathBuf, (u32, u32))> {
+    std::env::var_os("JAVA_HOME")?;
+    let gradle = std::env::var_os("OPENIDEA_TEST_GRADLE")
+        .map(PathBuf::from)
+        .or_else(|| ide_core::process::find_executable("gradle", &ide_core::tool_path::search_path()))?;
+    let out = std::process::Command::new(&gradle).arg("--version").output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let version = text.lines().find_map(|l| l.strip_prefix("Gradle "))?.trim().to_owned();
+    let mut parts = version.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    Some((gradle.clone(), (parts.next()?, parts.next().unwrap_or(0))))
+}
+
+/// Runs a planned Gradle command in `root`; its output, or the failure with it.
+#[cfg(test)]
+pub(crate) fn run_test_gradle(root: &Path, cwd: &str, command: &str, args: &[String]) -> Result<String, String> {
+    let out = std::process::Command::new(command).args(args).current_dir(root.join(cwd)).output().unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if out.status.success() { Ok(text) } else { Err(text) }
+}
+
+/// Two builds for init-script tests, each with `files` under `app`: one in the Groovy DSL without
+/// Isolated Projects, one in the Kotlin DSL with it (and so the configuration cache).
+#[cfg(test)]
+pub(crate) fn write_test_builds(
+    base: &Path,
+    groovy: &str,
+    kotlin: &str,
+    files: &[(&str, &str)],
+) -> [(PathBuf, bool); 2] {
+    let plain = base.join("plain");
+    let isolated = base.join("isolated");
+    let mut all = vec![
+        (plain.join("gradle.properties"), "org.gradle.daemon=false\n".to_owned()),
+        (plain.join("settings.gradle"), "rootProject.name = 'plain'\ninclude 'app'\n".to_owned()),
+        (plain.join("app/build.gradle"), groovy.to_owned()),
+        (
+            isolated.join("gradle.properties"),
+            "org.gradle.daemon=false\norg.gradle.configuration-cache=true\n\
+             org.gradle.isolated-projects=true\norg.gradle.unsafe.isolated-projects=true\n"
+                .to_owned(),
+        ),
+        (
+            isolated.join("settings.gradle.kts"),
+            "rootProject.name = \"isolated\"\ninclude(\"app\")\nincludeBuild(\"inc\")\n".to_owned(),
+        ),
+        // An included build with a project at the same path, whose tasks are realized early.
+        (isolated.join("inc/settings.gradle.kts"), "rootProject.name = \"inc\"\ninclude(\"app\")\n".to_owned()),
+        (isolated.join("inc/app/build.gradle.kts"), "plugins { java }\ntasks.all {}\n".to_owned()),
+        (isolated.join("app/build.gradle.kts"), kotlin.to_owned()),
+    ];
+    for (rel, text) in files {
+        all.push((plain.join("app").join(rel), text.to_string()));
+        all.push((isolated.join("app").join(rel), text.to_string()));
+    }
+    for (path, text) in all {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    [(plain, false), (isolated, true)]
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn discovered_builds_are_reused_until_forgotten() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("a/settings.gradle"), "").unwrap();
+        assert_eq!(super::cached_build_dirs(root), vec![root.join("a")]);
+        std::fs::create_dir_all(root.join("b")).unwrap();
+        std::fs::write(root.join("b/build.gradle"), "").unwrap();
+        // A walk per call is thousands of round trips on a network share.
+        assert_eq!(super::cached_build_dirs(root), vec![root.join("a")]);
+        super::forget_build_dirs(&root.join("b"));
+        assert_eq!(super::cached_build_dirs(root), vec![root.join("a"), root.join("b")]);
+        // A sync sees a new build at once, and so does every later lookup.
+        std::fs::create_dir_all(root.join("c")).unwrap();
+        std::fs::write(root.join("c/build.gradle"), "").unwrap();
+        let all = vec![root.join("a"), root.join("b"), root.join("c")];
+        assert_eq!(super::build_dirs(root), all);
+        assert_eq!(super::cached_build_dirs(root), all);
+    }
+
     #[test]
     fn default_linkage_discovers_all_shallow_builds() {
         let temp = tempfile::tempdir().unwrap();
@@ -1470,6 +1702,53 @@ dependencies {
     use super::*;
 
     #[test]
+    fn isolated_projects_are_read_from_the_build_and_the_user_home() {
+        let temp = tempfile::tempdir().unwrap();
+        let (build, home) = (temp.path().join("build"), temp.path().join("home"));
+        std::fs::create_dir_all(&build).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let enabled = |user_home: Option<&Path>| isolated_projects(&build, user_home);
+        assert!(!enabled(Some(&home)), "no gradle.properties");
+        std::fs::write(build.join("gradle.properties"), "org.gradle.jvmargs=-Xmx2g\n").unwrap();
+        assert!(!enabled(Some(&home)), "not enabled");
+        std::fs::write(build.join("gradle.properties"), "org.gradle.isolated-projects=true\n").unwrap();
+        assert!(enabled(Some(&home)), "the build's gradle.properties");
+        assert!(enabled(None));
+        std::fs::write(home.join("gradle.properties"), "org.gradle.isolated-projects=false\n").unwrap();
+        assert!(!enabled(Some(&home)), "the user home overrides the build");
+        std::fs::write(build.join("gradle.properties"), "").unwrap();
+        std::fs::write(home.join("gradle.properties"), "org.gradle.unsafe.isolated-projects = true\n").unwrap();
+        assert!(enabled(Some(&home)), "the user home's gradle.properties, Gradle 8 name");
+        std::fs::write(build.join("gradle.properties"), "org.gradle.isolated-projects=false\n").unwrap();
+        assert!(!enabled(Some(&home)), "disabled under either name wins");
+    }
+
+    #[test]
+    fn the_gradle_user_home_is_the_builds_setting_then_the_environment_then_dot_gradle() {
+        let dir = Path::new("/build");
+        let env = BTreeMap::from([("GRADLE_USER_HOME".to_owned(), "/setting".to_owned())]);
+        let inherited = || Some(std::ffi::OsString::from("/inherited"));
+        let home = || Some(PathBuf::from("/home/u"));
+        assert_eq!(user_home(dir, &env, inherited(), home()), Some(PathBuf::from("/setting")));
+        assert_eq!(user_home(dir, &BTreeMap::new(), inherited(), home()), Some(PathBuf::from("/inherited")));
+        assert_eq!(user_home(dir, &BTreeMap::new(), None, home()), Some(PathBuf::from("/home/u/.gradle")));
+        let relative = Some(std::ffi::OsString::from("gradle-home"));
+        assert_eq!(user_home(dir, &BTreeMap::new(), relative, home()), Some(PathBuf::from("/build/gradle-home")));
+    }
+
+    #[test]
+    fn builds_without_isolated_projects_keep_their_command_line() {
+        let temp = tempfile::tempdir().unwrap();
+        let env = BTreeMap::from([("GRADLE_USER_HOME".to_owned(), temp.path().join("home").display().to_string())]);
+        assert!(no_isolated_projects(temp.path(), &env).is_empty());
+        std::fs::write(temp.path().join("gradle.properties"), "org.gradle.isolated-projects=true\n").unwrap();
+        assert_eq!(
+            no_isolated_projects(temp.path(), &env),
+            ["-Dorg.gradle.isolated-projects=false", "-Dorg.gradle.unsafe.isolated-projects=false"]
+        );
+    }
+
+    #[test]
     fn settings_scripts() {
         let kts = r#"
             // include("commented")
@@ -1630,6 +1909,11 @@ Pattern: clean<TaskName>: Cleans the output files of a task.
                 path: path.into(),
                 dir: ws.join(d).to_string_lossy().into_owned(),
                 build: build.map(Into::into),
+                resolvable_configurations: match path {
+                    ":" => Some(vec!["reviewTools".into(), "runtimeClasspath".into()]),
+                    ":lib:core" => Some(Vec::new()),
+                    _ => None,
+                },
                 ..ReportedProject::default()
             };
             format!("{MODEL_LINE}{}\n", serde_json::to_string(&project).unwrap())
@@ -1658,7 +1942,57 @@ Pattern: clean<TaskName>: Cleans the output files of a task.
         );
         let build_src = &model.projects[2];
         assert!(build_src.tasks.is_empty(), "buildSrc tasks cannot run from the root build");
+        assert_eq!(
+            model.projects[0].resolvable_configurations,
+            Some(vec!["reviewTools".into(), "runtimeClasspath".into()])
+        );
+        assert_eq!(model.projects[1].resolvable_configurations, None);
+        assert_eq!(model.projects[4].resolvable_configurations, Some(Vec::new()));
         assert!(!model.projects[4].tasks.is_empty());
         assert!(build_files(&root, &model).contains(&ws.join("lib/settings.gradle")));
+    }
+
+    #[test]
+    fn reported_test_tasks_carry_the_source_folders_they_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let src = |dir: &str| root.join(dir).to_string_lossy().into_owned();
+        let set = |name: &str, dirs: &[&str], tasks: &[&str]| ReportedSourceSet {
+            name: name.into(),
+            test: !tasks.is_empty(),
+            src: dirs.iter().map(|d| src(d)).collect(),
+            test_tasks: tasks.iter().map(|t| (*t).into()).collect(),
+            ..ReportedSourceSet::default()
+        };
+        // As `gradle-model.gradle` prints a project with a JVM test suite.
+        let reported = ReportedProject {
+            path: ":app".into(),
+            dir: src("app"),
+            source_sets: vec![
+                set("main", &["app/src/main/java"], &[]),
+                set("test", &["app/src/test/java"], &["test"]),
+                set(
+                    "integrationTest",
+                    &["app/src/integrationTest/java", "app/src/integrationTest/kotlin"],
+                    &["integrationTest"],
+                ),
+            ],
+            ..ReportedProject::default()
+        };
+        let line = format!("{MODEL_LINE}{}\n", serde_json::to_string(&reported).unwrap());
+        assert!(line.contains(r#""testTasks":["integrationTest"]"#), "{line}");
+        let mut model = GradleModel::default();
+        merge_reported_projects(&root, &mut model, &parse_reported_projects(&line));
+        let task = |name: &str, folders: &[&str]| GradleTestTask {
+            name: name.into(),
+            source_folders: folders.iter().map(|f| (*f).into()).collect(),
+        };
+        assert_eq!(
+            model.projects[0].test_tasks,
+            Some(vec![
+                task("test", &["app/src/test/java"]),
+                task("integrationTest", &["app/src/integrationTest/java", "app/src/integrationTest/kotlin"]),
+            ])
+        );
     }
 }

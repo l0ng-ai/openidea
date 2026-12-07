@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · Türkçe
+  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · Türkçe · <a href="README.ru.md">Русский</a>
 </p>
 
 <p align="center">
@@ -32,6 +32,12 @@ her şeyi arama alışkanlığını) çekirdeği Rust ile yazılmış yerel bir 
 
 Editör, kod analizi, hata ayıklayıcı (debugger), Git, terminal, veritabanı ve HTTP istemcileri;
 60'tan fazla dil için. macOS, Windows ve Linux sürümleri var.
+
+macOS'ta Homebrew ile de kurabilirsiniz:
+
+```bash
+brew install --cask l0ng-ai/tap/openidea
+```
 
 ## Performans karşılaştırması
 
@@ -65,10 +71,10 @@ Eklentileri Ayarlar › Eklentiler (Settings › Plugins) bölümünden kur ya d
 
 ## Topluluk
 
-- [Discord](https://discord.gg/2Zy4yn7gP): sorular, geri bildirim ve sürüm haberleri.
+- [Discord](https://discord.gg/AsZqMgxZm): sorular, geri bildirim ve sürüm haberleri.
 - WeChat grubu, katılmak için kodu okut:
 
-  <img src=".github/assets/wechat-group-3.png" alt="WeChat grubu QR kodu" width="200">
+  <img src=".github/assets/wechat-group-6.png" alt="WeChat grubu QR kodu" width="200">
 
 - Katkıda bulunmak için: [CONTRIBUTING.md](CONTRIBUTING.md) ve [katkıcı belgeleri](https://openidea.sh/en/contribute/setup).
 

@@ -1,6 +1,6 @@
 /**
- * What a run of the agent's work amounts to, and which finished turns fold away. Pure:
- * the conversation renders the rows these describe.
+ * What a run of the agent's work amounts to. Pure: the conversation renders the rows these
+ * describe.
  */
 import type { AgentEntry } from "@/bindings";
 
@@ -34,16 +34,19 @@ export function summarizeWork(entries: Iterable<AgentEntry>): WorkSummary {
     subagents: 0,
   };
   const edited = new Set<string>();
+  const readFiles = new Set<string>();
+  let untargetedReads = 0;
   for (const e of entries) {
     if (e.type === "thought") s.thoughts++;
     else if (e.type === "subagent") s.subagents++;
-    else if (e.type === "tool") countTool(s, e, edited);
+    else if (e.type === "tool") untargetedReads += countTool(s, e, edited, readFiles);
   }
   s.edited = edited.size;
+  s.read = readFiles.size + untargetedReads;
   return s;
 }
 
-function countTool(s: WorkSummary, e: ToolEntry, edited: Set<string>) {
+function countTool(s: WorkSummary, e: ToolEntry, edited: Set<string>, readFiles: Set<string>): number {
   for (const d of e.diffs) {
     edited.add(d.path);
     s.added += d.added;
@@ -51,8 +54,11 @@ function countTool(s: WorkSummary, e: ToolEntry, edited: Set<string>) {
   }
   switch (e.kind) {
     case "read":
-      s.read++;
-      break;
+      if (e.locations.length > 0) {
+        e.locations.forEach((l) => readFiles.add(l));
+        return 0;
+      }
+      return 1;
     case "search":
       s.search++;
       break;
@@ -72,10 +78,11 @@ function countTool(s: WorkSummary, e: ToolEntry, edited: Set<string>) {
     default:
       s.other++;
   }
+  return 0;
 }
 
 /**
- * The parts of a summary line, most telling first: "Read 4 files", "Edited 2 files"… The
+ * The parts of a summary line, most telling first: "Edited 2 files", "Ran 3 commands"… The
  * caller translates each with its count.
  */
 export function workParts(s: WorkSummary): Array<{ text: string; count: number }> {
@@ -91,47 +98,72 @@ export function workParts(s: WorkSummary): Array<{ text: string; count: number }
   return parts.filter(([, , n]) => n > 0).map(([one, many, count]) => ({ text: count === 1 ? one : many, count }));
 }
 
-/** A finished turn: the message that asked it at `user`, its work in `[user + 1, reply)`. */
-export interface FoldedTurn {
-  user: number;
-  /** Index of the reply that stays in view; the turn's work comes before it. */
-  reply: number;
-  sentMs: number | null;
-  doneMs: number | null;
+/** A command a tool ran and how it ended, read from its output (Hermes: `$ cmd`, `- **exit_code:** 0`). */
+export interface ToolRun {
+  command: string | null;
+  output: string;
+  exitCode: number | null;
+}
+
+/** Splits an `execute` tool's text into its command, output and exit code, where it names them. */
+export function toolRun(entry: ToolEntry): ToolRun {
+  const text = entry.output ?? "";
+  const command = /^\$ (.+)$/m.exec(text)?.[1] ?? null;
+  const code = /^- \*\*exit_code:\*\* (-?\d+)\s*$/m.exec(text);
+  const output = /^- \*\*output:\*\* ?([\s\S]*?)(?=^- \*\*exit_code:\*\*|(?![\s\S]))/m.exec(text)?.[1];
+  return {
+    command,
+    output: (output ?? (command ? text.replace(`$ ${command}`, "") : text)).trim(),
+    exitCode: code ? Number(code[1]) : null,
+  };
+}
+
+/** How long a tool call took, once it ended; `null` while it runs or when its times aren't known. */
+export function toolDuration(entry: ToolEntry): number | null {
+  const { startedMs, endedMs } = entry;
+  return startedMs != null && endedMs != null ? Math.max(0, endedMs - startedMs) : null;
+}
+
+/** Total elapsed time of a finished run of entries, from earliest start to latest end. */
+export function runDuration(entries: Iterable<AgentEntry>): number | null {
+  let minStart: number | null = null;
+  let maxEnd: number | null = null;
+  for (const e of entries) {
+    if (e.type === "tool") {
+      if (e.startedMs != null && (minStart == null || e.startedMs < minStart)) minStart = e.startedMs;
+      if (e.endedMs != null && (maxEnd == null || e.endedMs > maxEnd)) maxEnd = e.endedMs;
+    } else if (e.type === "thought" && e.startedMs != null) {
+      if (minStart == null || e.startedMs < minStart) minStart = e.startedMs;
+    }
+  }
+  return minStart != null && maxEnd != null && maxEnd >= minStart ? maxEnd - minStart : null;
 }
 
 /**
- * The finished turns whose work before their last reply folds into one line. A turn
- * folds when it has ended, ended with a reply, and did something before that reply (and
- * neither the user sent anything into it nor it ran into an error meanwhile); the
- * latest turn stays open while the agent works. Turns asked before `from` aren't shown
- * and so don't fold.
+ * How long each finished thought took, by index: from its start to the start of what came
+ * next that keeps time (a tool call, another thought) or else the end of its turn.
  */
-export function foldedTurns(entries: readonly AgentEntry[], from: number, busy: boolean): Map<number, FoldedTurn> {
-  const turns = new Map<number, FoldedTurn>();
-  const starts: number[] = [];
+export function thoughtDurations(entries: readonly AgentEntry[]): Map<number, number> {
+  const out = new Map<number, number>();
+  let open: { index: number; started: number } | null = null;
+  let turnEnd: number | null = null;
+  // An untimed entry (older history) says nothing about when the open thought ended.
+  const close = (at: number | null | undefined) => {
+    if (at == null) return;
+    if (open) out.set(open.index, Math.max(0, at - open.started));
+    open = null;
+  };
   entries.forEach((e, i) => {
-    if (e.type === "user" && !e.steered && i >= from) starts.push(i);
-  });
-  starts.forEach((user, k) => {
-    const end = starts[k + 1] ?? entries.length;
-    const last = k === starts.length - 1;
-    if (last && busy) return;
-    const asked = entries[user] as Extract<AgentEntry, { type: "user" }>;
-    let reply = -1;
-    for (let i = end - 1; i > user; i--) {
-      const e = entries[i]!;
-      if (e.type === "agent" && e.text.trim()) {
-        reply = i;
-        break;
-      }
-      // Something after the reply still wants to be seen (an error, an open question).
-      if (e.type === "error" || (e.type === "permission" && e.chosen === null)) return;
+    if (e.type === "user" && !e.steered) {
+      close(turnEnd);
+      open = null;
+      turnEnd = e.doneMs ?? null;
+    } else if (e.type === "tool") close(e.startedMs);
+    else if (e.type === "thought" && e.startedMs != null) {
+      close(e.startedMs);
+      open = { index: i, started: e.startedMs };
     }
-    if (reply < 0 || reply === user + 1) return;
-    // What the user sent into the turn, and an error it ran into, stay in view.
-    if (entries.slice(user + 1, reply).some((e) => e.type === "user" || e.type === "error")) return;
-    turns.set(user, { user, reply, sentMs: asked.sentMs ?? null, doneMs: asked.doneMs ?? null });
   });
-  return turns;
+  close(turnEnd);
+  return out;
 }

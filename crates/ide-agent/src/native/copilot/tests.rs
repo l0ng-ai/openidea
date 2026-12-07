@@ -1,6 +1,11 @@
 use super::models::{self, CONTEXT_TIER, EFFORT, MODEL, Mode, Settings, UserDefaults};
+use super::translate::{
+    self, EventTranslator, UsageSnapshot, context_usage_from_attribution, context_usage_from_context_info,
+    context_usage_from_snapshot,
+};
 use super::{acp_args, acp_fallback_spec, attach, headless_args};
 use crate::config;
+use crate::model::{AgentContextCategory, AgentContextUsage};
 use crate::provider::Driver;
 use ide_jsonrpc::{Framing, Handler, Peer, codes};
 use parking_lot::Mutex;
@@ -108,6 +113,96 @@ fn sample_price_units() -> Value {
             "gpt-5.6-sol": "nano_aiu"
         }
     })
+}
+
+#[test]
+fn resolves_copilot_home_from_agent_env_or_user_home() {
+    // Absolute on every platform: `/home/test` has no drive on Windows.
+    let home_dir = std::env::temp_dir().join("copilot-home-test");
+    let home = home_dir.as_path();
+    assert_eq!(
+        super::config_dir(&[("COPILOT_HOME".into(), "/custom/copilot".into())], Some(home)).as_deref(),
+        Some(std::path::Path::new("/custom/copilot"))
+    );
+    if std::env::var_os("COPILOT_HOME").is_none() {
+        assert_eq!(super::config_dir(&[], Some(home)), Some(home.join(".copilot")));
+        assert_eq!(
+            super::config_dir(&[("COPILOT_HOME".into(), String::new())], Some(home)),
+            Some(home.join(".copilot"))
+        );
+    }
+    assert!(super::config_dir(&[("COPILOT_HOME".into(), String::new())], Some(home)).is_some_and(|d| d.is_absolute()));
+    let user_home = crate::home_dir().unwrap();
+    assert_eq!(
+        super::config_dir(&[("COPILOT_HOME".into(), "~/.copilot-work".into())], Some(home)),
+        Some(user_home.join(".copilot-work"))
+    );
+}
+
+#[test]
+fn parses_an_enabled_auto_only_catalog() {
+    let list = json!({
+        "models": [],
+        "auto": {
+            "defaultTier": "balance",
+            "tiers": [
+                {
+                    "id": "balance",
+                    "displayName": "Standard",
+                    "type": "auto",
+                    "fusionTier": "standard",
+                    "status": { "enabled": true, "pickerVisible": true }
+                },
+                {
+                    "id": "hydrafusion",
+                    "displayName": "High",
+                    "type": "fusion",
+                    "fusionTier": "high",
+                    "status": {
+                        "enabled": false,
+                        "pickerVisible": true,
+                        "reason": "user_not_eligible"
+                    }
+                },
+                {
+                    "id": "fast",
+                    "displayName": "Fast",
+                    "type": "auto",
+                    "status": { "enabled": true, "pickerVisible": false }
+                }
+            ],
+            "providerId": "copilot"
+        },
+        "imageModels": []
+    });
+
+    let catalog = models::parse_catalog(&list, None);
+    assert_eq!(catalog.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["auto"]);
+    assert_eq!(Settings::new(&catalog, &UserDefaults::default()).model, "auto");
+
+    let options =
+        config::parse_options(&models::config_options(&catalog, &Settings::new(&catalog, &UserDefaults::default())));
+    let model = options.iter().find(|option| option.id == MODEL).unwrap();
+    assert_eq!(model.current.as_deref(), Some("auto"));
+    assert_eq!(model.values.iter().map(|value| value.value.as_str()).collect::<Vec<_>>(), ["auto"]);
+}
+
+#[test]
+fn rejects_an_auto_only_catalog_when_every_tier_is_disabled() {
+    let list = json!({
+        "models": [],
+        "auto": {
+            "defaultTier": "balance",
+            "tiers": [
+                {
+                    "id": "balance",
+                    "status": { "enabled": false, "pickerVisible": true }
+                }
+            ]
+        }
+    });
+
+    assert!(models::parse_catalog(&list, None).is_empty());
 }
 
 #[test]
@@ -363,6 +458,39 @@ impl Handler for FakeCopilotServer {
             "skills.discover" => Ok(json!({ "skills": [] })),
             "session.create" => Ok(json!({ "sessionId": "cop-sess-1" })),
             "session.resume" => Ok(json!({ "sessionId": params["sessionId"] })),
+            "sessions.fork" => Ok(json!({ "sessionId": "cop-sess-fork" })),
+            "session.getMessages" => Ok(json!({
+                "events": [
+                    {
+                        "type": "user.message",
+                        "data": { "content": "Fix the parser" }
+                    },
+                    {
+                        "type": "assistant.message",
+                        "data": {
+                            "messageId": "history-message",
+                            "reasoningText": "Inspect the grammar first.",
+                            "content": "I fixed the parser."
+                        }
+                    },
+                    {
+                        "type": "tool.execution_start",
+                        "data": {
+                            "toolCallId": "history-tool",
+                            "toolName": "view",
+                            "arguments": { "path": "/tmp/parser.rs" }
+                        }
+                    },
+                    {
+                        "type": "tool.execution_complete",
+                        "data": {
+                            "toolCallId": "history-tool",
+                            "success": true,
+                            "result": { "content": "fn parse() {}" }
+                        }
+                    }
+                ]
+            })),
             "session.model.getCurrent" => Ok(json!({ "modelId": "gemini-4-carbon" })),
             "session.model.switchTo" => Ok(json!({ "modelId": params["modelId"] })),
             "session.mode.set" => Ok(json!({})),
@@ -377,6 +505,38 @@ impl Handler for FakeCopilotServer {
             ] })),
             "session.tasks.cancel" => Ok(json!({ "cancelled": true })),
             "session.abort" => Ok(json!({})),
+            "session.usage.getMetrics" => Ok(json!({
+                "totalNanoAiu": 4_211_400_000_000.0,
+                "totalPremiumRequestCost": 12.0,
+            })),
+            "session.metadata.getContextAttribution" => Ok(json!({
+                "contextAttribution": {
+                    "totalTokens": 405_200,
+                    "limit": 1_000_000,
+                    "promptTokenLimit": 936_000,
+                    "bufferTokens": 64_000,
+                    "compactionThreshold": 800_000,
+                    "modelId": "gemini-4-carbon",
+                    "entries": [
+                        { "kind": "system", "id": "system:root", "label": "System", "tokens": 223_000 },
+                        { "kind": "system", "id": "system:prompt", "label": "System Prompt", "tokens": 20_000, "parentId": "system:root" },
+                        { "kind": "toolDefinition", "id": "toolDefinition:bash", "label": "bash", "tokens": 203_000, "parentId": "system:root" },
+                        { "kind": "tool", "id": "tool:bash", "label": "bash", "tokens": 69_000 }
+                    ]
+                }
+            })),
+            "session.history.compact" => Ok(json!({
+                "success": true,
+                "tokensRemoved": 250_000,
+                "messagesRemoved": 12,
+                "contextWindow": {
+                    "currentTokens": 155_200,
+                    "tokenLimit": 1_000_000,
+                    "systemTokens": 20_000,
+                    "toolDefinitionsTokens": 100_000,
+                    "conversationTokens": 35_200
+                }
+            })),
             "session.send" if self.background_shell => {
                 if let Some(peer) = self.peer.get().cloned() {
                     let sid = params["sessionId"].as_str().unwrap_or("cop-sess-1").to_owned();
@@ -572,6 +732,81 @@ async fn shim_creates_session_with_copilot_defaults_switches_tiers_and_streams_t
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shim_loads_and_replays_copilot_history() {
+    let server =
+        Arc::new(FakeCopilotServer { peer: OnceLock::new(), calls: Mutex::new(Vec::new()), background_shell: false });
+    let updates = Arc::new(CollectUpdates(Mutex::new(Vec::new())));
+    let server_clone = server.clone();
+    let client = attach(updates.clone(), move |events| {
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let (ar, aw) = tokio::io::split(a);
+        let (br, bw) = tokio::io::split(b);
+        let srv_peer = Peer::connect_framed(br, bw, server_clone.clone(), Framing::ContentLength);
+        let _ = server_clone.peer.set(srv_peer);
+        Ok(Peer::connect_framed(ar, aw, events, Framing::ContentLength))
+    })
+    .unwrap();
+
+    let init: Value = client.request("initialize", json!({}), None).await.unwrap();
+    assert!(init["agentCapabilities"]["sessionCapabilities"]["fork"].is_object());
+    let loaded: Value = client
+        .request("session/load", json!({ "sessionId": "cop-sess-1", "cwd": "/tmp", "mcpServers": [] }), None)
+        .await
+        .unwrap();
+    assert_eq!(loaded["sessionId"], "cop-sess-1");
+
+    assert!(
+        server
+            .calls
+            .lock()
+            .iter()
+            .any(|(method, params)| { method == "session.getMessages" && params["sessionId"] == "cop-sess-1" })
+    );
+    let seen = updates.0.lock();
+    assert!(
+        seen.iter().any(|u| u["sessionUpdate"] == "user_message_chunk" && u["content"]["text"] == "Fix the parser")
+    );
+    assert!(
+        seen.iter().any(
+            |u| u["sessionUpdate"] == "agent_thought_chunk" && u["content"]["text"] == "Inspect the grammar first."
+        )
+    );
+    assert!(
+        seen.iter()
+            .any(|u| u["sessionUpdate"] == "agent_message_chunk" && u["content"]["text"] == "I fixed the parser.")
+    );
+    assert!(seen.iter().any(|u| u["sessionUpdate"] == "tool_call" && u["toolCallId"] == "history-tool"));
+    assert!(seen.iter().any(|u| u["sessionUpdate"] == "tool_call_update" && u["toolCallId"] == "history-tool"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shim_forks_copilot_sessions_and_resumes_the_new_id() {
+    let server =
+        Arc::new(FakeCopilotServer { peer: OnceLock::new(), calls: Mutex::new(Vec::new()), background_shell: false });
+    let updates = Arc::new(CollectUpdates(Mutex::new(Vec::new())));
+    let server_clone = server.clone();
+    let client = attach(updates, move |events| {
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let (ar, aw) = tokio::io::split(a);
+        let (br, bw) = tokio::io::split(b);
+        let srv_peer = Peer::connect_framed(br, bw, server_clone.clone(), Framing::ContentLength);
+        let _ = server_clone.peer.set(srv_peer);
+        Ok(Peer::connect_framed(ar, aw, events, Framing::ContentLength))
+    })
+    .unwrap();
+
+    let _: Value = client.request("initialize", json!({}), None).await.unwrap();
+    let forked: Value = client
+        .request("session/fork", json!({ "sessionId": "cop-sess-1", "cwd": "/tmp", "mcpServers": [] }), None)
+        .await
+        .unwrap();
+    assert_eq!(forked["sessionId"], "cop-sess-fork");
+    let calls = server.calls.lock();
+    assert!(calls.iter().any(|(method, params)| method == "sessions.fork" && params["sessionId"] == "cop-sess-1"));
+    assert!(calls.iter().any(|(method, params)| method == "session.resume" && params["sessionId"] == "cop-sess-fork"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shim_forwards_disabled_mcp_servers_on_create_and_resume() {
     let server =
         Arc::new(FakeCopilotServer { peer: OnceLock::new(), calls: Mutex::new(Vec::new()), background_shell: false });
@@ -684,4 +919,320 @@ async fn stop_ends_a_turn_left_running_only_by_background_shells() {
     let res = tokio::time::timeout(Duration::from_secs(5), turn).await.unwrap().unwrap().unwrap();
     assert_eq!(res["stopReason"], "cancelled");
     assert!(!server.calls.lock().iter().any(|(m, _)| m == "session.abort"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_new_and_load_forward_staged_skill_directories_and_disabled_skills() {
+    let server =
+        Arc::new(FakeCopilotServer { peer: OnceLock::new(), calls: Mutex::new(Vec::new()), background_shell: false });
+    let updates = Arc::new(CollectUpdates(Mutex::new(Vec::new())));
+    let server_clone = server.clone();
+    let client = attach(updates, move |events| {
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let (ar, aw) = tokio::io::split(a);
+        let (br, bw) = tokio::io::split(b);
+        let srv_peer = Peer::connect_framed(br, bw, server_clone.clone(), Framing::ContentLength);
+        let _ = server_clone.peer.set(srv_peer);
+        Ok(Peer::connect_framed(ar, aw, events, Framing::ContentLength))
+    })
+    .unwrap();
+    let _: Value = client.request("initialize", json!({}), None).await.unwrap();
+    let meta = json!({
+        "openidea": {
+            "skills": {
+                "copilotSkillDirectories": ["/farm/task-1/copilot"],
+                "copilotDisabledSkills": ["muted", "off"],
+            }
+        }
+    });
+    let _: Value =
+        client.request("session/new", json!({ "cwd": "/tmp", "mcpServers": [], "_meta": meta }), None).await.unwrap();
+    let _: Value = client
+        .request(
+            "session/load",
+            json!({ "sessionId": "cop-sess-1", "cwd": "/tmp", "mcpServers": [], "_meta": meta }),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let calls = server.calls.lock();
+    for method in ["session.create", "session.resume"] {
+        let params = calls.iter().find_map(|(m, p)| (m == method).then_some(p)).expect(method);
+        assert_eq!(params["skillDirectories"], json!(["/farm/task-1/copilot"]), "{method}: {params}");
+        assert_eq!(params["disabledSkills"], json!(["muted", "off"]), "{method}: {params}");
+        assert!(params.get("enableConfigDiscovery").is_none(), "{method} must not auto-enable workspace MCP discovery");
+    }
+}
+
+#[test]
+fn translates_context_attribution_without_double_counting_parent_rollups() {
+    let payload = json!({
+        "contextAttribution": {
+            "totalTokens": 405_200,
+            "limit": 1_000_000,
+            "bufferTokens": 64_000,
+            "compactionThreshold": 800_000,
+            "modelId": "gemini-4-carbon",
+            "entries": [
+                { "kind": "system", "id": "system:root", "label": "System", "tokens": 223_000 },
+                { "kind": "system", "id": "system:prompt", "label": "System Prompt", "tokens": 20_000, "parentId": "system:root" },
+                { "kind": "toolDefinition", "id": "toolDefinition:bash", "label": "bash", "tokens": 120_000, "parentId": "system:root" },
+                { "kind": "toolDefinition", "id": "toolDefinition:view", "label": "view", "tokens": 83_000, "parentId": "system:root" },
+                { "kind": "tool", "id": "tool:bash", "label": "bash", "tokens": 69_000 },
+                { "kind": "plugin", "id": "plugin:git", "label": "git", "tokens": 5_000 },
+                { "kind": "skill", "id": "skill:pr", "label": "pr", "tokens": 5_000, "parentId": "plugin:git" }
+            ]
+        }
+    });
+    let usage = context_usage_from_attribution(&payload, "fallback", None).unwrap();
+    assert_eq!(usage.total_tokens, 405_200);
+    assert_eq!(usage.max_tokens, 1_000_000);
+    assert_eq!(usage.reserved_tokens, Some(64_000));
+    assert_eq!(usage.auto_compact_threshold, Some(800_000));
+    assert_eq!(usage.is_auto_compact_enabled, Some(true));
+    assert_eq!(
+        usage.categories,
+        vec![
+            AgentContextCategory {
+                name: "System prompt".into(),
+                tokens: 20_000,
+                kind: Some("used".into()),
+                group: Some("System".into()),
+            },
+            AgentContextCategory {
+                name: "Tool Definitions".into(),
+                tokens: 203_000,
+                kind: Some("used".into()),
+                group: Some("System".into()),
+            },
+            AgentContextCategory {
+                name: "Tool Results".into(),
+                tokens: 69_000,
+                kind: Some("used".into()),
+                group: Some("User Context".into()),
+            },
+            AgentContextCategory {
+                name: "Messages".into(),
+                tokens: 108_200,
+                kind: Some("used".into()),
+                group: Some("User Context".into()),
+            },
+            AgentContextCategory {
+                name: "Skills".into(),
+                tokens: 5_000,
+                kind: Some("used".into()),
+                group: Some("User Context".into()),
+            },
+            AgentContextCategory { name: "Free space".into(), tokens: 530_800, kind: Some("free".into()), group: None },
+        ]
+    );
+}
+
+#[test]
+fn translates_context_info_and_usage_snapshot_fallbacks() {
+    let info = json!({
+        "contextInfo": {
+            "modelName": "claude-sonnet-4.5",
+            "systemTokens": 12_000,
+            "toolDefinitionsTokens": 48_000,
+            "conversationTokens": 40_000,
+            "totalTokens": 100_000,
+            "limit": 200_000,
+            "bufferTokens": 20_000,
+            "compactionThreshold": 160_000
+        }
+    });
+    let from_info = context_usage_from_context_info(&info, "fallback", None).unwrap();
+    assert_eq!(from_info.reserved_tokens, Some(20_000));
+    assert_eq!(
+        from_info.categories.iter().map(|c| (c.name.as_str(), c.tokens, c.group.as_deref())).collect::<Vec<_>>(),
+        vec![
+            ("System prompt", 12_000, Some("System")),
+            ("Tool Definitions", 48_000, Some("System")),
+            ("Messages", 40_000, Some("User Context")),
+            ("Free space", 80_000, None),
+        ]
+    );
+
+    let from_snap = context_usage_from_snapshot(
+        &UsageSnapshot {
+            current_tokens: 50_000,
+            token_limit: 200_000,
+            system_tokens: Some(10_000),
+            tool_definitions_tokens: Some(25_000),
+            conversation_tokens: Some(15_000),
+        },
+        "gpt-5.6-sol",
+    );
+    assert_eq!(from_snap.total_tokens, 50_000);
+    assert_eq!(from_snap.max_tokens, 200_000);
+    assert_eq!(from_snap.categories.len(), 4);
+}
+
+#[test]
+fn accumulates_copilot_credits_across_turns_subagents_and_compaction() {
+    let mut tr = EventTranslator::default();
+    let first = tr.translate(
+        "s1",
+        &json!({
+            "type": "session.usage_info",
+            "data": { "currentTokens": 40_000, "tokenLimit": 200_000, "systemTokens": 10_000, "toolDefinitionsTokens": 20_000, "conversationTokens": 10_000 }
+        }),
+        Some(200_000),
+    );
+    assert_eq!(first.updates[0].1["used"], 40_000);
+    assert!(first.updates[0].1.get("cost").is_none());
+
+    // Main-agent usage reports 1.5 credits; subagent usage adds 0.5 credits -> 2.0 credits total.
+    let main_usage = tr.translate(
+        "s1",
+        &json!({
+            "type": "assistant.usage",
+            "data": { "inputTokens": 45_000, "copilotUsage": { "totalNanoAiu": 1_500_000_000.0 } }
+        }),
+        Some(200_000),
+    );
+    assert_eq!(main_usage.updates[0].1["cost"]["currency"], "credits");
+    assert!((main_usage.updates[0].1["cost"]["amount"].as_f64().unwrap() - 1.5).abs() < 1e-6);
+
+    let sub_usage = tr.translate(
+        "s1",
+        &json!({
+            "type": "assistant.usage",
+            "agentId": "sub-1",
+            "data": { "inputTokens": 12_000, "copilotUsage": { "totalNanoAiu": 500_000_000.0 } }
+        }),
+        Some(200_000),
+    );
+    assert_eq!(sub_usage.updates[0].1["used"], 45_000);
+    assert!((sub_usage.updates[0].1["cost"]["amount"].as_f64().unwrap() - 2.0).abs() < 1e-6);
+
+    // Compaction updates token count while keeping accumulated credits.
+    let compacted = tr.translate(
+        "s1",
+        &json!({
+            "type": "session.compaction_complete",
+            "data": { "success": true, "postCompactionTokens": 22_000, "tokenLimit": 200_000 }
+        }),
+        Some(200_000),
+    );
+    assert_eq!(compacted.updates[0].1["used"], 22_000);
+    assert!((compacted.updates[0].1["cost"]["amount"].as_f64().unwrap() - 2.0).abs() < 1e-6);
+}
+
+#[test]
+fn available_commands_includes_compact_when_omitted_by_server() {
+    let cmds = translate::available_commands(Some(&json!({ "commands": [{ "name": "review" }] })), None);
+    assert!(cmds.iter().any(|c| c["name"] == "compact"));
+    assert!(cmds.iter().any(|c| c["name"] == "review"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn context_usage_rpc_and_compact_command_work_end_to_end() {
+    let server =
+        Arc::new(FakeCopilotServer { peer: OnceLock::new(), calls: Mutex::new(Vec::new()), background_shell: false });
+    let updates = Arc::new(CollectUpdates(Mutex::new(Vec::new())));
+    let server_clone = server.clone();
+    let client = attach(updates.clone(), move |events| {
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let (ar, aw) = tokio::io::split(a);
+        let (br, bw) = tokio::io::split(b);
+        let srv_peer = Peer::connect_framed(br, bw, server_clone.clone(), Framing::ContentLength);
+        let _ = server_clone.peer.set(srv_peer);
+        Ok(Peer::connect_framed(ar, aw, events, Framing::ContentLength))
+    })
+    .unwrap();
+
+    let init: Value = client.request("initialize", json!({}), None).await.unwrap();
+    assert_eq!(init["agentCapabilities"]["_meta"]["openidea"]["contextUsage"], true);
+    let _: Value = client.request("session/new", json!({ "cwd": "/tmp", "mcpServers": [] }), None).await.unwrap();
+
+    let ctx: AgentContextUsage =
+        client.request("_openidea/context_usage", json!({ "sessionId": "cop-sess-1" }), None).await.unwrap();
+    assert_eq!(ctx.total_tokens, 405_200);
+    assert_eq!(ctx.max_tokens, 1_000_000);
+    assert_eq!(ctx.reserved_tokens, Some(64_000));
+    assert!(ctx.categories.iter().any(|c| c.name == "System prompt" && c.group.as_deref() == Some("System")));
+    assert!(ctx.categories.iter().any(|c| c.name == "Tool Definitions" && c.group.as_deref() == Some("System")));
+    assert!(ctx.categories.iter().any(|c| c.name == "Tool Results" && c.group.as_deref() == Some("User Context")));
+    assert!(ctx.categories.iter().any(|c| c.name == "Messages" && c.group.as_deref() == Some("User Context")));
+
+    // Syncing metrics updated usage_update with credits cost.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(updates.0.lock().iter().any(|u| {
+        u["sessionUpdate"] == "usage_update"
+            && u["used"] == 405_200
+            && u["cost"]["currency"] == "credits"
+            && (u["cost"]["amount"].as_f64().unwrap_or(0.0) - 4211.4).abs() < 0.01
+    }));
+
+    // `/compact` invokes `session.history.compact` instead of `session.send`.
+    let res: Value = client
+        .request(
+            "session/prompt",
+            json!({ "sessionId": "cop-sess-1", "prompt": [{ "type": "text", "text": "/compact keep PR notes" }] }),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(res["stopReason"], "end_turn");
+    assert!(server.calls.lock().iter().any(|(m, p)| {
+        m == "session.history.compact"
+            && p["sessionId"] == "cop-sess-1"
+            && p["trigger"] == "manual"
+            && p["customInstructions"] == "keep PR notes"
+    }));
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(updates.0.lock().iter().any(|u| u["sessionUpdate"] == "usage_update" && u["used"] == 155_200));
+}
+
+#[test]
+fn available_commands_preserves_input_choices() {
+    let cmds = json!({
+        "commands": [
+            {
+                "name": "skills",
+                "description": "Manage skills for enhanced capabilities",
+                "input": {
+                    "hint": "[list|info|reload]",
+                    "choices": [
+                        { "name": "list", "description": "List all available skills" },
+                        { "name": "info", "description": "Show details for a skill" },
+                        { "name": "INFO", "description": "Duplicate ignored" },
+                        { "name": "", "description": "Empty ignored" },
+                        { "name": "reload", "description": "Reload skills from disk" }
+                    ]
+                }
+            },
+            {
+                "name": "subconscious",
+                "description": "Manage memory",
+                "input": {
+                    "choices": [{ "name": "run", "description": "Consolidate now" }]
+                }
+            }
+        ]
+    });
+    let list = super::translate::available_commands(Some(&cmds), None);
+    let parsed = crate::config::commands_of(&json!({ "availableCommands": list }), "copilot");
+    // Then the built-in /compact.
+    assert_eq!(parsed.len(), 3);
+    assert_eq!(parsed[2].name, "compact");
+    assert_eq!(parsed[0].name, "skills");
+    assert_eq!(parsed[0].hint.as_deref(), Some("[list|info|reload]"));
+    assert_eq!(
+        parsed[0].choices,
+        vec![
+            crate::AgentCommandChoice { name: "list".into(), description: "List all available skills".into() },
+            crate::AgentCommandChoice { name: "info".into(), description: "Show details for a skill".into() },
+            crate::AgentCommandChoice { name: "reload".into(), description: "Reload skills from disk".into() },
+        ]
+    );
+    assert_eq!(parsed[1].name, "subconscious");
+    assert_eq!(parsed[1].hint, None);
+    assert_eq!(
+        parsed[1].choices,
+        vec![crate::AgentCommandChoice { name: "run".into(), description: "Consolidate now".into() }]
+    );
 }

@@ -23,25 +23,33 @@ import {
   type RefObject,
 } from "react";
 import clsx from "clsx";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { observeElementOffset, observeElementRect, useVirtualizer } from "@tanstack/react-virtual";
 import { Icon, type IconName } from "./icons";
 import { HighlightedText } from "./HighlightedText";
 import { Spinner } from "./Feedback";
+import { Scrollbar, hideNativeHorizontalScrollbar, hideNativeScrollbar, scrollNow } from "./Scrollbar";
 import { IconButton } from "./Button";
 import { fuzzyMatch } from "./match";
 import { acquirePopup } from "./popupState";
 import styles from "./Tree.module.css";
 import { T } from "./T";
 import { setContext } from "@/platform/context";
-import { registerKeyClaim } from "@/platform/keymap";
+import { isMacHost, registerKeyClaim } from "@/platform/keymap";
 import { useGivenTx } from "@/platform/i18n";
 import { useTreeReorder, type TreeReorder } from "./treeReorder";
 import { startPointerDrag, type DragData } from "./pointerDrag";
 import { useTreeDirectoryContext } from "./treeDirectoryContext";
+import { useCompactMode, useRowHeight } from "./density";
 import { useIconRowHeight } from "./iconAppearance";
 
-const DEFAULT_ROW_HEIGHT = 24;
 export type { TreeReorder } from "./treeReorder";
+
+/** The host's native Paste shortcuts. */
+const isPasteStroke = (stroke: string) =>
+  isMacHost() ? stroke === "Meta+V" : stroke === "Ctrl+V" || stroke === "Shift+Insert";
+
+/** Pasted text as one query line: a speed search has no caret and no newlines. */
+const queryLine = (text: string) => text.replace(/[\r\n\u2028\u2029]+/g, " ").trim();
 
 export interface TreeRowState {
   depth: number;
@@ -64,8 +72,13 @@ export interface TreeOccurrence {
 
 export interface TreeHandle {
   focus(): void;
-  /** Selects `key` (must be visible, i.e. ancestors expanded) and scrolls to it; false when no row has `key`. */
+  /** Selects `key` (must be visible, i.e. ancestors expanded) and centers it unless it is in view; false when no row has `key`. */
   reveal(key: string): boolean;
+  /** Scrolls the row with `key` into view without changing the selection. */
+  scrollIntoView(key: string): void;
+  /** Centers the selected lead row without changing the selection. */
+  centerSelection(): void;
+  clearSelection(): void;
   leadKey(): string | null;
   /** Selects the next (1) / previous (-1) row, for a filter field that keeps the focus (Settings search). */
   moveSelection(dir: 1 | -1): void;
@@ -78,6 +91,15 @@ export interface TreeHandle {
   selectOccurrence(dir: 1 | -1, options?: { skipSubtree?: boolean }): TreeOccurrence | null;
 }
 
+const focusedTrees = new WeakMap<HTMLElement, TreeHandle>();
+let focusedTree: HTMLElement | null = null;
+
+/** IDEA's Scroll Tree to Center: the focused tree's selected row, without selecting anything else. */
+export function scrollFocusedTreeToCenter(): void {
+  const handle = focusedTree ? focusedTrees.get(focusedTree) : null;
+  handle?.centerSelection();
+}
+
 export interface TreeProps<T> {
   roots: readonly T[];
   getKey: (node: T) => string;
@@ -87,11 +109,16 @@ export interface TreeProps<T> {
   isExpandable: (node: T) => boolean;
   /** Called when an expandable node with unloaded children is expanded. */
   loadChildren?: (node: T) => void | Promise<void>;
+  showLoadingRow?: (node: T) => boolean;
   /** Custom row content (after the chevron). Defaults to icon + highlighted label + `getDetail`. */
   renderNode?: (node: T, state: TreeRowState) => ReactNode;
   getIcon?: (node: T, expanded: boolean) => IconName | (string & {}) | undefined;
   /** Muted trailing detail (e.g. a path next to the project root); may include styled content. */
   getDetail?: (node: T) => ReactNode;
+  /** Native tooltip and accessible description for a row. */
+  getTooltip?: (node: T) => string | undefined;
+  /** Accessible label for a row when custom row content includes inline action buttons. */
+  getAriaLabel?: (node: T) => string | undefined;
   /** Label colour, e.g. VCS status. */
   getColor?: (node: T) => string | undefined;
   /** Filesystem directory for actions on the focused selection; groups return null. */
@@ -103,7 +130,8 @@ export interface TreeProps<T> {
 
   selected?: ReadonlySet<string>;
   defaultSelected?: Iterable<string>;
-  onSelectionChange?: (selected: Set<string>, lead: T | null) => void;
+  /** Context-menu selection can update the action target without navigating to it. */
+  onSelectionChange?: (selected: Set<string>, lead: T | null, reason?: "contextMenu") => void;
   multiSelect?: boolean;
 
   /** Enter / double-click on a leaf (or on nodes `activateExpandable` accepts). */
@@ -120,6 +148,8 @@ export interface TreeProps<T> {
 
   speedSearch?: boolean;
   speedSearchMode?: "highlight" | "filter";
+  /** Fit the passive speed-search field above the tree when its panel has a header. */
+  speedSearchAbove?: boolean;
   /**
    * Speed search shows as a field over the bar right above the tree (a tool window's toolbar)
    * instead of a popup over its first rows, with a toggle to show only the matches.
@@ -127,17 +157,23 @@ export interface TreeProps<T> {
   speedSearchField?: boolean;
   rowHeight?: number;
   indent?: number;
+  /** CSS length limiting the leading inset of deeply nested rows. */
+  maxRowInset?: string;
   className?: string;
   rowClassName?: (node: T) => string | undefined;
   /** CSS colour the row background is tinted with (File Colors). */
   rowTint?: (node: T) => string | undefined;
   "aria-label"?: string;
+  /** The window's or dialog's initial focus (`[data-autofocus]`). */
+  autoFocus?: boolean;
   handleRef?: Ref<TreeHandle>;
   /** Context key set while the tree itself has keyboard focus. */
   focusContext?: string;
   empty?: ReactNode;
   /** Rows wider than the pane scroll horizontally instead of clipping. */
   horizontalScroll?: boolean;
+  /** Use a fading horizontal overlay and follow the dominant wheel axis. */
+  overlayHorizontalScrollbar?: boolean;
   /** Optional display reordering between siblings; the caller owns the order. */
   reorder?: TreeReorder<T>;
   /** Rows can be dragged to other components: what dragging `nodes` (the pressed row, or the
@@ -149,18 +185,23 @@ export interface TreeProps<T> {
 function useContentWidth<T>(
   scroller: RefObject<HTMLDivElement | null>,
   rows: readonly Row<T>[],
-  enabled: boolean,
+  props: TreeProps<T>,
+  query: string,
+  selected: ReadonlySet<string>,
 ): number {
+  const enabled = !!props.horizontalScroll;
   const [width, setWidth] = useState(0);
   const latestRows = useRef(rows);
-  const schedule = useRef<(() => void) | null>(null);
+  const schedule = useRef<((remeasure?: boolean) => void) | null>(null);
   useEffect(() => {
     if (!enabled) return;
     const element = scroller.current;
     if (!element) return;
     const cache = new Map<string, number>();
-    const observed = new Set<HTMLElement>();
+    let observed = new Set<Element>();
+    const resized = new Set<Element>();
     let measuredRows: readonly Row<T>[] | null = null;
+    let remeasure = true;
     let maximum = 0;
     let frame = 0;
     const measure = () => {
@@ -170,6 +211,9 @@ function useContentWidth<T>(
       if (element.clientWidth === 0) return;
       const rows = latestRows.current;
       const mounted = [...element.querySelectorAll<HTMLElement>("[data-row]")];
+      const measuring = remeasure ? mounted : mounted.filter((row) => !observed.has(row) || resized.has(row));
+      remeasure = false;
+      resized.clear();
       let recompute = false;
       if (measuredRows !== rows) {
         const keys = new Set(rows.map((row) => row.key));
@@ -183,10 +227,10 @@ function useContentWidth<T>(
       }
       // Measure max-content, not the viewport's min-width floor. Batch writes and
       // restore before paint so selection backgrounds still fill the viewport.
-      const minimums = mounted.map((row) => row.style.minWidth);
-      for (const row of mounted) row.style.minWidth = "0";
-      const widths = mounted.map((row) => row.offsetWidth);
-      mounted.forEach((row, index) => {
+      const minimums = measuring.map((row) => row.style.minWidth);
+      for (const row of measuring) row.style.minWidth = "0";
+      const widths = measuring.map((row) => row.offsetWidth);
+      measuring.forEach((row, index) => {
         row.style.minWidth = minimums[index]!;
         const key = rows[Number(row.dataset.row)]?.key;
         if (key === undefined) return;
@@ -204,18 +248,24 @@ function useContentWidth<T>(
       // Reconcile and measure together: never publish an intermediate shrink.
       setWidth(maximum);
       // Rows resize without a render when fonts or zoom change.
-      const current = new Set(mounted);
+      const current = new Set<Element>(mounted);
       for (const row of observed) if (!current.has(row)) observer.unobserve(row);
       for (const row of mounted) if (!observed.has(row)) observer.observe(row);
-      observed.clear();
-      for (const row of mounted) observed.add(row);
+      observed = current;
     };
     // Measuring forces layout: coalesce renders and resizes into one pass per
     // frame instead of measuring inside every commit.
-    const request = () => {
+    const request = (all = false) => {
+      remeasure ||= all;
       frame ||= requestAnimationFrame(measure);
     };
-    const observer = new ResizeObserver(request);
+    const observer = new ResizeObserver((entries) => {
+      for (const { target } of entries) {
+        if (target === element) remeasure = true;
+        else resized.add(target);
+      }
+      request();
+    });
     observer.observe(element);
     schedule.current = request;
     request();
@@ -225,9 +275,13 @@ function useContentWidth<T>(
       observer.disconnect();
     };
   }, [enabled, scroller]);
-  // Rows or the virtual window may have changed; keep `rows` in step with the DOM.
+  // Content changes can alter intrinsic width without changing the displayed width.
   useLayoutEffect(() => {
     latestRows.current = rows;
+    schedule.current?.(true);
+  }, [rows, props, query, selected]);
+  // The virtual window can change independently of the tree's contents.
+  useLayoutEffect(() => {
     schedule.current?.();
   });
   // Offscreen widths are estimates after label/font/indent changes; mounting
@@ -260,6 +314,7 @@ export function Tree<T>(props: TreeProps<T>) {
     getChildren,
     isExpandable,
     loadChildren,
+    showLoadingRow,
     renderNode,
     getIcon,
     getDetail,
@@ -271,9 +326,11 @@ export function Tree<T>(props: TreeProps<T>) {
     onContextMenu,
     speedSearch = true,
     speedSearchMode = "highlight",
+    speedSearchAbove = false,
     speedSearchField = false,
     rowHeight: fixedRowHeight,
-    indent = 20,
+    // Tree.leftChildIndent 7 + rightChildIndent 11.
+    indent = 18,
     className,
     rowClassName,
     rowTint,
@@ -286,9 +343,17 @@ export function Tree<T>(props: TreeProps<T>) {
   const [lead, setLead] = useState<string | null>(() => [...selected][0] ?? null);
   const [anchor, setAnchor] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  // ⌘F / Ctrl+F opens speed search before anything is typed (IDEA's Find in a tree).
+  const [armed, setArmed] = useState(false);
+  const searching = !!query || armed;
+  const endSearch = () => {
+    setQuery("");
+    setArmed(false);
+  };
   const [onlyMatches, setOnlyMatches] = useState(false);
   const filterMatches = speedSearchMode === "filter" || (speedSearchField && onlyMatches);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const localHandleRef = useRef<TreeHandle | null>(null);
   const baseId = useId();
 
   const allRows = useMemo(() => {
@@ -303,7 +368,7 @@ export function Tree<T>(props: TreeProps<T>) {
         if (isOpen) {
           const children = getChildren(node);
           if (children) walk(children, depth + 1, index, key);
-          else
+          else if (showLoadingRow?.(node) ?? true)
             rows.push({
               node,
               key: `${key}\u0000loading`,
@@ -319,7 +384,7 @@ export function Tree<T>(props: TreeProps<T>) {
     };
     walk(roots, 0, -1, null);
     return rows;
-  }, [roots, expanded, getKey, isExpandable, getChildren]);
+  }, [roots, expanded, getKey, isExpandable, getChildren, showLoadingRow]);
 
   const matchMap = useMemo(() => {
     const m = new Map<string, number[]>();
@@ -344,7 +409,8 @@ export function Tree<T>(props: TreeProps<T>) {
 
   const byKey = useMemo(() => new Map(allRows.map((r) => [r.key, r])), [allRows]);
   const emptyState = !rows.length && !!empty && !query;
-  const contentWidth = useContentWidth(scrollRef, rows, !!props.horizontalScroll);
+  const contentWidth = useContentWidth(scrollRef, rows, props, query, selected);
+  const horizontalOverlay = !!props.horizontalScroll && !!props.overlayHorizontalScrollbar;
   const reordering = useTreeReorder(scrollRef, rows, emptyState ? undefined : props.reorder);
   // aria-posinset / aria-setsize among visible siblings (rows are virtualised).
   const positions = useMemo(() => siblingPositions(rows), [rows]);
@@ -352,15 +418,59 @@ export function Tree<T>(props: TreeProps<T>) {
   const leadIndex = lead != null ? (indexOfKey.get(lead) ?? -1) : -1;
 
   const themedRowHeight = useIconRowHeight();
-  const rowHeight = fixedRowHeight ?? themedRowHeight ?? DEFAULT_ROW_HEIGHT;
+  const defaultRowHeight = useRowHeight();
+  const rowHeight = fixedRowHeight ?? themedRowHeight ?? defaultRowHeight;
+  const getItemKey = useCallback((i: number) => rows[i]!.key, [rows]);
+  // Tree.border top/bottom 4 (2 in compact); padding the virtual list keeps scrollToIndex exact.
+  const padY = useCompactMode() ? 2 : 4;
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => rowHeight,
+    paddingStart: padY,
+    paddingEnd: padY,
     overscan: 12,
-    getItemKey: (i) => rows[i]!.key,
+    getItemKey,
+    observeElementRect: observeVisibleViewport,
+    observeElementOffset: observeVisibleOffset,
   });
   useEffect(() => virtualizer.measure(), [virtualizer, rowHeight]);
+  const contentHeight = virtualizer.getTotalSize();
+
+  useEffect(() => {
+    const tree = scrollRef.current;
+    const wrap = tree?.parentElement;
+    if (!tree || !wrap) return;
+
+    let recentWheel: { time: number; x: number; y: number }[] = [];
+
+    // A compositor wheel scroll can paint beyond the mounted rows before the scroll event.
+    const onWheel = (event: WheelEvent) => {
+      if (!event.cancelable || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const mode = event.deltaMode;
+      const dy =
+        event.deltaY *
+        (mode === WheelEvent.DOM_DELTA_PAGE ? tree.clientHeight : mode === WheelEvent.DOM_DELTA_LINE ? rowHeight : 1);
+      const dx =
+        event.deltaX *
+        (mode === WheelEvent.DOM_DELTA_PAGE ? tree.clientWidth : mode === WheelEvent.DOM_DELTA_LINE ? rowHeight : 1);
+      const { scrollTop, scrollLeft } = tree;
+      if (horizontalOverlay && tree.scrollWidth - tree.clientWidth > 1) {
+        // Match the dominant axis over the recent gesture, including its momentum events.
+        const time = event.timeStamp;
+        recentWheel = recentWheel.filter((input) => time - input.time <= 200);
+        recentWheel.push({ time, x: Math.abs(event.deltaX), y: Math.abs(event.deltaY) });
+        const horizontal = recentWheel.reduce((sum, input) => sum + input.x - input.y, 0) > 0;
+        const moved = scrollNow(tree, scrollTop + (horizontal ? 0 : dy), scrollLeft + (horizontal ? dx : 0));
+        if (moved || (horizontal ? dy : dx)) event.preventDefault();
+        return;
+      }
+      if (!dy || (dy < 0 ? scrollTop <= 0 : scrollTop >= tree.scrollHeight - tree.clientHeight - 1)) return;
+      if (scrollNow(tree, scrollTop + dy, scrollLeft + dx)) event.preventDefault();
+    };
+    wrap.addEventListener("wheel", onWheel, { passive: false });
+    return () => wrap.removeEventListener("wheel", onWheel);
+  }, [emptyState, horizontalOverlay, rowHeight]);
 
   // Keep the keyboard lead in view when the lead changes — not when its index
   // shifts because expanding or collapsing elsewhere inserted rows above it:
@@ -381,19 +491,22 @@ export function Tree<T>(props: TreeProps<T>) {
     pendingScrollToLead.current = null;
   }, [lead, indexOfKey, virtualizer]);
 
-  // Speed search owns Escape while active, and ⌫ with any modifier: the query is edited like a
-  // text field instead of the view's shortcuts running (⌘⌫ is Drop… in the Database view).
+  // While speed search is active, reserve Backspace and the native Paste shortcuts for the query.
+  // The view's shortcuts can drop a database object or paste files into the project.
   useEffect(() => {
-    if (!query) return;
+    if (!searching) return;
     const release = acquirePopup();
     const unclaim = registerKeyClaim(
-      (e) => e.key === "Backspace" && e.target instanceof Node && !!scrollRef.current?.contains(e.target),
+      (e, stroke) =>
+        e.target instanceof Node &&
+        !!scrollRef.current?.contains(e.target) &&
+        (e.key === "Backspace" || (speedSearch && isPasteStroke(stroke))),
     );
     return () => {
       release();
       unclaim();
     };
-  }, [query]);
+  }, [searching, speedSearch]);
 
   const setExpanded = (row: Row<T>, open: boolean) => {
     if (!row.expandable || row.expanded === open) return;
@@ -415,22 +528,23 @@ export function Tree<T>(props: TreeProps<T>) {
   };
 
   const commitSelection = useCallback(
-    (next: Set<string>, leadKey: string | null) => {
+    (next: Set<string>, leadKey: string | null, reason?: "contextMenu") => {
       if (!selectedControlled) setSelectedInner(next);
       setLead(leadKey);
       const leadRow = leadKey != null ? rows[indexOfKey.get(leadKey) ?? -1] : undefined;
-      props.onSelectionChange?.(next, leadRow?.node ?? null);
+      if (reason) props.onSelectionChange?.(next, leadRow?.node ?? null, reason);
+      else props.onSelectionChange?.(next, leadRow?.node ?? null);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [rows, indexOfKey, selectedControlled, props.onSelectionChange],
   );
 
-  const selectIndex = (i: number, mode: "single" | "toggle" | "range" = "single") => {
+  const selectIndex = (i: number, mode: "single" | "toggle" | "range" = "single", reason?: "contextMenu") => {
     const row = rows[i];
     if (!row || row.loading) return;
     if (mode === "single" || !multiSelect) {
       setAnchor(row.key);
-      commitSelection(new Set([row.key]), row.key);
+      commitSelection(new Set([row.key]), row.key, reason);
     } else if (mode === "toggle") {
       const next = new Set(selected);
       if (next.has(row.key)) next.delete(row.key);
@@ -447,52 +561,80 @@ export function Tree<T>(props: TreeProps<T>) {
     }
   };
 
-  useImperativeHandle(handleRef, () => ({
-    focus: () => scrollRef.current?.focus(),
-    reveal: (key: string) => {
-      const i = indexOfKey.get(key);
-      if (i === undefined) return false;
-      setAnchor(key);
-      commitSelection(new Set([key]), key);
-      virtualizer.scrollToIndex(i, { align: "center" });
-      return true;
-    },
-    leadKey: () => lead,
-    moveSelection: (dir: 1 | -1) => {
-      const key = lead != null && selected.has(lead) ? lead : ([...selected][0] ?? null);
-      const from = key != null ? (indexOfKey.get(key) ?? -1) : -1;
-      const i = from < 0 ? step(-1, 1) : step(from, dir);
-      if (i < 0 || i === from || !rows[i]) return;
-      selectIndex(i);
-      virtualizer.scrollToIndex(i);
-    },
-    selectOccurrence: (dir: 1 | -1, options?: { skipSubtree?: boolean }) => {
-      const found = findOccurrence(
-        roots,
-        lead,
-        dir,
-        { getKey, getChildren, isExpandable, isOccurrence: props.isOccurrence },
-        options?.skipSubtree,
-      );
-      if (!found) return null;
-      const missing = found.ancestors.filter((a) => !expanded.has(getKey(a)));
-      if (missing.length) {
-        const next = new Set(expanded);
-        for (const a of missing) {
-          next.add(getKey(a));
-          props.onExpandedChange?.(new Set(next), a, true);
+  useImperativeHandle(handleRef ?? localHandleRef, () => {
+    const handle: TreeHandle = {
+      focus: () => scrollRef.current?.focus(),
+      reveal: (key: string) => {
+        const i = indexOfKey.get(key);
+        if (i === undefined) return false;
+        setAnchor(key);
+        commitSelection(new Set([key]), key);
+        // Centering a row in view would move the rows under the pointer between the clicks of a double-click.
+        const viewport = scrollRef.current;
+        const row = virtualizer.getVirtualItems().find((item) => item.index === i);
+        // At a fractional display scale the row can stick out by less than a pixel after it was scrolled into view.
+        if (
+          viewport &&
+          row &&
+          row.start >= viewport.scrollTop - 1 &&
+          row.end <= viewport.scrollTop + viewport.clientHeight + 1
+        )
+          return true;
+        virtualizer.scrollToIndex(i, { align: "center" });
+        return true;
+      },
+      scrollIntoView: (key: string) => {
+        const i = indexOfKey.get(key);
+        if (i !== undefined) virtualizer.scrollToIndex(i, { align: "auto" });
+      },
+      centerSelection: () => {
+        const i = lead != null ? indexOfKey.get(lead) : -1;
+        if (i !== undefined && i >= 0) virtualizer.scrollToIndex(i, { align: "center" });
+      },
+      clearSelection: () => {
+        setAnchor(null);
+        commitSelection(new Set(), null);
+      },
+      leadKey: () => lead,
+      moveSelection: (dir: 1 | -1) => {
+        const key = lead != null && selected.has(lead) ? lead : ([...selected][0] ?? null);
+        const from = key != null ? (indexOfKey.get(key) ?? -1) : -1;
+        const i = from < 0 ? step(-1, 1) : step(from, dir);
+        if (i < 0 || i === from || !rows[i]) return;
+        selectIndex(i);
+        virtualizer.scrollToIndex(i);
+      },
+      selectOccurrence: (dir: 1 | -1, options?: { skipSubtree?: boolean }) => {
+        const found = findOccurrence(
+          roots,
+          lead,
+          dir,
+          { getKey, getChildren, isExpandable, isOccurrence: props.isOccurrence },
+          options?.skipSubtree,
+        );
+        if (!found) return null;
+        const missing = found.ancestors.filter((a) => !expanded.has(getKey(a)));
+        if (missing.length) {
+          const next = new Set(expanded);
+          for (const a of missing) {
+            next.add(getKey(a));
+            props.onExpandedChange?.(new Set(next), a, true);
+          }
+          if (!expandedControlled) setExpandedInner(next);
         }
-        if (!expandedControlled) setExpandedInner(next);
-      }
-      const key = getKey(found.node);
-      const sel = new Set([key]);
-      setAnchor(key);
-      if (!selectedControlled) setSelectedInner(sel);
-      setLead(key);
-      props.onSelectionChange?.(sel, found.node);
-      return { key, node: found.node, index: found.index, total: found.total };
-    },
-  }));
+        const key = getKey(found.node);
+        const sel = new Set([key]);
+        setAnchor(key);
+        if (!selectedControlled) setSelectedInner(sel);
+        setLead(key);
+        props.onSelectionChange?.(sel, found.node);
+        return { key, node: found.node, index: found.index, total: found.total };
+      },
+    };
+    const element = scrollRef.current;
+    if (element) focusedTrees.set(element, handle);
+    return handle;
+  });
 
   const findMatch = (from: number, dir: 1 | -1, inclusive: boolean, q = query, wrap = true): number => {
     if (!q) return -1;
@@ -523,11 +665,38 @@ export function Tree<T>(props: TreeProps<T>) {
     return i;
   };
 
+  /** The active speed search takes pasted text: its query is edited like a text field. */
+  const onPaste = (e: React.ClipboardEvent) => {
+    if (e.defaultPrevented || !speedSearch || !searching) return;
+    // An inline editor (rename, new value) inside a row keeps the native paste.
+    if ((e.target as HTMLElement | null)?.closest?.("input, textarea, [contenteditable]")) return;
+    const text = queryLine(e.clipboardData?.getData("text/plain") ?? "");
+    if (!text) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const q = query + text;
+    setQuery(q);
+    const hit = findMatch(leadIndex, 1, true, q);
+    if (hit >= 0) selectIndex(hit);
+  };
+
   const onKeyDown = (e: KeyboardEvent) => {
     const row = leadIndex >= 0 ? rows[leadIndex] : undefined;
     const pageSize = Math.max(1, Math.floor((scrollRef.current?.clientHeight ?? 300) / rowHeight) - 1);
     const typed =
       speedSearch && e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey && !(e.key === " " && !query);
+    if (
+      speedSearch &&
+      e.key.toLowerCase() === "f" &&
+      (isMacHost() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) &&
+      !e.altKey &&
+      !e.shiftKey
+    ) {
+      setArmed(true);
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (typed) {
       const q = query + e.key;
       setQuery(q);
@@ -540,7 +709,7 @@ export function Tree<T>(props: TreeProps<T>) {
     // Jump to Source (F4 / ⌘↓): the tree's own handler, else it activates like Enter.
     if (e.key === "F4" || (e.key === "ArrowDown" && e.metaKey && !e.shiftKey && !e.altKey)) {
       if (!row) return;
-      setQuery("");
+      endSearch();
       if (onJumpToSource) {
         if (!row.loading) onJumpToSource(row.node, selected);
       } else activate(row, e);
@@ -550,8 +719,8 @@ export function Tree<T>(props: TreeProps<T>) {
     }
     switch (e.key) {
       case "Escape":
-        if (!query) return;
-        setQuery("");
+        if (!searching) return;
+        endSearch();
         break;
       case "Backspace":
         if (!query) return;
@@ -572,14 +741,14 @@ export function Tree<T>(props: TreeProps<T>) {
         break;
       }
       case "ArrowRight":
-        setQuery("");
+        endSearch();
         if (!row) return;
         if (row.expandable && !row.expanded) setExpanded(row, true);
         else if (row.expanded && rows[leadIndex + 1]?.parentKey === row.key && !rows[leadIndex + 1]!.loading)
           selectIndex(leadIndex + 1);
         break;
       case "ArrowLeft":
-        setQuery("");
+        endSearch();
         if (!row) return;
         if (row.expanded) setExpanded(row, false);
         else if (row.parentKey != null) {
@@ -597,16 +766,16 @@ export function Tree<T>(props: TreeProps<T>) {
         break;
       }
       case "PageDown":
-        setQuery("");
+        endSearch();
         selectIndex(Math.min(rows.length - 1, Math.max(0, leadIndex) + pageSize), range ? "range" : "single");
         break;
       case "PageUp":
-        setQuery("");
+        endSearch();
         selectIndex(Math.max(0, leadIndex - pageSize), range ? "range" : "single");
         break;
       case "Enter":
         if (!row) return;
-        setQuery("");
+        endSearch();
         activate(row, e);
         break;
       case "a":
@@ -622,8 +791,8 @@ export function Tree<T>(props: TreeProps<T>) {
   };
 
   const onRowMouseDown = (e: MouseEvent, i: number) => {
-    if (e.button === 2) {
-      if (!selected.has(rows[i]!.key)) selectIndex(i);
+    if (e.button === 2 || (e.button === 0 && e.ctrlKey && isMacHost())) {
+      if (!selected.has(rows[i]!.key)) selectIndex(i, "single", "contextMenu");
       return;
     }
     if (e.button !== 0) return;
@@ -638,10 +807,20 @@ export function Tree<T>(props: TreeProps<T>) {
       e.preventDefault();
       return;
     }
-    setQuery("");
+    endSearch();
     if (e.shiftKey) selectIndex(i, "range");
     else if (e.metaKey || e.ctrlKey) selectIndex(i, "toggle");
-    else selectIndex(i);
+    else if (multiSelect && selected.size > 1 && selected.has(rows[i]!.key)) {
+      // Pressing a row of a multi-selection keeps the selection so a drag carries all of it;
+      // a release without moving (a plain click) narrows it to the row.
+      const x0 = e.clientX;
+      const y0 = e.clientY;
+      const up = (u: globalThis.MouseEvent) => {
+        window.removeEventListener("mouseup", up, true);
+        if (Math.abs(u.clientX - x0) < 4 && Math.abs(u.clientY - y0) < 4) selectIndex(i);
+      };
+      window.addEventListener("mouseup", up, true);
+    } else selectIndex(i);
   };
 
   const leadRow = leadIndex >= 0 ? rows[leadIndex] : undefined;
@@ -655,16 +834,22 @@ export function Tree<T>(props: TreeProps<T>) {
   const { focusContext } = props;
   useLayoutEffect(() => {
     const element = scrollRef.current;
-    if (!focusContext || !element) return;
+    if (!element) return;
     let focused = false;
     const focus = () => {
       focused = true;
-      setContext(focusContext, true);
+      focusedTree = element;
+      setContext("treeFocus", true);
+      if (focusContext) setContext(focusContext, true);
     };
     const blur = () => {
       if (!focused) return;
       focused = false;
-      setContext(focusContext, false);
+      if (focusedTree === element) {
+        focusedTree = null;
+        setContext("treeFocus", false);
+      }
+      if (focusContext) setContext(focusContext, false);
     };
     element.addEventListener("focus", focus);
     element.addEventListener("blur", blur);
@@ -672,6 +857,7 @@ export function Tree<T>(props: TreeProps<T>) {
     return () => {
       element.removeEventListener("focus", focus);
       element.removeEventListener("blur", blur);
+      focusedTrees.delete(element);
       // Removing a focused tree can skip blur, leaving its shortcuts active.
       blur();
     };
@@ -685,6 +871,7 @@ export function Tree<T>(props: TreeProps<T>) {
         ref={scrollRef}
         role="tree"
         aria-label={given(props["aria-label"])}
+        data-autofocus={props.autoFocus ? "" : undefined}
         aria-multiselectable={multiSelect || undefined}
         aria-activedescendant={
           leadRow && !leadRow.loading && virtualizer.getVirtualItems().some((v) => v.index === leadIndex)
@@ -692,10 +879,12 @@ export function Tree<T>(props: TreeProps<T>) {
             : undefined
         }
         tabIndex={0}
-        className={styles.tree}
+        className={clsx(styles.tree, hideNativeScrollbar, horizontalOverlay && hideNativeHorizontalScrollbar)}
         onKeyDown={onKeyDown}
+        onPaste={onPaste}
         onBlur={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setQuery("");
+          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+          endSearch();
         }}
         onContextMenu={
           onContextMenu
@@ -711,7 +900,7 @@ export function Tree<T>(props: TreeProps<T>) {
             : undefined
         }
       >
-        <div className={styles.sizer} style={{ height: virtualizer.getTotalSize() }}>
+        <div className={styles.sizer} style={{ height: contentHeight }}>
           {props.horizontalScroll && (
             <div aria-hidden data-content-width className={styles.contentWidth} style={{ width: contentWidth }} />
           )}
@@ -720,7 +909,10 @@ export function Tree<T>(props: TreeProps<T>) {
             // Settings › Appearance › "Use smaller indents in trees" sets `--tree-indent`
             // on the root; reading it here applies the setting to every tree at once,
             // instantly, and keeps chevrons and level alignment consistent with it.
-            const pad = (extra = 0) => `calc(${4 + extra}px + ${row.depth} * var(--tree-indent, ${indent}px))`;
+            const pad = (extra = 0) => {
+              const offset = `calc(${extra}px + ${row.depth} * var(--tree-indent, ${indent}px))`;
+              return props.maxRowInset ? `min(${offset}, ${props.maxRowInset})` : offset;
+            };
             const style = { transform: `translateY(${v.start}px)`, height: v.size, paddingLeft: pad() };
             if (row.loading) {
               return (
@@ -758,12 +950,15 @@ export function Tree<T>(props: TreeProps<T>) {
                 key={v.key}
                 id={`${baseId}-${v.index}`}
                 data-row={v.index}
+                data-tree-key={row.key}
                 role="treeitem"
+                aria-label={props.getAriaLabel?.(row.node)}
                 aria-level={row.depth + 1}
                 aria-posinset={positions[v.index]![0]}
                 aria-setsize={positions[v.index]![1]}
                 aria-expanded={row.expandable ? row.expanded : undefined}
                 aria-selected={isSelected}
+                title={props.getTooltip?.(row.node)}
                 className={clsx(
                   styles.row,
                   props.horizontalScroll && styles.wideRow,
@@ -830,7 +1025,9 @@ export function Tree<T>(props: TreeProps<T>) {
           })}
         </div>
       </div>
-      {query &&
+      <Scrollbar target={scrollRef} contentHeight={contentHeight} />
+      {horizontalOverlay && <Scrollbar target={scrollRef} contentWidth={contentWidth} horizontal />}
+      {searching &&
         (speedSearchField ? (
           // Typing stays in the tree: a press here must not take its focus, which would end the search.
           <div
@@ -852,9 +1049,14 @@ export function Tree<T>(props: TreeProps<T>) {
             />
           </div>
         ) : (
-          <div className={clsx(styles.speedSearch, noMatch && styles.noMatch)} role="status" aria-live="polite">
-            <Icon name="search" size={12} />
+          <div
+            className={clsx(styles.speedSearch, speedSearchAbove && styles.speedAbove, noMatch && styles.noMatch)}
+            role="status"
+            aria-live="polite"
+          >
+            <Icon name="search" size={speedSearchAbove ? 16 : 12} />
             <span className={styles.speedQuery}>{query}</span>
+            {speedSearchAbove && <span className={styles.caret} aria-hidden="true" />}
           </div>
         ))}
     </div>
@@ -919,3 +1121,19 @@ export function findOccurrence<T>(
   const hit = occurrences[i];
   return hit ? { node: hit.node, ancestors: hit.ancestors, index: i + 1, total: occurrences.length } : null;
 }
+
+// A hidden pane has no layout. Keep its last viewport until layout resumes.
+const observeVisibleViewport: typeof observeElementRect = (instance, notify) =>
+  observeElementRect(instance, (rect) => {
+    if (rect.height || !instance.scrollElement?.closest("[hidden]")) notify(rect);
+  });
+
+// A scroll can settle after its pane hides, when the browser reports scrollTop as zero.
+const observeVisibleOffset: typeof observeElementOffset = (instance, notify) =>
+  observeElementOffset(instance, (offset, scrolling) => {
+    if (offset === 0 && instance.scrollElement?.closest("[hidden]")) {
+      notify(instance.scrollOffset ?? 0, false);
+      return;
+    }
+    notify(offset, scrolling);
+  });

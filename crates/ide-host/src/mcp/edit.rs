@@ -20,7 +20,14 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 pub fn tools() -> Vec<Tool> {
-    vec![create_new_file(), apply_patch(), format::reformat_file(), rename::rename_refactoring(), open_file_in_editor()]
+    vec![
+        create_new_file(),
+        apply_patch(),
+        format::reformat_file(),
+        format::optimize_imports(),
+        rename::rename_refactoring(),
+        open_file_in_editor(),
+    ]
 }
 
 /// What tools without a result value answer (JetBrains renders `Unit` so).
@@ -422,6 +429,7 @@ Requires a filePath parameter containing the path to the file to open.
 The file path can be absolute or relative to the project root.
 Optionally puts the caret at a 1-based line and column.",
         |call| async move {
+            call.needs_window()?;
             let raw = call.str("filePath")?;
             // Opening shows the file to the user: outside the project the user agrees first.
             let path = call.resolve_readable(&raw).await?;

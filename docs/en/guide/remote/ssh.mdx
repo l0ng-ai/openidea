@@ -46,12 +46,35 @@ through the app-wide SSH configurations.
 Saved passwords and passphrases go to the macOS Keychain, Windows Credential Manager or the Secret Service on Linux,
 never to a settings file. The **+**, **−** and copy buttons above the list add, remove and duplicate configurations.
 
+Older versions stored saved credentials in plaintext in `ssh-passwords.json`. On startup, OpenIDEA moves them into
+the OS credential store. If the file still contains passwords, unlock the store and choose **Retry migration**, or
+choose **Remove plaintext copy** and re-enter any credentials that were not migrated. New credentials that cannot
+be saved are kept only for the session. Migration does not change old backups: rotate any exposed password.
+
 ### `~/.ssh/config` support
 
 OpenIDEA has its own SSH client and reads `~/.ssh/config` itself. It understands `Host`, `Match`, `Include`,
-`HostName`, `User`, `Port`, `IdentityFile`, `ProxyJump`, `ProxyCommand`, `StrictHostKeyChecking` and
+`HostName`, `User`, `Port`, `IdentityFile`, `IdentityAgent`, `ProxyJump`, `ProxyCommand`, `StrictHostKeyChecking` and
 `UserKnownHostsFile`. Jump hosts authenticate with the agent and identity files; the password or passphrase of the
 configuration is only used for the target host.
+
+#### Older servers
+
+The client offers the algorithms the OpenSSH client offers by default. A server that only speaks older ones (for
+example `diffie-hellman-group14-sha1`, `diffie-hellman-group1-sha1` or CBC ciphers) fails with an error that names what
+it offers. Allow them for that host with `KexAlgorithms`, `HostKeyAlgorithms`, `Ciphers` and `MACs`, written as for
+OpenSSH: `+` adds to the defaults, `-` removes, `^` puts first, and a plain list replaces them. These apply whichever
+way the SSH configuration signs in:
+
+```text
+Host legacy.example.com
+  KexAlgorithms +diffie-hellman-group14-sha1
+  HostKeyAlgorithms +ssh-rsa
+  Ciphers +aes128-cbc
+```
+
+The SSH agent is the one `IdentityAgent` names, otherwise `SSH_AUTH_SOCK` as your login shell sets it, so an agent
+socket exported in `~/.zshrc` (for example a password manager's agent) works even when OpenIDEA is started from the Dock.
 
 Host keys are checked against `known_hosts`. An unknown key has to be trusted once; a changed key is refused unless
 host key checking is turned off for that host.
@@ -87,13 +110,15 @@ After the project opens you are asked whether to trust it, as for a local folder
 
 - The window title ends with the host, and the status bar shows **SSH: `<host>`**. Clicking it opens the
   **Remote Development** dialog.
+- Next to **SSH: `<host>`**, the **Remote Host Resources** indicator shows CPU and memory usage of the remote host (and highlights network or disk pressure when saturated). Click it — or run **Show Remote Host Resources** — to open a dashboard with rolling CPU, memory, network (including SSH round-trip latency) and disk graphs, plus running remote processes with **End Process**.
 - Remote projects appear in the recent projects list on the Welcome screen, so you can reopen them from there.
 - Language servers, debuggers and other tools that OpenIDEA installs go to the remote host, under
   `~/.openidea/data`.
 - Your keymap, appearance, editor font and colour scheme stay on the desktop. Project and tool settings live on the
   host.
 - Your code plugins are synced to the server and run next to the project.
-- **File › Disconnect from Remote Host** closes the project and ends the connection.
+- **Keep Backend Running** when closing a remote window, or **File › Disconnect from Remote Host**, leaves the remote IDE backend and its workloads running. Reopen the project to reattach.
+- **Stop Backend** when closing the window, or **File › Stop Remote Backend**, shuts down the backend and its workloads. See [Stopping a remote backend](/en/guide/remote/server#closing-or-stopping-a-remote-backend) for idle timeout and manual cleanup.
 
 ### Forward ports
 
@@ -110,7 +135,9 @@ choose **File › Reload Environment** so new terminals, runs and tools get the 
 running keep the old environment. When variables changed, the notification offers **Restart Language Servers**.
 
 If the remote project has a `.devcontainer/devcontainer.json` or `.devcontainer.json`, its `remoteEnv` is applied too,
-and its `postStartCommand` runs once each time the server starts.
+and its `postStartCommand` runs once each time the server starts. A project with an `.envrc` gets its direnv environment
+on the host as it does locally (a Nix flake's devshell with `use flake`), and Reload Environment loads it again; see
+[direnv and Nix flakes](/en/guide/run#direnv-and-nix-flakes).
 
 ## Start an SSH terminal
 
@@ -128,6 +155,21 @@ needed. The status bar then shows **WSL: `<distribution>`**.
 
 Opening a folder under `\\wsl.localhost\<distribution>\` also opens it through the distribution.
 **Browse** is not available for WSL.
+
+The **Ports** tool window is available in a WSL window too. Because the distribution shares this machine's
+`localhost`, a forwarded port is reachable here on the same port; the window lists, opens and remembers ports as it
+does for SSH.
+
+### Run a Windows project in WSL
+
+A project on the Windows file system can keep its local window and run its configurations in a distribution: in
+**Settings › Build, Execution, Deployment › Run Targets**, add a target of **Type** **WSL** (offered when a
+distribution is installed) and pick the **WSL distribution**. A configuration with that target under **Run on** runs as
+`wsl.exe -d <distribution> --cd <folder> --exec <program> <arguments>`. Project paths become their `/mnt/<drive>`
+paths (`C:\work\app` is `/mnt/c/work/app`); set **Project folder in WSL** when the distribution mounts drives
+elsewhere. Interpreters left empty are looked up on the distribution's `PATH` (`python3`, `node`, `java`, `php`). Environment
+variables reach the distribution through `WSLENV`. Debugging, coverage and profiling are not available on a WSL
+target.
 
 ## Other uses of SSH configurations
 

@@ -2,7 +2,8 @@
  * Java debugging through Microsoft java-debug, a jdtls bundle: jdtls starts its
  * DAP server (`vscode.java.startDebugSession`) and the session connects to that
  * port (`debugServer`). Application configurations are launched by java-debug;
- * JVMs started by Maven / Gradle with a JDWP agent are attached to.
+ * JVMs started by Maven / Gradle with a JDWP agent are attached to. Modules that
+ * jdtls doesn't serve debug with java-analyzer's own adapter (`java-analyzer dap`).
  */
 import { executeAction } from "@/platform/actions";
 import { call, commands, IpcError, nextRequestId, type LaunchConfig, type RunConfig } from "@/platform/ipc";
@@ -21,6 +22,7 @@ import { withEnvFiles } from "./launch";
 
 export const JAVA_ADAPTER = "java-debug";
 export const KOTLIN_ADAPTER = "kotlin-debug-adapter";
+export const JAVA_ANALYZER_ADAPTER = "java-analyzer";
 const KOTLIN_LSP = "kotlin-lsp";
 
 export function isJavaDebuggable(rc: RunConfig): boolean {
@@ -47,12 +49,17 @@ export async function javaProjectName(root: string): Promise<string> {
   const descriptor = await readText(join(root, ".project"));
   const eclipse = /<name>([^<]+)<\/name>/.exec(descriptor)?.[1]?.trim();
   if (eclipse) return eclipse;
-  const pom = await readText(join(root, "pom.xml"));
-  // A child module's own <artifactId> follows the <parent> block, which names the parent.
-  const own = pom.replace(/<parent>[\s\S]*?<\/parent>/, "");
-  const artifact = /<artifactId>\s*([^<\s]+)\s*<\/artifactId>/.exec(own)?.[1];
+  const artifact = /<artifactId>\s*([^<\s]+)\s*<\/artifactId>/.exec(ownPom(await readText(join(root, "pom.xml"))))?.[1];
   if (artifact && !artifact.includes("${")) return artifact;
   return baseName(root);
+}
+
+/** A child module's own part of its POM: its <artifactId> follows the <parent> block, which names the parent. */
+const ownPom = (pom: string) => pom.replace(/<parent>[\s\S]*?<\/parent>/, "");
+
+/** A dependency-only Maven module (`packaging=pom`): jdtls has no Java project for it. */
+async function isPomOnlyModule(root: string): Promise<boolean> {
+  return /<packaging>\s*pom\s*<\/packaging>/.test(ownPom(await readText(join(root, "pom.xml"))));
 }
 
 /** A file of the project, or "" when it is missing (or when there is no filesystem bridge). */
@@ -71,6 +78,7 @@ export async function moduleHasKotlinSources(cwd: string): Promise<boolean> {
   const pending = [join(cwd, "src")];
   while (pending.length) {
     const path = pending.pop()!;
+    // oxlint-disable-next-line no-await-in-loop -- source-set traversal uses a shared pending stack and returns as soon as a .kt file is found
     const entries = await call(commands.fsReadDir(path)).catch(() => []);
     for (const entry of entries) {
       if (entry.excluded) continue;
@@ -138,21 +146,21 @@ export async function javaLaunchConfig(
   root: string,
   preparation?: JavaPreparation,
 ): Promise<LaunchConfig> {
-  const cwd = rc.cwd ? join(root, rc.cwd) : root;
   rc = await withEnvFiles(rc, root);
   const parsed = parseJavaArgs(rc.args);
   if (!parsed.mainClass) throw new Error(`No main class in '${rc.name}'`);
   preparation?.signal.throwIfAborted();
-  const { module, info, resolved } = await prepareJavaLaunch(
-    rc,
-    preparation ?? {
+  const { module, info, resolved } = await prepareJavaLaunch(rc, {
+    ...(preparation ?? {
       request: nextRequestId(),
       signal: new AbortController().signal,
       saveAll: async () => {
         await maybeEditorService()?.saveAll();
       },
-    },
-  );
+    }),
+    debug: true,
+  });
+  const cwd = resolved.cwd ? join(root, resolved.cwd) : root;
   if (info.errorCount > 0 && !preparation?.report)
     notifications().notify({
       group: "run",
@@ -171,6 +179,12 @@ export async function javaLaunchConfig(
   preparation?.report?.(`${joinJavaArgs([resolved.command, ...resolved.args])}\n`);
   const agentNote = await remoteJavaAgentNote(rc);
   if (agentNote) preparation?.report?.(agentNote);
+  // The host adds JetBrains Runtime's flag for it, or says in the console why the session runs without.
+  const enhanced = {
+    ...(rc.params?.enhancedClassRedefinition === "true" ? { enhancedClassRedefinition: true } : {}),
+    // A plugin executor's launch ("Debug with …"): the host adds that plugin's Java agent.
+    ...(rc.executor ? { executor: rc.executor } : {}),
+  };
   if (kotlin) {
     return {
       name: rc.name,
@@ -188,6 +202,33 @@ export async function javaLaunchConfig(
         javaExec: resolved.command,
         vmArguments: [...consoleVmArgs(rc), ...parsed.vmArgs],
         programArgs: parsed.programArgs,
+        ...enhanced,
+      }),
+    };
+  }
+  if ((await call(commands.javaDebugAdapter(module))) === JAVA_ANALYZER_ADAPTER) {
+    preparation?.signal.throwIfAborted();
+    return {
+      name: rc.name,
+      adapter: JAVA_ANALYZER_ADAPTER,
+      request: "launch",
+      program: null,
+      args: [],
+      cwd,
+      env: { ...rc.env },
+      extraJson: JSON.stringify({
+        projectRoot: join(root, module),
+        mainClass: parsed.mainClass,
+        classPaths,
+        modulePaths: info.modulePaths,
+        // HotSwap reloads the changed class files written here.
+        outputDirs: info.outputDirs,
+        javaExec: resolved.command === "java" ? undefined : resolved.command,
+        vmArgs: [...consoleVmArgs(rc), ...parsed.vmArgs],
+        args: parsed.programArgs,
+        // On a terminal the program reads what is typed in the debug console (`System.in`).
+        console: "integratedTerminal",
+        ...enhanced,
       }),
     };
   }
@@ -196,7 +237,9 @@ export async function javaLaunchConfig(
   // java-debug resolves the Java project for Evaluate on its own from `mainClass` only when
   // the class belongs to a project it knows; name the project it imported so that works for
   // classes compiled outside the language server's build (plain folders, custom outputs).
-  const project = await javaProjectName(info.projectRoot ?? root);
+  const projectRoot = info.projectRoot ?? join(root, module);
+  // A launch from a dependency-only POM names no project: java-debug finds the main class's own.
+  const project = (await isPomOnlyModule(projectRoot)) ? undefined : await javaProjectName(projectRoot);
   return {
     name: rc.name,
     adapter: JAVA_ADAPTER,
@@ -219,6 +262,7 @@ export async function javaLaunchConfig(
       shortenCommandLine: info.shortenCommandLine ?? "none",
       console: "internalConsole",
       stopOnEntry: false,
+      ...enhanced,
     }),
   };
 }
@@ -244,6 +288,18 @@ export async function javaAttachConfig(target: JavaAttachTarget, root: string): 
     return {
       name: target.name,
       adapter: KOTLIN_ADAPTER,
+      request: "attach",
+      program: null,
+      args: [],
+      cwd,
+      env: {},
+      extraJson: JSON.stringify({ projectRoot: cwd, hostName: target.hostName, port: target.port, timeout: 30_000 }),
+    };
+  }
+  if ((await call(commands.javaDebugAdapter(target.module))) === JAVA_ANALYZER_ADAPTER) {
+    return {
+      name: target.name,
+      adapter: JAVA_ANALYZER_ADAPTER,
       request: "attach",
       program: null,
       args: [],

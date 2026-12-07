@@ -21,16 +21,13 @@
   height: 100%;
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--space-1);
   border-radius: var(--radius-row);
 }
 
 .icon {
   flex: none;
-  color: var(--fg-muted);
-}
-.folderIcon {
-  color: var(--fg-subtle);
+  color: var(--fg-icon);
 }
 .faded {
   opacity: 0.55;
@@ -41,9 +38,19 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.rootName {
+.labelGroup {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow: hidden;
+  /* Room for the error wavy underline below the line box without changing row layout height. */
+  padding-block: var(--space-1);
+  margin-block: calc(-1 * var(--space-1));
+}
+.labelGroup .label {
   flex: none;
-  max-width: 60%;
+  max-inline-size: 100%;
 }
 .rootLabel {
   color: var(--fg-strong);
@@ -56,12 +63,22 @@
 .excluded {
   color: var(--vcs-ignored);
 }
+.deprecated {
+  text-decoration-line: line-through;
+}
 .error {
+  /* Room for the wave below the line box, which the ellipsis' overflow would clip. */
+  padding-block: var(--space-1);
+  margin-block: calc(-1 * var(--space-1));
   text-decoration-line: underline;
   text-decoration-style: wavy;
   text-decoration-color: var(--danger);
   text-decoration-skip-ink: none;
   text-underline-offset: 3px;
+}
+/* The error's wavy underline takes the text decoration; the strike-out is drawn underneath. */
+.deprecated.error {
+  background: linear-gradient(currentColor, currentColor) 0 55% / 100% 1px no-repeat;
 }
 .suffix {
   display: inline-flex;
@@ -81,7 +98,7 @@
 }
 .detail {
   min-width: 0;
-  margin-left: 4px;
+  margin-inline-start: var(--space-1);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -164,4 +181,22 @@
   position: absolute;
   inset: 0;
   pointer-events: none;
+}
+
+/* Corner mark on the 16px stack. Inline width/height beat --oi-tree-icon-size. */
+.typeBadge {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+
+/* OS folders over the blank area: they attach to the workspace, so the whole view is the target. */
+.viewDropTarget::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--accent);
+  pointer-events: none;
+  z-index: 1;
 }

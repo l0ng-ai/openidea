@@ -1,22 +1,36 @@
 .popup {
-  width: min(680px, 90vw);
+  width: var(--usages-width, max-content);
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
+.popup:not([data-resized]) {
+  height: var(--usages-popup-height);
+}
 .header {
-  height: 26px;
+  cursor: move;
+  touch-action: none;
   flex: none;
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  padding: 0 10px;
+  flex-wrap: wrap;
+  min-height: var(--h-field);
+  gap: var(--space-0-5) var(--space-2);
+  padding: var(--space-0-5) 10px;
   border-bottom: 1px solid var(--border-popup);
-  font-size: var(--fs-small);
+  font-size: var(--fs-ui);
   color: var(--fg-muted);
 }
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: var(--space-0-5) var(--space-2);
+  font-size: var(--fs-small);
+}
 .scope {
-  flex: none;
+  max-width: min(100%, 18em);
 }
 
 .searching {
@@ -26,55 +40,111 @@
 }
 
 .title {
-  flex: 1;
+  flex: 1 1 160px;
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-1);
   min-width: 0;
+  color: var(--fg-emphasis);
+}
+.titleLabel {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--fg-emphasis);
 }
 .count {
+  flex: none;
+  white-space: nowrap;
+  font-size: var(--fs-small);
   color: var(--fg-subtle);
 }
-.link {
-  flex: none;
-  border: none;
-  background: none;
-  padding: 0;
-  font: inherit;
-  color: var(--link);
-  cursor: pointer;
-}
-.link:hover {
-  color: var(--link-hover);
-  text-decoration: underline;
-}
 .body {
+  flex: 1 1 0;
   display: flex;
   flex-direction: column;
-  min-height: 24px;
+  height: var(--usages-height);
+  min-height: 0;
   padding: 2px 0;
   box-sizing: content-box;
+}
+/* Resized: the list takes the height the preview leaves. */
+.popup[data-resized] .focus {
+  flex: 1 1 0;
+}
+.popup[data-resized] .body {
+  flex: 1 1 0;
+  height: auto;
+  min-height: 0;
 }
 .body > * {
   flex: 1;
 }
 .row {
-  display: flex;
+  display: grid;
+  /* calcMaxWidth measured this for the code column. Reserve it on a crop, but
+     keep ShowUsagesTable.MIN_COLUMN_WIDTH (200) for the filename column. */
+  --usages-code-reserve: max(
+    8em,
+    min(var(--usages-code-width, 8em), calc(100% - var(--usages-line-width, 5ch) - 200px - 2 * var(--space-2)))
+  );
+  /* Measured columns keep their width; code fills the remaining space. */
+  grid-template-columns: minmax(
+      0,
+      min(
+        var(--usages-file-width, 176px),
+        max(0px, calc(100% - var(--usages-line-width, 5ch) - var(--usages-code-reserve) - 2 * var(--space-2)))
+      )
+    ) var(--usages-line-width, 5ch) minmax(8em, 1fr);
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
   width: 100%;
 }
+.file {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.fileSizer {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: max-content;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+.fileMeasure {
+  flex: none;
+  width: max-content;
+  padding-left: calc(16px + var(--space-1));
+  white-space: nowrap;
+}
+.codeMeasure {
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+}
 .icon {
   flex: none;
-  color: var(--fg-muted);
+  color: var(--fg-icon);
 }
-.spacer {
-  flex: 1;
+.fileName,
+.directory {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.where {
-  flex: none;
+.directory {
+  flex: 0 2 auto;
+  color: var(--fg-subtle);
+}
+.line {
+  overflow: hidden;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
   font-size: var(--fs-small);
   color: var(--fg-subtle);
 }
@@ -89,18 +159,22 @@
 }
 
 .focus {
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   min-height: 0;
   outline: none;
 }
 .filter {
-  flex: none;
+  max-width: 12ch;
   font-family: var(--font-mono);
   color: var(--fg-strong);
   background: var(--accent-soft);
   border-radius: var(--radius-small);
   padding: 0 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .noMatch {
   color: var(--danger);
@@ -110,10 +184,15 @@
   color: var(--fg-faint);
   font-size: var(--fs-small);
 }
+.split {
+  flex: 1 1 0;
+}
+.previewDivider {
+  background: var(--border-popup);
+}
 .preview {
-  flex: none;
-  height: 200px;
-  border-top: 1px solid var(--border-popup);
+  flex: 1 1 0;
+  min-height: 0;
   overflow: hidden;
 }
 .previewEditor {
@@ -130,4 +209,10 @@
 }
 .previewMatch {
   background: var(--bg-text-search-result);
+}
+
+@media (max-width: 600px) {
+  .title {
+    flex-basis: 100%;
+  }
 }

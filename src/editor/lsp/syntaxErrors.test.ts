@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const published: Array<[string, string, unknown[]]> = [];
 let servers: Array<{ status: string; languages: string[] }> = [];
 const serverListeners: Array<() => void> = [];
+const syntaxResponse = vi.hoisted(() => vi.fn());
 
 vi.mock("@/platform/ipc", () => ({
   isTauri: () => true,
@@ -19,17 +20,18 @@ vi.mock("@/editor/api", () => ({ whenSynced: () => Promise.resolve() }));
 vi.mock("@/editor/structure", () => ({
   structure: {
     syntaxErrors: () =>
+      syntaxResponse() ??
       Promise.resolve({
         errors: [
           {
             kind: "unexpected",
-            range: { start: { line: 1, character: 4 }, end: { line: 1, character: 10 } },
+            range: { start: { line: 1, col: 4 }, end: { line: 1, col: 10 } },
             expected: null,
             message: "unexpected `iqTask`",
           },
           {
             kind: "missing",
-            range: { start: { line: 2, character: 3 }, end: { line: 2, character: 3 } },
+            range: { start: { line: 2, col: 3 }, end: { line: 2, col: 3 } },
             expected: ";",
             message: "missing `;`",
           },
@@ -48,10 +50,10 @@ const { SYNTAX_ERRORS_PRODUCER } = await import("@/platform/inspections");
 
 const ctx = { doc: 1, path: "/p/a.php", language: "php", uiMode: null, readOnly: false };
 const views: EditorView[] = [];
-function open(doc = ctx) {
+function open(doc = ctx, text = "<?php\n$a = A::geUn iqTask\nb()\n") {
   const view = new EditorView({
     state: EditorState.create({
-      doc: "<?php\n$a = A::geUn iqTask\nb()\n",
+      doc: text,
       extensions: [lspDoc.of(doc), syntaxErrorsExtension()],
     }),
   });
@@ -79,10 +81,47 @@ describe("syntax errors without a language server", () => {
     ]);
   });
 
+  it("filters HTML fallback errors within complete FreeMarker directives", async () => {
+    vi.useFakeTimers();
+    servers = [];
+    serverListeners.forEach((l) => l());
+    const html = ['<#include "${APP_INCLUDE}/static.html" />', "<#if x>", "<div></bad>", "</#if>"];
+    syntaxResponse.mockResolvedValueOnce({
+      errors: [
+        { start: { line: 0, col: 0 }, end: { line: 1, col: html[1]!.length } },
+        { start: { line: 2, col: 0 }, end: { line: 2, col: html[2]!.length } },
+        { start: { line: 3, col: 0 }, end: { line: 3, col: html[3]!.length } },
+      ].map((range) => ({
+        kind: "unexpected",
+        range,
+        expected: null,
+        message: "unexpected token",
+      })),
+    });
+    open({ ...ctx, path: "/p/template.html", language: "html" }, html.join("\n"));
+    await settle();
+    await vi.waitFor(() =>
+      expect(last()).toEqual([
+        expect.objectContaining({ range: { start: { line: 2, col: 0 }, end: { line: 2, col: 11 } } }),
+      ]),
+    );
+  });
+
   it("skips Django templates, whose tags the borrowed HTML grammar can't read", async () => {
     vi.useFakeTimers();
     servers = [{ status: "missing", languages: ["django-html"] }];
     open({ ...ctx, path: "/p/templates/a.html", language: "django-html" });
+    await settle();
+    expect(last()).toBeUndefined();
+  });
+
+  it.each([
+    ["objective-c", "/p/Person.m"],
+    ["objective-cpp", "/p/Bridge.mm"],
+  ])("skips %s, whose Apple macros and C++ the grammar misreads", async (language, path) => {
+    vi.useFakeTimers();
+    servers = [{ status: "missing", languages: [language] }];
+    open({ ...ctx, path, language });
     await settle();
     expect(last()).toBeUndefined();
   });

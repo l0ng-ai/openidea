@@ -3,8 +3,8 @@
 @import "./tokens.css";
 
 /* Monochrome icons default to the theme icon grey; callers override for selected / disabled.
-   Programming ligatures follow `editor.ligatures` (`data-ligatures`), inherited by every mono
-   preview (Find results, Usages, …). */
+   Programming ligatures follow `editor.ligatures` (`data-ligatures`), inherited by the editors and
+   every mono preview (Find results, Usages, …). */
 :root {
   --icon-color: var(--fg-icon);
   font-variant-ligatures: none;
@@ -18,6 +18,35 @@
 *::before,
 *::after {
   box-sizing: border-box;
+}
+
+/* Appearance › Reduce motion, or the system's reduced-motion preference: animations jump to their
+   end state and transitions apply at once, so spinners stand still and popups appear without a
+   fade. Animation events still fire. Transitions get no duration at all: with the default
+   `transition-property: all`, any non-zero one would make every element, CodeMirror's height
+   gaps included, report its old size for a frame after a change and throw off layout reads. */
+:root[data-reduce-motion] *,
+:root[data-reduce-motion] *::before,
+:root[data-reduce-motion] *::after {
+  animation-duration: 0.01ms !important;
+  animation-delay: 0s !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
+  scroll-behavior: auto !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 html,
@@ -45,12 +74,22 @@ body {
   cursor: default;
 }
 
-/* A resize drag owns the cursor until release, even over the editor or a button. */
-html[data-drag-cursor],
-html[data-drag-cursor] *,
-html[data-drag-cursor] *::before,
-html[data-drag-cursor] *::after {
-  cursor: var(--drag-cursor) !important;
+/* Output panes follow their last line. Keep macOS elastic offsets out of that position. */
+[role="log"] {
+  overscroll-behavior-y: none;
+}
+
+[data-scrollbar-drag-surface] {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-tooltip);
+  cursor: default !important;
+}
+
+[data-drag-cursor-surface] {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-tooltip);
 }
 
 html[data-selection-lock] *:not([data-selection-scope], [data-selection-scope] *) {
@@ -264,9 +303,13 @@ a:hover {
   background: transparent;
 }
 
-/* Settings › Appearance › Antialiasing (IDE / Editor). */
+/* Settings › Appearance › Antialiasing (IDE / Editor). Windows defaults to ClearType subpixel. */
+:root[data-os="windows"] body,
 :root[data-aa-ide="subpixel"] body {
   -webkit-font-smoothing: subpixel-antialiased;
+}
+:root[data-aa-ide="greyscale"] body {
+  -webkit-font-smoothing: antialiased;
 }
 :root[data-aa-ide="none"] body {
   -webkit-font-smoothing: none;
@@ -279,4 +322,14 @@ a:hover {
 }
 :root[data-aa-editor="none"] .cm-editor {
   -webkit-font-smoothing: none;
+}
+
+/* Plugin foreground pairs. The mark sets only these two variables; this rule
+   is the only place that turns them into a colour. Light uses the light pair.
+   Dark and high-contrast dark use the dark pair. */
+.cm-plugin-fg {
+  color: var(--plugin-fg-dark);
+}
+:root[data-theme="light"] .cm-plugin-fg {
+  color: var(--plugin-fg-light);
 }

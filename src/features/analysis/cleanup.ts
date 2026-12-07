@@ -1,14 +1,13 @@
 /**
  * Code › Code Cleanup… and Reformat Code on directories or several files (project
  * view): the language servers' fix-all, organize imports and reformat, one file
- * after another (opened, cleaned, saved; tabs opened only for the run are closed
- * again). Cancellable from the Background Tasks popup.
+ * after another through the shared documents. Cancellable from the Background
+ * Tasks popup.
  */
-import { attachDocument } from "@/editor/api";
 import { cleanupFile, type CleanupOptions as FileCleanupOptions } from "@/editor/lsp/actions";
 import { call, commands, isTauri, type FileEntry } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { maybeEditorService, notifications } from "@/workbench/contributions";
+import { notifications } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { removeTask, upsertTask } from "@/workbench/tasks";
 import { changedFiles, currentFile, type ScopeChoice } from "./scope";
@@ -49,6 +48,7 @@ export async function walkFiles(
   while (queue.length && out.length < limit) {
     let entries: FileEntry[];
     try {
+      // oxlint-disable-next-line no-await-in-loop -- BFS stops at the file limit; each read supplies the next queue entries
       entries = await readDir(queue.shift()!);
     } catch {
       continue;
@@ -91,20 +91,6 @@ export async function cleanupFiles(choice: ScopeChoice): Promise<string[] | stri
 
 let running: { cancelled: boolean } | null = null;
 
-/**
- * Saves the file just cleaned up, as it is: save actions (format on save) would redo the
- * whole file after a reformat of only its changed text. Other unsaved files are left alone.
- */
-async function saveCleaned(path: string): Promise<void> {
-  const document = await attachDocument(path).catch(() => null);
-  if (!document) return;
-  try {
-    await document.save({ exact: true });
-  } finally {
-    document.release();
-  }
-}
-
 interface RunSummary {
   /** Files processed before the end or a cancel. */
   done: number;
@@ -127,8 +113,7 @@ async function runOverFiles(
   if (running) return null;
   if (files.length > CONFIRM_ABOVE && !(await confirm({ title: task.title, message: task.confirm, ok: task.ok })))
     return null;
-  const editors = maybeEditorService();
-  const wasOpen = new Set(editors?.openPaths?.() ?? []);
+  if (running) return null;
   const run: { cancelled: boolean } = { cancelled: false };
   running = run;
   const summary: RunSummary = { done: 0, formatted: 0, noFormatter: [], cancelled: false };
@@ -143,14 +128,10 @@ async function runOverFiles(
         done: false,
         cancel: () => (run.cancelled = true),
       });
+      // oxlint-disable-next-line no-await-in-loop -- clean and save each file before updating progress
       const result = await cleanupFile(path, options);
       if (result?.applied) summary.formatted++;
       if (result?.noFormatter) summary.noFormatter.push(path);
-      await saveCleaned(path);
-      if (!wasOpen.has(path) && (await editors?.closePath?.(path)) === false) {
-        run.cancelled = true;
-        break;
-      }
       summary.done++;
     }
   } finally {
@@ -266,13 +247,17 @@ export async function reformatTargets(
   const mask = maskMatcher(options.mask);
   const accept = (p: string) => sources.isText(p) && mask(nameOf(p));
   const found = new Set<string>();
-  for (const t of targets) {
-    if (!t.dir) {
-      if (mask(nameOf(t.path))) found.add(t.path);
-      continue;
-    }
-    for (const p of await walkFiles(t.path, sources.readDir, accept, { recursive: options.recursive })) found.add(p);
+  for (const t of targets) if (!t.dir && mask(nameOf(t.path))) found.add(t.path);
+  const dirs = targets.filter((t) => t.dir);
+  const walked: string[][] = [];
+  for (let i = 0; i < dirs.length; i += 8) {
+    // oxlint-disable-next-line no-await-in-loop -- bound concurrent walks; results are merged in target order
+    const batch = await Promise.all(
+      dirs.slice(i, i + 8).map((t) => walkFiles(t.path, sources.readDir, accept, { recursive: options.recursive })),
+    );
+    walked.push(...batch);
   }
+  for (const paths of walked) for (const p of paths) found.add(p);
   if (options.changedTextOnly) {
     const changed = new Set(await sources.changedFiles());
     for (const p of found) if (!changed.has(p)) found.delete(p);

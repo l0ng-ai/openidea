@@ -1,13 +1,14 @@
 //! `run_command` and the tools that follow its tab up: `wait_for_run`, `read_run_output`,
 //! `get_run_status`, `send_run_input`, `stop_run` and `list_runs` (see [`super::agent`]).
 
-use super::agent::{AgentRun, INTERVENTION_ADVICE, TruncateMode, clean_output, tab_name, truncate_lines};
+use super::agent::{AgentRun, Execution, INTERVENTION_ADVICE, TruncateMode, clean_output, tab_name, truncate_lines};
 use super::output::RUN_PREVIEW_MAX_LENGTH;
 use crate::mcp::page::{OFFSET, Page};
 use crate::mcp::run::timeout;
 use crate::mcp::tool::{Call, Output, Param, ParamType, Tool};
 use ide_core::{IdeError, IdeResult};
 use serde_json::{Map, Value};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 const RUN_TIMEOUT_MS: usize = 10_000;
@@ -20,21 +21,22 @@ const READ_CAP: usize = 1 << 20;
 /// Lines of output quoted when a name is still running.
 const BUSY_TAIL_LINES: usize = 20;
 
-const NAME: &str = "Tab name. OpenIDEA shows the tab as `_agent_<name>`; passing the prefixed name works too.";
-const SEQUENCE: &str = "\n\nUsing the same name for every command of one task reuses its tab: a name whose command \
+pub(crate) const NAME: &str =
+    "Tab name. OpenIDEA shows the tab as `_agent_<name>`; passing the prefixed name works too.";
+pub(crate) const SEQUENCE: &str = "\n\nUsing the same name for every command of one task reuses its tab: a name whose command \
 has finished starts the next command in the same tab. A name whose command is still running is refused (with that \
 command and its last output); stop it with `stop_run` first or use another name. Nothing is stopped implicitly.";
-const INTERVENTIONS: &str = "\n\nThe user sees every tab and can type into it, rerun or stop its command, or close \
+pub(crate) const INTERVENTIONS: &str = "\n\nThe user sees every tab and can type into it, rerun or stop its command, or close \
 it. Results then carry `interventions` (for example `User input: …` or `The user reran this command at …`) and \
 `advice`: unless the user asked otherwise, stop what you are doing, tell the user you received the intervention and \
 wait for their confirmation before you continue.";
-const OUTPUT: &str = "\n\nThe command runs on pipes, not a terminal, so programs print plain lines (no progress \
+pub(crate) const OUTPUT: &str = "\n\nThe command runs on pipes, not a terminal, so programs print plain lines (no progress \
 bars). `output` is that text cleaned of escape sequences, at most `maxLinesCount` lines (default 2000): beyond it, \
 `truncateMode` START (default) keeps the end, END the start, MIDDLE both ends, NONE everything, with a \
 `<<<...content truncated...>>>` line where lines were left out and `truncatedLines` saying how many. `outputStart` \
 and `nextOffset` are positions in the tab's raw output log; pass `nextOffset` as `offset` to read on.";
-const MAX_LINES: &str = "Lines of output to return at most (default 2000)";
-const TRUNCATE_MODE: &str = "Which lines to leave out beyond maxLinesCount: START (default, keeps the end), END \
+pub(crate) const MAX_LINES: &str = "Lines of output to return at most (default 2000)";
+pub(crate) const TRUNCATE_MODE: &str = "Which lines to leave out beyond maxLinesCount: START (default, keeps the end), END \
 (keeps the start), MIDDLE (keeps both ends) or NONE";
 /// `list_runs`: tabs returned by default, and characters of each command, enough to tell them apart.
 const LIST_LIMIT: usize = 10;
@@ -112,7 +114,7 @@ fn offset(call: &Call, name: &str) -> IdeResult<Option<u64>> {
     }
 }
 
-fn busy(run: &AgentRun) -> IdeError {
+pub(crate) fn busy(run: &AgentRun) -> IdeError {
     let tail = run.tail(run.process_offset(), BUSY_TAIL_LINES, RUN_PREVIEW_MAX_LENGTH).map(|t| t.0).unwrap_or_default();
     IdeError::invalid(format!(
         "`{}` is still running `{}`. Stop it with stop_run first, or use another name.\nLast output:\n{}",
@@ -120,6 +122,66 @@ fn busy(run: &AgentRun) -> IdeError {
         run.command(),
         clean_output(&tail).trim_end()
     ))
+}
+
+/// A command to start in an agent tab: [`start_in_tab`].
+pub(crate) struct Tab {
+    /// What the confirmation dialog is titled with.
+    pub subject: String,
+    /// The tab's name, with its prefix.
+    pub name: String,
+    /// The command line the tab shows and records.
+    pub command: String,
+    /// What the confirmation dialog says the command does.
+    pub detail: String,
+    pub cwd: PathBuf,
+    pub env: Vec<(String, String)>,
+    pub execution: Execution,
+    /// Added to the result.
+    pub extra: Map<String, Value>,
+}
+
+/// The rest of `run_command`: asks the user, starts `tab` in the Run tool window and waits as
+/// the `timeout` and `pattern` arguments say. Refused while the tab's command runs.
+pub(crate) async fn start_in_tab(call: &Call, tab: Tab, default_timeout_ms: usize) -> IdeResult<Output> {
+    let name = tab.name.clone();
+    let deadline = deadline(call, default_timeout_ms)?;
+    let ready = pattern(call)?;
+    let host = call.host();
+    let runs = &host.mcp_agent_runs;
+    if let Some(run) = runs.get(call.root(), &name).filter(|r| r.running()) {
+        return Err(busy(&run));
+    }
+    call.confirm(&tab.subject, Some(tab.detail)).await?;
+    let shown_cwd = call.display(&tab.cwd);
+    let target = tab.execution.target();
+    let run = runs
+        .prepare(call.root(), call.window(), &name, &tab.command, &shown_cwd, tab.execution)
+        .map_err(|r| busy(&r))?;
+    let request = ide_core::event::McpUiRequest::AgentRun {
+        name: name.clone(),
+        command: tab.command,
+        cwd: tab.cwd.into(),
+        env: tab.env.into_iter().collect(),
+        target,
+    };
+    if let Err(e) = call.ask(request).await {
+        let error = run.start_error();
+        runs.abandon(&run);
+        return Err(match error {
+            Some(error) => IdeError::invalid(format!("`{name}` did not start: {error}")),
+            None => e,
+        });
+    }
+    if let Some(error) = run.start_error() {
+        return Err(IdeError::invalid(format!("`{name}` did not start: {error}")));
+    }
+    let from = run.process_offset();
+    let end = run.wait(deadline, ready.as_ref(), from, &call.cancel).await?;
+    let mut extra = output_view(call, &run, from)?;
+    extra.insert("waitEnded".into(), end.as_str().into());
+    extra.extend(tab.extra);
+    result(&run, extra)
 }
 
 pub fn run_command() -> Tool {
@@ -137,6 +199,7 @@ crashed, stoppedByAgent, stoppedByUser or startFailed; `exitCode`; `crash` with 
 process) and its output so far.{OUTPUT}{SEQUENCE}{INTERVENTIONS}"
         ),
         |call| async move {
+            call.needs_window()?;
             let name = tab_name(&call.str("name")?)?;
             let command = call.str("command")?;
             if command.trim().is_empty() {
@@ -153,13 +216,6 @@ process) and its output so far.{OUTPUT}{SEQUENCE}{INTERVENTIONS}"
                 None => call.root().to_path_buf(),
             };
             let env = call.args.get("envs").filter(|v| !v.is_null()).map(|_| call.str_map("envs")).transpose()?;
-            let deadline = deadline(&call, RUN_TIMEOUT_MS)?;
-            let ready = pattern(&call)?;
-            let host = call.host();
-            let runs = &host.mcp_agent_runs;
-            if let Some(run) = runs.get(call.root(), &name).filter(|r| r.running()) {
-                return Err(busy(&run));
-            }
             let shown_cwd = call.display(&cwd);
             let mut detail = format!(
                 "{command}\n\nTab: {name}\nWorking directory: {}",
@@ -168,30 +224,17 @@ process) and its output so far.{OUTPUT}{SEQUENCE}{INTERVENTIONS}"
             for (key, value) in env.iter().flatten() {
                 detail.push_str(&format!("\n{key}={value}"));
             }
-            call.confirm(&name, Some(detail)).await?;
-            let run = runs.prepare(call.root(), call.window(), &name, &command, &shown_cwd).map_err(|r| busy(&r))?;
-            let request = ide_core::event::McpUiRequest::AgentRun {
-                name: name.clone(),
-                command: command.clone(),
-                cwd: cwd.into(),
-                env: env.unwrap_or_default().into_iter().collect(),
+            let tab = Tab {
+                subject: name.clone(),
+                name,
+                command,
+                detail,
+                cwd,
+                env: env.unwrap_or_default(),
+                execution: Execution::Host,
+                extra: Map::new(),
             };
-            if let Err(e) = call.ask(request).await {
-                let error = run.start_error();
-                runs.abandon(&run);
-                return Err(match error {
-                    Some(error) => IdeError::invalid(format!("`{name}` did not start: {error}")),
-                    None => e,
-                });
-            }
-            if let Some(error) = run.start_error() {
-                return Err(IdeError::invalid(format!("`{name}` did not start: {error}")));
-            }
-            let from = run.process_offset();
-            let end = run.wait(deadline, ready.as_ref(), from, &call.cancel).await?;
-            let mut extra = output_view(&call, &run, from)?;
-            extra.insert("waitEnded".into(), end.as_str().into());
-            result(&run, extra)
+            start_in_tab(&call, tab, RUN_TIMEOUT_MS).await
         },
     )
     .write()
@@ -305,7 +348,7 @@ pub fn list_runs() -> Tool {
 start of the command, exit code and times. `get_run_status` gives a tab's whole status.",
         |call| async move {
             let page = Page::of(&call, LIST_LIMIT)?;
-            let dir = crate::mcp::scope::Scope::of(&call)?;
+            let paths = crate::mcp::search::PathScope::of(&call)?;
             let wanted = call.opt_str("state")?.filter(|s| s != "all");
             let states = match wanted.as_deref() {
                 None => None,
@@ -327,7 +370,7 @@ start of the command, exit code and times. `get_run_status` gives a tab's whole 
                 .rev()
                 .map(|r| r.status())
                 // A tab belongs where its command runs.
-                .filter(|s| dir.contains_shown(call.root(), s["workingDirectory"].as_str().unwrap_or_default()))
+                .filter(|s| paths.matches_dir(&call.root().join(s["workingDirectory"].as_str().unwrap_or_default())))
                 .filter(|s| {
                     states.as_ref().is_none_or(|states| s["state"].as_str().is_some_and(|v| states.contains(&v)))
                 })
@@ -344,7 +387,7 @@ start of the command, exit code and times. `get_run_status` gives a tab's whole 
         ParamType::String,
         "all (default), running, idle (not running), error (failed, crashed, startFailed), or one state",
     ))
-    .param(crate::mcp::scope::param())
+    .param(crate::mcp::search::paths_param())
     .param(Param::optional("limit", ParamType::Integer, "Tabs to return at most (default 10)"))
     .param(Param::optional("offset", ParamType::Integer, OFFSET))
 }
@@ -446,9 +489,15 @@ pub fn stop_run() -> Tool {
             "Stops the running command of an agent tab, the way the Run tool window's Stop does: it asks the \
 process tree to exit and, with `force`, kills it. Waits up to `timeout` milliseconds (default {STOP_TIMEOUT_MS}) \
 for it to end and returns the tab's status (`stoppedByAgent` once it ended). A process that ignores the request \
-keeps `stopping`: call again with `force`. The tab stays open with its output."
+keeps `stopping`: call again with `force`. The tab stays open with its output.
+
+Pass `runId` instead of `name` to stop a run `execute_run_configuration` started and left running; the result is \
+its `state` (`stopped` or `stopping`) and `exitCode` when it has one."
         ),
         |call| async move {
+            if let Some(id) = call.opt_i64("runId")? {
+                return stop_configuration_run(&call, id).await;
+            }
             let run = find(&call)?;
             let id = run.live_process().ok_or_else(|| IdeError::invalid(format!("`{}` is not running", run.name)))?;
             let force = call.flag("force", false)?;
@@ -467,9 +516,46 @@ keeps `stopping`: call again with `force`. The tab stays open with its output."
         },
     )
     .write()
-    .param(Param::required("name", ParamType::String, NAME))
+    .param(Param::optional("name", ParamType::String, NAME))
+    .param(Param::optional("runId", ParamType::Integer, "`runId` from `execute_run_configuration`, instead of `name`"))
     .param(Param::optional("force", ParamType::Boolean, "Kill the process tree instead of asking it to exit"))
     .param(Param::optional("timeout", ParamType::Integer, "Milliseconds to wait for the command to end"))
+}
+
+/// `stop_run` for a run `execute_run_configuration` started (#6127).
+async fn stop_configuration_run(call: &Call, raw: i64) -> IdeResult<Output> {
+    use super::configs::{forget_started, run_exit, started_by_mcp, wait_exit};
+    if call.opt_str("name")?.is_some() {
+        return Err(IdeError::invalid("pass either `name` or `runId`, not both"));
+    }
+    let id = u32::try_from(raw)
+        .ok()
+        .map(ide_core::RunId)
+        .filter(|id| started_by_mcp(*id))
+        .ok_or_else(|| IdeError::not_found(format!("no run {raw} started by execute_run_configuration")))?;
+    let host = call.host();
+    let deadline = std::time::Instant::now() + timeout(call, STOP_TIMEOUT_MS)?;
+    let exit = match run_exit(&host, id) {
+        Some(exit) => Some(exit),
+        None => {
+            crate::ops::run::run_stop(&host, call.window(), id)?;
+            if call.flag("force", false)? {
+                // A second Stop kills the tree.
+                crate::ops::run::run_stop(&host, call.window(), id)?;
+            }
+            wait_exit(call, id, Some(deadline)).await?
+        }
+    };
+    if exit.is_some() {
+        forget_started(id);
+    }
+    let mut out = Map::new();
+    out.insert("runId".into(), id.0.into());
+    out.insert("state".into(), if exit.is_some() { "stopped" } else { "stopping" }.into());
+    if let Some(Some(code)) = exit {
+        out.insert("exitCode".into(), code.into());
+    }
+    Output::json(Value::Object(out))
 }
 
 pub fn tools() -> Vec<Tool> {

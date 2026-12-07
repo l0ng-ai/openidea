@@ -3,15 +3,16 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ContextMenuHost, hideContextMenu } from "@/ui";
 import type { View, ViewEvent } from "@/bindings";
-import { registerAction } from "@/platform/actions";
+import { executeAction, registerAction } from "@/platform/actions";
 import { bindingsFor, effectiveBindings, registerExtensionBindings, useKeymap } from "@/platform/keymap";
+import { gitBranchActions } from "@/workbench/gitActions";
 import { createMemoryPluginsBackend, setPluginsBackend, type PluginsBackend } from "../backend";
 import { commandArgs, defineBuiltinUiPoints } from "../points";
 import { clearUiContributions, syncUiContributions } from "../projection";
 import { pluginMenuItems, pluginViewItemMenuItems, withPluginSetting } from "../uiPoints";
 import { matchesPattern } from "../views/customEditor";
 import { FRAME_CSP, FRAME_TAG, frameDocument, frameTheme, type FrameTheme } from "../views/frame";
-import { PluginView, treeNodes, wantedViewport } from "../views/PluginView";
+import { focusedViewItem, PluginView, treeNodes, wantedViewport } from "../views/PluginView";
 import { bumpView } from "../views/viewStore";
 
 let undefinePoints: () => void = () => {};
@@ -60,7 +61,7 @@ describe("view helpers", () => {
     const doc = frameDocument("<p>hi</p>", { dark: true, vars: {} });
     expect(doc).toContain(`content="${FRAME_CSP}"`);
     expect(FRAME_CSP).toContain("default-src 'none'");
-    expect(FRAME_CSP).not.toMatch(/https?:|connect-src/);
+    expect(FRAME_CSP).not.toMatch(/https?:|connect-src|blob:/);
     expect(doc).toContain("window.openidea = Object.freeze");
     expect(doc.indexOf("Content-Security-Policy")).toBeLessThan(doc.indexOf("<p>hi</p>"));
   });
@@ -162,11 +163,97 @@ describe("plugin keymaps", () => {
 });
 
 describe("plugin menus", () => {
+  it("projects Git menu declarations and dispatches the captured branch to the plugin command", async () => {
+    const runGitCommand = vi.fn().mockResolvedValue(null);
+    const runCommand = vi.fn().mockResolvedValue(null);
+    setPluginsBackend({ ...createMemoryPluginsBackend([]), runGitCommand, runCommand });
+    const plugin = { id: "p", name: "P", enabled: true, status: "active" } as Parameters<
+      typeof syncUiContributions
+    >[1][number];
+    syncUiContributions(
+      [
+        { pluginId: "p", point: "commands", key: "compare", decl: { id: "compare", title: "Compare Revisions" } },
+        {
+          pluginId: "p",
+          point: "menus",
+          key: "git.branch.context/compare",
+          decl: { menu: "git.branch.context", command: "compare", when: "workspaceOpen" },
+        },
+      ],
+      [plugin],
+    );
+    expect(gitBranchActions("git.branch.context")).toMatchObject([
+      { id: "plugin.p.compare", title: "Compare Revisions", when: "workspaceOpen" },
+    ]);
+    const gitAction = {
+      repositories: ["/repo/a", "/repo/b"],
+      branch: { name: "origin/release", fullRef: "refs/remotes/origin/release", remote: true },
+    };
+    await executeAction("plugin.p.compare", { gitAction });
+    expect(runGitCommand).toHaveBeenCalledWith("p", "compare", gitAction, null);
+    expect(runCommand).not.toHaveBeenCalled();
+    await executeAction("plugin.p.compare");
+    expect(runCommand).toHaveBeenCalledWith("p", "compare", null, null, []);
+  });
+
   it("unpacks command arguments", () => {
     expect(commandArgs("x")).toEqual(["x", []]);
     expect(commandArgs({ path: "/a", paths: ["/a", "/b"] })).toEqual(["/a", ["/a", "/b"]]);
     expect(commandArgs(undefined)).toEqual([null, []]);
     expect(commandArgs({ path: 3 })).toEqual([null, []]);
+  });
+
+  it("passes project view metadata to commands that opt in and keeps their selected paths", () => {
+    const offRich = registerAction({ id: "plugin.p.rich", title: "Rich", run: () => {} });
+    const offLegacy = registerAction({ id: "plugin.p.legacy", title: "Legacy", run: () => {} });
+    const plugin = { id: "p", name: "P", status: "active", enabled: true } as unknown as Parameters<
+      typeof syncUiContributions
+    >[1][number];
+    syncUiContributions(
+      [
+        {
+          pluginId: "p",
+          point: "menus",
+          key: "projectView.context/rich",
+          decl: {
+            menu: "projectView.context",
+            command: "rich",
+            projectViewContext: true,
+            when: "projectViewId == 'plugin:p:groups'",
+          },
+        },
+        {
+          pluginId: "p",
+          point: "menus",
+          key: "projectView.context/legacy",
+          decl: { menu: "projectView.context", command: "legacy" },
+        },
+      ],
+      [plugin],
+    );
+    try {
+      const context = {
+        viewId: "plugin:p:groups",
+        nodes: [{ id: "/p/mod_A_1.go", kind: "file" as const, path: "/p/mod_A_1.go" }],
+      };
+      const physical = pluginMenuItems("projectView", ["/p/mod_A_1.go"], undefined, [false], context);
+      expect(physical).toMatchObject([
+        { action: "plugin.p.rich", arg: { projectView: context } },
+        { action: "plugin.p.legacy", arg: { path: "/p/mod_A_1.go" } },
+      ]);
+      expect(commandArgs(physical[0] && "arg" in physical[0] ? physical[0].arg : undefined)).toEqual([
+        JSON.stringify(context),
+        ["/p/mod_A_1.go"],
+      ]);
+
+      const virtual = { viewId: context.viewId, nodes: [{ id: "mod/A", kind: "virtualFolder" as const }] };
+      expect(pluginMenuItems("projectView", [], undefined, [], virtual)).toMatchObject([
+        { action: "plugin.p.rich", arg: { projectView: virtual, paths: [] } },
+      ]);
+    } finally {
+      offLegacy();
+      offRich();
+    }
   });
 
   it("projects context menu entries for their command's action", () => {
@@ -215,6 +302,92 @@ describe("plugin menus", () => {
     expect(pluginMenuItems("editor", ["/p/a.java"])).toEqual([
       { kind: "action", action: "plugin.p.check", arg: undefined },
     ]);
+    off();
+  });
+
+  it("projects Open In entries with the file as argument", () => {
+    const off = registerAction({ id: "plugin.b.show", title: "BPMN Files", run: () => {} });
+    const plugin = { id: "b", name: "B", status: "active", enabled: true } as unknown as Parameters<
+      typeof syncUiContributions
+    >[1][number];
+    syncUiContributions(
+      [{ pluginId: "b", point: "menus", key: "openIn/show", decl: { menu: "openIn", command: "show" } }],
+      [plugin],
+    );
+    expect(pluginMenuItems("openIn", ["/p/a.bpmn"], { line: 3, column: 0 })).toEqual([
+      { kind: "action", action: "plugin.b.show", arg: { path: "/p/a.bpmn", paths: ["/p/a.bpmn"], line: 3, column: 0 } },
+    ]);
+    expect(pluginMenuItems("projectView", ["/p/a.bpmn"])).toEqual([]);
+    off();
+  });
+
+  it("evaluates resource when keys for projectView, editorTab, and openIn", () => {
+    const off = registerAction({ id: "plugin.res.gen", title: "Generate XML", run: () => {} });
+    const plugin = { id: "res", name: "Res", status: "active", enabled: true } as unknown as Parameters<
+      typeof syncUiContributions
+    >[1][number];
+    syncUiContributions(
+      [
+        {
+          pluginId: "res",
+          point: "menus",
+          key: "projectView.context/xml",
+          decl: {
+            menu: "projectView.context",
+            command: "gen",
+            when: "resourceExtname == .xml && !resourceIsDir && resourceSelectionCount == 1",
+          },
+        },
+        {
+          pluginId: "res",
+          point: "menus",
+          key: "editorTab.context/mapper",
+          decl: {
+            menu: "editorTab.context",
+            command: "gen",
+            when: "resourceFilename == UserMapper.xml && resourceDir == /p/mappers",
+          },
+        },
+        {
+          pluginId: "res",
+          point: "menus",
+          key: "openIn/mapper",
+          decl: {
+            menu: "openIn",
+            command: "gen",
+            when: "resourcePath == /p/mappers/UserMapper.xml",
+          },
+        },
+      ],
+      [plugin],
+    );
+    expect(pluginMenuItems("projectView", ["/p/mappers/UserMapper.xml"], undefined, [false])).toEqual([
+      {
+        kind: "action",
+        action: "plugin.res.gen",
+        arg: { path: "/p/mappers/UserMapper.xml", paths: ["/p/mappers/UserMapper.xml"] },
+      },
+    ]);
+    expect(pluginMenuItems("projectView", ["/p/mappers/UserMapper.xml"], undefined, [true])).toEqual([]);
+    expect(
+      pluginMenuItems("projectView", ["/p/mappers/UserMapper.xml", "/p/mappers/Other.xml"], undefined, [false, false]),
+    ).toEqual([]);
+    expect(pluginMenuItems("editorTab", ["/p/mappers/UserMapper.xml"], undefined, [false])).toEqual([
+      {
+        kind: "action",
+        action: "plugin.res.gen",
+        arg: { path: "/p/mappers/UserMapper.xml", paths: ["/p/mappers/UserMapper.xml"] },
+      },
+    ]);
+    expect(pluginMenuItems("editorTab", ["/p/other/UserMapper.xml"], undefined, [false])).toEqual([]);
+    expect(pluginMenuItems("openIn", ["/p/mappers/UserMapper.xml"], { line: 1, column: 0 }, [false])).toEqual([
+      {
+        kind: "action",
+        action: "plugin.res.gen",
+        arg: { path: "/p/mappers/UserMapper.xml", paths: ["/p/mappers/UserMapper.xml"], line: 1, column: 0 },
+      },
+    ]);
+    expect(pluginMenuItems("openIn", ["/p/mappers/Other.xml"], { line: 1, column: 0 }, [false])).toEqual([]);
     off();
   });
 
@@ -339,6 +512,70 @@ describe("PluginView", () => {
     expect(screen.getByText("1 namespace")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Refresh" }));
     await waitFor(() => expect(events).toContainEqual({ kind: "button", id: "refresh" }));
+  });
+
+  it("gives a shortcut-run command the selected item of the plugin's focused view", async () => {
+    const item = (key: string, label: string) => ({
+      key,
+      parent: null,
+      label,
+      icon: null,
+      detail: null,
+      expandable: false,
+      expanded: false,
+    });
+    const tree: View = {
+      toolbar: [],
+      body: { kind: "tree", value: [item("task:build", "build"), item("task:test", "test")] },
+      status: null,
+    };
+    const backend = backendWith(() => tree);
+    const runCommand = vi.fn(async () => null);
+    setPluginsBackend({ ...backend, runCommand });
+    syncUiContributions(
+      [
+        { pluginId: "jobs", point: "commands", key: "open", decl: { id: "open", title: "Open Source" } },
+        { pluginId: "jobs", point: "commands", key: "sync", decl: { id: "sync", title: "Sync" } },
+        {
+          pluginId: "jobs",
+          point: "menus",
+          key: "viewItem.context/tasks/open",
+          decl: { menu: "viewItem.context", view: "tasks", command: "open", when: "viewItemKind == task" },
+        },
+      ],
+      [
+        { id: "jobs", name: "Jobs", status: "active", enabled: true } as unknown as Parameters<
+          typeof syncUiContributions
+        >[1][number],
+      ],
+    );
+    const user = userEvent.setup();
+    render(
+      <PluginView
+        pluginId="jobs"
+        view="tasks"
+        label="Tasks"
+        itemMenu={(key) => pluginViewItemMenuItems("jobs", "tasks", key)}
+      />,
+    );
+    expect(focusedViewItem("jobs", "plugin.jobs.open")).toBeNull();
+    await user.click(await screen.findByText("test"));
+    await waitFor(() => expect(focusedViewItem("jobs", "plugin.jobs.open")).toBe("task:test"));
+    expect(focusedViewItem("other", "plugin.other.open")).toBeNull();
+    // Only a command the item's menu offers gets the item.
+    expect(focusedViewItem("jobs", "plugin.jobs.sync")).toBeNull();
+    await executeAction("plugin.jobs.sync");
+    expect(runCommand).toHaveBeenLastCalledWith("jobs", "sync", null, null, []);
+    await executeAction("plugin.jobs.open");
+    expect(runCommand).toHaveBeenLastCalledWith("jobs", "open", "task:test", null, []);
+    // A menu's own argument wins over the focused view.
+    await executeAction("plugin.jobs.open", "task:build");
+    expect(runCommand).toHaveBeenLastCalledWith("jobs", "open", "task:build", null, []);
+    // Focus elsewhere: nothing selected for the command.
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(focusedViewItem("jobs", "plugin.jobs.open")).toBeNull();
+    await executeAction("plugin.jobs.open");
+    expect(runCommand).toHaveBeenLastCalledWith("jobs", "open", null, null, []);
   });
 
   it("opens the item menu on right-click", async () => {
@@ -476,6 +713,34 @@ describe("PluginView", () => {
     await user.click(screen.getByRole("columnheader", { name: "ext" }));
     await waitFor(() => expect(events).toContainEqual({ kind: "sort", column: 0, descending: false }));
     expect(events.filter((e) => e.kind === "sort")).toHaveLength(3);
+  });
+
+  it("applies persisted column widths to headers and data cells", async () => {
+    localStorage.setItem("openidea.plugins.tableWidths.review/comments", JSON.stringify({ 0: 320 }));
+    const table = (): View => ({
+      toolbar: [],
+      body: {
+        kind: "table",
+        value: {
+          columns: ["Comment", "Author"],
+          totalRows: 1,
+          firstRow: 0,
+          rows: [["fix this", "alice"]],
+          editable: false,
+          sortable: false,
+          sort: null,
+        },
+      },
+      status: null,
+    });
+    setPluginsBackend(backendWith(table));
+    render(<PluginView pluginId="review" view="comments" />);
+    const header = await screen.findByRole("columnheader", { name: "Comment" });
+    expect(header).toHaveStyle({ flexBasis: "320px" });
+    expect(screen.getByRole("gridcell", { name: "fix this" })).toHaveStyle({ flexBasis: "320px" });
+    const divider = header.querySelector('[role="separator"]');
+    expect(divider).toHaveAttribute("aria-valuenow", "320");
+    localStorage.clear();
   });
 
   it("keeps plain table headers inert", async () => {

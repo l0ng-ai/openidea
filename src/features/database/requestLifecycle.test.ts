@@ -1,13 +1,17 @@
+import { CompletionContext } from "@codemirror/autocomplete";
+import { EditorState } from "@codemirror/state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DataSource, ProjectInfo } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 
 const backend = vi.hoisted(() => ({
   databases: vi.fn(),
+  catalog: vi.fn(),
   schemas: vi.fn(),
   tables: vi.fn(),
   objects: vi.fn(),
   details: vi.fn(),
+  catalogDetails: vi.fn(),
   connect: vi.fn(),
   disconnect: vi.fn(),
   completion: vi.fn(),
@@ -31,10 +35,12 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     commands: {
       ...actual.commands,
       dbDatabases: backend.databases,
+      dbDatabaseCatalog: backend.catalog,
       dbSchemas: backend.schemas,
       dbTables: backend.tables,
       dbSchemaObjects: backend.objects,
       dbTableDetails: backend.details,
+      dbCatalogTableDetails: backend.catalogDetails,
       dbConnect: backend.connect,
       dbDisconnect: backend.disconnect,
       dbCompletion: backend.completion,
@@ -62,11 +68,17 @@ import {
   renameSource,
   revealInTree,
   saveSource,
+  schemasKey,
+  tablesKey,
+  detailsKey,
   runSql,
   executeConsole,
   useDatabase,
   withConnection,
 } from "./store";
+import { completionSource } from "./console";
+import { provideToolWindowService } from "@/workbench/contributions";
+import { RECENT_DATABASE_VENDORS_KEY, readRecentVendors } from "./recentVendors";
 
 const initial = useDatabase.getState();
 const initialProject = useProject.getState();
@@ -129,7 +141,10 @@ function switchProject(project: ProjectInfo) {
 }
 
 beforeEach(() => {
+  // `showServiceView` reaches the real service, not the mocked accessor above.
+  provideToolWindowService({ show: ui.show } as never);
   vi.resetAllMocks();
+  localStorage.removeItem(RECENT_DATABASE_VENDORS_KEY);
   useProject.setState({ project: projectA });
   savedSources = [pg, other];
   useDatabase.setState({ ...initial, sources: savedSources, loaded: true, connected: new Set(["pg"]) }, true);
@@ -151,6 +166,98 @@ beforeEach(() => {
 afterEach(() => {
   useProject.setState(initialProject, true);
   useDatabase.setState(initial, true);
+});
+
+it("loads distinct DuckDB catalog metadata on one source and discards detached entries on refresh", async () => {
+  const duck: DataSource = { id: "duck", name: "DuckDB", driver: "jdbc", vendor: "duckdb" };
+  const catalog = "other.db:archive/one";
+  const schema = "main";
+  const table = "items";
+  useDatabase.setState({ sources: [duck], loaded: true, connected: new Set(["duck"]) });
+  backend.databases.mockResolvedValue(ok({ current: "memory", names: ["memory", catalog] }));
+  backend.catalog.mockImplementation(async (_id, name) =>
+    ok([{ name: schema, tables: [{ name: table, kind: name === catalog ? "view" : "table" }] }]),
+  );
+  backend.catalogDetails.mockResolvedValue(ok({ columns: [], indexes: [], foreignKeys: [], triggers: [] }));
+
+  await loadDatabases("duck");
+  await loadSchemas("duck", "memory");
+  await loadSchemas("duck", catalog);
+  await loadDetails("duck", schema, table, catalog);
+  expect(backend.catalog).toHaveBeenCalledWith("duck", "memory");
+  expect(backend.catalog).toHaveBeenCalledWith("duck", catalog);
+  expect(backend.catalogDetails).toHaveBeenCalledWith("duck", catalog, schema, table);
+  expect(backend.details).not.toHaveBeenCalled();
+  expect(useDatabase.getState().tables[tablesKey("duck", schema, "memory")]).toEqual({
+    status: "ok",
+    value: [{ name: table, kind: "table" }],
+  });
+  expect(useDatabase.getState().tables[tablesKey("duck", schema, catalog)]).toEqual({
+    status: "ok",
+    value: [{ name: table, kind: "view" }],
+  });
+
+  backend.catalog.mockClear();
+  backend.databases.mockResolvedValue(ok({ current: "memory", names: ["memory"] }));
+  await refresh("duck");
+  expect(backend.catalog.mock.calls).toEqual([["duck", "memory"]]);
+  expect(useDatabase.getState().schemas[schemasKey("duck", catalog)]).toBeUndefined();
+  expect(useDatabase.getState().tables[tablesKey("duck", schema, catalog)]).toBeUndefined();
+  expect(useDatabase.getState().details[detailsKey("duck", schema, table, catalog)]).toBeUndefined();
+  expect([...useDatabase.getState().connected]).toEqual(["duck"]);
+});
+
+it("records the type when a data source is added, but not when one is edited", async () => {
+  await saveSource({ id: "new", name: "Warehouse", driver: "postgres", vendor: "redshift" }, undefined);
+  expect(readRecentVendors().map((vendor) => vendor.id)).toEqual(["redshift"]);
+
+  await saveSource({ ...other, host: "changed" }, undefined);
+  expect(readRecentVendors().map((vendor) => vendor.id)).toEqual(["redshift"]);
+});
+
+it("completes live DuckDB attachments through the source and refreshes after session commands", async () => {
+  const id = "duck";
+  const path = "console.sql";
+  const name = "archive.db:1";
+  const duck: DataSource = { id, name: "DuckDB", driver: "jdbc", url: "jdbc:duckdb:" };
+  useDatabase.setState({ sources: [duck], consoles: { [path]: id }, completion: { [id]: completion } });
+  backend.databases.mockResolvedValue(ok({ current: "memory", names: ["memory", name] }));
+  backend.catalog.mockResolvedValue(ok([{ name: "Main", tables: [{ name: "archive_only", kind: "table" }] }]));
+  const complete = async (doc: string) =>
+    (await completionSource(path)(new CompletionContext(EditorState.create({ doc }), doc.length, true)))?.options.map(
+      (option) => option.label,
+    ) ?? [];
+
+  expect(await complete("select * from ")).toContain(name);
+  expect(backend.catalog).not.toHaveBeenCalled();
+  expect(await complete('select * from "ARCHIVE.db:1".')).toEqual(["Main"]);
+  expect(await complete('select * from "archive.db:1".main.')).toEqual(["archive_only"]);
+  expect(backend.databases.mock.calls).toEqual([[id]]);
+  expect(backend.catalog.mock.calls).toEqual([[id, name]]);
+  expect(useDatabase.getState().databases[id]).toBeUndefined();
+  expect(useDatabase.getState().catalogs[id]).toBeUndefined();
+
+  const success = (text: string) => ok([{ statement: { text, from: 0, to: text.length }, result: null, error: null }]);
+  const detach = '/* comment */ DETACH "archive.db:1"';
+  backend.execute.mockResolvedValueOnce(success(detach));
+  backend.databases.mockResolvedValueOnce(ok({ current: "memory", names: ["memory"] }));
+  expect(await runSql(id, [detach])).toBe(true);
+  expect(await complete('select * from "archive.db:1".main.')).toEqual([]);
+  expect(backend.catalog).toHaveBeenCalledOnce();
+
+  const next = deferred();
+  backend.databases.mockResolvedValue(ok({ current: "memory", names: ["memory", name] }));
+  const attach = "ATTACH " + "':memory:'" + ' AS "archive.db:1"';
+  backend.execute.mockResolvedValueOnce(success(attach));
+  expect(await runSql(id, [attach])).toBe(true);
+  backend.catalog.mockReturnValueOnce(next.promise);
+  const pending = complete('select * from "archive.db:1".main.');
+  await vi.waitFor(() => expect(backend.catalog).toHaveBeenCalledTimes(2));
+  const use = 'USE "archive.db:1"';
+  backend.execute.mockResolvedValueOnce(success(use));
+  expect(await runSql(id, [use])).toBe(true);
+  next.resolve(ok([{ name: "Main", tables: [{ name: "stale", kind: "table" }] }]));
+  expect(await pending).toEqual([]);
 });
 
 describe("database metadata request lifetimes", () => {
@@ -274,6 +381,31 @@ describe("database metadata request lifetimes", () => {
     expect(useDatabase.getState().connected.has("pg:app")).toBe(false);
   });
 
+  it("collapses the tree nodes of what a disconnect forgets", async () => {
+    const tree = [
+      "pg",
+      "pg/@app",
+      "pg/public",
+      "pg/public/tables",
+      "pg:other/public",
+      "pg/@other",
+      "pg2",
+      "pg2/public",
+    ];
+    useDatabase.setState({ treeExpanded: new Set(tree) });
+    await disconnect("pg:other");
+    expect([...useDatabase.getState().treeExpanded]).toEqual([
+      "pg",
+      "pg/@app",
+      "pg/public",
+      "pg/public/tables",
+      "pg2",
+      "pg2/public",
+    ]);
+    await disconnect("pg");
+    expect([...useDatabase.getState().treeExpanded]).toEqual(["pg2", "pg2/public"]);
+  });
+
   it("disconnects one database without invalidating its sibling", async () => {
     const response = deferred();
     backend.schemas.mockReturnValueOnce(response.promise);
@@ -334,11 +466,14 @@ describe("database metadata request lifetimes", () => {
 });
 
 describe("connection and metadata continuations", () => {
-  it("reloads every level the tree had expanded after a data source is edited", async () => {
+  it.each([
+    ["edited", () => saveSource({ ...pg, host: "new-host" }, undefined)],
+    ["renamed", () => renameSource("pg", "Renamed")],
+  ])("reloads every level the tree had expanded after a data source is %s", async (_, change) => {
     await loadSchemas("pg");
     await loadTables("pg", "public");
     await loadDetails("pg", "public", "users");
-    await saveSource({ ...pg, host: "new-host" }, undefined);
+    await change();
     const st = useDatabase.getState();
     expect(st.schemas.pg).toEqual({ status: "ok", value: ["public"] });
     expect(st.tables["pg\u0000public"]?.status).toBe("ok");
@@ -416,6 +551,16 @@ describe("connection and metadata continuations", () => {
       expect(ui.notify).not.toHaveBeenCalled();
     });
   }
+
+  it("does not list sources after the project is closed", async () => {
+    // Closing the project resets `loaded`; a still-mounted SQL console then asks for sources again.
+    useProject.setState({ project: null });
+    backend.sources.mockRejectedValue(new Error("no project is open in this window"));
+    backend.connected.mockRejectedValue(new Error("no project is open in this window"));
+    await loadSources();
+    expect(ui.notify).not.toHaveBeenCalled();
+    expect(backend.sources).not.toHaveBeenCalled();
+  });
 
   it("can load metadata again after a disconnect fails", async () => {
     backend.disconnect.mockRejectedValueOnce(new Error("disconnect failed"));
@@ -599,6 +744,48 @@ describe("completion requests", () => {
     fresh.resolve(ok(completion));
     expect(await next).toEqual(completion);
     expect(backend.completion).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops only the edited JDBC completion model when its schema rules change", async () => {
+    const jdbc: DataSource = { ...pg, driver: "jdbc", introspection: { allSchemas: false, schemas: ["APP_*"] } };
+    savedSources = [jdbc, other];
+    await loadSources();
+    await loadSchemas("pg");
+    await loadCompletion("pg");
+    await loadCompletion("pg2");
+    const schemas = useDatabase.getState().schemas;
+
+    await saveSource({ ...jdbc, introspection: { allSchemas: false, schemas: ["REPORTS"] } }, undefined);
+
+    const state = useDatabase.getState();
+    expect(state.completion.pg).toBeUndefined();
+    expect(state.completion.pg2).toEqual(completion);
+    expect(state.schemas).toBe(schemas);
+    expect(state.connected.has("pg")).toBe(true);
+    expect(backend.schemas).toHaveBeenCalledOnce();
+    expect(backend.completion).toHaveBeenCalledTimes(2);
+    expect(await loadCompletion("pg")).toEqual(completion);
+    expect(backend.completion).toHaveBeenCalledTimes(3);
+  });
+
+  it("ignores an old JDBC completion response after its schema rules change", async () => {
+    const jdbc: DataSource = { ...pg, driver: "jdbc" };
+    savedSources = [jdbc, other];
+    await loadSources();
+    const old = deferred();
+    const fresh = deferred();
+    backend.completion.mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise);
+    const previous = loadCompletion("pg");
+
+    await saveSource({ ...jdbc, introspection: { allSchemas: false, schemas: ["APP"] } }, undefined);
+    const next = loadCompletion("pg");
+    expect(next).not.toBe(previous);
+    old.resolve(ok({ ...completion, defaultSchema: "old" }));
+    expect(await previous).toBeNull();
+    expect(useDatabase.getState().completion.pg).toBeUndefined();
+    expect(loadCompletion("pg")).toBe(next);
+    fresh.resolve(ok(completion));
+    expect(await next).toEqual(completion);
   });
 
   it("lets completion recover after failure", async () => {

@@ -1,27 +1,43 @@
 /** Diff editor inputs and helpers to open them. */
-import type { ChangedFile, RevisionChange } from "@/bindings";
+import type { ChangedFile, FileStatus, RevisionChange } from "@/bindings";
 import { COMBINED_DIFF_KIND, combinedOf, type CombinedDiffData } from "./allInOneDiff";
-import { call, commands, type LineEnding } from "@/platform/ipc";
+import { auxiliaryWindow } from "@/platform/auxWindow";
+import { call, commands, isTauri, type LineEnding } from "@/platform/ipc";
+import { tx } from "@/platform/i18n";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { editorService, type EditorInput } from "@/workbench/contributions";
 import { baseName, effectiveKind } from "./model";
 import { readWorkingText } from "./ops";
 import { changeFileNodes, groupFileNodes, renamedFromPath, stagingSide, type ChangeNode } from "./changes";
-import { currentRepoRoot, statusOf } from "./store";
+import { currentRepoRoot, repoOf, statusOf, vcsKindOf } from "./store";
 import { repositoryPath } from "./repositoryPaths";
+import { stagingAreaOn } from "./staging";
+import { stagingVersions } from "./stagingVersions";
+import type { StagingRange } from "./stagingRange";
+
+type GitDiffSide =
+  /** File content at a git revision (`HEAD`, `:0` = index, a commit id, `<id>^`). */
+  | { type: "rev"; rev: string; path?: string; label?: string; svn?: { repo: string; path: string } }
+  /** The working file (unsaved editor buffer included). */
+  | { type: "worktree"; label?: string; labelDetail?: string };
 
 export type DiffSide =
-  /** File content at a git revision (`HEAD`, `:0` = index, a commit id, `<id>^`). */
-  | { type: "rev"; rev: string; path?: string; label?: string }
-  /** The working file (unsaved editor buffer included). */
-  | { type: "worktree"; label?: string }
+  | GitDiffSide
   /** Another file (Compare With…, Compare Files); editable like the working file. */
   | { type: "file"; path: string; label?: string }
   /**
    * `absent`: the file doesn't exist on this side (added / deleted), as IDEA's EmptyContent.
    * `editable`: a scratch text the user edits in the diff (Open Blank Diff Window).
    */
-  | { type: "text"; text: string; label: string; absent?: boolean; editable?: boolean }
+  | {
+      type: "text";
+      text: string;
+      label: string;
+      labelDetail?: string;
+      absent?: boolean;
+      editable?: boolean;
+      gitlinkSource?: GitDiffSide;
+    }
   /** A Local History revision. */
   | { type: "history"; id: string; label: string };
 
@@ -40,11 +56,15 @@ export interface DiffData {
   /** Absolute path of the file (the right side's path). */
   path: string;
   left: DiffSide;
+  /** The index side of a three-version staging area diff. */
+  middle?: DiffSide;
+  /** The editor's selected change and its coordinates in the three Git versions. */
+  stagingRange?: StagingRange;
   right: DiffSide;
   /** Reveal this 0-based line (of the right side, unless `lineSide` says otherwise). */
   line?: number;
   /** The side `line` is on. */
-  lineSide?: "left" | "right";
+  lineSide?: "left" | "middle" | "right";
   /** UTF-16 column on `line` for the caret (the line start when absent). */
   col?: number;
   /** Tab title instead of the default "name (left ↔ right)". */
@@ -87,7 +107,7 @@ export function oneSided(data: Pick<DiffData, "left" | "right">): boolean {
 export function sideKey(s: DiffSide): string {
   switch (s.type) {
     case "rev":
-      return `rev:${s.rev}:${s.path ?? ""}`;
+      return s.svn ? `svn:${s.rev}:${s.svn.repo}:${s.svn.path}` : `rev:${s.rev}:${s.path ?? ""}`;
     case "worktree":
       return "wt";
     case "file":
@@ -123,7 +143,17 @@ export function sideLabel(s: DiffSide): string {
   }
 }
 
-const diffKey = (data: DiffData) => `diff:${data.path}:${sideKey(data.left)}:${sideKey(data.right)}`;
+const diffKey = (data: DiffData) => {
+  const key = (side: DiffSide) => sideKey(diffSideSource(side));
+  const ends = `diff:${data.path}:${key(data.left)}:${key(data.right)}`;
+  return data.middle ? `${ends}:middle:${key(data.middle)}` : ends;
+};
+
+export const diffSideSource = (side: DiffSide): DiffSide => (side.type === "text" && side.gitlinkSource) || side;
+
+export function hasGitlink(data: DiffData): boolean {
+  return [data.left, data.middle, data.right].some((side) => side?.type === "text" && !!side.gitlinkSource);
+}
 
 /** Each diff's caret by tab key, most recent last, so Back returns to it there. */
 const carets = new Map<string, { line: number; col: number; side: "left" | "right" }>();
@@ -152,6 +182,19 @@ export function withChain(items: readonly DiffData[], index: number): DiffData {
   return { ...items[index]!, chain };
 }
 
+/** Where `data` is in its chain: the files counter of the diff toolbar ("2/5 files"). */
+export function chainPosition(data: DiffData): { index: number; count: number } | null {
+  const chain = data.chain;
+  if (!chain) return null;
+  const index = chain.findIndex((d) => diffKey(d) === diffKey(data));
+  return index < 0 ? null : { index, count: chain.length };
+}
+
+/** `entry` of `data`'s chain, to show in its place. */
+export function chainEntry(data: DiffData, entry: DiffData): DiffData {
+  return { ...entry, chain: data.chain, reveal: "first" };
+}
+
 /** The neighbour of `data` in its chain (`dir` 1: next, -1: previous), revealing the nearest difference. */
 export function chainNeighbour(data: DiffData, dir: 1 | -1): DiffData | null {
   const chain = data.chain;
@@ -163,13 +206,16 @@ export function chainNeighbour(data: DiffData, dir: 1 | -1): DiffData | null {
 
 export function diffTitle(data: DiffData): string {
   if (data.title) return data.title;
+  if (data.stagingRange) return tx("Show Diff for Lines");
+  if (data.middle)
+    return `${baseName(data.path)} (${sideLabel(data.left)} ↔ ${sideLabel(data.middle)} ↔ ${sideLabel(data.right)})`;
   if (data.left.type === "file") return `${baseName(data.left.path)} ↔ ${baseName(data.path)}`;
   return `${baseName(data.path)} (${sideLabel(data.left)} ↔ ${sideLabel(data.right)})`;
 }
 
 export async function openDiff(data: DiffData, opts: { preview?: boolean; focus?: boolean } = {}) {
-  const combined = combinedOf(data);
-  const input = combined ? combinedDiffInput(combined) : diffInput(data);
+  const combined = auxiliaryWindow()?.kind === "diff" ? null : combinedOf(data);
+  const input = combined ? combinedDiffInput({ ...combined, revealKey: diffKey(data) }) : diffInput(data);
   await editorService().openInput(input, { preview: opts.preview, focus: opts.focus ?? true });
 }
 
@@ -203,20 +249,54 @@ export const opensDiffOnActivate = () => {
 
 /**
  * Diffs the user opens (changed files, a log entry's file, Show Diff, Shelf, compare
- * with a revision, Compare actions): the modal commit interface shows them in the front
- * window (#1863), the non-modal one keeps editor tabs. Passive previews, diffs embedded
- * in dedicated surfaces (the comparison window, merge editors) and pull request files
- * (`vcs.openDiff`, with review comments) call openDiff directly.
+ * with a revision, Compare actions). The non-modal commit interface keeps editor tabs or
+ * the diff window (Settings › Version Control › Confirmation). The modal one shows them in
+ * front of the IDE and its Commit dialog (#1863): in the diff window, as IDEA does, or in a
+ * diff dialog when the window can't show the diff (a combined diff, no desktop shell).
+ * Passive previews, diffs embedded in dedicated surfaces (the comparison window, merge
+ * editors) and pull request files (`vcs.openDiff`, with review comments) call openDiff directly.
  */
 export async function openVcsDiff(data: DiffData, opts: { preview?: boolean; focus?: boolean } = {}) {
-  if (!vcsDiffInFront()) return openDiff(data, opts);
+  if (!vcsDiffInFront()) {
+    // Settings › Version Control › Confirmation: "Open diff as editor tab" off.
+    if (workflowSettings().vcs.diffAsEditorTab || combinedOf(data)) return openDiff(data, opts);
+    const { showDiffWindow } = await import("./DiffWindow");
+    await showDiffWindow(data, () => void openDiff(data, opts));
+    return;
+  }
   const { openDiffDialog } = await import("./diffDialog");
-  openDiffDialog(data);
+  if (combinedOf(data) || !isTauri()) {
+    openDiffDialog(data);
+    return;
+  }
+  const { showDiffWindow } = await import("./DiffWindow");
+  if (!(await showDiffWindow(data, () => void openDiffDialog(data)))) openDiffDialog(data);
 }
 
 /** A changes-tree file's working diff, on its side of the index under a "by staging state" group. */
 export function changeNodeDiff(node: ChangeNode, line?: number): DiffData {
-  return workingDiffData(node.path!, line, stagingSide(node.group, node.files[0]!));
+  if (node.historicalDiff) return { ...node.historicalDiff, line };
+  const file = node.files[0]!;
+  const side =
+    stagingAreaOn() && (node.group === "staged" || node.group === "unstaged")
+      ? node.group
+      : stagingSide(node.group, file);
+  return workingDiffData(node.path!, line, side, file);
+}
+
+export function stagingGutterDiffData(path: string, line?: number, range?: StagingRange): DiffData {
+  const status = statusOf(path);
+  const versions = status && stagingVersions(status);
+  return {
+    ...(versions || {
+      path,
+      left: { type: "rev", rev: "HEAD", label: "HEAD" },
+      middle: { type: "rev", rev: ":0" },
+      right: { type: "worktree", label: "Local Version" },
+    }),
+    line,
+    stagingRange: range,
+  };
 }
 
 /** A changes-tree file's diff, with the files of its group (in tree order) as the F7 chain. */
@@ -243,14 +323,21 @@ export function changeTreeDiffData(roots: readonly ChangeNode[], node: ChangeNod
 }
 
 /** Default local-changes diff for a working file: HEAD (or empty) vs the working copy. */
-export function workingDiffData(path: string, line?: number, side?: "staged" | "unstaged" | null): DiffData {
+export function workingDiffData(
+  path: string,
+  line?: number,
+  side?: "staged" | "unstaged" | null,
+  st: FileStatus | undefined = statusOf(path),
+): DiffData {
+  const versions = side && st ? stagingVersions(st) : undefined;
   if (side === "staged") {
+    if (versions) return { path, left: versions.left, right: versions.middle, line };
     return { path, left: { type: "rev", rev: "HEAD" }, right: { type: "rev", rev: ":0", label: "Index" }, line };
   }
   if (side === "unstaged") {
+    if (versions) return { path, left: versions.middle, right: versions.right, line };
     return { path, left: { type: "rev", rev: ":0", label: "Index" }, right: { type: "worktree" }, line };
   }
-  const st = statusOf(path);
   const kind = st ? effectiveKind(st) : null;
   const left: DiffSide =
     kind === "untracked" || kind === "added"
@@ -295,33 +382,48 @@ export function commitFileDiffData(
 export function revisionChangeDiffData(change: RevisionChange, root = currentRepoRoot()): DiffData {
   const path = joinRoot(change.path, root);
   const { before, after } = change;
+  const svnPath = (path: string) =>
+    root && path.startsWith("/") && vcsKindOf(root) === "subversion" ? { svn: { repo: root, path } } : {};
   const left: DiffSide = before
     ? {
         type: "rev",
         rev: before,
         path: change.oldPath ? joinRoot(change.oldPath, root) : undefined,
         label: before.slice(0, 8),
+        ...svnPath(change.oldPath ?? change.path),
       }
     : { type: "text", text: "", label: "(does not exist)", absent: true };
   const right: DiffSide = after
-    ? { type: "rev", rev: after, label: after.slice(0, 8) }
+    ? { type: "rev", rev: after, label: after.slice(0, 8), ...svnPath(change.path) }
     : { type: "text", text: "", label: "(deleted)", absent: true };
   return { path, left, right };
 }
 
-export async function loadSide(path: string, side: DiffSide): Promise<string> {
+export async function readDiffSide(path: string, side: DiffSide): Promise<string | null> {
   switch (side.type) {
     case "rev":
-      return (await call(commands.vcsFileAt(side.path ?? path, side.rev))) ?? "";
-    case "worktree":
-      return (await readWorkingText(path)) ?? "";
+      if (side.svn) return call(commands.svnRepositoryFileAt(side.svn.repo, side.svn.path, side.rev));
+      return call(commands.vcsFileAt(side.path ?? path, side.rev));
+    case "worktree": {
+      const text = await readWorkingText(path);
+      // A working copy's folder (a row for its properties) has no text on disk: its side is
+      // its properties, as the working copy reads them.
+      if (text === null && vcsKindOf(repoOf(path)) !== "git") {
+        return call(commands.vcsFileAt(path, "WT")).catch(() => null);
+      }
+      return text;
+    }
     case "file":
-      return (await readWorkingText(side.path)) ?? "";
+      return readWorkingText(side.path);
     case "text":
-      return side.text;
+      return side.absent ? null : side.text;
     case "history":
       return call(commands.historyContent(side.id));
   }
+}
+
+export async function loadSide(path: string, side: DiffSide): Promise<string> {
+  return (await readDiffSide(path, side)) ?? "";
 }
 
 /**
@@ -332,6 +434,7 @@ export async function loadSide(path: string, side: DiffSide): Promise<string> {
 export async function loadSideMode(path: string, side: DiffSide): Promise<string | null> {
   switch (side.type) {
     case "rev":
+      if (side.svn) return null;
       return call(commands.vcsFileMode(side.path ?? path, side.rev)).catch(() => null);
     case "worktree":
       return call(commands.vcsFileMode(path, "WT")).catch(() => null);
@@ -344,7 +447,8 @@ export const isWorktree = (s: DiffSide) => s.type === "worktree";
 /** Path of a side backed by a file on disk (editable in the diff), else null. */
 export const sideFile = (s: DiffSide, path: string): string | null =>
   s.type === "worktree" ? path : s.type === "file" ? s.path : null;
-export const isIndex = (s: DiffSide) => s.type === "rev" && (s.rev === ":0" || s.rev === ":");
+export const isIndex = (s: DiffSide): s is Extract<DiffSide, { type: "rev" }> & { rev: ":0" | ":" } =>
+  s.type === "rev" && (s.rev === ":0" || s.rev === ":");
 
 /** The dominant line ending of `text` (`lf` for ties and no breaks), like the backend's detection. */
 export function detectLineEnding(text: string): LineEnding {

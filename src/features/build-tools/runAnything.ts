@@ -4,9 +4,12 @@
  * and task completion in the selected project).
  */
 import type { BuildTool } from "@/platform/ipc";
+import { buildToolProjectDirectory } from "@/platform/buildModel";
+import { useProject } from "@/platform/project";
 import type { RunAnythingItem, RunAnythingProvider } from "@/workbench/contributions";
 import {
   goalCompletions,
+  gradleProjectKey,
   gradleTaskConfig,
   gradleProjectForKey,
   mavenGoalConfig,
@@ -42,21 +45,64 @@ function gradleProjectFor(key?: string | null) {
   return gradleProjectForKey(model?.gradle ?? [], key ?? current.gradle);
 }
 
-/** Runs goals / tasks typed for `tool` in a project; false when there is nothing to run. */
-export function executeBuildLine(tool: BuildTool, text: string, projectKey?: string | null): boolean {
-  const { model, settings } = useBuild.getState();
+/**
+ * The project a terminal's line runs in, as `mvn` / `gradle` started in the absolute folder `cwd`
+ * would: the module or subproject whose directory most closely contains it; null when none does.
+ */
+export function projectKeyAt(tool: BuildTool, cwd: string): string | null {
+  const root = useProject.getState().project?.root ?? "";
+  const depth = (base: string, dir: string) => {
+    const abs = dir ? `${base}/${dir}` : base;
+    return cwd === abs || cwd.startsWith(`${abs}/`) ? abs.length : -1;
+  };
+  let best: { key: string; depth: number } | null = null;
+  const consider = (key: string, d: number) => {
+    if (d >= 0 && (!best || d > best.depth)) best = { key, depth: d };
+  };
+  const { model } = useBuild.getState();
+  if (tool === "maven")
+    for (const p of model?.maven?.projects ?? [])
+      if ("pom" in p) consider(p.pom, depth(p.projectRoot ?? root, p.dir));
+      else
+        for (const build of model?.gradle ?? [])
+          for (const p of build.projects) consider(gradleProjectKey(build, p), depth(root, p.dir));
+  return (best as { key: string } | null)?.key ?? null;
+}
+
+function buildLineConfig(tool: BuildTool, text: string, selection: { key?: string | null; directory?: string }) {
+  const { model, root, settings } = useBuild.getState();
+  const directory = selection.directory;
+  if (directory !== undefined && (!root || root !== useProject.getState().project?.root)) return null;
+  const matches = (dir: string) => buildToolProjectDirectory(root ?? "", dir) === directory;
   if (tool === "maven") {
     const maven = model?.maven;
-    const project = mavenProjectFor(projectKey);
+    const project =
+      directory === undefined ? mavenProjectFor(selection.key) : maven?.projects.find((p) => matches(p.dir));
     const goals = parseGoalLine(text);
-    if (!maven || !project || !("pom" in project) || !goals.length) return false;
-    runConfig(mavenGoalConfig(project, goals, maven, settings.maven), "run");
-  } else {
-    const selected = gradleProjectFor(projectKey);
-    const tasks = parseTaskLine(text);
-    if (!selected || !tasks.length) return false;
-    runConfig(gradleTaskConfig(selected.build, selected.project, tasks, settings.gradle), "run");
+    return maven && project && goals.length ? mavenGoalConfig(project, goals, maven, settings.maven) : null;
   }
+  const tasks = parseTaskLine(text);
+  if (!tasks.length) return null;
+  if (directory === undefined) {
+    const selected = gradleProjectFor(selection.key);
+    return selected ? gradleTaskConfig(selected.build, selected.project, tasks, settings.gradle) : null;
+  }
+  for (const build of model?.gradle ?? []) {
+    const project = build.projects.find((p) => matches(p.dir));
+    if (project) return gradleTaskConfig(build, project, tasks, settings.gradle);
+  }
+  return null;
+}
+
+export function beforeLaunchBuildConfig(tool: BuildTool, text: string, directory: string) {
+  return buildLineConfig(tool, text, { directory });
+}
+
+/** Runs goals / tasks typed for `tool` in a project; false when there is nothing to run. */
+export function executeBuildLine(tool: BuildTool, text: string, projectKey?: string | null): boolean {
+  const config = buildLineConfig(tool, text, { key: projectKey });
+  if (!config) return false;
+  runConfig(config, "run");
   pushHistory(tool, text.replace(COMMANDS[tool], "").trim());
   return true;
 }
@@ -93,8 +139,14 @@ export const buildToolsRunAnything: RunAnythingProvider = {
         run: () => void executeBuildLine(tool, c.line),
       }));
   },
-  execute(line) {
+  execute(line, terminal) {
     const tool = lineTool(line);
-    return !!tool && executeBuildLine(tool, line);
+    const key = tool && terminal ? projectKeyAt(tool, terminal.cwd) : undefined;
+    return !!tool && key !== null && executeBuildLine(tool, line, key);
+  },
+  accepts(line, terminal) {
+    const tool = lineTool(line);
+    if (!tool || (terminal && projectKeyAt(tool, terminal.cwd) === null)) return false;
+    return (tool === "maven" ? parseGoalLine(line) : parseTaskLine(line)).length > 0;
   },
 };

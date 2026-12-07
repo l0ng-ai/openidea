@@ -1,28 +1,41 @@
 /**
- * Navigate › Test / Test Subject (⇧⌘T), Super Method (⌘U), Related Symbol (⌃⌘↑), Next /
+ * Navigate › Test / Test Subject (⇧⌘T), Super Method (⌘U), Related Symbol (⌃⌘↑), Header/Source
+ * (F10, C-family files), Next /
  * Previous Method (⌃⇧↓ / ⌃⇧↑). Editor-side like editor/lsp (whose popups it uses);
  * the file templates are reached through the `templates.newFromTemplate` action.
  */
 import { EditorSelection } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { activeEditor, editorsFor, whenSynced, type EditorDocContext } from "@/editor/api";
-import { docOf, lspRequest } from "@/editor/lsp/lsp";
+import { openCodeLocation, activeEditor, editorsFor, whenSynced, type EditorDocContext } from "@/editor/api";
+import { alsoInDiff, docOf, lspRequest } from "@/editor/lsp/lsp";
 import { offsetToPos, posToOffset } from "@/editor/lsp/positions";
 import { caretAnchor, openPopup } from "@/editor/lsp/popupStore";
 import { dedupeLocations, locationItems, navigateTo } from "@/editor/lsp/navigation";
 import { showHint } from "@/editor/lsp/hint";
 import { registerActions, executeAction, type Action } from "@/platform/actions";
-import { call, commands, isCancelled, type Location, type OutlineItem, type Pos } from "@/platform/ipc";
+import { call, commands, isCancelled, nextRequestId, type Location, type OutlineItem, type Pos } from "@/platform/ipc";
 import { basename, relativePath, useProject } from "@/platform/project";
 import { currentRoots } from "@/platform/projectRoots";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { editorService } from "@/workbench/contributions";
 import { fileIconName } from "@/ui";
 import { registerRelatedProvider, relatedItems } from "@/editor/relatedProviders";
-import { gotoTestOrSubject, type TestNavDeps } from "./gotoTest";
-import { headerSourceItems } from "./headerSource";
+import { createTestFor, gotoTestOrSubject, type TestNavDeps } from "./gotoTest";
+import { componentFileItems } from "./componentFiles";
+import { createPythonTest } from "./pythonCreateTest";
+import { headerSourceItems, switchHeaderSource } from "./headerSource";
+import { stubRelatedItems } from "./pythonStubs";
 import { projectPythonHierarchy, pythonSuperDeps } from "./pythonHierarchy";
-import { baseName, memberAt, methodStop, superMethods, type SuperDeps } from "./structureNav";
+import {
+  baseName,
+  memberAt,
+  methodSignature,
+  methodStop,
+  superMethods,
+  topLevelTypeAt,
+  withdrawnLevelsEmpty,
+  type SuperDeps,
+} from "./structureNav";
 import { tx } from "@/platform/i18n";
 
 const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus)";
@@ -83,7 +96,7 @@ async function superDeps(ctx: EditorDocContext): Promise<SuperDeps> {
   }
   return {
     supertypes: (path: string, pos: Pos) =>
-      withDoc(path, (doc) => lspRequest(() => commands.lspTypeHierarchy(doc, pos, "incoming"))),
+      withDoc(path, (doc) => lspRequest(() => commands.lspTypeHierarchy(nextRequestId(), doc, pos, "incoming"))),
     outline,
   };
 }
@@ -96,7 +109,13 @@ async function superMethod(view: EditorView) {
   const { method, type } = memberAt(at.outline, at.caret);
   const deps = await superDeps(ctx);
   let locs: Location[] = [];
-  if (method && type) locs = await superMethods(ctx.path, type.selection_range.start, method.name, deps);
+  if (method && type)
+    locs = await superMethods(
+      ctx.path,
+      type.selection_range.start,
+      methodSignature(method.name, method.detail),
+      withdrawnLevelsEmpty(deps),
+    );
   else if (type) {
     const supers = await deps.supertypes(ctx.path, type.selection_range.start).catch(() => []);
     locs = supers.map((s) => ({ path: s.path, range: s.selectionRange, uri: s.uri ?? null }));
@@ -143,13 +162,19 @@ function testDeps(view: EditorView, ctx: EditorDocContext): TestNavDeps {
         items: items.map((it, i) => ({
           id: `${i}`,
           label: it.label,
-          detail: it.detail,
-          emphasis: it.emphasis,
-          icon: it.emphasis ? "plus" : fileIconName(it.label),
+          ...(it.kind === "create"
+            ? { icon: "plus", section: { id: "create-test" } }
+            : { icon: fileIconName(it.label), target: { container: null, path: it.detail } }),
           run: it.run,
         })),
       }),
     hint: (text) => showHint(view, text),
+    classAtCaret: async () => {
+      const outline = await call(commands.docOutline(ctx.doc));
+      return topLevelTypeAt(outline, offsetToPos(view.state.doc, view.state.selection.main.head))?.name ?? null;
+    },
+    createPythonTest: (req) =>
+      void createPythonTest(view, ctx, req).catch((e) => showHint(view, String(e), { tone: "error" })),
     createTest: ({ directory, name, extension }) =>
       void executeAction("templates.newFromTemplate", { directory, name, extension, kindId: "test" }),
     createRustTestModule: () => {
@@ -166,6 +191,16 @@ function testDeps(view: EditorView, ctx: EditorDocContext): TestNavDeps {
       view.focus();
     },
   };
+}
+
+async function createTest(view: EditorView) {
+  const ctx = docOf(view);
+  if (!ctx || isVirtualUri(ctx.path)) return;
+  try {
+    await createTestFor(ctx.path, testDeps(view, ctx));
+  } catch (e) {
+    if (!isCancelled(e)) showHint(view, e instanceof Error ? e.message : String(e), { tone: "error" });
+  }
 }
 
 async function gotoTest(view: EditorView) {
@@ -213,10 +248,7 @@ async function gotoRelated(view: EditorView) {
     return;
   }
   const open = (item: (typeof items)[number]) =>
-    editorService().openFile(item.path, {
-      selection: item.line === undefined ? undefined : { line: item.line, col: item.col ?? 0 },
-      focus: true,
-    });
+    openCodeLocation(item.path, item.line === undefined ? undefined : { line: item.line, col: item.col ?? 0 });
   if (items.length === 1) {
     await open(items[0]!);
     return;
@@ -242,23 +274,95 @@ async function gotoRelated(view: EditorView) {
 
 const findFilesNamed = async (name: string) => call(commands.findFilesNamed(name));
 
+const listFiles = async (dir: string) => {
+  try {
+    return (await call(commands.fsReadDir(dir))).filter((e) => e.kind !== "dir").map((e) => e.name);
+  } catch {
+    return null;
+  }
+};
+
+/** Navigate › Stub / Implementation: the `.pyi` declaration of a Python one, or the reverse. */
+async function gotoStub(view: EditorView) {
+  const ctx = docOf(view);
+  if (!ctx || isVirtualUri(ctx.path)) return;
+  const line = view.state.doc.lineAt(view.state.selection.main.head).number - 1;
+  const [item] = await stubRelatedItems(ctx.doc, ctx.path, line).catch(() => []);
+  if (!item) {
+    showHint(view, tx("No stub or implementation found"), { tone: "error" });
+    return;
+  }
+  await openCodeLocation(item.path, item.line === undefined ? undefined : { line: item.line, col: item.col ?? 0 });
+}
+
+const C_FAMILY = ["c", "cpp", "objective-c", "objective-cpp"].map((id) => `editorLangId == ${id}`).join(" || ");
+
+/** Navigate › Header/Source: clangd's counterpart, else a file of the same name. */
+async function gotoHeaderSource(view: EditorView) {
+  const ctx = docOf(view);
+  if (!ctx || isVirtualUri(ctx.path)) return;
+  const target = await switchHeaderSource(
+    ctx.path,
+    () => lspRequest(() => commands.lspSwitchSourceHeader(nextRequestId(), ctx.doc)),
+    findFilesNamed,
+  );
+  if (target) await openCodeLocation(target);
+  else showHint(view, tx("No header or source file found"), { tone: "error" });
+}
+
 export function registerNavigationActions(): () => void {
   const unregisterHeaders = registerRelatedProvider((ctx) => headerSourceItems(ctx.path, findFilesNamed));
+  const unregisterComponents = registerRelatedProvider((ctx) => componentFileItems(ctx.path, ctx.text, listFiles));
+  const unregisterStubs = registerRelatedProvider(async (ctx) => {
+    const ed = editorsFor(ctx.path)[0];
+    if (!ed || ctx.language !== "python") return [];
+    return stubRelatedItems(ed.ctx.doc, ctx.path, ed.view.state.doc.lineAt(ctx.offset).number - 1);
+  });
   const unregister = registerActions([
     editorAction("navigate.gotoTest", "Test", gotoTest, { keywords: ["go to test", "test subject", "create test"] }),
-    editorAction("navigate.superMethod", "Super Method", superMethod, {
-      keywords: ["go to super", "overridden", "parent"],
+    editorAction("navigate.createTest", "Create Test…", createTest, {
+      keywords: ["new test", "generate test", "pytest"],
     }),
+    alsoInDiff(
+      editorAction("navigate.superMethod", "Super Method", superMethod, {
+        keywords: ["go to super", "overridden", "parent"],
+      }),
+      superMethod,
+    ),
     editorAction("navigate.nextMethod", "Next Method", (v) => gotoMethod(v, 1)),
     editorAction("navigate.previousMethod", "Previous Method", (v) => gotoMethod(v, -1)),
     editorAction("navigate.relatedSymbol", "Related Symbol…", gotoRelated, {
-      keywords: ["go to related", "header", "source", "switch header source", "view", "controller"],
+      keywords: [
+        "go to related",
+        "header",
+        "source",
+        "switch header source",
+        "view",
+        "controller",
+        "template",
+        "styles",
+        "stories",
+      ],
+    }),
+    editorAction("navigate.headerSource", "Switch Header/Source", gotoHeaderSource, {
+      when: `${EDITOR_WHEN} && (${C_FAMILY})`,
+      keyWhen: C_FAMILY,
+      keywords: ["header", "source", "counterpart", "clangd"],
+    }),
+    editorAction("navigate.pythonStub", "Stub / Implementation", gotoStub, {
+      when: `${EDITOR_WHEN} && editorLangId == python`,
+      keywords: ["go to stub", "go to implementation", "pyi", "type stub"],
     }),
   ]);
   return () => {
     unregister();
     unregisterHeaders();
+    unregisterComponents();
+    unregisterStubs();
   };
 }
 
 export { implementationGutter } from "./implementationGutter";
+export { springAopGutter } from "./springAopGutter";
+export { springBeanGutter } from "./springBeanGutter";
+export { pythonStubGutter } from "./pythonStubs";

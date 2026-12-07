@@ -1,6 +1,7 @@
 /** State of the React popups the LSP editor features open (rendered by `Popups.tsx`). */
 import { create } from "zustand";
 import type { EditorView } from "@codemirror/view";
+import type { CSSProperties } from "react";
 import type { Location, Markup } from "@/bindings";
 import type { MenuItem } from "@/ui";
 import type { WorkspaceEditSummary } from "./workspaceEdit";
@@ -13,8 +14,14 @@ export interface PopupPoint {
 export interface ListPopupItem {
   id: string;
   label: string;
+  /** Adjacent actions with the same section id share a caption or divider. */
+  section?: { id: string; label?: string };
   /** Muted trailing text (file:line, kind…). */
   detail?: string;
+  /** Container beside the symbol name, and the location aligned to the trailing edge. */
+  target?: { container: string | null; path: string };
+  /** In its own column before the label (for example, a timestamp). */
+  leadingDetail?: string;
   /** Second line / muted text after the label (code preview). */
   preview?: string;
   icon?: string;
@@ -31,8 +38,8 @@ export interface ListPopupItem {
   run: () => void | Promise<void>;
   /** IDEA's right-arrow menu of the row (inspection options of a fix). */
   submenu?: MenuItem[];
-  /** Called when the row becomes the selected one (e.g. highlight what it would act on). */
-  onActive?: () => void;
+  /** Called on selection. May return a cleanup for when the row is no longer active. */
+  onActive?: () => void | (() => void);
 }
 
 /** Side panel content for the selected row of a list popup (intention preview). */
@@ -48,8 +55,12 @@ export interface DiffLine {
 export interface DocEntry {
   markup: Markup;
   language: string | null;
+  /** The file the documentation was asked about in (its imports qualify Go signatures). */
+  file?: string;
   /** Declaration of the documented element (Edit Source), resolved on demand. */
   source?: () => Promise<Location | null>;
+  /** Trusted external documentation supplied by the language, never parsed from Markdown. */
+  externalUrl?: string;
 }
 
 export interface DefinitionTarget {
@@ -64,6 +75,8 @@ export interface DefinitionTarget {
 export interface ReformatOptions {
   selectionOnly: boolean;
   optimizeImports: boolean;
+  /** Rearrange entries: class members in arrangement order (whole file only). */
+  rearrange: boolean;
 }
 
 export type LspPopup =
@@ -82,26 +95,38 @@ export type LspPopup =
       themeClasses: string;
     }
   | {
+      /** Read-only file contents shown without creating an editor tab (Project Quick Preview). */
+      kind: "filePreview";
+      path: string;
+      anchor: PopupPoint;
+    }
+  | {
       kind: "definition";
       anchor: PopupPoint;
       /** Every target (⌥Space on an overloaded / multiply defined symbol); `index` is shown. */
       targets: DefinitionTarget[];
       index: number;
       themeClasses: string;
+      codeStyle: Pick<CSSProperties, "fontFamily" | "fontSize" | "fontWeight" | "lineHeight" | "tabSize">;
     }
   | {
       kind: "list";
-      anchor: PopupPoint;
+      anchor: PopupPoint | "center";
       title: string;
       items: ListPopupItem[];
+      /** The resizable Copy Path/Reference chooser with trailing path previews. */
+      layout?: "copyPath";
       /** Rows 1-9 get a number; typing it runs the row (IDEA's numbered popups). */
       numbered?: boolean;
+      /** Compact action list, with room for icons only when a row has one. */
+      compact?: boolean;
       /** More rows are still being looked for (`aria-busy`). */
       busy?: boolean;
       /** Header pin button (e.g. "Open in Find Tool Window"). */
       pin?: { label: string; run: () => void };
       /** Side panel for the selected row, fetched lazily; `signal` aborts when the selection moves. */
       preview?: (item: ListPopupItem, signal: AbortSignal) => Promise<ListPreview | null>;
+      themeClasses?: string;
       /** Runs when the popup goes away (closed, replaced or a row ran). */
       onClose?: () => void;
     }
@@ -111,6 +136,8 @@ export type LspPopup =
       hasSelection: boolean;
       /** Whether the server offers Optimize Imports for the file. */
       canOptimizeImports: boolean;
+      /** Whether Rearrange Code supports the file's language. */
+      canRearrange: boolean;
       initial: ReformatOptions;
       onRun: (options: ReformatOptions) => void;
     }
@@ -128,15 +155,30 @@ export type LspPopup =
       onSubmit: (name: string) => void;
     }
   | {
+      kind: "symbolRename";
+      title: string;
+      initial: string;
+      note?: string;
+      /** Offers "Search in comments and strings" (Python). */
+      commentsOption?: boolean;
+      themeClasses: string;
+      onSubmit: (name: string) => void;
+    }
+  | {
       kind: "preview";
       title: string;
       summary: WorkspaceEditSummary;
       confirmLabel: string;
-      onConfirm: () => void;
+      /** `excluded`: indexes into `textMatches` the user unchecked. */
+      onConfirm: (excluded?: ReadonlySet<number>) => void;
+      /** Comment and string matches of a rename, each with its line and a checkbox to leave it out. */
+      textMatches?: (PreviewOccurrence & { path: string })[];
       /** Why confirmation is needed (shown as warnings above the changes). */
       warnings?: string[];
       /** Individual occurrences with line previews (single-file syntax-based renames). */
       occurrences?: PreviewOccurrence[];
+      /** The editor theme for a symbol rename and its occurrence snippets. */
+      renameThemeClasses?: string;
     };
 
 export interface PreviewOccurrence {
@@ -175,6 +217,11 @@ export function closePopup() {
   const previous = useLspPopup.getState().popup;
   useLspPopup.setState({ popup: null });
   disposed(previous);
+}
+
+/** Dismiss Project Quick Preview without closing an unrelated editor popup. */
+export function closeFilePreview() {
+  if (useLspPopup.getState().popup?.kind === "filePreview") closePopup();
 }
 
 /** Replaces the open popup's state without remounting it (doc history, definition switching). */

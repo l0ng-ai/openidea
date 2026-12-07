@@ -1,0 +1,140 @@
+{
+ "coveredLines": 28,
+ "executableLines": 31,
+ "lineCoverage": 0.9032258064516129,
+ "targets": [
+  {
+   "buildProductPath": "/Users/me/Library/Developer/Xcode/DerivedData/CovDemo-abc/Build/Products/Debug-iphonesimulator/CovDemo.app/CovDemo",
+   "coveredLines": 18,
+   "executableLines": 21,
+   "files": [
+    {
+     "coveredLines": 14,
+     "executableLines": 17,
+     "functions": [
+      {
+       "coveredLines": 3,
+       "executableLines": 3,
+       "executionCount": 1,
+       "lineCoverage": 1,
+       "lineNumber": 2,
+       "name": "Calculator.add(_:_:)"
+      },
+      {
+       "coveredLines": 5,
+       "executableLines": 6,
+       "executionCount": 1,
+       "lineCoverage": 0.8333333333333334,
+       "lineNumber": 6,
+       "name": "Calculator.divide(_:_:)"
+      },
+      {
+       "coveredLines": 6,
+       "executableLines": 8,
+       "executionCount": 1,
+       "lineCoverage": 0.75,
+       "lineNumber": 13,
+       "name": "Calculator.describe(_:)"
+      }
+     ],
+     "lineCoverage": 0.8235294117647058,
+     "name": "Calculator.swift",
+     "path": "/Users/me/CovDemo/CovDemo/Calculator.swift"
+    },
+    {
+     "coveredLines": 4,
+     "executableLines": 4,
+     "functions": [
+      {
+       "coveredLines": 3,
+       "executableLines": 3,
+       "executionCount": 1,
+       "lineCoverage": 1,
+       "lineNumber": 5,
+       "name": "CovDemoApp.body.getter"
+      },
+      {
+       "coveredLines": 1,
+       "executableLines": 1,
+       "executionCount": 1,
+       "lineCoverage": 1,
+       "lineNumber": 6,
+       "name": "closure #1 in CovDemoApp.body.getter"
+      }
+     ],
+     "lineCoverage": 1,
+     "name": "App.swift",
+     "path": "/Users/me/CovDemo/CovDemo/App.swift"
+    }
+   ],
+   "lineCoverage": 0.8571428571428571,
+   "name": "CovDemo.app"
+  },
+  {
+   "buildProductPath": "/Users/me/Library/Developer/Xcode/DerivedData/CovDemo-abc/Build/Products/Debug-iphonesimulator/CovDemo.app/PlugIns/CovDemoTests.xctest/CovDemoTests",
+   "coveredLines": 10,
+   "executableLines": 10,
+   "files": [
+    {
+     "coveredLines": 10,
+     "executableLines": 10,
+     "functions": [
+      {
+       "coveredLines": 3,
+       "executableLines": 3,
+       "executionCount": 1,
+       "lineCoverage": 1,
+       "lineNumber": 5,
+       "name": "CalculatorTests.testAdd()"
+      },
+      {
+       "coveredLines": 1,
+       "executableLines": 1,
+       "executionCount": 1,
+       "lineCoverage": 1,
+       "lineNumber": 6,
+       "name": "implicit closure #1 in CalculatorTests.testAdd()"
+      },
+      {
+       "coveredLines": 1,
+       "executableLines": 1,
+       "executionCount": 1,
+       "lineCoverage": 1,
+       "lineNumber": 6,
+       "name": "implicit closure #2 in CalculatorTests.testAdd()"
+      },
+      {
+       "coveredLines": 3,
+       "executableLines": 3,
+       "executionCount": 1,
+       "lineCoverage": 1,
+       "lineNumber": 9,
+       "name": "CalculatorTests.testDivide()"
+      },
+      {
+       "coveredLines": 1,
+       "executableLines": 1,
+       "executionCount": 1,
+       "lineCoverage": 1,
+       "lineNumber": 10,
+       "name": "implicit closure #1 in CalculatorTests.testDivide()"
+      },
+      {
+       "coveredLines": 1,
+       "executableLines": 1,
+       "executionCount": 1,
+       "lineCoverage": 1,
+       "lineNumber": 10,
+       "name": "implicit closure #2 in CalculatorTests.testDivide()"
+      }
+     ],
+     "lineCoverage": 1,
+     "name": "CalculatorTests.swift",
+     "path": "/Users/me/CovDemo/CovDemoTests/CalculatorTests.swift"
+    }
+   ],
+   "lineCoverage": 1,
+   "name": "CovDemoTests.xctest"
+  }
+ ]
+}

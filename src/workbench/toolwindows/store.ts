@@ -6,6 +6,8 @@
  */
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
+import { useProject } from "@/platform/project";
+import { parseRemoteLocation } from "@/platform/remote";
 import {
   useContributions,
   type ToolWindowAnchor,
@@ -80,9 +82,13 @@ export interface ToolWindowLayoutState {
   scope: string;
   visible: SlotRecord;
   sizes: Record<ToolWindowAnchor, number>;
+  /** Remember size for each tool window: the last size of each window along its side (persisted). */
+  windowSizes: Readonly<Record<string, number>>;
   /** Per side: the primary area's share when both areas show. */
   splits: Record<ToolWindowAnchor, number>;
   maximized: ToolWindowAnchor | null;
+  /** Per-window maximized preference: remembered across hide/show and reloads until restored (persisted). */
+  maximizedWindows: Readonly<Record<string, boolean>>;
   /** Tool window containing DOM focus. */
   focused: string | null;
   /** Most recently activated window (target of Shift+Escape). */
@@ -112,8 +118,10 @@ const initial = (): ToolWindowLayoutState => ({
   scope: "",
   visible: { ...DEFAULT_VISIBLE },
   sizes: { ...DEFAULT_SIZES },
+  windowSizes: {},
   splits: { ...DEFAULT_SPLITS },
   maximized: null,
+  maximizedWindows: {},
   focused: null,
   lastActive: null,
   mounted: new Set(Object.values(DEFAULT_VISIBLE).filter((v): v is string => !!v)),
@@ -195,10 +203,18 @@ export function moveToolWindow(id: string, slot: ToolWindowSlot, before: string 
     visible[slot] = id;
   }
   const oldAnchor = slotAnchor(oldSlot);
+  const droppedMaximized = wasVisible && s.maximized === oldAnchor && oldAnchor !== slotAnchor(slot);
+  let maximizedWindows = s.maximizedWindows;
+  if (droppedMaximized && maximizedWindows[id]) {
+    const next = { ...maximizedWindows };
+    delete next[id];
+    maximizedWindows = next;
+  }
   update({
     placements,
     visible,
-    maximized: wasVisible && s.maximized === oldAnchor && oldAnchor !== slotAnchor(slot) ? null : s.maximized,
+    maximized: droppedMaximized ? null : s.maximized,
+    maximizedWindows,
   });
 }
 
@@ -211,7 +227,7 @@ export function resetToolWindowPlacements() {
     const tw = visible[slot] ? useContributions.getState().toolWindows.get(visible[slot]!) : undefined;
     if (tw && slotOf(tw) !== slot) visible[slot] = null;
   }
-  update({ placements: {}, stripeButtons: {}, viewModes: {}, visible });
+  update({ placements: {}, stripeButtons: {}, viewModes: {}, maximizedWindows: {}, maximized: null, visible });
 }
 
 export function viewModeOf(
@@ -237,7 +253,8 @@ function storageKey(scope: string) {
 
 function readStorage(scope: string): Record<string, unknown> | null {
   try {
-    const raw = localStorage.getItem(storageKey(scope));
+    const legacy = parseRemoteLocation(scope)?.path;
+    const raw = localStorage.getItem(storageKey(scope)) ?? (legacy ? localStorage.getItem(storageKey(legacy)) : null);
     const v: unknown = raw ? JSON.parse(raw) : null;
     return v && typeof v === "object" ? (v as Record<string, unknown>) : null;
   } catch {
@@ -250,10 +267,12 @@ function persist() {
     scope,
     visible: current,
     sizes,
+    windowSizes,
     splits,
     placements,
     stripeButtons,
     viewModes,
+    maximizedWindows,
     distractionFreeStash,
     narrowStash,
   } = useToolWindowLayout.getState();
@@ -262,11 +281,29 @@ function persist() {
   try {
     localStorage.setItem(
       storageKey(scope),
-      JSON.stringify({ v: LAYOUT_VERSION, visible, sizes, splits, placements, stripeButtons, viewModes }),
+      JSON.stringify({
+        v: LAYOUT_VERSION,
+        visible,
+        sizes,
+        windowSizes,
+        splits,
+        placements,
+        stripeButtons,
+        viewModes,
+        maximizedWindows,
+      }),
     );
   } catch {
     /* storage unavailable */
   }
+}
+
+function sanitizeWindowSizes(sizes: unknown): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (sizes && typeof sizes === "object")
+    for (const [id, v] of Object.entries(sizes as Record<string, unknown>))
+      if (typeof v === "number" && isFinite(v) && v >= 80 && v <= 4000) out[id] = Math.round(v);
+  return out;
 }
 
 function sanitizeSizes(sizes: unknown): Record<ToolWindowAnchor, number> {
@@ -338,6 +375,13 @@ function sanitizeViewModes(raw: unknown): Record<string, ToolWindowViewMode> {
   return out;
 }
 
+function sanitizeMaximizedWindows(raw: unknown): Record<string, boolean> {
+  const out: Record<string, boolean> = {};
+  if (raw && typeof raw === "object")
+    for (const [id, v] of Object.entries(raw as Record<string, unknown>)) if (v === true) out[id] = true;
+  return out;
+}
+
 function sanitizeVisible(raw: unknown): SlotRecord {
   if (!raw || typeof raw !== "object") return { ...DEFAULT_VISIBLE };
   const out = { ...NONE };
@@ -393,10 +437,12 @@ export function loadToolWindowLayout(scope: string) {
     scope,
     visible,
     sizes: sanitizeSizes(saved?.sizes),
+    windowSizes: sanitizeWindowSizes(saved?.windowSizes),
     splits: sanitizeSplits(saved?.splits),
     placements,
     stripeButtons: sanitizeStripeButtons(saved?.stripeButtons),
     viewModes: sanitizeViewModes(saved?.viewModes),
+    maximizedWindows: sanitizeMaximizedWindows(saved?.maximizedWindows),
     mounted: new Set(Object.values(visible).filter((v): v is string => !!v)),
   });
   publishVisibility();
@@ -459,8 +505,39 @@ function publishVisibility() {
   }
 }
 
+/** Settings › Appearance › Remember size for each tool window (off by default, as in IDEA's new UI). */
+function rememberEachSize(): boolean {
+  return useProject.getState().settings?.appearance?.rememberToolWindowSizes === true;
+}
+
+/** Settings › Appearance › Hide open tool windows on shortcut (off by default, as in IDEA). */
+function toggleOnShortcut(): boolean {
+  return useProject.getState().settings?.appearance?.toggleToolWindowsOnShortcut === true;
+}
+
+/** The windows docked on `anchor`'s areas in `visible`. */
+function windowsOn(anchor: ToolWindowAnchor, visible: SlotRecord): string[] {
+  return [visible[anchor], visible[`${anchor}-split` as ToolWindowSlot]].filter((id): id is string => !!id);
+}
+
+/** A window shown on a side brings back its remembered size. */
+function withRememberedSizes(patch: Partial<ToolWindowLayoutState>): Partial<ToolWindowLayoutState> {
+  const s = useToolWindowLayout.getState();
+  if (!patch.visible || patch.sizes || !rememberEachSize()) return patch;
+  let sizes: Record<ToolWindowAnchor, number> | null = null;
+  for (const anchor of ANCHORS) {
+    const before = windowsOn(anchor, s.visible);
+    const shown = windowsOn(anchor, patch.visible).find((id) => !before.includes(id) && s.windowSizes[id]);
+    if (shown && s.windowSizes[shown] !== s.sizes[anchor]) {
+      sizes ??= { ...s.sizes };
+      sizes[anchor] = s.windowSizes[shown]!;
+    }
+  }
+  return sizes ? { ...patch, sizes } : patch;
+}
+
 function update(patch: Partial<ToolWindowLayoutState>, save = true) {
-  useToolWindowLayout.setState(patch);
+  useToolWindowLayout.setState(withRememberedSizes(patch));
   keepNarrowStashToHiddenSides();
   publishVisibility();
   if (save) persist();
@@ -475,6 +552,13 @@ export function isToolWindowVisible(id: string): boolean {
 
 /** Last shown or focused tool window, kept after it is hidden (Jump to Last Tool Window). */
 let lastUsed: string | null = null;
+
+/**
+ * `seq` of the last focus request that reached its window or was dropped with it. A window with a
+ * newer request does not hide as unpinned: a menu that ran the action returns focus to the editor
+ * before the window takes it.
+ */
+let servedFocusSeq = 0;
 
 export function lastUsedToolWindow(): string | null {
   return lastUsed && anchorOf(lastUsed) ? lastUsed : null;
@@ -492,15 +576,23 @@ export function showToolWindow(id: string, focus = false) {
   const a = slotAnchor(slot);
   lastUsed = id;
   const s = useToolWindowLayout.getState();
+  const wasVisible = isToolWindowVisible(id);
+  const nextVisible = { ...s.visible, [slot]: id };
   const mounted = s.mounted.has(id) ? s.mounted : new Set(s.mounted).add(id);
+  const nextMaximized =
+    !wasVisible && s.maximizedWindows[id]
+      ? a
+      : s.maximized === a && (wasVisible || windowsOn(a, nextVisible).some((wid) => s.maximizedWindows[wid]))
+        ? a
+        : null;
   update({
-    visible: { ...s.visible, [slot]: id },
+    visible: nextVisible,
     // Opening a window puts its button on the stripe (IDEA).
     stripeButtons: s.stripeButtons[id] ? s.stripeButtons : { ...s.stripeButtons, [id]: true },
     mounted,
     lastActive: id,
     stashed: null,
-    maximized: s.maximized && s.maximized !== a ? null : s.maximized,
+    maximized: nextMaximized,
     focusRequest: focus ? { id, seq: ++focusSeq } : s.focusRequest,
   });
 }
@@ -509,6 +601,7 @@ export function hideToolWindow(id: string) {
   const slot = slotOfId(id);
   const s = useToolWindowLayout.getState();
   if (!slot || s.visible[slot] !== id) return;
+  if (s.focusRequest?.id === id) servedFocusSeq = s.focusRequest.seq;
   const hadFocus = s.focused === id || isFocusWithinToolWindow(id);
   const nextVisible = { ...s.visible, [slot]: null };
   // The side stays maximized while its other area still shows a registered window.
@@ -543,18 +636,26 @@ export function toggleToolWindow(id: string) {
 }
 
 /**
- * The `toolwindow.<id>` action: hidden → show + focus; visible but unfocused
- * → focus; visible and focused → hide (IDEA behaviour).
+ * The `toolwindow.<id>` action: hidden → show + focus; visible → hide immediately when
+ * `toggleToolWindowsOnShortcut` is on, otherwise focus first and hide once focused (IDEA).
  */
 export function activateToolWindow(id: string) {
   if (!isToolWindowVisible(id)) showToolWindow(id, true);
-  else if (useToolWindowLayout.getState().focused !== id && !isFocusWithinToolWindow(id)) focusToolWindow(id);
+  else if (!toggleOnShortcut() && useToolWindowLayout.getState().focused !== id && !isFocusWithinToolWindow(id))
+    focusToolWindow(id);
   else hideToolWindow(id);
 }
 
 export function focusToolWindow(id: string) {
   if (!isToolWindowVisible(id)) return showToolWindow(id, true);
   update({ focusRequest: { id, seq: ++focusSeq }, lastActive: id }, false);
+}
+
+/** Whether Hide All Tool Windows would now restore the windows it hid (nothing visible, a stash kept). */
+export function toolWindowsRestorable(
+  s: Pick<ToolWindowLayoutState, "visible" | "stashed"> = useToolWindowLayout.getState(),
+) {
+  return !!s.stashed && !SLOTS.some((slot) => s.visible[slot]);
 }
 
 /** Hides every visible window; called again with nothing visible, restores them. */
@@ -660,11 +761,40 @@ export function hideActiveToolWindow() {
   if (id) hideToolWindow(id);
 }
 
+/**
+ * Hide Side Tool Windows (IDEA's HideSideWindows): hides both areas of the side the active
+ * (else last active) window is docked on. Nothing when that window isn't shown.
+ */
+export function hideSideToolWindows() {
+  const s = useToolWindowLayout.getState();
+  const id = s.focused ?? s.lastActive;
+  const anchor = id && isToolWindowVisible(id) ? anchorOf(id) : undefined;
+  if (!anchor) return;
+  const side = windowsOn(anchor, s.visible);
+  const hadFocus = side.some((w) => s.focused === w || isFocusWithinToolWindow(w));
+  update({
+    visible: { ...s.visible, [anchor]: null, [`${anchor}-split`]: null },
+    maximized: s.maximized === anchor ? null : s.maximized,
+    lastActive: s.lastActive && side.includes(s.lastActive) ? null : s.lastActive,
+  });
+  if (hadFocus) focusEditor();
+}
+
 export function setToolWindowSize(anchor: ToolWindowAnchor, px: number) {
   const s = useToolWindowLayout.getState();
   const v = Math.round(px);
   if (s.maximized === anchor || v < 80 || s.sizes[anchor] === v) return;
-  update({ sizes: { ...s.sizes, [anchor]: v } });
+  const shown = windowsOn(anchor, s.visible);
+  const windowSizes = rememberEachSize()
+    ? { ...s.windowSizes, ...Object.fromEntries(shown.map((id) => [id, v])) }
+    : s.windowSizes;
+  let maximizedWindows = s.maximizedWindows;
+  if (shown.some((id) => maximizedWindows[id])) {
+    const next = { ...maximizedWindows };
+    for (const id of shown) delete next[id];
+    maximizedWindows = next;
+  }
+  update({ sizes: { ...s.sizes, [anchor]: v }, windowSizes, maximizedWindows });
 }
 
 export type ResizeDirection = "left" | "right" | "up" | "down";
@@ -702,9 +832,18 @@ export function setToolWindowSplit(anchor: ToolWindowAnchor, ratio: number) {
 export function toggleMaximizeToolWindow(id: string) {
   const a = anchorOf(id);
   if (!a) return;
-  if (!isToolWindowVisible(id)) showToolWindow(id, true);
+  const wasVisible = isToolWindowVisible(id);
+  if (!wasVisible) showToolWindow(id, true);
   const s = useToolWindowLayout.getState();
-  update({ maximized: s.maximized === a ? null : a, focusRequest: { id, seq: ++focusSeq } }, false);
+  const maximizing = wasVisible ? s.maximized !== a : true;
+  const maximizedWindows = { ...s.maximizedWindows };
+  if (maximizing) {
+    maximizedWindows[id] = true;
+  } else {
+    for (const wid of windowsOn(a, s.visible)) delete maximizedWindows[wid];
+    delete maximizedWindows[id];
+  }
+  update({ maximized: maximizing ? a : null, maximizedWindows, focusRequest: { id, seq: ++focusSeq } });
 }
 
 /** Reveals the editor when navigation opens or focuses an editor tab. */
@@ -721,6 +860,8 @@ export function restoreMaximizedToolWindow() {
  */
 export function setFocusedToolWindow(id: string | null, editor = false) {
   const s = useToolWindowLayout.getState();
+  const request = s.focusRequest;
+  if (id && request?.id === id) servedFocusSeq = request.seq;
   if (s.focused !== id) {
     if (id) lastUsed = id;
     useToolWindowLayout.setState({ focused: id, lastActive: id ?? s.lastActive });
@@ -730,7 +871,8 @@ export function setFocusedToolWindow(id: string | null, editor = false) {
   if (!id && !editor) return;
   for (const slot of SLOTS) {
     const shown = useToolWindowLayout.getState().visible[slot];
-    if (shown && shown !== id && viewModeOf(shown) !== "dockPinned") hideToolWindow(shown);
+    const pending = request?.id === shown && request.seq !== servedFocusSeq;
+    if (shown && shown !== id && !pending && viewModeOf(shown) !== "dockPinned") hideToolWindow(shown);
   }
 }
 
@@ -751,10 +893,12 @@ export const toolWindowServiceImpl: ToolWindowService = {
 export interface ToolWindowLayoutSnapshot {
   visible: SlotRecord;
   sizes: Record<ToolWindowAnchor, number>;
+  windowSizes: Record<string, number>;
   splits: Record<ToolWindowAnchor, number>;
   placements: Record<string, ToolWindowPlacement>;
   stripeButtons: Record<string, boolean>;
   viewModes: Record<string, ToolWindowViewMode>;
+  maximizedWindows?: Record<string, boolean>;
 }
 
 export function toolWindowLayoutSnapshot(): ToolWindowLayoutSnapshot {
@@ -762,10 +906,12 @@ export function toolWindowLayoutSnapshot(): ToolWindowLayoutSnapshot {
   return {
     visible: { ...(s.distractionFreeStash ?? s.visible), ...s.narrowStash },
     sizes: { ...s.sizes },
+    windowSizes: { ...s.windowSizes },
     splits: { ...s.splits },
     placements: { ...s.placements },
     stripeButtons: { ...s.stripeButtons },
     viewModes: { ...s.viewModes },
+    maximizedWindows: { ...s.maximizedWindows },
   };
 }
 
@@ -775,10 +921,12 @@ export function sanitizeLayoutSnapshot(raw: unknown): ToolWindowLayoutSnapshot {
   return {
     visible: sanitizeVisible(r.visible),
     sizes: sanitizeSizes(r.sizes),
+    windowSizes: sanitizeWindowSizes(r.windowSizes),
     splits: sanitizeSplits(r.splits),
     placements: sanitizePlacements(r.placements),
     stripeButtons: sanitizeStripeButtons(r.stripeButtons),
     viewModes: sanitizeViewModes(r.viewModes),
+    maximizedWindows: sanitizeMaximizedWindows(r.maximizedWindows),
   };
 }
 
@@ -799,10 +947,12 @@ export function applyToolWindowLayout(snapshot: ToolWindowLayoutSnapshot) {
   update({
     visible,
     sizes: { ...snapshot.sizes },
+    windowSizes: { ...snapshot.windowSizes },
     splits: { ...snapshot.splits },
     placements,
     stripeButtons: { ...snapshot.stripeButtons },
     viewModes: { ...snapshot.viewModes },
+    maximizedWindows: sanitizeMaximizedWindows(snapshot.maximizedWindows),
     mounted,
     maximized: null,
     stashed: null,

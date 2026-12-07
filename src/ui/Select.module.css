@@ -5,8 +5,8 @@
   gap: var(--space-1-5);
   height: var(--h-field, 28px);
   min-width: 0;
-  padding: 0 6px 0 9px;
-  border-radius: var(--radius-control, 4px);
+  padding: 0 var(--combo-pad-end, 6px) 0 var(--combo-pad-start, 9px);
+  border-radius: var(--radius-combo, var(--radius-control, 4px));
   color: var(--fg-strong);
   transition:
     background var(--dur-fast) var(--ease),
@@ -106,12 +106,19 @@
   max-width: 240px;
   overflow: hidden;
 }
+/* Unlike flexing row labels, the intrinsic measurement does not depend on the detail length. */
+.sizerLabel {
+  flex: none;
+}
 .optionLabel {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.emphasized {
+  font-weight: 600;
 }
 /* The label keeps its width (up to most of the row); a long detail (a path) is cut instead. */
 .withDetail {
@@ -125,6 +132,13 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg-muted);
+}
+/* Reserve the same space for each label; cap long labels on narrow popups. */
+.alignedLabel {
+  flex: 0 0 min(var(--select-label-width, 0px), 70%);
+}
+.alignedDetail {
+  flex: 1 1 0;
 }
 .disabled {
   color: var(--fg-faint);
@@ -157,6 +171,16 @@
 
 .option {
   display: contents;
+}
+
+/* Tree rows: indentation plus room for the disclosure chevron. */
+.treeIndent {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: none;
+  width: calc(var(--tree-depth) * 16px + 12px);
+  color: var(--fg-muted);
 }
 
 .rowAction {

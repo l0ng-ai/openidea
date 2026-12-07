@@ -3,22 +3,28 @@ import { create } from "zustand";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { executeAction, getAction } from "@/platform/actions";
 import { call, commands, isTauri, nextRequestId, type RunConfig } from "@/platform/ipc";
-import { parseJavaArgs, resolveJavaModule } from "@/platform/javaLaunch";
+import { setContext } from "@/platform/context";
+import { parseJavaArgs, resolveJavaLaunch, resolveJavaModule } from "@/platform/javaLaunch";
+import { followLaunchBuild } from "@/features/build/store";
 import {
   maybeEditorService,
   notifications,
+  onBuildCompleted,
   useDebugRunSessions,
+  type BuildCompletedEvent,
   type DebugServiceSession,
 } from "@/workbench/contributions";
 import { showContextMenu } from "@/ui";
 import { buildTomcatArtifact, syncTomcatOutputs } from "./tomcat";
-import { runUpdateBuild } from "./buildUpdate";
+import { runUpdateBuild, updateBuildError } from "./buildUpdate";
 import { rerunConfig, startRun, stopSession, useRun, waitForExit, type RunSession } from "./store";
 import { isUpdatable, updateAllowed, type UpdateMode } from "./updatePolicies";
 
 export type UpdateSession = Pick<RunSession, "id" | "config"> & { debug?: DebugServiceSession };
 export const useApplicationUpdates = create<{ ids: ReadonlySet<string> }>(() => ({ ids: new Set() }));
 const updatingConfigs = new Set<string>();
+
+const JAVA_BUILD_SYSTEMS = new Set(["maven", "gradle", "javac"]);
 
 export function updatableSessions(): UpdateSession[] {
   const runs = useRun.getState().sessions.filter((s) => isUpdatable(s.config) && s.status === "running");
@@ -42,20 +48,32 @@ async function updateSpringBoot(config: RunConfig, mode: UpdateMode, debugging: 
   const module = await resolveJavaModule(config);
   const parsed = parseJavaArgs(config.args);
   if (!parsed.mainClass) throw new Error(tx("The Spring Boot configuration has no main class"));
-  const info = await call(
-    commands.javaResolveLaunch(
-      module,
-      parsed.classpath === "test",
-      mode === "classes" ? "make" : "noBuild",
-      nextRequestId(),
-    ),
+  const request = nextRequestId();
+  const info = await resolveJavaLaunch(
+    module,
+    parsed.classpath === "test",
+    mode === "classes" ? "make" : "noBuild",
+    request,
+    followLaunchBuild(request, tx`Build before launch: ${config.name}`),
+    // HotSwap reloads what the Java language server compiles.
+    debugging,
   );
   if (info.build === "failed" || info.build === "withErrors" || info.build === "cancelled")
-    throw new Error(tx("Application update build failed"));
+    throw updateBuildError(info);
   await runUpdateBuild(await call(commands.runApplicationBuild(config, module)));
   const classPaths = parsed.explicitClasspath?.split(info.pathListSeparator) ?? info.classPaths;
   await call(commands.runApplicationPublish(config, classPaths, parsed.mainClass));
-  if (mode === "classes" && debugging && (await executeAction("debug.reloadChangedClasses", { configId: config.id })))
+  // The module was just compiled to the launch outputs: java-analyzer sessions reload those
+  // instead of building again; java-debug sessions still ask jdtls to build its workspace.
+  if (
+    mode === "classes" &&
+    debugging &&
+    (await executeAction("debug.reloadChangedClasses", {
+      configId: config.id,
+      built: true,
+      classFiles: info.writtenClasses,
+    }))
+  )
     return;
   notifications().notify({
     group: "run",
@@ -69,9 +87,22 @@ async function updateSpringBoot(config: RunConfig, mode: UpdateMode, debugging: 
   });
 }
 
-export async function updateApplication(session: UpdateSession, mode: string): Promise<void> {
+/**
+ * `automatic`: started by a frame deactivation, not by the user. Such an update never falls back
+ * to a redeploy when HotSwap can't apply the classes: redeploying on every switch to another
+ * application restarts the webapp under the user (and right after a start, while the browser it
+ * opened takes focus).
+ */
+export async function updateApplication(
+  session: UpdateSession,
+  mode: string,
+  { automatic = false }: { automatic?: boolean } = {},
+): Promise<void> {
   if (!updateAllowed(session.config, mode) || updatingConfigs.has(session.config.id)) return;
   updatingConfigs.add(session.config.id);
+  // The update saves and then compiles its modules: a save-triggered HotSwap prompt would
+  // duplicate it, so java-analyzer's save hook stands down until the update finishes.
+  setContext("run.applicationUpdating", true);
   useApplicationUpdates.setState((s) => ({ ids: new Set([...s.ids, session.id]) }));
   try {
     const debugging =
@@ -88,27 +119,48 @@ export async function updateApplication(session: UpdateSession, mode: string): P
       } else await startRun(config, session.id);
       return;
     }
-    await maybeEditorService()?.saveAll();
+    // The update's own save is not a user save: a HotSwap prompt for it would duplicate the
+    // update's reload, so the debugger's save hook ignores it.
+    setContext("run.savingForUpdate", true);
+    try {
+      await maybeEditorService()?.saveAll();
+    } finally {
+      setContext("run.savingForUpdate", false);
+    }
     if (session.config.kind === "spring-boot") {
       await updateSpringBoot(session.config, mode, debugging);
     } else {
+      // Synced: the deployment has the new outputs, but the WAR it was exploded from is older.
+      let built = false;
       if (mode === "redeploy" || !(await syncTomcatOutputs(session.config, mode === "resources"))) {
-        await buildTomcatArtifact(session.config);
+        await buildTomcatArtifact(session.config, { fullWar: true });
+        built = true;
         await call(commands.runTomcatUpdate(session.config, mode));
       }
       if (mode === "classes" && debugging) {
         const swapped =
           getAction("debug.reloadChangedClasses") &&
           (await executeAction("debug.reloadChangedClasses", { configId: session.config.id }));
-        if (!swapped) await call(commands.runTomcatUpdate(session.config, "redeploy"));
+        // A redeploy explodes the WAR into the deployment again: after a sync that WAR predates
+        // the change (a class added since would be removed), so it is rebuilt first.
+        if (!swapped && !automatic) {
+          if (!built) await buildTomcatArtifact(session.config, { fullWar: true });
+          await call(commands.runTomcatUpdate(session.config, "redeploy"));
+        }
       }
       notifications().notify({ group: "run", level: "info", title: "Application updated" });
     }
     if (!session.debug) useRun.setState({ activeSession: session.id });
   } catch (e) {
-    notifications().notify({ group: "run", level: "error", title: "Application update failed", body: String(e) });
+    notifications().notify({
+      group: "run",
+      level: "error",
+      title: "Application update failed",
+      body: e instanceof Error ? e.message : String(e),
+    });
   } finally {
     updatingConfigs.delete(session.config.id);
+    setContext("run.applicationUpdating", updatingConfigs.size > 0);
     useApplicationUpdates.setState((s) => ({ ids: new Set([...s.ids].filter((id) => id !== session.id)) }));
   }
 }
@@ -144,7 +196,7 @@ export function showApplicationUpdate(sessionId?: string): void {
 export function updateOnDeactivation(): void {
   for (const session of updatableSessions()) {
     const mode = params(session)?.onDeactivation;
-    if (mode === "resources" || mode === "classes") void updateApplication(session, mode);
+    if (mode === "resources" || mode === "classes") void updateApplication(session, mode, { automatic: true });
   }
 }
 
@@ -154,4 +206,40 @@ export function listenForApplicationDeactivation(): () => void {
   return () => {
     void listener.then((unlisten) => unlisten());
   };
+}
+
+/** Syncs compiled classes and web resources into running exploded-artifact Tomcat deployments after a user Java build. */
+export async function syncTomcatOnBuildCompleted(event: BuildCompletedEvent): Promise<void> {
+  if (!event.userInitiated || !JAVA_BUILD_SYSTEMS.has(event.system)) return;
+  const sessions = updatableSessions().filter(
+    (s) =>
+      s.config.kind === "tomcat" &&
+      (s.config.params?.deployment ?? "artifact") === "artifact" &&
+      !updatingConfigs.has(s.config.id),
+  );
+  for (const session of sessions) {
+    updatingConfigs.add(session.config.id);
+    useApplicationUpdates.setState((st) => ({ ids: new Set([...st.ids, session.id]) }));
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- deployments sync in turn; parallel notices would race the shared tomcat-sync key and writes could target the same exploded artifact
+      const synced = await syncTomcatOutputs(session.config, false, "noBuild");
+      if (!synced) continue;
+      const debugging =
+        !!session.debug || useDebugRunSessions.getState().sessions.some((d) => d.configId === session.config.id);
+      if (!debugging) {
+        notifications().notify({ group: "run", level: "info", key: "tomcat-sync", title: "Tomcat classes updated" });
+      }
+    } catch {
+      // Unrelated modules or stopped deployments leave the user's explicit build result undisturbed.
+    } finally {
+      updatingConfigs.delete(session.config.id);
+      useApplicationUpdates.setState((st) => ({ ids: new Set([...st.ids].filter((id) => id !== session.id)) }));
+    }
+  }
+}
+
+export function installBuildTomcatSync(): () => void {
+  return onBuildCompleted((event) => {
+    void syncTomcatOnBuildCompleted(event);
+  });
 }

@@ -18,18 +18,25 @@ description: "用采样分析器对运行配置做性能分析，并以火焰图
 | 运行时   | 配置                                                            | 分析器                                                                               | 平台         |
 | -------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------ |
 | Node.js  | `node`、`npx`、`tsx`、`ts-node` 程序，以及 npm、pnpm、yarn 脚本 | `node --cpu-prof`（通过 `NODE_OPTIONS` 设置，本次运行的所有 Node.js 进程都会被分析） | 全部         |
-| Python   | 脚本、模块、pytest                                              | `py-spy record`（包括子进程）                                                        | 全部         |
+| Python   | 脚本、模块、pytest                                              | yappi，否则 `py-spy record`，再否则 cProfile（见下）                                 | 全部         |
 | JVM      | 直接启动 `java` 的配置，例如 Application 和 JAR Application     | async-profiler agent（通过 `JAVA_TOOL_OPTIONS` 设置）                                | macOS、Linux |
 | Rust     | `cargo run`                                                     | `perf record -g`                                                                     | Linux        |
 | 原生程序 | native 配置                                                     | `perf record -g`                                                                     | Linux        |
 
 分析器的准备：
 
+- **yappi**：运行所用的解释器能导入它时，Profile 使用它（设置 › Python › 性能分析器 › 自动）。它按墙钟时间分析所有线程，协程的时间包含其 await；快照带线程选择器：**所有线程合并**或单个线程（最多列出最忙的 64 个）。墙钟时间下，只在等待的线程也算忙，线程之间会重叠，所以合并后的时间可能超过运行时长。缺少 yappi 时选择它，会提供 `python -m pip install yappi`。
 - **py-spy**：IDE 先在项目解释器所在目录查找，再到搜索路径中查找。项目没有使用包管理器时，会提供 `python -m pip install py-spy`。
 - **async-profiler**：从 [async-profiler releases](https://github.com/async-profiler/async-profiler/releases) 下载并解压，把其中的 `bin/asprof` 加到 `PATH`，或者把 `ASYNC_PROFILER_HOME` 设为解压目录。IDE 无法替你安装。
 - **perf**：安装发行版的 `linux-tools` / `linux-perf` 软件包。
 
 暂不支持：Bun 和 Deno 程序、Windows 上的 JVM 程序、macOS 和 Windows 上的原生程序和 `cargo run`，以及 Maven、Gradle 配置。
+
+## 分析 Python 内存分配
+
+在 macOS 和 Linux 上，**对 '…' 分析内存分配** 会在 [memray](https://github.com/bloomberg/memray) 跟踪内存分配的情况下运行 Python 脚本、模块或 pytest 配置。项目解释器中需要装有 memray；缺少时通知会给出安装命令。memray 不支持 Windows。
+
+快照按分配调用栈显示 **内存占用最高的那一刻** 仍占用的分配，大小以字节计。在那之前已经释放的内存不会列出。每一次 Python 对象分配都会被跟踪，因此程序会比平时运行得慢。只跟踪被分析的进程，不跟踪它的子进程。
 
 ## 查看结果
 

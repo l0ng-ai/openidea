@@ -31,9 +31,6 @@
 .bold {
   font-weight: 600;
 }
-.flex {
-  flex: 1;
-}
 .ellipsis {
   min-width: 0;
   overflow: hidden;
@@ -135,7 +132,6 @@
   border: none;
   background: none;
   color: inherit;
-  cursor: pointer;
 }
 .branchLink {
   min-width: 0;
@@ -264,6 +260,9 @@
   flex-direction: column;
   min-height: 60px;
 }
+.treePane {
+  display: contents;
+}
 .tree {
   flex: 1;
   min-height: 0;
@@ -328,7 +327,6 @@
   border: 1px solid var(--border-checkbox);
   border-radius: 3px;
   background: var(--bg-checkbox);
-  cursor: pointer;
 }
 .viewedChecked {
   border-color: var(--accent);
@@ -337,7 +335,6 @@
 }
 .editSource {
   display: inline-flex;
-  cursor: pointer;
 }
 .onHover {
   display: none;
@@ -429,7 +426,6 @@
   border-bottom-right-radius: var(--radius-control);
   background: var(--bg-button);
   color: var(--fg);
-  cursor: pointer;
 }
 .optionArrow:hover {
   background: var(--bg-control-hover);
@@ -440,42 +436,80 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  width: var(--submit-width);
-  min-width: 320px;
-  height: var(--submit-height);
-  min-height: 160px;
-  padding: 12px;
-  overflow: hidden;
-  resize: both;
+  width: 500px;
+  max-width: calc(100vw - 12px);
+  height: 200px;
+  max-height: calc(100vh - 12px);
+  padding: var(--space-3);
+  overflow: auto;
 }
 .submitHeader {
   display: flex;
   flex: none;
-  align-items: center;
-  gap: 5px;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-1);
 }
+.submitHeading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  align-self: center;
+  gap: var(--space-0-5) var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.submitCount {
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+}
+.submitHeaderActions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+}
+/* An editor (`src/editor/TextField.tsx`) filling the popup's free height. */
 .submitEditor {
   flex: 1;
   min-height: 40px;
-  padding: 4px 6px;
+  overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
   background: var(--bg-input);
   color: var(--fg);
-  font: inherit;
-  resize: none;
-  outline: none;
+  line-height: var(--lh-code);
 }
-.submitEditor:focus {
+.submitEditor:focus-within {
   border-color: var(--focus-ring);
 }
+.submitEditor :global(.cm-content) {
+  padding: var(--space-1) var(--space-2);
+}
+.submitEditor :global(.cm-editor.cm-focused) {
+  outline: none;
+}
 .submitError {
-  flex: none;
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 35%;
+  overflow: auto;
+  overflow-wrap: anywhere;
   color: var(--danger);
 }
 .submitButtons {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1-5);
+}
+.submitButtons > button {
+  max-width: 100%;
+  height: auto;
+  min-height: var(--h-button);
+  padding-block: var(--space-1);
+  line-height: 1.2;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }

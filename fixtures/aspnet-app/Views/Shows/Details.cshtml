@@ -1,0 +1,49 @@
+@model Show
+@inject Microsoft.Extensions.Hosting.IHostEnvironment Env
+@{
+    ViewData["Title"] = Model.Title;
+    var seatsLeft = Model.Capacity;
+    var soldOut = seatsLeft == 0; // Set a breakpoint here (QA: debugging a view) and inspect `seatsLeft`.
+}
+
+<article class="show">
+    <h1>@Model.Title</h1>
+    <p class="meta">@Model.Date.ToString("dddd, d MMMM yyyy") · @Model.Venue</p>
+    <p>Tickets: <component type="typeof(PriceTag)" render-mode="Static" param-Amount="Model.Price" /></p>
+
+    @switch (Model.Genre)
+    {
+        case Genre.Jazz:
+            <p>Doors open an hour early for drinks at the bar.</p>
+            break;
+        case Genre.Comedy:
+            <p>Contains strong language. Front rows may be picked on.</p>
+            break;
+        default:
+            <p>Latecomers are seated at the interval.</p>
+            break;
+    }
+
+    @if (soldOut)
+    {
+        <p class="sold-out">Sold out.</p>
+    }
+    else if (seatsLeft < 10)
+    {
+        <p class="few-left">Only @seatsLeft seats left!</p>
+        <a asp-action="Book" asp-route-id="@Model.Slug" class="button">Book now</a>
+    }
+    else
+    {
+        <a asp-action="Book" asp-route-id="@Model.Slug" class="button">Book tickets</a>
+    }
+
+    <p class="small">
+        Questions? Write to tickets@example.com or find us as @@cornerstage.
+        Total for two: @(Model.Price * 2) CHF.
+    </p>
+    @if (Env.EnvironmentName == "Development")
+    {
+        <p class="small">Development build.</p>
+    }
+</article>

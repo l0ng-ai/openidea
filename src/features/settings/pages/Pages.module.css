@@ -3,3 +3,28 @@
   flex-direction: column;
   max-width: 680px;
 }
+
+.alignedFields button[aria-haspopup="listbox"] {
+  width: min(320px, 100%);
+  min-width: 0;
+}
+
+/* The sections below a page's master checkbox (Settings › Git › Enable Git integration). */
+.gated,
+.gatedOff {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.gatedOff {
+  opacity: 0.5;
+}
+
+.durationAmount {
+  width: 12ch;
+  font-variant-numeric: tabular-nums;
+}

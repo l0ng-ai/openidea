@@ -124,6 +124,34 @@ export async function restartServer(id: ServerId) {
   }
 }
 
+/** Stops a server until it is needed again: opening a file it serves starts it. */
+export async function stopServer(id: ServerId) {
+  const entry = useServers.getState().servers.get(id);
+  const name = entry ? serverLabel(entry) : String(id);
+  try {
+    await call(commands.lspStop(id));
+  } catch (e) {
+    notifications().notify({
+      group: "lsp",
+      level: "error",
+      title: "Failed to stop language server",
+      body: e instanceof Error ? e.message : String(e),
+    });
+    return;
+  }
+  notifications().notify({
+    group: "lsp",
+    level: "info",
+    title: tx`${name} server stopped`,
+    body: tx("The server will restart automatically when needed"),
+  });
+}
+
+/** A server that is up (or coming up) and can be stopped. */
+export function canStop(status: ServerStatus): boolean {
+  return status === "ready" || status === "busy" || status === "starting";
+}
+
 export function installServerEvents(): () => void {
   const off = onIdeEvent("languageServer", (e) => {
     const known = useServers.getState().servers.has(e.server);
@@ -215,13 +243,13 @@ export function serversSummary(
 
 const RUNNING: ReadonlySet<ServerStatus> = new Set(["ready", "busy"]);
 
-/** Whether a running ESLint server covers `path` (a `language` file below its configuration). */
-export function eslintCovers(path: string, language: string | null | undefined): boolean {
+/** Whether a running `server` (ESLint, Stylelint) covers `path`: a `language` file below its configuration. */
+export function linterCovers(server: string, path: string, language: string | null | undefined): boolean {
   if (!language) return false;
   const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
   const file = norm(path);
   for (const s of useServers.getState().servers.values()) {
-    if (s.name !== "eslint" || !RUNNING.has(s.status) || !s.languages.includes(language)) continue;
+    if (s.name !== server || !RUNNING.has(s.status) || !s.languages.includes(language)) continue;
     const root = s.root ? norm(s.root) : null;
     if (!root || file.startsWith(`${root}/`)) return true;
   }

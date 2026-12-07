@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { getContext, setContext } from "@/platform/context";
 import { registerAction } from "@/platform/actions";
+import { usePlatform } from "@/platform/platformInfo";
 import { Popup } from "./Popup";
 import { ContextMenuHost, Menu, MenuList, hideContextMenu, showContextMenu, useContextMenuStore } from "./Menu";
 import menuStyles from "./Menu.module.css";
@@ -97,6 +98,47 @@ describe("Popup", () => {
 
   it("resizes by its right edge, bottom edge and corner within the minimums, and reports each size", () => {
     const onResized = vi.fn();
+    const onResizeStart = vi.fn();
+    render(
+      <Popup
+        open
+        anchor={{ x: 0, y: 0 }}
+        onClose={() => {}}
+        aria-label="Branches"
+        resizable="both"
+        minWidth={200}
+        minHeight={100}
+        initialSize={{ w: 400, h: 300 }}
+        onResizeStart={onResizeStart}
+        onResized={onResized}
+      >
+        <div>rows</div>
+      </Popup>,
+    );
+    const popup = screen.getByRole("dialog", { name: "Branches" });
+    expect([popup.style.width, popup.style.height]).toEqual(["400px", "300px"]);
+    expect(popup.hasAttribute("data-resized")).toBe(true);
+    // jsdom lays nothing out: the popup measures what its style says, at the origin.
+    popup.getBoundingClientRect = () =>
+      new DOMRect(0, 0, parseFloat(popup.style.width), parseFloat(popup.style.height));
+    fireEvent.pointerDown(screen.getByRole("separator", { name: "Resize" }), { button: 0 });
+    fireEvent.pointerUp(window);
+    expect(onResizeStart).not.toHaveBeenCalled();
+    const drag = (handle: Element, dx: number, dy: number) => {
+      fireEvent.pointerDown(handle, { button: 0, clientX: 0, clientY: 0 });
+      fireEvent.pointerMove(window, { buttons: 1, clientX: dx, clientY: dy });
+      fireEvent.pointerUp(window);
+      return [popup.style.width, popup.style.height];
+    };
+    expect(drag(popup.querySelector(`.${popupStyles.resizeRight}`)!, 100, 50)).toEqual(["500px", "300px"]);
+    expect(drag(popup.querySelector(`.${popupStyles.resizeBottom}`)!, 50, -100)).toEqual(["500px", "200px"]);
+    expect(drag(screen.getByRole("separator", { name: "Resize" }), -1000, -1000)).toEqual(["200px", "100px"]);
+    expect(onResized.mock.calls).toEqual([[{ w: 500, h: 300 }], [{ w: 500, h: 200 }], [{ w: 200, h: 100 }]]);
+    expect(onResizeStart).toHaveBeenCalledTimes(3);
+  });
+
+  it("releases resize listeners and cursor lock when pointercancel interrupts a resize", () => {
+    const onResized = vi.fn();
     render(
       <Popup
         open
@@ -113,20 +155,16 @@ describe("Popup", () => {
       </Popup>,
     );
     const popup = screen.getByRole("dialog", { name: "Branches" });
-    expect([popup.style.width, popup.style.height]).toEqual(["400px", "300px"]);
-    // jsdom lays nothing out: the popup measures what its style says, at the origin.
     popup.getBoundingClientRect = () =>
       new DOMRect(0, 0, parseFloat(popup.style.width), parseFloat(popup.style.height));
-    const drag = (handle: Element, dx: number, dy: number) => {
-      fireEvent.pointerDown(handle, { button: 0, clientX: 0, clientY: 0 });
-      fireEvent.pointerMove(window, { buttons: 1, clientX: dx, clientY: dy });
-      fireEvent.pointerUp(window);
-      return [popup.style.width, popup.style.height];
-    };
-    expect(drag(popup.querySelector(`.${popupStyles.resizeRight}`)!, 100, 50)).toEqual(["500px", "300px"]);
-    expect(drag(popup.querySelector(`.${popupStyles.resizeBottom}`)!, 50, -100)).toEqual(["500px", "200px"]);
-    expect(drag(screen.getByRole("separator", { name: "Resize" }), -1000, -1000)).toEqual(["200px", "100px"]);
-    expect(onResized.mock.calls).toEqual([[{ w: 500, h: 300 }], [{ w: 500, h: 200 }], [{ w: 200, h: 100 }]]);
+    fireEvent.pointerDown(screen.getByRole("separator", { name: "Resize" }), { button: 0, clientX: 0, clientY: 0 });
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 60, clientY: 40 });
+    fireEvent.pointerCancel(window);
+    expect(onResized).toHaveBeenCalledTimes(1);
+    expect(onResized).toHaveBeenCalledWith({ w: 460, h: 340 });
+    expect(document.querySelector("[data-drag-cursor-surface]")).toBeNull();
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 200, clientY: 200 });
+    expect([popup.style.width, popup.style.height]).toEqual(["460px", "340px"]);
   });
 
   it("has no resize handles and ignores a remembered size unless resizable", () => {
@@ -136,6 +174,7 @@ describe("Popup", () => {
       </Popup>,
     );
     expect(screen.getByRole("dialog", { name: "Menu" }).style.width).toBe("");
+    expect(screen.getByRole("dialog", { name: "Menu" }).hasAttribute("data-resized")).toBe(false);
     expect(screen.queryByRole("separator", { name: "Resize" })).toBeNull();
   });
 });
@@ -171,6 +210,30 @@ describe("Menu", () => {
     expect(onClose).toHaveBeenCalled();
     expect(actionRun).toHaveBeenCalled();
     dispose();
+  });
+});
+
+describe("Context menu selection", () => {
+  it("leaves the caret in a field the chosen row focused instead of restoring the page selection", async () => {
+    render(
+      <>
+        <p>quoted text</p>
+        <textarea aria-label="composer" />
+        <ContextMenuHost />
+      </>,
+    );
+    const field = screen.getByRole("textbox", { name: "composer" });
+    const range = document.createRange();
+    range.selectNodeContents(screen.getByText("quoted text"));
+    document.getSelection()!.removeAllRanges();
+    document.getSelection()!.addRange(range);
+    act(() => showContextMenu({ x: 0, y: 0 }, [{ label: "Quote", run: () => field.focus() }]));
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole("menuitem", { name: "Quote" }), { key: "Enter" });
+      await Promise.resolve();
+    });
+    expect(field).toHaveFocus();
+    expect(document.getSelection()!.toString()).toBe("");
   });
 });
 
@@ -260,6 +323,32 @@ describe("Menu action enablement", () => {
     } finally {
       document.removeEventListener("focusin", drop);
       document.getSelection()!.removeAllRanges();
+    }
+  });
+
+  it("runs an item's modifier action on ⌘-click (macOS) or Ctrl-click, and shows its hint", () => {
+    const os = usePlatform.getState().os;
+    try {
+      for (const [platform, mod] of [
+        ["macos", { metaKey: true }],
+        ["linux", { ctrlKey: true }],
+      ] as const) {
+        usePlatform.setState({ os: platform });
+        const run = vi.fn();
+        const only = vi.fn();
+        const items = [{ label: "frontend", run, runWithModifier: only, hint: "Only frontend" }];
+        const { unmount } = render(<MenuList items={items} onDone={() => {}} />);
+        const row = screen.getByRole("menuitem", { name: /frontend/ });
+        expect(row).toHaveAttribute("title", "Only frontend");
+        fireEvent.click(row);
+        expect(run).toHaveBeenCalledTimes(1);
+        fireEvent.click(row, mod);
+        expect(only).toHaveBeenCalledTimes(1);
+        expect(run).toHaveBeenCalledTimes(1);
+        unmount();
+      }
+    } finally {
+      usePlatform.setState({ os });
     }
   });
 

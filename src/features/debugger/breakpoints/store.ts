@@ -4,8 +4,9 @@
  * The backend keeps them across sessions and returns verification states.
  */
 import { create } from "zustand";
+import { movedPath } from "@/platform/fileOps";
 import { useProject } from "@/platform/project";
-import { call, commands, isTauri } from "@/platform/ipc";
+import { call, commands, isTauri, type FileMove } from "@/platform/ipc";
 import {
   makeBreakpoint,
   sameEntries,
@@ -87,6 +88,8 @@ export function loadBreakpoints(root: string | null) {
   }
   const previous = Object.keys(useBreakpoints.getState().byFile);
   useBreakpoints.setState({ root, byFile, muted, status: {} });
+  // The backend may still hold files this window no longer lists (a reloaded window).
+  void replaceBreakpoints().catch((e) => console.warn("debugReplaceBreakpoints failed", e));
   for (const path of new Set([...previous, ...Object.keys(byFile)])) scheduleSync(path);
 }
 
@@ -125,9 +128,23 @@ async function drainBreakpoints() {
   while (paths.size) {
     for (const timer of timers.values()) clearTimeout(timer);
     timers.clear();
+    // oxlint-disable-next-line no-await-in-loop -- the debounce drain must repeat: syncing can schedule new timers, so the next batch is recomputed only after this one settles
     await Promise.all([...paths].map((path) => syncFile(path)));
     paths = new Set([...timers.keys(), ...inFlight.keys()]);
   }
+  // The new session gets exactly the files listed here, even if a removal never reached the
+  // backend (#6116). Failing that, the session still starts with what the backend has.
+  await replaceBreakpoints().catch((e) => console.warn("debugReplaceBreakpoints failed", e));
+}
+
+/** Makes this window's whole list the backend's: files it no longer lists are cleared there. */
+async function replaceBreakpoints() {
+  // Without a project (before one opens, after it closes) the backend holds no breakpoints for
+  // this window and has none to clear.
+  const { root, byFile, muted } = useBreakpoints.getState();
+  if (!isTauri() || root === null || useProject.getState().project?.trusted === false) return;
+  const files = Object.fromEntries(Object.entries(byFile).map(([path, list]) => [path, toBackend(list, muted, path)]));
+  await call(commands.debugReplaceBreakpoints(files));
 }
 
 export function syncFile(path: string): Promise<void> {
@@ -143,8 +160,10 @@ export function syncFile(path: string): Promise<void> {
 }
 
 async function sendFile(path: string) {
-  if (!isTauri() || useProject.getState().project?.trusted === false) return;
-  const { byFile, muted } = useBreakpoints.getState();
+  // After the project closes, the files it had breakpoints in are rescheduled with empty lists;
+  // the backend no longer has the project to clear them in.
+  const { root, byFile, muted } = useBreakpoints.getState();
+  if (!isTauri() || root === null || useProject.getState().project?.trusted === false) return;
   const list = byFile[path] ?? [];
   sent.set(
     path,
@@ -226,9 +245,31 @@ export function removeAllBreakpoints() {
   for (const path of Object.keys(useBreakpoints.getState().byFile)) setFile(path, []);
 }
 
+export function removeFileBreakpoints(path: string) {
+  setFile(path, []);
+}
+
 /** Replaces a file's list after its lines moved with an edit (from the editor gutter). */
 export function setFileBreakpoints(path: string, list: BreakpointEntry[]) {
   setFile(path, list);
+}
+
+/** Files were renamed or moved: their breakpoints follow. On a line both paths had one, the moved file's stays. */
+export function moveBreakpoints(moves: readonly FileMove[]) {
+  const { byFile } = useBreakpoints.getState();
+  const paths = Object.keys(byFile);
+  const moved = paths.filter((path) => movedPath(path, moves) !== path);
+  if (!moved.length) return;
+  const next = Object.fromEntries(paths.filter((p) => !moved.includes(p)).map((p) => [p, byFile[p]!]));
+  for (const from of moved) {
+    const to = movedPath(from, moves);
+    const list = byFile[from]!;
+    const kept = (next[to] ?? []).filter((b) => !list.some((m) => m.line === b.line));
+    next[to] = sortByLine([...kept, ...list]);
+  }
+  useBreakpoints.setState({ byFile: next });
+  persist();
+  for (const path of new Set([...moved, ...moved.map((p) => movedPath(p, moves))])) scheduleSync(path);
 }
 
 /**

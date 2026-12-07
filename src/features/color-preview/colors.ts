@@ -1,10 +1,16 @@
+import { hex2, toHex6, type Rgba } from "@/ui/colorPickerValues";
+export { fromHex, toHex6, toHex8, type Rgba } from "@/ui/colorPickerValues";
+
 /**
  * Color literals of a line for the gutter's color preview: `#rgb` / `#rrggbb` (with alpha),
- * `rgb()` / `rgba()` / `hsl()` / `hsla()`, and CSS named colors in style sheets. Pure; the
- * names are checked by the caller (the browser knows them).
+ * `rgb()` / `rgba()` / `hsl()` / `hsla()`, the modern function syntaxes (`oklch()`, `oklab()`,
+ * `lch()`, `lab()`, `hwb()`, `color()`, `color-mix()` — swatch only, the picker can't write them
+ * back), and CSS named colors in style sheets. Pure; the names are checked by the caller (the
+ * browser knows them).
  */
 
-export type ColorFormat = "hex" | "rgb" | "hsl" | "name";
+/** `int`: a `0xRRGGBB` argument of Java's `new Color(…)`; `function`: a modern syntax the picker can't write back. */
+export type ColorFormat = "hex" | "rgb" | "hsl" | "name" | "int" | "function";
 
 export interface ColorMatch {
   /** UTF-16 offsets in the line. */
@@ -12,26 +18,63 @@ export interface ColorMatch {
   to: number;
   text: string;
   format: ColorFormat;
+  /** A hex literal with its alpha first (`#AARRGGBB`, `#ARGB`), as XAML writes it. */
+  argb?: boolean;
 }
-
-/** Red, green, blue 0–255 and alpha 0–1. */
-export type Rgba = [number, number, number, number];
 
 /** Style sheet languages: named colors and unquoted hex values are colors there. */
 const STYLE_SHEETS = new Set(["css", "scss", "sass", "less", "stylus", "postcss"]);
-/** Markup that embeds style sheets (`<style>`, `style="…"`): unquoted hex values too. */
-const MARKUP = new Set(["html", "vue", "svelte", "astro", "xml", "xhtml"]);
+/** Markup that embeds style sheets (`<style>`, `style="…"`): unquoted hex values and names too. */
+const MARKUP = new Set(["html", "jinja-html", "vue", "svelte", "astro", "xml", "xhtml"]);
 export const isMarkupLanguage = (language: string): boolean => MARKUP.has(language);
+/** Languages whose hex colors put the alpha first: `#AARRGGBB` / `#ARGB` (XAML). */
+const ALPHA_FIRST = new Set(["axaml"]);
+
+/** The literal as CSS reads it: an alpha-first hex with its alpha moved to the end. */
+export function cssColor(color: ColorMatch): string {
+  if (color.format === "int")
+    return `#${(Number.parseInt(color.text.slice(2), 16) & 0xffffff).toString(16).padStart(6, "0")}`;
+  if (!color.argb) return color.text;
+  const digits = color.text.slice(1);
+  const alpha = digits.length === 8 ? 2 : 1;
+  return `#${digits.slice(alpha)}${digits.slice(0, alpha)}`;
+}
 /** Prose: `#123` is an issue, `#fab` a heading or a tag. */
-const PROSE = new Set(["markdown", "plaintext", "text", "restructuredtext", "asciidoc", "git-commit"]);
+const PROSE = new Set(["markdown", "mdx", "plaintext", "text", "restructuredtext", "asciidoc", "git-commit"]);
 
 const HEX = String.raw`#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![\w-])`;
 const NUMBER = String.raw`[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?`;
 const FUNCTION = String.raw`\b(?:rgba?|hsla?)\(\s*${NUMBER}(?:deg|%)?(?:\s*[,\s]\s*${NUMBER}%?){2}(?:\s*[,/]\s*${NUMBER}%?)?\s*\)`;
+/** Modern color syntaxes: `oklch()` and friends keep the three-component shape; `color()` needs a color space (or custom property) id and `color-mix()` the `in` keyword, so plain `color(…)` calls don't match. */
+const MODERN_FUNCTION = String.raw`\b(?:oklch|oklab|lch|lab|hwb)\(\s*${NUMBER}(?:deg|%)?(?:\s*[,\s]\s*${NUMBER}(?:%|deg)?){2}(?:\s*[,/]\s*${NUMBER}%?)?\s*\)`;
+const SPACES = String.raw`(?:srgb(?:-linear)?|display-p3|a98-rgb|prophoto-rgb|rec2020|xyz(?:-d(?:50|65))?|--[\w-]+)`;
+const COLOR_FUNCTION = String.raw`\bcolor\(\s*${SPACES}\b[^()]*\)`;
+const MIX_FUNCTION = String.raw`\bcolor-mix\(\s*in\b(?:[^()]|\([^()]*\))*\)`;
 // No lookbehind (WebKit before 16.4 can't parse it): a name's preceding character is checked in code.
-const COLOR_RE = new RegExp(`${FUNCTION}|${HEX}|[a-zA-Z]{3,20}(?![\\w(-])`, "g");
+const COLOR_RE = new RegExp(
+  `${FUNCTION}|${MODERN_FUNCTION}|${COLOR_FUNCTION}|${MIX_FUNCTION}|${HEX}|[a-zA-Z]{3,20}(?![\\w(-])`,
+  "g",
+);
 /** Before a name, these make it part of a selector, variable or longer word (`.red`, `$white`, `off-white`). */
 const NAME_PREFIX = /[\w.#$@-]/;
+
+/** java.awt.Color's (and ColorUIResource's) `int rgb` constructor, the literal as its whole argument list. */
+const JAVA_INT =
+  /\bnew\s+(?:(?:java\.awt|javax\.swing\.plaf)\.)?(?:Color|ColorUIResource)\s*\(\s*(0[xX][0-9a-fA-F]{1,8})\s*\)/g;
+
+/**
+ * Whether `line` before `from` reads `property: value…` (`/:\s*(?:\S+\s+)*$/`) within one
+ * declaration: a `;`, `{` or `}` after the colon starts the next one, whose property name is no value
+ * (`color: var(--a); background: …` must not read `background` as WebKit's system color). Only the
+ * text after the last colon is tested: a line of markup has many words, and testing the whole prefix
+ * for each was quadratic.
+ */
+function afterPropertyColon(line: string, from: number): boolean {
+  const colon = line.lastIndexOf(":", from - 1);
+  if (colon < 0) return false;
+  const value = line.slice(colon + 1, from);
+  return !/[;{}]/.test(value) && /^\s*(?:\S+\s+)*$/.test(value);
+}
 
 /** Global keywords and words that are valid colors but say nothing about one. */
 const NOT_COLORS = new Set(["inherit", "initial", "unset", "revert", "currentcolor", "transparent"]);
@@ -51,54 +94,41 @@ export function findColors(line: string, language: string, isColorName: (word: s
     const format: ColorFormat = text.startsWith("#")
       ? "hex"
       : text.includes("(")
-        ? /^r/i.test(text)
-          ? "rgb"
-          : "hsl"
+        ? /^(?:rgba?|hsla?)\(/i.test(text)
+          ? /^r/i.test(text)
+            ? "rgb"
+            : "hsl"
+          : "function"
         : "name";
     if (format === "name") {
       // A property value (`color: red`), not a property, selector or at-rule.
       if (
-        !sheet ||
+        !looseHex ||
         (from > 0 && NAME_PREFIX.test(line[from - 1]!)) ||
         NOT_COLORS.has(text.toLowerCase()) ||
-        !/:\s*(?:\S+\s+)*$/.test(line.slice(0, from))
+        !afterPropertyColon(line, from)
       )
         continue;
       if (!isColorName(text)) continue;
     } else if (format === "hex" && !looseHex && !/["'`]$/.test(line.slice(0, from))) continue;
-    out.push({ from, to: from + text.length, text, format });
+    const argb = format === "hex" && ALPHA_FIRST.has(language) && (text.length === 5 || text.length === 9);
+    out.push(
+      argb ? { from, to: from + text.length, text, format, argb } : { from, to: from + text.length, text, format },
+    );
+  }
+  if (language === "java") {
+    for (const m of line.matchAll(JAVA_INT)) {
+      const text = m[1]!;
+      const from = m.index + m[0].lastIndexOf(text);
+      out.push({ from, to: from + text.length, text, format: "int" });
+    }
+    out.sort((a, b) => a.from - b.from);
   }
   return out;
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
-const hex2 = (v: number) =>
-  Math.round(clamp(v, 0, 255))
-    .toString(16)
-    .padStart(2, "0");
 const round = (v: number, digits = 2) => String(Number(v.toFixed(digits)));
-
-/** `#rrggbb` of `rgba`, as `<input type=color>` takes it. */
-export function toHex6([r, g, b]: Rgba): string {
-  return `#${hex2(r)}${hex2(g)}${hex2(b)}`;
-}
-
-export function toHex8(rgba: Rgba): string {
-  return `${toHex6(rgba)}${hex2(rgba[3] * 255)}`;
-}
-
-/** Six-digit hex is opaque; eight-digit hex carries its own alpha. */
-export function fromHex(hex: string): Rgba | null {
-  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})?$/i.exec(hex);
-  return m
-    ? [
-        Number.parseInt(m[1]!, 16),
-        Number.parseInt(m[2]!, 16),
-        Number.parseInt(m[3]!, 16),
-        m[4] ? Number.parseInt(m[4], 16) / 255 : 1,
-      ]
-    : null;
-}
 
 /** Components of the browser's computed color (`rgb(1, 2, 3)` / `rgba(1, 2, 3, 0.5)`), null for other spaces. */
 export function parseComputed(color: string): Rgba | null {
@@ -125,12 +155,19 @@ function toHsl([r, g, b]: Rgba): [number, number, number] {
  * keeps its name and separators; a named color becomes hex.
  */
 export function formatColor(rgba: Rgba, original: ColorMatch): string {
+  if (original.format === "int") {
+    // Color(int) has no alpha and reads only the low 24 bits; digits above them stay as written.
+    const digits = toHex6(rgba).slice(1);
+    const head = original.text.slice(0, Math.max(2, original.text.length - 6));
+    return head + (/[A-F]/.test(original.text.slice(2)) ? digits.toUpperCase() : digits);
+  }
   const alpha = rgba[3];
   const hasAlpha = alpha < 1;
   if (original.format === "hex" || original.format === "name") {
     const short = original.text.length === 4 || original.text.length === 5;
     const hadAlpha = original.format === "hex" && (original.text.length === 5 || original.text.length === 9);
-    let hex = toHex6(rgba) + (hadAlpha || hasAlpha ? hex2(alpha * 255) : "");
+    const a = hadAlpha || hasAlpha ? hex2(alpha * 255) : "";
+    let hex = original.argb ? `#${a}${toHex6(rgba).slice(1)}` : toHex6(rgba) + a;
     // `#abc` stays short when the new color has a short form.
     if (short && /^#(?:([0-9a-f])\1)+$/.test(hex)) hex = `#${hex.slice(1).replace(/(.)\1/g, "$1")}`;
     return /[A-F]/.test(original.text) ? hex.toUpperCase() : hex;

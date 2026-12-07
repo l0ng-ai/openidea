@@ -26,7 +26,7 @@ import { sampleFileName } from "@/platform/fileTypes";
 import type { LanguageChoice } from "./backend";
 import { onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { useSettingsForm } from "@/workbench/contributions";
+import { useSettingsForm, useSettingsPageFocus } from "@/workbench/contributions";
 import {
   languageNames,
   NewServerDialog,
@@ -84,10 +84,17 @@ function firstToInstall(tools: readonly ToolInfo[]): ToolInfo | undefined {
 
 function languageEntry(name: string, tools: ToolInfo[]): LanguageEntry {
   const servers = tools.filter((t) => t.kind === "languageServer");
+  // When there is a primary server with fallbacks for this language, an additional
+  // server (e.g. Ruff) does not satisfy that chain. Require >1 chain member in this
+  // language so a shared server's alternatives from another language do not drop
+  // this language's standalone primary server (e.g. YAML + phpantom, Vue/CSS + vtsls).
+  const serverNames = new Set(servers.map((t) => t.name));
+  const alternatives = servers.filter((t) => t.alternatives.filter((a) => serverNames.has(a)).length > 1);
+  const primaryServers = alternatives.length ? alternatives : servers;
   const debuggers = tools.filter((t) => t.kind === "debugger");
-  const noServer = servers.length > 0 && !servers.some(available);
+  const noServer = primaryServers.length > 0 && !primaryServers.some(available);
   const noDebugger = debuggers.length > 0 && !debuggers.some(available);
-  const missing = [noServer && firstToInstall(servers), noDebugger && firstToInstall(debuggers)].filter(
+  const missing = [noServer && firstToInstall(primaryServers), noDebugger && firstToInstall(debuggers)].filter(
     (t): t is ToolInfo => !!t,
   );
   const state = !missing.length ? "ready" : noServer && (noDebugger || !debuggers.length) ? "none" : "partial";
@@ -644,6 +651,7 @@ export function LanguageServersPage() {
   const [selectedLanguage, setSelectedLanguage] = useState<string | null>(null);
   const [selectedTool, setSelectedTool] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const list = useRef<HTMLUListElement>(null);
   const known = useLanguageChoices();
   const staged = form.useValue("languageServers") as Record<string, ServerEntry> | undefined;
   const servers = useMemo(() => staged ?? {}, [staged]);
@@ -655,7 +663,8 @@ export function LanguageServersPage() {
     if (!useTools.getState().updatesChecked) void checkToolUpdates();
     // Applied paths and servers change what is found and listed.
     return onIdeEvent("settingsChanged", (e) => {
-      if (!e.key || /^(tools|languageServers)(\.|$)/.test(e.key)) void refreshTools();
+      if (!e.key || /^(tools|languageServers|toolDownloads\.vueLanguageServerVersion)(\.|$)/.test(e.key))
+        void refreshTools();
     });
   }, []);
 
@@ -689,6 +698,29 @@ export function LanguageServersPage() {
     setSelectedLanguage(name);
     setSelectedTool(null);
   };
+
+  // Opened as `languages.servers#<tool>` (the status bar's Language Servers popup): that tool's
+  // language and details.
+  const { focus, consume } = useSettingsPageFocus();
+  useEffect(() => {
+    if (!focus) return;
+    const frame = requestAnimationFrame(() => {
+      setNeedsSetup(false);
+      setQuery("");
+      setSelectedLanguage(null);
+      setSelectedTool(focus);
+      consume();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focus, consume]);
+
+  const selectedName = selected?.name;
+  useEffect(() => {
+    if (!selectedName) return;
+    list.current?.querySelector<HTMLElement>(`[data-language="${CSS.escape(selectedName)}"]`)?.scrollIntoView?.({
+      block: "nearest",
+    });
+  }, [selectedName]);
 
   const onListKey = (e: KeyboardEvent<HTMLUListElement>) => {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -752,7 +784,7 @@ export function LanguageServersPage() {
             placeholder="Language or tool"
             aria-label="Filter languages"
           />
-          <ul className={styles.list} aria-label={tx("Languages")} onKeyDown={onListKey}>
+          <ul ref={list} className={styles.list} aria-label={tx("Languages")} onKeyDown={onListKey}>
             {shown.map((l) => (
               <li key={l.name} className={clsx(styles.row, l === selected && styles.rowSelected)}>
                 <button

@@ -108,15 +108,24 @@ async function seed(
   surface: "new" | "task" = "task",
   model = "atlas",
   status: AgentTask["status"] = "ready",
+  catalogOnly = false,
+  offered = provider,
 ) {
   await stubDesktop(page);
   await page.evaluate(
-    async ({ placement, surface, provider, firstTask, secondTask, subagent, model, status, modelId }) => {
+    async ({ placement, surface, provider, firstTask, secondTask, subagent, model, status, modelId, catalogOnly }) => {
       // In-memory sample tasks belong to Vite's browser realm. Static Node imports create a different store and cannot seed the workbench.
       const storePath = "/src/features/agents/store.ts";
       const store = await import(storePath);
+      const initialCatalog = {
+        ...provider,
+        config: provider.config.map((entry) => ({
+          ...entry,
+          values: entry.values.filter((value) => value.value !== "swift"),
+        })),
+      };
       const configFor = (model: string) => [
-        { ...provider.config[0]!, current: model },
+        { ...(catalogOnly && model !== "swift" ? initialCatalog : provider).config[0]!, current: model },
         ...(provider.thoughtLevels?.[model] ?? []),
       ];
       const tasks = new Map(
@@ -150,10 +159,10 @@ async function seed(
         channel = onEvent;
         return [...tasks.values()];
       };
-      handlers.agent_providers = () => [provider];
-      handlers.agent_refresh_models = () => ({
+      handlers.agent_providers = () => [catalogOnly ? initialCatalog : provider];
+      handlers.agent_refresh_models = ({ force }) => ({
         provider: provider.id,
-        config: provider.config,
+        config: (catalogOnly && !force ? initialCatalog : provider).config,
         thoughtLevels: provider.thoughtLevels,
         refreshing: false,
         refreshedAtMs: Date.now(),
@@ -170,9 +179,15 @@ async function seed(
       handlers.vcs_branches = () => [];
       handlers.agent_set_config = async ({ task: id, option, value }) => {
         const previous = tasks.get(String(id))!;
+        const pendingModel = catalogOnly && option === modelId && value === "swift";
+        if (pendingModel) {
+          const { promise, resolve } = Promise.withResolvers<void>();
+          document.addEventListener("test:chat-model-settings-ready", () => resolve(), { once: true });
+          await promise;
+        }
         const updated =
           option === modelId
-            ? { ...previous, model: String(value), config: configFor(String(value)) }
+            ? { ...previous, model: pendingModel ? previous.model : String(value), config: configFor(String(value)) }
             : {
                 ...previous,
                 config: previous.config.map((entry) =>
@@ -204,7 +219,7 @@ async function seed(
       if (surface === "new") store.openHome();
       else store.openTask(firstTask.id);
     },
-    { placement, surface, provider, firstTask, secondTask, subagent, model, status, modelId },
+    { placement, surface, provider: offered, firstTask, secondTask, subagent, model, status, modelId, catalogOnly },
   );
   await expect(box(page)).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
@@ -219,11 +234,11 @@ function history(page: Page) {
 function modelButton(page: Page) {
   return page.getByRole("button", { name: "Model", exact: true }).filter({ visible: true });
 }
-function effortButton(page: Page) {
-  return page.getByRole("button", { name: "Reasoning", exact: true }).filter({ visible: true });
+function effortLabel(page: Page) {
+  return page.getByRole("button", { name: /^Model settings:/ }).filter({ visible: true });
 }
 async function expectEffort(page: Page, name: string) {
-  await expect(effortButton(page)).toHaveText(name);
+  await expect(effortLabel(page)).toHaveText(name);
 }
 async function selected(box: Locator) {
   return box.evaluate((element) => {
@@ -267,6 +282,122 @@ async function expectNoSubmission(page: Page) {
   expect(await ipcCalls(page, "agent_prompt")).toEqual([]);
   expect(await ipcCalls(page, "agent_interrupt")).toEqual([]);
   expect(await ipcCalls(page, "agent_create")).toEqual([]);
+}
+
+test("effort descriptions share a column regardless of label and description length", async ({
+  workbench: page,
+}, testInfo) => {
+  const values = [
+    ["Low", "Fast responses with lighter reasoning"],
+    ["Medium", "Balances speed and reasoning depth for everyday tasks"],
+    ["High", "Greater reasoning depth for complex problems"],
+    ["Extra high", "Extra high reasoning depth for complex problems"],
+    ["Max", "Maximum reasoning depth for the hardest problems"],
+    ["Ultra", "Maximum reasoning with automatic task delegation"],
+  ];
+  const effort = {
+    ...atlas,
+    current: "high",
+    values: values.map(([name, description]) => ({
+      value: name!.toLowerCase(),
+      name: name!,
+      description: description!,
+    })),
+  };
+  const fast = option(
+    "fast",
+    "model_config",
+    [
+      ["false", "Off"],
+      ["true", "On"],
+    ],
+    "false",
+  );
+  fast.name = "Fast";
+  await seed(page, "editor", "task", "atlas", "ready", false, {
+    ...provider,
+    thoughtLevels: { ...provider.thoughtLevels, atlas: [effort, fast] },
+  });
+  await effortLabel(page).click();
+  const dialog = page.getByRole("dialog", { name: "Model settings" });
+  const list = dialog.getByRole("listbox", { name: "Effort Level" });
+  await expect(list.getByRole("option")).toHaveCount(values.length);
+  await list.getByRole("option", { name: /^Low/ }).hover();
+  await dialog.screenshot({ path: testInfo.outputPath("effort-descriptions.png"), scale: "css" });
+  const columns = () =>
+    list.getByRole("option").evaluateAll((rows) =>
+      rows.map((row) => {
+        const label = row.querySelectorAll<HTMLElement>("[title]")[0]!.getBoundingClientRect();
+        const detail = row.querySelectorAll<HTMLElement>("[title]")[1]!.getBoundingClientRect();
+        return {
+          label: label.left,
+          labelWidth: label.width,
+          detail: detail.left,
+          detailRight: detail.right,
+          rowRight: row.getBoundingClientRect().right,
+        };
+      }),
+    );
+  const assertAligned = async () => {
+    const cells = await columns();
+    expect(cells).toHaveLength(values.length);
+    for (const cell of cells) {
+      expect(cell.label).toBeCloseTo(cells[0]!.label);
+      expect(cell.detail).toBeCloseTo(cells[0]!.detail);
+      expect(cell.detailRight).toBeLessThanOrEqual(cell.rowRight);
+    }
+    return cells[0]!.labelWidth;
+  };
+  const originalWidth = await assertAligned();
+  // The width is based on rendered text, not a hard-coded number of characters.
+  await dialog.evaluate((element) => {
+    element.style.fontSize = "18px";
+  });
+  await expect.poll(async () => (await columns())[0]!.labelWidth).toBeGreaterThan(originalWidth);
+  await assertAligned();
+  await dialog.evaluate((element) => {
+    element.style.width = "240px";
+  });
+  await expect.poll(async () => (await dialog.boundingBox())!.width).toBeCloseTo(240, 0);
+  await assertAligned();
+});
+
+for (const surface of ["new", "task"] as const) {
+  test(`${surface}: switch models from the list, then set effort and context from the settings chip`, async ({
+    workbench: page,
+  }) => {
+    const context = option(
+      "context_tier",
+      "model_config",
+      [
+        ["default", "200K"],
+        ["long_context", "1M"],
+      ],
+      "default",
+    );
+    const offered = {
+      ...provider,
+      thoughtLevels: { ...provider.thoughtLevels, atlas: [atlas, context], swift: [swift, context] },
+    };
+    await seed(page, "editor", surface, "atlas", "ready", false, offered);
+    await box(page).fill("Review the project structure");
+    await modelButton(page).click();
+    const row = page.getByRole("option", { name: /^Swift\b/ });
+    await row.hover();
+    await expect(row.getByRole("button", { name: /^Configure/ })).toHaveCount(0);
+    if (surface === "task") await row.press("Enter");
+    else await row.click();
+    await expect(modelButton(page)).toHaveText("Swift");
+    const settings = page.getByRole("button", { name: /^Model settings:/ });
+    await settings.click();
+    await expect(page.getByRole("button", { name: "Back to models" })).toHaveCount(0);
+    await page.getByRole("option", { name: "Thorough" }).click();
+    await page.getByRole("option", { name: "1M" }).click();
+    await expect(settings).toHaveText("Thorough · 1M");
+    await page.keyboard.press("Escape");
+    await expect(box(page)).toHaveText("Review the project structure");
+    await expectNoSubmission(page);
+  });
 }
 
 for (const placement of ["editor", "toolWindow"] as const) {
@@ -364,8 +495,8 @@ test("Settings and effort popup exclude the agent shortcut", async ({ workbench:
   await expect(search).toBeFocused();
   await expect(search).toHaveValue("keymap");
   await settings.getByRole("button", { name: "Cancel", exact: true }).click();
-  await effortButton(page).click();
-  const popup = page.getByRole("listbox", { name: "Reasoning", exact: true });
+  await effortLabel(page).click();
+  const popup = page.getByRole("listbox", { name: "Effort Level", exact: true });
   await expect(popup).toBeVisible();
   await page.keyboard.press("Alt+t");
   expect(await ipcCalls(page, "agent_set_config")).toEqual([]);
@@ -583,19 +714,51 @@ test("New Task discovers uncached model effort before the first prompt", async (
     await expect
       .poll(async () => (await ipcCalls(page, "agent_refresh_models")).filter((call) => call.model === "swift"))
       .toEqual([{ provider: provider.id, force: false, model: "swift" }]);
-    await expect(page.getByRole("status").filter({ hasText: "Loading model settings…" })).toBeVisible();
-    await expect(effortButton(page)).toHaveCount(0);
+    await expect(page.getByRole("status", { name: "Loading model settings…" })).toBeVisible();
+    await expect(effortLabel(page)).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("model-settings-loading.png") });
     await page.evaluate(() => document.dispatchEvent(new Event("test:model-settings-ready")));
     await expectEffort(page, "Quick");
-    await effortButton(page).click();
-    await expect(page.getByRole("option", { name: "Quick", exact: true })).toBeVisible();
-    await expect(page.getByRole("option", { name: "Thorough", exact: true })).toBeVisible();
-    await expect(page.getByRole("option", { name: "Gentle", exact: true })).toHaveCount(0);
+    await effortLabel(page).click();
+    const efforts = page.getByRole("listbox", { name: "Effort Level", exact: true });
+    await expect(efforts.getByRole("option", { name: "Quick", exact: true })).toBeVisible();
+    await expect(efforts.getByRole("option", { name: "Thorough", exact: true })).toBeVisible();
+    await expect(efforts.getByRole("option", { name: "Gentle", exact: true })).toHaveCount(0);
+    await page.keyboard.press("Escape");
     await expect(box(page)).toHaveText("Keep this first task unsent");
     await expectNoSubmission(page);
     expect(await ipcCalls(page, "agent_set_config")).toEqual([]);
   } finally {
     await page.screenshot({ path: testInfo.outputPath("uncached-model-effort.png") });
   }
+});
+
+test("an existing chat can choose effort for a refreshed model before sending", async ({ workbench: page }) => {
+  await seed(page, "editor", "task", "atlas", "ready", true);
+  await box(page).fill(draft);
+  await expectEffort(page, "Gentle");
+  await modelButton(page).click();
+  const swiftModel = page.getByRole("option", { name: /^Swift\b/ });
+  await expect(swiftModel).toHaveCount(0);
+  await page.getByRole("button", { name: "Refresh models", exact: true }).click();
+  await swiftModel.click();
+
+  const loading = page.getByRole("status", { name: "Loading model settings…" });
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  await expect(loading).toBeVisible();
+  await expect(send).toBeDisabled();
+  await expect(modelButton(page)).toHaveAttribute("title", /^Model: Atlas\b/);
+  await page.evaluate(() => document.dispatchEvent(new Event("test:chat-model-settings-ready")));
+  await expect(loading).toHaveCount(0);
+  await expect(modelButton(page)).toHaveAttribute("title", /^Model: Swift\b/);
+  await expectEffort(page, "Quick");
+  await effortLabel(page).click();
+  const efforts = page.getByRole("listbox", { name: "Effort Level", exact: true });
+  await expect(efforts.getByRole("option", { name: "Gentle", exact: true })).toHaveCount(0);
+  await efforts.getByRole("option", { name: "Thorough", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expectEffort(page, "Thorough");
+  await expect(send).toBeEnabled();
+  await expect(box(page)).toHaveText(draft);
+  await expectNoSubmission(page);
 });

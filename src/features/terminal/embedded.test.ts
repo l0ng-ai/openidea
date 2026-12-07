@@ -4,16 +4,19 @@ import { installTerminalKeys } from "./keys";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { registerAction } from "@/platform/actions";
 import { usePlatform } from "@/platform/platformInfo";
+import { useProject } from "@/platform/project";
 import type { ITerminalOptions } from "@xterm/xterm";
 
 const terminal = vi.hoisted(() => ({
   selection: "selected run output",
   handler: (_e: KeyboardEvent): boolean => true,
   input: vi.fn(),
+  written: [] as string[],
   options: {} as ITerminalOptions,
 }));
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
+    unicode = { activeVersion: "6" };
     cols = 80;
     rows = 24;
     options = {};
@@ -34,6 +37,10 @@ vi.mock("@xterm/xterm", () => ({
     input(data: string) {
       terminal.input(data);
     }
+    write(data: string) {
+      terminal.written.push(data);
+    }
+    reset() {}
     open(host: HTMLElement) {
       this.textarea = document.createElement("textarea");
       host.append(this.textarea);
@@ -63,7 +70,7 @@ vi.mock("./theme", () => ({
 }));
 vi.mock("./linkHighlights", () => ({
   installLinkHighlights: () => ({ refresh() {}, update() {}, dispose() {} }),
-  xtermLink: vi.fn(),
+  xtermLinksAt: vi.fn(),
 }));
 vi.mock("./fit", () => ({
   fitScheduler: () => ({ schedule() {}, cancel() {} }),
@@ -78,18 +85,47 @@ afterEach(() => {
 });
 
 it.each([
-  ["windows", 19045, { backend: "conpty", buildNumber: 19045 }],
-  ["windows", 22631, { backend: "conpty", buildNumber: 22631 }],
-  ["windows", null, { backend: "conpty", buildNumber: undefined }],
-  ["macos", null, undefined],
-  ["linux", null, undefined],
-] as const)("configures embedded terminals for %s build %s", (os, windowsBuildNumber, expected) => {
+  ["windows", 19045, { backend: "conpty", buildNumber: 19045 }, false],
+  ["windows", 22631, { backend: "conpty", buildNumber: 22631 }, true],
+  ["windows", null, { backend: "conpty", buildNumber: undefined }, false],
+  ["macos", null, undefined, false],
+  ["linux", null, undefined, false],
+] as const)("configures embedded terminals for %s build %s", (os, windowsBuildNumber, expected, reflowCursorLine) => {
   usePlatform.setState({ os, windowsBuildNumber });
   const term = createEmbeddedTerminal(document.createElement("div"), { onData() {}, onResize() {} });
   try {
     expect(terminal.options.windowsPty).toEqual(expected);
+    expect(terminal.options.reflowCursorLine).toBe(reflowCursorLine);
+    expect(terminal.options.scrollbar).toEqual({ width: 10 });
   } finally {
     term.dispose();
+  }
+});
+
+it("paces Run console output by Max FPS (#5897)", () => {
+  vi.useFakeTimers();
+  const term = createEmbeddedTerminal(document.createElement("div"), { onData() {}, onResize() {} });
+  try {
+    terminal.written = [];
+    term.write("a");
+    expect(terminal.written).toEqual(["a"]);
+    useProject.setState({ settings: { terminal: { maxFps: "10" } } as never });
+    term.write("b");
+    term.write("c");
+    term.write("d");
+    // One frame after the last paint, the three chunks arrive as one write.
+    expect(terminal.written).toEqual(["a"]);
+    vi.advanceTimersByTime(100);
+    expect(terminal.written).toEqual(["a", "bcd"]);
+    term.write("e");
+    term.clear();
+    vi.advanceTimersByTime(200);
+    // Clearing drops what was still waiting for a frame.
+    expect(terminal.written.join("")).toBe("abcd");
+  } finally {
+    term.dispose();
+    useProject.setState({ settings: {} as never });
+    vi.useRealTimers();
   }
 });
 
@@ -136,6 +172,21 @@ it("copies embedded Run terminal selections before xterm can send Ctrl+C", () =>
     disposeDispatcher();
     disposeKeys();
     disposeAction();
+    term.dispose();
+  }
+});
+
+it("leaves paste strokes in embedded Run terminals to the native paste", () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const term = createEmbeddedTerminal(host, { onData: vi.fn(), onResize: vi.fn() });
+  try {
+    for (const init of [{ ctrlKey: true }, { ctrlKey: true, shiftKey: true }]) {
+      const paste = new KeyboardEvent("keydown", { key: "v", code: "KeyV", cancelable: true, ...init });
+      expect(terminal.handler(paste)).toBe(false);
+      expect(paste.defaultPrevented).toBe(false);
+    }
+  } finally {
     term.dispose();
   }
 });

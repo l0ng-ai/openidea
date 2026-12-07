@@ -50,6 +50,7 @@ Each project keeps its own files in `.openidea/` at the project root:
 - `settings.toml`: settings saved with **This project** selected.
 - `run.toml`: run configurations stored as project files, meant to be committed.
 - `run.local.toml`: run configurations kept to yourself. OpenIDEA adds it to `.openidea/.gitignore`.
+- `data-source-folders.toml`: Database data source folders, saved with the project.
 - `workspace.json`: the projects of a workspace.
 
 ## Move the local data
@@ -81,6 +82,20 @@ Each of the other directories has its own variable, set the same way as `OPENIDE
 - Set only the ones you want to move; the rest keep their default locations. Pointing several variables at the same path is fine.
 - If the configuration or user data path is relative or can't be used, OpenIDEA shows an error and exits instead of falling back to the default location. A wrong log path only turns off the log file.
 - Existing files are not moved. To keep your settings, plugins and history, quit OpenIDEA and copy the old folder's contents to the new location first.
+
+## Portable install
+
+Instead of setting variables, put a file named `openidea.properties` next to the OpenIDEA executable (on Linux, next to the AppImage file; on macOS, in the folder that holds `OpenIDEA.app`). Each line sets one of the four variables above; `#` starts a comment, and a relative path is taken from the file's folder. For example, to keep everything in a `data` folder beside the executable on a USB drive:
+
+```properties
+OPENIDEA_CONFIG_DIR=data
+OPENIDEA_DATA_DIR=data
+OPENIDEA_LOCAL_DATA_DIR=data
+```
+
+- A variable set in the environment wins over the file.
+- The file is read once at start. The IDE passes the locations on to the processes it starts, such as terminals.
+- Other lines are ignored.
 
 ## Logs
 

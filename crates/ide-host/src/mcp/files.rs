@@ -8,9 +8,10 @@ use crate::mcp::util::{
     self, RELATIVE_PATH_IN_PROJECT_DESCRIPTION, TIMED_OUT_DESCRIPTION, TIMEOUT_MILLISECONDS_DESCRIPTION,
 };
 use ide_core::{CancellationToken, IdeError, IdeResult};
+use ide_search::FileMask;
 use serde::Serialize;
 use serde_json::json;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const DEFAULT_READ_LIMIT: i64 = 2000;
@@ -22,7 +23,27 @@ const DEFAULT_TREE_DEPTH: i64 = 5;
 const TREE_LIMIT: usize = 100;
 
 pub fn tools() -> Vec<Tool> {
-    vec![read_file(), list_directory_tree()]
+    vec![get_workspace_roots(), read_file(), list_directory_tree()]
+}
+
+// --- get_workspace_roots ---------------------------------------------------------
+
+fn get_workspace_roots() -> Tool {
+    Tool::new(
+        "get_workspace_roots",
+        "Returns the root directories of the IDE workspace: this project and the trusted projects attached to it
+in the same window, as absolute paths. A task works in one directory, but its workspace can hold several projects.
+Call this before the first project-related operation in a session, and when asked about the workspace, project or
+working directories. `projectRoot` is the project this connection serves, the default base for paths; `roots` is
+every project in the workspace, the scope to search and read, not a list of projects to change. It doesn't change the
+working directory or permissions. Other tools reach an attached project by its root as `projectPath`.",
+        |call| async move {
+            let root = call.root().to_path_buf();
+            let mut roots = vec![root.clone()];
+            roots.extend(crate::mcp::tool::trusted_attachments(&call.host.trust, &root));
+            Output::json(json!({ "projectRoot": root, "roots": roots }))
+        },
+    )
 }
 
 // --- read_file -----------------------------------------------------------------
@@ -166,7 +187,9 @@ fn list_directory_tree() -> Tool {
         "Provides a tree representation of the specified directory in the pseudo graphic format like `tree` utility does.
 Use this tool to explore the contents of a directory or the whole project.
 You MUST prefer this tool over listing directories via command line utilities like `ls` or `dir`.
-A page that starts inside a directory repeats the lines of the directories above it.",
+A page that starts inside a directory repeats the lines of the directories above it.
+What `.gitignore` ignores is marked [git-ignored] and what the project excludes [ide-excluded]; entries inside a
+marked directory are not marked again.",
         |call| async move {
             let directory = call.str("directoryPath")?;
             let max_depth = call.opt_i64("maxDepth")?.unwrap_or(DEFAULT_TREE_DEPTH);
@@ -181,6 +204,11 @@ A page that starts inside a directory repeats the lines of the directories above
             }
             let deadline = Instant::now() + Duration::from_millis(timeout.max(0) as u64);
             let cancel = call.cancel.clone();
+            // Matched from the root holding the directory: an attached project has its own exclusions.
+            let root = call.project().root_of(&dir);
+            let marks = Marks { excludes: FileMask::new(&[], &call.project().search_excludes_in(&root)).ok(), root };
+            // The directory itself, when it or one above it is left out.
+            let root_mark = marker(ide_index::walk_skips(call.root(), &dir), marks.ide_excluded(&dir, true));
             let mut tree = TreeRender {
                 out: String::new(),
                 errors: Vec::new(),
@@ -190,11 +218,12 @@ A page that starts inside a directory repeats the lines of the directories above
                 page,
                 seen: 0,
                 above: Vec::new(),
+                marks,
             };
             let tree = call
                 .host()
                 .blocking(move || {
-                    tree.render(&dir, "", true, max_depth, true);
+                    tree.render(&dir, "", true, max_depth, true, root_mark, !root_mark.is_empty());
                     Ok(tree)
                 })
                 .await?;
@@ -213,7 +242,11 @@ A page that starts inside a directory repeats the lines of the directories above
         },
     )
     .param(Param::required("directoryPath", ParamType::String, RELATIVE_PATH_IN_PROJECT_DESCRIPTION))
-    .param(Param::optional("maxDepth", ParamType::Integer, "Maximum recursion depth"))
+    .param(Param::optional(
+        "maxDepth",
+        ParamType::Integer,
+        "Levels to list below the directory: 1 lists its entries, 2 their entries too, and so on (default 5)",
+    ))
     .param(Param::optional("limit", ParamType::Integer, "Entries to return at most (default 100)"))
     .param(Param::optional("offset", ParamType::Integer, OFFSET))
     .param(Param::optional("timeout", ParamType::Integer, TIMEOUT_MILLISECONDS_DESCRIPTION))
@@ -234,7 +267,8 @@ A page that starts inside a directory repeats the lines of the directories above
 
 /// The `tree`-like listing: the directory's absolute path, then every entry (hidden and
 /// ignored ones too) by lower-cased name, directories marked with `/`; entries outside the
-/// page are counted, not listed.
+/// page are counted, not listed. An entry left out of the project is marked, the entries
+/// inside it are not.
 struct TreeRender {
     out: String,
     errors: Vec<String>,
@@ -246,11 +280,50 @@ struct TreeRender {
     seen: usize,
     /// The lines of the directories above the entry, and whether this page shows them yet.
     above: Vec<(String, bool)>,
+    marks: Marks,
+}
+
+/// What the project leaves out, to mark in the listing.
+struct Marks {
+    root: PathBuf,
+    /// The project's exclusions (excluded folders, "Exclude files" names), as Find in Files applies them.
+    excludes: Option<FileMask>,
+}
+
+impl Marks {
+    fn ide_excluded(&self, path: &Path, is_dir: bool) -> bool {
+        let (Some(mask), Ok(rel)) = (&self.excludes, path.strip_prefix(&self.root)) else { return false };
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        // A directory is excluded with the files in it.
+        !rel.is_empty() && !mask.matches(&if is_dir { format!("{rel}/x") } else { rel })
+    }
+}
+
+/// Spelled out, so that the listing says what it means.
+fn marker(git_ignored: bool, ide_excluded: bool) -> &'static str {
+    match (git_ignored, ide_excluded) {
+        (true, true) => " [git-ignored] [ide-excluded]",
+        (true, false) => " [git-ignored]",
+        (false, true) => " [ide-excluded]",
+        (false, false) => "",
+    }
 }
 
 impl TreeRender {
-    fn render(&mut self, path: &Path, indent: &str, is_last: bool, max_depth: i64, is_root: bool) {
-        if max_depth <= 0 || self.timed_out || self.cancel.is_cancelled() {
+    /// `max_depth`: the levels to list below the entry (0 lists the entry alone);
+    /// `mark`: the entry's marker; `marked`: it or a directory above it is marked.
+    #[allow(clippy::too_many_arguments)]
+    fn render(
+        &mut self,
+        path: &Path,
+        indent: &str,
+        is_last: bool,
+        max_depth: i64,
+        is_root: bool,
+        mark: &str,
+        marked: bool,
+    ) {
+        if self.timed_out || self.cancel.is_cancelled() {
             return;
         }
         if Instant::now() >= self.deadline {
@@ -268,32 +341,48 @@ impl TreeRender {
             path.file_name().unwrap_or_default().to_string_lossy().into_owned()
         };
         let is_dir = path.is_dir() && !path.is_symlink();
-        let line = format!("{indent}{prefix}{name}{}\n", if is_dir { "/" } else { "" });
+        let line = format!("{indent}{prefix}{name}{}{mark}\n", if is_dir { "/" } else { "" });
         let shown = if is_root {
             self.out.push_str(&line);
             true
         } else {
             self.entry(&line)
         };
-        if !is_dir {
+        if !is_dir || max_depth <= 0 {
             return;
         }
-        let mut children: Vec<_> = match std::fs::read_dir(path) {
-            Ok(entries) => entries.filter_map(|e| e.ok().map(|e| e.path())).collect(),
+        // Without exclusions, `ignored` is what `.gitignore` says.
+        let mut children: Vec<(PathBuf, bool)> = match ide_vfs::read_dir(path, &[]) {
+            Ok(entries) => entries.into_iter().map(|e| (e.path.0, e.ignored)).collect(),
             Err(e) => {
-                self.errors.push(format!("Failed to read {}: {e}", path.display()));
+                self.errors.push(format!("Failed to read {}: {}", path.display(), e.message));
                 return;
             }
         };
-        let key = |p: &std::path::PathBuf| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        children.sort_by_cached_key(|p| (key(p).to_lowercase(), key(p)));
+        let key = |p: &PathBuf| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        children.sort_by_cached_key(|(p, _)| (key(p).to_lowercase(), key(p)));
         let child_indent = format!("{indent}{}", if is_last { "    " } else { "│   " });
         let n = children.len();
         if !is_root {
             self.above.push((line, shown));
         }
-        for (i, child) in children.iter().enumerate() {
-            self.render(child, &child_indent, i + 1 == n, max_depth - 1, false);
+        // Inside a marked directory nothing is marked again.
+        for (i, (child, git_ignored)) in children.iter().enumerate() {
+            let child_mark = if marked {
+                ""
+            } else {
+                let child_dir = child.is_dir() && !child.is_symlink();
+                marker(*git_ignored, self.marks.ide_excluded(child, child_dir))
+            };
+            self.render(
+                child,
+                &child_indent,
+                i + 1 == n,
+                max_depth - 1,
+                false,
+                child_mark,
+                marked || !child_mark.is_empty(),
+            );
         }
         if !is_root {
             self.above.pop();
@@ -383,8 +472,9 @@ mod tests {
                 page: Page { offset, limit },
                 seen: 0,
                 above: Vec::new(),
+                marks: Marks { root: tmp.path().to_path_buf(), excludes: None },
             };
-            tree.render(tmp.path(), "", true, 5, true);
+            tree.render(tmp.path(), "", true, 5, true, "", false);
             let root = format!("{}/\n", tmp.path().display());
             (tree.out.strip_prefix(&root).unwrap().to_owned(), tree.seen)
         };
@@ -395,5 +485,81 @@ mod tests {
             "the page in `a/` repeats its line"
         );
         assert_eq!(render(0, 100).0, "    ├── a/\n    │   ├── x.txt\n    │   └── y.txt\n    └── b.txt\n");
+    }
+
+    #[test]
+    fn max_depth_counts_the_levels_below_the_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        for file in ["a/b/c.txt", "d.txt"] {
+            let path = tmp.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        let render = |max_depth| {
+            let mut tree = TreeRender {
+                out: String::new(),
+                errors: Vec::new(),
+                timed_out: false,
+                deadline: Instant::now() + Duration::from_secs(10),
+                cancel: CancellationToken::new(),
+                page: Page { offset: 0, limit: 100 },
+                seen: 0,
+                above: Vec::new(),
+                marks: Marks { root: tmp.path().to_path_buf(), excludes: None },
+            };
+            tree.render(tmp.path(), "", true, max_depth, true, "", false);
+            let root = format!("{}/\n", tmp.path().display());
+            (tree.out.strip_prefix(&root).unwrap().to_owned(), tree.seen)
+        };
+        assert_eq!(render(0), (String::new(), 0), "0 lists the directory alone");
+        assert_eq!(render(1), ("    ├── a/\n    └── d.txt\n".to_owned(), 2), "1 lists its entries");
+        assert_eq!(render(2), ("    ├── a/\n    │   └── b/\n    └── d.txt\n".to_owned(), 3));
+        let full = "    ├── a/\n    │   └── b/\n    │       └── c.txt\n    └── d.txt\n".to_owned();
+        assert_eq!(render(3), (full.clone(), 4));
+        assert_eq!(render(5), (full, 4), "a depth beyond the tree lists all of it");
+    }
+
+    #[test]
+    fn what_the_project_leaves_out_is_marked_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        for file in ["ign/deep/a.txt", "out/b.txt", "both/c.txt", "src/d.txt", "src/e.log"] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        std::fs::write(root.join(".gitignore"), "ign/\nboth/\n*.log\n").unwrap();
+        let excludes = ["out/**".to_owned(), "both/**".to_owned()];
+        let mut tree = TreeRender {
+            out: String::new(),
+            errors: Vec::new(),
+            timed_out: false,
+            deadline: Instant::now() + Duration::from_secs(10),
+            cancel: CancellationToken::new(),
+            page: Page { offset: 0, limit: 100 },
+            seen: 0,
+            above: Vec::new(),
+            marks: Marks { root: root.clone(), excludes: FileMask::new(&[], &excludes).ok() },
+        };
+        tree.render(&root, "", true, 5, true, "", false);
+        let listing = tree.out.strip_prefix(&format!("{}/\n", root.display())).unwrap().to_owned();
+        assert_eq!(
+            listing,
+            [
+                "    ├── .gitignore",
+                "    ├── both/ [git-ignored] [ide-excluded]",
+                "    │   └── c.txt",
+                "    ├── ign/ [git-ignored]",
+                "    │   └── deep/",
+                "    │       └── a.txt",
+                "    ├── out/ [ide-excluded]",
+                "    │   └── b.txt",
+                "    └── src/",
+                "        ├── d.txt",
+                "        └── e.log [git-ignored]",
+                "",
+            ]
+            .join("\n")
+        );
     }
 }

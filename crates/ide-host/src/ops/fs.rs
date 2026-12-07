@@ -1,8 +1,9 @@
 use super::Channel;
-use crate::Host;
+use crate::{Host, Project};
 use ide_command::command;
-use ide_core::{IdeError, IdeResult, RequestId};
+use ide_core::{IdeError, IdeResult, IpcBytes, RequestId};
 use ide_vfs::FileEntry;
+use ide_workspace::DeletionUndo;
 use std::path::{Path, PathBuf};
 
 #[command(trust = always)]
@@ -14,12 +15,59 @@ pub async fn fs_entry_kind(host: &Host, path: PathBuf) -> IdeResult<ide_vfs::Ent
     .await
 }
 
+/// Rejects relative paths and any `..` parent traversal without touching the filesystem.
+fn reject_parent_traversal(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => return None,
+            Component::Normal(c) => out.push(c),
+        }
+    }
+    Some(out)
+}
+
+/// Resolves symlinks for a path inside the window's project roots and returns its canonical path.
+/// Rejects relative paths, `..` parent traversal, and paths outside those roots before touching
+/// the filesystem, and rejects symlink targets that canonicalize outside those roots.
+#[command(trust = always)]
+pub async fn fs_canonicalize(host: &Host, window: &str, path: PathBuf) -> IdeResult<ide_core::IpcPath> {
+    let project = host.project(window)?;
+    host.blocking(move || {
+        let Some(clean) = reject_parent_traversal(&path) else {
+            return Err(IdeError::invalid(format!("{}: outside the project", path.display())));
+        };
+        let raw_roots: Vec<PathBuf> = std::iter::once(project.root.clone()).chain(project.content_roots()).collect();
+        let canonical_roots: Vec<PathBuf> = raw_roots.iter().filter_map(|r| dunce::canonicalize(r).ok()).collect();
+        let mut allowed_lexical: Vec<PathBuf> = raw_roots.iter().filter_map(|r| reject_parent_traversal(r)).collect();
+        allowed_lexical.extend(canonical_roots.iter().cloned());
+        if !inside_any_root(&clean, &allowed_lexical) {
+            return Err(IdeError::invalid(format!("{}: outside the project", path.display())));
+        }
+        let real = dunce::canonicalize(&clean)
+            .map_err(|_| IdeError::not_found(format!("{}: no such file", path.display())))?;
+        if !inside_any_root(&real, &canonical_roots) {
+            return Err(IdeError::invalid(format!("{}: outside the project", path.display())));
+        }
+        Ok(real.into())
+    })
+    .await
+}
+
 #[command(trust = always)]
 pub async fn fs_compare_directories(
     host: &Host,
     window: &str,
     left: PathBuf,
     right: PathBuf,
+    mode: ide_vfs::DirectoryCompareMode,
     request: RequestId,
     on_progress: Channel<ide_vfs::DirectoryCompareProgress>,
 ) -> IdeResult<Vec<ide_vfs::DirectoryCompareEntry>> {
@@ -28,17 +76,56 @@ pub async fn fs_compare_directories(
     let result = host
         .blocking(move || {
             let last = std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(1));
-            ide_vfs::compare_directories(&left, &right, Some(&project.root), &project.exclude_globs(), &cancel, |p| {
-                // Bound IPC traffic even when hashing multi-gigabyte files.
-                if last.get().elapsed() >= std::time::Duration::from_millis(80) || p.total == Some(p.compared) {
-                    let _ = on_progress.send(p);
-                    last.set(std::time::Instant::now());
-                }
-            })
+            ide_vfs::compare_directories(
+                &left,
+                &right,
+                mode,
+                Some(&project.root),
+                &project.exclude_globs(),
+                &cancel,
+                |p| {
+                    // Bound IPC traffic even when hashing multi-gigabyte files.
+                    if last.get().elapsed() >= std::time::Duration::from_millis(80) || p.total == Some(p.compared) {
+                        let _ = on_progress.send(p);
+                        last.set(std::time::Instant::now());
+                    }
+                },
+            )
         })
         .await;
     host.end_request(request);
     result
+}
+
+fn comparison_entry_path(path: &Path) -> IdeResult<()> {
+    if path.as_os_str().is_empty() || path.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return Err(IdeError::invalid("expected a relative comparison entry path"));
+    }
+    Ok(())
+}
+
+fn copy_entry(
+    project: &Project,
+    source_root: &Path,
+    destination_root: &Path,
+    path: &Path,
+    overwrite: bool,
+) -> IdeResult<()> {
+    let from = source_root.join(path);
+    let to = destination_root.join(path);
+    if overwrite {
+        project.history.record_deletion(&to, DELETE_SNAPSHOT_LIMIT);
+    }
+    project.with_disk_sync(|| {
+        ide_vfs::copy_merge(
+            &from,
+            &to,
+            overwrite,
+            Some(&project.root),
+            &project.exclude_globs(),
+            (source_root, destination_root),
+        )
+    })
 }
 
 #[command(trust = always)]
@@ -50,28 +137,63 @@ pub async fn fs_copy_merge(
     path: PathBuf,
     overwrite: bool,
 ) -> IdeResult<()> {
-    if path.as_os_str().is_empty() || path.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
-        return Err(ide_core::IdeError::invalid("expected a relative comparison entry path"));
+    comparison_entry_path(&path)?;
+    let project = host.project(window)?;
+    host.blocking(move || copy_entry(&project, &source_root, &destination_root, &path, overwrite)).await
+}
+
+/// Runs Compare Directories' synchronisation operations in order. A failed operation is
+/// reported and the rest still run; cancellation stops before the next one.
+#[command(trust = always)]
+pub async fn fs_synchronize_directories(
+    host: &Host,
+    window: &str,
+    left: PathBuf,
+    right: PathBuf,
+    operations: Vec<ide_vfs::DirectorySyncOperation>,
+    request: RequestId,
+    on_progress: Channel<ide_vfs::DirectorySyncProgress>,
+) -> IdeResult<Vec<ide_vfs::DirectorySyncFailure>> {
+    for op in &operations {
+        comparison_entry_path(Path::new(&op.path))?;
     }
     let project = host.project(window)?;
-    host.blocking(move || {
-        let from = source_root.join(&path);
-        let to = destination_root.join(&path);
-        if overwrite {
-            project.history.record_deletion(&to, DELETE_SNAPSHOT_LIMIT);
-        }
-        project.with_disk_sync(|| {
-            ide_vfs::copy_merge(
-                &from,
-                &to,
-                overwrite,
-                Some(&project.root),
-                &project.exclude_globs(),
-                (&source_root, &destination_root),
-            )
+    let cancel = host.begin_request(request);
+    let result = host
+        .blocking(move || {
+            use ide_vfs::DirectorySyncAction::*;
+            let total = operations.len() as u32;
+            let mut failures = Vec::new();
+            for (done, op) in operations.into_iter().enumerate() {
+                if cancel.is_cancelled() {
+                    return Err(IdeError::cancelled());
+                }
+                let _ = on_progress.send(ide_vfs::DirectorySyncProgress {
+                    done: done as u32,
+                    total,
+                    path: op.path.clone(),
+                });
+                let path = Path::new(&op.path);
+                let result = match op.action {
+                    CopyToLeft => copy_entry(&project, &right, &left, path, op.overwrite),
+                    CopyToRight => copy_entry(&project, &left, &right, path, op.overwrite),
+                    DeleteLeft => delete_recorded(Some(&project), &left.join(path), false).map(|_| ()),
+                    DeleteRight => delete_recorded(Some(&project), &right.join(path), false).map(|_| ()),
+                };
+                if let Err(e) = result {
+                    failures.push(ide_vfs::DirectorySyncFailure {
+                        path: op.path,
+                        action: op.action,
+                        message: e.message,
+                    });
+                }
+            }
+            let _ = on_progress.send(ide_vfs::DirectorySyncProgress { done: total, total, path: String::new() });
+            Ok(failures)
         })
-    })
-    .await
+        .await;
+    host.end_request(request);
+    result
 }
 
 /// Files of a deleted folder snapshotted in Local History.
@@ -82,24 +204,42 @@ pub async fn fs_read_dir(host: &Host, window: &str, path: PathBuf) -> IdeResult<
     // Runs on the blocking pool: on a network share (`\\wsl.localhost`) every stat is slow.
     let project = host.project(window);
     host.blocking(move || {
-        let excludes = project
-            .map(|p| {
-                let globs = p.exclude_globs();
-                // `read_dir` matches relative to the enclosing repository: re-anchor
-                // project-root patterns (`/build`) when the project is a repo subfolder.
-                let repo = p.root.ancestors().find(|d| d.join(".git").exists());
-                match repo.and_then(|r| p.root.strip_prefix(r).ok()).filter(|rel| !rel.as_os_str().is_empty()) {
-                    Some(rel) => {
-                        let rel = rel.to_string_lossy().replace('\\', "/");
-                        globs.into_iter().map(|g| if g.starts_with('/') { format!("/{rel}{g}") } else { g }).collect()
-                    }
-                    None => globs,
+        let Ok(p) = project else { return ide_vfs::read_dir(&path, &[]) };
+        // An attached project's folders follow its own exclusions.
+        let root = p.root_of(&path);
+        let globs = p.exclude_globs_in(&root);
+        // `read_dir` matches relative to the enclosing repository: re-anchor
+        // root patterns (`/build`) when the project is a repo subfolder. The
+        // watcher already found the project folder's repository; on a network
+        // share each `.git` probe up the tree is a round trip.
+        let repo = if root == p.root && p.watcher.root() == p.root {
+            p.watcher.repo_root().map(Path::to_path_buf)
+        } else {
+            root.ancestors().find(|d| d.join(".git").exists()).map(Path::to_path_buf)
+        };
+        let excludes =
+            match repo.as_deref().and_then(|r| root.strip_prefix(r).ok()).filter(|rel| !rel.as_os_str().is_empty()) {
+                Some(rel) => {
+                    let rel = rel.to_string_lossy().replace('\\', "/");
+                    globs.into_iter().map(|g| if g.starts_with('/') { format!("/{rel}{g}") } else { g }).collect()
                 }
-            })
-            .unwrap_or_default();
-        ide_vfs::read_dir(&path, &excludes)
+                None => globs,
+            };
+        p.watcher.read_dir(&path, &excludes)
     })
     .await
+}
+
+fn notify_vcs_of_created_file(project: &Project, path: &Path) {
+    let paths = &[path.to_path_buf()];
+    let result = project.with_backend_of(path, |backend| match super::svn::as_svn(backend) {
+        // New SVN paths go through the same frontend confirmation as Git's.
+        Some(wc) => wc.restore_recreated_files(paths),
+        None => backend.files_added(paths),
+    });
+    if let Err(e) = result {
+        tracing::debug!("vcs files_added for {}: {e}", path.display());
+    }
 }
 
 /// Creates an empty file; inside a project, honours the EditorConfig
@@ -120,10 +260,7 @@ pub fn fs_create_file(host: &Host, window: &str, path: PathBuf) -> IdeResult<()>
             if empty && !bom.is_empty() {
                 std::fs::write(&path, bom)?;
             }
-            // A checkout backend opens the file for add; Git's hook is a no-op.
-            if let Err(e) = p.with_backend_of(&path, |r| r.files_added(std::slice::from_ref(&path))) {
-                tracing::debug!("vcs files_added for {}: {e}", path.display());
-            }
+            notify_vcs_of_created_file(&p, &path);
             Ok(())
         }
         Err(_) => ide_vfs::create_file(&path),
@@ -131,14 +268,12 @@ pub fn fs_create_file(host: &Host, window: &str, path: PathBuf) -> IdeResult<()>
 }
 
 #[command(trust = always)]
-pub async fn fs_create_file_bytes(host: &Host, window: &str, path: PathBuf, data: Vec<u8>) -> IdeResult<()> {
+pub async fn fs_create_file_bytes(host: &Host, window: &str, path: PathBuf, data: IpcBytes) -> IdeResult<()> {
     let project = host.project(window).ok();
     host.blocking(move || {
         ide_vfs::create_file_bytes(&path, &data)?;
-        if let Some(p) = project
-            && let Err(e) = p.with_backend_of(&path, |r| r.files_added(std::slice::from_ref(&path)))
-        {
-            tracing::debug!("vcs files_added for {}: {e}", path.display());
+        if let Some(p) = project {
+            notify_vcs_of_created_file(&p, &path);
         }
         Ok(())
     })
@@ -150,35 +285,118 @@ pub fn fs_create_dir(path: PathBuf) -> IdeResult<()> {
     ide_vfs::create_dir(&path)
 }
 
+/// The scratch files' folder of this host (`<data dir>/scratches`), created. A remote window
+/// keeps its scratches on the server, where its file commands run.
+#[command(trust = always)]
+pub fn fs_scratches_dir(host: &Host) -> IdeResult<ide_core::IpcPath> {
+    let dir = host.data_dir.join("scratches");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir.into())
+}
+
 /// Toggle Read-only Attribute: sets the writable bit (and the open document's
 /// state). Returns whether the file is read-only now.
+/// Off the main thread: opening a file for edit can ask a server (`svn lock`, `p4 edit`) and
+/// wait for a login.
 #[command(trust = always)]
-pub fn fs_set_writable(host: &Host, window: &str, path: PathBuf, writable: bool) -> IdeResult<bool> {
-    match host.project(window) {
-        Ok(p) => p.documents.set_writable(&path, writable),
-        Err(_) => ide_vfs::set_writable(&path, writable).map(|()| !writable),
-    }
+pub async fn fs_set_writable(host: &Host, window: &str, path: PathBuf, writable: bool) -> IdeResult<bool> {
+    let project = host.project(window).ok();
+    host.blocking(move || match project {
+        Some(p) => {
+            // A checkout backend keeps files read-only until opened for edit (`p4 edit`), so
+            // its server learns about the change to come. `backend_of` is empty unless trusted.
+            if writable
+                && let Some(backend) = p.backend_of(&path)
+                && backend.open_for_edit(std::slice::from_ref(&path))?
+            {
+                p.vcs_changed();
+            }
+            p.documents.set_writable(&path, writable)
+        }
+        None => ide_vfs::set_writable(&path, writable).map(|()| !writable),
+    })
+    .await
 }
 
 /// Moving to the trash can take a while (large trees): kept off the main thread.
 #[command(trust = always)]
 pub async fn fs_delete(host: &Host, window: &str, path: PathBuf) -> IdeResult<()> {
-    // Local History keeps the contents so deleted files can be restored.
-    let project = host.project(window).ok();
-    let history = project.as_ref().map(|p| p.history.clone());
-    host.blocking(move || {
-        let paths = ide_workspace::file_ops::deletion_paths(&path)?;
-        if let Some(h) = history {
-            for p in &paths {
-                h.record_deletion(p, DELETE_SNAPSHOT_LIMIT);
+    delete_with_history(host, window, path, false).await.map(|_| ())
+}
+
+/// Moves an item to the Trash and returns the snapshot for Project View Undo.
+#[command(trust = always)]
+pub async fn fs_delete_with_undo(host: &Host, window: &str, path: PathBuf) -> IdeResult<DeletionUndo> {
+    delete_with_history(host, window, path, true).await
+}
+
+async fn delete_with_history(host: &Host, window: &str, path: PathBuf, undoable: bool) -> IdeResult<DeletionUndo> {
+    let project = if undoable { Some(host.project(window)?) } else { host.project(window).ok() };
+    host.blocking(move || delete_recorded(project.as_deref(), &path, undoable)).await
+}
+
+fn delete_recorded(project: Option<&Project>, path: &Path, undoable: bool) -> IdeResult<DeletionUndo> {
+    let paths = ide_workspace::file_ops::deletion_paths(path)?;
+    let mut undo = DeletionUndo::default();
+    if let Some(p) = project {
+        if undoable {
+            undo = p.history.capture_deletion_undo(&paths, DELETE_SNAPSHOT_LIMIT);
+        } else {
+            for pth in &paths {
+                p.history.record_deletion(pth, DELETE_SNAPSHOT_LIMIT);
             }
         }
-        ide_workspace::file_ops::delete(&path)?;
-        // A checkout backend opens the paths for delete; Git's hook is a no-op.
-        if let Some(p) = project {
-            let _ = p.with_backend_of(&path, |r| r.files_deleted(&paths));
+    }
+    ide_workspace::file_ops::delete(path)?;
+    // A checkout backend opens the paths for delete; Git's hook is a no-op.
+    if let Some(p) = project {
+        let _ = p.with_backend_of(path, |r| r.files_deleted(&paths));
+    }
+    Ok(undo)
+}
+
+#[command(trust = always)]
+pub async fn fs_undo_delete(host: &Host, window: &str, undo: DeletionUndo) -> IdeResult<Vec<ide_core::IpcPath>> {
+    let project = host.project(window)?;
+    host.blocking(move || {
+        let wanted = undo.paths();
+        let skipped = project.history.restore_deletion_undo(undo);
+        // The Delete scheduled the files for deletion in a working copy (`files_deleted`): Undo
+        // takes that back, keeping the restored content. Git records deletions at commit time
+        // (a file it dropped from the index because it was only added comes back unversioned).
+        // One call per working copy: its first folder takes the tree below with it anyway.
+        let mut by_backend: Vec<(std::sync::Arc<dyn ide_vcs::Backend>, Vec<PathBuf>)> = Vec::new();
+        for path in wanted.iter().filter(|p| !skipped.iter().any(|s| s.0 == **p)) {
+            let Some(backend) = project.backend_of(path).filter(|b| b.kind() != ide_vcs::VcsKind::Git) else {
+                continue;
+            };
+            match by_backend.iter_mut().find(|(b, _)| b.root() == backend.root()) {
+                Some((_, paths)) => paths.push(path.clone()),
+                None => by_backend.push((backend, vec![path.clone()])),
+            }
         }
-        Ok(())
+        for (backend, paths) in by_backend {
+            // The files are back either way; still scheduled for deletion, they would go at commit.
+            // Only the rows the Delete made deleted: an added or moved file it left as it was
+            // keeps its schedule (unstaging it would make it unversioned).
+            let deleted = backend.status_paths(&paths).map(|rows| {
+                rows.into_iter()
+                    .filter(|f| f.unstaged == Some(ide_vcs::ChangeKind::Deleted) && f.path.0.exists())
+                    .map(|f| f.path.0)
+                    .collect::<Vec<_>>()
+            });
+            if let Err(e) =
+                deleted.and_then(|deleted| if deleted.is_empty() { Ok(()) } else { backend.unstage(&deleted) })
+            {
+                tracing::warn!("undo of delete in {}: {e}", backend.root().display());
+                project.sink.emit(ide_core::IdeEvent::Notify {
+                    level: ide_core::event::NotifyLevel::Warning,
+                    title: "The restored files are still scheduled for deletion".into(),
+                    body: Some(e.message),
+                });
+            }
+        }
+        Ok(skipped)
     })
     .await
 }
@@ -188,15 +406,18 @@ pub async fn fs_copy(host: &Host, window: &str, from: PathBuf, to: PathBuf) -> I
     let project = host.project(window).ok();
     host.blocking(move || {
         ide_workspace::file_ops::copy(&from, &to)?;
-        // A copy is an add at the destination; Git's hook is a no-op.
-        if let Some(p) = project
-            && let Err(e) = p.with_backend_of(&to, |r| r.files_added(std::slice::from_ref(&to)))
-        {
-            tracing::debug!("vcs files_added for {}: {e}", to.display());
+        if let Some(p) = project {
+            notify_vcs_of_created_file(&p, &to);
         }
         Ok(())
     })
     .await
+}
+
+/// Whether both paths reach the same file, however they are spelled; fails when either is missing.
+#[command(trust = always)]
+pub async fn fs_same_file(host: &Host, a: PathBuf, b: PathBuf) -> IdeResult<bool> {
+    host.blocking(move || ide_vfs::same_file(&a, &b)).await
 }
 
 #[command(trust = always)]
@@ -224,6 +445,29 @@ pub async fn fs_read_text(host: &Host, window: &str, path: PathBuf) -> IdeResult
     host.blocking(move || match project {
         Some(p) => p.text_of(&path),
         None => Ok(ide_vfs::load_text(&path)?.text),
+    })
+    .await
+}
+
+/// Reads many text files in one call, as `fs_read_text` does each (usage lists show a line from
+/// each of hundreds of files): `None` for one that can't be read.
+#[command(trust = always)]
+pub async fn fs_read_texts(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<Vec<Option<String>>> {
+    let project = host.project(window).ok();
+    host.blocking(move || {
+        let read = |path: &PathBuf| match &project {
+            Some(p) => p.text_of(path).ok(),
+            None => ide_vfs::load_text(path).ok().map(|t| t.text),
+        };
+        let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+        let chunk = paths.len().div_ceil(workers).max(1);
+        Ok(std::thread::scope(|scope| {
+            let parts: Vec<_> = paths
+                .chunks(chunk)
+                .map(|part| (part.len(), scope.spawn(move || part.iter().map(read).collect::<Vec<_>>())))
+                .collect();
+            parts.into_iter().flat_map(|(len, h)| h.join().unwrap_or_else(|_| vec![None; len])).collect()
+        }))
     })
     .await
 }
@@ -256,7 +500,9 @@ pub(crate) fn inside_any_root(path: &Path, roots: &[PathBuf]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::inside_any_root;
+    use super::{fs_canonicalize, inside_any_root};
+    use crate::{Host, HostConfig};
+    use ide_core::error::ErrorKind;
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -269,10 +515,63 @@ mod tests {
         assert!(!inside_any_root(Path::new("/home/me/.ssh/id_rsa"), &roots));
         assert!(!inside_any_root(Path::new("/work/spec.pdf"), &[]));
     }
+
+    #[tokio::test]
+    async fn fs_canonicalize_enforces_window_project_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let root = base.join("project");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let inside = root.join("guide.mdx");
+        std::fs::write(&inside, "# Guide").unwrap();
+        let secret = outside.join("secret.ts");
+        std::fs::write(&secret, "export const secret = 1;").unwrap();
+
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.open_project("main", &root).unwrap();
+
+        // Valid path inside the window's project root succeeds with its canonical path.
+        let resolved = fs_canonicalize(&host, "main", inside.clone()).await.unwrap();
+        assert_eq!(resolved.0, dunce::canonicalize(&inside).unwrap());
+
+        // Path outside the project (existing or nonexistent) is rejected with InvalidInput before touching disk.
+        let outside_existing = fs_canonicalize(&host, "main", secret.clone()).await.unwrap_err();
+        assert_eq!(outside_existing.kind, ErrorKind::InvalidInput);
+        let outside_missing = fs_canonicalize(&host, "main", outside.join("does-not-exist.ts")).await.unwrap_err();
+        assert_eq!(outside_missing.kind, ErrorKind::InvalidInput);
+
+        // Parent traversal (`..`) is rejected even when lexically inside the project root.
+        let traversal = fs_canonicalize(&host, "main", root.join("../outside/secret.ts")).await.unwrap_err();
+        assert_eq!(traversal.kind, ErrorKind::InvalidInput);
+        let in_root_parent = fs_canonicalize(&host, "main", root.join("sub/../guide.mdx")).await.unwrap_err();
+        assert_eq!(in_root_parent.kind, ErrorKind::InvalidInput);
+
+        // Symlink inside the project pointing outside (directly or via `..`) is rejected.
+        #[cfg(unix)]
+        {
+            let link = root.join("link.ts");
+            std::os::unix::fs::symlink(&secret, &link).unwrap();
+            let escaped = fs_canonicalize(&host, "main", link).await.unwrap_err();
+            assert_eq!(escaped.kind, ErrorKind::InvalidInput);
+
+            let dir_link = root.join("dir-link");
+            std::os::unix::fs::symlink(&outside, &dir_link).unwrap();
+            let symlink_parent =
+                fs_canonicalize(&host, "main", dir_link.join("../outside/secret.ts")).await.unwrap_err();
+            assert_eq!(symlink_parent.kind, ErrorKind::InvalidInput);
+        }
+
+        // Unknown window with no open project is rejected.
+        assert!(fs_canonicalize(&host, "other", inside).await.is_err());
+    }
 }
 
 ide_command::domain!(
     fs:
+    fs_canonicalize,
     fs_compare_directories,
     fs_copy,
     fs_copy_merge,
@@ -280,9 +579,15 @@ ide_command::domain!(
     fs_create_file,
     fs_create_file_bytes,
     fs_delete,
+    fs_delete_with_undo,
     fs_entry_kind,
     fs_read_dir,
     fs_read_text,
+    fs_read_texts,
     fs_rename,
+    fs_same_file,
+    fs_scratches_dir,
     fs_set_writable,
+    fs_synchronize_directories,
+    fs_undo_delete,
 );

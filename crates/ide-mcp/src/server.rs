@@ -76,17 +76,9 @@ pub struct ServerOptions {
 }
 
 impl McpServer {
-    /// Starts listening on `127.0.0.1:<random port>` with a new token, on
-    /// `runtime`, and writes the discovery file at `discovery` if given.
-    pub fn start(
-        registry: Arc<dyn ToolRegistry>,
-        discovery: Option<PathBuf>,
-        runtime: &tokio::runtime::Handle,
-    ) -> std::io::Result<Self> {
-        Self::start_with(registry, discovery, runtime, ServerOptions::default())
-    }
-
-    /// [`Self::start`] on the port and with the token of `options`.
+    /// Starts listening on `runtime`, and writes the discovery file at `discovery` if
+    /// given. `options` choose the address, the port and the token; by default
+    /// `127.0.0.1:<random port>` with a new token.
     pub fn start_with(
         registry: Arc<dyn ToolRegistry>,
         discovery: Option<PathBuf>,
@@ -185,7 +177,7 @@ impl Drop for McpServer {
         self.cancel.cancel();
         let _ = self.shutdown.send(true);
         if let Some(path) = &self.discovery {
-            Discovery::remove_if_ours(path);
+            Discovery::remove_server(path, self.port);
         }
     }
 }
@@ -261,6 +253,13 @@ async fn respond(req: Request<Incoming>, shared: &Arc<Shared>, scope: String) ->
         return plain(StatusCode::BAD_REQUEST, "unsupported MCP-Protocol-Version");
     }
     let scope = req.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()).unwrap_or(&scope).to_owned();
+    let session_nonce = req
+        .headers()
+        .get(crate::SESSION_NONCE_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let project = project_of(&req);
     let streams =
         req.headers().get_all(header::ACCEPT).iter().any(|v| v.to_str().is_ok_and(|v| v.contains("text/event-stream")));
@@ -279,7 +278,15 @@ async fn respond(req: Request<Incoming>, shared: &Arc<Shared>, scope: String) ->
     // Cancels the call when the client goes away (the response is dropped).
     let guard = cancel.clone().drop_guard();
     let mut handled = tokio::task::spawn_blocking(move || {
-        protocol::handle_body(registry.as_ref(), project.as_deref(), &body, &shared.requests, &scope, cancel)
+        protocol::handle_body(
+            registry.as_ref(),
+            project.as_deref(),
+            session_nonce.as_deref(),
+            &body,
+            &shared.requests,
+            &scope,
+            cancel,
+        )
     });
     if streams && !initializing {
         match tokio::time::timeout(STREAM_AFTER, &mut handled).await {
@@ -474,7 +481,11 @@ mod tests {
     fn start() -> (McpServer, Arc<AtomicBool>) {
         let cancelled = Arc::new(AtomicBool::new(false));
         let registry = Arc::new(Slow(cancelled.clone()));
-        (McpServer::start(registry, None, &tokio::runtime::Handle::current()).unwrap(), cancelled)
+        (
+            McpServer::start_with(registry, None, &tokio::runtime::Handle::current(), ServerOptions::default())
+                .unwrap(),
+            cancelled,
+        )
     }
 
     fn call(name: &str, ms: u64, token: Option<&str>) -> Value {

@@ -20,6 +20,8 @@ export function dotnetCommand(p: Readonly<Record<string, string>>, test = false)
   return {
     command: p.executable || "dotnet",
     args: [
+      // Without `--non-interactive`, an edit hot reload can't apply stops to ask before restarting.
+      ...(!test && p.watch ? ["watch", "--non-interactive"] : []),
       ...(test ? ["test", p.project || ""] : ["run", "--project", p.project || ""]),
       ...(p.framework ? ["--framework", p.framework] : []),
       ...(p.configuration ? ["--configuration", p.configuration] : []),
@@ -36,9 +38,11 @@ export function dotnetCommand(p: Readonly<Record<string, string>>, test = false)
  */
 function dotnetRunParams(c: RunConfig): Record<string, string> | null {
   if (!/^dotnet(\.exe)?$/i.test(commandName(c.command))) return null;
-  const [verb, ...rest] = c.args;
+  const watch = c.args[0] === "watch";
+  const [verb, ...rest] = watch ? c.args.slice(c.args[1] === "--non-interactive" ? 2 : 1) : c.args;
   if (verb !== "run") return null;
   const p: Record<string, string> = c.command === "dotnet" ? {} : { executable: c.command };
+  if (watch) p.watch = "true";
   const flags: Record<string, string> = {
     "--project": "project",
     "--framework": "framework",
@@ -68,6 +72,31 @@ export function dotnetProjectFile(config: RunConfig): string | null {
   if (/^(?:[A-Za-z]:[\\/]|\/)/.test(project)) return project;
   const root = useProject.getState().project?.root;
   return root ? `${root}/${project}` : null;
+}
+
+/** An MSBuild project file of C#, F# or Visual Basic (not its `.csproj.user`). */
+export const isDotnetProjectFile = (path: string) => /\.(?:cs|fs|vb)proj$/i.test(path);
+
+/**
+ * "Run '<name>'" on a project file in the project view (Rider's project node): `dotnet run
+ * --project` without launch profiles — those are the launchSettings.json gutter's entries.
+ * Debugged by netcoredbg like the saved configurations of the type.
+ */
+export function dotnetProjectProduction(project: string): RunConfig {
+  return {
+    id: `context:dotnet:${project}`,
+    name: project.replace(/^.*\//, "").replace(/\.(?:cs|fs|vb)proj$/i, ""),
+    kind: "dotnet",
+    command: "dotnet",
+    args: dotnetCommand({ project }).args,
+    cwd: null,
+    env: {},
+    detected: true,
+    isTest: false,
+    debugAdapter: "netcoredbg",
+    beforeLaunch: [{ kind: "dotnetBuild", target: "" }],
+    params: { project },
+  };
 }
 
 export const dotnetProjectType: RunConfigTypeContribution = {
@@ -107,7 +136,19 @@ export const dotnetProjectType: RunConfigTypeContribution = {
         }
       },
     },
-    { key: "programArgs", label: "Program arguments", mono: true, hint: "Empty uses the launch profile's arguments" },
+    {
+      key: "programArgs",
+      label: "Program arguments",
+      control: "arguments",
+      mono: true,
+      hint: "Empty uses the launch profile's arguments",
+    },
+    {
+      key: "watch",
+      label: "Run with dotnet watch",
+      control: "checkbox",
+      hint: "Applies saved changes with hot reload or restarts the app. Debug runs without it",
+    },
     {
       key: "applicationUrl",
       label: "Application URL",
@@ -134,6 +175,9 @@ export const dotnetProjectType: RunConfigTypeContribution = {
     const args = parseArgs(p.programArgs?.trim() ? p.programArgs : p.profileArgs || "");
     return {
       ...resolved,
+      // With a piped stdin, dotnet watch outlives Stop's interrupt once an ASP.NET Core app has
+      // shut down; on a terminal it ends with the app.
+      ...(p.watch && !resolved.stdinFile ? { emulateTerminal: true } : {}),
       args: [
         ...dotnetCommand({ ...p, launchProfile: "", programArgs: "" }).args,
         ...(args.length ? ["--", ...args] : []),
@@ -147,6 +191,7 @@ export const dotnetTestType: RunConfigTypeContribution = {
   label: "dotnet test",
   icon: "file-csharp",
   description: "Run .NET tests",
+  debugAdapter: "netcoredbg",
   fields: [...dotnetProjectType.fields.slice(0, 2), { key: "programArgs", label: "Test arguments", mono: true }],
   commandLine(p) {
     const line = dotnetCommand({ ...p, programArgs: "" }, true);
@@ -186,6 +231,11 @@ export const dotnetTestType: RunConfigTypeContribution = {
             ];
       const boundary = extra.indexOf("--");
       extra.splice(boundary < 0 ? extra.length : boundary, 0, ...selection);
+    }
+    // Run with Coverage: VSTest options go before `--` (RunSettings), testing-platform ones at the end.
+    if (p.coverageArgs) {
+      const boundary = !p.runner || p.runner === "vstest" ? extra.indexOf("--") : -1;
+      extra.splice(boundary < 0 ? extra.length : boundary, 0, ...(JSON.parse(p.coverageArgs) as string[]));
     }
     return {
       ...line,

@@ -3,7 +3,8 @@
 //! (the document layer in the app, so open editors update and each file is one
 //! undoable step).
 
-use crate::{SearchQuery, iter, query};
+use crate::template::Template;
+use crate::{LiteralRange, Literals, SearchContext, SearchQuery, iter, query};
 use grep_matcher::{Captures, Matcher};
 use ide_core::{CancellationToken, IdeError, IdeResult, Pos, Range, TextEdit};
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,11 @@ pub struct ReplaceTarget {
     /// Positions where no match starts any more are skipped.
     #[specta(optional)]
     pub only: Option<Vec<Pos>>,
+    /// Start positions of matches to leave as they are (excluded or already
+    /// replaced usages) when every other match in the file is replaced.
+    #[serde(default)]
+    #[specta(optional)]
+    pub skip: Option<Vec<Pos>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -52,6 +58,9 @@ pub struct ReplaceSummary {
     pub files: u32,
     pub replacements: u32,
     pub failed: u32,
+    /// Files changed in the editor but not saved because the file changed on disk first;
+    /// counted in `files` too.
+    pub unsaved: u32,
     pub cancelled: bool,
     pub elapsed_ms: u32,
 }
@@ -67,9 +76,14 @@ pub struct ReplacePreview {
 
 /// Where replacements are applied. `compute` receives the file's current text
 /// (unsaved editor buffer included) and returns the edits for it; the host
-/// applies them atomically and returns how many it applied.
+/// applies them atomically and returns how many it applied, and whether they were left
+/// unsaved because the file changed on disk.
 pub trait ReplaceHost: Sync {
-    fn edit_file(&self, path: &Path, compute: &mut dyn FnMut(&str) -> IdeResult<Vec<TextEdit>>) -> IdeResult<u32>;
+    fn edit_file(
+        &self,
+        path: &Path,
+        compute: &mut dyn FnMut(&str) -> IdeResult<Vec<TextEdit>>,
+    ) -> IdeResult<(u32, bool)>;
 }
 
 /// IDEA's "Preserve case": `FOO` → upper-cases the replacement, `Foo` →
@@ -114,8 +128,8 @@ impl<'a> Lines<'a> {
 }
 
 /// The edits Replace makes in `text`, in document order. With `only`, just the
-/// matches starting at those positions. Regex replacements support `$1`,
-/// `${name}`, `$$` and IDEA's `\n` / `\t` escapes (see [`crate::replace_in_text`]).
+/// matches starting at those positions. Regex replacements are templates
+/// (see [`crate::replace_in_text`]).
 pub fn replacement_edits(
     text: &str,
     query: &SearchQuery,
@@ -123,31 +137,45 @@ pub fn replacement_edits(
     preserve: bool,
     only: Option<&[Pos]>,
 ) -> IdeResult<Vec<TextEdit>> {
+    edits_except(text, query, replacement, preserve, only, None, None)
+}
+
+/// [`replacement_edits`] leaving out the matches that start at `skip` and, given the text's
+/// comments and string literals, those outside the query's [`crate::SearchContext`].
+fn edits_except(
+    text: &str,
+    query: &SearchQuery,
+    replacement: &str,
+    preserve: bool,
+    only: Option<&[Pos]>,
+    skip: Option<&[Pos]>,
+    literals: Option<&[LiteralRange]>,
+) -> IdeResult<Vec<TextEdit>> {
     if query.pattern.is_empty() {
         return Ok(Vec::new());
     }
     let compiled = query::compile(query)?;
     let matcher = &compiled.matcher;
     let haystack = text.as_bytes();
-    let template = if query.is_regex { crate::unescape_replacement(replacement) } else { replacement.to_owned() };
+    let template = Template::new(replacement, query.is_regex, &compiled)?;
     let only: Option<HashSet<Pos>> = only.map(|o| o.iter().copied().collect());
+    let skip: HashSet<Pos> = skip.unwrap_or_default().iter().copied().collect();
     let lines = Lines::new(text);
     let mut caps = matcher.new_captures().map_err(|e| IdeError::internal(e.to_string()))?;
     let mut edits = Vec::new();
     let mut buf = Vec::new();
-    iter::for_each_captures(matcher, haystack, &mut caps, |caps| {
+    iter::for_each_captures(matcher, compiled.whole_word, haystack, &mut caps, |caps| {
         let Some(m) = caps.get(0) else { return };
         let start = lines.pos(m.start());
-        if only.as_ref().is_some_and(|o| !o.contains(&start)) {
+        if only.as_ref().is_some_and(|o| !o.contains(&start))
+            || skip.contains(&start)
+            || literals.is_some_and(|l| !query.context.keeps(l, m.start()))
+        {
             return;
         }
-        let mut new_text = if query.is_regex {
-            buf.clear();
-            caps.interpolate(|name| matcher.capture_index(name), haystack, template.as_bytes(), &mut buf);
-            String::from_utf8_lossy(&buf).into_owned()
-        } else {
-            template.clone()
-        };
+        buf.clear();
+        template.expand(caps, haystack, &mut buf);
+        let mut new_text = String::from_utf8_lossy(&buf).into_owned();
         if preserve {
             new_text = preserve_case(&text[m.start()..m.end()], &new_text);
         }
@@ -209,10 +237,25 @@ pub fn replace_files(
     cancel: &CancellationToken,
     on_event: &dyn Fn(ReplaceEvent),
 ) -> IdeResult<ReplaceSummary> {
-    // Fail fast on an invalid pattern instead of once per file.
-    if !query.pattern.is_empty() {
-        query::compile(query)?;
-    }
+    replace_files_in_context(host, query, replacement, preserve, targets, None, cancel, on_event)
+}
+
+/// [`replace_files`] honouring [`SearchQuery::context`] with the comments and string literals
+/// `literals` finds, as [`crate::search_in_context`] does; without it every match is plain code.
+#[allow(clippy::too_many_arguments)]
+pub fn replace_files_in_context(
+    host: &dyn ReplaceHost,
+    query: &SearchQuery,
+    replacement: &str,
+    preserve: bool,
+    targets: &[ReplaceTarget],
+    literals: Option<Literals<'_>>,
+    cancel: &CancellationToken,
+    on_event: &dyn Fn(ReplaceEvent),
+) -> IdeResult<ReplaceSummary> {
+    let literals = literals.filter(|_| query.context != SearchContext::Any);
+    // Fail fast on an invalid pattern or replacement instead of once per file.
+    crate::validate_replacement(query, replacement)?;
     let started = Instant::now();
     let total = targets.len() as u32;
     let mut summary = ReplaceSummary::default();
@@ -222,17 +265,24 @@ pub fn replace_files(
             break;
         }
         let done = i as u32 + 1;
-        let only = target.only.as_deref();
+        let (only, skip) = (target.only.as_deref(), target.skip.as_deref());
         if only.is_some_and(|o| o.is_empty()) {
             continue;
         }
-        let result =
-            host.edit_file(&target.path, &mut |text| replacement_edits(text, query, replacement, preserve, only));
+        let result = host.edit_file(&target.path, &mut |text| {
+            let found = match literals.map(|l| l(&target.path, text)) {
+                // No syntax tree: nothing is in a comment or string, as in the search.
+                Some(None) if query.context.needs_literals() => return Ok(Vec::new()),
+                found => found.map(Option::unwrap_or_default),
+            };
+            edits_except(text, query, replacement, preserve, only, skip, found.as_deref())
+        });
         match result {
-            Ok(n) => {
+            Ok((n, disk_conflict)) => {
                 if n > 0 {
                     summary.files += 1;
                     summary.replacements += n;
+                    summary.unsaved += u32::from(disk_conflict);
                 }
                 on_event(ReplaceEvent::File { path: target.path.clone(), replacements: n, done, total });
             }

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::{
     fs,
-    io::Read,
+    io::{Read, Seek, SeekFrom},
     net::TcpListener,
     path::{Path, PathBuf},
 };
@@ -38,6 +38,27 @@ pub struct TomcatHome {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub shutdown_port: Option<u16>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TomcatLogChunk {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub file: Option<String>,
+    pub text: String,
+    pub next_offset: u64,
+    pub reset: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TomcatDeploymentInfo {
+    pub index: u32,
+    pub name: String,
+    pub deployment: String,
+    pub context_path: String,
+    pub descriptor_name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -437,6 +458,74 @@ pub fn effective_base_dir(root: &Path, cache: &Path, config: &RunConfig) -> IdeR
     }
     Ok(base)
 }
+
+/// The deployment fields of a Tomcat config; the first deployment keeps them as plain params.
+const DEPLOYMENT_KEYS: [&str; 6] =
+    ["deployment", "artifact", "artifactName", "deploymentPath", "contextPath", "contextDescriptor"];
+
+/// One more deployment of a Tomcat config (IDEA's Deployment list), stored as JSON in
+/// `extraDeployments`; the first one is the config's own params.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct ExtraDeployment {
+    deployment: Option<String>,
+    artifact: Option<String>,
+    artifact_name: Option<String>,
+    deployment_path: Option<String>,
+    context_path: Option<String>,
+    context_descriptor: Option<String>,
+    /// The artifact's module, as `cwd` is for the first deployment.
+    module: Option<String>,
+}
+
+/// Every deployment of `config` as a config of its own: the first is `config`, each further one
+/// carries its fields in place of the first's and `deploymentIndex` (from 1), which gives it its
+/// own state directory (see [`state_dir`]).
+pub fn deployment_configs(config: &RunConfig) -> IdeResult<Vec<RunConfig>> {
+    let mut configs = vec![config.clone()];
+    let Some(raw) = config.extras.params.get("extraDeployments").filter(|s| !s.trim().is_empty()) else {
+        return Ok(configs);
+    };
+    let extras: Vec<ExtraDeployment> =
+        serde_json::from_str(raw).map_err(|e| invalid(format!("Invalid Tomcat deployments: {e}")))?;
+    for (i, extra) in extras.into_iter().enumerate() {
+        let mut sub = config.clone();
+        let p = &mut sub.extras.params;
+        p.remove("extraDeployments");
+        for key in DEPLOYMENT_KEYS {
+            p.remove(key);
+        }
+        let fields = [
+            ("deployment", extra.deployment),
+            ("artifact", extra.artifact),
+            ("artifactName", extra.artifact_name),
+            ("deploymentPath", extra.deployment_path),
+            ("contextPath", extra.context_path),
+            ("contextDescriptor", extra.context_descriptor),
+        ];
+        for (key, value) in fields {
+            if let Some(value) = value.filter(|v| !v.is_empty()) {
+                p.insert(key.into(), value);
+            }
+        }
+        p.insert("deploymentIndex".into(), (i + 1).to_string());
+        sub.cwd = extra.module.filter(|m| !m.is_empty()).map(|m| PathBuf::from(m).into());
+        configs.push(sub);
+    }
+    Ok(configs)
+}
+
+/// Where a deployment keeps its built-archive records and exploded copy: the runtime base for
+/// the first deployment, `deployments/<n>` below it for the others.
+pub fn state_dir(base: &Path, config: &RunConfig) -> PathBuf {
+    match config.extras.params.get("deploymentIndex").and_then(|i| i.parse::<u32>().ok()).filter(|i| *i > 0) {
+        Some(i) => base.join("deployments").join(i.to_string()),
+        None => base.to_path_buf(),
+    }
+}
+
+/// The archive records a build leaves in a deployment's state directory, kept across launches.
+const ARTIFACT_RECORDS: [&str; 3] = ["artifact-path.txt", "artifact-id.txt", "artifact-project.txt"];
 
 pub fn free_port() -> IdeResult<u16> {
     Ok(TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port())
@@ -959,13 +1048,13 @@ pub fn artifact_is_current(root: &Path, base: &Path, config: &RunConfig, modules
     let id_matches = selected.is_none_or(|id| recorded_id.as_deref().map(str::trim) == Some(id.as_str()));
     let recorded = fs::read_to_string(base.join("artifact-path.txt")).ok().map(|s| PathBuf::from(s.trim()));
     let war = match recorded.filter(|_| id_matches) {
-        Some(war) if war.is_file() && is_war(&war) => war,
+        Some(war) if (war.is_file() && is_war(&war)) || war.is_dir() => war,
         _ => match find_built_war(root, Some(&module)) {
             Some(war) => war,
             None => return false,
         },
     };
-    let Ok(war_time) = fs::metadata(&war).and_then(|m| m.modified()) else { return false };
+    let Some(war_time) = newest_mtime_under(&war) else { return false };
     let mut newest = newest_mtime_under(&module.join("src"));
     // Web content packaged from outside `src` (a custom `warSourceDirectory`, `webResources`
     // directories, a custom Gradle web app dir) also lands in the WAR — the running-session
@@ -1009,12 +1098,10 @@ pub fn deployment(root: &Path, base: &Path, config: &RunConfig, resources_only: 
             let recorded = fs::read_to_string(base.join("artifact-path.txt")).ok().map(|s| PathBuf::from(s.trim()));
             let module = artifact_module_dir(root, config);
             let war = match recorded.filter(|_| id_matches) {
-                Some(war) => {
-                    if war.is_file() && is_war(&war) {
-                        war
-                    } else {
-                        return Err(invalid(format!("The built WAR artifact does not exist: {}", war.display())));
-                    }
+                Some(path) if path.is_file() && is_war(&path) => path,
+                Some(path) if path.is_dir() => return Ok(path),
+                Some(path) => {
+                    return Err(invalid(format!("The built WAR artifact does not exist: {}", path.display())));
                 }
                 None => find_built_war(root, Some(module.as_path())).ok_or_else(|| {
                     invalid("No built WAR artifact found - build the project first, or add 'Build' to Before launch")
@@ -1138,17 +1225,23 @@ pub fn prepare(root: &Path, cache: &Path, config: &mut RunConfig) -> IdeResult<(
         TomcatPorts { http: port, https, ajp, shutdown },
         &secret,
     )?;
-    // Build runs before prepare; retain its archive identity while recreating the runtime.
-    let metadata: Vec<_> = ["artifact-path.txt", "artifact-id.txt", "artifact-project.txt"]
-        .into_iter()
-        .filter_map(|name| fs::read(base.join(name)).ok().map(|bytes| (name, bytes)))
+    // Build runs before prepare; retain each deployment's archive identity while recreating the runtime.
+    let deployments = deployment_configs(config)?;
+    let metadata: Vec<_> = deployments
+        .iter()
+        .map(|d| state_dir(&base, d))
+        .flat_map(|dir| ARTIFACT_RECORDS.map(|name| dir.join(name)))
+        .filter_map(|path| fs::read(&path).ok().map(|bytes| (path, bytes)))
         .collect();
     if base.exists() {
         fs::remove_dir_all(&base)?;
     }
     fs::create_dir_all(&base)?;
-    for (name, bytes) in metadata {
-        fs::write(base.join(name), bytes)?;
+    for (path, bytes) in metadata {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        fs::write(path, bytes)?;
     }
     copy_tree(&source.join("conf"), &base.join("conf"))?;
     let deploy_apps = config.extras.params.get("deployTomcatApps").is_some_and(|v| v == "true");
@@ -1172,15 +1265,22 @@ pub fn prepare(root: &Path, cache: &Path, config: &mut RunConfig) -> IdeResult<(
     if deploy_apps && source.join("webapps").is_dir() {
         copy_tree(&source.join("webapps"), &base.join("webapps"))?;
     }
-    let doc = deployment(root, &base, config, false)?;
-    let context = context_name(&effective_context(config, &doc))?;
     let contexts = base.join("conf/Catalina/localhost");
     fs::write(base.join("conf/server.xml"), server)?;
     let debug = config.extras.params.get("tomcatDebug").is_some_and(|v| v == "true");
-    let custom_descriptor =
-        config.extras.params.get("contextDescriptor").map(|s| s.trim()).filter(|s| !s.is_empty()).map(|s| root.join(s));
-    let context_xml_content = deployed_context_xml_with_descriptor(&doc, custom_descriptor.as_deref(), !debug)?;
-    fs::write(contexts.join(format!("{context}.xml")), context_xml_content)?;
+    let mut deployed = std::collections::HashSet::new();
+    for d in &deployments {
+        let doc = deployment(root, &state_dir(&base, d), d, false)?;
+        let path = effective_context(d, &doc);
+        let context = context_name(&path)?;
+        if !deployed.insert(context.clone()) {
+            return Err(invalid(format!("Two deployments use the application context {path}")));
+        }
+        let custom_descriptor =
+            d.extras.params.get("contextDescriptor").map(|s| s.trim()).filter(|s| !s.is_empty()).map(|s| root.join(s));
+        let context_xml_content = deployed_context_xml_with_descriptor(&doc, custom_descriptor.as_deref(), !debug)?;
+        fs::write(contexts.join(format!("{context}.xml")), context_xml_content)?;
+    }
     if let Some(jre) = config.extras.params.get("jre").filter(|s| !s.trim().is_empty()) {
         let jre = dunce::canonicalize(root.join(jre))?;
         config.env.insert("JAVA_HOME".into(), jre.to_string_lossy().into_owned());
@@ -1273,17 +1373,164 @@ pub fn update(root: &Path, cache: &Path, config: &RunConfig, mode: &str) -> IdeR
         return Err(invalid("Unknown Tomcat update operation"));
     }
     let base = effective_base_dir(root, cache, config)?;
-    let doc = deployment(root, &base, config, mode == "resources")?;
-    let context = context_name(&effective_context(config, &doc))?;
-    let file = base.join("conf/Catalina/localhost").join(format!("{context}.xml"));
-    if !file.is_file() {
-        return Err(invalid("Start this Tomcat configuration before updating it"));
-    }
-    if mode == "redeploy" {
-        let content = fs::read(&file)?;
-        fs::write(file, content)?;
+    for d in deployment_configs(config)? {
+        let doc = deployment(root, &state_dir(&base, &d), &d, mode == "resources")?;
+        let context = context_name(&effective_context(&d, &doc))?;
+        let file = base.join("conf/Catalina/localhost").join(format!("{context}.xml"));
+        if !file.is_file() {
+            return Err(invalid("Start this Tomcat configuration before updating it"));
+        }
+        if mode == "redeploy" {
+            let content = fs::read(&file)?;
+            fs::write(file, content)?;
+        }
     }
     Ok(())
+}
+
+const MAX_LOG_READ_BYTES: u64 = 256 * 1024;
+
+fn matches_log_file(log_kind: &str, file_name: &str) -> bool {
+    let lower = file_name.to_ascii_lowercase();
+    match log_kind {
+        "catalina" => {
+            lower == "catalina.log"
+                || lower == "catalina.out"
+                || (lower.starts_with("catalina.") && lower.ends_with(".log"))
+        }
+        "localhost" => lower == "localhost.log" || (lower.starts_with("localhost.") && lower.ends_with(".log")),
+        _ => false,
+    }
+}
+
+pub fn read_log(
+    root: &Path,
+    cache: &Path,
+    config: &RunConfig,
+    log_kind: &str,
+    current_file: Option<&str>,
+    offset: u64,
+) -> IdeResult<TomcatLogChunk> {
+    if !matches!(log_kind, "catalina" | "localhost") {
+        return Err(invalid("Unknown Tomcat log type"));
+    }
+    let logs_dir = effective_base_dir(root, cache, config)?.join("logs");
+    if !logs_dir.is_dir() {
+        return Ok(TomcatLogChunk { file: None, text: String::new(), next_offset: 0, reset: false });
+    }
+    let mut candidates: Vec<(std::time::SystemTime, String, PathBuf)> = Vec::new();
+    for entry in fs::read_dir(&logs_dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !matches_log_file(log_kind, name) {
+            continue;
+        }
+        let modified = entry.metadata().and_then(|m| m.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        candidates.push((modified, name.to_owned(), path));
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let Some((_, _, path)) = candidates.into_iter().next() else {
+        return Ok(TomcatLogChunk { file: None, text: String::new(), next_offset: 0, reset: false });
+    };
+    let file_str = path.to_string_lossy().into_owned();
+    let mut file = fs::File::open(&path)?;
+    let file_len = file.metadata()?.len();
+    let reset = current_file != Some(file_str.as_str()) || offset > file_len;
+    let start = if reset { file_len.saturating_sub(MAX_LOG_READ_BYTES) } else { offset };
+    file.seek(SeekFrom::Start(start))?;
+    let mut buf = Vec::new();
+    file.take(MAX_LOG_READ_BYTES).read_to_end(&mut buf)?;
+    let next_offset = start + buf.len() as u64;
+    Ok(TomcatLogChunk { file: Some(file_str), text: String::from_utf8_lossy(&buf).into_owned(), next_offset, reset })
+}
+
+fn resolve_deployment_info(root: &Path, base: &Path, d: &RunConfig, index: usize) -> IdeResult<TomcatDeploymentInfo> {
+    let p = &d.extras.params;
+    let deployment_kind = p.get("deployment").map(String::as_str).unwrap_or("artifact").to_owned();
+    let state = state_dir(base, d);
+    let doc_hint = if deployment_kind == "artifact" {
+        fs::read_to_string(state.join("artifact-path.txt"))
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| state.join("deployment"))
+    } else {
+        p.get("deploymentPath")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| root.join(s))
+            .unwrap_or_else(|| state.join("deployment"))
+    };
+    let name = p
+        .get("artifactName")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| doc_hint.file_name().and_then(|n| n.to_str()).filter(|s| !s.is_empty()).map(ToOwned::to_owned))
+        .or_else(|| p.get("artifact").map(|s| s.trim()).filter(|s| !s.is_empty()).map(ToOwned::to_owned))
+        .unwrap_or_else(|| d.name.clone());
+    let mut context_path = effective_context(d, &doc_hint);
+    if context_path.is_empty() {
+        context_path = "/".into();
+    }
+    let descriptor_name = context_name(&context_path)?;
+    Ok(TomcatDeploymentInfo {
+        index: u32::try_from(index).unwrap_or(u32::MAX),
+        name,
+        deployment: deployment_kind,
+        context_path,
+        descriptor_name,
+    })
+}
+
+/// Describes configured deployments. Runtime state comes from the server process.
+pub fn deployment_info(root: &Path, cache: &Path, config: &RunConfig) -> IdeResult<Vec<TomcatDeploymentInfo>> {
+    let base = effective_base_dir(root, cache, config)?;
+    deployment_configs(config)?.iter().enumerate().map(|(i, d)| resolve_deployment_info(root, &base, d, i)).collect()
+}
+
+pub fn deployment_action(
+    root: &Path,
+    cache: &Path,
+    config: &RunConfig,
+    deployment_index: u32,
+    action: &str,
+) -> IdeResult<TomcatDeploymentInfo> {
+    if !matches!(action, "deploy" | "redeploy" | "undeploy") {
+        return Err(invalid("Unknown Tomcat deployment operation"));
+    }
+    let base = effective_base_dir(root, cache, config)?;
+    let deployments = deployment_configs(config)?;
+    let idx = deployment_index as usize;
+    let d = deployments.get(idx).ok_or_else(|| invalid("Unknown Tomcat deployment index"))?;
+    let contexts = base.join("conf/Catalina/localhost");
+    if action == "undeploy" {
+        let info = resolve_deployment_info(root, &base, d, idx)?;
+        let file = contexts.join(format!("{}.xml", info.descriptor_name));
+        if let Err(error) = fs::remove_file(file)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error.into());
+        }
+        return Ok(info);
+    }
+    let doc = deployment(root, &state_dir(&base, d), d, false)?;
+    let context_path = effective_context(d, &doc);
+    let descriptor_name = context_name(&context_path)?;
+    let debug = config.extras.params.get("tomcatDebug").is_some_and(|v| v == "true");
+    let custom_descriptor =
+        d.extras.params.get("contextDescriptor").map(|s| s.trim()).filter(|s| !s.is_empty()).map(|s| root.join(s));
+    let xml = deployed_context_xml_with_descriptor(&doc, custom_descriptor.as_deref(), !debug)?;
+    fs::create_dir_all(&contexts)?;
+    fs::write(contexts.join(format!("{descriptor_name}.xml")), xml)?;
+    resolve_deployment_info(root, &base, d, idx)
 }
 
 #[cfg(test)]
@@ -2237,5 +2484,243 @@ mod tests {
         assert_eq!(info.https_port, Some(8443));
         assert_eq!(info.ajp_port, Some(8009));
         assert_eq!(info.shutdown_port, Some(8005));
+    }
+
+    #[test]
+    fn splits_extra_deployments_into_configs_with_their_own_state() {
+        let mut c = config();
+        c.cwd = Some(PathBuf::from("web").into());
+        for (k, v) in [
+            ("deployment", "artifact"),
+            ("artifact", "maven:web/pom.xml"),
+            ("contextPath", "/web"),
+            ("contextDescriptor", "web/context.xml"),
+            (
+                "extraDeployments",
+                r#"[{"deployment":"artifact","artifact":"maven:service/pom.xml","artifactName":"service","contextPath":"/service","module":"service"},{"deployment":"directory","deploymentPath":"static"}]"#,
+            ),
+        ] {
+            c.extras.params.insert(k.into(), v.into());
+        }
+        let configs = deployment_configs(&c).unwrap();
+        assert_eq!(configs.len(), 3);
+        assert_eq!(configs[0], c);
+        let base = Path::new("/base");
+        assert_eq!(state_dir(base, &configs[0]), base);
+        let service = &configs[1].extras.params;
+        assert_eq!(service["artifact"], "maven:service/pom.xml");
+        assert_eq!(service["contextPath"], "/service");
+        // The first deployment's own fields don't leak into the others.
+        assert!(!service.contains_key("contextDescriptor") && !service.contains_key("extraDeployments"));
+        assert_eq!(configs[1].cwd.as_ref().map(|c| c.0.clone()), Some(PathBuf::from("service")));
+        assert_eq!(state_dir(base, &configs[1]), base.join("deployments/1"));
+        let static_dir = &configs[2].extras.params;
+        assert_eq!((static_dir["deployment"].as_str(), static_dir["deploymentPath"].as_str()), ("directory", "static"));
+        assert!(!static_dir.contains_key("artifact") && configs[2].cwd.is_none());
+        assert_eq!(state_dir(base, &configs[2]), base.join("deployments/2"));
+
+        c.extras.params.insert("extraDeployments".into(), "not json".into());
+        assert!(deployment_configs(&c).is_err());
+    }
+
+    #[test]
+    fn deploys_every_deployment_with_its_own_context() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let home = root.join("Tomcat Home");
+        fs::create_dir_all(home.join("bin")).unwrap();
+        fs::create_dir_all(home.join("conf")).unwrap();
+        fs::write(home.join("bin/catalina.sh"), "").unwrap();
+        fs::write(home.join("bin/catalina.bat"), "").unwrap();
+        archive(
+            &home.join("lib/catalina.jar"),
+            &[("org/apache/catalina/util/ServerInfo.properties", "server.info=Apache Tomcat/10.1")],
+        );
+        let server = "<Server port='8005'><Service><Connector port='8080'/><Engine name='Catalina'><Host name='localhost'/></Engine></Service></Server>";
+        fs::write(home.join("conf/server.xml"), server).unwrap();
+        fs::create_dir_all(root.join("WebRoot")).unwrap();
+        fs::create_dir_all(root.join("Admin")).unwrap();
+        archive(&root.join("service/target/service.war"), &[("WEB-INF/web.xml", "<web-app/>")]);
+        let mut c = config();
+        for (k, v) in [
+            ("tomcatHome", "Tomcat Home"),
+            ("deployment", "directory"),
+            ("deploymentPath", "WebRoot"),
+            ("contextPath", "/"),
+            (
+                "extraDeployments",
+                r#"[{"deployment":"artifact","artifact":"maven:service/pom.xml","artifactName":"service","module":"service"},{"deployment":"directory","deploymentPath":"Admin","contextPath":"/admin"}]"#,
+            ),
+        ] {
+            c.extras.params.insert(k.into(), v.into());
+        }
+        let cache = root.join("cache");
+        let base = base_dir(&cache, &c.id);
+        // A build recorded for the second deployment survives the runtime's recreation.
+        let war = root.join("service/target/service.war");
+        fs::create_dir_all(base.join("deployments/1")).unwrap();
+        fs::write(base.join("deployments/1/artifact-id.txt"), "maven:service/pom.xml").unwrap();
+        fs::write(base.join("deployments/1/artifact-path.txt"), war.to_string_lossy().as_bytes()).unwrap();
+        prepare(root, &cache, &mut c).unwrap();
+        let base = PathBuf::from(&c.env["CATALINA_BASE"]);
+        let contexts = base.join("conf/Catalina/localhost");
+        let doc_base = |name: &str| fs::read_to_string(contexts.join(name)).unwrap();
+        assert!(doc_base("ROOT.xml").contains("WebRoot"));
+        let service = base.join("deployments").join("1").join("deployment");
+        assert!(doc_base("service.xml").contains(&format!("docBase=\"{}\"", escape(&service.to_string_lossy()))));
+        assert!(service.join("WEB-INF/web.xml").is_file());
+        assert!(base.join("deployments/1/artifact-path.txt").is_file());
+        assert!(doc_base("admin.xml").contains("Admin"));
+
+        // Redeploy touches each context; a context path used twice is refused.
+        update(root, &cache, &c, "redeploy").unwrap();
+        c.extras.params.insert(
+            "extraDeployments".into(),
+            r#"[{"deployment":"directory","deploymentPath":"Admin","contextPath":"/"}]"#.into(),
+        );
+        let error = prepare(root, &cache, &mut c).unwrap_err().to_string();
+        assert!(error.contains("Two deployments use the application context /"), "{error}");
+    }
+
+    #[test]
+    fn deploys_recorded_exploded_artifact_directory_directly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let home = root.join("Tomcat Home");
+        fs::create_dir_all(home.join("bin")).unwrap();
+        fs::create_dir_all(home.join("conf")).unwrap();
+        fs::write(home.join("bin/catalina.sh"), "").unwrap();
+        fs::write(home.join("bin/catalina.bat"), "").unwrap();
+        archive(
+            &home.join("lib/catalina.jar"),
+            &[("org/apache/catalina/util/ServerInfo.properties", "server.info=Apache Tomcat/10.1")],
+        );
+        let server = "<Server port='8005'><Service><Connector port='8080'/><Engine name='Catalina'><Host name='localhost'/></Engine></Service></Server>";
+        fs::write(home.join("conf/server.xml"), server).unwrap();
+        let exploded = root.join("out/artifacts/EJSH_war_exploded");
+        fs::create_dir_all(exploded.join("WEB-INF")).unwrap();
+        fs::write(exploded.join("WEB-INF/web.xml"), "<web-app/>").unwrap();
+
+        let mut c = config();
+        for (k, v) in [
+            ("tomcatHome", "Tomcat Home"),
+            ("deployment", "artifact"),
+            ("artifact", "project:EJSH:war exploded"),
+            ("artifactName", "EJSH"),
+        ] {
+            c.extras.params.insert(k.into(), v.into());
+        }
+        let cache = root.join("cache");
+        let base = base_dir(&cache, &c.id);
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("artifact-id.txt"), "project:EJSH:war exploded").unwrap();
+        fs::write(base.join("artifact-path.txt"), exploded.to_string_lossy().as_bytes()).unwrap();
+
+        prepare(root, &cache, &mut c).unwrap();
+        let runtime = PathBuf::from(&c.env["CATALINA_BASE"]);
+        let ctx = fs::read_to_string(runtime.join("conf/Catalina/localhost/EJSH.xml")).unwrap();
+        assert!(ctx.contains(&format!("docBase=\"{}\"", escape(&exploded.to_string_lossy()))), "{ctx}");
+        assert!(artifact_is_current(root, &runtime, &c, &[]));
+    }
+
+    #[test]
+    fn reads_catalina_and_localhost_logs_incrementally_ignoring_access_logs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let home = root.join("tomcat");
+        fs::create_dir_all(&home).unwrap();
+        let mut c = config();
+        c.extras.params.insert("tomcatHome".into(), "tomcat".into());
+        let cache = root.join("cache");
+
+        // Missing logs directory returns an empty chunk without error.
+        let empty = read_log(root, &cache, &c, "catalina", None, 0).unwrap();
+        assert_eq!(empty.file, None);
+        assert!(empty.text.is_empty());
+
+        let logs = effective_base_dir(root, &cache, &c).unwrap().join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        // Access logs must never match `localhost`.
+        fs::write(logs.join("localhost_access_log.2026-12-02.txt"), "127.0.0.1 GET /\n").unwrap();
+        assert_eq!(read_log(root, &cache, &c, "localhost", None, 0).unwrap().file, None);
+
+        let cat_old = logs.join("catalina.2026-12-01.log");
+        let cat_new = logs.join("catalina.2026-12-02.log");
+        let loc_file = logs.join("localhost.2026-12-02.log");
+        fs::write(&cat_old, "old line\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&cat_new, "first\n").unwrap();
+        fs::write(&loc_file, "context initialized\n").unwrap();
+
+        let first = read_log(root, &cache, &c, "catalina", None, 0).unwrap();
+        assert_eq!(first.file.as_deref(), Some(cat_new.to_string_lossy().as_ref()));
+        assert_eq!(first.text, "first\n");
+        assert!(first.reset);
+
+        let mut f = fs::OpenOptions::new().append(true).open(&cat_new).unwrap();
+        writeln!(f, "second").unwrap();
+        let delta = read_log(root, &cache, &c, "catalina", first.file.as_deref(), first.next_offset).unwrap();
+        assert_eq!(delta.text, "second\n");
+        assert!(!delta.reset);
+
+        // Truncating resets offset and reads current content again.
+        fs::write(&cat_new, "restarted\n").unwrap();
+        let truncated = read_log(root, &cache, &c, "catalina", delta.file.as_deref(), delta.next_offset).unwrap();
+        assert!(truncated.reset);
+        assert_eq!(truncated.text, "restarted\n");
+
+        let localhost = read_log(root, &cache, &c, "localhost", None, 0).unwrap();
+        assert_eq!(localhost.file.as_deref(), Some(loc_file.to_string_lossy().as_ref()));
+        assert_eq!(localhost.text, "context initialized\n");
+    }
+
+    #[test]
+    fn inspects_and_controls_individual_deployments() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let home = root.join("tomcat");
+        fs::create_dir_all(home.join("bin")).unwrap();
+        fs::create_dir_all(home.join("conf")).unwrap();
+        fs::write(home.join("bin/catalina.sh"), "").unwrap();
+        fs::write(home.join("bin/catalina.bat"), "").unwrap();
+        archive(
+            &home.join("lib/catalina.jar"),
+            &[("org/apache/catalina/util/ServerInfo.properties", "server.info=Apache Tomcat/10.1")],
+        );
+        let server = "<Server port='8005'><Service><Connector port='8080'/><Engine name='Catalina'><Host name='localhost'/></Engine></Service></Server>";
+        fs::write(home.join("conf/server.xml"), server).unwrap();
+        fs::create_dir_all(root.join("WebRoot/WEB-INF")).unwrap();
+        fs::write(root.join("WebRoot/WEB-INF/web.xml"), "<web-app/>").unwrap();
+        fs::create_dir_all(root.join("Admin/WEB-INF")).unwrap();
+        fs::write(root.join("Admin/WEB-INF/web.xml"), "<web-app/>").unwrap();
+
+        let mut c = config();
+        for (k, v) in [
+            ("tomcatHome", "tomcat"),
+            ("deployment", "directory"),
+            ("deploymentPath", "WebRoot"),
+            ("contextPath", "/"),
+            ("extraDeployments", r#"[{"deployment":"directory","deploymentPath":"Admin","contextPath":"/admin"}]"#),
+        ] {
+            c.extras.params.insert(k.into(), v.into());
+        }
+        let cache = root.join("cache");
+        prepare(root, &cache, &mut c).unwrap();
+
+        let contexts = effective_base_dir(root, &cache, &c).unwrap().join("conf/Catalina/localhost");
+        let infos = deployment_info(root, &cache, &c).unwrap();
+        assert_eq!(infos.len(), 2);
+        assert_eq!(infos[0].descriptor_name, "ROOT");
+        assert_eq!(infos[1].descriptor_name, "admin");
+
+        assert_eq!(deployment_action(root, &cache, &c, 1, "undeploy").unwrap(), infos[1]);
+        assert!(contexts.join("ROOT.xml").is_file());
+        assert!(!contexts.join("admin.xml").exists());
+        assert_eq!(deployment_info(root, &cache, &c).unwrap(), infos);
+
+        assert_eq!(deployment_action(root, &cache, &c, 1, "deploy").unwrap(), infos[1]);
+        assert!(contexts.join("admin.xml").is_file());
+        assert_eq!(deployment_action(root, &cache, &c, 0, "redeploy").unwrap(), infos[0]);
+        assert!(contexts.join("ROOT.xml").is_file());
     }
 }

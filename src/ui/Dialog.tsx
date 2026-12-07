@@ -3,15 +3,14 @@ import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { usePlatform } from "@/platform/platformInfo";
 import { Button, IconButton } from "./Button";
-import { Icon } from "./icons";
-import { FOCUSABLE, dismissPopups, onWindowDeactivate, openLayer, trapTab } from "./popupState";
+import { FOCUSABLE, dismissPopups, onWindowDeactivate, openLayer, trapTab, type LayerHandle } from "./popupState";
 import { PopupAncestry } from "./Popup";
 import { tx, useGivenTx } from "@/platform/i18n";
 import { selectableText } from "./selectableText";
-import appIcon from "../../src-tauri/icons/128x128.png";
+import logo from "@/assets/openidea-logo.svg";
 import styles from "./Dialog.module.css";
 import { isImeKey } from "@/platform/ime";
-import { lockDragCursor } from "./dragCursor";
+import { lockDragCursor, type DragCursor } from "./dragCursor";
 import { suspendKeyboardDispatch } from "@/platform/keymap";
 
 /**
@@ -43,6 +42,8 @@ export function useDialogPlatform(override?: DialogPlatform): DialogPlatform {
   const os = usePlatform((s) => s.os);
   return override ?? dialogPlatformOf(os);
 }
+
+const MAC_CLOSE_BUTTONS: readonly DialogButton[] = [{ label: "Close", role: "cancel" }];
 
 const MAC_ORDER: Record<DialogButtonRole, number> = { cancel: -10, extra: 0, default: 100 };
 
@@ -115,9 +116,10 @@ export interface DialogProps {
   footer?: ReactNode;
   width?: number | string;
   /**
-   * `both` shows a corner grip resizing the window or popup. The content lays out
-   * again against the new size; a numeric `width` is also the minimum width
-   * unless `minWidth` says otherwise.
+   * `both` enables resizing the window or popup from all edges and corners, with
+   * a visible bottom-right corner grip. The content lays out again against the
+   * new size; a numeric `width` is also the minimum width unless `minWidth` says
+   * otherwise.
    */
   resizable?: "both";
   minWidth?: number;
@@ -134,6 +136,8 @@ export interface DialogProps {
    * and drag only by a `[data-dialog-drag]` element, such as their title.
    */
   position?: "center" | "top";
+  /** Use lightweight popup chrome even when the dialog is centered. */
+  popup?: boolean;
   className?: string;
   "aria-label"?: string;
   /** Close when clicking outside (default: only for `top` popups). */
@@ -145,6 +149,13 @@ export interface DialogProps {
    * when what the dialog opens takes focus itself.
    */
   restoreFocus?: () => boolean;
+  /**
+   * False for a dialog that opens over work the user is typing into: it leaves the focus and the
+   * popups where they are and answers no key typed outside it until the user clicks into it,
+   * then behaves as any modal dialog (default: true). Read once at mount: remount the dialog
+   * (e.g. with a new `key`) to change it.
+   */
+  takesFocus?: boolean;
   /** @deprecated Dialogs never dim the window behind them; kept for call sites. */
   transparentBackdrop?: boolean;
   /** @deprecated Every centred dialog has window chrome; kept for call sites. */
@@ -215,7 +226,7 @@ function DialogInner({
   blockWorkbenchShortcuts = false,
   title,
   children,
-  buttons,
+  buttons: givenButtons,
   footerStart,
   onHelp,
   footer,
@@ -227,10 +238,12 @@ function DialogInner({
   initialSize,
   onResized,
   position = "center",
+  popup: asPopup = false,
   className,
   dismissOnBackdrop,
   closeOnDeactivate,
   restoreFocus,
+  takesFocus = true,
   platform: platformOverride,
   icon,
   ...aria
@@ -240,8 +253,11 @@ function DialogInner({
   const overlayTitleBar = usePlatform((s) => s.overlayTitleBar);
   const given = useGivenTx();
   if (typeof title === "string") title = given(title);
-  // Choosers and untitled dialogs (Recent Files, About) are IDEA popups.
-  const popup = position === "top" || (title == null && !icon);
+  const popup = asPopup || position === "top" || (title == null && !icon);
+  // A macOS sheet has no close button of its own: one without footer buttons gets a Close button
+  // so it can still be closed with the mouse.
+  const buttons =
+    platform === "mac" && !popup && !icon && !givenButtons?.length && !footer ? MAC_CLOSE_BUTTONS : givenButtons;
   const onCloseRef = useRef(onClose);
   const buttonsRef = useRef(buttons);
   const restoreFocusRef = useRef(restoreFocus);
@@ -259,6 +275,23 @@ function DialogInner({
       : null,
   );
 
+  const fittedInitialRef = useRef(false);
+  useLayoutEffect(() => {
+    if (fittedInitialRef.current) return;
+    fittedInitialRef.current = true;
+    if (!popup || !resizable || !initialSize) return;
+    const el = ref.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.height <= 0 || rect.bottom <= window.innerHeight - 12) return;
+    const minTop = Math.max(
+      12,
+      overlayTitleBar && el.parentElement ? parseFloat(getComputedStyle(el.parentElement).paddingTop) : 12,
+    );
+    const dy = Math.max(minTop - rect.top, window.innerHeight - 12 - rect.bottom);
+    if (dy < 0) setOffset((o) => ({ x: o.x, y: o.y + dy }));
+  }, [popup, resizable, initialSize, overlayTitleBar]);
+
   useEffect(() => {
     const onFocus = () => setActive(true);
     const onBlur = () => setActive(false);
@@ -270,6 +303,21 @@ function DialogInner({
     };
   }, []);
 
+  useEffect(() => {
+    if (!popup || !resizable) return;
+    const fitPopup = () => {
+      const rect = ref.current?.getBoundingClientRect();
+      if (!rect) return;
+      const left = Math.max(0, Math.min(rect.left, window.innerWidth - rect.width));
+      const top = Math.max(0, Math.min(rect.top, window.innerHeight - rect.height));
+      if (left !== rect.left || top !== rect.top) {
+        setOffset({ x: offset.x + left - rect.left, y: offset.y + top - rect.top });
+      }
+    };
+    window.addEventListener("resize", fitPopup);
+    return () => window.removeEventListener("resize", fitPopup);
+  }, [popup, resizable, offset]);
+
   const cancelOnDeactivate = closeOnDeactivate ?? popup;
   useEffect(() => {
     if (!cancelOnDeactivate) return;
@@ -279,9 +327,14 @@ function DialogInner({
   useEffect(() => (blockWorkbenchShortcuts ? suspendKeyboardDispatch() : undefined), [blockWorkbenchShortcuts]);
 
   const ancestry = useRef(useContext(PopupAncestry));
+  const takesFocusRef = useRef(takesFocus);
   useEffect(() => {
-    dismissPopups(new Set(ancestry.current.flatMap((r) => (r.current === null ? [] : [r.current]))));
-    const layer = openLayer(() => ref.current);
+    // Opened by `engage`: on mount, or for a dialog that takes no focus, once focus enters it.
+    let layer: LayerHandle | null = null;
+    const engage = () => {
+      dismissPopups(new Set(ancestry.current.flatMap((r) => (r.current === null ? [] : [r.current]))));
+      layer = openLayer(() => ref.current);
+    };
     let previous = document.activeElement as HTMLElement | null;
     const el = ref.current;
     // Content first (an alert's checkbox is not content), then the default button; never the title bar's close button.
@@ -297,7 +350,10 @@ function DialogInner({
     const onFocusIn = (e: FocusEvent) => {
       const focused = e.target;
       if (!(focused instanceof HTMLElement)) return;
-      if (el?.contains(focused)) lastFocused = focused;
+      if (el?.contains(focused)) {
+        if (!layer) engage();
+        lastFocused = focused;
+      } else if (!layer) previous = focused;
       else if (!layer.containsFromHere(focused) && layer.isTop()) {
         // A newly mounted portal can focus before its layer's effect registers it.
         const overlay = focused.closest('[data-popup], [role="dialog"]');
@@ -309,9 +365,15 @@ function DialogInner({
       }
     };
     document.addEventListener("focusin", onFocusIn);
-    target?.focus({ preventScroll: true });
+    if (takesFocusRef.current) {
+      engage();
+      target?.focus({ preventScroll: true });
+    }
     const onKey = (e: KeyboardEvent) => {
-      if (!layer.isTop() || !ref.current) return;
+      if (!layer?.isTop() || !ref.current) return;
+      // A page frozen with `inert` (a window waiting to close) still sends keys aimed at the body here.
+      if (ref.current.closest("[inert]")) return;
+      if (!takesFocusRef.current && !(e.target instanceof Node && ref.current.contains(e.target))) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -334,6 +396,7 @@ function DialogInner({
     return () => {
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("focusin", onFocusIn);
+      if (!layer) return;
       layer.release();
       if (previous?.isConnected && restoreFocusRef.current?.() !== false) previous.focus({ preventScroll: true });
     };
@@ -375,43 +438,94 @@ function DialogInner({
   const hasFooter = !!(buttons?.length || footerStart || onHelp || footer);
   const canResize = resizable === "both";
 
-  const resize = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    const el = ref.current;
-    if (!el) return;
-    e.preventDefault();
-    const releaseCursor = lockDragCursor("nwse-resize");
-    const start = { x: e.clientX, y: e.clientY };
-    const rect = el.getBoundingClientRect();
-    const minW = minWidth ?? (typeof width === "number" ? width : 320);
-    const chrome = el.querySelector<HTMLElement>("[data-dialog-titlebar]")?.offsetHeight ?? 0;
-    const minH = minHeight ?? chrome + 120;
-    const origin = offset;
-    let last: { w: number; h: number } | null = null;
-    const move = (ev: globalThis.PointerEvent) => {
-      if (!(ev.buttons & 1)) return up();
-      const w = Math.min(Math.max(rect.width + ev.clientX - start.x, minW), window.innerWidth - 24);
-      // A `top` popup grows downwards from where it sits.
-      const maxH = position === "top" ? window.innerHeight - rect.top - 12 : window.innerHeight - 24;
-      const h = Math.min(Math.max(rect.height + ev.clientY - start.y, minH), maxH);
-      last = { w, h };
-      setSize(last);
-      // The overlay centres the dialog (a `top` popup only horizontally): shift by half
-      // the growth so its top-left stays put.
-      setOffset({
-        x: origin.x + (w - rect.width) / 2,
-        y: position === "top" ? origin.y : origin.y + (h - rect.height) / 2,
-      });
+  const startResize =
+    (dxSign: -1 | 0 | 1, dySign: -1 | 0 | 1, cursor: DragCursor) => (e: PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      const el = ref.current;
+      if (!el) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const releaseCursor = lockDragCursor(cursor);
+      const start = { x: e.clientX, y: e.clientY };
+      const rect = el.getBoundingClientRect();
+      const minW = minWidth ?? (typeof width === "number" ? width : 320);
+      const chrome = el.querySelector<HTMLElement>("[data-dialog-titlebar]")?.offsetHeight ?? 0;
+      const minH = minHeight ?? chrome + 120;
+      const minTop = Math.max(
+        12,
+        overlayTitleBar && el.parentElement ? parseFloat(getComputedStyle(el.parentElement).paddingTop) : 12,
+      );
+      const origin = offset;
+      let last: { w: number; h: number } | null = null;
+      const move = (ev: globalThis.PointerEvent) => {
+        if (!(ev.buttons & 1)) return up();
+        let w: number;
+        let nextX: number;
+        if (dxSign !== 0) {
+          const maxW =
+            rect.width > 0
+              ? Math.max(
+                  minW,
+                  Math.min(window.innerWidth - 24, dxSign > 0 ? window.innerWidth - rect.left - 12 : rect.right - 12),
+                )
+              : window.innerWidth - 24;
+          w = Math.min(Math.max(rect.width + dxSign * (ev.clientX - start.x), minW), maxW);
+          nextX = origin.x + (dxSign * (w - rect.width)) / 2;
+        } else {
+          w = size?.w ?? (rect.width > 0 ? Math.max(rect.width, minW) : typeof width === "number" ? width : minW);
+          nextX = origin.x;
+        }
+        let h: number;
+        let nextY: number;
+        if (dySign === 1) {
+          const maxH =
+            position === "top"
+              ? window.innerHeight - rect.top - 12
+              : rect.height > 0
+                ? Math.max(minH, Math.min(window.innerHeight - 24, window.innerHeight - rect.top - 12))
+                : window.innerHeight - 24;
+          h = Math.min(Math.max(rect.height + (ev.clientY - start.y), minH), maxH);
+          nextY = position === "top" ? origin.y : origin.y + (h - rect.height) / 2;
+        } else if (dySign === -1) {
+          const maxH =
+            rect.height > 0
+              ? Math.max(minH, Math.min(window.innerHeight - 24, rect.bottom - minTop))
+              : window.innerHeight - 24;
+          h = Math.min(Math.max(rect.height - (ev.clientY - start.y), minH), maxH);
+          nextY = position === "top" ? origin.y - (h - rect.height) : origin.y - (h - rect.height) / 2;
+        } else {
+          h = size?.h ?? (rect.height > 0 ? Math.max(rect.height, minH) : minH);
+          nextY = origin.y;
+        }
+        last = { w, h };
+        setSize(last);
+        setOffset({ x: nextX, y: nextY });
+      };
+      const up = () => {
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", up);
+        releaseCursor();
+        if (last) onResized?.(last);
+      };
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", up);
     };
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      releaseCursor();
-      if (last) onResized?.(last);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-  };
+
+  const resizeHandles: ReadonlyArray<{
+    dir: string;
+    className: string | undefined;
+    dx: -1 | 0 | 1;
+    dy: -1 | 0 | 1;
+    cursor: DragCursor;
+  }> = [
+    { dir: "n", className: styles.resizeN, dx: 0, dy: -1, cursor: "ns-resize" },
+    { dir: "s", className: styles.resizeS, dx: 0, dy: 1, cursor: "ns-resize" },
+    { dir: "w", className: styles.resizeW, dx: -1, dy: 0, cursor: "ew-resize" },
+    { dir: "e", className: styles.resizeE, dx: 1, dy: 0, cursor: "ew-resize" },
+    { dir: "nw", className: styles.resizeNW, dx: -1, dy: -1, cursor: "nwse-resize" },
+    { dir: "ne", className: styles.resizeNE, dx: 1, dy: -1, cursor: "nesw-resize" },
+    { dir: "sw", className: styles.resizeSW, dx: -1, dy: 1, cursor: "nesw-resize" },
+  ];
 
   return createPortal(
     <div
@@ -429,6 +543,7 @@ function DialogInner({
         data-platform={platform}
         data-alert={icon ? "" : undefined}
         data-inactive={active ? undefined : ""}
+        data-resized={size ? "" : undefined}
         className={clsx(styles.dialog, popup ? styles.popup : styles.window, className)}
         onPointerDown={drag}
         style={{
@@ -445,20 +560,9 @@ function DialogInner({
             </div>
           )
         ) : platform === "mac" ? (
+          // A sheet over the window, as the dialog windows look: the title heads the content, no
+          // window buttons of its own (Esc and Cancel or Close close it).
           <div className={clsx(styles.titleBar, styles.macTitleBar)} data-dialog-drag="" data-dialog-titlebar="">
-            <span className={styles.lights}>
-              <button
-                type="button"
-                tabIndex={-1}
-                className={clsx(styles.light, styles.lightClose)}
-                aria-label={tx("Close")}
-                onClick={onClose}
-              >
-                <Icon name="close" size={10} className={styles.lightGlyph} />
-              </button>
-              <button type="button" tabIndex={-1} disabled className={styles.light} aria-label={tx("Minimize")} />
-              <button type="button" tabIndex={-1} disabled className={styles.light} aria-label={tx("Zoom")} />
-            </span>
             <span className={styles.title}>{title}</span>
           </div>
         ) : (
@@ -470,7 +574,7 @@ function DialogInner({
         {icon ? (
           <div className={styles.message} data-dialog-body="" data-dialog-drag="">
             {icon === "app" ? (
-              <img className={styles.messageAppIcon} src={appIcon} alt="" draggable={false} />
+              <img className={styles.messageAppIcon} src={logo} alt="" draggable={false} />
             ) : (
               <MessageIcon kind={icon} />
             )}
@@ -506,13 +610,25 @@ function DialogInner({
               </div>
             )}
         {canResize && (
-          <div
-            className={styles.resizeGrip}
-            role="separator"
-            aria-orientation="vertical"
-            aria-label={tx("Resize")}
-            onPointerDown={resize}
-          />
+          <>
+            {resizeHandles.map((h) => (
+              <div
+                key={h.dir}
+                aria-hidden="true"
+                data-resize={h.dir}
+                className={clsx(styles.resizeEdge, h.className)}
+                onPointerDown={startResize(h.dx, h.dy, h.cursor)}
+              />
+            ))}
+            <div
+              className={styles.resizeGrip}
+              data-resize="se"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={tx("Resize")}
+              onPointerDown={startResize(1, 1, "nwse-resize")}
+            />
+          </>
         )}
       </div>
     </div>,

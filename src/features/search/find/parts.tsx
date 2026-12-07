@@ -2,11 +2,10 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import clsx from "clsx";
 import { EditorState, Prec, StateEffect, StateField, type Range, type Text } from "@codemirror/state";
 import { Decoration, EditorView, keymap, drawSelection, type DecorationSet } from "@codemirror/view";
-import { defaultKeymap } from "@codemirror/commands";
 import { attachDocument, codePreviewExtensions, type DocumentAttachment } from "@/editor/api";
+import { editorBaseKeymap } from "@/editor/core/cm/baseKeymap";
 import { tokenSpans, useLineTokens, type LineSource } from "@/editor/lineTokens";
-import { effectiveBindings, registerKeyClaim } from "@/platform/keymap";
-import { getAction } from "@/platform/actions";
+import { executeAction } from "@/platform/actions";
 import type { SearchQuery } from "@/platform/ipc";
 import { previewReplacement } from "./session";
 import { releasePreview, takePreview } from "./preview";
@@ -15,6 +14,7 @@ import type { PreviewLine } from "./replaceFlow";
 import styles from "./parts.module.css";
 import { T } from "@/ui";
 import { t, tx } from "@/platform/i18n";
+import { bookmarkGutter } from "../bookmarks/gutter";
 
 /**
  * A result line with matches highlighted; in replace mode shows `old → new`
@@ -44,16 +44,16 @@ export function MatchText({
     const matched = text.slice(s, e);
     if (replacement != null && query) {
       parts.push(
-        <del key={`d${i}`} className={styles.removed}>
+        <del key={`d:${s}:${e}`} className={styles.removed}>
           {matched}
         </del>,
-        <ins key={`i${i}`} className={styles.inserted}>
+        <ins key={`i:${s}:${e}`} className={styles.inserted}>
           {previewReplacement(matched, query, replacement, preserveCase)}
         </ins>,
       );
     } else {
       parts.push(
-        <mark key={i} className={styles.match}>
+        <mark key={`m:${s}:${e}`} className={styles.match}>
           {tokenSpans(text, s, e, tokens, "")}
         </mark>,
       );
@@ -114,11 +114,13 @@ export function CodePreview({
   line,
   highlights,
   version = 0,
+  showBookmarkGutter = false,
 }: {
   path: string | null;
   line: number;
   highlights: readonly PreviewHighlight[];
   version?: number;
+  showBookmarkGutter?: boolean;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -134,7 +136,6 @@ export function CodePreview({
     let alive = true;
     let view: EditorView | null = null;
     let attachment: DocumentAttachment | null = null;
-    let unclaim = () => {};
     const timer = setTimeout(async () => {
       try {
         const held = takePreview(path);
@@ -159,6 +160,14 @@ export function CodePreview({
               doc: att.text(),
               extensions: [
                 extensions,
+                ...(showBookmarkGutter
+                  ? [
+                      bookmarkGutter(
+                        path,
+                        (bookmarkLine) => void executeAction("navigate.toggleBookmark", { path, line: bookmarkLine }),
+                      ),
+                    ]
+                  : []),
                 previewMarks,
                 att.extension,
                 drawSelection(),
@@ -173,21 +182,13 @@ export function CodePreview({
                       return true;
                     },
                   },
-                  ...defaultKeymap.filter((binding) => binding.key !== "Escape"),
+                  ...editorBaseKeymap.filter((binding) => binding.key !== "Escape"),
                 ]),
                 att.readOnly ? readOnly : [],
               ],
             }),
           dispatchTransactions: (transactions, editor) => att.dispatchTransactions(transactions, editor),
         });
-        // Text-editor actions otherwise target the tab behind the popup. Let this view's keymap own editing.
-        unclaim = registerKeyClaim(
-          (event, stroke) =>
-            !!view?.dom.contains(event.target as Node) &&
-            effectiveBindings().some(
-              ([binding, id]) => binding === stroke && !!getAction(id)?.when?.includes("editorTextFocus"),
-            ),
-        );
         viewRef.current = view;
         setLoaded({ path, version });
         setError(null);
@@ -200,14 +201,13 @@ export function CodePreview({
     return () => {
       alive = false;
       clearTimeout(timer);
-      unclaim();
       viewRef.current = null;
       if (view) {
         view.destroy();
         if (attachment) releasePreview(attachment);
       }
     };
-  }, [path, version]);
+  }, [path, version, showBookmarkGutter]);
 
   const current = !!path && loaded?.path === path && loaded.version === version;
   // A new file or line scrolls to the line; new highlights alone only repaint.
@@ -260,6 +260,7 @@ export function ReplaceDiffPreview({ lines, line }: { lines: readonly PreviewLin
       <pre className={styles.pre}>
         {shown.map((l, i) => (
           <div
+            // oxlint-disable-next-line react/no-array-index-key -- diff lines repeat; position in the window is the identity
             key={from + i}
             data-focus={from + i === focus ? "" : undefined}
             data-kind={l.kind}

@@ -15,20 +15,21 @@
  * open at the end of the opening line (`foo(`, `} else {`) takes that bracket's colour
  * (`--syn-bracket-*`), so a guide and its delimiters agree; blocks without one (Python,
  * YAML) keep the depth colour. Code lens rows above a line repeat that line's guides.
+ *
+ * Rainbow indent guides › Fill indent levels (`rainbowGuidesFill`) draws each guide as a
+ * faint stripe one indent step wide (the fill variants of the same tokens), and fills the
+ * step before the first guide too — column 0 up to the first indent, one palette step
+ * left (colour 5) — as the Indent Rainbow plugins do.
  */
 import { countColumn, Facet, RangeSetBuilder, type EditorState, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { getIndentUnit, matchBrackets, syntaxTree } from "@codemirror/language";
 import { LINE_INSET } from "./lineInset";
+import { SPACE, spaceWidth } from "./spaceWidth";
 import { BRACKET_COLORS, LONG_LINE, bracketScanner, type BracketScanner } from "./rainbowBrackets";
 
 /** How far (px) a guide sits left of its column, so a caret in that column is right of it (IDEA's indent guide shift). */
 const GUIDE_SHIFT = 2;
-
-/** One column of indentation: a space in the editor font, as measured by the guides plugin. */
-const SPACE = "var(--openidea-space, 1ch)";
-
-const SPACE_SAMPLE = 64;
 
 /** Number of `--openidea-guide-<n>` rainbow colours; deeper guides repeat them. */
 export const GUIDE_COLORS = 5;
@@ -37,12 +38,22 @@ export const GUIDE_COLORS = 5;
 export const rainbowGuides = Facet.define<boolean, boolean>({ combine: (values) => values.some(Boolean) });
 
 /**
+ * Whether each rainbow guide is drawn as a faint stripe as wide as one indent step
+ * instead of a 1px line (Rainbow indent guides › Fill indent levels), the step before
+ * the first guide included. Only meaningful together with `rainbowGuides`.
+ */
+export const rainbowGuidesFill = Facet.define<boolean, boolean>({ combine: (values) => values.some(Boolean) });
+
+/**
  * Values of `--openidea-guide-images` / `--openidea-guide-positions` for an
  * indentation `levels` deep (in units of `step` columns), or null when it has
  * no guides; the guide at level `active` takes the selected colour, the one at
  * level `brace` the matched brace one. With `rainbow`, `brackets[level]` is the
  * bracket colour of the block a guide belongs to (its depth within the rainbow
- * bracket palette), if any.
+ * bracket palette), if any. With `fill` (Rainbow indent guides › Fill indent
+ * levels) each guide is a stripe as wide as one indent step (`sizes`), the step
+ * before the first guide is filled too (column 0 up to the first indent), and
+ * the images are the faint fill variants of the same tokens.
  * `.cm-openidea-guides` lines and code lens rows turn them into backgrounds (theme.ts).
  */
 export function guideVars(
@@ -52,31 +63,38 @@ export function guideVars(
   active = 0,
   brace = 0,
   brackets: readonly (number | undefined)[] = [],
-): { images: string; positions: string } | null {
-  if (levels < 2) return null;
+  fill = false,
+): { images: string; positions: string; sizes?: string } | null {
+  if (levels < (fill ? 1 : 2)) return null;
+  const prefix = fill ? "fill-" : "";
   const images: string[] = [];
   const positions: string[] = [];
-  for (let level = 1; level < levels; level++) {
+  for (let level = fill ? 0 : 1; level < levels; level++) {
     const bracket = brackets[level];
+    // Fill fills the step before the first guide too: the palette wraps one step left (colour 5).
+    const depth = ((((level - 1) % GUIDE_COLORS) + GUIDE_COLORS) % GUIDE_COLORS) + 1;
+    // `active`/`brace` are guide levels (0: none); only a step of level >= 1 has a guide.
     images.push(
-      level === brace
-        ? "var(--openidea-guide-brace)"
-        : level === active
-          ? "var(--openidea-guide-active)"
-          : !rainbow
+      level > 0 && level === brace
+        ? `var(--openidea-guide-${prefix}brace)`
+        : level > 0 && level === active
+          ? `var(--openidea-guide-${prefix}active)`
+          : !rainbow && !fill
             ? "var(--openidea-guide)"
             : bracket !== undefined
-              ? `var(--openidea-guide-bracket-${(bracket % BRACKET_COLORS) + 1})`
-              : `var(--openidea-guide-${((level - 1) % GUIDE_COLORS) + 1})`,
+              ? `var(--openidea-guide-${prefix}bracket-${(bracket % BRACKET_COLORS) + 1})`
+              : `var(--openidea-guide-${prefix}${depth})`,
     );
-    positions.push(`calc(${LINE_INSET - GUIDE_SHIFT}px + ${level * step} * ${SPACE}) 0`);
+    // A 1px guide sits GUIDE_SHIFT left of its column; a filled step covers exactly its columns.
+    positions.push(`calc(${fill ? LINE_INSET : LINE_INSET - GUIDE_SHIFT}px + ${level * step} * ${SPACE}) 0`);
   }
-  return { images: images.join(", "), positions: positions.join(", ") };
+  if (!fill) return { images: images.join(", "), positions: positions.join(", ") };
+  return { images: images.join(", "), positions: positions.join(", "), sizes: `calc(${step} * ${SPACE}) 100%` };
 }
 
 interface GuideDeco {
   deco: Decoration;
-  vars: { images: string; positions: string };
+  vars: { images: string; positions: string; sizes?: string };
 }
 
 const cache = new Map<string, GuideDeco | null>();
@@ -87,14 +105,18 @@ function guideDeco(
   active: number,
   brace: number,
   brackets: readonly (number | undefined)[],
+  fill = false,
 ): GuideDeco | null {
-  let key = `${levels}:${step}:${rainbow ? 1 : 0}:${active}:${brace}`;
+  let key = `${levels}:${step}:${rainbow ? 1 : 0}:${fill ? 1 : 0}:${active}:${brace}`;
   if (rainbow)
     for (let level = 1; level < Math.min(levels, brackets.length); level++) key += `:${brackets[level] ?? ""}`;
   let d = cache.get(key);
   if (d === undefined) {
-    const vars = guideVars(levels, step, rainbow, active, brace, brackets);
-    const style = vars && `--openidea-guide-images: ${vars.images}; --openidea-guide-positions: ${vars.positions}`;
+    const vars = guideVars(levels, step, rainbow, active, brace, brackets, fill);
+    const style =
+      vars &&
+      `--openidea-guide-images: ${vars.images}; --openidea-guide-positions: ${vars.positions}` +
+        (vars.sizes ? `; --openidea-guide-sizes: ${vars.sizes}` : "");
     d = vars && style ? { deco: Decoration.line({ attributes: { class: "cm-openidea-guides", style } }), vars } : null;
     if (cache.size > 10_000) cache.clear();
     cache.set(key, d);
@@ -270,11 +292,12 @@ function build(
   view: EditorView,
   scanner: BracketScanner | null,
   brackets: BracketCache[],
-  lineVars: Map<number, { images: string; positions: string }>,
+  lineVars: Map<number, { images: string; positions: string; sizes?: string }>,
 ): DecorationSet {
   const state = view.state;
   const step = Math.max(1, getIndentUnit(state));
   const rainbow = state.facet(rainbowGuides);
+  const fill = rainbow && state.facet(rainbowGuidesFill);
   const caret = caretGuide(state, step);
   const brace = braceGuide(state, step);
   const on = (g: Guide | null, n: number) => (g && n >= g.from && n <= g.to ? g.level : 0);
@@ -312,6 +335,7 @@ function build(
           on(caret, line.number),
           on(brace, line.number),
           depths?.[line.number - first] ?? [],
+          fill,
         );
         if (deco) {
           b.add(line.from, line.from, deco.deco);
@@ -325,36 +349,19 @@ function build(
 }
 
 export const indentGuides: Extension = [
+  spaceWidth,
   ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
-      private probe: HTMLElement;
       private brackets: BracketCache[] = [];
       /** Guide variables of each decorated line, by its start: code lens rows above it repeat them. */
-      private lineVars = new Map<number, { images: string; positions: string }>();
+      private lineVars = new Map<number, { images: string; positions: string; sizes?: string }>();
       private scanner: BracketScanner | null;
       constructor(readonly view: EditorView) {
-        // Inherits the editor font from the scroller, outside the content CodeMirror observes;
-        // the measured width goes on the scroller, where lines and code lens rows pick it up.
-        this.probe = document.createElement("span");
-        this.probe.setAttribute("aria-hidden", "true");
-        this.probe.style.cssText = "position: absolute; top: 0; left: 0; visibility: hidden; white-space: pre";
-        this.probe.textContent = " ".repeat(SPACE_SAMPLE);
-        view.scrollDOM.appendChild(this.probe);
         const scanner = bracketScanner(view);
         this.scanner = scanner;
         this.decorations = build(view, scanner, this.brackets, this.lineVars);
-        this.measure();
         this.syncLenses();
-      }
-      measure() {
-        this.view.requestMeasure({
-          key: this,
-          read: (view) => this.probe.getBoundingClientRect().width / (view.scaleX || 1) / SPACE_SAMPLE,
-          write: (width, view) => {
-            if (width > 0) view.scrollDOM.style.setProperty("--openidea-space", `${+width.toFixed(3)}px`);
-          },
-        });
       }
       /** Gives code lens rows the guides of the line they annotate, once they are in the DOM. */
       syncLenses() {
@@ -370,30 +377,32 @@ export const indentGuides: Extension = [
               if (vars) {
                 el.style.setProperty("--openidea-guide-images", vars.images);
                 el.style.setProperty("--openidea-guide-positions", vars.positions);
+                if (vars.sizes) el.style.setProperty("--openidea-guide-sizes", vars.sizes);
+                else el.style.removeProperty("--openidea-guide-sizes");
               } else {
                 el.style.removeProperty("--openidea-guide-images");
                 el.style.removeProperty("--openidea-guide-positions");
+                el.style.removeProperty("--openidea-guide-sizes");
               }
             }
           },
         });
       }
       destroy() {
-        this.probe.remove();
-        this.view.scrollDOM.style.removeProperty("--openidea-space");
         for (const el of this.view.contentDOM.querySelectorAll<HTMLElement>(".cm-openidea-lens")) {
           el.style.removeProperty("--openidea-guide-images");
           el.style.removeProperty("--openidea-guide-positions");
+          el.style.removeProperty("--openidea-guide-sizes");
         }
       }
       update(u: ViewUpdate) {
-        if (u.geometryChanged) this.measure();
         const scanner = bracketScanner(u.view);
         // A new scanner (rainbow brackets toggled or reconfigured) may colour blocks differently.
         const bracketsChanged = scanner !== this.scanner;
         if (bracketsChanged) this.brackets.length = 0;
         this.scanner = scanner;
         const rainbow = u.state.facet(rainbowGuides);
+        const fill = u.state.facet(rainbowGuidesFill);
         if (
           u.docChanged ||
           u.selectionSet ||
@@ -401,6 +410,7 @@ export const indentGuides: Extension = [
           bracketsChanged ||
           u.startState.tabSize !== u.state.tabSize ||
           u.startState.facet(rainbowGuides) !== rainbow ||
+          u.startState.facet(rainbowGuidesFill) !== fill ||
           (rainbow && scanner && syntaxTree(u.startState) !== syntaxTree(u.state))
         )
           this.decorations = build(u.view, scanner, this.brackets, this.lineVars);
@@ -416,3 +426,12 @@ export const indentGuides: Extension = [
 
 /** Indent guides coloured by depth; shares the plugin with `indentGuides`, so toggling only redraws. */
 export const rainbowIndentGuides: Extension = [indentGuides, rainbowGuides.of(true)];
+
+/** Rainbow indent guides drawn as faint filled steps (Rainbow indent guides › Fill indent levels). */
+export const rainbowIndentGuidesFill: Extension = [
+  indentGuides,
+  rainbowGuides.of(true),
+  rainbowGuidesFill.of(true),
+  // The filled steps are a row background: theme.ts puts them under the selection layer.
+  EditorView.contentAttributes.of({ class: "cm-openidea-guidesFill" }),
+];

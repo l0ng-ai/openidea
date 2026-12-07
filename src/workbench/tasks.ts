@@ -1,7 +1,8 @@
 /** Background task progress (from `task` / `indexState` backend events). */
 import { create } from "zustand";
-import { commands, IpcError, onIdeEvent } from "@/platform/ipc";
+import { commands, IpcError, isTauri, onIdeEvent } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
+import { useRemote } from "@/platform/remote";
 
 export interface BackgroundTask {
   id: number | string;
@@ -51,7 +52,14 @@ export function upsertTask(t: TaskUpdate) {
   // A cancelled task leaves without the finished (full) progress bar.
   if (t.done) {
     if (cancelled) removeTask(t.id);
-    else setTimeout(() => removeTask(t.id), DONE_LINGER_MS);
+    else {
+      const finished = useTasks.getState().tasks.find((x) => x.id === t.id && x.done);
+      if (finished) {
+        setTimeout(() => {
+          if (useTasks.getState().tasks.includes(finished)) removeTask(t.id);
+        }, DONE_LINGER_MS);
+      }
+    }
   }
 }
 
@@ -196,6 +204,7 @@ export function upsertTaskSoon(t: TaskUpdate) {
 }
 
 export function installTaskEvents(): () => void {
+  let disposed = false;
   const notCancellable = tx("This task can't be cancelled");
   const a = onIdeEvent("task", (e) =>
     upsertTaskSoon({
@@ -209,11 +218,49 @@ export function installTaskEvents(): () => void {
     }),
   );
   const b = onIdeEvent("indexState", (e) => setIndexing(e.indexing, e.files, e.symbols));
+  if (isTauri()) {
+    void commands
+      .activeTasks()
+      .then((active) => {
+        if (disposed) return;
+        for (const t of active) {
+          upsertTask({
+            id: t.id,
+            title: t.title,
+            message: t.message,
+            fraction: t.fraction,
+            done: false,
+            cancel: t.cancellable ? () => void commands.cancelTask(t.id).catch(() => {}) : undefined,
+            uncancellable: t.cancellable ? undefined : notCancellable,
+          });
+        }
+      })
+      .catch(() => {});
+  }
+  const offRemote = useRemote.subscribe((state, previous) => {
+    const changedSession = state.session !== previous.session;
+    const lostConnection = state.lost !== null && previous.lost === null;
+    if (!previous.session || (!changedSession && !lostConnection)) return;
+
+    // The previous backend can no longer send completion events for its numeric task IDs.
+    for (const [id, timer] of pending) {
+      if (typeof id !== "number") continue;
+      clearTimeout(timer);
+      pending.delete(id);
+      latest.delete(id);
+    }
+    useTasks.setState((s) => ({
+      tasks: s.tasks.filter((t) => typeof t.id !== "number" && t.id !== INDEX_TASK_ID),
+      indexing: null,
+    }));
+  });
   return () => {
+    disposed = true;
     pending.forEach(clearTimeout);
     pending.clear();
     latest.clear();
     a();
     b();
+    offRemote();
   };
 }

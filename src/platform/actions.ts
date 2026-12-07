@@ -36,8 +36,19 @@ export interface Action {
   icon?: string;
   /** Enablement; evaluated against context keys. */
   when?: string;
+  /**
+   * Menus and popups leave the action out while this is false (a Git-only action in a
+   * Subversion working copy); a false `when` only disables it.
+   */
+  visibleWhen?: string;
   /** Additional enablement for a parameterised action or the current selection. */
   enabled?: (c: ActionContext) => boolean;
+  /**
+   * Stays enabled while a project opens (`projectOpening`), when every other action is off:
+   * answers to a prompt the open itself waits for (Trust and Open Project?), or grouped
+   * project-tab navigation and management while a tab opens in the background.
+   */
+  whileProjectOpens?: boolean;
   /**
    * Extra condition for keyboard shortcuts only (menus and Find Action ignore
    * it), e.g. to yield a shared shortcut to an editor action while typing.
@@ -93,14 +104,20 @@ function translated(key: string): string | undefined {
 }
 
 /** Catalog key, else the source-text catalog; `undefined` when untranslated. */
-function localized(key: string, text: string | undefined): string | undefined {
+function localized(key: string | null, text: string | undefined): string | undefined {
   if (!text) return undefined;
-  const v = translated(key) ?? tx(text);
+  const v = (key === null ? undefined : translated(key)) ?? tx(text);
   return v === text ? undefined : v;
 }
 
-function localize(action: Action): Action {
-  const title = action.verbatim ? undefined : localized(`action.${action.id}`, action.title);
+/** Titles that follow state ({@link retitleAction}), as written (English). */
+const titleOverrides = new Map<string, string>();
+
+function localize(source: Action): Action {
+  const override = titleOverrides.get(source.id);
+  const action = override ? { ...source, title: override } : source;
+  // An override is text, not the id's catalog entry (which names the registered title).
+  const title = action.verbatim ? undefined : localized(override ? null : `action.${action.id}`, action.title);
   const description = localized(`action.${action.id}.description`, action.description);
   const category = localized(`action.category.${action.category}`, action.category);
   if (!title && !description && !category) return action;
@@ -117,6 +134,19 @@ useI18n.subscribe((s, prev) => {
   if ((s.messages === prev.messages && s.texts === prev.texts) || !sources.size) return;
   useActions.setState({ actions: new Map([...sources].map(([id, a]) => [id, localize(a)])) });
 });
+
+/**
+ * Shows action `id` as `title` (English, translated through the text catalog) while its
+ * state calls for it, e.g. Hide All Tool Windows as "Restore Tool Windows"; `undefined`
+ * returns to the registered title.
+ */
+export function retitleAction(id: string, title: string | undefined) {
+  if (titleOverrides.get(id) === title) return;
+  if (title) titleOverrides.set(id, title);
+  else titleOverrides.delete(id);
+  const source = sources.get(id);
+  if (source) useActions.setState((s) => ({ actions: new Map(s.actions).set(id, localize(source)) }));
+}
 
 /** Adds `action` to the written sources; returns a disposer that removes it. */
 function addSource(action: Action): () => void {
@@ -140,17 +170,56 @@ export function registerAction(action: Action): () => void {
 }
 
 export function registerActions(actions: Action[]): () => void {
-  const disposers = actions.map(addSource);
+  const owned = new Map<string, Action>();
+  for (const action of actions) {
+    sources.set(action.id, action);
+    owned.set(action.id, action);
+  }
   // One state update for the batch: features register dozens of actions at start-up,
   // and cloning the whole map per action made that O(n²).
-  if (actions.length) {
+  if (owned.size) {
     useActions.setState((s) => {
       const next = new Map(s.actions);
-      for (const action of actions) next.set(action.id, localize(action));
+      for (const [id, action] of owned) next.set(id, localize(action));
       return { actions: next };
     });
   }
-  return () => disposers.forEach((d) => d());
+  return () => {
+    const removed: string[] = [];
+    for (const [id, action] of owned) {
+      if (sources.get(id) !== action) continue;
+      sources.delete(id);
+      removed.push(id);
+    }
+    if (!removed.length) return;
+    useActions.setState((s) => {
+      const next = new Map(s.actions);
+      for (const id of removed) next.delete(id);
+      return { actions: next };
+    });
+  };
+}
+
+/**
+ * Registers `actions` over the ones currently registered under the same ids; the disposer
+ * removes them and puts the earlier registrations back, so their owners' own disposers
+ * still remove them later.
+ */
+export function overrideActions(actions: Action[]): () => void {
+  const shadowed = actions.map((a) => sources.get(a.id)).filter((a): a is Action => !!a);
+  const dispose = registerActions(actions);
+  return () => {
+    const mine = new Set(actions);
+    const restore = shadowed.filter((a) => mine.has(sources.get(a.id)!));
+    dispose();
+    if (!restore.length) return;
+    for (const action of restore) sources.set(action.id, action);
+    useActions.setState((s) => {
+      const next = new Map(s.actions);
+      for (const action of restore) next.set(action.id, localize(action));
+      return { actions: next };
+    });
+  };
 }
 
 export function getAction(id: string): Action | undefined {
@@ -161,13 +230,48 @@ export function allActions(): Action[] {
   return [...useActions.getState().actions.values()];
 }
 
+/** Context keys an action's argument implies (the paths or commits it acts on). */
+export type ArgContext = (arg: unknown) => Partial<ContextKeys> | null;
+const argContexts: ArgContext[] = [];
+
+/**
+ * Lets the context keys follow what an action acts on: a menu row's paths or commits may
+ * belong to another repository than the selected one (a Git file while a Subversion root is
+ * selected). The keys it returns override the window's for that action call.
+ */
+export function registerArgContext(fn: ArgContext): () => void {
+  argContexts.push(fn);
+  return () => {
+    const i = argContexts.indexOf(fn);
+    if (i >= 0) argContexts.splice(i, 1);
+  };
+}
+
+/** The keys `arg` implies, to lay over the window's. */
+export function argKeys(arg: unknown): Partial<ContextKeys> {
+  if (arg === undefined) return {};
+  return Object.assign({}, ...argContexts.map((fn) => fn(arg)));
+}
+
+/** `ctx` with the keys `arg` implies. */
+export function contextFor(arg: unknown, ctx: ContextKeys = getContext()): ContextKeys {
+  return arg === undefined || !argContexts.length ? ctx : { ...ctx, ...argKeys(arg) };
+}
+
 export function isActionEnabled(action: Action, ctx: ContextKeys = getContext(), arg?: unknown): boolean {
+  ctx = contextFor(arg, ctx);
   if (
     ctx.projectOpening &&
+    !action.whileProjectOpens &&
     !["app.quit", "window.next", "window.previous", "window.toggleFullScreen"].includes(action.id)
   )
     return false;
   return evaluateWhen(action.when, ctx) && (action.enabled?.({ ctx, arg }) ?? true);
+}
+
+/** Whether menus and popups list `action` (`visibleWhen`). */
+export function isActionVisible(action: Action, ctx: ContextKeys = getContext(), arg?: unknown): boolean {
+  return evaluateWhen(action.visibleWhen, contextFor(arg, ctx));
 }
 
 /** Whether a keyboard shortcut may run `action` (`when` and `keyWhen`). */
@@ -220,7 +324,7 @@ async function runAction(id: string, arg: unknown, propagateError: boolean): Pro
     console.warn(`unknown action: ${id}`);
     return false;
   }
-  const ctx = getContext();
+  const ctx = contextFor(arg);
   if (!isActionEnabled(action, ctx, arg)) return false;
   if (nesting === 0)
     for (const l of listeners)

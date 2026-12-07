@@ -2,27 +2,28 @@
  * Settings › Python › Dependencies (PyCharm's "Python Interpreter" page): the
  * project interpreter and its packages (pip / uv pip). The interpreter feeds
  * run configurations, basedpyright / pyright (`python.pythonPath`) and the
- * terminal's virtualenv activation. A Docker or Compose run target can be the
- * interpreter (`target:<id>`): its libraries are a read-only snapshot of the image.
+ * terminal's virtualenv activation. A Docker, Compose or WSL run target can be the
+ * interpreter (`target:<id>`): its libraries are a read-only snapshot of the image, or
+ * read in place in the WSL distribution.
  */
 import { isCancelled } from "@/platform/ipc";
 import { useCallback, useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent } from "react";
 import clsx from "clsx";
-import { Button, IconButton, Input, Spinner, showContextMenu, T } from "@/ui";
+import { Button, Icon, IconButton, Input, Spinner, showContextMenu, T } from "@/ui";
 import { useProject } from "@/platform/project";
-import { Section, Toggle } from "../components/Form";
+import { usePythonPackages } from "@/platform/pythonPackages";
+import { Section, SettingToggle, Toggle } from "../components/Form";
 import {
   containerPython,
   effectivePython,
   interpreterTarget,
-  listPackages,
   pip,
   refreshContainerPython,
   targetChoices,
   type ContainerPython,
   type PythonPackage,
 } from "./api";
-import { validateRunTargets, type RunTargetValid } from "@/platform/remoteSettings";
+import { newRemoteId, validateRunTargets, type RunTargetValid } from "@/platform/remoteSettings";
 import { AddInterpreterDialog } from "./AddInterpreterDialog";
 import { useAppliedSetting, useSetting } from "../components/context";
 import { SdkField, tildify } from "./components";
@@ -41,38 +42,6 @@ interface Job {
 export function filterPackages(packages: readonly PythonPackage[], query: string): PythonPackage[] {
   const q = query.trim().toLowerCase();
   return q ? packages.filter((p) => p.name.toLowerCase().includes(q)) : [...packages];
-}
-
-function usePackages(python: string | null) {
-  const [tick, setTick] = useState(0);
-  const [result, setResult] = useState<{
-    key: string;
-    python: string;
-    packages: PythonPackage[] | null;
-    error: string | null;
-  } | null>(null);
-  useEffect(() => {
-    if (!python) return;
-    let live = true;
-    const key = `${python}#${tick}`;
-    listPackages(python)
-      .then((packages) => live && setResult({ key, python, packages, error: null }))
-      .catch(
-        (e: unknown) => live && setResult({ key, python, packages: null, error: String((e as Error)?.message ?? e) }),
-      );
-    return () => {
-      live = false;
-    };
-  }, [python, tick]);
-  const reload = useCallback(() => setTick((t) => t + 1), []);
-  // While reloading the same interpreter, keep showing its previous list.
-  const same = !!python && result?.python === python;
-  return {
-    packages: same ? result.packages : null,
-    error: same ? result.error : null,
-    loading: !!python && result?.key !== `${python}#${tick}`,
-    reload,
-  };
 }
 
 /** The snapshot of a run target interpreter; polled while one is being taken. */
@@ -132,21 +101,28 @@ export function PythonInterpreterPage() {
   const [created, setCreated] = useState(0);
   // Detected interpreters plus the ones added to (or hidden from) the IDE-wide list.
   const { detected, rows, hidden } = usePythonInterpreters({ withProjects: false });
+  const [registered, setRegistered] = useSetting<string[]>("languages.python.interpreters", "global");
+  const [hiddenPaths, setHiddenPaths] = useSetting<string[]>("languages.python.hiddenInterpreters", "global");
   const extras = useMemo(
     () =>
       rows
         .filter((row) => !row.invalid && !detected.some((sdk) => sameInterpreterPath(sdk.path, row.path, null)))
         .map((row) => ({
           value: row.path,
+          verbatim: true,
           label: row.name,
           detail: tildify(row.path),
           icon: interpreterIcon(row.source),
         })),
     [rows, detected],
   );
-  const [rawTargets] = useSetting<RunTargetValid[] | undefined>("runTargets");
+  const [rawTargets, setRawTargets] = useSetting<RunTargetValid[] | undefined>("runTargets");
+  // A new run target joins the IDE-wide list, where Settings › Run Targets opens; the project
+  // keeps inheriting it rather than a copy of the whole list.
+  const [globalTargets, setGlobalTargets] = useSetting<RunTargetValid[] | undefined>("runTargets", "global");
   const targets = useMemo(() => targetChoices(validateRunTargets(rawTargets)), [rawTargets]);
   const target = interpreterTarget(interpreter);
+  const onWsl = !!target && validateRunTargets(rawTargets).find((t) => t.id === target)?.kind === "wsl";
   const container = useContainerPython(target);
 
   useEffect(() => {
@@ -184,7 +160,8 @@ export function PythonInterpreterPage() {
 
   // Without a configured interpreter the project's virtualenv is used (like run configurations).
   const python = target ? null : interpreter || auto;
-  const local = usePackages(python);
+  const local = usePythonPackages(python);
+  const { newer, checking, checkFailed } = local;
   const { packages, error, loading, reload } = target
     ? {
         packages: container.info?.version ? container.info.packages : null,
@@ -217,10 +194,13 @@ export function PythonInterpreterPage() {
           setInstalling(false);
         }
         if (op === "uninstall") setSelected(null);
-        reload();
       })
       .catch((e: unknown) => setJobError(isCancelled(e) ? null : String((e as Error)?.message ?? e)))
-      .finally(() => setJob(null));
+      .finally(() => {
+        setJob(null);
+        // A failed or cancelled run can still have installed some of the packages.
+        reload();
+      });
   };
 
   const menu = (e: MouseEvent, pkg: PythonPackage) => {
@@ -249,12 +229,16 @@ export function PythonInterpreterPage() {
   const containerDetail = !target
     ? null
     : container.info?.version
-      ? `${container.info.name || target} — Python ${container.info.version}${container.info.image ? ` · ${container.info.image.replace(/^sha256:/, "").slice(0, 12)}` : ""}`
+      ? `${container.info.name || target} — Python ${container.info.version}${container.info.image ? ` · ${container.info.image.replace(/^sha256:/, "").slice(0, 12)}` : onWsl && container.info.executable ? ` · ${container.info.executable}` : ""}`
       : container.busy
-        ? tx("Copying the libraries from the container…")
+        ? onWsl
+          ? tx("Reading the libraries in WSL…")
+          : tx("Copying the libraries from the container…")
         : container.info && !container.info.name
           ? tx("No run target has this id: choose another interpreter.")
-          : tx("The container's libraries have not been copied yet.");
+          : onWsl
+            ? tx("The WSL Python's libraries have not been read yet.")
+            : tx("The container's libraries have not been copied yet.");
 
   return (
     <div className={styles.page}>
@@ -333,7 +317,12 @@ export function PythonInterpreterPage() {
             onClick={reload}
           />
           <span className={styles.spacer} />
-          {(loading || job) && <Spinner size={14} label={job ? `${job.op} ${job.target}` : "Loading packages"} />}
+          {(loading || job || checking) && (
+            <Spinner
+              size={14}
+              label={job ? `${job.op} ${job.target}` : loading ? "Loading packages" : "Checking for newer versions"}
+            />
+          )}
           <Input
             className={styles.search}
             value={query}
@@ -379,6 +368,11 @@ export function PythonInterpreterPage() {
                 <th scope="col">
                   <T>Version</T>
                 </th>
+                {!target && (
+                  <th scope="col">
+                    <T>Latest</T>
+                  </th>
+                )}
               </tr>
             </thead>
             <tbody>
@@ -394,6 +388,7 @@ export function PythonInterpreterPage() {
                 >
                   <td>{p.name}</td>
                   <td className={styles.versionCell}>{p.version}</td>
+                  {!target && <td className={styles.versionCell}>{latestCell(p, newer)}</td>}
                 </tr>
               ))}
             </tbody>
@@ -419,7 +414,20 @@ export function PythonInterpreterPage() {
         </div>
       </div>
 
-      {target && (
+      {checkFailed && (
+        <div className={styles.note}>
+          <T>Could not check for newer versions of the packages.</T>
+        </div>
+      )}
+      {target && onWsl && (
+        <div className={styles.note}>
+          <T>
+            Packages come from the Python in WSL and are read-only here. To change them, install them there (for example
+            with pip in the distribution), then reload the list.
+          </T>
+        </div>
+      )}
+      {target && !onWsl && (
         <div className={styles.note}>
           <T>
             Packages come from the container image and are read-only here. To change them, edit the image or its
@@ -459,20 +467,69 @@ export function PythonInterpreterPage() {
         />
       </Section>
 
+      <Section title="Plots">
+        <SettingToggle
+          k="languages.python.showPlotsInToolWindow"
+          label="Show plots in tool window"
+          hint="Runs, debug sessions and the Python Console send matplotlib figures to the Plots tool window, unless the run sets MPLBACKEND; a backend in matplotlibrc is overridden. Off: figures open in matplotlib's own window."
+        />
+      </Section>
+
       {adding && root && (
         <AddInterpreterDialog
           root={root}
           onClose={() => setAdding(false)}
           onAdded={(path) => {
+            const same = (candidate: string) => sameInterpreterPath(candidate, path, null);
+            setHiddenPaths((hiddenPaths ?? []).filter((candidate) => !same(candidate)));
+            setRegistered([...(registered ?? []).filter((candidate) => !same(candidate)), path]);
             setInterpreter(path);
             setCreated((n) => n + 1);
             reload();
+            setAdding(false);
+          }}
+          onAddedTarget={(added) => {
+            const id = newRemoteId("target");
+            const project = validateRunTargets(rawTargets);
+            // The same Python chosen again: its run target already exists.
+            const same = project.find(
+              (t) => t.kind === "wsl" && t.distro === added.distro && t.python === added.python,
+            );
+            if (same) {
+              setInterpreter(`target:${same.id}`);
+              setAdding(false);
+              return;
+            }
+            const target = { ...added, id };
+            const global = validateRunTargets(globalTargets);
+            // A project with a list of its own (it doesn't inherit the global one) gets it too.
+            if (!sameTargets(project, global)) setRawTargets([...project, target]);
+            setGlobalTargets([...global, target]);
+            setInterpreter(`target:${id}`);
             setAdding(false);
           }}
         />
       )}
     </div>
   );
+}
+
+/** The newer release of `pkg`, marked as an upgrade; nothing for a package that is up to date. */
+function latestCell(pkg: PythonPackage, newer: Map<string, string> | null) {
+  const latest = newer?.get(pkg.name);
+  if (!latest || latest === pkg.version) return null;
+  return (
+    <span className={styles.upgradable} title={tx`Upgrade available: ${latest}`}>
+      <Icon name="arrow-up" size={12} />
+      {latest}
+    </span>
+  );
+}
+
+/** The same run targets in the same order, whatever order their fields were written in. */
+export function sameTargets(a: readonly RunTargetValid[], b: readonly RunTargetValid[]): boolean {
+  const canonical = (t: RunTargetValid) => JSON.stringify(t, Object.keys(t).sort());
+  return a.length === b.length && a.every((t, i) => canonical(t) === canonical(b[i]!));
 }
 
 /** Whether `resolved` (an absolute path from the backend) is the configured `interpreter` setting. */

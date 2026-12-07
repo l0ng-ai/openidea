@@ -3,32 +3,41 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: var(--space-1);
-  padding: 0 8px 0 10px;
+  gap: var(--toolbar-item-gap);
+  padding: var(--titlebar-pad-top) 8px 0 10px;
   white-space: nowrap;
   -webkit-user-select: none;
   user-select: none;
   color: var(--fg-strong);
+  font-size: var(--fs-chrome);
 }
-/* Room for the native macOS traffic lights (Overlay title bar). */
+/* Room for the native macOS traffic lights, including in full screen (#4746). WebStorm 2026.3's first
+   toolbar widget starts 83px in, its project badge at 93px. */
 .overlay {
-  padding-left: max(82px, calc(82px / var(--titlebar-zoom, 1)));
+  padding-left: max(83px, calc(83px / var(--titlebar-zoom, 1)));
   /* Keep the gear on the icon-only right stripe's centre line, including compact mode. */
   padding-right: calc(var(--stripe-outer-padding) + (var(--stripe-icon-button) - var(--titlebar-tool-button)) / 2);
-}
-/* Native full screen moves the window buttons out of the bar. */
-.overlayFullscreen {
-  padding-left: 10px;
 }
 /* Welcome window: plain title on the frame colour with a hairline, like IntelliJ's welcome frame. */
 .minimal {
   background: var(--bg-elev);
   box-shadow: inset 0 -1px 0 var(--border);
 }
-/* Dialog window (Settings): the title sits on the dialog surface, no hairline. */
+.minimal .windowTitle {
+  margin-left: var(--space-2);
+}
+/* Dialog window (Settings): the title sits on the dialog surface, no hairline. On macOS it uses
+   IDEA's 32px dialog title bar and starts right after the traffic lights; Windows and Linux keep
+   the frameless bar's height for their caption buttons. */
 .dialogBar {
   background: var(--bg-dialog, var(--bg-elev));
   box-shadow: none;
+}
+.overlay.dialogBar {
+  --h-titlebar: var(--h-dialog-titlebar);
+}
+.overlay.dialogBar .windowTitle {
+  margin-left: 0;
 }
 /* IDEA's compact header (Distraction Free, toolbar hidden): the window title, centred. */
 .compactHeader {
@@ -36,9 +45,6 @@
 }
 .overlay.compactHeader {
   padding-right: max(82px, calc(82px / var(--titlebar-zoom, 1)));
-}
-.overlayFullscreen.compactHeader {
-  padding-right: 10px;
 }
 .compactTitle {
   flex: 1;
@@ -65,18 +71,21 @@
   gap: var(--space-1);
   min-width: 0;
 }
-/* Main toolbar dropdown widgets. */
-.widget {
-  min-width: 0;
-  height: 30px;
-  margin: 0;
-  padding: 0 8px;
-  border-radius: var(--radius-popup);
-  color: var(--fg-strong);
-  font-size: var(--fs-ui);
+/* A contribution that renders nothing takes no toolbar gap, as a hidden component in IDEA's toolbar. */
+.item:empty {
+  display: none;
 }
+.bar > .widget,
+.item:has([data-toolbar-label]) {
+  flex: none;
+}
+.bar [data-toolbar-label] {
+  min-inline-size: 0;
+  max-inline-size: min(var(--toolbar-label-width, 100vw), var(--toolbar-label-max, 100vw));
+}
+/* Main toolbar dropdown widgets: BarButton's `title` variant gives the insets and gaps. */
 .widget {
-  gap: var(--space-1-5);
+  font-size: var(--fs-chrome);
 }
 .widget:hover,
 .widget[aria-expanded="true"] {
@@ -89,6 +98,7 @@
 }
 .chevron {
   flex: none;
+  margin-inline-start: calc(var(--toolbar-dropdown-chevron-gap) - var(--toolbar-dropdown-gap));
   color: var(--fg-muted);
 }
 .avatar {
@@ -102,25 +112,41 @@
   background: linear-gradient(135deg, var(--project-color), var(--project-color-end));
   color: var(--fg-button-primary);
   --icon-color: currentColor;
-  font-size: var(--fs-tiny);
-  font-weight: 600;
-  letter-spacing: 0.02em;
+  /* WebStorm 2026.3 draws the initials in JetBrains Mono at the label size (cap height 9.5px). */
+  font-family: var(--font-mono);
+  font-size: var(--fs-ui);
+  font-weight: 400;
+}
+/* IDEA compact: the avatar follows MainToolbar.Button.iconSize (20 → 16). */
+.avatar:has(> img) {
+  background: none;
+}
+:global(:root[data-compact]) .avatar {
+  width: 16px;
+  height: 16px;
+  font-size: 10px;
 }
 .drag {
   flex: 1;
   align-self: stretch;
   min-width: 24px;
 }
-.tools {
+/* Customize Main Toolbar's Center group; toolbarCenter.ts sizes the spacer before it. */
+.centerGroup {
+  flex: none;
   display: flex;
   align-items: center;
   gap: var(--space-1);
-  margin-left: 12px;
+}
+.tools {
+  display: flex;
+  align-items: center;
+  gap: var(--toolbar-item-gap);
 }
 .tool {
   width: var(--titlebar-tool-button);
   height: var(--titlebar-tool-button);
-  border-radius: var(--radius-popup);
+  border-radius: var(--radius-toolbar-button);
   color: var(--fg-secondary);
 }
 
@@ -164,7 +190,7 @@
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
-/* Preserve the menu's natural width while allowing its slot to yield to toolbar controls. */
+/* The slot is sized by the visible presentation; the hidden copy only reports the full menu width. */
 /* Ends where the stripe column below it does, the bar's padding being the
    stripe's own. */
 .mainMenuSlot {
@@ -178,14 +204,14 @@
   flex-shrink: 0;
 }
 .menuMeasure {
+  position: absolute;
+  top: 0;
+  left: 0;
   width: max-content;
   visibility: hidden;
   pointer-events: none;
 }
 .menuPresentation {
-  position: absolute;
-  top: 0;
-  left: 0;
   height: 100%;
   display: flex;
   align-items: center;
@@ -224,6 +250,8 @@
   flex: none;
   align-self: stretch;
   display: flex;
+  /* Flush with the window's top edge, above the toolbar's top inset. */
+  margin-top: calc(-1 * var(--titlebar-pad-top));
   margin-left: 8px;
 }
 .captionsLeft {
@@ -253,13 +281,17 @@
   color: var(--fg-caption-close-hover);
 }
 
-/* A narrow window: tighter spacing, and the widgets give way (ellipsis) before anything overlaps. */
+/* A narrow window leaves more room for widgets and window controls. */
 @media (max-width: 560px) {
   .bar {
     gap: var(--space-0-5);
   }
   .widget {
     padding: 0 4px;
+  }
+  .item button:has(> [data-toolbar-label]) {
+    margin-inline: 0;
+    padding-inline: var(--space-1);
   }
   .tools {
     margin-left: 2px;
@@ -278,5 +310,17 @@
   }
   .caption {
     width: 28px;
+  }
+}
+
+/* The leading icons identify these dropdowns when the toolbar has to use its smallest spacing. */
+@media (max-width: 480px) {
+  .bar [data-toolbar-icon-dropdown] {
+    gap: var(--space-0-5);
+    min-inline-size: var(--h-control-small);
+    padding-inline: var(--space-0-5);
+  }
+  .bar [data-toolbar-icon-dropdown] > svg:last-child {
+    display: none;
   }
 }

@@ -32,7 +32,7 @@ const owners = (km: Record<string, string[]>, key: string) =>
 // parent collisions are not introduced by this preset; new pairs must be reviewed here.
 const shared = [
   ["navigate.gotoClass", "terminal.new"],
-  ["navigate.gotoLine", "agents.focusInput"],
+  ["navigate.gotoLine", "agents.focusInput", "vcs.log.focusTextFilter"],
   ["navigate.recentLocations", "project.open", "debug.jumpToSource", "diff.jumpToSource", "find.popup.openResult"],
   [
     "navigate.declaration",
@@ -46,9 +46,11 @@ const shared = [
   ["navigate.fileStructure", "db.goToColumn"],
   ["find.replaceInFile", "agents.findInConversation", "vcs.log.goToRef"],
   ["find.next", "find.popup.nextResult"],
+  ["navigate.toggleBookmark", "vcs.log.toggleBookmark"],
+  ["navigate.toggleBookmarkWithMnemonic", "vcs.log.toggleBookmarkWithMnemonic"],
   ["find.previous", "find.popup.previousResult"],
   ["find.usages", "project.findUsages"],
-  ["code.quickDocumentation", "db.quickDoc", "debug.setValue", "vcs.changelist.edit"],
+  ["code.quickDocumentation", "db.quickDoc", "debug.setValue", "vcs.changelist.edit", "vcs.shelf.rename"],
   ["code.reformat", "project.reformatCode", "db.reformatValue"],
   ["code.optimizeImports", "project.optimizeImports"],
   ["code.deleteLine", "db.duplicateSource", "project.compareWith", "vcs.showDiff", "vcs.log.changes.showDiff"],
@@ -66,15 +68,19 @@ const shared = [
     "debug.smartStepInto",
     "db.refresh",
     "github.refresh",
+    "github.issue.refresh",
     "github.pullRequest.refresh",
     "github.pullRequest.timeline.refresh",
+    "vcs.log.refresh",
   ],
   [
     "debug.runToCursor",
     "db.refresh",
     "github.refresh",
+    "github.issue.refresh",
     "github.pullRequest.refresh",
     "github.pullRequest.timeline.refresh",
+    "vcs.log.refresh",
   ],
   ["editor.increaseFontSize", "image.zoomIn"],
   ["editor.decreaseFontSize", "image.zoomOut"],
@@ -121,6 +127,7 @@ describe.each(presets)("%s", (preset, title, km, parent, mod) => {
     ["navigate.gotoFile", "Shift+R"],
     ["navigate.gotoClass", "Shift+T"],
     ["code.deleteLine", "D"],
+    ["code.deleteToLineEnd", "Shift+Delete"],
     ["code.showIntentions", "1"],
     ["code.optimizeImports", "Shift+O"],
     ["code.reformat", "Shift+F"],
@@ -245,13 +252,14 @@ it("renames in the project view although the preset shares Alt+Shift+R with the 
       id: "vcs.shelf.rename",
       title: "Rename Shelved Changes…",
       when: "vcsAvailable",
+      keyWhen: "vcsAvailable && shelfFocus && shelfListSelected",
       run: shelfRename,
     }),
     registerAction({
       id: "vcs.changelist.edit",
       title: "Edit Changelist…",
       when: "vcsAvailable",
-      keyWhen: "vcsAvailable && activeToolWindow == commit",
+      keyWhen: "vcsAvailable && activeToolWindow == commit && !shelfFocus",
       run: editChangelist,
     }),
     registerAction({ id: "code.quickDocumentation", title: "Quick Documentation", when: EDITOR, run: quickDoc }),
@@ -287,4 +295,20 @@ it("renames in the project view although the preset shares Alt+Shift+R with the 
     disposers.forEach((dispose) => dispose());
     for (const key of ["projectOpen", "vcsAvailable", "projectViewFocus"]) clearContext(key);
   }
+});
+
+it("keeps Eclipse's Find Word at Caret binding and removals", () => {
+  expect(eclipseWindows["find.wordAtCaret"]).toEqual(["Ctrl+F12"]);
+  expect(eclipseWindows["find.previousWordAtCaret"]).toEqual([]);
+  expect(eclipseMacos["find.wordAtCaret"]).toEqual([]);
+  expect(eclipseMacos["find.previousWordAtCaret"]).toEqual([]);
+});
+
+it("keeps Ctrl+PageUp / Ctrl+PageDown for the editor tabs, as Eclipse removes Move Caret to Page Top / Bottom", () => {
+  for (const km of [eclipseWindows, eclipseMacos]) {
+    expect(km["editor.moveToPageTop"]).toEqual([]);
+    expect(km["editor.moveToPageBottom"]).toEqual([]);
+  }
+  expect(eclipseWindows["editor.prevTab"]).toContain("Ctrl+PageUp");
+  expect(eclipseWindows["editor.nextTab"]).toContain("Ctrl+PageDown");
 });

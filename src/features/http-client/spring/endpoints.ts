@@ -1,7 +1,8 @@
 /**
  * Spring Web request mappings of a Java / Kotlin source: `@RequestMapping` /
  * `@GetMapping`… methods of `@RestController` / `@Controller` classes, with
- * the class-level mapping applied. Constants are resolved within the file.
+ * the class-level mapping applied. Constants are resolved within the file, and
+ * through an {@link ExternalConstant} in other classes (`constants.ts`).
  */
 import {
   allClasses,
@@ -11,6 +12,7 @@ import {
   type Expr,
   type Param,
   type SourceFile,
+  type Tok,
 } from "./source";
 
 export interface QueryParam {
@@ -86,12 +88,27 @@ const MEDIA_TYPES: Record<string, string> = {
   TEXT_XML: "text/xml",
 };
 
+/** The value of constant `name` of another class (`qualifier`, or an inherited / statically imported one when absent). */
+export type ExternalConstant = (qualifier: string | undefined, name: string) => string | null;
+
 /** Evaluates string-valued annotation arguments within one file. */
 export class Constants {
   private readonly fields = new Map<string, Expr>();
-  constructor(file: SourceFile) {
-    for (const f of [...file.fields, ...allClasses(file).flatMap((c) => c.fields)])
+  private readonly classes: Set<string>;
+  constructor(
+    file: SourceFile,
+    private readonly external?: ExternalConstant,
+  ) {
+    const classes = allClasses(file);
+    for (const f of [...file.fields, ...classes.flatMap((c) => c.fields)])
       if (f.init && !this.fields.has(f.name)) this.fields.set(f.name, f.init);
+    this.classes = new Set(classes.map((c) => c.name));
+  }
+
+  /** The value of this file's constant `name`. */
+  named(name: string): string | null {
+    const init = this.fields.get(name);
+    return init ? this.value(init, false, new Set([name])) : null;
   }
 
   /** Every element of an array (`{a, b}`, `[a, b]`, `arrayOf(a, b)`) or the single value; unresolvable ones dropped. */
@@ -133,7 +150,8 @@ export class Constants {
         (m, a: string | undefined, b: string | undefined) => {
           const name = (a ?? b)!;
           const init = seen.has(name) ? undefined : this.fields.get(name);
-          return init ? (this.value(init, false, new Set([...seen, name])) ?? m) : m;
+          if (init) return this.value(init, false, new Set([...seen, name])) ?? m;
+          return seen.has(name) ? m : (this.external?.(undefined, name) ?? m);
         },
       );
     if (part.length === 1 && part[0]!.kind === "num") return part[0]!.text;
@@ -144,10 +162,19 @@ export class Constants {
     const last = names[names.length - 1]!;
     const qualifier = names[names.length - 2];
     if (qualifier === "MediaType") return MEDIA_TYPES[last.replace(/_VALUE$/, "")] ?? null;
+    // `Other.NAME` of a class declared elsewhere.
+    if (qualifier && !this.classes.has(qualifier)) {
+      const v = this.external?.(qualifier, last);
+      if (v != null) return v;
+    }
     const init = this.fields.get(last);
     if (init && !seen.has(last)) {
       seen.add(last);
       return this.value(init, enums, seen);
+    }
+    if (!qualifier && !enums) {
+      const v = this.external?.(undefined, last);
+      if (v != null) return v;
     }
     return enums ? last : null;
   }
@@ -211,6 +238,12 @@ function annotation(p: Param, name: string): Annotation | undefined {
 const isMap = (type: string) =>
   /^(java\.util\.)?(Map|MultiValueMap|HttpHeaders|LinkedMultiValueMap|HashMap)\b/.test(type);
 
+/** `name=value` of a `params`/`headers` condition. Only the first "=" divides it: `Accept=text/plain;charset=UTF-8`. */
+function condition(cond: string): [name: string, value: string | undefined] {
+  const at = cond.indexOf("=");
+  return at < 0 ? [cond, undefined] : [cond.slice(0, at), cond.slice(at + 1)];
+}
+
 function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Constants): Endpoint | null {
   const m = mapping(method.annotations);
   if (!m) return null;
@@ -241,12 +274,12 @@ function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Const
   }
   // `params = "a=1"` / `headers = "X-Api=1"` narrow the mapping: the request must carry them.
   for (const cond of [...c.strings(classMapping?.args.get("params")), ...c.strings(m.ann.args.get("params"))]) {
-    const [name, value] = cond.split("=", 2);
+    const [name, value] = condition(cond);
     if (name && !cond.includes("!") && !query.some((q) => q.name === name.trim()))
       query.push({ name: name.trim(), value: value?.trim() ?? null });
   }
   for (const cond of [...c.strings(classMapping?.args.get("headers")), ...c.strings(m.ann.args.get("headers"))]) {
-    const [name, value] = cond.split("=", 2);
+    const [name, value] = condition(cond);
     if (name && !cond.includes("!") && value !== undefined) headers.push({ name: name.trim(), value: value.trim() });
   }
   const first = (key: string) =>
@@ -267,22 +300,110 @@ function endpoint(cls: ClassDecl, method: ClassDecl["methods"][number], c: Const
   };
 }
 
-export function controllersOf(file: SourceFile): Controller[] {
-  const constants = new Constants(file);
+/** Interfaces whose methods carry request mappings (an OpenAPI-generated `OwnersApi`), by simple name. */
+export type MappedInterfaces = ReadonlyMap<string, { cls: ClassDecl; constants: Constants }>;
+
+/** The interfaces of `files` that declare request mappings, for [`controllersOf`] to inherit from. */
+export function mappedInterfaces(
+  files: readonly SourceFile[],
+  external?: (file: SourceFile) => ExternalConstant,
+): Map<string, { cls: ClassDecl; constants: Constants }> {
+  const out = new Map<string, { cls: ClassDecl; constants: Constants }>();
+  for (const file of files) {
+    let constants: Constants | undefined;
+    for (const cls of allClasses(file))
+      if (cls.kind === "interface" && cls.methods.some((m) => mapping(m.annotations)))
+        out.set(cls.name, { cls, constants: (constants ??= new Constants(file, external?.(file))) });
+  }
+  return out;
+}
+
+const literal = (value: string): Tok => ({
+  kind: "str",
+  text: JSON.stringify(value),
+  value,
+  start: 0,
+  end: 0,
+  nl: false,
+});
+const punct = (text: string): Tok => ({ kind: "p", text, start: 0, end: 0, nl: false });
+
+/** `ann` with its arguments resolved in the file that declares it: they may name that file's constants. */
+function resolvedIn(ann: Annotation, c: Constants): Annotation {
+  const args = new Map<string, Expr>();
+  for (const [key, expr] of ann.args) {
+    const values = c.strings(expr, key === "method");
+    if (!values.length) args.set(key, expr);
+    else if (values.length === 1) args.set(key, [literal(values[0]!)]);
+    else
+      args.set(key, [
+        punct("{"),
+        ...values.flatMap((v, i) => (i ? [punct(","), literal(v)] : [literal(v)])),
+        punct("}"),
+      ]);
+  }
+  return { ...ann, args };
+}
+
+const simpleName = (type: string) => type.slice(type.lastIndexOf(".") + 1);
+
+/**
+ * A controller method without a mapping of its own takes the one its interface declares, as Spring
+ * does (`OwnerRestController implements OwnersApi`): the interface method of the same name and
+ * parameter count. The class-level `@RequestMapping` is the controller's own, else the interface's.
+ */
+function inherited(
+  cls: ClassDecl,
+  method: ClassDecl["methods"][number],
+  interfaces: MappedInterfaces,
+): { cls: ClassDecl; method: ClassDecl["methods"][number] } | null {
+  if (mapping(method.annotations)) return null;
+  for (const type of cls.supertypes ?? []) {
+    const entry = interfaces.get(simpleName(type));
+    const iface = entry?.cls;
+    const declared = iface?.methods.find(
+      (m) => m.name === method.name && m.params.length === method.params.length && mapping(m.annotations),
+    );
+    if (!entry || !iface || !declared) continue;
+    const own = cls.annotations.some((a) => a.name === "RequestMapping");
+    const resolve = (a: Annotation) => resolvedIn(a, entry.constants);
+    const classMapping = own ? [] : iface.annotations.filter((a) => a.name === "RequestMapping").map(resolve);
+    // Parameter annotations (`@RequestParam`, `@RequestBody`) usually stay on the interface too.
+    const params = declared.params.map((p) => ({ ...p, annotations: p.annotations.map(resolve) }));
+    return {
+      cls: { ...cls, annotations: [...cls.annotations, ...classMapping] },
+      method: { ...method, annotations: [...method.annotations, ...declared.annotations.map(resolve)], params },
+    };
+  }
+  return null;
+}
+
+export function controllersOf(
+  file: SourceFile,
+  external?: ExternalConstant,
+  interfaces: MappedInterfaces = new Map(),
+): Controller[] {
+  const constants = new Constants(file, external);
   const out: Controller[] = [];
   for (const cls of allClasses(file)) {
     if (!cls.annotations.some((a) => CONTROLLER.has(a.name))) continue;
-    const endpoints = cls.methods.map((m) => endpoint(cls, m, constants)).filter((e): e is Endpoint => !!e);
+    const endpoints = cls.methods
+      .map((m) => {
+        const from = interfaces.size ? inherited(cls, m, interfaces) : null;
+        return from ? endpoint(from.cls, from.method, constants) : endpoint(cls, m, constants);
+      })
+      .filter((e): e is Endpoint => !!e);
     out.push({ name: cls.name, offset: cls.nameStart, range: { from: cls.start, to: cls.end }, endpoints });
   }
   return out;
 }
 
 /** Controllers of a Java / Kotlin source, with their endpoints. */
-export function springControllers(text: string): Controller[] {
+export function springControllers(text: string, external?: (file: SourceFile) => ExternalConstant): Controller[] {
   // Cheap guard: most files are not controllers.
   if (!/@(?:[\w.]+\.)?(?:Rest)?Controller\b/.test(text)) return [];
-  return controllersOf(parseSource(text));
+  const file = parseSource(text);
+  return controllersOf(file, external?.(file));
 }
 
 /** The controller and endpoint whose declaration holds `offset`. */

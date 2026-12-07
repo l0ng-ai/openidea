@@ -116,6 +116,47 @@ const ts = group("JavaScript / TypeScript", "ts", TS_LANGS, [
   { abbrev: "useEffect", description: "React useEffect hook", body: "useEffect(() => {\n\t$END$\n}, [$DEPS$]);" },
 ]);
 
+/** React components named after the file; the TSX variants declare a `Props` type. */
+function reactComponents(tsx: boolean): LiveTemplate[] {
+  const ext = tsx ? "tsx" : "jsx";
+  const props = tsx ? "type Props = {};\n\n" : "";
+  const param = tsx ? "{}: Props" : "";
+  const render = (t: string) => `${t}return (\n${t}\t<div>\n${t}\t\t$END$\n${t}\t</div>\n${t});\n`;
+  const variables = [v("NAME", "componentName(fileNameWithoutExtension())", '"Component"', true)];
+  const defs: Def[] = [
+    {
+      abbrev: "rfc",
+      description: tsx ? "React function component with Props" : "React function component",
+      body: `${props}export default function $NAME$(${param}) {\n${render("\t")}}`,
+    },
+    {
+      abbrev: "rfce",
+      description: tsx
+        ? "React function component with Props and export default"
+        : "React function component with export default",
+      body: `${props}function $NAME$(${param}) {\n${render("\t")}}\n\nexport default $NAME$;`,
+    },
+    {
+      abbrev: "rafce",
+      description: tsx
+        ? "React arrow function component with Props and export default"
+        : "React arrow function component with export default",
+      body: `${props}const $NAME$ = (${param}) => {\n${render("\t")}};\n\nexport default $NAME$;`,
+    },
+    {
+      abbrev: "rcc",
+      description: tsx ? "React class component with Props" : "React class component",
+      body: `import React from "react";\n\n${props}export default class $NAME$ extends React.Component${tsx ? "<Props>" : ""} {\n\trender() {\n${render("\t\t")}\t}\n}`,
+    },
+  ];
+  return group(
+    "JavaScript / TypeScript",
+    "ts",
+    [tsx ? "typescriptreact" : "javascriptreact"],
+    defs.map((d) => ({ ...d, id: `${d.abbrev}.${ext}`, variables })),
+  );
+}
+
 const python = group(
   "Python",
   "py",
@@ -237,6 +278,109 @@ const zig = group(
     { abbrev: "p", description: "std.debug.print", body: 'std.debug.print("{any}\\n", .{$END$});' },
   ],
 );
+
+/*
+ * C / C++ (CLion's set plus common C++ idioms). The C group also applies to
+ * C++ and Objective-C(++), since they accept the same statements.
+ */
+const C_LANGS = ["c", "cpp", "objective-c", "objective-cpp"];
+const CPP_LANGS = ["cpp", "objective-cpp"];
+const guard = v("GUARD", "capitalizeAndUnderscore(fileName())", '"HEADER_H"', true);
+const cFamily = group("C / C++", "c", C_LANGS, [
+  { abbrev: "main", description: "main function", body: "int main(int argc, char *argv[]) {\n\t$END$\n\treturn 0;\n}" },
+  {
+    abbrev: "fori",
+    description: "Indexed for loop",
+    body: "for (int $I$ = 0; $I$ < $N$; ++$I$) {\n\t$END$\n}",
+    variables: [v("N"), v("I", undefined, '"i"')],
+  },
+  { abbrev: "if", description: "if statement", body: "if ($COND$) {\n\t$END$\n}" },
+  { abbrev: "ife", description: "if / else", body: "if ($COND$) {\n\t$END$\n} else {\n\t\n}" },
+  { abbrev: "while", description: "while loop", body: "while ($COND$) {\n\t$END$\n}" },
+  { abbrev: "do", description: "do / while loop", body: "do {\n\t$END$\n} while ($COND$);" },
+  {
+    abbrev: "sw",
+    description: "switch statement",
+    body: "switch ($EXPR$) {\n\tcase $VAL$:\n\t\t$END$\n\t\tbreak;\n\tdefault:\n\t\tbreak;\n}",
+  },
+  { abbrev: "st", description: "struct", body: "struct $NAME$ {\n\t$END$\n};" },
+  { abbrev: "tds", description: "typedef struct", body: "typedef struct $NAME$ {\n\t$END$\n} $NAME$;" },
+  { abbrev: "en", description: "enum", body: "enum $NAME$ {\n\t$END$\n};" },
+  { abbrev: "inc", description: "#include <…>", body: "#include <$END$>" },
+  { abbrev: "incl", description: '#include "…"', body: '#include "$END$"' },
+  {
+    abbrev: "incg",
+    description: "Include guard",
+    body: "#ifndef $GUARD$\n#define $GUARD$\n\n$END$\n\n#endif // $GUARD$",
+    variables: [guard],
+  },
+  { abbrev: "ifdef", description: "#ifdef … #endif", body: "#ifdef $NAME$\n$END$\n#endif" },
+  { abbrev: "ifndef", description: "#ifndef … #endif", body: "#ifndef $NAME$\n$END$\n#endif" },
+  { abbrev: "pf", description: "printf", body: 'printf("$FMT$\\n"$END$);', variables: [v("FMT", undefined, '"%d"')] },
+]);
+const cpp = group("C++", "cpp", CPP_LANGS, [
+  {
+    abbrev: "iter",
+    description: "Range-based for loop",
+    body: "for ($TYPE$ $ITEM$ : $RANGE$) {\n\t$END$\n}",
+    variables: [v("RANGE"), v("TYPE", undefined, '"auto &"'), v("ITEM", "suggestVariableName()", '"item"')],
+  },
+  {
+    abbrev: "itit",
+    description: "Iterate with begin() / end()",
+    body: "for (auto $IT$ = $C$.begin(); $IT$ != $C$.end(); ++$IT$) {\n\t$END$\n}",
+    variables: [v("C"), v("IT", undefined, '"it"')],
+  },
+  {
+    abbrev: "ritit",
+    description: "Iterate with rbegin() / rend()",
+    body: "for (auto $IT$ = $C$.rbegin(); $IT$ != $C$.rend(); ++$IT$) {\n\t$END$\n}",
+    variables: [v("C"), v("IT", undefined, '"it"')],
+  },
+  { abbrev: "cl", description: "class", body: "class $NAME$ {\npublic:\n\t$END$\n};" },
+  {
+    abbrev: "cls",
+    description: "class with constructor and virtual destructor",
+    body: "class $NAME$ {\npublic:\n\t$NAME$();\n\tvirtual ~$NAME$();\n\t$END$\n};",
+  },
+  { abbrev: "nsp", description: "namespace", body: "namespace $NAME$ {\n$END$\n} // namespace $NAME$" },
+  {
+    abbrev: "tmpl",
+    description: "template <typename T>",
+    body: "template <typename $T$>\n$END$",
+    variables: [v("T", undefined, '"T"')],
+  },
+  {
+    abbrev: "lam",
+    description: "Lambda",
+    body: "[$CAPTURE$]($PARAMS$) {\n\t$END$\n}",
+    variables: [v("CAPTURE", undefined, '"&"')],
+  },
+  {
+    abbrev: "try",
+    description: "try / catch",
+    body: "try {\n\t$END$\n} catch (const $EXC$ &$E$) {\n\t\n}",
+    variables: [v("EXC", undefined, '"std::exception"'), v("E", undefined, '"e"')],
+  },
+  { abbrev: "cout", description: "std::cout", body: "std::cout << $END$ << std::endl;" },
+  { abbrev: "cerr", description: "std::cerr", body: "std::cerr << $END$ << std::endl;" },
+  { abbrev: "cin", description: "std::cin", body: "std::cin >> $END$;" },
+  { abbrev: "uptr", description: "std::make_unique", body: "auto $NAME$ = std::make_unique<$TYPE$>($END$);" },
+  { abbrev: "sptr", description: "std::make_shared", body: "auto $NAME$ = std::make_shared<$TYPE$>($END$);" },
+  { abbrev: "sc", description: "static_cast", body: "static_cast<$TYPE$>($END$)" },
+  {
+    abbrev: "test",
+    description: "GoogleTest test",
+    body: "TEST($SUITE$, $NAME$) {\n\t$END$\n}",
+    variables: [v("SUITE", undefined, '"Suite"'), v("NAME", undefined, '"Works"')],
+  },
+  {
+    abbrev: "tc",
+    description: "Catch2 / doctest test case",
+    body: 'TEST_CASE("$NAME$") {\n\t$END$\n}',
+    variables: [v("NAME", undefined, '"it works"')],
+  },
+]);
 
 const java = group(
   "Java",
@@ -399,7 +543,7 @@ const surround = [
   ...group(
     "Surround",
     "surround.html",
-    ["html", "xml", "vue", "svelte", "markdown"],
+    ["html", "jinja-html", "xml", "axaml", "vue", "svelte", "markdown", "mdx"],
     [
       {
         abbrev: "T",
@@ -545,9 +689,13 @@ const sqlCode = group(
 export const BUILTIN_TEMPLATES: readonly LiveTemplate[] = [
   ...rust,
   ...ts,
+  ...reactComponents(false),
+  ...reactComponents(true),
   ...python,
   ...go,
   ...zig,
+  ...cFamily,
+  ...cpp,
   ...java,
   ...kotlin,
   ...php,

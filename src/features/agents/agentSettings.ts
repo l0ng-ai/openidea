@@ -10,25 +10,57 @@ export const AGENT_SETTINGS_DEFAULTS: ResolvedAgentSettings = {
   showWorkTime: true,
   showUsageLimits: true,
   showCost: false,
-  foldTurns: true,
   smoothText: true,
   fitWindowWidth: false,
-  playfulStatus: false,
-  playfulAfterSeconds: 0,
-  playfulWords: {},
+  chatUseUiFont: true,
+  chatFontFamily: "Inter",
+  chatFontFallback: "",
+  chatFontSize: 13,
+  codeUseDefaultFont: true,
+  codeFontFamily: "JetBrains Mono",
+  codeFontFallback: "",
+  codeFontSize: 13,
   thinking: "auto",
   toolCalls: "grouped",
   expandToolOutput: false,
   sendWith: "enter",
   whileRunning: "queue",
   newTaskApprovals: "bypass",
+  networkRetryWindow: "1h",
+  resumeInterrupted: "ask",
+  confirmTerminateOnClose: true,
   defaults: {},
   mcpServers: {},
+  mcpRegistryUrl: "",
+  skills: {},
+  memory: {
+    providers: {},
+  },
+  plugins: {
+    marketplaces: [],
+    entries: {},
+  },
+  automations: {
+    autoStartService: false,
+    keepAliveInBackground: true,
+    keepRemoteDaemonAlive: true,
+    preventSleep: "ac",
+    misfirePolicy: "runOnce",
+    autoCleanWorktrees: true,
+    maxDirtyWorktrees: 5,
+  },
 };
 
 export function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgentSettings {
   const set = Object.fromEntries(Object.entries(s ?? {}).filter(([, v]) => v !== undefined && v !== null));
-  return { ...AGENT_SETTINGS_DEFAULTS, ...set };
+  return {
+    ...AGENT_SETTINGS_DEFAULTS,
+    ...set,
+    automations: {
+      ...AGENT_SETTINGS_DEFAULTS.automations,
+      ...Object.fromEntries(Object.entries(s?.automations ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+    },
+  };
 }
 
 export function useAgentSettings(): ResolvedAgentSettings {

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { AgentEntry, AgentTask } from "@/bindings";
+import { useProject } from "@/platform/project";
 
 const ipc = vi.hoisted(() => ({
   rollback: vi.fn(),
@@ -43,10 +44,12 @@ vi.mock("@tauri-apps/api/webview", () => ({
   }),
 }));
 
+import { ContextMenuHost } from "@/ui";
 import { SessionEditor } from "./SessionEditor";
+import styles from "./Session.module.css";
 import { textOf, typeIn } from "./composerTesting";
 import { registerActions } from "@/platform/actions";
-import { composerDraft, retractFrom, rerunFrom, sendMessage, updateComposer, useAgents } from "./store";
+import { composerDraft, rollBackTo, rerunFrom, sendMessage, updateComposer, useAgents } from "./store";
 import { replyActions } from "./replyActions";
 
 const task: AgentTask = {
@@ -107,19 +110,32 @@ it("keeps the transcript and running session when a fresh-session rerun is cance
   expect(useAgents.getState().entries.get(task.id)).toEqual(entries);
 });
 
-describe("retracting a turn", () => {
+it("confirms before rerunning a later turn when confirmRewind is requested", async () => {
+  ipc.confirm.mockResolvedValue(false);
+  expect(await rerunFrom(task.id, 1, "Follow up", [], { title: "Run Again From Here", later: true })).toBe(false);
+  expect(ipc.confirm).toHaveBeenCalledWith(
+    expect.objectContaining({
+      title: "Run Again From Here",
+      message: expect.stringContaining("files the agent changed since"),
+    }),
+  );
+  expect(ipc.rollback).not.toHaveBeenCalled();
+  expect(ipc.prompt).not.toHaveBeenCalled();
+});
+
+describe("rolling back to a message", () => {
   it.each([0, 1])("stops before rollback and restores text/images without sending (turn %s)", async (turn) => {
     const image = { mimeType: "image/png", data: "AAA", name: "shot.png" };
     useAgents.setState({
       tasks: new Map([[task.id, { ...task, status: "running" }]]),
     });
     updateComposer(task.id, { text: "Draft" });
-    const running = retractFrom(task.id, turn, "Original", [image]);
+    const running = rollBackTo(task.id, turn, "Original", [image]);
     await waitFor(() => expect(ipc.cancel).toHaveBeenCalledTimes(1));
     expect(ipc.rollback).not.toHaveBeenCalled();
     useAgents.setState({ tasks: new Map([[task.id, task]]) });
     await running;
-    expect(ipc.rollback).toHaveBeenCalledExactlyOnceWith(task.id, turn);
+    expect(ipc.rollback).toHaveBeenCalledExactlyOnceWith(task.id, turn, true);
     expect(ipc.prompt).not.toHaveBeenCalled();
     expect(composerDraft(task.id)).toEqual({
       text: "Original\nDraft",
@@ -135,7 +151,7 @@ describe("retracting a turn", () => {
       useAgents.setState({
         tasks: new Map([[task.id, { ...task, status: "running" }]]),
       });
-      const result = expect(retractFrom(task.id, 1, "Original")).rejects.toThrow("The agent is still stopping");
+      const result = expect(rollBackTo(task.id, 1, "Original")).rejects.toThrow("The agent is still stopping");
       await vi.advanceTimersByTimeAsync(15_000);
       await result;
       expect(ipc.rollback).not.toHaveBeenCalled();
@@ -150,12 +166,12 @@ describe("retracting a turn", () => {
       status: "error",
       error: { kind: "internal", message: "Rollback failed" },
     });
-    await expect(retractFrom(task.id, 1, "Original")).rejects.toThrow("Rollback failed");
+    await expect(rollBackTo(task.id, 1, "Original")).rejects.toThrow("Rollback failed");
     expect(composerDraft(task.id).text).toBe("Original");
     expect(ipc.prompt).not.toHaveBeenCalled();
   });
 
-  it("confirms before retracting a turn with later messages and guards repeated clicks", async () => {
+  it("confirms before rolling back and guards repeated clicks", async () => {
     const transcript = [...entries, { ...entries[0]!, text: "Follow up" } as AgentEntry, entries[1]!];
     useAgents.setState({ entries: new Map([[task.id, transcript]]) });
     let answer!: (ok: boolean) => void;
@@ -167,7 +183,7 @@ describe("retracting a turn", () => {
     render(<SessionEditor input={{ kind: "agent-session", key: task.id, data: { task: task.id } }} />);
     const user = userEvent.setup();
     const retract = screen.getAllByRole("button", {
-      name: "Retract Message",
+      name: "Roll Back to Here",
     })[0]!;
     await user.click(retract);
     await user.click(retract);
@@ -177,7 +193,7 @@ describe("retracting a turn", () => {
     expect(useAgents.getState().entries.get(task.id)).toEqual(transcript);
     ipc.confirm.mockResolvedValue(true);
     await user.click(retract);
-    await waitFor(() => expect(ipc.rollback).toHaveBeenCalledExactlyOnceWith(task.id, 0));
+    await waitFor(() => expect(ipc.rollback).toHaveBeenCalledExactlyOnceWith(task.id, 0, true));
     expect(composerDraft(task.id).text).toBe("Original message");
   });
 });
@@ -341,7 +357,7 @@ describe("editing a sent agent message", () => {
     fireEvent.keyDown(box, { key: "Enter", metaKey: true, isComposing: true });
     fireEvent.keyDown(box, { key: "Enter", metaKey: true, keyCode: 229 });
     expect(ipc.rollback).not.toHaveBeenCalled();
-    expect(textOf(box)).toBe("Edited message");
+    expect(textOf(box)).toBe("Edited message\n\n");
   });
 
   it("keeps the draft and shows a rollback failure beside it", async () => {
@@ -371,7 +387,7 @@ describe("editing a sent agent message", () => {
     );
     const { user, box, send } = await edit();
     await user.click(send);
-    expect(ipc.rollback).toHaveBeenCalledWith(task.id, 0);
+    expect(ipc.rollback).toHaveBeenCalledWith(task.id, 0, true);
     expect(ipc.prompt).not.toHaveBeenCalled();
     expect(send).toBeDisabled();
     expect(send).toHaveAccessibleName("Send");
@@ -450,6 +466,32 @@ describe("editing a sent agent message", () => {
       expect(textOf(screen.getAllByRole("textbox", { name: "Message" })[0]!)).toBe("Original message");
     },
   );
+
+  it("edits in place inside the user message header and preserves the bubble width", async () => {
+    const { container } = render(
+      <SessionEditor input={{ kind: "agent-session", key: task.id, data: { task: task.id } }} />,
+    );
+    const user = userEvent.setup();
+    const editButton = await screen.findByRole("button", { name: "Edit" });
+    const bubble = container.querySelector<HTMLElement>(`.${styles.user}`)!;
+    vi.spyOn(bubble, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 50, 272, 32));
+    const focusSpy = vi.spyOn(HTMLElement.prototype, "focus");
+    try {
+      await user.click(editButton);
+      const message = container.querySelector(`.${styles.userMessage}`)!;
+      expect(message).toBeInTheDocument();
+      expect(message.querySelector(`.${styles.messageHead}`)).toBeInTheDocument();
+      expect(message.querySelector(`.${styles.role}`)).toHaveTextContent("You");
+      const card = message.querySelector<HTMLElement>(`.${styles.editCard}`)!;
+      expect(card).toBeInTheDocument();
+      expect(card.style.getPropertyValue("--edit-width")).toBe("272px");
+      const box = screen.getAllByRole("textbox", { name: "Message" })[0]!;
+      expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+      expect(textOf(box)).toBe("Original message");
+    } finally {
+      focusSpy.mockRestore();
+    }
+  });
 });
 
 describe("session composer submission", () => {
@@ -480,16 +522,124 @@ describe("session composer submission", () => {
     expect(textOf(box)).toBe("");
   });
 
-  it("keeps Queue named and shows icon-only Stop actions while the agent works", async () => {
+  it("keeps Stop dedicated beside Queue while working and guards repeat clicks with Stopping…", async () => {
     useAgents.setState({
       tasks: new Map([[task.id, { ...task, status: "running" }]]),
     });
-    render(<SessionEditor input={{ kind: "agent-session", key: task.id, data: { task: task.id } }} />);
+    render(
+      <>
+        <SessionEditor input={{ kind: "agent-session", key: task.id, data: { task: task.id } }} />
+        <ContextMenuHost />
+      </>,
+    );
+    const stop = screen.getByRole("button", { name: "Stop" });
+    expect(stop.textContent).toBe("");
+    expect(stop).toHaveAttribute("data-tooltip", "Stop");
+    expect(stop).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Queue" })).toBeNull();
+
+    // Typing a draft shows Queue next to Stop without hiding Stop inside another menu.
+    const box = screen.getByRole("textbox", { name: "Message" });
+    typeIn(box, "Follow up");
     const queue = screen.getByRole("button", { name: "Queue" });
-    expect(queue.textContent).toBe("");
-    expect(queue).toHaveAttribute("data-tooltip", "Queue");
-    expect(queue).toBeDisabled();
-    expect(screen.getAllByRole("button", { name: "Stop" }).every((button) => button.textContent === "")).toBe(true);
+    expect(queue).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Stop" })).toBe(stop);
+
+    // Holding Cmd/Ctrl flips Queue to Send now live, and tooltip points back to ↵ to queue (not inverted).
+    fireEvent.keyDown(window, { key: "Meta", metaKey: true, ctrlKey: true });
+    const sendNow = screen.getByRole("button", { name: "Send now" });
+    expect(sendNow).toBeEnabled();
+    expect(sendNow).toHaveAttribute("data-tooltip", "Send now (↵ to queue)");
+    fireEvent.keyUp(window, { key: "Meta", metaKey: false, ctrlKey: false });
+    expect(screen.getByRole("button", { name: "Queue" })).toBeEnabled();
+
+    // Clicking Stop transitions to disabled Stopping… and invokes cancel once.
+    fireEvent.click(stop);
+    await waitFor(() => expect(ipc.cancel).toHaveBeenCalledWith(task.id, null));
+    expect(screen.getByRole("button", { name: "Stopping…" })).toBeDisabled();
+    expect(textOf(box)).toBe("Follow up");
     await screen.findByText("Original message");
+  });
+
+  it("preserves in-progress inline message edits when parent re-renders", async () => {
+    useAgents.setState({ entries: new Map([[task.id, entries]]) });
+    render(<SessionEditor input={{ kind: "agent-session", key: task.id, data: { task: task.id } }} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    const editBox = screen.getAllByRole("textbox", { name: "Message" })[0]!;
+    typeIn(editBox, "Unsent in-progress edit");
+    expect(textOf(editBox)).toBe("Unsent in-progress edit");
+
+    // Trigger a parent re-render by updating task metadata and appending a new entry.
+    act(() => {
+      useAgents.setState({
+        tasks: new Map([[task.id, { ...task, updatedMs: 999 }]]),
+        entries: new Map([[task.id, [...entries, { type: "agent", text: "Streaming update" }]]]),
+      });
+    });
+    expect(textOf(editBox)).toBe("Unsent in-progress edit");
+  });
+
+  it("ignores bare Shift in modEnter mode and resets alternate modifier when task goes idle", () => {
+    useProject.setState({ settings: { agents: { sendWith: "modEnter", whileRunning: "queue" } } as never });
+    try {
+      useAgents.setState({
+        tasks: new Map([[task.id, { ...task, status: "running" }]]),
+      });
+      render(<SessionEditor input={{ kind: "agent-session", key: task.id, data: { task: task.id } }} />);
+      const box = screen.getByRole("textbox", { name: "Message" });
+      typeIn(box, "Draft");
+      expect(screen.getByRole("button", { name: "Queue" })).toBeEnabled();
+
+      // Bare Shift (typing capitals/symbols) must NOT flip Queue to Send now in modEnter mode.
+      fireEvent.keyDown(window, { key: "Shift", shiftKey: true, metaKey: false, ctrlKey: false });
+      expect(screen.getByRole("button", { name: "Queue" })).toBeEnabled();
+      expect(screen.queryByRole("button", { name: "Send now" })).toBeNull();
+
+      // Mod+Shift DOES flip Queue to Send now.
+      fireEvent.keyDown(window, { key: "Shift", shiftKey: true, metaKey: true, ctrlKey: true });
+      expect(screen.getByRole("button", { name: "Send now" })).toBeEnabled();
+
+      // Transitioning to idle and back to running without a keyup must NOT keep altHeld stuck true.
+      act(() => {
+        useAgents.setState({ tasks: new Map([[task.id, { ...task, status: "ready" }]]) });
+      });
+      act(() => {
+        useAgents.setState({ tasks: new Map([[task.id, { ...task, status: "running" }]]) });
+      });
+      expect(screen.getByRole("button", { name: "Queue" })).toBeEnabled();
+    } finally {
+      useProject.setState({ settings: null });
+    }
+  });
+
+  it("steers when clicking the submit button if whileRunning is steer and the agent supports it", async () => {
+    useProject.setState({ settings: { agents: { whileRunning: "steer" } } as never });
+    try {
+      useAgents.setState({
+        tasks: new Map([
+          [
+            task.id,
+            {
+              ...task,
+              status: "running",
+              capabilities: { steer: true, images: true, backgroundTasks: false },
+            },
+          ],
+        ]),
+      });
+      ipc.prompt.mockResolvedValue({ status: "ok", data: null });
+      render(<SessionEditor input={{ kind: "agent-session", key: task.id, data: { task: task.id } }} />);
+      const box = screen.getByRole("textbox", { name: "Message" });
+      typeIn(box, "Steer now");
+      const steerBtn = screen.getByRole("button", { name: "Steer" });
+      expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
+      fireEvent.click(steerBtn);
+      await waitFor(() =>
+        expect(ipc.prompt).toHaveBeenCalledExactlyOnceWith(task.id, { text: "Steer now", files: [], images: [] }, true),
+      );
+    } finally {
+      useProject.setState({ settings: null });
+    }
   });
 });

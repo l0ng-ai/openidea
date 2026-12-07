@@ -27,6 +27,10 @@ pub(crate) enum Format {
     Gcc,
     /// MSBuild (`dotnet build`): `C:\p\A.cs(12,5): error CS1002: msg [C:\p\App.csproj]`.
     Msbuild,
+    /// `xcodebuild`: swiftc / clang lines like [`Format::Gcc`], their notes (`path:3:6: note:` or
+    /// Swift's `` `- note: `` in the code excerpt), `App.xcodeproj: App: ld: warning: msg` and
+    /// `Undefined symbols for architecture arm64:` with its indented details.
+    Xcode,
 }
 
 /// What a printed column counts.
@@ -200,19 +204,22 @@ fn kotlin_line(line: &str) -> Option<RawMessage> {
     kotlin_location(rest, severity)
 }
 
-/// javac: `A.java:12: error: msg` / `A.java:12: warning: [deprecation] msg`.
+/// javac: `A.java:12: error: msg` / `A.java:12: warning: [deprecation] msg`
+/// (and localized javac prefixes such as Chinese/Japanese `错误:` / `錯誤:` / `エラー:` / `警告:`).
 fn javac_header(line: &str) -> Option<RawMessage> {
     let (path, ln, col, rest) = path_line_col(line)?;
     if !looks_like_source_path(path) {
         return None;
     }
     let rest = rest.trim_start_matches(':').trim_start();
-    let (severity, msg) = if let Some(m) = rest.strip_prefix("error:") {
-        (Severity::Error, m)
-    } else {
-        let m = rest.strip_prefix("warning:")?;
-        (Severity::Warning, m)
-    };
+    let (severity, msg) = ["error:", "错误:", "錯誤:", "エラー:"]
+        .into_iter()
+        .find_map(|prefix| rest.strip_prefix(prefix).map(|m| (Severity::Error, m)))
+        .or_else(|| {
+            ["warning:", "警告:"]
+                .into_iter()
+                .find_map(|prefix| rest.strip_prefix(prefix).map(|m| (Severity::Warning, m)))
+        })?;
     Some(RawMessage::new(severity, msg.trim(), ColUnit::Char).at(path, ln, col))
 }
 
@@ -328,6 +335,59 @@ fn gcc_line(line: &str) -> Option<RawMessage> {
     (!msg.is_empty()).then(|| RawMessage::new(severity, msg, ColUnit::Byte).at(path, ln, col))
 }
 
+const UNDEFINED_SYMBOLS: &str = "Undefined symbols";
+
+/// An `xcodebuild` message: a compiler line, a linker / build-system line without a location, or
+/// the start of an undefined symbols list. Its architecture is dropped: every one prints the same.
+fn xcode_line(line: &str) -> Option<RawMessage> {
+    if let Some(m) = gcc_line(line) {
+        return Some(m);
+    }
+    if line.starts_with("Undefined symbols for architecture ") {
+        return Some(RawMessage::new(Severity::Error, UNDEFINED_SYMBOLS, ColUnit::Byte));
+    }
+    // `/p/App.xcodeproj: App: ld: warning: msg`, `error: msg`, `xcodebuild: error: msg`.
+    let rest = [".xcodeproj: ", ".xcworkspace: "]
+        .into_iter()
+        .find_map(|c| line.find(c).map(|i| &line[i + c.len()..]))
+        .or_else(|| (!line.starts_with(char::is_whitespace)).then_some(line))?;
+    let (severity, msg) =
+        [("error: ", Severity::Error), ("warning: ", Severity::Warning)].into_iter().find_map(|(word, severity)| {
+            let at = rest.match_indices(word).map(|(i, _)| i).find(|&i| i == 0 || rest[..i].ends_with(": "))?;
+            // Only `tool: ` / `target: ` words may come before the severity, not a sentence.
+            rest[..at].split(": ").all(|w| !w.contains(' ')).then(|| (severity, rest[at + word.len()..].trim()))
+        })?;
+    (!msg.is_empty()).then(|| RawMessage::new(severity, msg, ColUnit::Byte))
+}
+
+/// Whether `line` belongs to the pending `xcodebuild` message (and is folded into it).
+fn xcode_detail(msg: &mut RawMessage, line: &str) -> bool {
+    let t = line.trim_start();
+    // A `note:` with a location, as clang and `-diagnostic-style llvm` print it.
+    if let Some((_, _, _, rest)) = path_line_col(line)
+        && let Some(note) = rest.strip_prefix(':').and_then(|r| r.trim_start().strip_prefix("note:"))
+    {
+        msg.text.push_str("\nnote: ");
+        msg.text.push_str(note.trim());
+        return true;
+    }
+    // The code excerpt: ` 9 |     switch s {`, `   |     `- note: add missing case`.
+    let excerpt = t.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start().starts_with('|');
+    if excerpt {
+        if let Some(i) = t.find("- note: ") {
+            msg.text.push_str("\nnote: ");
+            msg.text.push_str(t[i + "- note: ".len()..].trim());
+        }
+        return true;
+    }
+    if msg.text.starts_with(UNDEFINED_SYMBOLS) && t.len() < line.len() && !t.is_empty() {
+        msg.text.push('\n');
+        msg.text.push_str(t);
+        return true;
+    }
+    false
+}
+
 /// rustc's JSON diagnostic (`reason: compiler-message`) → message and its rendered text.
 fn cargo_json(v: &Value) -> Option<(Option<RawMessage>, String)> {
     if v.get("reason")?.as_str()? != "compiler-message" {
@@ -409,6 +469,9 @@ impl OutputParser {
                 .map_or(line, |r| r.strip_prefix(' ').unwrap_or(r)),
             _ => line,
         };
+        if format == Format::Xcode {
+            return xcode_detail(&mut p.msg, line);
+        }
         if matches!(format, Format::Maven | Format::Gradle | Format::Tsc)
             && body.starts_with("  ")
             && !body.trim().is_empty()
@@ -444,6 +507,7 @@ impl OutputParser {
             Format::Go => go_line(&line),
             Format::Gcc => gcc_line(&line),
             Format::Msbuild => msbuild_line(&line),
+            Format::Xcode => xcode_line(&line),
             Format::Cargo => None,
         };
         if let Some(msg) = parsed {
@@ -556,6 +620,31 @@ mod tests {
     }
 
     #[test]
+    fn localized_javac_errors_and_warnings() {
+        let out = parse(
+            Format::Gradle,
+            "/p/src/A.java:12: 错误: 找不到符号\n\
+             \x20       Foo foo = new Foo();\n\
+             \x20       ^\n\
+             \x20 符号:   类 Foo\n\
+             \x20 位置: 类 A\n\
+             /p/src/B.java:5: 錯誤: 需要 ';'\n\
+             \x20   int x = 1\n\
+             \x20            ^\n\
+             /p/src/C.java:8: 警告: [deprecation] old() 已过时\n\
+             \x20   old();\n\
+             \x20   ^\n",
+        );
+        assert_eq!(out.len(), 3, "{out:?}");
+        assert_eq!(pos(&out[0]), (Severity::Error, "/p/src/A.java", 12, Some(9)));
+        assert_eq!(out[0].text, "找不到符号\n符号:   类 Foo\n位置: 类 A");
+        assert_eq!(pos(&out[1]), (Severity::Error, "/p/src/B.java", 5, Some(14)));
+        assert_eq!(out[1].text, "需要 ';'");
+        assert_eq!(pos(&out[2]), (Severity::Warning, "/p/src/C.java", 8, Some(5)));
+        assert_eq!(out[2].text, "[deprecation] old() 已过时");
+    }
+
+    #[test]
     fn gradle_kotlin() {
         let out = parse(
             Format::Gradle,
@@ -648,6 +737,103 @@ mod tests {
         assert_eq!(out[0].text, "use of undeclared identifier 'foo'");
         assert_eq!(out[1].severity, Severity::Warning);
         assert_eq!(out[2].text, "'missing.h' file not found");
+    }
+
+    // Real `xcodebuild build` output (Xcode 27.1, iOS Simulator, two architectures), paths shortened.
+    #[test]
+    fn xcodebuild_swift_error_warning_and_note() {
+        let out = parse(
+            Format::Xcode,
+            "SwiftCompile normal x86_64 Compiling\\ Warn.swift /p/Demo/Warn.swift (in target 'Demo' from project 'Demo')\n\
+             /p/Demo/Warn.swift:2:9: warning: variable 'count' was never mutated; consider changing to 'let' constant [#VariableNeverMutated]\n\
+             \x201 | func warnMe() -> Int {\n\
+             \x202 |     var count = 1\n\
+             \x20  |         `- warning: variable 'count' was never mutated; consider changing to 'let' constant [#VariableNeverMutated]\n\
+             \x203 |     return count\n\
+             \x204 | }\n\
+             \n\
+             /p/Demo/Warn.swift:9:5: error: switch must be exhaustive\n\
+             \x207 | \n\
+             \x208 | func name(_ s: Shade) -> String {\n\
+             \x209 |     switch s {\n\
+             \x20  |     |- error: switch must be exhaustive\n\
+             \x20  |     `- note: add missing case: '.dark'\n\
+             10 |     case .light: return \"light\"\n\
+             11 |     }\n\
+             \n\
+             [#VariableNeverMutated]: <https://docs.swift.org/compiler/documentation/diagnostics/variable-never-mutated>\n\
+             Failed frontend command:\n\
+             note: Removed stale file '/p/dd/Demo.swiftmodule'\n",
+        );
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!(out[0].severity, Severity::Warning);
+        assert_eq!((out[0].path.as_deref(), out[0].line, out[0].col), (Some("/p/Demo/Warn.swift"), Some(2), Some(9)));
+        assert!(out[0].text.starts_with("variable 'count' was never mutated"), "{}", out[0].text);
+        assert_eq!(out[1].severity, Severity::Error);
+        assert_eq!(out[1].text, "switch must be exhaustive\nnote: add missing case: '.dark'");
+        assert_eq!((out[1].line, out[1].col), (Some(9), Some(5)));
+    }
+
+    #[test]
+    fn xcodebuild_clang_errors_with_note() {
+        let out = parse(
+            Format::Xcode,
+            "/p/Demo/Legacy.m:2:29: error: use of undeclared identifier 'undeclared_thing'\n\
+             \x20   2 | void legacy(void) { int x = undeclared_thing; }\n\
+             \x20     |                             ^~~~~~~~~~~~~~~~\n\
+             /p/Demo/Legacy.m:4:6: error: redefinition of 'twice'\n\
+             \x20   4 | void twice(void) {}\n\
+             \x20     |      ^\n\
+             /p/Demo/Legacy.m:3:6: note: previous definition is here\n\
+             \x20   3 | void twice(void) {}\n\
+             \x20     |      ^\n\
+             2 errors generated.\n",
+        );
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!(out[0].text, "use of undeclared identifier 'undeclared_thing'");
+        assert_eq!((out[0].line, out[0].col), (Some(2), Some(29)));
+        assert_eq!(out[1].text, "redefinition of 'twice'\nnote: previous definition is here");
+        assert_eq!((out[1].line, out[1].col), (Some(4), Some(6)));
+    }
+
+    #[test]
+    fn xcodebuild_linker_errors_without_location() {
+        let out = parse(
+            Format::Xcode,
+            "Ld /p/dd/Demo.debug.dylib normal arm64 (in target 'Demo' from project 'Demo')\n\
+             \x20   cd /p/Demo\n\
+             \x20   /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang -Xlinker -reproducible -target arm64-apple-ios16.0-simulator -ferror-limit 19\n\
+             /p/Demo/Demo.xcodeproj: Demo: ld: warning: Could not find or use auto-linked framework 'UIUtilities': framework 'UIUtilities' not found\n\
+             Undefined symbols for architecture arm64:\n\
+             \x20 \"_missing_symbol_xyz\", referenced from:\n\
+             \x20     Demo.callMissing() -> () in Missing.o\n\
+             ld: symbol(s) not found for architecture arm64\n\
+             /p/Demo/Demo.xcodeproj: Demo: clang: error: linker command failed with exit code 1 (use -v to see invocation)\n\
+             \n\
+             ** BUILD FAILED **\n\
+             \n\
+             The following build commands failed:\n\
+             \tLd /p/dd/Demo.debug.dylib normal arm64 (in target 'Demo' from project 'Demo')\n\
+             xcodebuild: error: Unable to find a destination matching the provided destination specifier\n",
+        );
+        let found: Vec<_> = out.iter().map(|m| (m.severity, m.text.as_str(), m.path.is_none())).collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    Severity::Warning,
+                    "Could not find or use auto-linked framework 'UIUtilities': framework 'UIUtilities' not found",
+                    true
+                ),
+                (
+                    Severity::Error,
+                    "Undefined symbols\n\"_missing_symbol_xyz\", referenced from:\nDemo.callMissing() -> () in Missing.o",
+                    true
+                ),
+                (Severity::Error, "linker command failed with exit code 1 (use -v to see invocation)", true),
+                (Severity::Error, "Unable to find a destination matching the provided destination specifier", true),
+            ]
+        );
     }
 
     #[test]

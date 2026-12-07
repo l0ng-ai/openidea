@@ -7,10 +7,17 @@ import {
   registerToolWindow,
   toolWindowService,
   ToolWindowShownProvider,
-  useToolWindowShown,
+  usePaneShown,
   type ToolWindowAnchor,
 } from "@/workbench/contributions";
-import { pluginToolWindowId, viewKey } from "./viewStore";
+import {
+  aggregateViewBadges,
+  currentViewLocation,
+  pluginToolWindowId,
+  useViewBadges,
+  useViewLocation,
+  viewKey,
+} from "./viewStore";
 import styles from "./PluginView.module.css";
 
 export interface WindowView {
@@ -36,32 +43,67 @@ interface WindowState {
 }
 
 interface WindowGroup {
+  pluginId: string;
   members: Map<string, Member>;
   state: UseBoundStore<StoreApi<WindowState>>;
   dispose: () => void;
   unsubscribe: () => void;
   signature: string;
   component: FunctionComponent;
+  useBadge: () => number | string | null;
 }
 
 const groups = new Map<string, WindowGroup>();
 const windowsByView = new Map<string, { window: string; group: WindowGroup }>();
 
+const GROUP_TAB_PREFIX = "openidea.plugins.groupTab.v1:";
+
+function readSelectedView(groupId: string, location: string | null = currentViewLocation()): string | null {
+  try {
+    return localStorage.getItem(`${GROUP_TAB_PREFIX}${location ?? ""}:${groupId}`);
+  } catch {
+    return null;
+  }
+}
+
+function writeSelectedView(groupId: string, viewId: string, location: string | null = currentViewLocation()) {
+  try {
+    localStorage.setItem(`${GROUP_TAB_PREFIX}${location ?? ""}:${groupId}`, viewId);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function useGroupBadge(group: WindowGroup): number | string | null {
+  const members = group.state((s) => s.members);
+  const badges = useViewBadges((s) => s.badges);
+  return aggregateViewBadges(members.map((m) => badges[viewKey(group.pluginId, m.decl.id)]));
+}
+
 function GroupView({ group, id }: { group: WindowGroup; id: string }) {
   const { members, selected } = group.state();
-  const active = members.find((m) => m.decl.id === selected) ?? members[0];
+  const badges = useViewBadges((s) => s.badges);
+  const location = useViewLocation();
+  const saved = readSelectedView(id, location);
+  const [fallback, setFallback] = useState<{ location: string | null; id: string | undefined }>();
+  const member = (id: string | null | undefined) => members.find((m) => m.decl.id === id);
+  const active =
+    member(selected) ?? member(saved) ?? member(fallback?.location === location ? fallback.id : null) ?? members[0];
   const activeId = active?.decl.id;
-  const shown = useToolWindowShown();
+  const shown = usePaneShown();
   // Like separate tool windows, opened tabs retain their local state until withdrawn.
   const [visited, setVisited] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
+    setFallback((previous) =>
+      previous?.location === location && previous.id === activeId ? previous : { location, id: activeId },
+    );
     setVisited((previous) => {
       const next = new Set(
         members.filter((m) => previous.has(m.decl.id) || m.decl.id === activeId).map((m) => m.decl.id),
       );
       return next.size === previous.size && [...next].every((id) => previous.has(id)) ? previous : next;
     });
-  }, [members, activeId]);
+  }, [members, activeId, location]);
   if (!active) return null;
   return (
     <VerbatimTextContext.Provider value={true}>
@@ -69,9 +111,19 @@ function GroupView({ group, id }: { group: WindowGroup; id: string }) {
         <Tabs
           variant="compact"
           panelIdPrefix={id}
-          items={members.map(({ decl }) => ({ id: decl.id, label: decl.title }))}
+          items={members.map(({ decl }) => {
+            const badge = badges[viewKey(group.pluginId, decl.id)];
+            return {
+              id: decl.id,
+              label: decl.title,
+              trailing: badge ? <span className={styles.tabCount}>{badge}</span> : undefined,
+            };
+          })}
           activeId={active.decl.id}
-          onSelect={(id) => group.state.setState({ selected: id })}
+          onSelect={(viewId) => {
+            writeSelectedView(id, viewId, location);
+            group.state.setState({ selected: viewId });
+          }}
         />
         {members
           .filter((m) => visited.has(m.decl.id) || m.decl.id === activeId)
@@ -105,7 +157,7 @@ function refresh(id: string, group: WindowGroup) {
   const selected = group.state.getState().selected;
   group.state.setState({
     members,
-    selected: selected ?? members[0]?.decl.id ?? null,
+    selected: selected && members.some((m) => m.decl.id === selected) ? selected : null,
   });
   const secondary = first?.decl.secondary === true;
   const signature =
@@ -123,6 +175,7 @@ function refresh(id: string, group: WindowGroup) {
           secondary,
           icon: first.icon,
           order: 900,
+          useBadge: group.useBadge,
           component: first.decl.group ? group.component : first.component,
         })
       : () => {};
@@ -140,15 +193,18 @@ export function registerWindowView(
   let group = groups.get(id);
   if (!group) {
     group = {
+      pluginId,
       members: new Map(),
       state: create<WindowState>(() => ({ members: [], selected: null })),
       dispose: () => {},
       unsubscribe: () => {},
       signature: "",
       component: () => null,
+      useBadge: () => null,
     };
     const current = group;
     group.component = () => <GroupView group={current} id={id} />;
+    group.useBadge = () => useGroupBadge(current);
     group.unsubscribe = useContextKeys.subscribe(() => refresh(id, current));
     groups.set(id, group);
   }
@@ -179,6 +235,7 @@ export function registerWindowView(
 export function revealWindowView(pluginId: string, view: string) {
   const entry = windowsByView.get(viewKey(pluginId, view));
   if (!entry?.group.state.getState().members.some((m) => m.decl.id === view)) return;
+  writeSelectedView(entry.window, view);
   entry.group.state.setState({ selected: view });
   toolWindowService().show(entry.window, true);
 }

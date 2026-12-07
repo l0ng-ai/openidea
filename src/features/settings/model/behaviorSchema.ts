@@ -6,11 +6,19 @@
 
 import { isThemeChoiceId, type ThemeChoiceId } from "@/platform/themes";
 import type { FileIconThemeOptions } from "@/bindings";
+import { usePlatform } from "@/platform/platformInfo";
 import { ZOOM_LIMITS } from "@/platform/zoom";
 import { validateIconThemeOptionsMap } from "@/platform/iconThemeOptions";
+import { version as appVersion } from "../../../../package.json";
 
 export type Antialiasing = "subpixel" | "greyscale" | "none";
-export type OpenProjectIn = "ask" | "new" | "same";
+
+/** IDEA's antialiasing default: Subpixel (ClearType) on Windows, Greyscale elsewhere. */
+function defaultAntialiasing(): Antialiasing {
+  return usePlatform.getState().os === "windows" ? "subpixel" : "greyscale";
+}
+export type OpenProjectIn = "ask" | "new" | "same" | "tab";
+export type CloseRemoteWindow = "ask" | "keep" | "stop";
 export type NotificationDisplay = "balloon" | "sticky" | "none";
 export type NavigationBarPosition = "top" | "statusBar" | "hidden";
 export type BackgroundImageFill = "scale" | "plain" | "tile";
@@ -35,6 +43,27 @@ export interface BackgroundImageValid {
   fill: BackgroundImageFill;
   anchor: BackgroundImageAnchor;
 }
+export type PresentationAssistantSize = "small" | "medium" | "large";
+export const PRESENTATION_ASSISTANT_POSITIONS = [
+  "top-left",
+  "top",
+  "top-right",
+  "bottom-left",
+  "bottom",
+  "bottom-right",
+] as const;
+export type PresentationAssistantPosition = (typeof PRESENTATION_ASSISTANT_POSITIONS)[number];
+export const PRESENTATION_ASSISTANT_DURATION = { min: 1, max: 60 } as const;
+
+/** Appearance › Presentation Assistant: the name and shortcut of each action the user runs. */
+export interface PresentationAssistantValid {
+  enabled: boolean;
+  size: PresentationAssistantSize;
+  durationSeconds: number;
+  position: PresentationAssistantPosition;
+  /** Also show the other platform's shortcut (macOS ⇄ Windows/Linux). */
+  alternateKeymap: boolean;
+}
 /** Themes selectable as "preferred" when syncing with the OS. */
 export type ConcreteTheme = ThemeChoiceId;
 
@@ -51,12 +80,16 @@ export interface AppearanceExtras {
   uiFontFallback: string;
   contrastScrollbars: boolean;
   redGreenVision: boolean;
+  reduceMotion: boolean;
   differentToolWindowBackground: boolean;
   compactMode: boolean;
   /** IDEA "Use smaller indents in trees": tool window trees indent less per level. */
   smallTreeIndents: boolean;
+  /** IDEA "Smooth scrolling" (Linux: WebKitGTK animates each mouse wheel step). */
+  smoothScrolling: boolean;
   fullPathInTitle: boolean;
   projectColorsInToolbar: boolean;
+  projectColorStrength: number;
   dndWithAltOnly: boolean;
   menuIcons: boolean;
   mainMenuStyle: "hamburger" | "merged" | "toolbar";
@@ -70,6 +103,8 @@ export interface AppearanceExtras {
   showToolWindowNames: boolean;
   showToolWindowBadges: boolean;
   widescreenToolWindows: boolean;
+  rememberToolWindowSizes: boolean;
+  toggleToolWindowsOnShortcut: boolean;
   /** View › Appearance › Toolbar; hidden leaves IDEA's compact window header. */
   showMainToolbar: boolean;
   showStatusBar: boolean;
@@ -77,6 +112,7 @@ export interface AppearanceExtras {
    * the editor, in the status bar, or not at all. */
   navigationBar: NavigationBarPosition;
   backgroundImage: BackgroundImageValid;
+  presentationAssistant: PresentationAssistantValid;
 }
 
 export interface DateFormatValid {
@@ -87,10 +123,18 @@ export interface DateFormatValid {
 }
 
 export type UpdateSourceSetting = "auto" | "github" | "cnb";
+export type UpdateChannelSetting = "stable" | "nightly";
+
+/** The channel this build updates from by default, as the backend's `UpdateChannel::of_version`. */
+export const BUILD_UPDATE_CHANNEL: UpdateChannelSetting = appVersion.includes("-nightly.") ? "nightly" : "stable";
 
 export interface GeneralExtras {
   openProjectIn: OpenProjectIn;
+  /** Remote Development › When closing a remote window: ask, or always keep / stop the backend. */
+  closeRemoteWindow: CloseRemoteWindow;
   updateSource: UpdateSourceSetting;
+  /** System Settings › Updates › Update channel; defaults to the running build's channel. */
+  updateChannel: UpdateChannelSetting;
   autoCheckUpdates: boolean;
   /** System Settings › Updates: show the What's New page after the app starts a new version. */
   showWhatsNewAfterUpdate: boolean;
@@ -123,6 +167,7 @@ export interface NotificationsValid {
 }
 
 export const IDLE_LIMITS = { min: 1, max: 3600 } as const;
+export const PROJECT_COLOR_STRENGTH = { min: 10, max: 70 } as const;
 
 export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   syncWithOs: false,
@@ -136,33 +181,47 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   uiFontFallback: "",
   contrastScrollbars: false,
   redGreenVision: false,
+  reduceMotion: false,
   differentToolWindowBackground: false,
   compactMode: false,
   smallTreeIndents: false,
+  smoothScrolling: true,
   fullPathInTitle: false,
   projectColorsInToolbar: true,
+  projectColorStrength: 22,
   dndWithAltOnly: false,
   menuIcons: true,
   mainMenuStyle: "hamburger",
   mainMenuAlt: true,
   settingsInSeparateWindow: true,
-  ideAntialiasing: "greyscale",
-  editorAntialiasing: "greyscale",
+  ideAntialiasing: defaultAntialiasing(),
+  editorAntialiasing: defaultAntialiasing(),
   showToolWindowBars: true,
   showToolWindowNames: false,
   showToolWindowBadges: true,
   widescreenToolWindows: false,
+  rememberToolWindowSizes: false,
+  toggleToolWindowsOnShortcut: false,
   showMainToolbar: true,
   showStatusBar: true,
   navigationBar: "statusBar",
   backgroundImage: { path: "", opacity: 15, fill: "scale", anchor: "center" },
+  presentationAssistant: {
+    enabled: false,
+    size: "medium",
+    durationSeconds: 4,
+    position: "bottom",
+    alternateKeymap: false,
+  },
 };
 
 const NAV_BAR_POSITIONS: readonly NavigationBarPosition[] = ["top", "statusBar", "hidden"];
 
 export const DEFAULT_GENERAL_EXTRAS: GeneralExtras = {
   openProjectIn: "ask",
+  closeRemoteWindow: "ask",
   updateSource: "auto",
+  updateChannel: BUILD_UPDATE_CHANNEL,
   autoCheckUpdates: true,
   showWhatsNewAfterUpdate: true,
   lastRunVersion: "",
@@ -212,22 +271,27 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     uiFontFallback: typeof a.uiFontFallback === "string" ? a.uiFontFallback.trim() : d.uiFontFallback,
     contrastScrollbars: b("contrastScrollbars"),
     redGreenVision: b("redGreenVision"),
+    reduceMotion: b("reduceMotion"),
     differentToolWindowBackground: b("differentToolWindowBackground"),
     compactMode: b("compactMode"),
     smallTreeIndents: b("smallTreeIndents"),
+    smoothScrolling: b("smoothScrolling"),
     fullPathInTitle: b("fullPathInTitle"),
     projectColorsInToolbar: b("projectColorsInToolbar"),
+    projectColorStrength: int(a.projectColorStrength, d.projectColorStrength, PROJECT_COLOR_STRENGTH),
     dndWithAltOnly: b("dndWithAltOnly"),
     menuIcons: b("menuIcons"),
     mainMenuStyle: oneOf(a.mainMenuStyle, ["hamburger", "merged", "toolbar"], d.mainMenuStyle),
     mainMenuAlt: b("mainMenuAlt"),
     settingsInSeparateWindow: b("settingsInSeparateWindow"),
-    ideAntialiasing: oneOf(a.ideAntialiasing, AA, d.ideAntialiasing),
-    editorAntialiasing: oneOf(a.editorAntialiasing, AA, d.editorAntialiasing),
+    ideAntialiasing: oneOf(a.ideAntialiasing, AA, defaultAntialiasing()),
+    editorAntialiasing: oneOf(a.editorAntialiasing, AA, defaultAntialiasing()),
     showToolWindowBars: b("showToolWindowBars"),
     showToolWindowNames: b("showToolWindowNames"),
     showToolWindowBadges: b("showToolWindowBadges"),
     widescreenToolWindows: b("widescreenToolWindows"),
+    rememberToolWindowSizes: b("rememberToolWindowSizes"),
+    toggleToolWindowsOnShortcut: b("toggleToolWindowsOnShortcut"),
     showMainToolbar: b("showMainToolbar"),
     showStatusBar: b("showStatusBar"),
     // Legacy settings stored this as `showNavigationBar: bool` (`true` = shown,
@@ -238,6 +302,19 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
       return oneOf(a.navigationBar, NAV_BAR_POSITIONS, d.navigationBar);
     })(),
     backgroundImage: validateBackgroundImage(a.backgroundImage),
+    presentationAssistant: validatePresentationAssistant(a.presentationAssistant),
+  };
+}
+
+function validatePresentationAssistant(raw: unknown): PresentationAssistantValid {
+  const p = obj(raw);
+  const d = DEFAULT_APPEARANCE_EXTRAS.presentationAssistant;
+  return {
+    enabled: bool(p.enabled, d.enabled),
+    size: oneOf(p.size, ["small", "medium", "large"], d.size),
+    durationSeconds: int(p.durationSeconds, d.durationSeconds, PRESENTATION_ASSISTANT_DURATION),
+    position: oneOf(p.position, PRESENTATION_ASSISTANT_POSITIONS, d.position),
+    alternateKeymap: bool(p.alternateKeymap, d.alternateKeymap),
   };
 }
 
@@ -257,8 +334,10 @@ export function validateGeneralExtras(raw: unknown): GeneralExtras {
   const d = DEFAULT_GENERAL_EXTRAS;
   const df = obj(g.dateFormat);
   return {
-    openProjectIn: oneOf(g.openProjectIn, ["ask", "new", "same"] as const, d.openProjectIn),
+    openProjectIn: oneOf(g.openProjectIn, ["ask", "new", "same", "tab"] as const, d.openProjectIn),
+    closeRemoteWindow: oneOf(g.closeRemoteWindow, ["ask", "keep", "stop"] as const, d.closeRemoteWindow),
     updateSource: oneOf(g.updateSource, ["auto", "github", "cnb"] as const, d.updateSource),
+    updateChannel: oneOf(g.updateChannel, ["stable", "nightly"] as const, d.updateChannel),
     autoCheckUpdates: bool(g.autoCheckUpdates, d.autoCheckUpdates),
     showWhatsNewAfterUpdate: bool(g.showWhatsNewAfterUpdate, d.showWhatsNewAfterUpdate),
     lastRunVersion: typeof g.lastRunVersion === "string" ? g.lastRunVersion : d.lastRunVersion,

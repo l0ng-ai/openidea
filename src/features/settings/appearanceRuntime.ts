@@ -9,9 +9,11 @@ import { executeAction, type Action } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
 import { uiFontFamily, uiIconFaces } from "@/platform/fonts";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { loadSystemFonts, useSystemFontStore } from "@/platform/systemFonts";
 import { setDragRequiresAlt } from "@/ui";
+import { setCompactMode } from "@/ui/density";
 import { ZOOM_LIMITS } from "@/platform/zoom";
 import { DEFAULT_SETTINGS, validateSettings, type ValidSettings } from "./model/schema";
 import type { BackgroundImageValid } from "./model/behaviorSchema";
@@ -44,10 +46,15 @@ export function applyAppearanceOptions(s: ValidSettings, root: HTMLElement = doc
   } else root.style.removeProperty("--font-ui");
 
   flag(root, "compact", a.compactMode);
+  setCompactMode(a.compactMode);
   flag(root, "contrastScrollbars", a.contrastScrollbars);
   flag(root, "redGreen", a.redGreenVision);
+  flag(root, "reduceMotion", a.reduceMotion);
   flag(root, "toolWindowBg", a.differentToolWindowBackground, "different");
   flag(root, "projectColors", !a.projectColorsInToolbar, "off");
+  if (a.projectColorStrength === DEFAULT_SETTINGS.appearance.projectColorStrength)
+    root.style.removeProperty("--project-gradient-strength");
+  else root.style.setProperty("--project-gradient-strength", `${a.projectColorStrength}%`);
   flag(root, "menuIcons", !a.menuIcons, "off");
   // "Use smaller indents in trees": `ui/Tree` reads the variable as its per-level indent.
   if (a.smallTreeIndents) root.style.setProperty("--tree-indent", SMALL_TREE_INDENT);
@@ -55,6 +62,7 @@ export function applyAppearanceOptions(s: ValidSettings, root: HTMLElement = doc
   root.dataset.aaIde = a.ideAntialiasing;
   root.dataset.aaEditor = a.editorAntialiasing;
   applyZoom(a.zoom, root);
+  applySmoothScrolling(a.smoothScrolling);
   applyBackgroundImage(a.backgroundImage, root);
 }
 
@@ -73,12 +81,36 @@ const BG_LAYOUT_VARS = ["--background-image-repeat", "--background-image-positio
 
 let bgPath = "";
 let bgLoad = 0;
+let bgObjectUrl: string | null = null;
+
+/**
+ * A `blob:` URL for the image in `dataUrl`. Chromium (WebView2) drops a custom property value
+ * over 2 MiB, so a data URL in `--background-image` fails silently for images over ~1.5 MiB.
+ */
+export function blobUrlOf(dataUrl: string): string {
+  const comma = dataUrl.indexOf(",");
+  const header = dataUrl.slice(5, comma);
+  const type = header.split(";")[0] ?? "";
+  const body = dataUrl.slice(comma + 1);
+  const bytes = header.endsWith(";base64")
+    ? Uint8Array.from(atob(body), (c) => c.charCodeAt(0))
+    : new TextEncoder().encode(decodeURIComponent(body));
+  return URL.createObjectURL(new Blob([bytes], { type }));
+}
+
+function setBackgroundUrl(root: HTMLElement, url: string | null) {
+  if (bgObjectUrl) URL.revokeObjectURL(bgObjectUrl);
+  bgObjectUrl = url;
+  if (url) root.style.setProperty("--background-image", `url("${url}")`);
+  else root.style.removeProperty("--background-image");
+}
 
 export function applyBackgroundImage(bg: BackgroundImageValid, root: HTMLElement = document.documentElement): void {
   if (!bg.path || bg.opacity === 0) {
     bgPath = "";
     bgLoad++;
     for (const name of [...BG_VARS, ...BG_LAYOUT_VARS]) root.style.removeProperty(name);
+    setBackgroundUrl(root, null);
     return;
   }
   const fill = FILLS[bg.fill];
@@ -89,10 +121,10 @@ export function applyBackgroundImage(bg: BackgroundImageValid, root: HTMLElement
   if (bg.path === bgPath) return;
   bgPath = bg.path;
   const load = ++bgLoad;
-  root.style.removeProperty("--background-image");
+  setBackgroundUrl(root, null);
   call(commands.fsReadImage(bg.path))
     .then((url) => {
-      if (load === bgLoad) root.style.setProperty("--background-image", `url("${url}")`);
+      if (load === bgLoad) setBackgroundUrl(root, blobUrlOf(url));
     })
     .catch((e) => {
       if (load === bgLoad) console.warn("cannot load the background image", e);
@@ -115,6 +147,15 @@ function applyZoom(percent: number, root: HTMLElement) {
       .catch((e) => console.warn("cannot set zoom", e));
   } else if (percent === 100) root.style.removeProperty("zoom");
   else root.style.setProperty("zoom", String(percent / 100));
+}
+
+let lastSmoothScrolling: boolean | undefined;
+
+/** WebKitGTK only smooth scrolling */
+function applySmoothScrolling(enabled: boolean) {
+  if (enabled === lastSmoothScrolling || !isTauri() || usePlatform.getState().os !== "linux") return;
+  lastSmoothScrolling = enabled;
+  call(commands.windowSetSmoothScrolling(enabled)).catch((e) => console.warn("cannot set smooth scrolling", e));
 }
 
 // ---------------------------------------------------------------------------
@@ -208,6 +249,26 @@ export function appearanceToggleActions(): Action[] {
   ];
 }
 
+/** View › Appearance › Presentation Assistant. */
+export function presentationAssistantAction(): Action {
+  const enabled = () => validateSettings(useProject.getState().settings).appearance.presentationAssistant.enabled;
+  return {
+    id: "view.togglePresentationAssistant",
+    title: "Presentation Assistant",
+    category: "View",
+    keywords: ["appearance", "show shortcuts", "action names", "screencast", "demo", "key promoter"],
+    toggled: enabled,
+    run: async () => {
+      if (!isTauri()) return;
+      useProject.setState({
+        settings: await call(
+          commands.settingsSet("global", "appearance.presentationAssistant.enabled", JSON.stringify(!enabled())),
+        ),
+      });
+    },
+  };
+}
+
 // ---------------------------------------------------------------------------
 // View › Appearance › Navigation Bar: a radio choice (Top / Status Bar / hidden)
 
@@ -273,6 +334,7 @@ export function installIdleSave(config: () => { enabled: boolean; seconds: numbe
  */
 export function installIconFont(root: HTMLElement = document.documentElement): () => void {
   let cancelled = false;
+  let idleId: number | undefined;
   const resolve = () =>
     void loadSystemFonts().then(() => {
       if (cancelled) return;
@@ -281,16 +343,16 @@ export function installIconFont(root: HTMLElement = document.documentElement): (
       const faces = uiIconFaces(installed);
       if (faces.length) root.style.setProperty("--font-icons", faces.join(", "));
     });
-  if (typeof requestIdleCallback === "function") {
-    const id = requestIdleCallback(resolve, { timeout: 5000 });
-    return () => {
-      cancelled = true;
-      cancelIdleCallback(id);
-    };
-  }
-  const timer = setTimeout(resolve, 200);
+  // Wait past initial startup IPC gaps before scheduling idle font enumeration;
+  // in Chromium/WebView2 `requestIdleCallback` otherwise fires at ~5 ms between startup IPCs.
+  const timer = setTimeout(() => {
+    if (cancelled) return;
+    if (typeof requestIdleCallback === "function") idleId = requestIdleCallback(resolve, { timeout: 5000 });
+    else resolve();
+  }, 500);
   return () => {
     cancelled = true;
     clearTimeout(timer);
+    if (idleId !== undefined && typeof cancelIdleCallback === "function") cancelIdleCallback(idleId);
   };
 }

@@ -16,6 +16,7 @@ import {
 } from "react";
 import clsx from "clsx";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { useRowHeight } from "./density";
 import { rowSelectionMode } from "./rowSelection";
 import styles from "./List.module.css";
 
@@ -133,8 +134,8 @@ export function List<T>({
   isSelected,
   onActivate,
   onContextMenu,
-  rowHeight = 24,
-  sectionHeight = 24,
+  rowHeight: fixedRowHeight,
+  sectionHeight: fixedSectionHeight,
   sectionHeightOf,
   focusable = true,
   hoverSelects = false,
@@ -154,6 +155,9 @@ export function List<T>({
   const scrollRef = useRef<HTMLDivElement>(null);
   const generatedId = useId();
   const baseId = id ?? generatedId;
+  const defaultRowHeight = useRowHeight();
+  const rowHeight = fixedRowHeight ?? defaultRowHeight;
+  const sectionHeight = fixedSectionHeight ?? defaultRowHeight;
   const virtualizer = useVirtualizer({
     count: items.length,
     getScrollElement: () => scrollRef.current,
@@ -161,10 +165,17 @@ export function List<T>({
     overscan,
     getItemKey: (i) => getKey(items[i]!, i),
   });
+  useEffect(() => virtualizer.measure(), [virtualizer, rowHeight, sectionHeight]);
 
   const viewportHeight = virtualizer.scrollRect?.height;
   useEffect(() => {
-    if (active >= 0 && active < items.length) virtualizer.scrollToIndex(active, { align: "auto" });
+    if (active < 0 || active >= items.length) return;
+    const viewport = scrollRef.current;
+    const row = virtualizer.getVirtualItems().find((item) => item.index === active);
+    // The browser can scroll before the virtualizer receives the new offset.
+    if (viewport && row && row.start >= viewport.scrollTop && row.end <= viewport.scrollTop + viewport.clientHeight)
+      return;
+    virtualizer.scrollToIndex(active, { align: "auto" });
   }, [active, items.length, viewportHeight, virtualizer]);
 
   // Options are virtualised: expose position / count of selectable rows (or the table row index)

@@ -9,7 +9,7 @@
 import { completionStatus } from "@codemirror/autocomplete";
 import { EditorSelection, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type ViewUpdate } from "@codemirror/view";
-import { registerActions, type Action } from "@/platform/actions";
+import { registerActions, type Action, type ActionContext } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { editorPrefs } from "@/platform/editorSettings";
 import {
@@ -23,7 +23,8 @@ import {
   type RequestId,
   unavailableText,
 } from "@/platform/ipc";
-import { activeEditor } from "@/editor/api";
+import { activeEditor, focusedCellEditor } from "@/editor/api";
+import { bindingsFor, registerKeyClaim } from "@/platform/keymap";
 import { docOf, isUnavailable, lspRequest } from "./lsp";
 import { offsetToPos, rangeToOffsets } from "./positions";
 import { showHint } from "./hint";
@@ -286,11 +287,31 @@ export function cycleInline(view: EditorView, dir: 1 | -1): boolean {
 
 const VISIBLE = `editorTextFocus && ${CONTEXT_KEY}`;
 
-function onView(run: (view: EditorView) => unknown): Action["run"] {
-  return () => {
-    const view = activeEditor()?.view;
-    if (view) void run(view);
+function onView(run: (view: EditorView, c?: ActionContext) => unknown): Action["run"] {
+  return (c) => {
+    // A focused notebook cell editor is the editor (the notebook publishes the editor keys).
+    const view = focusedCellEditor() ?? activeEditor()?.view;
+    if (view) void run(view, c);
   };
+}
+
+/** A character the trigger shortcut would have typed (⌥+\\ → `}` on some layouts). */
+function typedKeyOf(arg: unknown): string | undefined {
+  if (!arg || typeof arg !== "object" || !("typedKey" in arg)) return undefined;
+  const key = (arg as { typedKey: unknown }).typedKey;
+  return typeof key === "string" && key.length === 1 ? key : undefined;
+}
+
+/** Inserts a character the shortcut consumed, as ordinary typing. */
+function typeCharacter(view: EditorView, ch: string) {
+  view.dispatch(view.state.replaceSelection(ch), { userEvent: "input.type", scrollIntoView: true });
+}
+
+/** True when Call Inline Completion should leave a typed character alone: the language is off, or we already know no server supports it. */
+function shouldYieldTypedTrigger(): boolean {
+  const view = focusedCellEditor() ?? activeEditor()?.view;
+  const doc = view && docOf(view);
+  return !!doc && (!enabledFor(doc.language) || backoff.active(doc.doc));
 }
 
 export function registerInlineCompletionActions(): () => void {
@@ -301,19 +322,35 @@ export function registerInlineCompletionActions(): () => void {
     when: VISIBLE,
     run: onView(run),
   });
-  return registerActions([
+  // After an unsupported result, further Option+\\ / Alt+\\ typography (e.g. `}`
+  // on some layouts) is left to the editor instead of being consumed again.
+  const unclaim = registerKeyClaim((e, stroke) => {
+    if (e.key.length !== 1 || e.metaKey || e.ctrlKey) return false;
+    if (!bindingsFor("editor.inlineCompletion.trigger").includes(stroke)) return false;
+    return shouldYieldTypedTrigger();
+  });
+  const unreg = registerActions([
     {
       id: "editor.inlineCompletion.trigger",
       title: "Call Inline Completion",
       category: "Code",
       when: "editorTextFocus",
       keywords: ["ghost text", "inline suggestion"],
-      run: onView(async (v) => {
+      run: onView(async (v, c) => {
+        const typedKey = typedKeyOf(c?.arg);
         const doc = docOf(v);
-        if (!doc || !enabledFor(doc.language)) return showHint(v, "Inline completion is off for this language");
+        if (!doc || !enabledFor(doc.language)) {
+          if (typedKey) typeCharacter(v, typedKey);
+          else showHint(v, "Inline completion is off for this language");
+          return;
+        }
         try {
-          if (!(await requestInline(v, false))) showHint(v, "No inline suggestions");
+          if (!(await requestInline(v, false)) && !typedKey) showHint(v, "No inline suggestions");
         } catch (e) {
+          if (isUnavailable(e) && typedKey) {
+            typeCharacter(v, typedKey);
+            return;
+          }
           showHint(v, isUnavailable(e) ? unavailableText(e) : String(e));
         }
       }),
@@ -324,4 +361,8 @@ export function registerInlineCompletionActions(): () => void {
     shown("editor.inlineCompletion.next", "Show Next Inline Proposal", (v) => cycleInline(v, 1)),
     shown("editor.inlineCompletion.previous", "Show Previous Inline Proposal", (v) => cycleInline(v, -1)),
   ]);
+  return () => {
+    unclaim();
+    unreg();
+  };
 }

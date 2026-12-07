@@ -36,6 +36,8 @@ fn query(pattern: &str, is_regex: bool) -> SearchQuery {
         scope: SearchScope::Project,
         max_matches: 0,
         context: Default::default(),
+        include_excluded: false,
+        skip_large_files: false,
     }
 }
 
@@ -86,5 +88,41 @@ fn excluded_subtrees(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench, excluded_subtrees);
+// Lockfile-sized files with a hit on every line, one per folder so every walker
+// thread is inside its own dense file when the 10 000-match default limit is reached.
+fn dense_files(c: &mut Criterion) {
+    let dir = tempfile::tempdir().unwrap();
+    for module in 0..24 {
+        let sub = dir.path().join(format!("packages/p{module}"));
+        std::fs::create_dir_all(&sub).unwrap();
+        let mut text = String::with_capacity(2 << 20);
+        for i in 0..40_000u32 {
+            text.push_str(&format!("    \"version\": \"{}.{}.{module}\",\n", i / 100, i % 100));
+        }
+        std::fs::write(sub.join("package-lock.json"), text).unwrap();
+    }
+    let q = query("version", false);
+    let mut group = c.benchmark_group("search_dense_files");
+    group.sample_size(15);
+    group.bench_function("24x40k_limit", |b| b.iter(|| black_box(run(dir.path(), &q))));
+    group.finish();
+}
+
+// A minified bundle: one line with a hit every ~45 bytes, cut into tens of thousands of windows.
+// The search stops at the 10 000-match default limit, but only after the whole line is cut.
+fn long_line(c: &mut Criterion) {
+    let chunk = r#"function(e,t,n){"use strict";var r=n(12),o=n(7);e.exports=function(i){return r(o(i))}},"#;
+    let mut group = c.benchmark_group("search_long_line");
+    group.sample_size(10);
+    for mb in [1, 5, 20] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("bundle.min.js"), chunk.repeat(mb * 1_000_000 / chunk.len())).unwrap();
+        let q = query("function", false);
+        assert_eq!(run(dir.path(), &q), 1);
+        group.bench_function(format!("{mb}mb"), |b| b.iter(|| black_box(run(dir.path(), &q))));
+    }
+    group.finish();
+}
+
+criterion_group!(benches, bench, excluded_subtrees, dense_files, long_line);
 criterion_main!(benches);

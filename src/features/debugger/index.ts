@@ -4,6 +4,7 @@
  * execution point + inline values, Evaluate / View Breakpoints dialogs.
  */
 import { lazyComponent, lazyWhen } from "@/ui";
+import { onFilesMoved } from "@/platform/fileOps";
 import { onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { selectionValueTooltip, valueTooltip } from "./editor/valueTooltip";
@@ -18,19 +19,23 @@ import {
   useDebugRunSessions,
 } from "@/workbench/contributions";
 import { registerDebugActions } from "./actions";
+import { registerDevToolsWindows } from "./flutter/devTools";
 import { registerDebugTabActions } from "./tabActions";
-import { loadBreakpoints } from "./breakpoints/store";
+import { loadBreakpoints, moveBreakpoints } from "./breakpoints/store";
 import { loadExceptionBreakpoints } from "./breakpoints/exceptions";
+import { loadExceptionClasses } from "./breakpoints/exceptionClasses";
 import { loadJsBreakpoints, watchPageSessions } from "./js/eventBreakpoints";
 import { watchNetworkSessions } from "./js/networkSessions";
 import { loadResponseOverrides, watchOverrideSessions } from "./js/responseOverrides";
 import { watchProfiledSessions } from "./js/profile";
-import { loadSpecialBreakpoints } from "./breakpoints/special";
+import { loadSpecialBreakpoints, moveSpecial } from "./breakpoints/special";
 import { breakpointGutter } from "./editor/breakpointGutter";
 import { executionPoint } from "./editor/execution";
 import { runToCursorInlay } from "./editor/runToCursor";
 import { installSmartStepPicking, smartStepTargets } from "./editor/smartStep";
-import { hotSwapMenuItems, onHotCodeReplace } from "./hotswap";
+import { exceptionBreakpointIntention } from "./editor/exceptionBreakpointIntention";
+import { hotSwapMenuItems, installAnalyzerSaveHotSwap, installBuildHotSwap, onHotCodeReplace } from "./hotswap";
+import { installFlutterHotReloadOnSave } from "./flutterReload";
 import {
   activeSession,
   canTraceStream,
@@ -42,7 +47,7 @@ import {
   stopSession,
   useDebug,
 } from "./state";
-import { useOverlays } from "./ui/popoverStore";
+import { moveBreakpointPopover, useOverlays } from "./ui/popoverStore";
 import { REMOTE_TYPES } from "./remote";
 import { jsBrowserType } from "./browser";
 import { forgetInstances } from "./memory/instancesState";
@@ -51,6 +56,8 @@ import { heapEditorKind } from "./heap/heapEditorKind";
 import { streamTraceKind } from "./streams/streamTraceKind";
 import { installHeapContext } from "./heap/heapDumpFiles";
 import { forgetMemory } from "./memory/memoryState";
+import { forgetMemoryView } from "./memoryView/memoryViewState";
+import { forgetDisassembly } from "./disassembly/disassemblyState";
 import { closeStaleStreamChooser, forgetStreamTrace } from "./streams/streamState";
 
 /** Whether a breakpoint popover, debugger dialog or chooser is open. */
@@ -65,7 +72,8 @@ const useAnyOverlay = () =>
         s.attach ||
         s.smartStep ||
         s.streamChooser ||
-        s.streamAbort != null
+        s.streamAbort != null ||
+        s.tableView
       ),
   );
 
@@ -77,18 +85,21 @@ function useLiveSessionCount(): number | null {
 export function activate(): () => void {
   useDebugRunSessions.setState({
     Console: lazyComponent(() => import("./ui/DebugConsole").then((m) => m.DebugServiceConsole)),
+    View: lazyComponent(() => import("./ui/DebugToolWindow").then((m) => m.DebugServiceView)),
   });
   loadWatches(useProject.getState().project?.root ?? null);
   publishContext();
   loadBreakpoints(useProject.getState().project?.root ?? null);
   loadExceptionBreakpoints(useProject.getState().project?.root ?? null);
+  loadExceptionClasses(useProject.getState().project?.root ?? null);
   loadSpecialBreakpoints(useProject.getState().project?.root ?? null);
   loadJsBreakpoints(useProject.getState().project?.root ?? null);
   loadResponseOverrides(useProject.getState().project?.root ?? null);
   const disposers = [
-    () => useDebugRunSessions.setState({ sessions: [], serviceSessions: [], Console: null }),
+    () => useDebugRunSessions.setState({ sessions: [], serviceSessions: [], Console: null, View: null }),
     registerDebugActions(),
     registerDebugTabActions(),
+    registerDevToolsWindows(),
     // Remote JVM Debug, Go Remote, …: Run/Debug Configurations › Add New Configuration.
     ...REMOTE_TYPES.map(registerRunConfigType),
     registerRunConfigType(jsBrowserType),
@@ -149,9 +160,20 @@ export function activate(): () => void {
         selectionValueTooltip(),
         quickEvaluateMouse(),
         smartStepTargets(ctx),
+        exceptionBreakpointIntention(ctx),
       ],
+      // Notebook code cells: breakpoints and the execution line (Debug Cell).
+      cellExtensions: (ctx) => [breakpointGutter(ctx), executionPoint(ctx)],
     }),
     installSmartStepPicking(),
+    installFlutterHotReloadOnSave(),
+    installBuildHotSwap(),
+    installAnalyzerSaveHotSwap(),
+    onFilesMoved((moves) => {
+      moveBreakpoints(moves);
+      moveSpecial(moves);
+      moveBreakpointPopover(moves);
+    }),
     onIdeEvent("debug", (e) => {
       if (e.event.kind === "hotCodeReplace") onHotCodeReplace(e.session, e.event);
       else handleDebugEvent(e.session, e.event);
@@ -162,6 +184,8 @@ export function activate(): () => void {
       for (const id of Object.keys(prev.sessions)) {
         if (id in s.sessions) continue;
         forgetMemory(Number(id));
+        forgetMemoryView(Number(id));
+        forgetDisassembly(Number(id));
         forgetInstances(Number(id));
         forgetHeapCapture(Number(id));
         forgetStreamTrace(Number(id));
@@ -175,6 +199,7 @@ export function activate(): () => void {
         loadWatches(root);
         loadBreakpoints(root);
         loadExceptionBreakpoints(root);
+        loadExceptionClasses(root);
         loadSpecialBreakpoints(root);
         loadJsBreakpoints(root);
         loadResponseOverrides(root);

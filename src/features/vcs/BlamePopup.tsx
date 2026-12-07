@@ -9,7 +9,8 @@ import { call, commands } from "@/platform/ipc";
 import { Popup } from "@/ui";
 import { IssueText } from "./issueLinks";
 import { formatTime } from "./model";
-import { repoOf } from "./store";
+import { repoOf, vcsKindOf } from "./store";
+import { showCommitInLogLabel } from "./vcsKind";
 import styles from "./BlamePopup.module.css";
 
 interface BlamePopupState {
@@ -40,7 +41,7 @@ function loadCommit(repo: string | null, commitId: string): Promise<Commit | nul
         limit: 1,
       }),
     ).then(
-      (commits) => commits[0] ?? null,
+      (commits) => commits.find((commit) => commit.id === commitId) ?? null,
       () => null,
     );
     if (commitCache.size >= 200) commitCache.delete(commitCache.keys().next().value!);
@@ -99,6 +100,7 @@ function BlameMessageText({ text }: { text: string }) {
       <button
         type="button"
         className={styles.hashLink}
+        // oxlint-disable-next-line react/no-array-index-key -- hash and text parts can repeat; position is the identity
         key={i}
         onClick={() => {
           closeBlamePopup();
@@ -108,6 +110,7 @@ function BlameMessageText({ text }: { text: string }) {
         {part}
       </button>
     ) : (
+      // oxlint-disable-next-line react/no-array-index-key -- hash and text parts can repeat; position is the identity
       <IssueText key={i} text={part} />
     ),
   );
@@ -147,17 +150,21 @@ function BlamePopupView({ state }: { state: BlamePopupState }) {
       onClose={() => closeBlamePopup()}
       className={styles.popup}
     >
-      <div onPointerEnter={cancelBlamePopupTimers} onPointerLeave={() => scheduleCloseBlamePopup()}>
+      <div
+        className={styles.content}
+        onPointerEnter={cancelBlamePopupTimers}
+        onPointerLeave={() => scheduleCloseBlamePopup()}
+      >
         <div className={styles.header}>
           <div>
             commit{" "}
             <button
               type="button"
               className={styles.hashLink}
-              title={tx("Show Commit in Git Log")}
+              title={tx(showCommitInLogLabel(vcsKindOf(repo)))}
               onClick={() => {
                 closeBlamePopup();
-                void executeAction("vcs.showCommit", line.commit);
+                void executeAction("vcs.showCommit", { id: line.commit, path });
               }}
             >
               {line.commit}

@@ -45,3 +45,19 @@ export function answerAskpass(
   // on success and drops it again when authentication fails.
   void send(p.id, answer, remember).catch(() => {});
 }
+
+/** The dialog title: git asks for HTTPS credentials (any host, e.g. a token as the password) as well as ssh. */
+export function askpassTitle(
+  p: Pick<AskpassPrompt, "kind" | "prompt">,
+): "Password" | "Username" | "SSH Password" | "SSH" | "Subversion" {
+  // svn's own prompts (login, client certificate, an untrusted server certificate, whether to
+  // store a password unencrypted) come here too.
+  const svn =
+    /^Subversion |^Client certificate |^Passphrase for client certificate |^Error validating server certificate /.test(
+      p.prompt,
+    ) || /Store the password unencrypted\?$/.test(p.prompt);
+  const https = /\bhttps?:\/\//i.test(p.prompt);
+  if (p.kind === "secret") return https || svn ? "Password" : "SSH Password";
+  if (svn) return p.kind === "text" && p.prompt.startsWith("Subversion username") ? "Username" : "Subversion";
+  return https ? "Username" : "SSH";
+}

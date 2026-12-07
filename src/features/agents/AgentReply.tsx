@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import type { AgentTask } from "@/bindings";
+import type { RowTask } from "./session/shared";
 import { IconButton } from "@/ui";
 import { Markdown } from "./Markdown";
 import { copyReplyAction, type CopyReply } from "./replyActions";
@@ -8,6 +8,7 @@ import styles from "./Session.module.css";
 
 export function AgentReply({
   text,
+  streaming,
   cwd,
   task,
   reply,
@@ -16,8 +17,9 @@ export function AgentReply({
   actions = true,
 }: {
   text: string;
+  streaming?: boolean;
   cwd: string;
-  task?: AgentTask;
+  task?: RowTask;
   reply?: ReplyTurn;
   turnCount?: number;
   onDiagramDrawn?: () => void;
@@ -26,7 +28,7 @@ export function AgentReply({
 }) {
   return (
     <div className={styles.reply}>
-      <Markdown text={text} cwd={cwd} onDiagramDrawn={onDiagramDrawn} />
+      <Markdown text={text} streaming={streaming} cwd={cwd} onDiagramDrawn={onDiagramDrawn} />
       {actions && text.trim() && (
         <div className={styles.replyFooter}>
           <ReplyActions text={text} task={task} reply={reply} turnCount={turnCount} />
@@ -52,7 +54,7 @@ export function ReplyActions({
   turnCount = 0,
 }: {
   text: string;
-  task?: AgentTask;
+  task?: RowTask;
   reply?: ReplyTurn;
   turnCount?: number;
 }) {

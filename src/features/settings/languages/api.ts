@@ -18,9 +18,10 @@ import {
   type PythonPackage,
   type Sdk,
   type SdkKind,
+  type UserPathProblem,
 } from "@/platform/ipc";
 
-export type { ContainerPython, ProjectInterpreter, PythonPackage, Sdk, SdkKind };
+export type { ContainerPython, ProjectInterpreter, PythonPackage, Sdk, SdkKind, UserPathProblem };
 
 interface SdkCache {
   byKind: Partial<Record<SdkKind, Sdk[]>>;
@@ -122,15 +123,35 @@ function streamed<T>(
 }
 
 /** Tool that creates a new Python environment (`VenvTool` in `ide-sdk`). */
-export type VenvTool = "venv" | "uv" | "poetry" | "conda";
+export type VenvTool = "venv" | "uv" | "poetry" | "conda" | "pipenv" | "hatch";
 
 export function createVenv(
   tool: VenvTool,
   base: string,
   location: string,
+  /** Also install the packages the project declares (pipenv: its `Pipfile`). */
+  installPackages: boolean,
+  /** venv / uv: the environment also sees the base interpreter's packages (`--system-site-packages`). */
+  inheritPackages: boolean,
   onLine: (line: string) => void,
 ): Streamed<Sdk> {
-  return streamed((req, ch) => call(commands.sdkPythonCreateVenv(tool, base, location, req, ch)), onLine);
+  return streamed(
+    (req, ch) => call(commands.sdkPythonCreateVenv(tool, base, location, installPackages, inheritPackages, req, ch)),
+    onLine,
+  );
+}
+
+/**
+ * The open project's Hatch environments, or an empty list when Hatch is unconfigured.
+ * Hatch may install plugins first, so the caller cancels it when it no longer needs it.
+ */
+export function hatchEnvs(): Streamed<string[]> {
+  if (!isTauri()) return { promise: Promise.resolve([]), cancel: () => {} };
+  const request = nextRequestId();
+  return {
+    promise: call(commands.sdkPythonHatchEnvs(request)),
+    cancel: () => void commands.cancelRequest(request),
+  };
 }
 
 /** Resolves an interpreter picked by hand ("Existing environment") into an SDK like the detected ones. */
@@ -138,13 +159,26 @@ export function pythonInterpreter(path: string): Promise<Sdk | null> {
   return isTauri() ? call(commands.sdkPythonInterpreter(path)) : Promise.resolve(null);
 }
 
+/** `sys.path` of an interpreter; `cancel` stops the query when its answer is no longer wanted. */
+export function pythonSysPath(python: string): { promise: Promise<string[]>; cancel: () => void } {
+  if (!isTauri()) return { promise: Promise.resolve([]), cancel: () => {} };
+  const request = nextRequestId();
+  return {
+    promise: call(commands.sdkPythonSysPath(python, request)),
+    cancel: () => void commands.cancelRequest(request),
+  };
+}
+
+/** Why each folder added to an interpreter's paths stays off the import path (`null`: it is used). */
+export function pythonUserPathProblems(paths: string[]): Promise<(UserPathProblem | null)[]> {
+  return isTauri() && paths.length
+    ? call(commands.sdkPythonUserPathProblems(paths))
+    : Promise.resolve(paths.map(() => null));
+}
+
 /** Interpreters of the other recently opened projects, each with the project it belongs to. */
 export function pythonProjectInterpreters(): Promise<ProjectInterpreter[]> {
   return isTauri() ? call(commands.sdkPythonProjectInterpreters()) : Promise.resolve([]);
-}
-
-export function listPackages(python: string): Promise<PythonPackage[]> {
-  return call(commands.sdkPythonPackages(python, nextRequestId()));
 }
 
 export function pip(
@@ -154,7 +188,7 @@ export function pip(
   onLine: (line: string) => void,
 ): Streamed<null> {
   return streamed(
-    (req, ch) => call(commands.sdkPythonPip(python, requirement, op === "uninstall", op === "upgrade", req, ch)),
+    (req, ch) => call(commands.sdkPythonPip(python, requirement, op === "uninstall", op === "upgrade", false, req, ch)),
     onLine,
   );
 }
@@ -174,19 +208,41 @@ export function interpreterTarget(value: string | null | undefined): string | nu
   return v.slice(TARGET_PREFIX.length).trim() || null;
 }
 
-/** Docker and Compose run targets as interpreter choices (`target:<id>`). */
+/** The run target kinds whose Python can be the project interpreter (its libraries are read here). */
+const INTERPRETER_TARGET_KINDS: ReadonlySet<string> = new Set(["docker", "compose", "wsl"]);
+
+/** Docker, Compose and WSL run targets as interpreter choices (`target:<id>`). A new kind is
+ * added here once its libraries can be read; SSH targets have none on this machine. */
 export function targetChoices(targets: readonly RunTargetValid[]): SelectOption[] {
   return targets
-    .filter((t) => t.kind === "docker" || t.kind === "compose")
-    .map((t) => ({
-      value: `${TARGET_PREFIX}${t.id}`,
-      label: t.name || t.id,
-      verbatim: true,
-      detail: t.kind === "compose" ? tx`Docker Compose service ${t.service}` : tx`Docker image ${t.image}`,
-    }));
+    .filter((t) => INTERPRETER_TARGET_KINDS.has(t.kind))
+    .map((t) => {
+      const python = t.python || "python3";
+      return {
+        value: `${TARGET_PREFIX}${t.id}`,
+        label: t.name || t.id,
+        verbatim: true,
+        detail:
+          t.kind === "wsl"
+            ? tx`${python} in WSL ${t.distro}`
+            : t.kind === "compose"
+              ? tx`Docker Compose service ${t.service}`
+              : tx`Docker image ${t.image}`,
+      };
+    });
 }
 
-/** The project interpreter when it is a Docker or Compose run target's, with its library snapshot. */
+/** Installed WSL distributions; empty off Windows. */
+export function wslDistros(): Promise<string[]> {
+  return isTauri() ? call(commands.wslDistros()) : Promise.resolve([]);
+}
+
+/** The Pythons found in a WSL distribution (paths there). */
+export function wslPythons(distro: string): Promise<string[]> {
+  return isTauri() ? call(commands.sdkWslPythons(distro)) : Promise.resolve([]);
+}
+
+/** The project interpreter when it is a run target's, with its library snapshot. */
 export function containerPython(): Promise<ContainerPython | null> {
   return isTauri() ? call(commands.sdkContainerPython()) : Promise.resolve(null);
 }

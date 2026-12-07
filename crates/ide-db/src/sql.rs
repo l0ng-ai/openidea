@@ -22,10 +22,6 @@ pub fn quote_literal(driver: DbDriver, value: &str) -> String {
     format!("'{s}'")
 }
 
-fn literal_or_null(driver: DbDriver, v: Option<&str>) -> String {
-    v.map_or_else(|| "NULL".to_owned(), |v| quote_literal(driver, v))
-}
-
 pub fn qualified(driver: DbDriver, schema: &str, table: &str) -> String {
     if schema.is_empty() {
         quote_ident(driver, table)
@@ -46,23 +42,6 @@ pub fn databases(templates: bool) -> &'static str {
 /// Databases of managed services that their users cannot use (hidden unless connected to).
 pub const INTERNAL_DATABASES: &[&str] = &["rdsadmin", "azure_maintenance", "azure_sys", "cloudsqladmin"];
 
-/// Oracle system accounts hidden unless `show_system` (see the Schemas tab).
-pub const ORACLE_SYSTEM_SCHEMAS: &[&str] = &[
-    "CTXSYS",
-    "DBSFWUSER",
-    "DVSYS",
-    "GSMADMIN_INTERNAL",
-    "LBACSYS",
-    "MDDATA",
-    "MDSYS",
-    "OLAPSYS",
-    "OUTLN",
-    "SYS",
-    "SYSTEM",
-    "XDB",
-    "XS$NULL",
-];
-
 /// Databases available to this login; offline/restoring databases cannot be selected.
 pub fn sqlserver_databases() -> &'static str {
     "SELECT name FROM sys.databases WHERE state = 0 AND HAS_DBACCESS(name) = 1 ORDER BY name"
@@ -70,6 +49,7 @@ pub fn sqlserver_databases() -> &'static str {
 
 pub fn schemas(driver: DbDriver, system: bool) -> &'static str {
     match driver {
+        DbDriver::Jdbc => unreachable!("JDBC introspection uses DatabaseMetaData"),
         DbDriver::Sqlite => "SELECT name FROM pragma_database_list WHERE name <> 'temp' ORDER BY seq",
         DbDriver::Clickhouse if system => "SELECT name FROM system.databases ORDER BY name",
         DbDriver::Clickhouse => {
@@ -83,7 +63,7 @@ pub fn schemas(driver: DbDriver, system: bool) -> &'static str {
              AND has_schema_privilege(nspname, 'USAGE') ORDER BY 1"
         }
         DbDriver::Mysql if system => "SELECT schema_name FROM information_schema.schemata ORDER BY 1",
-        DbDriver::SqlServer if system => "SELECT schema_name FROM information_schema.schemata ORDER BY 1",
+        DbDriver::SqlServer if system => "SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA ORDER BY 1",
         DbDriver::Snowflake if system => "SELECT schema_name FROM information_schema.schemata ORDER BY 1",
         DbDriver::Snowflake => {
             "SELECT schema_name FROM information_schema.schemata WHERE schema_name <> 'INFORMATION_SCHEMA' ORDER BY 1"
@@ -105,51 +85,58 @@ pub fn schemas(driver: DbDriver, system: bool) -> &'static str {
              WHERE schema_name NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') ORDER BY 1"
         }
         DbDriver::SqlServer => {
-            "SELECT schema_name FROM information_schema.schemata \
-             WHERE schema_name NOT IN ('sys', 'information_schema', 'guest') ORDER BY 1"
+            "SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA \
+             WHERE SCHEMA_NAME NOT IN ('sys', 'INFORMATION_SCHEMA', 'guest') ORDER BY 1"
         }
     }
 }
 
-/// Rows: `name, kind` where kind is `table`, `view` or `materialized view`.
+/// Rows: `name, kind, comment` where kind is `table`, `view` or `materialized view`.
 pub fn tables(driver: DbDriver, schema: &str) -> String {
     match driver {
+        DbDriver::Jdbc => unreachable!("JDBC introspection uses DatabaseMetaData"),
         DbDriver::Clickhouse => format!(
             "SELECT name, CASE engine WHEN 'View' THEN 'view' WHEN 'MaterializedView' THEN 'materialized view' \
-             WHEN 'WindowView' THEN 'view' ELSE 'table' END FROM system.tables \
+             WHEN 'WindowView' THEN 'view' ELSE 'table' END, comment FROM system.tables \
              WHERE database = {} AND is_temporary = 0 ORDER BY name",
             quote_literal(driver, schema)
         ),
         DbDriver::Sqlite => format!(
-            "SELECT name, type FROM {}.sqlite_master WHERE type IN ('table', 'view') \
+            "SELECT name, type, NULL FROM {}.sqlite_master WHERE type IN ('table', 'view') \
              AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
             quote_ident(driver, schema)
         ),
         DbDriver::Snowflake => format!(
             "SELECT table_name, CASE table_type WHEN 'VIEW' THEN 'view' WHEN 'MATERIALIZED VIEW' THEN 'materialized view' \
-             ELSE 'table' END FROM information_schema.tables WHERE table_schema = {} ORDER BY 1",
+             ELSE 'table' END, comment FROM information_schema.tables WHERE table_schema = {} ORDER BY 1",
             quote_literal(driver, schema)
         ),
         DbDriver::Oracle => format!(
-            "SELECT table_name, 'table' FROM all_tables WHERE owner = {} \
-             UNION ALL SELECT view_name, 'view' FROM all_views WHERE owner = {} ORDER BY 1",
-            quote_literal(driver, schema),
+            "SELECT table_name, CASE WHEN table_type = 'VIEW' THEN 'view' ELSE 'table' END, comments \
+             FROM all_tab_comments WHERE owner = {} ORDER BY 1",
             quote_literal(driver, schema)
         ),
         DbDriver::Postgres => format!(
-            "SELECT c.relname, CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' ELSE 'table' END \
+            "SELECT c.relname, CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' ELSE 'table' END, \
+             obj_description(c.oid, 'pg_class') \
              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
              WHERE n.nspname = {} AND c.relkind IN ('r', 'v', 'm', 'p', 'f') ORDER BY 1",
             quote_literal(driver, schema)
         ),
         DbDriver::Mysql => format!(
-            "SELECT table_name, CASE WHEN table_type LIKE '%VIEW%' THEN 'view' ELSE 'table' END \
+            "SELECT table_name, CASE WHEN table_type LIKE '%VIEW%' THEN 'view' ELSE 'table' END, \
+             CASE WHEN table_type LIKE '%VIEW%' THEN NULL ELSE NULLIF(table_comment, '') END \
              FROM information_schema.tables WHERE table_schema = {} ORDER BY 1",
             quote_literal(driver, schema)
         ),
         DbDriver::SqlServer => format!(
-            "SELECT table_name, CASE WHEN table_type LIKE '%VIEW%' THEN 'view' ELSE 'table' END \
-             FROM information_schema.tables WHERE table_schema = {} ORDER BY 1",
+            "SELECT t.TABLE_NAME, CASE WHEN t.TABLE_TYPE LIKE '%VIEW%' THEN 'view' ELSE 'table' END, \
+             CAST(ep.value AS nvarchar(max)) \
+             FROM INFORMATION_SCHEMA.TABLES t \
+             LEFT JOIN sys.extended_properties ep \
+               ON ep.major_id = OBJECT_ID(QUOTENAME(t.TABLE_SCHEMA) + '.' + QUOTENAME(t.TABLE_NAME)) \
+               AND ep.minor_id = 0 AND ep.name = 'MS_Description' \
+             WHERE t.TABLE_SCHEMA = {} ORDER BY 1",
             quote_literal(driver, schema)
         ),
     }
@@ -160,14 +147,16 @@ const SNOWFLAKE_TYPE: &str = "CASE WHEN data_type = 'NUMBER' THEN 'NUMBER(' || n
      WHEN data_type = 'TEXT' THEN 'VARCHAR(' || character_maximum_length || ')' \
      WHEN data_type LIKE 'TIME%' THEN data_type || '(' || datetime_precision || ')' ELSE data_type END";
 
-/// Rows: `name, type, nullable (YES/NO or 0/1), default, is_pk (0/1)`.
+/// Rows: `name, type, nullable (YES/NO or 0/1), default, is_pk (0/1)`, and the column's
+/// comment on the engines that keep one (PostgreSQL, MySQL, Oracle, ClickHouse).
 pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
     let (s, t) = (quote_literal(driver, schema), quote_literal(driver, table));
     match driver {
+        DbDriver::Jdbc => unreachable!("JDBC introspection uses DatabaseMetaData"),
         DbDriver::Clickhouse => format!(
             "SELECT name, type, CASE WHEN startsWith(type, 'Nullable(') \
              OR startsWith(type, 'LowCardinality(Nullable(') THEN 'YES' ELSE 'NO' END, \
-             if(default_kind = '', NULL, default_expression), is_in_primary_key \
+             if(default_kind = '', NULL, default_expression), is_in_primary_key, comment \
              FROM system.columns WHERE database = {s} AND table = {t} ORDER BY position"
         ),
         DbDriver::Sqlite => format!(
@@ -180,25 +169,26 @@ pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
                JOIN information_schema.key_column_usage k ON k.constraint_name = tc.constraint_name \
                AND k.table_schema = tc.table_schema AND k.table_name = tc.table_name \
                WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = c.table_schema \
-               AND tc.table_name = c.table_name AND k.column_name = c.column_name) THEN 1 ELSE 0 END \
+               AND tc.table_name = c.table_name AND k.column_name = c.column_name) THEN 1 ELSE 0 END, \
+             col_description(format('%I.%I', c.table_schema, c.table_name)::regclass, c.ordinal_position::int) \
              FROM information_schema.columns c WHERE c.table_schema = {s} AND c.table_name = {t} \
              ORDER BY c.ordinal_position"
         ),
         DbDriver::Mysql => format!(
             "SELECT column_name, column_type, is_nullable, column_default, \
-             CASE WHEN column_key = 'PRI' THEN 1 ELSE 0 END \
+             CASE WHEN column_key = 'PRI' THEN 1 ELSE 0 END, column_comment \
              FROM information_schema.columns WHERE table_schema = {s} AND table_name = {t} \
              ORDER BY ordinal_position"
         ),
         DbDriver::SqlServer => format!(
-            "SELECT column_name, data_type, is_nullable, column_default, \
-             CASE WHEN EXISTS (SELECT 1 FROM information_schema.table_constraints tc \
-               JOIN information_schema.key_column_usage k ON k.constraint_name = tc.constraint_name \
-               AND k.table_schema = tc.table_schema AND k.table_name = tc.table_name \
-               WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = {s} \
-               AND tc.table_name = {t} AND k.column_name = c.column_name) THEN 1 ELSE 0 END \
-             FROM information_schema.columns c WHERE c.table_schema = {s} AND c.table_name = {t} \
-             ORDER BY c.ordinal_position"
+            "SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT, \
+             CASE WHEN EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc \
+               JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE k ON k.CONSTRAINT_NAME = tc.CONSTRAINT_NAME \
+               AND k.TABLE_SCHEMA = tc.TABLE_SCHEMA AND k.TABLE_NAME = tc.TABLE_NAME \
+               WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY' AND tc.TABLE_SCHEMA = {s} \
+               AND tc.TABLE_NAME = {t} AND k.COLUMN_NAME = c.COLUMN_NAME) THEN 1 ELSE 0 END \
+             FROM INFORMATION_SCHEMA.COLUMNS c WHERE c.TABLE_SCHEMA = {s} AND c.TABLE_NAME = {t} \
+             ORDER BY c.ORDINAL_POSITION"
         ),
         DbDriver::Snowflake => format!(
             "SELECT column_name, {SNOWFLAKE_TYPE}, is_nullable, column_default, 0 \
@@ -206,8 +196,10 @@ pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
         ),
         DbDriver::Oracle => format!(
             "SELECT c.column_name, c.data_type, DECODE(c.nullable, 'Y', 'YES', 'NO'), c.data_default, \
-             CASE WHEN k.column_name IS NOT NULL THEN 1 ELSE 0 END \
+             CASE WHEN k.column_name IS NOT NULL THEN 1 ELSE 0 END, cc.comments \
              FROM all_tab_columns c \
+             LEFT JOIN all_col_comments cc ON cc.owner = c.owner AND cc.table_name = c.table_name \
+             AND cc.column_name = c.column_name \
              LEFT JOIN (SELECT kc.column_name FROM all_constraints con \
                JOIN all_cons_columns kc ON kc.owner = con.owner AND kc.table_name = con.table_name \
                AND kc.constraint_name = con.constraint_name \
@@ -218,13 +210,60 @@ pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
     }
 }
 
-/// Rows: `index name, unique (0/1), column` (one row per indexed column, in order).
+/// One row, one column: the table's comment (`NULL` or empty for none). `None` for the
+/// engines whose comments the IDE doesn't read here (Snowflake reads it with `SHOW`).
+pub fn table_comment(driver: DbDriver, schema: &str, table: &str) -> Option<String> {
+    let (s, t) = (quote_literal(driver, schema), quote_literal(driver, table));
+    match driver {
+        DbDriver::Postgres => Some(format!(
+            "SELECT obj_description(c.oid, 'pg_class') FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = {s} AND c.relname = {t}"
+        )),
+        // A view's `table_comment` is the word `VIEW`.
+        DbDriver::Mysql => Some(format!(
+            "SELECT CASE WHEN table_type = 'VIEW' THEN NULL ELSE table_comment END \
+             FROM information_schema.tables WHERE table_schema = {s} AND table_name = {t}"
+        )),
+        DbDriver::Oracle => {
+            Some(format!("SELECT comments FROM all_tab_comments WHERE owner = {s} AND table_name = {t}"))
+        }
+        DbDriver::Clickhouse => Some(format!("SELECT comment FROM system.tables WHERE database = {s} AND name = {t}")),
+        _ => None,
+    }
+}
+
+/// One row: `owner, tablespace, access method, storage options (name=value per line),
+/// partition key, persistence (p/u/t)` of a table. `None` for the engines whose tables have none
+/// of these the IDE reads (all but PostgreSQL).
+pub fn table_properties(driver: DbDriver, schema: &str, table: &str) -> Option<String> {
+    let (s, t) = (quote_literal(driver, schema), quote_literal(driver, table));
+    match driver {
+        // `reltablespace` 0 is the database's default tablespace; the TOAST table's options are
+        // set as `toast.name`.
+        DbDriver::Postgres => Some(format!(
+            "SELECT pg_get_userbyid(c.relowner), COALESCE(ts.spcname, (SELECT dt.spcname FROM pg_database d \
+             JOIN pg_tablespace dt ON dt.oid = d.dattablespace WHERE d.datname = current_database())), \
+             am.amname, array_to_string(array_cat(c.reloptions, \
+             (SELECT array_agg('toast.' || o) FROM unnest(tc.reloptions) o)), chr(10)), \
+             pg_get_partkeydef(c.oid), c.relpersistence, obj_description(c.oid, 'pg_class') \
+             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+             LEFT JOIN pg_class tc ON tc.oid = c.reltoastrelid \
+             LEFT JOIN pg_tablespace ts ON ts.oid = c.reltablespace LEFT JOIN pg_am am ON am.oid = c.relam \
+             WHERE n.nspname = {s} AND c.relname = {t} AND c.relkind IN ('r', 'p')"
+        )),
+        _ => None,
+    }
+}
+
+/// Rows: `index name, unique (0/1), column, key` (one row per indexed column, in order); `key` is
+/// `p` for the primary key's index, `u` for a unique constraint's, NULL otherwise (ClickHouse: absent).
 // Key columns are paired from one series up to `max_index_keys` (the server's INDEX_MAX_KEYS, the
 // most columns an index or key has): unlike a series per catalog row, it lets the planner find the
 // table's rows through the catalog's index first.
 pub fn indexes(driver: DbDriver, schema: &str, table: &str) -> String {
     let (s, t) = (quote_literal(driver, schema), quote_literal(driver, table));
     match driver {
+        DbDriver::Jdbc => unreachable!("JDBC introspection uses DatabaseMetaData"),
         DbDriver::Clickhouse => format!(
             "SELECT * FROM (SELECT 'PRIMARY KEY' AS index_name, 0 AS is_unique, primary_key AS expression \
              FROM system.tables WHERE database = {s} AND name = {t} AND primary_key != '' \
@@ -232,11 +271,14 @@ pub fn indexes(driver: DbDriver, schema: &str, table: &str) -> String {
              WHERE database = {s} AND table = {t}) ORDER BY index_name"
         ),
         DbDriver::Sqlite => format!(
-            "SELECT il.name, il.\"unique\", ii.name FROM pragma_index_list({t}, {s}) il \
+            "SELECT il.name, il.\"unique\", ii.name, CASE il.origin WHEN 'pk' THEN 'p' WHEN 'u' THEN 'u' END \
+             FROM pragma_index_list({t}, {s}) il \
              JOIN pragma_index_info(il.name, {s}) ii ORDER BY il.name, ii.seqno"
         ),
         DbDriver::Postgres => format!(
-            "SELECT i.relname, CASE WHEN ix.indisunique THEN 1 ELSE 0 END, a.attname \
+            "SELECT i.relname, CASE WHEN ix.indisunique THEN 1 ELSE 0 END, a.attname, \
+             CASE WHEN ix.indisprimary THEN 'p' WHEN EXISTS (SELECT 1 FROM pg_constraint con \
+             WHERE con.conindid = ix.indexrelid AND con.conrelid = ix.indrelid AND con.contype = 'u') THEN 'u' END \
              FROM pg_index ix JOIN pg_class t ON t.oid = ix.indrelid JOIN pg_class i ON i.oid = ix.indexrelid \
              JOIN pg_namespace n ON n.oid = t.relnamespace \
              JOIN generate_series(0, current_setting('max_index_keys')::int - 1) AS k(ord) ON k.ord < ix.indnatts \
@@ -244,12 +286,14 @@ pub fn indexes(driver: DbDriver, schema: &str, table: &str) -> String {
              WHERE n.nspname = {s} AND t.relname = {t} ORDER BY i.relname, k.ord"
         ),
         DbDriver::Mysql => format!(
-            "SELECT index_name, CASE WHEN non_unique = 0 THEN 1 ELSE 0 END, column_name \
+            "SELECT index_name, CASE WHEN non_unique = 0 THEN 1 ELSE 0 END, column_name, \
+             CASE WHEN index_name = 'PRIMARY' THEN 'p' WHEN non_unique = 0 THEN 'u' END \
              FROM information_schema.statistics WHERE table_schema = {s} AND table_name = {t} \
              ORDER BY index_name, seq_in_index"
         ),
         DbDriver::SqlServer => format!(
-            "SELECT i.name, CASE WHEN i.is_unique = 1 THEN 1 ELSE 0 END, c.name \
+            "SELECT i.name, CASE WHEN i.is_unique = 1 THEN 1 ELSE 0 END, c.name, \
+             CASE WHEN i.is_primary_key = 1 THEN 'p' WHEN i.is_unique_constraint = 1 THEN 'u' END \
              FROM sys.indexes i JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id \
              JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id \
              WHERE OBJECT_SCHEMA_NAME(i.object_id) = {s} AND OBJECT_NAME(i.object_id) = {t} AND i.name IS NOT NULL \
@@ -257,7 +301,9 @@ pub fn indexes(driver: DbDriver, schema: &str, table: &str) -> String {
         ),
         DbDriver::Snowflake => "SELECT '', 0, '' WHERE 1 = 0".to_owned(),
         DbDriver::Oracle => format!(
-            "SELECT i.index_name, CASE WHEN i.uniqueness = 'UNIQUE' THEN 1 ELSE 0 END, ic.column_name \
+            "SELECT i.index_name, CASE WHEN i.uniqueness = 'UNIQUE' THEN 1 ELSE 0 END, ic.column_name, \
+             (SELECT MIN(LOWER(con.constraint_type)) FROM all_constraints con WHERE con.owner = i.table_owner \
+             AND con.table_name = i.table_name AND con.index_name = i.index_name AND con.constraint_type IN ('P', 'U')) \
              FROM all_indexes i JOIN all_ind_columns ic \
              ON ic.index_owner = i.owner AND ic.index_name = i.index_name \
              WHERE i.owner = {s} AND i.table_name = {t} ORDER BY i.index_name, ic.column_position"
@@ -265,91 +311,126 @@ pub fn indexes(driver: DbDriver, schema: &str, table: &str) -> String {
     }
 }
 
+/// Which schemas a [`completion_columns`] query reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompletionScope<'a> {
+    /// Every non-system schema, capped at [`COMPLETION_ROW_CAP`] rows.
+    All,
+    /// One schema, in full.
+    Only(&'a str),
+    /// Every non-system schema but this one, capped at [`COMPLETION_ROW_CAP`] rows.
+    Except(&'a str),
+}
+
+/// Rows a [`CompletionScope::All`] or [`CompletionScope::Except`] query returns at most.
+pub const COMPLETION_ROW_CAP: usize = 50_000;
+
 /// Rows: `schema, table, kind (table/view), column, type, nullable (YES/NO), is_pk (0/1), has_default (0/1)`
 /// for SQL completion, grouped by table in column order.
-pub fn completion_columns(driver: DbDriver) -> &'static str {
-    match driver {
-        DbDriver::Clickhouse => {
+pub fn completion_columns(driver: DbDriver, scope: CompletionScope) -> String {
+    let (query, schema, order) = match driver {
+        DbDriver::Jdbc => unreachable!("JDBC introspection uses DatabaseMetaData"),
+        DbDriver::Clickhouse => (
             "SELECT c.database, c.table, CASE t.engine WHEN 'View' THEN 'view' \
              WHEN 'MaterializedView' THEN 'materialized view' WHEN 'WindowView' THEN 'view' ELSE 'table' END, \
              c.name, c.type, CASE WHEN startsWith(c.type, 'Nullable(') \
-             OR startsWith(c.type, 'LowCardinality(Nullable(') THEN 'YES' ELSE 'NO' END, c.is_in_primary_key, 1 \
+             OR startsWith(c.type, 'LowCardinality(Nullable(') THEN 'YES' ELSE 'NO' END, c.is_in_primary_key, 1, c.comment \
              FROM system.columns c JOIN system.tables t ON t.database = c.database AND t.name = c.table \
-             WHERE lower(c.database) NOT IN ('system', 'information_schema') AND t.is_temporary = 0 \
-             ORDER BY c.database, c.table, c.position LIMIT 50000"
-        }
-        DbDriver::Sqlite => {
+             WHERE lower(c.database) NOT IN ('system', 'information_schema') AND t.is_temporary = 0",
+            "c.database",
+            "c.database, c.table, c.position",
+        ),
+        DbDriver::Sqlite => (
             "SELECT 'main', m.name, m.type, p.name, p.type, CASE WHEN p.\"notnull\" = 0 THEN 'YES' ELSE 'NO' END, \
              CASE WHEN p.pk > 0 THEN 1 ELSE 0 END, \
              CASE WHEN p.dflt_value IS NOT NULL THEN 1 \
              WHEN p.pk = 1 AND upper(p.type) = 'INTEGER' \
-             AND (SELECT count(*) FROM pragma_table_info(m.name) k WHERE k.pk > 0) = 1 THEN 1 ELSE 0 END \
+             AND (SELECT count(*) FROM pragma_table_info(m.name) k WHERE k.pk > 0) = 1 THEN 1 ELSE 0 END, NULL \
              FROM sqlite_master m JOIN pragma_table_info(m.name) p \
-             WHERE m.type IN ('table', 'view') AND m.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY m.name, p.cid"
-        }
-        // Identity columns own their sequence through an internal dependency (`attidentity` is PostgreSQL 10+).
-        DbDriver::Postgres => {
+             WHERE m.type IN ('table', 'view') AND m.name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
+            "'main'",
+            "m.name, p.cid",
+        ),
+        DbDriver::Postgres => (
             "SELECT n.nspname, c.relname, CASE c.relkind WHEN 'v' THEN 'view' WHEN 'm' THEN 'materialized view' ELSE 'table' END, a.attname, \
              format_type(a.atttypid, a.atttypmod), CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END, \
              CASE WHEN EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.oid AND i.indisprimary \
                AND a.attnum = ANY(i.indkey)) THEN 1 ELSE 0 END, \
              CASE WHEN a.atthasdef OR EXISTS (SELECT 1 FROM pg_depend d WHERE d.refclassid = 'pg_class'::regclass \
                AND d.refobjid = c.oid AND d.refobjsubid = a.attnum AND d.classid = 'pg_class'::regclass \
-               AND d.deptype = 'i') THEN 1 ELSE 0 END \
+               AND d.deptype = 'i') THEN 1 ELSE 0 END, col_description(c.oid, a.attnum) \
              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_attribute a ON a.attrelid = c.oid \
              WHERE c.relkind IN ('r', 'v', 'm', 'p', 'f') AND a.attnum > 0 AND NOT a.attisdropped \
              AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
-             AND n.nspname NOT LIKE 'pg\\_toast%' AND n.nspname NOT LIKE 'pg\\_temp%' \
-             ORDER BY n.nspname, c.relname, a.attnum LIMIT 50000"
-        }
-        DbDriver::Mysql => {
+             AND n.nspname NOT LIKE 'pg\\_toast%' AND n.nspname NOT LIKE 'pg\\_temp%'",
+            "n.nspname",
+            "n.nspname, c.relname, a.attnum",
+        ),
+        DbDriver::Mysql => (
             "SELECT c.table_schema, c.table_name, CASE WHEN t.table_type LIKE '%VIEW%' THEN 'view' ELSE 'table' END, \
              c.column_name, c.column_type, c.is_nullable, CASE WHEN c.column_key = 'PRI' THEN 1 ELSE 0 END, \
-             CASE WHEN c.column_default IS NOT NULL OR c.extra LIKE '%auto_increment%' THEN 1 ELSE 0 END \
+             CASE WHEN c.column_default IS NOT NULL OR c.extra LIKE '%auto_increment%' THEN 1 ELSE 0 END, c.column_comment \
              FROM information_schema.columns c JOIN information_schema.tables t \
              ON t.table_schema = c.table_schema AND t.table_name = c.table_name \
-             WHERE c.table_schema NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') \
-             ORDER BY c.table_schema, c.table_name, c.ordinal_position LIMIT 50000"
-        }
-        DbDriver::SqlServer => {
-            "SELECT c.table_schema, c.table_name, CASE WHEN t.table_type LIKE '%VIEW%' THEN 'view' ELSE 'table' END, \
-             c.column_name, c.data_type, c.is_nullable, \
-             CASE WHEN EXISTS (SELECT 1 FROM information_schema.table_constraints tc \
-               JOIN information_schema.key_column_usage k ON k.constraint_name = tc.constraint_name \
-               AND k.table_schema = tc.table_schema AND k.table_name = tc.table_name \
-               WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = c.table_schema \
-               AND tc.table_name = c.table_name AND k.column_name = c.column_name) THEN 1 ELSE 0 END, \
-             CASE WHEN c.column_default IS NOT NULL THEN 1 ELSE 0 END \
-             FROM information_schema.columns c JOIN information_schema.tables t \
-             ON t.table_schema = c.table_schema AND t.table_name = c.table_name \
-             WHERE c.table_schema NOT IN ('sys', 'information_schema') \
-             ORDER BY c.table_schema, c.table_name, c.ordinal_position"
-        }
-        DbDriver::Snowflake => {
+             WHERE c.table_schema NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')",
+            "c.table_schema",
+            "c.table_schema, c.table_name, c.ordinal_position",
+        ),
+        DbDriver::SqlServer => (
+            "SELECT c.TABLE_SCHEMA, c.TABLE_NAME, CASE WHEN t.TABLE_TYPE LIKE '%VIEW%' THEN 'view' ELSE 'table' END, \
+             c.COLUMN_NAME, c.DATA_TYPE, c.IS_NULLABLE, \
+             CASE WHEN EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc \
+               JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE k ON k.CONSTRAINT_NAME = tc.CONSTRAINT_NAME \
+               AND k.TABLE_SCHEMA = tc.TABLE_SCHEMA AND k.TABLE_NAME = tc.TABLE_NAME \
+               WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY' AND tc.TABLE_SCHEMA = c.TABLE_SCHEMA \
+               AND tc.TABLE_NAME = c.TABLE_NAME AND k.COLUMN_NAME = c.COLUMN_NAME) THEN 1 ELSE 0 END, \
+             CASE WHEN c.COLUMN_DEFAULT IS NOT NULL THEN 1 ELSE 0 END, NULL \
+             FROM INFORMATION_SCHEMA.COLUMNS c JOIN INFORMATION_SCHEMA.TABLES t \
+             ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME \
+             WHERE c.TABLE_SCHEMA NOT IN ('sys', 'INFORMATION_SCHEMA')",
+            "c.TABLE_SCHEMA",
+            "c.TABLE_SCHEMA, c.TABLE_NAME, c.ORDINAL_POSITION",
+        ),
+        DbDriver::Snowflake => (
             "SELECT c.table_schema, c.table_name, CASE t.table_type WHEN 'VIEW' THEN 'view' \
              WHEN 'MATERIALIZED VIEW' THEN 'materialized view' ELSE 'table' END, c.column_name, c.data_type, \
-             c.is_nullable, 0, CASE WHEN c.column_default IS NOT NULL THEN 1 ELSE 0 END \
+             c.is_nullable, 0, CASE WHEN c.column_default IS NOT NULL THEN 1 ELSE 0 END, c.comment \
              FROM information_schema.columns c JOIN information_schema.tables t \
              ON t.table_schema = c.table_schema AND t.table_name = c.table_name \
-             WHERE c.table_schema <> 'INFORMATION_SCHEMA' \
-             ORDER BY c.table_schema, c.table_name, c.ordinal_position LIMIT 50000"
-        }
-        DbDriver::Oracle => {
+             WHERE c.table_schema <> 'INFORMATION_SCHEMA'",
+            "c.table_schema",
+            "c.table_schema, c.table_name, c.ordinal_position",
+        ),
+        DbDriver::Oracle => (
             "SELECT c.owner, c.table_name, CASE WHEN v.view_name IS NOT NULL THEN 'view' ELSE 'table' END, \
              c.column_name, c.data_type, DECODE(c.nullable, 'Y', 'YES', 'NO'), \
              CASE WHEN k.column_name IS NOT NULL THEN 1 ELSE 0 END, \
-             CASE WHEN c.data_default IS NOT NULL THEN 1 ELSE 0 END \
+             CASE WHEN c.data_default IS NOT NULL THEN 1 ELSE 0 END, cc.comments \
              FROM all_tab_columns c \
+             LEFT JOIN all_col_comments cc ON cc.owner = c.owner AND cc.table_name = c.table_name \
+             AND cc.column_name = c.column_name \
              LEFT JOIN all_views v ON v.owner = c.owner AND v.view_name = c.table_name \
              LEFT JOIN (SELECT con.owner, con.table_name, kc.column_name FROM all_constraints con \
                JOIN all_cons_columns kc ON kc.owner = con.owner AND kc.table_name = con.table_name \
                AND kc.constraint_name = con.constraint_name WHERE con.constraint_type = 'P') k \
              ON k.owner = c.owner AND k.table_name = c.table_name AND k.column_name = c.column_name \
              WHERE c.owner NOT IN ('CTXSYS', 'DBSFWUSER', 'DVSYS', 'GSMADMIN_INTERNAL', 'LBACSYS', 'MDDATA', \
-             'MDSYS', 'OLAPSYS', 'OUTLN', 'SYS', 'SYSTEM', 'XDB', 'XS$NULL') \
-             ORDER BY c.owner, c.table_name, c.column_id FETCH FIRST 50000 ROWS ONLY"
-        }
-    }
+             'MDSYS', 'OLAPSYS', 'OUTLN', 'SYS', 'SYSTEM', 'XDB', 'XS$NULL')",
+            "c.owner",
+            "c.owner, c.table_name, c.column_id",
+        ),
+    };
+    let filter = match scope {
+        CompletionScope::All => String::new(),
+        CompletionScope::Only(s) => format!(" AND {schema} = {}", quote_literal(driver, s)),
+        CompletionScope::Except(s) => format!(" AND {schema} <> {}", quote_literal(driver, s)),
+    };
+    let cap = match (scope, driver) {
+        (CompletionScope::Only(_), _) | (_, DbDriver::Sqlite | DbDriver::SqlServer) => String::new(),
+        (_, DbDriver::Oracle) => format!(" FETCH FIRST {COMPLETION_ROW_CAP} ROWS ONLY"),
+        _ => format!(" LIMIT {COMPLETION_ROW_CAP}"),
+    };
+    format!("{query}{filter} ORDER BY {order}{cap}")
 }
 
 /// Rows: `schema, table, constraint, column, ref schema, ref table, ref column`
@@ -357,6 +438,7 @@ pub fn completion_columns(driver: DbDriver) -> &'static str {
 /// when the key references the primary key implicitly.
 pub fn foreign_keys(driver: DbDriver) -> &'static str {
     match driver {
+        DbDriver::Jdbc => unreachable!("JDBC introspection uses DatabaseMetaData"),
         DbDriver::Clickhouse => "SELECT '', '', '', '', '', '', '' WHERE 0",
         DbDriver::Snowflake => "SELECT '', '', '', '', '', '', '' WHERE 1 = 0",
         DbDriver::Sqlite => {
@@ -383,11 +465,12 @@ pub fn foreign_keys(driver: DbDriver) -> &'static str {
              ORDER BY table_schema, table_name, constraint_name, ordinal_position LIMIT 20000"
         }
         DbDriver::SqlServer => {
-            "SELECT table_schema, table_name, constraint_name, column_name, \
-             referenced_table_schema, referenced_table_name, referenced_column_name \
-             FROM information_schema.key_column_usage WHERE referenced_table_name IS NOT NULL \
-             AND table_schema NOT IN ('sys', 'information_schema') \
-             ORDER BY table_schema, table_name, constraint_name, ordinal_position"
+            "SELECT OBJECT_SCHEMA_NAME(fk.parent_object_id), OBJECT_NAME(fk.parent_object_id), fk.name, pc.name, \
+             OBJECT_SCHEMA_NAME(fk.referenced_object_id), OBJECT_NAME(fk.referenced_object_id), rc.name \
+             FROM sys.foreign_keys fk JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id \
+             JOIN sys.columns pc ON pc.object_id = fkc.parent_object_id AND pc.column_id = fkc.parent_column_id \
+             JOIN sys.columns rc ON rc.object_id = fkc.referenced_object_id AND rc.column_id = fkc.referenced_column_id \
+             WHERE fk.is_ms_shipped = 0 ORDER BY 1, 2, 3, fkc.constraint_column_id"
         }
         DbDriver::Oracle => {
             "SELECT con.owner, con.table_name, con.constraint_name, col.column_name, \
@@ -409,6 +492,7 @@ pub fn foreign_keys(driver: DbDriver) -> &'static str {
 pub fn table_foreign_keys(driver: DbDriver, schema: &str, table: &str) -> String {
     let (s, t) = (quote_literal(driver, schema), quote_literal(driver, table));
     match driver {
+        DbDriver::Jdbc => unreachable!("JDBC introspection uses DatabaseMetaData"),
         DbDriver::Clickhouse | DbDriver::Snowflake => foreign_keys(driver).to_owned(),
         DbDriver::Sqlite => format!(
             "SELECT {s}, {t}, f.id, f.\"from\", {s}, f.\"table\", f.\"to\"              FROM pragma_foreign_key_list({t}, {s}) f ORDER BY f.id, f.seq"
@@ -420,7 +504,13 @@ pub fn table_foreign_keys(driver: DbDriver, schema: &str, table: &str) -> String
             "SELECT table_schema, table_name, constraint_name, column_name,              referenced_table_schema, referenced_table_name, referenced_column_name              FROM information_schema.key_column_usage WHERE referenced_table_name IS NOT NULL              AND table_schema = {s} AND table_name = {t} ORDER BY constraint_name, ordinal_position"
         ),
         DbDriver::SqlServer => format!(
-            "SELECT table_schema, table_name, constraint_name, column_name,              referenced_table_schema, referenced_table_name, referenced_column_name              FROM information_schema.key_column_usage WHERE referenced_table_name IS NOT NULL              AND table_schema = {s} AND table_name = {t} ORDER BY constraint_name, ordinal_position"
+            "SELECT OBJECT_SCHEMA_NAME(fk.parent_object_id), OBJECT_NAME(fk.parent_object_id), fk.name, pc.name, \
+             OBJECT_SCHEMA_NAME(fk.referenced_object_id), OBJECT_NAME(fk.referenced_object_id), rc.name \
+             FROM sys.foreign_keys fk JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id \
+             JOIN sys.columns pc ON pc.object_id = fkc.parent_object_id AND pc.column_id = fkc.parent_column_id \
+             JOIN sys.columns rc ON rc.object_id = fkc.referenced_object_id AND rc.column_id = fkc.referenced_column_id \
+             WHERE fk.parent_object_id = OBJECT_ID(N{}) ORDER BY 3, fkc.constraint_column_id",
+            quote_literal(driver, &qualified(driver, schema, table))
         ),
         DbDriver::Oracle => format!(
             "SELECT con.owner, con.table_name, con.constraint_name, col.column_name,              rcon.owner, rcon.table_name, rcol.column_name              FROM all_constraints con              JOIN all_cons_columns col ON col.owner = con.owner AND col.table_name = con.table_name              AND col.constraint_name = con.constraint_name              JOIN all_constraints rcon ON rcon.owner = con.r_owner AND rcon.constraint_name = con.r_constraint_name              JOIN all_cons_columns rcol ON rcol.owner = rcon.owner AND rcol.table_name = rcon.table_name              AND rcol.constraint_name = rcon.constraint_name              WHERE con.constraint_type = 'R' AND con.owner = {s} AND con.table_name = {t}              ORDER BY con.constraint_name, col.position"
@@ -432,10 +522,11 @@ pub fn table_foreign_keys(driver: DbDriver, schema: &str, table: &str) -> String
 pub fn current_schema(driver: DbDriver) -> Option<&'static str> {
     match driver {
         DbDriver::Clickhouse => Some("SELECT currentDatabase()"),
-        DbDriver::Sqlite => None,
+        DbDriver::Sqlite | DbDriver::Jdbc => None,
         DbDriver::Postgres => Some("SELECT current_schema()"),
         DbDriver::Mysql => Some("SELECT DATABASE()"),
-        DbDriver::SqlServer => Some("SELECT DB_NAME()"),
+        // The login's default schema; the database is the console's target (IDEA's `database.schema`).
+        DbDriver::SqlServer => Some("SELECT SCHEMA_NAME()"),
         DbDriver::Oracle => Some("SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM DUAL"),
         DbDriver::Snowflake => Some("SELECT CURRENT_SCHEMA()"),
     }
@@ -443,12 +534,13 @@ pub fn current_schema(driver: DbDriver) -> Option<&'static str> {
 
 /// The statement that makes unqualified names resolve in `schema` on the
 /// connection that runs it (a query console's active schema; `None`: the driver
-/// has no schema to switch — SQLite's `main`, ClickHouse's `USE` differs).
+/// has no schema to switch — SQLite's `main`, ClickHouse's `USE` differs, and SQL Server
+/// cannot change a session's default schema, so its console schema only scopes resolution).
 pub fn use_schema(driver: DbDriver, schema: &str) -> Option<String> {
     match driver {
-        DbDriver::Sqlite | DbDriver::Clickhouse => None,
+        DbDriver::Sqlite | DbDriver::Clickhouse | DbDriver::Jdbc | DbDriver::SqlServer => None,
         DbDriver::Postgres => Some(format!("SET search_path TO {}", quote_ident(driver, schema))),
-        DbDriver::Mysql | DbDriver::SqlServer => Some(format!("USE {}", quote_ident(driver, schema))),
+        DbDriver::Mysql => Some(format!("USE {}", quote_ident(driver, schema))),
         DbDriver::Oracle => Some(format!("ALTER SESSION SET CURRENT_SCHEMA = {}", quote_ident(driver, schema))),
         DbDriver::Snowflake => Some(format!("USE SCHEMA {}", quote_ident(driver, schema))),
     }
@@ -462,17 +554,13 @@ pub struct SortKey {
     pub descending: bool,
 }
 
-/// One page of a table: `limit + 1` rows so the caller knows whether more exist.
-pub fn table_page(
-    driver: DbDriver,
-    schema: &str,
-    table: &str,
+pub(crate) fn table_select(
+    qualified_name: &str,
     filter: Option<&str>,
     sort: &[SortKey],
-    offset: u64,
-    limit: u64,
+    quote: impl Fn(&str) -> String,
 ) -> String {
-    let mut sql = format!("SELECT * FROM {}", qualified(driver, schema, table));
+    let mut sql = format!("SELECT * FROM {}", qualified_name);
     if let Some(f) = filter.map(str::trim).filter(|f| !f.is_empty()) {
         let mut f = f.strip_prefix("WHERE ").or_else(|| f.strip_prefix("where ")).unwrap_or(f);
         if let Some(i) = f.find(';') {
@@ -484,12 +572,24 @@ pub fn table_page(
         }
     }
     if !sort.is_empty() {
-        let keys: Vec<String> = sort
-            .iter()
-            .map(|k| format!("{}{}", quote_ident(driver, &k.column), if k.descending { " DESC" } else { "" }))
-            .collect();
+        let keys: Vec<String> =
+            sort.iter().map(|k| format!("{}{}", quote(&k.column), if k.descending { " DESC" } else { "" })).collect();
         sql.push_str(&format!(" ORDER BY {}", keys.join(", ")));
     }
+    sql
+}
+
+/// One page of a table: `limit + 1` rows so the caller knows whether more exist.
+pub fn table_page(
+    driver: DbDriver,
+    schema: &str,
+    table: &str,
+    filter: Option<&str>,
+    sort: &[SortKey],
+    offset: u64,
+    limit: u64,
+) -> String {
+    let mut sql = table_select(&qualified(driver, schema, table), filter, sort, |name| quote_ident(driver, name));
     if driver == DbDriver::SqlServer {
         if sort.is_empty() {
             sql.push_str(" ORDER BY (SELECT 1)");
@@ -522,23 +622,66 @@ pub enum DbRowEdit {
     Delete { key: Vec<CellValue> },
 }
 
-fn where_key(driver: DbDriver, key: &[CellValue]) -> String {
+/// Whether a column of type `data_type` (as [`columns`] lists it) holds bytes that the grid
+/// shows as `0x…` hex. PostgreSQL shows `bytea` as its own `\x…` input text.
+pub fn binary_column(driver: DbDriver, data_type: &str) -> bool {
+    let t = data_type.to_ascii_lowercase();
+    match driver {
+        DbDriver::Sqlite => t.contains("blob"),
+        DbDriver::Mysql => t.contains("blob") || t.contains("binary"),
+        DbDriver::SqlServer => matches!(t.as_str(), "binary" | "varbinary" | "image" | "timestamp" | "rowversion"),
+        _ => false,
+    }
+}
+
+/// The literal of `value` for a column: the bytes of a `0x…` hex value in a binary column, else text.
+fn column_literal(driver: DbDriver, column: &str, value: &str, binary: &[String]) -> String {
+    let hex = value.strip_prefix("0x").or_else(|| value.strip_prefix("0X"));
+    match hex {
+        Some(hex)
+            if hex.len() % 2 == 0
+                && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                && binary.iter().any(|b| b.eq_ignore_ascii_case(column)) =>
+        {
+            if driver == DbDriver::SqlServer {
+                format!("0x{hex}")
+            } else {
+                format!("X'{hex}'")
+            }
+        }
+        _ => quote_literal(driver, value),
+    }
+}
+
+fn where_key(driver: DbDriver, key: &[CellValue], binary: &[String]) -> String {
     key.iter()
         .map(|c| match &c.value {
-            Some(v) => format!("{} = {}", quote_ident(driver, &c.column), quote_literal(driver, v)),
+            Some(v) => format!("{} = {}", quote_ident(driver, &c.column), column_literal(driver, &c.column, v, binary)),
             None => format!("{} IS NULL", quote_ident(driver, &c.column)),
         })
         .collect::<Vec<_>>()
         .join(" AND ")
 }
 
-/// The DML statement for `edit`. Values are written as quoted literals, which
-/// every supported database coerces to the column type.
-pub fn edit_statement(driver: DbDriver, schema: &str, table: &str, edit: &DbRowEdit) -> Result<String, String> {
+/// The DML statement for `edit`. Values are written as quoted literals, which every supported
+/// database coerces to the column type, except the `0x…` hex of the `binary` columns: their bytes.
+pub fn edit_statement(
+    driver: DbDriver,
+    schema: &str,
+    table: &str,
+    edit: &DbRowEdit,
+    binary: &[String],
+) -> Result<String, String> {
+    if driver == DbDriver::Jdbc {
+        return Err("Custom JDBC table editing is unsupported".into());
+    }
     if driver == DbDriver::Clickhouse {
         return Err("ClickHouse table editing is unsupported: primary keys do not uniquely identify rows and edits require transactions".into());
     }
     let target = qualified(driver, schema, table);
+    let literal = |c: &CellValue| {
+        c.value.as_deref().map_or_else(|| "NULL".to_owned(), |v| column_literal(driver, &c.column, v, binary))
+    };
     match edit {
         DbRowEdit::Update { key, values } => {
             if key.is_empty() {
@@ -547,13 +690,9 @@ pub fn edit_statement(driver: DbDriver, schema: &str, table: &str, edit: &DbRowE
             if values.is_empty() {
                 return Err("nothing to update".into());
             }
-            let set: Vec<String> = values
-                .iter()
-                .map(|c| {
-                    format!("{} = {}", quote_ident(driver, &c.column), literal_or_null(driver, c.value.as_deref()))
-                })
-                .collect();
-            Ok(format!("UPDATE {target} SET {} WHERE {}", set.join(", "), where_key(driver, key)))
+            let set: Vec<String> =
+                values.iter().map(|c| format!("{} = {}", quote_ident(driver, &c.column), literal(c))).collect();
+            Ok(format!("UPDATE {target} SET {} WHERE {}", set.join(", "), where_key(driver, key, binary)))
         }
         DbRowEdit::Insert { values } => {
             if values.is_empty() {
@@ -568,14 +707,14 @@ pub fn edit_statement(driver: DbDriver, schema: &str, table: &str, edit: &DbRowE
                 });
             }
             let cols: Vec<String> = values.iter().map(|c| quote_ident(driver, &c.column)).collect();
-            let vals: Vec<String> = values.iter().map(|c| literal_or_null(driver, c.value.as_deref())).collect();
+            let vals: Vec<String> = values.iter().map(literal).collect();
             Ok(format!("INSERT INTO {target} ({}) VALUES ({})", cols.join(", "), vals.join(", ")))
         }
         DbRowEdit::Delete { key } => {
             if key.is_empty() {
                 return Err("rows can only be deleted in tables with a primary key".into());
             }
-            Ok(format!("DELETE FROM {target} WHERE {}", where_key(driver, key)))
+            Ok(format!("DELETE FROM {target} WHERE {}", where_key(driver, key, binary)))
         }
     }
 }
@@ -590,40 +729,93 @@ pub fn sqlite_ddl(schema: &str, name: &str) -> String {
     )
 }
 
-/// Rows: `oid, relkind` of a PostgreSQL relation.
+/// Rows: `oid, relkind, owner, comment, persistence, partition key, parent schema, parent name, bound`.
 pub fn postgres_relation(schema: &str, name: &str) -> String {
     format!(
-        "SELECT c.oid::text, c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+        "SELECT c.oid::text, c.relkind::text, pg_get_userbyid(c.relowner), obj_description(c.oid, 'pg_class'), \
+         c.relpersistence::text, pg_get_partkeydef(c.oid), pn.nspname, p.relname, pg_get_expr(c.relpartbound, c.oid) \
+         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+         LEFT JOIN pg_inherits i ON i.inhrelid = c.oid AND c.relispartition \
+         LEFT JOIN pg_class p ON p.oid = i.inhparent LEFT JOIN pg_namespace pn ON pn.oid = p.relnamespace \
          WHERE n.nspname = {} AND c.relname = {}",
         quote_literal(DbDriver::Postgres, schema),
         quote_literal(DbDriver::Postgres, name)
     )
 }
 
-/// Rows: `name, type, not null (0/1), default` of relation `oid`.
-pub fn postgres_ddl_columns(oid: u32) -> String {
+/// Rows: `name, type, not null (0/1), expression, comment, identity, generated` of relation `oid`.
+/// On a partition, the not-null flag and expression describe overrides of the parent column.
+///
+/// Read from `pg_attribute` with `format_type` rather than from `information_schema.columns`:
+/// that view reports `character varying` without the length, `numeric` without the precision,
+/// `ARRAY` for every array and `USER-DEFINED` for an enum, so a script built from it would not
+/// recreate the table. It also lists only the columns the current role holds privileges on.
+pub fn postgres_ddl_columns(oid: u32, partition: bool) -> String {
+    // Generated clauses add their own parentheses. Keep the original deparser style for defaults.
+    let pretty = "(a.attgenerated::text = 's') IS TRUE";
+    let expression = format!("pg_get_expr(d.adbin, d.adrelid, {pretty})");
+    let (not_null, expression, identity, parent_join) = if partition {
+        let parent_expression = format!("pg_get_expr(pd.adbin, pd.adrelid, {pretty})");
+        (
+            "a.attnotnull AND NOT pa.attnotnull",
+            format!(
+                "CASE WHEN {expression} IS DISTINCT FROM {parent_expression} THEN COALESCE({expression}, 'NULL') END"
+            ),
+            "NULL",
+            "JOIN pg_inherits i ON i.inhrelid = a.attrelid \
+             JOIN pg_attribute pa ON pa.attrelid = i.inhparent AND pa.attname = a.attname AND NOT pa.attisdropped \
+             LEFT JOIN pg_attrdef pd ON pd.adrelid = pa.attrelid AND pd.adnum = pa.attnum",
+        )
+    } else {
+        ("a.attnotnull", expression, "a.attidentity::text", "")
+    };
     format!(
-        "SELECT a.attname, format_type(a.atttypid, a.atttypmod), CASE WHEN a.attnotnull THEN 1 ELSE 0 END, \
-         pg_get_expr(d.adbin, d.adrelid) FROM pg_attribute a \
-         LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
+        "SELECT a.attname, format_type(a.atttypid, a.atttypmod), CASE WHEN {not_null} THEN 1 ELSE 0 END, \
+         {expression}, col_description(a.attrelid, a.attnum), {identity}, a.attgenerated::text FROM pg_attribute a \
+         LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum {parent_join} \
          WHERE a.attrelid = {oid} AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum"
     )
 }
 
 /// Rows: `name, definition` of the constraints of relation `oid` (primary key first).
-pub fn postgres_ddl_constraints(oid: u32) -> String {
+pub fn postgres_ddl_constraints(oid: u32, partition: bool) -> String {
+    let local = if partition { " AND conislocal AND coninhcount = 0" } else { "" };
     format!(
-        "SELECT conname, pg_get_constraintdef(oid, true) FROM pg_constraint WHERE conrelid = {oid} \
+        "SELECT conname, pg_get_constraintdef(oid, true) FROM pg_constraint WHERE conrelid = {oid}{local} \
          ORDER BY CASE contype WHEN 'p' THEN 0 WHEN 'u' THEN 1 WHEN 'c' THEN 2 WHEN 'f' THEN 3 ELSE 4 END, conname"
     )
 }
 
 /// Rows: `CREATE INDEX …` of relation `oid`, except the indexes behind constraints.
-pub fn postgres_ddl_indexes(oid: u32) -> String {
+pub fn postgres_ddl_indexes(oid: u32, partition: bool) -> String {
+    let local =
+        if partition { " AND NOT EXISTS (SELECT 1 FROM pg_inherits WHERE inhrelid = i.indexrelid)" } else { "" };
     format!(
         "SELECT pg_get_indexdef(i.indexrelid) FROM pg_index i WHERE i.indrelid = {oid} \
-         AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = i.indexrelid AND c.conrelid = i.indrelid) \
+         AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = i.indexrelid AND c.conrelid = i.indrelid){local} \
          ORDER BY 1"
+    )
+}
+
+/// Rows: `grantee` (`PUBLIC` for everyone), privileges (`insert, select`), grantable (0/1) of
+/// the privileges relation `oid` grants beyond its owner's. A relation whose ACL was never
+/// changed (`relacl` null) grants none.
+pub fn postgres_ddl_grants(oid: u32) -> String {
+    format!(
+        "SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END, \
+         string_agg(lower(a.privilege_type), ', ' ORDER BY a.privilege_type), \
+         CASE WHEN a.is_grantable THEN 1 ELSE 0 END \
+         FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a \
+         WHERE c.oid = {oid} AND a.grantee <> c.relowner GROUP BY 1, 3 ORDER BY 1, 3"
+    )
+}
+
+/// Rows: `CREATE TRIGGER …` of the user triggers of relation `oid`.
+pub fn postgres_ddl_triggers(oid: u32, partition: bool) -> String {
+    let local = if partition { " AND tgparentid = 0" } else { "" };
+    format!(
+        "SELECT pg_get_triggerdef(oid, true) FROM pg_trigger t WHERE tgrelid = {oid} AND NOT tgisinternal{local} \
+         ORDER BY tgname"
     )
 }
 
@@ -631,6 +823,7 @@ pub fn postgres_ddl_indexes(oid: u32) -> String {
 pub fn triggers(driver: DbDriver, schema: &str, table: &str) -> String {
     let (s, t) = (quote_literal(driver, schema), quote_literal(driver, table));
     match driver {
+        DbDriver::Jdbc => unreachable!("JDBC introspection uses DatabaseMetaData"),
         DbDriver::Clickhouse => "SELECT '', '', '' WHERE 0".to_owned(),
         DbDriver::Snowflake => "SELECT '', '', '' WHERE 1 = 0".to_owned(),
         DbDriver::Sqlite => format!(
@@ -662,6 +855,28 @@ pub fn triggers(driver: DbDriver, schema: &str, table: &str) -> String {
     }
 }
 
+/// `grantee, grantor, privilege, grantable` rows of `table`'s object privileges, for the
+/// engines whose catalog keeps them per table: PostgreSQL's ACL (its implicit owner
+/// privileges when `relacl` is null) and MySQL's `TABLE_PRIVILEGES` (no grantor). `None`
+/// for the other engines, which then run no query.
+pub fn table_grants(driver: DbDriver, schema: &str, table: &str) -> Option<String> {
+    let (s, t) = (quote_literal(driver, schema), quote_literal(driver, table));
+    match driver {
+        DbDriver::Postgres => Some(format!(
+            "SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END, \
+             pg_get_userbyid(a.grantor), a.privilege_type, CASE WHEN a.is_grantable THEN 'YES' ELSE 'NO' END \
+             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+             CROSS JOIN LATERAL aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) a \
+             WHERE n.nspname = {s} AND c.relname = {t} ORDER BY 1, 2"
+        )),
+        DbDriver::Mysql => Some(format!(
+            "SELECT grantee, NULL, privilege_type, is_grantable FROM information_schema.table_privileges \
+             WHERE table_schema = {s} AND table_name = {t} ORDER BY 1"
+        )),
+        _ => None,
+    }
+}
+
 /// `before`, `insert` of SQLite's `CREATE TRIGGER name BEFORE INSERT ON …` (its catalog keeps only the text).
 pub fn sqlite_trigger_event(sql: &str) -> (String, String) {
     let upper = sql.to_ascii_uppercase();
@@ -683,7 +898,18 @@ pub fn sqlite_trigger_event(sql: &str) -> (String, String) {
 pub fn postgres_legacy(sql: &str) -> Option<String> {
     let legacy = sql
         .replace("CASE WHEN p.prokind = 'p' THEN 'procedure' ELSE 'function' END", "'function'")
-        .replace("p.prokind IN ('f', 'p')", "NOT p.proisagg AND NOT p.proiswindow");
+        .replace("p.prokind IN ('f', 'p')", "NOT p.proisagg AND NOT p.proiswindow")
+        // Table access methods (PostgreSQL 12) and partitioned tables (10).
+        .replace(" LEFT JOIN pg_am am ON am.oid = c.relam", "")
+        .replace("am.amname", "NULL")
+        .replace("pg_get_partkeydef(c.oid)", "NULL")
+        .replace("c.relispartition", "false")
+        .replace("pg_get_expr(c.relpartbound, c.oid)", "NULL")
+        // These flags entered the catalog in different releases. Keep whichever ones exist.
+        .replace("a.attidentity::text", "to_jsonb(a)->>'attidentity'")
+        .replace("a.attgenerated::text", "to_jsonb(a)->>'attgenerated'")
+        .replace("tgparentid = 0", "COALESCE(to_jsonb(t)->>'tgparentid', '0') = '0'")
+        .replace("c.relkind IN ('r', 'p')", "c.relkind = 'r'");
     (legacy != sql).then_some(legacy)
 }
 
@@ -691,7 +917,7 @@ pub fn postgres_legacy(sql: &str) -> Option<String> {
 pub fn routines(driver: DbDriver, schema: &str) -> Option<String> {
     let s = quote_literal(driver, schema);
     match driver {
-        DbDriver::Sqlite | DbDriver::Clickhouse => None,
+        DbDriver::Sqlite | DbDriver::Clickhouse | DbDriver::Jdbc => None,
         // Functions of extensions are left out, as in IDEA.
         DbDriver::Postgres => Some(format!(
             "SELECT p.proname, CASE WHEN p.prokind = 'p' THEN 'procedure' ELSE 'function' END, \
@@ -708,8 +934,8 @@ pub fn routines(driver: DbDriver, schema: &str) -> Option<String> {
              FROM information_schema.routines r WHERE r.routine_schema = {s} ORDER BY 1"
         )),
         DbDriver::SqlServer => Some(format!(
-            "SELECT r.routine_name, lower(r.routine_type), '', r.data_type \
-             FROM information_schema.routines r WHERE r.routine_schema = {s} ORDER BY 1"
+            "SELECT r.ROUTINE_NAME, lower(r.ROUTINE_TYPE), '', r.DATA_TYPE \
+             FROM INFORMATION_SCHEMA.ROUTINES r WHERE r.ROUTINE_SCHEMA = {s} ORDER BY 1"
         )),
         DbDriver::Snowflake => Some(format!(
             "SELECT function_name, 'function', argument_signature, data_type FROM information_schema.functions \
@@ -842,7 +1068,51 @@ pub struct DdlColumn {
     pub name: String,
     pub data_type: String,
     pub not_null: bool,
-    pub default: Option<String>,
+    pub value: Option<DdlColumnValue>,
+    pub comment: Option<String>,
+}
+
+pub enum DdlColumnValue {
+    Default(String),
+    IdentityByDefault,
+    IdentityAlways,
+    GeneratedStored(String),
+}
+
+impl DdlColumnValue {
+    pub fn from_catalog(identity: Option<&str>, generated: Option<&str>, expression: Option<String>) -> Option<Self> {
+        match (identity, generated) {
+            (Some("d"), _) => Some(Self::IdentityByDefault),
+            (Some("a"), _) => Some(Self::IdentityAlways),
+            (_, Some("s")) => expression.map(Self::GeneratedStored),
+            (_, None | Some("")) => expression.map(Self::Default),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct DdlTableOptions {
+    pub unlogged: bool,
+    pub partition_key: Option<String>,
+    pub partition: Option<DdlPartition>,
+}
+
+pub struct DdlPartition {
+    pub parent_schema: String,
+    pub parent_table: String,
+    pub bound: String,
+}
+
+/// What [`postgres_table_ddl`] adds after `create table` so the script rebuilds the table.
+#[derive(Default)]
+pub struct DdlExtras {
+    pub comment: Option<String>,
+    pub owner: Option<String>,
+    /// `grantee` (`PUBLIC` for everyone), privileges (`insert, select`), with grant option.
+    pub grants: Vec<(String, String, bool)>,
+    /// `CREATE TRIGGER …` statements.
+    pub triggers: Vec<String>,
 }
 
 /// `create table` of a PostgreSQL table from its catalog (the server has no `SHOW CREATE`).
@@ -852,25 +1122,89 @@ pub fn postgres_table_ddl(
     columns: &[DdlColumn],
     constraints: &[(String, String)],
     indexes: &[String],
+    options: &DdlTableOptions,
+    extras: &DdlExtras,
 ) -> String {
     let d = DbDriver::Postgres;
+    let partition = options.partition.as_ref();
     let mut items: Vec<String> = columns
         .iter()
+        .filter(|c| partition.is_none() || c.not_null || c.value.is_some())
         .map(|c| {
-            let mut s = format!("    {} {}", quote_ident(d, &c.name), c.data_type);
-            if let Some(v) = &c.default {
-                s.push_str(&format!(" default {v}"));
+            let mut s = format!("    {}", quote_ident(d, &c.name));
+            if partition.is_none() {
+                s.push(' ');
+                s.push_str(&c.data_type);
             }
-            if c.not_null {
+            match &c.value {
+                Some(DdlColumnValue::Default(v)) => s.push_str(&format!(" default {v}")),
+                Some(DdlColumnValue::IdentityByDefault) => s.push_str(" generated by default as identity"),
+                Some(DdlColumnValue::IdentityAlways) => s.push_str(" generated always as identity"),
+                Some(DdlColumnValue::GeneratedStored(v)) => s.push_str(&format!(" generated always as ({v}) stored")),
+                None => {}
+            }
+            if c.not_null
+                && !matches!(c.value, Some(DdlColumnValue::IdentityByDefault | DdlColumnValue::IdentityAlways))
+            {
                 s.push_str(" not null");
             }
             s
         })
         .collect();
     items.extend(constraints.iter().map(|(name, def)| format!("    constraint {} {def}", quote_ident(d, name))));
-    let mut out = format!("create table {}\n(\n{}\n);\n", qualified(d, schema, table), items.join(",\n"));
-    for i in indexes {
-        out.push_str(&format!("\n{i};\n"));
+    let target = qualified(d, schema, table);
+    let persistence = if options.unlogged { "unlogged " } else { "" };
+    let mut out = format!("create {persistence}table {target}");
+    if let Some(partition) = partition {
+        let parent = qualified(d, &partition.parent_schema, &partition.parent_table);
+        out.push_str(&format!(" partition of {parent}"));
+    }
+    if partition.is_none() || !items.is_empty() {
+        out.push_str(&format!("\n(\n{}\n)", items.join(",\n")));
+    }
+    if let Some(partition) = partition {
+        out.push_str("\n    ");
+        // pg_get_expr deparses bounds as keywords and constants. Preserve quoted constants,
+        // including doubled quotes, while matching the casing of the generated DDL.
+        for (i, part) in partition.bound.split('\'').enumerate() {
+            if i != 0 {
+                out.push('\'');
+            }
+            if i % 2 == 0 {
+                out.push_str(&part.to_ascii_lowercase());
+            } else {
+                out.push_str(part);
+            }
+        }
+    }
+    if let Some(key) = &options.partition_key {
+        let (method, expression) = key.split_at(key.find(' ').unwrap_or(key.len()));
+        out.push_str(&format!("\n    partition by {}{expression}", method.to_ascii_lowercase()));
+    }
+    out.push_str(";\n");
+    // The order a script runs in: comments, owner and privileges, then indexes and triggers.
+    if let Some(comment) = &extras.comment {
+        out.push_str(&format!("\ncomment on table {target} is {};\n", quote_literal(d, comment)));
+    }
+    for c in columns {
+        if let Some(comment) = &c.comment {
+            let column = format!("{target}.{}", quote_ident(d, &c.name));
+            out.push_str(&format!("\ncomment on column {column} is {};\n", quote_literal(d, comment)));
+        }
+    }
+    if let Some(owner) = &extras.owner {
+        out.push_str(&format!("\nalter table {target}\n    owner to {};\n", quote_ident(d, owner)));
+    }
+    if !extras.grants.is_empty() {
+        out.push('\n');
+    }
+    for (grantee, privileges, grantable) in &extras.grants {
+        let to = if grantee == "PUBLIC" { "public".to_owned() } else { quote_ident(d, grantee) };
+        let option = if *grantable { " with grant option" } else { "" };
+        out.push_str(&format!("grant {privileges} on {target} to {to}{option};\n"));
+    }
+    for statement in indexes.iter().chain(&extras.triggers) {
+        out.push_str(&format!("\n{};\n", statement.trim_end().trim_end_matches(';')));
     }
     out
 }
@@ -892,6 +1226,40 @@ mod tests {
     }
 
     #[test]
+    fn comments_are_read_where_the_engine_keeps_them() {
+        assert!(columns(DbDriver::Postgres, "public", "t").contains("col_description("));
+        assert!(columns(DbDriver::Mysql, "db", "t").contains("column_comment"));
+        assert!(columns(DbDriver::Oracle, "S", "T").contains("all_col_comments"));
+        assert!(columns(DbDriver::Clickhouse, "db", "t").contains("is_in_primary_key, comment"));
+        assert!(tables(DbDriver::Postgres, "public").contains("obj_description(c.oid, 'pg_class')"));
+        assert!(tables(DbDriver::Mysql, "db").contains("table_comment"));
+        assert!(tables(DbDriver::Oracle, "S").contains("all_tab_comments"));
+        assert!(tables(DbDriver::Clickhouse, "db").contains("END, comment FROM system.tables"));
+        assert!(tables(DbDriver::SqlServer, "dbo").contains("sys.extended_properties"));
+        // Completion (the hover card of a table or column) carries them too, as the ninth field.
+        let completion = |driver| completion_columns(driver, CompletionScope::All);
+        assert!(completion(DbDriver::Postgres).contains("col_description(c.oid, a.attnum)"));
+        assert!(completion(DbDriver::Mysql).contains("ELSE 0 END, c.column_comment"));
+        assert!(
+            completion(DbDriver::Oracle).contains("cc.comments")
+                && completion(DbDriver::Oracle).contains("all_col_comments")
+        );
+        assert!(completion(DbDriver::Clickhouse).contains("c.is_in_primary_key, 1, c.comment"));
+        assert!(completion(DbDriver::Snowflake).contains("ELSE 0 END, c.comment"));
+        for driver in [DbDriver::Sqlite, DbDriver::SqlServer] {
+            assert!(completion(driver).contains("ELSE 0 END, NULL"), "{driver:?}");
+        }
+        let pg = table_comment(DbDriver::Postgres, "public", "o'rders").unwrap();
+        assert!(pg.contains("obj_description(c.oid, 'pg_class')") && pg.contains("'o''rders'"), "{pg}");
+        assert!(table_comment(DbDriver::Mysql, "db", "t").unwrap().contains("table_comment"));
+        assert!(table_comment(DbDriver::Oracle, "S", "T").unwrap().contains("all_tab_comments"));
+        assert!(table_comment(DbDriver::Clickhouse, "db", "t").unwrap().contains("system.tables"));
+        for driver in [DbDriver::Sqlite, DbDriver::SqlServer, DbDriver::Snowflake] {
+            assert_eq!(table_comment(driver, "s", "t"), None);
+        }
+    }
+
+    #[test]
     fn clickhouse_escapes_backslashes_and_delimiters() {
         let driver = DbDriver::Clickhouse;
         assert_eq!(quote_literal(driver, r"path\O'Brien"), r"'path\\O''Brien'");
@@ -908,6 +1276,7 @@ mod tests {
         assert_eq!(current_schema(driver), Some("SELECT currentDatabase()"));
         let relations = tables(driver, "event's\\db");
         assert!(relations.contains("WHEN 'MaterializedView' THEN 'materialized view'"));
+        assert!(relations.contains(r"END, comment FROM system.tables"));
         assert!(relations.contains(r"WHERE database = 'event''s\\db' AND is_temporary = 0"));
         let fields = columns(driver, "default", "events");
         assert!(fields.starts_with("SELECT name, type, CASE WHEN startsWith(type, 'Nullable(')"));
@@ -917,7 +1286,7 @@ mod tests {
         let keys = indexes(driver, "default", "events");
         assert!(keys.contains("'PRIMARY KEY' AS index_name, 0 AS is_unique, primary_key AS expression"));
         assert!(keys.contains("SELECT name, 0, expr FROM system.data_skipping_indices"));
-        let completion = completion_columns(driver);
+        let completion = completion_columns(driver, CompletionScope::All);
         assert!(completion.contains("c.is_in_primary_key, 1"));
         assert!(completion.contains("ORDER BY c.database, c.table, c.position LIMIT 50000"));
     }
@@ -951,7 +1320,7 @@ mod tests {
             DbRowEdit::Insert { values: vec![cv("name", Some("new"))] },
             DbRowEdit::Insert { values: vec![] },
         ] {
-            let error = edit_statement(DbDriver::Clickhouse, "default", "events", &edit).unwrap_err();
+            let error = edit_statement(DbDriver::Clickhouse, "default", "events", &edit, &[]).unwrap_err();
             assert!(error.contains("primary keys do not uniquely identify rows"));
         }
     }
@@ -978,21 +1347,74 @@ mod tests {
                 DbDriver::Sqlite,
                 "main",
                 "t",
-                &DbRowEdit::Update { key: key.clone(), values: vec![cv("name", Some("O'Brien")), cv("note", None)] }
+                &DbRowEdit::Update { key: key.clone(), values: vec![cv("name", Some("O'Brien")), cv("note", None)] },
+                &[]
             )
             .unwrap(),
             "UPDATE \"main\".\"t\" SET \"name\" = 'O''Brien', \"note\" = NULL WHERE \"id\" = '1'"
         );
         assert_eq!(
-            edit_statement(DbDriver::Mysql, "db", "t", &DbRowEdit::Insert { values: vec![cv("a", Some("x"))] })
+            edit_statement(DbDriver::Mysql, "db", "t", &DbRowEdit::Insert { values: vec![cv("a", Some("x"))] }, &[])
                 .unwrap(),
             "INSERT INTO `db`.`t` (`a`) VALUES ('x')"
         );
         assert_eq!(
-            edit_statement(DbDriver::Postgres, "s", "t", &DbRowEdit::Delete { key: vec![cv("k", None)] }).unwrap(),
+            edit_statement(DbDriver::Postgres, "s", "t", &DbRowEdit::Delete { key: vec![cv("k", None)] }, &[]).unwrap(),
             "DELETE FROM \"s\".\"t\" WHERE \"k\" IS NULL"
         );
-        assert!(edit_statement(DbDriver::Postgres, "s", "t", &DbRowEdit::Delete { key: vec![] }).is_err());
+        assert!(edit_statement(DbDriver::Postgres, "s", "t", &DbRowEdit::Delete { key: vec![] }, &[]).is_err());
+    }
+
+    #[test]
+    fn edits_write_the_bytes_of_the_hex_a_binary_cell_shows() {
+        let binary = ["id".to_owned(), "data".to_owned()];
+        let update = DbRowEdit::Update {
+            key: vec![cv("id", Some("0x0102"))],
+            values: vec![cv("DATA", Some("0xcaff")), cv("name", Some("0xCAFF"))],
+        };
+        assert_eq!(
+            edit_statement(DbDriver::Sqlite, "main", "files", &update, &binary).unwrap(),
+            "UPDATE \"main\".\"files\" SET \"DATA\" = X'caff', \"name\" = '0xCAFF' WHERE \"id\" = X'0102'"
+        );
+        assert_eq!(
+            edit_statement(DbDriver::Mysql, "db", "files", &update, &binary).unwrap(),
+            "UPDATE `db`.`files` SET `DATA` = X'caff', `name` = '0xCAFF' WHERE `id` = X'0102'"
+        );
+        assert_eq!(
+            edit_statement(DbDriver::SqlServer, "dbo", "files", &update, &binary).unwrap(),
+            "UPDATE [dbo].[files] SET [DATA] = 0xcaff, [name] = '0xCAFF' WHERE [id] = 0x0102"
+        );
+        // Empty bytes, NULL, and text that is not whole bytes of hex.
+        let insert = DbRowEdit::Insert {
+            values: vec![cv("id", Some("0x")), cv("data", None), cv("data", Some("0xCAF")), cv("data", Some("plain"))],
+        };
+        assert_eq!(
+            edit_statement(DbDriver::SqlServer, "dbo", "files", &insert, &binary).unwrap(),
+            "INSERT INTO [dbo].[files] ([id], [data], [data], [data]) VALUES (0x, NULL, '0xCAF', 'plain')"
+        );
+        let delete = DbRowEdit::Delete { key: vec![cv("id", Some("0X0A0B"))] };
+        assert_eq!(
+            edit_statement(DbDriver::Mysql, "db", "files", &delete, &binary).unwrap(),
+            "DELETE FROM `db`.`files` WHERE `id` = X'0A0B'"
+        );
+    }
+
+    #[test]
+    fn binary_columns_by_dialect() {
+        for (driver, binary, text) in [
+            (DbDriver::Sqlite, &["BLOB", "blob"][..], &["TEXT", "", "INTEGER"][..]),
+            (DbDriver::Mysql, &["binary(16)", "varbinary(8)", "tinyblob", "longblob"], &["varchar(16)", "bit(1)"]),
+            (
+                DbDriver::SqlServer,
+                &["binary", "varbinary", "image", "timestamp"],
+                &["varchar", "nvarchar", "uniqueidentifier"],
+            ),
+            (DbDriver::Postgres, &[], &["bytea", "text"]),
+            (DbDriver::Oracle, &[], &["RAW", "BLOB"]),
+        ] {
+            assert!(binary.iter().all(|t| binary_column(driver, t)), "{driver:?} {binary:?}");
+            assert!(!text.iter().any(|t| binary_column(driver, t)), "{driver:?} {text:?}");
+        }
     }
 
     #[test]
@@ -1011,23 +1433,70 @@ mod tests {
         assert_eq!(quote_ident(DbDriver::SqlServer, "a]b"), "[a]]b]");
         assert_eq!(qualified(DbDriver::SqlServer, "dbo", "t"), "[dbo].[t]");
         assert_eq!(qualified(DbDriver::SqlServer, "", "t"), "[t]");
-        assert_eq!(current_schema(DbDriver::SqlServer), Some("SELECT DB_NAME()"));
+        assert_eq!(current_schema(DbDriver::SqlServer), Some("SELECT SCHEMA_NAME()"));
         assert_eq!(crate::conn::begin_statement(DbDriver::SqlServer), "BEGIN TRAN");
         assert_eq!(
             schemas(DbDriver::SqlServer, true),
-            "SELECT schema_name FROM information_schema.schemata ORDER BY 1"
+            "SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA ORDER BY 1"
         );
-        assert!(schemas(DbDriver::SqlServer, false).contains("NOT IN ('sys', 'information_schema', 'guest')"));
+        assert!(schemas(DbDriver::SqlServer, false).contains("NOT IN ('sys', 'INFORMATION_SCHEMA', 'guest')"));
     }
 
     #[test]
     fn sqlserver_introspection_queries() {
-        assert!(tables(DbDriver::SqlServer, "dbo").contains("information_schema.tables"));
-        assert!(columns(DbDriver::SqlServer, "dbo", "t").contains("information_schema.columns"));
+        assert!(tables(DbDriver::SqlServer, "dbo").contains("INFORMATION_SCHEMA.TABLES"));
+        assert!(tables(DbDriver::SqlServer, "dbo").contains("sys.extended_properties"));
+        assert!(columns(DbDriver::SqlServer, "dbo", "t").contains("INFORMATION_SCHEMA.COLUMNS"));
         assert!(indexes(DbDriver::SqlServer, "dbo", "t").contains("sys.indexes"));
-        assert!(foreign_keys(DbDriver::SqlServer).contains("referenced_table_name IS NOT NULL"));
-        assert!(table_foreign_keys(DbDriver::SqlServer, "dbo", "t").contains("table_schema = 'dbo'"));
-        assert!(completion_columns(DbDriver::SqlServer).contains("information_schema.columns"));
+        assert!(foreign_keys(DbDriver::SqlServer).contains("sys.foreign_key_columns"));
+        assert!(table_foreign_keys(DbDriver::SqlServer, "dbo", "t").contains("OBJECT_ID(N'[dbo].[t]')"));
+        assert!(completion_columns(DbDriver::SqlServer, CompletionScope::All).contains("INFORMATION_SCHEMA.COLUMNS"));
+    }
+
+    /// Under a case-sensitive or binary collation, catalog names only resolve as declared:
+    /// `INFORMATION_SCHEMA` views and their columns in upper case, `sys` views in lower case.
+    #[test]
+    fn sqlserver_catalog_names_keep_their_declared_case() {
+        let d = DbDriver::SqlServer;
+        let queries = [
+            schemas(d, true).to_owned(),
+            schemas(d, false).to_owned(),
+            tables(d, "dbo"),
+            columns(d, "dbo", "t"),
+            indexes(d, "dbo", "t"),
+            completion_columns(d, CompletionScope::All),
+            foreign_keys(d).to_owned(),
+            table_foreign_keys(d, "dbo", "t"),
+            routines(d, "dbo").unwrap(),
+        ];
+        const COLUMNS: [&str; 15] = [
+            "information_schema",
+            "schema_name",
+            "table_name",
+            "table_schema",
+            "table_type",
+            "column_name",
+            "data_type",
+            "is_nullable",
+            "column_default",
+            "constraint_name",
+            "constraint_type",
+            "ordinal_position",
+            "routine_name",
+            "routine_type",
+            "routine_schema",
+        ];
+        for q in queries {
+            let words: Vec<&str> = q.split(|c: char| !c.is_alphanumeric() && c != '_').collect();
+            for (i, word) in words.iter().enumerate() {
+                let catalog = COLUMNS.contains(&word.to_lowercase().as_str())
+                    || i > 0 && words[i - 1] == "INFORMATION_SCHEMA" && !word.is_empty();
+                if catalog {
+                    assert_eq!(*word, word.to_uppercase(), "{word} in {q}");
+                }
+            }
+            assert!(!q.contains("referenced_table_name"), "SQL Server has no referenced_* columns: {q}");
+        }
     }
 
     #[test]
@@ -1053,8 +1522,10 @@ mod tests {
         assert_eq!(DbDriver::Oracle.default_port(), Some(1521));
         assert!(schemas(DbDriver::Oracle, true).contains("all_users"));
         assert!(schemas(DbDriver::Oracle, false).contains("'MDSYS'"));
-        assert!(tables(DbDriver::Oracle, "hr").contains("all_tables"));
-        assert!(tables(DbDriver::Oracle, "hr").contains("all_views"));
+        let relations = tables(DbDriver::Oracle, "hr");
+        assert!(relations.contains("all_tab_comments"));
+        assert!(relations.contains("table_type = 'VIEW'"));
+        assert!(relations.contains("comments"));
         let cols = columns(DbDriver::Oracle, "hr", "employees");
         assert!(cols.contains("all_tab_columns"));
         assert!(cols.contains("DECODE(c.nullable, 'Y', 'YES', 'NO')"));
@@ -1062,7 +1533,7 @@ mod tests {
         assert!(indexes(DbDriver::Oracle, "hr", "t").contains("all_indexes"));
         assert!(foreign_keys(DbDriver::Oracle).contains("constraint_type = 'R'"));
         assert!(table_foreign_keys(DbDriver::Oracle, "hr", "t").contains("all_cons_columns"));
-        assert!(completion_columns(DbDriver::Oracle).contains("all_tab_columns"));
+        assert!(completion_columns(DbDriver::Oracle, CompletionScope::All).contains("all_tab_columns"));
         assert!(triggers(DbDriver::Oracle, "hr", "t").contains("all_triggers"));
         assert!(routines(DbDriver::Oracle, "hr").unwrap().contains("all_objects"));
         assert!(packages(DbDriver::Oracle, "hr").unwrap().contains("object_type = 'PACKAGE'"));
@@ -1077,12 +1548,13 @@ mod tests {
                 DbDriver::Oracle,
                 "hr",
                 "t",
-                &DbRowEdit::Update { key: key.clone(), values: vec![cv("n", Some("x"))] }
+                &DbRowEdit::Update { key: key.clone(), values: vec![cv("n", Some("x"))] },
+                &[]
             )
             .unwrap(),
             "UPDATE \"hr\".\"t\" SET \"n\" = 'x' WHERE \"id\" = '1'"
         );
-        assert!(edit_statement(DbDriver::Oracle, "hr", "t", &DbRowEdit::Insert { values: vec![] }).is_err());
+        assert!(edit_statement(DbDriver::Oracle, "hr", "t", &DbRowEdit::Insert { values: vec![] }, &[]).is_err());
         use crate::DbObjectKind as K;
         let (q, col) = object_ddl(DbDriver::Oracle, "hr", K::Procedure, "p").unwrap();
         assert!(q.contains("DBMS_METADATA.GET_DDL('PROCEDURE'") && col == 0);
@@ -1130,7 +1602,7 @@ mod tests {
     fn schema_switch_statement_per_dialect() {
         assert_eq!(use_schema(DbDriver::Postgres, "app data"), Some("SET search_path TO \"app data\"".into()));
         assert_eq!(use_schema(DbDriver::Mysql, "a`b"), Some("USE `a``b`".into()));
-        assert_eq!(use_schema(DbDriver::SqlServer, "app] data"), Some("USE [app]] data]".into()));
+        assert_eq!(use_schema(DbDriver::SqlServer, "dbo"), None);
         assert_eq!(use_schema(DbDriver::Postgres, "a\"b"), Some("SET search_path TO \"a\"\"b\"".into()));
         assert_eq!(use_schema(DbDriver::Oracle, "a\"b"), Some("ALTER SESSION SET CURRENT_SCHEMA = \"a\"\"b\"".into()));
         assert!(sqlserver_databases().contains("state = 0 AND HAS_DBACCESS(name) = 1"));
@@ -1141,14 +1613,31 @@ mod tests {
     }
 
     #[test]
+    fn postgres_ddl_columns_reads_pg_attribute_not_information_schema() {
+        // `information_schema.columns.data_type` loses what a script needs to recreate the table:
+        // `character varying` without the length, `numeric` without the precision, `ARRAY` for
+        // every array and `USER-DEFINED` for an enum. It also lists only the columns the current
+        // role holds privileges on. The DDL must therefore read `pg_attribute` with
+        // `format_type(atttypid, atttypmod)`, which is what makes `varchar(255)`, `numeric(10,2)`,
+        // `text[]` and an enum name come out as written.
+        let q = postgres_ddl_columns(42, false);
+        assert!(q.contains("format_type(a.atttypid, a.atttypmod)"), "{q}");
+        assert!(q.contains("FROM pg_attribute a"), "{q}");
+        assert!(q.contains("left join pg_attrdef") || q.contains("LEFT JOIN pg_attrdef"), "{q}");
+        assert!(q.contains("attrelid = 42"), "{q}");
+        assert!(!q.contains("information_schema"), "{q}");
+    }
+
+    #[test]
     fn postgres_ddl() {
         let cols = [
-            DdlColumn { name: "id".into(), data_type: "integer".into(), not_null: true, default: None },
+            DdlColumn { name: "id".into(), data_type: "integer".into(), not_null: true, value: None, comment: None },
             DdlColumn {
                 name: "name".into(),
                 data_type: "character varying(40)".into(),
                 not_null: false,
-                default: Some("'x'::character varying".into()),
+                value: Some(DdlColumnValue::Default("'x'::character varying".into())),
+                comment: None,
             },
         ];
         assert_eq!(
@@ -1157,9 +1646,124 @@ mod tests {
                 "t",
                 &cols,
                 &[("t_pkey".into(), "PRIMARY KEY (id)".into())],
-                &["CREATE INDEX t_name ON public.t USING btree (name)".into()]
+                &["CREATE INDEX t_name ON public.t USING btree (name)".into()],
+                &DdlTableOptions::default(),
+                &DdlExtras::default(),
             ),
             "create table \"public\".\"t\"\n(\n    \"id\" integer not null,\n    \"name\" character varying(40) default 'x'::character varying,\n    constraint \"t_pkey\" PRIMARY KEY (id)\n);\n\nCREATE INDEX t_name ON public.t USING btree (name);\n"
+        );
+    }
+
+    #[test]
+    fn postgres_ddl_renders_identity_and_stored_columns() {
+        let columns = [
+            ("id_default", "bigint", true, "d", "", Some("ignored()")),
+            ("id_always", "bigint", true, "a", "", None),
+            ("total", "integer", true, "", "s", Some("qty * price")),
+        ]
+        .map(|(name, data_type, not_null, identity, generated, expression)| DdlColumn {
+            name: name.into(),
+            data_type: data_type.into(),
+            not_null,
+            value: DdlColumnValue::from_catalog(Some(identity), Some(generated), expression.map(Into::into)),
+            comment: None,
+        });
+        let ddl =
+            postgres_table_ddl("public", "t", &columns, &[], &[], &DdlTableOptions::default(), &DdlExtras::default());
+        assert_eq!(
+            ddl,
+            concat!(
+                "create table \"public\".\"t\"\n(\n",
+                "    \"id_default\" bigint generated by default as identity,\n",
+                "    \"id_always\" bigint generated always as identity,\n",
+                "    \"total\" integer generated always as (qty * price) stored not null\n",
+                ");\n",
+            )
+        );
+    }
+
+    #[test]
+    fn postgres_ddl_renders_unlogged_partitioned_parent() {
+        let columns =
+            [DdlColumn { name: "Day".into(), data_type: "date".into(), not_null: true, value: None, comment: None }];
+        let options =
+            DdlTableOptions { unlogged: true, partition_key: Some("RANGE (\"Day\")".into()), partition: None };
+        assert_eq!(
+            postgres_table_ddl("public", "events", &columns, &[], &[], &options, &DdlExtras::default()),
+            "create unlogged table \"public\".\"events\"\n(\n    \"Day\" date not null\n)\n    partition by range (\"Day\");\n"
+        );
+    }
+
+    #[test]
+    fn postgres_ddl_renders_partitions_and_preserves_bound_literals() {
+        let columns = [DdlColumn {
+            name: "region".into(),
+            data_type: "text".into(),
+            not_null: false,
+            value: None,
+            comment: None,
+        }];
+        for (bound, rendered) in [
+            ("FOR VALUES FROM (MINVALUE) TO ('A) TO (B')", "for values from (minvalue) to ('A) TO (B')"),
+            ("FOR VALUES IN ('East''s', 'SOUTH', NULL)", "for values in ('East''s', 'SOUTH', null)"),
+            ("FOR VALUES WITH (modulus 2, remainder 0)", "for values with (modulus 2, remainder 0)"),
+            ("DEFAULT", "default"),
+        ] {
+            let options = DdlTableOptions {
+                partition: Some(DdlPartition {
+                    parent_schema: "other".into(),
+                    parent_table: "Parent\"Table".into(),
+                    bound: bound.into(),
+                }),
+                ..Default::default()
+            };
+            assert_eq!(
+                postgres_table_ddl("public", "child", &columns, &[], &[], &options, &DdlExtras::default()),
+                format!(
+                    "create table \"public\".\"child\" partition of \"other\".\"Parent\"\"Table\"\n    {rendered};\n"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn postgres_ddl_rebuilds_comments_owner_grants_and_triggers() {
+        let cols = [
+            DdlColumn { name: "id".into(), data_type: "integer".into(), not_null: true, value: None, comment: None },
+            DdlColumn {
+                name: "note".into(),
+                data_type: "text".into(),
+                not_null: false,
+                value: None,
+                comment: Some("what's this".into()),
+            },
+        ];
+        let extras = DdlExtras {
+            comment: Some("Orders".into()),
+            owner: Some("app owner".into()),
+            grants: vec![("PUBLIC".into(), "select".into(), false), ("reader".into(), "insert, select".into(), true)],
+            triggers: vec![
+                "CREATE TRIGGER t_audit AFTER INSERT ON public.t FOR EACH ROW EXECUTE FUNCTION audit()".into(),
+            ],
+        };
+        assert_eq!(
+            postgres_table_ddl(
+                "public",
+                "t",
+                &cols,
+                &[],
+                &["CREATE INDEX t_note ON public.t USING btree (note)".into()],
+                &DdlTableOptions::default(),
+                &extras
+            ),
+            "create table \"public\".\"t\"\n(\n    \"id\" integer not null,\n    \"note\" text\n);\n\
+             \ncomment on table \"public\".\"t\" is 'Orders';\n\
+             \ncomment on column \"public\".\"t\".\"note\" is 'what''s this';\n\
+             \nalter table \"public\".\"t\"\n    owner to \"app owner\";\n\
+             \ngrant select on \"public\".\"t\" to public;\n\
+             grant insert, select on \"public\".\"t\" to \"reader\" with grant option;\n\
+             \nCREATE INDEX t_note ON public.t USING btree (note);\n\
+             \nCREATE TRIGGER t_audit AFTER INSERT ON public.t FOR EACH ROW EXECUTE FUNCTION audit();\n"
         );
     }
 
@@ -1177,16 +1781,45 @@ mod tests {
         let columns = columns(driver, "PUBLIC", "ORDERS");
         assert!(columns.contains("'NUMBER(' || numeric_precision"), "{columns}");
         assert!(columns.contains("table_name = 'ORDERS' ORDER BY ordinal_position"), "{columns}");
-        assert!(completion_columns(driver).contains("LIMIT 50000"));
+        assert!(completion_columns(driver, CompletionScope::All).contains("LIMIT 50000"));
         assert!(routines(driver, "PUBLIC").unwrap().contains("information_schema.procedures"));
         assert!(sequences(driver, "PUBLIC").unwrap().contains("information_schema.sequences"));
         assert_eq!(
             table_page(driver, "PUBLIC", "ORDERS", None, &[], 50, 25),
             "SELECT * FROM \"PUBLIC\".\"ORDERS\" LIMIT 26 OFFSET 50"
         );
-        assert!(edit_statement(driver, "PUBLIC", "T", &DbRowEdit::Insert { values: vec![] }).is_err());
+        assert!(edit_statement(driver, "PUBLIC", "T", &DbRowEdit::Insert { values: vec![] }, &[]).is_err());
         assert_eq!(crate::conn::begin_statement(driver), "BEGIN");
         assert_eq!(crate::plan::explain_statement(driver, "select 1;"), "EXPLAIN USING TABULAR select 1");
+    }
+
+    #[test]
+    fn completion_reads_the_default_schema_without_the_shared_cap() {
+        // #6118: 5,000+ tables in one Oracle schema overflowed the shared cap, so tables
+        // sorting last had no columns.
+        let only = completion_columns(DbDriver::Oracle, CompletionScope::Only("APP's"));
+        assert!(only.ends_with("AND c.owner = 'APP''s' ORDER BY c.owner, c.table_name, c.column_id"), "{only}");
+        let rest = completion_columns(DbDriver::Oracle, CompletionScope::Except("APP"));
+        assert!(rest.contains("AND c.owner <> 'APP' ORDER BY"), "{rest}");
+        assert!(rest.ends_with(" FETCH FIRST 50000 ROWS ONLY"), "{rest}");
+        let all = completion_columns(DbDriver::Oracle, CompletionScope::All);
+        assert!(all.ends_with("'XS$NULL') ORDER BY c.owner, c.table_name, c.column_id FETCH FIRST 50000 ROWS ONLY"));
+        for (driver, column) in [
+            (DbDriver::Postgres, "n.nspname"),
+            (DbDriver::Mysql, "c.table_schema"),
+            (DbDriver::Clickhouse, "c.database"),
+            (DbDriver::Snowflake, "c.table_schema"),
+            (DbDriver::SqlServer, "c.TABLE_SCHEMA"),
+            (DbDriver::Sqlite, "'main'"),
+        ] {
+            let only = completion_columns(driver, CompletionScope::Only("app"));
+            assert!(only.contains(&format!(" AND {column} = 'app' ORDER BY ")), "{only}");
+            assert!(!only.contains("LIMIT") && !only.contains("FETCH FIRST"), "{only}");
+            let rest = completion_columns(driver, CompletionScope::Except("app"));
+            assert!(rest.contains(&format!(" AND {column} <> 'app' ORDER BY ")), "{rest}");
+            let capped = !matches!(driver, DbDriver::Sqlite | DbDriver::SqlServer);
+            assert_eq!(rest.ends_with(" LIMIT 50000"), capped, "{rest}");
+        }
     }
 
     #[test]
@@ -1200,7 +1833,7 @@ mod tests {
             tables(pg, "s"),
             columns(pg, "s", "t"),
             indexes(pg, "s", "t"),
-            completion_columns(pg).to_owned(),
+            completion_columns(pg, CompletionScope::All),
             foreign_keys(pg).to_owned(),
             table_foreign_keys(pg, "s", "t"),
             triggers(pg, "s", "t"),
@@ -1211,9 +1844,11 @@ mod tests {
             let upper = q.to_uppercase();
             assert!(!["LATERAL", "ORDINALITY", "ATTIDENTITY"].iter().any(|w| upper.contains(w)), "{q}");
         }
-        assert_eq!(postgres_legacy(completion_columns(pg)), None);
+        assert_eq!(postgres_legacy(&completion_columns(pg, CompletionScope::All)), None);
         let routines = postgres_legacy(&routines(pg, "s").unwrap()).unwrap();
         assert!(!routines.contains("prokind") && routines.contains("NOT p.proisagg"));
         assert_eq!(postgres_legacy(&indexes(pg, "s", "t")), None);
+        let properties = postgres_legacy(&table_properties(pg, "s", "t").unwrap()).unwrap();
+        assert!(!properties.contains("relam") && !properties.contains("partkeydef"), "{properties}");
     }
 }

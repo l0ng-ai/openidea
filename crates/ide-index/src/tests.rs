@@ -57,6 +57,15 @@ fn files(idx: &ProjectIndex, q: &str) -> Vec<String> {
     idx.find_files(q, 20).into_iter().map(|m| m.rel_path).collect()
 }
 
+fn assert_filename_only(idx: &ProjectIndex, path: &str) {
+    assert!(files(idx, path).iter().any(|found| found == path), "{path} must be findable");
+    let data = idx.shared.data.read();
+    let entry = data.files.iter().flatten().find(|entry| entry.rel.as_ref() == path).unwrap();
+    assert!(entry.ignored, "{path} must remain classified as ignored");
+    assert_eq!(entry.hash, [0; 32], "{path} must not be content-hashed");
+    assert_eq!(entry.sym_len, 0, "{path} must not have symbols");
+}
+
 #[test]
 fn exact_file_names_keep_all_source_candidates() {
     let f = Fixture::new(&[
@@ -182,6 +191,19 @@ fn file_ranking_is_idea_like() {
 }
 
 #[test]
+fn a_pasted_absolute_path_finds_the_indexed_file() {
+    let fx = sample();
+    let idx = fx.open();
+    let abs = fx.root.join("src/ui/Button.tsx");
+    let abs = abs.to_string_lossy().into_owned();
+    assert_eq!(files(&idx, &abs)[0], "src/ui/Button.tsx");
+    // A trailing `:line:col`, and a path outside the project that names no file.
+    assert_eq!(files(&idx, &format!("{abs}:12:4"))[0], "src/ui/Button.tsx");
+    let outside = fx.root.parent().unwrap().join("elsewhere/Button.tsx");
+    assert!(files(&idx, &outside.to_string_lossy()).is_empty());
+}
+
+#[test]
 fn find_dirs_ranks_folder_names() {
     let f = sample();
     let idx = f.open();
@@ -207,6 +229,18 @@ fn shorter_paths_win_ties_and_recent_files_boost() {
     assert_eq!(files(&idx, "util")[0], "a/b/c/util.rs");
     // Empty query lists recent files.
     assert_eq!(files(&idx, ""), vec!["a/b/c/util.rs"]);
+}
+
+#[test]
+fn c_function_symbols_carry_whether_they_are_definitions() {
+    let f = Fixture::new(&[
+        ("src/proto.h", "int add(int a, int b);\nint add(int a, int b) { return a + b; }\n"),
+        ("src/inline.h", "static inline int min(int a, int b) { return a < b ? a : b; }\n"),
+    ]);
+    let idx = f.open();
+    let add: Vec<bool> = idx.symbols_named("add", None, 10).into_iter().map(|s| s.definition).collect();
+    assert_eq!(add, [false, true], "a prototype is not a definition");
+    assert!(idx.symbols_named("min", None, 10).iter().all(|s| s.definition), "static inline is a definition");
 }
 
 #[test]
@@ -249,6 +283,26 @@ fn recent_files_skip_deleted_files_but_keep_virtual_documents() {
     assert_eq!(idx.recent_files(), vec![virt.clone(), app.clone()]);
     std::fs::remove_file(&app).unwrap();
     assert_eq!(idx.recent_files(), vec![virt]);
+}
+
+#[test]
+fn recent_files_keep_files_outside_the_project() {
+    let fx = sample();
+    let scratches = tempfile::tempdir().unwrap();
+    let scratch = dunce::canonicalize(scratches.path()).unwrap().join("generated-requests.http");
+    std::fs::write(&scratch, "GET http://localhost\n").unwrap();
+    let app = fx.root.join("web/app.py");
+    {
+        let idx = fx.open();
+        idx.mark_recent(&app);
+        idx.mark_recent(&scratch);
+        assert_eq!(idx.recent_files(), vec![scratch.clone(), app.clone()]);
+        assert!(idx.wait_idle(WAIT));
+    }
+    let idx = fx.open();
+    assert_eq!(idx.recent_files(), vec![scratch.clone(), app.clone()], "persisted by absolute path");
+    idx.remove_recent(&scratch);
+    assert_eq!(idx.recent_files(), vec![app]);
 }
 
 #[test]
@@ -337,6 +391,23 @@ fn binary_and_huge_files_are_listed_without_symbols() {
 }
 
 #[test]
+fn binary_files_are_classified_from_their_head_and_text_is_read_past_it() {
+    let fx = Fixture::new(&[("img/logo.rs", "")]);
+    let mut binary = b"fn head() {}\0".to_vec();
+    binary.extend(std::iter::repeat_n(b'x', 64 * 1024));
+    std::fs::write(fx.root.join("img/logo.rs"), &binary).unwrap();
+    let long = format!("{}fn past_the_sniff() {{}}\n", "// pad\n".repeat(2000));
+    assert!(long.len() > 8192);
+    fx.write("src/long.rs", &long);
+    let idx = fx.open();
+    assert_eq!(symbols(&idx, "past_the_sniff", SymbolFilter::All), vec!["past_the_sniff"]);
+    assert!(symbols(&idx, "head", SymbolFilter::All).is_empty());
+    let data = idx.shared.data.read();
+    let logo = data.files.iter().flatten().find(|entry| entry.rel.as_ref() == "img/logo.rs").unwrap();
+    assert_eq!(logo.hash, [0; 32], "a binary file is not read whole to be hashed");
+}
+
+#[test]
 fn go_to_file_finds_ignored_files_but_not_their_symbols() {
     let fx = Fixture::new(&[
         (".gitignore", ".env\n*.local.ts\ndist/\n"),
@@ -348,7 +419,7 @@ fn go_to_file_finds_ignored_files_but_not_their_symbols() {
     let idx = fx.open();
     assert_eq!(files(&idx, ".env"), vec![".env"], "the reported case: a git-ignored root file");
     assert_eq!(files(&idx, "config.local"), vec!["src/config.local.ts"]);
-    assert!(files(&idx, "bundle").is_empty(), "ignored directories stay out");
+    assert_eq!(files(&idx, "bundle"), ["dist/bundle.js"]);
     assert!(symbols(&idx, "localOnly", SymbolFilter::All).is_empty(), "ignored files are listed by name only");
     assert_eq!(symbols(&idx, "app", SymbolFilter::All), vec!["app"]);
 
@@ -359,7 +430,8 @@ fn go_to_file_finds_ignored_files_but_not_their_symbols() {
     assert!(idx.wait_idle(WAIT));
     assert_eq!(files(&idx, "fresh.local"), vec!["src/fresh.local.ts"]);
     assert!(symbols(&idx, "freshLocal", SymbolFilter::All).is_empty());
-    assert!(files(&idx, "more.js").is_empty());
+    assert_eq!(files(&idx, "more.js"), ["dist/more.js"]);
+    assert!(symbols(&idx, "more", SymbolFilter::All).is_empty());
 
     // Nested ignore files apply to watcher updates as they do to the scan.
     fx.write("pkg/.gitignore", "gen.ts\n");
@@ -384,6 +456,93 @@ fn go_to_file_finds_ignored_files_but_not_their_symbols() {
     let idx = fx.open();
     assert!(symbols(&idx, "localOnly", SymbolFilter::All).is_empty());
     assert_eq!(files(&idx, "bundle"), vec!["dist/bundle.js"]);
+}
+
+#[test]
+fn go_to_file_finds_files_in_ignored_folders() {
+    let fx = Fixture::new(&[
+        (".git/info/exclude", "/notes/\n"),
+        (".gitignore", "/local/\n"),
+        (".ignore", "/scratch/\n"),
+        ("pkg/.gitignore", "private/\n"),
+        ("notes/todo.ts", "export class IgnoredNote {}\n"),
+        ("notes/deep/other.ts", "export class IgnoredOther {}\n"),
+        ("local/config.ts", "export class IgnoredConfig {}\n"),
+        ("scratch/draft.ts", "export class IgnoredDraft {}\n"),
+        ("pkg/private/data.ts", "export class IgnoredData {}\n"),
+        ("pkg/public.ts", "export class PublicThing {}\n"),
+        ("node_modules/dep.ts", "export class Dependency {}\n"),
+        ("target/gen.ts", "export class Generated {}\n"),
+    ]);
+    std::fs::create_dir(fx.root.join("notes/empty")).unwrap();
+    let idx = fx.open();
+    for path in ["notes/todo.ts", "notes/deep/other.ts", "local/config.ts", "scratch/draft.ts", "pkg/private/data.ts"] {
+        assert_filename_only(&idx, path);
+    }
+    assert!(symbols(&idx, "Ignored", SymbolFilter::All).is_empty());
+    assert_eq!(symbols(&idx, "PublicThing", SymbolFilter::Types), ["PublicThing"]);
+    assert!(files(&idx, "node_modules/dep.ts").is_empty());
+    assert!(files(&idx, "target/gen.ts").is_empty());
+
+    let fresh = fx.write("pkg/private/new.ts", "export class IgnoredFresh {}\n");
+    fx.write("notes/new/deep.ts", "export class IgnoredDeep {}\n");
+    let dependency = fx.write("node_modules/new.ts", "export class DependencyFresh {}\n");
+    idx.update(&[fresh.clone(), fx.root.join("notes/new"), dependency], &[]);
+    assert!(idx.wait_idle(WAIT));
+    assert_filename_only(&idx, "pkg/private/new.ts");
+    assert_filename_only(&idx, "notes/new/deep.ts");
+    assert!(files(&idx, "node_modules/new.ts").is_empty());
+    assert!(symbols(&idx, "Ignored", SymbolFilter::All).is_empty());
+
+    std::fs::remove_file(&fresh).unwrap();
+    std::fs::remove_dir_all(fx.root.join("notes/deep")).unwrap();
+    idx.update(&[], &[fresh, fx.root.join("notes/deep")]);
+    assert!(idx.wait_idle(WAIT));
+    assert!(files(&idx, "pkg/private/new.ts").is_empty());
+    assert!(files(&idx, "notes/deep/other.ts").is_empty());
+    drop(idx);
+
+    // New files in populated and previously empty ignored directories invalidate the manifest.
+    let idx = fx.open();
+    assert_eq!(files(&idx, "notes/todo.ts"), ["notes/todo.ts"]);
+    drop(idx);
+    fx.write("notes/offline.ts", "export class IgnoredOffline {}\n");
+    fx.write("notes/empty/offline.ts", "export class IgnoredEmptyOffline {}\n");
+    let idx = fx.open();
+    assert_filename_only(&idx, "notes/offline.ts");
+    assert_filename_only(&idx, "notes/empty/offline.ts");
+    assert!(symbols(&idx, "Ignored", SymbolFilter::All).is_empty());
+}
+
+#[test]
+fn explicit_content_roots_keep_their_own_ignored_files_filename_only() {
+    let fx = Fixture::new(&[("src/app.ts", "export class App {}\n")]);
+    let shared = fx._dir.path().join("shared");
+    std::fs::create_dir_all(shared.join("private")).unwrap();
+    std::fs::create_dir_all(shared.join("node_modules")).unwrap();
+    std::fs::write(shared.join(".ignore"), "private/\n").unwrap();
+    std::fs::write(shared.join("private/local.ts"), "export class SharedIgnored {}\n").unwrap();
+    std::fs::write(shared.join("public.ts"), "export class SharedPublic {}\n").unwrap();
+    std::fs::write(shared.join("node_modules/dep.ts"), "export class SharedDependency {}\n").unwrap();
+    let idx = fx.open();
+    idx.set_scope(vec![shared.clone()], vec!["**/node_modules".into(), "**/target".into()]);
+    assert!(idx.wait_idle(WAIT));
+    assert_filename_only(&idx, "shared/private/local.ts");
+    assert_eq!(symbols(&idx, "SharedPublic", SymbolFilter::Types), ["SharedPublic"]);
+    assert!(symbols(&idx, "SharedIgnored", SymbolFilter::All).is_empty());
+    assert!(files(&idx, "shared/node_modules/dep.ts").is_empty());
+
+    std::fs::create_dir(shared.join("private/new")).unwrap();
+    std::fs::write(shared.join("private/new/fresh.ts"), "export class SharedFresh {}\n").unwrap();
+    idx.update(&[shared.join("private/new")], &[]);
+    assert!(idx.wait_idle(WAIT));
+    assert_filename_only(&idx, "shared/private/new/fresh.ts");
+    assert!(symbols(&idx, "SharedFresh", SymbolFilter::All).is_empty());
+    std::fs::remove_dir_all(shared.join("private/new")).unwrap();
+    idx.update(&[], &[shared.join("private/new")]);
+    assert!(idx.wait_idle(WAIT));
+    assert!(files(&idx, "shared/private/new/fresh.ts").is_empty());
+    assert_filename_only(&idx, "shared/private/local.ts");
 }
 
 #[test]
@@ -526,6 +685,37 @@ fn css_selectors_are_found_by_exact_name() {
     assert_eq!(found, vec![("web/a.css".into(), 0), ("web/b.scss".into(), 0), ("web/index.html".into(), 0)]);
     assert_eq!(idx.symbols_named("--gap", None, 10).len(), 1);
     assert!(idx.symbols_named(".card", Some(SymbolKind::Field), 10).is_empty());
+}
+
+#[test]
+fn css_custom_properties_are_listed_with_their_values_and_follow_edits() {
+    let f = Fixture::new(&[
+        ("theme/light.css", ":root {\n  --bg: #fff;\n  --gap:\n    4px  8px;\n}\n"),
+        ("theme/dark.scss", "[data-theme=dark] { .x { --bg: rgb(0 0 0) !important; } }\n"),
+        ("theme/extra.less", ".a { --ring: var(--bg); color: red; }\n"),
+    ]);
+    let idx = f.open();
+    let vars = |idx: &ProjectIndex| -> Vec<(String, String, Option<String>)> {
+        idx.symbols_prefixed("--", SymbolKind::Variable, 100)
+            .into_iter()
+            .map(|m| (m.rel_path, m.name, m.container))
+            .collect()
+    };
+    assert_eq!(
+        vars(&idx),
+        vec![
+            ("theme/dark.scss".into(), "--bg".into(), Some("rgb(0 0 0) !important".into())),
+            ("theme/extra.less".into(), "--ring".into(), Some("var(--bg)".into())),
+            ("theme/light.css".into(), "--bg".into(), Some("#fff".into())),
+            ("theme/light.css".into(), "--gap".into(), Some("4px 8px".into())),
+        ]
+    );
+    let light = f.root.join("theme/light.css");
+    std::fs::write(&light, ":root { --fg: #222; }\n").unwrap();
+    idx.update(std::slice::from_ref(&light), &[]);
+    assert!(idx.wait_idle(WAIT));
+    let names: Vec<String> = vars(&idx).into_iter().filter(|v| v.0 == "theme/light.css").map(|v| v.1).collect();
+    assert_eq!(names, vec!["--fg".to_string()]);
 }
 
 #[test]
@@ -695,7 +885,7 @@ fn workspace_scope_excludes_state_from_scans_updates_and_cached_results() {
     let idx = ProjectIndex::open(
         &fx.root,
         &fx.cache,
-        crate::IndexRoots { include_root: false, folders: vec![member.clone()] },
+        crate::IndexRoots { include_root: false, folders: vec![member.clone()], ..Default::default() },
         Vec::new(),
         Arc::new(LanguageRegistry::load(None).unwrap()),
         Arc::new(Syntax::new()),
@@ -711,21 +901,25 @@ fn workspace_scope_excludes_state_from_scans_updates_and_cached_results() {
     assert!(idx.wait_idle(WAIT));
     assert!(symbols(&idx, "hidden", SymbolFilter::All).is_empty());
     assert_eq!(symbols(&idx, "visible", SymbolFilter::All), ["visible"]);
-    idx.set_scope(crate::IndexRoots { include_root: false, folders: Vec::new() }, Vec::new());
+    idx.set_scope(crate::IndexRoots { include_root: false, folders: Vec::new(), ..Default::default() }, Vec::new());
     assert!(idx.wait_idle(WAIT));
     assert!(idx.find_files("", 100).is_empty());
 }
 
 #[test]
-fn plugin_inventory_respects_excludes_and_symbols_require_matching_text() {
+fn plugin_inventory_respects_excludes_and_ignores_and_symbols_require_matching_text() {
     let java = "package demo; interface UserMapper { void find(); }";
     let f = Fixture::new(&[
         ("src/UserMapper.java", java),
         ("src/mapper.xml", "<mapper/>"),
         ("target/Generated.java", "class Generated {}"),
         ("other.txt", "ignored"),
+        (".gitignore", "gen/\n"),
+        ("gen/Ignored.java", "class Ignored {}"),
     ]);
     let index = f.open();
+    // Go to File lists the git-ignored file; plugin navigation leaves it out.
+    assert_eq!(files(&index, "Ignored"), ["gen/Ignored.java"]);
     let paths = index.files_with_extensions(&["java".into(), "xml".into()], 100);
     assert_eq!(paths.len(), 2);
     assert!(paths.iter().all(|p| p.starts_with(f.root.join("src"))));
@@ -834,13 +1028,19 @@ fn warm_start_detects_changed_ignore_rules() {
     let f = Fixture::new(&[("sub/generated/a.rs", "fn a() {}\n"), (".git/HEAD", "ref: refs/heads/main\n")]);
     f.write("sub/.gitignore", "");
     let idx = f.open();
-    assert_eq!(idx.status().files, 2, "generated/a.rs plus .gitignore itself");
+    assert_eq!(symbols(&idx, "a", SymbolFilter::All), ["a"]);
     drop(idx);
 
     std::thread::sleep(Duration::from_millis(20));
     f.write("sub/.gitignore", "generated/\n");
     let idx = f.open();
-    assert_eq!(idx.status().files, 1, "an updated ignore rule invalidates the warm snapshot");
+    assert_filename_only(&idx, "sub/generated/a.rs");
+    assert!(symbols(&idx, "a", SymbolFilter::All).is_empty(), "changed rules invalidate cached symbols");
+    drop(idx);
+
+    f.write("sub/.gitignore", "");
+    let idx = f.open();
+    assert_eq!(symbols(&idx, "a", SymbolFilter::All), ["a"], "unchanged contents are parsed after unignoring");
 }
 
 #[test]
@@ -851,20 +1051,24 @@ fn warm_start_detects_changed_ignore_rules_above_the_project() {
     std::fs::create_dir_all(repo.join(".git/info")).unwrap();
     std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
     let idx = f.open();
-    assert_eq!(idx.status().files, 2);
+    assert_eq!(symbols(&idx, "a", SymbolFilter::All), ["a"]);
+    assert_eq!(symbols(&idx, "b", SymbolFilter::All), ["b"]);
     drop(idx);
 
     std::fs::write(repo.join(".gitignore"), "proj/generated/\n").unwrap();
     let idx = f.open();
-    assert_eq!(idx.status().files, 1, "a new ignore file above the project invalidates the warm snapshot");
+    assert_filename_only(&idx, "generated/a.rs");
+    assert!(symbols(&idx, "a", SymbolFilter::All).is_empty(), "new ancestor rules invalidate cached symbols");
+    assert_eq!(symbols(&idx, "b", SymbolFilter::All), ["b"]);
     drop(idx);
 
     std::thread::sleep(Duration::from_millis(20));
     std::fs::write(repo.join(".gitignore"), "").unwrap();
     std::fs::write(repo.join(".git/info/exclude"), "proj/src/\n").unwrap();
     let idx = f.open();
-    assert_eq!(idx.status().files, 1, "so do the enclosing repository's changed rules");
-    assert!(!symbols(&idx, "a", SymbolFilter::All).is_empty());
+    assert_filename_only(&idx, "src/b.rs");
+    assert!(symbols(&idx, "b", SymbolFilter::All).is_empty());
+    assert_eq!(symbols(&idx, "a", SymbolFilter::All), ["a"], "unignored contents are re-parsed unchanged");
 }
 
 #[test]
@@ -881,12 +1085,20 @@ fn warm_start_detects_a_changed_exclude_file_of_a_linked_worktree() {
     std::fs::write(worktree.join("commondir"), "../..\n").unwrap();
     std::fs::write(f.root.join(".git"), format!("gitdir: {}\n", worktree.display())).unwrap();
     let idx = f.open();
-    assert_eq!(idx.status().files, 2);
+    assert_eq!(symbols(&idx, "a", SymbolFilter::All), ["a"]);
+    assert_eq!(symbols(&idx, "b", SymbolFilter::All), ["b"]);
     drop(idx);
 
     std::fs::write(main.join("info/exclude"), "generated/\n").unwrap();
     let idx = f.open();
-    assert_eq!(idx.status().files, 1, "the shared exclude file invalidates the warm snapshot");
+    assert_filename_only(&idx, "generated/a.rs");
+    assert!(symbols(&idx, "a", SymbolFilter::All).is_empty(), "shared exclude rules invalidate cached symbols");
+    assert_eq!(symbols(&idx, "b", SymbolFilter::All), ["b"]);
+    drop(idx);
+
+    std::fs::write(main.join("info/exclude"), "").unwrap();
+    let idx = f.open();
+    assert_eq!(symbols(&idx, "a", SymbolFilter::All), ["a"], "unignored contents are re-parsed unchanged");
 }
 
 #[test]
@@ -919,19 +1131,24 @@ fn rule_changes_refresh_only_the_affected_index_subtree() {
         fx.write(rule, "");
         let idx = fx.open();
         assert_eq!(files(&idx, "file.ts"), ["sub/generated/file.ts"]);
+        assert_eq!(symbols(&idx, "generated", SymbolFilter::All), ["generated"]);
+        assert_eq!(symbols(&idx, "localOnly", SymbolFilter::All), ["localOnly"]);
         fx.write(rule, "generated/\nlocal.ts\n");
         let dirs = [fx.root.join(subtree)];
         idx.ignore_rules_changed(&dirs);
         assert!(idx.wait_idle(WAIT));
-        assert!(files(&idx, "file.ts").is_empty(), "{rule}: ignored directory remained indexed");
-        assert_eq!(files(&idx, "local.ts"), ["sub/local.ts"]);
+        assert_filename_only(&idx, "sub/generated/file.ts");
+        assert!(symbols(&idx, "generated", SymbolFilter::All).is_empty(), "{rule}: ignored symbols remained indexed");
+        assert_filename_only(&idx, "sub/local.ts");
         assert!(symbols(&idx, "localOnly", SymbolFilter::All).is_empty());
         assert_eq!(files(&idx, "keep.ts"), ["other/keep.ts"]);
+        assert_eq!(symbols(&idx, "keep", SymbolFilter::All), ["keep"]);
 
         fx.write(rule, "");
         idx.ignore_rules_changed(&dirs);
         assert!(idx.wait_idle(WAIT));
         assert_eq!(files(&idx, "file.ts"), ["sub/generated/file.ts"]);
+        assert_eq!(symbols(&idx, "generated", SymbolFilter::All), ["generated"]);
         assert_eq!(symbols(&idx, "localOnly", SymbolFilter::All), ["localOnly"]);
         // The cached root matcher must also follow the rules for later watcher updates.
         let fresh = fx.write("sub/generated/new.ts", "export function fresh() {}\n");
@@ -946,12 +1163,12 @@ fn repository_rule_changes_refresh_members_of_an_unindexed_container() {
     let fx = Fixture::new(&[
         (".git/HEAD", "ref: refs/heads/main\n"),
         (".git/info/exclude", ""),
-        ("member/generated/item.txt", "x"),
+        ("member/generated/item.rs", "fn member_item() {}\n"),
     ]);
     let idx = ProjectIndex::open(
         &fx.root,
         &fx.cache,
-        IndexRoots { include_root: false, folders: vec![fx.root.join("member")] },
+        IndexRoots { include_root: false, folders: vec![fx.root.join("member")], ..Default::default() },
         vec![],
         Arc::new(LanguageRegistry::load(None).unwrap()),
         Arc::new(Syntax::new()),
@@ -959,15 +1176,18 @@ fn repository_rule_changes_refresh_members_of_an_unindexed_container() {
     )
     .unwrap();
     assert!(idx.wait_idle(WAIT));
-    assert_eq!(files(&idx, "item.txt"), ["member/generated/item.txt"]);
+    assert_eq!(files(&idx, "item.rs"), ["member/generated/item.rs"]);
+    assert_eq!(symbols(&idx, "member_item", SymbolFilter::All), ["member_item"]);
     fx.write(".git/info/exclude", "generated/\n");
     idx.ignore_rules_changed(std::slice::from_ref(&fx.root));
     assert!(idx.wait_idle(WAIT));
-    assert!(files(&idx, "item.txt").is_empty());
+    assert_filename_only(&idx, "member/generated/item.rs");
+    assert!(symbols(&idx, "member_item", SymbolFilter::All).is_empty());
     fx.write(".git/info/exclude", "");
     idx.ignore_rules_changed(std::slice::from_ref(&fx.root));
     assert!(idx.wait_idle(WAIT));
-    assert_eq!(files(&idx, "item.txt"), ["member/generated/item.txt"]);
+    assert_eq!(files(&idx, "item.rs"), ["member/generated/item.rs"]);
+    assert_eq!(symbols(&idx, "member_item", SymbolFilter::All), ["member_item"]);
 }
 
 #[test]
@@ -1089,4 +1309,67 @@ fn queries_during_streaming_scan_do_not_deadlock() {
     });
 
     done_rx.recv_timeout(Duration::from_secs(60)).expect("concurrent index queries deadlocked with streaming scan");
+}
+
+#[test]
+fn reconciling_a_few_changed_files_does_not_show_indexing() {
+    let fx = sample();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink: SharedSink = {
+        let events = events.clone();
+        Arc::new(move |e: IdeEvent| events.lock().push(e))
+    };
+    let idx = fx.open_with(sink);
+    let announced = |events: &Mutex<Vec<IdeEvent>>| {
+        events
+            .lock()
+            .iter()
+            .filter(|e| matches!(e, IdeEvent::IndexState { indexing: true, .. } | IdeEvent::Task { done: false, .. }))
+            .count()
+    };
+    let settle = || {
+        assert!(idx.wait_idle(WAIT));
+        // The touched folders are reconciled once the snapshot delay has passed.
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(idx.wait_idle(WAIT));
+    };
+
+    // A program appending to its log in the project, as a debugged Spring app does.
+    events.lock().clear();
+    let log = fx.write("logs/app.log", "start\n");
+    for i in 0..3 {
+        std::fs::write(&log, format!("line {i}\n").repeat(i + 1)).unwrap();
+        idx.update(std::slice::from_ref(&log), &[]);
+        settle();
+    }
+    assert_eq!(announced(&events), 0, "a log being written must not show Indexing");
+    assert!(files(&idx, "app.log").contains(&"logs/app.log".to_owned()), "the log is still indexed");
+}
+
+/// #5749: a file at the project root changing must not re-walk the whole project when the
+/// touched folders are reconciled, yet folders that appear or vanish there are still picked up.
+#[test]
+fn reconciling_a_root_change_lists_only_that_folder() {
+    let fx = sample();
+    let idx = fx.open();
+
+    // Written behind the index's back, deep in a folder it already knows.
+    fx.write("src/order/Unreported.java", "class Unreported {}\n");
+    // A new folder, a vanished one and an unreported file next to the changed root file.
+    fx.write("fresh/deep/Fresh.java", "class Fresh {}\n");
+    std::fs::remove_dir_all(fx.root.join("docs")).unwrap();
+    fx.write("Unlisted.txt", "x\n");
+    let log = fx.write("app.log", "line\n");
+    idx.update(std::slice::from_ref(&log), &[]);
+    assert!(idx.wait_idle(WAIT));
+    // The touched folders are reconciled once the snapshot delay has passed.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(idx.wait_idle(WAIT));
+
+    assert!(files(&idx, "app.log").contains(&"app.log".to_owned()), "the changed file is indexed");
+    assert!(files(&idx, "Unlisted").contains(&"Unlisted.txt".to_owned()), "the root folder is listed");
+    assert!(files(&idx, "Fresh").contains(&"fresh/deep/Fresh.java".to_owned()), "a new folder is walked");
+    assert!(files(&idx, "maintenance").is_empty(), "a vanished folder's files are dropped");
+    assert!(files(&idx, "main.rs").contains(&"src/main.rs".to_owned()), "other folders keep their files");
+    assert!(files(&idx, "Unreported").is_empty(), "known subfolders are not re-walked");
 }

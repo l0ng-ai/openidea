@@ -4,9 +4,13 @@
 use ide_host::catalogue::Mode;
 
 /// Commands that read or write project files, Local History or `.env` files, diff two
-/// arbitrary texts, or scan the project index in parallel: they must do that work off the
-/// main thread.
+/// arbitrary texts, scan the project index or tree, read agent registries and transcripts, or
+/// call the OS keychain: they must do that work off the main thread. Commands that parse and
+/// validate another project's settings recurse deeply enough to overflow the main thread's stack
+/// in a debug build on Windows.
 const OFF_MAIN_THREAD: &[&str] = &[
+    "project_workspace_members",
+    "project_workspace_member_set",
     "history_list",
     "history_content",
     "find_files",
@@ -24,6 +28,41 @@ const OFF_MAIN_THREAD: &[&str] = &[
     "run_import_sources",
     "run_import_configs",
     "run_env_files",
+    "agent_custom_import",
+    "agent_custom_remove",
+    "agent_custom_save",
+    "agent_entries",
+    "agent_providers",
+    "agent_refresh_models",
+    "agent_memory_list",
+    "agent_memory_create",
+    "agent_memory_promote",
+    "agent_memory_delete",
+    "agent_memory_reset_provider",
+    "agent_plugins_list",
+    "agent_plugins_set_enabled",
+    "agent_plugins_add_marketplace",
+    "agent_plugins_remove_marketplace",
+    "agent_plugins_browse_marketplace",
+    "agent_plugins_preview",
+    "agent_plugins_install",
+    "agent_automation_snapshot",
+    "agent_automation_save",
+    "agent_automation_set_enabled",
+    "agent_automation_pause_all",
+    "agent_automation_delete",
+    "agent_automation_run_now",
+    "agent_automation_runs",
+    "agent_automation_mark_read",
+    "agent_automation_export_markdown",
+    "agent_automation_import_markdown",
+    "plugin_post_events",
+    "plugin_secrets",
+    "plugin_set_active_file",
+    "plugin_set_secret",
+    "spring_route_sources",
+    "python_route_sources",
+    "php_route_sources",
 ];
 
 #[test]

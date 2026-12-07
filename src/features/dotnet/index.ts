@@ -1,125 +1,316 @@
-import { registerActions } from "@/platform/actions";
+import { executeAction, registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
-import { registerToolWindow, toolWindowService } from "@/workbench/contributions";
-import { DotnetView } from "./DotnetView";
+import { lazyComponent } from "@/ui";
+import type { MenuItem } from "@/ui/Menu";
 import {
+  maybeEditorService,
+  registerMenuGroup,
+  registerOverlay,
+  registerToolWindow,
+  toolWindowService,
+} from "@/workbench/contributions";
+import {
+  useDotnet,
   buildDotnet,
   cancelDotnet,
   changePackage,
+  contextTarget,
   discoverTests,
   installTrx,
   listPackages,
   reloadDotnet,
+  ensureDotnetModel,
   resetDotnet,
   runTests,
   searchPackages,
   selectDotnet,
+  selectedProject,
 } from "./store";
+import { cancelAudit, resetAudit, runAudit } from "./audit";
+import { cancelCentral, checkUpdates, refreshCentral, resetCentral, useCentral } from "./central";
+import { cancelSources, changeSource, loadSources, resetSources, type SourceOperation } from "./sources";
+import {
+  addProjectReference,
+  addProjectsToSolution,
+  cancelDotnetEdit,
+  editItems,
+  removeProjectFromSolution,
+  removeProjectReference,
+} from "./edit";
+import { isDotnetFormatPath, isDotnetProjectPath, isDotnetSolutionPath } from "./target";
+import { closePublish, openPublish } from "./publish";
+import { activateTree } from "./tree";
+
+const NUGET = "nuget";
 
 export function activate() {
-  const offWindow = registerToolWindow({
-    id: "dotnet",
-    title: ".NET",
-    icon: "file-csharp",
-    anchor: "right",
-    stripe: "onUse",
-    component: DotnetView,
-  });
-  const show = () => toolWindowService().show("dotnet", true);
-  const offActions = registerActions([
-    {
-      id: "dotnet.show",
-      title: ".NET Workspace",
-      category: "Build",
-      when: "projectOpen",
-      run: () => {
-        show();
-        return reloadDotnet();
+  const disposers = [
+    registerToolWindow({
+      id: NUGET,
+      title: "NuGet Packages",
+      icon: "toolwindow-nuget",
+      anchor: "bottom",
+      // Listed under the stripe's "…" until first opened: most projects are not .NET ones.
+      stripe: "onUse",
+      order: 29,
+      component: lazyComponent(() => import("./NugetView").then((m) => m.NugetView)),
+    }),
+    registerActions([
+      {
+        id: "dotnet.reload",
+        title: "Reload .NET Workspace",
+        category: "Build",
+        when: "projectOpen",
+        run: () => reloadDotnet(),
       },
-    },
-    {
-      id: "dotnet.reload",
-      title: "Reload .NET Workspace",
-      category: "Build",
-      when: "projectOpen",
-      run: () => reloadDotnet(),
-    },
-    { id: "dotnet.cancel", title: "Cancel .NET Operation", category: "Build", run: () => cancelDotnet() },
-    {
-      id: "dotnet.select",
-      title: "Select .NET Project",
-      category: "Build",
-      hidden: true,
-      run: ({ arg }) => {
-        const a = arg as { path: string; configuration?: string; framework?: string };
-        return selectDotnet(a.path, a.configuration, a.framework);
+      {
+        id: "dotnet.cancel",
+        title: "Cancel .NET Operation",
+        category: "Build",
+        run: () => {
+          cancelDotnet();
+          cancelSources();
+          cancelCentral();
+          cancelAudit();
+          cancelDotnetEdit();
+        },
       },
-    },
-    ...(["build", "restore", "clean"] as const).map((op) => ({
-      id: `dotnet.${op}`,
-      title: op === "build" ? "Build .NET Project" : op === "restore" ? "Restore .NET Project" : "Clean .NET Project",
-      category: "Build",
-      when: "projectOpen",
-      run: () => buildDotnet(op),
-    })),
-    {
-      id: "dotnet.packages",
-      title: "Refresh NuGet Packages",
-      category: "Build",
-      when: "projectOpen",
-      run: () => listPackages(),
-    },
-    {
-      id: "dotnet.search",
-      title: "Search NuGet Packages",
-      category: "Build",
-      hidden: true,
-      run: ({ arg }) => {
-        const a = arg as { query: string; exact?: boolean };
-        return searchPackages(a.query, a.exact);
+      // #7421: solution and project-reference edits; the Project view menu passes the paths.
+      {
+        id: "dotnet.solution.addProject",
+        title: "Add Existing Project to Solution",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { solution: string; projects?: string[] };
+          return addProjectsToSolution(a.solution, a.projects);
+        },
       },
-    },
-    {
-      id: "dotnet.packageChange",
-      title: "Change NuGet Package",
-      category: "Build",
-      hidden: true,
-      run: ({ arg }) => {
-        const a = arg as { id: string; version: string | null };
-        return changePackage(a.id, a.version);
+      {
+        id: "dotnet.solution.removeProject",
+        title: "Remove Project from Solution",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { solution: string; project: string };
+          return removeProjectFromSolution(a.solution, a.project);
+        },
       },
-    },
-    {
-      id: "dotnet.discover",
-      title: "Discover .NET Tests",
-      category: "Run",
-      when: "projectOpen",
-      run: () => discoverTests(),
-    },
-    {
-      id: "dotnet.test",
-      title: "Run .NET Tests",
-      category: "Run",
-      when: "projectOpen",
-      run: async ({ arg }) => {
-        await runTests(typeof arg === "string" ? arg : undefined);
+      {
+        id: "dotnet.project.editFile",
+        title: "Edit Project File",
+        category: "File",
+        hidden: true,
+        run: async ({ arg }) => {
+          if (typeof arg === "string") await maybeEditorService()?.openFile(arg, { focus: true });
+        },
       },
-    },
-    {
-      id: "dotnet.installTrx",
-      title: "Install TRX reporting",
-      category: "Build",
-      when: "projectOpen",
-      run: () => installTrx(),
-    },
-  ]);
-  const offProject = useProject.subscribe((s, old) => {
-    if (s.project?.root !== old.project?.root) resetDotnet();
-  });
+      {
+        id: "dotnet.project.addReference",
+        title: "Add Project Reference",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { project: string; reference?: string };
+          return addProjectReference(a.project, a.reference);
+        },
+      },
+      {
+        id: "dotnet.project.removeReference",
+        title: "Remove Project Reference",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { project: string; reference: string };
+          return removeProjectReference(a.project, a.reference);
+        },
+      },
+      {
+        id: "dotnet.select",
+        title: "Select .NET Project",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { path: string; configuration?: string; framework?: string };
+          return selectDotnet(a.path, a.configuration, a.framework);
+        },
+      },
+      ...(["build", "restore", "clean"] as const).map((op) => ({
+        id: `dotnet.${op}`,
+        title: op === "build" ? "Build .NET Project" : op === "restore" ? "Restore .NET Project" : "Clean .NET Project",
+        ...(op === "restore" ? { icon: "project-dotnet" } : {}),
+        category: "Build",
+        when: "projectOpen",
+        run: ({ arg }: { arg?: unknown }) => buildDotnet(op, arg, runAudit),
+      })),
+      ...[false, true].map((verify) => ({
+        id: verify ? "dotnet.formatVerify" : "dotnet.format",
+        title: verify ? "Verify dotnet format (No Changes)" : "Run dotnet format",
+        category: "Build",
+        when: "projectOpen",
+        run: async ({ arg }: { arg?: unknown }) => {
+          const file = await contextTarget(arg);
+          if (file && isDotnetFormatPath(file)) await executeAction("build.dotnetFormat", { file, verify });
+        },
+      })),
+      {
+        id: "dotnet.publish",
+        title: "Publish .NET Project…",
+        category: "Build",
+        when: "projectOpen",
+        run: ({ arg }) => openPublish(arg),
+      },
+      {
+        id: "dotnet.audit",
+        title: "Audit NuGet Packages",
+        category: "Build",
+        when: "projectOpen",
+        run: async () => {
+          toolWindowService().show(NUGET, true);
+          const project = selectedProject()?.path;
+          if (project && (await runAudit(project)) && selectedProject()?.path === project) await checkUpdates();
+        },
+      },
+      {
+        id: "dotnet.packages",
+        title: "Refresh NuGet Packages",
+        category: "Build",
+        when: "projectOpen",
+        run: () => {
+          toolWindowService().show(NUGET, true);
+          return listPackages();
+        },
+      },
+      {
+        id: "dotnet.search",
+        title: "Search NuGet Packages",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { query: string; exact?: boolean };
+          return searchPackages(a.query, a.exact);
+        },
+      },
+      {
+        id: "dotnet.packageChange",
+        title: "Change NuGet Package",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { id: string; version: string | null };
+          // A change can write Directory.Packages.props or the project: re-read where versions live.
+          const project = useDotnet.getState().selected;
+          const checked = useCentral.getState().project === project && useCentral.getState().checked;
+          return Promise.resolve(changePackage(a.id, a.version))
+            .then(() => (useDotnet.getState().selected === project ? refreshCentral() : undefined))
+            .then(() => (checked && useDotnet.getState().selected === project ? checkUpdates() : undefined));
+        },
+      },
+      {
+        id: "dotnet.centralRefresh",
+        title: "Refresh Central Package Management",
+        category: "Build",
+        hidden: true,
+        run: () => refreshCentral(),
+      },
+      {
+        id: "dotnet.checkUpdates",
+        title: "Check NuGet Package Updates",
+        category: "Build",
+        when: "projectOpen",
+        run: async () => {
+          toolWindowService().show(NUGET, true);
+          const root = useProject.getState().project?.root;
+          await ensureDotnetModel();
+          if (useProject.getState().project?.root === root) return checkUpdates();
+        },
+      },
+      {
+        id: "dotnet.sources",
+        title: "Refresh NuGet Package Sources",
+        category: "Build",
+        hidden: true,
+        run: () => loadSources(),
+      },
+      {
+        id: "dotnet.sourceChange",
+        title: "Change NuGet Package Source",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { op: SourceOperation; name: string; url?: string };
+          return changeSource(a.op, a.name, a.url);
+        },
+      },
+      {
+        id: "dotnet.discover",
+        title: "Discover .NET Tests",
+        category: "Run",
+        when: "projectOpen",
+        run: () => discoverTests(),
+      },
+      {
+        id: "dotnet.test",
+        title: "Run .NET Tests",
+        category: "Run",
+        when: "projectOpen",
+        run: async ({ arg }) => {
+          await runTests(typeof arg === "string" ? arg : undefined);
+        },
+      },
+      {
+        id: "dotnet.installTrx",
+        title: "Install TRX reporting",
+        category: "Build",
+        when: "projectOpen",
+        run: () => installTrx(),
+      },
+    ]),
+    useProject.subscribe((s, old) => {
+      if (s.project?.root !== old.project?.root) {
+        resetDotnet();
+        resetSources();
+        resetCentral();
+        resetAudit();
+        closePublish();
+      }
+    }),
+    // #5635: build / restore / clean act on the right-clicked solution or project.
+    registerMenuGroup({
+      id: "dotnet.project",
+      menus: ["projectView"],
+      order: 45,
+      items: (_menu, { paths, dirs }) => {
+        const path = paths.length === 1 && !dirs?.[0] ? paths[0]! : null;
+        if (!path || !(isDotnetProjectPath(path) || isDotnetSolutionPath(path))) return [];
+        return [
+          { kind: "action", action: "dotnet.build", arg: path },
+          // Restore is the project view's shared install item (`run.installDependencies`).
+          { kind: "action", action: "dotnet.clean", arg: path },
+          ...(isDotnetFormatPath(path)
+            ? (["dotnet.format", "dotnet.formatVerify"] as const).map((action): MenuItem => ({
+                kind: "action",
+                action,
+                arg: path,
+              }))
+            : []),
+          ...(isDotnetProjectPath(path) ? [{ kind: "action", action: "dotnet.publish", arg: path } as const] : []),
+          ...editItems(path),
+        ];
+      },
+    }),
+    registerOverlay({
+      id: "dotnet.publish",
+      component: lazyComponent(() => import("./PublishDialog").then((m) => m.PublishDialogHost)),
+    }),
+    // #5635: discovered solutions and projects as Project view nodes.
+    activateTree(),
+  ];
   return () => {
     resetDotnet();
-    offProject();
-    offActions();
-    offWindow();
+    resetSources();
+    resetCentral();
+    resetAudit();
+    disposers.reverse().forEach((d) => d());
   };
 }

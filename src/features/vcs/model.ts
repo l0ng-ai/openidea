@@ -1,19 +1,29 @@
 /** Pure VCS model helpers: effective file status, colours, decorations. */
 import type { ChangeKind, FileStatus } from "@/bindings";
 import type { FileDecoration } from "@/workbench/contributions";
-import { formatDay, formatTimestamp } from "@/platform/dateFormat";
-import { tx } from "@/platform/i18n";
+import { formatTimestamp } from "@/platform/dateFormat";
+import { tx, txPart } from "@/platform/i18n";
 
 /** What a file looks like in IDEA's change lists (one kind per file). */
 export type EffectiveKind = "modified" | "added" | "deleted" | "renamed" | "untracked" | "ignored" | "conflicted";
 
-export function effectiveKind(fs: Pick<FileStatus, "staged" | "unstaged">): EffectiveKind | null {
+/** Whether `path` is in a root without an index (another system's working copy); set by the store. */
+let indexless: (path: string) => boolean = () => false;
+
+export function setIndexless(test: (path: string) => boolean): void {
+  indexless = test;
+}
+
+export function effectiveKind(fs: Pick<FileStatus, "staged" | "unstaged"> & { path?: string }): EffectiveKind | null {
   const { staged, unstaged } = fs;
   if (staged === "conflicted" || unstaged === "conflicted") return "conflicted";
   if (unstaged === "untracked") return staged ? kindOf(staged) : "untracked";
   if (unstaged === "ignored") return "ignored";
   // A file added to the index stays "added" (green) while it has further edits.
   if (staged === "added") return unstaged === "deleted" ? null : "added";
+  // Added in a root without an index: a Subversion working copy's scheduled file. (Git's
+  // intent-to-add, also added with nothing staged, stays as it was: a modification.)
+  if (!staged && unstaged === "added" && fs.path !== undefined && indexless(fs.path)) return "added";
   if (unstaged === "deleted" || staged === "deleted") return "deleted";
   if (staged === "renamed") return "renamed";
   if (staged || unstaged) return "modified";
@@ -63,7 +73,7 @@ export function statusDecorations(status: readonly FileStatus[], propagate = tru
     if (!kind) continue;
     const deco: FileDecoration = {
       color: KIND_COLOR[kind],
-      tooltip: fs.renamedFrom ? tx`${KIND_LABEL[kind]} (from ${fs.renamedFrom})` : KIND_LABEL[kind],
+      tooltip: fs.renamedFrom ? tx`${txPart(KIND_LABEL[kind])} (from ${fs.renamedFrom})` : KIND_LABEL[kind],
     };
     if (kind === "ignored") deco.faded = true;
     // Settings › Version Control › Show directories with changed descendants.
@@ -132,13 +142,20 @@ function relativePath(from: string, path: string): string {
   return "../".repeat(source.length - common) + target.slice(common).join("/");
 }
 
+/** `Name <email>`, or the name alone for an author without one (a Subversion author). */
+export function authorLabel(author: string, email: string | null | undefined): string {
+  return email ? `${author} <${email}>` : author;
+}
+
 /** List timestamp per Settings › System Settings › Date Formats. */
 export function formatTime(ms: number | null | undefined, now = Date.now()): string {
   return ms ? formatTimestamp(ms, now) : "";
 }
 
-export function formatDate(ms: number | null | undefined): string {
-  return ms ? formatDay(new Date(ms), undefined, true) : "";
+export function formatSize(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
 /** Parses a git progress line ("Receiving objects:  45% (9/20)") into a fraction. */
@@ -197,9 +214,9 @@ export function commitWebUrl(remoteUrl: string, sha: string): string | null {
 export type HostingKind = "github" | "gitlab" | "bitbucket";
 
 /**
- * The hosting service of a remote, by its host: GitHub (and GitHub Enterprise, Gitee, which share
- * its URLs), Bitbucket, and GitLab for gitlab.* and any other host, as self-managed GitLab is the
- * usual company server. Null for remotes with no web page (local paths).
+ * The hosting service of a remote, by its host: GitHub (and GitHub Enterprise, Gitee, GitCode,
+ * which share its URLs), Bitbucket, and GitLab for gitlab.* and any other host, as self-managed
+ * GitLab is the usual company server. Null for remotes with no web page (local paths).
  */
 export function remoteHosting(url: string): { name: string; kind: HostingKind } | null {
   const base = remoteWebUrl(url);
@@ -207,6 +224,7 @@ export function remoteHosting(url: string): { name: string; kind: HostingKind } 
   const host = new URL(base).hostname.toLowerCase();
   if (host === "github.com" || host.includes("github")) return { name: "GitHub", kind: "github" };
   if (host === "gitee.com") return { name: "Gitee", kind: "github" };
+  if (host === "gitcode.com") return { name: "GitCode", kind: "github" };
   if (host === "bitbucket.org") return { name: "Bitbucket", kind: "bitbucket" };
   if (host.includes("gitlab")) return { name: "GitLab", kind: "gitlab" };
   return { name: host, kind: "gitlab" };

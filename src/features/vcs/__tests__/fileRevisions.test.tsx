@@ -90,8 +90,42 @@ for (const id of ["vcs.compareWithRevision", "vcs.showCurrentRevision"]) {
       useVcs.setState({ statusLoaded: false });
       expect(isActionEnabled(action, { vcsAvailable: true })).toBe(false);
     });
+
+    it("offers a staged rename, whose history HEAD has under its old name", () => {
+      const action = getAction(id)!;
+      expect(isActionEnabled(action, { vcsAvailable: true }, "/repo/moved.txt")).toBe(false);
+      const moved = {
+        path: "/repo/moved.txt",
+        relPath: "moved.txt",
+        renamedFrom: "other.txt",
+        staged: "renamed",
+        unstaged: "modified",
+      } as const;
+      useVcs.setState({ byPath: new Map([["/repo/moved.txt", moved]]) });
+      expect(isActionEnabled(action, { vcsAvailable: true }, "/repo/moved.txt")).toBe(true);
+    });
   });
 }
+
+it("decides from status in a Subversion working copy, whose files Git's HEAD does not list (Review #2 P1 10)", async () => {
+  useVcs.setState({ roots: ["/repo", "/wc"], kinds: { "/wc": "subversion" } });
+  try {
+    const enabled = (id: string, path: string) => isActionEnabled(getAction(id)!, { vcsAvailable: true }, path);
+    await vi.waitFor(() => expect(enabled("vcs.compareWithRevision", "/wc/notes.txt")).toBe(true));
+    for (const id of ["vcs.compareWithRevision", "vcs.showCurrentRevision"]) {
+      const action = getAction(id)!;
+      expect(enabled(id, "/wc/notes.txt")).toBe(true);
+      for (const kind of ["untracked", "added"] as const) {
+        const file = { path: "/wc/new.txt", relPath: "new.txt", renamedFrom: null, staged: null, unstaged: kind };
+        useVcs.setState({ byPath: new Map([["/wc/new.txt", file]]) });
+        expect(isActionEnabled(action, { vcsAvailable: true }, "/wc/new.txt")).toBe(false);
+      }
+    }
+    expect(mocks.files.mock.calls.map((c) => c[0])).not.toContain("/wc");
+  } finally {
+    useVcs.setState({ kinds: {}, byPath: new Map() });
+  }
+});
 
 it("blames the caret line with unsaved text and selects its commit, not HEAD or the first line", async () => {
   mocks.blame.mockResolvedValue({ status: "ok", data: [{ commit: "aaa" }, { commit: "bbb" }] });

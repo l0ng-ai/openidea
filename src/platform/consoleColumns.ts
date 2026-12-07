@@ -25,15 +25,30 @@ function isWide(c: number): boolean {
 export function textColumns(text: string, tabSize: number): number {
   let col = 0;
   let max = 0;
-  for (const ch of text) {
-    const c = ch.codePointAt(0)!;
-    if (c === 10) {
-      max = Math.max(max, col);
+  const len = text.length;
+  for (let i = 0; i < len; i++) {
+    const c = text.charCodeAt(i);
+    if (c >= 32 && c < 127) {
+      col++;
+    } else if (c === 10) {
+      if (col > max) max = col;
       col = 0;
-    } else if (c === 9) col += tabSize - (col % tabSize);
-    else if (c >= 32) col += isWide(c) ? 2 : 1;
+    } else if (c === 9) {
+      col += tabSize - (col % tabSize);
+    } else if (c >= 0xd800 && c <= 0xdbff && i + 1 < len) {
+      const low = text.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        const cp = ((c - 0xd800) << 10) + (low - 0xdc00) + 0x10000;
+        col += isWide(cp) ? 2 : 1;
+        i++;
+      } else {
+        col++;
+      }
+    } else if (c >= 127) {
+      col += c >= 0x1100 && isWide(c) ? 2 : 1;
+    }
   }
-  return Math.max(max, col);
+  return col > max ? col : max;
 }
 
 /**
@@ -44,18 +59,32 @@ export function textColumns(text: string, tabSize: number): number {
  */
 export class WidestColumns {
   private last: object | null = null;
+  private lastId: number | null = null;
   private max = 0;
 
   constructor(private readonly tabSize = 4) {}
 
-  measure(lines: readonly { text: string }[]): number {
+  measure(lines: readonly { text: string; id?: number }[]): number {
     let from = this.last ? lines.lastIndexOf(this.last as { text: string }) : -1;
+    // A store that replaces the growing last line with a copy keeps its id: find it by that,
+    // walking back only over the lines added since.
+    if (from < 0 && this.lastId != null) {
+      let i = lines.length - 1;
+      while (i >= 0 && (lines[i]!.id ?? -Infinity) > this.lastId) i--;
+      if (i >= 0 && lines[i]!.id === this.lastId) from = i;
+    }
     if (from < 0) {
       this.max = 0;
       from = 0;
     }
-    for (let i = from; i < lines.length; i++) this.max = Math.max(this.max, textColumns(lines[i]!.text, this.tabSize));
+    for (let i = from; i < lines.length; i++) {
+      const text = lines[i]!.text;
+      if (text.length * this.tabSize <= this.max) continue;
+      const cols = textColumns(text, this.tabSize);
+      if (cols > this.max) this.max = cols;
+    }
     this.last = lines.at(-1) ?? null;
+    this.lastId = lines.at(-1)?.id ?? null;
     return this.max;
   }
 }

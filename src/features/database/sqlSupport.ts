@@ -10,31 +10,33 @@ import {
   CONTRIBUTED_DEFINITION,
   CONTRIBUTED_FORMAT,
   CONTRIBUTED_HOVER,
+  offsetToPos,
   type ContributedDefinition,
   type ContributedFormatter,
   type ContributedHover,
 } from "@/editor/api";
 import { setFileDiagnostics } from "@/editor/lsp/diagnostics";
 import { showHint } from "@/editor/lsp/hint";
-import { offsetToPos } from "@/editor/lsp/positions";
-import type { DbCompletion, DbCompletionTable, DbDriver } from "@/platform/ipc";
+import type { DbCompletion, DbCompletionTable } from "@/platform/ipc";
+import { sqlDriverOf, type SqlDriver } from "./sql/dialect";
 import { formatSql } from "./sql/format";
+import { editorPrefs, sqlCaseStyle } from "@/platform/editorSettings";
 import { SqlResolver, type SqlSymbol } from "./sql/resolve";
 import { useProject } from "@/platform/project";
-import { consoleSchema, consoleSource, revealInTree, sourceById, useDatabase } from "./store";
+import { consoleSchema, consoleSource, duckdbCatalogTree, revealInTree, sourceById, useDatabase } from "./store";
 
 /** Producer id of the console's diagnostics (Problems view, hover). */
 const INSPECTIONS = "sql-inspections";
 const INSPECT_DELAY = 400;
 
-function sourceOf(path: string): { id: string | null; driver: DbDriver; model: DbCompletion | null } {
+function sourceOf(path: string): { id: string | null; driver: SqlDriver; model: DbCompletion | null } {
   const id = consoleSource(path);
   const model = id ? (useDatabase.getState().completion[id] ?? null) : null;
   // Unqualified names resolve in the console's active schema (IDEA's schema dropdown).
   const schema = consoleSchema(path);
   return {
     id,
-    driver: sourceById(id)?.driver ?? "sqlite",
+    driver: sqlDriverOf(sourceById(id)),
     model: model && schema ? { ...model, defaultSchema: schema } : model,
   };
 }
@@ -108,13 +110,18 @@ function inspections(path: string, sql: SqlText): Extension {
 }
 
 function definition(path: string, sql: SqlText): ContributedDefinition {
-  return (view, pos) => {
+  const handle: ContributedDefinition = (view, pos) => {
     if (sql.at && !sql.at(view.state, pos)) return false;
     const r = resolver(path, view.state, sql).resolveAt(pos);
     const sym = r?.symbol;
+    const id = consoleSource(path);
+    if (r?.catalogTable && id && duckdbCatalogTree(sourceById(id))) {
+      const { catalog, schema, table } = r.catalogTable;
+      void revealInTree(id, schema, table, undefined, undefined, catalog);
+      return true;
+    }
     // Outside SQL names, other providers (the XML language server) may know the place.
     if (!sym && sql.at) return false;
-    const id = consoleSource(path);
     const reveal = (t: DbCompletionTable, column?: string) => {
       if (id) void revealInTree(id, t.schema, t.name, t.kind, column);
     };
@@ -143,6 +150,9 @@ function definition(path: string, sql: SqlText): ContributedDefinition {
         return true;
     }
   };
+  const at = sql.at;
+  if (at) handle.canHandle = (state, pos) => at(state, pos);
+  return handle;
 }
 
 const code = (s: string) => `\`${s.replace(/`/g, "")}\``;
@@ -153,6 +163,8 @@ function tableDoc(t: DbCompletionTable, model: DbCompletion | null): string {
     const k = fks.find((f) => f.columns.includes(c));
     return k ? `→ ${k.refTable} (${k.refColumns[k.columns.indexOf(c)] ?? ""})` : "";
   };
+  // A comment column only when some column has a comment.
+  const comments = t.columns.some((c) => c.comment);
   const rows = t.columns.map(
     (c) =>
       `| ${code(c.name)} | ${c.dataType} | ${[
@@ -162,15 +174,20 @@ function tableDoc(t: DbCompletionTable, model: DbCompletion | null): string {
         refOf(c.name),
       ]
         .filter(Boolean)
-        .join(", ")} |`,
+        .join(", ")} |${comments ? ` ${tableCell(c.comment ?? "")} |` : ""}`,
   );
   return [
     `${t.kind === "materializedView" ? "materialized view" : t.kind} **${t.name}** in ${code(t.schema)}`,
     "",
-    "| column | type | |",
-    "|---|---|---|",
+    comments ? "| column | type | | comment |" : "| column | type | |",
+    comments ? "|---|---|---|---|" : "|---|---|---|",
     ...rows,
   ].join("\n");
+}
+
+/** `text` as one Markdown table cell: pipes escaped, line breaks as spaces. */
+function tableCell(text: string): string {
+  return text.replace(/\s*\r?\n\s*/g, " ").replaceAll("|", "\\|");
 }
 
 function symbolDoc(sym: SqlSymbol, model: DbCompletion | null): string | null {
@@ -192,7 +209,8 @@ function symbolDoc(sym: SqlSymbol, model: DbCompletion | null): string | null {
         c.nullable ? "" : "not null",
         c.hasDefault ? "has default" : "",
       ].filter(Boolean);
-      return `column **${c.name}** ${code(c.dataType)}${traits.length ? ` ${traits.join(", ")}` : ""}\n\nof ${code(owner)}`;
+      const comment = c.comment ? `\n\n${c.comment}` : "";
+      return `column **${c.name}** ${code(c.dataType)}${traits.length ? ` ${traits.join(", ")}` : ""}${comment}\n\nof ${code(owner)}`;
     }
   }
 }
@@ -207,7 +225,7 @@ function hover(path: string, sql: SqlText): ContributedHover {
 }
 
 function formatter(path: string): ContributedFormatter {
-  return (state, range) => formatSql(state.doc.toString(), sourceOf(path).driver, range);
+  return (state, range) => formatSql(state.doc.toString(), sourceOf(path).driver, range, sqlCaseStyle(editorPrefs()));
 }
 
 /** Inspections, navigation and documentation for the SQL of `path` (and Reformat Code for SQL files). */

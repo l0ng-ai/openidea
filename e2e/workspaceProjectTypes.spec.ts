@@ -46,7 +46,8 @@ test("sorts collapsed workspace roots by project type, shows their icons and ref
     .getByRole("region", { name: "Project", exact: true })
     .getByRole("button", { name: "Options", exact: true })
     .click();
-  await page.getByRole("menuitemcheckbox", { name: "Sort by Type", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Sort By", exact: true }).hover();
+  await page.getByRole("menuitemcheckbox", { name: "Type", exact: true }).click();
   await expect(tree.locator("[data-project-path]")).toHaveText([
     "rust/work/rust",
     "dart/work/dart",
@@ -68,6 +69,11 @@ test("sorts collapsed workspace roots by project type, shows their icons and ref
         (path) => path.getAttribute("d"),
       );
     }, name);
+  // File-type logos sit as an 8px corner badge on the module folder; dedicated
+  // project glyphs (Flutter, Gradle, Maven, Vite) still replace the folder.
+  const folder = await shape("module");
+  const glyph = async (icon: string) =>
+    icon.startsWith("file-") ? [...folder, ...(await shape(icon))] : await shape(icon);
   for (const [name, icon] of [
     ["z-web", "file-npm"],
     ["Go2", "file-go"],
@@ -82,9 +88,13 @@ test("sorts collapsed workspace roots by project type, shows their icons and ref
     ["notes", "module"],
   ]) {
     const row = tree.locator(`[data-project-path="/work/${name}"]`);
+    const badged = icon!.startsWith("file-");
+    await expect(row).toHaveAttribute("data-project-icon", badged ? "module" : icon!);
+    if (badged) await expect(row).toHaveAttribute("data-project-type-badge", icon!);
+    else await expect(row).not.toHaveAttribute("data-project-type-badge");
     await expect
       .poll(() => row.locator("svg path").evaluateAll((paths) => paths.map((path) => path.getAttribute("d"))))
-      .toEqual(await shape(icon!));
+      .toEqual(await glyph(icon!));
     await expect(row.locator("[data-project-path]")).toHaveCount(0);
   }
   await tree.locator('[data-project-path="/work/z-web"]').click();
@@ -112,13 +122,12 @@ test("sorts collapsed workspace roots by project type, shows their icons and ref
       removed: ["/work/z-web/package.json"],
     });
   });
+  const zWeb = tree.locator('[data-project-path="/work/z-web"]');
+  await expect(zWeb).toHaveAttribute("data-project-icon", "module");
+  await expect(zWeb).toHaveAttribute("data-project-type-badge", "file-go");
   await expect
-    .poll(() =>
-      tree
-        .locator('[data-project-path="/work/z-web"] svg path')
-        .evaluateAll((paths) => paths.map((path) => path.getAttribute("d"))),
-    )
-    .toEqual(await shape("file-go"));
+    .poll(() => zWeb.locator("svg path").evaluateAll((paths) => paths.map((path) => path.getAttribute("d"))))
+    .toEqual(await glyph("file-go"));
   await expect(tree.locator("[data-project-path]")).toHaveText([
     "rust/work/rust",
     "dart/work/dart",
@@ -185,7 +194,8 @@ test("keeps surviving workspace icons and type order during removal", async ({ w
   const panel = page.getByRole("region", { name: "Project", exact: true });
   await panel.getByRole("button", { name: "Collapse All", exact: true }).click();
   await panel.getByRole("button", { name: "Options", exact: true }).click();
-  await page.getByRole("menuitemcheckbox", { name: "Sort by Type", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Sort By", exact: true }).hover();
+  await page.getByRole("menuitemcheckbox", { name: "Type", exact: true }).click();
   const rows = tree.locator('[data-project-path^="/work/"]');
   await expect(rows).toHaveText(["z-rust/work/z-rust", "a-go/work/a-go", "b-web/work/b-web"]);
   const before = await icons();

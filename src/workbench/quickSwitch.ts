@@ -105,9 +105,10 @@ export function colorSchemeItems(current: string | undefined): MenuItem[] {
   ];
 }
 
-/** The existing view modes: Distraction Free Mode and Full Screen. */
+/** The existing view modes: Distraction Free Mode, Zen Mode and Full Screen. */
 export const VIEW_MODE_ITEMS: MenuItem[] = [
   { kind: "action", action: "editor.toggleZen" },
+  { kind: "action", action: "view.toggleZenMode" },
   { kind: "action", action: "window.toggleFullScreen" },
 ];
 
@@ -139,9 +140,9 @@ export function quickSwitchItems(preview?: ThemePreview): MenuItem[] {
 }
 
 /** Opens Quick Switch Scheme; a theme previewed there goes away with the menu unless chosen. */
-export function showQuickSwitch(at: { x: number; y: number }) {
+export function showQuickSwitch() {
   const preview = themePreview();
-  showContextMenu(at, quickSwitchItems(preview));
+  showContextMenu("center", quickSwitchItems(preview), { title: "Switch Scheme", numbers: true });
   const menu = useContextMenuStore.getState().menu;
   const unsubscribe = useContextMenuStore.subscribe((s) => {
     if (s.menu === menu) return;

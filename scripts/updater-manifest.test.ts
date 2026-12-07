@@ -12,7 +12,7 @@ const run = new Function("github", "context", "core", `return (async () => {${sc
 
 afterEach(() => vi.unstubAllEnvs());
 
-it.each(["v0.1.42", "v0.1.43-nightly.20261112"])(
+it.each(["v0.1.42", "v0.1.57-nightly.20261201"])(
   "publishes signed portable updates for both Windows architectures alongside the installers (%s)",
   async (tag) => {
     vi.stubEnv("TAG", tag);
@@ -34,7 +34,7 @@ it.each(["v0.1.42", "v0.1.43-nightly.20261112"])(
       "OpenIDEA_x64-setup.exe",
       `OpenIDEA_${version}_windows_x64_portable.zip`,
       `OpenIDEA_${version}_windows_arm64_portable.zip`,
-    ].filter((name) => !nightly || (!name.endsWith(".msi") && !name.endsWith(".rpm")));
+    ].filter((name) => !nightly || !name.endsWith(".rpm"));
     const assets = bundles.flatMap((name, id) => [
       { name, id: id * 2 },
       { name: `${name}.sig`, id: id * 2 + 1 },
@@ -70,8 +70,15 @@ it.each(["v0.1.42", "v0.1.43-nightly.20261112"])(
         signature: `signature-${sig.id}`,
         url: `https://github.com/l0ng-ai/openidea/releases/download/${tag}/${name}`,
       });
-      expect(manifest.platforms[`windows-${arch}`].url).toContain(nightly ? "-setup.exe" : "_en-US.msi");
+      expect(manifest.platforms[`windows-${arch}`].url).toContain("_en-US.msi");
       expect(manifest.platforms[`windows-${arch}-nsis`].url).toContain("-setup.exe");
+    }
+    if (nightly) {
+      expect(manifest.platforms["linux-x86_64-rpm"]).toBeUndefined();
+      expect(manifest.platforms["linux-aarch64-rpm"]).toBeUndefined();
+    } else {
+      expect(manifest.platforms["linux-x86_64-rpm"]).toBeDefined();
+      expect(manifest.platforms["linux-aarch64-rpm"]).toBeDefined();
     }
   },
 );

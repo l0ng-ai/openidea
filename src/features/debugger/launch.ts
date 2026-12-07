@@ -3,6 +3,8 @@ import { parseArgs, formatArgs } from "@/platform/commandLine";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { call, commands, type LaunchConfig, type RunConfig } from "@/platform/ipc";
 import { hostOs } from "@/platform/remote";
+import { flutterDeviceFor, parseFlutterRun } from "@/workbench/flutterDevices";
+import { NO_TEMPLATE_BREAKPOINTS, type TemplateBreakpoints } from "./breakpoints/languages";
 
 function isAbsolute(p: string) {
   return p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p);
@@ -76,7 +78,7 @@ function cargoLaunch(rc: RunConfig, cwd: string, adapter: string): LaunchConfig 
   };
 }
 
-const PYTHON_NAME = /^python[\d.]*(\.exe)?$/;
+const PYTHON_NAME = /^python[\d.]*(\.exe)?$/i;
 
 /** `python` on Windows (`python3` is at most a Store alias there, and venvs have no `python3.exe`), `python3` elsewhere. */
 function systemPython(): string {
@@ -85,17 +87,42 @@ function systemPython(): string {
 
 function pythonFor(rc: RunConfig, cwd: string): string {
   const cmd = rc.command;
-  const name = cmd.split("/").pop() ?? cmd;
-  if (PYTHON_NAME.test(name)) return resolveCommand(cmd, cwd);
-  // A venv tool such as `.venv/bin/pytest`: use the interpreter next to it.
-  if (cmd.includes("/")) return resolveCommand(cmd.slice(0, cmd.lastIndexOf("/") + 1) + "python", cwd);
+  if (PYTHON_NAME.test(commandName(cmd))) return resolveCommand(cmd, cwd);
+  // A venv tool such as `.venv/bin/pytest` or `.venv\Scripts\pytest.exe`: use the interpreter next to it.
+  const dir = cmd.slice(0, Math.max(cmd.lastIndexOf("/"), cmd.lastIndexOf("\\")) + 1);
+  if (dir) return resolveCommand(dir + (hostOs() === "windows" ? "python.exe" : "python"), cwd);
   return systemPython();
 }
 
 /** Project managers whose `run` executes in the project's environment (`uv run python …`). */
 const PYTHON_RUNNERS = new Set(["uv", "poetry", "pdm", "pipenv", "hatch", "rye"]);
 
-function debugpyLaunch(rc: RunConfig, cwd: string): LaunchConfig {
+/** `uv run` / `poetry run` / `pdm run` options that take a separate value. */
+const RUNNER_VALUE_OPTIONS = new Set([
+  "--with",
+  "--with-editable",
+  "--with-requirements",
+  "--project",
+  "--directory",
+  "--python",
+  "--package",
+  "--extra",
+  "--group",
+  "--env-file",
+  "--index",
+  "--index-url",
+  "--extra-index-url",
+]);
+
+/** Index of what `run` runs, past the manager's own options (`run --with rich --no-sync app.py`). */
+function runnerOptionsEnd(args: readonly string[]): number {
+  let i = 1;
+  while (i < args.length && args[i]!.startsWith("-") && args[i] !== "-m" && args[i] !== "--module")
+    i += RUNNER_VALUE_OPTIONS.has(args[i]!) ? 2 : 1;
+  return Math.min(i, args.length);
+}
+
+function debugpyLaunch(rc: RunConfig, cwd: string, templates: TemplateBreakpoints): LaunchConfig {
   const out = base(rc, "debugpy", cwd);
   const dbg = workflowSettings().debugger;
   const extra: Record<string, unknown> = {
@@ -107,21 +134,26 @@ function debugpyLaunch(rc: RunConfig, cwd: string): LaunchConfig {
     subProcess: dbg.python.attachSubprocess,
   };
   if (dbg.python.gevent) extra.gevent = true;
-  const name = (rc.command.split("/").pop() ?? rc.command).replace(/\.exe$/, "");
+  const name = commandName(rc.command);
   let args = rc.args;
   let tool: string | null = PYTHON_NAME.test(name) ? null : name;
-  if (PYTHON_RUNNERS.has(name) && args[0] === "run" && args[1]) {
-    // The debuggee runs through the manager (`uv run python <debugpy> …`) to get the project's
-    // environment; the adapter and its launcher need a plain interpreter.
-    const python = PYTHON_NAME.test(args[1]) ? args[1] : "python";
-    extra.python = [resolveCommand(rc.command, cwd), "run", python];
+  const at = PYTHON_RUNNERS.has(name) && args[0] === "run" ? runnerOptionsEnd(args) : 0;
+  if (at && args[at]) {
+    // The debuggee runs through the manager (`uv run [options] python <debugpy> …`) to get the
+    // project's environment; the adapter and its launcher need a plain interpreter. The
+    // manager's own options (`--with rich`, `--no-sync`, `--project member`) stay with it (#5874).
+    const named = PYTHON_NAME.test(args[at]!);
+    extra.python = [resolveCommand(rc.command, cwd), ...args.slice(0, at), named ? args[at]! : "python"];
     extra.debugLauncherPython = systemPython();
-    tool = PYTHON_NAME.test(args[1]) ? null : args[1];
-    args = args.slice(2);
+    args = args.slice(named ? at + 1 : at);
+    if (args[0] === "--module") args = ["-m", ...args.slice(1)];
+    // `uv run app.py` / `uv run -m app` run Python directly; anything else is a console script.
+    tool = named || args[0] === "-m" || args[0]!.endsWith(".py") ? null : args[0]!;
+    if (tool) args = args.slice(1);
   }
   if (tool) {
-    // A console script (`pytest`, `uvicorn`, …): run it as a module.
-    extra.module = tool;
+    // A console script (`pytest`, `uvicorn`, …): run it as a module; `django-admin` is `python -m django`.
+    extra.module = tool === "django-admin" ? "django" : tool;
     out.args = [...args];
   } else if (args[0] === "-m" && args[1]) {
     extra.module = args[1];
@@ -131,6 +163,21 @@ function debugpyLaunch(rc: RunConfig, cwd: string): LaunchConfig {
     out.args = args.slice(1);
     if (args[0].endsWith("manage.py")) extra.django = true;
   }
+  // Werkzeug's in-browser debugger would catch exceptions before debugpy does. A reloader serves requests from
+  // a child process, which stops at breakpoints only when subprocesses are attached: without that, no reload.
+  const served = out.args ?? [];
+  const run = served.indexOf("run");
+  if (extra.module === "flask" && run >= 0) {
+    const off = ["--no-debugger", ...(dbg.python.attachSubprocess ? [] : ["--no-reload"])];
+    out.args = [...served.slice(0, run + 1), ...off.filter((a) => !served.includes(a)), ...served.slice(run + 1)];
+  } else if (extra.module === "uvicorn" && !dbg.python.attachSubprocess) {
+    out.args = served.filter((a) => a !== "--reload");
+  }
+  // A Django Template's breakpoint needs `django` however Django starts (uvicorn, gunicorn, pytest-django).
+  if (extra.module === "django" || templates.django) extra.django = true;
+  // Jinja2 templates' breakpoints: Flask, or one already in a template (`python app.py`). Not on for every
+  // run: debugpy would take any non-`.py` breakpoint (a page's script) for a template one and trace every frame.
+  if (!extra.django && (extra.module === "flask" || templates.jinja)) extra.jinja = true;
   out.extraJson = JSON.stringify(extra);
   return out;
 }
@@ -351,12 +398,25 @@ function godotLaunch(rc: RunConfig, cwd: string): LaunchConfig {
 /** A native program under CodeLLDB, lldb-dap or GDB: program, args, cwd, env. */
 function nativeLaunch(rc: RunConfig, cwd: string, adapter: string): LaunchConfig {
   const out: LaunchConfig = { ...base(rc, adapter, cwd), program: resolveCommand(rc.command, cwd), args: [...rc.args] };
+  // `swift run [flags] <product> <args…>`: debug the product its before launch build left behind,
+  // found by the backend with `swift build [flags] --show-bin-path`.
+  let swiftpm: { product: string; buildArgs: string[] } | undefined;
+  const product = rc.kind === "swiftpm" ? rc.params?.product : undefined;
+  if (product && rc.args.includes(product)) {
+    const at = rc.args.indexOf(product);
+    out.program = join(cwd, rc.params?.program || product);
+    out.args = rc.args.slice(at + 1);
+    swiftpm = { product, buildArgs: rc.args.slice(1, at).filter((a) => a !== "--skip-build") };
+  }
   // lldb-dap takes the environment as `KEY=VALUE` strings.
   if (adapter === "lldb-dap") {
     const from = rc.params?.cmakeSourceRoot;
     const to = rc.params?.cmakeCanonicalSourceRoot;
     out.extraJson = JSON.stringify({
       env: Object.entries(rc.env).map(([k, v]) => `${k}=${v}`),
+      ...(swiftpm ? { swiftpm } : {}),
+      // The debugger of the CMake profile's toolchain (a MinGW gdb): the backend runs it.
+      ...(rc.params?.debugger ? { __adapterCommand: rc.params.debugger } : {}),
       ...(from && to && from !== to ? { sourceMap: [[from, to]] } : {}),
     });
   } else if (rc.kind === "zig-application" || rc.params?.language === "zig") {
@@ -372,13 +432,21 @@ function nativeLaunch(rc: RunConfig, cwd: string, adapter: string): LaunchConfig
  * entry point (`lib/main.dart`) — never the interpreter named by `command`.
  */
 function flutterLaunch(rc: RunConfig, cwd: string, adapter: string): LaunchConfig {
-  // A file-scoped config carries the entry point as its last `.dart` argument
-  // (`dart run lib/main.dart`); a user config may name none, which is the
-  // conventional Flutter entry point.
-  const entry = [...rc.args].reverse().find((a) => a.endsWith(".dart")) ?? "lib/main.dart";
+  // A Flutter configuration names its entry point with `--target`; a file-scoped one carries
+  // it as its last `.dart` argument (`dart run lib/main.dart`). Either may name none, which
+  // is the conventional Flutter entry point.
+  const run = rc.kind === "flutter" ? parseFlutterRun(rc.args) : null;
+  const named = run ? run.entry : [...rc.args].reverse().find((a) => a.endsWith(".dart"));
+  const entry = named ?? "lib/main.dart";
+  const toolArgs = run?.rest ?? [];
+  const device = flutterDeviceFor(rc);
+  // `__flutterDevice` becomes `-d` only if the backend finds this is a Flutter project: the
+  // same adapter debugs plain Dart programs.
+  const extra = { ...(toolArgs.length ? { toolArgs } : {}), ...(device ? { __flutterDevice: device } : {}) };
   return {
     ...base(rc, adapter, cwd),
     program: join(cwd, entry),
+    extraJson: Object.keys(extra).length ? JSON.stringify(extra) : null,
   };
 }
 
@@ -389,28 +457,45 @@ function flutterLaunch(rc: RunConfig, cwd: string, adapter: string): LaunchConfi
  *
  * `params.vm-service-uri` pins the VM Service endpoint (`flutter attach
  * --debug-uri`); without it `flutter attach` discovers the running app on the
- * device. `params.device` becomes `-d <device>`.
+ * device. `params.device`, else the toolbar's device, becomes `-d <device>`.
+ * A Flutter run configuration (Flutter Attach) adds its entry point as
+ * `--target` and its `params.attachArgs`.
  */
 function flutterAttach(rc: RunConfig, cwd: string, adapter: string): LaunchConfig {
   const p = rc.params ?? {};
   const uri = p["vm-service-uri"] || p.vmServiceUri;
-  const device = p.device;
+  const device = flutterDeviceFor(rc);
+  const entry = rc.kind === "flutter" ? (parseFlutterRun(rc.args).entry ?? "lib/main.dart") : null;
+  const toolArgs = [...(device ? ["-d", device] : []), ...parseArgs(p.attachArgs ?? "")];
   // `__flutter` tells the adapter launcher to use `flutter debug_adapter`
   // whatever the working directory holds (an add-to-app module lives below a
   // workspace root that has no Flutter dependency of its own). It is removed
   // before the request reaches the adapter.
   const extra: Record<string, unknown> = { __flutter: true };
   if (uri) extra.vmServiceUri = uri;
-  if (device) extra.toolArgs = ["-d", device];
+  if (toolArgs.length) extra.toolArgs = toolArgs;
   return {
     ...base(rc, adapter, cwd),
     request: "attach",
-    program: null,
+    program: entry && join(cwd, entry),
     extraJson: JSON.stringify(extra),
   };
 }
 
 const PHP_NAME = /^php(\d+(\.\d+)*)?(\.exe)?$/i;
+
+/** PHP's options whose value is the next argument (`-S 127.0.0.1:8000`, `-t public`). */
+const PHP_VALUE_OPTIONS = new Set(["-S", "-t", "-c", "-d", "-z"]);
+
+/** Where the script is among `php`'s arguments, after its options and their values; -1 without one. */
+function phpScriptIndex(args: string[]): number {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (PHP_VALUE_OPTIONS.has(arg)) i++;
+    else if (!arg.startsWith("-")) return i;
+  }
+  return -1;
+}
 
 /**
  * php-debug runs `runtimeExecutable runtimeArgs program args` and doesn't enable Xdebug: debug mode and
@@ -425,8 +510,9 @@ function phpDebugLaunch(rc: RunConfig, cwd: string, php: string | null): LaunchC
   let args: string[];
   if (PHP_NAME.test(name)) {
     // `php [options] script args`: the options stay with PHP; the script is a file (`artisan`).
+    // Its own web server (`php -S … -t public`) has none: every request is a session.
     if (name !== rc.command) runtime = resolveCommand(rc.command, cwd);
-    const at = rc.args.findIndex((a) => !a.startsWith("-"));
+    const at = phpScriptIndex(rc.args);
     runtimeArgs.push(...(at < 0 ? rc.args : rc.args.slice(0, at)));
     program = at < 0 ? "" : join(cwd, rc.args[at]!);
     args = at < 0 ? [] : rc.args.slice(at + 1);
@@ -445,9 +531,14 @@ function phpDebugLaunch(rc: RunConfig, cwd: string, php: string | null): LaunchC
 
 /**
  * The launch configuration that debugs `rc`, or `null` when it has no adapter.
- * `root` is the project root (default working directory).
+ * `root` is the project root (default working directory); `templates` are debugpy's (`templateBreakpoints`).
  */
-export function launchConfigFor(rc: RunConfig, root: string, php: string | null = null): LaunchConfig | null {
+export function launchConfigFor(
+  rc: RunConfig,
+  root: string,
+  php: string | null = null,
+  templates = NO_TEMPLATE_BREAKPOINTS,
+): LaunchConfig | null {
   const adapter = rc.debugAdapter;
   if (!adapter || debugUnsupportedReason(rc)) return null;
   const cwd = rc.cwd ? join(root, rc.cwd) : root;
@@ -457,12 +548,13 @@ export function launchConfigFor(rc: RunConfig, root: string, php: string | null 
   if (adapter === "codelldb" || adapter === "lldb-dap" || adapter === "gdb") {
     return rc.kind === "cargo" ? cargoLaunch(rc, cwd, adapter) : nativeLaunch(rc, cwd, adapter);
   }
-  if (adapter === "debugpy") return debugpyLaunch(rc, cwd);
+  if (adapter === "debugpy") return debugpyLaunch(rc, cwd, templates);
   if (adapter === "js-debug") return jsDebugLaunch(rc, cwd);
   if (adapter === "bun-dap") return bunDapLaunch(rc, cwd);
   if (adapter === "delve") return delveLaunch(rc, cwd, root);
   if (adapter === "godot") return godotLaunch(rc, cwd);
   if (adapter === "php-debug") return phpDebugLaunch(rc, cwd, php);
+  if (adapter === "netcoredbg" && rc.kind === "dotnet-test") return null;
   if (adapter === "netcoredbg" && rc.kind === "dotnet") {
     if (!rc.params?.targetPath) return null;
     return {

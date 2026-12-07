@@ -4,25 +4,33 @@
  * to it (platform/remote.ts).
  */
 import { registerActions } from "@/platform/actions";
-import { disconnectRemote, useRemote } from "@/platform/remote";
+import { disconnectRemote, provideBackendBusyPrompt, stopRemoteBackend, useRemote } from "@/platform/remote";
 import { lazyComponent } from "@/ui";
 import { maybeEditorService, registerOverlay, registerStatusItem, registerToolWindow } from "@/workbench/contributions";
-import { confirmLeaveProject } from "@/platform/project";
+import { isStatusItemVisible, setStatusWidgetAvailable, setStatusWidgetVisible } from "@/workbench/statusBarWidgets";
+import { confirm } from "@/workbench/messages";
+import { tx } from "@/platform/i18n";
+import { confirmLeaveProject, useProject } from "@/platform/project";
 import { ConnectHost } from "./ConnectDialog";
-import { reopenInContainer } from "./container";
-import { reloadEnvironment } from "./environment";
+import { closeChangeLimitsDialog, DevContainerLimitsDialogHost } from "./ChangeLimitsDialog";
+import { installConnectHandoff, showConnect } from "./connectWindow";
+import { installDevContainerNotifications, registerDevContainerBanner, reopenInContainer } from "./container";
+import { installDirenvNotifications, reloadEnvironment } from "./environment";
+import { REMOTE_RESOURCES_WIDGET, RemoteResources } from "./RemoteResources";
 import { RemoteStatus } from "./RemoteStatus";
-import { closeConnectDialog, openConnectDialog } from "./model";
+import { closeConnectDialog } from "./model";
 import { restorePorts, usePorts } from "./ports";
 import { installReconnect, reconnectNow } from "./reconnect";
+import { canMonitorRemoteHost, refreshRemoteResources, useRemoteResources } from "./resources";
 
-/** Forwarded ports are available while this window is connected to an SSH host or a dev container. */
+/** Forwarded ports are available while this window is connected to an SSH host, a WSL distribution or a dev container. */
 function trackPortsWindow(): () => void {
   let off: (() => void) | null = null;
   let session = useRemote.getState().session;
   const sync = () => {
     const next = useRemote.getState().session;
-    const connected = next?.target.kind === "ssh" || next?.target.kind === "devContainer";
+    const connected =
+      next?.target.kind === "ssh" || next?.target.kind === "wsl" || next?.target.kind === "devContainer";
     if (connected && (next !== session || !off)) {
       usePorts.setState({ ports: [] });
       void restorePorts();
@@ -32,7 +40,7 @@ function trackPortsWindow(): () => void {
       off = registerToolWindow({
         id: "remote.ports",
         title: "Ports",
-        icon: "web",
+        icon: "toolwindow-ports",
         anchor: "bottom",
         order: 40,
         stripe: "onUse",
@@ -53,10 +61,39 @@ function trackPortsWindow(): () => void {
 }
 
 export function activate(): () => void {
+  const syncResourcesWidget = () => {
+    const { session, lost } = useRemote.getState();
+    setStatusWidgetAvailable(
+      REMOTE_RESOURCES_WIDGET.id,
+      Boolean(session && lost === null && canMonitorRemoteHost(session)),
+    );
+  };
+  syncResourcesWidget();
+  const offResourcesAvailability = useRemote.subscribe(syncResourcesWidget);
+
   const disposers = [
+    () => {
+      offResourcesAvailability();
+      setStatusWidgetAvailable(REMOTE_RESOURCES_WIDGET.id, false);
+    },
+    provideBackendBusyPrompt(() =>
+      confirm({
+        title: tx("Stop Remote Backend"),
+        message: tx(
+          "The backend of another OpenIDEA build, for example the one from before an upgrade, still has this project open, so this build can't open it. Stop that backend and open the project? Its terminals, runs and agent sessions end, and changes it hasn't saved are lost.",
+        ),
+        ok: tx("Stop Backend and Open"),
+        icon: "warning",
+      }),
+    ),
     trackPortsWindow(),
     installReconnect(),
+    installDirenvNotifications(),
+    installDevContainerNotifications(),
+    registerDevContainerBanner(),
     registerOverlay({ id: "remote.connect", component: ConnectHost }),
+    registerOverlay({ id: "remote.devcontainerLimits", component: DevContainerLimitsDialogHost }),
+    installConnectHandoff(),
     registerStatusItem({
       id: "remote.location",
       title: "Remote Host",
@@ -64,15 +101,38 @@ export function activate(): () => void {
       priority: 100,
       component: RemoteStatus,
     }),
+    registerStatusItem({
+      ...REMOTE_RESOURCES_WIDGET,
+      align: "left",
+      priority: 99,
+      component: RemoteResources,
+    }),
     registerActions([
+      {
+        id: "remote.showResources",
+        title: "Show Remote Host Resources",
+        description: "Shows CPU, memory, network, disk and running processes of the remote host.",
+        category: "View",
+        icon: "info",
+        keywords: ["ssh", "remote", "cpu", "memory", "ram", "network", "disk", "processes", "metrics", "resources"],
+        when: "projectRemote && !remoteConnectionLost",
+        run: async () => {
+          const overrides = useProject.getState().settings?.appearance?.statusBarWidgets;
+          if (!isStatusItemVisible(REMOTE_RESOURCES_WIDGET, overrides)) {
+            await setStatusWidgetVisible(REMOTE_RESOURCES_WIDGET.id, true);
+          }
+          await refreshRemoteResources(true);
+          useRemoteResources.setState({ popupOpen: true });
+        },
+      },
       {
         id: "remote.connect",
         title: "Remote Development…",
-        description: "Opens a project folder on an SSH host; the IDE backend runs on that host.",
+        description: "Opens a project on an SSH host, in WSL, or in a dev container.",
         category: "File",
-        icon: "folder",
+        icon: "remote",
         keywords: ["ssh", "remote", "server", "gateway", "connect", "host"],
-        run: () => openConnectDialog(),
+        run: () => showConnect(),
       },
       {
         id: "remote.reconnect",
@@ -100,6 +160,35 @@ export function activate(): () => void {
         },
       },
       {
+        id: "remote.stopBackend",
+        title: "Stop Remote Backend",
+        description:
+          "Stops the remote IDE backend and its terminals, runs and agent sessions, then closes the project.",
+        category: "File",
+        keywords: ["ssh", "remote", "stop", "shutdown", "backend", "server"],
+        when: "projectRemote && !remoteConnectionLost",
+        run: async () => {
+          const host = useRemote.getState().session?.host;
+          if (!host) return;
+          if (
+            !(await confirm({
+              title: tx("Stop Remote Backend"),
+              message: tx`Stop the IDE backend on ${host} and terminate its running terminals, runs and agent sessions?`,
+              ok: tx("Stop Backend"),
+              icon: "warning",
+            }))
+          )
+            return;
+          if (!(await confirmLeaveProject(false))) return;
+          try {
+            await stopRemoteBackend();
+          } catch (e) {
+            maybeEditorService()?.cancelClose?.();
+            throw e;
+          }
+        },
+      },
+      {
         id: "remote.reopenInContainer",
         title: "Reopen in Container",
         description:
@@ -108,7 +197,7 @@ export function activate(): () => void {
         icon: "folder",
         keywords: ["devcontainer", "dev container", "docker", "container", "remote"],
         when: "projectOpen",
-        run: () => reopenInContainer(),
+        run: ({ arg }) => reopenInContainer(typeof arg === "string" ? arg : undefined),
       },
       {
         id: "remote.reloadEnvironment",
@@ -116,7 +205,20 @@ export function activate(): () => void {
         description:
           "Reads the login shell's environment (and devcontainer.json remoteEnv on a remote host) again for new terminals and processes.",
         category: "File",
-        keywords: ["env", "environment", "variables", "path", "shell", "remoteEnv", "devcontainer", "reload"],
+        keywords: [
+          "env",
+          "environment",
+          "variables",
+          "path",
+          "shell",
+          "remoteEnv",
+          "devcontainer",
+          "direnv",
+          "envrc",
+          "nix",
+          "flake",
+          "reload",
+        ],
         when: "projectOpen",
         run: () => reloadEnvironment(),
       },
@@ -125,5 +227,6 @@ export function activate(): () => void {
   return () => {
     disposers.reverse().forEach((d) => d());
     closeConnectDialog();
+    closeChangeLimitsDialog();
   };
 }

@@ -6,7 +6,9 @@ import { trackEditorCopies } from "./references";
 import userEvent from "@testing-library/user-event";
 import { caretOf, setCaret, textOf, typeChars, typeIn } from "./composerTesting";
 import chipStyles from "./ReferenceChip.module.css";
-import { FILES_DRAG, dragSession } from "@/ui";
+import { CHANGES_DRAG, FILES_DRAG, dragSession, useContextMenuStore } from "@/ui";
+import { EDITOR_TAB_MIME, provideEditorService, type EditorService } from "@/workbench/contributions";
+import { useProject } from "@/platform/project";
 
 const findFiles = vi.fn();
 const findDirs = vi.fn();
@@ -14,6 +16,8 @@ const pathCompletions = vi.fn();
 const fsProbe = vi.fn();
 const fsEntryKind = vi.fn();
 const findSymbols = vi.fn();
+const vcsRemotes = vi.fn();
+const openExternalUrl = vi.fn();
 const agentPrompt = vi.fn((..._args: unknown[]) => Promise.resolve({ status: "ok", data: null }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
@@ -30,14 +34,20 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       fsEntryKind: (path: string) => fsEntryKind(path),
       findSymbols: (query: string, filter: string, limit: number) => findSymbols(query, filter, limit),
       agentPrompt: (...args: unknown[]) => agentPrompt(...args),
+      vcsRemotes: (repo: string | null) => vcsRemotes(repo),
     },
   };
 });
+vi.mock("@/platform/openUrl", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/platform/openUrl")>()),
+  openExternalUrl: (url: string) => openExternalUrl(url),
+}));
 
 import { Composer } from "./Composer";
-import { registerAgentContextSource } from "@/workbench/contributions";
+import { ReferencedText } from "./ReferenceChip";
+import { provideNotificationService, registerAgentContextSource } from "@/workbench/contributions";
 import { useEditorRegistry, type TextEditorHandle } from "@/editor/api";
-import { composerDraft, sendMessage, setIdeContext, updateComposer, useAgents } from "./store";
+import { composerDraft, sendMessage, updateComposer } from "./store";
 import { emptyDraft, toPrompt } from "./composerModel";
 
 const ID = "folders-test";
@@ -77,12 +87,34 @@ beforeEach(() => {
         ? ok(path.endsWith(".ts") ? "file" : "dir")
         : Promise.resolve({ status: "error", error: { kind: "notFound", message: "" } }),
     );
+  vcsRemotes.mockReset().mockReturnValue(ok([{ name: "origin", url: "git@github.com:o/r.git" }]));
+  openExternalUrl.mockReset();
   fsProbe.mockReset().mockReturnValue(
     Promise.resolve({
       status: "error",
       error: { kind: "notFound", message: "" },
     }),
   );
+});
+
+// Menu paste must take the same path conversion as a keyboard paste.
+it("pastes a project path from the context menu", async () => {
+  const box = renderComposer();
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { readText: vi.fn().mockResolvedValue("/p/src/a.ts:3-5") } });
+  try {
+    fireEvent.contextMenu(box);
+    const item = useContextMenuStore
+      .getState()
+      .menu?.items.find((entry) => "label" in entry && entry.label === "Paste");
+    expect(item && "run" in item && item.run).toBeTruthy();
+    await act(async () => {
+      if (item && "run" in item) item.run?.();
+    });
+    expect(textOf(box)).toContain("@src/a.ts:3-5");
+  } finally {
+    vi.unstubAllGlobals();
+    useContextMenuStore.setState({ menu: null });
+  }
 });
 
 describe("Composer dropped paths", () => {
@@ -117,27 +149,120 @@ describe("Composer dropped paths", () => {
     }
     expect(composerDraft(ID).files).toEqual([
       { path: "/p/src/a.ts", rel: "src/a.ts" },
-      { path: "/p/src/dir", rel: "src/dir" },
+      { path: "/p/src/dir", rel: "src/dir/" },
     ]);
-    expect(textOf(box)).toBe("@src/a.ts @src/dir ");
+    expect(textOf(box)).toBe("@src/a.ts @src/dir/ ");
+  });
+
+  it("references the files dragged from the Commit tool window's Changes tree", () => {
+    const box = renderComposer();
+    const restore = document.elementFromPoint;
+    document.elementFromPoint = () => box;
+    try {
+      act(() => {
+        const drag = dragSession({ type: CHANGES_DRAG, payload: "/p/docs/a.md\n/p/docs/b.md\n" });
+        expect(drag.move(0, 0)).toBe(true);
+        expect(drag.drop(0, 0)).toBe(true);
+      });
+    } finally {
+      document.elementFromPoint = restore;
+    }
+    expect(composerDraft(ID).files).toEqual([
+      { path: "/p/docs/a.md", rel: "docs/a.md" },
+      { path: "/p/docs/b.md", rel: "docs/b.md" },
+    ]);
+    expect(textOf(box)).toBe("@docs/a.md @docs/b.md ");
+  });
+
+  it("references the file of an editor tab dragged onto it and ignores other tabs", () => {
+    provideEditorService({
+      tabInput: (_pane: string, tab: string) =>
+        tab === "file"
+          ? { kind: "file", key: "/p/src/a.ts", path: "/p/src/a.ts" }
+          : { kind: "agentSession", key: "agent:one", data: { task: "one" } },
+    } as unknown as EditorService);
+    const box = renderComposer();
+    const restore = document.elementFromPoint;
+    document.elementFromPoint = () => box;
+    try {
+      act(() => {
+        const other = dragSession({
+          type: EDITOR_TAB_MIME,
+          payload: JSON.stringify({ paneId: "p", tabId: "session" }),
+        });
+        expect(other.drop(0, 0)).toBe(false);
+        const file = dragSession({ type: EDITOR_TAB_MIME, payload: JSON.stringify({ paneId: "p", tabId: "file" }) });
+        expect(file.drop(0, 0)).toBe(true);
+      });
+    } finally {
+      document.elementFromPoint = restore;
+    }
+    expect(textOf(box)).toBe("@src/a.ts ");
   });
 
   it("deduplicates live references and allows a deleted reference to be dropped again", () => {
     const box = renderComposer();
     drop(box, "/p/src/a.ts\n/p/src/a.ts\n/p/src/dir/");
     drop(box, "/p/src/a.ts\n/p/src/dir/");
-    expect(textOf(box)).toBe("@src/a.ts @src/dir ");
-    typeIn(box, "@src/dir ");
+    expect(textOf(box)).toBe("@src/a.ts @src/dir/ ");
+    typeIn(box, "@src/dir/ ");
     drop(box, "/p/src/a.ts");
-    expect(textOf(box)).toBe("@src/dir @src/a.ts ");
+    expect(textOf(box)).toBe("@src/dir/ @src/a.ts ");
     expect(toPrompt(composerDraft(ID)).files).toEqual(["/p/src/dir", "/p/src/a.ts"]);
   });
 
   it("maps project files and folders into the task worktree, rejecting external paths", () => {
     const box = renderComposer("/worktree");
     drop(box, "/p/src/a.ts\n/p/src/dir/\n/external/a.ts\n/p-other/a.ts\n/p/../external/b.ts\nrelative.ts");
-    expect(textOf(box)).toBe("@src/a.ts @src/dir ");
+    expect(textOf(box)).toBe("@src/a.ts @src/dir/ ");
     expect(toPrompt(composerDraft(ID)).files).toEqual(["/worktree/src/a.ts", "/worktree/src/dir"]);
+  });
+
+  describe("in a workspace", () => {
+    beforeEach(() => {
+      useProject.setState({ project: { root: "/ws", workspace: { projects: ["/p", "/front"] } } as never });
+      return () => useProject.setState({ project: null });
+    });
+
+    it("references the files and folders of another project by its name", () => {
+      const box = renderComposer("/worktree");
+      drop(box, "/front/src/App.vue\n/front/src/views/\n/p/src/a.ts");
+      expect(textOf(box)).toBe("@front/src/App.vue @front/src/views/ @src/a.ts ");
+      expect(toPrompt(composerDraft(ID)).files).toEqual([
+        "/front/src/App.vue",
+        "/front/src/views",
+        "/worktree/src/a.ts",
+      ]);
+    });
+
+    it("says why a path outside the projects is not added", () => {
+      const notify = vi.fn();
+      provideNotificationService({ notify } as never);
+      const box = renderComposer();
+      drop(box, "/external/a.ts\n/front/b.ts");
+      expect(textOf(box)).toBe("@front/b.ts ");
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Only files of this window's projects can be referenced" }),
+      );
+    });
+
+    it("completes the files of every project, named relative to the task or by project", async () => {
+      findFiles.mockReturnValue(
+        ok([
+          { path: "/p/src/agents.ts", relPath: "p/src/agents.ts", score: 40, indices: [2, 3] },
+          { path: "/front/src/App.vue", relPath: "front/src/App.vue", score: 30, indices: [6] },
+        ]),
+      );
+      findDirs.mockReturnValue(ok([]));
+      const box = renderComposer("/worktree");
+      typeIn(box, "@a");
+      const list = await screen.findByRole("listbox");
+      await within(list).findByText("front/src");
+      expect(within(list).getByText("src")).toBeTruthy();
+      await userEvent.keyboard("{ArrowDown}{Enter}");
+      expect(textOf(box)).toBe("@front/src/App.vue ");
+      expect(toPrompt(composerDraft(ID)).files).toEqual(["/front/src/App.vue"]);
+    });
   });
 });
 
@@ -215,6 +340,27 @@ describe("Composer reference chips", () => {
     // Not referenced: marked as typed.
     expect(screen.getByText("@other.ts")).toHaveClass(chipStyles.pending!);
     expect(textOf(box)).toBe("see @src/a.ts:10-20 and @other.ts ");
+  });
+
+  it("selects whole reference and link chips and clears the selected state when the caret collapses", () => {
+    const box = renderComposer();
+    act(() => updateComposer(ID, { files: [{ path: "/p/src/a.ts", rel: "src/a.ts" }] }));
+    const text = "@src/a.ts https://example.com text";
+    typeIn(box, text);
+    const link = box.querySelector("[data-link-url]")!;
+    expect(chips()[0]).not.toHaveClass(chipStyles.selected!);
+    expect(link).not.toHaveClass(chipStyles.selected!);
+
+    setCaret(box, 0, text.length);
+    expect(chips()[0]).toHaveClass(chipStyles.selected!);
+    expect(link).toHaveClass(chipStyles.selected!);
+    setCaret(box, "@src/a.ts".length, 0);
+    expect(chips()[0]).toHaveClass(chipStyles.selected!);
+    expect(link).not.toHaveClass(chipStyles.selected!);
+    setCaret(box, text.length);
+    expect(chips()[0]).not.toHaveClass(chipStyles.selected!);
+    expect(link).not.toHaveClass(chipStyles.selected!);
+    expect(textOf(box)).toBe(text);
   });
 
   it("turns a chip back into its text on Backspace, and folds it again when the caret leaves", async () => {
@@ -317,60 +463,102 @@ describe("Composer editing", () => {
   });
 });
 
-describe("Composer current file", () => {
-  it("offers the focused editor's file, and adds it with the selection to requests when chosen", () => {
-    const view = {} as TextEditorHandle["view"];
-    act(() => setIdeContext(false));
-    act(() =>
-      useEditorRegistry.setState({ active: { view, ctx: { path: "/p/src/main.ts" } as TextEditorHandle["ctx"] } }),
+describe("Composer links", () => {
+  const links = () => [...document.querySelectorAll<HTMLElement>("[data-link-url]")];
+  const notFound = () => Promise.resolve({ status: "error", error: { kind: "notFound", message: "" } });
+
+  it("shows a link as a chip once the caret leaves it, and keeps the text as written", () => {
+    const box = renderComposer();
+    typeIn(box, "fix https://github.com/o/r/issues/7");
+    // Still being typed.
+    expect(links()).toHaveLength(0);
+    typeChars(box, " and see [the spec](https://a.dev/spec) ");
+    expect(links().map((l) => [l.dataset.linkUrl, l.textContent])).toEqual([
+      ["https://github.com/o/r/issues/7", "r#7"],
+      ["https://a.dev/spec", "the spec"],
+    ]);
+    expect(links()[0]).toHaveAccessibleName("Issue link r#7");
+    expect(textOf(box)).toBe("fix https://github.com/o/r/issues/7 and see [the spec](https://a.dev/spec) ");
+    fireEvent.click(links()[1]!);
+    expect(openExternalUrl).toHaveBeenCalledWith("https://a.dev/spec");
+    fireEvent.click(within(links()[0]!).getByRole("button", { name: "Remove" }));
+    expect(textOf(box)).toBe("fix and see [the spec](https://a.dev/spec) ");
+  });
+
+  it("edits a link as text while the caret is at its end", () => {
+    const box = renderComposer();
+    typeIn(box, "see https://a.dev/x ");
+    expect(links()).toHaveLength(1);
+    fireEvent.keyDown(box, { key: "Backspace" });
+    expect(links()).toHaveLength(0);
+    fireEvent.keyDown(box, { key: "Backspace" });
+    expect(textOf(box)).toBe("see https://a.dev/");
+    setCaret(box, 0);
+    expect(links()).toHaveLength(1);
+  });
+
+  it("links the selected text to a pasted URL", async () => {
+    const box = renderComposer();
+    const user = userEvent.setup();
+    typeIn(box, "read the spec first");
+    setCaret(box, 5, 13);
+    await user.paste("https://a.dev/spec");
+    expect(textOf(box)).toBe("read [the spec](https://a.dev/spec) first");
+  });
+
+  it("references the project file a pasted GitHub link names, with its lines", async () => {
+    const box = renderComposer();
+    const user = userEvent.setup();
+    act(() => box.focus());
+    // `feat/x` is the branch: `x/src/a.ts` is not a file here.
+    fsEntryKind.mockImplementation((path: string) =>
+      path === "/p/src/a.ts" ? ok("file") : path === "/p/src" ? ok("dir") : notFound(),
     );
-    try {
-      renderComposer();
-      const offer = screen.getByRole("button", { name: /main\.ts/ });
-      expect(offer).toHaveTextContent("Current File");
-      fireEvent.click(offer);
-      expect(useAgents.getState().ideContext).toBe(true);
-      expect(composerDraft(ID).text).toBe("");
-      expect(screen.queryByRole("button", { name: /main\.ts/ })).toBeNull();
-      expect(screen.getByTitle("src/main.ts is added to your request")).toHaveTextContent("Current File");
-    } finally {
-      act(() => useEditorRegistry.setState({ active: null }));
-    }
+    await user.paste("https://github.com/o/r/blob/feat/x/src/a.ts#L3-L5");
+    await vi.waitFor(() => expect(textOf(box)).toBe("@src/a.ts:3-5 "));
+    expect(vcsRemotes).toHaveBeenCalledWith("/p");
+    expect(fsEntryKind).toHaveBeenCalledWith("/p/x/src/a.ts");
+    expect(toPrompt(composerDraft(ID)).files).toEqual(["/p/src/a.ts"]);
+    await user.paste("https://github.com/o/r/tree/main/src");
+    await vi.waitFor(() => expect(textOf(box)).toBe("@src/a.ts:3-5 @src/ "));
+  });
+
+  it("pastes a GitHub link into another repository, or to a file not here, as the URL", async () => {
+    const box = renderComposer();
+    const user = userEvent.setup();
+    act(() => box.focus());
+    await user.paste("https://github.com/other/r/blob/main/src/a.ts");
+    await vi.waitFor(() => expect(textOf(box)).toBe("https://github.com/other/r/blob/main/src/a.ts"));
+    expect(fsEntryKind).not.toHaveBeenCalled();
+    act(() => updateComposer(ID, emptyDraft()));
+    fsEntryKind.mockReturnValue(notFound());
+    await user.paste("https://github.com/o/r/blob/main/gone.ts");
+    await vi.waitFor(() => expect(textOf(box)).toBe("https://github.com/o/r/blob/main/gone.ts"));
+    expect(composerDraft(ID).files).toEqual([]);
+  });
+
+  it("shows links in a sent message as chips that open them", () => {
+    render(<ReferencedText text="see https://github.com/o/r/pull/12 and @src/a.ts" cwd="/p" />);
+    const chip = screen.getByRole("button", { name: "Pull request link r#12" });
+    expect(chip).toHaveTextContent("r#12");
+    expect(document.querySelector("[data-ref-path]")).toHaveAttribute("data-ref-path", "/p/src/a.ts");
+    fireEvent.click(chip);
+    expect(openExternalUrl).toHaveBeenCalledWith("https://github.com/o/r/pull/12");
   });
 });
 
-describe("Composer IDE context", () => {
-  it("sends the focused editor's file, or its selected lines, while IDE context is on", async () => {
+describe("Composer current file", () => {
+  it("does not auto-offer or silently attach the focused editor's file", async () => {
     const view = new EditorView({ doc: "a\nb\nc\nd\n" });
-    act(() => setIdeContext(true));
     act(() =>
       useEditorRegistry.setState({ active: { view, ctx: { path: "/p/src/main.ts" } as TextEditorHandle["ctx"] } }),
     );
     try {
       renderComposer();
-      expect(screen.queryByRole("button", { name: /main\.ts/ })).toBeNull();
-      expect(screen.getByTitle("src/main.ts is added to your request")).toHaveTextContent("Current File");
-
-      const send = async (text: string) => {
-        updateComposer(ID, { text });
-        await sendMessage(ID, false);
-        return agentPrompt.mock.lastCall?.[1];
-      };
-      expect(await send("explain")).toEqual({ text: "explain", files: ["/p/src/main.ts"], images: [] });
-      // Lines 2–3: the selection ends at the start of line 4.
-      view.dispatch({ selection: { anchor: 2, head: 6 } });
-      expect(await send("explain")).toEqual({
-        text: "explain\n\n@src/main.ts:2-3",
-        files: ["/p/src/main.ts"],
-        images: [],
-      });
-      // A draft that already references the file is sent as written.
-      expect(await send("see @src/main.ts:1")).toEqual({ text: "see @src/main.ts:1", files: [], images: [] });
-
-      fireEvent.click(screen.getByRole("button", { name: "Don't Add the Current File" }));
-      expect(useAgents.getState().ideContext).toBe(false);
-      expect(screen.getByRole("button", { name: /main\.ts/ })).toHaveTextContent("Current File");
-      expect(await send("explain")).toEqual({ text: "explain", files: [], images: [] });
+      expect(screen.queryByText("Current File")).toBeNull();
+      updateComposer(ID, { text: "explain" });
+      await sendMessage(ID, false);
+      expect(agentPrompt.mock.lastCall?.[1]).toEqual({ text: "explain", files: [], images: [] });
     } finally {
       act(() => useEditorRegistry.setState({ active: null }));
       view.destroy();

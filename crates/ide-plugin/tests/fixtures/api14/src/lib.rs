@@ -1,4 +1,4 @@
-use openidea_plugin::{Error, Event, Invocation, Plugin, StatusItem, host, register_plugin};
+use openidea_plugin::{Error, Event, Invocation, Plugin, StatusItem, StatusMenuEntry, host, register_plugin};
 #[derive(Default)]
 struct Api14;
 impl Plugin for Api14 {
@@ -73,6 +73,21 @@ impl Plugin for Api14 {
                 let response = host::fetch(&openidea_plugin::HttpRequest::get(arg))?;
                 Ok(Some(String::from_utf8_lossy(&response.body).into()))
             }
+            "fetch-stream" => {
+                // `<count> <url>`: the first `count` events, then the stream is dropped.
+                let (count, url) = arg.split_once(' ').unwrap_or(("1", arg));
+                let stream = host::fetch_stream(&openidea_plugin::HttpRequest::get(url))?;
+                let mut out = vec![stream.status().to_string()];
+                let mut events = stream.events();
+                for _ in 0..count.parse::<usize>().unwrap_or(1) {
+                    out.push(match events.next(5_000)? {
+                        Some(event) => format!("{}:{}", event.event, event.data),
+                        None if events.is_done() => "done".into(),
+                        None => "timeout".into(),
+                    });
+                }
+                Ok(Some(out.join("|")))
+            }
             "global-status" | "window-status" => {
                 let item = StatusItem { text: arg.into(), tooltip: None, command: Some("events".into()) };
                 if id == "global-status" {
@@ -80,6 +95,17 @@ impl Plugin for Api14 {
                 } else {
                     host::set_window_status_item("state", &item)?;
                 }
+                Ok(None)
+            }
+            "menu-status" | "bad-menu-status" => {
+                let item = StatusItem { text: arg.into(), tooltip: None, command: None };
+                let command = if id == "menu-status" { "events" } else { "undeclared" };
+                let menu = [
+                    StatusMenuEntry::Header("App".into()),
+                    StatusMenuEntry::action("Open", command).with_description("https://app.test").with_argument("web"),
+                    StatusMenuEntry::Separator,
+                ];
+                host::set_status_item_menu("menu", &item, &menu)?;
                 Ok(None)
             }
             "remove-window-status" => {
@@ -148,6 +174,7 @@ impl Plugin for Api14 {
                             .into_iter()
                             .map(|r| [r.start.line, r.start.character, r.end.line, r.end.character])
                             .collect::<Vec<_>>(),
+                        e.visible_lines().unwrap(),
                     )
                 });
                 received.push(serde_json::json!({ "kind": kind, "data": data, "editor": editor }));

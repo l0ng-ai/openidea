@@ -121,17 +121,6 @@ async function runCheck() {
   }
 }
 
-const NIGHTLY_PROMPT_KEY = "openidea.update.nightlyPromptedAt";
-const NIGHTLY_PROMPT_INTERVAL_MS = 24 * 60 * 60 * 1000;
-
-/** Nightly builds come out more often than anyone wants to be asked: at most one prompt a day. */
-function nightlyPromptDue(now = Date.now()): boolean {
-  const last = Number(localStorage.getItem(NIGHTLY_PROMPT_KEY));
-  if (now - last < NIGHTLY_PROMPT_INTERVAL_MS) return false;
-  localStorage.setItem(NIGHTLY_PROMPT_KEY, String(now));
-  return true;
-}
-
 /** Start one backend schedule after this window can receive its notifications. */
 export function installUpdateChecks(): () => void {
   let disposed = false;
@@ -167,7 +156,6 @@ export async function notifyUpdate(update: UpdateInfo, userInitiated = false): P
     );
     if (!claimed) return;
   }
-  if (!userInitiated && update.currentVersion.includes("-nightly.") && !nightlyPromptDue()) return;
   notifications().notify({
     level: "info",
     title: t("app.update.available", { version: update.version }),
@@ -241,9 +229,13 @@ async function runInstall(version: string, source: UpdateSource, notes: string |
   upsertTask({ id: INSTALL_TASK_ID, title, message: null, fraction: null, done: false, cancel });
   // Replaces the notification whose action is now spent.
   balloon([{ label: t("app.update.cancel"), run: cancel }]);
+  // The restarted app reads this to show the What's New page of the version it now runs.
+  // Recorded first: the Windows installer ends the app before the install returns.
+  const undoRecord = recordInstalledUpdate(version, notes);
   try {
     await call(commands.appInstallUpdate(source, request, channel));
   } catch (e) {
+    undoRecord();
     if (isCancelled(e)) {
       notifications().notify({
         level: "info",
@@ -269,8 +261,6 @@ async function runInstall(version: string, source: UpdateSource, notes: string |
   } finally {
     upsertTask({ id: INSTALL_TASK_ID, title, message: null, fraction: 1, done: true });
   }
-  // The restarted app reads this to show the What's New page of the version it now runs.
-  recordInstalledUpdate(version, notes);
   const restart = () => void commands.appRestart();
   // Stays if a window cancels the restart (unsaved changes): the update applies on the next start.
   notifications().notify({

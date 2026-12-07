@@ -7,13 +7,17 @@
  *
  * Rendered by `InputDialogsHost` (in `OverlayHost`).
  */
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { create } from "zustand";
-import { registerHostPathChooser, type ChoosePathOptions } from "@/platform/choosePath";
+import { registerHostPathChooser, type HostPathOptions } from "@/platform/choosePath";
 import { t, tx, VerbatimTextContext } from "@/platform/i18n";
-import { call, commands, type FileEntry } from "@/platform/ipc";
+import { call, commands, isErrorKind, type FileEntry } from "@/platform/ipc";
+import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { Checkbox, Dialog, Given, Icon, IconButton, Input, List, T } from "@/ui";
+import { fuzzyMatch } from "@/ui/match";
+import { listNavigate } from "@/ui/List";
+import { confirm } from "./messages";
 import styles from "./inputDialogs.module.css";
 
 export interface PromptInputOptions {
@@ -57,13 +61,61 @@ export interface PickItemsOptions {
   signal?: AbortSignal;
   /** Title, text and labels come from outside the IDE (a plugin) and are shown as written. */
   verbatim?: boolean;
+  /**
+   * Show a filter field above the list, where typing narrows the candidates and the arrows move
+   * the selection. Off by default: a caller that passes a handful of fixed items gets the plain
+   * list it always had, with the arrows and Enter doing what they did.
+   */
+  filter?: boolean;
+  /** The filter field's placeholder; only read with `filter`. */
+  filterPlaceholder?: string;
+  /**
+   * Show the filter field only when there are at least this many items. Ignored when `filter` is
+   * set, since that asks for it outright.
+   */
+  filterFrom?: number;
+}
+
+/**
+ * A plain `pick` is a list you arrow through, which is fine for a handful of choices and
+ * unworkable above a screenful. Rather than give plugins a second entry point, the field appears
+ * once the list is long enough to need it.
+ */
+const FILTER_FROM = 15;
+
+/**
+ * How long a quick-pick waits after a keystroke before asking the plugin again. Short enough to
+ * feel immediate, long enough that typing a word is one provider call rather than one per letter.
+ */
+
+const SCHEME_HOST = /^[a-z][a-z0-9+.-]*:\/\/[^/]*/i;
+
+/**
+ * The strings to try a query against, most specific first.
+ *
+ * A plugin that lists URLs gets pasted full addresses — `http://localhost:8080/api/notes` — while
+ * the label it renders is the path alone, so a plain substring search finds nothing: the host is
+ * not in the text. Dropping the scheme and authority leaves the part the label actually holds.
+ *
+ * The path is then offered with `{id}`-style placeholders and numeric segments collapsed, because
+ * the caller types the concrete value an address has, not the pattern the route was declared with.
+ * Both forms are tried so either spelling of the same route matches.
+ */
+function queryForms(query: string): string[] {
+  const bare = query.replace(SCHEME_HOST, "");
+  const forms = [query];
+  if (bare !== query) forms.push(bare);
+  // No digit-run match is needed: a path segment that is all digits is the concrete form of a parameter.
+  const loosened = bare.replace(/\/\d+(?=\/|$)/g, "/{id}");
+  if (loosened !== bare) forms.push(loosened);
+  return forms;
 }
 
 type Request =
   | { kind: "prompt"; id: number; options: PromptInputOptions; resolve: (v: string | null) => void }
   | { kind: "choose"; id: number; options: ChooseItemOptions; resolve: (v: string | null) => void }
   | { kind: "pick"; id: number; options: PickItemsOptions; resolve: (v: string[] | null) => void }
-  | { kind: "path"; id: number; options: ChoosePathOptions; resolve: (v: string | null) => void };
+  | { kind: "path"; id: number; options: HostPathOptions; resolve: (v: string[] | null) => void };
 
 const useInputDialogs = create<{ stack: Request[] }>(() => ({ stack: [] }));
 let seq = 0;
@@ -102,8 +154,8 @@ export function pickItems(options: PickItemsOptions): Promise<string[] | null> {
 }
 
 /** A file or folder on the host this window's commands run on, browsed in the IDE (a remote window's chooser). */
-export function choosePathOnHost(options: ChoosePathOptions): Promise<string | null> {
-  return open<string>((id, resolve) => ({ kind: "path", id, options, resolve }));
+function choosePathOnHost(options: HostPathOptions): Promise<string[] | null> {
+  return open<string[]>((id, resolve) => ({ kind: "path", id, options, resolve }), options.signal);
 }
 
 registerHostPathChooser(choosePathOnHost);
@@ -268,7 +320,6 @@ function ChooseDialog({ options, done }: { options: ChooseItemOptions; done: (v:
           activeIndex={active}
           onActiveChange={setActive}
           onActivate={(item) => done(item)}
-          rowHeight={24}
           className={styles.list}
           aria-label={options.title}
           empty={
@@ -286,17 +337,55 @@ function ChooseDialog({ options, done }: { options: ChooseItemOptions; done: (v:
 function PickDialog({ options, done }: { options: PickItemsOptions; done: (v: string[] | null) => void }) {
   const [active, setActive] = useState(0);
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
+  const [query, setQuery] = useState("");
+  // A long list gets the field without asking; a short one keeps the arrows-only behaviour every
+  // existing caller has, so nothing changes for a dialog with five choices.
+  const filtering = options.filter ?? options.items.length >= (options.filterFrom ?? FILTER_FROM);
   const toggle = (key: string) =>
     setChecked((prev) => {
       const next = new Set(prev);
       if (!next.delete(key)) next.add(key);
       return next;
     });
+  // A filtered pick keeps every item reachable by typing, so a checked item that the current
+  // query hides is still returned; `picked` therefore reads `options.items`, not `items`.
+  const items = useMemo(() => {
+    if (!filtering || !query.trim()) return options.items;
+    const q = query.trim();
+    const needles = queryForms(q);
+    return options.items.filter((i) => {
+      if (needles.some((n) => fuzzyMatch(i.label, n))) return true;
+      const description = i.description;
+      return !!description && needles.some((n) => fuzzyMatch(description, n));
+    });
+  }, [filtering, options.items, query]);
+  // The selection returns to the first match as the query narrows, so Enter acts on what is shown.
+  // Reset from the change that causes it rather than from an effect, which would render twice.
+  const narrow = (value: string) => {
+    setQuery(value);
+    setActive(0);
+  };
   const picked = options.multiple ? options.items.filter((i) => checked.has(i.key)).map((i) => i.key) : [];
-  const activeKey = options.items[active]?.key;
+  const activeKey = items[active]?.key;
   const confirm = () => {
     if (options.multiple) return done(picked);
     if (activeKey !== undefined) done([activeKey]);
+  };
+  // With a filter field the rows are not focusable, so the keys a list would handle arrive here.
+  const onFilterKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "PageDown" || e.key === "PageUp") {
+      e.preventDefault();
+      const next = listNavigate(e.key, { items, active, wrap: false });
+      if (next !== null) setActive(next);
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      confirm();
+      return;
+    }
+    // Escape must reach the dialog, which cancels; every other key stays in the field.
+    if (e.key !== "Escape") e.stopPropagation();
   };
   return (
     <Dialog
@@ -316,11 +405,24 @@ function PickDialog({ options, done }: { options: PickItemsOptions; done: (v: st
       ]}
     >
       <div className={styles.form}>
+        {filtering && (
+          <Input
+            data-autofocus
+            className={styles.filterInput}
+            aria-label={options.filterPlaceholder ?? options.title}
+            placeholder={options.filterPlaceholder}
+            value={query}
+            onChange={(e) => narrow(e.target.value)}
+            onKeyDown={onFilterKeyDown}
+          />
+        )}
         <List
-          items={options.items}
+          items={items}
           getKey={(item) => item.key}
           activeIndex={active}
           onActiveChange={setActive}
+          // With a filter field the focus belongs to it; the rows still respond to the mouse.
+          focusable={!filtering}
           onActivate={(item, _index, e) => {
             if (!options.multiple) return done([item.key]);
             if (e.type === "keydown") toggle(item.key);
@@ -330,7 +432,7 @@ function PickDialog({ options, done }: { options: PickItemsOptions; done: (v: st
           aria-label={options.title}
           empty={
             <div className={styles.hint}>
-              <T>Nothing to choose from</T>
+              {filtering && query.trim() ? <T>Nothing matches the filter</T> : <T>Nothing to choose from</T>}
             </div>
           }
           renderItem={(item, state) => (
@@ -352,8 +454,10 @@ function PickDialog({ options, done }: { options: PickItemsOptions; done: (v: st
 /** The folder that holds `path` (either separator), or null at a root. */
 export function parentPath(path: string): string | null {
   if (/^(?:[\\/]+|[A-Za-z]:[\\/]*)$/.test(path)) return null;
-  const trimmed = path.length > 1 ? path.replace(/[\\/]+$/, "") : path;
-  const cut = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  const posix = path.startsWith("/") && !path.startsWith("//");
+  const trimmed = path.replace(posix ? /\/+$/ : /[\\/]+$/, "");
+  const slash = trimmed.lastIndexOf("/");
+  const cut = posix ? slash : Math.max(slash, trimmed.lastIndexOf("\\"));
   if (cut < 0) return null;
   const parent = trimmed.slice(0, cut);
   // `/a` → `/`; `C:\a` → `C:\`.
@@ -361,30 +465,44 @@ export function parentPath(path: string): string | null {
   return parent === trimmed ? null : parent;
 }
 
-function PathDialog({ options, done }: { options: ChoosePathOptions; done: (v: string | null) => void }) {
+function PathDialog({ options, done }: { options: HostPathOptions; done: (v: string[] | null) => void }) {
   const root = useProject((s) => s.project?.root ?? null);
+  const title =
+    options.title ?? (options.save ? tx("Save As") : options.directory ? tx("Choose Directory…") : tx("Choose File…"));
   const [dir, setDir] = useState<string | null>(null);
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [active, setActive] = useState(-1);
   const [value, setValue] = useState(options.defaultPath || root || "");
+  const [selected, setSelected] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const request = useRef(0);
 
+  const inDir = (dir: string, name: string) => `${ipcPath(dir).replace(/\/$/, "")}/${name}`;
+  const isAbsolute = (path: string) => /^(?:\/|[A-Za-z]:\/)/.test(ipcPath(path));
   const isDir = (e: FileEntry) => e.kind === "dir" || (e.kind === "symlink" && e.targetKind === "dir");
-  const visit = async (path: string) => {
+  const nameOf = (path: string) => ipcPath(path).split("/").at(-1) ?? "";
+  const accepts = (entry: FileEntry) =>
+    isDir(entry) ||
+    (!options.directory &&
+      (!options.filters?.length ||
+        options.filters.some(({ extensions }) =>
+          extensions.some((ext) => ext === "*" || entry.name.toLowerCase().endsWith(`.${ext.toLowerCase()}`)),
+        )));
+  const visit = async (path: string, filename = "") => {
     const id = ++request.current;
     setLoading(true);
     try {
       const listed = await call(commands.fsReadDir(path));
       if (id !== request.current) return true;
       const shown = listed
-        .filter((e) => !options.directory || isDir(e))
+        .filter(accepts)
         .sort((a, b) => Number(isDir(b)) - Number(isDir(a)) || a.name.localeCompare(b.name));
       setDir(path);
       setEntries(shown);
       setActive(-1);
-      setValue(path);
+      setValue(filename ? inDir(path, filename) : path);
       setError(null);
       return true;
     } catch (e) {
@@ -396,7 +514,12 @@ function PathDialog({ options, done }: { options: ChoosePathOptions; done: (v: s
   };
 
   useEffect(() => {
-    const start = options.defaultPath || root || "/";
+    const initial = options.defaultPath || root || "/";
+    const start = root && !isAbsolute(initial) ? inDir(root, initial) : initial;
+    if (options.save) {
+      void visit(parentPath(start) ?? root ?? "/", nameOf(start));
+      return;
+    }
     // A file path starts in its folder, with the file in the field.
     void visit(start).then((ok) => {
       const parent = parentPath(start);
@@ -405,23 +528,42 @@ function PathDialog({ options, done }: { options: ChoosePathOptions; done: (v: s
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const move = (path: string) => visit(path, options.save && value !== dir ? nameOf(value) : "");
+  const toggle = (path: string) =>
+    setSelected((paths) => (paths.includes(path) ? paths.filter((p) => p !== path) : [...paths, path]));
   const choose = (entry: FileEntry) => {
-    if (isDir(entry)) void visit(entry.path);
-    else done(entry.path);
+    if (isDir(entry)) void move(entry.path);
+    else if (options.multiple) toggle(entry.path);
+    else if (options.save) setValue(entry.path);
+    else done([entry.path]);
   };
   const submit = async () => {
-    const path = value.trim();
-    if (!path) return;
-    let kind: string;
+    const input = value.trim();
+    if (loading || submitting) return;
+    if (options.multiple && selected.length) return done(selected);
+    if (!input) return;
+    const path = dir && !isAbsolute(input) ? inDir(dir, input) : input;
+    setSubmitting(true);
     try {
-      kind = await call(commands.fsEntryKind(path));
-    } catch {
-      return setError(tx("No such file or folder"));
+      const kind = await call(commands.fsEntryKind(path));
+      const folder = kind === "dir";
+      if (options.directory) return folder ? done([path]) : setError(tx("Choose a folder"));
+      if (folder) return void visit(path);
+      if (
+        !options.save ||
+        (await confirm({
+          title,
+          message: tx`File '${nameOf(path)}' already exists. Do you want to overwrite it?`,
+          ok: "Overwrite",
+        }))
+      )
+        done([path]);
+    } catch (e) {
+      if (options.save && isErrorKind(e, "notFound")) done([path]);
+      else setError(options.save && e instanceof Error ? e.message : tx("No such file or folder"));
+    } finally {
+      setSubmitting(false);
     }
-    const folder = kind === "dir";
-    if (options.directory) return folder ? done(path) : setError(tx("Choose a folder"));
-    if (folder) return void visit(path);
-    done(path);
   };
   const up = dir === null ? null : parentPath(dir);
 
@@ -429,11 +571,16 @@ function PathDialog({ options, done }: { options: ChoosePathOptions; done: (v: s
     <Dialog
       open
       blockWorkbenchShortcuts
-      title={options.title}
+      title={title}
       onClose={() => done(null)}
       width={520}
       buttons={[
-        { label: tx("OK"), role: "default", disabled: !value.trim(), onClick: () => void submit() },
+        {
+          label: tx("OK"),
+          role: "default",
+          disabled: loading || submitting || (!value.trim() && !selected.length),
+          onClick: () => void submit(),
+        },
         { label: t("common.cancel"), role: "cancel" },
       ]}
     >
@@ -449,12 +596,12 @@ function PathDialog({ options, done }: { options: ChoosePathOptions; done: (v: s
             icon="arrow-up"
             title={tx("Parent Folder")}
             disabled={!up || loading}
-            onClick={() => up && void visit(up)}
+            onClick={() => up && void move(up)}
           />
           <Input
             data-autofocus
             className={styles.pathInput}
-            aria-label={options.title}
+            aria-label={title}
             value={value}
             invalid={!!error}
             onChange={(e) => {
@@ -470,13 +617,12 @@ function PathDialog({ options, done }: { options: ChoosePathOptions; done: (v: s
           onActiveChange={(i) => {
             setActive(i);
             const entry = entries[i];
-            if (entry) setValue(entry.path);
+            if (entry && (!options.save || !isDir(entry))) setValue(entry.path);
           }}
           // A click selects; a double click or Enter opens the folder or chooses the file.
           onActivate={(entry, _i, e) => (e.type !== "click" || e.detail > 1) && choose(entry)}
-          rowHeight={24}
           className={styles.pathList}
-          aria-label={dir ?? options.title}
+          aria-label={dir ?? title}
           empty={
             <div className={styles.hint}>
               <T>{loading ? "Loading…" : "Empty folder"}</T>
@@ -485,7 +631,15 @@ function PathDialog({ options, done }: { options: ChoosePathOptions; done: (v: s
           renderItem={(entry, state) => (
             <div className={`${state.active ? styles.activeRow : styles.row} ${styles.entry}`}>
               <Icon name={isDir(entry) ? "folder" : "file"} />
-              <span className={styles.entryName}>{entry.name}</span>
+              {options.multiple && (options.directory || !isDir(entry)) ? (
+                <Checkbox
+                  label={<Given>{entry.name}</Given>}
+                  checked={selected.includes(entry.path)}
+                  onChange={() => toggle(entry.path)}
+                />
+              ) : (
+                <span className={styles.entryName}>{entry.name}</span>
+              )}
             </div>
           )}
         />

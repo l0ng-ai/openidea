@@ -69,6 +69,17 @@ describe("response bodies", () => {
     );
   });
 
+  it("keeps a `>` inside an attribute value within its tag", () => {
+    expect(prettyMarkup("<rules><rule when=\"a > b\"/><rule when='c > d'>x</rule></rules>")).toBe(
+      ["<rules>", '  <rule when="a > b"/>', "  <rule when='c > d'>x</rule>", "</rules>"].join("\n"),
+    );
+    expect(prettyMarkup('<div><button onclick="items.filter(i => i.done)">Go</button><p>after</p></div>', true)).toBe(
+      ["<div>", '  <button onclick="items.filter(i => i.done)">Go</button>', "  <p>after</p>", "</div>"].join("\n"),
+    );
+    // An unclosed quote still ends the tag at the first `>`.
+    expect(prettyMarkup('<a><b title="x>1</b></a>')).toBe(["<a>", '  <b title="x>1</b>', "</a>"].join("\n"));
+  });
+
   it("formats sizes and durations", () => {
     expect(formatSize(512)).toBe("512 B");
     expect(formatSize(2048)).toBe("2.0 KB");
@@ -170,6 +181,16 @@ describe("http highlighting", () => {
     expect(t).toContainEqual(["propertyName", "Accept"]);
     expect(t).toContainEqual(["keyword", "GET"]);
     expect(t).toContainEqual(["link", "/next"]);
+  });
+
+  it("continues the URL on indented lines after a part ending in ? or &", () => {
+    const t = tokens(
+      "GET https://example.com/api/get/html?\n    firstname=John&\n    town=Freetown HTTP/1.1\nAccept: */*\n\n{}",
+    );
+    const url = t.filter(([name]) => name === "link").map(([, text]) => text.trim());
+    expect(url.join("")).toBe("https://example.com/api/get/html?firstname=John&town=Freetown");
+    expect(t).toContainEqual(["meta", " HTTP/1.1"]);
+    expect(t).toContainEqual(["propertyName", "Accept"]);
   });
 
   it("highlights variables inside JSON strings and unquoted values", () => {

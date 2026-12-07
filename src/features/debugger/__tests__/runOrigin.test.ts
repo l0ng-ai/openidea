@@ -22,6 +22,7 @@ import {
 } from "../state";
 
 const ipc = vi.hoisted(() => ({
+  javaDebugAdapter: vi.fn(async () => ({ status: "ok", data: "java-debug" })),
   javaDebugServer: vi.fn(async () => ({ status: "ok", data: 5005 })),
   debugStart: vi.fn(async () => ({ status: "ok", data: 42 })),
   debugStop: vi.fn(async () => ({ status: "ok", data: null })),
@@ -167,7 +168,7 @@ it("keeps the RunConfig through debug.startConfig and reruns through its debug p
     expect(useDebugRunSessions.getState().sessions[0]?.configId).toBe(config.id);
     await rerunSession(42);
     expect(ipc.debugStop).toHaveBeenCalledWith(42);
-    expect(restart).toHaveBeenCalledWith(config);
+    expect(restart).toHaveBeenCalledWith({ config, saved: true });
   } finally {
     dispose();
     unregister();
@@ -181,7 +182,7 @@ it("reruns a debug service in place without showing the Debug tool window", asyn
   try {
     await executeAction("debug.startConfig", config);
     await rerunSession(42, { show: false });
-    expect(restart).toHaveBeenCalledWith({ config, show: false });
+    expect(restart).toHaveBeenCalledWith({ config, saved: true, show: false });
   } finally {
     dispose();
     unregister();

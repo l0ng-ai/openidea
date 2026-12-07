@@ -3,9 +3,12 @@ import { beforeAll, describe, expect, it } from "vitest";
 import {
   ATTRIBUTES,
   CLEAR_COLOR,
+  SCHEMES,
+  inheritChain,
   _setSchemeSource,
   overrideDeclarations,
   resolvedAttribute,
+  resolvedSchemeTokens,
   schemeAfterThemeChange,
   schemeCss,
   schemeTokens,
@@ -56,6 +59,44 @@ describe("color schemes", () => {
     );
   });
 
+  it("reports the italic static symbols and PHP static fields the editor draws by default (#4493)", () => {
+    for (const scheme of ["dark", "light"]) {
+      expect(resolvedAttribute(scheme, "staticSymbol").italic).toBe(true);
+      expect(resolvedAttribute(scheme, "php.staticField").italic).toBe(true);
+    }
+  });
+
+  it("resolves Java's Class Fields through the static and instance field defaults (#7643)", () => {
+    const attr = (id: string) => ATTRIBUTES.find((a) => a.id === id)!;
+    expect(inheritChain(attr("java.staticFinalField"))).toEqual(["java-constant", "static-property", "property"]);
+    expect(inheritChain(attr("java.instanceFinalField"))).toEqual(["java-instance-final-field", "property"]);
+    for (const scheme of ["dark", "light"]) {
+      const field = resolvedAttribute(scheme, "field").foreground;
+      expect(field).toBeTruthy();
+      for (const id of ["java.staticFinalField", "java.staticField", "staticField"]) {
+        expect(resolvedAttribute(scheme, id)).toMatchObject({ foreground: field, italic: true });
+      }
+      expect(resolvedAttribute(scheme, "java.instanceFinalField")).toMatchObject({ foreground: field });
+      expect(resolvedAttribute(scheme, "java.instanceFinalField").italic).not.toBe(true);
+    }
+  });
+
+  it("keeps an imported scheme's gutter on its editor background unless it sets its own", () => {
+    const customs = (gutter?: string) => ({
+      "custom-a": {
+        name: "A",
+        parent: "dark" as const,
+        attributes: { text: { background: "#2b2b2b" }, ...(gutter ? { gutter: { background: gutter } } : {}) },
+      },
+    });
+    expect(schemeCss("custom-a", undefined, document.documentElement, customs())).toContain(
+      "--bg-editor-gutter: #2b2b2b !important;",
+    );
+    expect(schemeCss("custom-a", undefined, document.documentElement, customs("#313335"))).toContain(
+      "--bg-editor-gutter: #313335 !important;",
+    );
+  });
+
   it("offers a Go scheme page and scopes its overrides to Go editors", () => {
     expect(ATTRIBUTES.find((a) => a.id === "go.constant")?.path).toEqual(["Go"]);
     const css = schemeCss("dark", { dark: { "go.constant": { foreground: "#224466" } } });
@@ -65,11 +106,130 @@ describe("color schemes", () => {
     expect(css).toContain("--syn-constant: #224466 !important");
   });
 
+  it("offers a JavaScript and TypeScript page whose Decorator leaves other languages' Metadata alone (#4059)", () => {
+    const page = ATTRIBUTES.filter((a) => a.path[0] === "JavaScript and TypeScript").map((a) => a.id);
+    expect(page).toEqual(
+      expect.arrayContaining(["javascript.decorator", "javascript.globalVariable", "javascript.globalFunction"]),
+    );
+    expect(page).not.toContain("javascript.metadata");
+    const css = schemeCss("dark", {
+      dark: { "javascript.decorator": { foreground: "#224466" }, "javascript.globalFunction": { italic: true } },
+    });
+    for (const editor of ["JavaScript", "JSX", "TypeScript", "TSX", "Angular TypeScript"])
+      expect(css).toContain(`.cm-editor[data-language="${editor}"]`);
+    expect(css).not.toContain('data-language="Kotlin"');
+    expect(css).toContain("--syn-decorator: #224466 !important");
+    expect(css).toContain("--syn-global-function-italic: italic !important");
+    expect(css).not.toMatch(/:root \{[^}]*--syn-decorator/);
+  });
+
+  it("splits Predefined symbol into types and functions and keeps literals apart from Constant (#4059)", () => {
+    for (const [child, parent] of [
+      ["predefinedType", "predefined"],
+      ["predefinedFunction", "predefined"],
+      ["literalKeyword", "keyword"],
+      ["kotlin.predefinedType", "kotlin.predefined"],
+      ["kotlin.literalKeyword", "kotlin.keyword"],
+    ] as const)
+      expect(resolvedAttribute("dark", child)).toEqual(resolvedAttribute("dark", parent));
+    expect(resolvedAttribute("dark", "kotlin.literalKeyword")).not.toEqual(
+      resolvedAttribute("dark", "kotlin.constant"),
+    );
+    // A language's Predefined symbol still reaches unset types and functions: they are not set on :root.
+    const css = schemeCss("dark", { dark: { "kotlin.predefined": { foreground: "#224466" } } });
+    expect(css).not.toContain("--syn-builtin-type");
+    const split = schemeCss("dark", {
+      dark: {
+        "kotlin.predefinedType": { foreground: "#bcbec4" },
+        "kotlin.predefinedFunction": { foreground: "#56a8f5" },
+      },
+    });
+    expect(split).toContain("--syn-builtin-type: #bcbec4 !important");
+    expect(split).toContain("--syn-builtin-function: #56a8f5 !important");
+  });
+
+  it("offers TypeScript's interface, type alias and type parameter, in the class name's style until set (#5619)", () => {
+    const page = ATTRIBUTES.filter((a) => a.path[0] === "JavaScript and TypeScript").map((a) => a.id);
+    expect(page).toEqual(
+      expect.arrayContaining(["javascript.interface", "javascript.typeAlias", "javascript.typeParameter"]),
+    );
+    const customs = {
+      "custom-t": {
+        name: "T",
+        parent: "dark" as const,
+        attributes: { "javascript.className": { foreground: "#123456" } },
+      },
+    };
+    for (const id of ["javascript.interface", "javascript.typeAlias", "javascript.typeParameter"])
+      expect(resolvedAttribute("custom-t", id, customs)?.foreground).toBe("#123456");
+    const css = schemeCss("dark", { dark: { "javascript.interface": { foreground: "#4ec9b0" } } });
+    expect(css).toContain("--syn-javascript-interface: #4ec9b0 !important");
+    expect(css).not.toMatch(/:root \{[^}]*--syn-javascript-interface/);
+  });
+
+  it("offers Java's interface, abstract class, enum and type parameter, in the class name's style until set (#6415)", () => {
+    const ids = ["java.interface", "java.abstractClass", "java.enum", "java.typeParameter"];
+    const page = ATTRIBUTES.filter((a) => a.path[0] === "Java").map((a) => a.id);
+    expect(page).toEqual(expect.arrayContaining(ids));
+    const customs = {
+      "custom-j": { name: "J", parent: "dark" as const, attributes: { "java.className": { foreground: "#123456" } } },
+    };
+    for (const id of ids) expect(resolvedAttribute("custom-j", id, customs)?.foreground).toBe("#123456");
+    const css = schemeCss("dark", { dark: { "java.enum": { foreground: "#4ec9b0" } } });
+    expect(css).toContain("--syn-java-enum: #4ec9b0 !important");
+    expect(css).not.toMatch(/:root \{[^}]*--syn-java-enum/);
+  });
+
+  it("shows an unset Global function in the function declaration style, then its own (#4059)", () => {
+    const fn = resolvedAttribute("dark", "functionDeclaration");
+    expect(resolvedAttribute("dark", "javascript.globalFunction")).toEqual(fn);
+    const customs = {
+      "custom-g": {
+        name: "G",
+        parent: "dark" as const,
+        attributes: { functionDeclaration: { foreground: "#123456" }, "javascript.globalFunction": { italic: true } },
+      },
+    };
+    expect(resolvedAttribute("custom-g", "javascript.globalFunction", customs)).toMatchObject({
+      foreground: "#123456",
+      italic: true,
+    });
+  });
+
   it("offers a C# scheme page and scopes its overrides to C# editors", () => {
     expect(ATTRIBUTES.find((a) => a.id === "csharp.className")?.path).toEqual(["C#"]);
     const css = schemeCss("dark", { dark: { "csharp.keyword": { foreground: "#224466" } } });
     expect(css).toContain('.cm-editor[data-language="C#"]');
     expect(css).toContain("--syn-keyword: #224466 !important");
+  });
+
+  it("offers a C/C++ scheme page and scopes its overrides to C and C++ editors only", () => {
+    expect(ATTRIBUTES.find((a) => a.id === "cpp.packageReference")?.path).toEqual(["C/C++"]);
+    expect(ATTRIBUTES.find((a) => a.id === "cpp.predefined")?.language).toBe("C/C++");
+    const css = schemeCss("dark", {
+      dark: { "cpp.packageReference": { foreground: "#224466" }, "cpp.predefined": { italic: true } },
+    });
+    const block = css.slice(css.indexOf('.cm-editor[data-language="C"]'));
+    expect(block).toContain('.cm-editor [data-language="C"]');
+    expect(block).toContain('.cm-editor[data-language="C++"]');
+    expect(block).toContain('.cm-editor [data-language="C++"]');
+    expect(block).toContain("--syn-namespace: #224466 !important");
+    expect(block).toContain("--syn-builtin-italic: italic !important");
+    expect(css).not.toContain('data-language="Java"]');
+    expect(css.indexOf('.cm-editor[data-language="C"]')).toBeGreaterThan(css.indexOf(":root"));
+  });
+
+  it("offers a Julia scheme page and scopes Julia overrides to Julia editors", () => {
+    expect(ATTRIBUTES.find((a) => a.id === "julia.functionCall")?.path).toEqual(["Julia"]);
+    expect(ATTRIBUTES.find((a) => a.id === "julia.className")?.path).toEqual(["Julia"]);
+    const css = schemeCss("dark", {
+      dark: { "julia.functionCall": { foreground: "#224466" }, "julia.className": { italic: true } },
+    });
+    expect(css).toContain('.cm-editor[data-language="Julia"]');
+    expect(css).toContain('.cm-editor [data-language="Julia"]');
+    expect(css).toContain("--syn-function-call: #224466 !important");
+    expect(css).toContain("--syn-type-italic: italic !important");
+    expect(css.indexOf('.cm-editor[data-language="Julia"]')).toBeGreaterThan(css.indexOf(":root"));
   });
 
   it("groups Python attributes as PyCharm's color settings page does", () => {
@@ -117,6 +277,111 @@ describe("color schemes", () => {
     expect(resolvedAttribute("dark", "pyKeyword")).toMatchObject({ foreground: "#cf8e6d" });
   });
 
+  it("re-resolves Python fallback tokens inside the Python block, as PY.METHOD_CALL falls back to PY.FUNCTION_CALL", () => {
+    const block = (css: string) => css.slice(css.indexOf('.cm-editor[data-language="Python"]'));
+    // `--syn-python-method-call: var(--syn-function-call)` is computed on :root; the Python block re-declares it.
+    const call = block(schemeCss("dark", { dark: { pyFunctionCall: { foreground: "#d56075" } } }));
+    expect(call).toContain("--syn-function-call: #d56075 !important");
+    expect(call).toContain("--syn-python-method-call: var(--syn-function-call) !important");
+    expect(call).not.toContain("--syn-python-nested-function");
+    // PY.NESTED_FUNC_DEFINITION falls back to PY.FUNC_DEFINITION.
+    const definition = block(schemeCss("dark", { dark: { pyFunctionDeclaration: { foreground: "#123456" } } }));
+    expect(definition).toContain("--syn-python-nested-function: var(--syn-function) !important");
+    // A Method call colour of its own wins.
+    const own = block(
+      schemeCss("dark", {
+        dark: { pyFunctionCall: { foreground: "#d56075" }, pyMethodCall: { foreground: "#abcdef" } },
+      }),
+    );
+    expect(own).toContain("--syn-python-method-call: #abcdef !important");
+    expect(own).not.toContain("--syn-python-method-call: var(");
+    // Font style alone leaves the colour following Function call.
+    const bold = block(
+      schemeCss("dark", { dark: { pyFunctionCall: { foreground: "#d56075" }, pyMethodCall: { bold: true } } }),
+    );
+    expect(bold).toContain("--syn-python-method-call: var(--syn-function-call) !important");
+    // The other shared-token fallbacks follow too.
+    const shared = block(
+      schemeCss("dark", {
+        dark: { pyOperationSign: { foreground: "#111111" }, pyClassDefinition: { foreground: "#222222" } },
+      }),
+    );
+    for (const token of ["parentheses", "brackets", "braces"])
+      expect(shared).toContain(`--syn-python-${token}: var(--syn-punct) !important`);
+    for (const token of ["type-parameter", "annotation"])
+      expect(shared).toContain(`--syn-python-${token}: var(--syn-type) !important`);
+    // Only fallbacks the scheme declares: dark's f-string braces have a colour of their own, light's follow strings.
+    const string = { pyString: { foreground: "#333333" } };
+    expect(block(schemeCss("dark", { dark: string }))).not.toContain("--syn-python-fstring");
+    expect(block(schemeCss("light", { light: string }))).toContain(
+      "--syn-python-fstring: var(--syn-string) !important",
+    );
+    // Language Defaults overrides stay on :root, where the fallbacks already see them.
+    expect(schemeCss("dark", { dark: { functionCall: { foreground: "#d56075" } } })).not.toContain("data-language");
+  });
+
+  it("applies an imported scheme's Python Function call to method calls", () => {
+    const customs = {
+      "custom-pycharm": {
+        name: "PyCharm",
+        parent: "dark" as const,
+        attributes: { pyFunctionCall: { foreground: "#d56075" } },
+      },
+    };
+    const css = schemeCss("custom-pycharm", undefined, undefined, customs);
+    expect(css.slice(css.indexOf('.cm-editor[data-language="Python"]'))).toContain(
+      "--syn-python-method-call: var(--syn-function-call) !important",
+    );
+    expect(resolvedAttribute("custom-pycharm", "pyMethodCall", customs).foreground).toBe("#d56075");
+    expect(resolvedAttribute("dark", "pyMethodCall").foreground).toBe(
+      resolvedAttribute("dark", "pyFunctionCall").foreground,
+    );
+  });
+
+  it("lets derived tokens follow the overrides of a scheme that isn't the theme's own", () => {
+    const root = (css: string) => css.slice(0, css.indexOf("}"));
+    const customs = {
+      "custom-pycharm": {
+        name: "PyCharm",
+        parent: "dark" as const,
+        attributes: { functionCall: { foreground: "#6dacff" }, identifier: { foreground: "#112233" } },
+      },
+    };
+    const imported = root(schemeCss("custom-pycharm", undefined, undefined, customs));
+    expect(imported).toContain("--syn-function-call: #6dacff !important");
+    expect(imported).toContain("--syn-python-method-call: #6dacff !important");
+    expect(imported).toContain(`--syn-php-function-call: ${schemeTokens("dark").get("--syn-function")} !important`);
+    // Through a chain of fallbacks: Python globals follow globals, which follow local variables.
+    expect(imported).toContain("--syn-global: #112233 !important");
+    expect(imported).toContain("--syn-python-global-variable: #112233 !important");
+    expect(resolvedAttribute("custom-pycharm", "pyMethodCall", customs).foreground).toBe("#6dacff");
+    expect(resolvedAttribute("custom-pycharm", "functionCall", customs).foreground).toBe("#6dacff");
+
+    // A derived token with a colour of its own keeps it, whether the scheme or the user sets it,
+    // and the tokens derived from it follow that colour.
+    const own = { ...customs["custom-pycharm"].attributes, globalVariable: { foreground: "#abcdef" } };
+    const withOwn = { "custom-pycharm": { ...customs["custom-pycharm"], attributes: own } };
+    const scheme = root(schemeCss("custom-pycharm", undefined, undefined, withOwn));
+    expect(scheme).toContain("--syn-global: #abcdef !important");
+    expect(scheme).toContain("--syn-python-global-variable: #abcdef !important");
+    expect(resolvedAttribute("custom-pycharm", "globalVariable", withOwn).foreground).toBe("#abcdef");
+    expect(resolvedAttribute("custom-pycharm", "pyGlobalVariable", withOwn).foreground).toBe("#abcdef");
+    const user = { "custom-pycharm": { globalVariable: { foreground: "#fedcba" } } };
+    const userOwn = root(schemeCss("custom-pycharm", user, undefined, customs));
+    expect(userOwn).toContain("--syn-global: #fedcba !important");
+    expect(userOwn).toContain("--syn-python-global-variable: #fedcba !important");
+
+    // The user's Language Defaults overrides under an explicitly chosen built-in scheme.
+    const light = root(schemeCss("light", { light: { functionCall: { foreground: "#d56075" } } }));
+    expect(light).toContain("--syn-python-method-call: #d56075 !important");
+    expect(light.match(/--syn-function-call:/g)).toHaveLength(1);
+
+    // The theme's own scheme writes no tokens: tokens.css derives them on :root itself.
+    expect(schemeCss("dark", { dark: { functionCall: { foreground: "#d56075" } } })).not.toContain(
+      "--syn-python-method-call",
+    );
+  });
+
   it("resolves scheme attribute state and editor defaults", () => {
     expect(resolvedAttribute("light", "lineComment")).toMatchObject({
       foreground: "#8c8c8c",
@@ -146,6 +411,21 @@ describe("color schemes", () => {
     });
   });
 
+  it("resolves a followed plugin theme's tokens under the user's overrides", () => {
+    // A plugin theme with italic comments: the attribute shows italic, so clearing it saves an override.
+    const theme = { "--syn-comment": "#5c6370", "--syn-comment-style": "italic", "--syn-doc-comment": "#98c379" };
+    expect(resolvedAttribute("dark", "lineComment", {}, false, theme)).toMatchObject({
+      foreground: "#5c6370",
+      italic: true,
+    });
+    expect(resolvedAttribute("dark", "go.lineComment", {}, false, theme)).toMatchObject({ italic: true });
+    expect(resolvedAttribute("dark", "docComment", {}, false, theme).foreground).toBe("#98c379");
+    const tokens = resolvedSchemeTokens("dark", {}, false, { lineComment: { italic: false } }, theme);
+    expect(tokens.get("--syn-comment")).toBe("#5c6370");
+    expect(tokens.get("--syn-comment-style")).toBe("normal");
+    expect(tokens.get("--syn-comment-italic")).toBe("normal");
+  });
+
   it("resolves package references from the editor foreground and emits their overrides", () => {
     for (const theme of ["light", "dark", "dark-hc"] as const) {
       expect(resolvedAttribute(theme, "packageReference").foreground).toBe(schemeTokens(theme).get("--fg-editor"));
@@ -169,6 +449,9 @@ describe("color schemes", () => {
     expect(regular).toContain("--syn-keyword-bold: var(--fw-code, 400) !important");
     const cleared = schemeCss("theme-default", { light: { keyword: { background: CLEAR_COLOR } } }, root);
     expect(cleared).toContain("--syn-keyword-bg: transparent !important");
+    // An unticked Foreground falls back to the default text colour instead of hiding the text.
+    const noForeground = schemeCss("theme-default", { light: { predefined: { foreground: CLEAR_COLOR } } }, root);
+    expect(noForeground).toContain("--syn-builtin: var(--fg-editor) !important");
     const upright = schemeCss("theme-default", { light: { staticSymbol: { italic: false } } }, root);
     expect(upright).toContain("--syn-static-italic: normal !important");
     const pythonItalic = schemeCss("theme-default", { light: { pyStaticSymbol: { italic: true } } }, root);
@@ -215,6 +498,20 @@ describe("color schemes", () => {
     });
     expect(schemeCss("dark", { dark: { selectionForeground: { foreground: "#112233" } } })).toContain(
       "--fg-editor-selection: #112233 !important",
+    );
+  });
+
+  it.each([
+    ["identifierUnderCaret", "--fg-identifier-under-caret"],
+    ["identifierUnderCaretWrite", "--fg-identifier-under-caret-write"],
+  ])("lets %s set a foreground over the syntax colours (#4109)", (id, token) => {
+    expect(ATTRIBUTES.find((a) => a.id === id)?.fg).toBe(token);
+    // The `inherit` default is no colour: every built-in scheme keeps the syntax colours.
+    for (const scheme of SCHEMES) expect(resolvedAttribute(scheme.id, id).foreground).toBeUndefined();
+    expect(schemeCss("dark", { dark: { [id]: { foreground: "#112233" } } })).toContain(`${token}: #112233 !important`);
+    // Unticked, the syntax colours show again rather than one flat default text colour.
+    expect(schemeCss("dark", { dark: { [id]: { foreground: CLEAR_COLOR } } })).toContain(
+      `${token}: inherit !important`,
     );
   });
 
@@ -395,6 +692,18 @@ describe("color schemes", () => {
     const none = new Map(overrideDeclarations({ warning: { effect: "none" }, deprecated: { effect: "underline" } }));
     expect(none.get("--editor-warning-decoration")).toBe("none");
     expect(none.get("--fg-deprecated-effect")).toBe("underline var(--fg-deprecated)");
+  });
+
+  it("turns off or restyles Java's reassigned local / parameter underline in Java editors only", () => {
+    const overrides = {
+      "java.reassignedLocal": { effect: "none" as const },
+      "java.reassignedParameter": { effect: "wave" as const, effectColor: "#aa1122", bold: true },
+    };
+    const java = new Map(overrideDeclarations(overrides, "Java"));
+    expect(java.get("--syn-java-reassigned-local-effect")).toBe("none");
+    expect(java.get("--syn-java-reassigned-parameter-effect")).toBe("underline wavy #aa1122");
+    expect(java.get("--syn-java-reassigned-parameter-bold")).toBe("var(--fw-code-bold, 700)");
+    expect(overrideDeclarations(overrides)).toEqual([]);
   });
 
   it("keeps the font style of Errors and Warnings in custom schemes", () => {

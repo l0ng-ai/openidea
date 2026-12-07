@@ -19,12 +19,19 @@ import {
   primaryKeyBinding,
   useKeymap,
 } from "@/platform/keymap";
+import { auxiliaryWindow } from "@/platform/auxWindow";
 import { useProject } from "@/platform/project";
+import { hiddenMenuEntries, onWorkflowSettingsChange } from "@/platform/workflowSettings";
+import { useOtherVcsRoots } from "@/platform/gitEnabled";
+import { syncRemoteRecentMenu } from "@/platform/remote";
 import { useContributions, useMenuSlotItems, useStandaloneEditor } from "@/workbench/contributions";
-import { isDistractionFree, useDistractionFree } from "@/workbench/distractionFree";
+import { useDistractionFree } from "@/workbench/distractionFree";
+import { useFullscreen } from "@/workbench/zenMode";
+import { javaFileNameOf, menuLabelParams } from "@/workbench/menuLabels";
 import { orderStatusItems } from "@/workbench/StatusBar";
 import { statusWidgetRows } from "@/workbench/statusBarWidgets";
 import { useToolWindowLayouts } from "@/workbench/toolwindows/layouts";
+import { toolWindowsRestorable, useToolWindowLayout } from "@/workbench/toolwindows/store";
 import { hostOs, type HostOs } from "./host";
 
 export const MENU_EVENT = "openidea://menu";
@@ -100,8 +107,13 @@ export function menuAccelerator(binding: string): string | undefined {
 export function buildMenuConfig(os: HostOs): MenuConfig {
   const labels: Record<string, string> = {};
   // Per-window state some labels follow (View › Appearance › Enter / Exit Distraction Free Mode).
-  const params = { os, distractionFree: isDistractionFree() ? "on" : "off" };
+  const params = menuLabelParams(os);
   for (const key of keysWithPrefix("menu.")) labels[key] = t(key, params);
+  labels["menu.layout.applyNamed"] = tx("Apply");
+  labels["menu.layout.restoreNamed"] = tx("Restore");
+  labels["menu.layout.saveNamed"] = tx("Save Changes");
+  labels["menu.layout.renameNamed"] = tx("Rename…");
+  labels["menu.layout.deleteNamed"] = tx("Delete…");
   const accelerators: Record<string, string> = {};
   const seen = new Set<string>();
   for (const [, id] of effectiveBindings()) {
@@ -117,6 +129,7 @@ export function buildMenuConfig(os: HostOs): MenuConfig {
     accelerators,
     dynamic: dynamicMenuItems(),
     checked: toggledActions(),
+    hidden: hiddenMenuEntries(undefined, useOtherVcsRoots.getState().present),
   };
 }
 
@@ -149,9 +162,13 @@ export function dynamicMenuItems(): Record<string, DynamicItem[]> {
   const toolWindows = [...useContributions.getState().toolWindows.values()]
     .map((tw) => ({ action: `toolwindow.${tw.id}`, arg: null, label: tw.verbatim ? tw.title : tx(tw.title) }))
     .sort((a, b) => a.label.localeCompare(b.label));
-  const layouts = useToolWindowLayouts
-    .getState()
-    .layouts.map((l) => ({ action: "layout.restore", arg: l.name, label: l.name }));
+  const { layouts, active } = useToolWindowLayouts.getState();
+  const namedLayouts = layouts.map(({ name }) => ({
+    action: "layout.restore",
+    arg: name,
+    label: name,
+    checked: name === active,
+  }));
   const slots = Object.fromEntries(
     Object.entries(useMenuSlotItems.getState().slots).map(([slot, items]) => [
       slot,
@@ -160,7 +177,7 @@ export function dynamicMenuItems(): Record<string, DynamicItem[]> {
         .sort((a, b) => a.label.localeCompare(b.label)),
     ]),
   );
-  return { ...slots, toolWindows, toolWindowLayouts: layouts, statusBarWidgets: statusBarWidgetItems() };
+  return { ...slots, toolWindows, toolWindowLayouts: namedLayouts, statusBarWidgets: statusBarWidgetItems() };
 }
 
 /** Action ids of every IDE item in a menu model. */
@@ -172,12 +189,18 @@ export function menuActionIds(nodes: readonly MenuNode[], out = new Set<string>(
   return out;
 }
 
-/** The registered ones among `ids` that cannot run in the current context. */
-export function disabledMenuActions(ids: Iterable<string>): string[] {
+/**
+ * The ones among `ids` that cannot run in the current context: registered but disabled, and with
+ * `unregistered`, those this window never registered. A project window leaves those enabled (a
+ * feature may register them later); an auxiliary window boots a fixed set of features, so a menu
+ * item it has no action for would do nothing there. The backend keeps items it runs elsewhere
+ * (in the project window) enabled.
+ */
+export function disabledMenuActions(ids: Iterable<string>, unregistered = false): string[] {
   const out: string[] = [];
   for (const id of ids) {
     const action = getAction(id);
-    if (action && !isActionEnabled(action)) out.push(id);
+    if (action ? !isActionEnabled(action) : unregistered) out.push(id);
   }
   return out.sort();
 }
@@ -215,8 +238,9 @@ export function installMenuBridge(): () => void {
   // Enablement of the native items follows this window's context (IDEA greys out
   // what cannot run). Recomputed shortly after context changes, sent only when it changed.
   // Also once on blur: the menu still runs here while this window's Settings window is focused,
-  // with nothing focused here (editor actions disabled). The backend ignores it for other windows.
+  // with nothing focused here (editor actions disabled). The backend caches it as this window's state.
   let ids: Set<string> | null = null;
+  const auxiliary = auxiliaryWindow() !== null;
   let lastDisabled = "";
   let forceEnablement = false;
   let afterBlur = false;
@@ -230,7 +254,7 @@ export function installMenuBridge(): () => void {
       if (!ids || disposed || (unfocused && !afterBlur)) return;
       afterBlur = false;
       const dynamic = Object.values(dynamicMenuItems()).flatMap((items) => items.map((d) => d.action));
-      const disabled = disabledMenuActions(new Set([...ids, ...dynamic]));
+      const disabled = disabledMenuActions(new Set([...ids, ...dynamic]), auxiliary);
       const key = disabled.join(",");
       if (!forceEnablement && key === lastDisabled) return;
       forceEnablement = false;
@@ -247,6 +271,7 @@ export function installMenuBridge(): () => void {
     .catch(() => {});
 
   push();
+  syncRemoteRecentMenu();
   const onFocus = () => {
     push();
     pushEnablement(true);
@@ -265,12 +290,23 @@ export function installMenuBridge(): () => void {
     useDistractionFree.subscribe((s, prev) => {
       if (s.active !== prev.active) push();
     }),
+    // View › Appearance › Enter / Exit Zen Mode also follows full screen.
+    useFullscreen.subscribe((s, prev) => {
+      if (s.on !== prev.on && useDistractionFree.getState().active) push();
+    }),
+    // Window › Hide All Tool Windows reads "Restore Tool Windows" while it would restore them.
+    useToolWindowLayout.subscribe((s, prev) => {
+      if (toolWindowsRestorable(s) !== toolWindowsRestorable(prev)) push();
+    }),
     useContributions.subscribe((s, prev) => {
       if (s.toolWindows !== prev.toolWindows || s.statusItems !== prev.statusItems) push();
     }),
     useToolWindowLayouts.subscribe(push),
     useMenuSlotItems.subscribe(push),
-    useContextKeys.subscribe(() => pushEnablement()),
+    useContextKeys.subscribe((s, prev) => {
+      pushEnablement();
+      if (javaFileNameOf(s.editorPath) !== javaFileNameOf(prev.editorPath)) push();
+    }),
     useActions.subscribe(() => pushEnablement()),
     // Project membership and names also change the Open Recent list.
     useProject.subscribe((s, prev) => {
@@ -279,6 +315,10 @@ export function installMenuBridge(): () => void {
       // View › Appearance check marks and Status Bar Widgets.
       if (s.settings?.appearance !== prev.settings?.appearance) push();
     }),
+    // Settings › Git › Enable Git integration shows or hides the Git menu.
+    onWorkflowSettingsChange((w) => w.vcs.git.enabled, push),
+    // A working copy of another system keeps it while Git integration is off.
+    useOtherVcsRoots.subscribe(push),
   ];
   return () => {
     disposed = true;

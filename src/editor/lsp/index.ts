@@ -1,3 +1,5 @@
+import { MOVE_TO_FILE_COMMAND, moveToFile } from "./typescriptCommands";
+import { chooseRoslynAction, ROSLYN_NESTED_COMMAND } from "./roslynActions";
 import { serverCodeLenses } from "./serverCodeLens";
 /**
  * LSP-backed editor features: completion, diagnostics, hover / quick docs,
@@ -6,6 +8,7 @@ import { serverCodeLenses } from "./serverCodeLens";
  * through `editor/api` as CodeMirror extensions plus actions; editor/core is
  * never imported.
  */
+import { historyGroupExtension } from "./historyGroup";
 import type { Extension } from "@codemirror/state";
 import { registerEditorContribution, type EditorDocContext } from "@/editor/api";
 import {
@@ -27,7 +30,9 @@ import { inlayExtension } from "./inlay";
 import { inlineCompletionExtension, registerInlineCompletionActions } from "./inlineCompletion";
 import { semanticExtension } from "./semantic";
 import { usagesLensExtension } from "./codeLens";
+import { unimplementedFunctionsExtension } from "./semantic/cpp/unimplemented";
 import { autoImportExtension } from "./autoImport";
+import { jsxAttrValueExtension } from "./jsxAttrValue";
 import { importsOnPasteExtension, registerImportsOnPasteActions } from "./importsOnPaste";
 import { installConfigurationNavigationEvents } from "./configurationNavigation";
 import { installAvailabilityEvents } from "./availability";
@@ -38,17 +43,28 @@ import { unresolvedReferences } from "./fileReferences";
 import { syntaxErrorsExtension } from "./syntaxErrors";
 import { spellingExtension } from "./spelling";
 import { DocumentationWindow, LspPopups, UsagesStatus } from "./Popups";
+import { MemberChooserDialog } from "./MemberChooserDialog";
 import { DOCUMENTATION_WINDOW } from "./docs";
 import { prefetchMarkdown } from "./markdown";
 import { outsideProjectBanner } from "./outsideProject";
-import { implementationGutter, registerNavigationActions } from "@/editor/navigation";
+import {
+  implementationGutter,
+  pythonStubGutter,
+  registerNavigationActions,
+  springAopGutter,
+  springBeanGutter,
+} from "@/editor/navigation";
 import {
   ChangeSignatureDialog,
   ExtractInterfaceDialog,
   HierarchyDialog,
+  PythonMoveDialog,
   JAVA_REFACTORING_COMMAND,
   runJavaRefactoringCommand,
 } from "@/editor/refactor";
+
+/** Languages clangd serves: their prototypes without a definition are greyed out. */
+const C_FAMILY = new Set(["c", "cpp", "objective-c", "objective-cpp"]);
 
 export function lspExtensions(ctx: EditorDocContext): Extension[] {
   return [
@@ -62,13 +78,16 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
     signatureExtension(),
     completionExtension(),
     inplaceRenameExtension(),
+    historyGroupExtension,
     navigationExtension(),
     intentionsExtension(),
     inlayExtension(),
     inlineCompletionExtension(),
-    semanticExtension(),
+    semanticExtension(ctx),
     usagesLensExtension(),
+    ...(C_FAMILY.has(ctx.language ?? "") ? [unimplementedFunctionsExtension()] : []),
     autoImportExtension(),
+    jsxAttrValueExtension(ctx.language),
     importsOnPasteExtension(),
     unresolvedReferences(),
     syntaxErrorsExtension(),
@@ -77,9 +96,10 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
 }
 
 /**
- * A notebook code cell: completion, hover / quick docs, parameter info, diagnostics, highlights
- * and ⌘/Ctrl-click navigation. Features that edit other files or need an editor tab (rename,
- * intentions, inlay hints, lenses) stay with text editors.
+ * A notebook code cell: completion, hover / quick docs, parameter info, diagnostics, highlights,
+ * ⌘/Ctrl-click navigation and the intentions menu (⌥↵), which is where a language contributes its
+ * own entries (Python's "create function") next to the server's code actions. Features that edit
+ * other files or need an editor tab (rename, inlay hints, lenses) stay with text editors.
  */
 export function cellLspExtensions(ctx: EditorDocContext): Extension[] {
   return [
@@ -91,6 +111,7 @@ export function cellLspExtensions(ctx: EditorDocContext): Extension[] {
     signatureExtension(),
     completionExtension(),
     navigationExtension(),
+    intentionsExtension(),
   ];
 }
 
@@ -101,7 +122,7 @@ export function cellLspExtensions(ctx: EditorDocContext): Extension[] {
  * (revisions) get nothing from the semantic extension (`docOf` is null).
  */
 export function diffLspExtensions(ctx: EditorDocContext): Extension[] {
-  return [lspDoc.of(ctx), lspTheme, hintExtension(), hoverExtension(), navigationExtension(), semanticExtension()];
+  return [lspDoc.of(ctx), lspTheme, hintExtension(), hoverExtension(), navigationExtension(), semanticExtension(ctx)];
 }
 
 export function activate(): () => void {
@@ -118,20 +139,27 @@ export function activate(): () => void {
     }),
     // After the run icons (order 55), as their own gutter column.
     registerEditorContribution({ id: "lsp.lineMarkers", order: 56, extensions: implementationGutter }),
+    registerEditorContribution({ id: "lsp.pythonStubs", order: 57, extensions: pythonStubGutter }),
+    registerEditorContribution({ id: "lsp.springBeans", order: 58, extensions: springBeanGutter }),
+    registerEditorContribution({ id: "lsp.springAop", order: 59, extensions: springAopGutter }),
     // After the templates (order 90): live template / postfix expansion keeps ⇥ first.
     registerEditorContribution({ id: "lsp.parameterTab", order: 95, extensions: () => parameterTabKeys }),
     registerOverlay({ id: "editor-lsp.popups", component: LspPopups }),
     registerOverlay({ id: "editor-lsp.hierarchyDialog", component: HierarchyDialog }),
     registerOverlay({ id: "editor-lsp.changeSignatureDialog", component: ChangeSignatureDialog }),
     registerOverlay({ id: "editor-lsp.extractInterfaceDialog", component: ExtractInterfaceDialog }),
+    registerOverlay({ id: "editor-lsp.pythonMoveDialog", component: PythonMoveDialog }),
+    registerOverlay({ id: "editor-lsp.memberChooser", component: MemberChooserDialog }),
     registerClientCommand(JAVA_REFACTORING_COMMAND, runJavaRefactoringCommand),
+    registerClientCommand(MOVE_TO_FILE_COMMAND, moveToFile),
+    registerClientCommand(ROSLYN_NESTED_COMMAND, chooseRoslynAction),
     registerEditorBanner(outsideProjectBanner),
     registerStatusItem({ id: "editor-lsp.usagesStatus", align: "left", priority: 10, component: UsagesStatus }),
     // IDEA's Documentation tool window: right side, listed once F1 moved documentation there.
     registerToolWindow({
       id: DOCUMENTATION_WINDOW,
       title: "Documentation",
-      icon: "info",
+      icon: "toolwindow-documentation",
       anchor: "right",
       secondary: true,
       stripe: "onUse",

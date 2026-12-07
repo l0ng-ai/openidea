@@ -31,7 +31,14 @@ export function askOverSplash(question: Promise<unknown>): void {
   const el = document.getElementById("splash");
   if (!el || el.classList.contains("splash-out")) return;
   el.classList.add("splash-under-dialogs");
-  const answered: Promise<unknown> = question.catch(() => {}).finally(() => questions.delete(answered));
+  // The startup timeout (boot.js) doesn't count while the user takes their time to answer.
+  window.dispatchEvent(new Event("openidea:boot-question"));
+  const answered: Promise<unknown> = question
+    .catch(() => {})
+    .finally(() => {
+      questions.delete(answered);
+      window.dispatchEvent(new Event("openidea:boot-answer"));
+    });
   questions.add(answered);
 }
 
@@ -46,6 +53,7 @@ export function hideSplash(): void {
   if (!el) return;
   const timeout = new Promise((resolve) => setTimeout(resolve, MAX_WAIT_MS));
   void Promise.race([Promise.all(holds), timeout]).then(async () => {
+    // oxlint-disable-next-line no-await-in-loop -- wait for dialog answers; new questions can arrive while we wait
     while (questions.size) await Promise.all(questions);
     // Two frames: let React commit the state the holds produced before uncovering it.
     requestAnimationFrame(() =>

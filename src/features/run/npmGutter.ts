@@ -10,6 +10,7 @@ import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { call, commands, type RunConfig } from "@/platform/ipc";
 import { shortcutLabel } from "@/platform/keymap";
+import { validateLanguages } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
 import { gutterIconMarkup, showContextMenu, type MenuItem } from "@/ui";
 import { runIconsShown } from "./runGutter";
@@ -184,10 +185,13 @@ function safeParse(text: string): PackageJson | null {
   }
 }
 
-/** Same precedence as backend detection for a package: declaration, then lockfile. */
-export function scriptPackageManager(pkg: PackageJson | null, files: readonly string[]): string {
+const PACKAGE_MANAGERS = new Set(["npm", "pnpm", "yarn", "bun"]);
+
+/** Same precedence as backend detection for a package: configured setting, declaration, then lockfile. */
+export function scriptPackageManager(pkg: PackageJson | null, files: readonly string[], configured = ""): string {
+  if (PACKAGE_MANAGERS.has(configured)) return configured;
   const pm = typeof pkg?.packageManager === "string" ? pkg.packageManager.split("@")[0] : "";
-  if (pm === "pnpm" || pm === "yarn" || pm === "bun" || pm === "npm") return pm;
+  if (pm && PACKAGE_MANAGERS.has(pm)) return pm;
   if (files.includes("pnpm-lock.yaml")) return "pnpm";
   if (files.includes("yarn.lock")) return "yarn";
   if (files.includes("bun.lock") || files.includes("bun.lockb")) return "bun";
@@ -262,9 +266,11 @@ export async function scriptMenuItems(entry: ScriptEntry, path: string, content:
         : null;
     const packageDir = rootPkg ? `${root}/` : path.slice(0, -"package.json".length);
     const files = await call(commands.fsReadDir(packageDir)).catch(() => []);
+    const configured = validateLanguages(useProject.getState().settings?.languages).node.packageManager;
     pm = scriptPackageManager(
       rootPkg ?? pkg,
       files.filter((f) => f.kind === "file" || f.targetKind === "file").map((f) => f.name),
+      configured,
     );
   }
   const label = matched?.name ?? `${pm} run ${entry.name}`;
@@ -283,6 +289,7 @@ export async function scriptMenuItems(entry: ScriptEntry, path: string, content:
   return [
     {
       label: tx`Run '${label}'`,
+      preserveLabelEnd: true,
       icon: "run",
       shortcut: shortcutLabel("run.runContext"),
       run: () =>
@@ -292,6 +299,7 @@ export async function scriptMenuItems(entry: ScriptEntry, path: string, content:
     },
     {
       label: tx`Debug '${label}'`,
+      preserveLabelEnd: true,
       icon: "debug",
       shortcut: shortcutLabel("run.debugContext"),
       run: () => void executeAction("run.debugConfig", config),
@@ -307,22 +315,26 @@ const setEntries = StateEffect.define<Placed[]>();
 
 type EntryMenu = (entry: ScriptEntry, path: string, content: string) => Promise<MenuItem[]>;
 
+const entryKey = (entry: ScriptEntry) => JSON.stringify({ ...entry, pos: undefined });
+
 class ScriptMarker extends GutterMarker {
   constructor(
     readonly entry: ScriptEntry,
     readonly path: string,
     readonly menu: EntryMenu,
+    readonly title: (entry: ScriptEntry) => string,
   ) {
     super();
   }
   override eq(other: GutterMarker): boolean {
-    return other instanceof ScriptMarker && other.entry.name === this.entry.name;
+    // The whole entry, not just its name: a Markdown block keeps its name while its commands change.
+    return other instanceof ScriptMarker && entryKey(other.entry) === entryKey(this.entry);
   }
   override toDOM(view: EditorView): Node {
     const el = document.createElement("button");
     el.type = "button";
     el.className = styles.runMarker ?? "";
-    el.title = tx`Run '${this.entry.name}'`;
+    el.title = this.title(this.entry);
     el.setAttribute("aria-label", el.title);
     el.innerHTML = gutterIconMarkup("gutter-run") ?? "";
     el.addEventListener("click", () => {
@@ -350,6 +362,7 @@ export function entryGutter(
   file: RegExp,
   entries: (text: string) => ScriptEntry[],
   menu: EntryMenu,
+  title: (entry: ScriptEntry) => string = (entry) => tx`Run '${entry.name}'`,
 ): Extension {
   const path = ctx.path;
   if (ctx.virtual || !file.test(path) || !useProject.getState().project?.root) return [];
@@ -392,13 +405,13 @@ export function entryGutter(
     iconAreaSource.of({
       order: 10,
       markers: (view) =>
-        runIconsShown()
+        runIconsShown(view.state)
           ? RangeSet.of(
-              view.state.field(entriesField).map((e) => new ScriptMarker(e, path, menu).range(e.pos)),
+              view.state.field(entriesField).map((e) => new ScriptMarker(e, path, menu, title).range(e.pos)),
               true,
             )
           : RangeSet.empty,
-      reserve: (state) => runIconsShown() && state.field(entriesField).length > 0,
+      reserve: (state) => runIconsShown(state) && state.field(entriesField).length > 0,
       // The marker's own click opens the menu; keep the press from moving the caret.
       mousedown: (_view, _block, event) => {
         if (event.button !== 0 || !(event.target as HTMLElement).closest?.(`.${styles.runMarker}`)) return false;

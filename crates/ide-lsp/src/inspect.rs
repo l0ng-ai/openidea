@@ -9,10 +9,11 @@
 
 use crate::convert;
 use crate::server::Server;
-use crate::{LspManager, Target};
+use crate::text::DocText;
+use crate::{LspManager, Outcome, Target, scope};
 use futures::StreamExt;
 use ide_core::error::ErrorKind;
-use ide_core::{CancellationToken, Diagnostic, DocId, IdeError, IdeResult};
+use ide_core::{CancellationToken, Diagnostic, DocId, IdeError, IdeResult, LanguageId};
 use lsp_types as lsp;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -88,6 +89,7 @@ impl LspManager {
     /// for `path` (by file name). Missing servers are not started, so a batch
     /// run doesn't prompt to install every language it meets.
     pub fn serves_path(&self, path: &Path) -> bool {
+        let path = &*self.in_project_spelling(path);
         let lang = self.languages.detect(path, None);
         let arduino = if lang.as_str() == "arduino" {
             Some(self.servers_for(&lang, path))
@@ -101,9 +103,7 @@ impl LspManager {
             });
         }
         self.language_servers(&lang).iter().any(|ls| {
-            if ls.require_root_marker
-                && crate::launch::marked_root(&self.project_root, path, &ls.root_markers).is_none()
-            {
+            if !self.in_scope(ls, path) {
                 return false;
             }
             let mut cfg = ls.clone();
@@ -190,7 +190,7 @@ impl LspManager {
             .servers
             .iter()
             .zip(ready)
-            .filter_map(|(s, run)| Some(Target { server: s.clone(), run: run? }))
+            .filter_map(|(s, run)| Some(Target::new(s.clone(), run?)))
             .filter(|t| t.caps().restriction.diagnostics())
             .collect();
         if targets.is_empty() {
@@ -222,6 +222,49 @@ impl LspManager {
             Some(e) if out.is_empty() && targets.len() == 1 => Err(e),
             _ => Ok(Some(out)),
         }
+    }
+
+    /// Checks a snapshot without publishing to Problems or changing the live document.
+    pub async fn snapshot_diagnostics(
+        &self,
+        path: &Path,
+        language: &LanguageId,
+        text: &str,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Vec<Diagnostic>> {
+        let snapshot = scope::snapshot_path(path, "diagnostics")?;
+        let diagnoses = |c: &crate::caps::ServerCaps| c.restriction.diagnostics();
+        let targets = tokio::select! {
+            r = self.snapshot_targets(path, &snapshot, language, "snapshot diagnostics", diagnoses) => r?,
+            () = cancel.cancelled() => return Err(IdeError::cancelled()),
+        };
+        let doc = Arc::new(DocText::new(text));
+        let mut result = Outcome::<Vec<_>>::new();
+        let opts = InspectOptions { timeout: Duration::from_secs(2), ..Default::default() };
+        let reports = targets.iter().map(|t| async {
+            let mut opened = scope::TransientFiles::empty(self, t);
+            let raw = if t.caps().has("diagnosticProvider") {
+                opened.hold(&snapshot, language, text);
+                self.pull_diagnostics(t, &opened.files[0].1, cancel, opts.timeout).await
+            } else {
+                let receiver = opened.hold_for_diagnostics(&snapshot, language, text);
+                wait_for_snapshot_publish(receiver, opts, cancel).await
+            };
+            raw.map(|items| {
+                let conv = convert::Conv::new(t.enc(), |_| Some(doc.clone()));
+                items.into_iter().map(|d| convert::diagnostic(&conv, path, d, &t.server.name)).collect::<Vec<_>>()
+            })
+        });
+        for report in futures::future::join_all(reports).await {
+            match report {
+                Ok(items) => result.value.get_or_insert_with(Vec::new).extend(items),
+                Err(error) => result.fail(error),
+            }
+        }
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        result.finish(Vec::new())
     }
 
     /// Fresh diagnostics of the open document `doc`, whose text the caller just synced
@@ -260,7 +303,7 @@ impl LspManager {
                 error: None,
             };
             let Some(run) = run else { return Some((report, Vec::new())) };
-            let t = Target { server: server.clone(), run };
+            let t = Target::new(server.clone(), run);
             if !t.caps().restriction.diagnostics() {
                 return None;
             }
@@ -325,11 +368,48 @@ impl LspManager {
         timeout: Duration,
     ) -> IdeResult<Vec<lsp::Diagnostic>> {
         let params = json!({ "textDocument": { "uri": uri } });
-        let report: Value = self.call(t, "textDocument/diagnostic", params, Some(cancel), timeout).await?;
+        let deadline = tokio::time::Instant::now() + timeout;
+        let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
+        let report: Value = loop {
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            match self.call(t, "textDocument/diagnostic", params.clone(), Some(cancel), left()).await {
+                // Parallel snapshot opens and closes can withdraw an in-flight pull
+                // (ContentModified/ServerCancelled). Retry within the original deadline.
+                Err(e)
+                    if e.kind == ErrorKind::Cancelled
+                        && !cancel.is_cancelled()
+                        && left() > crate::STALE_RETRY_DELAY =>
+                {
+                    tokio::select! {
+                        _ = tokio::time::sleep(crate::STALE_RETRY_DELAY) => {},
+                        () = cancel.cancelled() => return Err(IdeError::cancelled()),
+                    }
+                }
+                result => break result?,
+            }
+        };
         let items = report.get("items").cloned().unwrap_or(Value::Array(Vec::new()));
         serde_json::from_value(items).map_err(|e| {
             IdeError::new(ErrorKind::Protocol, format!("{}: bad textDocument/diagnostic report: {e}", t.server.name))
         })
+    }
+}
+
+async fn wait_for_snapshot_publish(
+    mut receiver: tokio::sync::watch::Receiver<Vec<lsp::Diagnostic>>,
+    opts: InspectOptions,
+    cancel: &CancellationToken,
+) -> IdeResult<Vec<lsp::Diagnostic>> {
+    let listen = async {
+        if receiver.changed().await.is_ok() {
+            while matches!(tokio::time::timeout(opts.settle, receiver.changed()).await, Ok(Ok(()))) {}
+        }
+    };
+    tokio::select! {
+        _ = tokio::time::timeout(opts.timeout, listen) => Ok(receiver.borrow().clone()),
+        () = cancel.cancelled() => Err(IdeError::cancelled()),
     }
 }
 

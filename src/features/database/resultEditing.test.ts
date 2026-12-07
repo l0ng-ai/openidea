@@ -205,12 +205,10 @@ describe("resolveTarget", () => {
     expect(resolveTarget(e, model)).toEqual({ schema: "nope", table: "missing", alias: null });
   });
 
-  it("refuses unresolved defaults and SQL Server database/schema ambiguity", () => {
+  it("refuses an unresolved default and keeps an explicit schema over the console's", () => {
     expect(resolveTarget(editable("SELECT * FROM users"), model, "")).toBeNull();
-    expect(resolveTarget(editable("SELECT * FROM users"), model, "public", "sqlServer")).toBeNull();
-    const explicit = editable("SELECT * FROM dbo.users");
-    expect(resolveTarget(explicit, model, "other_database", "sqlServer")).toBeNull();
-    expect(resolveTarget(explicit, model, "public", "sqlServer")).toEqual({
+    expect(resolveTarget(editable("SELECT * FROM users"), model, "sales")?.schema).toBe("sales");
+    expect(resolveTarget(editable("SELECT * FROM dbo.users"), model, "sales")).toEqual({
       schema: "dbo",
       table: "users",
       alias: null,
@@ -313,5 +311,33 @@ describe("editStatements", () => {
         { kind: "update", key: [{ column: "ID", value: "1" }], values: [{ column: "path", value: "C:\\it's" }] },
       ]),
     ).toEqual([`UPDATE PUBLIC.USERS SET "path" = 'C:\\\\it''s' WHERE ID = '1'`]);
+  });
+
+  it.each([
+    [
+      "mysql",
+      "UPDATE files SET data = X'CAFF', name = '0xCAFF' WHERE id = X'0102'",
+      "DELETE FROM files WHERE id = X'0102'",
+    ],
+    [
+      "sqlServer",
+      "UPDATE files SET data = 0xCAFF, name = '0xCAFF' WHERE id = 0x0102",
+      "DELETE FROM files WHERE id = 0x0102",
+    ],
+  ] as const)("writes %s binary keys and values as the bytes the backend writes", (driver, update, del) => {
+    const kindOf = (column: string) => (column === "name" ? "text" : "binary");
+    const key = [{ column: "id", value: "0x0102" }];
+    const edits: DbRowEdit[] = [
+      {
+        kind: "update",
+        key,
+        values: [
+          { column: "data", value: "0xCAFF" },
+          { column: "name", value: "0xCAFF" },
+        ],
+      },
+      { kind: "delete", key },
+    ];
+    expect(editStatements(driver, "", "files", edits, kindOf)).toEqual([update, del]);
   });
 });

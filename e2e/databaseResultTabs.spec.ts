@@ -1,5 +1,39 @@
 import type { Page } from "@playwright/test";
-import { expect, openFromTree, test } from "./fixtures";
+import { expect, openFromTree, stubDesktop, test } from "./fixtures";
+
+test("managed console tabs identify their data source and ordinary SQL tabs keep the file name", async ({
+  workbench: page,
+}) => {
+  await page.evaluate(async () => {
+    const database = "/src/features/database/store.ts";
+    const workbench = "/src/workbench/contributions.ts";
+    const { useDatabase, bindConsole } = await import(database);
+    const { editorService } = await import(workbench);
+    const console = "/app-data/consoles/db/demo/console.sql";
+    useDatabase.setState({ loaded: true, sources: [{ id: "demo", name: "Shop Demo", driver: "sqlite" }] });
+    bindConsole(console, "demo");
+    bindConsole("/acme-api/console.sql", "demo");
+    await editorService().openFile("/acme-api/console.sql", { focus: true });
+    await editorService().openFile(console, { focus: true });
+  });
+
+  const consoleTab = page.getByRole("tab", { name: "console [Shop Demo]", exact: true });
+  await expect(consoleTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "console.sql", exact: true })).toBeVisible();
+  await expect(page.getByRole("toolbar", { name: "Query Console", exact: true })).toContainText("main");
+
+  await page.evaluate(async () => {
+    const path = "/src/features/database/store.ts";
+    const { useDatabase } = await import(path);
+    useDatabase.setState((state: { sources: Array<{ name: string }> }) => ({
+      sources: state.sources.map((source) => ({ ...source, name: "Shop QA" })),
+    }));
+  });
+  await expect(page.getByRole("tab", { name: "console [Shop QA]", exact: true })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+});
 
 const edgeTitle = "Result 3 — a long query result at the edge of the Services pane";
 const bindings = { "alpha-console.sql": "alpha", "beta-console.sql": "beta" };
@@ -10,6 +44,9 @@ async function seedResults(page: Page, edge = false) {
     async ({ edge, edgeTitle, bindings }) => {
       const storePath = "/src/features/database/store.ts";
       const contributionsPath = "/src/workbench/contributions.ts";
+      const projectPath = "/src/platform/project.ts";
+      const { useProject } = await import(projectPath);
+      useProject.setState({ settings: { database: { outputDestination: "services" } } });
       const { useDatabase, RESULTS_VIEW } = await import(storePath);
       const { showServiceView } = await import(contributionsPath);
       useDatabase.setState({
@@ -153,7 +190,7 @@ test("result context menu fits the viewport, responds to hover and keyboard, and
 for (const [theme, label] of [
   ["solarized-light", "Solarized Light"],
   ["solarized-dark", "Solarized Dark"],
-]) {
+] as const) {
   test(`${label}: retains the inactive context-menu target's hover until dismissal without selecting it`, async ({
     workbench: page,
   }, info) => {
@@ -377,7 +414,8 @@ test("rename owns deletion and Cmd+Enter without editing the previously focused 
   await page.keyboard.press("Meta+a");
   const query = "SELECT 'keep this query';\nSELECT 2;";
   await page.keyboard.insertText(query);
-  await page.keyboard.press("Meta+ArrowUp");
+  // Caret on the first line (Cmd+Up is Jump to Navigation Bar, not a caret move).
+  await content.locator(".cm-line").first().click();
   await expect(content).toHaveText(query.replace("\n", ""));
 
   await choose(page, "Result 1", "Rename Tab");
@@ -405,8 +443,7 @@ test("rename owns deletion and Cmd+Enter without editing the previously focused 
   await expect(content).toHaveText(query.replace("\n", ""));
 
   // The editor's own Delete Line shortcut still works after the dialog closes.
-  await content.click();
-  await page.keyboard.press("Meta+ArrowUp");
+  await content.locator(".cm-line").first().click();
   await page.keyboard.press("Meta+Backspace");
   await expect(content.locator(".cm-line").filter({ hasText: /SELECT/ })).toHaveCount(1);
 });
@@ -461,8 +498,10 @@ async function runConsole(page: Page, path: string, text: string) {
     async ({ path, text }) => {
       const bindingsPath = "/src/bindings.ts";
       const storePath = "/src/features/database/store.ts";
+      const streamFixturePath = "/src/features/database/executeStream.fixture.ts";
       const { commands } = await import(bindingsPath);
       const { executeConsole } = await import(storePath);
+      const { streamExecution } = await import(streamFixturePath);
       commands.dbStatements = async (_id: string, sql: string) => {
         let from = 0;
         const data = sql.split(";").flatMap((part) => {
@@ -489,6 +528,7 @@ async function runConsole(page: Page, path: string, text: string) {
           },
         })),
       });
+      commands.dbExecuteStream = streamExecution(commands.dbExecute);
       await executeConsole(path, text, 0, text.length);
     },
     { path, text },
@@ -498,6 +538,7 @@ async function runConsole(page: Page, path: string, text: string) {
 test("console runs replace their unpinned results; pinned results stay until Close All but Pinned", async ({
   workbench: page,
 }) => {
+  await stubDesktop(page);
   await seedResults(page);
   const strip = page.getByRole("tablist", { name: "Results", exact: true }).getByRole("tab");
   await choose(page, "Result 1", "Close All");

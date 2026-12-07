@@ -22,12 +22,15 @@ use std::time::{Duration, Instant, SystemTime};
 static INDEX_POOL: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
     rayon::ThreadPoolBuilder::new()
         .thread_name(|i| format!("openidea-index-{i}"))
+        .stack_size(crate::INDEX_STACK)
         .build()
         .expect("cannot build index thread pool")
 });
 
 /// Files larger than this are listed but not parsed for symbols.
 pub const MAX_SYMBOL_FILE: u64 = 2 * 1024 * 1024;
+/// Leading bytes checked for NUL to tell a binary file from text.
+const BINARY_SNIFF: usize = 8192;
 const CHUNK: usize = 512;
 /// Insert/persist batch of the initial scan's streaming pass.
 const SCAN_BATCH: usize = 2048;
@@ -36,6 +39,29 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 const SNAPSHOT_DELAY: Duration = Duration::from_secs(2);
 #[cfg(test)]
 const SNAPSHOT_DELAY: Duration = Duration::from_millis(50);
+/// The shortest gap between two snapshot refreshes. Any index write drops the snapshot (see
+/// `Store::apply`), so a later refresh only makes the next startup faster; a project whose files
+/// keep changing (a log written inside it) would otherwise rewrite it every couple of seconds.
+#[cfg(not(test))]
+const SNAPSHOT_EVERY: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const SNAPSHOT_EVERY: Duration = Duration::ZERO;
+/// A refresh waits this many times as long as the last one took, up to [`SNAPSHOT_EVERY_MAX`]: in
+/// a project of 160 000 files a write takes seconds and holds the disk, and a build writing into
+/// it would otherwise have it rewritten every few seconds for minutes (#7363).
+const SNAPSHOT_COST_FACTOR: u32 = 30;
+const SNAPSHOT_EVERY_MAX: Duration = Duration::from_secs(300);
+
+/// The shortest gap after a snapshot write that took `cost` (none in tests, as [`SNAPSHOT_EVERY`]).
+fn snapshot_gap(cost: Duration) -> Duration {
+    if cfg!(test) { SNAPSHOT_EVERY } else { gap_after(cost, SNAPSHOT_EVERY) }
+}
+
+fn gap_after(cost: Duration, every: Duration) -> Duration {
+    every.max(cost.saturating_mul(SNAPSHOT_COST_FACTOR).min(SNAPSHOT_EVERY_MAX))
+}
+/// A subtree scan with fewer files to parse runs without showing "Indexing" (see `scan`).
+const QUIET_SCAN_FILES: usize = 200;
 pub(crate) const MAX_RECENT: usize = 50;
 
 pub(crate) enum Job {
@@ -68,13 +94,16 @@ pub(crate) struct Shared {
     pub store: Option<Store>,
     pub indexing: AtomicBool,
     pub cancelled: AtomicBool,
-    /// Files whose content was (re)read and parsed; observability for tests.
+    /// Non-cached content reads, including binary/unsupported files; used by tests.
     pub parsed: std::sync::atomic::AtomicUsize,
     queue: Mutex<Queue>,
     wake: Condvar,
     idle: Condvar,
     /// Coalesced post-update snapshot refresh.
     snapshot_due: Mutex<Option<Instant>>,
+    /// When the snapshot was last refreshed, and how long the next one waits after it
+    /// (see [`snapshot_gap`]).
+    snapshot_saved: Mutex<Option<(Instant, Duration)>>,
     /// Directories whose watcher events still need reconciliation before a
     /// refreshed snapshot can be trusted.
     pending_dirs: Mutex<HashSet<PathBuf>>,
@@ -103,6 +132,7 @@ impl Shared {
             wake: Condvar::new(),
             idle: Condvar::new(),
             snapshot_due: Mutex::default(),
+            snapshot_saved: Mutex::default(),
             pending_dirs: Mutex::default(),
         }
     }
@@ -160,14 +190,41 @@ impl Shared {
             q.busy = true;
         }
         if scan {
+            let startup_started = Instant::now();
             // A warm start can trust the snapshot when neither the scope nor any
             // directory/file metadata changed. Rebuilding the walk's file list is
             // the expensive part; validate the flat manifest first.
-            if !self.try_fast_start() {
+            let snapshot_started = Instant::now();
+            let fast = self.try_fast_start();
+            let snapshot_elapsed = snapshot_started.elapsed();
+            if fast.is_err() && self.is_cancelled() {
+                // Closing: the stat loops stopped early, and a fallback walk would only stall the close.
+            } else if let Err(reason) = fast {
                 let snapshot_guard = SystemTime::now();
+                let walk_started = Instant::now();
                 let found = self.walk_roots(None);
+                let walk_elapsed = walk_started.elapsed();
+                let hydration_started = Instant::now();
                 self.load_persisted(&found);
+                let hydration_elapsed = hydration_started.elapsed();
                 self.full_scan(Some(found), snapshot_guard);
+                if !self.is_cancelled() {
+                    tracing::info!(
+                        mode = "fallback",
+                        reason,
+                        snapshot_attempt_ms = snapshot_elapsed.as_millis() as u64,
+                        walk_ms = walk_elapsed.as_millis() as u64,
+                        hydration_ms = hydration_elapsed.as_millis() as u64,
+                        elapsed_ms = startup_started.elapsed().as_millis() as u64,
+                        "index startup completed"
+                    );
+                }
+            } else if !self.is_cancelled() {
+                tracing::info!(
+                    mode = "snapshot",
+                    elapsed_ms = startup_started.elapsed().as_millis() as u64,
+                    "index startup completed"
+                );
             }
         } else {
             self.indexing.store(false, Ordering::SeqCst);
@@ -222,25 +279,38 @@ impl Shared {
 
     /// Warm start: validate the snapshot's flat directory/file manifest and hydrate
     /// without walking the tree. A changed scope, symlink, directory mtime, file
-    /// mtime or file size falls back to the full walk.
-    fn try_fast_start(&self) -> bool {
+    /// mtime or file size falls back to the full walk; the error says which, for
+    /// the start-up log.
+    fn try_fast_start(&self) -> Result<(), &'static str> {
         let started = Instant::now();
-        let Some(store) = &self.store else { return false };
+        let Some(store) = &self.store else { return Err("no cache") };
         let load_started = Instant::now();
-        let Some(snapshot) = store.load_snapshot() else { return false };
+        let Some(snapshot) = store.load_snapshot() else { return Err("no snapshot for this build") };
         let loaded = load_started.elapsed();
         let filter = self.filter();
         if filter.has_extra_roots() || snapshot.filter() != filter.stamp() {
-            return false;
+            return Err("index scope changed");
         }
         let root = filter.root();
-        for i in 0..snapshot.dirs_len() {
-            let rel = snapshot.dir(i);
-            let path = if rel.is_empty() { root.to_owned() } else { root.join(rel) };
-            let Ok(meta) = std::fs::symlink_metadata(&path) else { return false };
-            if !meta.is_dir() || mtime_of(&meta) != snapshot.dir_mtime(i) {
-                return false;
-            }
+        let validation_started = Instant::now();
+        // In parallel: on a network share each stat is a round trip.
+        let cancelled = &self.cancelled;
+        let dirs_valid = INDEX_POOL.install(|| {
+            (0..snapshot.dirs_len()).into_par_iter().all(|i| {
+                if cancelled.load(Ordering::Relaxed) {
+                    return false;
+                }
+                let rel = snapshot.dir(i);
+                let path = if rel.is_empty() { root.to_owned() } else { root.join(rel) };
+                std::fs::symlink_metadata(&path)
+                    .is_ok_and(|meta| meta.is_dir() && mtime_of(&meta) == snapshot.dir_mtime(i))
+            })
+        });
+        if self.is_cancelled() {
+            return Err("cancelled");
+        }
+        if !dirs_valid {
+            return Err("directory changed");
         }
         let external = crate::store::external_ignore_candidates(root);
         let saved_external: Vec<&str> = (0..snapshot.ignore_len())
@@ -250,44 +320,73 @@ impl Shared {
         if external.len() != saved_external.len()
             || external.iter().zip(&saved_external).any(|(path, saved)| path.to_string_lossy() != **saved)
         {
-            return false;
+            return Err("ignore files changed");
         }
         for i in 0..snapshot.ignore_len() {
             let path = Path::new(snapshot.ignore_path(i));
             let meta = std::fs::metadata(path).ok();
             let present = meta.is_some();
             if present != snapshot.ignore_present(i) {
-                return false;
+                return Err("ignore files changed");
             }
             if let Some(meta) = meta
                 && (mtime_of(&meta) != snapshot.ignore_mtime(i) || meta.len() != snapshot.ignore_size(i))
             {
-                return false;
+                return Err("ignore files changed");
             }
         }
+        let validation_elapsed = validation_started.elapsed();
         let build_started = Instant::now();
-        let entries: Vec<Option<(FileEntry, Vec<StoredSymbol>)>> = INDEX_POOL.install(|| {
-            (0..snapshot.len())
-                .into_par_iter()
-                .map(|i| {
-                    let path = root.join(snapshot.rel(i));
-                    let meta = std::fs::symlink_metadata(&path).ok()?;
-                    if !meta.is_file() || mtime_of(&meta) != snapshot.mtime(i) || meta.len() != snapshot.size(i) {
+        // Files are checked against their folder's listing, one per folder: on Windows the
+        // listing carries each entry's metadata, so a share costs a round trip per folder
+        // instead of one per file. Elsewhere `DirEntry::metadata` is the same `lstat`.
+        let mut by_dir: HashMap<&str, Vec<usize>> = HashMap::new();
+        for i in 0..snapshot.len() {
+            let rel = snapshot.rel(i);
+            if !safe_rel(rel) {
+                return Err("file changed");
+            }
+            let dir = rel.rfind('/').map_or("", |at| &rel[..at]);
+            by_dir.entry(dir).or_default().push(i);
+        }
+        let by_dir: Vec<(&str, Vec<usize>)> = by_dir.into_iter().collect();
+        let entries: Option<Vec<Vec<Indexed>>> = INDEX_POOL.install(|| {
+            by_dir
+                .par_iter()
+                .map(|(dir, files)| {
+                    if cancelled.load(Ordering::Relaxed) {
                         return None;
                     }
-                    Some(snapshot.entry(i, root))
+                    let path = if dir.is_empty() { root.to_owned() } else { root.join(dir) };
+                    let listed: HashMap<std::ffi::OsString, std::fs::Metadata> = std::fs::read_dir(&path)
+                        .ok()?
+                        .filter_map(|e| {
+                            let e = e.ok()?;
+                            Some((e.file_name(), e.metadata().ok()?))
+                        })
+                        .collect();
+                    files
+                        .iter()
+                        .map(|&i| {
+                            let rel = snapshot.rel(i);
+                            let name = rel.rfind('/').map_or(rel, |at| &rel[at + 1..]);
+                            let meta = listed.get(std::ffi::OsStr::new(name))?;
+                            if !meta.is_file() || mtime_of(meta) != snapshot.mtime(i) || meta.len() != snapshot.size(i)
+                            {
+                                return None;
+                            }
+                            Some(snapshot.entry(i, root))
+                        })
+                        .collect::<Option<Vec<_>>>()
                 })
                 .collect()
         });
         let built = build_started.elapsed();
-        if entries.iter().any(Option::is_none) {
-            return false;
+        if self.is_cancelled() {
+            return Err("cancelled");
         }
-        let validated = entries;
-        let mut entries = Vec::with_capacity(validated.len());
-        for entry in validated {
-            entries.push(entry.expect("validated above"));
-        }
+        let Some(entries) = entries else { return Err("file changed") };
+        let entries: Vec<(FileEntry, Vec<StoredSymbol>)> = entries.into_iter().flatten().collect();
         let dirs: Vec<(Box<str>, PathBuf, u32)> = (0..snapshot.dirs_len())
             .filter_map(|i| {
                 let rel = snapshot.dir(i);
@@ -302,9 +401,16 @@ impl Shared {
         d.load_bulk(entries, dirs);
         drop(d);
         tracing::info!(
-            "index snapshot: warm start in {:?} (load {loaded:?}, validate/build {built:?}, insert {:?})",
-            started.elapsed(),
-            insert_started.elapsed()
+            mode = "snapshot",
+            snapshot_hydrated = snapshot.len(),
+            discovered = 0usize,
+            symbol_extractions = 0usize,
+            load_ms = loaded.as_millis() as u64,
+            directory_validation_ms = validation_elapsed.as_millis() as u64,
+            file_validation_build_ms = built.as_millis() as u64,
+            insert_ms = insert_started.elapsed().as_millis() as u64,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "index snapshot hydrated"
         );
         #[cfg(test)]
         eprintln!(
@@ -326,7 +432,7 @@ impl Shared {
             }
         }
         r.truncate(MAX_RECENT);
-        true
+        Ok(())
     }
 
     fn load_recent(&self, store: &Store, root: &Path) {
@@ -411,7 +517,8 @@ impl Shared {
     }
 
     /// A cancelled scan (project closed) still ends its progress task and the indexing state.
-    fn end_scan(&self, task: TaskId) {
+    fn end_scan(&self, task: Option<TaskId>) {
+        let Some(task) = task else { return };
         self.indexing.store(false, Ordering::SeqCst);
         self.sink.emit(IdeEvent::Task {
             id: task,
@@ -438,11 +545,13 @@ impl Shared {
     }
 
     fn full_scan(&self, found: Option<Vec<Found>>, guard: SystemTime) {
-        self.scan(None, found, guard);
+        self.scan(None, &[], found, guard);
+        // Parsing every file churns through far more memory than the index keeps.
+        ide_core::memory::release_free_pages();
     }
 
-    fn scan(&self, dirs: Option<&[PathBuf]>, prewalked: Option<Vec<Found>>, guard: SystemTime) {
-        let started = Instant::now();
+    /// Shows "Indexing" (the status flag and a background task) for a scan.
+    fn start_scan(&self) -> TaskId {
         self.indexing.store(true, Ordering::SeqCst);
         self.emit_state();
         let task = TaskId::next();
@@ -454,13 +563,34 @@ impl Shared {
             done: false,
             cancellable: false,
         });
+        task
+    }
+
+    /// A full scan shows "Indexing" from the start. A subtree scan (folders the watcher reported,
+    /// reconciled after each burst of changes) shows it only once it has
+    /// [`QUIET_SCAN_FILES`] or more files to parse: a program writing its log inside the project
+    /// would otherwise keep "Indexing" in the status bar for as long as it runs.
+    ///
+    /// Indexed files the walk didn't see are dropped when they are below one of `dirs` (all of
+    /// them for a full scan) or directly in one of `shallow`.
+    fn scan(
+        &self,
+        dirs: Option<&[PathBuf]>,
+        shallow: &[PathBuf],
+        prewalked: Option<Vec<Found>>,
+        guard: SystemTime,
+    ) -> Option<ScanCounts> {
+        let started = Instant::now();
+        let mut task = dirs.is_none().then(|| self.start_scan());
 
         let filter = self.filter();
         let walk_started = Instant::now();
+        let was_prewalked = prewalked.is_some();
         let found = prewalked.unwrap_or_else(|| self.walk_roots(dirs));
         let walk = walk_started.elapsed();
         if self.is_cancelled() {
-            return self.end_scan(task);
+            self.end_scan(task);
+            return None;
         }
         let classify_started = Instant::now();
         let seen: HashSet<&Path> = found.iter().map(|f| f.path.as_path()).collect();
@@ -470,7 +600,10 @@ impl Shared {
                 found.iter().filter_map(|f| prev_hash_if_stale(&d, f).map(|h| (f, h))).collect();
             let stale: Vec<PathBuf> = d
                 .paths()
-                .filter(|p| dirs.is_none_or(|dirs| dirs.iter().any(|dir| p.starts_with(dir))))
+                .filter(|p| {
+                    dirs.is_none_or(|dirs| dirs.iter().any(|dir| p.starts_with(dir)))
+                        || p.parent().is_some_and(|parent| shallow.iter().any(|dir| dir == parent))
+                })
                 .filter(|p| !seen.contains(p.as_path()))
                 .cloned()
                 .collect();
@@ -483,10 +616,17 @@ impl Shared {
                 d.remove(path);
             }
         }
+        let index_changed = !stale.is_empty() || !todo.is_empty();
         let stale: Vec<String> = stale.iter().filter_map(|p| filter.store_key(p)).collect();
-        self.persist(&[], &stale, false);
+        if !stale.is_empty() {
+            self.persist(&[], &stale, false);
+        }
 
         let total = todo.len();
+        if task.is_none() && total >= QUIET_SCAN_FILES {
+            task = Some(self.start_scan());
+        }
+        let update_started = Instant::now();
         let mut laps = ChunkLaps::default();
         {
             // One streaming parallel pass: parse on `INDEX_POOL` without
@@ -526,7 +666,9 @@ impl Shared {
                     }
                     done += batch.len();
                     laps.add(self.publish(batch.drain(..)));
-                    if last_progress.elapsed() >= PROGRESS_EVERY {
+                    if let Some(task) = task
+                        && last_progress.elapsed() >= PROGRESS_EVERY
+                    {
                         last_progress = Instant::now();
                         self.sink.emit(IdeEvent::Task {
                             id: task,
@@ -546,48 +688,93 @@ impl Shared {
             laps.extract = pass_started.elapsed();
         }
         if self.is_cancelled() {
-            return self.end_scan(task);
+            self.end_scan(task);
+            return None;
         }
         let durable_started = Instant::now();
-        self.persist(&[], &[], true);
+        if index_changed {
+            self.persist(&[], &[], true);
+        }
         let durable = durable_started.elapsed();
+        let update_elapsed = update_started.elapsed();
+        let snapshot_started = Instant::now();
+        let mut deferred_snapshot = false;
         if let Some(store) = &self.store {
-            let recent: Vec<String> = self.recent.lock().iter().filter_map(|p| filter.store_key(p)).collect();
-            let d = self.data.read();
-            let snapshot_started = Instant::now();
-            if let Err(e) = store.save_snapshot(&d, &filter, guard) {
-                tracing::warn!("index snapshot: {e}");
+            let recent: Vec<String> = self.recent.lock().iter().filter_map(|p| filter.recent_key(p)).collect();
+            // process() may already have applied the change and deleted the snapshot;
+            // a follow-up reconcile scan can have scheduled=0 and still need to write it.
+            // A full scan writes it at once; a subtree scan within the gap after the last
+            // write leaves it to the scheduled refresh.
+            if index_changed || !store.snapshot_exists() {
+                if dirs.is_none() || self.snapshot_may_refresh() {
+                    self.write_snapshot(store, &filter, guard);
+                } else {
+                    deferred_snapshot = true;
+                }
             }
-            tracing::info!("index snapshot: written in {:?}", snapshot_started.elapsed());
             if let Err(e) = store.save_recent_file(&recent) {
                 tracing::warn!("index recent snapshot: {e}");
             }
         }
+        let snapshot_elapsed = snapshot_started.elapsed();
         *self.snapshot_due.lock() = None;
-        self.indexing.store(false, Ordering::SeqCst);
-        self.sink.emit(IdeEvent::Task {
-            id: task,
-            title: "Indexing".into(),
-            message: None,
-            fraction: Some(1.0),
-            done: true,
-            cancellable: false,
-        });
+        if deferred_snapshot {
+            self.schedule_snapshot();
+        }
+        if let Some(task) = task {
+            self.indexing.store(false, Ordering::SeqCst);
+            self.sink.emit(IdeEvent::Task {
+                id: task,
+                title: "Indexing".into(),
+                message: None,
+                fraction: Some(1.0),
+                done: true,
+                cancellable: false,
+            });
+        }
+        // The counts may have changed either way.
         self.emit_state();
+        if self.is_cancelled() {
+            return None;
+        }
+        laps.outcomes.not_processed += total - laps.outcomes.total();
+        let counts = ScanCounts {
+            discovered: found.len(),
+            metadata_reused: found.len() - total,
+            scheduled: total,
+            outcomes: laps.outcomes,
+        };
+        let outcomes = &counts.outcomes;
         let d = self.data.read();
         tracing::info!(
-            "indexed {} files ({} parsed, {} symbols) in {:?} (walk {:?}, classify {:?}, extract {:?}, insert {:?}, persist {:?}, durable {:?})",
-            d.file_count,
-            total,
-            d.symbol_count,
-            started.elapsed(),
-            walk,
-            classify,
-            laps.extract,
-            laps.insert,
-            laps.persist,
-            durable
+            scope = if dirs.is_some() { "subtree" } else { "full" },
+            files = d.file_count,
+            symbols = d.symbol_count,
+            discovered = counts.discovered,
+            metadata_reused = counts.metadata_reused,
+            scheduled = counts.scheduled,
+            hash_reused = outcomes.hash_reused,
+            symbol_extractions = outcomes.symbol_extractions,
+            ignored = outcomes.ignored,
+            oversized = outcomes.oversized,
+            binary = outcomes.binary,
+            unsupported = outcomes.unsupported,
+            read_failed = outcomes.read_failed,
+            not_processed = outcomes.not_processed,
+            prewalked = was_prewalked,
+            walk_ms = walk.as_millis() as u64,
+            classify_ms = classify.as_millis() as u64,
+            // Pipeline and update wall times overlap insert/persist; do not sum these fields.
+            extract_pipeline_ms = laps.extract.as_millis() as u64,
+            insert_ms = laps.insert.as_millis() as u64,
+            persist_ms = laps.persist.as_millis() as u64,
+            durable_ms = durable.as_millis() as u64,
+            update_ms = update_elapsed.as_millis() as u64,
+            snapshot_write_ms = snapshot_elapsed.as_millis() as u64,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "index scan completed"
         );
+        Some(counts)
     }
 
     /// Extracts records in parallel, then publishes them to memory and disk.
@@ -599,6 +786,7 @@ impl Shared {
             files.par_iter().filter_map(|(f, prev_hash)| self.parse_found(f, *prev_hash, &filter)).collect()
         });
         laps.extract = started.elapsed();
+        laps.outcomes.not_processed = files.len() - extracted.len();
         if extracted.is_empty() {
             return laps;
         }
@@ -618,16 +806,16 @@ impl Shared {
         if self.is_cancelled() {
             return None;
         }
-        let rel = filter.rel(&f.path)?;
-        let key = filter.store_key(&f.path);
+        let (rel, stored) = filter.relative(&f.path)?;
+        let key = stored.then(|| rel.to_string());
         let outcome = match self.extract(f, prev_hash) {
             Extracted::Unchanged => ParsedOutcome::Unchanged { mtime: f.mtime, size: f.size, ignored: f.ignored },
-            Extracted::New(rec) => {
+            Extracted::New(rec, extraction) => {
                 let bytes = key.as_ref().and_then(|_| postcard::to_allocvec(&rec).ok());
-                ParsedOutcome::New { rec, bytes }
+                ParsedOutcome::New { rec, bytes, extraction }
             }
         };
-        Some(ParsedFile { rel, key, outcome, path: f.path.clone() })
+        Some(ParsedFile { rel: rel.into_owned(), key, outcome, path: f.path.clone() })
     }
 
     /// Inserts a parsed batch into the in-memory index and persists the records.
@@ -640,7 +828,8 @@ impl Shared {
         for out in batch {
             let ParsedFile { rel, key, outcome, path } = out;
             match outcome {
-                ParsedOutcome::New { rec, bytes } => {
+                ParsedOutcome::New { rec, bytes, extraction } => {
+                    laps.outcomes.record(extraction);
                     if let (Some(key), Some(bytes)) = (key, bytes) {
                         puts.push((key, bytes));
                     }
@@ -658,10 +847,13 @@ impl Shared {
                 d.insert(e, symbols);
             }
             for r in refreshes {
-                if let Some(rec) = d.refresh_metadata(&r.path, r.mtime, r.size, r.ignored)
-                    && let Some(key) = r.key
-                {
-                    refreshed_records.push((key, rec));
+                if let Some(rec) = d.refresh_metadata(&r.path, r.mtime, r.size, r.ignored) {
+                    laps.outcomes.record(Extraction::HashReused);
+                    if let Some(key) = r.key {
+                        refreshed_records.push((key, rec));
+                    }
+                } else {
+                    laps.outcomes.not_processed += 1;
                 }
             }
         }
@@ -683,8 +875,77 @@ impl Shared {
         }
         let mut due = self.snapshot_due.lock();
         if due.is_none() {
-            *due = Some(Instant::now() + SNAPSHOT_DELAY);
+            let soonest = self.snapshot_saved.lock().map(|(saved, gap)| saved + gap);
+            *due = Some((Instant::now() + SNAPSHOT_DELAY).max(soonest.unwrap_or(Instant::now())));
         }
+    }
+
+    /// Whether the gap after the last snapshot write has passed.
+    fn snapshot_may_refresh(&self) -> bool {
+        self.snapshot_saved.lock().is_none_or(|(saved, gap)| saved.elapsed() >= gap)
+    }
+
+    fn write_snapshot(&self, store: &Store, filter: &PathFilter, guard: SystemTime) {
+        let d = self.data.read();
+        let started = Instant::now();
+        if let Err(e) = store.save_snapshot(&d, filter, guard) {
+            tracing::warn!("index snapshot: {e}");
+        }
+        let cost = started.elapsed();
+        tracing::info!("index snapshot: written in {cost:?}");
+        *self.snapshot_saved.lock() = Some((Instant::now(), snapshot_gap(cost)));
+    }
+
+    /// Reconciles the folders the watcher reported since the last snapshot, then refreshes it.
+    /// A folder the index already has files below is listed one level deep: its own files, plus
+    /// any subfolder that appeared (walked whole) or is gone (its files dropped). A folder it
+    /// knows nothing below is walked whole. Walking known folders whole would re-read the entire
+    /// project after every change to a file at its root.
+    fn reconcile(&self, dirs: &[PathBuf]) {
+        let filter = self.filter();
+        // The subfolders each reported folder has indexed files in; absent when it has none.
+        let mut known: HashMap<&Path, HashSet<PathBuf>> = HashMap::new();
+        {
+            let d = self.data.read();
+            // Match each path against the reported folders on its ancestor chain: a watcher
+            // burst reporting many folders no longer multiplies against every indexed path.
+            let reported: HashSet<&Path> = dirs.iter().map(PathBuf::as_path).collect();
+            for path in d.paths() {
+                for ancestor in path.ancestors().skip(1) {
+                    let Some(&dir) = reported.get(ancestor) else { continue };
+                    let Ok(rest) = path.strip_prefix(dir) else { continue };
+                    let mut parts = rest.components();
+                    if let (Some(first), Some(_)) = (parts.next(), parts.next()) {
+                        known.entry(dir).or_default().insert(dir.join(first));
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        let mut trees = Vec::new();
+        let mut shallow = Vec::new();
+        for dir in dirs {
+            let Some(indexed) = known.get(dir.as_path()) else {
+                found.extend(filter.walk(dir, &self.cancelled));
+                trees.push(dir.clone());
+                continue;
+            };
+            found.extend(filter.list_dir(dir));
+            shallow.push(dir.clone());
+            for sub in filter.child_dirs(dir) {
+                if !indexed.contains(&sub) {
+                    found.extend(filter.walk(&sub, &self.cancelled));
+                    trees.push(sub);
+                }
+            }
+            // Gone from disk; a subfolder only hidden from the listing (an extra content root
+            // or a newly excluded folder) is handled by its own root or the rule-change rescan.
+            trees.extend(indexed.iter().filter(|sub| std::fs::symlink_metadata(sub).is_err()).cloned());
+        }
+        // Reported folders may nest; parse each file once.
+        let mut unique = HashSet::new();
+        found.retain(|f| unique.insert(f.path.clone()));
+        self.scan(Some(&trees), &shallow, Some(found), SystemTime::now());
     }
 
     fn save_snapshot_now(&self) {
@@ -693,16 +954,11 @@ impl Shared {
             // Reconcile the directories touched since the last scan before
             // recording their mtimes; otherwise a missed watcher event could be
             // blessed into the manifest.
-            self.scan(Some(&dirs), None, SystemTime::now());
+            self.reconcile(&dirs);
             return;
         }
         if let Some(store) = &self.store {
-            let filter = self.filter();
-            let guard = SystemTime::now();
-            let d = self.data.read();
-            if let Err(e) = store.save_snapshot(&d, &filter, guard) {
-                tracing::warn!("index snapshot: {e}");
-            }
+            self.write_snapshot(store, &self.filter(), SystemTime::now());
         }
         *self.snapshot_due.lock() = None;
     }
@@ -726,25 +982,38 @@ impl Shared {
 
     fn extract(&self, f: &Found, prev_hash: Option<[u8; 32]>) -> Extracted {
         let mut rec = FileRecord { mtime: f.mtime, size: f.size, ignored: f.ignored, ..Default::default() };
-        if f.ignored || f.size > MAX_SYMBOL_FILE {
-            return Extracted::New(rec);
+        if f.ignored {
+            return Extracted::New(rec, Extraction::Ignored);
         }
+        if f.size > MAX_SYMBOL_FILE {
+            return Extracted::New(rec, Extraction::Oversized);
+        }
+        // Sniff the head first: a binary file is classified from its first
+        // `BINARY_SNIFF` bytes alone, so it is never read whole or hashed.
         let mut bytes = Vec::with_capacity(f.size as usize);
-        match std::fs::File::open(&f.path).and_then(|mut file| file.read_to_end(&mut bytes)) {
-            Ok(_) => {}
+        let read = std::fs::File::open(&f.path).and_then(|mut file| {
+            (&mut file).take(BINARY_SNIFF as u64).read_to_end(&mut bytes)?;
+            if bytes.contains(&0) {
+                return Ok(true);
+            }
+            file.read_to_end(&mut bytes).map(|_| false)
+        });
+        let binary = match read {
+            Ok(binary) => binary,
             Err(e) => {
                 tracing::debug!("index: cannot read {}: {e}", f.path.display());
-                return Extracted::New(rec);
+                return Extracted::New(rec, Extraction::ReadFailed);
             }
+        };
+        if binary {
+            self.parsed.fetch_add(1, Ordering::Relaxed);
+            return Extracted::New(rec, Extraction::Binary);
         }
         rec.hash = *blake3::hash(&bytes).as_bytes();
         if prev_hash == Some(rec.hash) {
             return Extracted::Unchanged;
         }
         self.parsed.fetch_add(1, Ordering::Relaxed);
-        if bytes[..bytes.len().min(8192)].contains(&0) {
-            return Extracted::New(rec);
-        }
         let text = String::from_utf8_lossy(&bytes);
         let lang = self.languages.detect(&f.path, Some(first_line(&text)));
         if self.syntax.has_symbols(&lang) {
@@ -757,11 +1026,13 @@ impl Shared {
                     kind: t.kind,
                     container: t.container,
                     range: t.range,
+                    definition: t.definition,
                     bases: t.bases,
                 })
                 .collect();
+            return Extracted::New(rec, Extraction::Symbols);
         }
-        Extracted::New(rec)
+        Extracted::New(rec, Extraction::Unsupported)
     }
 
     fn process(&self, jobs: Vec<Job>) {
@@ -806,7 +1077,7 @@ impl Shared {
                 }
             }
             if !rescan {
-                self.scan(Some(&roots), None, SystemTime::now());
+                self.scan(Some(&roots), &[], None, SystemTime::now());
                 changed.retain(|p| !roots.iter().any(|root| p.starts_with(root)));
                 removed.retain(|p| !roots.iter().any(|root| p.starts_with(root)));
             }
@@ -822,16 +1093,21 @@ impl Shared {
 
         // Removals first; a path removed then re-created shows up in `changed` too.
         let mut deletes = Vec::new();
+        // Paths that are not indexed files: removed directories (or files that were never indexed).
+        let mut gone_dirs = HashSet::new();
         for path in removed {
             if path.exists() {
                 changed.push(path);
                 continue;
             }
-            let mut d = self.data.write();
-            let gone = match d.remove(&path) {
-                Some(_) => vec![path],
-                None => d.remove_tree(&path),
-            };
+            if self.data.write().remove(&path).is_some() {
+                deletes.extend(filter.store_key(&path));
+            } else {
+                gone_dirs.insert(path);
+            }
+        }
+        if !gone_dirs.is_empty() {
+            let gone = self.data.write().remove_trees(&gone_dirs);
             deletes.extend(gone.iter().filter_map(|p| filter.store_key(p)));
         }
         if !deletes.is_empty() {
@@ -850,7 +1126,7 @@ impl Shared {
                 continue;
             }
             let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-            if filter.is_excluded(&path, meta.is_dir()) {
+            if filter.is_excluded(&path) {
                 continue;
             }
             if meta.is_dir() {
@@ -900,7 +1176,7 @@ impl Shared {
             }
         }
         if save_recent && let Some(store) = &self.store {
-            let rels: Vec<String> = self.recent.lock().iter().filter_map(|p| filter.store_key(p)).collect();
+            let rels: Vec<String> = self.recent.lock().iter().filter_map(|p| filter.recent_key(p)).collect();
             if let Err(e) = store.save_recent(&rels) {
                 tracing::warn!("index cache: saving recent files failed: {e}");
             }
@@ -914,6 +1190,9 @@ impl Shared {
 }
 
 type ContentHash = [u8; 32];
+
+/// A file validated on a warm start, with its stored symbols.
+type Indexed = (FileEntry, Vec<StoredSymbol>);
 
 /// `Some(prev_hash)` when `f` is missing or stale in `d` (`None` inner hash when
 /// the file must be parsed fresh); `None` when `d` is already current for `f`.
@@ -938,7 +1217,7 @@ fn first_line(text: &str) -> &str {
 enum Extracted {
     /// Content hash matches the indexed version.
     Unchanged,
-    New(FileRecord),
+    New(FileRecord, Extraction),
 }
 
 /// Wall-time laps of one `index_files` chunk, accumulated by the scan.
@@ -947,6 +1226,7 @@ struct ChunkLaps {
     extract: Duration,
     insert: Duration,
     persist: Duration,
+    outcomes: ExtractionCounts,
 }
 
 impl ChunkLaps {
@@ -954,6 +1234,7 @@ impl ChunkLaps {
         self.extract += other.extract;
         self.insert += other.insert;
         self.persist += other.persist;
+        self.outcomes.add(other.outcomes);
     }
 }
 
@@ -967,7 +1248,7 @@ struct MetadataRefresh {
 
 enum ParsedOutcome {
     Unchanged { mtime: u64, size: u64, ignored: bool },
-    New { rec: FileRecord, bytes: Option<Vec<u8>> },
+    New { rec: FileRecord, bytes: Option<Vec<u8>>, extraction: Extraction },
 }
 
 /// One file parsed off the index thread: its outcome ready to publish, with new
@@ -980,8 +1261,492 @@ struct ParsedFile {
     path: PathBuf,
 }
 
+/// Mutually exclusive outcomes for this batch, not all files in the index. "Symbols"
+/// means tags() was called, even when no symbols were found.
+#[derive(Clone, Copy)]
+enum Extraction {
+    HashReused,
+    Symbols,
+    Ignored,
+    Oversized,
+    Binary,
+    Unsupported,
+    ReadFailed,
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+struct ExtractionCounts {
+    hash_reused: usize,
+    symbol_extractions: usize,
+    ignored: usize,
+    oversized: usize,
+    binary: usize,
+    unsupported: usize,
+    read_failed: usize,
+    /// Cancellation, a changed root configuration, or a concurrently removed entry.
+    not_processed: usize,
+}
+
+impl ExtractionCounts {
+    fn total(&self) -> usize {
+        self.hash_reused
+            + self.symbol_extractions
+            + self.ignored
+            + self.oversized
+            + self.binary
+            + self.unsupported
+            + self.read_failed
+            + self.not_processed
+    }
+
+    fn record(&mut self, outcome: Extraction) {
+        *match outcome {
+            Extraction::HashReused => &mut self.hash_reused,
+            Extraction::Symbols => &mut self.symbol_extractions,
+            Extraction::Ignored => &mut self.ignored,
+            Extraction::Oversized => &mut self.oversized,
+            Extraction::Binary => &mut self.binary,
+            Extraction::Unsupported => &mut self.unsupported,
+            Extraction::ReadFailed => &mut self.read_failed,
+        } += 1;
+    }
+
+    fn add(&mut self, other: Self) {
+        self.hash_reused += other.hash_reused;
+        self.symbol_extractions += other.symbol_extractions;
+        self.ignored += other.ignored;
+        self.oversized += other.oversized;
+        self.binary += other.binary;
+        self.unsupported += other.unsupported;
+        self.read_failed += other.read_failed;
+        self.not_processed += other.not_processed;
+    }
+}
+
+struct ScanCounts {
+    /// Files yielded by the filtered walker, not every file on disk.
+    discovered: usize,
+    /// Metadata matched an in-memory entry (possibly loaded from disk cache).
+    metadata_reused: usize,
+    scheduled: usize,
+    outcomes: ExtractionCounts,
+}
+
+#[cfg(test)]
+mod metric_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn index_files<'a>(index: &Shared, files: impl Iterator<Item = &'a Found>, force: bool) -> ExtractionCounts {
+        let files: Vec<_> = files
+            .map(|f| {
+                let hash = if force || f.ignored { None } else { index.data.read().get(&f.path).map(|e| e.hash) };
+                (f.clone(), hash)
+            })
+            .collect();
+        index.index_files(&files).outcomes
+    }
+
+    fn shared(root: &Path) -> Shared {
+        Shared::new(
+            PathFilter::new(root, &crate::IndexRoots::from(Vec::new()), &[]),
+            Arc::new(LanguageRegistry::load(None).unwrap()),
+            Arc::new(Syntax::new()),
+            Arc::new(ide_core::NullSink),
+            None,
+        )
+    }
+
+    #[test]
+    fn removed_subtree_costs_one_key_scan_per_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let shared = shared(&root);
+        let mut batch = std::collections::BTreeSet::new();
+        for i in 0..40 {
+            let sub = root.join("gone").join(format!("p{}", i / 10));
+            std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(sub.join(format!("f{i}.txt")), "x").unwrap();
+            batch.extend([sub.join(format!("f{i}.txt")), sub, root.join("gone")]);
+        }
+        std::fs::write(root.join("keep.txt"), "x").unwrap();
+        shared.scan(None, &[], None, SystemTime::now()).unwrap();
+        assert_eq!(shared.data.read().file_count, 41);
+
+        std::fs::remove_dir_all(root.join("gone")).unwrap();
+        shared.data.write().key_scans = 0;
+        // The watcher's batches are sorted: each directory precedes its children.
+        shared.process(vec![Job::Removed(batch.into_iter().collect())]);
+
+        let data = shared.data.read();
+        assert_eq!(data.file_count, 1);
+        assert!(data.get(&root.join("keep.txt")).is_some());
+        assert!(data.key_scans <= 1, "{} full key scans for one removed subtree", data.key_scans);
+    }
+
+    #[test]
+    fn batch_removal_handles_files_dirs_recreated_and_unknown_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let shared = shared(&root);
+        for rel in ["gone/a.txt", "gone/deep/b.txt", "kept/c.txt", "redo/d.txt", "redo/e.txt", "lone.txt", "stay.txt"] {
+            let p = root.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "x").unwrap();
+        }
+        shared.scan(None, &[], None, SystemTime::now()).unwrap();
+        assert_eq!(shared.data.read().file_count, 7);
+
+        std::fs::remove_dir_all(root.join("gone")).unwrap();
+        std::fs::remove_file(root.join("lone.txt")).unwrap();
+        std::fs::remove_file(root.join("redo/e.txt")).unwrap();
+        let outside = root.join("never/indexed/f.txt");
+        let removed = [
+            root.join("gone/deep/b.txt"),
+            root.join("gone"),
+            root.join("gone/deep"),
+            root.join("lone.txt"),
+            root.join("redo"),
+            root.join("redo/e.txt"),
+            root.join("stay.txt"),
+            outside,
+        ];
+        shared.process(vec![Job::Removed(removed.to_vec())]);
+
+        let data = shared.data.read();
+        let mut left: Vec<_> = data.paths().map(|p| p.strip_prefix(&root).unwrap().to_owned()).collect();
+        left.sort();
+        // `redo` and `stay.txt` still exist: they are re-read, not dropped.
+        assert_eq!(left, ["kept/c.txt", "redo/d.txt", "stay.txt"].map(PathBuf::from));
+    }
+
+    #[test]
+    fn streaming_scan_counts_full_batch_and_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let shared = shared(&root);
+        let count = SCAN_BATCH + 3;
+        for i in 0..count {
+            std::fs::write(root.join(format!("file_{i}.unknown")), "plain").unwrap();
+        }
+        let cold = shared.scan(None, &[], None, SystemTime::now()).unwrap();
+        assert_eq!((cold.discovered, cold.metadata_reused, cold.scheduled), (count, 0, count));
+        assert_eq!(cold.outcomes, ExtractionCounts { unsupported: count, ..Default::default() });
+        assert_eq!(shared.data.read().file_count as usize, count);
+        let hot = shared.scan(None, &[], None, SystemTime::now()).unwrap();
+        assert_eq!((hot.discovered, hot.metadata_reused, hot.scheduled), (count, count, 0));
+        assert_eq!(hot.outcomes.total(), 0);
+    }
+
+    #[test]
+    fn removed_entry_is_not_counted_as_hash_reuse() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let shared = shared(&root);
+        let path = root.join("main.rs");
+        std::fs::write(&path, "fn main() {}").unwrap();
+        shared.scan(None, &[], None, SystemTime::now()).unwrap();
+        let (found, hash) = {
+            let data = shared.data.read();
+            let e = data.get(&path).unwrap();
+            (Found { path: path.clone(), mtime: e.mtime, size: e.size, ignored: e.ignored }, e.hash)
+        };
+        let parsed = shared.parse_found(&found, Some(hash), &shared.filter()).unwrap();
+        shared.data.write().remove(&path).unwrap();
+        let counts = shared.publish(std::iter::once(parsed)).outcomes;
+        assert_eq!(counts, ExtractionCounts { not_processed: 1, ..Default::default() });
+        assert_eq!(shared.data.read().file_count, 0);
+    }
+
+    #[test]
+    fn scan_distinguishes_cold_metadata_and_hash_reuse() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let path = root.join("main.rs");
+        std::fs::write(&path, "fn main() {}\n").unwrap();
+        let shared = shared(&root);
+        let cold = shared.scan(None, &[], None, SystemTime::now()).unwrap();
+        assert_eq!((cold.discovered, cold.metadata_reused, cold.scheduled), (1, 0, 1));
+        assert_eq!(cold.outcomes, ExtractionCounts { symbol_extractions: 1, ..Default::default() });
+        let hot = shared.scan(None, &[], None, SystemTime::now()).unwrap();
+        assert_eq!((hot.discovered, hot.metadata_reused, hot.scheduled), (1, 1, 0));
+        assert_eq!(hot.outcomes, ExtractionCounts::default());
+        // Force a metadata mismatch without a timestamp-resolution-dependent sleep.
+        let mut rec = {
+            let data = shared.data.read();
+            data.record(data.get(&path).unwrap())
+        };
+        rec.mtime = rec.mtime.wrapping_add(1);
+        let (entry, symbols) = FileEntry::new(path.clone(), "main.rs".into(), rec);
+        shared.data.write().insert(entry, symbols);
+        let touched = shared.scan(None, &[], None, SystemTime::now()).unwrap();
+        assert_eq!((touched.discovered, touched.metadata_reused, touched.scheduled), (1, 0, 1));
+        assert_eq!(touched.outcomes, ExtractionCounts { hash_reused: 1, ..Default::default() });
+        assert_eq!(shared.data.read().symbol_count, 1);
+    }
+
+    #[test]
+    fn no_change_scan_skips_snapshot_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let root = dunce::canonicalize(root).unwrap();
+        std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
+        let cache = dir.path().join("cache");
+        let mut index = shared(&root);
+        index.store = Some(Store::open(&cache, &root, "metrics-test").unwrap());
+        // A guard after every write, so save_snapshot does not discard the file
+        // when a directory mtime lands on the same instant as the scan start.
+        let guard = || SystemTime::now() + std::time::Duration::from_secs(2);
+        let cold = index.scan(None, &[], None, guard()).unwrap();
+        assert_eq!(cold.scheduled, 1);
+        let snapshot = cache.join("index.snapshot");
+        assert!(snapshot.exists());
+        let before = std::fs::metadata(&snapshot).unwrap();
+        // A rewrite would bump mtime; give the filesystem a distinct timestamp.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let hot = index.scan(None, &[], None, guard()).unwrap();
+        assert_eq!((hot.discovered, hot.metadata_reused, hot.scheduled), (1, 1, 0));
+        let after = std::fs::metadata(&snapshot).unwrap();
+        assert_eq!(after.len(), before.len(), "a no-change scan must not rewrite the snapshot");
+        assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+
+        std::fs::write(root.join("main.rs"), "fn renamed() {}\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let changed = index.scan(None, &[], None, guard()).unwrap();
+        assert_eq!(changed.scheduled, 1);
+        let rewritten = std::fs::metadata(&snapshot).unwrap();
+        assert!(rewritten.modified().unwrap() > after.modified().unwrap(), "a changed scan must refresh the snapshot");
+    }
+
+    #[test]
+    fn extraction_outcomes_are_exclusive_and_forced_parsing_is_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        let shared = shared(&root);
+        let mut found = Vec::new();
+        for (name, contents, ignored, size) in [
+            ("source.rs", "fn source() {}", false, 14),
+            ("ignored.rs", "fn hidden() {}", true, 14),
+            ("huge.rs", "", false, MAX_SYMBOL_FILE + 1),
+            ("binary.rs", "\0", false, 1),
+            ("plain.unknown", "plain", false, 5),
+            ("missing.rs", "", false, 0),
+        ] {
+            let path = root.join(name);
+            if name != "missing.rs" {
+                std::fs::write(&path, contents).unwrap();
+            }
+            found.push(Found { path, mtime: 0, size, ignored });
+        }
+        let counts = index_files(&shared, found.iter(), false);
+        assert_eq!(
+            counts,
+            ExtractionCounts {
+                symbol_extractions: 1,
+                ignored: 1,
+                oversized: 1,
+                binary: 1,
+                unsupported: 1,
+                read_failed: 1,
+                hash_reused: 0,
+                not_processed: 0,
+            }
+        );
+        assert_eq!(shared.data.read().file_count as usize, found.len());
+        assert_eq!(index_files(&shared, found[..1].iter(), false).hash_reused, 1);
+        assert_eq!(index_files(&shared, found[..1].iter(), true).symbol_extractions, 1);
+    }
+
+    #[test]
+    fn warm_start_checks_files_against_their_folder_listing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(root.join("src/deep")).unwrap();
+        let root = dunce::canonicalize(root).unwrap();
+        std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(root.join("src/lib.rs"), "pub fn a() {}\n").unwrap();
+        std::fs::write(root.join("src/deep/b.rs"), "pub fn b() {}\n").unwrap();
+        let cache = dir.path().join("cache");
+        let open = || {
+            let mut index = shared(&root);
+            index.store = Some(Store::open(&cache, &root, "metrics-test").unwrap());
+            index
+        };
+        open().scan(None, &[], None, SystemTime::now()).unwrap();
+        let index = open();
+        assert_eq!(index.try_fast_start(), Ok(()));
+        assert_eq!(index.data.read().file_count, 3);
+        // Same folder mtime, a different size: only the listing's metadata can tell.
+        let dir_mtime = std::fs::metadata(root.join("src/deep")).unwrap().modified().unwrap();
+        std::fs::write(root.join("src/deep/b.rs"), "pub fn b() { /* longer */ }\n").unwrap();
+        std::fs::File::open(root.join("src/deep")).and_then(|f| f.set_modified(dir_mtime)).ok();
+        assert_eq!(open().try_fast_start(), Err("file changed"));
+    }
+
+    #[test]
+    fn reopened_cache_counts_metadata_reuse() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let root = dunce::canonicalize(root).unwrap();
+        std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
+        let cache = dir.path().join("cache");
+        {
+            let mut index = shared(&root);
+            index.store = Some(Store::open(&cache, &root, "metrics-test").unwrap());
+            assert_eq!(index.scan(None, &[], None, SystemTime::now()).unwrap().outcomes.symbol_extractions, 1);
+        }
+        let mut index = shared(&root);
+        index.store = Some(Store::open(&cache, &root, "metrics-test").unwrap());
+        let found = index.walk_roots(None);
+        index.load_persisted(&found);
+        let counts = index.scan(None, &[], Some(found), SystemTime::now()).unwrap();
+        assert_eq!((counts.discovered, counts.metadata_reused, counts.scheduled), (1, 1, 0));
+        assert_eq!(counts.outcomes, ExtractionCounts::default());
+        assert_eq!(index.data.read().symbol_count, 1);
+    }
+
+    #[test]
+    fn warm_snapshot_hydrates_without_symbol_extraction() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let root = dunce::canonicalize(root).unwrap();
+        std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
+        let cache = dir.path().join("cache");
+        {
+            let mut index = shared(&root);
+            index.store = Some(Store::open(&cache, &root, "metrics-test").unwrap());
+            assert_eq!(index.scan(None, &[], None, SystemTime::now()).unwrap().outcomes.symbol_extractions, 1);
+        }
+        let mut index = shared(&root);
+        index.store = Some(Store::open(&cache, &root, "metrics-test").unwrap());
+        assert_eq!(index.try_fast_start(), Ok(()));
+        assert_eq!(index.parsed.load(Ordering::Relaxed), 0);
+        assert_eq!(index.data.read().file_count, 1);
+        assert_eq!(index.data.read().symbol_count, 1);
+    }
+
+    #[test]
+    fn cancelled_warm_start_does_not_log_completion() {
+        struct CompletionCounter(Arc<std::sync::atomic::AtomicUsize>);
+        impl tracing::Subscriber for CompletionCounter {
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                true
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+            fn event(&self, event: &tracing::Event<'_>) {
+                struct Message(bool);
+                impl tracing::field::Visit for Message {
+                    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                        if field.name() == "message" && format!("{value:?}").contains("index startup completed") {
+                            self.0 = true;
+                        }
+                    }
+                }
+                let mut message = Message(false);
+                event.record(&mut message);
+                if message.0 {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let root = dunce::canonicalize(root).unwrap();
+        std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
+        let cache = dir.path().join("cache");
+        {
+            let mut index = shared(&root);
+            index.store = Some(Store::open(&cache, &root, "metrics-test").unwrap());
+            index.scan(None, &[], None, SystemTime::now()).unwrap();
+        }
+        let mut index = shared(&root);
+        index.store = Some(Store::open(&cache, &root, "metrics-test").unwrap());
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        index.cancel();
+        tracing::subscriber::with_default(CompletionCounter(count.clone()), || {
+            tracing::info!("index startup completed");
+            assert_eq!(count.swap(0, Ordering::Relaxed), 1);
+            index.run(true);
+        });
+        assert_eq!(index.parsed.load(Ordering::Relaxed), 0);
+        // The project is closing: its validation stops instead of statting the rest of a tree.
+        assert_eq!(index.data.read().file_count, 0);
+        assert_eq!(count.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn files_outside_current_scope_and_cancelled_batches_are_accounted_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let index = shared(&root);
+        // A scan can retain Found values from a root removed by set_scope.
+        let outside = Found { path: dir.path().join("outside.rs"), mtime: 0, size: 0, ignored: false };
+        assert_eq!(
+            index_files(&index, [&outside].into_iter(), false),
+            ExtractionCounts { not_processed: 1, ..Default::default() }
+        );
+        index.cancel();
+        let inside = Found { path: root.join("inside.rs"), mtime: 0, size: 0, ignored: false };
+        assert_eq!(
+            index_files(&index, [&inside].into_iter(), false),
+            ExtractionCounts { not_processed: 1, ..Default::default() }
+        );
+    }
+
+    #[test]
+    fn cancellation_during_final_notifications_suppresses_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        std::fs::write(root.join("source.rs"), "fn source() {}").unwrap();
+        let index: Arc<Shared> = Arc::new_cyclic(|weak: &std::sync::Weak<Shared>| {
+            let mut index = shared(&root);
+            let weak = weak.clone();
+            index.sink = Arc::new(move |event| {
+                if matches!(event, IdeEvent::Task { done: true, .. }) {
+                    weak.upgrade().unwrap().cancel();
+                }
+            });
+            index
+        });
+        assert!(index.scan(None, &[], None, SystemTime::now()).is_none());
+        assert!(index.is_cancelled());
+        assert!(!index.indexing.load(Ordering::Relaxed));
+        assert_eq!(index.data.read().file_count, 1);
+    }
+
+    #[test]
+    fn cancelled_scan_does_not_report_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = shared(dir.path());
+        shared.cancel();
+        assert!(shared.scan(None, &[], None, SystemTime::now()).is_none());
+        assert!(!shared.indexing.load(Ordering::Relaxed));
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_costly_snapshot_waits_longer_before_the_next() {
+        use super::{SNAPSHOT_EVERY_MAX, gap_after};
+        use std::time::Duration;
+        let every = Duration::from_secs(10);
+        assert_eq!(gap_after(Duration::from_millis(120), every), every);
+        assert_eq!(gap_after(Duration::from_secs(4), every), Duration::from_secs(120));
+        assert_eq!(gap_after(Duration::from_secs(11), every), SNAPSHOT_EVERY_MAX);
+    }
+
     use crate::data::safe_rel;
 
     #[test]

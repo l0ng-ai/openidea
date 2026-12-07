@@ -33,7 +33,7 @@ impl AgentSecrets {
         )
     }
 
-    pub fn with_store(store: SecretFile, local: PathBuf) -> Self {
+    fn with_store(store: SecretFile, local: PathBuf) -> Self {
         Self { store, local, lock: Mutex::new(()) }
     }
 
@@ -108,6 +108,24 @@ impl AgentSecrets {
         let bytes = serde_json::to_vec_pretty(&local).map_err(|e| ide_core::IdeError::internal(e.to_string()))?;
         ide_vfs::write_atomic_private(&self.local, &bytes)?;
         Ok(())
+    }
+}
+
+impl ide_agent::EnvSecrets for AgentSecrets {
+    fn get(&self, key: &str) -> Option<String> {
+        AgentSecrets::get(self, key)
+    }
+
+    fn set(&self, key: &str, value: &str) -> IdeResult<()> {
+        AgentSecrets::set(self, key, value).map(|_| ())
+    }
+
+    fn delete(&self, key: &str) {
+        AgentSecrets::delete(self, key);
+    }
+
+    fn keys(&self, prefix: &str) -> Vec<String> {
+        AgentSecrets::keys(self, prefix)
     }
 }
 

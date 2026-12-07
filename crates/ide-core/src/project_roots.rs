@@ -5,6 +5,29 @@ use std::path::{Component, Path, PathBuf};
 
 pub const SEARCH_DEPTH: usize = 3;
 
+/// Folders that hold dependencies or build output rather than the project's own builds: hidden
+/// folders (`.build`, `.git`), package checkouts (`node_modules`, `SourcePackages`, `Pods`,
+/// `Carthage`) and build products (`target`, `build`, `DerivedData`, …).
+pub fn is_skipped_dir(name: &str) -> bool {
+    name.starts_with('.')
+        || matches!(
+            name,
+            "node_modules"
+                | "target"
+                | "build"
+                | "dist"
+                | "vendor"
+                | "out"
+                | "bin"
+                | "obj"
+                | "venv"
+                | "SourcePackages"
+                | "Pods"
+                | "Carthage"
+                | "DerivedData"
+        )
+}
+
 pub fn children(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut dirs: Vec<_> = entries
@@ -13,13 +36,7 @@ pub fn children(dir: &Path) -> Vec<PathBuf> {
             if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 return false;
             }
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            !name.starts_with('.')
-                && !matches!(
-                    name.as_ref(),
-                    "node_modules" | "target" | "build" | "dist" | "vendor" | "out" | "bin" | "obj" | "venv"
-                )
+            !is_skipped_dir(&entry.file_name().to_string_lossy())
         })
         .map(|entry| entry.path())
         .collect();

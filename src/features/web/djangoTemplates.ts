@@ -43,8 +43,13 @@ const scan = (state: EditorState, path: string) =>
 
 /** Watches the content of an HTML editor (not an Angular template) for Django tags. */
 export function djangoContentWatcher(ctx: EditorDocContext): Extension {
-  if (ctx.virtual || ctx.language !== "html" || ctx.uiMode === "Angular Template") return [];
+  if (ctx.virtual) return [];
   const path = ctx.path;
+  if (ctx.language !== "html" || ctx.uiMode === "Angular Template") {
+    // The file may have been HTML a moment ago (it became a template): drop its banner.
+    noteDjangoContent(path, "");
+    return [];
+  }
   return ViewPlugin.define((view) => {
     scan(view.state, path);
     return {

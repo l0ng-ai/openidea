@@ -1,8 +1,8 @@
 /**
- * Database Console service view (IDEA's): an Output tab logging every
- * executed statement with its outcome, and a `Result N` tab per result set —
- * a toolbar (re-run, export / copy as CSV, JSON, SQL…), the grid and a floating row count.
+ * SQL output and result tabs, shared by Database Output and Services.
+ * Results carry their own grids, plans, and pending data edits.
  */
+import { canModifyTable } from "./objects";
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
 import {
   useCallback,
@@ -13,8 +13,11 @@ import {
   useState,
   useSyncExternalStore,
   type MouseEvent,
+  type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { useShallow } from "zustand/react/shallow";
+import { basename } from "@/platform/project";
 import { call, commands, type DbPlanNode, type DbQueryResult } from "@/platform/ipc";
 import { shortcutLabel } from "@/platform/keymap";
 import { setContext } from "@/platform/context";
@@ -23,9 +26,19 @@ import { notifications } from "@/workbench/contributions";
 import { ToolWindowContentTabs } from "@/workbench/toolwindows/ToolWindows";
 import { ChartView } from "./ChartView";
 import { ColumnsPopup } from "./ColumnsPopup";
+import { cellOf, cutLength, hasCutCells, loadCells, loadPage, rowsOf, useCutCells } from "./cutCells";
 import { DataView, ExtractorSelect, PanelToggle, copyFormatOf, exportMenu, type DataPanel } from "./DataView";
-import type { ExportData, ExportFormat } from "./export";
-import { buildRowEdits, emptyEdits, hasEdits, splitTarget, type Cell, type PendingEdits } from "./model";
+import { queryTable, type ExportData, type ExportFormat } from "./export";
+import {
+  buildRowEdits,
+  emptyEdits,
+  hasEdits,
+  revertRows,
+  rowsHaveEdits,
+  splitTarget,
+  type Cell,
+  type PendingEdits,
+} from "./model";
 import {
   editStatements,
   pkResultColumns,
@@ -34,12 +47,15 @@ import {
   resolveTarget,
   type EditBlockReason,
 } from "./resultEditing";
-import { pageWindow } from "./resultView";
+import { formatElapsed, pageWindow } from "./resultView";
+import { literalKind } from "./sqlLiteral";
 import { resultTabMenu } from "./resultTabActions";
-import { analyze } from "./sql/analyze";
 import { nameMatcher } from "./sql/dialect";
 import {
   OUTPUT_TAB,
+  activeResultFor,
+  resultsFor,
+  selectResult,
   clearOutput,
   closeResult,
   countResult,
@@ -54,12 +70,14 @@ import {
   rerunResult,
   useDatabase,
   withConnection,
+  type ConsoleExecution,
   type OutputLine,
   type ResultTab,
 } from "./store";
 import styles from "./Database.module.css";
 import { registerTableEditor, tableEditorChanged, type TableEditorHandle } from "./tableEditorFocus";
 import { tx } from "@/platform/i18n";
+import { discardingEdits } from "./unsubmittedEdits";
 
 function time(t: number): string {
   const d = new Date(t);
@@ -67,18 +85,20 @@ function time(t: number): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-function Output() {
-  const lines = useDatabase((s) => s.output);
+function Output({ path }: { path?: string }) {
+  const lines = useDatabase(
+    useShallow((s) => (path === undefined ? s.output : s.output.filter((line) => line.path === path))),
+  );
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = ref.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [lines.length]);
+  }, [lines.length, path]);
   return (
     <div className={styles.view}>
       <Toolbar className={styles.toolbar} aria-label="Output actions">
         <span className={styles.spacer} />
-        <IconButton icon="trash" title="Clear All" disabled={!lines.length} onClick={clearOutput} />
+        <IconButton icon="trash" title="Clear All" disabled={!lines.length} onClick={() => clearOutput(path)} />
       </Toolbar>
       <div
         ref={ref}
@@ -98,12 +118,6 @@ function Output() {
       </div>
     </div>
   );
-}
-
-/** The table a query reads (target of exported SQL inserts), else IDEA's placeholder. */
-function queryTable(text: string, data: Pick<ExportData, "driver">): string {
-  const a = analyze(text, text.length, data.driver);
-  return a.refs.find((r) => r.depth === 0 && r.kind === "table")?.name ?? "MY_TABLE";
 }
 
 const PAGE_SIZES = [10, 100, 500, 1000];
@@ -131,7 +145,8 @@ function pagerOf(tab: ResultTab) {
   const state = { page, pageSize, rows: r.rows.length, hasMore: r.hasMore, total: tab.total ?? null };
   const w = pageWindow(state);
   const canPage = pageable(tab) && !tab.busy;
-  const go = (p: number, size = pageSize) => void loadResultPage(tab.id, p, size);
+  const go = (p: number, size = pageSize) =>
+    discardingEdits(keptEdits.get(r), () => void loadResultPage(tab.id, p, size));
   const goLast = async () => {
     let lastPage = w.lastPage;
     if (lastPage === null) {
@@ -270,8 +285,8 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
   const editability = useMemo(() => resultEditability(text, driver), [text, driver]);
   const model = useDatabase((s) => s.completion[tab.sourceId]) ?? null;
   const target = useMemo(
-    () => (editability.kind === "editable" ? resolveTarget(editability, model, tab.schema, driver) : null),
-    [editability, model, tab.schema, driver],
+    () => (editability.kind === "editable" ? resolveTarget(editability, model, tab.schema) : null),
+    [editability, model, tab.schema],
   );
   const detailsId = target ? detailsKey(tab.sourceId, target.schema ?? "", target.table) : null;
   const details = useDatabase((s) => (detailsId ? s.details[detailsId] : undefined));
@@ -325,7 +340,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     !!target &&
     !!pk &&
     !readOnlySource &&
-    driver !== "clickhouse" &&
+    canModifyTable(driver) &&
     sources.some((s) => s !== null);
 
   // The pending edits belong to the result they were made on: fresh rows (a re-run,
@@ -336,16 +351,38 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
   };
   const loaded = r?.rows.length ?? 0;
   const rowCount = loaded + edits.inserts.length;
+  // Cells the page carries only the start of are read whole on demand and re-render the grid.
+  const wholeCells = useCutCells();
   const value = useCallback(
     (row: number, col: number): Cell => {
       const name = resultNames[col]!;
       if (row >= loaded) return edits.inserts[row - loaded]?.get(name) ?? null;
       const upd = edits.updates.get(row);
       if (upd?.has(name)) return upd.get(name)!;
-      return r?.rows[row]?.[col] ?? null;
+      return r ? cellOf(r, row, col) : null;
     },
-    [r, resultNames, loaded, edits],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `wholeCells` changes when a cut cell is read
+    [r, resultNames, loaded, edits, wholeCells],
   );
+  const truncated = useCallback(
+    (row: number, col: number) => (r && row < loaded ? cutLength(r, row, col) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `wholeCells` changes when a cut cell is read
+    [r, loaded, wholeCells],
+  );
+  /** Reads cut cells whole (failing with a notification: `null`). */
+  const loadFull = async (cells: ReadonlyArray<{ row: number; col: number }>): Promise<Cell[] | null> => {
+    try {
+      return await loadCells(tab, cells);
+    } catch (e) {
+      notifications().notify({
+        level: "error",
+        title: "Cannot read the whole value",
+        body: e instanceof Error ? e.message : String(e),
+        key: "db-whole-value",
+      });
+      return null;
+    }
+  };
 
   const onEdit = (row: number, col: number, v: Cell) => {
     if (!editable || busy || !sources[col]) return; // an aliased or computed column
@@ -358,7 +395,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
         next.inserts[row - loaded] = ins;
       } else {
         const upd = new Map(next.updates.get(row));
-        if ((r?.rows[row]?.[col] ?? null) === v) upd.delete(name);
+        if ((r ? cellOf(r, row, col) : null) === v) upd.delete(name);
         else upd.set(name, v);
         if (upd.size) next.updates.set(row, upd);
         else next.updates.delete(row);
@@ -392,24 +429,33 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
   const dirty = hasEdits(edits);
   const submitting = useSyncExternalStore(subscribeResults, () => !!r && submittingResults.has(r));
   const busy = submitting || !!tab.busy;
+  const rerun = () => discardingEdits(edits, () => void rerunResult(tab.id));
 
   const submit = async () => {
     if (!r || !target || !pk || !editable || busy || submittingResults.has(r)) return;
     setSubmittingResult(r, true);
-    const list = buildRowEdits(resultNames, r.rows, pk, edits);
     try {
+      // The key of a row identifies it by its whole value.
+      const keyCells = [...edits.updates.keys(), ...edits.deletes].flatMap((row) =>
+        pk.map((name) => ({ row, col: resultNames.indexOf(name) })).filter((c) => cutLength(r, c.row, c.col) !== null),
+      );
+      if (keyCells.length) await loadCells(tab, keyCells);
+      const list = buildRowEdits(resultNames, rowsOf(r), pk, edits);
       // The Output log shows what the submit is about to change.
-      for (const s of editStatements(driver, target.schema ?? "", target.table, list)) log("statement", s);
+      const kindOf = (column: string) =>
+        literalKind(driver, r.columns[resultNames.indexOf(column)]?.typeName ?? "", false);
+      for (const s of editStatements(driver, target.schema ?? "", target.table, list, kindOf))
+        log("statement", s, undefined, tab.path);
       const n = await withConnection(tab.sourceId, () =>
         call(commands.dbApplyEdits(tab.sourceId, target.schema ?? "", target.table, list)),
       );
-      log("result", `${target.table}: ${n} row(s) changed`);
+      log("result", `${target.table}: ${n} row(s) changed`, undefined, tab.path);
       notifications().notify({ level: "info", title: `${target.table}: ${n} row(s) changed`, key: "db-submit" });
       // Also when this pane was unmounted meanwhile: the applied edits must not come back.
       setKeptEdits(r, NO_EDITS);
       await rerunResult(tab.id);
     } catch (e) {
-      log("error", e instanceof Error ? e.message : String(e));
+      log("error", e instanceof Error ? e.message : String(e), undefined, tab.path);
       notifications().notify({
         level: "error",
         title: "Changes were not submitted",
@@ -421,16 +467,33 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     }
   };
 
-  const showExport = (at: { x: number; y: number }) =>
-    r &&
-    showContextMenu(
-      at,
-      exportMenu(
-        { columns, rows: r.rows, driver, table: queryTable(text, { driver }) },
-        queryTable(text, { driver }),
-        extractor,
-      ),
-    );
+  /** The result to export or copy: the whole values, not the starts the page carries. */
+  const exportSource = async (): Promise<ExportData | null> => {
+    if (!r) return null;
+    if (hasCutCells(r)) {
+      try {
+        await loadPage(tab);
+      } catch (e) {
+        notifications().notify({
+          level: "error",
+          title: "Cannot read the whole values",
+          body: e instanceof Error ? e.message : String(e),
+          key: "db-whole-value",
+        });
+        return null;
+      }
+    }
+    return {
+      columns: gridColumns.map((c) => ({ name: c.name, type: c.type, primaryKey: c.primaryKey })),
+      rows: rowsOf(r),
+      driver,
+      ...queryTable(text, driver, tab.schema, model),
+    };
+  };
+  const showExport = async (at: { x: number; y: number }) => {
+    const data = await exportSource();
+    if (data) showContextMenu(at, exportMenu(data, data.table, extractor));
+  };
 
   // Submit / Revert / Go to Column (⌘↩ / ⌥⌘Z / ⌘F12) reach the latest state through the handle, as in the table editor.
   const canSubmit = editable && dirty && !busy;
@@ -460,7 +523,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     const rowsEditable = editable && !busy && view === "table";
     handle.commands = pager
       ? {
-          reload: { enabled: () => !busy, run: () => void rerunResult(tab.id) },
+          reload: { enabled: () => !busy, run: rerun },
           firstPage: { enabled: () => pager.canPrevious, run: () => pager.go(0) },
           previousPage: { enabled: () => pager.canPrevious, run: () => pager.go(pager.page - 1) },
           nextPage: { enabled: () => pager.canNext, run: () => pager.go(pager.page + 1) },
@@ -470,13 +533,17 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
             enabled: () => true,
             run: () => {
               const rect = viewRef.current?.querySelector("[data-db-export]")?.getBoundingClientRect();
-              if (rect) showExport({ x: rect.left, y: rect.bottom });
+              if (rect) void showExport({ x: rect.left, y: rect.bottom });
             },
           },
           deleteRows: { enabled: (rows) => rowsEditable && rows.length > 0, run: deleteRows },
           restoreRows: {
             enabled: (rows) => rowsEditable && rows.some((row) => edits.deletes.has(row)),
             run: restoreRows,
+          },
+          revertRows: {
+            enabled: (rows) => rowsEditable && rowsHaveEdits(edits, rows, loaded),
+            run: (rows) => setEdits((e) => revertRows(e, rows, loaded)),
           },
         }
       : undefined;
@@ -493,7 +560,8 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
   const tablePkCount = detailsValue?.columns.filter((c) => c.primaryKey).length ?? 0;
   let notice: string | null = null;
   if (!editable) {
-    if (driver === "clickhouse") notice = tx("Use the query console to change ClickHouse data.");
+    if (driver === "jdbc") notice = tx("Use the query console to change JDBC data.");
+    else if (driver === "clickhouse") notice = tx("Use the query console to change ClickHouse data.");
     else if (readOnlySource) notice = tx("Read-only data source.");
     else if (editability.kind === "readonly") notice = readonlyNotice(editability.reason);
     else if (!target) notice = tx("Read-only: the table schema could not be identified in the result database.");
@@ -514,7 +582,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
           title="Rerun Query"
           shortcut={shortcutLabel("db.reloadPage")}
           disabled={busy}
-          onClick={() => void rerunResult(tab.id)}
+          onClick={rerun}
         />
         {!onClose && <PinButton tab={tab} />}
         {view === "table" && (
@@ -559,7 +627,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
           title="Export Data"
           shortcut={shortcutLabel("db.exportData")}
           data-db-export=""
-          onClick={(e) => showExport({ x: e.clientX, y: e.clientY })}
+          onClick={(e) => void showExport({ x: e.clientX, y: e.clientY })}
         />
         {view === "table" && <PanelToggle panel={panel} onChange={setPanel} />}
         {onClose && <IconButton icon="close" title="Close" onClick={onClose} />}
@@ -575,19 +643,23 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
               {notice}
             </div>
           )}
-          <div className={clsx(styles.fill, styles.gridHost)}>
+          <div className={styles.fill}>
             <DataView
               columns={gridColumns}
               rowCount={rowCount}
               fixedRows={loaded}
               driver={driver}
               value={value}
+              truncated={truncated}
+              loadFull={loadFull}
               panel={panel}
               onPanelChange={setPanel}
               copyFormat={copyFormatOf(extractor)}
+              extractor={{ value: extractor, onChange: setExtractor, table: exportSource }}
               searchOpen={searchOpen}
               onSearchOpenChange={setSearchOpen}
               firstRowNumber={(tab.page ?? 0) * (tab.pageSize ?? 0) + 1}
+              pager={<Pager tab={busy ? { ...tab, busy: true } : tab} />}
               aria-label={tab.title}
               rowState={(row) => (row >= loaded ? "inserted" : edits.deletes.has(row) ? "deleted" : null)}
               isModified={(row, col) => !!edits.updates.get(row)?.has(resultNames[col]!)}
@@ -605,11 +677,16 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
                         arg: { rows, editor: handleRef.current },
                       },
                       { kind: "action", action: "db.restoreRows", arg: { rows, editor: handleRef.current } },
+                      {
+                        kind: "action",
+                        action: "db.revertSelected",
+                        icon: "revert",
+                        arg: { rows, editor: handleRef.current },
+                      },
                     ]
                   : []
               }
             />
-            <Pager tab={busy ? { ...tab, busy: true } : tab} />
           </div>
         </>
       )}
@@ -742,11 +819,56 @@ function PinButton({ tab }: { tab: ResultTab }) {
   );
 }
 
+/** The most recently started console request, while it runs. */
+function useLatestExecution(path?: string): [string, ConsoleExecution] | undefined {
+  return useDatabase(
+    useShallow((s) => {
+      if (path !== undefined) return s.executions[path] ? [path, s.executions[path]] : undefined;
+      let latest: [string, ConsoleExecution] | undefined;
+      for (const entry of Object.entries(s.executions))
+        if (!latest || entry[1].startedAt > latest[1].startedAt) latest = entry;
+      return latest;
+    }),
+  );
+}
+
+function ExecutingBar({ path, execution }: { path: string; execution: ConsoleExecution }) {
+  const startedAt = execution.active?.startedAt ?? execution.startedAt;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 100);
+    return () => clearInterval(timer);
+  }, [startedAt]);
+  const name = basename(path);
+  const count = execution.statements;
+  const index = execution.active ? execution.active.index + 1 : null;
+  const label =
+    count === 1
+      ? tx`Executing in ${name}…`
+      : index === null
+        ? tx`Executing ${count} statements in ${name}…`
+        : tx`Executing statement ${index} of ${count} in ${name}…`;
+  return (
+    <div className={styles.executing} role="status">
+      <Spinner size={12} label={tx("Executing")} />
+      <span className={styles.executingText} title={path}>
+        {label}
+      </span>
+      <span className={styles.executingTime}>{formatElapsed(Math.max(0, now - startedAt))}</span>
+    </div>
+  );
+}
+
 export function ResultsView() {
-  const results = useDatabase((s) => s.results);
-  const active = useDatabase((s) => s.activeResult);
+  return <ResultsContent />;
+}
+
+export function ResultsContent({ path, clientSelector }: { path?: string; clientSelector?: ReactNode }) {
+  const results = useDatabase(useShallow((s) => resultsFor(s, path)));
+  const execution = useLatestExecution(path);
+  const active = useDatabase((s) => activeResultFor(s, path));
   const hasOutput = useDatabase((s) => s.output.length > 0);
-  const root = useRef<HTMLDivElement>(null);
+  const tabPrefix = path === undefined ? "db-results" : "db-output-results";
   const panel = useRef<HTMLDivElement>(null);
   /** Tab from a result tab: its table, plan tree or output log (IDEA focuses the tab's content). */
   const focusContent = () => {
@@ -755,22 +877,29 @@ export function ResultsView() {
     return !!target && document.activeElement === target;
   };
   useEffect(() => {
-    const syncFocus = () => setContext("dbResultsFocus", !!root.current?.contains(document.activeElement));
+    const syncFocus = () => {
+      const scope = document.activeElement?.closest<HTMLElement>("[data-database-results]");
+      setContext("dbResultsFocus", !!scope);
+      setContext("dbResultsPath", scope?.dataset.databaseResultsPath);
+    };
     document.addEventListener("focusin", syncFocus);
     syncFocus();
     return () => {
       document.removeEventListener("focusin", syncFocus);
-      setContext("dbResultsFocus", false);
+      syncFocus();
     };
-  }, []);
+  }, [path]);
   const tabMenu = (id: string, e: MouseEvent) => {
     e.preventDefault();
     const rect = e.currentTarget.getBoundingClientRect();
-    showContextMenu(e.clientX || e.clientY ? e : { x: rect.left, y: rect.bottom }, resultTabMenu(Number(id)), {
+    showContextMenu(e.clientX || e.clientY ? e : { x: rect.left, y: rect.bottom }, resultTabMenu(Number(id), path), {
       owner: e.currentTarget,
     });
   };
-  if (!results.length && !hasOutput)
+  const executing = execution && <ExecutingBar path={execution[0]} execution={execution[1]} />;
+  if (path === undefined && !results.length && !hasOutput && executing)
+    return <div className={styles.view}>{executing}</div>;
+  if (path === undefined && !results.length && !hasOutput)
     return (
       <EmptyState title="No results">
         <T>Execute a statement in a query console with ⌘↩.</T>
@@ -779,58 +908,70 @@ export function ResultsView() {
   const tab = results.find((r) => r.id === active);
   return (
     <div
-      ref={root}
       className={styles.view}
       data-focus-scope=""
+      data-database-results=""
+      data-database-results-path={path}
       onKeyDown={(e) => {
         if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
         const tab = (e.target as Element).closest<HTMLElement>('[role="tab"]');
-        if (!tab?.id.startsWith("db-results-tab-")) return;
+        if (!tab?.id.startsWith(`${tabPrefix}-tab-`)) return;
         e.preventDefault();
         const rect = tab.getBoundingClientRect();
         showContextMenu(
           { x: rect.left, y: rect.bottom },
-          resultTabMenu(Number(tab.id.slice("db-results-tab-".length))),
+          resultTabMenu(Number(tab.id.slice(tabPrefix.length + "-tab-".length)), path),
           { owner: tab.parentElement },
         );
       }}
     >
       <ToolWindowContentTabs>
-        <Tabs
-          className={styles.resultTabs}
-          variant="compact"
-          aria-label="Results"
-          activeId={tab ? String(tab.id) : String(OUTPUT_TAB)}
-          panelIdPrefix="db-results"
-          focusContent={focusContent}
-          onSelect={(id) => useDatabase.setState({ activeResult: Number(id) })}
-          onClose={(id) => closeResult(Number(id))}
-          onTogglePin={(id) => {
-            const r = results.find((r) => r.id === Number(id));
-            if (r) pinResult(r.id, !r.pinned);
-          }}
-          onContextMenu={tabMenu}
-          items={[
-            { id: String(OUTPUT_TAB), label: "Output", icon: "db-console", closable: false },
-            ...results.map((r) => ({
-              id: String(r.id),
-              label: r.title,
-              icon: r.plan ? "db-plan" : "database",
-              closable: true,
-              pinned: r.pinned,
-              tooltip: r.outcome.statement.text,
-            })),
-          ]}
-        />
+        <div className={clientSelector ? styles.outputStrip : undefined}>
+          {clientSelector}
+          <Tabs
+            className={styles.resultTabs}
+            variant="compact"
+            aria-label="Results"
+            activeId={tab ? String(tab.id) : String(OUTPUT_TAB)}
+            panelIdPrefix={tabPrefix}
+            focusContent={focusContent}
+            onSelect={(id) => selectResult(Number(id), path)}
+            onClose={(id) => closeResult(Number(id))}
+            onTogglePin={(id) => {
+              const r = results.find((r) => r.id === Number(id));
+              if (r) pinResult(r.id, !r.pinned);
+            }}
+            onContextMenu={tabMenu}
+            items={[
+              { id: String(OUTPUT_TAB), label: "Output", icon: "db-console", closable: false },
+              ...results.map((r) => ({
+                id: String(r.id),
+                label: r.title,
+                verbatim: true,
+                icon: r.plan ? "db-plan" : "db-table",
+                closable: true,
+                pinned: r.pinned,
+                tooltip: r.outcome.statement.text,
+              })),
+            ]}
+          />
+        </div>
       </ToolWindowContentTabs>
+      {executing}
       <div
         ref={panel}
         className={styles.fill}
         role="tabpanel"
-        id={`db-results-panel-${tab ? tab.id : OUTPUT_TAB}`}
-        aria-labelledby={`db-results-tab-${tab ? tab.id : OUTPUT_TAB}`}
+        id={`${tabPrefix}-panel-${tab ? tab.id : OUTPUT_TAB}`}
+        aria-labelledby={`${tabPrefix}-tab-${tab ? tab.id : OUTPUT_TAB}`}
       >
-        {!tab ? <Output /> : tab.plan ? <PlanResult key={tab.id} tab={tab} /> : <Result key={tab.id} tab={tab} />}
+        {!tab ? (
+          <Output path={path} />
+        ) : tab.plan ? (
+          <PlanResult key={tab.id} tab={tab} />
+        ) : (
+          <Result key={tab.id} tab={tab} />
+        )}
       </div>
     </div>
   );

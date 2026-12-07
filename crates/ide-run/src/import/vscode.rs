@@ -8,8 +8,8 @@
 //! `${input:…}`, `${command:…}`) is skipped.
 
 use super::{
-    Entry, Found, SkipReason, command_name, config, env_var, normalize, path_from, project_python, split_args,
-    working_dir,
+    Entry, Found, SkipReason, command_name, config, dart_package, env_var, flutter_run, normalize, path_from,
+    project_python, split_args, working_dir,
 };
 use crate::RunConfig;
 use ide_core::{IdeError, IdeResult};
@@ -45,9 +45,10 @@ const COMMON: &[&str] = &["cwd", "env", "envFile"];
 const PYTHON_LAUNCH: &[&str] = &["program", "module", "args", "python", "pythonArgs"];
 const PYTHON_ATTACH: &[&str] = &["connect", "host", "port", "pathMappings"];
 const NODE_LAUNCH: &[&str] = &["program", "args", "runtimeExecutable", "runtimeArgs"];
-const NODE_ATTACH: &[&str] = &["address", "port", "localRoot", "remoteRoot"];
+const NODE_ATTACH: &[&str] = &["address", "port", "localRoot", "remoteRoot", "restart"];
 const NODE_TERMINAL: &[&str] = &["command"];
 const BROWSER_LAUNCH: &[&str] = &["url", "webRoot"];
+const DART_LAUNCH: &[&str] = &["program", "args", "toolArgs", "deviceId", "flutterMode"];
 const COMPOUND: &[&str] = &["configurations"];
 
 const PACKAGE_MANAGERS: &[&str] = &["npm", "pnpm", "yarn", "bun"];
@@ -226,9 +227,10 @@ impl Cx<'_> {
             ("chrome" | "pwa-chrome" | "msedge" | "pwa-msedge", "launch") => {
                 (self.browser_launch(name, obj, ty)?, BROWSER_LAUNCH)
             }
+            ("dart", "launch") => (self.dart_launch(name, obj)?, DART_LAUNCH),
             (
                 "debugpy" | "python" | "node" | "pwa-node" | "node-terminal" | "chrome" | "pwa-chrome" | "msedge"
-                | "pwa-msedge",
+                | "pwa-msedge" | "dart",
                 other,
             ) => {
                 return Err(SkipReason::UnsupportedRequest { request: other.to_owned() });
@@ -236,7 +238,9 @@ impl Cx<'_> {
             (other, _) => return Err(SkipReason::UnsupportedType { type_: other.to_owned() }),
         };
         if request == "launch" {
-            config.cwd = self.cwd(obj)?.1.map(Into::into);
+            if config.cwd.is_none() {
+                config.cwd = self.cwd(obj)?.1.map(Into::into);
+            }
             self.environment(obj, &mut config)?;
         }
         let mut ignored: Vec<String> = obj
@@ -249,6 +253,10 @@ impl Cx<'_> {
             .collect();
         if obj.get("pathMappings").and_then(Value::as_array).is_some_and(|m| m.len() > 1) {
             ignored.push("pathMappings".into());
+        }
+        // A restart policy's delays and attempts: the option reconnects with js-debug's defaults.
+        if handled.contains(&"restart") && obj.get("restart").is_some_and(Value::is_object) {
+            ignored.push("restart".into());
         }
         ignored.sort();
         Ok(Found { config, members: Vec::new(), ignored })
@@ -303,15 +311,24 @@ impl Cx<'_> {
     }
 
     fn python_attach(&self, name: &str, obj: &Map<String, Value>) -> Res<RunConfig> {
-        if obj.contains_key("processId") || obj.contains_key("listen") {
+        if obj.contains_key("processId") {
             return Err(SkipReason::UnsupportedAttach);
         }
-        let connect = obj.get("connect").and_then(Value::as_object).unwrap_or(obj);
-        let host = self.string(connect, "host")?.unwrap_or_else(|| "localhost".into());
+        // `listen`: the program connects with `debugpy.connect` (Python Debug Server).
+        let (kind, connect) = match obj.get("listen").and_then(Value::as_object) {
+            Some(listen) => ("python-debug-server", listen),
+            None => ("python-remote", obj.get("connect").and_then(Value::as_object).unwrap_or(obj)),
+        };
+        let mut host = self.string(connect, "host")?.unwrap_or_else(|| "localhost".into());
+        // VS Code's `listen.host` is where the adapter binds; the configuration names the address the
+        // program connects to, which a wildcard is not: left at localhost for the user to change.
+        if kind == "python-debug-server" && matches!(host.as_str(), "0.0.0.0" | "::" | "[::]") {
+            host = "localhost".into();
+        }
         let Some(port) = self.string(connect, "port")? else {
             return Err(SkipReason::UnsupportedAttach);
         };
-        let mut c = config(name, "python-remote", String::new(), Vec::new(), Some("debugpy"));
+        let mut c = config(name, kind, String::new(), Vec::new(), Some("debugpy"));
         c.extras.params = BTreeMap::from([("host".into(), host), ("port".into(), port)]);
         if let Some(Value::Object(m)) = obj.get("pathMappings").and_then(|m| m.get(0)) {
             self.roots(m, &mut c)?;
@@ -345,6 +362,10 @@ impl Cx<'_> {
         let port = self.string(obj, "port")?.unwrap_or_else(|| "9229".into());
         let mut c = config(name, "node-remote", String::new(), Vec::new(), Some("js-debug"));
         c.extras.params = BTreeMap::from([("host".into(), host), ("port".into(), port)]);
+        // Reconnect automatically: `true`, or a restart policy object (its delays are noted as ignored).
+        if matches!(obj.get("restart"), Some(Value::Bool(true) | Value::Object(_))) {
+            c.extras.params.insert("restart".into(), "true".into());
+        }
         self.roots(obj, &mut c)?;
         Ok(c)
     }
@@ -364,6 +385,43 @@ impl Cx<'_> {
             }
         }
         Ok(c)
+    }
+
+    /// Dart Code's launch: `flutter run` in a Flutter app's package, as the Flutter debug adapter
+    /// starts it (`args` go to the app), else `dart run`.
+    fn dart_launch(&self, name: &str, obj: &Map<String, Value>) -> Res<RunConfig> {
+        let (dir, _) = self.cwd(obj)?;
+        let program = self.string(obj, "program")?;
+        // Relative to `cwd`, or to the workspace folder as Dart Code resolves it.
+        let file = |p: &str| {
+            let base = [&dir, self.root].into_iter().find(|b| b.join(p).is_file()).unwrap_or(&dir);
+            normalize(&base.join(p))
+        };
+        let entry = file(program.as_deref().unwrap_or("lib/main.dart"));
+        let tool_args = self.words(obj, "toolArgs")?;
+        let args = self.words(obj, "args")?;
+        match dart_package(self.root, &entry) {
+            Some((package, true)) => {
+                let mut extra = Vec::new();
+                if let Some(device) = self.string(obj, "deviceId")? {
+                    extra.extend(["-d".to_owned(), device]);
+                }
+                if let Some(mode @ ("profile" | "release")) = self.string(obj, "flutterMode")?.as_deref() {
+                    extra.push(format!("--{mode}"));
+                }
+                extra.extend(tool_args);
+                extra.extend(args.into_iter().flat_map(|a| ["--dart-entrypoint-args".to_owned(), a]));
+                Ok(flutter_run(name, self.root, &package, &entry, extra))
+            }
+            _ if program.is_none() => Err(SkipReason::NothingToRun),
+            _ => {
+                let mut words = vec!["run".to_owned()];
+                words.extend(tool_args);
+                words.push(self.path_from(entry.to_string_lossy().into_owned(), &dir));
+                words.extend(args.into_iter().map(|a| self.path_from(a, &dir)));
+                Ok(config(name, "dart", "dart".into(), words, Some("dart")))
+            }
+        }
     }
 
     /// `localRoot` (relative to the project root, empty for the root itself) and `remoteRoot`.

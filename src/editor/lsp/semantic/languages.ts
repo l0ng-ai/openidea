@@ -22,8 +22,14 @@ export interface SemanticToken {
   modifiers: readonly string[];
   /** Kind from the language's own `symbolKinds` classification, when present. */
   kind: string | undefined;
+  /** The server's legend has a `local` modifier, so a token without it is not a local. */
+  marksLocals?: boolean;
   /** Classes accumulated so far; the hook appends or removes. */
   classes: string[];
+  /** Where the token is, for hooks that look at the parse tree around it. */
+  from: number;
+  doc: Text;
+  tree: Tree | undefined;
 }
 
 /** Documentation of a language construct that has no source declaration. */
@@ -31,6 +37,8 @@ export interface ConstructDoc {
   from: number;
   to: number;
   markdown: string;
+  /** Trusted external documentation supplied by the language, never parsed from Markdown. */
+  externalUrl?: string;
 }
 
 export interface LanguageSemantics {
@@ -55,8 +63,28 @@ export interface LanguageSemantics {
   constructDocumentation?(name: string): string | null;
   /** Bulb intentions contributed on this language's documents. */
   intentions?(view: EditorView): ContributedIntention[];
+  /** Local fixes of the problems at `from..to` on this language's documents (also listed by ⌥↵ at the caret). */
+  quickFixes?(view: EditorView, from: number, to: number): ContributedIntention[];
+  /** Intentions that need the language server's answer first; `signal` aborts when the caret moved on. */
+  asyncIntentions?(view: EditorView, signal: AbortSignal): Promise<ContributedIntention[]>;
   /** Fallback for the Implement Methods action when the server offers no code action. */
   implementMethods?(view: EditorView): Promise<boolean>;
+  /** Fallback for the Override Methods action when the server offers no code action. */
+  overrideMethods?(view: EditorView): Promise<boolean>;
+  /** Generate (⌘N) entries when the server offers no code action (or beside its actions, see `generateWithServer`). */
+  generate?(view: EditorView): GenerateEntry[];
+  /** List the `generate` entries before the server's generate actions instead of only when it has none. */
+  generateWithServer?: boolean;
+}
+
+/** A row of the Generate popup contributed by a language. */
+export interface GenerateEntry {
+  id: string;
+  label: string;
+  icon: string;
+  run: () => unknown;
+  /** Shown greyed out with this reason (e.g. no field to write an accessor for). */
+  disabled?: string;
 }
 
 const registry: Record<string, LanguageSemantics> = {};

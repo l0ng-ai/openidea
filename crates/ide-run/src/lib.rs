@@ -10,19 +10,28 @@ pub mod gradle_jvm;
 pub mod import;
 pub mod java_agent;
 pub mod java_cmdline;
+pub mod java_hotswap;
 pub mod junit;
+pub mod plots;
 mod process;
 pub mod python_path;
 pub mod ruby_preload;
 pub mod ruby_reporter;
 pub mod scope;
+pub mod simulator;
 pub mod tomcat;
 mod utf8;
-pub mod which;
 pub mod wrap;
+pub mod xcode;
+pub mod xcode_clean;
+pub mod xcode_index;
 
-pub use detect::cmake::{build_configs as cmake_build_configs, prepare as prepare_cmake};
-pub use process::{ProcessManager, StartOptions};
+pub use detect::cmake::active_build_dir as cmake_active_build_dir;
+pub use detect::cmake::cache as cmake_cache;
+pub use detect::cmake::presets::{listed as cmake_listed_profiles, load as cmake_presets, profiles as cmake_profiles};
+pub use detect::cmake::toolchain as cmake_toolchain;
+pub use detect::cmake::{build_configs as cmake_build_configs, file_api as cmake_file_api, prepare as prepare_cmake};
+pub use process::{DetachedProcessKills, DirectStop, ProcessManager, StartOptions};
 
 use ide_core::{IdeResult, RunId};
 use serde::{Deserialize, Serialize};
@@ -94,10 +103,16 @@ impl BuildPolicy {
 pub struct BeforeLaunchTask {
     /// `run` (another configuration id) | `build` (project, or `target` = CMake build id) |
     /// `tool` (external tool id) |
-    /// `command` (a shell command line) | `toolWindow` (tool window id).
+    /// `command` (a shell command line) | `toolWindow` (tool window id) |
+    /// `maven` / `gradle` (goals or tasks command line).
     pub kind: String,
+    #[specta(optional)]
     #[serde(default)]
     pub target: String,
+    /// Build tool project directory, relative to the opened project when possible.
+    #[specta(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_dir: Option<String>,
 }
 
 fn yes() -> bool {
@@ -182,6 +197,26 @@ pub struct RunExtras {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub target: Option<String>,
+    /// The test framework a test configuration runs when detection recognised one that the
+    /// command line doesn't name (a `package.json` script running `playwright test`): picks the
+    /// test output parser and how a single test is selected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub test_runner: Option<String>,
+    /// Jest / Vitest "Watch for changes": the run stays alive and reruns the tests after each edit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub watch: bool,
+    /// The plugin executor a launch goes through ("Run with <title>"): the plugin's id. Set
+    /// on the launched copy, not saved; the plugin's executor-bound Java agent loads only then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub executor: Option<String>,
+    /// The command line the console shows instead of the one actually run, set while preparing
+    /// a launch whose real command is a generated script (an Xcode run); never saved.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub display: Option<String>,
 }
 
 impl Default for RunExtras {
@@ -205,11 +240,15 @@ impl Default for RunExtras {
             emulate_terminal: false,
             stop_command: None,
             target: None,
+            test_runner: None,
+            watch: false,
+            executor: None,
+            display: None,
         }
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum OutputChunk {
     Stdout {
@@ -236,7 +275,22 @@ pub struct RunInfo {
     pub pty: bool,
 }
 
-pub use external::{EXTERNAL_PREFIX, ExternalDetection, set_external_detection};
+/// Snapshot and live output binding returned when reattaching to a running process.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RunAttach {
+    pub info: RunInfo,
+    pub config: RunConfig,
+    pub buffered: Vec<OutputChunk>,
+}
+
+pub use external::{EXTERNAL_PREFIX, ExternalDetection, is_plugin_owned, set_external_detection};
+
+/// Kinds whose command is a Python interpreter (or a runner of one): they get the project
+/// interpreter, `PYTHONUNBUFFERED` and the interpreter paths on `PYTHONPATH`.
+pub fn is_python_kind(kind: &str) -> bool {
+    matches!(kind, "python" | "pytest" | "unittest" | "doctest" | "django-test" | "flask" | "fastapi" | "celery")
+}
 
 /// Detects configs from package.json scripts, Cargo.toml targets, build.gradle(.kts),
 /// pom.xml, go.mod, pyproject/pytest, Makefile.
@@ -256,6 +310,62 @@ pub fn detect_with_profiles(
     profiles: Option<&[ide_core::settings::CMakeProfile]>,
 ) -> Vec<RunConfig> {
     detect::detect_with_profiles(root, excluded_poms, profiles)
+}
+
+/// Detects configurations with the CMake settings: their profiles and the presets of the root
+/// CMake project, and the presets of nested CMake projects.
+pub fn detect_with_cmake(
+    root: &Path,
+    excluded_poms: &[PathBuf],
+    cmake: &ide_core::settings::CMakeSettings,
+    toolchains: &[ide_core::settings::Toolchain],
+) -> Vec<RunConfig> {
+    detect::detect_with_cmake(root, excluded_poms, cmake, toolchains)
+}
+
+/// Saved configurations (and removed ids) of the active CMake profile that still carry the ids
+/// it had when every profile was detected (`cmake:profile:<n>:…`), renamed to the ids detection
+/// gives them now, so their program arguments, environment and before-launch tasks still apply.
+pub fn upgrade_cmake_profile_ids(
+    root: &Path,
+    cmake: &ide_core::settings::CMakeSettings,
+    saved: &mut [RunConfig],
+    suppressed: &mut [String],
+) {
+    let Some(legacy) = detect::cmake::legacy_prefix(root, cmake) else { return };
+    let upgrade = |id: &mut String| {
+        if let Some(new) = detect::cmake::upgrade_id(id, &legacy) {
+            *id = new;
+        }
+    };
+    for config in saved {
+        upgrade(&mut config.id);
+        config
+            .extras
+            .before_launch
+            .iter_mut()
+            .filter(|t| matches!(t.kind.as_str(), "run" | "build"))
+            .for_each(|t| upgrade(&mut t.target));
+        config.extras.compound.iter_mut().for_each(upgrade);
+    }
+    suppressed.iter_mut().for_each(upgrade);
+}
+
+/// Keeps edits to CMake profile configurations while refreshing their generated launch details.
+pub fn refresh_saved_cmake_profiles(saved: &mut [RunConfig], detected: &[RunConfig]) {
+    for config in saved {
+        if let Some(fresh) = detected
+            .iter()
+            .find(|d| d.id == config.id && d.kind == config.kind && d.extras.params.contains_key("cmakeProfile"))
+        {
+            detect::cmake::refresh_saved(config, fresh);
+        }
+    }
+}
+
+/// Configurations of the Maven / Gradle builds a user linked in `dirs`, at any depth below `root` or outside it.
+pub fn detect_builds(root: &Path, dirs: &[PathBuf]) -> Vec<RunConfig> {
+    detect::detect_builds(root, dirs)
 }
 
 /// Reads `<root>/.openidea/run.toml`; a missing file yields no configs.
@@ -295,7 +405,17 @@ pub fn save_templates(root: &Path, templates: &[RunConfig]) -> IdeResult<()> {
 
 /// The environment runs inherit (unless "Include system environment variables" is off).
 pub fn system_env() -> BTreeMap<String, String> {
-    ide_core::process::host_vars().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect()
+    strings(ide_core::process::host_vars())
+}
+
+/// [`system_env`] of a run in the project at `root`: the project's environment (its direnv
+/// `.envrc`) included.
+pub fn system_env_in(root: &Path) -> BTreeMap<String, String> {
+    strings(ide_core::process::host_vars_in(root))
+}
+
+fn strings(vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>) -> BTreeMap<String, String> {
+    vars.filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect()
 }
 
 /// Complete environment for a preparatory tool belonging to this run configuration.
@@ -311,7 +431,7 @@ pub fn import_configs(
     existing: &[RunConfig],
 ) -> IdeResult<import::RunImport> {
     // `${env:NAME}` reads what a run inherits, the login shell's variables included.
-    import::import(root, source, existing, &process::inherited_env())
+    import::import(root, source, existing, &process::inherited_env(root))
 }
 
 /// Path of the user run configuration file for `root`.

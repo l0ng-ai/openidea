@@ -12,24 +12,38 @@ pub mod adapter;
 pub mod attach;
 mod cargo;
 pub mod connection;
+mod debugpy;
+mod disassembly;
+mod dotnet_symbols;
+mod exception_classes;
 pub mod jdwp;
 mod js_cdp;
 mod js_debug;
 mod jvm_memory;
 pub mod kotlin;
 pub mod kotlin_lsp;
+#[cfg(target_os = "macos")]
+mod lldb_server;
+mod memory;
+pub mod native;
 mod session;
 mod stream_trace;
+mod swiftpm;
 pub mod unity;
 
-use adapter::{AdapterLauncher, AdapterSpec, ProcessLauncher};
+pub use dotnet_symbols::{fetch_source, set_cache_root};
+
+use adapter::{AdapterIo, AdapterLauncher, AdapterSpec, ProcessLauncher};
 use connection::{Connection, DapError};
+pub use disassembly::{Instruction, MAX_INSTRUCTIONS};
+pub use exception_classes::{ExceptionClassBreakpoint, ExceptionClassSupport};
 use futures::future::join_all;
-use ide_core::{DebugSessionId, IdeError, IdeResult, SharedSink};
+use ide_core::{DebugSessionId, IdeError, IdeResult, RunId, SharedSink};
 use ide_language::LanguageRegistry;
 pub use js_cdp::JsResponseRule;
 pub use js_debug::JsResponseBody;
 pub use jvm_memory::*;
+pub use memory::{MAX_READ, MemoryBlock};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -41,6 +55,11 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 pub use stream_trace::{TracePhase, TraceProgress, TraceRun, TraceUnavailable};
+
+/// The adapter name of a notebook kernel's own debugger (see [`DebugManager::start_over`]).
+pub const NOTEBOOK_ADAPTER: &str = "jupyter-kernel";
+/// How a notebook cell's breakpoints are keyed: `vscode-notebook-cell:<notebook>#<cell>`.
+pub const NOTEBOOK_CELL_SCHEME: &str = "vscode-notebook-cell:";
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -133,7 +152,7 @@ pub struct DebugCapabilities {
     pub conditional_breakpoints: bool,
     pub hit_conditional_breakpoints: bool,
     pub log_points: bool,
-    /// HotSwap ("Reload Changed Classes"): java-debug's `redefineClasses` request.
+    /// HotSwap ("Reload Changed Classes"): java-debug's or java-analyzer's `redefineClasses` request.
     pub hot_code_replace: bool,
     /// The session debugs a JVM, so it has a Memory view; [`DebugManager::jvm_memory_classes`]
     /// says why when it has no data (platform, remote JVM, ...).
@@ -151,6 +170,12 @@ pub struct DebugCapabilities {
     /// A stream chain can be traced while the program runs it ([`DebugManager::stream_trace`]).
     /// Can change during the session, like `jvm_instances`.
     pub stream_trace: bool,
+    /// The program's raw memory can be read ([`DebugManager::read_memory`]): the Memory View.
+    pub read_memory: bool,
+    /// The program's machine code can be disassembled ([`DebugManager::disassemble`]): the Disassembly view.
+    pub disassemble: bool,
+    /// Steps can move by one instruction ([`DebugManager::step_instruction`]).
+    pub instruction_stepping: bool,
 }
 
 /// Result of [`DebugManager::redefine_classes`].
@@ -162,8 +187,9 @@ pub struct HotSwapResult {
     pub error_message: Option<String>,
 }
 
-/// Adapters that implement java-debug's hot code replace protocol.
-pub const HOT_CODE_REPLACE_ADAPTERS: &[&str] = &["java-debug"];
+/// Adapters that can reload changed classes into a running JVM: java-debug's hot code
+/// replace, and java-analyzer's `redefineClasses` (which takes the class files instead).
+pub const HOT_CODE_REPLACE_ADAPTERS: &[&str] = &["java-debug", adapter::JAVA_ANALYZER];
 
 /// java-debug's `HotCodeReplaceEvent.changeType` (an enum name, or its numeric code).
 pub(crate) fn hot_code_replace_type(v: Option<&Value>) -> String {
@@ -193,6 +219,26 @@ pub(crate) fn hot_swap_result(body: &Value) -> HotSwapResult {
     }
 }
 
+/// java-analyzer's `redefineClasses`: `{ classes: [{ name, status: "redefined" | "failed", message }],
+/// notLoaded }`. A class it could not redefine (a structural change) is its own failure; classes
+/// that were not loaded yet need no reload and are only counted.
+pub(crate) fn java_analyzer_hot_swap_result(body: &Value) -> HotSwapResult {
+    let mut changed_classes = Vec::new();
+    let mut errors = Vec::new();
+    for class in body.get("classes").and_then(Value::as_array).into_iter().flatten() {
+        let name = class.get("name").and_then(Value::as_str).unwrap_or_default();
+        match class.get("status").and_then(Value::as_str) {
+            Some("redefined") => changed_classes.push(name.to_owned()),
+            Some("failed") => {
+                let message = class.get("message").and_then(Value::as_str).unwrap_or("hot swap failed");
+                errors.push(if name.is_empty() { message.to_owned() } else { format!("{name}: {message}") });
+            }
+            _ => {}
+        }
+    }
+    HotSwapResult { changed_classes, error_message: (!errors.is_empty()).then(|| errors.join("\n")) }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BreakpointState {
@@ -217,6 +263,23 @@ pub struct StackFrame {
     pub column: u32,
     /// `subtle` frames (library/generated) are collapsed in the UI.
     pub presentation_hint: Option<String>,
+    /// The frame's program counter, for [`DebugManager::disassemble`] (DAP `instructionPointerReference`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub instruction_pointer_reference: Option<String>,
+    /// `path` is a cache file to download from this Source Link URL first (`debug_fetch_source`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub source_url: Option<String>,
+    /// Why the frame has no source to show: `symbols` (none loaded for its module) or
+    /// `source` (its symbols name a file that isn't on disk and can't be downloaded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub missing_source: Option<String>,
+    /// The module (DLL file name) of a frame missing its symbols.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub module: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -236,6 +299,15 @@ pub struct Variable {
     /// > 0 when expandable.
     pub variables_reference: i64,
     pub evaluate_name: Option<String>,
+    /// `value` is not computed yet (DAP `presentationHint.lazy`): the single variable that
+    /// `variables` returns for `variables_reference` holds the value and its children.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub lazy: bool,
+    /// Where the value points to or is stored, for [`DebugManager::read_memory`] (DAP `memoryReference`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub memory_reference: Option<String>,
 }
 
 /// A completion the adapter offers for an expression (DAP `completions`).
@@ -278,6 +350,16 @@ pub struct SessionExceptionFilters {
     pub session: DebugSessionId,
     pub adapter: String,
     pub filters: Vec<ExceptionFilter>,
+    /// Set when the session takes exception breakpoints on a chosen class.
+    pub classes: Option<ExceptionClassSupport>,
+}
+
+/// What triggered a hot reload; `flutter debug_adapter` takes it as `reason`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum HotReloadReason {
+    Manual,
+    Save,
 }
 
 /// A live session, as listed by [`DebugManager::sessions`].
@@ -289,6 +371,14 @@ pub struct SessionInfo {
     pub adapter: String,
     /// Set for child sessions started by the adapter (`startDebugging`).
     pub parent: Option<DebugSessionId>,
+}
+
+/// One owner's breakpoints, kept without a session and sent when one of its sessions starts.
+#[derive(Default)]
+struct OwnerBreakpoints {
+    lines: BTreeMap<PathBuf, Vec<Breakpoint>>,
+    functions: Vec<FunctionBreakpoint>,
+    data: Vec<DataBreakpoint>,
 }
 
 /// Who started a session. Every event of the session, and of the child sessions
@@ -319,12 +409,12 @@ pub struct DebugManager {
     sessions: Mutex<HashMap<DebugSessionId, Arc<Session>>>,
     /// Session start order, for "the first session" semantics.
     order: Mutex<Vec<DebugSessionId>>,
-    breakpoints: Mutex<BTreeMap<PathBuf, Vec<Breakpoint>>>,
+    /// Breakpoints by owner (window): each window's sessions get only its own.
+    breakpoints: Mutex<HashMap<String, OwnerBreakpoints>>,
     states: Mutex<HashMap<PathBuf, Vec<BreakpointState>>>,
     /// Explicit exception filter choices (filter id → enabled); unset filters use the adapter default.
     exception_choices: Mutex<BTreeMap<String, bool>>,
-    function_breakpoints: Mutex<Vec<FunctionBreakpoint>>,
-    data_breakpoints: Mutex<Vec<DataBreakpoint>>,
+    exception_classes: Mutex<Vec<ExceptionClassBreakpoint>>,
     /// In-flight stops, by session: a second Stop sets `stop_force`, the waiting one kills.
     stopping: Mutex<HashMap<DebugSessionId, Arc<Session>>>,
     jvm_finder: Mutex<jvm_memory::JvmFinder>,
@@ -404,8 +494,47 @@ fn is_flutter_project(dir: &Path, program: Option<&Path>) -> bool {
         .any(|s| s.contains("sdk: flutter"))
 }
 
+/// `flutter debug_adapter` passes `toolArgs` on to `flutter run` / `flutter attach`.
+fn add_flutter_device(arguments: &mut Value, device: Value) {
+    let args = arguments.as_object_mut().map(|o| o.entry("toolArgs").or_insert_with(|| json!([])));
+    if let Some(args) = args.and_then(Value::as_array_mut) {
+        args.extend([json!("-d"), device]);
+    }
+}
+
+/// The source a `navigate` tool event points at (1-based there). A `package:` location comes
+/// with the file the adapter resolved it to.
+fn flutter_navigation(body: &Value) -> Option<ide_core::event::DebugEvent> {
+    if body.get("kind")?.as_str()? != "navigate" {
+        return None;
+    }
+    let data = body.get("data")?;
+    let uri = data.get("resolvedFileUri").or_else(|| data.get("fileUri"))?.as_str()?;
+    let position = |key| data.get(key)?.as_u64().map(|n| n.saturating_sub(1) as u32);
+    Some(ide_core::event::DebugEvent::FlutterNavigate {
+        path: kotlin_lsp::source_path(uri)?.into(),
+        line: position("line")?,
+        column: position("column").unwrap_or(0),
+    })
+}
+
 fn no_session(s: DebugSessionId) -> IdeError {
     IdeError::not_found(format!("no debug session {}", s.0))
+}
+
+/// debugpy hands a subprocess (`subProcess: true`, forked or spawned) over as an `attach` whose
+/// `connect` is its own client listener: the child session is another connection to the running
+/// adapter, as VS Code makes it, not a new adapter that would take that port for a debug server.
+fn subprocess_connection(configuration: &Value, spec: &AdapterSpec) -> Option<(AdapterSpec, u16)> {
+    configuration.get("subProcessId")?;
+    let connect = configuration.get("connect")?;
+    let port = u16::try_from(connect.get("port")?.as_u64()?).ok()?;
+    let mut spec = spec.clone();
+    if let Some(host) = connect.get("host").and_then(Value::as_str) {
+        let loopback = host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+        spec.server_host = (!loopback).then(|| host.to_owned());
+    }
+    Some((spec, port))
 }
 
 /// The name of a child session: the adapter's, or the parent's when it gives none. js-debug
@@ -416,6 +545,21 @@ fn child_name(configuration: &Value, parent: &str) -> String {
         Some(name) if !name.trim().is_empty() && name != "about:blank" => name.to_owned(),
         _ => parent.to_owned(),
     }
+}
+
+/// LLDB-based adapters, which debug native programs (and Swift on Apple platforms).
+fn is_native(adapter: &str) -> bool {
+    matches!(adapter, "lldb-dap" | "codelldb")
+}
+
+/// `extra_json` key naming the run whose JVM an attach debugs; IDE-side, never sent to the
+/// adapter.
+pub const RUN_LINK: &str = "__openideaRun";
+const XCODE_ATTACH: &str = "__openideaXcodeAttach";
+
+fn take_run_link(arguments: &mut Value) -> Option<RunId> {
+    let run = arguments.as_object_mut()?.remove(RUN_LINK)?;
+    serde_json::from_value(run).ok()
 }
 
 /// Builds the `launch`/`attach` arguments: our fields first, then `extra_json` merged on top.
@@ -516,6 +660,16 @@ pub(crate) fn take_debug_server(arguments: &mut Value) -> IdeResult<Option<Debug
     Ok(Some(DebugServer { host, port }))
 }
 
+/// A source served only through the `source` request whose `path` is no file, such as
+/// lldb-dap's ``/usr/lib/swift/libswiftCore.dylib`swift_willThrow`` for a frame without
+/// debug info. Opening it would show an error tab; without a path the stop selects the
+/// first frame with source instead. Non-file paths (`jdt://`, `<node_internals>`) stay.
+/// Rooted rather than absolute: on Windows a `/usr/…` path has a root but no drive.
+fn is_pseudo_path(source: Option<&Value>, path: &str) -> bool {
+    let reference = source.and_then(|s| s.get("sourceReference")).and_then(Value::as_i64).unwrap_or(0);
+    reference > 0 && Path::new(path).has_root() && !Path::new(path).exists()
+}
+
 /// DAP stack frame → [`StackFrame`] (1-based → 0-based).
 pub(crate) fn frame_from(f: &Value) -> StackFrame {
     let source = f.get("source");
@@ -528,10 +682,22 @@ pub(crate) fn frame_from(f: &Value) -> StackFrame {
     StackFrame {
         id: f.get("id").and_then(Value::as_i64).unwrap_or_default(),
         name: f.get("name").and_then(Value::as_str).unwrap_or_default().to_owned(),
-        path: source.and_then(|s| s.get("path")).and_then(Value::as_str).map(Into::into),
+        path: source
+            .and_then(|s| s.get("path"))
+            .and_then(Value::as_str)
+            .filter(|p| !is_pseudo_path(source, p))
+            .map(Into::into),
         line: (f.get("line").and_then(Value::as_u64).unwrap_or(0) as u32).saturating_sub(1),
         column: (f.get("column").and_then(Value::as_u64).unwrap_or(0) as u32).saturating_sub(1),
         presentation_hint: hint,
+        instruction_pointer_reference: f
+            .get("instructionPointerReference")
+            .and_then(Value::as_str)
+            .filter(|r| !r.is_empty())
+            .map(str::to_owned),
+        source_url: None,
+        missing_source: None,
+        module: None,
     }
 }
 
@@ -608,6 +774,9 @@ pub(crate) fn capabilities_from(caps: &Value) -> DebugCapabilities {
         js_page: false,
         live_evaluate: false,
         stream_trace: false,
+        read_memory: has("supportsReadMemoryRequest"),
+        disassemble: has("supportsDisassembleRequest"),
+        instruction_stepping: has("supportsSteppingGranularity"),
     }
 }
 
@@ -695,7 +864,51 @@ pub(crate) fn variable_from(v: &Value) -> Variable {
         type_name: s("type").filter(|t| !t.is_empty()),
         variables_reference: v.get("variablesReference").and_then(Value::as_i64).unwrap_or(0),
         evaluate_name: s("evaluateName"),
+        lazy: v.pointer("/presentationHint/lazy").and_then(Value::as_bool).unwrap_or(false),
+        memory_reference: memory_reference(v),
     }
+}
+
+/// A variable's or evaluation result's `memoryReference`.
+fn memory_reference(v: &Value) -> Option<String> {
+    v.get("memoryReference").and_then(Value::as_str).filter(|r| !r.is_empty()).map(str::to_owned)
+}
+
+async fn session_variables(session: &Session, reference: i64) -> IdeResult<Vec<Variable>> {
+    let body =
+        session.conn.request_timeout("variables", json!({ "variablesReference": reference }), REQUEST_TIMEOUT).await?;
+    Ok(body
+        .get("variables")
+        .and_then(Value::as_array)
+        .map(|v| v.iter().map(variable_from).collect())
+        .unwrap_or_default())
+}
+
+async fn resolve_in(session: &Session, variable: Variable) -> IdeResult<Variable> {
+    if !variable.lazy || variable.variables_reference <= 0 {
+        return Ok(variable);
+    }
+    let mut inner = session_variables(session, variable.variables_reference).await?;
+    Ok(match (inner.pop(), inner.is_empty()) {
+        (Some(value), true) => Variable {
+            type_name: value.type_name.or(variable.type_name),
+            evaluate_name: variable.evaluate_name.or(value.evaluate_name),
+            name: variable.name,
+            value: value.value,
+            variables_reference: value.variables_reference,
+            lazy: value.lazy,
+            memory_reference: value.memory_reference.or(variable.memory_reference),
+        },
+        _ => variable,
+    })
+}
+
+/// A value that cannot be computed stays lazy, so the row can still be opened by hand.
+async fn resolve_lazy(session: &Session, variable: Variable) -> Variable {
+    if !variable.lazy {
+        return variable;
+    }
+    resolve_in(session, variable.clone()).await.unwrap_or(variable)
 }
 
 impl DebugManager {
@@ -714,8 +927,7 @@ impl DebugManager {
             breakpoints: Mutex::default(),
             states: Mutex::default(),
             exception_choices: Mutex::default(),
-            function_breakpoints: Mutex::default(),
-            data_breakpoints: Mutex::default(),
+            exception_classes: Mutex::default(),
             stopping: Mutex::default(),
             jvm_finder: Mutex::new(Arc::new(jvm_memory::find_local_jvm)),
         })
@@ -735,8 +947,24 @@ impl DebugManager {
         self.order.lock().iter().filter_map(|id| sessions.get(id).cloned()).collect()
     }
 
-    pub(crate) fn stored_breakpoints(&self, path: &Path) -> Vec<Breakpoint> {
-        self.breakpoints.lock().get(path).cloned().unwrap_or_default()
+    pub(crate) fn stored_breakpoints(&self, owner: &str, path: &Path) -> Vec<Breakpoint> {
+        self.breakpoints.lock().get(owner).and_then(|b| b.lines.get(path).cloned()).unwrap_or_default()
+    }
+
+    fn function_breakpoints(&self, owner: &str) -> Vec<FunctionBreakpoint> {
+        self.breakpoints.lock().get(owner).map(|b| b.functions.clone()).unwrap_or_default()
+    }
+
+    fn data_breakpoints(&self, owner: &str) -> Vec<DataBreakpoint> {
+        self.breakpoints.lock().get(owner).map(|b| b.data.clone()).unwrap_or_default()
+    }
+
+    /// `owner`'s sessions that take breakpoint requests.
+    fn configured_sessions(&self, owner: &str) -> Vec<Arc<Session>> {
+        self.live_sessions()
+            .into_iter()
+            .filter(|s| s.owner.key == owner && s.configured.load(Ordering::Acquire) && !s.conn.is_closed())
+            .collect()
     }
 
     /// Live sessions of `owner` (all owners when `None`).
@@ -746,6 +974,30 @@ impl DebugManager {
             .filter(|s| owner.is_none_or(|o| s.owner.key == o))
             .map(|s| SessionInfo { id: s.id, name: s.name.clone(), adapter: s.adapter.clone(), parent: s.parent })
             .collect()
+    }
+
+    /// Whether `s` is live and currently suspended (a breakpoint, step or manual pause).
+    /// `None` when the session has ended.
+    pub fn session_suspended(&self, s: DebugSessionId) -> Option<bool> {
+        self.sessions.lock().get(&s).map(|session| session.suspended.get())
+    }
+
+    /// The thread of `s`'s most recent stop, when the adapter named one.
+    pub fn stopped_thread(&self, s: DebugSessionId) -> Option<i64> {
+        self.sessions.lock().get(&s).and_then(|session| session.suspended.stopped_thread())
+    }
+
+    /// All stored breakpoints of `owner`, for tools that list or edit them. Line breakpoints
+    /// are keyed by file; function and data breakpoints have no file.
+    pub fn breakpoints(
+        &self,
+        owner: &str,
+    ) -> (BTreeMap<PathBuf, Vec<Breakpoint>>, Vec<FunctionBreakpoint>, Vec<DataBreakpoint>) {
+        let store = self.breakpoints.lock();
+        match store.get(owner) {
+            Some(owner) => (owner.lines.clone(), owner.functions.clone(), owner.data.clone()),
+            None => Default::default(),
+        }
     }
 
     /// Starts a session: spawns the adapter, `initialize`, `launch`/`attach`,
@@ -763,11 +1015,45 @@ impl DebugManager {
         owner: SessionOwner,
         custom_command: impl FnOnce(&str) -> Option<String>,
     ) -> IdeResult<DebugSessionId> {
+        self.start_with_exception_classes(config, owner, custom_command, None).await
+    }
+
+    /// [`start_with`](Self::start_with), the session arming [`Self::set_exception_class_breakpoints`]
+    /// through `exception_classes`.
+    pub async fn start_with_exception_classes(
+        &self,
+        config: LaunchConfig,
+        owner: SessionOwner,
+        custom_command: impl FnOnce(&str) -> Option<String>,
+        exception_classes: Option<Arc<dyn ide_jvm_inspect::ExceptionClassBreakpoints>>,
+    ) -> IdeResult<DebugSessionId> {
+        self.start_with_cancel(config, owner, custom_command, exception_classes, ide_core::CancellationToken::new())
+            .await
+    }
+
+    /// [`start_with_exception_classes`](Self::start_with_exception_classes), cancelling a pending
+    /// pre-launch build, adapter launch or configuration when `cancel` is triggered.
+    pub async fn start_with_cancel(
+        &self,
+        config: LaunchConfig,
+        owner: SessionOwner,
+        custom_command: impl FnOnce(&str) -> Option<String>,
+        exception_classes: Option<Arc<dyn ide_jvm_inspect::ExceptionClassBreakpoints>>,
+        cancel: ide_core::CancellationToken,
+    ) -> IdeResult<DebugSessionId> {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
         let mut arguments = launch_arguments(&config)?;
+        if debugpy::listens(&config.adapter, &config.request, &arguments) {
+            debugpy::require_free_port(&arguments).await?;
+        }
         // An IDE-side marker (never sent to the adapter): the session is a Flutter
         // one regardless of what the working directory holds.
         let force_flutter =
             arguments.as_object_mut().and_then(|o| o.remove("__flutter")).and_then(|v| v.as_bool()).unwrap_or(false);
+        // Also IDE-side: the device to run on, should this turn out to be a Flutter session.
+        let flutter_device = arguments.as_object_mut().and_then(|o| o.remove("__flutterDevice"));
         let cwd = config
             .cwd
             .clone()
@@ -794,8 +1080,32 @@ impl DebugManager {
         if config.adapter == "rdbg" {
             rdbg_command_line(&mut spec, &config, &cwd)?;
         }
+        // Flutter: a project depending on the Flutter SDK needs `flutter debug_adapter`
+        // (the Dart adapter cannot start a program importing `dart:ui`, and hot reload
+        // is Flutter-only). Plain Dart projects keep the configured `dart`. Before
+        // `custom_command`, which picks the Flutter SDK setting's `flutter`.
+        if config.adapter == "dart" {
+            let program = arguments.get("program").and_then(Value::as_str).map(Path::new);
+            if force_flutter || is_flutter_project(&cwd, program) {
+                if spec.command == "dart" {
+                    spec.command = "flutter".into();
+                }
+                if let Some(device) = flutter_device {
+                    add_flutter_device(&mut arguments, device);
+                }
+            }
+        }
         if let Some(command) = custom_command(&spec.command) {
             spec.command = command;
+        }
+        // The debugger of the run configuration's toolchain (a MinGW gdb), over every other choice.
+        if let Some(command) = arguments
+            .as_object_mut()
+            .and_then(|o| o.remove(native::ADAPTER_COMMAND))
+            .and_then(|v| v.as_str().map(str::to_owned))
+        {
+            spec.command = command;
+            spec.pinned = None;
         }
         // debugpy: run the adapter with the debuggee's interpreter (venvs carry their own debugpy),
         // or with the launcher's when the debuggee runs through a manager (`uv run python`).
@@ -807,15 +1117,6 @@ impl DebugManager {
             };
             if let Some(python) = python {
                 spec.command = python;
-            }
-        }
-        // Flutter: a project depending on the Flutter SDK needs `flutter debug_adapter`
-        // (the Dart adapter cannot start a program importing `dart:ui`, and hot reload
-        // is Flutter-only). Plain Dart projects keep the configured `dart`.
-        if config.adapter == "dart" && spec.command == "dart" {
-            let program = arguments.get("program").and_then(Value::as_str).map(Path::new);
-            if force_flutter || is_flutter_project(&cwd, program) {
-                spec.command = "flutter".into();
             }
         }
         let id = DebugSessionId::next();
@@ -843,7 +1144,7 @@ impl DebugManager {
                 .unwrap_or_else(|| vec!["build".into()]);
             let filter = cargo::CargoFilter::from_json(cargo.get("filter"));
             let sink = owner.sink.clone();
-            let program = cargo::build(&cwd, &cargo_args, &filter, move |line| {
+            let program = cargo::build(&cwd, &cargo_args, &filter, &cancel, move |line| {
                 sink.emit(ide_core::IdeEvent::Debug {
                     session: id,
                     event: ide_core::event::DebugEvent::Output { category: "console".into(), output: line },
@@ -852,6 +1153,9 @@ impl DebugManager {
             .await?;
             arguments["program"] = json!(program);
         }
+        if let Some(spm) = arguments.as_object_mut().and_then(|o| o.remove("swiftpm")) {
+            arguments["program"] = json!(swiftpm::program(&cwd, &spm, &cancel).await?);
+        }
         // Attach to a Node process started without `--inspect`: open its inspector first.
         if config.adapter == "js-debug" && config.request == "attach" && arguments.get("port").is_none() {
             let pid = arguments.get("processId").and_then(|p| match p {
@@ -859,7 +1163,11 @@ impl DebugManager {
                 other => other.as_u64().and_then(|p| u32::try_from(p).ok()),
             });
             if let Some(pid) = pid {
-                let port = attach::enable_node_inspector(pid).await?;
+                let port = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(IdeError::cancelled()),
+                    port = attach::enable_node_inspector(pid) => port?,
+                };
                 if let Some(obj) = arguments.as_object_mut() {
                     obj.remove("processId");
                     obj.insert("port".into(), port.into());
@@ -896,7 +1204,66 @@ impl DebugManager {
             }
         }
         let port = debug_server.map(|s| s.port);
-        self.start_session(id, owner, config.name, config.adapter, None, config.request, arguments, spec, port).await
+        self.start_session(
+            id,
+            owner,
+            config.name,
+            config.adapter,
+            None,
+            config.request,
+            arguments,
+            spec,
+            port,
+            exception_classes,
+            cancel,
+            None,
+        )
+        .await
+    }
+
+    /// Starts an `attach` session named `name` over `io`: a debugger reached without an
+    /// adapter process, such as a notebook kernel's over its control channel
+    /// ([`NOTEBOOK_ADAPTER`]). `arguments` is the `attach` request's. `notebook_cells`, the
+    /// prefix of a notebook's cell URIs, gives the session that notebook's cell breakpoints.
+    pub async fn start_over(
+        &self,
+        io: AdapterIo,
+        name: String,
+        adapter: String,
+        arguments: Value,
+        owner: SessionOwner,
+        notebook_cells: Option<String>,
+    ) -> IdeResult<DebugSessionId> {
+        let spec = AdapterSpec {
+            adapter: adapter.clone(),
+            command: String::new(),
+            args: Vec::new(),
+            transport: adapter::Transport::Stdio,
+            install_hint: None,
+            cwd: PathBuf::new(),
+            env: Vec::new(),
+            server_host: None,
+            connect: None,
+            pinned: None,
+            resolve_lazy_variables: false,
+            shared: false,
+        };
+        let cancel = ide_core::CancellationToken::new();
+        self.start_session(
+            DebugSessionId::next(),
+            owner,
+            name,
+            adapter,
+            None,
+            "attach".into(),
+            arguments,
+            spec,
+            None,
+            None,
+            cancel,
+            Some((io, notebook_cells)),
+        )
+        .await
     }
 
     /// `startDebugging` reverse request: a child session on the same adapter.
@@ -911,6 +1278,13 @@ impl DebugManager {
         if let Some(obj) = configuration.as_object_mut() {
             obj.entry("request").or_insert_with(|| request.clone().into());
         }
+        let (spec, port) = match parent.port {
+            Some(port) => (parent.spec.clone(), Some(port)),
+            None => match subprocess_connection(&configuration, &parent.spec) {
+                Some((spec, port)) => (spec, Some(port)),
+                None => (parent.spec.clone(), None),
+            },
+        };
         self.start_session(
             DebugSessionId::next(),
             parent.owner.clone(),
@@ -919,8 +1293,11 @@ impl DebugManager {
             Some(parent.id),
             request,
             configuration,
-            parent.spec.clone(),
-            parent.port,
+            spec,
+            port,
+            None,
+            ide_core::CancellationToken::new(),
+            None,
         )
         .await
         .map(|_| ())
@@ -935,14 +1312,37 @@ impl DebugManager {
         adapter_name: String,
         parent: Option<DebugSessionId>,
         request: String,
-        arguments: Value,
-        spec: AdapterSpec,
+        mut arguments: Value,
+        mut spec: AdapterSpec,
         reuse_port: Option<u16>,
+        exception_classes: Option<Arc<dyn ide_jvm_inspect::ExceptionClassBreakpoints>>,
+        cancel: ide_core::CancellationToken,
+        connected: Option<(AdapterIo, Option<String>)>,
     ) -> IdeResult<DebugSessionId> {
         if request != "launch" && request != "attach" {
             return Err(IdeError::invalid(format!("request must be `launch` or `attach`, got `{request}`")));
         }
-        let io = self.launcher.launch(spec.clone(), reuse_port).await?;
+        // Xcode Debug attaches to the app its run launched: a shared lldb-dap server keeps the
+        // system libraries it parsed, so the next attach skips that (#6665 E7).
+        let xcode_attach = arguments.as_object_mut().and_then(|args| args.remove(XCODE_ATTACH));
+        spec.shared = xcode_attach == Some(Value::Bool(true))
+            && adapter_name == "lldb-dap"
+            && request == "attach"
+            && arguments.get(RUN_LINK).is_some();
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let (io, notebook_cells) = match connected {
+            Some((io, cells)) => (io, cells),
+            None => (
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Err(IdeError::cancelled()),
+                    io = self.launcher.launch(spec.clone(), reuse_port) => io?,
+                },
+                None,
+            ),
+        };
         let launch_after_configuration = io.launch_after_configuration && request == "launch";
         let stderr = io.stderr.clone();
         let (conn, incoming) = {
@@ -952,14 +1352,32 @@ impl DebugManager {
         let rdbg_pid = (adapter_name == "rdbg" && request == "launch")
             .then(|| io.child.as_ref().and_then(tokio::process::Child::id))
             .flatten();
-        let session =
-            Arc::new(Session::new(id, owner, name, adapter_name, parent, request, conn, spec, io.port, io.child));
+        let mut session = Session::new(id, owner, name, adapter_name, parent, request, conn, spec, io.port, io.child);
+        session.exception_classes = exception_classes;
+        session.notebook_cells = notebook_cells;
+        session.run = take_run_link(&mut arguments);
+        let session = Arc::new(session);
         if let Some(launch_type) = arguments.get("type").and_then(Value::as_str) {
             let _ = session.launch_type.set(launch_type.to_owned());
         }
         // rdbg execs the debuggee in its own process and sends no DAP process event.
         if let Some(pid) = rdbg_pid {
             session.debuggee_pid.store(i64::from(pid), Ordering::Release);
+        }
+        let cancelled = {
+            let mut sessions = self.sessions.lock();
+            if cancel.is_cancelled() {
+                true
+            } else {
+                sessions.insert(id, session.clone());
+                self.order.lock().push(id);
+                false
+            }
+        };
+        if cancelled {
+            session.conn.close();
+            session.kill_processes();
+            return Err(IdeError::cancelled());
         }
         if let Some(mut output) = io.program_output {
             session.output_drained.send_replace(false);
@@ -971,8 +1389,6 @@ impl DebugManager {
                 session.output_drained.send_replace(true);
             });
         }
-        self.sessions.lock().insert(id, session.clone());
-        self.order.lock().push(id);
         // Announced before the event loop runs, so it precedes every adapter event.
         session.emit(ide_core::event::DebugEvent::Started {
             name: session.name.clone(),
@@ -981,14 +1397,28 @@ impl DebugManager {
         });
         tokio::spawn(session::event_loop(self.me.clone(), session.clone(), incoming));
 
+        if debugpy::listens(&session.adapter, &session.request, &arguments) {
+            session.debugpy_version_unchecked.store(true, Ordering::Release);
+        }
+        enum ConfigOutcome {
+            Done(IdeResult<()>),
+            Stopped,
+            Cancelled,
+        }
         let configured = tokio::select! {
             biased;
-            _ = session.startup_cancel.cancelled() => return Err(IdeError::cancelled()),
-            result = self.configure(&session, arguments, launch_after_configuration) => result,
+            _ = session.startup_cancel.cancelled() => ConfigOutcome::Stopped,
+            _ = cancel.cancelled() => ConfigOutcome::Cancelled,
+            result = self.configure(&session, arguments, launch_after_configuration) => ConfigOutcome::Done(result),
         };
         match configured {
-            Ok(()) => Ok(id),
-            Err(e) => {
+            ConfigOutcome::Done(Ok(())) => Ok(id),
+            ConfigOutcome::Stopped => Err(IdeError::cancelled()),
+            ConfigOutcome::Cancelled => {
+                let _ = self.stop(id).await;
+                Err(IdeError::cancelled())
+            }
+            ConfigOutcome::Done(Err(e)) => {
                 let e = if session.conn.is_closed() {
                     let mut msg = format!("debug adapter `{}` exited during startup", session.adapter);
                     let tail = stderr.lock().join("\n");
@@ -1044,7 +1474,7 @@ impl DebugManager {
                     "supportsProgressReporting": true,
                     // kotlin-lsp sends `invalidated` either way.
                     "supportsInvalidatedEvent": is_kotlin_lsp,
-                    "supportsMemoryReferences": false,
+                    "supportsMemoryReferences": true,
                     "supportsArgsCanBeInterpretedByShell": false,
                 }),
                 INIT_TIMEOUT,
@@ -1052,6 +1482,9 @@ impl DebugManager {
             .await?;
         *s.caps.lock() = if caps.is_object() { caps } else { json!({}) };
 
+        if s.adapter == adapter::JAVA_ANALYZER && s.request == "launch" {
+            session::shorten_java_analyzer_classpath(s, &mut arguments)?;
+        }
         // The Kotlin adapters ignore the resolved classpath and project runtime on launch.
         let request = if kotlin::is_kotlin(&s.adapter) && s.request == "launch" {
             session::start_kotlin_debuggee(s, &mut arguments).await?;
@@ -1097,6 +1530,17 @@ impl DebugManager {
             arguments["port"] = json!(port);
         }
         s.jvm_located.send_replace(true);
+        if s.adapter == dotnet_symbols::ADAPTER
+            && request == "launch"
+            && let Some(program) = arguments.get("program").and_then(Value::as_str)
+        {
+            // netcoredbg's own default is Just My Code on.
+            if arguments.get("justMyCode") == Some(&Value::Bool(false)) {
+                dotnet_symbols::prefetch(s, Path::new(program)).await;
+            } else {
+                dotnet_symbols::withdraw_for(s, Path::new(program)).await;
+            }
+        }
         // Launch/attach may wait for a slow runtime or a remote target. Let the adapter report
         // failure; Stop cancels configuration and a closed connection fails the pending reply.
         // Many adapters answer only after `configurationDone`, so don't wait for the reply yet.
@@ -1105,7 +1549,7 @@ impl DebugManager {
         let mut launch = if launch_in_config {
             None
         } else {
-            let reply = s.conn.send_request(request, arguments.clone())?;
+            let reply = s.conn.send_request(request, arguments.clone()).await?;
             Some(Box::pin(async move { reply.await.unwrap_or(Err(DapError::Closed)) }))
         };
         let mut initialized = s.initialized.subscribe();
@@ -1144,8 +1588,11 @@ impl DebugManager {
         let (files, idle): (Vec<_>, Vec<_>) = self
             .breakpoints
             .lock()
-            .iter()
-            .map(|(p, b)| (p.clone(), b.clone()))
+            .get(&s.owner.key)
+            .map(|b| b.lines.iter().map(|(p, b)| (p.clone(), b.clone())).collect::<Vec<_>>())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(path, _)| s.takes(path))
             .partition(|(_, b)| b.iter().any(|b| b.enabled));
         let sent = join_all(files.iter().map(|(path, bps)| s.send_breakpoints(path, bps, None))).await;
         // Breakpoint states follow the owner's first session.
@@ -1163,14 +1610,14 @@ impl DebugManager {
                 Err(e) => tracing::debug!("setBreakpoints for {} failed: {e}", path.display()),
             }
         }
-        let functions = self.function_breakpoints.lock().clone();
+        let functions = self.function_breakpoints(&s.owner.key);
         if !functions.is_empty()
             && s.supports("supportsFunctionBreakpoints")
             && let Err(e) = s.send_function_breakpoints(&functions).await
         {
             tracing::debug!("setFunctionBreakpoints failed: {e}");
         }
-        let data = self.data_breakpoints.lock().clone();
+        let data = self.data_breakpoints(&s.owner.key);
         if !data.is_empty()
             && s.supports("supportsDataBreakpoints")
             && let Err(e) = s.send_data_breakpoints(&data).await
@@ -1178,12 +1625,16 @@ impl DebugManager {
             tracing::debug!("setDataBreakpoints failed: {e}");
         }
         let has_filters = s.caps.lock().get("exceptionBreakpointFilters").and_then(Value::as_array).is_some();
-        if has_filters {
-            let _ = self.send_exception_breakpoints(s).await;
+        {
+            let _turn = s.exception_turn.lock().await;
+            if has_filters {
+                let _ = self.send_exception_breakpoints(s).await;
+            }
+            self.arm_exception_classes(s, false).await;
         }
         if s.supports("supportsConfigurationDoneRequest") {
             if s.adapter == kotlin::ADAPTER {
-                drop(s.conn.send_request("configurationDone", json!({}))?);
+                drop(s.conn.send_request("configurationDone", json!({})).await?);
             } else {
                 s.conn.request_timeout("configurationDone", Value::Null, REQUEST_TIMEOUT).await?;
             }
@@ -1197,7 +1648,7 @@ impl DebugManager {
             }
             None => {
                 // GDB 15: the breakpoints are in, so its `run` cannot miss them.
-                let reply = s.conn.send_request(request, arguments)?;
+                let reply = s.conn.send_request(request, arguments).await?;
                 reply.await.unwrap_or(Err(DapError::Closed))?;
             }
         }
@@ -1207,7 +1658,7 @@ impl DebugManager {
         // never answered), and the page is already loading: its document and first scripts
         // are not in the list.
         if js_debug::is_page(s) {
-            let answer = s.conn.send_request("enableNetworking", js_debug::networking_arguments())?;
+            let answer = s.conn.send_request("enableNetworking", js_debug::networking_arguments()).await?;
             let session = s.clone();
             // Not waited for here: the page runs on. A refusal is told to the Network view,
             // which would otherwise wait for requests that never come.
@@ -1263,11 +1714,16 @@ impl DebugManager {
                 let _ = s.conn.request_timeout("terminate", json!({ "restart": false }), SHUTDOWN_TIMEOUT).await;
             }
             if !graceful && (!own_terminate || killed) {
+                // A native attach to a program a run started for the debugger (an Xcode app launched
+                // with `simctl launch --wait-for-debugger`) ends it too: detached, the app can be
+                // left stopped with the SIGTERM the run's Stop sent while it was traced, and the
+                // simulator then holds its launch (and the next one) forever.
+                let ends_debuggee = s.request == "launch" || (terminate && s.run.is_some() && is_native(&s.adapter));
                 let _ = s
                     .conn
                     .request_timeout(
                         "disconnect",
-                        json!({ "restart": false, "terminateDebuggee": s.request == "launch" }),
+                        json!({ "restart": false, "terminateDebuggee": ends_debuggee }),
                         SHUTDOWN_TIMEOUT,
                     )
                     .await;
@@ -1319,26 +1775,59 @@ impl DebugManager {
         }
     }
 
-    /// Breakpoints are kept per file even without a session and sent on start.
-    /// Returns states from the first live session, or unverified states when none.
+    /// `owner`'s breakpoints are kept per file even without a session and sent when one of
+    /// its sessions starts. Returns states from its first live session, or unverified states.
     pub async fn set_breakpoints(
         &self,
+        owner: &str,
         path: PathBuf,
         breakpoints: Vec<Breakpoint>,
     ) -> IdeResult<Vec<BreakpointState>> {
         {
             let mut store = self.breakpoints.lock();
+            let lines = &mut store.entry(owner.to_owned()).or_default().lines;
             if breakpoints.is_empty() {
-                store.remove(&path);
+                lines.remove(&path);
             } else {
-                store.insert(path.clone(), breakpoints.clone());
+                lines.insert(path.clone(), breakpoints.clone());
             }
         }
+        self.send_file_breakpoints(owner, path, breakpoints).await
+    }
+
+    /// Replaces all of `owner`'s line breakpoints with `files` (the window's whole list), sending
+    /// the files that changed to its sessions. A file the window no longer lists can't stay
+    /// behind and be sent to every later session, whatever made the two lists diverge (#6116).
+    pub async fn replace_breakpoints(&self, owner: &str, files: BTreeMap<PathBuf, Vec<Breakpoint>>) -> IdeResult<()> {
+        let changed: Vec<(PathBuf, Vec<Breakpoint>)> = {
+            let mut store = self.breakpoints.lock();
+            let lines = &mut store.entry(owner.to_owned()).or_default().lines;
+            let files: BTreeMap<_, _> = files.into_iter().filter(|(_, b)| !b.is_empty()).collect();
+            let removed = lines.keys().filter(|p| !files.contains_key(*p)).map(|p| (p.clone(), Vec::new()));
+            let changed = files.iter().filter(|(p, b)| lines.get(*p) != Some(b)).map(|(p, b)| (p.clone(), b.clone()));
+            let changed = removed.chain(changed).collect();
+            *lines = files;
+            changed
+        };
+        for (path, breakpoints) in changed {
+            self.send_file_breakpoints(owner, path, breakpoints).await?;
+        }
+        Ok(())
+    }
+
+    /// Drops `owner`'s breakpoints (its window closed).
+    pub fn forget_breakpoints(&self, owner: &str) {
+        self.breakpoints.lock().remove(owner);
+    }
+
+    async fn send_file_breakpoints(
+        &self,
+        owner: &str,
+        path: PathBuf,
+        breakpoints: Vec<Breakpoint>,
+    ) -> IdeResult<Vec<BreakpointState>> {
         let mut result: Option<Vec<BreakpointState>> = None;
-        for s in self.live_sessions() {
-            if !s.configured.load(Ordering::Acquire) || s.conn.is_closed() {
-                continue;
-            }
+        for s in self.configured_sessions(owner).into_iter().filter(|s| s.takes(&path)) {
             match s.send_breakpoints(&path, &breakpoints, None).await {
                 Ok(states) => {
                     result.get_or_insert(states);
@@ -1378,7 +1867,8 @@ impl DebugManager {
         let mut states = self.states.lock();
         let Some(slot) = states.get_mut(path).and_then(|v| v.get_mut(index)) else { return false };
         let next = session::state_from(bp, slot.line);
-        let next = BreakpointState { message: next.message.or_else(|| slot.message.clone()), ..next };
+        let kept = slot.message.clone().filter(|m| !(next.verified && m == session::UNBOUND_NATIVE));
+        let next = BreakpointState { message: next.message.or(kept), ..next };
         let changed = *slot != next;
         *slot = next;
         changed
@@ -1400,6 +1890,7 @@ impl DebugManager {
                 session: s.id,
                 adapter: s.adapter.clone(),
                 filters: exception_filters_from(&s.caps.lock()),
+                classes: exception_classes::support(s),
             })
             .collect()
     }
@@ -1415,9 +1906,11 @@ impl DebugManager {
             if exception_filters_from(&s.caps.lock()).is_empty() {
                 continue;
             }
+            let _turn = s.exception_turn.lock().await;
             if let Err(e) = self.send_exception_breakpoints(&s).await {
                 tracing::debug!("setExceptionBreakpoints on session {} failed: {e}", s.id.0);
             }
+            self.arm_exception_classes(&s, false).await;
         }
         Ok(())
     }
@@ -1458,6 +1951,8 @@ impl DebugManager {
             type_name: body.get("type").and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_owned),
             variables_reference: body.get("variablesReference").and_then(Value::as_i64).unwrap_or(0),
             evaluate_name: evaluate_name.or(Some(name)),
+            lazy: false,
+            memory_reference: memory_reference(&body),
         })
     }
 
@@ -1485,16 +1980,39 @@ impl DebugManager {
     }
 
     pub async fn stack_trace(&self, s: DebugSessionId, thread_id: i64) -> IdeResult<Vec<StackFrame>> {
+        const MAX_FRAMES: u64 = 400;
         let session = self.session(s)?;
         session.check_thread(thread_id)?;
-        let body = session
-            .conn
-            .request_timeout(
+        let request = |start: u64, levels: u64| {
+            session.conn.request_timeout(
                 "stackTrace",
-                json!({ "threadId": thread_id, "startFrame": 0, "levels": 400 }),
+                json!({ "threadId": thread_id, "startFrame": start, "levels": levels }),
                 REQUEST_TIMEOUT,
             )
-            .await?;
+        };
+        let frames_of = |mut body: Value| match body.get_mut("stackFrames").map(Value::take) {
+            Some(Value::Array(frames)) => frames,
+            _ => Vec::new(),
+        };
+        let raw = match request(0, MAX_FRAMES).await {
+            Ok(body) => frames_of(body),
+            // java-debug fails the whole request when one frame's source lookup throws (on Windows,
+            // a CGLIB proxy's `<generated>` source against `sourcePaths`): the frames come one at a
+            // time instead, without the ones it cannot describe.
+            // ponytail: one request per frame; page around the failing ones if deep stacks get slow.
+            Err(first @ DapError::Failed { .. }) => {
+                let Ok(top) = request(0, 1).await else { return Err(first.into()) };
+                let total = top.get("totalFrames").and_then(Value::as_u64).unwrap_or(MAX_FRAMES).min(MAX_FRAMES);
+                let mut raw = frames_of(top);
+                for start in 1..total {
+                    if let Ok(body) = request(start, 1).await {
+                        raw.extend(frames_of(body));
+                    }
+                }
+                raw
+            }
+            Err(e) => return Err(e.into()),
+        };
         let kotlin_lsp = session.kotlin_lsp_quirks().is_some();
         let frame = |f: &Value| {
             let mut frame = frame_from(f);
@@ -1506,7 +2024,18 @@ impl DebugManager {
             }
             frame
         };
-        Ok(body.get("stackFrames").and_then(Value::as_array).map(|f| f.iter().map(frame).collect()).unwrap_or_default())
+        let mut frames: Vec<StackFrame> = raw.iter().map(frame).collect();
+        if session.adapter == dotnet_symbols::ADAPTER {
+            // Reads PDBs from disk the first time a module shows up.
+            let s = session.clone();
+            frames = tokio::task::spawn_blocking(move || {
+                dotnet_symbols::annotate(&s, &raw, &mut frames);
+                frames
+            })
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))?;
+        }
+        Ok(frames)
     }
 
     pub async fn scopes(&self, s: DebugSessionId, frame_id: i64) -> IdeResult<Vec<Scope>> {
@@ -1528,16 +2057,18 @@ impl DebugManager {
     }
 
     pub async fn variables(&self, s: DebugSessionId, reference: i64) -> IdeResult<Vec<Variable>> {
-        let body = self
-            .session(s)?
-            .conn
-            .request_timeout("variables", json!({ "variablesReference": reference }), REQUEST_TIMEOUT)
-            .await?;
-        Ok(body
-            .get("variables")
-            .and_then(Value::as_array)
-            .map(|v| v.iter().map(variable_from).collect())
-            .unwrap_or_default())
+        let session = self.session(s)?;
+        let vars = session_variables(&session, reference).await?;
+        if !session.spec.resolve_lazy_variables {
+            return Ok(vars);
+        }
+        Ok(join_all(vars.into_iter().map(|v| resolve_lazy(&session, v))).await)
+    }
+
+    /// Computes a lazy variable's value (DAP `presentationHint.lazy`); any other variable, or one
+    /// whose value the adapter does not give as a single variable, comes back unchanged.
+    pub async fn resolve_variable(&self, s: DebugSessionId, variable: Variable) -> IdeResult<Variable> {
+        resolve_in(&*self.session(s)?, variable).await
     }
 
     /// Evaluates in the `repl` context.
@@ -1563,13 +2094,19 @@ impl DebugManager {
             args["frameId"] = f.into();
         }
         let body = session.conn.request_timeout("evaluate", args, REQUEST_TIMEOUT).await?;
-        Ok(Variable {
+        let result = Variable {
             name: expression.clone(),
             value: body.get("result").and_then(Value::as_str).unwrap_or_default().to_owned(),
             type_name: body.get("type").and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_owned),
             variables_reference: body.get("variablesReference").and_then(Value::as_i64).unwrap_or(0),
             evaluate_name: Some(expression),
-        })
+            lazy: body.pointer("/presentationHint/lazy").and_then(Value::as_bool).unwrap_or(false),
+            memory_reference: memory_reference(&body),
+        };
+        if !session.spec.resolve_lazy_variables {
+            return Ok(result);
+        }
+        Ok(resolve_lazy(&session, result).await)
     }
 
     /// Completions for `text` at `line` / `column` (0-based, UTF-16) in the frame's scope; none
@@ -1623,9 +2160,7 @@ impl DebugManager {
         let body = session.conn.request_timeout("continue", json!({ "threadId": thread_id }), REQUEST_TIMEOUT).await?;
         // DAP: a response without the flag continued every thread.
         let all = body.get("allThreadsContinued").and_then(Value::as_bool).unwrap_or(true);
-        session.suspended.resumed(ticket, thread_id, all);
-        stream_trace::release_done(&session);
-        session.emit(ide_core::event::DebugEvent::Continued { thread_id, all_threads_continued: all });
+        session.finish_resume(ticket, thread_id, all);
         Ok(())
     }
 
@@ -1646,8 +2181,8 @@ impl DebugManager {
 
     /// Flutter's DAP adapter: injects the changed sources into the running app.
     /// Not part of the DAP standard; adapters that do not know the request reject it.
-    pub async fn hot_reload(&self, s: DebugSessionId) -> IdeResult<()> {
-        self.session(s)?.conn.request_timeout("hotReload", json!({ "reason": "manual" }), REQUEST_TIMEOUT).await?;
+    pub async fn hot_reload(&self, s: DebugSessionId, reason: HotReloadReason) -> IdeResult<()> {
+        self.session(s)?.conn.request_timeout("hotReload", json!({ "reason": reason }), REQUEST_TIMEOUT).await?;
         Ok(())
     }
 
@@ -1658,6 +2193,22 @@ impl DebugManager {
     }
 
     pub async fn step(&self, s: DebugSessionId, thread_id: i64, kind: StepKind) -> IdeResult<()> {
+        self.step_with(s, thread_id, kind, json!({ "threadId": thread_id })).await
+    }
+
+    /// Step Over / Into Instruction: a step by one machine instruction (DAP `granularity`).
+    pub async fn step_instruction(&self, s: DebugSessionId, thread_id: i64, kind: StepKind) -> IdeResult<()> {
+        let session = self.session(s)?;
+        if !session.supports("supportsSteppingGranularity") {
+            return Err(IdeError::unavailable(format!(
+                "debug adapter `{}` cannot step by instruction",
+                session.adapter
+            )));
+        }
+        self.step_with(s, thread_id, kind, json!({ "threadId": thread_id, "granularity": "instruction" })).await
+    }
+
+    async fn step_with(&self, s: DebugSessionId, thread_id: i64, kind: StepKind, args: Value) -> IdeResult<()> {
         let command = match kind {
             StepKind::Over => "next",
             StepKind::Into => "stepIn",
@@ -1669,12 +2220,10 @@ impl DebugManager {
             quirks.step_sent();
         }
         let ticket = session.suspended.ticket();
-        let sent = session.conn.request_timeout(command, json!({ "threadId": thread_id }), REQUEST_TIMEOUT).await;
+        let sent = session.conn.request_timeout(command, args, REQUEST_TIMEOUT).await;
         step_settled(&session, sent)?;
         // A step runs its thread; other threads stopped by their own events stay stopped.
-        session.suspended.resumed(ticket, thread_id, false);
-        stream_trace::release_done(&session);
-        session.emit(ide_core::event::DebugEvent::Continued { thread_id, all_threads_continued: true });
+        session.finish_resume(ticket, thread_id, false);
         Ok(())
     }
 
@@ -1695,7 +2244,7 @@ impl DebugManager {
         if force {
             self.suspend_breakpoints(&session, Some(&path)).await?;
         }
-        let stored = self.stored_breakpoints(&path);
+        let stored = self.stored_breakpoints(&session.owner.key, &path);
         let sent: Vec<Breakpoint> =
             if force { stored.iter().map(|b| Breakpoint { enabled: false, ..b.clone() }).collect() } else { stored };
         session.send_breakpoints(&path, &sent, Some(line)).await?;
@@ -1710,10 +2259,15 @@ impl DebugManager {
         let files: Vec<PathBuf> = self
             .breakpoints
             .lock()
-            .iter()
-            .filter(|(path, bps)| Some(path.as_path()) != except && bps.iter().any(|b| b.enabled))
-            .map(|(path, _)| path.clone())
-            .collect();
+            .get(&session.owner.key)
+            .map(|b| {
+                b.lines
+                    .iter()
+                    .filter(|(path, bps)| Some(path.as_path()) != except && bps.iter().any(|b| b.enabled))
+                    .map(|(path, _)| path.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
         let sent = join_all(files.iter().map(|path| session.send_breakpoints(path, &[], None))).await;
         let mut failed = None;
         for (path, result) in files.into_iter().zip(sent) {
@@ -1727,11 +2281,12 @@ impl DebugManager {
         if let Some(e) = failed {
             return Err(e.into());
         }
-        if !self.function_breakpoints.lock().is_empty() && session.supports("supportsFunctionBreakpoints") {
+        if !self.function_breakpoints(&session.owner.key).is_empty() && session.supports("supportsFunctionBreakpoints")
+        {
             session.send_function_breakpoints(&[]).await?;
             session.pending_restore.lock().functions = true;
         }
-        if !self.data_breakpoints.lock().is_empty() && session.supports("supportsDataBreakpoints") {
+        if !self.data_breakpoints(&session.owner.key).is_empty() && session.supports("supportsDataBreakpoints") {
             session.send_data_breakpoints(&[]).await?;
             session.pending_restore.lock().data = true;
         }
@@ -1741,8 +2296,11 @@ impl DebugManager {
     /// Re-sends what [`suspend_breakpoints`](Self::suspend_breakpoints) / run to cursor replaced.
     pub(crate) async fn restore_breakpoints(&self, session: &Arc<Session>) {
         let pending = std::mem::take(&mut *session.pending_restore.lock());
-        let files: Vec<(PathBuf, Vec<Breakpoint>)> =
-            pending.files.into_iter().map(|path| (path.clone(), self.stored_breakpoints(&path))).collect();
+        let files: Vec<(PathBuf, Vec<Breakpoint>)> = pending
+            .files
+            .into_iter()
+            .map(|path| (path.clone(), self.stored_breakpoints(&session.owner.key, &path)))
+            .collect();
         let sent = join_all(files.iter().map(|(path, bps)| session.send_breakpoints(path, bps, None))).await;
         for ((path, _), result) in files.iter().zip(sent) {
             if let Err(e) = result {
@@ -1750,13 +2308,13 @@ impl DebugManager {
             }
         }
         if pending.functions {
-            let functions = self.function_breakpoints.lock().clone();
+            let functions = self.function_breakpoints(&session.owner.key);
             if let Err(e) = session.send_function_breakpoints(&functions).await {
                 tracing::debug!("restoring function breakpoints failed: {e}");
             }
         }
         if pending.data {
-            let data = self.data_breakpoints.lock().clone();
+            let data = self.data_breakpoints(&session.owner.key);
             if let Err(e) = session.send_data_breakpoints(&data).await {
                 tracing::debug!("restoring data breakpoints failed: {e}");
             }
@@ -1784,9 +2342,7 @@ impl DebugManager {
             .request_timeout("stepIn", json!({ "threadId": thread_id, "targetId": target_id }), REQUEST_TIMEOUT)
             .await;
         step_settled(&session, sent)?;
-        session.suspended.resumed(ticket, thread_id, false);
-        stream_trace::release_done(&session);
-        session.emit(ide_core::event::DebugEvent::Continued { thread_id, all_threads_continued: true });
+        session.finish_resume(ticket, thread_id, false);
         Ok(())
     }
 
@@ -1818,6 +2374,74 @@ impl DebugManager {
         Ok(())
     }
 
+    /// `count` bytes (at most [`MAX_READ`]) from `offset` bytes after `memory_reference`, which
+    /// comes from a variable, an evaluation result or an earlier read's address.
+    pub async fn read_memory(
+        &self,
+        s: DebugSessionId,
+        memory_reference: String,
+        offset: i64,
+        count: u32,
+    ) -> IdeResult<MemoryBlock> {
+        let session = self.session(s)?;
+        if !session.supports("supportsReadMemoryRequest") {
+            return Err(IdeError::unavailable(format!("debug adapter `{}` cannot read memory", session.adapter)));
+        }
+        let count = count.min(MAX_READ);
+        let body = session
+            .conn
+            .request_timeout(
+                "readMemory",
+                json!({ "memoryReference": memory_reference, "offset": offset, "count": count }),
+                REQUEST_TIMEOUT,
+            )
+            .await?;
+        memory::memory_block(&body, count)
+    }
+
+    /// `count` instructions (at most [`MAX_INSTRUCTIONS`]) from `before` instructions ahead of
+    /// `memory_reference` (a frame's instruction pointer or an instruction's address). Adapters that
+    /// cannot disassemble backwards start at the reference instead.
+    pub async fn disassemble(
+        &self,
+        s: DebugSessionId,
+        memory_reference: String,
+        before: u32,
+        count: u32,
+    ) -> IdeResult<Vec<Instruction>> {
+        let session = self.session(s)?;
+        if !session.supports("supportsDisassembleRequest") {
+            return Err(IdeError::unavailable(format!("debug adapter `{}` cannot disassemble", session.adapter)));
+        }
+        let count = count.clamp(1, MAX_INSTRUCTIONS);
+        let before = before.min(count - 1);
+        let request = |offset: i64, count: u32| {
+            session.conn.request_timeout(
+                "disassemble",
+                json!({
+                    "memoryReference": memory_reference,
+                    "offset": 0,
+                    "instructionOffset": offset,
+                    "instructionCount": count,
+                    "resolveSymbols": true,
+                }),
+                REQUEST_TIMEOUT,
+            )
+        };
+        if before > 0 {
+            // GDB (up to 17 at least) answers a negative instruction offset with the instructions after
+            // the reference, or fails: only an answer with the reference in its place is used.
+            if let Ok(body) = request(-i64::from(before), count).await {
+                let instructions = disassembly::instructions(&body);
+                if disassembly::at_index(&instructions, &memory_reference, before as usize) {
+                    return Ok(instructions.into_iter().flatten().collect());
+                }
+            }
+        }
+        let body = request(0, count - before).await?;
+        Ok(disassembly::instructions(&body).into_iter().flatten().collect())
+    }
+
     pub fn capabilities(&self, s: DebugSessionId) -> IdeResult<DebugCapabilities> {
         Ok(session_capabilities(&*self.session(s)?))
     }
@@ -1842,6 +2466,41 @@ impl DebugManager {
     ) -> IdeResult<JvmHeapOutcome> {
         let session = self.session(s)?;
         jvm_memory::session_heap_dump(session, dir, cancel).await
+    }
+
+    /// `Thread.print -l` of the session's JVM, taking the session's class-table turn, and on JDK
+    /// 21+ the JSON dump written into `json_dir`. A JVM the debugger holds suspended is asked
+    /// only when it is 17 or later and its listener already runs: otherwise the request would hang
+    /// until the program resumes.
+    pub async fn jvm_thread_dump(&self, s: DebugSessionId, json_dir: Option<PathBuf>) -> IdeResult<JvmThreadsResult> {
+        let session = self.session(s)?;
+        jvm_memory::session_thread_dump(session, json_dir).await
+    }
+
+    /// `Thread.print -l` of `pid`, the JVM of `run`, when a live session debugs it (a build
+    /// tool's run started for Debug, Attach to Process): taken as [`Self::jvm_thread_dump`] takes
+    /// it, under that session's turn and suspension, so a suspended JVM is not asked for the JSON
+    /// dump either. `None` when no session debugs `pid`.
+    pub async fn debugged_jvm_thread_dump(
+        &self,
+        run: RunId,
+        pid: u32,
+        json_dir: Option<PathBuf>,
+    ) -> Option<IdeResult<JvmThreadsResult>> {
+        let session = self.jvm_session_of(run, pid)?;
+        Some(jvm_memory::debugged_run_thread_dump(session, pid, json_dir).await)
+    }
+
+    /// A session attached to `run` first: one whose JVM is not located yet (its attach-time scan
+    /// found no listener) still holds `pid`.
+    fn jvm_session_of(&self, run: RunId, pid: u32) -> Option<Arc<Session>> {
+        let sessions = self.live_sessions();
+        let linked = || sessions.iter().filter(|s| jvm_memory::attached_to_run(s, run, pid));
+        linked()
+            .find(|s| jvm_memory::debugs_jvm(s, pid))
+            .or_else(|| linked().next())
+            .or_else(|| sessions.iter().find(|s| jvm_memory::debugs_jvm(s, pid)))
+            .cloned()
     }
 
     /// Gives the session the backend for [`Self::jvm_memory_instances`] and the debugger's class
@@ -1920,8 +2579,15 @@ impl DebugManager {
     }
 
     /// HotSwap: reloads the classes compiled since the session started (or since the
-    /// last reload) into the debuggee (java-debug `redefineClasses`).
-    pub async fn redefine_classes(&self, s: DebugSessionId) -> IdeResult<HotSwapResult> {
+    /// last reload) into the debuggee. java-debug follows its own build deltas; java-analyzer
+    /// tracks the class files under the given output directories (its own recorded ones when
+    /// none are given) by their modification time and size.
+    pub async fn redefine_classes(
+        &self,
+        s: DebugSessionId,
+        output_dirs: Option<Vec<String>>,
+        class_files: Option<Vec<String>>,
+    ) -> IdeResult<HotSwapResult> {
         let session = self.session(s)?;
         if !HOT_CODE_REPLACE_ADAPTERS.contains(&session.adapter.as_str()) {
             return Err(IdeError::unavailable(format!(
@@ -1929,18 +2595,34 @@ impl DebugManager {
                 session.adapter
             )));
         }
+        if session.adapter == adapter::JAVA_ANALYZER {
+            // The class files a build wrote when the caller knows them; else the adapter finds
+            // what changed in these directories (or in the ones it recorded at session start).
+            let args = match class_files {
+                Some(files) if !files.is_empty() => json!({ "classFiles": files }),
+                _ => match output_dirs {
+                    Some(dirs) if !dirs.is_empty() => json!({ "outputDirs": dirs }),
+                    _ => json!({}),
+                },
+            };
+            let body = session.conn.request_timeout("redefineClasses", args, HOT_SWAP_TIMEOUT).await?;
+            return Ok(java_analyzer_hot_swap_result(&body));
+        }
         let body = session.conn.request_timeout("redefineClasses", json!({}), HOT_SWAP_TIMEOUT).await?;
         Ok(hot_swap_result(&body))
     }
 
-    /// Stores method breakpoints (kept without a session, sent on start) and sends them to
-    /// every configured session whose adapter supports them. States from the first one.
-    pub async fn set_function_breakpoints(&self, list: Vec<FunctionBreakpoint>) -> IdeResult<Vec<BreakpointState>> {
-        *self.function_breakpoints.lock() = list.clone();
+    /// Stores `owner`'s method breakpoints (kept without a session, sent on start) and sends them
+    /// to each of its configured sessions whose adapter supports them. States from the first one.
+    pub async fn set_function_breakpoints(
+        &self,
+        owner: &str,
+        list: Vec<FunctionBreakpoint>,
+    ) -> IdeResult<Vec<BreakpointState>> {
+        self.breakpoints.lock().entry(owner.to_owned()).or_default().functions = list.clone();
         let mut result = None;
-        for s in self.live_sessions() {
-            if !s.configured.load(Ordering::Acquire) || s.conn.is_closed() || !s.supports("supportsFunctionBreakpoints")
-            {
+        for s in self.configured_sessions(owner) {
+            if !s.supports("supportsFunctionBreakpoints") {
                 continue;
             }
             match s.send_function_breakpoints(&list).await {
@@ -1953,12 +2635,17 @@ impl DebugManager {
         Ok(result.unwrap_or_else(|| unverified(list.iter().map(|b| b.enabled))))
     }
 
-    /// Stores field watchpoints and sends them to every configured session that supports them.
-    pub async fn set_data_breakpoints(&self, list: Vec<DataBreakpoint>) -> IdeResult<Vec<BreakpointState>> {
-        *self.data_breakpoints.lock() = list.clone();
+    /// Stores `owner`'s field watchpoints and sends them to each of its configured sessions that
+    /// supports them.
+    pub async fn set_data_breakpoints(
+        &self,
+        owner: &str,
+        list: Vec<DataBreakpoint>,
+    ) -> IdeResult<Vec<BreakpointState>> {
+        self.breakpoints.lock().entry(owner.to_owned()).or_default().data = list.clone();
         let mut result = None;
-        for s in self.live_sessions() {
-            if !s.configured.load(Ordering::Acquire) || s.conn.is_closed() || !s.supports("supportsDataBreakpoints") {
+        for s in self.configured_sessions(owner) {
+            if !s.supports("supportsDataBreakpoints") {
                 continue;
             }
             match s.send_data_breakpoints(&list).await {

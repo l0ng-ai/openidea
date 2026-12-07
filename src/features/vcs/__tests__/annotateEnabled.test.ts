@@ -3,7 +3,7 @@ import { getAction, isActionEnabled } from "@/platform/actions";
 import { registerVcsActions } from "../actions";
 import { useVcs } from "../store";
 
-afterEach(() => useVcs.setState({ byPath: new Map() }));
+afterEach(() => useVcs.setState({ byPath: new Map(), roots: [] }));
 
 const status = (path: string, staged: string | null, unstaged: string | null) =>
   [path, { path, relPath: path.slice(6), staged, unstaged, renamedFrom: null }] as const;
@@ -13,6 +13,7 @@ describe("Annotate with Git Blame", () => {
     const unregister = registerVcsActions();
     try {
       useVcs.setState({
+        roots: ["/repo"],
         byPath: new Map([
           status("/repo/new.py", null, "untracked"),
           status("/repo/ignored_test.py", null, "ignored"),
@@ -27,6 +28,22 @@ describe("Annotate with Git Blame", () => {
       expect(enabled("/repo/added.py")).toBe(false);
       expect(enabled("/repo/edited.py")).toBe(true);
       expect(enabled("/repo/clean.py")).toBe(true);
+      // A Subversion working copy has no staging: a scheduled addition is an unstaged "added".
+      useVcs.setState({ byPath: new Map([status("/repo/svn-added.py", null, "added")]) as never });
+      expect(enabled("/repo/svn-added.py")).toBe(false);
+    } finally {
+      unregister();
+    }
+  });
+
+  it("does not offer annotation for files outside a registered root without confirmed history", () => {
+    const unregister = registerVcsActions();
+    try {
+      const path = "/repo/linked.txt";
+      useVcs.setState({ roots: ["/repo"], byPath: new Map([status(path, null, "untracked")]) as never });
+      const action = getAction("vcs.annotate")!;
+      expect(isActionEnabled(action, { vcsAvailable: true }, "/outside/notes.txt")).toBe(false);
+      expect(isActionEnabled(action, { projectOpen: true }, path)).toBe(false);
     } finally {
       unregister();
     }

@@ -11,6 +11,10 @@
 //! They run on the editing path: answer within ~50 ms (later results are
 //! dropped; at 500 ms the call is interrupted). Inline completion may take
 //! longer (it may use the network) but is cancelled when the user types on.
+//!
+//! Completion that depends on what has been typed (API 1.16) overrides
+//! [`Providers::completion_list`] and registers it too:
+//! `register_plugin!(T, providers, completion_list)`.
 
 use crate::types::{Location, Position, Range, TextEdit};
 
@@ -106,6 +110,22 @@ pub struct CompletionItem {
     pub additional_edits: Vec<TextEdit>,
 }
 
+/// Completion items, and whether typing on should ask again (API 1.16).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CompletionList {
+    pub items: Vec<CompletionItem>,
+    /// While the user types on in the same word, the host asks this plugin
+    /// again with the new text instead of filtering `items`; the language
+    /// server and the other plugins are not asked again.
+    pub incomplete: bool,
+}
+
+impl From<Vec<CompletionItem>> for CompletionList {
+    fn from(items: Vec<CompletionItem>) -> Self {
+        Self { items, incomplete: false }
+    }
+}
+
 impl CompletionItem {
     pub fn new(label: &str, kind: CompletionKind) -> Self {
         Self {
@@ -161,6 +181,14 @@ pub trait Providers {
         Vec::new()
     }
 
+    /// [`Providers::completion`] with an `incomplete` flag (API 1.16). Called
+    /// instead of `completion` once registered with
+    /// `register_plugin!(T, providers, completion_list)`; by default it returns
+    /// `completion`'s items, complete.
+    fn completion_list(&mut self, doc: &Document, at: Position, trigger: Option<&str>) -> CompletionList {
+        self.completion(doc, at, trigger).into()
+    }
+
     fn inline_completion(&mut self, _doc: &Document, _at: Position) -> Option<InlineSuggestion> {
         None
     }
@@ -186,4 +214,48 @@ pub trait Providers {
     fn line_markers(&mut self, _doc: &Document) -> Vec<LineMarker> {
         Vec::new()
     }
+}
+
+/// Completion item carrying an opaque token resolved lazily on focus (API 1.21).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvableCompletionItem {
+    pub item: CompletionItem,
+    pub data: Option<String>,
+}
+
+/// Completion list returned by [`CompletionResolveProvider::completion`] (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResolvableCompletionList {
+    pub items: Vec<ResolvableCompletionItem>,
+    pub incomplete: bool,
+}
+
+/// Lazy completion resolution provider (API 1.21): register with `register_plugin!(T, completion_resolve)`.
+pub trait CompletionResolveProvider {
+    fn completion(&mut self, _doc: &Document, _at: Position, _trigger: Option<&str>) -> ResolvableCompletionList;
+
+    fn resolve(&mut self, _doc: &Document, item: ResolvableCompletionItem) -> Result<CompletionItem, crate::Error> {
+        Ok(item.item)
+    }
+}
+
+/// Target range and optional placeholder for inline/dialog rename (API 1.21).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepareRename {
+    pub range: Range,
+    pub placeholder: Option<String>,
+}
+
+/// Cross-language rename provider (API 1.21): register with `register_plugin!(T, rename)`.
+pub trait RenameProvider {
+    fn prepare_rename(&mut self, _doc: &Document, _at: Position) -> Option<PrepareRename> {
+        None
+    }
+
+    fn rename(
+        &mut self,
+        _doc: &Document,
+        _at: Position,
+        _new_name: &str,
+    ) -> Result<Vec<(String, Vec<TextEdit>)>, crate::Error>;
 }

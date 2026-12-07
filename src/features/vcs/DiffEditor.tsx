@@ -1,5 +1,8 @@
 /** Diff viewer editor tab (side-by-side / unified) built on @codemirror/merge. */
 import { focusedDiffNavigator, setFocusedDiffNavigator, type DiffNavigator } from "./diffNavigator";
+import { StagingDiff } from "./StagingDiff";
+import { ImageDiffHost } from "./ImageDiffHost";
+import { imageDiffKind } from "./imageDiffInput";
 import {
   useCallback,
   useEffect,
@@ -8,13 +11,14 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
 } from "react";
 import clsx from "clsx";
-import { EditorView, keymap } from "@codemirror/view";
-import { Compartment, Prec, Text, type Extension } from "@codemirror/state";
+import { closeHoverTooltips, EditorView, hasHoverTooltips, keymap } from "@codemirror/view";
+import { Compartment, Prec, Text, type ChangeSet, type EditorSelection, type Extension } from "@codemirror/state";
 import { history, historyKeymap } from "@codemirror/commands";
 import {
   MergeView,
@@ -22,54 +26,76 @@ import {
   getOriginalDoc,
   goToNextChunk,
   goToPreviousChunk,
+  originalDocChangeEffect,
   unifiedMergeView,
   uncollapseUnchanged,
   Chunk,
 } from "@codemirror/merge";
+import { useStore } from "zustand";
 import { attachDocument, diffSideExtensions, embeddedEditorExtensions, type DocumentAttachment } from "@/editor/api";
 import { findChangedRanges, setFindOpen } from "@/editor/core/cm/find";
 import { softWrapActive } from "@/editor/core/cm/prefs";
+import { smoothScrollIntoView } from "@/editor/core/cm/smoothScroll";
 import { FindPanel, searchAgain, seedFind, type FindTarget } from "@/editor/core/view/FindBar";
 import { executeAction, getAction } from "@/platform/actions";
 import { auxiliaryWindow } from "@/platform/auxWindow";
-import { getContext, setContext } from "@/platform/context";
+import { setContext } from "@/platform/context";
 import { editorPrefs } from "@/platform/editorSettings";
 import { call, commands } from "@/platform/ipc";
-import { bindingsFor, normalizeBinding, shortcutLabel, strokeOf } from "@/platform/keymap";
+import { reducedMotion } from "@/platform/motion";
+import { bindingsFor, normalizeBinding, registerKeyClaim, shortcutLabel, strokeOf } from "@/platform/keymap";
 import { tx } from "@/platform/i18n";
+import { DiffFilesPopup } from "./DiffFilesPopup";
 import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { isRemoteWindow } from "@/platform/remote";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
-import { IconButton, Select, Spinner, T, isPopupOpen, showContextMenu } from "@/ui";
+import { Button, Icon, IconButton, Select, Spinner, T, isPopupOpen, showContextMenu, type MenuItem } from "@/ui";
 import { registerSoftWrapSurface } from "@/workbench/softWrap";
-import { editorService, notifications, type EditorInput } from "@/workbench/contributions";
+import { editorService, notifications, usePaneShown, type EditorInput } from "@/workbench/contributions";
 import {
+  cachedLanguageFor,
   changedLineGutters,
   diffOverview,
   diffWords,
   documentTooltips,
   firstLineOf,
   languageFor,
+  unifiedLeftDiff,
   viewerBase,
 } from "./cm";
-import { applyChunk, arrowControls, chunkAt, hoverRevert, revertUnifiedChunk } from "./diffControls";
+import { collapsedDiffLines } from "./collapsedDiffLines";
+import {
+  applyChunk,
+  arrowControls,
+  chunkAt,
+  exposeHunkButtons,
+  hoverRevert,
+  hunkButtons,
+  revertUnifiedChunk,
+  unifiedRevertGutter,
+} from "./diffControls";
 import {
   HIGHLIGHT_OPTIONS,
   IGNORE_OPTIONS,
   ideaDiffConfig,
+  chunkLines,
   loadDiffOptions,
   saveDiffOptions,
   getDiffInsights,
+  transferChunk,
   type DiffMode,
   type DiffViewOptions,
   type HighlightPolicy,
   type IgnorePolicy,
 } from "./diffOptions";
 import {
+  chainEntry,
   chainNeighbour,
+  chainPosition,
   diffTitle,
   detectLineEnding,
+  hasGitlink,
   liveSideText,
   lineEndingBadge,
   isIndex,
@@ -78,6 +104,7 @@ import {
   loadSideMode,
   oneSided,
   openDiff,
+  readDiffSide,
   rememberDiffCaret,
   sideFile,
   sideKey,
@@ -85,10 +112,11 @@ import {
   type DiffData,
   type DiffSide,
 } from "./diffInput";
+import { useGitDiffEntries } from "./gitDiffEntries";
 import { diffAnnotations } from "./diffAnnotations";
 import { setAllInOneDiff } from "./allInOneDiff";
-import { annotationsShown, blameSlot, toggleAnnotations } from "./blame";
-import { diffBlameTarget } from "./diffBlame";
+import { annotationsShown, blameSlot } from "./blame";
+import { diffBlamePane, toggleDiffBlame } from "./diffBlame";
 import { changedChainNeighbour } from "./diffNavigation";
 import { movedCodeHighlights } from "./movedCode";
 import {
@@ -100,40 +128,74 @@ import {
 } from "./diffViewerProviders";
 import { PaddedPanes, UnalignedPanes, type DiffPanes } from "./diffScroll";
 import { groupOf } from "./changes";
-import { inclusionGutter } from "./hunkInclusion";
+import {
+  commitLineTarget,
+  EXCLUDE_COMMIT_LINES,
+  INCLUDE_COMMIT_LINES,
+  inclusionGutter,
+  inclusionIcon,
+  toggleFileInclusion,
+  type FileInclusion,
+} from "./hunkInclusion";
+import { unifiedCommitLines, unifiedCommitSelection } from "./unifiedCommitLines";
+import { unifiedLineNumbers } from "./unifiedLineNumbers";
 import { hunksOverlapping } from "./hunks";
+import { requireDisplayedText, staleDiff, writeIndexChunk } from "./stagingDiffEdits";
+import {
+  emptyStagedStatus,
+  reloadStagedDocument,
+  useEmbeddedStagedSave,
+  useStagedDiffDocument,
+} from "./stagedDocument";
 import { baseName, effectiveKind, stripSlash } from "./model";
 import { errorMessage, logConsole, readWorkingText, runOp, saveAll } from "./ops";
-import { refreshNow, repoOf, useVcs } from "./store";
+import { annotateLabel, refreshNow, repoOf, useVcs } from "./store";
+import { hasIndex, useStagingArea } from "./staging";
 import styles from "./DiffEditor.module.css";
 
 /** Commands of the focused diff viewer (diff.* actions, vcs.nextChange / prevChange). */
 export { focusedDiffNavigator, type DiffNavigator };
 
+interface PaneTitle {
+  label: string;
+  detail?: string;
+  revisionPath?: string;
+}
+
+function PaneTitleDetail({ detail, revisionPath }: PaneTitle) {
+  if (!revisionPath) return detail ? <span className={styles.labelFile}>{detail}</span> : null;
+  const filenameStart = revisionPath.lastIndexOf("/") + 1;
+  return (
+    <span className={clsx(styles.labelFile, styles.revisionPath)}>
+      {filenameStart > 0 && <span className={styles.revisionDirectory}>{revisionPath.slice(0, filenameStart)}</span>}
+      <span className={styles.revisionFilename}>{revisionPath.slice(filenameStart)}</span>
+    </span>
+  );
+}
+
 interface Views {
   /** The right / unified editor (chunks live here). */
   b: EditorView;
   a: EditorView | null;
+  key: string;
+  unifiedOnLeft: boolean;
   merge: MergeView | null;
   /** The panes' scroll machinery: unpadded panes sync through the changes, padded ones copy their scroll. */
   panes: DiffPanes | null;
+  applyIndexChange?(chunk: Chunk, source: Side): boolean;
   destroy(): void;
 }
 
 interface Attached {
+  key: string;
   a: DocumentAttachment | null;
   b: DocumentAttachment | null;
 }
 
-/** 0-based line ranges of a chunk on both sides. */
-export function chunkLines(chunk: Chunk, a: Text, b: Text) {
-  const range = (from: number, to: number, end: number, doc: Text) => {
-    const start = doc.lineAt(Math.min(from, doc.length)).number - 1;
-    return from >= to ? [start, start] : [start, doc.lineAt(Math.min(end, doc.length)).number];
-  };
-  const [fromA, toA] = range(chunk.fromA, chunk.toA, chunk.endA, a);
-  const [fromB, toB] = range(chunk.fromB, chunk.toB, chunk.endB, b);
-  return { fromA: fromA!, toA: toA!, fromB: fromB!, toB: toB! };
+interface StaticSides {
+  key: string;
+  a: string | null;
+  b: string | null;
 }
 
 /** The 0-based line of `to` matching `line` of `from`, given the chunks between them. */
@@ -157,6 +219,14 @@ export function mapLine(chunks: readonly Chunk[], line: number, from: Text, to: 
 const swapped = (chunks: readonly Chunk[]) =>
   chunks.map((c) => ({ fromA: c.fromB, toA: c.toB, fromB: c.fromA, toB: c.toA }) as unknown as Chunk);
 
+const opposite = (side: Side): Side => (side === "a" ? "b" : "a");
+const mainSide = (views: Views): Side => (views.unifiedOnLeft ? "a" : "b");
+
+function displayedDoc(views: Views, side: Side): Text {
+  if (views.a) return (side === "a" ? views.a : views.b).state.doc;
+  return side === mainSide(views) ? views.b.state.doc : getOriginalDoc(views.b.state);
+}
+
 /** Selects `pos` and scrolls it to the middle, first expanding the collapsed unchanged lines holding it. */
 function revealPos(v: EditorView, pos: number) {
   const block = v.lineBlockAt(pos);
@@ -170,9 +240,28 @@ function revealPos(v: EditorView, pos: number) {
   });
 }
 
+function keepViewState(state: DiffViewState, side: Side): Extension {
+  return EditorView.updateListener.of((u) => {
+    const uncollapsed = u.transactions.flatMap((tr) =>
+      tr.effects.filter((e) => e.is(uncollapseUnchanged)).map((e) => e.value as number),
+    );
+    // A pane nobody touched keeps nothing, so its doc isn't held for the tab's lifetime.
+    if (!u.docChanged && !u.selectionSet && !uncollapsed.length) return;
+    const saved = state[side];
+    const expanded = saved?.doc === u.startState.doc ? saved.expanded.map((pos) => u.changes.mapPos(pos)) : [];
+    state[side] = { doc: u.state.doc, selection: u.state.selection, expanded: [...expanded, ...uncollapsed] };
+  });
+}
+
+/** Puts back a pane's selection and expanded lines, if its doc hasn't changed since. */
+function restoreViewState(state: DiffViewState, side: Side, view: EditorView) {
+  const saved = state[side];
+  if (!saved || !saved.doc.eq(view.state.doc)) return;
+  view.dispatch({ selection: saved.selection, effects: saved.expanded.map((pos) => uncollapseUnchanged.of(pos)) });
+}
+
 /** The panes as diff viewer contributions see them. */
 function viewerHost(views: Views, data: DiffData, mode: DiffMode, focused: () => "a" | "b"): DiffViewerHost {
-  const docA = () => views.a?.state.doc ?? getOriginalDoc(views.b.state);
   const chunks = () => getChunks(views.b.state)?.chunks ?? [];
   const panes = (): DiffViewerPane[] =>
     views.a
@@ -180,22 +269,23 @@ function viewerHost(views: Views, data: DiffData, mode: DiffMode, focused: () =>
           { side: "left", view: views.a },
           { side: "right", view: views.b },
         ]
-      : [{ side: "right", view: views.b }];
-  const mapSide = (from: DiffPaneSide, line: number) =>
-    from === "left"
-      ? mapLine(chunks(), line, docA(), views.b.state.doc)
-      : mapLine(swapped(chunks()), line, views.b.state.doc, docA());
+      : [{ side: originOf(mainSide(views), false), view: views.b }];
+  const mapSide = (from: DiffPaneSide, line: number) => {
+    const side = from === "left" ? "a" : "b";
+    const changes = side === mainSide(views) ? swapped(chunks()) : chunks();
+    return mapLine(changes, line, displayedDoc(views, side), displayedDoc(views, opposite(side)));
+  };
   const locate = (side: DiffPaneSide, line: number) => {
     const all = panes();
-    if (side === "left" && !views.a) return { pane: all[0]!, line: mapSide("left", line) };
-    const pane = all.find((p) => p.side === side)!;
+    const pane = all.find((p) => p.side === side);
+    if (!pane) return { pane: all[0]!, line: mapSide(side, line) };
     return line >= 0 && line < pane.view.state.doc.lines ? { pane, line } : null;
   };
   return {
     data,
     mode,
     panes,
-    doc: (side) => (side === "left" ? docA() : views.b.state.doc),
+    doc: (side) => displayedDoc(views, side === "left" ? "a" : "b"),
     mapLine: mapSide,
     locate,
     reveal(side, line) {
@@ -225,6 +315,13 @@ async function attachSide(side: DiffSide, path: string): Promise<DocumentAttachm
   } catch {
     return null;
   }
+}
+
+function useAttachmentReadOnly(attachment: DocumentAttachment | null | undefined) {
+  return useSyncExternalStore(
+    useCallback((listener) => attachment?.subscribeReadOnly(listener) ?? (() => {}), [attachment]),
+    () => attachment?.readOnly ?? true,
+  );
 }
 
 const editableExtensions = (): Extension => [history(), keymap.of(historyKeymap)];
@@ -272,15 +369,25 @@ function typedSidesOf(data: DiffData): { left?: Text; right?: Text } {
   return typed;
 }
 
-export function DiffEditor({
-  input,
-  toolbarActions,
-  onNeighbour,
-  onJumpToSource,
-  onClose,
-  fit = false,
-}: {
+/** A pane's selection and the unchanged lines expanded in it, for its doc. */
+interface PaneViewState {
+  doc: Text;
+  selection: EditorSelection;
+  expanded: number[];
+}
+
+/** What a diff's panes keep across rebuilds and remounts, filled in by the diff editor. */
+export type DiffViewState = Partial<Record<Side, PaneViewState>>;
+
+/** Cached immutable revision-side contents kept by a host (all-in-one diff) while blocks unmount. */
+export type DiffSidesCache = Map<
+  string,
+  { a: string | null; b: string | null; modeA: string | null; modeB: string | null; binary: boolean }
+>;
+
+export interface DiffEditorProps {
   input: EditorInput;
+  documentOwner?: string;
   toolbarActions?: ReactNode;
   /**
    * Called to show another file of the chain instead of `openDiff` (which opens an
@@ -288,6 +395,8 @@ export function DiffEditor({
    * own content, as a modal dialog hides the editor area.
    */
   onNeighbour?: (data: DiffData) => void;
+  /** A lazy chain loads each neighbour only after navigation. */
+  skipUnchangedFiles?: boolean;
   /** Called as Jump to Source opens the file in an editor: a modal host closes, or the editor stays hidden behind it. */
   onJumpToSource?: () => void;
   /** Closes the diff's editor tab (Esc, IDEA's Close Diff Editor); hosts that aren't tabs leave it out. */
@@ -297,27 +406,177 @@ export function DiffEditor({
    * toolbar, side-by-side panes always aligned, and not taking the editor tab's focus.
    */
   fit?: boolean;
-}) {
+  /** Kept by a host that unmounts the diff (an all-in-one diff block scrolled away) to restore it. */
+  viewState?: DiffViewState;
+  /** Immutable revision sides cached by a host so blocks scrolled back into view render synchronously. */
+  sidesCache?: DiffSidesCache;
+  /**
+   * The all-in-one diff's block it opened at: shows its first difference once loaded, then calls
+   * this, so the block comes back where it was left when scrolled away and back.
+   */
+  onFirstChangeShown?: () => void;
+}
+
+/** IntelliJ's files counter: the shown file's place in its chain. */
+const filesCounter = (n: number, count: number) => tx`${n}/${count} files`;
+
+export function DiffEditor(props: DiffEditorProps) {
+  const diff = useGitDiffEntries(props.input.data as DiffData);
+  return <ResolvedDiffEditor {...props} diff={diff} />;
+}
+
+export function ResolvedDiffEditor({
+  diff: { data, entries, loading, versions },
+  ...props
+}: DiffEditorProps & { diff: ReturnType<typeof useGitDiffEntries> }) {
+  const input = data === props.input.data ? props.input : { ...props.input, data };
+  const [source, setSource] = useState<{ key: string; visible: boolean }>();
+  const imageData = useMemo(() => (versions ? { ...data, ...versions } : data), [data, versions]);
+  const regularFiles = !entries?.some((entry) => entry && !entry.mode.startsWith("100"));
+  const kind = regularFiles && !hasGitlink(data) ? imageDiffKind(imageData) : null;
+  const openedSource = kind === "svg" && source?.key === input.key;
+  const showSource = openedSource && source.visible;
+  if (kind && loading && !openedSource) return <Spinner size={14} />;
+  const image = kind && !showSource && (
+    <ImageDiffHost
+      key={input.key}
+      {...props}
+      data={imageData}
+      onSource={kind === "svg" ? () => setSource({ key: input.key, visible: true }) : undefined}
+    />
+  );
+  if (image && !openedSource) return image;
+
+  const preview = openedSource && (
+    <Button size="small" onClick={() => setSource({ key: input.key, visible: false })}>
+      <T>Image preview</T>
+    </Button>
+  );
+  const toolbarActions = openedSource ? (
+    <>
+      {preview}
+      {props.toolbarActions}
+    </>
+  ) : (
+    props.toolbarActions
+  );
+  const text = data.middle ? (
+    <StagingDiff key={input.key} {...props} input={input} toolbarActions={toolbarActions} metadataLoading={loading} />
+  ) : (
+    <TwoPaneDiff
+      {...props}
+      input={input}
+      toolbarActions={toolbarActions}
+      metadataLoading={loading}
+      gitModes={entries ? [entries[0]?.mode ?? null, entries[2]?.mode ?? null] : undefined}
+    />
+  );
+  if (!openedSource) return text;
+  // Unmounting an editable staged diff can save its draft. Switching views must preserve it.
+  return (
+    <>
+      {image}
+      <div
+        hidden={!showSource}
+        inert={!showSource}
+        className={showSource ? clsx(styles.root, props.fit && styles.fit) : undefined}
+      >
+        {props.fit && !data.middle && preview}
+        {text}
+      </div>
+    </>
+  );
+}
+
+function TwoPaneDiff({
+  input,
+  documentOwner,
+  toolbarActions,
+  onNeighbour,
+  skipUnchangedFiles = true,
+  onJumpToSource,
+  onClose,
+  fit = false,
+  viewState,
+  sidesCache,
+  onFirstChangeShown,
+  gitModes,
+  metadataLoading,
+}: DiffEditorProps & { gitModes?: [string | null, string | null]; metadataLoading: boolean }) {
   const input_ = input.data as DiffData;
   // Read by the panes' listeners, which outlive a render.
   const inputKey = useRef(input.key);
   inputKey.current = input.key;
   // Swap Sides shows the request's sides the other way round; another request starts unswapped.
   const [swappedFor, setSwappedFor] = useState<DiffData | null>(null);
-  const swapped = swappedFor === input_;
+  // The one-side viewer puts its only editable document into the unified editor. A deleted
+  // file's diff shows the original text as the document itself: the absent side stays on the
+  // left as the diff's original, as for a staged deletion.
+  const deletedOneSided =
+    !(input_.left.type === "text" && input_.left.absent) && input_.right.type === "text" && !!input_.right.absent;
+  const swapped = deletedOneSided || swappedFor === input_;
   const data = useMemo(
     () => (swapped ? { ...input_, left: input_.right, right: input_.left } : input_),
     [input_, swapped],
   );
   const { path, left, right } = data;
+  const gitlink = hasGitlink(data);
+  const modeLeft = gitModes?.[swapped ? 1 : 0];
+  const modeRight = gitModes?.[swapped ? 0 : 1];
+  const leftKey = sideKey(left);
+  const rightKey = sideKey(right);
+  const sidesKey = JSON.stringify([path, leftKey, rightKey]);
+  const indexSide = gitlink || metadataLoading ? null : isIndex(left) ? "a" : isIndex(right) ? "b" : null;
+  const indexRev = indexSide === "a" ? left : right;
+  const indexPath = isIndex(indexRev) ? (indexRev.path ?? path) : null;
+  const transient = !!data.embedded || auxiliaryWindow()?.kind === "diff";
+  const documentId = useId();
+  const indexDoc = useStagedDiffDocument(
+    indexPath,
+    transient ? `staging-diff:${documentId}` : (documentOwner ?? input.key),
+    transient,
+  );
+  const indexState = useStore(indexDoc?.status ?? emptyStagedStatus);
+  const indexReady = !!indexState.base;
   const edited = typedSidesOf(input_);
   const editedText = (s: Side) => edited[originOf(s, swapped)]?.toString();
-  const [attached, setAttached] = useState<Attached | null>(null);
-  const [binary, setBinary] = useState<boolean | null>(null);
+  const needsAttach = !gitlink && (!!sideFile(left, path) || !!sideFile(right, path));
+  const emptyAttached = useMemo<Attached>(() => ({ key: sidesKey, a: null, b: null }), [sidesKey]);
+  const [attachedFor, setAttached] = useState<Attached | null>(null);
+  const attached = metadataLoading
+    ? null
+    : !needsAttach
+      ? emptyAttached
+      : attachedFor?.key === sidesKey
+        ? attachedFor
+        : null;
+  const readOnlyA = useAttachmentReadOnly(attached?.a);
+  const readOnlyB = useAttachmentReadOnly(attached?.b);
+  const version = useVcs((s) => s.version);
+  const cacheableRevs =
+    !!sidesCache && left.type === "rev" && right.type === "rev" && !isIndex(left) && !isIndex(right);
+  const sidesCacheKey = `${version}\0${sidesKey}`;
+  const cachedSides = cacheableRevs ? sidesCache.get(sidesCacheKey) : undefined;
+  const [binary, setBinary] = useState<boolean | null>(() => (cachedSides ? cachedSides.binary : null));
   /** Text of the sides that are not live documents. */
-  const [statics, setStatics] = useState<{ a: string | null; b: string | null } | null>(null);
+  const [staticsFor, setStatics] = useState<StaticSides | null>(() =>
+    cachedSides ? { key: sidesKey, a: cachedSides.a, b: cachedSides.b } : null,
+  );
+  const statics = useMemo<StaticSides | null>(
+    () =>
+      staticsFor?.key === sidesKey
+        ? staticsFor
+        : cachedSides
+          ? { key: sidesKey, a: cachedSides.a, b: cachedSides.b }
+          : null,
+    [staticsFor, sidesKey, cachedSides],
+  );
+  const staticA = indexSide === "a" && indexReady ? "" : statics?.a;
+  const staticB = indexSide === "b" && indexReady ? "" : statics?.b;
   /** Git modes of the two sides (`100644`…), for the mode-only-change notice. */
-  const [modes, setModes] = useState<{ a: string | null; b: string | null } | null>(null);
+  const [modes, setModes] = useState<{ a: string | null; b: string | null } | null>(() =>
+    cachedSides ? { a: cachedSides.modeA, b: cachedSides.modeB } : null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [opts, setOptsState] = useState<DiffViewOptions>(() => {
     const saved = loadDiffOptions();
@@ -329,21 +588,36 @@ export function DiffEditor({
   const viewMode: DiffMode = single ? "unified" : opts.mode;
   /** Side-by-side panes padded to line up; a fitted block always is (its host scrolls, not the panes). */
   const aligned = fit || opts.alignChanges;
-  const [lang, setLang] = useState<Extension | null>(null);
+  const [lang, setLang] = useState<Extension | null>(() => {
+    if (gitlink) return NO_LANGUAGE;
+    const cached = cachedLanguageFor(path);
+    return cached === undefined ? null : (cached ?? NO_LANGUAGE);
+  });
   const [chunkInfo, setChunkInfo] = useState({ count: 0, current: -1, moves: 0, whitespaceOnly: false });
+  const [fileInclusion, setFileInclusion] = useState<FileInclusion | null>(null);
   const [busy, setBusy] = useState(false);
+  const editingIndex = useRef(false);
+  const reloadTicket = useRef(0);
   const hostRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  useEmbeddedStagedSave(!!data.embedded, indexDoc, rootRef);
   const viewsRef = useRef<Views | null>(null);
-  const staticsRef = useRef(statics);
+  // The sides' tooltips live under `document.body` (`documentTooltips`): a hidden diff (another
+  // tab, a hidden tool window) closes its hover popups, as an editor tab's leave with it.
+  const shown = usePaneShown();
+  useEffect(() => {
+    if (shown) return;
+    const views = viewsRef.current;
+    for (const view of [views?.a, views?.b])
+      if (view && hasHoverTooltips(view.state)) view.dispatch({ effects: closeHoverTooltips });
+  }, [shown]);
+  const staticsRef = useRef(staticsFor);
   const focusedSide = useRef<Side>("b");
   /** Bumped when the views are rebuilt, so the find bar re-applies its query. */
   const [viewsGen, setViewsGen] = useState(0);
-  const version = useVcs((s) => s.version);
   const heads = useVcs((s) => s.heads);
-  const leftKey = sideKey(left);
-  const rightKey = sideKey(right);
   const contextKey = JSON.stringify(data.context ?? null);
+  const annotationsKey = JSON.stringify(data.annotations ?? null);
   const dataRef = useRef(data);
   dataRef.current = data;
   /** Diff viewer providers' contributions for this diff (`registerDiffViewerProvider`). */
@@ -373,10 +647,12 @@ export function DiffEditor({
 
   // Live documents for file-backed sides (edits sync with editors, undo, save).
   useEffect(() => {
+    if (metadataLoading || !needsAttach) return;
     let alive = true;
     let got: Attached | null = null;
-    void Promise.all([attachSide(left, path), attachSide(right, path)]).then(([a, b]) => {
-      got = { a, b };
+    const sides = [attachSide(left, path), attachSide(right, path)] as const;
+    void Promise.all(sides).then(([a, b]) => {
+      got = { key: sidesKey, a, b };
       if (alive) setAttached(got);
       else {
         a?.release();
@@ -390,36 +666,74 @@ export function DiffEditor({
       setAttached(null);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, leftKey, rightKey]);
+  }, [sidesKey, needsAttach, metadataLoading]);
+
+  const [sourceIsDir, setSourceIsDir] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     if (!attached) return;
+    if (cacheableRevs && sidesCache.has(sidesCacheKey)) {
+      const hit = sidesCache.get(sidesCacheKey)!;
+      const next = { key: sidesKey, a: hit.a, b: hit.b };
+      staticsRef.current = next;
+      setStatics((p) => (p?.key === sidesKey && p.a === hit.a && p.b === hit.b ? p : next));
+      setModes((p) => (p?.a === hit.modeA && p?.b === hit.modeB ? p : { a: hit.modeA, b: hit.modeB }));
+      setBinary((p) => (p === hit.binary ? p : hit.binary));
+      setError(null);
+      return;
+    }
+    const ticket = ++reloadTicket.current;
     try {
       const paths = [sideFile(left, path), sideFile(right, path)].filter((p): p is string => !!p);
+      let dir = false;
       const [a, b, modeA, modeB, probes] = await Promise.all([
         attached.a ? null : loadSide(path, left),
         attached.b ? null : loadSide(path, right),
-        loadSideMode(path, left),
-        loadSideMode(path, right),
-        Promise.all(paths.map((p) => call(commands.fsProbe(p)).catch(() => null))),
+        modeLeft === undefined ? loadSideMode(path, left) : modeLeft,
+        modeRight === undefined ? loadSideMode(path, right) : modeRight,
+        Promise.all(
+          paths.map((p) =>
+            call(commands.fsProbe(p)).catch((e) => {
+              if (/\bis a directory\b/i.test(errorMessage(e))) dir = true;
+              return null;
+            }),
+          ),
+        ),
       ]);
+      if (ticket !== reloadTicket.current) return;
+      setSourceIsDir(dir ? path : null);
+      const isBinary = probes.some((p) => p?.binary);
+      if (cacheableRevs) {
+        if (sidesCache.size >= 500) {
+          const oldest = sidesCache.keys().next().value;
+          if (oldest !== undefined) sidesCache.delete(oldest);
+        }
+        sidesCache.set(sidesCacheKey, { a, b, modeA, modeB, binary: isBinary });
+      }
       const prev = staticsRef.current;
-      if (!prev || prev.a !== a || prev.b !== b) {
-        staticsRef.current = { a, b };
-        setStatics({ a, b });
+      if (prev?.key !== sidesKey || prev.a !== a || prev.b !== b) {
+        const next = { key: sidesKey, a, b };
+        staticsRef.current = next;
+        setStatics(next);
       }
       setModes({ a: modeA, b: modeB });
-      setBinary(probes.some((p) => p?.binary));
+      setBinary(isBinary);
       setError(null);
     } catch (e) {
-      setError(errorMessage(e));
+      if (ticket === reloadTicket.current) setError(errorMessage(e));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, leftKey, rightKey, attached]);
+  }, [sidesKey, sidesCacheKey, attached, modeLeft, modeRight, cacheableRevs, sidesCache]);
+  useLayoutEffect(
+    () => () => {
+      reloadTicket.current++;
+    },
+    [reload],
+  );
 
   // Initial load and reload whenever repository state changes (staging, commits…).
   useEffect(() => {
-    void Promise.resolve().then(reload);
+    void reload();
   }, [reload, version]);
 
   // The file's language as its editor resolves it, from the shown text's first line too
@@ -431,12 +745,20 @@ export function DiffEditor({
   }, [attached, statics]);
   useEffect(() => {
     if (firstLine === undefined) return;
+    if (gitlink) {
+      setLang((prev) => (prev === NO_LANGUAGE ? prev : NO_LANGUAGE));
+      return;
+    }
     let alive = true;
-    void languageFor(path, firstLine).then((l) => alive && setLang(() => l ?? NO_LANGUAGE));
+    void languageFor(path, firstLine).then((l) => {
+      if (!alive) return;
+      const next = l ?? NO_LANGUAGE;
+      setLang((prev) => (prev === next ? prev : next));
+    });
     return () => {
       alive = false;
     };
-  }, [path, firstLine]);
+  }, [path, firstLine, gitlink]);
 
   const updateChunkInfo = useCallback((docChanged = false) => {
     const v = viewsRef.current?.b;
@@ -457,17 +779,24 @@ export function DiffEditor({
   }, []);
 
   // A HEAD ↔ working file diff of a tracked change: blocks can be left out of the commit.
+  const staging = useStagingArea();
   const includable =
     useVcs((s) => {
       const fs = s.status.find((f) => stripSlash(f.path) === path);
-      return !!fs && groupOf(fs) === "changes" && effectiveKind(fs) === "modified";
+      return hasIndex(path, s) && !!fs && groupOf(fs) === "changes" && effectiveKind(fs) === "modified";
     }) &&
+    !staging &&
     left.type === "rev" &&
     left.rev === "HEAD" &&
     !left.path &&
     isWorktree(right);
-  const editableA = !binary && (attached?.a ? !attached.a.readOnly : isEditableText(left));
-  const editableB = !binary && (attached?.b ? !attached.b.readOnly : isEditableText(right));
+  const editableA = !binary && (indexSide === "a" ? indexReady : attached?.a ? !readOnlyA : isEditableText(left));
+  const editableB = !binary && (indexSide === "b" ? indexReady : attached?.b ? !readOnlyB : isEditableText(right));
+  const unifiedOnLeft = viewMode === "unified" && indexSide === "a" && editableA && !editableB;
+  const canStageIndex = indexReady && !binary && indexSide === "a" && !!attached?.b;
+  const canUnstage = indexReady && !binary && indexSide === "b" && left.type === "rev" && left.rev === "HEAD";
+  const canReplaceA = !indexSide && editableA;
+  const canRevert = editableB && (indexSide ? canStageIndex : true);
   const ready = !!attached && !!statics && lang !== null && binary !== null;
 
   // Soft wraps follow the editor's (Settings › Editor › General) unless toggled in the viewer settings.
@@ -495,27 +824,47 @@ export function DiffEditor({
   // (Re)build the CodeMirror views.
   useEffect(() => {
     const host = hostRef.current;
-    if (!host || !attached || !statics || lang === null) return;
+    if (!host || !attached || staticA === undefined || staticB === undefined || lang === null) return;
+    const builtKey = inputKey.current;
     const typed = (s: Side) => edited[originOf(s, swapped)]?.toString();
-    const textA = typed("a") ?? attached.a?.text() ?? statics.a ?? "";
-    const textB = typed("b") ?? attached.b?.text() ?? statics.b ?? "";
+    const stage = indexReady ? indexDoc : null;
+    const stagedText = stage?.status.getState().text;
+    const textA = typed("a") ?? attached.a?.text() ?? (indexSide === "a" ? stagedText : undefined) ?? staticA ?? "";
+    const textB = typed("b") ?? attached.b?.text() ?? (indexSide === "b" ? stagedText : undefined) ?? staticB ?? "";
     const prev = viewsRef.current;
-    const scrollTop = prev
-      ? prev.merge && !prev.panes
-        ? (prev.merge.dom as HTMLElement).scrollTop
-        : prev.b.scrollDOM.scrollTop
-      : null;
+    const carry =
+      prev?.key === builtKey && prev.unifiedOnLeft !== unifiedOnLeft
+        ? (() => {
+            const side = prev.a ? focusedSide.current : mainSide(prev);
+            const view = side === "a" && prev.a ? prev.a : prev.b;
+            const head = view.state.selection.main.head;
+            const line = view.state.doc.lineAt(head);
+            return {
+              side: originOf(side, false),
+              line: line.number - 1,
+              col: head - line.from,
+              focused: view.hasFocus,
+            };
+          })()
+        : null;
+    const scrollTop =
+      prev && !carry
+        ? prev.merge && !prev.panes
+          ? (prev.merge.dom as HTMLElement).scrollTop
+          : prev.b.scrollDOM.scrollTop
+        : null;
     prev?.destroy();
     host.textContent = "";
-    const listener = EditorView.updateListener.of((u) => {
-      if (u.selectionSet || u.docChanged) updateChunkInfo(u.docChanged);
-      if (u.selectionSet && u.view.hasFocus) {
-        const head = u.state.selection.main.head;
-        const line = u.state.doc.lineAt(head);
-        const side = originOf(u.view === viewsRef.current?.a ? "a" : "b", swapped);
-        rememberDiffCaret(inputKey.current, line.number - 1, head - line.from, side);
-      }
-    });
+    const listener = (side: Side, primary = true) =>
+      EditorView.updateListener.of((u) => {
+        if (primary && (u.selectionSet || u.docChanged)) updateChunkInfo(u.docChanged);
+        else if (side === indexSide && u.docChanged) queueMicrotask(() => updateChunkInfo());
+        if (u.selectionSet && u.view.hasFocus) {
+          const head = u.state.selection.main.head;
+          const line = u.state.doc.lineAt(head);
+          rememberDiffCaret(inputKey.current, line.number - 1, head - line.from, originOf(side, swapped));
+        }
+      });
     const findWatch = (s: Side) => EditorView.updateListener.of((u) => findWatchers.current[s].forEach((fn) => fn(u)));
     /** Keeps what the user typed into an editable text side for the next rebuild (options, Swap Sides). */
     const keepEdits = (s: Side) =>
@@ -554,10 +903,25 @@ export function DiffEditor({
     const diffConfig = ideaDiffConfig(opts.ignore, opts.highlight);
     // One side alone has no words to compare: IDEA tints its lines, without fragments.
     const highlightChanges = opts.highlight === "words" && !single;
-    const inclusion = includable ? inclusionGutter(path, textA) : [];
-    const side = (att: DocumentAttachment | null, editable: boolean, notes?: "left" | "right"): Extension[] => [
+    const side = (
+      att: DocumentAttachment | null,
+      editable: boolean,
+      notes: "left" | "right",
+      key: Side,
+    ): Extension[] => [
+      viewState ? keepViewState(viewState, key) : [],
+      stage && key === indexSide ? stage.extension() : [],
+      stage && key === indexSide
+        ? EditorView.contentAttributes.of({ "aria-label": tx(sideLabel(key === "a" ? left : right)) })
+        : [],
       // The left pane of a side-by-side diff has its line numbers next to the divider, as in IDEA.
-      viewerBase({ readOnly: !editable, findBar: true, lineNumbers: notes === "left" ? "after" : true }),
+      viewerBase({
+        readOnly: !editable,
+        findBar: true,
+        lineNumbers: viewMode === "split" ? (notes === "left" ? "after" : true) : single,
+        path: att?.path ?? path,
+      }),
+      collapseUnchanged ? collapsedDiffLines() : [],
       changedRanges,
       wrapSlot.of(softWrapRef.current ? EditorView.lineWrapping : []),
       // Esc closes the find bar before it collapses the selection (a found match); open popups go first.
@@ -567,18 +931,78 @@ export function DiffEditor({
       att?.extension ?? [],
       // The file's open document: quick docs and ⌘/Ctrl-click navigation, as in its editor.
       att ? [diffSideExtensions(att.context()), documentTooltips] : [],
-      editable ? [editableExtensions(), embeddedEditorExtensions(path)] : [],
-      notes
-        ? diffAnnotations(
-            (data.annotations ?? []).filter((n) => n.side === notes),
-            styles,
-          )
-        : [],
-      notes ? contribs.map((c) => c.extensions?.({ side: notes, unified: viewMode !== "split" }) ?? []) : [],
+      editable ? [stage && key === indexSide ? [] : editableExtensions(), embeddedEditorExtensions(path)] : [],
+      diffAnnotations(
+        (data.annotations ?? []).filter((n) => n.side === notes),
+        styles,
+      ),
+      contribs.map((c) => c.extensions?.({ side: notes, unified: viewMode !== "split" }) ?? []),
     ];
     let views: Views;
+    const applyIndexChange = (chunk: Chunk, from: Side): boolean => {
+      if (!stage || (!canStageIndex && !canUnstage) || (canUnstage && from === "b")) return false;
+      const revert = indexSide === "a" && from === "a";
+      if (revert && !canRevert) return false;
+      if (editingIndex.current || viewsRef.current !== views || inputKey.current !== builtKey) return false;
+      if (!getChunks(views.b.state)?.chunks.includes(chunk)) return false;
+      const a = displayedDoc(views, "a");
+      const b = displayedDoc(views, "b");
+      const index = stage.status.getState().base;
+      if (!index || stage.status.getState().closing) return false;
+      const displayed = indexSide === "a" ? a : b;
+      editingIndex.current = true;
+      setBusy(true);
+      const title = revert ? "Revert Change" : indexSide === "b" ? "Unstage Change" : "Stage Change (git add hunk)";
+      void runOp(
+        title,
+        async () => {
+          if (revert) {
+            const current = await call(commands.vcsStagedText(stage.path));
+            if (current?.version !== index.version || viewsRef.current !== views || views.b.state.doc !== b)
+              throw staleDiff();
+            requireDisplayedText(stage.status.getState().text, displayed);
+            requireDisplayedText(attached.b?.text() ?? null, b);
+            views.b.dispatch({ changes: transferChunk(chunk, "a", a, b), userEvent: "revert" });
+            return;
+          }
+          if (from === "a") requireDisplayedText(await readDiffSide(path, left), a);
+          else requireDisplayedText(attached.b?.text() ?? null, b);
+          const current = stage.status.getState();
+          if (current.base?.version !== index.version || current.closing || viewsRef.current !== views)
+            throw staleDiff();
+          requireDisplayedText(current.text, displayed);
+          const source = from === "a" ? a : b;
+          const chunkSource = unifiedOnLeft ? opposite(from) : from;
+          if (stage.dirty) stage.edit(transferChunk(chunk, chunkSource, source, displayed));
+          else await writeIndexChunk(stage.path, index, chunk, chunkSource, source);
+        },
+        { refresh: !revert },
+      ).finally(() => {
+        editingIndex.current = false;
+        setBusy(false);
+        void stage.reload();
+        if (viewsRef.current === views && inputKey.current === builtKey) void reload();
+      });
+      return true;
+    };
+    const indexButton = canStageIndex || canUnstage;
+    const indexSource = indexSide === "b" ? "a" : "b";
+    const indexControls = (pane: Side) =>
+      indexButton && (viewMode === "unified" ? pane === "b" : pane === indexSource)
+        ? hunkButtons(pane, (chunk) => ({
+            label: indexSide === "b" ? "Unstage Change" : "Stage Change (git add hunk)",
+            icon: indexSource === "a" ? "diff-arrow-right" : "diff-arrow-left",
+            run: () => void applyIndexChange(chunk, indexSource),
+          }))
+        : [];
     if (viewMode === "split") {
       let merge: MergeView | null = null;
+      const apply = (i: number, source: Side) => {
+        const chunk = merge?.chunks[i];
+        if (!merge || !chunk) return;
+        if (indexSide) applyIndexChange(chunk, source);
+        else applyChunk(merge, i, source);
+      };
       // Every split diff but a fitted block scrolls its panes themselves: a content-tall
       // pane would render its horizontal scrollbar at the content's end, out of reach
       // until the diff is scrolled there. The padded panes copy their scroll instead.
@@ -588,10 +1012,7 @@ export function DiffEditor({
           ? new PaddedPanes(syncScroll.current)
           : new UnalignedPanes({
               sync: syncScroll.current,
-              arrows:
-                editableA || editableB
-                  ? { toA: editableA, toB: editableB, apply: (i, source) => merge && applyChunk(merge, i, source) }
-                  : undefined,
+              arrows: canReplaceA || canRevert ? { toA: canReplaceA, toB: canRevert, apply } : undefined,
             });
       // IDEA's colouring: lines by chunk type, carried into the gutters, and typed word highlights.
       const colours = [
@@ -603,38 +1024,41 @@ export function DiffEditor({
         a: {
           doc: textA,
           extensions: [
-            side(attached.a, editableA, "left"),
+            side(attached.a, editableA, "left", "a"),
             colours,
             // A fitted block keeps one stripe, on the right (as IDEA's shared scrollbar).
             fit ? [] : diffOverview("split"),
             panes?.extension ?? [],
             focusTracker("a"),
             findWatch("a"),
+            listener("a", false),
             keepEdits("a"),
-            editableA ? hoverRevert((_v, i) => merge && applyChunk(merge, i, "b")) : [],
+            indexControls("a"),
+            canReplaceA ? hoverRevert((_v, i) => merge && applyChunk(merge, i, "b")) : [],
           ],
         },
         b: {
           doc: textB,
           extensions: [
-            side(attached.b, editableB, "right"),
+            indexControls("b"),
+            side(attached.b, editableB, "right", "b"),
             colours,
             diffOverview("split"),
             panes?.extension ?? [],
-            listener,
+            listener("b"),
             focusTracker("b"),
             findWatch("b"),
             keepEdits("b"),
-            inclusion,
-            editableB ? hoverRevert((_v, i) => merge && applyChunk(merge, i, "a")) : [],
+            includable ? inclusionGutter(path, textA, setFileInclusion) : [],
+            canRevert && !includable ? hoverRevert((_v, i) => apply(i, "a")) : [],
           ],
         },
         parent: host,
         // Unaligned panes draw their arrows on their own divider.
-        revertControls: panes ? undefined : editableB ? "a-to-b" : editableA ? "b-to-a" : undefined,
+        revertControls: panes ? undefined : canRevert ? "a-to-b" : canReplaceA ? "b-to-a" : undefined,
         renderRevertControl:
-          !panes && (editableA || editableB)
-            ? arrowControls(() => merge, { toA: editableA, toB: editableB })
+          !panes && (canReplaceA || canRevert)
+            ? arrowControls(() => merge, { toA: canReplaceA, toB: canRevert }, apply)
             : undefined,
         // Words are highlighted by type (`diffWords`), and gutters tinted instead of a change bar.
         highlightChanges: false,
@@ -645,6 +1069,8 @@ export function DiffEditor({
       merge = mv;
       panes?.attach(mv);
       views = {
+        key: builtKey,
+        unifiedOnLeft: false,
         a: mv.a,
         b: mv.b,
         merge: mv,
@@ -661,67 +1087,105 @@ export function DiffEditor({
           else mv.b.scrollDOM.scrollTop = scrollTop;
         });
     } else {
-      const view = new EditorView({
-        doc: textB,
+      const main = unifiedOnLeft ? "a" : "b";
+      const revert = canRevert
+        ? (chunk: Chunk) => {
+            if (indexSide) applyIndexChange(chunk, "a");
+            else revertUnifiedChunk(view, chunk);
+          }
+        : undefined;
+      const view: EditorView = new EditorView({
+        doc: unifiedOnLeft ? textA : textB,
         parent: host,
         extensions: [
-          side(attached.b, editableB, "right"),
-          diffOverview("unified"),
-          listener,
-          focusTracker("b"),
-          findWatch("b"),
-          keepEdits("b"),
-          inclusion,
+          side(
+            unifiedOnLeft ? attached.a : attached.b,
+            unifiedOnLeft ? editableA : editableB,
+            originOf(main, false),
+            main,
+          ),
+          diffOverview("unified", unifiedOnLeft),
+          listener(main),
+          focusTracker(main),
+          findWatch(main),
+          keepEdits(main),
+          single ? [] : unifiedLineNumbers(unifiedOnLeft),
+          indexControls("b"),
+          includable
+            ? inclusionGutter(path, textA, setFileInclusion, revert)
+            : revert
+              ? unifiedRevertGutter(revert)
+              : [],
+          includable ? unifiedCommitSelection : [],
           highlightChanges ? diffWords : [],
+          unifiedOnLeft ? unifiedLeftDiff(highlightChanges) : [],
           unifiedMergeView({
-            original: textA,
+            original: unifiedOnLeft ? textB : textA,
             highlightChanges,
-            gutter: true,
+            gutter: !unifiedOnLeft,
             syntaxHighlightDeletions: true,
-            mergeControls: editableB
-              ? (type) => {
-                  const btn = document.createElement("button");
-                  if (type === "accept") {
-                    btn.hidden = true;
-                    return btn;
-                  }
-                  btn.textContent = "Revert";
-                  btn.title = "Revert this change";
-                  btn.onmousedown = (event) => {
-                    event.preventDefault();
-                    revertUnifiedChunk(view, view.posAtDOM(btn));
-                  };
-                  return btn;
-                }
-              : false,
+            mergeControls: false,
             collapseUnchanged,
             diffConfig,
           }),
         ],
       });
-      views = { a: null, b: view, merge: null, panes: null, destroy: () => view.destroy() };
+      const updateOriginal = (changes: ChangeSet) => {
+        view.dispatch({ effects: originalDocChangeEffect(view.state, changes) });
+        updateChunkInfo(true);
+      };
+      const stop = unifiedOnLeft
+        ? attached.b?.subscribeExternalChanges(updateOriginal)
+        : indexSide === "a" && stage?.subscribeChanges(updateOriginal);
+      views = {
+        key: builtKey,
+        unifiedOnLeft,
+        a: null,
+        b: view,
+        merge: null,
+        panes: null,
+        destroy: () => {
+          if (stop) stop();
+          view.destroy();
+        },
+      };
       if (scrollTop != null) requestAnimationFrame(() => (view.scrollDOM.scrollTop = scrollTop));
     }
     // The labels and the find bar above side-by-side panes start the right side where its pane
     // does, wherever the divider (dragged, see UnalignedPanes) and the window put it.
     const root = rootRef.current;
-    if (views.a && root && typeof ResizeObserver !== "undefined") {
+    if (indexSide) views.applyIndexChange = applyIndexChange;
+    if (indexButton || includable || (viewMode === "unified" && canRevert)) {
+      if (views.a) exposeHunkButtons(views.a);
+      exposeHunkButtons(views.b);
+    }
+    if (root && typeof ResizeObserver !== "undefined") {
       const paneB = views.b.dom;
-      const align = () =>
-        root.style.setProperty(
-          "--diff-b-start",
-          `${paneB.getBoundingClientRect().left - root.getBoundingClientRect().left}px`,
-        );
+      const icons = paneB.querySelector<HTMLElement>(".cm-include-gutter");
+      const align = () => {
+        const scale = root.getBoundingClientRect().width / root.offsetWidth || 1;
+        const paneLeft = paneB.getBoundingClientRect().left;
+        if (views.a)
+          root.style.setProperty("--diff-b-start", `${(paneLeft - root.getBoundingClientRect().left) / scale}px`);
+        if (icons)
+          root.style.setProperty("--diff-icon-start", `${(icons.getBoundingClientRect().left - paneLeft) / scale}px`);
+      };
       const observer = new ResizeObserver(align);
       observer.observe(root);
       observer.observe(paneB);
+      if (icons?.parentElement) observer.observe(icons.parentElement);
       align();
       const destroyPanes = views.destroy;
       views.destroy = () => {
         observer.disconnect();
         root.style.removeProperty("--diff-b-start");
+        root.style.removeProperty("--diff-icon-start");
         destroyPanes();
       };
+    }
+    if (viewState && !carry) {
+      if (views.a) restoreViewState(viewState, "a", views.a);
+      restoreViewState(viewState, views.a ? "b" : mainSide(views), views.b);
     }
     viewsRef.current = views;
     const built = viewerHost(views, dataRef.current, viewMode, () => focusedSide.current);
@@ -732,13 +1196,25 @@ export function DiffEditor({
       destroyViews();
     };
     viewerRef.current = built;
+    if (carry) {
+      const at = built.locate(carry.side, carry.line);
+      if (at) {
+        const line = at.pane.view.state.doc.line(at.line + 1);
+        revealPos(at.pane.view, line.from + Math.min(line.length, carry.col));
+        if (carry.focused) at.pane.view.focus();
+      }
+    }
     setViewer(built);
     setViewsGen((g) => g + 1);
     requestAnimationFrame(() => updateChunkInfo());
+    // The request by content, not identity: a host that rebuilds an equal request on each render
+    // (the Commit preview on every status refresh) keeps the views, with their caret and selection.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     contribs,
     attached,
-    statics,
+    staticA,
+    staticB,
     lang,
     viewMode,
     single,
@@ -750,13 +1226,21 @@ export function DiffEditor({
     wrapSlot,
     editableA,
     editableB,
+    canRevert,
+    canReplaceA,
+    canStageIndex,
+    canUnstage,
     updateChunkInfo,
-    data.annotations,
+    annotationsKey,
     includable,
-    path,
-    left,
-    right,
+    indexSide,
+    indexDoc,
+    indexReady,
+    unifiedOnLeft,
+    sidesKey,
     swapped,
+    reload,
+    viewState,
   ]);
 
   useEffect(() => {
@@ -822,10 +1306,14 @@ export function DiffEditor({
     [],
   );
 
-  // Reveal the requested line (or the first / last difference) once per request.
+  // Reveal the requested line (or the first / last difference) once per request. Without either,
+  // a diff opens at its first difference, as IDEA's does; of the all-in-one diff's blocks, only the
+  // one it opened at.
   const revealed = useRef<string | null>(null);
+  const reveal =
+    data.reveal ?? (data.line == null && (onFirstChangeShown || (!fit && !viewState)) ? "first" : undefined);
   const revealKey =
-    data.line == null && !data.reveal ? null : `${data.line}:${data.col}:${data.lineSide}:${data.reveal}`;
+    data.line == null && !reveal ? null : `${input.key}:${data.line}:${data.col}:${data.lineSide}:${reveal}`;
   useEffect(() => {
     let v = viewsRef.current?.b;
     if (!v || revealKey === null || revealed.current === revealKey || !ready) return;
@@ -833,27 +1321,44 @@ export function DiffEditor({
     let at: number | undefined;
     if (data.line != null) {
       let line = data.line;
-      if (data.lineSide === "left") {
-        const found = viewerRef.current?.locate("left", line);
-        if (found) [v, line] = [found.pane.view, found.line];
-      }
+      const found = viewerRef.current?.locate(data.lineSide === "left" ? "left" : "right", line);
+      if (found) [v, line] = [found.pane.view, found.line];
       const target = v.state.doc.line(Math.min(v.state.doc.lines, Math.max(1, line + 1)));
       at = target.from + Math.min(data.col ?? 0, target.length);
     } else {
       const chunks = getChunks(v.state)?.chunks ?? [];
-      at = (data.reveal === "last" ? chunks[chunks.length - 1] : chunks[0])?.fromB;
+      at = (reveal === "last" ? chunks[chunks.length - 1] : chunks[0])?.fromB;
     }
     if (at === undefined) return;
     if (data.line != null) revealPos(v, at);
     else v.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }) });
+    if (!data.reveal && data.line == null) onFirstChangeShown?.();
+    // A block of the all-in-one diff is scrolled by its host: the lines below the ones drawn have
+    // estimated heights, so the first scroll falls short. Scroll again until the change is drawn in view.
+    if (fit && data.line == null) {
+      const view = v;
+      const settle = (tries: number) =>
+        requestAnimationFrame(() => {
+          if (!view.dom.isConnected || tries === 0) return;
+          const at_ = Math.min(at!, view.state.doc.length);
+          const c = view.coordsAtPos(at_);
+          if (c && c.top >= 0 && c.bottom <= window.innerHeight) return;
+          view.dispatch({ effects: EditorView.scrollIntoView(at_, { y: "center" }) });
+          settle(tries - 1);
+        });
+      settle(5);
+    }
     // Keep keyboard navigation in the revealed pane after moving to another file.
     if (data.reveal || v === viewsRef.current?.a) v.focus();
     updateChunkInfo();
-  }, [ready, statics, revealKey, data.line, data.col, data.lineSide, data.reveal, updateChunkInfo]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- shown once per request, whoever asks
+  }, [ready, statics, revealKey, data.line, data.col, data.lineSide, data.reveal, reveal, updateChunkInfo]);
 
   // IDEA: past the last (first) difference F7 (Shift+F7) first hints, then moves along the chain.
   const [navHint, setNavHint] = useState<string | null>(null);
   const pendingFile = useRef<0 | 1 | -1>(0);
+  /** Stops a Next / Previous Difference scroll of a single scroller that is still under way. */
+  const stopJump = useRef(() => {});
   const navigation = useRef<object | null>(null);
   useEffect(
     () => () => {
@@ -867,15 +1372,24 @@ export function DiffEditor({
       const request = {};
       navigation.current = request;
       try {
-        const neighbour = await changedChainNeighbour(data, dir, opts.ignore);
+        // The chain contains the original requests, even when the viewer reverses the sides.
+        const neighbour = skipUnchangedFiles
+          ? await changedChainNeighbour(input_, dir, opts.ignore)
+          : chainNeighbour(input_, dir);
         if (navigation.current !== request || !neighbour) return;
+        try {
+          await indexDoc?.save();
+        } catch {
+          return; // A failed save keeps the staged draft in this diff.
+        }
+        if (navigation.current !== request) return;
         if (onNeighbour) onNeighbour(neighbour);
         else await openDiff(neighbour, { preview: true });
       } finally {
         if (navigation.current === request) navigation.current = null;
       }
     },
-    [data, opts.ignore, onNeighbour],
+    [input_, opts.ignore, onNeighbour, indexDoc, skipUnchangedFiles],
   );
   useEffect(() => {
     if (!navHint) return;
@@ -895,7 +1409,7 @@ export function DiffEditor({
       const start = (c: Chunk) => (onA ? c.fromA : c.fromB);
       const more = dir === 1 ? chunks.some((c) => start(c) > head) : chunks.some((c) => start(c) < head);
       if (!more) {
-        const neighbour = chainNeighbour(data, dir);
+        const neighbour = chainNeighbour(input_, dir);
         if (!neighbour) return;
         if (pendingFile.current === dir) {
           pendingFile.current = 0;
@@ -913,32 +1427,21 @@ export function DiffEditor({
         state: v.state,
         dispatch: (tr) => {
           const selection = tr.selection ?? v.state.selection;
-          // No scrollIntoView effect: it would set scrollTop in the same measure and cut off the
-          // smooth scroll below, which centres the caret.
+          // No scrollIntoView effect: it would cut off the smooth scroll below, which centres the caret.
           v.dispatch({ selection, userEvent: "select.byChunk" });
           // CodeMirror draws the caret only in a focused editor, so a difference reached from
           // the toolbar, a menu or F7 pressed after those would move an invisible caret.
           v.focus();
-          const scroller = views.merge && !views.panes ? views.merge.dom : v.scrollDOM;
-          v.requestMeasure({
-            key: step,
-            read: () => {
-              const documentTop = v.documentTop - scroller.getBoundingClientRect().top + scroller.scrollTop;
-              const caret = v.coordsAtPos(v.state.selection.main.head);
-              const lineTop = caret
-                ? (caret.top + caret.bottom) / 2 - v.documentTop
-                : v.lineBlockAt(v.state.selection.main.head).top;
-              return documentTop + lineTop - scroller.clientHeight / 2;
-            },
-            write: (top) => {
-              const options: ScrollToOptions = {
-                top: Math.max(0, top),
-                behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
-              };
-              if (views.panes) views.panes.scrollTo(onA ? "a" : "b", options);
-              else scroller.scrollTo(options);
-            },
-          });
+          const scroll = (follow?: () => void) =>
+            smoothScrollIntoView(v, selection.main.head, {
+              scroller: views.merge && !views.panes ? views.merge.dom : v.scrollDOM,
+              step: follow,
+              smooth: !reducedMotion(),
+            });
+          stopJump.current();
+          stopJump.current = () => {};
+          if (views.panes) views.panes.lead(onA ? "a" : "b", scroll);
+          else stopJump.current = scroll();
         },
       });
       if (v !== views.b) {
@@ -950,7 +1453,7 @@ export function DiffEditor({
       }
       updateChunkInfo();
     },
-    [updateChunkInfo, data, openNeighbour],
+    [updateChunkInfo, input_, openNeighbour],
   );
 
   // A file-backed side is the source; for a diff of revisions (Git Log, Compare) the
@@ -959,7 +1462,7 @@ export function DiffEditor({
   const [onDisk, setOnDisk] = useState<string | null>(null);
   useEffect(() => {
     // A virtual path (a plugin's text diff) names no file on disk.
-    if (fileSource || isVirtualUri(path)) return;
+    if (metadataLoading || gitlink || fileSource || isVirtualUri(path)) return;
     let alive = true;
     void call(commands.fsProbe(path)).then(
       () => alive && setOnDisk(path),
@@ -968,22 +1471,29 @@ export function DiffEditor({
     return () => {
       alive = false;
     };
-  }, [path, fileSource]);
+  }, [path, fileSource, gitlink, metadataLoading]);
   const worktreeSource = onDisk === path ? path : null;
-  const source = fileSource ?? worktreeSource;
+  const statusDir = useVcs((s) => s.status.some((f) => stripSlash(f.path) === stripSlash(path) && f.dir));
+  const isDir = !gitlink && (statusDir || sourceIsDir === path);
+  const source = gitlink || metadataLoading || isDir ? null : (fileSource ?? worktreeSource);
 
   const jumpToSource = useCallback(() => {
+    if (gitlink || metadataLoading || isDir) return;
     const views = viewsRef.current;
     const fileA = sideFile(left, path);
     const fileB = sideFile(right, path);
-    const onA = focusedSide.current === "a" && !!views?.a;
-    const v = onA ? views!.a! : views?.b;
-    const own = onA ? fileA : fileB;
+    const side = views?.a ? focusedSide.current : views?.unifiedOnLeft ? "a" : "b";
+    const v = (side === "a" && views?.a) || views?.b;
+    const own = side === "a" ? fileA : fileB;
     const file = own ?? fileB ?? fileA ?? worktreeSource;
     if (!file) return;
     const open = (line: number, col: number) => {
-      onJumpToSource?.();
-      void editorService().openFile(file, { selection: { line, col }, focus: true });
+      void Promise.resolve(indexDoc?.save())
+        .then(() => {
+          onJumpToSource?.();
+          return editorService().openFile(file, { selection: { line, col }, focus: true });
+        })
+        .catch(() => {}); // Keep the diff visible if its staged draft could not be saved.
     };
     if (!v) return open(0, 0);
     const head = v.state.selection.main.head;
@@ -991,40 +1501,51 @@ export function DiffEditor({
     if (own) return open(at.number - 1, head - at.from);
     // The pane shows another version of the file: follow the diff to the line there.
     const from = v.state.doc;
-    const known = file === fileB ? views?.b.state.doc : file === fileA ? views?.a?.state.doc : undefined;
+    const known =
+      views && (file === fileB ? displayedDoc(views, "b") : file === fileA ? displayedDoc(views, "a") : undefined);
     void (known ? Promise.resolve(known.toString()) : readWorkingText(file)).then((text) => {
       if (text === null) return open(at.number - 1, head - at.from);
       const to = Text.of(text.split(/\r?\n/));
       const line = mapLine(Chunk.build(from, to), at.number - 1, from, to);
       open(line, to.line(line + 1).text === at.text ? head - at.from : 0);
     });
-  }, [left, right, path, worktreeSource, onJumpToSource]);
+  }, [left, right, path, worktreeSource, onJumpToSource, indexDoc, gitlink, metadataLoading, isDir]);
 
-  const currentChunk = (): { chunk: Chunk; index: number } | undefined => {
-    const v = viewsRef.current?.b;
+  const currentChunk = (useFocusedPane = false, fallback = true): { chunk: Chunk; index: number } | undefined => {
+    const views = viewsRef.current;
+    const side = useFocusedPane && views?.a && focusedSide.current === "a" ? "a" : "b";
+    const v = side === "a" ? views?.a : views?.b;
     if (!v) return undefined;
     const chunks = getChunks(v.state)?.chunks ?? [];
     const head = v.state.selection.main.head;
-    const index = Math.max(
-      0,
-      chunks.findIndex((c) => c.fromB <= head && head <= Math.max(c.fromB, c.endB)),
-    );
+    const at = useFocusedPane
+      ? chunkAt(chunks, side, head, v.state.doc.length)
+      : chunks.findIndex((c) => c.fromB <= head && head <= Math.max(c.fromB, c.endB));
+    const index = fallback ? Math.max(0, at) : at;
     const chunk = chunks[index];
     return chunk ? { chunk, index } : undefined;
   };
 
   const revertChunk = () => {
     const views = viewsRef.current;
-    const cur = currentChunk();
+    const cur = currentChunk(!!indexSide);
     if (!views || !cur) return;
+    if (views.applyIndexChange) {
+      views.applyIndexChange(cur.chunk, "a");
+      return;
+    }
     if (views.merge) applyChunk(views.merge, cur.index, "a");
-    else revertUnifiedChunk(views.b, cur.chunk.fromB);
+    else revertUnifiedChunk(views.b, cur.chunk);
   };
 
   const stageChunk = async () => {
     const views = viewsRef.current;
-    const cur = currentChunk();
+    const cur = currentChunk(!!indexSide);
     if (!views || !cur) return;
+    if (views.applyIndexChange) {
+      views.applyIndexChange(cur.chunk, "b");
+      return;
+    }
     setBusy(true);
     try {
       const aDoc = views.a?.state.doc ?? Text.of((attached?.a?.text() ?? statics?.a ?? "").split("\n"));
@@ -1062,10 +1583,13 @@ export function DiffEditor({
   const findId = useId();
   const viewOf = (s: Side) => (s === "a" && viewsRef.current?.a) || viewsRef.current?.b || null;
   const findTarget = useMemo<FindTarget>(() => {
-    const sideOf = (): Side => (findSide.current === "a" && viewsRef.current?.a ? "a" : "b");
+    const sideOf = (): Side => {
+      const views = viewsRef.current;
+      return views?.a ? findSide.current : views ? mainSide(views) : "b";
+    };
     return {
       id: `diff:${findId}`,
-      view: () => (sideOf() === "a" ? viewsRef.current?.a : viewsRef.current?.b) ?? null,
+      view: () => (sideOf() === "a" && viewsRef.current?.a) || viewsRef.current?.b || null,
       watch(fn) {
         const set = findWatchers.current[sideOf()];
         set.add(fn);
@@ -1083,7 +1607,7 @@ export function DiffEditor({
   const openFind = (replace: boolean) => {
     const views = viewsRef.current;
     if (!views) return;
-    const s: Side = focusedSide.current === "a" && views.a ? "a" : "b";
+    const s = views.a ? focusedSide.current : mainSide(views);
     if (findOpen.current && findSide.current !== s)
       viewOf(findSide.current)?.dispatch({ effects: setFindOpen.of(false) });
     findSide.current = s;
@@ -1116,7 +1640,7 @@ export function DiffEditor({
   };
   /** Show Diff in External Tool: the panes' text, or a saved file where a side is one. */
   const externalDiff = useWorkflowSettings((s) => s.externalDiff);
-  const canExternal = externalDiff.enabled && !!externalDiff.path && !binary;
+  const canExternal = externalDiff.enabled && !!externalDiff.path && !binary && !metadataLoading;
   const showInExternalTool = () => {
     const views = viewsRef.current;
     if (!views || !canExternal) return false;
@@ -1130,7 +1654,7 @@ export function DiffEditor({
         await att.save();
         return { path: file, text: null, name };
       }
-      const doc = s === "b" ? views.b.state.doc : (views.a?.state.doc ?? getOriginalDoc(views.b.state));
+      const doc = displayedDoc(views, s);
       return { path: null, text: doc.toString(), name };
     };
     void Promise.all([sideOf("a"), sideOf("b")])
@@ -1166,9 +1690,24 @@ export function DiffEditor({
     e.stopPropagation();
   };
 
+  // In the diff dialog the global Find would open the bar of the editor tab behind it: keep the keys here.
+  useEffect(() => {
+    if (!data.embedded) return;
+    return registerKeyClaim((e, stroke) => {
+      if (!(e.target instanceof Node) || !rootRef.current?.contains(e.target)) return false;
+      return ["find.inFile", "find.replaceInFile", "find.next", "find.previous"].some((id) =>
+        bindingsFor(id).some((b) => normalizeBinding(b) === stroke),
+      );
+    });
+  }, [data.embedded]);
+
   /** ⌃⌘→ / ⌃⌘←: the change at the caret applied toward the other, editable side. */
   const applyChange = (source: "a" | "b") => {
     const views = viewsRef.current;
+    if (views?.applyIndexChange) {
+      const cur = currentChunk(true, false);
+      return !!cur && views.applyIndexChange(cur.chunk, source);
+    }
     const merge = views?.merge;
     if (!merge || !views.a || !(source === "a" ? editableB : editableA)) return false;
     const side = focusedSide.current;
@@ -1180,6 +1719,20 @@ export function DiffEditor({
   };
   const file = (dir: 1 | -1) => {
     void openNeighbour(dir);
+  };
+  // IntelliJ's files counter between Compare Previous File and Compare Next File ("2/5 files"):
+  // it opens the chain's files to show any of them.
+  const position = chainPosition(input_);
+  const [filesAnchor, setFilesAnchor] = useState<HTMLElement | null>(null);
+  const showChainFile = async (entry: DiffData) => {
+    try {
+      await indexDoc?.save();
+    } catch {
+      return; // A failed save keeps the staged draft in this diff.
+    }
+    const target = chainEntry(input_, entry);
+    if (onNeighbour) onNeighbour(target);
+    else await openDiff(target, { preview: true });
   };
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   /** The viewer settings menu, under the toolbar's gear (`from`) or its start. */
@@ -1271,15 +1824,13 @@ export function DiffEditor({
     ]);
   };
   /** Annotate with Git Blame for a pane, by that side's own revision. */
-  const blameItems = (pane: DiffViewerPane) => {
-    const target = diffBlameTarget(pane.side === "left" ? left : right, path, !!getContext().vcsAvailable);
+  const blameItems = (viewer: DiffViewerHost, pane: DiffViewerPane) => {
+    const target = diffBlamePane(viewer, pane);
     if (!target) return [];
-    const view = pane.view;
-    const text = target.revision ? view.state.doc.toString() : undefined;
     return [
       {
-        label: annotationsShown(view) ? "Close Annotations" : "Annotate with Git Blame",
-        run: () => void toggleAnnotations(view, target.path, text, target.revision),
+        label: annotationsShown(target.view) ? "Close Annotations" : annotateLabel(target.path),
+        run: () => void toggleDiffBlame(target),
       },
     ];
   };
@@ -1295,9 +1846,33 @@ export function DiffEditor({
     const line = hit
       ? hit.view.state.doc.lineAt(hit.view.posAtCoords({ x: e.clientX, y: e.clientY }, false)).number - 1
       : -1;
+    const local = viewsRef.current?.b;
+    const inclusion: MenuItem[] = [];
+    if (includable && local && hit && line >= 0) {
+      const target = e.target instanceof Element ? e.target : null;
+      const unified = viewMode === "unified" && target ? unifiedCommitLines(hit.view, target) : null;
+      const { doc, selection } = hit.view.state;
+      const selected = selection.ranges.map(({ from, to }) => ({
+        first: doc.lineAt(from).number - 1,
+        last: doc.lineAt(Math.max(from, to - 1)).number - 1,
+      }));
+      const ranges = selected.some(({ first, last }) => first <= line && line <= last)
+        ? selected
+        : [{ first: line, last: line }];
+      const lines =
+        unified ?? (target?.closest(".cm-deletedChunk") ? null : { [hit.side === "left" ? "old" : "current"]: ranges });
+      const arg = lines && commitLineTarget({ path, view: local, selection: lines });
+      if (arg) {
+        inclusion.push(
+          { kind: "action", action: INCLUDE_COMMIT_LINES, arg },
+          { kind: "action", action: EXCLUDE_COMMIT_LINES, arg },
+        );
+      }
+    }
     const groups = [
       ...(hit ? contribs.map((c) => c.contextMenuItems?.({ side: hit.side, line }) ?? []) : []),
-      blameItems(pane),
+      inclusion,
+      blameItems(viewer, pane),
     ].filter((g) => g.length);
     if (!groups.length) return;
     e.preventDefault();
@@ -1349,15 +1924,19 @@ export function DiffEditor({
     [],
   );
 
-  const textA = editedText("a") ?? attached?.a?.text() ?? statics?.a ?? "";
-  const textB = editedText("b") ?? attached?.b?.text() ?? statics?.b ?? "";
-  const eolA = attached?.a?.lineEnding() ?? detectLineEnding(textA);
-  const eolB = attached?.b?.lineEnding() ?? detectLineEnding(textB);
-  const rawA = attached?.a ? liveSideText(textA, eolA) : textA;
-  const rawB = attached?.b ? liveSideText(textB, eolB) : textB;
+  const stagedA = indexReady && indexSide === "a";
+  const stagedB = indexReady && indexSide === "b";
+  const textA = editedText("a") ?? attached?.a?.text() ?? (stagedA ? indexState.text : statics?.a) ?? "";
+  const textB = editedText("b") ?? attached?.b?.text() ?? (stagedB ? indexState.text : statics?.b) ?? "";
+  const eolA = attached?.a?.lineEnding() ?? detectLineEnding(stagedA ? (statics?.a ?? "") : textA);
+  const eolB = attached?.b?.lineEnding() ?? detectLineEnding(stagedB ? (statics?.b ?? "") : textB);
+  const rawA = attached?.a || stagedA ? liveSideText(textA, eolA) : textA;
+  const rawB = attached?.b || stagedB ? liveSideText(textB, eolB) : textB;
   const badgeA = lineEndingBadge(rawA);
   const badgeB = lineEndingBadge(rawB);
-  const sameText = rawA.replace(/\r\n?/g, "\n") === rawB.replace(/\r\n?/g, "\n");
+  const sameText =
+    rawA === rawB ||
+    ((rawA.includes("\r") || rawB.includes("\r")) && rawA.replace(/\r\n?/g, "\n") === rawB.replace(/\r\n?/g, "\n"));
   const eolOnly = ready && !binary && rawA !== rawB && sameText;
   const eolDiffers = ready && !binary && (badgeA !== badgeB || eolOnly);
   // Texts typed into a blank diff aren't files: no "identical" notice for them.
@@ -1367,28 +1946,52 @@ export function DiffEditor({
     identical && modes !== null && modes.a !== null && modes.b !== null && modes.a !== modes.b
       ? { from: modes.a, to: modes.b }
       : null;
-  // Staging applies to local changes against HEAD / the index only.
-  const canStage = editableB && isWorktree(right) && left.type === "rev" && !!useVcs.getState().root;
+  const canStage = indexSide
+    ? canStageIndex
+    : // Git's index: a working copy of another system has none.
+      editableB && isWorktree(right) && left.type === "rev" && !!useVcs.getState().root && hasIndex(path);
   const hasSource = !!source;
 
-  /** IDEA's title of a revision: its short commit id (HEAD resolved) and the file's path in the repository. */
-  const revTitle = (s: DiffSide): { label: string; file: string | null } => {
-    if (s.type !== "rev") return { label: sideLabel(s), file: null };
+  const paneTitle = (s: DiffSide): PaneTitle => {
+    if (s.type === "worktree" || s.type === "text") return { label: sideLabel(s), detail: s.labelDetail };
+    if (s.type !== "rev") return { label: sideLabel(s) };
     const file = s.path ?? path;
     const root = repoOf(file);
     const commit = !s.label && s.rev === "HEAD" && root ? heads[root]?.headCommit : null;
     return {
       label: commit ? commit.slice(0, 8) : sideLabel(s),
-      file: root && file.startsWith(`${root}/`) ? file.slice(root.length + 1) : file,
+      revisionPath: root && file.startsWith(`${root}/`) ? file.slice(root.length + 1) : file,
     };
   };
-  const titleA = revTitle(left);
-  const titleB = revTitle(right);
+  const titleA = paneTitle(left);
+  const titleB = paneTitle(right);
+  const captionA = [titleA.label, titleA.revisionPath ?? titleA.detail].filter(Boolean).join(" ");
+  const inclusion =
+    includable && fileInclusion?.path === path && ready && !binary && chunkInfo.count > 0 ? fileInclusion : null;
+  const currentTitle = inclusion && right.type === "worktree" && !right.label ? tx("Current version") : titleB.label;
+  const statusCount = inclusion?.total ?? chunkInfo.count;
+  const fileCheckbox = inclusion && (
+    <label className={styles.fileInclusion} title={tx("Include file in commit")}>
+      <Icon name={inclusionIcon(inclusion.checked, inclusion.partial)} size={14} />
+      <input
+        type="checkbox"
+        aria-label={tx("Include file in commit")}
+        checked={inclusion.checked}
+        ref={(el) => {
+          if (el) el.indeterminate = inclusion.partial;
+        }}
+        onChange={() => toggleFileInclusion(path)}
+      />
+    </label>
+  );
+  const captionB = [currentTitle, titleB.revisionPath ?? titleB.detail].filter(Boolean).join(" ");
+  const sourceLabels = "labelDetail" in left || "labelDetail" in right;
+  const labels = clsx(styles.labels, sourceLabels && styles.sourceLabels);
 
   return (
     <div
       ref={rootRef}
-      className={clsx(styles.root, fit && styles.fit)}
+      className={clsx(styles.root, fit && styles.fit, deletedOneSided && styles.indexDeletion)}
       onKeyDown={onKeyDown}
       onFocusCapture={() => {
         setFocusedDiffNavigator(nav.current);
@@ -1401,187 +2004,255 @@ export function DiffEditor({
         }
       }}
     >
-      <div ref={toolbarRef} className={styles.toolbar} role="toolbar" aria-label={tx("Diff")} hidden={fit}>
-        <IconButton
-          icon="arrow-up"
-          title="Previous Difference"
-          shortcut={shortcutLabel("diff.prevDifference")}
-          size="small"
-          onClick={() => step(-1)}
-        />
-        <IconButton
-          icon="arrow-down"
-          title="Next Difference"
-          shortcut={shortcutLabel("diff.nextDifference")}
-          size="small"
-          onClick={() => step(1)}
-        />
-        {data.chain && (
-          <>
-            <IconButton
-              icon="arrow-left"
-              title="Compare Previous File"
-              shortcut={shortcutLabel("diff.prevFile")}
-              size="small"
-              disabled={!chainNeighbour(data, -1)}
-              onClick={() => file(-1)}
-            />
-            <IconButton
-              icon="arrow-right"
-              title="Compare Next File"
-              shortcut={shortcutLabel("diff.nextFile")}
-              size="small"
-              disabled={!chainNeighbour(data, 1)}
-              onClick={() => file(1)}
-            />
-          </>
-        )}
-        {hasSource && (
+      {!fit && (
+        <div ref={toolbarRef} className={styles.toolbar} role="toolbar" aria-label={tx("Diff")}>
           <IconButton
-            icon="edit"
-            title="Jump to Source"
-            shortcut={shortcutLabel("diff.jumpToSource")}
+            icon="arrow-up"
+            title="Previous Difference"
+            shortcut={shortcutLabel("diff.prevDifference")}
             size="small"
-            onClick={jumpToSource}
+            onClick={() => step(-1)}
           />
-        )}
-        <span className={styles.sep} />
-        {canSwap && <IconButton icon="swap-panels" title="Swap Sides" size="small" onClick={() => void swapSides()} />}
-        <IconButton
-          icon="diff-side-by-side"
-          title="Side-by-side Viewer"
-          size="small"
-          pressed={viewMode === "split"}
-          disabled={single}
-          onClick={() => setOpts({ mode: "split" })}
-        />
-        <IconButton
-          icon="diff-unified"
-          title="Unified Viewer"
-          size="small"
-          pressed={viewMode === "unified"}
-          disabled={single}
-          onClick={() => setOpts({ mode: "unified" })}
-        />
-        <span className={styles.sep} />
-        <Select<IgnorePolicy>
-          className={styles.select}
-          value={opts.ignore}
-          options={IGNORE_OPTIONS}
-          onChange={(ignore) => setOpts({ ignore })}
-          aria-label="Ignore whitespace"
-        />
-        <Select<HighlightPolicy>
-          className={styles.select}
-          value={opts.highlight}
-          options={HIGHLIGHT_OPTIONS}
-          onChange={(highlight) => setOpts({ highlight })}
-          aria-label="Highlighting"
-        />
-        <IconButton
-          icon="collapse-all"
-          title="Collapse Unchanged Fragments"
-          size="small"
-          pressed={opts.collapse}
-          onClick={() => setOpts({ collapse: !opts.collapse })}
-        />
-        {viewMode === "split" && (
           <IconButton
-            icon="lock"
-            title="Synchronize Scrolling"
+            icon="arrow-down"
+            title="Next Difference"
+            shortcut={shortcutLabel("diff.nextDifference")}
             size="small"
-            pressed={opts.syncScroll}
-            onClick={() => setOpts({ syncScroll: !opts.syncScroll })}
+            onClick={() => step(1)}
           />
-        )}
-        {editableB && (
-          <>
-            <span className={styles.sep} />
-            <IconButton
-              icon="revert"
-              title="Revert Change"
-              size="small"
-              disabled={!chunkInfo.count}
-              onClick={revertChunk}
-            />
-            {canStage && (
+          {input_.chain && (
+            <>
               <IconButton
-                icon="plus"
-                title="Stage Change (git add hunk)"
+                icon="arrow-left"
+                title="Compare Previous File"
+                shortcut={shortcutLabel("diff.prevFile")}
                 size="small"
-                disabled={!chunkInfo.count || busy}
-                onClick={() => void stageChunk()}
+                disabled={!chainNeighbour(input_, -1)}
+                onClick={() => file(-1)}
+              />
+              {position && (
+                <button
+                  type="button"
+                  className={styles.filesCounter}
+                  aria-haspopup="dialog"
+                  aria-expanded={!!filesAnchor}
+                  onClick={(e) => setFilesAnchor(e.currentTarget)}
+                >
+                  {position.count === 1 ? tx("1 file") : filesCounter(position.index + 1, position.count)}
+                </button>
+              )}
+              {position && filesAnchor && input_.chain && (
+                <DiffFilesPopup
+                  chain={input_.chain}
+                  current={position.index}
+                  anchor={filesAnchor}
+                  onPick={(entry) => void showChainFile(entry)}
+                  onClose={() => setFilesAnchor(null)}
+                />
+              )}
+              <IconButton
+                icon="arrow-right"
+                title="Compare Next File"
+                shortcut={shortcutLabel("diff.nextFile")}
+                size="small"
+                disabled={!chainNeighbour(input_, 1)}
+                onClick={() => file(1)}
+              />
+            </>
+          )}
+          {hasSource && (
+            <IconButton
+              icon="edit"
+              title="Jump to Source"
+              shortcut={shortcutLabel("diff.jumpToSource")}
+              size="small"
+              onClick={jumpToSource}
+            />
+          )}
+          <span className={styles.sep} />
+          {canSwap && (
+            <IconButton icon="swap-panels" title="Swap Sides" size="small" onClick={() => void swapSides()} />
+          )}
+          <IconButton
+            icon="diff-side-by-side"
+            className={styles.inlineOption}
+            title="Side-by-side Viewer"
+            size="small"
+            pressed={viewMode === "split"}
+            disabled={single}
+            onClick={() => setOpts({ mode: "split" })}
+          />
+          <IconButton
+            icon="diff-unified"
+            className={styles.inlineOption}
+            title="Unified Viewer"
+            size="small"
+            pressed={viewMode === "unified"}
+            disabled={single}
+            onClick={() => setOpts({ mode: "unified" })}
+          />
+          <span className={styles.sep} />
+          <Select<IgnorePolicy>
+            className={styles.select}
+            value={opts.ignore}
+            options={IGNORE_OPTIONS}
+            onChange={(ignore) => setOpts({ ignore })}
+            aria-label="Ignore whitespace"
+          />
+          <Select<HighlightPolicy>
+            className={styles.select}
+            value={opts.highlight}
+            options={HIGHLIGHT_OPTIONS}
+            onChange={(highlight) => setOpts({ highlight })}
+            aria-label="Highlighting"
+          />
+          <IconButton
+            icon="collapse-all"
+            className={styles.inlineOption}
+            title="Collapse Unchanged Fragments"
+            size="small"
+            pressed={opts.collapse}
+            onClick={() => setOpts({ collapse: !opts.collapse })}
+          />
+          {viewMode === "split" && (
+            <IconButton
+              icon="lock"
+              className={styles.inlineOption}
+              title="Synchronize Scrolling"
+              size="small"
+              pressed={opts.syncScroll}
+              onClick={() => setOpts({ syncScroll: !opts.syncScroll })}
+            />
+          )}
+          {(canRevert || canStage || canUnstage) && (
+            <>
+              <span className={styles.sep} />
+              {canRevert && (
+                <IconButton
+                  icon="revert"
+                  title="Revert Change"
+                  size="small"
+                  disabled={!chunkInfo.count || (!!indexSide && busy)}
+                  onClick={revertChunk}
+                />
+              )}
+              {canStage && (
+                <IconButton
+                  icon="plus"
+                  title="Stage Change (git add hunk)"
+                  size="small"
+                  disabled={!chunkInfo.count || busy}
+                  onClick={() => void stageChunk()}
+                />
+              )}
+              {canUnstage && (
+                <IconButton
+                  icon="minus"
+                  title="Unstage Change"
+                  size="small"
+                  disabled={!chunkInfo.count || busy}
+                  onClick={() => {
+                    const cur = currentChunk(true);
+                    if (cur) viewsRef.current?.applyIndexChange?.(cur.chunk, "a");
+                  }}
+                />
+              )}
+            </>
+          )}
+          <span className={styles.sep} />
+          <IconButton
+            icon="refresh"
+            title="Refresh"
+            size="small"
+            onClick={() => void (gitlink ? refreshNow() : reload())}
+          />
+          <div className={styles.statusTools}>
+            <span className={styles.count}>
+              {gitlink && (
+                <>
+                  {tx("Submodule")} {"· "}
+                </>
+              )}
+              {binary && tx("Binary content")}
+              {!ready || binary
+                ? ""
+                : chunkInfo.count === 0
+                  ? identical
+                    ? modeChange
+                      ? tx`File mode changed: ${modeChange.from} → ${modeChange.to}`
+                      : tx("Contents are identical")
+                    : eolOnly
+                      ? tx("Contents differ only in line separators")
+                      : chunkInfo.whitespaceOnly
+                        ? tx("Whitespace-only changes")
+                        : tx("No differences")
+                  : chunkInfo.current >= 0 && !inclusion
+                    ? tx`${chunkInfo.current + 1} of ${chunkInfo.count} differences`
+                    : statusCount === 1
+                      ? tx`${statusCount} difference`
+                      : tx`${statusCount} differences`}
+              {inclusion &&
+                inclusion.included !== null &&
+                inclusion.included < statusCount &&
+                tx`, ${inclusion.included} included`}
+              {ready && !binary && chunkInfo.count > 0 && chunkInfo.whitespaceOnly && tx(" · Whitespace-only changes")}
+              {ready &&
+                !binary &&
+                chunkInfo.moves > 0 &&
+                (chunkInfo.moves === 1 ? tx(" · 1 moved block") : tx` · ${chunkInfo.moves} moved blocks`)}
+            </span>
+            {contribs.map((c, i) => {
+              if (!c.Toolbar) return null;
+              return (
+                // oxlint-disable-next-line react/no-array-index-key -- contributions have no stable id; position is the identity
+                <c.Toolbar key={i} host={viewer} />
+              );
+            })}
+            {toolbarActions}
+            {canExternal && (
+              <IconButton
+                icon="external-tools"
+                title="Show Diff in External Tool"
+                size="small"
+                onClick={() => void showInExternalTool()}
               />
             )}
-          </>
-        )}
-        <span className={styles.sep} />
-        <IconButton icon="refresh" title="Refresh" size="small" onClick={() => void reload()} />
-        <span className={styles.count}>
-          {binary && tx("Binary content")}
-          {!ready || binary
-            ? ""
-            : chunkInfo.count === 0
-              ? identical
-                ? modeChange
-                  ? tx`File mode changed: ${modeChange.from} → ${modeChange.to}`
-                  : tx("Contents are identical")
-                : eolOnly
-                  ? tx("Contents differ only in line separators")
-                  : chunkInfo.whitespaceOnly
-                    ? tx("Whitespace-only changes")
-                    : tx("No differences")
-              : chunkInfo.current >= 0
-                ? tx`${chunkInfo.current + 1} of ${chunkInfo.count} differences`
-                : chunkInfo.count === 1
-                  ? tx`${chunkInfo.count} difference`
-                  : tx`${chunkInfo.count} differences`}
-          {ready && !binary && chunkInfo.count > 0 && chunkInfo.whitespaceOnly && tx(" · Whitespace-only changes")}
-          {ready &&
-            !binary &&
-            chunkInfo.moves > 0 &&
-            (chunkInfo.moves === 1 ? tx(" · 1 moved block") : tx` · ${chunkInfo.moves} moved blocks`)}
-        </span>
-        {contribs.map((c, i) => c.Toolbar && <c.Toolbar key={i} host={viewer} />)}
-        {toolbarActions}
-        {canExternal && (
-          <IconButton
-            icon="external-tools"
-            title="Show Diff in External Tool"
-            size="small"
-            onClick={() => void showInExternalTool()}
-          />
-        )}
-        {getAction("vcs.showDiffInNewWindow") && auxiliaryWindow()?.kind !== "diff" && (
-          <IconButton
-            icon="external-link"
-            title="Show Diff in New Window"
-            size="small"
-            onClick={() => void executeAction("vcs.showDiffInNewWindow", data)}
-          />
-        )}
-        {auxiliaryWindow()?.kind === "diff" && getAction("vcs.showDiffInEditorTab") && (
-          <IconButton
-            icon="editor-only"
-            title="Show Diff in Editor Tab"
-            size="small"
-            onClick={() => void executeAction("vcs.showDiffInEditorTab")}
-          />
-        )}
-        <IconButton
-          icon="settings"
-          title="Settings"
-          shortcut={shortcutLabel("diff.showSettings")}
-          size="small"
-          aria-haspopup="menu"
-          onClick={(e) => showSettings(e.currentTarget)}
-        />
-      </div>
+            {getAction("vcs.showDiffInNewWindow") && auxiliaryWindow()?.kind !== "diff" && (
+              <IconButton
+                icon="external-link"
+                title="Show Diff in New Window"
+                size="small"
+                onClick={() => {
+                  void Promise.resolve(indexDoc?.save())
+                    .then(() => executeAction("vcs.showDiffInNewWindow", deletedOneSided ? input_ : data))
+                    .catch(() => {});
+                }}
+              />
+            )}
+            {auxiliaryWindow()?.kind === "diff" && getAction("vcs.showDiffInEditorTab") && (
+              <IconButton
+                icon="editor-only"
+                title="Show Diff in Editor Tab"
+                size="small"
+                onClick={() => void executeAction("vcs.showDiffInEditorTab")}
+              />
+            )}
+            <IconButton
+              icon="settings"
+              title="Settings"
+              shortcut={shortcutLabel("diff.showSettings")}
+              size="small"
+              aria-haspopup="menu"
+              onClick={(e) => showSettings(e.currentTarget)}
+            />
+          </div>
+        </div>
+      )}
       {viewMode === "split" ? (
-        <div className={styles.labels}>
-          <span className={styles.label} title={[titleA.label, titleA.file].filter(Boolean).join(" ")}>
-            {titleA.label}
-            {titleA.file && <span className={styles.labelFile}>{titleA.file}</span>}
+        <div className={labels}>
+          <span className={styles.label} title={captionA}>
+            <span className={styles.labelText}>{titleA.label}</span>
+            <PaneTitleDetail {...titleA} />
             {eolDiffers && eolA && <span className={styles.badge}>{badgeA}</span>}
             {editableA && (
               <span className={styles.badge}>
@@ -1589,22 +2260,69 @@ export function DiffEditor({
               </span>
             )}
           </span>
-          <span className={styles.label} title={[titleB.label, titleB.file].filter(Boolean).join(" ")}>
-            {titleB.label}
-            {titleB.file && <span className={styles.labelFile}>{titleB.file}</span>}
+          <span className={clsx(styles.label, inclusion && styles.inclusionLabel)} title={captionB}>
+            {fileCheckbox}
+            <span className={styles.labelText}>{currentTitle}</span>
+            <PaneTitleDetail {...titleB} />
             {eolDiffers && eolB && <span className={styles.badge}>{badgeB}</span>}
-            {editableB && (
-              <span className={styles.badge}>{left.type === "rev" ? tx("working copy") : tx("editable")}</span>
+            {editableB && !inclusion && (
+              <span className={styles.badge}>
+                {isWorktree(right) && left.type === "rev" ? tx("working copy") : tx("editable")}
+              </span>
             )}
           </span>
         </div>
-      ) : (
-        <div className={styles.labels}>
-          <span className={styles.label}>
-            {sideLabel(left)}
-            {eolDiffers && eolA && <span className={styles.badge}>{badgeA}</span>} → {sideLabel(right)}
+      ) : inclusion ? (
+        <div className={clsx(labels, styles.unifiedTitles)}>
+          <span className={clsx(styles.label, styles.inclusionLabel)} title={captionA}>
+            <span className={styles.labelText}>{titleA.label}</span>
+            <PaneTitleDetail {...titleA} />
+            {eolDiffers && eolA && <span className={styles.badge}>{badgeA}</span>}
+          </span>
+          <span className={clsx(styles.label, styles.inclusionLabel)} title={captionB}>
+            {fileCheckbox}
+            <span className={styles.labelText}>{currentTitle}</span>
+            <PaneTitleDetail {...titleB} />
             {eolDiffers && eolB && <span className={styles.badge}>{badgeB}</span>}
           </span>
+        </div>
+      ) : single && indexSide === "b" ? (
+        <div className={labels}>
+          <span className={styles.label} title={captionB}>
+            <span className={styles.labelText}>{titleB.label}</span>
+            {titleB.detail && <span className={styles.labelFile}>{titleB.detail}</span>}
+            {editableB && <span className={styles.badge}>{tx("editable")}</span>}
+          </span>
+        </div>
+      ) : (
+        // A deleted file's swapped viewer still reads in the request's order: revision → (deleted).
+        <div className={labels}>
+          <span
+            className={styles.label}
+            title={
+              sourceLabels ? (deletedOneSided ? `${captionB} → ${captionA}` : `${captionA} → ${captionB}`) : undefined
+            }
+          >
+            <span className={styles.labelText}>{sideLabel(deletedOneSided ? right : left)}</span>
+            {sourceLabels && <PaneTitleDetail {...(deletedOneSided ? titleB : titleA)} />}
+            {unifiedOnLeft && <span className={styles.badge}>{tx("editable")}</span>}
+            {eolDiffers && (deletedOneSided ? eolB : eolA) && (
+              <span className={styles.badge}>{deletedOneSided ? badgeB : badgeA}</span>
+            )}{" "}
+            →<span className={styles.labelText}>{sideLabel(deletedOneSided ? left : right)}</span>
+            {sourceLabels && <PaneTitleDetail {...(deletedOneSided ? titleA : titleB)} />}
+            {eolDiffers && (deletedOneSided ? eolA : eolB) && (
+              <span className={styles.badge}>{deletedOneSided ? badgeA : badgeB}</span>
+            )}
+          </span>
+        </div>
+      )}
+      {indexDoc && indexReady && indexState.error && (
+        <div className={styles.stagedNotice} role="alert">
+          <span>{indexState.error}</span>
+          <Button size="small" onClick={() => void reloadStagedDocument(indexDoc)}>
+            Reload Staged Version
+          </Button>
         </div>
       )}
       {find && ready && (
@@ -1620,7 +2338,11 @@ export function DiffEditor({
             version={`${viewsGen}:${find.side}`}
             replace={find.replace}
             seq={find.seq}
-            onReplaceShown={editableSide(find.side) ? (replace) => setFind((f) => f && { ...f, replace }) : undefined}
+            onReplaceShown={
+              editableSide(viewMode === "split" ? find.side : unifiedOnLeft ? "a" : "b")
+                ? (replace) => setFind((f) => f && { ...f, replace })
+                : undefined
+            }
             onClose={closeFind}
           />
         </div>

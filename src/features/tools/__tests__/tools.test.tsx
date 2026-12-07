@@ -2,20 +2,38 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { emitLocalIdeEvent } from "@/platform/ipc";
-import { provideNotificationService, type NotificationService } from "@/workbench/contributions";
+import {
+  provideNotificationService,
+  SettingsPageFocusContext,
+  type NotificationService,
+} from "@/workbench/contributions";
 import { useTasks } from "@/workbench/tasks";
 import { MemoryToolsBackend, sampleTools, setToolsBackend } from "../backend";
-import { cancelInstall, installTool, refreshTools, uninstallTool, useTools } from "../store";
+import {
+  cancelInstall,
+  installTool,
+  loadToolUpdates,
+  publishToolUpdates,
+  refreshTools,
+  syncToolsAcrossWindows,
+  uninstallTool,
+  UPDATES_EVERY_MS,
+  useTools,
+} from "../store";
+import { useToolUpdates } from "@/workbench/contributions";
 import { filterLanguages, groupByLanguage, LanguageServersPage } from "../LanguageServersPage";
 import { installMissingServerPrompts, installServerWarningPrompts, missingKey, promptInstall } from "../missing";
 import { resetTestForm, stagedFor, TestSettingsForm } from "./settingsForm";
 
 type Note = Parameters<NotificationService["notify"]>[0];
+const focusConsume = vi.fn();
+const FOCUS_CONTEXT = { focus: "pyrefly", consume: focusConsume } as const;
 let notes: Note[];
 let backend: MemoryToolsBackend;
 
 beforeEach(() => {
   notes = [];
+  focusConsume.mockClear();
   provideNotificationService({ notify: (n) => void notes.push(n) });
   backend = new MemoryToolsBackend(sampleTools(), 1);
   setToolsBackend(backend);
@@ -33,6 +51,70 @@ beforeEach(() => {
 });
 
 afterEach(() => setToolsBackend(null));
+
+describe("tool updates (#7365)", () => {
+  afterEach(() => localStorage.removeItem("openidea.tools.updates.v1"));
+
+  it("looks once a day, shows the last lookup meanwhile, and publishes it to the workbench", async () => {
+    let stop = publishToolUpdates();
+    backend.available = [{ name: "rust-analyzer", current: "1.0", latest: "1.1" }];
+    const updates = vi.spyOn(backend, "updates");
+    await loadToolUpdates(1_000);
+    expect(updates).toHaveBeenCalledTimes(1);
+    expect(useToolUpdates.getState().latest).toEqual({ "rust-analyzer": "1.1" });
+
+    // Another window starting within the day: the stored result, no lookup.
+    stop();
+    useTools.setState({ updates: {} });
+    useToolUpdates.setState({ latest: {} });
+    stop = publishToolUpdates();
+    const at = JSON.parse(localStorage.getItem("openidea.tools.updates.v1")!).at as number;
+    await loadToolUpdates(at + UPDATES_EVERY_MS - 1);
+    expect(updates).toHaveBeenCalledTimes(1);
+    expect(useToolUpdates.getState().latest).toEqual({ "rust-analyzer": "1.1" });
+
+    // Installing the update drops it, from the stored copy too.
+    await refreshTools();
+    await installTool("rust-analyzer");
+    expect(useToolUpdates.getState().latest).toEqual({});
+    expect(JSON.parse(localStorage.getItem("openidea.tools.updates.v1")!).updates).toEqual([]);
+
+    await loadToolUpdates(at + UPDATES_EVERY_MS);
+    expect(updates).toHaveBeenCalledTimes(2);
+    stop();
+  });
+});
+
+describe("tools across windows (#7742)", () => {
+  afterEach(() => {
+    localStorage.removeItem("openidea.tools.updates.v1");
+    localStorage.removeItem("openidea.tools.changed.v1");
+  });
+
+  it("reads the tools and updates again after another window installed one", async () => {
+    const stop = syncToolsAcrossWindows();
+    useTools.setState({ updates: { gopls: { name: "gopls", current: "1.0", latest: "1.1" } } });
+    const list = vi.spyOn(backend, "list");
+    // The other window stored its updates without gopls and announced the install.
+    localStorage.setItem("openidea.tools.updates.v1", JSON.stringify({ at: 1, updates: [] }));
+    window.dispatchEvent(new StorageEvent("storage", { key: "openidea.tools.updates.v1" }));
+    window.dispatchEvent(new StorageEvent("storage", { key: "openidea.tools.changed.v1" }));
+    expect(useTools.getState().updates).toEqual({});
+    await waitFor(() => expect(list).toHaveBeenCalled());
+    stop();
+  });
+
+  it("tells the other windows when a tool is installed or uninstalled", async () => {
+    await refreshTools();
+    const set = vi.spyOn(Storage.prototype, "setItem");
+    await installTool("gopls");
+    expect(set).toHaveBeenCalledWith("openidea.tools.changed.v1", expect.any(String));
+    set.mockClear();
+    await uninstallTool("gopls");
+    expect(set).toHaveBeenCalledWith("openidea.tools.changed.v1", expect.any(String));
+    set.mockRestore();
+  });
+});
 
 describe("tools store", () => {
   it("installs, streams progress, restarts servers and notifies", async () => {
@@ -142,6 +224,73 @@ describe("tools store", () => {
     expect(filterLanguages(langs, "", true).map((l) => l.name)).not.toContain("TypeScript");
   });
 
+  it("still reports a missing Python analyzer when Ruff and refactorings are installed", () => {
+    const python = sampleTools().filter((t) => t.languages.includes("Python"));
+    const template = python[0]!;
+    const supplemental = [
+      { ...template, name: "ruff", alternatives: [], status: "onPath" as const },
+      { ...template, name: "pylsp", alternatives: [], companion: true, status: "installed" as const },
+    ];
+    const entry = groupByLanguage([...python, ...supplemental])[0]!;
+    expect(entry.missing.map((t) => t.name)).toEqual(["basedpyright"]);
+    expect(
+      groupByLanguage([
+        ...python.map((t) => (t.name === "pyright" ? { ...t, status: "onPath" as const } : t)),
+        ...supplemental,
+      ])[0]!.missing,
+    ).toEqual([]);
+  });
+
+  it("keeps a language's standalone primary server when a shared server has alternatives from another language", () => {
+    const template = sampleTools().find((t) => t.name === "vtsls")!;
+    const yamlPrimary = {
+      ...template,
+      name: "yaml-language-server",
+      displayName: "yaml-language-server",
+      command: "yaml-language-server",
+      languages: ["YAML"],
+      alternatives: [],
+      status: "installed" as const,
+    };
+    const phpShared = {
+      ...template,
+      name: "phpantom",
+      displayName: "PHPantom",
+      command: "phpantom",
+      languages: ["PHP", "YAML"],
+      alternatives: ["intelephense", "phpactor", "phpantom"],
+      status: "missing" as const,
+    };
+    const yamlReady = groupByLanguage([yamlPrimary, phpShared]).find((e) => e.name === "YAML")!;
+    expect(yamlReady).toMatchObject({ state: "ready", missing: [] });
+
+    const yamlMissing = groupByLanguage([{ ...yamlPrimary, status: "missing" as const }, phpShared]).find(
+      (e) => e.name === "YAML",
+    )!;
+    expect(yamlMissing.state).toBe("none");
+    expect(yamlMissing.missing.map((t) => t.name)).toEqual(["yaml-language-server"]);
+
+    // Vue with standalone vue-language-server + vtsls carrying TypeScript alternatives.
+    const vuePrimary = {
+      ...template,
+      name: "vue-language-server",
+      displayName: "Vue Language Server",
+      command: "vue-language-server",
+      languages: ["Vue"],
+      alternatives: [],
+      status: "installed" as const,
+    };
+    const vtslsShared = {
+      ...template,
+      name: "vtsls",
+      languages: ["TypeScript", "Vue"],
+      alternatives: ["vtsls", "typescript-language-server"],
+      status: "missing" as const,
+    };
+    const vueReady = groupByLanguage([vuePrimary, vtslsShared]).find((e) => e.name === "Vue")!;
+    expect(vueReady).toMatchObject({ state: "ready", missing: [] });
+  });
+
   it("lists tools serving no language under Other Tools, last", () => {
     const cli = {
       ...sampleTools()[0]!,
@@ -228,7 +377,7 @@ describe("missing language server prompt", () => {
       alternatives: [],
       companion: false,
     });
-    await promptInstall("ruff", true, new Set(), true);
+    await promptInstall("ruff", true, new Set(), "formatter");
     expect(notes.at(-1)).toMatchObject({
       title: "Ruff is not installed",
       body: "Reformat Code needs Ruff. Install it via uv (virtualenv)?",
@@ -252,7 +401,46 @@ describe("missing language server prompt", () => {
     expect(notes).toEqual([]);
   });
 
+  it("offers a companion server when one of its refactorings is invoked", async () => {
+    const installed = sampleTools().find((t) => t.name === "basedpyright")!;
+    backend.tools.push({
+      ...installed,
+      name: "pylsp",
+      displayName: "pylsp-rope (Python refactorings)",
+      command: "pylsp",
+      status: "missing",
+      installMethod: "uv (virtualenv)",
+      alternatives: [],
+      companion: true,
+    });
+    // basedpyright (installed) serves Python: the refactoring still needs pylsp-rope.
+    expect(await promptInstall("pylsp", true, new Set(), { refactoring: "Extract Method" })).toBe(true);
+    expect(notes.at(-1)).toMatchObject({
+      title: "pylsp-rope (Python refactorings) is not installed",
+      body: "Extract Method needs pylsp-rope (Python refactorings). Install it via uv (virtualenv)?",
+      key: missingKey("pylsp"),
+    });
+  });
+
+  it("offers a primary analyzer despite installed Python supplemental servers", async () => {
+    const template = sampleTools().find((t) => t.name === "basedpyright")!;
+    backend.tools.push(
+      { ...template, name: "ruff", alternatives: [], status: "onPath" },
+      { ...template, name: "pylsp", alternatives: [], companion: true, status: "installed" },
+    );
+    expect(await promptInstall("basedpyright")).toBe(true);
+    expect(notes.map((n) => n.key)).toEqual([missingKey("basedpyright")]);
+  });
+
+  it("stays silent when a genuine Python analyzer fallback is available", async () => {
+    backend.tools = backend.tools.map((t) => (t.name === "pyright" ? { ...t, status: "onPath" } : t));
+    expect(await promptInstall("basedpyright")).toBe(false);
+    expect(notes).toEqual([]);
+  });
+
   it("stays silent when an installed alternative serves the same languages", async () => {
+    const alternatives = ["vtsls", "typescript-language-server"];
+    backend.tools = backend.tools.map((t) => (alternatives.includes(t.name) ? { ...t, alternatives } : t));
     const off = installMissingServerPrompts();
     // typescript-language-server (on PATH) covers vtsls' languages.
     emitLocalIdeEvent({
@@ -267,6 +455,26 @@ describe("missing language server prompt", () => {
     });
     expect(notes).toHaveLength(0);
     off();
+  });
+
+  it("does not treat an installed TypeScript linter as a primary server", async () => {
+    const alternatives = ["vtsls", "typescript-language-server"];
+    backend.tools = backend.tools.map((t) =>
+      alternatives.includes(t.name) ? { ...t, alternatives, status: "missing" } : t,
+    );
+    backend.tools.push({
+      ...backend.tools.find((t) => t.name === "vtsls")!,
+      name: "eslint",
+      alternatives: [],
+      status: "onPath",
+    });
+    expect(
+      groupByLanguage(backend.tools)
+        .find((entry) => entry.name === "TypeScript")!
+        .missing.map((t) => t.name),
+    ).toEqual(["vtsls"]);
+    expect(await promptInstall("vtsls")).toBe(true);
+    expect(notes.map((n) => n.key)).toEqual([missingKey("vtsls")]);
   });
 
   it("offers only the first missing server of interchangeable ones", async () => {
@@ -450,6 +658,20 @@ describe("LanguageServersPage", () => {
     expect(within(screen.getByLabelText("ty (Python) details")).queryByRole("radio")).toBeNull();
   });
 
+  it("opens on the tool it was asked to show (languages.servers#<tool>)", async () => {
+    render(
+      <SettingsPageFocusContext.Provider value={FOCUS_CONTEXT}>
+        <TestSettingsForm>
+          <LanguageServersPage />
+        </TestSettingsForm>
+      </SettingsPageFocusContext.Provider>,
+    );
+    await waitFor(() => expect(toolItem("pyrefly")).toHaveAttribute("aria-current", "true"));
+    expect(language("Python")).toHaveAttribute("aria-current", "true");
+    expect(screen.getByLabelText("Python tools")).toContainElement(toolItem("pyrefly"));
+    expect(focusConsume).toHaveBeenCalled();
+  });
+
   it("jumps to a missing tool from the language's banner", async () => {
     const user = userEvent.setup();
     renderPage();
@@ -555,7 +777,7 @@ describe("LanguageServersPage", () => {
 });
 
 describe("tools.install action", () => {
-  it("installs installable tools and opens the page for the rest", async () => {
+  it("installs installable tools and opens the page on the rest", async () => {
     const { executeAction, registerAction } = await import("@/platform/actions");
     const { activate } = await import("../index");
     const opened: unknown[] = [];
@@ -572,7 +794,8 @@ describe("tools.install action", () => {
       expect(useTools.getState().tools.find((t) => t.name === "gopls")?.status).toBe("installed");
       expect(opened).toEqual([]);
       await executeAction("tools.install", "solargraph");
-      expect(opened).toEqual(["languages.servers"]);
+      // Opened on that tool, where its manual install hint is.
+      expect(opened).toEqual(["languages.servers#solargraph"]);
     } finally {
       disposers.reverse().forEach((d) => d());
     }

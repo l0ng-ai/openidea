@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { springAt, springControllers, type Endpoint } from "./endpoints";
+import { controllersOf, mappedInterfaces, springAt, springControllers, type Endpoint } from "./endpoints";
 import {
   appendRequests,
   bodyLookup,
@@ -198,6 +198,32 @@ describe("Spring mappings (Kotlin)", () => {
   });
 });
 
+describe("mapping conditions", () => {
+  it("keeps a value that has its own '='", () => {
+    const [controller] = springControllers(`package demo;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+public class ReportController {
+    @GetMapping(path = "/report", headers = "Accept=text/plain;charset=UTF-8", params = "range=a=b")
+    public String report() { return ""; }
+
+    @PostMapping(path = "/upload", headers = {"Content-Type=multipart/form-data; boundary=xyz", "X-Token=YWJj=="})
+    public void upload() {}
+}
+`);
+    const [report, upload] = controller!.endpoints;
+    expect(report).toMatchObject({
+      query: [{ name: "range", value: "a=b" }],
+      headers: [{ name: "Accept", value: "text/plain;charset=UTF-8" }],
+    });
+    expect(upload!.headers).toEqual([
+      { name: "Content-Type", value: "multipart/form-data; boundary=xyz" },
+      { name: "X-Token", value: "YWJj==" },
+    ]);
+  });
+});
+
 describe("non-controllers", () => {
   it("ignores classes that are not controllers and files without any", () => {
     expect(springControllers('@Service class A { @GetMapping("/x") void a() {} }')).toEqual([]);
@@ -241,6 +267,19 @@ describe("server address", () => {
       "https://localhost:8443",
     );
     expect(hostFromConfig([parseYaml("spring:\n  webflux:\n    base-path: /rx\n")])).toBe("http://localhost:8080/rx");
+  });
+
+  it("uses https for a key store unless server.ssl.enabled is false", () => {
+    const keyStore = "server.port=8443\nserver.ssl.key-store=classpath:keystore.p12\n";
+    expect(hostFromConfig([parseProperties(keyStore)])).toBe("https://localhost:8443");
+    expect(hostFromConfig([parseProperties(`${keyStore}server.ssl.enabled=false\n`)])).toBe("http://localhost:8443");
+    expect(
+      hostFromConfig([parseYaml("server:\n  ssl:\n    enabled: false\n    key-store: classpath:keystore.p12\n")]),
+    ).toBe("http://localhost:8080");
+    // A profile that turns TLS off over a base file that configures it.
+    expect(hostFromConfig([parseProperties("server.ssl.enabled=false\n"), parseProperties(keyStore)])).toBe(
+      "http://localhost:8443",
+    );
   });
 
   it("looks in the module's src/main/resources", async () => {
@@ -346,5 +385,75 @@ describe("caret lookup", () => {
     expect(at("public void helper").endpoint).toBeNull();
     expect(at("public void helper").controller?.name).toBe("UserController");
     expect(springAt(controllers, 0)).toEqual({ controller: null, endpoint: null });
+  });
+});
+
+describe("mappings inherited from an interface", () => {
+  // An OpenAPI-generated contract: the controller implements it and declares no mapping itself (#8110).
+  const api = parseSource(`
+package org.example.api;
+import org.springframework.web.bind.annotation.*;
+@RequestMapping("/fallback")
+public interface OwnersApi {
+    String PATH_LIST_OWNERS = "/owners";
+    @RequestMapping(method = RequestMethod.GET, value = OwnersApi.PATH_LIST_OWNERS, produces = { "application/json" })
+    default ResponseEntity<List<OwnerDto>> listOwners(@RequestParam(value = "lastName", required = false) String lastName) {
+        return null;
+    }
+    @RequestMapping(method = RequestMethod.GET, value = PATH_LIST_OWNERS + "/{ownerId}")
+    ResponseEntity<OwnerDto> getOwner(@PathVariable("ownerId") Integer ownerId);
+    @PostMapping("/owners")
+    ResponseEntity<OwnerDto> addOwner(@RequestBody OwnerFieldsDto owner);
+}
+`);
+  const controller = (classMapping: string) =>
+    parseSource(`
+package org.example.rest;
+import org.example.api.OwnersApi;
+import org.springframework.web.bind.annotation.*;
+@RestController
+${classMapping}
+public class OwnerRestController implements OwnersApi, java.io.Serializable {
+    @Override
+    public ResponseEntity<List<OwnerDto>> listOwners(String lastName) { return null; }
+    @Override
+    public ResponseEntity<OwnerDto> getOwner(Integer ownerId) { return null; }
+    @Override
+    public ResponseEntity<OwnerDto> addOwner(OwnerFieldsDto owner) { return null; }
+    @GetMapping("/owners/count")
+    public int count() { return 0; }
+    public void helper() {}
+}
+`);
+
+  it("records the supertypes a class implements", () => {
+    expect(controller("").classes[0]!.supertypes).toEqual(["OwnersApi", "java.io.Serializable"]);
+  });
+
+  it("gives the controller's methods the interface's mappings, under the controller's prefix", () => {
+    const file = controller('@RequestMapping("/api")');
+    const [ctrl] = controllersOf(file, undefined, mappedInterfaces([api]));
+    const routes = ctrl!.endpoints.map((e) => `${e.httpMethod} ${e.paths.join(",")} ${e.methodName}`);
+    expect(routes).toEqual([
+      "GET /api/owners listOwners",
+      "GET /api/owners/{ownerId} getOwner",
+      "POST /api/owners addOwner",
+      "GET /api/owners/count count",
+    ]);
+    const list = ctrl!.endpoints[0]!;
+    // The controller's method is the target; the interface's parameter annotations still count.
+    expect(file.classes[0]!.methods[0]!.nameStart).toBe(list.offset);
+    expect(list.query).toEqual([{ name: "lastName", value: null }]);
+    expect(list.produces).toBe("application/json");
+  });
+
+  it("uses the interface's class mapping when the controller has none", () => {
+    const [ctrl] = controllersOf(controller(""), undefined, mappedInterfaces([api]));
+    expect(ctrl!.endpoints[0]!.paths).toEqual(["/fallback/owners"]);
+  });
+
+  it("finds nothing extra without the interface", () => {
+    const [ctrl] = controllersOf(controller('@RequestMapping("/api")'));
+    expect(ctrl!.endpoints.map((e) => e.methodName)).toEqual(["count"]);
   });
 });

@@ -4,15 +4,15 @@
 //! than one place is taken from the first, in that order.
 //!
 //! Python, Django server, Django tests, pytest, npm, Jest, Vitest, Node.js, Shell Script,
-//! Application, JAR Application, Spring Boot, Go Application / Go Test and compound configurations become the
+//! Application, JAR Application, Spring Boot, Go Application / Go Test, Flutter, Dockerfile and compound configurations become the
 //! matching kinds; other types are skipped with their type.
 //! `$PROJECT_DIR$` (and `$MODULE_DIR$`, `$MODULE_WORKING_DIR$`, `$ContentRoot$`,
 //! `$ProjectFileDir$`, all the project directory here) and `$USER_HOME$` are replaced; another
 //! path variable skips the configuration.
 
 use super::{
-    Entry, Found, SkipReason, command_name, config, env_var, normalize, path_from, project_python, relative_to,
-    working_dir,
+    Entry, Found, SkipReason, command_name, config, dart_package, env_var, flutter_run, normalize, path_from,
+    project_python, relative_to, working_dir,
 };
 use crate::RunConfig;
 use ide_core::IdeResult;
@@ -168,6 +168,8 @@ const JAR_APPLICATION: &str = "JarApplication";
 const SPRING_BOOT: &str = "SpringBootApplicationConfigurationType";
 const GO_APPLICATION: &str = "GoApplicationRunConfiguration";
 const GO_TEST: &str = "GoTestRunConfiguration";
+const FLUTTER: &str = "FlutterRunConfigurationType";
+const DOCKER: &str = "docker-deploy";
 
 type Res<T> = Result<T, SkipReason>;
 
@@ -340,6 +342,8 @@ impl Cx<'_> {
             DJANGO_SERVER => self.django_server(name, c, &mut ignored)?,
             DJANGO_TESTS => self.django_tests(name, c, &mut ignored)?,
             PYTHON_TESTS if matches!(factory, "py.test" | "pytest") => self.pytest(name, c, &mut ignored)?,
+            PYTHON_TESTS if factory == "Unittests" => self.unittest(name, c, &mut ignored)?,
+            PYTHON_TESTS if factory == "Doctests" => self.doctest(name, c, &mut ignored)?,
             NPM => self.npm(name, c, &mut ignored)?,
             JEST | VITEST => self.js_tests(name, c, ty == VITEST, &mut ignored)?,
             NODE => self.node(name, c, &mut ignored)?,
@@ -349,6 +353,8 @@ impl Cx<'_> {
             SPRING_BOOT => self.java_app(name, c, true, &mut ignored)?,
             GO_APPLICATION => self.go_config(name, c, false, &mut ignored)?,
             GO_TEST => self.go_config(name, c, true, &mut ignored)?,
+            FLUTTER => self.flutter(name, c)?,
+            DOCKER => self.dockerfile(name, c, &mut ignored)?,
             COMPOUND => {
                 members = c.children_named("toRun").filter_map(|t| t.attr("name")).map(str::to_owned).collect();
                 config(name, "compound", String::new(), Vec::new(), None)
@@ -357,6 +363,40 @@ impl Cx<'_> {
             other => return Err(SkipReason::UnsupportedType { type_: other.to_owned() }),
         };
         Ok(Found { config, members, ignored })
+    }
+
+    /// Keep Docker's form fields; the frontend resolves the server name to a saved connection
+    /// and uses the native Dockerfile type to generate the platform's run and stop commands.
+    fn dockerfile(&self, name: &str, c: &El, ignored: &mut Vec<String>) -> Res<RunConfig> {
+        let deployment = c.child("deployment").ok_or(SkipReason::NothingToRun)?;
+        if deployment.attr("type") != Some("dockerfile") {
+            return Err(SkipReason::UnsupportedType {
+                type_: format!("{DOCKER} ({})", deployment.attr("type").unwrap_or_default()),
+            });
+        }
+        let settings = deployment.child("settings").ok_or(SkipReason::NothingToRun)?;
+        let file = self.path(settings.option("sourceFilePath"))?.ok_or(SkipReason::NothingToRun)?;
+        let mut rc = config(name, "docker-dockerfile", String::new(), Vec::new(), None);
+        rc.extras.params.extend([
+            ("dockerfile".into(), path_from(self.root, file, self.root)),
+            ("runImage".into(), "true".into()),
+            ("serverName".into(), c.attr("server-name").unwrap_or_default().trim().to_owned()),
+        ]);
+        for (from, to) in [("imageTag", "tag"), ("containerName", "containerName")] {
+            if let Some(value) = self.text(settings.option(from))? {
+                rc.extras.params.insert(to.into(), value);
+            }
+        }
+        for option in settings.children_named("option") {
+            if let Some(key) = option.attr("name")
+                && !matches!(key, "sourceFilePath" | "imageTag" | "containerName")
+            {
+                ignored.push(key.into());
+            }
+        }
+        // The resolved connection ID belongs to this machine, not to the shared project.
+        self.machine_values.set(true);
+        Ok(rc)
     }
 
     /// A Go Application (`GoApplicationRunConfiguration`) or Go Test configuration. Both share
@@ -434,6 +474,41 @@ impl Cx<'_> {
         params.retain(|_, value| !value.is_empty());
         rc.extras.params = params;
         self.envs(c, &mut rc);
+        Ok(rc)
+    }
+
+    /// The Flutter plugin's configuration (its `SdkFields`): `flutter run` in the entry's package,
+    /// `--flavor=<buildFlavor>` then `additionalArgs` after the entry, in the order the Flutter
+    /// form writes them. `attachArgs` (for Flutter Attach) is a form field: with it the form's
+    /// params are stored.
+    fn flutter(&self, name: &str, c: &El) -> Res<RunConfig> {
+        let Some(entry) = self.path(c.option("filePath"))? else {
+            return Err(SkipReason::NothingToRun);
+        };
+        let entry = normalize(&self.root.join(entry));
+        let Some((package, _)) = dart_package(self.root, &entry) else {
+            return Err(SkipReason::MissingFile { file: "pubspec.yaml".into() });
+        };
+        let flavor = self.text(c.option("buildFlavor"))?;
+        let mut extra: Vec<String> = flavor.iter().map(|f| format!("--flavor={f}")).collect();
+        extra.extend(self.words(c.option("additionalArgs"))?);
+        let mut rc = flutter_run(name, self.root, &package, &entry, extra);
+        if let Some(attach) = self.text(c.option("attachArgs"))? {
+            let params = [
+                ("entry", rc.args.get(2).cloned()),
+                ("flavor", flavor),
+                ("arguments", self.text(c.option("additionalArgs"))?),
+                ("attachArgs", Some(attach)),
+            ];
+            rc.extras.params = params.into_iter().filter_map(|(k, v)| Some((k.to_owned(), v?))).collect();
+        }
+        // `<option name="envs"><map><entry key=… value=…/></map></option>`.
+        let envs = c.children_named("option").filter(|o| o.attr("name") == Some("envs"));
+        for e in envs.flat_map(|o| o.children.iter()).flat_map(|m| m.children_named("entry")) {
+            if let Some(key) = e.attr("key").filter(|k| !k.is_empty()) {
+                rc.env.insert(key.to_owned(), e.attr("value").unwrap_or_default().to_owned());
+            }
+        }
         Ok(rc)
     }
 
@@ -630,6 +705,66 @@ impl Cx<'_> {
         Ok(rc)
     }
 
+    /// PyCharm's Unittests: a Python target (`tests.test_money.TestRound`) as unittest's name, a
+    /// file as its path, a folder discovered (`discover -s`, with the configuration's pattern).
+    fn unittest(&self, name: &str, c: &El, ignored: &mut Vec<String>) -> Res<RunConfig> {
+        let (exe, mut args, dir, cwd) = self.interpreter(c, ignored)?;
+        args.extend(["-m".to_owned(), "unittest".to_owned()]);
+        let field = |key: &str| c.option(key).map(json_string).filter(|v| !v.trim().is_empty());
+        if let Some(target) = field("_new_target") {
+            let target = self.expand(&target)?;
+            match field("_new_targetType").as_deref() {
+                Some("PYTHON") => args.push(target),
+                Some("CUSTOM") => {}
+                _ => {
+                    let path = path_from(self.root, file_url_path(&target), &dir);
+                    if path.ends_with(".py") {
+                        args.push(path);
+                    } else {
+                        args.extend(["discover".to_owned(), "-s".to_owned(), path]);
+                        if let Some(pattern) = field("_new_pattern") {
+                            args.extend(["-p".to_owned(), strip_quotes(&pattern).to_owned()]);
+                        }
+                    }
+                }
+            }
+        }
+        args.extend(self.args_quoted(field("_new_additionalArguments").as_deref(), Quotes::Single, &dir)?);
+        let mut rc = config(name, "unittest", exe, args, Some("debugpy"));
+        rc.cwd = cwd.map(Into::into);
+        rc.is_test = true;
+        self.python_env(c, &mut rc, ignored)?;
+        Ok(rc)
+    }
+
+    /// PyCharm's Doctests: a file, or a Python target (`shop.money.round_eur`) as the IDE's
+    /// `file::qualname` (the module found on disk like pytest's targets).
+    fn doctest(&self, name: &str, c: &El, ignored: &mut Vec<String>) -> Res<RunConfig> {
+        let (exe, mut args, dir, cwd) = self.interpreter(c, ignored)?;
+        args.extend(["-m".to_owned(), "doctest".to_owned()]);
+        let field = |key: &str| c.option(key).map(json_string).filter(|v| !v.trim().is_empty());
+        args.extend(self.args_quoted(field("_new_additionalArguments").as_deref(), Quotes::Single, &dir)?);
+        if let Some(target) = field("_new_target") {
+            let target = self.expand(&target)?;
+            match field("_new_targetType").as_deref() {
+                Some("PYTHON") => match self.python_target(&target, &dir) {
+                    Some(node) => args.push(match node.split_once("::") {
+                        Some((file, rest)) => format!("{file}::{}", rest.replace("::", ".")),
+                        None => node,
+                    }),
+                    None => ignored.push("_new_target".into()),
+                },
+                Some("CUSTOM") => {}
+                _ => args.push(path_from(self.root, file_url_path(&target), &dir)),
+            }
+        }
+        let mut rc = config(name, "doctest", exe, args, Some("debugpy"));
+        rc.cwd = cwd.map(Into::into);
+        rc.is_test = true;
+        self.python_env(c, &mut rc, ignored)?;
+        Ok(rc)
+    }
+
     /// A pytest Python target (`tests.test_money.TestRound.test_eur`) as the node id PyCharm
     /// passes (`tests/test_money.py::TestRound::test_eur`, intellij-community `PyTestsShared.kt:366-400`):
     /// the longest prefix that is a module on disk (`a/b.py` or `a/b/__init__.py`, from the working
@@ -687,13 +822,7 @@ impl Cx<'_> {
         };
         let manager = match self.path(c.value("package-manager"))? {
             Some(pm) if ["npm", "pnpm", "yarn", "bun"].contains(&command_name(&pm)) => command_name(&pm).to_owned(),
-            _ => {
-                let pkg = std::fs::read_to_string(dir.join("package.json"))
-                    .ok()
-                    .and_then(|t| serde_json::from_str(&t).ok())
-                    .unwrap_or_default();
-                crate::detect::package_manager(&dir, &pkg).to_owned()
-            }
+            _ => ide_core::project_roots::package_manager(&dir).to_owned(),
         };
         let command = self.text(c.value("command"))?.unwrap_or_else(|| "run".into());
         let scripts: Vec<&str> = c
@@ -1084,8 +1213,12 @@ fn module_count(root: &Path) -> usize {
 /// named after its `artifactId` (usually its folder), a Gradle one `<project>.<path>.<source set>`.
 fn module_dir(root: &Path, name: &str) -> Option<String> {
     let folder = |dir: &Path| dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let exact = |dir: &Path| folder(dir) == name || pom_artifact(dir).is_some_and(|a| a == name);
-    if let Some(dir) = find_module(root, &exact) {
+    // A Maven module is named after its artifactId, so that match wins over a folder of the same
+    // name anywhere above it (a checkout folder named like a child module's artifactId).
+    if let Some(dir) = find_module(root, &|dir: &Path| pom_artifact(dir).is_some_and(|a| a == name)) {
+        return Some(dir);
+    }
+    if let Some(dir) = find_module(root, &|dir: &Path| folder(dir) == name) {
         return Some(dir);
     }
     let gradle = name.strip_suffix(".main").or_else(|| name.strip_suffix(".test")).unwrap_or(name);

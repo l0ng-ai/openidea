@@ -5,8 +5,17 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// The argument that names the project a call is for; the server routes the call by it.
+pub(crate) const PROJECT_PATH: &str = "projectPath";
+
+/// The schema of [`PROJECT_PATH`], which every tool takes.
+pub(crate) fn project_path() -> Value {
+    json!({ "type": "string", "description": "Any directory inside a project that is open in a window or served in the background. Defaults to the connection's project (`?project=`) or the only one open in a window." })
+}
+
 pub struct Call {
     pub client: String,
+    pub caller_session: Option<ide_agent::McpCallerSession>,
     pub tool: String,
     pub host: Arc<Host>,
     pub project: Arc<Project>,
@@ -65,13 +74,18 @@ impl Call {
     }
     /// The projects attached to this one that the user trusts (each is trusted on its own).
     fn trusted_attachments(&self) -> Vec<PathBuf> {
-        attached_projects(self.root())
-            .into_iter()
-            .filter(|root| self.host.trust.trusted(root).unwrap_or(false))
-            .collect()
+        trusted_attachments(&self.host.trust, self.root())
     }
     pub async fn ask(&self, request: ide_core::event::McpUiRequest) -> IdeResult<()> {
         self.host.mcp_requests.ask(self, request).await
+    }
+    /// A window request that answers with a value, e.g. the debug session it started.
+    pub async fn ask_value(&self, request: ide_core::event::McpUiRequest) -> IdeResult<Option<String>> {
+        self.host.mcp_requests.ask_value(self, request).await
+    }
+    /// Whether the project has a window to show what the tool starts (not one loaded for MCP alone).
+    pub fn has_window(&self) -> bool {
+        self.host.mcp_requests.window_ready(&self.window)
     }
     /// Asks the user before a tool changes the project or starts a process, unless brave mode
     /// is on — read from the IDE's own settings only, which a project's settings can't set.
@@ -79,15 +93,34 @@ impl Call {
         if self.host.global_settings.effective().mcp_server.run_without_confirmation {
             return self.project.require_trust();
         }
+        self.confirm_always(subject, detail).await
+    }
+    /// Always asks the user in an open trusted project window, even when brave mode
+    /// (`mcpServer.runWithoutConfirmation`) is enabled. Used for persistent schedule mutations
+    /// and unattended-automation actions so prompt injection cannot silently install schedules.
+    pub async fn confirm_always(&self, subject: &str, detail: Option<String>) -> IdeResult<()> {
+        self.project.require_trust()?;
         self.ask(ide_core::event::McpUiRequest::Confirm {
             client: self.client.clone(),
             tool: self.tool.clone(),
             subject: subject.into(),
-            project: self.root().to_string_lossy().into_owned(),
+            project: ide_core::ipc_path::to_ipc(self.root()),
             detail,
+            background: super::BackgroundProjects::is_key(&self.window),
         })
         .await?;
         self.project.require_trust()
+    }
+    /// Refuses a tool that works through the project's window (its editors, Problems view, Run
+    /// tool window or breakpoints) when the project is served in the background without one.
+    pub fn needs_window(&self) -> IdeResult<()> {
+        if !super::BackgroundProjects::is_key(&self.window) {
+            return Ok(());
+        }
+        let (tool, root) = (&self.tool, self.root().display());
+        Err(IdeError::unavailable(format!(
+            "{tool} needs the project open in a window: {root} is served in the background."
+        )))
     }
     pub fn host(&self) -> Arc<Host> {
         self.host.clone()
@@ -176,7 +209,9 @@ impl Call {
                     let r = ide_vfs::split_archive_path(&r).map_or(r.clone(), |(archive, _)| archive);
                     dunce::canonicalize(r).is_ok_and(|r| real.starts_with(r))
                 }) {
-                    return Err(IdeError::invalid("path is outside the project's content roots"));
+                    return Err(IdeError::invalid(
+                        "path is outside the project's content roots: ask the user before reading anything else outside the project",
+                    ));
                 }
                 Ok(entry.map_or_else(|| real.clone(), |entry| PathBuf::from(format!("{}!/{entry}", real.display()))))
             })
@@ -235,9 +270,7 @@ impl Tool {
                 read_only: true,
                 destructive: false,
                 output_schema: None,
-                input_schema: json!({ "type": "object", "properties": {
-                    "projectPath": { "type": "string", "description": "Any directory inside an open project. Optional when only one project is open." }
-                }, "required": [] }),
+                input_schema: json!({ "type": "object", "properties": { PROJECT_PATH: project_path() }, "required": [] }),
             },
             handler: Arc::new(move |call| Box::pin(handler(call))),
         }
@@ -258,6 +291,13 @@ impl Tool {
         self.metadata.input_schema["properties"][param.name] = schema;
         if param.required {
             self.metadata.input_schema["required"].as_array_mut().unwrap().push(param.name.into());
+        }
+        self
+    }
+    pub fn schema_param(mut self, name: &'static str, required: bool, schema: Value) -> Self {
+        self.metadata.input_schema["properties"][name] = schema;
+        if required {
+            self.metadata.input_schema["required"].as_array_mut().unwrap().push(name.into());
         }
         self
     }
@@ -307,7 +347,9 @@ pub fn resolve_inside(root: &Path, raw: &str) -> IdeResult<PathBuf> {
     }
     let root = dunce::canonicalize(root)?;
     if !real.starts_with(&root) {
-        return Err(IdeError::invalid("path is outside the project"));
+        return Err(IdeError::invalid(
+            "path is outside the project: these tools change files inside it only; ask the user before touching anything outside it",
+        ));
     }
     if real
         .strip_prefix(&root)
@@ -321,6 +363,11 @@ pub fn resolve_inside(root: &Path, raw: &str) -> IdeResult<PathBuf> {
 }
 pub fn ensure_inside(root: &Path, path: &Path) -> IdeResult<()> {
     resolve_inside(root, &path.to_string_lossy()).map(|_| ())
+}
+
+/// The projects attached to the one at `root` that the user trusts (each is trusted on its own).
+pub(crate) fn trusted_attachments(trust: &crate::trust::TrustStore, root: &Path) -> Vec<PathBuf> {
+    attached_projects(root).into_iter().filter(|p| trust.trusted(p).unwrap_or(false)).collect()
 }
 
 /// The projects attached to the one at `root` (its workspace members), `root` itself left out.

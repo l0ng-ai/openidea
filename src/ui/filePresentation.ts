@@ -1,12 +1,13 @@
 /** Visible-file JVM presentation: one bounded IPC batch, shared cache and watcher. */
 import { useEffect, useMemo } from "react";
 import { create } from "zustand";
-import { fileIconName, useFileIconRevision, type IconName } from "./icons";
+import { fileIconName, fileIconsForCode, useFileIconRevision, type IconName } from "./icons";
 import { call, commands, isTauri, onIdeEvent, type JvmPresentation } from "@/platform/ipc";
 import { basename, relativePath, useProject } from "@/platform/project";
 import { rootFor, type RootFolder } from "@/platform/languageSettings";
-import { useEffectiveRoots } from "@/platform/projectRoots";
+import { useDetectedRoots, useEffectiveRoots, useProjectRoots, type AttachedProject } from "@/platform/projectRoots";
 import { useProjectPresentation } from "@/platform/projectPresentation";
+import { projectScopeForPath } from "./folderPresentation";
 
 const JVM = /\.(java|kt)$/;
 const MAX_CACHE = 4096;
@@ -112,21 +113,16 @@ function mount(path: string) {
   };
 }
 
-export function presentationIcon(
+/** The code element icon of a Java/Kotlin file, or null when it has none (no declaration, not loaded yet). */
+function codeIcon(
   path: string,
   info: JvmPresentation | null | undefined,
   roots: readonly RootFolder[],
   root: string | null,
-  spring: boolean,
-): IconName {
+): IconName | null {
+  if (!info?.kind) return null;
   const name = basename(path);
   const role = root ? rootFor(roots, relativePath(root, path))?.kind : null;
-  if (
-    /^(application|bootstrap).*\.(yml|yaml|properties)$/.test(name) &&
-    (spring || role === "resources" || role === "testResources")
-  )
-    return "spring-config";
-  if (!info?.kind) return fileIconName(name, path);
   if (info.springBoot) return "spring-boot";
   if (/(Tests?|[a-z\d]IT)\.(java|kt)$/.test(name) || role === "test") return "jvm-test";
   const kind: Record<NonNullable<JvmPresentation["kind"]>, IconName> = {
@@ -140,6 +136,32 @@ export function presentationIcon(
     object: "kotlin-object",
   };
   return kind[info.kind];
+}
+
+export function presentationIcon(
+  path: string,
+  info: JvmPresentation | null | undefined,
+  roots: readonly RootFolder[],
+  root: string | null,
+  spring: boolean,
+): IconName {
+  const name = basename(path);
+  const role = root ? rootFor(roots, relativePath(root, path))?.kind : null;
+  const config = /^(application|bootstrap).*\.(yml|yaml|properties)$/.exec(name);
+  if (config && (spring || role === "resources" || role === "testResources"))
+    return config[2] === "properties" ? "spring-config-properties" : "spring-config-yaml";
+  const code = codeIcon(path, info, roots, root);
+  return code && !fileIconsForCode() ? code : fileIconName(name, path);
+}
+
+/** The code element icon, as a corner badge, while the file icon theme's icon stands in for it. */
+export function presentationBadge(
+  path: string,
+  info: JvmPresentation | null | undefined,
+  roots: readonly RootFolder[],
+  root: string | null,
+): IconName | null {
+  return fileIconsForCode() ? codeIcon(path, info, roots, root) : null;
 }
 
 export function useJvmPresentation(path: string, mtime?: number | null) {
@@ -156,18 +178,30 @@ export function useJvmPresentation(path: string, mtime?: number | null) {
   return cache((s) => s.entries.get(path));
 }
 
+const EMPTY_ATTACHED: AttachedProject[] = [];
+
 export function useFilePresentation(path: string, mtime?: number | null) {
   useFileIconRevision();
   const info = useJvmPresentation(path, mtime);
   const roots = useEffectiveRoots();
+  const detected = useDetectedRoots();
   const root = useProject((s) => s.project?.root ?? null);
+  const attached = useProjectRoots((s) => (s.root === root ? s.attached : EMPTY_ATTACHED));
   const build = useProjectPresentation();
-  const icon = presentationIcon(path, info, roots, root, build.spring);
-  return { icon, runnable: !!info?.runnable && icon !== "spring-boot" && icon !== "jvm-test" };
+  const scope = useMemo(
+    () => projectScopeForPath(path, root, roots, detected, attached),
+    [path, root, roots, detected, attached],
+  );
+  const icon = presentationIcon(path, info, scope.ownerRoots, scope.ownerRoot, build.spring);
+  return {
+    icon,
+    runnable: !!info?.runnable && icon !== "spring-boot" && icon !== "jvm-test",
+    deprecated: !!info?.deprecated,
+  };
 }
 
 /** Tab strips resolve their mounted file tabs through the same batch as tree rows. */
-export function useFilePresentationIcons(paths: readonly string[]) {
+export function useFilePresentations(paths: readonly string[]) {
   const key = JSON.stringify(paths);
   useEffect(() => {
     const disposers = (JSON.parse(key) as string[]).map(mount);
@@ -176,17 +210,25 @@ export function useFilePresentationIcons(paths: readonly string[]) {
   const entries = cache((s) => s.entries);
   const iconRevision = useFileIconRevision();
   const roots = useEffectiveRoots();
+  const detected = useDetectedRoots();
   const root = useProject((s) => s.project?.root ?? null);
+  const attached = useProjectRoots((s) => (s.root === root ? s.attached : EMPTY_ATTACHED));
   const build = useProjectPresentation();
   return useMemo(
     () =>
       new Map(
-        (JSON.parse(key) as string[]).map((path) => [
-          path,
-          presentationIcon(path, entries.get(path), roots, root, build.spring),
-        ]),
+        (JSON.parse(key) as string[]).map((path) => {
+          const scope = projectScopeForPath(path, root, roots, detected, attached);
+          return [
+            path,
+            {
+              icon: presentationIcon(path, entries.get(path), scope.ownerRoots, scope.ownerRoot, build.spring),
+              deprecated: !!entries.get(path)?.deprecated,
+            },
+          ];
+        }),
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- iconRevision: the file icon theme changed
-    [key, entries, roots, root, build.spring, iconRevision],
+    [key, entries, roots, detected, attached, root, build.spring, iconRevision],
   );
 }

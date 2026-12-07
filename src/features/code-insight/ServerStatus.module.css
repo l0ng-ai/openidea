@@ -11,7 +11,7 @@
   background: var(--success);
 }
 .busy {
-  background: var(--accent);
+  background: var(--warning);
   animation: pulse 1.2s var(--ease) infinite alternate;
 }
 .error {
@@ -31,10 +31,33 @@
   }
 }
 .panel {
-  width: 340px;
-  padding: 6px 0;
+  width: min(340px, calc(100vw - 2 * var(--space-3)));
+  max-height: min(60vh, 440px);
+  overflow-y: auto;
+  padding: var(--space-1-5) 0;
   font-family: var(--font-ui);
   font-size: var(--fs-ui);
+}
+.widgetIcons {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.indicator {
+  position: absolute;
+  right: -2px;
+  bottom: -1px;
+  margin: 0;
+  box-shadow: 0 0 0 1px var(--bg-frame);
+}
+.section + .section {
+  border-top: 1px solid var(--border-popup);
+  margin-top: var(--space-1);
+  padding-top: var(--space-1);
+}
+.empty {
+  padding: var(--space-1) var(--space-3);
+  color: var(--fg-subtle);
 }
 .header {
   padding: 2px 12px 6px;
@@ -55,7 +78,9 @@
 }
 .name {
   color: var(--fg-emphasis);
-  margin-right: 8px;
+  margin-right: var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .status {
   color: var(--fg-subtle);
@@ -82,4 +107,10 @@
   color: var(--fg);
   -webkit-user-select: text;
   user-select: text;
+}
+
+/* Some server has a newer version (Update in its row). */
+.updateBadge {
+  margin-left: 4px;
+  color: var(--accent);
 }

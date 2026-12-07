@@ -29,8 +29,8 @@ const INITIAL_LOAD_WAIT: Duration = Duration::from_secs(5);
 const STARTUP_FINISHED_DELAY: Duration = Duration::from_millis(1500);
 /// How often the marketplace index is read again (revocations).
 const MARKET_REFRESH: Duration = Duration::from_secs(24 * 60 * 60);
-/// Period of [`PluginHost::flush_events`]; [`PluginHost::tick`] runs every
-/// [`TICKS_PER_SUPERVISION`] of them.
+/// Longest wait between two [`PluginHost::flush_events`] (a linked plugin's change wakes the
+/// pump earlier); [`PluginHost::tick`] runs every [`TICKS_PER_SUPERVISION`] of them.
 const EVENT_FLUSH: Duration = Duration::from_millis(250);
 const TICKS_PER_SUPERVISION: u32 = 20;
 /// Plugin changes (install, enable, grants) reach remote servers after this quiet time.
@@ -115,8 +115,12 @@ pub fn create_host(app: &AppHandle, data_dir: &Path, project_host: &Arc<ide_host
     host.set_workspace(Some(Arc::new(HostWorkspace(Arc::downgrade(project_host)))));
     // The official plugins (published with each release) are listed until the user picks another index.
     host.set_default_market_url(Some(ide_host::plugins::OFFICIAL_MARKET_INDEX.into()));
+    host.set_downloads(project_host.global_settings.effective().tool_downloads);
     #[cfg(target_os = "macos")]
     host.set_secret_store(Arc::new(KeychainSecrets));
+    // Secret Service / Windows Credential Manager elsewhere, like saved SSH and agent values.
+    #[cfg(not(target_os = "macos"))]
+    host.use_credential_store();
     ide_host::plugins::set_editor_providers(Some(&host));
     let weak = Arc::downgrade(project_host);
     host.set_project_policy(Arc::new(move |root| {
@@ -131,15 +135,18 @@ pub fn create_host(app: &AppHandle, data_dir: &Path, project_host: &Arc<ide_host
         let Some(host) = loader.upgrade() else { return };
         host.startup_finished();
         host.warm_component_cache();
+        let wake = host.event_wake();
         drop(host);
         // Event delivery; supervision (crash reports, idle reclaim, `on-schedule`);
         // the daily marketplace check (revocations).
         let mut market_due = std::time::Instant::now() + Duration::from_secs(60);
-        for n in 1u32.. {
-            std::thread::sleep(EVENT_FLUSH);
+        let mut tick_due = std::time::Instant::now() + EVENT_FLUSH * TICKS_PER_SUPERVISION;
+        loop {
+            wake.wait(EVENT_FLUSH);
             let Some(host) = loader.upgrade() else { return };
             host.flush_events();
-            if n % TICKS_PER_SUPERVISION == 0 {
+            if std::time::Instant::now() >= tick_due {
+                tick_due = std::time::Instant::now() + EVENT_FLUSH * TICKS_PER_SUPERVISION;
                 host.tick();
             }
             if std::time::Instant::now() >= market_due {
@@ -251,6 +258,52 @@ pub async fn plugin_revoke_net_host(state: State<'_, AppState>, id: String, host
     blocking(move || plugins.revoke_net_host(&id, &host)).await
 }
 
+/// The host a `net:setting:` grant derives from `value` (a bare host or a
+/// URL), validated with the manifest host rules; an error refuses the value.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_net_setting_host(
+    state: State<'_, AppState>,
+    id: String,
+    setting: String,
+    value: String,
+) -> IdeResult<String> {
+    let plugins = state.plugins.clone();
+    blocking(move || plugins.net_setting_host(&id, &setting, &value)).await
+}
+
+/// Approves `host` for the plugin's `net:setting:<key>` grant (applied in
+/// Settings, or the pending row); refused when the setting no longer holds it.
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_approve_net_setting(
+    state: State<'_, AppState>,
+    id: String,
+    setting: String,
+    http: bool,
+    host: String,
+) -> IdeResult<PluginInfo> {
+    let plugins = state.plugins.clone();
+    blocking(move || plugins.approve_net_setting(&id, &setting, http, &host)).await
+}
+
+/// Drops the approved host of a `net:setting:<key>` grant (revoked, or the
+/// setting's value cleared).
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_forget_net_setting(
+    state: State<'_, AppState>,
+    id: String,
+    setting: String,
+    http: bool,
+) -> IdeResult<PluginInfo> {
+    let plugins = state.plugins.clone();
+    blocking(move || plugins.forget_net_setting(&id, &setting, http)).await
+}
+
 /// Links a development plugin folder (`openidea-plugin link` does the same from a terminal).
 #[desktop_command(trust = trusted)]
 #[tauri::command]
@@ -352,8 +405,9 @@ pub(crate) async fn plugin_event_kinds(window: tauri::Window) -> Vec<EventKind> 
     kinds.await.unwrap_or_default()
 }
 
-/// The page of a plugin's web view or custom editor (`web = …`).
-#[desktop_command(trust = trusted)]
+/// The page of a plugin's web view or custom editor (`web = …`). Projectless
+/// Get from VCS windows show clone-source pages; Restricted Mode still runs no plugin UI.
+#[desktop_command(trust = outside_restricted)]
 #[tauri::command]
 #[specta::specta]
 pub fn plugin_web_page(
@@ -565,24 +619,30 @@ pub struct PluginSecretState {
     pub set: bool,
 }
 
-#[desktop_command(trust = trusted)]
+#[desktop_command(trust = outside_restricted)]
 #[tauri::command]
 #[specta::specta]
-pub fn plugin_secrets(state: State<'_, AppState>, plugin_id: String) -> IdeResult<Vec<PluginSecretState>> {
-    Ok(state.plugins.secrets(&plugin_id)?.into_iter().map(|(name, set)| PluginSecretState { name, set }).collect())
+pub async fn plugin_secrets(state: State<'_, AppState>, plugin_id: String) -> IdeResult<Vec<PluginSecretState>> {
+    let host = state.plugins.clone();
+    blocking(move || {
+        Ok(host.secrets(&plugin_id)?.into_iter().map(|(name, set)| PluginSecretState { name, set }).collect())
+    })
+    .await
 }
 
 /// Stores a plugin secret (`None` or empty deletes it). The value never goes back to the UI or the plugin.
-#[desktop_command(trust = trusted)]
+/// The keychain call takes up to hundreds of milliseconds, so it runs on the blocking pool.
+#[desktop_command(trust = outside_restricted)]
 #[tauri::command]
 #[specta::specta]
-pub fn plugin_set_secret(
+pub async fn plugin_set_secret(
     state: State<'_, AppState>,
     plugin_id: String,
     name: String,
     value: Option<String>,
 ) -> IdeResult<()> {
-    state.plugins.set_secret(&plugin_id, &name, value.as_deref())
+    let host = state.plugins.clone();
+    blocking(move || host.set_secret(&plugin_id, &name, value.as_deref())).await
 }
 
 /// Plugin secrets in the login keychain (service `ai.l0ng.openidea.plugin.<id>`).
@@ -643,8 +703,10 @@ pub fn plugin_set_theme_frame(state: State<'_, AppState>, color: Option<String>)
 
 ide_command::desktop_domain!(
     plugin_activation_event,
+    plugin_approve_net_setting,
     plugin_assets,
     plugin_catalog,
+    plugin_forget_net_setting,
     plugin_grant,
     plugin_install_dir,
     plugin_installed_intellij_themes,
@@ -654,6 +716,7 @@ ide_command::desktop_domain!(
     plugin_market,
     plugin_market_download,
     plugin_market_url,
+    plugin_net_setting_host,
     plugin_preview_install,
     plugin_read_intellij_theme,
     plugin_reload,

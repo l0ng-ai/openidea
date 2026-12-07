@@ -2,45 +2,57 @@
 .dialog {
   height: min(602px, calc(100vh - 48px));
 }
+.dialog [data-dialog-body] {
+  overflow: hidden;
+}
+.dialog [data-dialog-footer] {
+  border-top: 1px solid var(--border);
+}
 .layout {
-  display: grid;
-  grid-template-columns: 220px 1fr;
   height: 100%;
-  min-height: 0;
 }
 .sidebar {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  border-right: 1px solid var(--border);
+  background: var(--bg-island);
 }
 .search {
-  margin: 8px;
+  flex: none;
+  margin: var(--space-2);
 }
 .list {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 0 4px 8px;
+  padding: 0 var(--space-1) var(--space-2);
 }
 .groupLabel {
-  padding: 8px 8px 4px;
+  padding: var(--space-2) var(--space-2) var(--space-1);
   color: var(--fg-subtle);
   font-size: var(--fs-small);
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }
 .entry {
   display: flex;
   align-items: center;
   gap: var(--space-2);
   width: 100%;
-  height: 26px;
-  padding: 0 8px;
+  height: var(--h-list-row);
+  padding: 0 var(--space-2);
   border: 0;
   border-radius: var(--radius-control, 4px);
   background: transparent;
   color: var(--fg);
   font: inherit;
   text-align: left;
+}
+.appIcon {
+  flex: none;
+}
+.entry > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .entry:hover {
   background: var(--bg-hover);
@@ -54,33 +66,50 @@
   outline-offset: -2px;
 }
 .form {
+  flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-3);
+  min-width: 0;
   min-height: 0;
-  overflow-y: auto;
-  padding: 16px;
+  overflow: auto;
+  padding: var(--space-4);
+  font-size: var(--fs-ui);
 }
 .description {
   color: var(--fg-subtle);
+  overflow-wrap: anywhere;
 }
 .grid {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-columns: fit-content(38%) minmax(0, 1fr);
   align-items: center;
   gap: var(--space-2) var(--space-3);
 }
 .label {
   color: var(--fg);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
-.inline {
+.location {
   display: flex;
-  gap: var(--space-2);
+  align-items: center;
+  padding-inline-end: var(--space-1);
+  border-radius: var(--radius-control);
+  background: var(--bg-field, var(--bg-button));
+  box-shadow: inset 0 0 0 1px var(--border-button);
 }
-.inline > :first-child {
+.location:focus-within {
+  box-shadow:
+    inset 0 0 0 1px var(--focus-ring),
+    0 0 0 1px var(--focus-ring);
+}
+.location .locationInput {
   flex: 1;
   min-width: 0;
+  padding-inline: var(--space-2);
+}
+.fieldSelect {
+  max-width: 100%;
 }
 .hint,
 .fieldHint {
@@ -90,6 +119,9 @@
 }
 .hint {
   min-height: 1.5em;
+}
+.hint.hintError {
+  color: var(--danger);
 }
 .fieldHint {
   margin-top: 4px;
@@ -112,17 +144,22 @@
 }
 .segmented {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   border-radius: var(--radius-control, 4px);
   box-shadow: inset 0 0 0 1px var(--border-button);
 }
 .segmented button {
-  height: var(--h-field, 28px);
-  padding: 0 14px;
+  min-height: var(--h-field, 28px);
+  min-width: 0;
+  max-width: 100%;
+  padding: var(--space-1) var(--space-3);
   border: 0;
   border-radius: inherit;
   background: transparent;
   color: var(--fg);
   font: inherit;
+  overflow-wrap: anywhere;
 }
 .segmented button[aria-pressed="true"] {
   background: var(--bg-tab-selected);
@@ -147,14 +184,18 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  height: 22px;
-  padding: 0 6px 0 8px;
+  min-height: 22px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 var(--space-1-5) 0 var(--space-2);
   border: 1px solid var(--border);
   border-radius: 11px;
   background: var(--bg-control);
   color: var(--fg);
   font: inherit;
   font-size: var(--fs-small);
+  overflow-wrap: anywhere;
+  text-align: left;
 }
 .chip:hover {
   background: var(--bg-control-hover);
@@ -185,6 +226,7 @@
   color: var(--fg-strong);
 }
 .log {
+  overscroll-behavior-y: none;
   flex: 1;
   min-height: 0;
   margin: 0;
@@ -198,4 +240,101 @@
   font-size: var(--fs-small);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* The New Project window */
+.windowBody {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.windowBody .form {
+  padding-top: 0;
+}
+.windowBody .progress {
+  height: 100%;
+  padding-top: 0;
+}
+
+/* The Xcode Project chooser: platform tabs, a filter and template tiles by section */
+.chooser {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  font-size: var(--fs-ui);
+}
+.chooserBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-4) var(--space-4) var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+.chooserBar .segmented button[aria-selected="true"] {
+  background: var(--bg-tab-selected);
+  box-shadow: inset 0 0 0 1px var(--border-tab-selected);
+  color: var(--fg-strong);
+}
+.chooserFilter {
+  flex: 1 1 140px;
+  max-width: 240px;
+  margin-inline-start: auto;
+}
+.templates {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 var(--space-4) var(--space-3);
+}
+.sectionLabel {
+  padding: var(--space-3) 0 var(--space-2);
+  border-bottom: 1px solid var(--border);
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+  font-weight: 600;
+}
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: var(--space-2);
+  padding: var(--space-3) 0;
+}
+.tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-3) var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-control, 4px);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: center;
+}
+.tile > span {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.tile:hover {
+  background: var(--bg-hover);
+}
+.tile[aria-selected="true"] {
+  background: var(--bg-list-selected);
+  color: var(--fg-strong);
+}
+.tile:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.readonly {
+  color: var(--fg-subtle);
+}
+.windowBody .chooserBar {
+  padding-top: 0;
 }

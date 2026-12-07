@@ -24,6 +24,10 @@ pub enum Capability {
     IdeCommands,
     /// Manage only its own project database sources and write their credentials.
     DatabaseSources,
+    /// Read table metadata of connected project sources; never rows or credentials.
+    DatabaseSchema,
+    /// Execute SQL statements against connected project database sources.
+    DatabaseQuery,
     VcsRead,
     VcsWrite,
     /// The Maven / Gradle dependency graph the IDE resolved.
@@ -38,12 +42,21 @@ pub enum Capability {
     InputEvents,
     /// The system clipboard, from the plugin's web views.
     Clipboard,
+    /// Read the clipboard from commands and view actions the user ran (API 1.11).
+    ClipboardRead,
     /// HTTPS (and loopback HTTP) to one host (`*.example.com` matches subdomains).
     Net(String),
     /// Ask the user when the first request goes to an HTTPS (or loopback) host
     /// the manifest does not list; each answer applies to one host. Plain
     /// HTTP elsewhere always needs `net.http:<host>`.
     NetAsk,
+    /// The host of the `string` setting `key`, approved when the user applies
+    /// its value in Settings (`net:setting:server`, `net.http:setting:server`).
+    /// HTTPS (and loopback HTTP) unless `http`.
+    NetSetting {
+        http: bool,
+        key: String,
+    },
     /// Unencrypted HTTP to one host.
     NetHttp(String),
     /// A local socket or named pipe on the project machine.
@@ -60,6 +73,12 @@ pub enum Capability {
     /// Load the plugin's Java agent into the JVMs of Java run configurations. Never
     /// declared: it comes from `[[contributes.javaAgents]]`.
     JavaAgent,
+    /// Fork a recorded native agent session into a new task in the open project (API 1.18).
+    Agents,
+    /// Read stdout and stderr lines from Run and Debug consoles in trusted projects (API 1.21).
+    RunOutput,
+    /// Query running IDE language servers for symbol types, definitions, references and outlines (API 1.21).
+    CodeSemantics,
 }
 
 /// How a grant is presented (plan 4.2).
@@ -77,21 +96,31 @@ pub enum Risk {
 impl Capability {
     pub fn risk(&self) -> Risk {
         match self {
-            Self::ProjectRead | Self::EditorRead | Self::Storage | Self::Events | Self::VcsRead | Self::BuildRead => {
-                Risk::Low
-            }
+            Self::ProjectRead
+            | Self::EditorRead
+            | Self::Storage
+            | Self::Events
+            | Self::VcsRead
+            | Self::BuildRead
+            | Self::CodeSemantics => Risk::Low,
             Self::EditorWrite
             | Self::DatabaseSources
+            | Self::DatabaseSchema
             | Self::VcsWrite
             | Self::Net(_)
             | Self::NetAsk
+            | Self::NetSetting { .. }
             | Self::NetHttp(_)
             | Self::Secrets
             | Self::InputEvents
-            | Self::Clipboard => Risk::Medium,
+            | Self::Clipboard
+            | Self::ClipboardRead
+            | Self::Agents
+            | Self::RunOutput => Risk::Medium,
             // A trusted project's own files name the programs the IDE starts (its settings, its
             // build scripts), so writing them is running code.
             Self::ProjectWrite
+            | Self::DatabaseQuery
             | Self::IdeCommands
             | Self::Ipc(_)
             | Self::Process(_)
@@ -116,6 +145,8 @@ impl Capability {
             Self::EditorWrite => "Change text in the editor".into(),
             Self::ProjectWrite => "Create and change files in the open project".into(),
             Self::DatabaseSources => "Manage its own database sources and store their passwords in trusted projects".into(),
+            Self::DatabaseSchema => "Read table structures of connected database sources in trusted projects, without rows or passwords".into(),
+            Self::DatabaseQuery => "Execute SQL queries and statements on connected database sources in trusted projects".into(),
             Self::IdeCommands => "Run any IDE action or other plugins' commands as if you chose them, including running programs, committing and pushing".into(),
             Self::VcsRead => "Read version control state".into(),
             Self::VcsWrite => "Change version control state (commit, fetch, checkout)".into(),
@@ -127,10 +158,17 @@ impl Capability {
             Self::Clipboard => {
                 "Copy to the clipboard from its commands, and read and write it from its web views".into()
             }
+            Self::ClipboardRead => "Read the clipboard's text and images when you run one of its commands".into(),
             Self::Net(host) => format!("Connect to {host} (from the machine the project is on)"),
             Self::NetAsk => {
                 "Ask to connect to a host that is not on the list the first time it tries; you allow or refuse each host, and can revoke the allowed ones"
                     .into()
+            }
+            Self::NetSetting { http, key } if *http => {
+                format!("Connect to the host set in the `{key}` setting over unencrypted HTTP (from the machine the project is on)")
+            }
+            Self::NetSetting { http: _, key } => {
+                format!("Connect to the host set in the `{key}` setting (from the machine the project is on)")
             }
             Self::NetHttp(host) => {
                 format!("Connect to {host} over unencrypted HTTP (from the machine the project is on)")
@@ -145,6 +183,11 @@ impl Capability {
             Self::FsRead(path) => format!("Read files under {path}, outside the project"),
             Self::FsWrite(path) => format!("Change files under {path}, outside the project"),
             Self::JavaAgent => "Run code inside the Java applications you start".into(),
+            Self::Agents => "Fork a recorded agent session into a new task in the open project".into(),
+            Self::RunOutput => "Read stdout and stderr output from Run and Debug consoles in trusted projects".into(),
+            Self::CodeSemantics => {
+                "Query language server symbol definitions, types, references and outlines in trusted projects".into()
+            }
         }
     }
 
@@ -174,6 +217,19 @@ pub fn host_matches(pattern: &str, host: &str) -> bool {
         Some(suffix) => host.len() > suffix.len() + 1 && host.ends_with(&format!(".{suffix}")),
         None => host == pattern,
     }
+}
+
+/// Validates a manifest-style host (letters, digits and `-` labels, at most 253
+/// bytes) and returns it lowercased. A `*` is never valid here — only a
+/// `net:`/`net.http:` grant itself may carry the `*.` subdomain pattern, and a
+/// host taken from a setting value never does.
+pub fn manifest_host(host: &str) -> Result<String, String> {
+    let valid = !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty() && label.len() <= 63 && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        });
+    valid.then(|| host.to_ascii_lowercase()).ok_or_else(|| "invalid host".into())
 }
 
 /// Validates a socket path; a grant may use `*` in its last segment only.
@@ -254,6 +310,8 @@ impl fmt::Display for Capability {
             Self::ProjectWrite => f.write_str("project.write"),
             Self::IdeCommands => f.write_str("ide.commands"),
             Self::DatabaseSources => f.write_str("database.sources"),
+            Self::DatabaseSchema => f.write_str("database.schema"),
+            Self::DatabaseQuery => f.write_str("database.query"),
             Self::VcsRead => f.write_str("vcs.read"),
             Self::VcsWrite => f.write_str("vcs.write"),
             Self::BuildRead => f.write_str("build.read"),
@@ -262,8 +320,11 @@ impl fmt::Display for Capability {
             Self::Events => f.write_str("events"),
             Self::InputEvents => f.write_str("events.input"),
             Self::Clipboard => f.write_str("clipboard"),
+            Self::ClipboardRead => f.write_str("clipboard.read"),
             Self::Net(h) => write!(f, "net:{h}"),
             Self::NetAsk => f.write_str("net:ask"),
+            Self::NetSetting { http, key } if *http => write!(f, "net.http:setting:{key}"),
+            Self::NetSetting { http: _, key } => write!(f, "net:setting:{key}"),
             Self::NetHttp(h) => write!(f, "net.http:{h}"),
             Self::Ipc(p) => write!(f, "ipc:{p}"),
             Self::Process(b) => write!(f, "process:{b}"),
@@ -271,6 +332,9 @@ impl fmt::Display for Capability {
             Self::FsRead(p) => write!(f, "fs.read:{p}"),
             Self::FsWrite(p) => write!(f, "fs.write:{p}"),
             Self::JavaAgent => f.write_str("java.agent"),
+            Self::Agents => f.write_str("agents"),
+            Self::RunOutput => f.write_str("run.output"),
+            Self::CodeSemantics => f.write_str("code.semantics"),
         }
     }
 }
@@ -290,23 +354,27 @@ impl FromStr for Capability {
                     if kind == "net" && arg == "ask" {
                         return Ok(Self::NetAsk);
                     }
-                    let host = arg.strip_prefix("*.").unwrap_or(arg);
-                    let valid = !host.is_empty()
-                        && host.len() <= 253
-                        && host.split('.').all(|label| {
-                            !label.is_empty()
-                                && label.len() <= 63
-                                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                        });
-                    if valid {
-                        Ok(if kind == "net" {
-                            Self::Net(arg.to_ascii_lowercase())
+                    // `net:setting:<key>` names the plugin's `string` setting the
+                    // host comes from; the same key rule as a settings schema.
+                    if let Some(key) = arg.strip_prefix("setting:") {
+                        let valid_key = !key.is_empty()
+                            && key.len() <= 64
+                            && key.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+                        return if valid_key {
+                            Ok(Self::NetSetting { http: kind == "net.http", key: key.to_owned() })
                         } else {
-                            Self::NetHttp(arg.to_ascii_lowercase())
-                        })
-                    } else {
-                        Err(format!("invalid host in {s:?}"))
+                            Err(format!("invalid setting key in {s:?}"))
+                        };
                     }
+                    manifest_host(arg.strip_prefix("*.").unwrap_or(arg))
+                        .map(|_| {
+                            if kind == "net" {
+                                Self::Net(arg.to_ascii_lowercase())
+                            } else {
+                                Self::NetHttp(arg.to_ascii_lowercase())
+                            }
+                        })
+                        .map_err(|_| format!("invalid host in {s:?}"))
                 }
                 "ipc" => {
                     validate_ipc_name(arg, true)?;
@@ -340,6 +408,8 @@ impl FromStr for Capability {
             "project.write" => Self::ProjectWrite,
             "ide.commands" => Self::IdeCommands,
             "database.sources" => Self::DatabaseSources,
+            "database.schema" => Self::DatabaseSchema,
+            "database.query" => Self::DatabaseQuery,
             "vcs.read" => Self::VcsRead,
             "vcs.write" => Self::VcsWrite,
             "build.read" => Self::BuildRead,
@@ -348,7 +418,11 @@ impl FromStr for Capability {
             "events" => Self::Events,
             "events.input" => Self::InputEvents,
             "clipboard" => Self::Clipboard,
+            "clipboard.read" => Self::ClipboardRead,
             "java.agent" => Self::JavaAgent,
+            "agents" => Self::Agents,
+            "run.output" => Self::RunOutput,
+            "code.semantics" => Self::CodeSemantics,
             _ => return Err(format!("unknown capability {s:?}")),
         })
     }
@@ -378,11 +452,25 @@ pub struct CapabilityInfo {
     pub optional: bool,
     /// Currently granted.
     pub granted: bool,
+    /// The plugin's own explanation (`[capabilities.reasons]`), shown below `description`.
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// `reason` translated by the plugin's `locales/<tag>.json`, by language tag.
+    #[serde(default)]
+    pub reason_locales: std::collections::BTreeMap<String, String>,
 }
 
 impl CapabilityInfo {
     pub fn new(cap: &Capability, optional: bool, granted: bool) -> Self {
-        Self { id: cap.to_string(), risk: cap.risk(), description: cap.describe(), optional, granted }
+        Self {
+            id: cap.to_string(),
+            risk: cap.risk(),
+            description: cap.describe(),
+            optional,
+            granted,
+            reason: None,
+            reason_locales: Default::default(),
+        }
     }
 }
 
@@ -398,6 +486,7 @@ mod tests {
             "project.write",
             "vcs.write",
             "build.read",
+            "clipboard.read",
             "storage",
             "secrets",
             "events",
@@ -439,6 +528,10 @@ mod tests {
         assert_eq!(Capability::InputEvents.risk(), Risk::Medium);
         assert_eq!("clipboard".parse::<Capability>().unwrap(), Capability::Clipboard);
         assert_eq!(Capability::Clipboard.risk(), Risk::Medium);
+        // Reading is its own grant: neither clipboard capability covers the other.
+        assert_eq!(Capability::ClipboardRead.risk(), Risk::Medium);
+        assert!(!Capability::Clipboard.covers(&Capability::ClipboardRead));
+        assert!(!Capability::ClipboardRead.covers(&Capability::Clipboard));
         assert_eq!(Capability::Process("cargo".into()).risk(), Risk::High);
         assert_eq!(Capability::Lsp("phoxite".into()).risk(), Risk::High);
         assert_eq!(Capability::BuildRead.risk(), Risk::Low);
@@ -539,8 +632,113 @@ mod net_ask_tests {
 }
 
 #[cfg(test)]
+mod net_setting_tests {
+    use super::*;
+
+    /// `net:setting:<key>` names a settings key instead of a host: the host
+    /// comes from the setting's value and is approved when the user sets it
+    /// (#3809).
+    #[test]
+    fn setting_derived_grants_parse_and_print() {
+        for s in ["net:setting:server", "net.http:setting:server"] {
+            let cap: Capability = s.parse().unwrap();
+            assert_eq!(cap.to_string(), s, "{s}");
+            assert_eq!(cap.risk(), Risk::Medium, "{s}");
+        }
+        assert_eq!(
+            "net:setting:server".parse::<Capability>().unwrap(),
+            Capability::NetSetting { http: false, key: "server".into() }
+        );
+        assert_eq!(
+            "net.http:setting:server".parse::<Capability>().unwrap(),
+            Capability::NetSetting { http: true, key: "server".into() }
+        );
+        assert!(!"net:setting:server".parse::<Capability>().unwrap().auto_migrates());
+        let derived = "net:setting:server".parse::<Capability>().unwrap();
+        assert!(derived.describe().contains("`server`"));
+        assert!("net.http:setting:server".parse::<Capability>().unwrap().describe().contains("unencrypted"));
+    }
+
+    #[test]
+    fn setting_derived_grants_stay_strict() {
+        for s in ["net:setting:", "net:setting:a b", "net:setting:a:b", "net.http:setting:"] {
+            assert!(s.parse::<Capability>().is_err(), "{s}");
+        }
+    }
+
+    /// The derivation covers nothing by itself: a literal-host grant and a
+    /// setting-derived grant are different grants, and the host materializes
+    /// only after the user approves the setting's value.
+    #[test]
+    fn derived_grants_do_not_cover_literal_hosts() {
+        let derived: Capability = "net:setting:server".parse().unwrap();
+        let literal: Capability = "net:gitlab.intranet.example".parse().unwrap();
+        assert!(!derived.covers(&literal));
+        assert!(!literal.covers(&derived));
+        assert!(!derived.covers(&"net.http:gitlab.intranet.example".parse().unwrap()));
+        assert!(!derived.covers(&"net:setting:other".parse().unwrap()));
+    }
+
+    /// The host of a setting value passes the same rules as a manifest host,
+    /// and a `*` is refused (`net:*` stays impossible).
+    #[test]
+    fn value_hosts_follow_the_manifest_host_rules() {
+        assert_eq!(manifest_host("GitLab.Intranet.Example").unwrap(), "gitlab.intranet.example");
+        for bad in
+            ["", "*", "*.example.com", "a b", "under_score.example", "gitlab.intranet.example.", &"a".repeat(254)]
+        {
+            assert!(manifest_host(bad).is_err(), "{bad}");
+        }
+        let long = ["a".repeat(61), "b".repeat(61), "c".repeat(61), "d".repeat(61)].join(".");
+        assert_eq!(long.len(), 247);
+        assert!(manifest_host(&long).is_ok());
+        assert!(
+            manifest_host(&["a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(63)].join(".")).is_err(),
+            "over 253 bytes"
+        );
+        assert!(manifest_host(&"a".repeat(64)).is_err(), "over 63 bytes per label");
+        // Pattern grants keep working: only a value (and a bare host) refuses `*`.
+        assert!("net:*.github.com".parse::<Capability>().is_ok());
+    }
+}
+
+#[cfg(test)]
 mod database_tests {
     use super::*;
+    #[test]
+    fn database_schema_is_a_separate_medium_risk_grant_requiring_api20() {
+        let cap: Capability = "database.schema".parse().unwrap();
+        assert_eq!(cap, Capability::DatabaseSchema);
+        assert_eq!(cap.to_string(), "database.schema");
+        assert_eq!(cap.risk(), Risk::Medium);
+        assert!(!cap.auto_migrates());
+        for other in [Capability::ProjectRead, Capability::DatabaseSources] {
+            assert!(!other.covers(&cap));
+        }
+        for (api, valid) in [("^1.19", false), ("^1.20", true)] {
+            let text = format!(
+                "id='schema'\nname='Schema'\nversion='1.0.0'\nengines.openidea='{api}'\n[capabilities]\nrequired=['database.schema']"
+            );
+            assert_eq!(crate::Manifest::parse(&text).is_ok(), valid);
+        }
+    }
+    #[test]
+    fn database_query_is_a_separate_high_risk_grant_requiring_api21() {
+        let cap: Capability = "database.query".parse().unwrap();
+        assert_eq!(cap, Capability::DatabaseQuery);
+        assert_eq!(cap.to_string(), "database.query");
+        assert_eq!(cap.risk(), Risk::High);
+        assert!(!cap.auto_migrates());
+        for other in [Capability::ProjectRead, Capability::DatabaseSources, Capability::DatabaseSchema] {
+            assert!(!other.covers(&cap));
+        }
+        for (api, valid) in [("^1.20", false), ("^1.21", true)] {
+            let text = format!(
+                "id='query'\nname='Query'\nversion='1.0.0'\nengines.openidea='{api}'\n[capabilities]\nrequired=['database.query']"
+            );
+            assert_eq!(crate::Manifest::parse(&text).is_ok(), valid);
+        }
+    }
     #[test]
     fn database_sources_is_a_medium_risk_exact_grant_requiring_api4() {
         let cap: Capability = "database.sources".parse().unwrap();

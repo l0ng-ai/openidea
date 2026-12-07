@@ -48,7 +48,13 @@ const REPLY = [
   "```",
 ].join("\n");
 
-async function openReply(page: Page, text: string, imageData?: string, theme?: "dark" | "light") {
+async function openReply(
+  page: Page,
+  text: string,
+  imageData?: string,
+  theme?: "dark" | "light",
+  status: "ready" | "running" = "ready",
+) {
   await page.goto("/");
   await page.getByRole("tree", { name: "Project" }).waitFor();
   await page.evaluate(
@@ -88,7 +94,7 @@ async function openReply(page: Page, text: string, imageData?: string, theme?: "
       });
       store.dockTask(task.id);
     },
-    { task: TASK, text, imageData, theme },
+    { task: { ...TASK, status }, text, imageData, theme },
   );
   const reply = page.locator("[class*='_markdown_']").first();
   await reply.locator("h1, p").first().waitFor();
@@ -149,7 +155,7 @@ test("opens slash-prefixed Windows Markdown links with preview content and hover
   for (const [label, path, heading] of [
     ["Specification", spec, "Windows specification"],
     ["Work skill", skill, "Work specification skill"],
-  ]) {
+  ] as const) {
     const link = reply.getByRole("link", { name: label, exact: true });
     await link.hover();
     await expect(link).toHaveAttribute("title", path);
@@ -214,7 +220,7 @@ test("styles quotes, rules, images and task lists", async ({ page }) => {
   expect(await css(reply, "blockquote", "border-left-width")).toBe("3px");
   expect(await css(reply, "hr", "border-left-width")).toBe("0px");
   expect(await css(reply, "hr", "border-top-width")).toBe("1px");
-  expect(await css(reply, "img", "max-width")).toBe("100%");
+  expect(await css(reply, "img", "max-height")).toBe("360px");
   // A checkbox stands in for the bullet.
   expect(await css(reply, "li:has(> input)", "list-style-type")).toBe("none");
 });
@@ -244,6 +250,47 @@ test("loads local reply images, and web ones when asked", async ({ page }) => {
   await load.click();
   await expect.poll(() => width("Web QR")).toBe(1);
   expect(fetched).toBe(1);
+});
+
+test("fits reply images within the chat without stretching them or enlarging small images", async ({ page }) => {
+  const [tall, wide, small] = await page.evaluate(() =>
+    [
+      [480, 1280],
+      [1600, 160],
+      [80, 40],
+    ].map(([w, h]) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = w!;
+      canvas.height = h!;
+      canvas.getContext("2d")!.fillRect(0, 0, w!, h!);
+      return canvas.toDataURL();
+    }),
+  );
+  const reply = await openReply(page, `![Tall](${tall})\n\n![Wide](${wide})\n\n![Small](${small})`);
+  const image = (name: string) => reply.getByRole("img", { name, exact: true });
+  await expect.poll(() => image("Tall").evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(480);
+  await expect.poll(() => image("Wide").evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1600);
+  await expect.poll(() => image("Small").evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(80);
+
+  const sizes = () =>
+    reply.evaluate((el) => ({
+      width: el.clientWidth,
+      images: [...el.querySelectorAll("img")].map((img) => ({
+        w: img.getBoundingClientRect().width,
+        h: img.getBoundingClientRect().height,
+        ratio: img.naturalWidth / img.naturalHeight,
+      })),
+    }));
+  for (const zoom of [1, 2]) {
+    await reply.evaluate((el, zoom) => el.style.setProperty("--markdown-zoom-scale", String(zoom)), zoom);
+    const { width, images } = await sizes();
+    for (const { w, h, ratio } of images) {
+      expect(w).toBeLessThanOrEqual(width + 1);
+      expect(h).toBeLessThanOrEqual(360);
+      expect(w / h).toBeCloseTo(ratio, 1);
+    }
+    expect(images[2]!.w).toBe(80 * zoom);
+  }
 });
 
 test("copies reply Markdown with the keyboard and keeps code copying separate", async ({ page, context }) => {
@@ -413,8 +460,7 @@ test("keeps chat history readable and selections free of timestamps and status l
   expect(selected).not.toMatch(/AM|PM|5s|Reasoning|Requesting task context/);
   await page.keyboard.press("ControlOrMeta+c");
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(selected);
-  // The finished turn's reasoning is folded with its work.
-  await stream.locator("[class*='_turnFold_'] > summary").click();
+  // The latest turn stays open: its reasoning shows as its own collapsed row.
   await stream.locator("[class*='_thought_'] > summary").click();
   await expect(stream.locator("[class*='_thoughtPreview_']")).toHaveText("Requesting task context");
   await expect(stream.locator("[class*='_thoughtBody_'] strong")).toHaveText("Requesting task context");
@@ -597,6 +643,38 @@ test("selects through code blocks and tables while keeping copy controls outside
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(tree);
   await copies.last().click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(flow);
+});
+
+test("holds a streaming diagram until its fence closes and reveals interrupted source", async ({ page }) => {
+  const partial = "Request flow\n\n~~~mermaid\nflowchart LR\nA --> B[";
+  const reply = await openReply(page, partial, undefined, undefined, "running");
+  const pending = reply.getByText("Generating diagram…");
+  await expect(pending).toBeVisible();
+  await expect(reply.locator("pre")).toBeHidden();
+  await expect(reply.getByRole("alert")).toHaveCount(0);
+
+  const update = (text: string, status: "ready" | "running") =>
+    page.evaluate(
+      async ({ text, status, id }) => {
+        const storePath = "/src/features/agents/store.ts";
+        const { useAgents } = await import(storePath);
+        const { entries, tasks } = useAgents.getState();
+        useAgents.setState({
+          entries: new Map(entries).set(id, [entries.get(id)[0], { type: "agent", text }]),
+          tasks: new Map(tasks).set(id, { ...tasks.get(id), status }),
+        });
+      },
+      { text, status, id: TASK.id },
+    );
+  await update(partial, "ready");
+  await expect(reply.locator("pre")).toHaveText("flowchart LR\nA --> B[");
+  await expect(reply.locator("pre")).toBeVisible();
+  await expect(pending).toBeHidden();
+
+  await update(partial + "Server]\n~~~\n\nMore text", "running");
+  await expect(reply.locator(".mermaid-output svg")).toBeVisible();
+  await expect(pending).toBeHidden();
+  await expect(reply.getByText("More text")).toBeVisible();
 });
 
 test("keeps mermaid `<style>` rules scoped to the rendered svg after id rewriting", async ({ page }) => {
@@ -795,9 +873,8 @@ test("Find in Conversation skips user-select:none summaries and closed <details>
   }, TASK);
 
   const stream = page.locator("[class*='_stream_']:visible");
-  const runSummary = stream.locator("details[class*='_processRun_'] > summary");
-  await runSummary.click();
-  await expect(stream.getByText("stop_bash")).toBeVisible();
+  // The reasoning and the command fold into one run.
+  await expect(stream.getByText("1 other tool call")).toBeVisible();
 
   await stream.focus();
   await page.keyboard.press("Meta+f");
@@ -833,19 +910,21 @@ test("keeps ordered, bulleted and task list markers unclipped inside measured ro
   await openReply(page, `## Feature Gaps\n\n${numbered}\n\n- [x] Checked task\n- [ ] Open task`);
   await page.evaluate(async (task) => {
     const storePath = "/src/features/agents/store.ts";
-    const actionsPath = "/src/platform/actions.ts";
     const store = await import(storePath);
-    const { executeAction } = await import(actionsPath);
     store.openTaskInEditorLocation(task.id);
-    await new Promise((r) => setTimeout(r, 150));
-    const stream = document.querySelector<HTMLElement>("[class*='_stream_']");
-    stream?.focus();
-    for (let i = 0; i < 12; i++) await executeAction("editor.increaseFontSize");
   }, TASK);
 
-  const stream = page.locator("[class*='_stream_']:visible");
+  const stream = page.locator("[class*='_session_']:not([class*='_docked_']) [class*='_stream_']:visible");
   const row = stream.locator("[class*='_conversationRow_'][data-measured]", { has: page.locator("ol") });
   await expect(row).toBeVisible();
+
+  await stream.focus();
+  await page.evaluate(async () => {
+    const actionsPath = "/src/platform/actions.ts";
+    const { executeAction } = await import(actionsPath);
+    for (let i = 0; i < 12; i++) await executeAction("editor.increaseFontSize");
+  });
+  await expect(stream).toHaveCSS("font-size", "25px");
 
   const bounds = await row.evaluate((rowEl) => {
     const rowLeft = rowEl.getBoundingClientRect().left;
@@ -894,13 +973,14 @@ test("indents process-run thoughts and tool calls clearly and aligns output-less
       entries: new Map([
         [
           task.id,
+          // Reasoning and read-only calls group into one run; commands and edits would be rows of their own.
           [
             { type: "thought", text: "**Checking CI Status**\n\nInspecting workflow runs." },
             {
               type: "tool",
               id: "t1",
               title: "gh pr checks 3631 --repo l0ng-ai/openidea",
-              kind: "execute",
+              kind: "fetch",
               status: "completed",
               locations: [],
               output: "All checks pending",
@@ -911,7 +991,7 @@ test("indents process-run thoughts and tool calls clearly and aligns output-less
               type: "tool",
               id: "t2",
               title: "read_bash",
-              kind: "other",
+              kind: "read",
               status: "completed",
               locations: [],
               output: "E2E pass",
@@ -921,7 +1001,7 @@ test("indents process-run thoughts and tool calls clearly and aligns output-less
               type: "tool",
               id: "t3",
               title: "read_bash",
-              kind: "other",
+              kind: "read",
               status: "running",
               locations: [],
               output: "",
@@ -947,8 +1027,9 @@ test("indents process-run thoughts and tool calls clearly and aligns output-less
     const expandableToolChevron = toolRows[0]!
       .querySelector<SVGElement>("[class*='_toolChevron_']")!
       .getBoundingClientRect();
-    const completedReadIcon = [...toolRows[1]!.querySelectorAll("svg")].at(-1)!.getBoundingClientRect();
-    const runningReadIcon = toolRows[2]!.querySelector("svg")!.getBoundingClientRect();
+    const kindIcon = (row: HTMLElement) => row.querySelector<SVGElement>("[class*='_toolKindIcon_']")!;
+    const completedReadIcon = kindIcon(toolRows[1]!).getBoundingClientRect();
+    const runningReadIcon = kindIcon(toolRows[2]!).getBoundingClientRect();
     return {
       summaryChevronCenter: summaryChevron.left + summaryChevron.width / 2,
       guideLeft: processBody.left,
@@ -1023,4 +1104,38 @@ test("aligns Mermaid diagrams in replies to their container align attribute", as
   expect(offsets[2]!.leftGap).toBeGreaterThan(40);
   expect(Math.abs(offsets[2]!.rightGap)).toBeLessThanOrEqual(1);
   expect(Math.abs(offsets[3]!.leftGap - offsets[3]!.rightGap)).toBeLessThanOrEqual(1.5);
+});
+
+test("renders LaTeX math formulas with KaTeX and keeps wide equations scrollable", async ({ page }) => {
+  const reply = await openReply(
+    page,
+    [
+      "Inline $E = mc^2$ and \\(a^2 + b^2 = c^2\\), prices $5 and $10 stay plain.",
+      "",
+      "$$",
+      "\\int_{-\\infty}^{\\infty} e^{-x^2} \\, dx = \\sqrt{\\pi}",
+      "$$",
+      "",
+      "```math",
+      "\\sum_{k=1}^{n} k = \\frac{n(n+1)}{2} + a_1 + a_2 + a_3 + a_4 + a_5 + a_6 + a_7 + a_8 + a_9 + a_{10}",
+      "```",
+    ].join("\n"),
+  );
+  await expect(reply.locator(".katex")).toHaveCount(4);
+  await expect(reply.locator(".katex-display")).toHaveCount(2);
+  await expect(reply).toContainText("prices $5 and $10 stay plain.");
+
+  const layout = await reply.evaluate((el) => {
+    const firstKatex = el.querySelector<HTMLElement>(".katex")!;
+    const display = el.querySelectorAll<HTMLElement>(".katex-display");
+    const font = getComputedStyle(firstKatex).fontFamily;
+    return {
+      font,
+      height: firstKatex.getBoundingClientRect().height,
+      overflowX: getComputedStyle(display[1]!).overflowX,
+    };
+  });
+  expect(layout.font).toContain("KaTeX_Main");
+  expect(layout.height).toBeGreaterThan(10);
+  expect(layout.overflowX).toBe("auto");
 });

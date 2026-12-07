@@ -1,18 +1,26 @@
 mod kotlin;
 #[cfg(test)]
 mod kotlin_tests;
+#[cfg(test)]
+mod native_tests;
 mod output;
 
 use crate::Host;
 use ide_command::command;
 use ide_core::{DebugSessionId, IdeResult};
 use ide_dap::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Starts a session owned by this window: its events (and those of child sessions) go here only.
 #[command(trust = trusted)]
-pub async fn debug_start(host: &Host, window: &str, config: LaunchConfig) -> IdeResult<DebugSessionId> {
-    host.require_trust(window)?;
+pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) -> IdeResult<DebugSessionId> {
+    let project = host.project(window)?;
+    project.require_trust()?;
+    let plugin_run = take_plugin_run(&mut config)?;
+    if let Some(run) = &plugin_run {
+        verify_plugin_run(host, window, run, Some(&config.adapter)).await?;
+    }
+    let cancel = project.closed.child_token();
     let unity_pid = if config.adapter == "unity" {
         if config.request != "attach" {
             return Err(ide_core::IdeError::invalid("Unity debugging only supports attachment to a running Editor"));
@@ -32,17 +40,52 @@ pub async fn debug_start(host: &Host, window: &str, config: LaunchConfig) -> Ide
     } else {
         None
     };
-    let agents = if is_jvm_launch(&config) { ide_run::java_agent::current() } else { Default::default() };
+    let enhanced = take_enhanced_redefinition(&mut config);
+    let executor = take_executor(&mut config);
+    let java_exec = java_exec_path(&config);
+    let mut agents = if is_jvm_launch(&config) {
+        ide_run::java_agent::current_for_executor(java_exec.as_deref(), executor.as_deref())
+    } else {
+        ide_run::java_agent::Agents::default()
+    };
+    match enhanced {
+        Some(Ok(option)) => agents.options.insert(0, option.to_owned()),
+        Some(Err(note)) => agents.notes.push(note),
+        None => {}
+    }
     let config = add_java_agents(config, &agents.options);
     let mut config = match_java_debug_encoding(start_java_attach_listener(config, cfg!(windows)), cfg!(windows));
     if config.adapter == "debugpy"
         && config.request == "launch"
         && let Ok(project) = host.project(window)
     {
-        super::python::prepare_debug(&mut config, &super::python::paths(&project))?;
+        let python = super::python::debug_python(&config);
+        let paths = super::python::with_user_paths(
+            super::python::paths(&project),
+            &host.config_dir,
+            &project,
+            python.as_deref(),
+            config.cwd.as_deref(),
+        );
+        let conda = super::python::conda_prefix(&host.config_dir, &project, python.as_deref(), config.cwd.as_deref());
+        let plots = super::plots::prepare(host, &project).await;
+        // The debuggee inherits the IDE's environment as a run started in its folder does.
+        let dir = config.cwd.as_deref().map(|c| c.to_path_buf()).unwrap_or_else(|| project.root.clone());
+        super::python::prepare_debug(
+            &mut config,
+            &paths,
+            plots.as_ref().map(|p| (p, dir.as_path())),
+            conda.as_deref(),
+        )?;
     }
     let label = window;
-    let (sink, flush_output) = output::coalescing_sink(host.window_sink(label));
+    let mut window_sink = host.window_sink(label);
+    if let (Ok(project), Some(plugins)) = (host.project(label), host.plugin_host())
+        && project.require_trust().is_ok()
+    {
+        window_sink = plugins.wrap_debug_output_sink(label, None, window_sink);
+    }
+    let (sink, flush_output) = output::coalescing_sink(window_sink);
     let owner = SessionOwner::new(host.owner_window(label), sink);
     let settings = match host.project(label) {
         Ok(project) => project.settings.effective(),
@@ -101,7 +144,24 @@ pub async fn debug_start(host: &Host, window: &str, config: LaunchConfig) -> Ide
         extra["__adapterJavaHome"] = serde_json::json!(runtime.home);
         config.extra_json = Some(extra.to_string());
     }
+    if finds_java_sources(&config)
+        && let Ok(project) = host.project(window)
+    {
+        let roots = host.blocking(move || Ok(java_source_roots(&project))).await?;
+        config = add_java_source_paths(config, &roots);
+    }
     let root = config.cwd.clone().map(PathBuf::from).unwrap_or_default();
+    // No lldb-dap on this host (most Linux hosts): CodeLLDB, else GDB 14+.
+    if config.adapter == "lldb-dap" {
+        let (root, settings) = (root.clone(), settings.clone());
+        let project_root = project.root.clone();
+        config = ide_dap::native::choose(config, move |command| {
+            native_debugger_command(&project_root, &settings.debugger.cpp, command)
+                .or_else(|| ide_sdk::apply::tool_command(&root, &settings, command))
+                .or_else(|| ide_dap::adapter::resolve_binary(command, &root))
+        })
+        .await?;
+    }
     let mut ruby_tools = Vec::new();
     if config.adapter == "rdbg" && config.request == "launch" {
         let project_root = host.project(window).map(|p| p.root.clone()).unwrap_or_else(|_| root.clone());
@@ -113,14 +173,27 @@ pub async fn debug_start(host: &Host, window: &str, config: LaunchConfig) -> Ide
             })
             .await?;
     }
+    let java_analyzer = java_analyzer_command(host, window, &config)?;
+    let native = native_debugger_command(&project.root, &settings.debugger.cpp, &config.adapter);
     let custom = |command: &str| {
-        let path = ide_sdk::apply::tool_command(&root, &settings, command)
+        if let Some(binary) = java_analyzer {
+            return Some(binary.to_string_lossy().into_owned());
+        }
+        let path = native
+            .or_else(|| ide_sdk::apply::tool_command(&root, &settings, command))
             .or_else(|| ruby_tools.into_iter().find(|(name, _)| *name == command).map(|(_, path)| path))?;
         Some(path.to_string_lossy().into_owned())
     };
+    if cancel.is_cancelled() {
+        return Err(ide_core::IdeError::cancelled());
+    }
     host.require_trust(window)?;
+    if let Some(run) = &plugin_run {
+        verify_plugin_run(host, window, run, None).await?;
+    }
     let server_port = debug_server_port(&config);
-    let result = host.debugger.start_with(config, owner, custom).await;
+    let exception_classes = server_port.and_then(|port| exception_class_backend(host, window, port));
+    let result = host.debugger.start_with_cancel(config, owner, custom, exception_classes, cancel).await;
     flush_output();
     if let Ok(id) = &result {
         let sink = host.window_sink(label);
@@ -140,6 +213,71 @@ pub async fn debug_start(host: &Host, window: &str, config: LaunchConfig) -> Ide
         attach_jvm_inspector(host, window, *id, port);
     }
     result
+}
+
+#[derive(serde::Deserialize)]
+struct PluginRun {
+    config: ide_run::RunConfig,
+    program: String,
+}
+
+fn take_plugin_run(config: &mut LaunchConfig) -> IdeResult<Option<PluginRun>> {
+    let Some(raw) = &config.extra_json else { return Ok(None) };
+    if !raw.contains("__openideaPluginRun") {
+        return Ok(None);
+    }
+    let mut extra: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(raw).map_err(|e| ide_core::IdeError::invalid(e.to_string()))?;
+    let Some(run) = extra.remove("__openideaPluginRun") else { return Ok(None) };
+    extra.remove(ide_dap::native::ADAPTER_COMMAND);
+    config.extra_json = Some(serde_json::Value::Object(extra).to_string());
+    serde_json::from_value(run).map(Some).map_err(|e| ide_core::IdeError::invalid(e.to_string()))
+}
+
+async fn verify_plugin_run(host: &Host, window: &str, run: &PluginRun, adapter: Option<&str>) -> IdeResult<()> {
+    let denied = |message| ide_core::IdeError::new(ide_core::error::ErrorKind::PermissionDenied, message);
+    let plugins = host.plugin_host().ok_or_else(|| denied("plugin host is not available"))?;
+    let (window, config) = (window.to_owned(), run.config.clone());
+    let checked = host.blocking(move || plugins.prepare_debug_run(&window, config)).await?;
+    if checked.command != run.program || adapter.is_some_and(|name| checked.debug_adapter.as_deref() != Some(name)) {
+        return Err(denied("plugin debug configuration changed before launch"));
+    }
+    Ok(())
+}
+
+fn native_debugger_command(
+    root: &Path,
+    settings: &ide_core::settings::CppDebuggerSettings,
+    adapter: &str,
+) -> Option<PathBuf> {
+    let path = match adapter {
+        "gdb" => &settings.gdb_executable,
+        "lldb-dap" => &settings.lldb_dap_executable,
+        _ => return None,
+    };
+    ide_sdk::apply::setting_path(root, path)
+}
+
+/// For java-analyzer's debugger, the executable of the java-analyzer serving the module
+/// (`projectRoot`, else the working directory), so the session debugs with the server that
+/// analyzes the code.
+fn java_analyzer_command(host: &Host, window: &str, config: &LaunchConfig) -> IdeResult<Option<PathBuf>> {
+    if config.adapter != ide_dap::adapter::JAVA_ANALYZER {
+        return Ok(None);
+    }
+    let project = host.project(window)?;
+    let extra: serde_json::Value =
+        config.extra_json.as_deref().and_then(|e| serde_json::from_str(e).ok()).unwrap_or_default();
+    let module = extra["projectRoot"]
+        .as_str()
+        .map(PathBuf::from)
+        .or_else(|| config.cwd.clone().map(PathBuf::from))
+        .unwrap_or_else(|| project.root.clone());
+    project.lsp.java_analyzer_binary(&module).map(Some).ok_or_else(|| {
+        ide_core::IdeError::unavailable(
+            "No java-analyzer serves this module: configure it as a Java language server to debug without jdtls",
+        )
+    })
 }
 
 fn require_unity_editor(pid: u32) -> IdeResult<()> {
@@ -177,14 +315,63 @@ fn attach_jvm_inspector(host: &Host, window: &str, session: DebugSessionId, port
     }
 }
 
+/// Given before the session starts, unlike the inspector: the breakpoints are armed before
+/// `configurationDone`, so a throw in `main`'s first line stops.
+fn exception_class_backend(
+    host: &Host,
+    window: &str,
+    port: u16,
+) -> Option<std::sync::Arc<dyn ide_jvm_inspect::ExceptionClassBreakpoints>> {
+    let project = host.project(window).ok()?;
+    let module = project.lsp.java_debug_server_module(port)?;
+    Some(std::sync::Arc::new(ide_lsp::JdtExceptionBreakpoints::new(project.lsp.clone(), module)))
+}
+
 /// A JVM the debugger starts itself: an Application or Spring Boot configuration, launched by
-/// java-debug or the Kotlin debugger (JAR Application debugs through a run with a JDWP agent).
+/// java-debug, java-analyzer or the Kotlin debugger (JAR Application debugs through a run with a
+/// JDWP agent).
 fn is_jvm_launch(config: &LaunchConfig) -> bool {
-    config.request == "launch" && matches!(config.adapter.as_str(), "java-debug" | ide_dap::kotlin::ADAPTER)
+    config.request == "launch"
+        && matches!(config.adapter.as_str(), "java-debug" | ide_dap::kotlin::ADAPTER | ide_dap::adapter::JAVA_ANALYZER)
+}
+
+/// `javaExec` from the launch extras, for gating contributed `vmOptions` on JetBrains Runtime.
+fn java_exec_path(config: &LaunchConfig) -> Option<std::path::PathBuf> {
+    let extra: serde_json::Value = serde_json::from_str(config.extra_json.as_deref()?).ok()?;
+    extra.get("javaExec").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(std::path::PathBuf::from)
+}
+
+/// The configuration's Enhanced class redefinition (`enhancedClassRedefinition` in the launch
+/// extras, which this removes): for a JVM the debugger starts, JetBrains Runtime's flag, or the
+/// console line saying why the session runs without it.
+fn take_enhanced_redefinition(config: &mut LaunchConfig) -> Option<Result<&'static str, String>> {
+    let Some(serde_json::Value::Object(mut extra)) =
+        config.extra_json.as_deref().and_then(|e| serde_json::from_str(e).ok())
+    else {
+        return None;
+    };
+    let on = extra.remove("enhancedClassRedefinition")?.as_bool() == Some(true);
+    config.extra_json = Some(serde_json::Value::Object(extra).to_string());
+    (on && is_jvm_launch(config))
+        .then(|| ide_run::java_hotswap::enhanced_redefinition(java_exec_path(config).as_deref()))
+}
+
+/// The plugin executor the session launches through (`executor` in the launch extras, which
+/// this removes): its plugin's executor-bound Java agent loads only then.
+fn take_executor(config: &mut LaunchConfig) -> Option<String> {
+    let Some(serde_json::Value::Object(mut extra)) =
+        config.extra_json.as_deref().and_then(|e| serde_json::from_str(e).ok())
+    else {
+        return None;
+    };
+    let executor = extra.remove("executor")?;
+    config.extra_json = Some(serde_json::Value::Object(extra).to_string());
+    executor.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
 /// Plugins' Java agents ([`ide_run::java_agent`]) after the configuration's VM options:
-/// java-debug's `vmArgs` (one line, or a list) or the Kotlin debugger's `vmArguments` (a list).
+/// java-debug's and java-analyzer's `vmArgs` (one line, or a list) or the Kotlin debugger's
+/// `vmArguments` (a list).
 fn add_java_agents(mut config: LaunchConfig, options: &[String]) -> LaunchConfig {
     if options.is_empty() || !is_jvm_launch(&config) {
         return config;
@@ -194,7 +381,7 @@ fn add_java_agents(mut config: LaunchConfig, options: &[String]) -> LaunchConfig
     else {
         return config;
     };
-    let key = if config.adapter == "java-debug" { "vmArgs" } else { "vmArguments" };
+    let key = if config.adapter == ide_dap::kotlin::ADAPTER { "vmArguments" } else { "vmArgs" };
     let value = match extra.get(key) {
         None | Some(serde_json::Value::Null) if key == "vmArgs" => {
             ide_run::java_agent::add_to_vm_args_text("", options).into()
@@ -247,6 +434,46 @@ fn start_java_attach_listener(mut config: LaunchConfig, windows: bool) -> Launch
     config
 }
 
+/// The project's source and test roots, as the IDE detects them (no Maven / Gradle import needed).
+fn java_source_roots(project: &crate::project::Project) -> Vec<PathBuf> {
+    use ide_workspace::roots::RootKind;
+    project
+        .roots()
+        .roots
+        .iter()
+        .filter(|r| matches!(r.kind, RootKind::Source | RootKind::Test))
+        .map(|r| project.root.join(&r.path))
+        .filter(|p| p.is_dir())
+        .collect()
+}
+
+/// Debuggers that look a frame's source up in `sourcePaths` when their own model has no file:
+/// java-debug after jdtls (which has not imported a project whose Maven sync failed), and
+/// java-analyzer after the module it debugs (whose sibling modules it does not load).
+fn finds_java_sources(config: &LaunchConfig) -> bool {
+    matches!(config.adapter.as_str(), "java-debug" | ide_dap::adapter::JAVA_ANALYZER)
+}
+
+/// Without a file for the stopped frame the editor cannot follow the execution point, so Java
+/// sessions get every source root of the project. The user's own list wins.
+fn add_java_source_paths(mut config: LaunchConfig, roots: &[PathBuf]) -> LaunchConfig {
+    if !finds_java_sources(&config) || roots.is_empty() {
+        return config;
+    }
+    let mut extra = match config.extra_json.as_deref().map(serde_json::from_str) {
+        None => serde_json::Map::new(),
+        Some(Ok(serde_json::Value::Object(extra))) => extra,
+        Some(_) => return config,
+    };
+    if extra.get("sourcePaths").is_some_and(|v| !v.is_null()) {
+        return config;
+    }
+    let paths: Vec<String> = roots.iter().map(|r| r.to_string_lossy().into_owned()).collect();
+    extra.insert("sourcePaths".into(), paths.into());
+    config.extra_json = Some(serde_json::Value::Object(extra).to_string());
+    config
+}
+
 /// A JVM launched by java-debug writes what java-debug decodes its output as
 /// (see [`ide_core::output_encoding::java_debug_vm_args`]).
 fn match_java_debug_encoding(mut config: LaunchConfig, windows: bool) -> LaunchConfig {
@@ -273,18 +500,48 @@ fn match_java_debug_encoding(mut config: LaunchConfig, windows: bool) -> LaunchC
     config
 }
 
+/// This window's breakpoints of `path`.
 #[command(trust = trusted)]
 pub async fn debug_set_breakpoints(
     host: &Host,
+    window: &str,
     path: PathBuf,
     breakpoints: Vec<Breakpoint>,
 ) -> IdeResult<Vec<BreakpointState>> {
-    host.debugger.set_breakpoints(path, breakpoints).await
+    host.debugger.set_breakpoints(host.owner_window(window), path, breakpoints).await
+}
+
+/// Replaces all of this window's line breakpoints with `files`.
+#[command(trust = trusted)]
+pub async fn debug_replace_breakpoints(
+    host: &Host,
+    window: &str,
+    files: std::collections::BTreeMap<PathBuf, Vec<Breakpoint>>,
+) -> IdeResult<()> {
+    host.debugger.replace_breakpoints(host.owner_window(window), files).await
 }
 
 #[command(trust = trusted)]
 pub async fn debug_threads(host: &Host, session: DebugSessionId) -> IdeResult<Vec<ThreadInfo>> {
     host.debugger.threads(session).await
+}
+
+/// Downloads a frame's Source Link file into the source cache (once) and returns its path;
+/// cancellable with `cancel_request(request)`.
+#[command(trust = trusted)]
+pub async fn debug_fetch_source(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    url: String,
+) -> IdeResult<PathBuf> {
+    let token = host.begin_project_request(window, request);
+    let result = tokio::select! {
+        _ = token.cancelled() => Err(ide_core::IdeError::cancelled()),
+        r = ide_dap::fetch_source(&url) => r,
+    };
+    host.end_request(request);
+    result
 }
 
 #[command(trust = trusted)]
@@ -300,6 +557,11 @@ pub async fn debug_scopes(host: &Host, session: DebugSessionId, frame_id: i64) -
 #[command(trust = trusted)]
 pub async fn debug_variables(host: &Host, session: DebugSessionId, reference: i64) -> IdeResult<Vec<Variable>> {
     host.debugger.variables(session, reference).await
+}
+
+#[command(trust = trusted)]
+pub async fn debug_resolve_variable(host: &Host, session: DebugSessionId, variable: Variable) -> IdeResult<Variable> {
+    host.debugger.resolve_variable(session, variable).await
 }
 
 #[command(trust = trusted)]
@@ -328,8 +590,8 @@ pub async fn debug_send_input(host: &Host, session: DebugSessionId, text: String
     host.debugger.send_input(session, &text)
 }
 
-pub async fn debug_hot_reload(host: &Host, session: DebugSessionId) -> IdeResult<()> {
-    host.debugger.hot_reload(session).await
+pub async fn debug_hot_reload(host: &Host, session: DebugSessionId, reason: HotReloadReason) -> IdeResult<()> {
+    host.debugger.hot_reload(session, reason).await
 }
 
 pub async fn debug_hot_restart(host: &Host, session: DebugSessionId) -> IdeResult<()> {
@@ -339,6 +601,17 @@ pub async fn debug_hot_restart(host: &Host, session: DebugSessionId) -> IdeResul
 #[command(trust = trusted)]
 pub async fn debug_step(host: &Host, session: DebugSessionId, thread_id: i64, kind: StepKind) -> IdeResult<()> {
     host.debugger.step(session, thread_id, kind).await
+}
+
+/// Step Over / Into Instruction: a step by one machine instruction.
+#[command(trust = trusted)]
+pub async fn debug_step_instruction(
+    host: &Host,
+    session: DebugSessionId,
+    thread_id: i64,
+    kind: StepKind,
+) -> IdeResult<()> {
+    host.debugger.step_instruction(session, thread_id, kind).await
 }
 
 #[command(trust = trusted)]
@@ -383,10 +656,56 @@ pub async fn debug_evaluate_in(
     host.debugger.evaluate_in(session, frame_id, expression, context).await
 }
 
+/// Memory View: `count` bytes from `offset` bytes after `memory_reference` (a variable's,
+/// an evaluation result's or an earlier read's address).
+#[command(trust = trusted)]
+pub async fn debug_read_memory(
+    host: &Host,
+    session: DebugSessionId,
+    memory_reference: String,
+    offset: i64,
+    count: u32,
+) -> IdeResult<ide_dap::MemoryBlock> {
+    host.debugger.read_memory(session, memory_reference, offset, count).await
+}
+
+/// Disassembly view: `count` instructions from `before` instructions ahead of `memory_reference`
+/// (a frame's instruction pointer or an instruction's address).
+#[command(trust = trusted)]
+pub async fn debug_disassemble(
+    host: &Host,
+    session: DebugSessionId,
+    memory_reference: String,
+    before: u32,
+    count: u32,
+) -> IdeResult<Vec<ide_dap::Instruction>> {
+    host.debugger.disassemble(session, memory_reference, before, count).await
+}
+
 /// Last known verification states of a file's breakpoints (refetch on `breakpointsChanged`).
 #[command(trust = trusted)]
 pub fn debug_breakpoint_states(host: &Host, path: PathBuf) -> IdeResult<Vec<BreakpointState>> {
     Ok(host.debugger.breakpoint_states(&path))
+}
+
+/// This window's stored breakpoints, with their full attributes (not just verification states).
+/// Kept as a plain function: the MCP tools list and edit them under the window's owner, so they
+/// are sent to this window's sessions just like breakpoints set in the editor.
+pub fn debug_breakpoints(
+    host: &Host,
+    window: &str,
+) -> (std::collections::BTreeMap<PathBuf, Vec<Breakpoint>>, Vec<FunctionBreakpoint>, Vec<DataBreakpoint>) {
+    host.debugger.breakpoints(host.owner_window(window))
+}
+
+/// Whether a live session is suspended; `None` once it has ended. Used by tools that wait for a pause.
+pub fn debug_session_suspended(host: &Host, session: DebugSessionId) -> Option<bool> {
+    host.debugger.session_suspended(session)
+}
+
+/// The thread the session last stopped in, when the adapter named one. Frame tools default to it.
+pub fn debug_stopped_thread(host: &Host, session: DebugSessionId) -> Option<i64> {
+    host.debugger.stopped_thread(session)
 }
 
 /// This window's live sessions, including adapter-started child sessions.
@@ -406,6 +725,16 @@ pub async fn debug_set_exception_breakpoints(
     choices: std::collections::BTreeMap<String, bool>,
 ) -> IdeResult<()> {
     host.debugger.set_exception_breakpoints(choices).await
+}
+
+/// Exception breakpoints on chosen classes (all sessions that take them, and later ones).
+#[command(trust = trusted)]
+pub async fn debug_set_exception_class_breakpoints(
+    host: &Host,
+    breakpoints: Vec<ExceptionClassBreakpoint>,
+) -> IdeResult<()> {
+    host.debugger.set_exception_class_breakpoints(breakpoints).await;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -507,18 +836,20 @@ pub fn debug_capabilities(host: &Host, session: DebugSessionId) -> IdeResult<Deb
 #[command(trust = trusted)]
 pub async fn debug_set_function_breakpoints(
     host: &Host,
+    window: &str,
     breakpoints: Vec<FunctionBreakpoint>,
 ) -> IdeResult<Vec<BreakpointState>> {
-    host.debugger.set_function_breakpoints(breakpoints).await
+    host.debugger.set_function_breakpoints(host.owner_window(window), breakpoints).await
 }
 
 /// Field watchpoints; states aligned with `breakpoints`.
 #[command(trust = trusted)]
 pub async fn debug_set_data_breakpoints(
     host: &Host,
+    window: &str,
     breakpoints: Vec<DataBreakpoint>,
 ) -> IdeResult<Vec<BreakpointState>> {
-    host.debugger.set_data_breakpoints(breakpoints).await
+    host.debugger.set_data_breakpoints(host.owner_window(window), breakpoints).await
 }
 
 #[command(trust = trusted)]
@@ -578,10 +909,17 @@ pub async fn debug_listen_for_jvm(
     result
 }
 
-/// HotSwap (Reload Changed Classes) in a java-debug session.
+/// HotSwap (Reload Changed Classes) in a java-debug or java-analyzer session. java-analyzer
+/// reloads `class_files` when the build reported them, else the changed files under
+/// `output_dirs`; java-debug takes neither.
 #[command(trust = trusted)]
-pub async fn debug_redefine_classes(host: &Host, session: DebugSessionId) -> IdeResult<HotSwapResult> {
-    host.debugger.redefine_classes(session).await
+pub async fn debug_redefine_classes(
+    host: &Host,
+    session: DebugSessionId,
+    output_dirs: Option<Vec<String>>,
+    class_files: Option<Vec<String>>,
+) -> IdeResult<HotSwapResult> {
+    host.debugger.redefine_classes(session, output_dirs, class_files).await
 }
 
 /// The debuggee JVM's loaded classes (instances and shallow bytes), or why they cannot be read.
@@ -593,6 +931,23 @@ pub async fn debug_jvm_memory_classes(
 ) -> IdeResult<JvmMemoryResult> {
     host.require_trust(window)?;
     host.debugger.jvm_memory_classes(session).await
+}
+
+/// A `Thread.print -l` of the debuggee JVM (with the JSON dump on JDK 21+), or why it cannot be
+/// taken.
+#[command(trust = trusted)]
+pub async fn debug_jvm_thread_dump(host: &Host, window: &str, session: DebugSessionId) -> IdeResult<JvmThreadsResult> {
+    host.require_trust(window)?;
+    let heap_root = host.heap.root().to_path_buf();
+    let dir = host.blocking(move || Ok(super::thread_dump::json_dir(&heap_root))).await?;
+    let result = host.debugger.jvm_thread_dump(session, dir.clone()).await;
+    let _ = host
+        .blocking(move || {
+            super::thread_dump::discard_json_dir(dir);
+            Ok(())
+        })
+        .await;
+    result
 }
 
 /// Up to `limit` live instances of the class in the stopped JVM.
@@ -652,6 +1007,34 @@ mod tests {
 
     fn vm_args(config: &LaunchConfig) -> serde_json::Value {
         serde_json::from_str::<serde_json::Value>(config.extra_json.as_deref().unwrap()).unwrap()["vmArgs"].clone()
+    }
+
+    #[test]
+    fn java_debug_sessions_look_up_sources_in_project_roots() {
+        let roots = [PathBuf::from("/p/src/main/java"), PathBuf::from("/p/src/test/java")];
+        let source_paths = |config: &LaunchConfig| {
+            serde_json::from_str::<serde_json::Value>(config.extra_json.as_deref().unwrap()).unwrap()["sourcePaths"]
+                .clone()
+        };
+        for adapter in ["java-debug", ide_dap::adapter::JAVA_ANALYZER] {
+            for request in ["launch", "attach"] {
+                let config = add_java_source_paths(launch(adapter, request, serde_json::json!({"port": 5005})), &roots);
+                assert_eq!(source_paths(&config), serde_json::json!(["/p/src/main/java", "/p/src/test/java"]));
+            }
+        }
+        let mut bare = launch("java-debug", "attach", serde_json::json!({}));
+        bare.extra_json = None;
+        assert_eq!(
+            source_paths(&add_java_source_paths(bare, &roots)),
+            serde_json::json!(["/p/src/main/java", "/p/src/test/java"])
+        );
+
+        let own = launch("java-debug", "launch", serde_json::json!({"sourcePaths": ["/elsewhere"]}));
+        assert_eq!(source_paths(&add_java_source_paths(own, &roots)), serde_json::json!(["/elsewhere"]));
+        let other = launch("debugpy", "launch", serde_json::json!({}));
+        assert_eq!(add_java_source_paths(other.clone(), &roots).extra_json, other.extra_json);
+        let none = launch("java-debug", "launch", serde_json::json!({}));
+        assert_eq!(add_java_source_paths(none.clone(), &[]).extra_json, none.extra_json);
     }
 
     #[test]
@@ -735,6 +1118,9 @@ mod tests {
         assert_eq!(field(&add_java_agents(kotlin, options), "vmArguments"), serde_json::json!(["-Xmx1g", agent]));
         let kotlin = launch(ide_dap::kotlin::ADAPTER, "launch", serde_json::json!({}));
         assert_eq!(field(&add_java_agents(kotlin, options), "vmArguments"), serde_json::json!([agent]));
+        let java_analyzer =
+            launch(ide_dap::adapter::JAVA_ANALYZER, "launch", serde_json::json!({"vmArgs": ["-Xmx1g"]}));
+        assert_eq!(vm_args(&add_java_agents(java_analyzer, options)), serde_json::json!(["-Xmx1g", agent]));
         // Attaching (remote debug included), other adapters, and no granted agent: unchanged.
         for config in [
             launch("java-debug", "attach", serde_json::json!({"vmArgs": "-Xmx1g"})),
@@ -744,6 +1130,64 @@ mod tests {
         }
         let config = launch("java-debug", "launch", serde_json::json!({"vmArgs": "-Xmx1g"}));
         assert_eq!(add_java_agents(config.clone(), &[]).extra_json, config.extra_json);
+    }
+
+    #[test]
+    fn enhanced_class_redefinition_is_taken_from_the_launch_extras() {
+        let tmp = tempfile::tempdir().unwrap();
+        let jdk = |name: &str, implementor: &str| {
+            let home = tmp.path().join(name);
+            std::fs::create_dir_all(home.join("bin")).unwrap();
+            std::fs::write(home.join("release"), format!("IMPLEMENTOR=\"{implementor}\"\n")).unwrap();
+            std::fs::write(home.join("bin/java"), "").unwrap();
+            home.join("bin/java").to_string_lossy().into_owned()
+        };
+        let (jbr, temurin) = (jdk("jbr", "JetBrains s.r.o."), jdk("temurin", "Eclipse Adoptium"));
+        let extras = |config: &LaunchConfig| {
+            serde_json::from_str::<serde_json::Value>(config.extra_json.as_deref().unwrap()).unwrap()
+        };
+
+        let mut config = launch(
+            "java-debug",
+            "launch",
+            serde_json::json!({"javaExec": jbr, "vmArgs": "-Xmx1g", "enhancedClassRedefinition": true}),
+        );
+        assert_eq!(take_enhanced_redefinition(&mut config), Some(Ok(ide_run::java_hotswap::OPTION)));
+        assert!(extras(&config).get("enhancedClassRedefinition").is_none(), "not passed on to the adapter");
+        assert_eq!(extras(&config)["vmArgs"], "-Xmx1g");
+
+        let mut config =
+            launch("java-debug", "launch", serde_json::json!({"javaExec": temurin, "enhancedClassRedefinition": true}));
+        let note = take_enhanced_redefinition(&mut config).unwrap().unwrap_err();
+        assert!(note.contains("is not a JetBrains Runtime"), "{note}");
+        let mut config = launch("java-debug", "launch", serde_json::json!({"enhancedClassRedefinition": true}));
+        assert!(take_enhanced_redefinition(&mut config).unwrap().unwrap_err().contains("is unknown"));
+
+        // Off, absent, or not a JVM the debugger starts: nothing to add, and no note.
+        for (adapter, request, extra) in [
+            ("java-debug", "launch", serde_json::json!({"javaExec": jbr, "enhancedClassRedefinition": false})),
+            ("java-debug", "launch", serde_json::json!({"javaExec": jbr})),
+            ("java-debug", "attach", serde_json::json!({"javaExec": jbr, "enhancedClassRedefinition": true})),
+        ] {
+            let mut config = launch(adapter, request, extra);
+            assert_eq!(take_enhanced_redefinition(&mut config), None);
+            assert!(extras(&config).get("enhancedClassRedefinition").is_none());
+        }
+    }
+
+    #[test]
+    fn the_executor_is_taken_out_of_the_launch_extras() {
+        let extras = |config: &LaunchConfig| {
+            serde_json::from_str::<serde_json::Value>(config.extra_json.as_deref().unwrap()).unwrap()
+        };
+        let mut config =
+            launch("java-debug", "launch", serde_json::json!({"vmArgs": "-Xmx1g", "executor": "acme.reload"}));
+        assert_eq!(take_executor(&mut config).as_deref(), Some("acme.reload"));
+        assert!(extras(&config).get("executor").is_none(), "not passed on to the adapter");
+        assert_eq!(extras(&config)["vmArgs"], "-Xmx1g");
+        let mut plain = launch("java-debug", "launch", serde_json::json!({"vmArgs": "-Xmx1g"}));
+        assert_eq!(take_executor(&mut plain), None);
+        assert_eq!(extras(&plain)["vmArgs"], "-Xmx1g");
     }
 
     #[test]
@@ -774,9 +1218,11 @@ ide_command::domain!(
     debug_capabilities,
     debug_completions,
     debug_data_breakpoint_info,
+    debug_disassemble,
     debug_evaluate,
     debug_evaluate_in,
     debug_exception_filters,
+    debug_fetch_source,
     debug_force_step_over,
     debug_free_port,
     debug_js_custom_breakpoints,
@@ -788,9 +1234,13 @@ ide_command::domain!(
     debug_jvm_memory_fields,
     debug_jvm_memory_instances,
     debug_jvm_memory_referrers,
+    debug_jvm_thread_dump,
     debug_listen_for_jvm,
     debug_pause,
+    debug_read_memory,
     debug_redefine_classes,
+    debug_replace_breakpoints,
+    debug_resolve_variable,
     debug_restart_frame,
     debug_resume,
     debug_run_to,
@@ -800,6 +1250,7 @@ ide_command::domain!(
     debug_set_breakpoints,
     debug_set_data_breakpoints,
     debug_set_exception_breakpoints,
+    debug_set_exception_class_breakpoints,
     debug_set_function_breakpoints,
     debug_set_variable,
     debug_stack_trace,
@@ -807,6 +1258,7 @@ ide_command::domain!(
     debug_step,
     debug_step_in_target,
     debug_step_in_targets,
+    debug_step_instruction,
     debug_stop,
     debug_threads,
     debug_unity_processes,

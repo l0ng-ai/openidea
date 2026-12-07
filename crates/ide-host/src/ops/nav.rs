@@ -1,10 +1,19 @@
-use super::doc::blocking;
+use super::blocking;
+use super::pytest_fixtures::{
+    PytestFixtureAt, PytestFixtureRename, PytestFixtureTarget, PytestFixtureUsages, fixture_at, fixture_target,
+    fixture_usages, rename_fixture,
+};
+use super::python_stubs::{
+    PythonStubLinks, counterpart_candidates, interpreter_site_packages, match_declarations, module_name, site_packages,
+    stub_path,
+};
 use crate::Host;
 use crate::Project;
 use ide_command::command;
-use ide_core::{DocId, IdeResult, IpcPath, LanguageId, Location, Pos};
+use ide_core::{DocId, IdeResult, IpcPath, LanguageId, Location, Pos, RequestId};
+use ide_index::python_library::{PythonImportCandidate, PythonLibraries};
 use ide_index::{ExtensionCount, FileMatch, IndexStatus, SymbolFilter, SymbolMatch};
-use ide_language::{FileReference, WebReference};
+use ide_language::{CSS_VARIABLE, FileReference, WebReference};
 use ide_workspace::file_refs::{self, PathCompletion};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -21,6 +30,18 @@ pub struct WebGoto {
 }
 
 const MAX_WEB_TARGETS: usize = 200;
+
+/// A custom property declaration (`--accent: #3b82f6`), for `var(--…)` completion and hover.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CssVariable {
+    pub name: String,
+    /// The declared value, whitespace collapsed.
+    pub value: Option<String>,
+    pub location: Location,
+}
+
+const MAX_CSS_VARIABLES: usize = 5000;
 
 /// A Python class definition and the base names written in its source. The UI builds a
 /// name → locations index from every class in the project (attached dependency roots
@@ -66,6 +87,31 @@ pub async fn find_files(host: &Host, window: &str, query: String, limit: u32) ->
 pub async fn find_files_named(host: &Host, window: &str, name: String) -> IdeResult<Vec<IpcPath>> {
     let project = host.project(window)?;
     blocking(move || Ok(project.index.files_named(&name).into_iter().map(Into::into).collect())).await
+}
+
+/// The files of a custom scope (`file:src//*.ts`), for the Project view's scope panes.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeFiles {
+    pub paths: Vec<IpcPath>,
+    /// More files than `limit` matched; `paths` holds the first ones.
+    pub truncated: bool,
+}
+
+#[command(trust = always)]
+pub async fn scope_files(host: &Host, window: &str, pattern: String, limit: u32) -> IdeResult<ScopeFiles> {
+    let project = host.project(window)?;
+    blocking(move || {
+        let mask = ide_search::FileMask::new(&[], &project.search_excludes())?;
+        let scope = ide_search::SearchScope::Pattern { pattern };
+        let mut files =
+            ide_search::scope_files(&project.root, &scope, &mask, None, &ide_core::CancellationToken::new())?;
+        files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+        let truncated = files.len() > limit as usize;
+        files.truncate(limit as usize);
+        Ok(ScopeFiles { paths: files.into_iter().map(|f| f.path.into()).collect(), truncated })
+    })
+    .await
 }
 
 /// Folders holding indexed files, for `@` references.
@@ -153,6 +199,41 @@ pub async fn web_goto(host: &Host, window: &str, doc: DocId, pos: Pos) -> IdeRes
             }
         };
         Ok(Some(WebGoto { reference, targets }))
+    })
+    .await
+}
+
+/// Custom properties declared in `doc` (from its current text, first) and in the project's
+/// other stylesheets (from the index, so kept up to date as files change).
+#[command(trust = always)]
+pub async fn web_css_variables(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<CssVariable>> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    blocking(move || {
+        let snap = project.documents.snapshot(doc)?;
+        let own = if snap.large { Vec::new() } else { syntax.web_definitions(&snap.language, &snap.text) };
+        let mut out: Vec<CssVariable> = own
+            .into_iter()
+            .filter(|t| t.kind == CSS_VARIABLE)
+            .map(|t| CssVariable {
+                name: t.name,
+                value: t.container,
+                location: Location { path: snap.path.clone(), range: t.range, uri: None },
+            })
+            .collect();
+        out.extend(
+            project
+                .index
+                .symbols_prefixed("--", CSS_VARIABLE, MAX_CSS_VARIABLES)
+                .into_iter()
+                .filter(|m| *m.path != *snap.path)
+                .map(|m| CssVariable {
+                    name: m.name,
+                    value: m.container,
+                    location: Location { path: m.path, range: m.range, uri: None },
+                }),
+        );
+        Ok(out)
     })
     .await
 }
@@ -358,6 +439,189 @@ pub async fn web_unresolved_references(host: &Host, window: &str, doc: DocId) ->
     .await
 }
 
+/// The stub (`.pyi`) of a Python document, or the implementation of a stub, and the
+/// functions and classes declared in both: PyCharm's stub gutter markers.
+#[command(trust = always)]
+pub async fn nav_python_stubs(host: &Host, window: &str, doc: DocId) -> IdeResult<PythonStubLinks> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    blocking(move || {
+        let snap = project.documents.snapshot(doc)?;
+        if snap.large {
+            return Ok(PythonStubLinks::default());
+        }
+        let path = PathBuf::from(snap.path.clone());
+        // Modules are found in the project's Python roots and its virtualenv's site-packages.
+        let mut search = super::python::paths(&project);
+        let settings = project.settings.effective();
+        if let Some(venv) =
+            ide_sdk::apply::python_interpreter(&project.root, &settings).and_then(|p| ide_sdk::venv_of(&p))
+        {
+            search.extend(site_packages(&venv));
+        }
+        let module = module_name(&path, &search);
+        let candidates = counterpart_candidates(&path, &stub_path(&project.root), module.as_deref(), &search);
+        let watched = candidates.iter().cloned().map(IpcPath::from).collect();
+        let Some(counterpart) = candidates.into_iter().find(|p| project.documents.text_of(p).is_some() || p.is_file())
+        else {
+            return Ok(PythonStubLinks { candidates: watched, ..Default::default() });
+        };
+        // A counterpart too large to parse still opens; it just gets no markers.
+        let limit = project.documents.max_code_insight_bytes();
+        let other = match project.documents.text_of(&counterpart) {
+            Some(text) => Some(text).filter(|t| t.len() as u64 <= limit),
+            None => std::fs::metadata(&counterpart)
+                .is_ok_and(|m| m.len() <= limit)
+                .then(|| project.text_of(&counterpart))
+                .transpose()?,
+        };
+        let links = other
+            .map(|other| {
+                match_declarations(&syntax.outline(&snap.language, &snap.text), &syntax.outline(&snap.language, &other))
+            })
+            .unwrap_or_default();
+        Ok(PythonStubLinks { counterpart: Some(IpcPath::from(counterpart)), links, candidates: watched })
+    })
+    .await
+}
+
+/// pytest fixtures at `pos` of a Python document: the definition pytest uses for the fixture
+/// named there (a test's parameter, a `usefixtures` / `getfixturevalue` string), and the
+/// fixtures visible where a fixture name goes, for completion.
+#[command(trust = always)]
+pub async fn nav_pytest_fixtures(host: &Host, window: &str, doc: DocId, pos: Pos) -> IdeResult<PytestFixtureAt> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    blocking(move || {
+        let snap = project.documents.snapshot(doc)?;
+        if snap.large || snap.language.as_str() != "python" {
+            return Ok(Default::default());
+        }
+        Ok(fixture_at(&project, &syntax, &snap.path, &snap.text, pos))
+    })
+    .await
+}
+
+static PYTHON_LIBRARIES: std::sync::LazyLock<PythonLibraries> = std::sync::LazyLock::new(Default::default);
+
+/// Imports that bind `name` from the packages installed in the interpreter of the Python document
+/// `doc` (its workspace member's, else the project's): PyCharm's "Import this name" for library
+/// symbols, which basedpyright offers for the project and the standard library only. The first
+/// request indexes the interpreter's `site-packages` in the background, and a change there
+/// re-indexes it; a request waits for the index until cancelled.
+#[command(trust = always)]
+pub async fn nav_python_library_imports(
+    host: &Host,
+    window: &str,
+    doc: DocId,
+    name: String,
+    request: RequestId,
+) -> IdeResult<Vec<PythonImportCandidate>> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    let config_dir = host.config_dir.clone();
+    let token = host.begin_request(request);
+    let result = blocking(move || {
+        // A notebook cell is a document of the language servers only: `documents` holds what the
+        // editor opened, so ⌥↵ on a cell's unresolved name used to answer nothing.
+        let (language, path) = match project.documents.snapshot(doc) {
+            Ok(snap) => (snap.language, snap.path.0),
+            Err(e) => match project.lsp.cell_text(doc) {
+                Some(cell) => (cell.language, cell.path),
+                None => return Err(e),
+            },
+        };
+        if language.as_str() != "python" {
+            return Ok(Vec::new());
+        }
+        let Some(python) = super::sdk::effective_python(&config_dir, &project, Some(&path)) else {
+            return Ok(Vec::new());
+        };
+        let roots = interpreter_site_packages(&python);
+        Ok(PYTHON_LIBRARIES.index(&roots, &syntax, &token).map(|index| index.candidates(&name)).unwrap_or_default())
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// Find Usages of the pytest fixture at `pos` (its definition, or a place asking for it): every
+/// test and fixture parameter, `usefixtures` and `getfixturevalue` string that gets it.
+/// None when `pos` names no fixture. Cancellable.
+#[command(trust = always)]
+pub async fn nav_pytest_fixture_usages(
+    host: &Host,
+    window: &str,
+    doc: DocId,
+    pos: Pos,
+    request: RequestId,
+) -> IdeResult<Option<PytestFixtureUsages>> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    let token = host.begin_request(request);
+    let result = blocking(move || {
+        let snap = project.documents.snapshot(doc)?;
+        if snap.large || snap.language.as_str() != "python" {
+            return Ok(None);
+        }
+        fixture_usages(&project, &syntax, &snap.path, &snap.text, pos, &|| token.is_cancelled())
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// The pytest fixture at `pos` (its definition, a place asking for it, or a read of such a
+/// parameter in a function body), without searching the project: what Rename renames.
+#[command(trust = always)]
+pub async fn nav_pytest_fixture_target(
+    host: &Host,
+    window: &str,
+    doc: DocId,
+    pos: Pos,
+) -> IdeResult<Option<PytestFixtureTarget>> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    blocking(move || {
+        let snap = project.documents.snapshot(doc)?;
+        if snap.large || snap.language.as_str() != "python" {
+            return Ok(None);
+        }
+        Ok(fixture_target(&project, &syntax, &snap.path, &snap.text, pos))
+    })
+    .await
+}
+
+/// Rename of the pytest fixture at `pos`: its definition, every place that gets it and the
+/// reads of those parameters in their functions; or the parameter or fixture the new name
+/// would clash with. Cancellable.
+#[command(trust = always)]
+pub async fn nav_pytest_fixture_rename(
+    host: &Host,
+    window: &str,
+    doc: DocId,
+    pos: Pos,
+    new_name: String,
+    request: RequestId,
+) -> IdeResult<PytestFixtureRename> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    let token = host.begin_request(request);
+    let result = blocking(move || {
+        let snap = project.documents.snapshot(doc)?;
+        let mut renamed =
+            rename_fixture(&project, &syntax, &snap.path, &snap.text, pos, &new_name, &|| token.is_cancelled())?;
+        if token.is_cancelled() {
+            return Err(ide_core::IdeError::cancelled());
+        }
+        project.documents.prepare_workspace_edit(&mut renamed.edit)?;
+        Ok(renamed)
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
 ide_command::domain!(
     nav:
     find_dirs,
@@ -371,10 +635,18 @@ ide_command::domain!(
     mark_recent,
     nav_index_definitions,
     nav_inheritance,
+    nav_pytest_fixture_rename,
+    nav_pytest_fixture_target,
+    nav_pytest_fixture_usages,
+    nav_pytest_fixtures,
+    nav_python_library_imports,
+    nav_python_stubs,
     nav_resolve_module,
     path_completions,
     recent_files,
     remove_recent,
+    scope_files,
+    web_css_variables,
     web_goto,
     web_unresolved_references,
 );
