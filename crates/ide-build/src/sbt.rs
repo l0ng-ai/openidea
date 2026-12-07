@@ -232,12 +232,21 @@ pub fn projects(text: &str, name: &str) -> Vec<SbtProject> {
     out
 }
 
-/// The build-definition file the import writes into a build's `project/` while sbt runs,
-/// and removes after it (also after a failure or cancellation).
-pub const REPORT_FILE: &str = "project/openidea-report.scala";
+/// The report plugin's source, compiled into the build's definition for an import only.
+const REPORT_PLUGIN: &str = include_str!("sbt-report.scala");
 
-/// The plugin source [`REPORT_FILE`] holds.
-pub const REPORT_PLUGIN: &str = include_str!("sbt-report.scala");
+/// Writes the report plugin into `dir` (a temporary folder outside the build) and returns the
+/// `.sbt` file to pass with `--addPluginSbtFile`: it adds the plugin source to the build's
+/// `project/` sources, so the plugin needs no published artifact.
+pub(crate) fn write_report_plugin(dir: &Path) -> std::io::Result<PathBuf> {
+    let src = dir.join("src");
+    std::fs::create_dir_all(&src)?;
+    std::fs::write(src.join("OpenideaReport.scala"), REPORT_PLUGIN)?;
+    let literal = src.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+    let sbt = dir.join("openidea.sbt");
+    std::fs::write(&sbt, format!("Compile / unmanagedSourceDirectories += file(\"{literal}\")\n"))?;
+    Ok(sbt)
+}
 
 /// Prefix of the line the plugin prints per evaluated project.
 const REPORT_MARKER: &str = "@openidea-model\t";

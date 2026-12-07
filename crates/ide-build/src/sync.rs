@@ -594,10 +594,10 @@ pub fn sync_gradle_model(
     write_cache(&cache_dir, GRADLE_CACHE, &cache)
 }
 
-/// Runs this build's `openideaReport` task through the report plugin OpenIDEA writes into
-/// `project/` for the run, and caches what sbt evaluated. The plugin file is removed again
-/// once sbt exits, however that exit happens; a build whose launcher cannot start is
-/// cached as an error rather than failing the whole reload. Returns that error, if any.
+/// Runs this build's `openideaReport` task and caches what sbt evaluated. The report plugin is
+/// injected from a temporary folder with `--addPluginSbtFile` (as IntelliJ does), so nothing is
+/// written into the user's build; a build whose launcher cannot start is cached as an error
+/// rather than failing the whole reload. Returns that error, if any.
 pub fn sync_sbt(
     root: &Path,
     cache_dir: &Path,
@@ -612,43 +612,28 @@ pub fn sync_sbt(
     let build_root = root.join(&build.dir);
     let cache_dir = crate::sbt::cache_dir(cache_dir, &build.dir);
     std::fs::create_dir_all(&cache_dir)?;
-    // One import at a time per build, across windows and processes: they share the plugin
-    // file, and the first to finish would remove it under the other's sbt.
+    // One import at a time per build, across windows and processes: each loads and compiles
+    // the same `project/` definition.
     let _lock = lock_sbt_build(&build_root, cancel, progress)?;
-    let report = build_root.join(crate::sbt::REPORT_FILE);
-    if let Some(dir) = report.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    // Never overwrite a file of the same name the user wrote: only our own leftover from
-    // a killed run has the exact content below.
-    if let Ok(existing) = std::fs::read_to_string(&report)
-        && existing != crate::sbt::REPORT_PLUGIN
-    {
-        return Err(IdeError::invalid(format!(
-            "sbt import needs {} for this build, but that file already has different content",
-            crate::sbt::REPORT_FILE
-        )));
-    }
-    std::fs::write(&report, crate::sbt::REPORT_PLUGIN)?;
-    let args: Vec<String> = vec!["-batch".into(), "-Dsbt.color=false".into(), "openideaReport".into()];
+    // Removed when dropped, on every exit path.
+    let plugin = tempfile::Builder::new().prefix("openidea-sbt-").tempdir()?;
+    let plugin_sbt = crate::sbt::write_report_plugin(plugin.path())?;
+    let args: Vec<String> = vec![
+        "-batch".into(),
+        "-Dsbt.color=false".into(),
+        format!("--addPluginSbtFile={}", plugin_sbt.display()),
+        "openideaReport".into(),
+    ];
     let scope = if build.dir.is_empty() { String::new() } else { format!(" in {}", build.dir) };
     progress(SyncProgress { message: format!("Reading sbt projects{scope}"), fraction: None });
     let out = match run(&build.command, &args, &build_root, &options.env, cancel, |_| {}) {
         Ok(out) => out,
-        Err(_) if cancel.is_cancelled() => {
-            let _ = std::fs::remove_file(&report);
-            return Err(IdeError::cancelled());
-        }
+        Err(_) if cancel.is_cancelled() => return Err(IdeError::cancelled()),
         Err(error) if error.kind == ide_core::error::ErrorKind::Unavailable => {
-            let _ = std::fs::remove_file(&report);
             Output { success: false, text: error.message, truncated: false }
         }
-        Err(error) => {
-            let _ = std::fs::remove_file(&report);
-            return Err(error);
-        }
+        Err(error) => return Err(error),
     };
-    let _ = std::fs::remove_file(&report);
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
@@ -1416,9 +1401,14 @@ mod tests {
         assert!(lib.tasks.iter().any(|t| t.name == "compileJava"), "{:?}", lib.tasks);
     }
 
+    /// Shell lines setting `$src` to the plugin source folder the `--addPluginSbtFile` file adds.
+    #[cfg(unix)]
+    const FIND_PLUGIN_SOURCE: &str = "plugin=; for a in \"$@\"; do case $a in --addPluginSbtFile=*) plugin=${a#--addPluginSbtFile=};; esac; done\n\
+         src=$(sed -n 's/.*file(\"\\(.*\\)\").*/\\1/p' \"$plugin\")\n";
+
     #[cfg(unix)]
     #[test]
-    fn sbt_sync_reports_evaluated_roots_and_removes_its_plugin_file() {
+    fn sbt_sync_reports_evaluated_roots_without_writing_into_the_build() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -1428,12 +1418,17 @@ mod tests {
             "mainSrc": [root.join("core/src/main/scala")], "testSrc": [],
             "mainRes": [], "testRes": [], "target": root.join("core/target"),
         });
-        // The fake sbt records that the report plugin was in place while it ran, then
-        // prints the line the real plugin prints.
+        // The fake sbt follows `--addPluginSbtFile` to the plugin source, records that it was
+        // there while it ran and where it was, then prints the line the real plugin prints.
         let launcher = root.join("sbt");
         std::fs::write(
             &launcher,
-            format!("#!/bin/sh\ntest -f project/openidea-report.scala && echo yes > plugin-was-there\nprintf '@openidea-model\\t{report}\\n'\n"),
+            format!(
+                "#!/bin/sh\n{FIND_PLUGIN_SOURCE}\
+                 test -f \"$src/OpenideaReport.scala\" && echo yes > plugin-was-there\n\
+                 echo \"$src\" > plugin-dir\n\
+                 printf '@openidea-model\\t{report}\\n'\n"
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1445,7 +1440,11 @@ mod tests {
             sync_sbt(root, &cache, &builds[0], &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
         assert_eq!(error, None);
         assert_eq!(std::fs::read_to_string(root.join("plugin-was-there")).unwrap(), "yes\n");
-        assert!(!root.join(crate::sbt::REPORT_FILE).exists());
+        // The plugin lived outside the build and is gone; the build's `project/` was never touched.
+        let plugin_dir = PathBuf::from(std::fs::read_to_string(root.join("plugin-dir")).unwrap().trim());
+        assert!(!plugin_dir.starts_with(root), "{plugin_dir:?}");
+        assert!(!plugin_dir.exists(), "{plugin_dir:?}");
+        assert!(!root.join("project").exists());
         let projects = reported_sbt_projects(&crate::sbt::cache_dir(&cache, ""));
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0].id, "core");
@@ -1477,7 +1476,6 @@ mod tests {
         let cancel = CancellationToken::new();
         cancel.cancel();
         assert!(sync_sbt(root, &cache, &build, &SyncOptions::default(), &cancel, &|_| {}).is_err());
-        assert!(!root.join(crate::sbt::REPORT_FILE).exists());
         // A launcher that cannot start is an error of the sync, not of the whole reload.
         let error =
             sync_sbt(root, &cache, &build, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
@@ -1485,16 +1483,12 @@ mod tests {
         let cached: SbtCache = read_cache(&crate::sbt::cache_dir(&cache, ""), SBT_CACHE).unwrap();
         assert!(cached.error.is_some());
         assert!(cached.projects.is_empty());
-        assert!(!root.join(crate::sbt::REPORT_FILE).exists());
-        // A file of the same name the user wrote is never overwritten.
-        std::fs::create_dir_all(root.join("project")).unwrap();
-        std::fs::write(root.join(crate::sbt::REPORT_FILE), "// the user's own file").unwrap();
-        assert!(sync_sbt(root, &cache, &build, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).is_err());
-        assert_eq!(std::fs::read_to_string(root.join(crate::sbt::REPORT_FILE)).unwrap(), "// the user's own file");
+        assert!(!root.join("project").exists());
     }
 
     /// Two windows reloading one build: the first import's sbt is still running when the
-    /// second starts, and both must see the report plugin until their own sbt exits.
+    /// second starts. Both compile the same `project/` definition, so they take turns, and
+    /// each still finds its own plugin source until its sbt exits.
     #[cfg(unix)]
     #[test]
     fn concurrent_sbt_syncs_of_one_build_both_get_the_report() {
@@ -1509,20 +1503,23 @@ mod tests {
         });
         // The first launcher (it wins the `mkdir`) stays open until the second import has
         // started: its sbt running (`second-started`) or it waiting for this build
-        // (`second-waiting`). Every launcher prints the report only if the plugin file is
-        // still there after a pause, as sbt reads it while loading the build.
+        // (`second-waiting`). A launcher that overlaps another (`running` exists) fails, as
+        // two sbt processes compiling one `project/target` would; every launcher prints the
+        // report only if its plugin source is still there after a pause.
         let launcher = root.join("sbt");
         std::fs::write(
             &launcher,
             format!(
-                "#!/bin/sh\n\
+                "#!/bin/sh\n{FIND_PLUGIN_SOURCE}\
+                 mkdir running 2>/dev/null || {{ echo overlap >> reported; exit 1; }}\n\
                  if mkdir first 2>/dev/null; then\n\
                    i=0; while [ ! -e second-started ] && [ ! -e second-waiting ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done\n\
                  else\n\
                    touch second-started\n\
                  fi\n\
                  sleep 0.5\n\
-                 test -f project/openidea-report.scala || exit 0\n\
+                 rmdir running\n\
+                 test -f \"$src/OpenideaReport.scala\" || exit 0\n\
                  echo run >> reported\n\
                  printf '@openidea-model\\t{report}\\n'\n"
             ),
@@ -1557,6 +1554,6 @@ mod tests {
             let projects = reported_sbt_projects(&crate::sbt::cache_dir(&root.join(cache), ""));
             assert_eq!(projects.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["core"], "{cache}");
         }
-        assert!(!root.join(crate::sbt::REPORT_FILE).exists());
+        assert!(!root.join("project").exists());
     }
 }

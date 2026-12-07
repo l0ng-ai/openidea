@@ -3099,15 +3099,15 @@ fn agent_worktree_globs() -> impl Iterator<Item = String> {
 /// (`target/generated-sources/…`): a server that watches `**/*.java` picks up what a code
 /// generator wrote without a restart.
 fn watched_files_changed(lsp: &ide_lsp::LspManager, batch: &ide_vfs::FsBatch) {
-    // The sbt import's temporary plugin is no build change: Metals would ask to re-import for it.
-    let own = |paths: &[PathBuf]| -> Vec<PathBuf> {
-        paths.iter().filter(|p| !p.ends_with(ide_build::sbt::REPORT_FILE)).cloned().collect()
-    };
     let generated = &batch.generated;
+    if generated.is_empty() {
+        lsp.watched_files_changed(&batch.created, &batch.modified, &batch.removed, &batch.excluded_dirs);
+        return;
+    }
     lsp.watched_files_changed(
-        &own(&[&batch.created[..], &generated.created].concat()),
-        &own(&[&batch.modified[..], &generated.modified].concat()),
-        &own(&[&batch.removed[..], &generated.removed].concat()),
+        &[&batch.created[..], &generated.created].concat(),
+        &[&batch.modified[..], &generated.modified].concat(),
+        &[&batch.removed[..], &generated.removed].concat(),
         &batch.excluded_dirs,
     );
 }

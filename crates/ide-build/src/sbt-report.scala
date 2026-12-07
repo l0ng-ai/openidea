@@ -1,9 +1,9 @@
 import sbt._, Keys._, sbt.plugins.JvmPlugin
 
-// The build-definition file OpenIDEA writes into `project/` while an sbt import runs.
-// The task key lives in a package object so the command parser can resolve it; every
-// project gets the task (allRequirements), and it prints one machine-readable line per
-// evaluated project without compiling anything.
+// The report plugin OpenIDEA adds to a build's definition (from a temporary folder, through
+// `--addPluginSbtFile`) while an sbt import runs. The task key lives in a package object so the
+// command parser can resolve it; every project gets the task (allRequirements), and it prints one
+// machine-readable line per evaluated project without compiling anything.
 package object openidea {
   val openideaReport = taskKey[Unit]("report structure")
 }
