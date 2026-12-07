@@ -400,6 +400,28 @@ describe("Introduce Variable fallback", () => {
     expect(await refusal("check().var", false, "assert_statement")).toMatch(/evaluated conditionally/);
   });
 
+  it("tells postfix .var there is no statement in a field initializer", async () => {
+    const src = "class A {\n  boolean x = ready && check();\n}\n";
+    const v = editor(src, "java", "/p/A.java", { anchor: 0 });
+    tree([
+      ["program", src],
+      ["class_body", src.slice(src.indexOf("{"))],
+      ["method_invocation", "check()", 0, "right"],
+    ]);
+    const expr = syn("method_invocation");
+    expressionAt = () => ({
+      expression: expr,
+      exact: true,
+      candidates: [],
+      statement: null,
+      block: null,
+      functionBoundary: null,
+      hasError: false,
+    });
+    const from = src.indexOf("check()");
+    expect(await hoistRefusal(v, from, from + "check()".length)).toMatch(/no statement/);
+  });
+
   it("refuses selections that are not an expression, lambda bodies and loop conditions", async () => {
     const src = "function f(xs) {\n  const ys = xs.map((x) => x * 2);\n  while (next(xs)) {}\n}\n";
     const v = editor(src, "typescript", "/p/a.ts", { anchor: src.indexOf("x * 2"), head: src.indexOf("x * 2") + 3 });

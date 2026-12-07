@@ -331,7 +331,9 @@ export async function hoistRefusal(view: EditorView, from: number, to: number): 
   await whenSynced(view);
   const doc = view.state.doc;
   const at = await structure.expressionAt(ctx.doc, offsetsToRange(doc, from, to));
-  if (!at.expression || !at.statement) return null;
+  if (!at.expression) return null;
+  // A field initializer has no statement: the server would get an expression it can't hoist.
+  if (!at.statement || !at.block) return "no statement to put the declaration before";
   // `assert` evaluates its expressions only when assertions are enabled.
   if (/assert/.test(at.statement.kind))
     return "the expression is evaluated conditionally or repeatedly by its statement";
