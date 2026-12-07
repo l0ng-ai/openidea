@@ -530,14 +530,19 @@ export function saveAsLiveTemplate(view: EditorView) {
 
 export function applyPostfix(view: EditorView, t: PostfixTemplate, target: PostfixTarget) {
   if (view.state.selection.ranges.length > 1) return;
-  const candidates = candidatesFor(t, target);
+  const withAction = !!t.action && !!getAction(t.action);
+  const candidates = candidatesFor(t, target, withAction);
   const run = (c: PostfixTarget["candidates"][number]) => {
     const expr = t.wrapCompound && isCompound(c.text) ? `(${c.text})` : c.text;
     // The key may have grown since the target was computed (completion).
     const end = Math.max(target.end, view.state.selection.main.head);
-    if (t.action && getAction(t.action)) {
-      void runPostfixAction(view, t.action, c.from, target.dot, end, !!t.statement).then(async (ran) => {
-        if (!ran) await expandInto(view, t, c.from, target.dot, { predefined: { EXPR: expr }, expression: c.text });
+    if (withAction) {
+      // The outermost candidate starts its line: the whole `expr.key` is a statement to end.
+      const statement = !!t.statement && target.candidates.some((x) => x.statement);
+      void runPostfixAction(view, t.action!, c.from, target.dot, end, statement).then(async (ran) => {
+        // A statement template's body can't go inside an expression.
+        if (!ran && (c.statement || !t.statement))
+          await expandInto(view, t, c.from, target.dot, { predefined: { EXPR: expr }, expression: c.text });
       });
       return;
     }
@@ -589,7 +594,10 @@ function postfixAt(state: EditorState, pos: number): { target: PostfixTarget; te
   if (!templates.length || inCommentOrString(state, pos)) return null;
   const target = findPostfixTarget(state, pos, language);
   if (!target) return null;
-  return { target, templates: templates.filter((t) => candidatesFor(t, target).length > 0) };
+  return {
+    target,
+    templates: templates.filter((t) => candidatesFor(t, target, !!t.action && !!getAction(t.action)).length > 0),
+  };
 }
 
 export function expandPostfixAtCaret(view: EditorView): boolean {

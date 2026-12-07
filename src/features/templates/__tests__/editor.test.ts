@@ -285,6 +285,79 @@ describe("Java .var", () => {
     await vi.waitFor(() => expect(v.state.doc.toString()).toContain("var name = name();"));
     expect(v.state.doc.toString()).toBe("class A { void f() {\n  var name = name();\n} }");
   });
+
+  it("introduces a variable for an expression nested in a call (#8517)", async () => {
+    let seen: { doc: string; selected: string } | null = null;
+    const dispose = registerAction({
+      id: "refactor.extractVariable",
+      title: "Introduce Variable…",
+      run: () => {
+        const sel = view!.state.selection.main;
+        seen = { doc: view!.state.doc.toString(), selected: view!.state.sliceDoc(sel.from, sel.to) };
+      },
+    });
+    try {
+      const v = await editor(
+        "java",
+        "class A { void f() {\n  a.setName(b.getName().var);\n} }",
+        "class A { void f() {\n  a.setName(b.getName().var".length,
+      );
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      await vi.waitFor(() => expect(seen).not.toBeNull());
+      expect(seen).toEqual({ doc: "class A { void f() {\n  a.setName(b.getName());\n} }", selected: "b.getName()" });
+    } finally {
+      dispose();
+    }
+  });
+
+  it("is listed in completion inside a call, so the server's own var isn't used (#8517)", async () => {
+    const dispose = registerAction({ id: "refactor.extractVariable", title: "Introduce Variable…", run: () => {} });
+    try {
+      const doc = "class A { void f() {\n  a.setName(b.getName().var);\n} }";
+      const pos = "class A { void f() {\n  a.setName(b.getName().var".length;
+      const v = await editor("java", doc, pos);
+      const r = await templateCompletionSource(new CompletionContext(v.state, pos, false));
+      expect(r?.options.map((o) => o.label)).toContain("var");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("ends the statement when an inner operand is picked", async () => {
+    let seen: { doc: string; selected: string } | null = null;
+    const dispose = registerAction({
+      id: "refactor.extractVariable",
+      title: "Introduce Variable…",
+      run: () => {
+        const sel = view!.state.selection.main;
+        seen = { doc: view!.state.doc.toString(), selected: view!.state.sliceDoc(sel.from, sel.to) };
+      },
+    });
+    try {
+      const v = await editor(
+        "java",
+        "class A { void f() {\n  a + b.var\n} }",
+        "class A { void f() {\n  a + b.var".length,
+      );
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      const req = useChooser.getState().request!;
+      expect(req.items.map((i) => i.label)).toEqual(["b", "a + b"]);
+      req.onPick(req.items[0]!, "");
+      await vi.waitFor(() => expect(seen).not.toBeNull());
+      expect(seen).toEqual({ doc: "class A { void f() {\n  a + b;\n} }", selected: "b" });
+    } finally {
+      dispose();
+    }
+  });
+
+  it("isn't offered inside an expression without Introduce Variable", async () => {
+    const v = await editor(
+      "java",
+      "class A { void f() {\n  a.setName(b.getName().var);\n} }",
+      "class A { void f() {\n  a.setName(b.getName().var".length,
+    );
+    expect(expandPostfixAtCaret(v)).toBe(false);
+  });
 });
 
 describe("surround with", () => {
