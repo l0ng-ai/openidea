@@ -484,7 +484,10 @@ for (const reducedMotion of ["reduce", "no-preference"] as const) {
         await expect(toolbar).toContainText(`${n} of 8 differences`);
         await expect
           .poll(() =>
-            content.evaluate((content) => {
+            content.evaluate(async (content) => {
+              // Judge where the caret rests, not where it passes: the other pane draws its lines
+              // a few frames after the jump, which can still move it.
+              for (let i = 0; i < 20; i++) await new Promise(requestAnimationFrame);
               const view = (content as HTMLElement & { cmTile: { view: EditorView } }).cmTile.view;
               const head = view.state.selection.main.head;
               const caret = view.coordsAtPos(head);
