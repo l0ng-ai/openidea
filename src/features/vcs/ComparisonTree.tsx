@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
-import { Icon, Tree, fileIconName, lazyComponent } from "@/ui";
+import { HighlightedText, Icon, Tree, fileIconName, lazyComponent } from "@/ui";
 import { diffInput, openVcsDiff, withChain, type DiffData } from "./diffInput";
 import { useDiffSource } from "./diffSource";
 import { dirKeys, type FileTreeNode } from "./fileTree";
@@ -118,12 +118,24 @@ export function ComparisonTree<F>({
         aria-label={ariaLabel}
         autoFocus={autoFocus}
         className={styles.comparisonTree}
-        renderNode={(n) => (
+        renderNode={(n, st) => (
           <span className={styles.fileRow} style={{ flex: 1, padding: 0 }}>
             {(n.file && renderFileIcon?.(n.file)) ?? <Icon name={n.file ? fileIconName(n.name) : "folder"} size={14} />}
-            <span className={styles.fileName} style={{ color: n.file ? getColor?.(n.file) : undefined }}>
-              {n.name}
-            </span>
+            {/* Speed-search matches light up as you type (IDEA's speed search);
+                without a query the plain span keeps the row's original DOM. */}
+            {st.matches?.length ? (
+              <HighlightedText
+                className={styles.fileName}
+                style={{ color: n.file ? getColor?.(n.file) : undefined }}
+                text={n.name}
+                indices={st.matches}
+                tone="accent"
+              />
+            ) : (
+              <span className={styles.fileName} style={{ color: n.file ? getColor?.(n.file) : undefined }}>
+                {n.name}
+              </span>
+            )}
             {renderDetails(n)}
           </span>
         )}
