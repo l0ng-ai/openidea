@@ -315,7 +315,14 @@ type MockLanguage<'a> = (&'a str, &'a str, &'a [(&'a str, Value)]);
 
 /// Several languages; documents open as the first.
 fn harness_languages(languages: &[MockLanguage<'_>], adjust: impl Fn(&mut LanguageServerConfig)) -> Harness {
-    let dir = tempfile::tempdir().unwrap();
+    harness_languages_in(tempfile::tempdir().unwrap(), languages, adjust)
+}
+
+fn harness_languages_in(
+    dir: tempfile::TempDir,
+    languages: &[MockLanguage<'_>],
+    adjust: impl Fn(&mut LanguageServerConfig),
+) -> Harness {
     // Edits and references report canonical paths.
     let root = dunce::canonicalize(dir.path()).unwrap();
     let configs = languages
@@ -3342,6 +3349,91 @@ async fn java_build_waits_for_a_reconfigured_server_to_restart() {
     assert_eq!(build.await.unwrap().unwrap(), ide_lsp::jdtls::JavaBuildStatus::Succeeded);
     assert_eq!(state.launches.load(Ordering::SeqCst), 2);
     h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn java_overlapping_windows_coordinate_autobuild_and_explicit_builds() {
+    let configure = |cfg: &mut LanguageServerConfig| {
+        cfg.settings = Some(json!({"java": {"autobuild": {"enabled": true}}}));
+    };
+    let parent = harness_configured("java", "java", &[("jdtls", incremental_caps())], configure);
+    let child = harness_languages_in(
+        tempfile::tempdir_in(&parent.root).unwrap(),
+        &[("java", "java", &[("jdtls", incremental_caps())])],
+        configure,
+    );
+    let coordinator = Arc::new(ide_lsp::JavaBuildCoordinator::default());
+    parent.mgr.set_java_build_coordinator(coordinator.clone());
+    child.mgr.set_java_build_coordinator(coordinator);
+    parent.open("Parent.java", "class Parent {}");
+    parent.wait_status("jdtls", ServerStatus::Ready).await;
+    child.open("Child.java", "class Child {}");
+    child.wait_status("jdtls", ServerStatus::Ready).await;
+    let (primary, secondary) = (parent.launcher.state("jdtls"), child.launcher.state("jdtls"));
+    assert_eq!(
+        primary.requested("initialize")[0]["initializationOptions"]["settings"]["java"]["autobuild"]["enabled"],
+        true
+    );
+    assert_eq!(
+        secondary.requested("initialize")[0]["initializationOptions"]["settings"]["java"]["autobuild"]["enabled"],
+        false
+    );
+    child.mgr.reconfigure().await;
+    assert_eq!(secondary.launches.load(Ordering::SeqCst), 1);
+
+    primary.respond("workspace/executeCommand", json!({}));
+    primary.peer().notify("language/status", json!({"type": "ServiceReady", "message": "ServiceReady"})).unwrap();
+    secondary.respond("java/buildWorkspace", json!(1));
+    assert_eq!(
+        child.mgr.java_build(&child.root, false, &Default::default()).await.unwrap(),
+        ide_lsp::jdtls::JavaBuildStatus::Succeeded
+    );
+    assert!(primary.requested("workspace/executeCommand").iter().any(|p| p["command"] == "java.project.getClasspaths"));
+    eventually(|| {
+        primary
+            .notified("workspace/didChangeConfiguration")
+            .last()
+            .is_some_and(|p| p["settings"]["java"]["autobuild"]["enabled"] == true)
+    })
+    .await;
+    assert!(
+        primary
+            .notified("workspace/didChangeConfiguration")
+            .iter()
+            .any(|p| p["settings"]["java"]["autobuild"]["enabled"] == false)
+    );
+    assert!(
+        secondary
+            .notified("workspace/didChangeConfiguration")
+            .iter()
+            .all(|p| p["settings"]["java"]["autobuild"]["enabled"] == false)
+    );
+    // Down is published before the JVM has exited. A child build must wait
+    // for the old writer to release the workspace, not just for that status.
+    let exit = Arc::new(Gate::default());
+    *primary.held.lock() = Some(("exit".into(), exit.clone()));
+    let shutdown = tokio::spawn({
+        let mgr = parent.mgr.clone();
+        async move { mgr.shutdown_all().await }
+    });
+    eventually(|| exit.entered()).await;
+    let mut build = tokio::spawn({
+        let (mgr, root) = (child.mgr.clone(), child.root.clone());
+        async move { mgr.java_build(&root, false, &Default::default()).await }
+    });
+    let early = tokio::time::timeout(Duration::from_millis(100), &mut build).await;
+    exit.open();
+    shutdown.await.unwrap();
+    assert!(early.is_err(), "the child must wait for the first writer to exit: {early:?}");
+    assert_eq!(build.await.unwrap().unwrap(), ide_lsp::jdtls::JavaBuildStatus::Succeeded);
+    eventually(|| {
+        secondary
+            .notified("workspace/didChangeConfiguration")
+            .last()
+            .is_some_and(|p| p["settings"]["java"]["autobuild"]["enabled"] == true)
+    })
+    .await;
+    child.mgr.shutdown_all().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
