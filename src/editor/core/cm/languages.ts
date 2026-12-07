@@ -29,6 +29,7 @@ import type { BracketSyntax } from "./rainbowBrackets";
 import { _languageMode, editorsFor } from "@/editor/api";
 import { wildcardMatch } from "@/platform/fileTypes";
 import { JS_TAGS } from "./jsTags";
+import { rustMacro, rustSelf } from "./highlight";
 import { docCommentTags } from "./docCommentTags";
 import type { FencedCodeMode } from "./markdown";
 
@@ -597,7 +598,14 @@ const EXTRA_TAGS: Record<string, Parameters<typeof styleTags>[0]> = {
   Java: JAVA_TAGS,
   // CLion colours `this` as a keyword, RustRover `self`.
   "C++": { this: t.keyword },
-  Rust: { self: t.keyword },
+  Rust: {
+    self: rustSelf,
+    "MacroInvocation/Identifier MacroInvocation/ScopedIdentifier/Identifier": rustMacro,
+    "MacroInvocation/TypeIdentifier MacroInvocation/ScopedIdentifier/TypeIdentifier": rustMacro,
+    'MacroInvocation/"!"': rustMacro,
+    // The grammar tags every `!` as a macro's; a negation is an operator.
+    'UnaryExpression/"!"': t.logicOperator,
+  },
   PHP: {
     "; ,": t.separator,
     "ClassDeclaration/Name BaseClause/Name InterfaceClause/Name": t.className,

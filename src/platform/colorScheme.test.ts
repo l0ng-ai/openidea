@@ -11,12 +11,25 @@ import {
   resolvedSchemeTokens,
   schemeAfterThemeChange,
   schemeCss,
+  schemeLanguageAttributes,
   schemeTokens,
 } from "./colorScheme";
 import { fontWeightVars, validateEditorExtras } from "./editorSettings";
 import type { Settings } from "./ipc";
 import { useProject } from "./project";
 import { installColorScheme } from "@/editor/core/colorSchemeRuntime";
+
+/** The language rules a built-in scheme emits with nothing overridden: Rider's C# and RustRover's Rust. */
+function languageDefaultsCss(id: string): string {
+  const attrs = schemeLanguageAttributes(id);
+  if (!attrs) return "";
+  const rule = (selectors: string[], language: string) => {
+    const decls = [...new Map(overrideDeclarations(attrs, language))].map(([k, v]) => `  ${k}: ${v} !important;`);
+    return `${selectors.join(", ")} {\n${decls.join("\n")}\n}\n`;
+  };
+  const editor = (name: string) => [`.cm-editor[data-language="${name}"]`, `.cm-editor [data-language="${name}"]`];
+  return rule(editor("C#"), "C#") + rule(editor("Rust"), "Rust");
+}
 
 describe("color schemes", () => {
   beforeAll(() => _setSchemeSource(readFileSync("src/styles/tokens.css", "utf8")));
@@ -137,7 +150,9 @@ describe("color schemes", () => {
     );
     // A language's Predefined symbol still reaches unset types and functions: they are not set on :root.
     const css = schemeCss("dark", { dark: { "kotlin.predefined": { foreground: "#224466" } } });
-    expect(css).not.toContain("--syn-builtin-type");
+    const kotlin = css.slice(css.indexOf('.cm-editor[data-language="Kotlin"]')).split("}")[0];
+    expect(kotlin).not.toContain("--syn-builtin-type");
+    expect(css).not.toMatch(/:root \{[^}]*--syn-builtin-type/);
     const split = schemeCss("dark", {
       dark: {
         "kotlin.predefinedType": { foreground: "#bcbec4" },
@@ -232,6 +247,69 @@ describe("color schemes", () => {
     expect(css.indexOf('.cm-editor[data-language="Julia"]')).toBeGreaterThan(css.indexOf(":root"));
   });
 
+  it("offers a Rust page whose colours leave C# editors alone", () => {
+    expect(ATTRIBUTES.find((a) => a.id === "rust.className")?.path).toEqual(["Rust"]);
+    const css = schemeCss("dark", {
+      dark: { "rust.keyword": { foreground: "#224466" }, "csharp.keyword": { foreground: "#664422" } },
+    });
+    const block = (language: string) => css.slice(css.indexOf(`.cm-editor[data-language="${language}"]`)).split("}")[0];
+    expect(block("Rust")).toContain("--syn-keyword: #224466 !important");
+    expect(block("Rust")).not.toContain("#664422");
+    expect(block("C#")).toContain("--syn-keyword: #664422 !important");
+    expect(block("C#")).not.toContain("#224466");
+  });
+
+  it("colours C# as Rider and Rust as RustRover by default, in their own editors only", () => {
+    const css = schemeCss("light", undefined);
+    const block = (language: string) => css.slice(css.indexOf(`.cm-editor[data-language="${language}"]`)).split("}")[0];
+    expect(block("C#")).toContain("--syn-keyword: #0f54d6 !important");
+    expect(block("C#")).toContain("--syn-function-call: #00855f !important");
+    expect(block("Rust")).toContain("--syn-type: #a04908 !important");
+    expect(css.split(".cm-editor")[0]).not.toContain("#0f54d6");
+    expect(resolvedAttribute("dark", "csharp.keyword").foreground).toBe("#6c95eb");
+    expect(resolvedAttribute("dark", "csharp.constant")).toMatchObject({
+      foreground: "#66c3cc",
+      bold: true,
+      italic: false,
+    });
+    expect(resolvedAttribute("dark", "rust.className").foreground).toBe("#86985d");
+    expect(resolvedAttribute("dark", "rust.macro").foreground).toBe("#4eade5");
+    expect(resolvedAttribute("light", "rust.self").foreground).toBe("#1c5dfe");
+    expect(block("Rust")).toContain("--syn-rust-self: #1c5dfe !important");
+    // Without RustRover's colours, macros keep the metadata colour and `self` the keyword's.
+    expect(resolvedAttribute("solarized-dark", "rust.self").foreground).toBe(
+      resolvedAttribute("solarized-dark", "keyword").foreground,
+    );
+    // The user's choice replaces Rider's.
+    const mine = schemeCss("dark", { dark: { "csharp.keyword": { foreground: "#123456" } } });
+    const csharp = mine.slice(mine.indexOf('.cm-editor[data-language="C#"]')).split("}")[0];
+    expect(csharp).toContain("--syn-keyword: #123456 !important");
+    expect(csharp).not.toContain("--syn-keyword: #6c95eb");
+    // An imported scheme keeps its own C# colours and takes Rider's for the rest, by its parent.
+    const customs = {
+      "custom-rider": {
+        name: "Rider Islands Dark",
+        parent: "dark" as const,
+        attributes: { keyword: { foreground: "#6c95eb" }, "csharp.number": { foreground: "#aabbcc" } },
+      },
+    };
+    const imported = schemeCss("custom-rider", undefined, undefined, customs);
+    const importedCsharp = imported.slice(imported.indexOf('.cm-editor[data-language="C#"]')).split("}")[0];
+    expect(importedCsharp).toContain("--syn-number: #aabbcc !important");
+    expect(importedCsharp).toContain("--syn-csharp-struct: #e1bfff !important");
+    expect(resolvedAttribute("custom-rider", "rust.macro", customs).foreground).toBe("#4eade5");
+    // Rust keeps RustRover's colours over the Rider base: keyword, string, comment and all.
+    const importedRust = imported.slice(imported.indexOf('.cm-editor[data-language="Rust"]')).split("}")[0];
+    expect(importedRust).toContain("--syn-keyword: #cf8e6d !important");
+    expect(importedRust).toContain("--syn-string: #6aab73 !important");
+    expect(resolvedAttribute("custom-rider", "rust.lineComment", customs)).toMatchObject({
+      foreground: "#7a7e85",
+      italic: false,
+    });
+    // Schemes Rider has no counterpart of keep the Language Defaults.
+    expect(schemeCss("solarized-dark", undefined)).not.toContain('data-language="C#"');
+  });
+
   it("groups Python attributes as PyCharm's color settings page does", () => {
     const python = (name: string) => ATTRIBUTES.find((a) => a.id === `py${name}`)!;
     expect(python("Number").name).toBe("Number");
@@ -317,7 +395,9 @@ describe("color schemes", () => {
       "--syn-python-fstring: var(--syn-string) !important",
     );
     // Language Defaults overrides stay on :root, where the fallbacks already see them.
-    expect(schemeCss("dark", { dark: { functionCall: { foreground: "#d56075" } } })).not.toContain("data-language");
+    expect(schemeCss("dark", { dark: { functionCall: { foreground: "#d56075" } } })).not.toContain(
+      'data-language="Python"',
+    );
   });
 
   it("applies an imported scheme's Python Function call to method calls", () => {
@@ -438,7 +518,7 @@ describe("color schemes", () => {
   it("emits scheme and override declarations", () => {
     const root = document.documentElement;
     root.dataset.theme = "light";
-    expect(schemeCss("theme-default", undefined, root)).toBe("");
+    expect(schemeCss("theme-default", undefined, root)).toBe(languageDefaultsCss("light"));
     const dark = schemeCss("dark", undefined, root);
     expect(dark).toContain("--syn-keyword: #cf8e6d !important");
     const over = schemeCss("theme-default", { light: { keyword: { foreground: "#ff0000", bold: true } } }, root);
@@ -555,7 +635,7 @@ describe("color schemes", () => {
       expect(schemeCss("theme-default", undefined, root)).toBe("");
       expect(schemeCss("dark", undefined, root)).toContain("--syn-keyword: #cf8e6d !important");
       delete root.dataset.pluginTheme;
-      expect(schemeCss("dark", undefined, root)).toBe("");
+      expect(schemeCss("dark", undefined, root)).toBe(languageDefaultsCss("dark"));
     } finally {
       delete root.dataset.pluginTheme;
     }
@@ -569,7 +649,7 @@ describe("color schemes", () => {
     const dispose = installColorScheme();
     const sheet = () => document.getElementById("openidea-editor-color-scheme")?.textContent ?? "";
     try {
-      expect(sheet()).toBe("");
+      expect(sheet()).toBe(languageDefaultsCss("dark"));
       root.dataset.pluginTheme = "theme-one/one-dark";
       await Promise.resolve();
       expect(sheet()).toContain("--syn-keyword: #cf8e6d !important");

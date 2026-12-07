@@ -705,6 +705,16 @@ export const lspTheme = EditorView.theme({
   ".cm-sem-go-package": semanticStyle("go-package", "namespace"),
   ".cm-sem-go-type": semanticStyle("go-type", "type"),
   ".cm-sem-go-call": semanticStyle("go-call", "function-call"),
+  ".cm-sem-rust-macro": inheritedStyle("rust-macro", "annotation"),
+  ".cm-sem-rust-self": inheritedStyle("rust-self", "keyword"),
+  ".cm-sem-rust-enum": inheritedStyle("rust-enum", "type"),
+  ".cm-sem-rust-enum-variant": inheritedStyle("rust-enum-variant", "constant"),
+  ".cm-sem-rust-trait": inheritedStyle("rust-trait", "type"),
+  ".cm-sem-rust-type-parameter": inheritedStyle("rust-type-parameter", "type"),
+  ".cm-sem-rust-lifetime": inheritedStyle("rust-lifetime", "decorator"),
+  ".cm-sem-rust-doc-comment": semanticStyle("doc-comment", "comment"),
+  // RustRover's trait methods (`into`, `to_string`): italic in the function colour.
+  ".cm-sem-rust-trait-method": { fontStyle: "italic" },
   ".cm-sem-static": { fontStyle: "var(--syn-static-italic, italic)" },
   ".cm-sem-property.cm-sem-static, .cm-sem-property.cm-sem-static *": {
     color: "var(--syn-static-property, var(--syn-property))",

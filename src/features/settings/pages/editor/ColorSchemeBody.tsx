@@ -35,6 +35,7 @@ import {
   overrideDeclarations,
   effectiveScheme,
   resolvedSchemeTokens,
+  schemeLanguageAttributes,
   resolvedAttribute,
   CLEAR_COLOR,
   listSchemes,
@@ -157,7 +158,7 @@ function previewVars(
   vars["--bg-editor"] = tokens.get("--bg-editor") ?? tokens.get("--bg-island") ?? "";
   for (const [key, value] of overrideDeclarations(o)) vars[key] = value;
   if (language) {
-    for (const [key, value] of overrideDeclarations(customs[id]?.attributes, language)) vars[key] = value;
+    for (const [key, value] of overrideDeclarations(schemeLanguageAttributes(id, customs), language)) vars[key] = value;
     for (const [key, value] of overrideDeclarations(o, language)) vars[key] = value;
   }
   return vars as CSSProperties;
@@ -1119,6 +1120,87 @@ const SAMPLES: Record<string, CodeSample> = {
         [")", "kotlin.operator"],
       ],
       [["}", "kotlin.operator"]],
+    ],
+  },
+  Rust: {
+    code: [
+      [["// Greets the user", "rust.lineComment"]],
+      [
+        ["use ", "rust.keyword"],
+        ["std", "rust.packageReference"],
+        ["::", "rust.operator"],
+        ["fmt", "rust.packageReference"],
+        [";", "rust.operator"],
+      ],
+      [
+        ["const ", "rust.keyword"],
+        ["MAX_RETRIES", "rust.constant"],
+        [": ", "rust.operator"],
+        ["u32", "rust.predefinedType"],
+        [" = ", "rust.operator"],
+        ["3", "rust.number"],
+        [";", "rust.operator"],
+      ],
+      [["/// Says hello.", "rust.docComment"]],
+      [
+        ["#[", "rust.operator"],
+        ["derive", "rust.metadata"],
+        ["(", "rust.operator"],
+        ["Debug", "rust.metadata"],
+        [")]", "rust.operator"],
+      ],
+      [
+        ["struct ", "rust.keyword"],
+        ["Greeter", "rust.className"],
+        [" {", "rust.operator"],
+        [" name", "rust.field"],
+        [": ", "rust.operator"],
+        ["String", "rust.className"],
+        [" }", "rust.operator"],
+      ],
+      [
+        ["impl ", "rust.keyword"],
+        ["Greeter", "rust.className"],
+        [" {", "rust.operator"],
+      ],
+      [
+        ["    fn ", "rust.keyword"],
+        ["greet", "rust.functionDeclaration"],
+        ["(&", "rust.operator"],
+        ["self", "rust.self"],
+        [", ", "rust.operator"],
+        ["times", "rust.parameter"],
+        [": ", "rust.operator"],
+        ["u32", "rust.predefinedType"],
+        [") {", "rust.operator"],
+      ],
+      [
+        ["        ", "text"],
+        ["println!", "rust.macro"],
+        ["(", "rust.operator"],
+        ['"Hi {}', "rust.string"],
+        ["\\n", "rust.escape"],
+        ['"', "rust.string"],
+        [", ", "rust.operator"],
+        ["self", "rust.self"],
+        [".", "rust.operator"],
+        ["name", "rust.field"],
+        [");", "rust.operator"],
+      ],
+      [
+        ["        ", "text"],
+        ["let ", "rust.keyword"],
+        ["done", "rust.identifier"],
+        [" = ", "rust.operator"],
+        ["times", "rust.parameter"],
+        [" >= ", "rust.operator"],
+        ["MAX_RETRIES", "rust.constant"],
+        [" || ", "rust.operator"],
+        ["false", "rust.literalKeyword"],
+        [";", "rust.operator"],
+      ],
+      [["    }", "rust.operator"]],
+      [["}", "rust.operator"]],
     ],
   },
   "C#": {

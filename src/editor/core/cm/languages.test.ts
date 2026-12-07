@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { getIndentation } from "@codemirror/language";
 import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
 import { TreeFragment } from "@lezer/common";
-import { logWarning } from "./highlight";
+import { logWarning, rustMacro, rustSelf } from "./highlight";
 import { commentTokens, fencedCodeMode, findLanguageDescription, loadSupport } from "./languages";
 
 describe("language modes", () => {
@@ -649,6 +649,22 @@ describe("language modes", () => {
         ).toEqual(expected.map((word) => [word, "keyword"]));
       }),
     );
+  });
+
+  it("tags Rust's macros and `self` for their own RustRover colours", async () => {
+    const support = await loadSupport(findLanguageDescription("Rust", "/p/a.rs")!);
+    const doc = 'impl A { fn m(&self) { println!("{}", self.a); std::vec![1]; let b = !true; } }';
+    const found: string[] = [];
+    highlightTree(
+      support!.language.parser.parse(doc),
+      tagHighlighter([
+        { tag: rustMacro, class: "macro" },
+        { tag: rustSelf, class: "self" },
+      ]),
+      (from, to, style) => found.push(`${doc.slice(from, to)}:${style}`),
+    );
+    // Macro arguments are token trees to the grammar: `self` there takes no colour of its own.
+    expect(found).toEqual(["self:self", "println:macro", "!:macro", "vec:macro", "!:macro"]);
   });
 
   it("leaves Java statement labels uncoloured, unlike JavaScript's", async () => {

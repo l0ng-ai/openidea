@@ -12,7 +12,15 @@ import {
   themeKind,
   useContributedThemes,
 } from "./themes";
-import { _setSchemeSource, effectiveScheme, schemeCss, schemeTokens, themeScheme } from "./colorScheme";
+import {
+  _setSchemeSource,
+  effectiveScheme,
+  overrideDeclarations,
+  schemeCss,
+  schemeLanguageAttributes,
+  schemeTokens,
+  themeScheme,
+} from "./colorScheme";
 import {
   applyThemeAttributes,
   resolveTheme,
@@ -23,6 +31,18 @@ import {
 import { themeItems } from "@/workbench/quickSwitch";
 import { validateSettings } from "@/features/settings/model/schema";
 import { applyPluginTheme } from "@/features/plugins/bridge";
+
+/** The language rules a built-in scheme emits with nothing overridden (see colorScheme.test.ts). */
+function languageDefaultsCss(id: string): string {
+  const attrs = schemeLanguageAttributes(id);
+  if (!attrs) return "";
+  const rule = (selectors: string[], language: string) => {
+    const decls = [...new Map(overrideDeclarations(attrs, language))].map(([k, v]) => `  ${k}: ${v} !important;`);
+    return `${selectors.join(", ")} {\n${decls.join("\n")}\n}\n`;
+  };
+  const editor = (name: string) => [`.cm-editor[data-language="${name}"]`, `.cm-editor [data-language="${name}"]`];
+  return rule(editor("C#"), "C#") + rule(editor("Rust"), "Rust");
+}
 
 const css = readFileSync("src/styles/tokens.css", "utf8");
 _setSchemeSource(css);
@@ -44,7 +64,8 @@ describe("built-in palettes", () => {
     expect(document.documentElement.dataset.theme).toBe(kind);
     expect(themeScheme()).toBe(id);
     expect(effectiveScheme(id)).toBe(id);
-    expect(schemeCss("theme-default", undefined)).toBe("");
+    // The theme's own scheme: only the language defaults Rider and RustRover bring to dark and light.
+    expect(schemeCss("theme-default", undefined)).toBe(languageDefaultsCss(id));
     expect(schemeTokens(id).get("--bg-editor")).not.toContain("var(");
   });
 

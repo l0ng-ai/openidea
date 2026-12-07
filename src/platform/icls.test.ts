@@ -6,8 +6,10 @@ import {
   customSchemes,
   effectiveScheme,
   listSchemes,
+  overrideDeclarations,
   SCHEMES,
   schemeCss,
+  schemeLanguageAttributes,
 } from "./colorScheme";
 import { deleteScheme, exportIcls, importScheme, parseIcls, SchemeParseError } from "./icls";
 import { DARCULA_ATTRIBUTES } from "./iclsDarcula";
@@ -16,6 +18,18 @@ import { colorSchemeItems } from "@/workbench/quickSwitch";
 import { useProject } from "./project";
 import type { Settings } from "./ipc";
 import { isClientSetting } from "./clientSettings";
+
+/** The language rules a built-in scheme emits with nothing overridden (see colorScheme.test.ts). */
+function languageDefaultsCss(id: string): string {
+  const attrs = schemeLanguageAttributes(id);
+  if (!attrs) return "";
+  const rule = (selectors: string[], language: string) => {
+    const decls = [...new Map(overrideDeclarations(attrs, language))].map(([k, v]) => `  ${k}: ${v} !important;`);
+    return `${selectors.join(", ")} {\n${decls.join("\n")}\n}\n`;
+  };
+  const editor = (name: string) => [`.cm-editor[data-language="${name}"]`, `.cm-editor [data-language="${name}"]`];
+  return rule(editor("C#"), "C#") + rule(editor("Rust"), "Rust");
+}
 
 const fixture = (name: string, ext = "icls") =>
   readFileSync(`src/platform/__fixtures__/colorSchemes/${name}.${ext}`, "utf8");
@@ -709,7 +723,7 @@ describe(".icls schemes", () => {
       const deleted = deleteScheme(customs, overrides, id, id);
       expect(deleted).toEqual({ customs: {}, overrides: {}, selected: "theme-default" });
       expect(effectiveScheme(id, root, deleted.customs)).toBe(theme);
-      expect(schemeCss(deleted.selected, deleted.overrides, root, deleted.customs)).toBe("");
+      expect(schemeCss(deleted.selected, deleted.overrides, root, deleted.customs)).toBe(languageDefaultsCss(theme));
       expect(deleteScheme(customs, overrides, "light", id).selected).toBe("light");
     }
   });
