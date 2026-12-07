@@ -143,9 +143,23 @@ export function parseGithubItemUrl(rawUrl: string): ParsedGithubItemUrl | null {
   }
 }
 
+/** Whether `rawUrl` points to the root PR/Issue page that OpenIDEA's native view can represent. */
+export function isNativeGithubItemUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return false;
+    if (u.hostname.toLowerCase() !== "github.com") return false;
+    if (u.search || u.hash) return false;
+    return /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/(pull|issues)\/(\d+)\/?$/.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Opens a PR or Issue in OpenIDEA's built-in GitHub view when it belongs to the current
- * repository and GitHub is connected; falls back to the external browser otherwise.
+ * repository, GitHub is connected, and the URL has no deep-link subpath/query/fragment;
+ * falls back to the external browser otherwise.
  */
 export function openGithubItem(
   item: { kind: "pr" | "issue"; number: number; ownerRepo: string | null; url: string },
@@ -153,10 +167,13 @@ export function openGithubItem(
 ) {
   const sameRepo =
     !!item.ownerRepo && !!currentOwnerRepo && item.ownerRepo.toLowerCase() === currentOwnerRepo.toLowerCase();
-  if (sameRepo) {
+  if (sameRepo && isNativeGithubItemUrl(item.url)) {
     const action = getAction(item.kind === "pr" ? "github.pullRequest.show" : "github.issue.show");
     if (action && isActionEnabled(action)) {
-      void executeAction(action.id, item.number);
+      const arg = item.kind === "issue" ? { number: item.number, fallbackUrl: item.url } : item.number;
+      void executeAction(action.id, arg).then((ran) => {
+        if (!ran) void openExternalUrl(item.url);
+      });
       return;
     }
   }

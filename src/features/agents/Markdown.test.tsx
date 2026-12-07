@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { resetMermaidForTests } from "../viewers/markdown/mermaid";
 import { StrictMode } from "react";
+import { registerAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import type { SymbolMatch } from "@/platform/ipc";
 import { Markdown, markdownBlocks, markdownHtml } from "./Markdown";
@@ -543,5 +544,66 @@ describe("inline semantic entities", () => {
     expect(chips).toHaveLength(1);
     expect(chips[0]!.dataset.commitSha).toBe("961301da6");
     expect(chips[0]!.querySelector("svg")).not.toBeNull();
+  });
+
+  it("opens same-repo canonical PR/Issue pills natively and falls back to exact URLs for deep links", async () => {
+    mockIPC((cmd) => {
+      if (cmd === "vcs_remotes") {
+        return [{ name: "origin", url: "https://github.com/l0ng-ai/openidea.git", resolvedUrl: null }];
+      }
+      return null;
+    });
+    const showPr = vi.fn();
+    const showIssue = vi.fn();
+    const disposePr = registerAction({ id: "github.pullRequest.show", title: "View Pull Request", run: showPr });
+    const disposeIssue = registerAction({ id: "github.issue.show", title: "View Issue", run: showIssue });
+    try {
+      const { container } = render(
+        <Markdown
+          text={[
+            "[#42](https://github.com/l0ng-ai/openidea/pull/42)",
+            "[#42 files](https://github.com/l0ng-ai/openidea/pull/42/files)",
+            "[#42 comment](https://github.com/l0ng-ai/openidea/pull/42#discussion_r123)",
+            "[#12](https://github.com/l0ng-ai/openidea/issues/12)",
+            "[#12 comment](https://github.com/l0ng-ai/openidea/issues/12#issuecomment-456)",
+          ].join(" ")}
+          cwd="/repo"
+        />,
+      );
+      const links = [...container.querySelectorAll<HTMLAnchorElement>("a[data-gh-kind]")];
+      expect(links).toHaveLength(5);
+
+      fireEvent.click(links[0]!);
+      await waitFor(() => expect(showPr).toHaveBeenCalledTimes(1));
+      expect(showPr.mock.calls[0]![0]).toMatchObject({ arg: 42 });
+      expect(openExternalUrl).not.toHaveBeenCalled();
+
+      fireEvent.click(links[1]!);
+      await waitFor(() =>
+        expect(openExternalUrl).toHaveBeenCalledWith("https://github.com/l0ng-ai/openidea/pull/42/files"),
+      );
+      expect(showPr).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(links[2]!);
+      await waitFor(() =>
+        expect(openExternalUrl).toHaveBeenCalledWith("https://github.com/l0ng-ai/openidea/pull/42#discussion_r123"),
+      );
+      expect(showPr).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(links[3]!);
+      await waitFor(() => expect(showIssue).toHaveBeenCalledTimes(1));
+      expect(showIssue.mock.calls[0]![0]).toMatchObject({
+        arg: { number: 12, fallbackUrl: "https://github.com/l0ng-ai/openidea/issues/12" },
+      });
+
+      fireEvent.click(links[4]!);
+      await waitFor(() =>
+        expect(openExternalUrl).toHaveBeenCalledWith("https://github.com/l0ng-ai/openidea/issues/12#issuecomment-456"),
+      );
+      expect(showIssue).toHaveBeenCalledTimes(1);
+    } finally {
+      disposePr();
+      disposeIssue();
+    }
   });
 });
