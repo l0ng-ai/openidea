@@ -39,7 +39,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
   },
 }));
 
-const { checkStubs, install, needsStubs, resetStubs, useStubs } = await import("./stubs");
+const { checkStubs, install, needsStubs, resetStubs, startCheck, useStubs } = await import("./stubs");
 
 beforeEach(() => {
   resetStubs();
@@ -102,4 +102,34 @@ it("keeps the latest check when the interpreter changes during a slower one", as
   await old;
   expect(useStubs.getState().python).toBe("/new/.venv/bin/python");
   ipc.gates = {};
+});
+
+it("for a container interpreter, reads Django from the snapshot and installs into the IDE's interpreter", async () => {
+  const neutral = "/data/container-python/neutral/3.13/bin/python";
+  ipc.envFiles = ["/data/container-python/neutral/3.13/pyvenv.cfg"];
+  ipc.packages = [];
+  await checkStubs(neutral, ["Django", "asgiref"]);
+  expect(useStubs.getState()).toMatchObject({ python: neutral, missing: true });
+  await install();
+  expect(ipc.pip).toHaveBeenCalledWith(neutral, "django-types");
+  expect(useStubs.getState()).toMatchObject({ container: ["Django", "asgiref"], missing: false });
+  ipc.packages = [];
+  await checkStubs(neutral, ["Django", "django_stubs"]);
+  expect(useStubs.getState().missing).toBe(false);
+});
+
+it("drops the previous interpreter's banner when there is nothing left to check", async () => {
+  await checkStubs("/p/.venv/bin/python");
+  expect(useStubs.getState()).toMatchObject({ python: "/p/.venv/bin/python", missing: true });
+  await checkStubs(null, ["Django"]);
+  expect(useStubs.getState()).toMatchObject({ python: null, container: null, missing: false });
+});
+
+it("a check started earlier doesn't write after a later one", async () => {
+  const older = startCheck();
+  const newer = startCheck();
+  await checkStubs("/p/.venv/bin/python", undefined, older);
+  expect(useStubs.getState().python).toBeNull();
+  await checkStubs(null, undefined, newer);
+  expect(useStubs.getState().missing).toBe(false);
 });

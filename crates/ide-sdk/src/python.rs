@@ -494,7 +494,7 @@ pub(crate) enum Installer {
     Uv(PathBuf),
 }
 
-fn has_pip(python: &Path) -> bool {
+pub(crate) fn has_pip(python: &Path) -> bool {
     let dir = neutral_dir();
     query_in(python, &["-m", "pip", "--version"], dir.as_ref().map(|d| d.path()), &[], Duration::from_secs(10))
         .is_some()

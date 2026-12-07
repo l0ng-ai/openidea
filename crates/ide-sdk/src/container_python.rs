@@ -299,13 +299,21 @@ pub(crate) fn neutral_python_with(
     };
     let venv = cache.join("neutral").join(label);
     let python = venv.join(crate::bin_dir()).join(crate::exe("python"));
-    if python.is_file() && venv.join("pyvenv.cfg").is_file() {
-        return Some(python);
+    if !(python.is_file() && venv.join("pyvenv.cfg").is_file()) {
+        std::fs::create_dir_all(&venv).ok()?;
+        let location = venv.to_string_lossy().into_owned();
+        query_in(&base, &["-m", "venv", "--without-pip", &location], None, &[], Duration::from_secs(60));
     }
-    std::fs::create_dir_all(&venv).ok()?;
-    let location = venv.to_string_lossy().into_owned();
-    query_in(&base, &["-m", "venv", "--without-pip", &location], None, &[], Duration::from_secs(60));
-    python.is_file().then_some(python)
+    if !python.is_file() {
+        return None;
+    }
+    // Stub packages (django-types) are installed here: with pip when this Python ships ensurepip.
+    if !crate::python::has_pip(&python) {
+        let dir = crate::python::neutral_dir();
+        let args = ["-m", "ensurepip", "--default-pip"];
+        query_in(&python, &args, dir.as_ref().map(|d| d.path()), &[], Duration::from_secs(120));
+    }
+    Some(python)
 }
 
 #[cfg(test)]
@@ -515,6 +523,16 @@ mod tests {
         assert!(python.starts_with(tmp.path().join("neutral").join("default")));
         let cfg = std::fs::read_to_string(crate::venv_of(&python).unwrap().join("pyvenv.cfg")).unwrap();
         assert!(cfg.contains("include-system-site-packages = false"));
+        let ships_ensurepip = query_in(&base, &["-c", "import ensurepip"], None, &[], Duration::from_secs(10));
+        assert_eq!(crate::python::has_pip(&python), ships_ensurepip.is_some(), "pip to install stub packages");
         assert_eq!(neutral_python_with(tmp.path(), "0.0.1", which), Some(python), "reused");
+    }
+
+    #[test]
+    fn stub_folders_include_the_windows_layout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let site = tmp.path().join("Lib").join("site-packages");
+        std::fs::create_dir_all(site.join("django-stubs")).unwrap();
+        assert_eq!(stub_folders(tmp.path()), vec![site]);
     }
 }
