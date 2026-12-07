@@ -6,7 +6,13 @@ import { EditorView } from "@codemirror/view";
 import { java } from "@codemirror/lang-java";
 import { useI18n } from "@/platform/i18n";
 import { iconAreaExtension } from "./iconArea";
-import { renderDocComments, renderedDocsExtension, renderedRanges, toggleRenderedViewAtCaret } from "./renderedDocs";
+import {
+  docBlockWidth,
+  renderDocComments,
+  renderedDocsExtension,
+  renderedRanges,
+  toggleRenderedViewAtCaret,
+} from "./renderedDocs";
 
 let view: EditorView | null = null;
 const i18n = useI18n.getState();
@@ -264,6 +270,24 @@ it("wraps the rendered text at the visible width, not the longest line's", () =>
   const v = open(true);
   const body = v.dom.querySelector<HTMLElement>(".cm-openidea-renderedDoc")!;
   expect(body.style.maxWidth).toContain("var(--openidea-doc-width");
+});
+
+it("keeps a rendered comment between 350 and 680px wide, as IDEA does, whatever the editor's width", () => {
+  // IDEA's DocRenderer.calcWidth: the visible width, clamped to MIN_WIDTH 350 and the default max width 680.
+  expect(docBlockWidth(1300)).toBe(680);
+  expect(docBlockWidth(500)).toBe(500);
+  expect(docBlockWidth(200)).toBe(350);
+});
+
+it("insets the rendered text 14px from its guide and 12px from its right edge, and draws the guide in its own colour", () => {
+  open(true);
+  const rule = themeRule(".cm-openidea-renderedDoc")!;
+  // IDEA: LEFT_INSET 14 from the guide's start (the 2px guide plus 12) and RIGHT_INSET 12.
+  expect(rule.borderLeftWidth).toBe("2px");
+  expect(rule.paddingLeft).toBe("12px");
+  expect(rule.paddingRight).toBe("12px");
+  // The colour scheme's Doc comment guide (DOC_COMMENT_GUIDE), not the panel border.
+  expect(rule.borderLeftColor).toContain("--border-doc-comment-guide");
 });
 
 it("leaves the comment as it is when its rendered text is clicked", async () => {
