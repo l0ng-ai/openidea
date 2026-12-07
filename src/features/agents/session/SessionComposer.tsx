@@ -770,7 +770,7 @@ export function SessionComposer({
         addMenu={[
           { id: "mcp", label: "MCP Servers…", icon: "plugin", disabled: task.status === "archived", run: openMcp },
           { id: "skills", label: "Skills…", icon: "skills", disabled: task.status === "archived", run: openSkills },
-          { id: "memory", label: "Memory…", icon: "history", disabled: task.status === "archived", run: openMemory },
+          { id: "memory", label: "Memory…", icon: "memory", disabled: task.status === "archived", run: openMemory },
           { kind: "separator" },
           {
             id: "schedule",

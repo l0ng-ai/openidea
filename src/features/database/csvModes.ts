@@ -3,6 +3,7 @@ import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
 import { create } from "zustand";
 import { registerEditorContribution } from "@/editor/api";
 import { isCsvPath } from "./csv";
+import type { DataSearch } from "./DataView";
 
 export type CsvMode = "text" | "data";
 
@@ -35,6 +36,11 @@ export const useCsvReveals = create<Record<string, { offset: number; seq: number
 let revealSeq = 0;
 
 /** Bumped when a CSV file's text changes. */
+/** Each CSV file's table search (bar shown, query, options), kept while its tab is in the background, as an editor's Find bar is. */
+export const useCsvSearches = create<Record<string, { open: boolean; search: DataSearch } | undefined>>(() => ({}));
+/** The last search of any CSV table: a file whose bar opens for the first time starts from it, as IDEA's Find does. */
+export const useCsvLastSearch = create<{ search: DataSearch | null }>(() => ({ search: null }));
+
 export const useCsvVersions = create<Record<string, number | undefined>>(() => ({}));
 const bump = (path: string) => useCsvVersions.setState((s) => ({ [path]: (s[path] ?? 0) + 1 }));
 const TEXT_DELAY = 300;
