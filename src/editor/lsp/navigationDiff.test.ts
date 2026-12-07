@@ -254,6 +254,32 @@ describe("usages in a focused diff pane", () => {
     dismissUsagesPopup();
   });
 
+  it("is not enabled once the popup closed and nothing is focused, even in the hint's window", async () => {
+    lspReferences.mockResolvedValue({
+      status: "ok",
+      data: { locations: [usage(0)], incomplete: null, librariesSkipped: true },
+    });
+    pane(true).contentDOM.focus();
+    await executeAction("find.showUsages");
+    await vi.waitFor(() => expect(openFile).toHaveBeenCalled());
+    setContext("diffEditorFocus", false);
+    dismissUsagesPopup();
+    expect(await executeAction("find.showUsages")).toBe(false);
+    expect(lspReferences).toHaveBeenCalledOnce();
+  });
+
+  it("puts the hint of a single usage in the active editor, not in the pane it searched from", async () => {
+    lspReferences.mockResolvedValue({ status: "ok", data: { locations: [usage(0)], incomplete: null } });
+    const other = activeTextEditor();
+    const view = pane(true);
+    view.contentDOM.focus();
+    await executeAction("find.showUsages");
+    await vi.waitFor(() => expect(openFile).toHaveBeenCalled());
+    await vi.waitFor(() => expect(other.dom.querySelector(".cm-lsp-hint")).not.toBeNull());
+    expect(view.dom.querySelector(".cm-lsp-hint")).toBeNull();
+    other.destroy();
+  });
+
   it("answers an empty search with a hint in the pane, not in the active text editor", async () => {
     const other = activeTextEditor();
     const view = pane(true);

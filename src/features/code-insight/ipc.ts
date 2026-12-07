@@ -24,7 +24,7 @@ export async function lspRequest<T>(run: () => Promise<Result<T>>): Promise<T> {
 
 export const isUnavailable = (e: unknown) => e instanceof IpcError && e.kind === "unavailable";
 
-/** Small hint at the caret of `view` (a diff pane) or of the active editor, or a notification without an editor; `data`: its `data-*` attributes. */
+/** Hint at the caret of `view` (a diff pane) or the active editor, else a notification; `data`: its `data-*` attributes. */
 export function hint(
   text: string,
   tone: "info" | "warning" | "error" = "info",

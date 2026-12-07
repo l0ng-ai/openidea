@@ -377,7 +377,6 @@ export function resetUsages() {
   recentSearches = [];
   useUsagesPopup.setState({ open: false, symbol: null, groups: [], note: null, loading: false, scope: null });
   popupTarget = null;
-  syncWidenable();
 }
 
 export async function findUsages(c: CaretContext | null = caretContext()) {
@@ -528,10 +527,9 @@ function widenableTarget() {
 }
 
 /** The popup takes focus from a diff pane: a second Show Usages must still be enabled there. */
-function syncWidenable() {
-  setContext("usagesWidenable", widenableTarget() !== null);
-}
-useUsagesPopup.subscribe(syncWidenable);
+useUsagesPopup.subscribe((s) =>
+  setContext("usagesWidenable", s.open && s.scope === "project" && !!popupTarget?.widenable),
+);
 
 export async function showUsagesPopup(c: CaretContext | null = caretContext()) {
   const target = widenableTarget();
@@ -556,7 +554,6 @@ export function setUsagesPopupScope(scope: UsageScope) {
 async function searchPopup(c: CaretContext, libraries: boolean, widenable: boolean) {
   // Set from the start: the scope chooser can switch while this search goes on.
   popupTarget = { c, widenable, hintUntil: 0 };
-  syncWidenable();
   const reopened = useUsagesPopup.getState().open;
   if (reopened) useUsagesPopup.setState({ loading: true, scope: libraries ? "libraries" : "project" });
   if (popupRequest !== null) void commands.cancelRequest(popupRequest).catch(() => {});
@@ -601,7 +598,6 @@ async function searchPopup(c: CaretContext, libraries: boolean, widenable: boole
     if (popupRequest !== request) return;
     const scope = searchedScope(libraries, librariesSkipped, widenable);
     popupTarget = { c, widenable: widenable || scope !== null, hintUntil: 0 };
-    syncWidenable();
     const total = usageCount(groups);
     if (shown || reopened || total > 1) {
       if (!early && !reopened)
@@ -612,11 +608,7 @@ async function searchPopup(c: CaretContext, libraries: boolean, widenable: boole
     if (early) useUsagesPopup.setState({ open: false, loading: false });
     // As in IDEA, the hint offers to widen the search, which Show Usages does while it shows.
     const widen = scope === "project" && again !== "";
-    if (widen) {
-      popupTarget.hintUntil = Date.now() + HINT_MS;
-      syncWidenable();
-      setTimeout(syncWidenable, HINT_MS + 1);
-    }
+    if (widen) popupTarget.hintUntil = Date.now() + HINT_MS;
     // The count and scope, for tests: the hint is the whole answer.
     const counted: Record<string, string> = scope ? { usages: String(total), scope } : { usages: String(total) };
     if (!total) {
@@ -642,10 +634,9 @@ async function searchPopup(c: CaretContext, libraries: boolean, widenable: boole
         `Only one usage in Project Files. Press ${again} again to search in 'Project and Libraries'`,
         "info",
         counted,
-        c.view,
       );
-    else if (scope === "libraries") hint("Only one usage in Project and Libraries", "info", counted, c.view);
-    else hint("Only one usage in Project Files", "info", counted, c.view);
+    else if (scope === "libraries") hint("Only one usage in Project and Libraries", "info", counted);
+    else hint("Only one usage in Project Files", "info", counted);
   } catch (e) {
     if (popupRequest !== request || isCancelled(e)) return;
     if (early && !shown && !reopened) useUsagesPopup.setState({ open: false, loading: false });
