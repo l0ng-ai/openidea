@@ -7060,7 +7060,6 @@
   "Architecture": "Архитектура",
   "Compiler": "Компилятор",
   "No CMake executable target for this file": "Для этого файла нет исполняемой цели CMake",
-  "Run CMake Configure from the Run selector, then choose the executable target. Files in a CMake project are built with their target.": "Запустите CMake Configure из селектора запуска, затем выберите исполняемую цель. Файлы в проекте CMake собираются вместе со своей целью.",
   "Cannot check deployment mappings": "Невозможно проверить сопоставления развёртывания",
   "No selected paths can be deployed to {server}": "Ни один из выбранных путей нельзя развернуть на {server}",
   "No deployment server covers the selected paths": "Ни один сервер развёртывания не охватывает выбранные пути",

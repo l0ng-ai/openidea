@@ -5566,7 +5566,6 @@
   "Architecture": "아키텍처",
   "Compiler": "컴파일러",
   "No CMake executable target for this file": "이 파일에 대한 CMake 실행 파일 대상이 없습니다",
-  "Run CMake Configure from the Run selector, then choose the executable target. Files in a CMake project are built with their target.": "실행 선택기에서 CMake Configure를 실행한 다음 실행 파일 대상을 선택하세요. CMake 프로젝트의 파일은 해당 대상과 함께 빌드됩니다.",
   "Cannot check deployment mappings": "배포 매핑을 확인할 수 없습니다",
   "No selected paths can be deployed to {server}": "선택한 경로 중 {server}에 배포할 수 있는 경로가 없습니다",
   "No deployment server covers the selected paths": "선택한 경로를 포함하는 배포 서버가 없습니다",
