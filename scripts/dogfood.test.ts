@@ -177,6 +177,7 @@ describe("dogfood local, servers and all", () => {
     const sourceDir = join(root, "src-tauri", "icons", "source");
     for (const [vanillaName, dogfoodName] of [
       ["openidea.svg", "openidea-dogfood.svg"],
+      ["openidea-macos.svg", "openidea-dogfood-macos.svg"],
       ["openidea-windows.svg", "openidea-dogfood-windows.svg"],
     ] as const) {
       const vanilla = readFileSync(join(sourceDir, vanillaName), "utf8");

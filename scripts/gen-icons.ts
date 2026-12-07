@@ -29,9 +29,16 @@ function writeBrandAssets() {
   function svg(width: number, height: number, viewBox: string, body: string, label = "OpenIDEA") {
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${viewBox}" role="img" aria-label="${label}">\n${body}\n</svg>\n`;
   }
+  // Fit the continuous-corner plate in the centered 824 × 824 macOS icon grid.
+  const macPlate =
+    '<path id="plate" d="M174 34h164c108 0 140 32 140 140v164c0 108-32 140-140 140H174c-108 0-140-32-140-140V174c0-108 32-140 140-140Z"/>';
+  const macArtwork = artwork.replace(/<rect id="plate"[^>]*\/>/, macPlate);
+  if (macArtwork === artwork) throw new Error("The logo is missing its plate rectangle");
+  const macIcon = `<g transform="translate(50 50) scale(${412 / 444}) translate(-34 -34)">${macArtwork}</g>`;
   for (const [suffix, icon] of [
     ["", mark(24, 464)],
     ["-windows", mark(-20, 552)],
+    ["-macos", macIcon],
   ] as const) {
     writeFileSync(join(source, `openidea${suffix}.svg`), svg(1024, 1024, "0 0 512 512", icon));
     const grey = `<defs><filter id="grey"><feColorMatrix type="saturate" values="0"/></filter></defs>\n<g filter="url(#grey)">${icon}</g>`;
@@ -63,7 +70,8 @@ function writeBrandAssets() {
 
 if (!process.argv.includes("--windows")) {
   writeBrandAssets();
-  exportIcons("openidea.svg", ["icon.png", "32x32.png", "128x128.png", "128x128@2x.png", "icon.icns"]);
+  exportIcons("openidea.svg", ["icon.png", "32x32.png", "128x128.png", "128x128@2x.png"]);
+  exportIcons("openidea-macos.svg", ["icon.icns"]);
 }
 exportIcons("openidea-windows.svg", [
   "icon.ico",
