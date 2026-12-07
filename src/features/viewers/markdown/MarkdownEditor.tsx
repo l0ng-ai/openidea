@@ -1327,7 +1327,11 @@ function MarkdownPreview({
   // Search (⌘F) and selection occurrence highlights in the preview.
   useLayoutEffect(() => {
     const root = ref.current;
-    if (!root || !shown) return;
+    if (!root) return;
+    if (!shown) {
+      clearPreviewHighlights(root);
+      return;
+    }
     const applyFind = () => {
       if (!find) {
         seenFindMatch.current = null;

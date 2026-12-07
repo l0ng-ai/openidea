@@ -79,6 +79,22 @@ describe("preview text index", () => {
     expect(findMatchesInNode(root, { ...query, wholeWord: true }).map((r) => r.toString())).toEqual(["token"]);
   });
 
+  it("registers highlights only while a preview has matches, including across split panes", () => {
+    const name = "markdown-find";
+    const first = preview("first token");
+    const second = preview("second token");
+    const ranges = (root: HTMLElement) => findMatchesInNode(root, query);
+    setPreviewHighlight(name, first, []);
+    expect(CSS.highlights.has(name)).toBe(false);
+    setPreviewHighlight(name, first, ranges(first));
+    setPreviewHighlight(name, second, ranges(second));
+    expect(CSS.highlights.get(name)?.size).toBe(2);
+    setPreviewHighlight(name, first, []);
+    expect([...CSS.highlights.get(name)!][0]?.startContainer).toBe(second.firstChild);
+    setPreviewHighlight(name, second, []);
+    expect(CSS.highlights.has(name)).toBe(false);
+  });
+
   it("silently skips registration when the Custom Highlight API is unavailable", () => {
     const root = preview("token");
     vi.stubGlobal("Highlight", undefined);
