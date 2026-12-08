@@ -508,8 +508,11 @@
 
 .reply {
   position: relative;
-  /* Keep WebKit's selection gap fill from extending across reply boundaries. */
-  transform: translateX(0);
+  /* Keep WebKit's selection gap fill from extending across reply boundaries.
+     Use translateY(0) instead of translateX(0): WebKit has a known bug where
+     translateX(0) on a block with absolutely positioned children causes the
+     selection highlight to be painted at a vertical offset (#8646). */
+  transform: translateY(0);
 }
 .replyFooter {
   position: absolute;
