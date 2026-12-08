@@ -967,6 +967,11 @@ export const commands = {
 	 *  each of hundreds of files): `None` for one that can't be read.
 	 */
 	fsReadTexts: (paths: string[]) => typedError<(string | null)[], IdeError>(__TAURI_INVOKE("fs_read_texts", { paths })),
+	/**
+	 *  The file `path` names elsewhere in the project when it reaches it through a symlink: a
+	 *  workspace package a language server links through `node_modules`. `None` for other paths.
+	 */
+	fsRealProjectPath: (path: IpcPath) => typedError<string | null, IdeError>(__TAURI_INVOKE("fs_real_project_path", { path })),
 	fsRename: (from: string, to: string) => typedError<null, IdeError>(__TAURI_INVOKE("fs_rename", { from, to })),
 	/**  The existing file or directory a path written in `from` names (`href`, `url()`, a string literal). */
 	fsResolveReference: (from: IpcPath, value: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("fs_resolve_reference", { from, value })),

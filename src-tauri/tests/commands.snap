@@ -372,6 +372,7 @@ fs_read_image                                always             project_host bin
 fs_read_range                                always             project_host bindings async
 fs_read_text                                 always             project_host bindings async
 fs_read_texts                                always             project_host bindings async
+fs_real_project_path                         always             project_host bindings async
 fs_rename                                    always             project_host bindings async
 fs_resolve_reference                         always             project_host bindings async
 fs_same_file                                 always             project_host bindings async
