@@ -245,23 +245,6 @@ jobs:
           "$PYTHON" -m venv "$RUNNER_TEMP/memray-venv"
           "$RUNNER_TEMP/memray-venv/bin/python" -m pip install memray==1.21.0
           echo "MEMRAY_PYTHON=$RUNNER_TEMP/memray-venv/bin/python" >> "$GITHUB_ENV"
-      # kernel_runtime.rs times runs on a real ipykernel.
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: runner.environment == 'github-hosted'
-        id: ipykernel-python
-        with: { python-version: "3.12", update-environment: false }
-      - name: Install ipykernel for the notebook kernel tests
-        # Self-hosted runners have no setup-python; without OPENIDEA_TEST_PYTHON those tests return early.
-        if: steps.ipykernel-python.outputs.python-path != ''
-        shell: bash
-        env:
-          PYTHON: ${{ steps.ipykernel-python.outputs.python-path }}
-        run: |
-          "$PYTHON" -m venv "$RUNNER_TEMP/ipykernel-venv"
-          venv_py="$RUNNER_TEMP/ipykernel-venv/bin/python"
-          [ -x "$venv_py" ] || venv_py="$RUNNER_TEMP/ipykernel-venv/Scripts/python.exe"
-          "$venv_py" -m pip install ipykernel==7.4.0
-          echo "OPENIDEA_TEST_PYTHON=$venv_py" >> "$GITHUB_ENV"
       - run: cargo nextest run --workspace --no-fail-fast
       - name: Remote backend with Docker Compose
         # Self-hosted runner containers do not mount /var/run/docker.sock (scripts/selfhost-runner/README.md).
