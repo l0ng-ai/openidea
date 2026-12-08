@@ -319,8 +319,8 @@ export function watchTestRuns(): () => void {
     for (const session of s.sessions) {
       if (session.config.kind !== "dotnet-test" || session.status !== "finished" || done.has(session.id)) continue;
       done.add(session.id);
-      const tests = runtime(session.id)?.tests;
-      if (tests) applyRun(session, tests);
+      // A run without a test report (an MTP project without its TRX extension) reports nothing.
+      applyRun(session, runtime(session.id)?.tests ?? new TestResults());
     }
   });
 }

@@ -65,21 +65,23 @@ test("Unit Tests lists each project's tests before running them, from the keyboa
   await page.setViewportSize({ width: 1100, height: 650 });
   const tree = await openUnitTests(page);
   await expect(tree.getByRole("treeitem", { name: "SumsPrices" })).toBeVisible();
-  // Projects and namespaces start expanded; a nested class sits under its class.
+  // Projects, namespaces and classes start expanded; a nested class sits under its class.
+  // A row is named by its status, then its name.
+  const row = (name: string) => tree.getByRole("treeitem", { name: `Pending ${name}`, exact: true });
   for (const name of ["XUnit.Tests", "Shop.Tests", "CartTests", "Discounts", "KeepsPositiveTotals"])
-    await expect(tree.getByRole("treeitem", { name, exact: true })).toBeVisible();
-  const broken = tree.getByRole("treeitem", { name: /^Broken\.Tests/ });
+    await expect(row(name)).toBeVisible();
+  const broken = tree.getByRole("treeitem", { name: "Failed Broken.Tests build failed", exact: true });
   await expect(broken).toContainText("build failed");
 
   // The build error shows next to the tree when its project is selected.
   await broken.click();
   await expect(page.getByLabel("Test output")).toContainText("error CS0103");
 
-  await tree.getByRole("treeitem", { name: "SumsPrices" }).click();
+  await row("SumsPrices").click();
   await page.keyboard.press("ArrowUp");
-  await expect(tree.getByRole("treeitem", { name: "KeepsPositiveTotals" })).toHaveAttribute("aria-selected", "true");
+  await expect(row("KeepsPositiveTotals")).toHaveAttribute("aria-selected", "true");
 
-  await tree.getByRole("treeitem", { name: "CartTests", exact: true }).click({ button: "right" });
+  await row("CartTests").click({ button: "right" });
   const menu = page.getByRole("menu");
   await expect(menu.getByRole("menuitem", { name: "Run 'CartTests'", exact: true })).toBeVisible();
   await expect(menu.getByRole("menuitem", { name: "Debug 'CartTests'" })).toBeVisible();
@@ -89,12 +91,12 @@ test("Unit Tests lists each project's tests before running them, from the keyboa
   // The toolbar's actions have their own names.
   const window = page.getByRole("region", { name: "Unit Tests", exact: true });
   for (const name of ["Run Unit Tests", "Debug Unit Tests", "Run Unit Tests with Coverage", "Refresh Unit Tests"])
-    await expect(window.getByRole("button", { name })).toBeVisible();
+    await expect(window.getByRole("button", { name, exact: true })).toBeVisible();
 });
 
 test("Unit Tests stacks its output under the tree in a narrow window", async ({ workbench: page }) => {
-  await page.setViewportSize({ width: 520, height: 700 });
   const tree = await openUnitTests(page);
+  await page.setViewportSize({ width: 520, height: 700 });
   await expect(tree.getByRole("treeitem", { name: "SumsPrices" })).toBeVisible();
   const empty = page.getByText("Select a test to see its output");
   await expect(empty).toBeVisible();

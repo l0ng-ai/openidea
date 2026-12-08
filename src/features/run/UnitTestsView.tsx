@@ -36,10 +36,11 @@ export function UnitTestsView() {
   const body = useRef<HTMLDivElement>(null);
   const tree = useRef<TreeHandle>(null);
 
-  // Opening the window lists the tests; builds refresh it from then on.
+  const root = useProject((s) => s.project?.root);
+  // Opening the window (or another project in it) lists the tests; builds refresh it from then on.
   useEffect(() => {
-    if (!useUnitTests.getState().loaded) void discover();
-  }, []);
+    if (root && !useUnitTests.getState().loaded) void discover();
+  }, [root]);
   useLayoutEffect(() => {
     const pane = body.current;
     if (!pane) return;
@@ -52,14 +53,14 @@ export function UnitTestsView() {
   }, []);
 
   const roots = useMemo(() => [...results.roots], [results, version]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Projects and namespaces start expanded, and failed tests' classes.
+  // Projects, namespaces and classes start expanded, and failed tests' parents.
   const effectiveExpanded = useMemo(() => {
     if (expanded) return expanded;
     const set = new Set<string>();
     const visit = (nodes: readonly TestNode[], depth: number) => {
       for (const n of nodes) {
         if (!n.children.length) continue;
-        if (depth < 2 || nodeStatus(n) === "failed") set.add(n.id);
+        if (depth < 3 || nodeStatus(n) === "failed") set.add(n.id);
         visit(n.children, depth + 1);
       }
     };

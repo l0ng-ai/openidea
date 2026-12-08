@@ -681,7 +681,7 @@ export function activate(): () => void {
       if (useUnitTests.getState().loaded && e.system === "dotnet") void discover();
     }),
     useProject.subscribe((s, prev) => {
-      if (s.project?.root !== prev.project?.root) resetUnitTests();
+      if (prev.project?.root && s.project?.root !== prev.project.root) resetUnitTests();
     }),
     registerToolWindow({
       id: "run",
