@@ -77,7 +77,7 @@ import { textDrag } from "./textDrag";
 import { stringClipboard } from "./stringClipboard";
 import { filterCopiedText } from "./clipboard";
 import { clipboardHistoryExtension } from "../clipboardHistory";
-import { LINE_INSET, lineInsetPadding } from "./lineInset";
+import { hangingIndentStyle, hangsWrappedLines, LINE_INSET } from "./lineInset";
 import { codeLensPositions } from "./codeLens";
 import { stickyMove } from "./stickySelection";
 import { wheelZoomStep } from "@/platform/wheelZoom";
@@ -118,14 +118,12 @@ export function softWrapActive(softWrap: boolean | undefined, prefs: EditorExtra
   return (softWrap ?? true) && matchesFilePatterns(prefs.general.softWrapFiles || "*", path);
 }
 
-const wrapIndentCache = new Map<number, Decoration>();
-function wrapIndentDeco(cols: number) {
-  let d = wrapIndentCache.get(cols);
+const wrapIndentCache = new Map<string, Decoration>();
+function wrapIndentDeco(style: string) {
+  let d = wrapIndentCache.get(style);
   if (!d) {
-    d = Decoration.line({
-      attributes: { style: `padding-left: calc(${lineInsetPadding} + ${cols}ch); text-indent: -${cols}ch` },
-    });
-    wrapIndentCache.set(cols, d);
+    d = Decoration.line({ attributes: { style } });
+    wrapIndentCache.set(style, d);
   }
   return d;
 }
@@ -146,14 +144,8 @@ const wrapIndent = ViewPlugin.fromClass(
       for (const { from, to } of view.visibleRanges) {
         for (let pos = from; pos <= to;) {
           const line = view.state.doc.lineAt(pos);
-          let cols = 0;
-          for (let i = 0; i < line.length; i++) {
-            const ch = line.text.charCodeAt(i);
-            if (ch === 32) cols++;
-            else if (ch === 9) cols += tab - (cols % tab);
-            else break;
-          }
-          if (cols > 0 && cols < line.length + tab) b.add(line.from, line.from, wrapIndentDeco(cols));
+          const style = hangingIndentStyle(line.text, tab);
+          if (style) b.add(line.from, line.from, wrapIndentDeco(style));
           pos = line.to + 1;
         }
       }
@@ -177,6 +169,7 @@ const WRAPS: Extension = [EditorView.lineWrapping];
 const WRAPS_INDENTED: Extension = [
   EditorView.lineWrapping,
   wrapIndent,
+  hangsWrappedLines.of(true),
   // An inline-block inherits the line's negative `text-indent` and would draw its text left of
   // its box (diff word highlights, inlay hints); only the line itself hangs.
   EditorView.baseTheme({ ".cm-line *": { textIndent: "0" } }),

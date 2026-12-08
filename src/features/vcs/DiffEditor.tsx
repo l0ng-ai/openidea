@@ -35,6 +35,7 @@ import { useStore } from "zustand";
 import { attachDocument, diffSideExtensions, embeddedEditorExtensions, type DocumentAttachment } from "@/editor/api";
 import { findChangedRanges, setFindOpen } from "@/editor/core/cm/find";
 import { codeSoftWraps, softWrapActive } from "@/editor/core/cm/prefs";
+import { unifiedChunkRows } from "./chunkRows";
 import { smoothScrollIntoView } from "@/editor/core/cm/smoothScroll";
 import { FindPanel, searchAgain, seedFind, type FindTarget } from "@/editor/core/view/FindBar";
 import { executeAction, getAction } from "@/platform/actions";
@@ -61,7 +62,6 @@ import {
   documentTooltips,
   firstLineOf,
   languageFor,
-  unifiedLeftDiff,
   viewerBase,
 } from "./cm";
 import { collapsedDiffLines } from "./collapsedDiffLines";
@@ -1122,12 +1122,13 @@ function TwoPaneDiff({
               : [],
           includable ? unifiedCommitSelection : [],
           highlightChanges ? diffWords : [],
-          unifiedOnLeft ? unifiedLeftDiff(highlightChanges) : [],
+          unifiedChunkRows(unifiedOnLeft, highlightChanges),
           unifiedMergeView({
             original: unifiedOnLeft ? textB : textA,
             highlightChanges,
-            gutter: !unifiedOnLeft,
-            syntaxHighlightDeletions: true,
+            // `unifiedChunkRows` draws the other side's rows and the change gutter.
+            gutter: false,
+            syntaxHighlightDeletions: false,
             mergeControls: false,
             collapseUnchanged,
             diffConfig,
@@ -1864,7 +1865,8 @@ function TwoPaneDiff({
         ? selected
         : [{ first: line, last: line }];
       const lines =
-        unified ?? (target?.closest(".cm-deletedChunk") ? null : { [hit.side === "left" ? "old" : "current"]: ranges });
+        unified ??
+        (target?.closest(".cm-diffChunkRows-deleted") ? null : { [hit.side === "left" ? "old" : "current"]: ranges });
       const arg = lines && commitLineTarget({ path, view: local, selection: lines });
       if (arg) {
         inclusion.push(
