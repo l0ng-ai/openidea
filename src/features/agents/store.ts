@@ -76,6 +76,7 @@ import {
   SESSION_KIND,
   TOOL_WINDOW,
   appendEntry,
+  appendEntryInPlace,
   changesKey,
   entriesKey,
   isBusy,
@@ -139,6 +140,12 @@ interface AgentsState {
   unread: Set<string>;
   /** Entries of the tasks (and subagents) opened in this window, by `entriesKey`. */
   entries: Map<string, AgentEntry[]>;
+  /**
+   * Bumped for each conversation whose streamed text grew an entry in place: `entries` keeps its
+   * identity there, so its subscribers read the conversation again when this changes. Mutated in
+   * place (like `scrollPositions`) so a streamed chunk stays O(1).
+   */
+  entryRevisions: Map<string, number>;
   /** Local echoes while an idle task accepts its next message. Never part of backend history. */
   pendingPrompts: Map<string, Extract<AgentEntry, { type: "user" }>>;
   entryLoads: Map<string, { error: string | null }>;
@@ -354,6 +361,7 @@ export const useAgents = create<AgentsState>(() => ({
   tasks: new Map(),
   unread: new Set(),
   entries: new Map(),
+  entryRevisions: new Map(),
   pendingPrompts: new Map(),
   entryLoads: new Map(),
   changes: new Map(),
@@ -872,6 +880,7 @@ export async function connect(): Promise<void> {
     tasks: new Map(tasks.map((t) => [t.id, t])),
     unread: initialUnread,
     entries: new Map(),
+    entryRevisions: new Map(),
     pendingPrompts: new Map(),
     entryLoads: new Map(),
     changes: new Map(),
@@ -924,6 +933,14 @@ function applyEntryEvent(entries: AgentEntry[], e: EntryEvent): AgentEntry[] | n
   return upsertEntry(entries, e.index, e.entry);
 }
 
+/** A conversation's streamed text grew in place: tell its subscribers to read it again. */
+function bumpEntryRevision(key: string) {
+  const revisions = useAgents.getState().entryRevisions;
+  revisions.set(key, (revisions.get(key) ?? 0) + 1);
+  // The map changed in place, so publish the state object to run the selectors.
+  useAgents.setState({ entryRevisions: revisions });
+}
+
 function onEntryEvent(s: AgentsState, e: EntryEvent) {
   const key = entriesKey(e.task, e.subagent);
   if (s.entryLoads.get(key)?.error === null) {
@@ -932,6 +949,14 @@ function onEntryEvent(s: AgentsState, e: EntryEvent) {
   }
   const current = s.entries.get(key);
   if (!current) return;
+  if (e.type === "append" || e.type === "toolOutput") {
+    // Streamed text writes into the conversation it grows: copying it per chunk is O(entries)
+    // work and allocation. The revision tells subscribers to read the changed conversation instead.
+    const changed = appendEntryInPlace(current, e.index, e.from, e.text);
+    if (changed === null) void loadEntries(e.task, e.subagent);
+    else if (changed) bumpEntryRevision(key);
+    return;
+  }
   const next = applyEntryEvent(current, e);
   if (!next) void loadEntries(e.task, e.subagent);
   else if (next !== current) useAgents.setState({ entries: new Map(s.entries).set(key, next) });
@@ -960,6 +985,10 @@ function clearTaskMaps(taskId: string) {
   const positions = useAgents.getState().scrollPositions;
   for (const key of [...positions.keys()]) {
     if (isTaskKey(key, taskId)) positions.delete(key);
+  }
+  const revisions = useAgents.getState().entryRevisions;
+  for (const key of [...revisions.keys()]) {
+    if (isTaskKey(key, taskId)) revisions.delete(key);
   }
   cancelScheduledChanges(taskId);
   const last = changeRefreshes.get(taskId);
@@ -1062,6 +1091,7 @@ export function disconnect() {
     tasks: new Map(),
     unread: new Set(),
     entries: new Map(),
+    entryRevisions: new Map(),
     pendingPrompts: new Map(),
     entryLoads: new Map(),
     changes: new Map(),

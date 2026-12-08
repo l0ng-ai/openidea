@@ -10,6 +10,7 @@ import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
 import {
+  Badge,
   Button,
   Checkbox,
   Dialog,
@@ -41,7 +42,7 @@ import {
   type AutomationsBackend,
 } from "./automationsModel";
 import { useAgentSettings } from "./agentSettings";
-import { AUTOMATIONS_PAGE } from "./model";
+import { AUTOMATIONS_PAGE, automationRunTone } from "./model";
 import { agentIcon, openTask, useAgents } from "./store";
 import styles from "./Automations.module.css";
 
@@ -728,9 +729,9 @@ export function AutomationsEditor({
                           </span>
                         )}
                         {run.unread && (
-                          <span className={clsx(styles.tag, styles.tagUnread)}>
+                          <Badge tone={automationRunTone(run.status)}>
                             <T>Unread</T>
-                          </span>
+                          </Badge>
                         )}
                         {run.origin.kind === "scheduled" && run.origin.catchUp && (
                           <span className={styles.tag}>

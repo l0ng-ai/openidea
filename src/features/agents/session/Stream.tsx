@@ -263,6 +263,8 @@ function toolImages(row: ConversationRow): AgentImage[] {
 interface StreamProps {
   task: AgentTask;
   entries: AgentEntry[] | null;
+  /** Bumped when streamed text grew `entries` in place: read it again. */
+  revision: number;
   loadError?: string | null;
   /** The card of the subagent whose conversation this is; `null`: the task's own. */
   subagent: SubagentEntry | null;
@@ -342,6 +344,7 @@ export function Stream({
   loadError,
   task,
   entries,
+  revision,
   subagent,
   onOpenSubagent,
   finding: findOpen,
@@ -624,7 +627,7 @@ export function Stream({
       positions.set(key, position.current);
       setAway(false);
     }
-  }, [entries, pending, visible, key, positions, setSlack]);
+  }, [entries, revision, pending, visible, key, positions, setSlack]);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || entries === null || !visible) return;
@@ -803,10 +806,26 @@ export function Stream({
     el.focus({ preventScroll: true });
   }, [setSlack]);
   // Forks and undo apply to the task's own turns, not a subagent's conversation.
-  const turns = useMemo(() => (entries && !subagent ? turnNumbers(entries) : null), [entries, subagent]);
-  const replies = useMemo(() => (entries && !subagent ? replyTurns(entries) : null), [entries, subagent]);
-  const times = useMemo(() => (entries && !subagent ? replyTimes(entries) : null), [entries, subagent]);
-  const thinking = useMemo(() => (entries ? thoughtDurations(entries) : null), [entries]);
+  const turns = useMemo(
+    () => (entries && !subagent ? turnNumbers(entries) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `revision` marks in-place streamed appends
+    [entries, revision, subagent],
+  );
+  const replies = useMemo(
+    () => (entries && !subagent ? replyTurns(entries) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `revision` marks in-place streamed appends
+    [entries, revision, subagent],
+  );
+  const times = useMemo(
+    () => (entries && !subagent ? replyTimes(entries) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `revision` marks in-place streamed appends
+    [entries, revision, subagent],
+  );
+  const thinking = useMemo(
+    () => (entries ? thoughtDurations(entries) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `revision` marks in-place streamed appends
+    [entries, revision],
+  );
   const busy = subagent ? subagentWorking(subagent.status) : isBusy(task.status);
   const rowTask = useRowTask(task);
   const lastIndex = entries ? entries.length - 1 : -1;
@@ -814,7 +833,8 @@ export function Stream({
   const rows = useMemo(() => {
     if (!entries) return [];
     return conversationRows(entries, start, toolCalls === "grouped");
-  }, [entries, start, toolCalls]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `revision` marks in-place streamed appends
+  }, [entries, revision, start, toolCalls]);
   const authorHeaders = useMemo(() => {
     const headers = new Set<number>();
     const byAgent = (row: ConversationRow) =>
