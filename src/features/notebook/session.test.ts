@@ -776,14 +776,14 @@ describe("notebook run progress", () => {
     await session.load();
     const execution = session.execute().catch(() => {});
     const channel = await started.promise;
-    const send = (cell: string, key: string) => {
+    const send = (cell: string, key: string, status?: string) => {
       channel.onmessage({
         id: "document-a",
         cell,
         kind: "execution_timing",
         version: 1,
         changedCells: [cell],
-        content: { key, date: "2026-01-01T00:00:00Z" },
+        content: { key, date: "2026-01-01T00:00:00Z", status },
       });
     };
     const paint = () => frames.splice(0).forEach((frame) => frame(0));
@@ -812,6 +812,17 @@ describe("notebook run progress", () => {
     expect(run.state()).toEqual({ executing: "cell-b", queued: [] });
     await run.finish();
     expect(run.state()).toEqual({ executing: null, queued: [] });
+  });
+
+  it("keeps each reply's status for the cell that got it", async () => {
+    const run = await running();
+    run.send("cell-a", "shell.execute_reply", "ok");
+    run.send("cell-b", "shell.execute_reply", "aborted");
+    expect([...run.session.replies].map(([cell, reply]) => [cell, reply.ok])).toEqual([
+      ["cell-a", true],
+      ["cell-b", false],
+    ]);
+    await run.finish();
   });
 
   it("drops queued cells on interrupt and ignores a frame left over after the run", async () => {

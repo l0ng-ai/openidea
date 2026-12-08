@@ -174,6 +174,11 @@ export class NotebookSession {
   readonly markdownEditing = new Set<string>();
   /** Cells folded to one line, source and outputs (view state, not saved in the notebook). */
   readonly collapsedCells = new Set<string>();
+  /**
+   * How this session saw each cell's last reply: `.ipynb` has no field for it. `date` ties it
+   * to the run recorded in the cell's metadata.
+   */
+  readonly replies = new Map<string, { date: unknown; ok: boolean }>();
   /** Code cells whose outputs alone are folded. */
   readonly hiddenOutputs = new Set<string>();
   selectedCell: string | null = null;
@@ -573,11 +578,14 @@ export class NotebookSession {
         if (this.disposed || generation !== this.generation || event.id !== snapshot.id) return;
         // Read here, not from the bounded buffer below: a flood must not hide which cell runs.
         if (event.kind === "execution_timing") {
-          const { key } = object(event.content);
+          const { key, date, status } = object(event.content);
           if (key === "iopub.status.busy") {
             executing = { cell: event.cell, since: Date.now() };
             queued = new Set([...queued].filter((id) => id !== event.cell));
-          } else if (key === "shell.execute_reply") executing = null;
+          } else if (key === "shell.execute_reply") {
+            executing = null;
+            this.replies.set(event.cell, { date, ok: status === "ok" });
+          }
         }
         // Bound retained Channel work. A flood recovers from backend state instead
         // of retaining an unbounded browser queue or losing authoritative output.

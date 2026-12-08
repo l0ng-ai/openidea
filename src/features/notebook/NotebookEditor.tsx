@@ -606,7 +606,9 @@ function NotebookCellView({
           reveal={reveal?.target === "cell" ? null : reveal}
         />
       )}
-      {cell.cellType === "code" && <CellTiming cell={cell} since={since} queued={queued} />}
+      {cell.cellType === "code" && !collapsed && (
+        <CellTiming cell={cell} since={since} queued={queued} reply={session.replies.get(cell.id)} />
+      )}
       {collapsed || cell.cellType !== "code" ? null : outputsHidden && cell.outputs.length > 0 ? (
         <button type="button" className={styles.hiddenOutputs} onClick={onToggleOutputs}>
           {cell.outputs.length === 1 ? tx("1 output hidden") : tx`${cell.outputs.length} outputs hidden`}

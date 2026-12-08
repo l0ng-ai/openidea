@@ -635,7 +635,11 @@ fn timing(frame: &Frame) -> Option<KernelOutput> {
         (Channel::Shell, "execute_reply") => "shell.execute_reply",
         _ => return None,
     };
-    let content = serde_json::json!({ "key": key, "date": frame.date.as_ref()? });
+    let mut content = serde_json::json!({ "key": key, "date": frame.date.as_ref()? });
+    // A failed run need not publish an `error` output (an unknown magic only prints to stderr).
+    if key == "shell.execute_reply" {
+        content["status"] = frame.content.get("status").cloned().unwrap_or_default();
+    }
     Some(KernelOutput { kind: "execution_timing".into(), content, msg_id: frame.parent.clone() })
 }
 

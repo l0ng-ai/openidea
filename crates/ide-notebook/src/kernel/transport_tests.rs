@@ -90,4 +90,8 @@ fn only_dated_execution_messages_are_timed() {
         assert_eq!(key(dated(channel, kind, content)).as_deref(), expected, "{kind}");
     }
     assert!(timing(&frame(Channel::Shell, "run", "execute_reply", json!({}))).is_none(), "no date, no time");
+    for status in ["ok", "error", "aborted"] {
+        let reply = timing(&dated(Channel::Shell, "execute_reply", json!({ "status": status }))).unwrap();
+        assert_eq!(reply.content["status"], status);
+    }
 }

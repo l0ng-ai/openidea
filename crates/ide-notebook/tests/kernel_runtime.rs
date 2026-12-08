@@ -837,9 +837,13 @@ async fn real_kernel_times_successful_failed_and_interrupted_runs() {
     let notebook = root.path().join("timing.ipynb");
     let python = python();
     let keys = ["iopub.execute_input", "iopub.status.busy", "iopub.status.idle", "shell.execute_reply"];
-    for (code, status) in [("import time\ntime.sleep(0.3)", "ok"), ("1 / 0", "error")] {
+    // An unknown magic fails without publishing an `error` output.
+    for (code, status) in [("import time\ntime.sleep(0.3)", "ok"), ("1 / 0", "error"), ("%notamagic", "error")] {
         let (result, outputs) = run(&manager, &notebook, &python, code).await;
         assert_eq!(result.unwrap().status, status);
+        let replied = outputs.iter().find(|o| o.content["key"] == "shell.execute_reply").unwrap();
+        assert_eq!(replied.content["status"], status);
+        assert_eq!(outputs.iter().any(|o| o.kind == "error"), code == "1 / 0");
         let times = timings(&outputs);
         assert_eq!(times.keys().map(String::as_str).collect::<Vec<_>>(), keys);
         // Same-format UTC dates from one clock sort as text.

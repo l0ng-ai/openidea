@@ -59,8 +59,10 @@ describe("notebook cell run time", () => {
     expect(render(<CellTiming cell={cell(metadata)} since={null} queued={false} />).container.textContent).toBe("");
   });
 
+  const replied = (ok: boolean, date: string = done.execution["shell.execute_reply"] as string) => ({ date, ok });
+
   it("marks a successful and a failed run", () => {
-    const ok = render(<CellTiming cell={cell(done)} since={null} queued={false} />);
+    const ok = render(<CellTiming cell={cell(done)} since={null} queued={false} reply={replied(true)} />);
     expect(ok.container.textContent).toBe("2.35s");
     expect(ok.getByRole("img", { name: "Succeeded" })).toBeTruthy();
     expect(ok.container.firstElementChild!.getAttribute("title")).toMatch(/^Executed at /);
@@ -68,6 +70,21 @@ describe("notebook cell run time", () => {
     const failed = render(<CellTiming cell={cell(done, [{ output_type: "error" }])} since={null} queued={false} />);
     expect(failed.getByRole("img", { name: "Failed" })).toBeTruthy();
     expect(failed.container.firstElementChild!.getAttribute("title")).toMatch(/^Failed at /);
+  });
+
+  it("marks a failed reply that published no error output, as an unknown magic does", () => {
+    const stderr = [{ output_type: "stream", name: "stderr", text: "UsageError" }];
+    const view = render(<CellTiming cell={cell(done, stderr)} since={null} queued={false} reply={replied(false)} />);
+    expect(view.getByRole("img", { name: "Failed" })).toBeTruthy();
+  });
+
+  it.each([
+    ["no reply seen, as after reopening", undefined],
+    ["a reply of another run", replied(true, "2025-01-01T00:00:00Z")],
+  ])("claims no success with %s", (_name, reply) => {
+    const view = render(<CellTiming cell={cell(done)} since={null} queued={false} reply={reply} />);
+    expect(view.container.textContent).toBe("2.35s");
+    expect(view.queryByRole("img")).toBeNull();
   });
 
   it("shows a waiting cell and a ticking timer instead of the previous time", () => {

@@ -29,7 +29,7 @@ export function formatClock(ms: number): string {
  * The last run recorded in the cell's nbformat `metadata.execution`, whichever Jupyter tool
  * wrote it. Null for a run that never got its reply, or times that make no sense.
  */
-export function lastRun(metadata: unknown): { duration: number; ended: Date } | null {
+export function lastRun(metadata: unknown): { duration: number; ended: Date; reply: unknown } | null {
   const execution = own(metadata, "execution");
   const time = (key: string) => {
     const value = own(execution, key);
@@ -38,7 +38,8 @@ export function lastRun(metadata: unknown): { duration: number; ended: Date } | 
   const busy = time("iopub.status.busy");
   const start = Number.isNaN(busy) ? time("iopub.execute_input") : busy;
   const end = time("shell.execute_reply");
-  return end >= start ? { duration: end - start, ended: new Date(end) } : null;
+  const reply = own(execution, "shell.execute_reply");
+  return end >= start ? { duration: end - start, ended: new Date(end), reply } : null;
 }
 
 function Elapsed({ since }: { since: number }) {
@@ -52,7 +53,18 @@ function Elapsed({ since }: { since: number }) {
 }
 
 /** Under a code cell's source: waiting, running, or how long its last run took. */
-export function CellTiming({ cell, since, queued }: { cell: NotebookCell; since: number | null; queued: boolean }) {
+export function CellTiming({
+  cell,
+  since,
+  queued,
+  reply,
+}: {
+  cell: NotebookCell;
+  since: number | null;
+  queued: boolean;
+  /** The reply status this session saw, if it saw one. */
+  reply?: { date: unknown; ok: boolean };
+}) {
   const tx = useTx();
   if (since !== null)
     return (
@@ -70,11 +82,15 @@ export function CellTiming({ cell, since, queued }: { cell: NotebookCell; since:
     );
   const run = lastRun(cell.metadata);
   if (!run) return null;
-  const failed = cell.outputs.some((output) => object(output).output_type === "error");
+  // A saved notebook can show that a run failed, never that it succeeded: then no icon.
+  const seen = reply?.date === run.reply ? reply : undefined;
+  const failed = seen?.ok === false || cell.outputs.some((output) => object(output).output_type === "error");
   const ended = run.ended.toLocaleString();
   return (
     <div className={styles.timing} title={failed ? tx`Failed at ${ended}` : tx`Executed at ${ended}`}>
-      <Icon name={failed ? "error" : "success"} size={12} label={tx(failed ? "Failed" : "Succeeded")} />
+      {(failed || seen) && (
+        <Icon name={failed ? "error" : "success"} size={12} label={tx(failed ? "Failed" : "Succeeded")} />
+      )}
       {formatDuration(run.duration)}
     </div>
   );
