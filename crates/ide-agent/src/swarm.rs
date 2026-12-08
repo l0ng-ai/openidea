@@ -718,6 +718,11 @@ impl AgentManager {
 
     pub(crate) async fn create_swarm_coordinator(&self, mut req: NewAgentTask) -> IdeResult<AgentTask> {
         req.swarm = false;
+        if !self.swarm_available() {
+            return Err(IdeError::unavailable(
+                "A swarm needs the built-in MCP server: turn it on in Settings › Agents › MCP › IDE Server",
+            ));
+        }
         let id = uuid::Uuid::new_v4().simple().to_string();
         let title = crate::title_of(&req.prompt);
         let swarm = AgentSwarm {
@@ -1063,6 +1068,11 @@ impl AgentManager {
 
     // -----------------------------------------------------------------------------------------
     // MCP tools
+
+    /// Whether members can reach the board: the built-in MCP server is running.
+    pub fn swarm_available(&self) -> bool {
+        self.shared.mcp_executable_hook.read().as_ref().and_then(|hook| hook()).is_some()
+    }
 
     /// The swarm seat of the task that owns an MCP session nonce.
     pub fn swarm_seat_for_nonce(&self, nonce: &str) -> Option<(String, AgentTaskSwarm)> {

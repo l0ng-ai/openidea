@@ -8612,14 +8612,16 @@ async fn a_swarm_starts_its_plan_and_wakes_whoever_a_post_calls_on() {
     let agent = Arc::new(FakeAgent::default());
     let mgr = Arc::new(manager(tmp.path(), agent.clone()));
     mgr.start_swarms();
+    let swarm_task =
+        || NewAgentTask { prompt: text("again"), provider: "claude".into(), swarm: true, ..Default::default() };
+    let refused = mgr.create(swarm_task()).await.unwrap_err();
+    assert!(refused.message.contains("built-in MCP server"), "{refused:?}");
+    mgr.set_mcp_executable_hook(Box::new(|| Some(PathBuf::from("/opt/openidea/openidea-server"))));
     let events = Arc::new(Mutex::new(Vec::<AgentEvent>::new()));
     let sink = events.clone();
     mgr.subscribe_as("", Arc::new(move |e| sink.lock().push(e)));
 
-    let coordinator = mgr
-        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), swarm: true, ..Default::default() })
-        .await
-        .unwrap();
+    let coordinator = mgr.create(swarm_task()).await.unwrap();
     let seat = coordinator.swarm.clone().expect("the task coordinates a swarm");
     assert!(seat.is_coordinator());
     wait_for(&mgr, &coordinator.id, AgentStatus::Ready).await;

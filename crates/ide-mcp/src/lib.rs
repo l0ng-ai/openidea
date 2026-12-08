@@ -101,6 +101,11 @@ pub trait ToolRegistry: Send + Sync + 'static {
     fn tools_for_session_nonce(&self, _session_nonce: &str) -> Option<Vec<Tool>> {
         None
     }
+    /// Tools the internal session identified by `session_nonce` gets on top of its project's
+    /// (a swarm member's board tools). They are called through [`Self::call_for_session_nonce`].
+    fn session_tools(&self, _session_nonce: &str) -> Vec<Tool> {
+        Vec::new()
+    }
     /// Handles a standalone tool call for `session_nonce` before project resolution when the tool
     /// does not require an open project window (`None` falls back to normal project routing).
     fn call_for_session_nonce(

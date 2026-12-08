@@ -2965,6 +2965,70 @@ mod tests {
     }
 }
 
+/// The project's swarms, newest first.
+#[command(trust = always)]
+pub fn agent_swarm_list(host: &Host, window: &str) -> IdeResult<Vec<ide_agent::swarm::AgentSwarm>> {
+    Ok(host.project(window)?.agents.swarms())
+}
+
+/// A swarm and its board.
+#[command(trust = always)]
+pub fn agent_swarm_get(host: &Host, window: &str, swarm: String) -> IdeResult<ide_agent::swarm::AgentSwarmBoard> {
+    host.project(window)?.agents.swarm(&swarm)
+}
+
+/// The user posts on a swarm's board, as `you`.
+#[command(trust = trusted)]
+pub fn agent_swarm_post(host: &Host, window: &str, swarm: String, text: String) -> IdeResult<u32> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.swarm_post(&swarm, &text)
+}
+
+/// Starts the plan the coordinator proposed, as the user edited it.
+#[command(trust = trusted)]
+pub async fn agent_swarm_start(
+    host: &Host,
+    window: &str,
+    swarm: String,
+    plan: ide_agent::swarm::SwarmPlan,
+) -> IdeResult<ide_agent::swarm::AgentSwarm> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    agents.swarm_start(&swarm, plan).await
+}
+
+/// Declines the proposed plan; the coordinator is told, with the user's note when given.
+#[command(trust = trusted)]
+pub async fn agent_swarm_decline(host: &Host, window: &str, swarm: String, note: Option<String>) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    agents.swarm_decline(&swarm, note).await
+}
+
+/// Stops every member's turn; nobody is woken until the swarm is resumed.
+#[command(trust = always)]
+pub fn agent_swarm_stop(host: &Host, window: &str, swarm: String) -> IdeResult<()> {
+    host.project(window)?.agents.swarm_stop(&swarm)
+}
+
+#[command(trust = trusted)]
+pub fn agent_swarm_resume(host: &Host, window: &str, swarm: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.swarm_resume(&swarm)
+}
+
+/// Takes a member off the swarm. Its task and branch stay.
+#[command(trust = always)]
+pub fn agent_swarm_remove_member(host: &Host, window: &str, swarm: String, member: String) -> IdeResult<()> {
+    host.project(window)?.agents.swarm_remove_member(&swarm, &member)
+}
+
+/// Whether a swarm can start: its members reach the board through the built-in MCP server.
+#[command(trust = always)]
+pub fn agent_swarm_available(host: &Host, window: &str) -> IdeResult<bool> {
+    Ok(host.project(window)?.agents.swarm_available())
+}
+
 ide_command::domain!(
     agent:
     agent_accept_changes,
@@ -3069,6 +3133,15 @@ ide_command::domain!(
     agent_skills_set_mode,
     agent_stop_background,
     agent_subscribe,
+    agent_swarm_available,
+    agent_swarm_decline,
+    agent_swarm_get,
+    agent_swarm_list,
+    agent_swarm_post,
+    agent_swarm_remove_member,
+    agent_swarm_resume,
+    agent_swarm_start,
+    agent_swarm_stop,
     agent_unarchive,
     agent_unqueue,
     agent_unsubscribe,

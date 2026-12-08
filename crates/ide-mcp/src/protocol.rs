@@ -152,13 +152,18 @@ impl Session<'_> {
             "initialize" => Ok(self.initialize(&params)),
             "ping" => Ok(json!({})),
             "tools/list" => {
-                let tools = match self.project() {
+                let mut tools = match self.project() {
                     Ok(project) => self.registry.tools(&project).map_err(|e| RpcError::new(NOT_OPEN, e))?,
                     Err(_) => match self.session_nonce.and_then(|n| self.registry.tools_for_session_nonce(n)) {
                         Some(tools) => tools,
                         None => self.registry.tools_without_project(),
                     },
                 };
+                if let Some(nonce) = self.session_nonce {
+                    let extra = self.registry.session_tools(nonce);
+                    tools.retain(|t| !extra.iter().any(|e| e.name == t.name));
+                    tools.extend(extra);
+                }
                 Ok(json!({ "tools": tools.iter().map(tool_json).collect::<Vec<_>>() }))
             }
             "tools/call" => self.call(params, cancel),
@@ -349,6 +354,57 @@ fn tool_json(tool: &Tool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Swarm(PathBuf);
+    fn tool(name: &str) -> Tool {
+        Tool {
+            name: name.into(),
+            description: String::new(),
+            input_schema: json!({ "type": "object" }),
+            output_schema: None,
+            read_only: true,
+            destructive: false,
+        }
+    }
+    impl ToolRegistry for Swarm {
+        fn projects(&self) -> Vec<PathBuf> {
+            vec![self.0.clone()]
+        }
+        fn tools(&self, _: &Path) -> Result<Vec<Tool>, String> {
+            Ok(vec![tool("search_text"), tool("read_board")])
+        }
+        fn session_tools(&self, nonce: &str) -> Vec<Tool> {
+            if nonce == "member" { vec![tool("read_board"), tool("post_message")] } else { Vec::new() }
+        }
+        fn call(&self, _: &Path, _: &str, _: &str, _: CancellationToken) -> Result<String, ToolCallError> {
+            Ok(String::new())
+        }
+    }
+
+    #[test]
+    fn a_member_session_lists_its_board_tools_with_the_project_tools() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let registry = Swarm(root.clone());
+        let requests = Requests::default();
+        let list = |nonce: Option<&str>| {
+            let body = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+            let project = root.to_string_lossy().into_owned();
+            let reply = handle_body(&registry, Some(&project), nonce, body, &requests, "s", CancellationToken::new())
+                .unwrap()
+                .unwrap();
+            let names: Vec<String> = reply["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["name"].as_str().unwrap().to_owned())
+                .collect();
+            names
+        };
+        assert_eq!(list(Some("member")), ["search_text", "read_board", "post_message"]);
+        assert_eq!(list(Some("other")), ["search_text", "read_board"]);
+        assert_eq!(list(None), ["search_text", "read_board"]);
+    }
 
     #[test]
     fn the_innermost_open_project_containing_the_path_answers() {
