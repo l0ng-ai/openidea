@@ -42,6 +42,9 @@ export function sourceKey(target: RemoteHostLike) {
 
 const tree = (id: string) => useDeployment.getState().trees[id] ?? EMPTY_TREE;
 
+const connecting = new Map<string, Promise<void>>();
+const connectionKey = (target: RemoteHostTarget) => `${target.id}\0${sourceKey(target)}`;
+
 function sortEntries(entries: RemoteEntry[]): RemoteEntry[] {
   return [...entries].sort((a, b) => (a.isDir === b.isDir ? a.name.localeCompare(b.name) : a.isDir ? -1 : 1));
 }
@@ -63,9 +66,18 @@ async function whenLive(targetLike: RemoteHostLike): Promise<boolean> {
   const live = (t: RemoteTreeState) => t.source === source && t.cached === null && t.error === null;
   const now = tree(target.id);
   if (now.cached === null) return true;
-  if (now.error !== null) return false;
-  await ensureRoot(target);
-  return live(tree(target.id));
+  if (now.error === null) await ensureRoot(target);
+  if (live(tree(target.id))) return true;
+  const error = tree(target.id).error;
+  if (error)
+    notifications().notify({
+      level: "error",
+      title: "Not connected",
+      body: error,
+      group: "tools",
+      key: "deployment.remoteHost",
+    });
+  return false;
 }
 
 /** Folders a cached tree reads again at once once connected, so a large tree does not flood the server. */
@@ -76,14 +88,21 @@ async function loadFolders(target: RemoteHostTarget, paths: string[]) {
   const worker = async () => {
     for (let path = paths[next++]; path !== undefined; path = paths[next++]) {
       // oxlint-disable-next-line no-await-in-loop -- workers drain a shared queue; concurrency is bounded by the worker count
-      await loadFolder(target, path);
+      await readFolder(target, path);
     }
   };
   await Promise.all(Array.from({ length: Math.min(RELOAD_CONCURRENCY, paths.length) }, worker));
 }
 
+/** Lists `path`; while a cached tree connects, waits for the connection first. */
 export async function loadFolder(targetLike: RemoteHostLike, path: string) {
   const target = toRemoteHostTarget(targetLike);
+  const running = connecting.get(connectionKey(target));
+  if (running && tree(target.id).cached) await running;
+  await readFolder(target, path);
+}
+
+async function readFolder(target: RemoteHostTarget, path: string) {
   const source = sourceKey(target);
   try {
     const entries = await withSsh(targetSecretKey(target), () =>
@@ -103,8 +122,6 @@ export async function loadFolder(targetLike: RemoteHostLike, path: string) {
   }
 }
 
-const connecting = new Map<string, Promise<void>>();
-
 /**
  * Resolves the target root (and project mappings for Deployment servers), then lists the root. While
  * a Deployment server connects, the tree cached in an earlier session shows at once; once connected,
@@ -112,9 +129,10 @@ const connecting = new Map<string, Promise<void>>();
  */
 export function ensureRoot(targetLike: RemoteHostLike, force = false): Promise<void> {
   const target = toRemoteHostTarget(targetLike);
-  const key = `${target.id}\0${sourceKey(target)}`;
+  const key = connectionKey(target);
   const running = connecting.get(key);
-  if (running && !force) return running;
+  // A cached tree's running connection reads everything again anyway: join it.
+  if (running && (!force || tree(target.id).cached)) return running;
   const run = connect(target, force).finally(() => {
     if (connecting.get(key) === run) connecting.delete(key);
   });
@@ -156,12 +174,12 @@ async function connect(target: RemoteHostTarget, force: boolean) {
     if (shown.cached && shown.root !== resolved.root) {
       // The server's root moved since the cache was saved: start over from the live root.
       patchTree(target.id, { ...EMPTY_TREE, source, ...resolved });
-      await loadFolder(target, resolved.root);
+      await readFolder(target, resolved.root);
       return;
     }
     patchTree(target.id, resolved);
     if (!shown.cached) {
-      await loadFolder(target, resolved.root);
+      await readFolder(target, resolved.root);
       return;
     }
     await loadFolders(target, Object.keys(shown.listings));

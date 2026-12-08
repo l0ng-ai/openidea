@@ -323,4 +323,5 @@ export function deploymentConnectable(server: DeploymentServerValid): boolean {
 }
 
 /** The tree-cache key prefix of every Remote Host tree of deployment server `server` (#8688). */
-export const deploymentCachePrefix = (server: string) => `deploy:${server}:`;
+// The id is encoded so that one server's prefix never matches another id that extends it ("a" and "a:b").
+export const deploymentCachePrefix = (server: string) => `deploy:${encodeURIComponent(server)}:`;
