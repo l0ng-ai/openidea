@@ -581,7 +581,6 @@ function MessageEditor({
           history={[]}
           config={[]}
           sendWithOverride="modEnter"
-          hideContextSuggestion
           hideStash
           readOnly={sending}
           disabled={!canSubmit || sending}
