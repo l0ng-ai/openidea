@@ -141,8 +141,11 @@ impl Repos {
                     cli::run_cancellable(repo.root(), &full, cancel)
                 };
                 // --quiet documents exit 1 for an unresolved revision; other failures keep their diagnostics.
-                let resolve_args =
-                    ["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{revision}^{{commit}}")];
+                // No `--end-of-options` (Git 2.30+ for `rev-parse`): a revision is never an option here.
+                if revision.starts_with('-') {
+                    return Err(IdeError::invalid(format!("Invalid revision: {revision}")));
+                }
+                let resolve_args = ["rev-parse", "--verify", "--quiet", &format!("{revision}^{{commit}}")];
                 let resolved = cli::run_cancellable_raw(repo.root(), &resolve_args, cancel)?;
                 if resolved.code != Some(0) {
                     missing_revision = resolved.code == Some(1);

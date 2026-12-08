@@ -9,6 +9,8 @@ import type {
   AutomationSnapshot_Serialize,
 } from "@/bindings";
 import { useProject } from "@/platform/project";
+import feedbackStyles from "@/ui/Feedback.module.css";
+import { automationRunTone } from "./model";
 import { AutomationDialog } from "./AutomationDialog";
 import { AutomationsEditor } from "./AutomationsEditor";
 import { useAgents } from "./store";
@@ -231,6 +233,18 @@ afterEach(() => {
   });
 });
 
+describe("automation run tones", () => {
+  it.each([
+    ["completed", "success"],
+    ["needsInput", "warning"],
+    ["failed", "danger"],
+    ["running", "neutral"],
+    ["cancelled", "neutral"],
+  ] as const)("maps %s runs to %s", (status, tone) => {
+    expect(automationRunTone(status)).toBe(tone);
+  });
+});
+
 describe("Agent Automations model & UI", () => {
   it("parses interval units, clamps minimum 10s, and parses /loop, /after, and /automate slash commands", () => {
     expect(parseIntervalSeconds("5s")).toBe(10);
@@ -415,6 +429,7 @@ describe("Agent Automations model & UI", () => {
     fireEvent.click(screen.getByRole("button", { name: "Run Now" }));
     await waitFor(() => expect(screen.getByText("+4")).toBeTruthy());
     expect(screen.getByText("-1")).toBeTruthy();
+    expect(screen.getByText("Unread")).toHaveClass(feedbackStyles["tone-success"]!);
 
     fireEvent.click(screen.getByRole("button", { name: "Mark All as Read" }));
     await waitFor(() => expect(backend.markRead).toHaveBeenCalledWith(null, null));

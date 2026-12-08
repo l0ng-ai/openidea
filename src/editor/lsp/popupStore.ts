@@ -143,6 +143,7 @@ export type LspPopup =
     }
   | {
       kind: "rename";
+      allowEmpty?: boolean;
       anchor: PopupPoint;
       title: string;
       initial: string;

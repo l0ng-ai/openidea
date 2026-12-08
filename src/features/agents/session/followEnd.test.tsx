@@ -1,4 +1,4 @@
-import { act, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentEntry, AgentTask } from "@/bindings";
 
@@ -157,4 +157,24 @@ it("leaves an offset something else moved to onScroll", async () => {
   scroller.scrollTop = 300;
   grow(1080);
   expect(scroller.scrollTop).toBe(300);
+});
+
+it.each(["scrollbar", "wheel"])("keeps the reader's place after a small downward %s adjustment", async (input) => {
+  const { scroller, grow } = await mount();
+  if (input === "scrollbar") fireEvent.pointerDown(scroller);
+  else fireEvent.wheel(scroller, { deltaY: -30 });
+  scroller.scrollTop = 570;
+  fireEvent.scroll(scroller);
+  if (input === "wheel") fireEvent.wheel(scroller, { deltaY: 10 });
+  scroller.scrollTop = 580;
+  fireEvent.scroll(scroller);
+  if (input === "scrollbar") fireEvent.pointerUp(window);
+
+  grow(1080);
+  expect(scroller.scrollTop).toBe(580);
+
+  scroller.scrollTop = 680;
+  fireEvent.scroll(scroller);
+  grow(1100);
+  expect(scroller.scrollTop).toBe(700);
 });

@@ -91,14 +91,15 @@ pub fn encode_properties_ascii(text: &str) -> String {
 
 /// Preserve an ASCII file's exact escape spelling when edits were undone or
 /// replaced with identical displayed text. Otherwise serialize the new buffer.
-pub fn save_properties_text(path: &Path, text: &str) -> IdeResult<f64> {
+pub fn save_properties_text(path: &Path, text: &str) -> IdeResult<(f64, Vec<u8>)> {
     if let Ok(bytes) = fs::read(path)
         && bytes.is_ascii()
         && decode_properties_escapes(std::str::from_utf8(&bytes).expect("ASCII")) == text
     {
-        return Ok(mtime_ms(&fs::metadata(path)?));
+        return Ok((mtime_ms(&fs::metadata(path)?), bytes));
     }
-    save_file(path, encode_properties_ascii(text).as_bytes())
+    let bytes = encode_properties_ascii(text).into_bytes();
+    Ok((save_file(path, &bytes)?, bytes))
 }
 
 /// Detects BOM-less UTF-16 from the distribution of NUL bytes in mostly-ASCII text.

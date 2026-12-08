@@ -1,20 +1,21 @@
 import type { AgentEntry } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { basename } from "@/platform/project";
-import { Icon, IconButton, Spinner, T } from "@/ui";
+import { Icon, IconButton, Spinner, T, copyText, fileIconName } from "@/ui";
 import { AnsiStream, spanStyle } from "@/ui/ansi";
 import clsx from "clsx";
-import { memo, useLayoutEffect } from "react";
+import { memo, useEffect, useLayoutEffect, useRef } from "react";
 import { AgentReply } from "../AgentReply";
 import styles from "../Session.module.css";
 import { useAgentSettings } from "../agentSettings";
 import { formatDuration } from "../conversation";
 import { Markdown, openPathLink } from "../Markdown";
 import { subagentTitle, subagentWorking, type SubagentEntry } from "../model";
+import { referenceHover } from "../ReferenceChip";
 import { useRevealedText } from "../reveal";
 import { toolDuration, toolRun } from "../timeline";
-import { cancelTask } from "../store";
-import { openChangeDiff } from "./ChangesTab";
+import { cancelTask, useAgents } from "../store";
+import { acceptTaskFile, openChangeDiff, rollbackTaskFile } from "./ChangesTab";
 import { Fold } from "./Folds";
 import { liveTool } from "./conversationRows";
 import { commandTitle, type RowTask, shortTitle, useNow } from "./shared";
@@ -86,7 +87,7 @@ export function ThoughtEntry({
         }
       >
         <div className={styles.thoughtBody}>
-          <Markdown text={shown} cwd={task.cwd} onDiagramDrawn={onDiagramDrawn} />
+          <Markdown text={shown} streaming={working} cwd={task.cwd} onDiagramDrawn={onDiagramDrawn} />
         </div>
       </Fold>
     </div>
@@ -119,6 +120,113 @@ function ToolOutput({ text }: { text: string }) {
   ));
 }
 
+/** Extracts the new-file starting line from a unified diff hunk header (`@@ -a,b +c,d @@`). */
+function hunkNewLine(line: string): number | null {
+  const m = /^@@\s+-\d+(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/.exec(line);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/** Renders unified diff lines from tool output with theme diff tokens; falls back to plain output. */
+function InlineDiffOutput({ text, onOpenLine }: { text: string; onOpenLine?: (line: number) => void }) {
+  const tx = useTx();
+  const lines = text.split("\n");
+  const looksLikeDiff = lines.some((l) => l.startsWith("@@ ") || l.startsWith("+++ ") || l.startsWith("--- "));
+  if (!looksLikeDiff) {
+    return (
+      <pre className={styles.toolCardOutput}>
+        <ToolOutput text={text} />
+      </pre>
+    );
+  }
+  return (
+    <div className={styles.inlineDiff}>
+      {lines.map((line, i) => {
+        const isAdd = line.startsWith("+") && !line.startsWith("+++");
+        const isDel = line.startsWith("-") && !line.startsWith("---");
+        const isHunk = line.startsWith("@@ ");
+        const hunkLine = isHunk && onOpenLine ? hunkNewLine(line) : null;
+        if (hunkLine !== null && onOpenLine) {
+          return (
+            <button
+              // oxlint-disable-next-line react/no-array-index-key -- diff lines follow their order in output.
+              key={i}
+              type="button"
+              className={clsx(styles.inlineDiffLine, styles.inlineDiffHunk, styles.inlineDiffHunkBtn)}
+              title={tx`Open at line ${hunkLine}`}
+              onClick={() => onOpenLine(hunkLine)}
+            >
+              {line}
+            </button>
+          );
+        }
+        return (
+          <div
+            // oxlint-disable-next-line react/no-array-index-key -- diff lines follow their order in output.
+            key={i}
+            className={clsx(
+              styles.inlineDiffLine,
+              isAdd && styles.inlineDiffAdd,
+              isDel && styles.inlineDiffDel,
+              isHunk && styles.inlineDiffHunk,
+            )}
+          >
+            {line || " "}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Parses `path:line:snippet` search output lines into clickable IDE jump rows when structured. */
+function SearchOutput({ text, cwd }: { text: string; cwd: string }) {
+  const rawLines = text.split("\n").filter((l) => l.trim().length > 0);
+  const parsed: Array<{ path: string; line: number; snippet: string }> = [];
+  for (const raw of rawLines.slice(0, 200)) {
+    const m = /^([^\s:][^:\n]*):(\d+):(.*)$/.exec(raw);
+    if (!m) break;
+    parsed.push({ path: m[1]!, line: Number(m[2]), snippet: m[3]!.trim() });
+  }
+  // Lines past the parsed matches (a summary, a cap, an unparsable tail) stay as plain output.
+  const rest = rawLines.slice(parsed.length).join("\n");
+  if (parsed.length === 0 || parsed.length < Math.min(rawLines.length, 3)) {
+    return (
+      <pre className={styles.output}>
+        <ToolOutput text={text} />
+      </pre>
+    );
+  }
+  return (
+    <div className={styles.searchMatches}>
+      {parsed.map((item, i) => {
+        const full = isAbsolute(item.path) ? item.path : `${cwd}/${item.path}`;
+        return (
+          <button
+            // oxlint-disable-next-line react/no-array-index-key -- search results follow output order.
+            key={`${item.path}:${item.line}:${i}`}
+            type="button"
+            className={styles.searchMatchRow}
+            title={`${item.path}:${item.line}`}
+            onClick={() => openPathLink({ path: full, line: item.line })}
+          >
+            <span className={styles.searchMatchLoc}>
+              {basename(item.path)}:{item.line}
+            </span>
+            <span className={styles.searchMatchText}>{item.snippet}</span>
+          </button>
+        );
+      })}
+      {rest && (
+        <pre className={styles.searchMatchRest}>
+          <ToolOutput text={rest} />
+        </pre>
+      )}
+    </div>
+  );
+}
+
 export const ToolEntry = memo(function ToolEntry({
   task,
   entry,
@@ -139,24 +247,246 @@ export const ToolEntry = memo(function ToolEntry({
     entry.kind === "execute"
       ? commandTitle(task, fullTitle)
       : { title: shortTitle(task, entry.title || entry.kind), dir: null };
-  const locations = entry.kind === "execute" ? [] : entry.locations.slice(0, 3);
-  // A title that already names a file ("Read src/pom.xml") links that name instead of repeating it.
+  const isExecuteCard = entry.kind === "execute";
+  const isEditCard = entry.diffs.length > 0;
+  const isCard = isExecuteCard || isEditCard;
+  const isFailed = entry.status === "failed" || (run?.exitCode != null && run.exitCode !== 0);
+  const liveChanges = useAgents((s) => (isEditCard ? s.changes.get(task.id) : undefined));
+  const quietRef = useRef<HTMLDivElement>(null);
+  const hasQuietLocations = !isCard && entry.locations.length > 0;
+  useEffect(
+    () => (hasQuietLocations && quietRef.current ? referenceHover(quietRef.current) : undefined),
+    [hasQuietLocations],
+  );
+  const openLocation = (path: string, line?: number) =>
+    openPathLink({
+      path: isAbsolute(path) ? path : `${task.cwd}/${path}`,
+      line,
+    });
+
+  // Weight 2A: Edit card (rounded bordered card, file icon, diffstat, hover actions, inline diff body).
+  if (isEditCard) {
+    const primary = entry.diffs[0]!;
+    const primaryName = basename(primary.path);
+    const primaryFull = isAbsolute(primary.path) ? primary.path : `${task.cwd}/${primary.path}`;
+    const relFull = shortTitle(task, primary.path);
+    const slash = relFull.lastIndexOf("/");
+    const relDir = slash > 0 ? relFull.slice(0, slash) : "";
+    const liveChange = liveChanges?.find(
+      (c) => c.path === primary.path || c.path === primaryFull || c.relPath === relFull,
+    );
+    const canQuickReview = entry.diffs.length === 1 && !live && !isFailed && !!liveChange;
+    const cardHead = (
+      <>
+        <Icon name={fileIconName(primaryName, primary.path)} size={14} className={styles.toolKindIcon} />
+        <button
+          type="button"
+          className={styles.toolCardFile}
+          title={primary.path}
+          onClick={(e) => {
+            e.preventDefault();
+            openLocation(primary.path);
+          }}
+        >
+          {primaryName}
+        </button>
+        {relDir && <span className={styles.toolCardDir}>{relDir}</span>}
+        {entry.diffs.map((d) => (
+          <button
+            key={d.path}
+            type="button"
+            className={styles.toolDiff}
+            title={d.path}
+            onClick={(e) => {
+              e.preventDefault();
+              void openChangeDiff(task, d.path);
+            }}
+          >
+            {entry.diffs.length > 1 && <span className={styles.toolCardMultiName}>{basename(d.path)} </span>}
+            {d.added > 0 && <span className={styles.added}>+{d.added}</span>}{" "}
+            {d.removed > 0 && <span className={styles.removed}>−{d.removed}</span>}
+          </button>
+        ))}
+        <span className={styles.toolEnd}>
+          {live && <Spinner size={10} className={styles.toolSpinner} label={tx("Running")} />}
+          {!live && isFailed && <Icon name="error" size={12} className={styles.toolFailedIcon} />}
+          <span className={styles.toolCardAction}>
+            {canQuickReview && task.isolation === "worktree" && (
+              <IconButton
+                size="small"
+                icon="check"
+                title="Accept Changes"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void acceptTaskFile(task, liveChange.relPath);
+                }}
+              />
+            )}
+            {canQuickReview && (
+              <IconButton
+                size="small"
+                icon="revert"
+                title="Rollback Changes"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void rollbackTaskFile(task, liveChange.relPath);
+                }}
+              />
+            )}
+            <IconButton
+              size="small"
+              icon="external-link"
+              title="Open Diff"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                void openChangeDiff(task, primary.path);
+              }}
+            />
+          </span>
+        </span>
+      </>
+    );
+    const cardClass = clsx(styles.process, styles.toolEntry, styles.toolCard, isFailed && styles.toolCardFailed);
+    if (!entry.output) {
+      return (
+        <div className={cardClass}>
+          <div className={styles.toolCardHeader}>{cardHead}</div>
+        </div>
+      );
+    }
+    return (
+      <div className={cardClass}>
+        <Fold
+          className={styles.toolDetails}
+          open={live || expandToolOutput}
+          summary={
+            <summary className={styles.toolCardHeader}>
+              <Icon name="chevron-right" size={12} className={styles.toolChevron} />
+              {cardHead}
+            </summary>
+          }
+        >
+          <InlineDiffOutput
+            text={entry.output}
+            onOpenLine={entry.diffs.length === 1 ? (line) => openLocation(primary.path, line) : undefined}
+          />
+        </Fold>
+      </div>
+    );
+  }
+
+  // Weight 2B: Execute / Terminal card (command header, exit code, duration, Open in Terminal action).
+  if (isExecuteCard) {
+    const termHead = (
+      <>
+        <Icon name="terminal" size={14} className={styles.toolKindIcon} />
+        {dir && (
+          <span className={styles.toolDir} title={dir}>
+            <Icon name="folder" size={11} className={styles.toolDirIcon} />
+            {basename(dir)}
+          </span>
+        )}
+        <span className={clsx(styles.toolTitle, styles.toolCardCommand)} title={fullTitle}>
+          {title}
+        </span>
+        {run?.exitCode != null && run.exitCode !== 0 && (
+          <span className={styles.exitCode} title={tx("Exit code")}>
+            {run.exitCode}
+          </span>
+        )}
+        <span className={styles.toolEnd}>
+          {took != null && took >= 1000 && <span className={styles.muted}>{formatDuration(took)}</span>}
+          {live && <Spinner size={10} className={styles.toolSpinner} label={tx("Running")} />}
+          {!live && isFailed && <Icon name="error" size={12} className={styles.toolFailedIcon} />}
+          <span className={styles.toolCardAction}>
+            <IconButton
+              size="small"
+              icon="copy"
+              title="Copy Command"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                void copyText(fullTitle);
+              }}
+            />
+          </span>
+        </span>
+      </>
+    );
+    const cardClass = clsx(styles.process, styles.toolEntry, styles.toolCard, isFailed && styles.toolCardFailed);
+    if (!entry.output) {
+      return (
+        <div className={cardClass}>
+          <div className={styles.toolCardHeader}>{termHead}</div>
+        </div>
+      );
+    }
+    return (
+      <div className={cardClass}>
+        <Fold
+          className={styles.toolDetails}
+          open={live || expandToolOutput}
+          // A `!` command the user ran from the composer: its output is what they asked for.
+          defaultOpen={entry.id.startsWith("shell-")}
+          summary={
+            <summary className={styles.toolCardHeader}>
+              <Icon name="chevron-right" size={12} className={styles.toolChevron} />
+              {termHead}
+            </summary>
+          }
+        >
+          <div className={styles.terminalBlock}>
+            {commandText && (
+              <pre className={styles.terminalCommand}>
+                <span className={styles.prompt}>$</span> {commandText}
+              </pre>
+            )}
+            {(run?.output || entry.output) && (
+              <pre className={styles.terminalOutput}>
+                <ToolOutput text={run?.output || entry.output} />
+              </pre>
+            )}
+          </div>
+        </Fold>
+      </div>
+    );
+  }
+
+  // Weight 1: Quiet single-line tool (read, search, fetch, think, other).
+  // No completed checkmark, duration tucked into tooltip, hover-only chevron.
+  const locations = entry.locations.slice(0, 3);
   const named = locations.map((path) => ({ path, span: pathInTitle(title, path) }));
   const inTitle = named.find((n) => n.span);
   const links = named.filter((n) => !n.span).map((n) => n.path);
-  const openLocation = (path: string) =>
-    openPathLink({
-      path: isAbsolute(path) ? path : `${task.cwd}/${path}`,
-    });
+  const rowTooltip = took != null ? `${fullTitle} (${formatDuration(took)})` : fullTitle;
+  const resolveAbs = (path: string) => (isAbsolute(path) ? path : `${task.cwd}/${path}`);
+  const resolveRel = (path: string) => {
+    const abs = resolveAbs(path);
+    const normCwd = task.cwd.replace(/[\\/]+$/, "");
+    if (normCwd && (abs.startsWith(`${normCwd}/`) || abs.startsWith(`${normCwd}\\`))) {
+      return abs.slice(normCwd.length + 1);
+    }
+    return basename(path.replace(/[\\/]+$/, "")) || path;
+  };
+  const quietIcon = (() => {
+    const primaryLoc = locations[0];
+    if (
+      primaryLoc &&
+      (entry.kind === "read" || entry.kind === "edit" || entry.kind === "delete" || entry.kind === "move")
+    ) {
+      const isDir = primaryLoc.endsWith("/") || primaryLoc.endsWith("\\");
+      const clean = primaryLoc.replace(/[\\/]+$/, "");
+      return isDir ? "folder" : fileIconName(basename(clean), clean);
+    }
+    return TOOL_ICONS[entry.kind] ?? "run";
+  })();
   const head = (
     <>
-      <Icon name={TOOL_ICONS[entry.kind] ?? "run"} size={14} className={styles.toolKindIcon} />
-      {dir && (
-        <span className={styles.toolDir} title={dir}>
-          {basename(dir)}
-        </span>
-      )}
-      <span className={styles.toolTitle} title={fullTitle}>
+      <Icon name={quietIcon} size={13} className={styles.toolKindIcon} />
+      <span className={styles.toolTitle} title={rowTooltip}>
         {inTitle?.span ? (
           <>
             {title.slice(0, inTitle.span.from)}
@@ -164,6 +494,8 @@ export const ToolEntry = memo(function ToolEntry({
               type="button"
               className={styles.toolTitlePath}
               title={inTitle.path}
+              data-ref-path={resolveAbs(inTitle.path)}
+              data-ref-rel={resolveRel(inTitle.path)}
               onClick={(e) => {
                 e.preventDefault();
                 openLocation(inTitle.path);
@@ -183,6 +515,8 @@ export const ToolEntry = memo(function ToolEntry({
           type="button"
           className={styles.toolPath}
           title={path}
+          data-ref-path={resolveAbs(path)}
+          data-ref-rel={resolveRel(path)}
           onClick={(e) => {
             e.preventDefault();
             openLocation(path);
@@ -191,41 +525,16 @@ export const ToolEntry = memo(function ToolEntry({
           {basename(path)}
         </button>
       ))}
-      {entry.diffs.map((d) => (
-        <button
-          key={d.path}
-          type="button"
-          className={styles.toolDiff}
-          title={d.path}
-          onClick={(e) => {
-            e.preventDefault();
-            void openChangeDiff(task, d.path);
-          }}
-        >
-          <span className={styles.added}>+{d.added}</span> <span className={styles.removed}>−{d.removed}</span>
-        </button>
-      ))}
-      {run?.exitCode != null && run.exitCode !== 0 && (
-        <span className={styles.exitCode} title={tx("Exit code")}>
-          {run.exitCode}
-        </span>
-      )}
       <span className={styles.toolEnd}>
-        {took != null && <span className={styles.muted}>{formatDuration(took)}</span>}
-        {live ? (
-          <Spinner size={10} className={styles.toolSpinner} label={tx("Running")} />
-        ) : entry.status === "failed" ? (
-          <Icon name="error" size={12} />
-        ) : (
-          entry.status === "completed" && <Icon name="check" size={12} className={styles.toolDone} />
-        )}
+        {live && <Spinner size={10} className={styles.toolSpinner} label={tx("Running")} />}
+        {!live && isFailed && <Icon name="error" size={12} className={styles.toolFailedIcon} />}
       </span>
     </>
   );
-  const className = clsx(styles.process, styles.toolEntry);
+  const className = clsx(styles.process, styles.toolEntry, !isCard && styles.toolQuiet);
   if (!entry.output)
     return (
-      <div className={className}>
+      <div ref={quietRef} className={className}>
         <div className={styles.tool}>
           <span className={styles.toolChevronSpacer} aria-hidden="true" />
           {head}
@@ -233,30 +542,19 @@ export const ToolEntry = memo(function ToolEntry({
       </div>
     );
   return (
-    <div className={className}>
+    <div ref={quietRef} className={className}>
       <Fold
         className={styles.toolDetails}
         open={live || expandToolOutput}
-        // A `!` command the user ran from the composer: its output is what they asked for.
-        defaultOpen={entry.id.startsWith("shell-")}
         summary={
           <summary className={styles.tool}>
-            <Icon name="chevron-right" size={12} className={styles.toolChevron} />
+            <Icon name="chevron-right" size={12} className={clsx(styles.toolChevron, styles.toolChevronHover)} />
             {head}
           </summary>
         }
       >
-        {commandText ? (
-          <div className={styles.terminalBlock}>
-            <pre className={styles.terminalCommand}>
-              <span className={styles.prompt}>$</span> {commandText}
-            </pre>
-            {run?.output && (
-              <pre className={styles.terminalOutput}>
-                <ToolOutput text={run.output} />
-              </pre>
-            )}
-          </div>
+        {entry.kind === "search" ? (
+          <SearchOutput text={entry.output} cwd={task.cwd} />
         ) : (
           <pre className={styles.output}>
             <ToolOutput text={entry.output} />
@@ -366,7 +664,13 @@ export function SubagentCard({
           }
         >
           <div className={styles.subagentReply}>
-            <AgentReply text={entry.reply} cwd={task.cwd} task={task} onDiagramDrawn={onDiagramDrawn} />
+            <AgentReply
+              text={entry.reply}
+              streaming={working}
+              cwd={task.cwd}
+              task={task}
+              onDiagramDrawn={onDiagramDrawn}
+            />
           </div>
         </Fold>
       )}

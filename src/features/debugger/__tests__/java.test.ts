@@ -218,6 +218,8 @@ describe("Java debugging (java-debug through jdtls)", () => {
       javaExec: "/jdk21/bin/java",
       vmArgs: ["-Xmx1g"],
       args: ["--port", "8081 x"],
+      // The program runs on a terminal, so what is typed in the debug console reaches System.in.
+      console: "integratedTerminal",
     });
     const a = await javaAttachConfig({ name: "mvn test", module: "api", hostName: "remote", port: 5005 }, "/p");
     expect(a).toMatchObject({ adapter: "java-analyzer", request: "attach", cwd: "/p/api" });

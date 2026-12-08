@@ -20,7 +20,7 @@ import {
 } from "react";
 import clsx from "clsx";
 import { EditorSelection, Text } from "@codemirror/state";
-import { editorController } from "@/editor/core/controller";
+import { editorController, useTabErrors } from "@/editor/core/controller";
 import { Direction, EditorView } from "@codemirror/view";
 import { call, commands, isTauri, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
@@ -32,7 +32,7 @@ import {
   useMdxExecutionPolicy,
 } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
-import { maybeEditorService, notifications, registerFontZoomSurface, useEditorShown } from "@/workbench/contributions";
+import { maybeEditorService, notifications, registerFontZoomSurface, usePaneShown } from "@/workbench/contributions";
 import { useToolWindowLayout, viewModeOf } from "@/workbench/toolwindows/store";
 import { editorsFor, setShownLine } from "@/editor/api";
 import { highlightInto } from "@/editor/lsp/markdown";
@@ -53,14 +53,13 @@ import {
   FIND_CURRENT_HIGHLIGHT,
   FIND_HIGHLIGHT,
   SELECTION_MATCH_HIGHLIGHT,
-  clearPreviewHighlights,
   findPreviewMatches,
   invalidatePreviewIndex,
   openDetailsContaining,
   previewSelectionOf,
   revealPreviewRange,
   selectionMatchesInNode,
-  setPreviewHighlight,
+  usePreviewHighlights,
 } from "./highlight";
 import { followMarkdownSource } from "./splitScroll";
 import {
@@ -175,7 +174,8 @@ export function MarkdownEditor({
   actionsInTabs?: boolean;
 }) {
   const mode = useMarkdownModes((s) => modeOf(s, tabId));
-  const shown = useEditorShown();
+  const tabError = useTabErrors((s) => s[tabId]);
+  const shown = usePaneShown();
   const stacked = useMarkdownPreviewLayout() === "stacked";
   const sourcePath = usePreviewSourcePath(path, tabId, shown && mode !== "editor");
   useEffect(() => pinMarkdownMode(tabId), [tabId]);
@@ -236,6 +236,15 @@ export function MarkdownEditor({
 
   const splitBounds = mode === "split" ? { minSize: "10%", maxSize: "90%" } : {};
   const storageKey = stacked ? `${SPLIT_STORAGE_KEY}.stacked` : SPLIT_STORAGE_KEY;
+  if (tabError) {
+    return (
+      <div ref={ref} className={styles.split}>
+        <div ref={editorRef} className={styles.editor}>
+          {children}
+        </div>
+      </div>
+    );
+  }
   return (
     <div ref={ref} className={clsx(styles.split, styles[`mode-${mode}`])}>
       <SplitGroup
@@ -711,7 +720,8 @@ function MarkdownPreview({
   sync: boolean;
   overrideSource?: Text;
 }) {
-  const shown = useEditorShown();
+  const shown = usePaneShown();
+  const setPreviewHighlight = usePreviewHighlights();
   const project = useProject((s) => s.project);
   const allowedRoots = useMemo(() => {
     if (!project) return [path.slice(0, Math.max(0, path.lastIndexOf("/"))) || "/"];
@@ -1382,17 +1392,14 @@ function MarkdownPreview({
       document.removeEventListener("selectionchange", applySelection);
       root.removeEventListener("toggle", applyAll, true);
     };
-  }, [markup, path, shown, sync, find, editorSelection, highlightSelection]);
+  }, [markup, path, shown, sync, find, editorSelection, highlightSelection, setPreviewHighlight]);
 
   useEffect(() => {
     const root = ref.current;
     return () => {
       cancelPulse.current?.();
       cancelPulse.current = null;
-      if (root) {
-        clearPreviewHighlights(root);
-        invalidatePreviewIndex(root);
-      }
+      if (root) invalidatePreviewIndex(root);
       publishPreviewSelection(path, "");
     };
   }, [path]);

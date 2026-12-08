@@ -36,7 +36,8 @@ export const resharperWindows: Record<string, string[]> = {
   "navigate.gotoFile": ["Ctrl+Shift+N"],
   "navigate.gotoSymbol": ["Ctrl+Alt+Shift+N"],
   "navigate.headerSource": ["Alt+O"],
-  "navigate.implementation": ["Ctrl+Alt+B"],
+  // Rider adds Ctrl+Alt+Shift+B (ReSharperGotoImplementation) on top of ReSharper.xml (#8624).
+  "navigate.implementation": ["Ctrl+Alt+B", "Ctrl+Alt+Shift+B"],
   "navigate.navigationBar": ["Alt+Home"],
   "navigate.nextBookmark": [],
   "navigate.nextError": ["F12"],
@@ -68,6 +69,8 @@ export const resharperWindows: Record<string, string[]> = {
   "vcs.nextChange": [],
   "vcs.operations": ["Alt+`"],
   "vcs.prevChange": [],
+  // Rider adds Alt+Shift+L (LocateInSolutionView) (#8624).
+  "project.selectOpenedFile": ["Alt+Shift+L"],
   // Inherited keys this keymap gives to other actions.
   "navigate.toggleBookmarkWithMnemonic": [],
   "vcs.newBranch": [],

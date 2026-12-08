@@ -10,6 +10,7 @@ import { Annotation, Compartment, EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap, placeholder as cmPlaceholder } from "@codemirror/view";
 import { defaultKeymap, history } from "@codemirror/commands";
 import { embeddedEditorExtensions } from "./api";
+import { caretStyles } from "./core/cm/theme";
 
 /** Marks a transaction the field itself made (an external value or a host echo): no `onChange`. */
 export const fieldEcho = Annotation.define<boolean>();
@@ -23,7 +24,10 @@ const FIELD_THEME = EditorView.theme({
     fontWeight: "inherit",
     lineHeight: "inherit",
   },
-  ".cm-content": { padding: "6px var(--pad, 10px)" },
+  // The editor's caret colour: CodeMirror's default is black unless the view is marked dark, so on a
+  // dark theme the caret (native, or drawn with Vim) did not show (#7433).
+  ".cm-content": { padding: "6px var(--pad, 10px)", caretColor: "var(--caret, var(--fg-strong))" },
+  ...caretStyles,
   ".cm-line": { padding: "0" },
   ".cm-placeholder": {
     color: "var(--fg-subtle)",

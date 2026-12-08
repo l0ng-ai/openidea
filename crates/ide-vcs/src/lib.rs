@@ -34,6 +34,10 @@ pub struct FileStatus {
     /// Unstaged (working tree) change, if any.
     pub unstaged: Option<ChangeKind>,
     pub renamed_from: Option<String>,
+    /// True when the entry itself is a directory (e.g. a Subversion folder with property changes).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub dir: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1221,6 +1225,7 @@ pub struct Repo {
     conflict_mutation: std::sync::Mutex<()>,
     amend_recovery: std::sync::Mutex<Option<commit_rewrite::PendingAmend>>,
     incoming_observations: std::sync::Mutex<incoming::IncomingObservations>,
+    blames: blame::BlameCache,
 }
 
 impl Repo {
@@ -1427,6 +1432,15 @@ impl Repo {
     ) -> IdeResult<Vec<BlameLine>> {
         let _scope = self.execution_scope();
         write::blame(self, path, current_text, revision, encoding, options)
+    }
+    /// Drops the revision blames kept for edited text when `changed` touches what they depend
+    /// on: this repository's Git metadata (HEAD, index, refs, config), a `.mailmap`, a
+    /// `.gitattributes` or the file `blame.ignoreRevsFile` names.
+    pub fn forget_blames_on_change(&self, changed: &[PathBuf]) {
+        let _scope = self.execution_scope();
+        if !self.blames.is_empty() && write::blame_inputs_changed(self, changed) {
+            self.blames.forget();
+        }
     }
     /// Adds `commit` to the list `blame.ignoreRevsFile` names, so annotate skips it; with none
     /// configured, to `.git-blame-ignore-revs` at the worktree root, which the local config then names.

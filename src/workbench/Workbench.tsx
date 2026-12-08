@@ -22,7 +22,7 @@ import { useWindowGroup } from "@/platform/windowGroups";
 import { isUntitledUri, untitledTitle } from "@/platform/virtualDocs";
 import { useT, useTx } from "@/platform/i18n";
 import { Button, ProgressBar, T } from "@/ui";
-import logo from "@/assets/openidea-logo.png";
+import logo from "@/assets/openidea-logo.svg";
 import { useDistractionFree } from "./distractionFree";
 import { EditorArea } from "./EditorArea";
 import { OverlayHost } from "./OverlayHost";

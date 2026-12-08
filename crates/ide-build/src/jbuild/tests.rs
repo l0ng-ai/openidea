@@ -228,6 +228,26 @@ impl Fixture {
         write(&self.root, rel, text);
     }
 
+    /// The incremental state files under the cache, for an assertion's message.
+    fn build_states(&self) -> String {
+        fn walk(dir: &Path, out: &mut String) {
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if let Ok(text) = fs::read_to_string(&path)
+                    && text.contains("generated")
+                {
+                    let text: String = text.chars().take(8000).collect();
+                    out.push_str(&format!("{}: {text}\n", path.display()));
+                }
+            }
+        }
+        let mut out = String::new();
+        walk(&self.cache, &mut out);
+        out
+    }
+
     fn out(&self, rel: &str) -> PathBuf {
         model::output_root(&self.cache, self.key).join(rel)
     }
@@ -1262,6 +1282,17 @@ fn a_processor_that_merges_its_previous_metadata_keeps_the_build_incremental() {
 
 #[test]
 fn a_generated_source_follows_the_source_it_was_generated_from() {
+    generated_source_follows_its_origin(&[]);
+}
+
+/// javac before 18 names no origin for a processor's files; the server's wrapped processors
+/// do (#8573). `.mvn/jvm.config` turns them on for the JDK the test runs with.
+#[test]
+fn a_generated_source_follows_its_origin_through_the_servers_processor_wrapper() {
+    generated_source_follows_its_origin(&[(".mvn/jvm.config", "-Dopenidea.javac.recordOrigins=true\n")]);
+}
+
+fn generated_source_follows_its_origin(extra: &[(&str, &str)]) {
     let tmp = tempfile::tempdir().unwrap();
     if tools().is_none() {
         return;
@@ -1274,12 +1305,16 @@ fn a_generated_source_follows_the_source_it_was_generated_from() {
         ),
     );
     let pom = app_pom_with_processor(&dir);
-    let Some(f) = Fixture::new(&[
-        ("app/pom.xml", &pom),
+    let files: Vec<(&str, &str)> = [
+        ("app/pom.xml", pom.as_str()),
         ("app/src/main/java/p/Svc.java", "package p;\npublic @interface Svc {}\n"),
         ("app/src/main/java/p/A.java", "package p;\n@Svc public class A {}\n"),
         ("app/src/main/java/p/B.java", "package p;\n@Svc public class B {}\n"),
-    ]) else {
+    ]
+    .into_iter()
+    .chain(extra.iter().copied())
+    .collect();
+    let Some(f) = Fixture::new(&files) else {
         return;
     };
     f.steps_of_launch();
@@ -1289,11 +1324,7 @@ fn a_generated_source_follows_the_source_it_was_generated_from() {
     // A change to A compiles A alone, and regenerates AImpl with it.
     f.write("app/src/main/java/p/A.java", "package p;\n@Svc public class A { void changed() {} }\n");
     let steps = f.steps_of_launch();
-    // On Windows the generated source isn't matched to its origin yet, so the change compiles
-    // every source, as before generated origins were tracked (#8422).
-    if !cfg!(windows) {
-        assert_eq!(steps, ["javac app (main, 1 of 3 files)"]);
-    }
+    assert_eq!(steps, ["javac app (main, 1 of 3 files)"], "{}", f.build_states());
     assert!(a_impl.is_file());
 
     // Deleting A takes AImpl's source and class with it.
