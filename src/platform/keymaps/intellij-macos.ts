@@ -481,6 +481,8 @@ export const intellijMacos: Record<string, string[]> = {
   "image.actualSize": ["Meta+/"],
   "image.fitToWindow": [],
   "image.toggleChessboard": [],
+  "image.copyImage": [],
+  "image.showColorPicker": [],
   "markdown.editorOnly": [],
   "markdown.editorAndPreview": [],
   "markdown.previewOnly": [],

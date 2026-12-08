@@ -9149,6 +9149,11 @@
   "npm could not complete the operation ({0}).": "npm 无法完成操作（{0}）。",
   "An update for this agent is already running.": "此智能体已有更新正在进行。",
   "This is not a global npm install OpenIDEA can update. Use its original installer.": "这不是 OpenIDEA 能更新的 npm 全局安装。请使用原安装工具更新。",
+  "Install {0} in OpenIDEA": "在 OpenIDEA 中安装 {0}",
+  "Remove OpenIDEA copy": "移除 OpenIDEA 托管副本",
+  "Installed: {0} · npm latest: {1}. OpenIDEA can install and manage {2} at {3}.": "已安装：{0} · npm 最新版本：{1}。OpenIDEA 可在 {3} 安装并管理 {2}。",
+  "Installed: {0} · npm latest: {1}. This is not a global npm install OpenIDEA can update. Use its original installer.": "已安装：{0} · npm 最新版本：{1}。这不是 OpenIDEA 能更新的 npm 全局安装。请使用原安装工具更新。",
+  "Installed: {0}. This is not a global npm install OpenIDEA can update. Use its original installer.": "已安装：{0}。这不是 OpenIDEA 能更新的 npm 全局安装。请使用原安装工具更新。",
   "Coding Agents": "编程智能体",
   "Install coding agents and configure how they launch, chat and connect to the IDE.": "安装编程 Agent，并配置其启动方式、聊天行为以及与 IDE 的连接。",
   "Fork Agent Task": "Fork Agent 任务",
@@ -13026,5 +13031,8 @@
   "{name} has no UserSecretsId. dotnet user-secrets init adds one to the project file.": "{name} 没有 UserSecretsId。dotnet user-secrets init 会在项目文件中添加一个。",
   "Could not open the user secrets": "无法打开用户机密",
   "Restore Tools": "还原工具",
-  "Markdown instructions the agent reads, for example: Use pnpm, not npm.": "智能体读取的 Markdown 指令，例如：使用 pnpm，不要用 npm。"
+  "Markdown instructions the agent reads, for example: Use pnpm, not npm.": "智能体读取的 Markdown 指令，例如：使用 pnpm，不要用 npm。",
+  "Show Color Picker": "显示颜色选择器",
+  "Also move the agents' own session histories to the Trash": "同时将这些智能体自己的会话记录移到回收站",
+  "Also move the agent's own session history to the Trash": "同时将智能体自己的会话记录移到回收站"
 }

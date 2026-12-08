@@ -2273,6 +2273,11 @@
   "npm could not complete the operation ({0}).": "npm could not complete the operation ({0}).",
   "An update for this agent is already running.": "An update for this agent is already running.",
   "This is not a global npm install OpenIDEA can update. Use its original installer.": "This is not a global npm install OpenIDEA can update. Use its original installer.",
+  "Install {0} in OpenIDEA": "Install {0} in OpenIDEA",
+  "Remove OpenIDEA copy": "Remove OpenIDEA copy",
+  "Installed: {0} · npm latest: {1}. OpenIDEA can install and manage {2} at {3}.": "Installed: {0} · npm latest: {1}. OpenIDEA can install and manage {2} at {3}.",
+  "Installed: {0} · npm latest: {1}. This is not a global npm install OpenIDEA can update. Use its original installer.": "Installed: {0} · npm latest: {1}. This is not a global npm install OpenIDEA can update. Use its original installer.",
+  "Installed: {0}. This is not a global npm install OpenIDEA can update. Use its original installer.": "Installed: {0}. This is not a global npm install OpenIDEA can update. Use its original installer.",
   "Coding Agents": "Coding Agents",
   "Command Rules": "Command Rules",
   "Install, update, or remove agents from the ACP Registry.": "Install, update, or remove agents from the ACP Registry.",
@@ -6149,5 +6154,8 @@
   "{name} has no UserSecretsId. dotnet user-secrets init adds one to the project file.": "{name} has no UserSecretsId. dotnet user-secrets init adds one to the project file.",
   "Could not open the user secrets": "Could not open the user secrets",
   "Restore Tools": "Restore Tools",
-  "Markdown instructions the agent reads, for example: Use pnpm, not npm.": "Markdown instructions the agent reads, for example: Use pnpm, not npm."
+  "Markdown instructions the agent reads, for example: Use pnpm, not npm.": "Markdown instructions the agent reads, for example: Use pnpm, not npm.",
+  "Show Color Picker": "Show Color Picker",
+  "Also move the agents' own session histories to the Trash": "Also move the agents' own session histories to the Trash",
+  "Also move the agent's own session history to the Trash": "Also move the agent's own session history to the Trash"
 }

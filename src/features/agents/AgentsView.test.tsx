@@ -5,7 +5,7 @@ import * as actions from "@/platform/actions";
 import { registerActions } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { EDITOR_TAB_MIME, type EditorInput } from "@/workbench/contributions";
-import { confirm, confirmChecked, showError } from "@/workbench/messages";
+import { ask, confirm, showError } from "@/workbench/messages";
 import { promptInput } from "@/workbench/inputDialogs";
 import { ContextMenuHost, dragSession, hideContextMenu } from "@/ui";
 import { AgentsHeaderActions, AgentsView } from "./AgentsView";
@@ -50,7 +50,7 @@ vi.mock("./SessionEditor", () => ({ SessionEditor: () => <div data-testid="docke
 
 vi.mock("@/workbench/messages", () => ({
   confirm: vi.fn(async () => true),
-  confirmChecked: vi.fn(async () => ({ checked: false })),
+  ask: vi.fn(async () => ({ button: "ok", checked: false })),
   showError: vi.fn(async () => {}),
 }));
 
@@ -116,7 +116,7 @@ beforeEach(() => {
   vi.spyOn(actions, "executeAction");
   editor.active = undefined;
   editor.tabInput = undefined;
-  vi.mocked(confirmChecked).mockResolvedValue({ checked: false });
+  vi.mocked(ask).mockResolvedValue({ button: "ok", checked: false });
   useAgents.setState({
     loaded: true,
     error: null,
@@ -396,7 +396,7 @@ describe("Agents docked view", () => {
     expect(openTask).toHaveBeenCalledWith("two", { focus: false });
     // The shortcut runs the action without an argument: it takes the list's selection.
     await taskActions.find((a) => a.id === "agents.deleteTasks")!.run({ ctx: {}, arg: undefined });
-    await waitFor(() => expect(deleteTask).toHaveBeenCalledExactlyOnceWith("two", false));
+    await waitFor(() => expect(deleteTask).toHaveBeenCalledExactlyOnceWith("two", false, false));
   });
 });
 
@@ -410,14 +410,12 @@ describe("Agents bulk actions", () => {
     context("two");
     fireEvent.click(screen.getByRole("menuitem", { name: /^Delete \(3\)…/ }));
     await waitFor(() => expect(deleteTask).toHaveBeenCalledTimes(3));
-    expect(confirmChecked).toHaveBeenCalledTimes(1);
-    expect(confirmChecked).toHaveBeenCalledWith(
-      expect.objectContaining({ message: expect.stringContaining("3 agent tasks") }),
-    );
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask).toHaveBeenCalledWith(expect.objectContaining({ title: "Delete Agent Tasks" }));
     expect(vi.mocked(deleteTask).mock.calls).toEqual([
-      ["one", false],
-      ["two", false],
-      ["three", false],
+      ["one", false, false],
+      ["two", false, false],
+      ["three", false, false],
     ]);
   });
 
@@ -427,7 +425,7 @@ describe("Agents bulk actions", () => {
     select("two", { shiftKey: true });
     context("four");
     fireEvent.click(screen.getByRole("menuitem", { name: /^Delete…/ }));
-    await waitFor(() => expect(deleteTask).toHaveBeenCalledExactlyOnceWith("four", false));
+    await waitFor(() => expect(deleteTask).toHaveBeenCalledExactlyOnceWith("four", false, false));
   });
 
   it("archives only eligible tasks in a mixed selection", async () => {
@@ -456,7 +454,7 @@ describe("Agents bulk actions", () => {
   });
 
   it("cancels the whole batch", async () => {
-    vi.mocked(confirmChecked).mockResolvedValue(null);
+    vi.mocked(ask).mockResolvedValue({ button: "cancel", checked: false });
     await taskActions.find((action) => action.id === "agents.deleteTasks")!.run({ ctx: {}, arg: ["one", "two"] });
     expect(deleteTask).not.toHaveBeenCalled();
   });
@@ -464,11 +462,27 @@ describe("Agents bulk actions", () => {
   it.each([false, true])("applies worktree cleanup (%s) only to worktree tasks", async (checked) => {
     const tasks = [task("one"), task("two", "ready", "worktree")];
     useAgents.setState({ tasks: new Map(tasks.map((t) => [t.id, t])) });
-    vi.mocked(confirmChecked).mockResolvedValue({ checked });
+    vi.mocked(ask).mockResolvedValue({ button: "ok", checked });
     await taskActions.find((action) => action.id === "agents.deleteTasks")!.run({ ctx: {}, arg: ["one", "two"] });
     expect(vi.mocked(deleteTask).mock.calls).toEqual([
-      ["one", false],
-      ["two", checked],
+      ["one", false, false],
+      ["two", checked, false],
+    ]);
+  });
+
+  it("deletes the agent's own session history only when asked", async () => {
+    vi.mocked(ask).mockImplementation(async (request) => {
+      const shown = render(<>{request.body}</>);
+      const option = screen.getByRole("checkbox", { name: "Also move the agents' own session histories to the Trash" });
+      expect(option).not.toBeChecked();
+      fireEvent.click(option);
+      shown.unmount();
+      return { button: "ok", checked: false };
+    });
+    await taskActions.find((action) => action.id === "agents.deleteTasks")!.run({ ctx: {}, arg: ["one", "two"] });
+    expect(vi.mocked(deleteTask).mock.calls).toEqual([
+      ["one", false, true],
+      ["two", false, true],
     ]);
   });
 
