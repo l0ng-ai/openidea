@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
+import { formatDateTime } from "@/platform/dateFormat";
 import { canDragOutRemote, dragOutRemote } from "@/platform/dragOut";
 import type { RemoteEntry } from "@/platform/ipc";
 import { useTx } from "@/platform/i18n";
@@ -92,7 +93,8 @@ export function RemoteHostView() {
     for (const list of Object.values(tree.listings)) for (const e of list) map.set(e.path, e);
     return map;
   }, [tree.listings]);
-  const uploadFolder = useRemoteUploadDrop(view, target ?? null, tree.error ? null : tree.root, byPath);
+  // A cached tree takes no uploads until the server answers.
+  const uploadFolder = useRemoteUploadDrop(view, target ?? null, tree.error || tree.cached ? null : tree.root, byPath);
 
   if (!targets.length || !target)
     return (
@@ -114,6 +116,18 @@ export function RemoteHostView() {
   const sshConfigId = targetSshConfig(target);
   const allowDragOut = canDragOutRemote("connection") && !isRemoteWindow();
   const canSyncWithLocal = target.kind === "deployment" && hasProject;
+  const live = !tree.cached;
+  const savedAtMs = tree.cached?.savedAtMs ?? null;
+  const time = savedAtMs !== null && savedAtMs > 0 ? formatDateTime(new Date(savedAtMs)) : null;
+  // A cache that does not say when it was saved shows no time (not 1970).
+  const cachedText =
+    time === null
+      ? tree.error
+        ? tx("Cached · Not connected")
+        : tx("Cached · Connecting…")
+      : tree.error
+        ? tx`Cached from ${time} · Not connected`
+        : tx`Cached from ${time} · Connecting…`;
   const syncWithLocal = (path: string) =>
     canSyncWithLocal && void executeAction("deployment.syncWithLocal", { server: target.id, path });
   // The toolbar's Sync with Local… works on the one selected entry, else on the root.
@@ -124,7 +138,7 @@ export function RemoteHostView() {
         ? null
         : tree.root
     : null;
-  const toolbarSyncMapped = !!toolbarSyncPath && !!localPathForRemote(toolbarSyncPath, tree.mappings);
+  const toolbarSyncMapped = live && !!toolbarSyncPath && !!localPathForRemote(toolbarSyncPath, tree.mappings);
 
   const menuFor = (node: RemoteEntry | null, selection: Set<string>): MenuItem[] => {
     const picked = [...selection].map((p) => byPath.get(p)).filter((e): e is RemoteEntry => !!e);
@@ -141,14 +155,14 @@ export function RemoteHostView() {
         id: "upload",
         label: "Upload Files…",
         icon: "export",
-        disabled: !dest,
+        disabled: !live || !dest,
         run: () => dest && void executeAction("deployment.uploadFiles", { server: target.id, target: dest }),
       },
       {
         id: "uploadFolder",
         label: "Upload Folder…",
         icon: "folder",
-        disabled: !dest,
+        disabled: !live || !dest,
         run: () => dest && void executeAction("deployment.uploadFolder", { server: target.id, target: dest }),
       },
       {
@@ -180,7 +194,7 @@ export function RemoteHostView() {
               id: "syncWithLocal",
               label: "Sync with Local…",
               icon: "diff" as const,
-              disabled: !syncPath || !localPathForRemote(syncPath, tree.mappings),
+              disabled: !live || !syncPath || !localPathForRemote(syncPath, tree.mappings),
               run: () => syncPath && syncWithLocal(syncPath),
             },
           ]
@@ -202,16 +216,21 @@ export function RemoteHostView() {
         id: "newFolder",
         label: "New Folder…",
         icon: "folder",
-        disabled: !folder,
+        disabled: !live || !folder,
         run: () => folder && void newFolder(target, folder),
       },
-      { id: "rename", label: "Rename…", disabled: !single, run: () => single && void renameEntry(target, single) },
+      {
+        id: "rename",
+        label: "Rename…",
+        disabled: !live || !single,
+        run: () => single && void renameEntry(target, single),
+      },
       {
         id: "delete",
         label: "Delete…",
         icon: "trash",
         danger: true,
-        disabled: !entries.length,
+        disabled: !live || !entries.length,
         run: () => void deleteEntries(target, entries),
       },
       { kind: "separator" },
@@ -310,7 +329,19 @@ export function RemoteHostView() {
           </div>
         )
       )}
-      {tree.error ? (
+      {tree.cached && roots && (
+        <div className={styles.cachedStatus} role="status" data-remote-cached>
+          <span className={styles.cachedText} title={cachedText}>
+            {cachedText}
+          </span>
+          {tree.error && (
+            <Button size="small" title={tree.error} onClick={() => void ensureRoot(target, true)}>
+              <T>Retry</T>
+            </Button>
+          )}
+        </div>
+      )}
+      {tree.error && !(tree.cached && roots) ? (
         <div className={styles.viewError}>
           <span className={styles.error}>{tree.error}</span>
           <Button size="small" onClick={() => void ensureRoot(target, true)}>

@@ -64,7 +64,11 @@ pub use commands::declarations;
 /// Builds the tauri-specta builder holding every command and exported type.
 /// Also used by `export_bindings` (tests) to regenerate `src/bindings.ts`.
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
-    commands::builder().typ::<ide_core::IdeEvent>().dangerously_cast_bigints_to_number()
+    commands::builder()
+        .typ::<ide_core::IdeEvent>()
+        .constant("REMOTE_TREE_CACHE_VERSION", commands::remote_tree_cache::VERSION)
+        .constant("REMOTE_TREE_CACHE_MAX_FOLDERS", commands::remote_tree_cache::MAX_FOLDERS)
+        .dangerously_cast_bigints_to_number()
 }
 
 pub fn export_bindings(builder: &tauri_specta::Builder<tauri::Wry>) {

@@ -14,6 +14,7 @@ import { executeAction } from "@/platform/actions";
 import { autoUploadOn, registerDeploymentActions } from "./actions";
 import { DeploymentDialogs } from "./Dialogs";
 import { transferMenuEntries } from "./model";
+import { startRemoteHostCache } from "./remoteCache";
 import { REMOTE_HOST_WINDOW, useDeployment } from "./store";
 import { installDeploymentEditorHost } from "./windowBridge";
 
@@ -72,6 +73,7 @@ export function activate(): () => void {
     unsubFocus,
     unsubProject,
     registerDeploymentActions(),
+    startRemoteHostCache(),
     installDeploymentEditorHost(),
     registerToolWindow({
       id: REMOTE_HOST_WINDOW,

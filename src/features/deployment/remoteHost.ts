@@ -18,13 +18,15 @@ import {
   targetSecretKey,
   toRemoteHostTarget,
   type RemoteHostLike,
+  type RemoteHostTarget,
 } from "./model";
+import { cachedState, readCache } from "./remoteCache";
 import { withSsh } from "./ssh";
-import { EMPTY_TREE, patchTree, setCustomRoot, useDeployment } from "./store";
+import { EMPTY_TREE, patchTree, setCustomRoot, useDeployment, type RemoteTreeState } from "./store";
 
 const errorText = (e: unknown) => txTemplate(e instanceof Error ? e.message : String(e));
 
-function sourceKey(target: RemoteHostLike) {
+export function sourceKey(target: RemoteHostLike) {
   const t = toRemoteHostTarget(target);
   if (t.kind === "deployment") {
     return JSON.stringify([
@@ -40,6 +42,9 @@ function sourceKey(target: RemoteHostLike) {
 
 const tree = (id: string) => useDeployment.getState().trees[id] ?? EMPTY_TREE;
 
+const connecting = new Map<string, Promise<void>>();
+const connectionKey = (target: RemoteHostTarget) => `${target.id}\0${sourceKey(target)}`;
+
 function sortEntries(entries: RemoteEntry[]): RemoteEntry[] {
   return [...entries].sort((a, b) => (a.isDir === b.isDir ? a.name.localeCompare(b.name) : a.isDir ? -1 : 1));
 }
@@ -48,8 +53,57 @@ function fail(title: string, e: unknown) {
   notifications().notify({ level: "error", title, body: errorText(e), group: "tools", key: "deployment.remoteHost" });
 }
 
+/** Whether the tree shows the target's cached listings: changes wait for the live tree. */
+const isCached = (target: RemoteHostLike) => tree(toRemoteHostTarget(target).id).cached !== null;
+
+/**
+ * Resolves true once the tree is live, joining the running connection (or starting one); false when
+ * the connection fails or the target's configuration changes meanwhile.
+ */
+async function whenLive(targetLike: RemoteHostLike): Promise<boolean> {
+  const target = toRemoteHostTarget(targetLike);
+  const source = sourceKey(target);
+  const live = (t: RemoteTreeState) => t.source === source && t.cached === null && t.error === null;
+  const now = tree(target.id);
+  if (now.cached === null && now.error === null) return true;
+  // Not connected (or still connecting): join or start a connection first.
+  await ensureRoot(target);
+  if (live(tree(target.id))) return true;
+  const error = tree(target.id).error;
+  if (error)
+    notifications().notify({
+      level: "error",
+      title: "Not connected",
+      body: error,
+      group: "tools",
+      key: "deployment.remoteHost",
+    });
+  return false;
+}
+
+/** Folders a cached tree reads again at once once connected, so a large tree does not flood the server. */
+const RELOAD_CONCURRENCY = 8;
+
+async function loadFolders(target: RemoteHostTarget, paths: string[]) {
+  let next = 0;
+  const worker = async () => {
+    for (let path = paths[next++]; path !== undefined; path = paths[next++]) {
+      // oxlint-disable-next-line no-await-in-loop -- workers drain a shared queue; concurrency is bounded by the worker count
+      await readFolder(target, path);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(RELOAD_CONCURRENCY, paths.length) }, worker));
+}
+
+/** Lists `path`; while a cached tree connects, waits for the connection first. */
 export async function loadFolder(targetLike: RemoteHostLike, path: string) {
   const target = toRemoteHostTarget(targetLike);
+  const running = connecting.get(connectionKey(target));
+  if (running && tree(target.id).cached) await running;
+  await readFolder(target, path);
+}
+
+async function readFolder(target: RemoteHostTarget, path: string) {
   const source = sourceKey(target);
   try {
     const entries = await withSsh(targetSecretKey(target), () =>
@@ -69,35 +123,71 @@ export async function loadFolder(targetLike: RemoteHostLike, path: string) {
   }
 }
 
-/** Resolves the target root (and project mappings for Deployment servers), then lists the root. */
-export async function ensureRoot(targetLike: RemoteHostLike, force = false) {
+/**
+ * Resolves the target root (and project mappings for Deployment servers), then lists the root. While
+ * a Deployment server connects, the tree cached in an earlier session shows at once; once connected,
+ * its folders are read again and replaced in place (a different root drops it).
+ */
+export function ensureRoot(targetLike: RemoteHostLike, force = false): Promise<void> {
   const target = toRemoteHostTarget(targetLike);
+  const key = connectionKey(target);
+  const running = connecting.get(key);
+  // A cached tree's running connection reads everything again anyway: join it.
+  if (running && (!force || tree(target.id).cached)) return running;
+  const run = connect(target, force).finally(() => {
+    if (connecting.get(key) === run) connecting.delete(key);
+  });
+  connecting.set(key, run);
+  return run;
+}
+
+async function connect(target: RemoteHostTarget, force: boolean) {
   const source = sourceKey(target);
   if (tree(target.id).source !== source) patchTree(target.id, { ...EMPTY_TREE, source });
   const current = tree(target.id);
-  if (current.root && !force && current.listings[current.root]) return;
+  if (current.root && !force && current.listings[current.root] && !current.cached) return;
   patchTree(target.id, { error: null });
+  // Only Deployment servers keep a cached tree; a direct SSH target loads live.
+  const seed =
+    current.root || target.kind !== "deployment"
+      ? Promise.resolve()
+      : readCache(target.id, source).then((cache) => {
+          const t = tree(target.id);
+          if (cache && t.source === source && !t.root) patchTree(target.id, cachedState(cache));
+        });
   try {
-    const resolved =
-      current.root && !force
-        ? { root: current.root, mappings: current.mappings }
+    const resolving: Promise<{ root: string; mappings: RemoteTreeState["mappings"] }> =
+      current.root && !force && !current.cached
+        ? Promise.resolve({ root: current.root, mappings: current.mappings })
         : target.kind === "deployment"
-          ? await withSsh(targetSecretKey(target), () => call(commands.deployServerRoot(target.server.id)))
-          : {
-              root: await withSsh(targetSecretKey(target), () =>
-                call(
-                  commands.remoteResolveRoot(
-                    targetConnection(target),
-                    useDeployment.getState().customRoots[target.id] ?? "~",
-                  ),
+          ? withSsh(targetSecretKey(target), () => call(commands.deployServerRoot(target.server.id)))
+          : withSsh(targetSecretKey(target), () =>
+              call(
+                commands.remoteResolveRoot(
+                  targetConnection(target),
+                  useDeployment.getState().customRoots[target.id] ?? "~",
                 ),
               ),
-              mappings: [],
-            };
+            ).then((root) => ({ root, mappings: [] }));
+    const [resolved] = await Promise.all([resolving, seed]);
     if (tree(target.id).source !== source) return;
+    const shown = tree(target.id);
+    if (shown.cached && shown.root !== resolved.root) {
+      // The server's root moved since the cache was saved: start over from the live root.
+      patchTree(target.id, { ...EMPTY_TREE, source, ...resolved });
+      await readFolder(target, resolved.root);
+      return;
+    }
     patchTree(target.id, resolved);
-    await loadFolder(target, resolved.root);
+    if (!shown.cached) {
+      await readFolder(target, resolved.root);
+      return;
+    }
+    await loadFolders(target, Object.keys(shown.listings));
+    const after = tree(target.id);
+    if (after.source === source && !after.error) patchTree(target.id, { cached: null });
   } catch (e) {
+    await seed;
     if (tree(target.id).source !== source) return;
     patchTree(target.id, { error: errorText(e) });
   }
@@ -115,14 +205,16 @@ export async function navigateRoot(targetLike: RemoteHostLike, nextPath: string)
 export async function refreshAll(targetLike: RemoteHostLike) {
   const target = toRemoteHostTarget(targetLike);
   const t = tree(target.id);
-  if (!t.root || t.source !== sourceKey(target)) return ensureRoot(target, true);
-  patchTree(target.id, { listings: {}, folderErrors: {}, error: null });
+  if (!t.root || t.source !== sourceKey(target) || t.cached) return ensureRoot(target, true);
+  // Read again in place: the rows stay while each folder's new listing replaces its old one.
+  patchTree(target.id, { error: null, folderErrors: {} });
   await loadFolder(target, t.root);
   await Promise.all([...t.expanded].map((p) => loadFolder(target, p)));
 }
 
 export async function openRemote(targetLike: RemoteHostLike, entry: RemoteEntry) {
   const target = toRemoteHostTarget(targetLike);
+  if (!(await whenLive(target))) return;
   try {
     const local = await withSsh(targetSecretKey(target), () =>
       call(commands.remoteOpen(targetConnection(target), entry.path)),
@@ -135,6 +227,7 @@ export async function openRemote(targetLike: RemoteHostLike, entry: RemoteEntry)
 
 export async function newFolder(targetLike: RemoteHostLike, parent: string) {
   const target = toRemoteHostTarget(targetLike);
+  if (isCached(target)) return;
   const name = await promptInput({
     title: "New Folder",
     label: "Name:",
@@ -154,6 +247,7 @@ export async function newFolder(targetLike: RemoteHostLike, parent: string) {
 
 export async function renameEntry(targetLike: RemoteHostLike, entry: RemoteEntry) {
   const target = toRemoteHostTarget(targetLike);
+  if (isCached(target)) return;
   const name = await promptInput({
     title: "Rename",
     label: "New name:",
@@ -173,7 +267,7 @@ export async function renameEntry(targetLike: RemoteHostLike, entry: RemoteEntry
 }
 
 export async function deleteEntries(targetLike: RemoteHostLike, entries: RemoteEntry[]) {
-  if (!entries.length) return;
+  if (!entries.length || isCached(targetLike)) return;
   const target = toRemoteHostTarget(targetLike);
   const ok = await confirm({
     title: "Delete",
@@ -248,7 +342,7 @@ export async function syncWithLocal(server: DeploymentServerValid, path: string)
 /** Download to…: the entries into a chosen local folder (the Project view's selected folder, or
  *  the project root, preselected), without the server path above them. */
 export async function downloadTo(targetLike: RemoteHostLike, entries: RemoteEntry[]) {
-  if (!entries.length) return;
+  if (!entries.length || !(await whenLive(targetLike))) return;
   const target = await choosePath({
     directory: true,
     title: tx("Download to"),
@@ -276,7 +370,7 @@ export const copyRemotePath = (entry: RemoteEntry) => void copyText(entry.path);
 
 /** Ad-hoc uploads deliberately do not consult project mappings or deployment exclusions. */
 export async function uploadLocalInto(targetLike: RemoteHostLike, paths: string[], targetDir: string) {
-  if (!paths.length) return;
+  if (!paths.length || isCached(targetLike)) return;
   const target = toRemoteHostTarget(targetLike);
   const connection = targetConnection(target);
   const source = sourceKey(target);

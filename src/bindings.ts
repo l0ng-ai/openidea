@@ -2128,6 +2128,25 @@ export const commands = {
 	remoteStopBackend: () => typedError<null, IdeError>(__TAURI_INVOKE("remote_stop_backend")),
 	/**  Stops forwarding `remote_port` of `host` (`None`: the remote host itself). */
 	remoteStopForwarding: (remotePort: number, host: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("remote_stop_forwarding", { remotePort, host })),
+	/**  Removes the caches of `locations` (missing ones are fine). */
+	remoteTreeCacheDelete: (locations: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("remote_tree_cache_delete", { locations })),
+	/**  Removes the caches whose location starts with `prefix` (a deleted deployment server's). */
+	remoteTreeCacheDeletePrefix: (prefix: string) => typedError<null, IdeError>(__TAURI_INVOKE("remote_tree_cache_delete_prefix", { prefix })),
+	/**  The cache of `location`; `None` when there is none, or it is unreadable or of another version. */
+	remoteTreeCacheRead: (location: string) => typedError<{
+	version: number,
+	/**  The location the window opened (`remoteLocation(target, path)`), the key of the file. */
+	location: string,
+	/**  The project root the server resolved it to. */
+	root: string,
+	/**  Milliseconds since the Unix epoch. */
+	savedAtMs: number | null,
+	expanded: string[],
+	/**  In the order the frontend gives them (the root and expanded folders first). */
+	listings: RemoteTreeListing[],
+} | null, IdeError>(__TAURI_INVOKE("remote_tree_cache_read", { location })),
+	/**  Replaces the cache of `cache.location`, keeping at most `MAX_FOLDERS` folders. */
+	remoteTreeCacheWrite: (cache: RemoteTreeCache) => typedError<null, IdeError>(__TAURI_INVOKE("remote_tree_cache_write", { cache })),
 	/**  Forgets a trusted folder of the window's remote host on this machine. */
 	remoteTrustRemoveLocation: (folder: string) => typedError<null, IdeError>(__TAURI_INVOKE("remote_trust_remove_location", { folder })),
 	/**  Records the user's trust decision for the window's remote project on this machine. */
@@ -3337,6 +3356,11 @@ export const commands = {
 	 */
 	xcodeIndexBuild: () => typedError<XcodeIndexBuild, IdeError>(__TAURI_INVOKE("xcode_index_build")),
 };
+
+/* Constants */
+export const REMOTE_TREE_CACHE_MAX_FOLDERS = 3000 as const;
+
+export const REMOTE_TREE_CACHE_VERSION = 1 as const;
 
 /* Types */
 export type AbortState = { kind: "interrupted" } | { kind: "stopped" } | 
@@ -16482,6 +16506,38 @@ export type RemoteTarget =
  *  `config` is its `devcontainer.json`, relative to the folder (empty = the default one).
  */
 { kind: "devContainer"; folder: string; config: string };
+
+export type RemoteTreeCache = {
+	version: number,
+	/**  The location the window opened (`remoteLocation(target, path)`), the key of the file. */
+	location: string,
+	/**  The project root the server resolved it to. */
+	root: string,
+	/**  Milliseconds since the Unix epoch. */
+	savedAtMs: number | null,
+	expanded: string[],
+	/**  In the order the frontend gives them (the root and expanded folders first). */
+	listings: RemoteTreeListing[],
+};
+
+export type RemoteTreeEntry = {
+	name: string,
+	path: string,
+	kind: EntryKind,
+	size: number | null,
+	mtimeMs: number | null,
+	ignored: boolean,
+	excluded: boolean,
+	hidden: boolean,
+	targetKind?: EntryKind | null,
+	/**  `rwxr-xr-x`, for the Remote Host tool window's entries. */
+	permissions?: string | null,
+};
+
+export type RemoteTreeListing = {
+	path: string,
+	entries: RemoteTreeEntry[],
+};
 
 export type Renamed = {
 	/**  Indexed names always require preview, including a single-file rename. */
