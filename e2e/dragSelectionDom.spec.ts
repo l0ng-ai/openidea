@@ -47,6 +47,14 @@ test("a mouse drag leaves the hidden DOM selection alone until the button is rel
   // Moving the DOM selection made WebKit walk every selected element on each update. (Chrome still
   // moves it when the line holding it is redrawn, CodeMirror's workaround for its issue #218.)
   if (browserName === "webkit") expect((await read()).slice(2)).toEqual(pressed.slice(2));
+  // A key press reads the DOM selection (typed text goes there), so it is set first.
+  await page.evaluate(async () => {
+    const controllerModule = "/src/editor/core/controller.ts";
+    const { editorController } = await import(/* @vite-ignore */ controllerModule);
+    const view = editorController().activeSlot.view;
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
+  });
+  expect(await read()).toEqual([2, line3 + 3, 2, line3 + 3]);
   await page.mouse.move(points.end.x, points.end.y, { steps: 5 });
   await page.mouse.up();
   await expect.poll(read).toEqual([2, line4 + 5, 2, line4 + 5]);
