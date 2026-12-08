@@ -931,6 +931,84 @@ fn plugin_inventory_respects_excludes_and_ignores_and_symbols_require_matching_t
 }
 
 #[test]
+fn files_matching_until_uses_hot_files_skips_ignored_and_stops_on_lock_waits() {
+    let f = Fixture::new(&[
+        ("charts/app/Chart.yaml", "name: app\n"),
+        ("charts/app/values.yaml", "replicas: 1\n"),
+        ("ignored/Chart.yaml", "name: ignored\n"),
+        (".git/HEAD", "ref: refs/heads/main\n"),
+    ]);
+    f.write(".gitignore", "ignored/\n");
+    let idx = f.open();
+
+    // Exact basename pre-filter matches non-ignored files at root and below a subdirectory.
+    let root_charts = match idx.files_matching_until(&f.root, |n| n == "Chart.yaml", |_| true, 10, &|| false) {
+        FilesMatch::Found(paths) => paths,
+        other => panic!("expected Found, got {other:?}"),
+    };
+    assert_eq!(root_charts, vec![f.root.join("charts/app/Chart.yaml")]);
+
+    let sub_yaml = match idx.files_matching_until(
+        &f.root.join("charts/app"),
+        |n| n.ends_with(".yaml"),
+        |rel| rel.components().count() == 1,
+        10,
+        &|| false,
+    ) {
+        FilesMatch::Found(mut paths) => {
+            paths.sort();
+            paths
+        }
+        other => panic!("expected Found, got {other:?}"),
+    };
+    assert_eq!(sub_yaml, vec![f.root.join("charts/app/Chart.yaml"), f.root.join("charts/app/values.yaml")]);
+
+    // Unignoring refreshes `FileRow.ignored` in place so the previously ignored file appears.
+    f.write(".gitignore", "");
+    idx.update(&[f.root.join("ignored/Chart.yaml")], &[]);
+    assert!(idx.wait_idle(WAIT));
+    let mut all_charts =
+        idx.files_matching(&f.root, |rel| rel.file_name() == Some(OsStr::new("Chart.yaml")), 10).unwrap();
+    all_charts.sort();
+    assert_eq!(all_charts, vec![f.root.join("charts/app/Chart.yaml"), f.root.join("ignored/Chart.yaml")]);
+
+    // Cooperative interruption stops immediately both during scan and while blocked on a write lock.
+    assert_eq!(idx.files_matching_until(&f.root, |_| true, |_| true, 10, &|| true), FilesMatch::Interrupted);
+    let _write_guard = idx.shared.data.write();
+    let deadline = std::time::Instant::now() + Duration::from_millis(10);
+    assert_eq!(
+        idx.files_matching_until(&f.root, |_| true, |_| true, 10, &|| std::time::Instant::now() >= deadline),
+        FilesMatch::Interrupted
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn files_matching_uses_original_bytes_for_non_utf8_paths() {
+    use crate::data::{FileEntry, FileRecord};
+    use std::os::unix::ffi::OsStrExt;
+
+    let f = Fixture::new(&[("src/bad-�.rs", "")]);
+    let idx = f.open();
+    let rel = Path::new(OsStr::from_bytes(b"src/bad-\xff.rs"));
+    let invalid = f.root.join(rel);
+    // Insert directly so the case runs even on filesystems that reject this filename.
+    let (entry, symbols) = FileEntry::new(invalid.clone(), filter::rel_string(rel), FileRecord::default());
+    idx.shared.data.write().insert(entry, symbols);
+
+    for (glob, expected) in [("bad-?.rs", invalid), ("bad-�.rs", f.root.join("src/bad-�.rs"))] {
+        let matcher = globset::Glob::new(glob).unwrap().compile_matcher();
+        let dir = f.root.join("src");
+        assert_eq!(
+            idx.files_matching_until(&dir, |name| matcher.is_match(name), |rel| matcher.is_match(rel), 10, &|| false),
+            FilesMatch::Found(vec![expected.clone()]),
+            "hot scan for {glob}"
+        );
+        assert_eq!(idx.files_matching(&dir, |rel| matcher.is_match(rel), 10), Some(vec![expected]));
+    }
+}
+
+#[test]
 fn symbol_search_can_stop_during_scanning_and_lock_waits() {
     use std::sync::atomic::AtomicUsize;
     let fx = sample();

@@ -9,11 +9,15 @@ import { emptyDraft } from "./composerModel";
 import { useAgents } from "./store";
 
 const openFileMock = vi.fn(async () => {});
+const notifyMock = vi.fn();
 
 vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<typeof import("@/workbench/contributions")>()),
   editorService: () => ({
     openFile: openFileMock,
+  }),
+  notifications: () => ({
+    notify: notifyMock,
   }),
 }));
 
@@ -304,9 +308,10 @@ describe("SessionAssets component", () => {
 
     const prPill = await screen.findByRole("button", { name: "2 Pull Requests" });
     expect(prPill).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "1 Issue" })).toHaveTextContent("#5466");
-    expect(screen.getByRole("button", { name: "1 Reference" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "2 Artifacts" })).toBeInTheDocument();
+    // References are no longer surfaced as pills; created Issues + Artifacts are unified under Resources.
+    expect(screen.queryByRole("button", { name: /Reference/ })).toBeNull();
+    const resourcesPill = screen.getByRole("button", { name: "3 Resources" });
+    expect(resourcesPill).toBeInTheDocument();
 
     // Open Pull Requests popup and verify ghApi-enriched title.
     fireEvent.click(prPill);
@@ -320,41 +325,36 @@ describe("SessionAssets component", () => {
     fireEvent.click(within(prDialog).getByText("bench: add multi-host throughput harness"));
     expect(openUrlMod.openExternalUrl).toHaveBeenCalledWith("https://github.com/acme/monorepo/pull/122518");
 
-    // Open References popup and check enriched issue title.
-    fireEvent.click(screen.getByRole("button", { name: "1 Reference" }));
-    const refDialog = await screen.findByRole("dialog", { name: "References" });
-    await waitFor(() => {
-      expect(within(refDialog).getByText("ACP: expose contextTier as a session config option")).toBeInTheDocument();
-    });
+    // Open Resources popup: contains Issues, Websites, and Files.
+    fireEvent.click(resourcesPill);
+    const resDialog = await screen.findByRole("dialog", { name: "Resources" });
+    expect(within(resDialog).getByText("Issues")).toBeInTheDocument();
+    expect(within(resDialog).getByText("#5466")).toBeInTheDocument();
+    expect(within(resDialog).getByText("Websites")).toBeInTheDocument();
+    expect(within(resDialog).getByText("Files")).toBeInTheDocument();
 
-    // Open Artifacts popup, open Markdown file in editor, add file to composer, then dismiss website.
-    fireEvent.click(screen.getByRole("button", { name: "2 Artifacts" }));
-    const artDialog = await screen.findByRole("dialog", { name: "Artifacts" });
-    expect(within(artDialog).getByText("Websites")).toBeInTheDocument();
-    expect(within(artDialog).getByText("Files")).toBeInTheDocument();
-
-    const fileRow = within(artDialog).getByText("storage_session_report.md").closest("div")!;
+    const fileRow = within(resDialog).getByText("storage_session_report.md").closest("div")!;
     fireEvent.click(within(fileRow).getByRole("button", { name: "Add to Message" }));
     expect(useAgents.getState().composers.get("task-1")?.text).toBe("@storage_session_report.md ");
     expect(onFocus).toHaveBeenCalledTimes(1);
 
-    // Reopen Artifacts popup and click the Markdown file row to open in editor.
-    fireEvent.click(screen.getByRole("button", { name: "2 Artifacts" }));
-    const artDialog2 = await screen.findByRole("dialog", { name: "Artifacts" });
-    fireEvent.click(within(artDialog2).getByText("storage_session_report.md"));
+    // Reopen Resources popup and click the Markdown file row to open in editor.
+    fireEvent.click(screen.getByRole("button", { name: "3 Resources" }));
+    const resDialog2 = await screen.findByRole("dialog", { name: "Resources" });
+    fireEvent.click(within(resDialog2).getByText("storage_session_report.md"));
     expect(openFileMock).toHaveBeenCalledWith("/repo/storage_session_report.md", { focus: true });
 
-    // Reopen and dismiss the website artifact; count drops to 1 Artifact and persists across remount.
-    fireEvent.click(screen.getByRole("button", { name: "2 Artifacts" }));
-    const artDialog3 = await screen.findByRole("dialog", { name: "Artifacts" });
-    const webRow = within(artDialog3).getByText("Datadog Dashboard: Storage Latency").closest("div")!;
+    // Reopen and dismiss the website artifact; count drops to 2 Resources and persists across remount.
+    fireEvent.click(screen.getByRole("button", { name: "3 Resources" }));
+    const resDialog3 = await screen.findByRole("dialog", { name: "Resources" });
+    const webRow = within(resDialog3).getByText("Datadog Dashboard: Storage Latency").closest("div")!;
     fireEvent.click(within(webRow).getByRole("button", { name: "Remove" }));
 
-    expect(screen.getByRole("button", { name: "1 Artifact" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "2 Resources" })).toBeInTheDocument();
     unmount();
 
     render(<SessionAssets task={makeTask()} entries={entries} head="feat/session" />);
-    expect(await screen.findByRole("button", { name: "1 Artifact" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "2 Resources" })).toBeInTheDocument();
   });
 });
 
@@ -388,8 +388,8 @@ describe("SessionAssets binary file artifacts", () => {
 
   async function openArtifact() {
     render(<SessionAssets task={makeTask()} entries={entries} head="feat/session" />);
-    fireEvent.click(await screen.findByRole("button", { name: "1 Artifact" }));
-    const dialog = await screen.findByRole("dialog", { name: "Artifacts" });
+    fireEvent.click(await screen.findByRole("button", { name: "1 Resource" }));
+    const dialog = await screen.findByRole("dialog", { name: "Resources" });
     fireEvent.click(within(dialog).getByText("spec.docx"));
   }
 
@@ -408,5 +408,76 @@ describe("SessionAssets binary file artifacts", () => {
     await openArtifact();
     await waitFor(() => expect(openFileMock).toHaveBeenCalledWith("/repo/spec.docx", { focus: true }));
     expect(open).toHaveBeenCalledWith("/repo/spec.docx");
+  });
+
+  it("expands tilde paths with home instead of prefixing cwd, and surfaces openFile errors", async () => {
+    const homeEntries: AgentEntry[] = [
+      {
+        type: "tool",
+        id: "t-skill",
+        title: "Edit SKILL.md",
+        kind: "edit",
+        status: "completed",
+        locations: ["~/.freehand/skills/demo/SKILL.md"],
+        output: null,
+        diffs: [],
+      },
+      {
+        type: "tool",
+        id: "t-pdf",
+        title: "Read spec.pdf",
+        kind: "read",
+        status: "completed",
+        locations: ["~/docs/spec.pdf"],
+        output: null,
+        diffs: [],
+      },
+    ];
+    expect(extractSessionAssets({ task: makeTask(), entries: homeEntries }).artifacts).toEqual([]);
+    expect(extractSessionAssets({ task: makeTask(), entries: homeEntries, home: "/Users/alice" }).artifacts).toEqual([
+      {
+        key: "file:/Users/alice/docs/spec.pdf",
+        kind: "file",
+        name: "spec.pdf",
+        path: "/Users/alice/docs/spec.pdf",
+        rel: null,
+        externalBinary: false,
+      },
+      {
+        key: "file:/Users/alice/.freehand/skills/demo/SKILL.md",
+        kind: "file",
+        name: "SKILL.md",
+        path: "/Users/alice/.freehand/skills/demo/SKILL.md",
+        rel: null,
+        externalBinary: false,
+      },
+    ]);
+
+    openFileMock.mockRejectedValueOnce(new Error("Permission denied"));
+    const externalEntries: AgentEntry[] = [
+      {
+        type: "tool",
+        id: "t-ext",
+        title: "Edit external SKILL.md",
+        kind: "edit",
+        status: "completed",
+        locations: ["/Users/alice/.freehand/skills/demo/SKILL.md"],
+        output: null,
+        diffs: [],
+      },
+    ];
+    render(<SessionAssets task={makeTask()} entries={externalEntries} head="feat/session" />);
+    fireEvent.click(await screen.findByRole("button", { name: "1 Resource" }));
+    const dialog = await screen.findByRole("dialog", { name: "Resources" });
+    fireEvent.click(within(dialog).getByText("SKILL.md"));
+    await waitFor(() =>
+      expect(notifyMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          level: "warning",
+          title: "Cannot open file",
+          body: "Permission denied",
+        }),
+      ),
+    );
   });
 });

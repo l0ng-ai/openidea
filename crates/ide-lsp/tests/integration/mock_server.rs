@@ -6261,6 +6261,48 @@ async fn class_file_opening_routes_archive_and_output_classes() {
     assert!(h.launcher.state("java-analyzer").requested("java-analyzer/classFile").is_empty());
 }
 
+/// #8613: with no build file at the project root (modules linked from below it), an output
+/// class opens through the jdtls of its module, as the module's sources do.
+#[tokio::test(flavor = "multi_thread")]
+async fn class_file_opening_finds_the_module_jdtls_below_a_root_without_a_build() {
+    let h = harness_for(
+        "java",
+        "java",
+        &[("java-analyzer", json!({"experimental":{"java-analyzer/classFile":true}})), ("jdtls", incremental_caps())],
+        &["jdtls"],
+    );
+    h.launcher.state("java-analyzer").missing.store(true, Ordering::SeqCst);
+    std::fs::create_dir_all(h.root.join("app/src")).unwrap();
+    std::fs::write(h.root.join("app/mock.toml"), "").unwrap();
+    h.open("app/src/App.java", "class App {}\n");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let path = h.root.join("app/target/classes/p/App.class");
+    let unused_name = || async { panic!("jdtls does not need the internal class name") };
+    assert_eq!(h.mgr.java_class_file(&path, None, unused_name()).await.unwrap(), uri_of(&path));
+    assert_eq!(h.statuses("jdtls").iter().filter(|s| **s == ServerStatus::Starting).count(), 1);
+    // A module none of whose sources is open: its preferred server turns out missing first.
+    std::fs::create_dir_all(h.root.join("lib")).unwrap();
+    std::fs::write(h.root.join("lib/mock.toml"), "").unwrap();
+    let path = h.root.join("lib/target/classes/p/Lib.class");
+    assert_eq!(h.mgr.java_class_file(&path, None, unused_name()).await.unwrap(), uri_of(&path));
+
+    // A jdtls serving the root keeps opening the modules' classes, as on main.
+    let h = harness_for(
+        "java",
+        "java",
+        &[("java-analyzer", json!({"experimental":{"java-analyzer/classFile":true}})), ("jdtls", incremental_caps())],
+        &["jdtls"],
+    );
+    h.launcher.state("java-analyzer").missing.store(true, Ordering::SeqCst);
+    std::fs::create_dir_all(h.root.join("lib")).unwrap();
+    std::fs::write(h.root.join("lib/mock.toml"), "").unwrap();
+    h.open("Root.java", "class Root {}\n");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let path = h.root.join("lib/target/classes/p/Lib.class");
+    assert_eq!(h.mgr.java_class_file(&path, None, unused_name()).await.unwrap(), uri_of(&path));
+    assert_eq!(h.statuses("jdtls").iter().filter(|s| **s == ServerStatus::Starting).count(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn class_file_opening_starts_java_analyzer_for_archive_classes() {
     const METHOD: &str = "java-analyzer/classFile";
@@ -9932,7 +9974,7 @@ async fn a_joining_server_reads_the_files_only_while_it_serves_the_other_languag
     h.wait_status("main", ServerStatus::Missing).await;
     h.wait_status("alt", ServerStatus::Ready).await;
     eventually(|| opened(&h, "alt", &template)).await;
-    assert!(opened(&h, "own", &template));
+    eventually(|| opened(&h, "own", &template)).await;
     let code = h.root.join("a.cd");
     std::fs::write(&code, "y").unwrap();
     h.mgr.did_open(DocId::next(), &code, &LanguageId::new("code"), 1, "y");
@@ -11091,32 +11133,32 @@ async fn move_uses_java_analyzer_when_advertised() {
         "java-analyzer/move": true,
     });
     let h = harness_configured("java", "java", &[("java-analyzer", ja_caps), ("jdtls", incremental_caps())], |_| {});
-    let (doc, path) =
-        h.open("Dog.java", "package app;\npublic class Dog extends Animal {\n    int bark() { return 1; }\n}\n");
+    let (doc, path) = h.open("Dog.java", "package app;\npublic class Dog {\n}\n");
     for name in ["java-analyzer", "jdtls"] {
         h.wait_status(name, ServerStatus::Ready).await;
     }
     let (ja, jdtls) = (h.launcher.state("java-analyzer"), h.launcher.state("jdtls"));
     eventually(|| !ja.notified("textDocument/didOpen").is_empty()).await;
-    let caret = Pos::new(2, 9);
+    let caret = Pos::new(1, 13);
+    let at = |l0: u32, c0: u32, l1: u32, c1: u32| json!({"start":{"line":l0,"character":c0},"end":{"line":l1,"character":c1}});
 
     ja.respond(
         "java-analyzer/moveInfo",
         json!({
-            "kind": "instanceMethod",
-            "label": "app.Dog.bark()",
-            "destinations": [{
-                "kind": "parameter", "id": "parameter:target", "name": "target",
-                "qualifiedName": "app.Target", "targetType": "app.Target", "isField": false,
-            }],
+            "kind": "type",
+            "label": "app.Dog",
+            "topLevel": true,
+            "destinations": [{ "kind": "newFile", "id": "newFile", "name": "NewDog" }],
         }),
     );
     let info = h.mgr.java_move_info(doc, caret, Default::default()).await.unwrap();
-    assert_eq!(info.label, "app.Dog.bark()");
-    assert_eq!(info.destinations[0].id, "parameter:target");
+    assert_eq!(info.kind, MoveKind::Type);
+    assert_eq!(info.label, "app.Dog");
+    assert!(info.top_level);
+    assert_eq!(info.destinations[0].name, "NewDog");
     assert_eq!(
         ja.requested("java-analyzer/moveInfo")[0],
-        json!({ "textDocument": { "uri": uri_of(&path) }, "position": { "line": 2, "character": 9 } })
+        json!({ "textDocument": { "uri": uri_of(&path) }, "position": { "line": 1, "character": 13 } })
     );
     assert!(jdtls.requested("java/getMoveDestinations").is_empty());
 
@@ -11124,12 +11166,12 @@ async fn move_uses_java_analyzer_when_advertised() {
         "java-analyzer/move",
         json!({
             "edit": { "changes": {
-                uri_of(&path): [{
-                    "range": { "start": { "line": 2, "character": 0 }, "end": { "line": 2, "character": 0 } },
-                    "newText": "",
-                }],
+                uri_of(&path): [{ "range": at(1, 0, 1, 0), "newText": "" }],
             } },
-            "problems": [{ "severity": "warning", "message": "Review this call" }],
+            "problems": [{
+                "severity": "warning", "message": "Review this call",
+                "location": { "uri": uri_of(&path), "range": at(1, 13, 1, 16) },
+            }],
         }),
     );
     let res = h
@@ -11137,23 +11179,80 @@ async fn move_uses_java_analyzer_when_advertised() {
         .java_move_refactor(
             doc,
             caret,
-            MoveChoice { kind: "parameter".to_owned(), id: "parameter:target".to_owned() },
+            MoveKind::Type,
+            MoveChoice { kind: "newFile".to_owned(), id: "newFile".to_owned(), name: "NewDog".to_owned() },
             Default::default(),
         )
         .await
         .unwrap();
     assert_eq!(res.problems[0].severity, ProblemSeverity::Warning);
+    let location = res.problems[0].location.as_ref().expect("the problem location is converted");
+    assert_eq!(location.path, path);
+    assert_eq!(location.range, rng(1, 13, 1, 16));
     assert!(res.edit.is_some());
     assert!(res.confirmation.is_none());
     assert_eq!(
         ja.requested("java-analyzer/move")[0],
         json!({
             "textDocument": { "uri": uri_of(&path) },
-            "position": { "line": 2, "character": 9 },
-            "destination": { "kind": "parameter", "id": "parameter:target" },
+            "position": { "line": 1, "character": 13 },
+            "kind": "type",
+            "destination": { "kind": "newFile", "id": "newFile", "name": "NewDog" },
         })
     );
     assert!(jdtls.requested("java/move").is_empty());
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn move_sends_the_element_kind_and_a_client_chosen_class() {
+    let mut ja_caps = incremental_caps();
+    ja_caps["positionEncoding"] = json!("utf-8");
+    ja_caps["experimental"] = json!({
+        "java-analyzer/moveInfo": true,
+        "java-analyzer/move": true,
+    });
+    let h = harness_configured("java", "java", &[("java-analyzer", ja_caps)], |_| {});
+    let (doc, path) = h.open("Dog.java", "package app;\nclass Dog {\n    static void bark() {}\n}\n");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let ja = h.launcher.state("java-analyzer");
+    eventually(|| !ja.notified("textDocument/didOpen").is_empty()).await;
+    let caret = Pos::new(2, 15);
+    let at = |l0: u32, c0: u32, l1: u32, c1: u32| json!({"start":{"line":l0,"character":c0},"end":{"line":l1,"character":c1}});
+
+    // A static member has no local destinations: the class comes from workspace/symbol.
+    ja.respond(
+        "java-analyzer/moveInfo",
+        json!({ "kind": "staticMember", "label": "app.Dog.bark()", "destinations": [] }),
+    );
+    let info = h.mgr.java_move_info(doc, caret, Default::default()).await.unwrap();
+    assert_eq!(info.kind, MoveKind::StaticMember);
+    assert!(info.destinations.is_empty());
+    assert!(!info.top_level);
+
+    ja.respond(
+        "java-analyzer/move",
+        json!({ "edit": { "changes": { uri_of(&path): [{ "range": at(2, 0, 2, 0), "newText": "" }] } } }),
+    );
+    h.mgr
+        .java_move_refactor(
+            doc,
+            caret,
+            MoveKind::StaticMember,
+            MoveChoice { kind: "class".to_owned(), id: "app.Cat".to_owned(), name: String::new() },
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        ja.requested("java-analyzer/move")[0],
+        json!({
+            "textDocument": { "uri": uri_of(&path) },
+            "position": { "line": 2, "character": 15 },
+            "kind": "staticMember",
+            "destination": { "kind": "class", "id": "app.Cat", "name": "" },
+        })
+    );
     h.mgr.shutdown_all().await;
 }
 

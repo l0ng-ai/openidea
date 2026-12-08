@@ -251,7 +251,7 @@ function useLaunchFeedback(
     launching.current.add(selectedId);
     setPendingLaunches((pending) => [...pending, { configId: selectedId, debug: action === "run.debug" }]);
     try {
-      await executeAction(action);
+      await executeAction(action, "widget");
     } finally {
       launching.current.delete(selectedId);
       setPendingLaunches((pending) => pending.filter((launch) => launch.configId !== selectedId));

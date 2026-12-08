@@ -247,7 +247,6 @@ describe("quote pairs per language", () => {
       prefsExtension({
         prefs: validateEditorExtras({}),
         path: "",
-        softWrap: false,
         showWhitespace: false,
         hardWrapAt: 120,
         readOnly: false,
@@ -282,7 +281,6 @@ describe("quote pairs per language", () => {
         prefsExtension({
           prefs: validateEditorExtras({}),
           path: "",
-          softWrap: false,
           showWhitespace: false,
           hardWrapAt: 120,
           readOnly: false,
@@ -338,7 +336,6 @@ describe("Rust lifetimes", () => {
       prefsExtension({
         prefs: validateEditorExtras({}),
         path: "",
-        softWrap: false,
         showWhitespace: false,
         hardWrapAt: 120,
         readOnly: false,
@@ -377,7 +374,6 @@ describe("smart angle brackets", () => {
       prefsExtension({
         prefs: validateEditorExtras({ smartKeys }),
         path: "",
-        softWrap: false,
         showWhitespace: false,
         hardWrapAt: 120,
         readOnly: false,
@@ -564,7 +560,6 @@ describe("semicolon at statement end", () => {
     prefsExtension({
       prefs: validateEditorExtras({ smartKeys }),
       path: "",
-      softWrap: false,
       showWhitespace: false,
       hardWrapAt: 120,
       readOnly: false,

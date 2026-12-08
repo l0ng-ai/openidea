@@ -37,7 +37,6 @@ import {
   loadSavedStashes,
   restoreStashedPrompt,
   savedDraft,
-  setIdeContext,
   stashComposerDraft,
   updateComposer,
   useAgents,
@@ -59,7 +58,6 @@ beforeEach(() => {
     composers: new Map(),
     queuedEdits: new Map(),
     stashes: [],
-    ideContext: true,
   });
 });
 
@@ -249,10 +247,9 @@ describe("Composer expand, raw paste, markdown editing, and selection lines", ()
     expect(onConfig).toHaveBeenCalledWith("mode", "plan");
   });
 
-  it("shows the active editor's selected line range on the Current File chip", () => {
+  it("does not render a Current File suggestion chip for the active editor", () => {
     const view = new EditorView({ doc: "a\nb\nc\nd\n" });
     view.dispatch({ selection: { anchor: 2, head: 6 } });
-    act(() => setIdeContext(true));
     act(() =>
       useEditorRegistry.setState({
         active: { view, ctx: { path: "/p/src/main.ts" } as TextEditorHandle["ctx"] },
@@ -260,8 +257,7 @@ describe("Composer expand, raw paste, markdown editing, and selection lines", ()
     );
     try {
       renderBox();
-      const chip = screen.getByTitle("src/main.ts:2–3 is added to your request");
-      expect(chip).toHaveTextContent("main.ts2–3Current File");
+      expect(screen.queryByText("Current File")).not.toBeInTheDocument();
     } finally {
       view.destroy();
     }

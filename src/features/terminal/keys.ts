@@ -193,7 +193,12 @@ export function installTerminalKeys(target: Window = window): () => void {
     // keys it doesn't bind still get to xterm through its own key handling.
     const t = workflowSettings().terminal;
     if (action.kind === "send" && (e.ctrlKey || e.key === "Escape") && !t.overrideIdeShortcuts) return;
-    if (action.kind === "send" && (e.ctrlKey || e.key === "Escape")) {
+    // With the override on, every key the terminal hands to the IDE limits what runs
+    // there: Ctrl/Escape strokes the shell would otherwise take, and passed-through
+    // ones alike — New Tab's Ctrl+Shift+T is a pass, and un-limited it would run
+    // whatever else shares the key (a user's Reopen Closed Tab) instead (#8651).
+    const toIde = action.kind === "pass" || (action.kind === "send" && (e.ctrlKey || e.key === "Escape"));
+    if (t.overrideIdeShortcuts && toIde) {
       if (stroke && isAllowedIdeShortcut(stroke, effectiveBindings(), inEditorTab)) {
         // Only the allowed action runs: another one sharing the key (a user's binding of
         // Reopen Closed Tab on New Tab's Ctrl+Shift+T) stays out of the terminal, as in IDEA.
