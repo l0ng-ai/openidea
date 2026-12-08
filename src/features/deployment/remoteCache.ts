@@ -4,7 +4,7 @@
  * File names only. Keyed by server and by the tree's `source` (connection, root path, mappings,
  * project), so another configuration never shows a stale tree.
  */
-import type { RemoteTreeCache, RemoteTreeEntry } from "@/bindings";
+import { REMOTE_TREE_CACHE_MAX_FOLDERS, type RemoteTreeCache, type RemoteTreeEntry } from "@/bindings";
 import { call, commands, isTauri, type RemoteEntry } from "@/platform/ipc";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { deploymentCachePrefix } from "@/platform/remoteSettings";
@@ -12,7 +12,7 @@ import { SSH_TARGET_PREFIX } from "./model";
 import { useDeployment, type RemoteTreeState } from "./store";
 
 /** Folders kept at most (the command enforces it too). */
-export const MAX_CACHED_FOLDERS = 3000;
+export const MAX_CACHED_FOLDERS = REMOTE_TREE_CACHE_MAX_FOLDERS;
 const PERSIST_DELAY_MS = 2000;
 
 /** FNV-1a, 64 bits (as the cache files' names): a short, stable name for a `source` key. */
@@ -62,7 +62,7 @@ export function cachedState(
     root: cache.root,
     listings: Object.fromEntries(cache.listings.map((l) => [l.path, l.entries.map(fromTreeEntry)])),
     expanded: new Set(cache.expanded),
-    cached: { savedAtMs: cache.savedAtMs ?? 0 },
+    cached: { savedAtMs: cache.savedAtMs ?? null },
   };
 }
 

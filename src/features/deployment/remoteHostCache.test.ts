@@ -124,6 +124,10 @@ describe("entries", () => {
     expect(cacheLocation("s1", "a")).toBe("deploy:s1:af63dc4c8601ec8c");
   });
 
+  it("without a save time stay without one", () => {
+    expect(cachedState({ ...savedCache(), savedAtMs: null }).cached).toEqual({ savedAtMs: null });
+  });
+
   it("of one server never match another server's prefix", () => {
     expect(cacheLocation("a:b", "a").startsWith(deploymentCachePrefix("a"))).toBe(false);
   });

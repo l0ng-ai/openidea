@@ -7583,6 +7583,7 @@
   "Cached · Connecting…": "Cached · Connecting…",
   "Cached · Refreshing…": "Cached · Refreshing…",
   "Cached from {time} · Not connected": "Cached from {time} · Not connected",
+  "Cached · Not connected": "Cached · Not connected",
   "Cancel Android Preview": "Cancel Android Preview",
   "Cancel Render": "Cancel Render",
   "Cannot create settings.xml": "Cannot create settings.xml",
