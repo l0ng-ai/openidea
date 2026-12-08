@@ -108,7 +108,8 @@ export function parseJavaArgs(args: readonly string[]): JavaCommandLine {
       vmArgs.push(a, args[++i] ?? "");
       continue;
     }
-    if (a.startsWith("-")) {
+    // `@file`: an argument file the launcher expands among the VM options.
+    if (a.startsWith("-") || a.startsWith("@")) {
       vmArgs.push(a);
       continue;
     }

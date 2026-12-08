@@ -29,7 +29,7 @@ export function PreviewFind({
   shown: boolean;
   previewOnly: boolean;
 }) {
-  const available = shown && previewOnly;
+  const available = shown;
   const [open, setOpen] = useState(false);
   const setPreviewHighlight = usePreviewHighlights(available && open);
   const [search, setSearch] = useState("");
@@ -93,7 +93,8 @@ export function PreviewFind({
         if (matchesFindBinding("find.next", stroke)) return "next";
         if (matchesFindBinding("find.previous", stroke)) return "previous";
       }
-      if (matchesFindBinding("find.inFile", stroke) && (inPreview || ownsPreviewPane(pane, target))) return "open";
+      if (!matchesFindBinding("find.inFile", stroke)) return;
+      if (inPreview || (previewOnly && ownsPreviewPane(pane, target))) return "open";
     };
     const off = registerKeyClaim((event, stroke) => !!actionFor(event, stroke));
     const keydown = (event: KeyboardEvent) => {
@@ -117,7 +118,7 @@ export function PreviewFind({
       off();
       document.removeEventListener("keydown", keydown, true);
     };
-  }, [available, close, open, root, step]);
+  }, [available, close, open, previewOnly, root, step]);
 
   useEffect(() => {
     const pane = root.current;

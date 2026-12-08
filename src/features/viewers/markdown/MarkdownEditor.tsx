@@ -20,7 +20,7 @@ import {
 } from "react";
 import clsx from "clsx";
 import { EditorSelection, Text } from "@codemirror/state";
-import { editorController, useTabErrors } from "@/editor/core/controller";
+import { editorController, useTabErrors, useTabs } from "@/editor/core/controller";
 import { Direction, EditorView } from "@codemirror/view";
 import { call, commands, isTauri, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
@@ -77,6 +77,7 @@ import { hasMermaid, MERMAID_SELECTOR, renderMermaidIn } from "./mermaid";
 import { declaresMathMacros } from "@/editor/lsp/markdownMath";
 import { renderMath } from "@/editor/lsp/renderMarkdownMath";
 import type { renderMathSvg } from "./mathSvg";
+import { renderParallelMath } from "./parallelMathSvg";
 import { modeOf, pinMarkdownMode, useMarkdownModes } from "./modes";
 import { MarkdownLayoutActions } from "./MarkdownLayoutActions";
 import {
@@ -182,6 +183,15 @@ export function MarkdownEditor({
   useEffect(() => pinMarkdownMode(tabId), [tabId]);
   const ref = useRef<HTMLDivElement>(null);
   const editorRef = useRef<HTMLDivElement>(null);
+
+  const active = useTabs((s) => s.panes[s.activePane]?.active === tabId);
+  const previewOnly = mode === "preview" && !tabError;
+
+  useLayoutEffect(() => {
+    if (!shown || !active || !previewOnly) return;
+    setContext("markdownPreviewOnly", true);
+    return () => setContext("markdownPreviewOnly", false);
+  }, [shown, active, previewOnly]);
 
   useEffect(() => {
     if (mode === "split" && editorRef.current) return installMarkdownSourceScroll(editorRef.current);
@@ -441,7 +451,7 @@ function previewMarkup(
   return markup;
 }
 
-function typesetPreview(content: HTMLElement, previous: HTMLElement, svg: typeof renderMathSvg | null) {
+function reusePreviewGraphics(content: HTMLElement, previous: HTMLElement) {
   const inputs = [...content.querySelectorAll<HTMLElement>("[data-math], [data-mermaid]")];
   // A declaration can change the meaning of a later formula with identical source.
   const declaresMacros = inputs.some((el) => el.hasAttribute("data-math") && declaresMathMacros(el.textContent ?? ""));
@@ -471,8 +481,6 @@ function typesetPreview(content: HTMLElement, previous: HTMLElement, svg: typeof
     else rendered.set(key, [found ?? input]);
   }
   for (const copies of rendered.values()) copies.reverse();
-  svg?.(content);
-  renderMath(content);
   return rendered;
 }
 
@@ -744,7 +752,7 @@ function MarkdownPreview({
   const caretLine = useLiveMarkdown((s) => s[path]?.caretLine ?? 0);
   const caretSeq = useLiveMarkdown((s) => s[path]?.caretSeq ?? 0);
   const navSeq = useLiveMarkdown((s) => s[path]?.navSeq ?? 0);
-  const find = useLiveMarkdown((s) => s[path]?.find ?? null);
+  const find = useLiveMarkdown((s) => (sync ? (s[path]?.find ?? null) : null));
   const editorSelection = useLiveMarkdown((s) => s[path]?.editorSelection ?? "");
   const highlightSelection = useEditorPrefs().codeEditing.highlightSelection;
   const breaks = useMarkdownSoftLineBreaks() === "break";
@@ -802,7 +810,7 @@ function MarkdownPreview({
   const blocks = useRef<ReturnType<typeof blocksOf>>([]);
   const theme = useSyncExternalStore(subscribeTheme, themeKey, () => "");
   const diagrams = useRef<Node[]>([]);
-  const [diagramsDrawn, setDiagramsDrawn] = useState(0);
+  const [graphicsDrawn, setGraphicsDrawn] = useState(0);
   const [contentHeight, setContentHeight] = useState(0);
   const seenCaret = useRef(caretSeq);
   const seenNav = useRef(navSeq);
@@ -849,9 +857,25 @@ function MarkdownPreview({
             : newPreviewContent(patch ? "" : markdownMarkupHtml(markup));
         if (patch) patchPreviewBlocks(content, markup);
         if (hasMath && content.querySelector("table")) markTableMath(content);
-        previewGraphics.set(root, typesetPreview(content, previous, renderSvg));
+        previewGraphics.set(root, reusePreviewGraphics(content, previous));
         if (content.parentElement !== root) root.replaceChildren(content);
       }
+    }
+    let stopMath: (() => void) | undefined;
+    const content = root.firstElementChild;
+    if (hasMath && content instanceof HTMLElement) {
+      const renderRemaining = () => {
+        renderSvg?.(content);
+        renderMath(content);
+      };
+      if (renderSvg) {
+        const line = useLiveMarkdown.getState()[path]?.topLine ?? 0;
+        stopMath = renderParallelMath(content, root, line, () => {
+          renderRemaining();
+          setGraphicsDrawn((n) => n + 1);
+        });
+      }
+      if (!stopMath) renderRemaining();
     }
     root.querySelectorAll("details").forEach((d, i) => {
       const open = toggled.current.get(i);
@@ -860,9 +884,10 @@ function MarkdownPreview({
     blocks.current = blocksOf(root, renderedSource);
     invalidatePreviewIndex(root);
     return () => {
+      stopMath?.();
       if (view) parkedPreviews.set(view, { source: renderedSource, markup, root, breaks: renderedBreaks });
     };
-  }, [markup, renderedSource, renderedBreaks, slot, renderSvg, hasMath]);
+  }, [markup, renderedSource, renderedBreaks, slot, renderSvg, hasMath, path]);
 
   const editingMarkdown = edit !== null;
   // Reuse cached diagrams before paint and keep their SVGs visible during source edits
@@ -892,7 +917,7 @@ function MarkdownPreview({
         return true;
       });
       pass = next;
-      if (next.async) void next.done.then(() => live && pass === next && setDiagramsDrawn((n) => n + 1));
+      if (next.async) void next.done.then(() => live && pass === next && setGraphicsDrawn((n) => n + 1));
     };
     const resume = () => {
       if (!live) return;
@@ -934,16 +959,16 @@ function MarkdownPreview({
       }
       const svgSize = svgDataUrlSize(url);
       if (svgSize && size(img, svgSize) && asyncLoad) {
-        setDiagramsDrawn((n) => n + 1);
+        setGraphicsDrawn((n) => n + 1);
       }
       img.onload = () => {
         if (!live) return;
         if (!img.hasAttribute("data-natural-width") && img.naturalWidth > 0 && img.naturalHeight > 0) {
           if (size(img, { w: img.naturalWidth, h: img.naturalHeight })) {
-            setDiagramsDrawn((n) => n + 1);
+            setGraphicsDrawn((n) => n + 1);
           }
         } else if (asyncLoad) {
-          setDiagramsDrawn((n) => n + 1);
+          setGraphicsDrawn((n) => n + 1);
         }
       };
       if (changed) img.src = url;
@@ -968,7 +993,7 @@ function MarkdownPreview({
         resetImageSize(img);
         img.removeAttribute("src");
         img.classList.add(styles.blocked!);
-        setDiagramsDrawn((n) => n + 1);
+        setGraphicsDrawn((n) => n + 1);
       },
     );
     const imgs = [...root.querySelectorAll<HTMLImageElement>("img[data-src]")];
@@ -1016,7 +1041,7 @@ function MarkdownPreview({
             if (!media.getAttribute("preload")) media.preload = "metadata";
             if (media.getAttribute("src") !== blobUrl) {
               media.src = blobUrl;
-              setDiagramsDrawn((n) => n + 1);
+              setGraphicsDrawn((n) => n + 1);
             }
           },
           () => live && media.classList.add(styles.blocked!),
@@ -1098,7 +1123,7 @@ function MarkdownPreview({
 
   useLayoutEffect(() => {
     follower.current?.align();
-  }, [path, sync, markup, sourceOffsets, diagramsDrawn, fontZoom, fontSize]);
+  }, [path, sync, markup, sourceOffsets, graphicsDrawn, fontZoom, fontSize]);
 
   useEffect(() => {
     const root = ref.current;
@@ -1252,7 +1277,7 @@ function MarkdownPreview({
     measure();
     root.addEventListener("toggle", measure, true);
     return () => root.removeEventListener("toggle", measure, true);
-  }, [markup, diagramsDrawn, fontZoom, fontSize]);
+  }, [markup, graphicsDrawn, fontZoom, fontSize]);
 
   // Restore Preview Only after a mode change or eviction from the kept tabs.
   useEffect(() => {
@@ -1293,7 +1318,7 @@ function MarkdownPreview({
     root.scrollTop = saved;
     scrolledTo.current = root.scrollTop;
     if (root.scrollTop >= saved) restoreRetry.current = null;
-  }, [markup, diagramsDrawn, fontZoom, fontSize, path, sync]);
+  }, [markup, graphicsDrawn, fontZoom, fontSize, path, sync]);
 
   // Preview only: go where the hidden editor's caret was sent (Structure, Go to Symbol, Back/Forward…).
   useLayoutEffect(() => {

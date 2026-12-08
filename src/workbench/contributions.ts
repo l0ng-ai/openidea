@@ -769,6 +769,7 @@ export interface TextEditorWrapperContribution {
   tabActions?: ComponentType<{ path: string; tabId: string }>;
   /** Hook: true while the wrapper hides the source editor of `tabId` (a preview-only layout), which drops its code breadcrumbs. */
   useSourceHidden?: (tabId: string) => boolean;
+  findBarInSource?: boolean;
 }
 
 export const useTextEditorWrappers = create<{ wrappers: Map<string, TextEditorWrapperContribution> }>(() => ({
