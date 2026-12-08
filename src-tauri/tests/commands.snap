@@ -104,13 +104,10 @@ agent_skills_set_mode                        always             project_host bin
 agent_stop_background                        always             project_host bindings async
 agent_subscribe                              always             project_host bindings sync
 agent_swarm_available                        always             project_host bindings sync
-agent_swarm_decline                          trusted            project_host bindings async
 agent_swarm_get                              always             project_host bindings sync
 agent_swarm_list                             always             project_host bindings sync
-agent_swarm_post                             trusted            project_host bindings sync
 agent_swarm_remove_member                    always             project_host bindings sync
 agent_swarm_resume                           trusted            project_host bindings sync
-agent_swarm_start                            trusted            project_host bindings async
 agent_swarm_stop                             always             project_host bindings sync
 agent_unarchive                              always             project_host bindings sync
 agent_unqueue                                always             project_host bindings sync

@@ -1,6 +1,6 @@
 /** Swarms of the open project: their rosters and boards, mirrored from `ide-agent`. */
 import { create } from "zustand";
-import type { AgentStatus, AgentSwarm, AgentTask, SwarmPlan, SwarmPost } from "@/bindings";
+import type { AgentStatus, AgentSwarm, AgentTask, SwarmPost } from "@/bindings";
 import { call, commands, isTauri } from "@/platform/ipc";
 
 interface SwarmsState {
@@ -103,9 +103,6 @@ export function onSwarmEvent(
 export const useSwarm = (id: string | null | undefined) => useSwarms((s) => (id ? s.swarms.get(id) : undefined));
 export const useBoard = (id: string | null | undefined) => useSwarms((s) => (id ? s.posts.get(id) : undefined));
 
-export const postToSwarm = (swarm: string, text: string) => call(commands.agentSwarmPost(swarm, text));
-export const startSwarm = (swarm: string, plan: SwarmPlan) => call(commands.agentSwarmStart(swarm, plan));
-export const declineSwarm = (swarm: string, note: string | null) => call(commands.agentSwarmDecline(swarm, note));
 export const stopSwarm = (swarm: string) => call(commands.agentSwarmStop(swarm));
 export const resumeSwarm = (swarm: string) => call(commands.agentSwarmResume(swarm));
 export const removeSwarmMember = (swarm: string, member: string) =>

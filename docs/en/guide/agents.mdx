@@ -225,6 +225,40 @@ MY_AGENT_LOG = "info"
 
 The file name (without `.toml`) is the agent's id. A file named after a built-in agent (`gemini.toml`, `claude.toml`…) replaces that agent's command; this is what the **Built-in** tab writes when you set a custom executable or environment. Files that fail to parse are skipped and logged.
 
+## Swarms
+
+A swarm splits a larger task among several agents that work at the same time. The task you start becomes the **coordinator**: it plans the team, briefs each member, judges their reports and tells you the result. Each member is an ordinary task with its own conversation, usually in its own worktree, and members of one swarm can use different agents and models.
+
+<Steps>
+  <Step title="Turn on Swarm">
+    On the **New Agent Task** page, click **Swarm** in the composer toolbar, or start the message with `/swarm`. The
+    agent picker becomes the **Coordinator**. Name an agent or a model for a piece in the message (`API with Codex, the
+    review on Opus`) and the coordinator uses it for that member.
+  </Step>
+  <Step title="Talk to the coordinator">
+    The coordinator is the only one you talk to. It looks at the project, adds members as the work needs them, briefs
+    each one, judges their reports and tells you the result. Ask it for changes in its conversation; it passes them on
+    to the right members. Members may add helpers for parts of their own piece; helpers report to them.
+  </Step>
+  <Step title="Follow the work">
+    The **Swarm** pane beside the coordinator's conversation shows the **Board**, every post in order: the briefs, the
+    members' reports, the reviewer's findings and the coordinator's decisions. `#12` in a post links to post 12. The
+    **Members** tab groups the members by what they are doing (**Needs Input**, **Working**, **Waiting**…); click one to
+    open its conversation.
+  </Step>
+  <Step title="Review the result">
+    Members commit on their own branches. When the reviewer approves, the coordinator merges their branches into its own
+    and runs the checks again. Review that branch with **Show changes** and merge it with the Git tools, as for any
+    worktree task.
+  </Step>
+</Steps>
+
+- A member that has finished its turn waits without running anything until a post mentions it. When every member has stopped and there are posts the coordinator has not read, the coordinator is woken to decide what comes next; a member that ends its turn without posting, or whose turn fails, is reported to it on the board.
+- Members ask for permissions like any task, and show under **Needs Input**. In the **Agents** tool window members list under their coordinator.
+- **Stop All** in the Swarm pane stops every member's turn, and nobody is woken until you click **Resume**. Removing a member also removes its helpers and keeps their tasks and branches. Deleting the coordinator deletes the swarm's board.
+- A swarm runs at most eight members at a time. Every member is a full agent session: a swarm of four uses about as much of your quota as four tasks.
+- Members reach the board through the [built-in MCP server](/en/guide/mcp), which must be on. In a folder that isn't a Git repository, every member works in the project folder.
+
 ## Agent automations
 
 Open **Automations** from the **Agents** tool window header (or **Settings › Agents › Automations**) to schedule recurring prompts locally or on a remote `openidea-server --daemon` host without any cloud service:

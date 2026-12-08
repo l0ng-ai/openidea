@@ -486,7 +486,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           }
           actions={
             <SubmitButton
-              label={starting ? "Starting…" : swarmOn ? "Plan Swarm" : "Start"}
+              label={starting ? "Starting…" : swarmOn ? "Start Swarm" : "Start"}
               pending={starting}
               disabled={!canStart}
               onClick={start}
@@ -600,7 +600,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
         <div className={styles.notes}>
           {swarmOn && (
             <p className={styles.note}>
-              <T>The agent proposes a team; you start it after reviewing the plan.</T>
+              <T>The agent adds members as the work needs them, each in its own task. Uses more of your quota.</T>
             </p>
           )}
           {effortAnnouncement && (

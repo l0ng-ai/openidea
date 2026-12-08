@@ -58,107 +58,6 @@
   color: var(--fg-muted);
 }
 
-.warning {
-  margin: 0;
-  color: var(--danger);
-  font-size: var(--fs-small);
-}
-
-/* The plan */
-.plan {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  margin: var(--space-2) var(--space-3);
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-popup);
-  background: var(--bg-island);
-}
-
-.planHead {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-2);
-  font-weight: 600;
-}
-
-.planHead .muted {
-  font-weight: normal;
-  font-size: var(--fs-small);
-}
-
-.planRows {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.planRow {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-}
-
-.planLine {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-width: 0;
-}
-
-.nameField {
-  flex: none;
-  width: 8.5em;
-}
-
-.owns {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--fg-muted);
-  font-size: var(--fs-small);
-}
-
-.agentValue {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-}
-
-.brief,
-.boardInput {
-  box-sizing: border-box;
-  width: 100%;
-  min-height: 0;
-  padding: var(--space-1-5) var(--space-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-control);
-  background: var(--bg-input);
-  color: var(--fg);
-  font: inherit;
-  font-size: var(--fs-small);
-  resize: vertical;
-}
-
-.brief:focus-visible,
-.boardInput:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
-}
-
-.planActions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--space-2);
-}
-
 /* The board */
 .board {
   display: flex;
@@ -253,14 +152,6 @@
 
 .ref:hover {
   text-decoration: underline;
-}
-
-.boardComposer {
-  display: flex;
-  align-items: flex-end;
-  gap: var(--space-1);
-  padding: var(--space-2) var(--space-3);
-  border-top: 1px solid var(--border);
 }
 
 /* Members */

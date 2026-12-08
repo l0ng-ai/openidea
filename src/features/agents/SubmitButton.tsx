@@ -6,7 +6,7 @@ import styles from "./SubmitButton.module.css";
 export type SubmitButtonLabel =
   | "Start"
   | "Starting…"
-  | "Plan Swarm"
+  | "Start Swarm"
   | "Send"
   | "Queue"
   | "Steer"

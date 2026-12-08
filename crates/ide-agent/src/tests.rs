@@ -8636,32 +8636,41 @@ async fn a_swarm_starts_its_plan_and_wakes_whoever_a_post_calls_on() {
         "the guide is not part of the conversation"
     );
 
-    // Workers can't plan; the coordinator's plan waits for the user.
-    let plan = json!({ "action": "plan", "title": "Lexer", "members": [
+    // The coordinator adds members; they start at once with their briefs.
+    let add = json!({ "action": "add", "title": "Lexer", "members": [
         { "name": "api", "owns": "src/api", "brief": "again" },
-        { "name": "reviewer", "brief": "again", "workspace": "shared" }
+        { "name": "checker", "brief": "again", "workspace": "shared" }
     ]});
-    let reply = mgr.swarm_tool(&coordinator.id, "swarm", plan).await.unwrap();
-    assert!(reply.contains("End your turn"), "{reply}");
+    let reply = mgr.swarm_tool(&coordinator.id, "swarm", add).await.unwrap();
+    assert!(reply.contains("Added api, checker"), "{reply}");
     let board = mgr.swarm(&seat.swarm_id).unwrap();
     assert_eq!(board.swarm.title, "Lexer");
-    assert_eq!(board.swarm.state, SwarmState::Planning);
-    let mut plan = board.swarm.plan.clone().expect("a plan waits");
-    assert_eq!(plan.members[1].workspace, SwarmWorkspace::Shared);
-    plan.members[1].name = "checker".into(); // The user renames one before starting.
-
-    mgr.swarm_start(&seat.swarm_id, plan).await.unwrap();
-    let board = mgr.swarm(&seat.swarm_id).unwrap();
     assert_eq!(board.swarm.state, SwarmState::Running);
+    assert_eq!(board.swarm.members[2].workspace, SwarmWorkspace::Shared);
     let names: Vec<_> = board.swarm.members.iter().map(|m| m.name.as_str()).collect();
     assert_eq!(names, ["coordinator", "api", "checker"]);
     let briefs: Vec<_> = board.posts.iter().filter(|p| p.author == "coordinator").map(|p| p.text.as_str()).collect();
     assert_eq!(briefs, ["@api again", "@checker again"]);
+    let dupe = json!({ "action": "add", "members": [{ "name": "api", "brief": "again" }] });
+    assert!(mgr.swarm_tool(&coordinator.id, "swarm", dupe).await.is_err(), "names stay unique");
     let api = board.swarm.members[1].task.clone().unwrap();
     let checker = board.swarm.members[2].task.clone().unwrap();
     wait_for(&mgr, &api, AgentStatus::Ready).await;
     wait_for(&mgr, &checker, AgentStatus::Ready).await;
     assert_eq!(mgr.task_snapshot(&api).unwrap().swarm.unwrap().member, "api");
+    // Members approve what the user let the coordinator approve.
+    let mode_of = |task: &str| {
+        let t = mgr.task_snapshot(task).unwrap();
+        t.config.iter().find(|o| o.id == "mode").and_then(|o| o.current.clone())
+    };
+    mgr.set_config(&coordinator.id, "mode", "code".into()).await.unwrap();
+    let late = json!({ "action": "add", "members": [{ "name": "late", "brief": "again" }] });
+    mgr.swarm_tool(&coordinator.id, "swarm", late).await.unwrap();
+    let late = mgr.swarm(&seat.swarm_id).unwrap().swarm.members.last().unwrap().task.clone().unwrap();
+    wait_for(&mgr, &late, AgentStatus::Ready).await;
+    assert_eq!(mode_of(&late).as_deref(), Some("code"));
+    assert_eq!(mode_of(&coordinator.id).as_deref(), Some("code"));
+    mgr.swarm_remove_member(&seat.swarm_id, "late").unwrap();
     let api_first = agent
         .prompts
         .lock()
@@ -8669,10 +8678,26 @@ async fn a_swarm_starts_its_plan_and_wakes_whoever_a_post_calls_on() {
         .find(|p| p[1]["text"] == "again" && p[0]["text"].as_str().is_some_and(|t| t.contains("You are \"api\"")))
         .cloned();
     assert!(api_first.is_some(), "the member's rules go ahead of its brief");
-    assert!(
-        mgr.swarm_tool(&api, "swarm", json!({ "action": "add", "members": [] })).await.is_err(),
-        "only the coordinator adds"
-    );
+    // A member adds a helper that reports to it, and removes it again; only its own.
+    let helper = json!({ "action": "add", "members": [{ "name": "api-tests", "brief": "again" }] });
+    let reply = mgr.swarm_tool(&api, "swarm", helper).await.unwrap();
+    assert!(reply.contains("as your helpers"), "{reply}");
+    let board = mgr.swarm(&seat.swarm_id).unwrap();
+    let helper = board.swarm.members.iter().find(|m| m.name == "api-tests").unwrap();
+    assert_eq!(helper.parent.as_deref(), Some("api"));
+    assert!(board.posts.iter().any(|p| p.author == "api" && p.text == "@api-tests again"));
+    let helper_task = helper.task.clone().unwrap();
+    wait_for(&mgr, &helper_task, AgentStatus::Ready).await;
+    let first = agent
+        .prompts
+        .lock()
+        .iter()
+        .find_map(|p| p[0]["text"].as_str().filter(|t| t.contains("You are \"api-tests\"")).map(str::to_owned));
+    assert!(first.unwrap().contains("You report to api."));
+    let not_mine = json!({ "action": "remove", "name": "api-tests" });
+    assert!(mgr.swarm_tool(&checker, "swarm", not_mine.clone()).await.is_err(), "only its own helpers");
+    mgr.swarm_tool(&api, "swarm", not_mine).await.unwrap();
+    assert!(mgr.swarm(&seat.swarm_id).unwrap().swarm.members.iter().any(|m| m.name == "api-tests" && m.removed));
 
     // A post that mentions the checker wakes it with the post in the message.
     let reply =
@@ -8705,15 +8730,7 @@ async fn a_swarm_starts_its_plan_and_wakes_whoever_a_post_calls_on() {
     assert!(posts.iter().any(|p| p.author == "openidea" && p.text.starts_with("@coordinator [silent] checker")));
     let _ = posts;
 
-    // The user's post on the board reaches the coordinator; the coordinator's [done] ends the swarm.
-    mgr.swarm_post(&seat.swarm_id, "@coordinator wrap up").unwrap();
-    for _ in 0..500 {
-        if woke(&coordinator.id, "wrap up") {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(woke(&coordinator.id, "you: @coordinator wrap up"));
+    // The coordinator's [done] ends the swarm.
     mgr.swarm_tool(&coordinator.id, "post_message", json!({ "text": "[done] lexer built" })).await.unwrap();
     assert_eq!(mgr.swarm(&seat.swarm_id).unwrap().swarm.state, SwarmState::Done);
     assert!(events.lock().iter().any(|e| matches!(e, AgentEvent::SwarmPost { .. })));

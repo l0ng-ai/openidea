@@ -3,22 +3,19 @@
  * and the members with what each is doing.
  */
 import clsx from "clsx";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import type { AgentSwarm, AgentTask, SwarmMember, SwarmPlan, SwarmPlanMember, SwarmPost } from "@/bindings";
+import { useEffect, useRef, useState } from "react";
+import type { AgentSwarm, AgentTask, SwarmMember, SwarmPost } from "@/bindings";
 import { formatMessage, useTx } from "@/platform/i18n";
-import { Button, Icon, IconButton, Input, Select, T, Tabs, tooltipAttrs } from "@/ui";
+import { Button, Icon, IconButton, Select, T, Tabs, tooltipAttrs } from "@/ui";
 import { confirm, showError } from "@/workbench/messages";
 import { formatSentAt } from "./conversation";
 import { agentIcon, cancelTask, openTask, useAgents } from "./store";
 import {
   MEMBER_GROUPS,
-  declineSwarm,
   loadBoard,
   memberState,
-  postToSwarm,
   removeSwarmMember,
   resumeSwarm,
-  startSwarm,
   stopSwarm,
   swarmProgress,
   useBoard,
@@ -66,20 +63,15 @@ export function SwarmPanel({ swarmId, onClose }: { swarmId: string; onClose: () 
         )}
         <IconButton size="small" icon="close" title="Hide Swarm" onClick={onClose} />
       </header>
-      {swarm.state !== "planning" && progress.total > 0 && (
+      {progress.total > 0 && (
         <p className={styles.summary} role="status">
           {summaryText(tx, progress)}
         </p>
       )}
-      {swarm.plan ? (
-        // A new plan from the coordinator replaces what was being edited.
-        <PlanCard key={JSON.stringify(swarm.plan)} swarm={swarm} plan={swarm.plan} />
-      ) : (
-        swarm.state === "planning" && (
-          <p className={styles.waiting}>
-            <T>The coordinator is planning the team. Its plan appears here for you to start.</T>
-          </p>
-        )
+      {workers.length === 0 && (
+        <p className={styles.waiting}>
+          <T>The coordinator adds members as the work needs them. They appear here.</T>
+        </p>
       )}
       {workers.length > 0 && (
         <>
@@ -112,148 +104,11 @@ function summaryText(
 }
 
 function StateBadge({ swarm }: { swarm: AgentSwarm }) {
-  const label =
-    swarm.state === "planning"
-      ? swarm.plan
-        ? "Plan ready"
-        : "Planning"
-      : swarm.state === "running"
-        ? "Running"
-        : swarm.state === "stopped"
-          ? "Stopped"
-          : "Done";
+  const label = swarm.state === "running" ? "Running" : swarm.state === "stopped" ? "Stopped" : "Done";
   return (
     <span className={clsx(styles.badge, swarm.state === "running" && styles.badgeLive)}>
       <T>{label}</T>
     </span>
-  );
-}
-
-// ---------------------------------------------------------------------------------------------
-// The plan
-
-function PlanCard({ swarm, plan }: { swarm: AgentSwarm; plan: SwarmPlan }) {
-  const tx = useTx();
-  const providers = useAgents((s) => s.providers);
-  const coordinator = swarm.members.find((m) => m.name === "coordinator");
-  const [rows, setRows] = useState(() => plan.members.map((member, i) => ({ key: `m${i}`, member })));
-  const members = rows.map((r) => r.member);
-  const [expanded, setExpanded] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const agentOptions = useMemo(
-    () =>
-      providers
-        .filter((p) => p.installed)
-        .map((p) => ({ value: p.id, label: p.name, verbatim: true, icon: agentIcon(p.id, providers) })),
-    [providers],
-  );
-  const update = (key: string, patch: Partial<SwarmPlanMember>) =>
-    setRows((list) => list.map((r) => (r.key === key ? { ...r, member: { ...r.member, ...patch } } : r)));
-  const names = members.map((m) => m.name);
-  const invalid = members.some(
-    (m, i) => !/^[a-z][a-z0-9_-]*$/.test(m.name) || names.indexOf(m.name) !== i || !m.brief.trim(),
-  );
-  const start = () => {
-    setBusy(true);
-    void startSwarm(swarm.id, { members })
-      .catch(failed)
-      .finally(() => setBusy(false));
-  };
-  const decline = () => {
-    setBusy(true);
-    void declineSwarm(swarm.id, null)
-      .catch(failed)
-      .finally(() => setBusy(false));
-  };
-  return (
-    <div className={styles.plan} role="group" aria-label={tx("Swarm plan")}>
-      <div className={styles.planHead}>
-        <T>Swarm plan</T>
-        <span className={styles.muted}>
-          {formatMessage(tx("{count} members, each in its own task"), { count: members.length })}
-        </span>
-      </div>
-      <ul className={styles.planRows}>
-        {rows.map(({ key, member: m }) => (
-          <li key={key} className={styles.planRow}>
-            <div className={styles.planLine}>
-              <IconButton
-                size="small"
-                icon={expanded === key ? "chevron-down" : "chevron-right"}
-                title={expanded === key ? "Hide Brief" : "Show Brief"}
-                aria-expanded={expanded === key}
-                onClick={() => setExpanded(expanded === key ? null : key)}
-              />
-              <Input
-                className={styles.nameField}
-                aria-label={tx("Member name")}
-                value={m.name}
-                onChange={(e) => update(key, { name: e.target.value.toLowerCase() })}
-              />
-              <span className={styles.owns} title={m.owns}>
-                {m.owns || (m.workspace === "shared" ? tx("reads and reviews") : "")}
-              </span>
-              <Select
-                variant="ghost"
-                aria-label="Agent"
-                value={m.provider ?? coordinator?.provider ?? null}
-                options={agentOptions}
-                renderValue={(o) =>
-                  o ? (
-                    <span className={styles.agentValue}>
-                      {o.icon && <Icon name={o.icon} size={13} />}
-                      {o.label}
-                    </span>
-                  ) : (
-                    <T>Agent</T>
-                  )
-                }
-                onChange={(provider) => update(key, { provider, model: null })}
-              />
-              <Select
-                variant="ghost"
-                aria-label={tx("Workspace")}
-                value={m.workspace ?? "own"}
-                options={[
-                  { value: "own", label: tx("Own branch"), icon: "branch", detail: tx("changes files") },
-                  { value: "shared", label: tx("Shared folder"), icon: "folder", detail: tx("reads and reviews") },
-                ]}
-                onChange={(workspace) => update(key, { workspace: workspace as "own" | "shared" })}
-              />
-              <IconButton
-                size="small"
-                icon="close"
-                title="Remove from Plan"
-                disabled={members.length <= 1}
-                onClick={() => setRows((list) => list.filter((r) => r.key !== key))}
-              />
-            </div>
-            {expanded === key && (
-              <textarea
-                className={styles.brief}
-                aria-label={formatMessage(tx("Brief for {name}"), { name: m.name })}
-                value={m.brief}
-                rows={6}
-                onChange={(e) => update(key, { brief: e.target.value })}
-              />
-            )}
-          </li>
-        ))}
-      </ul>
-      {invalid && (
-        <p className={styles.warning} role="alert">
-          <T>Each member needs a unique lowercase name and a brief.</T>
-        </p>
-      )}
-      <div className={styles.planActions}>
-        <Button size="small" disabled={busy} onClick={decline}>
-          <T>Decline</T>
-        </Button>
-        <Button size="small" variant="primary" disabled={busy || invalid} onClick={start}>
-          <T>Start Swarm</T>
-        </Button>
-      </div>
-    </div>
   );
 }
 
@@ -276,7 +131,7 @@ function Board({ swarm, posts }: { swarm: AgentSwarm; posts: readonly SwarmPost[
   useEffect(() => {
     if (follow && list.current) list.current.scrollTop = list.current.scrollHeight;
   }, [follow, shown.length]);
-  const authors = ["you", ...swarm.members.map((m) => m.name)];
+  const authors = swarm.members.map((m) => m.name);
   const jump = (seq: number) => {
     setFilter(null);
     setFollow(false);
@@ -321,7 +176,6 @@ function Board({ swarm, posts }: { swarm: AgentSwarm; posts: readonly SwarmPost[
           <PostRow key={p.seq} post={p} onJump={jump} />
         ))}
       </ol>
-      {swarm.state !== "planning" && <BoardComposer swarm={swarm} />}
     </div>
   );
 }
@@ -378,41 +232,6 @@ function splitRefs(text: string): { key: string; part: string }[] {
     at += part.length;
   }
   return out;
-}
-
-function BoardComposer({ swarm }: { swarm: AgentSwarm }) {
-  const tx = useTx();
-  const [text, setText] = useState("");
-  const [sending, setSending] = useState(false);
-  const send = () => {
-    const body = text.trim();
-    if (!body || sending) return;
-    setSending(true);
-    void postToSwarm(swarm.id, body)
-      .then(() => setText(""))
-      .catch(failed)
-      .finally(() => setSending(false));
-  };
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-      e.preventDefault();
-      send();
-    }
-  };
-  return (
-    <div className={styles.boardComposer}>
-      <textarea
-        className={styles.boardInput}
-        aria-label={tx("Post to the board")}
-        placeholder={tx("Post to the board as you. @name wakes a member.")}
-        rows={2}
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={onKeyDown}
-      />
-      <IconButton icon="send" title="Post" disabled={!text.trim() || sending} onClick={send} />
-    </div>
-  );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -472,7 +291,12 @@ function MemberRow({
   const providers = useAgents((s) => s.providers);
   const provider = providers.find((p) => p.id === member.provider);
   const coordinator = member.name === "coordinator";
-  const facts = [provider?.name ?? member.provider, task?.model ?? member.model, task?.branch].filter(Boolean);
+  const facts = [
+    member.parent ? formatMessage(tx("helper of {name}"), { name: member.parent }) : null,
+    provider?.name ?? member.provider,
+    task?.model ?? member.model,
+    task?.branch,
+  ].filter(Boolean);
   const remove = async () => {
     const ok = await confirm({
       title: tx("Remove from Swarm"),
