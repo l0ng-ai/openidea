@@ -6033,5 +6033,22 @@
   "Browse SSH Host": "Browse SSH Host",
   "Browse SSH Host…": "Browse SSH Host…",
   "Show the files of a deployment server or SSH host in the Remote Host tool window": "Show the files of a deployment server or SSH host in the Remote Host tool window",
-  "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser).": "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser)."
+  "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser).": "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser).",
+  "Decompiling {label}": "Decompiling {label}",
+  "Disassembling {label}": "Disassembling {label}",
+  "Cannot decompile {label}": "Cannot decompile {label}",
+  "Cannot show the IL of {label}": "Cannot show the IL of {label}",
+  "{target} is not next to {name}": "{target} is not next to {name}",
+  "Loading assembly": "Loading assembly",
+  "Loading types…": "Loading types…",
+  "Loading was cancelled": "Loading was cancelled",
+  "ILSpy is not installed": "ILSpy is not installed",
+  "Install ILSpy": "Install ILSpy",
+  "Browsing assemblies uses ilspycmd, installed as a .NET tool (needs the .NET 10 SDK).": "Browsing assemblies uses ilspycmd, installed as a .NET tool (needs the .NET 10 SDK).",
+  "Cannot open the assembly": "Cannot open the assembly",
+  "forwarded to {forwardedTo}": "forwarded to {forwardedTo}",
+  "Types of {file}": "Types of {file}",
+  "This assembly defines no types": "This assembly defines no types",
+  "Decompile": "Decompile",
+  "Show IL": "Show IL"
 }

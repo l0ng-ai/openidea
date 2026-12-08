@@ -1,9 +1,12 @@
 import { executeAction, registerActions } from "@/platform/actions";
-import { useProject } from "@/platform/project";
-import { lazyComponent } from "@/ui";
+import { basename, useProject } from "@/platform/project";
+import { fileIconName, lazyComponent } from "@/ui";
+import { call, commands } from "@/platform/ipc";
 import type { MenuItem } from "@/ui/Menu";
 import {
   maybeEditorService,
+  registerEditorKind,
+  registerFileEditorProvider,
   registerMenuGroup,
   registerOverlay,
   registerToolWindow,
@@ -40,6 +43,8 @@ import {
 import { isDotnetFormatPath, isDotnetProjectPath, isDotnetSolutionPath } from "./target";
 import { closePublish, openPublish } from "./publish";
 import { activateTree } from "./tree";
+import { assemblyActions } from "./assembly/actions";
+import { ASSEMBLY_KIND, assemblyInput, isAssemblyCandidate } from "./assembly/model";
 
 const NUGET = "nuget";
 
@@ -305,6 +310,23 @@ export function activate() {
     }),
     // #5635: discovered solutions and projects as Project view nodes.
     activateTree(),
+    // A .NET assembly opens as its type tree (#8836); native binaries keep the hex view.
+    registerEditorKind({
+      kind: ASSEMBLY_KIND,
+      component: lazyComponent(() => import("./assembly/AssemblyView").then((m) => m.AssemblyView)),
+      title: (input) => basename(input.path ?? input.key),
+      icon: (input) => fileIconName(basename(input.path ?? input.key)),
+      restorable: true,
+    }),
+    registerFileEditorProvider({
+      id: "dotnet.assembly",
+      order: 40,
+      resolve: async (path) =>
+        isAssemblyCandidate(path) && (await call(commands.assemblyProbe(path)).catch(() => false))
+          ? assemblyInput(path)
+          : null,
+    }),
+    registerActions(assemblyActions()),
   ];
   return () => {
     resetDotnet();

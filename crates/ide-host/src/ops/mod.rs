@@ -4,6 +4,7 @@
 
 pub mod agent;
 pub mod analysis;
+pub mod assembly;
 pub mod bdd;
 pub mod build;
 pub mod bytes;
@@ -90,6 +91,7 @@ impl<T> Clone for Channel<T> {
 ide_command::domains!(
     agent: crate::ops::agent,
     analysis: crate::ops::analysis,
+    assembly: crate::ops::assembly,
     build: crate::ops::build,
     bytes: crate::ops::bytes,
     coverage: crate::ops::coverage,

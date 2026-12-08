@@ -146,6 +146,14 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
+      # crates/ide-host/tests/integration/ilspy.rs runs the real ILSpy command line; with CI set it
+      # fails instead of skipping without it.
+      - name: ilspycmd
+        shell: bash
+        run: |
+          dotnet tool install --tool-path "$RUNNER_TEMP/ilspy" ilspycmd --version 11.2.0.10050
+          exe=ilspycmd; [ "$RUNNER_OS" = Windows ] && exe=ilspycmd.exe
+          echo "ILSPYCMD=$RUNNER_TEMP/ilspy/$exe" >> "$GITHUB_ENV"
       - name: Linux deps
         if: runner.os == 'Linux'
         run: |
