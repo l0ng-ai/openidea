@@ -416,6 +416,22 @@ fn real_project_path(path: &Path, root: &Path) -> Option<PathBuf> {
     (real != path && real.starts_with(root)).then_some(real)
 }
 
+/// The file whose folder a path typed in `doc` resolves against.
+///
+/// A notebook's cell is a document of the language servers only, and its own uri names no file:
+/// a relative path typed there has to resolve from the notebook, as it does from a text file.
+#[command(trust = always)]
+pub async fn nav_document_file(host: &Host, window: &str, doc: DocId) -> IdeResult<Option<IpcPath>> {
+    let project = host.project(window)?;
+    blocking(move || {
+        if let Ok(snap) = project.documents.snapshot(doc) {
+            return Ok(Some(snap.path));
+        }
+        Ok(project.lsp.cell_text(doc).map(|cell| IpcPath::from(cell.path)))
+    })
+    .await
+}
+
 /// Files and folders that continue `prefix`, a path being typed in `from`.
 #[command(trust = always)]
 pub async fn path_completions(
@@ -652,6 +668,7 @@ ide_command::domain!(
     index_file_extensions,
     index_status,
     mark_recent,
+    nav_document_file,
     nav_index_definitions,
     nav_inheritance,
     nav_pytest_fixture_rename,

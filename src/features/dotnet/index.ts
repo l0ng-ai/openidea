@@ -1,9 +1,12 @@
 import { executeAction, registerActions } from "@/platform/actions";
-import { useProject } from "@/platform/project";
-import { lazyComponent } from "@/ui";
+import { basename, useProject } from "@/platform/project";
+import { fileIconName, lazyComponent } from "@/ui";
+import { call, commands } from "@/platform/ipc";
 import type { MenuItem } from "@/ui/Menu";
 import {
   maybeEditorService,
+  registerEditorKind,
+  registerFileEditorProvider,
   registerMenuGroup,
   registerOverlay,
   registerToolWindow,
@@ -39,9 +42,37 @@ import {
 } from "./edit";
 import { isDotnetFormatPath, isDotnetProjectPath, isDotnetSolutionPath } from "./target";
 import { closePublish, openPublish } from "./publish";
+import { cancelEf, runEf, type EfCommand } from "./ef";
+import { manageUserSecrets } from "./userSecrets";
 import { activateTree } from "./tree";
+import { assemblyActions } from "./assembly/actions";
+import { ASSEMBLY_KIND, assemblyInput, isAssemblyCandidate } from "./assembly/model";
 
 const NUGET = "nuget";
+
+/** The title in Find Action, and the shorter one under the project menu's "Entity Framework Core". */
+const EF_ACTIONS: Array<[EfCommand, title: string, menu: string]> = [
+  ["add", "Add EF Core Migration…", "Add Migration…"],
+  ["remove", "Remove Last EF Core Migration…", "Remove Last Migration…"],
+  ["list", "List EF Core Migrations", "List Migrations"],
+  ["update", "Update Database (EF Core)…", "Update Database…"],
+];
+
+function projectToolItems(path: string): MenuItem[] {
+  return [
+    { kind: "action", action: "dotnet.publish", arg: path },
+    {
+      label: "Entity Framework Core",
+      submenu: EF_ACTIONS.map(([command, , label]): MenuItem => ({
+        kind: "action",
+        action: `dotnet.ef.${command}`,
+        arg: path,
+        label,
+      })),
+    },
+    { kind: "action", action: "dotnet.userSecrets", arg: path },
+  ];
+}
 
 export function activate() {
   const disposers = [
@@ -73,6 +104,7 @@ export function activate() {
           cancelCentral();
           cancelAudit();
           cancelDotnetEdit();
+          cancelEf();
         },
       },
       // #7421: solution and project-reference edits; the Project view menu passes the paths.
@@ -159,6 +191,20 @@ export function activate() {
         category: "Build",
         when: "projectOpen",
         run: ({ arg }) => openPublish(arg),
+      },
+      ...EF_ACTIONS.map(([command, title]) => ({
+        id: `dotnet.ef.${command}`,
+        title,
+        category: "Build",
+        when: "projectOpen && !build.running",
+        run: ({ arg }: { arg?: unknown }) => runEf(command, arg),
+      })),
+      {
+        id: "dotnet.userSecrets",
+        title: "Manage User Secrets",
+        category: "Build",
+        when: "projectOpen",
+        run: ({ arg }) => manageUserSecrets(arg),
       },
       {
         id: "dotnet.audit",
@@ -294,7 +340,7 @@ export function activate() {
                 arg: path,
               }))
             : []),
-          ...(isDotnetProjectPath(path) ? [{ kind: "action", action: "dotnet.publish", arg: path } as const] : []),
+          ...(isDotnetProjectPath(path) ? projectToolItems(path) : []),
           ...editItems(path),
         ];
       },
@@ -305,6 +351,25 @@ export function activate() {
     }),
     // #5635: discovered solutions and projects as Project view nodes.
     activateTree(),
+    // A .NET assembly opens as its type tree (#8836); native binaries keep the hex view.
+    registerEditorKind({
+      kind: ASSEMBLY_KIND,
+      component: lazyComponent(() => import("./assembly/AssemblyView").then((m) => m.AssemblyView)),
+      title: (input) => basename(input.path ?? input.key),
+      icon: (input) => fileIconName(basename(input.path ?? input.key)),
+      restorable: true,
+      // Switching back keeps the expanded tree instead of listing the types again.
+      keepAlive: true,
+    }),
+    registerFileEditorProvider({
+      id: "dotnet.assembly",
+      order: 40,
+      resolve: async (path) =>
+        isAssemblyCandidate(path) && (await call(commands.assemblyProbe(path)).catch(() => false))
+          ? assemblyInput(path)
+          : null,
+    }),
+    registerActions(assemblyActions()),
   ];
   return () => {
     resetDotnet();

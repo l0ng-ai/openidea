@@ -409,6 +409,7 @@ export const intellijMacos: Record<string, string[]> = {
   "vcs.commitAndPush": ["Meta+Alt+K"],
   "vcs.toggleAmend": ["Ctrl+Alt+M"],
   "vcs.showMessageHistory": ["Ctrl+M"],
+  "vcs.reformatCommitMessage": ["Meta+Alt+L"],
   "vcs.update": ["Meta+T"],
   "vcs.rollback": ["Meta+Alt+Z"],
   "vcs.addToVcs": ["Meta+Alt+A"],
