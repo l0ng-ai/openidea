@@ -1293,8 +1293,8 @@ export const commands = {
 	 *  language server runs: the question waits in that process, a remote project's server included.
 	 */
 	lspMessageRequestAnswer: (id: number, choice: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_message_request_answer", { id, choice })),
-	/**  Checks the chosen move and computes its edit (java-analyzer's `move`). */
-	lspMoveEdit: (request: RequestId, doc: DocId, pos: Pos, destination: MoveChoice) => typedError<ServerRefactored, IdeError>(__TAURI_INVOKE("lsp_move_edit", { request, doc, pos, destination })),
+	/**  Checks the chosen move of `kind` and computes its edit (java-analyzer's `move`). */
+	lspMoveEdit: (request: RequestId, doc: DocId, pos: Pos, kind: MoveKind, destination: MoveChoice) => typedError<ServerRefactored, IdeError>(__TAURI_INVOKE("lsp_move_edit", { request, doc, pos, kind, destination })),
 	/**  What can move at `pos` and where it can go (java-analyzer's `moveInfo`). */
 	lspMoveInfo: (request: RequestId, doc: DocId, pos: Pos) => typedError<MoveInfo, IdeError>(__TAURI_INVOKE("lsp_move_info", { request, doc, pos })),
 	/**
@@ -3725,7 +3725,7 @@ export type AgentConfigChoice = {
 	value: string,
 };
 
-/**  A session setting: an ACP select config option, or the older `modes` / `models`. */
+/**  A session setting: an ACP select or boolean config option, or the older `modes` / `models`. */
 export type AgentConfigOption = {
 	id: string,
 	name: string,
@@ -3737,6 +3737,11 @@ export type AgentConfigOption = {
 	defaultValue?: string | null,
 	values: AgentConfigValue[],
 	via: AgentConfigVia,
+	/**
+	 *  An ACP `type: "boolean"` option: `values` are its two states (`"false"`, `"true"`) and
+	 *  the setter sends a JSON bool rather than a string.
+	 */
+	boolean?: boolean | null,
 };
 
 /**  One value of a select-type session setting. */
@@ -14084,15 +14089,23 @@ export type ModuleStructureSettings = {
 	dependencies?: ModuleDependency[],
 };
 
-/**  A Move destination choice, as the dialog sends it back. */
+/**
+ *  A Move destination choice, as the dialog sends it back. `class` and `package` are
+ *  client-chosen; `newFile` carries the name the user typed.
+ */
 export type MoveChoice = {
 	kind: string,
 	id: string,
+	/**  New file name for `newFile`; empty for `class` and `package`. */
+	name?: string,
 };
 
-/**  One destination Move can go to. */
+/**
+ *  One local destination Move can go to (`newFile`, `field` or `parameter`). Classes and
+ *  packages are chosen by the client, so the server does not list them.
+ */
 export type MoveDestination = {
-	/**  `package`, `class`, `newFile`, `field` or `parameter`. */
+	/**  `newFile`, `field` or `parameter`. */
 	kind: string,
 	/**  Server-owned identity, passed back unchanged. */
 	id: string,
@@ -14111,6 +14124,8 @@ export type MoveInfo = {
 	/**  The element being moved, as the server renders it. */
 	label: string,
 	destinations: MoveDestination[],
+	/**  Only a top-level type can be moved to a package. */
+	topLevel?: boolean,
 };
 
 /**  The kind of element Move (F6) would move, as java-analyzer reports it. */

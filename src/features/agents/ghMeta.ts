@@ -9,24 +9,32 @@ import type { IconName } from "@/ui";
 import type { IssueAssetState, PullRequestAssetState, RemoteItemMeta } from "./sessionAssetsModel";
 
 const MAX_GH_META = 500;
-/** Shared per-process cache so repeated renders/tabs never re-query `gh api` for the same PR or issue. */
-const ghMetaCache = new Map<string, Promise<RemoteItemMeta | null>>();
-const ghResolvedMeta = new Map<string, RemoteItemMeta | null>();
+const GH_META_TTL_MS = 60_000;
+// Each probe can start a separate gh process.
+const MAX_CONCURRENT_PROBES = 4;
+const ghResolvedMeta = new Map<string, { meta: RemoteItemMeta | null; checkedAt: number }>();
+const pendingProbes = new Map<string, Promise<RemoteItemMeta | null>>();
+const probeQueue: Array<() => void> = [];
+let activeProbes = 0;
 
 export function snapshotResolvedMeta(): Map<string, RemoteItemMeta> {
   const map = new Map<string, RemoteItemMeta>();
-  for (const [k, v] of ghResolvedMeta) {
-    if (v) map.set(k, v);
+  for (const [key, { meta }] of ghResolvedMeta) {
+    if (meta) map.set(key, meta);
   }
   return map;
 }
 
 export function getResolvedMeta(cacheKey: string): RemoteItemMeta | null | undefined {
-  return ghResolvedMeta.get(cacheKey);
+  return ghResolvedMeta.get(cacheKey)?.meta;
+}
+
+export function isStaleMeta(cacheKey: string): boolean {
+  const entry = ghResolvedMeta.get(cacheKey);
+  return !entry || Date.now() - entry.checkedAt >= GH_META_TTL_MS;
 }
 
 export function resetGithubMetaCacheForTests() {
-  ghMetaCache.clear();
   ghResolvedMeta.clear();
 }
 
@@ -65,30 +73,43 @@ export function fetchGithubMeta(
   kind: "pr" | "issue",
   number: number,
 ): Promise<RemoteItemMeta | null> {
-  const existing = ghMetaCache.get(cacheKey);
+  const existing = pendingProbes.get(cacheKey);
   if (existing) return existing;
-  const segment = kind === "pr" ? "pulls" : "issues";
-  const req = call(
-    commands.ghApi(repoRoot, {
-      method: "GET",
-      endpoint: `repos/${githubRepo}/${segment}/${number}`,
-      body: null,
-      paginate: false,
-      host: null,
-    }),
-  )
-    .then((text) => parseGhItemResponse(text, kind))
-    .catch(() => null)
-    .then((meta) => {
-      if (ghMetaCache.get(cacheKey) === req) ghResolvedMeta.set(cacheKey, meta);
-      return meta;
+  const previous = getResolvedMeta(cacheKey) ?? null;
+  if (!isStaleMeta(cacheKey)) return Promise.resolve(previous);
+
+  const req = new Promise<RemoteItemMeta | null>((resolve) => {
+    probeQueue.push(async () => {
+      activeProbes += 1;
+      let meta = previous;
+      try {
+        const segment = kind === "pr" ? "pulls" : "issues";
+        const text = await call(
+          commands.ghApi(repoRoot, {
+            method: "GET",
+            endpoint: `repos/${githubRepo}/${segment}/${number}`,
+            body: null,
+            paginate: false,
+            host: null,
+          }),
+        );
+        meta = parseGhItemResponse(text, kind) ?? previous;
+      } catch {
+        // Keep the previous state and observe the same TTL while offline.
+      }
+      ghResolvedMeta.delete(cacheKey);
+      ghResolvedMeta.set(cacheKey, { meta, checkedAt: Date.now() });
+      if (ghResolvedMeta.size > MAX_GH_META) {
+        ghResolvedMeta.delete(ghResolvedMeta.keys().next().value!);
+      }
+      pendingProbes.delete(cacheKey);
+      resolve(meta);
+      activeProbes -= 1;
+      probeQueue.shift()?.();
     });
-  if (ghMetaCache.size >= MAX_GH_META) {
-    const oldest = ghMetaCache.keys().next().value!;
-    ghMetaCache.delete(oldest);
-    ghResolvedMeta.delete(oldest);
-  }
-  ghMetaCache.set(cacheKey, req);
+  });
+  pendingProbes.set(cacheKey, req);
+  if (activeProbes < MAX_CONCURRENT_PROBES) probeQueue.shift()?.();
   return req;
 }
 

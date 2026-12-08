@@ -625,8 +625,10 @@ fn cmd_index(args: &[String]) -> Result<(), String> {
         let scratch = tmp.path().join("package");
         let entry = (|| {
             let unpacked = package::unpack(&path, &scratch)?;
-            let m = Manifest::load(&scratch)?;
-            let files = with_scratch_host(|h| h.package_files_of(&scratch).map_err(|e| e.to_string()))?;
+            let pkg = ide_extension::Package::new(Manifest::load(&scratch)?, scratch.clone());
+            let m = &pkg.manifest;
+            let (files, derived) =
+                with_scratch_host(|h| h.package_files_and_contribution_capabilities(&pkg).map_err(|e| e.to_string()))?;
             let digest = package::package_digest(&scratch, &files).map_err(|e| e.to_string())?;
             let sig = unpacked.signature.as_ref().ok_or("not signed")?;
             let signer = index.verify(sig, &m.id, &m.version, &digest)?;
@@ -643,7 +645,6 @@ fn cmd_index(args: &[String]) -> Result<(), String> {
                 Some(wasm) => engine.check_component(&engine.compile(&scratch.join(wasm))?)?,
                 None => None,
             };
-            let pkg = ide_extension::Package::new(m.clone(), scratch.clone());
             let docs = plugin_docs(&pkg)?;
             let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             Ok::<_, String>(IndexEntry {
@@ -656,7 +657,7 @@ fn cmd_index(args: &[String]) -> Result<(), String> {
                 publisher: signer,
                 download: base.map_or_else(|| file.clone(), |b| format!("{b}/{file}")),
                 digest,
-                capabilities: m.capabilities.all().map(|c| c.to_string()).collect(),
+                capabilities: m.capabilities_with_contributions(&derived).map(|(cap, _)| cap.to_string()).collect(),
                 engine: package::engine_requirement(&m.engine, built_for.as_ref()),
                 categories: m.categories(),
                 icon: plugin_icon(&pkg)?,
@@ -1082,6 +1083,62 @@ mod tests {
         cmd_index(&strings(&[out.to_str().unwrap(), "--publisher", "acme", "--key", &key])).unwrap();
         let index = Index::parse(&std::fs::read_to_string(out.join("index.json")).unwrap()).unwrap();
         assert!(index.plugins[0].icon.as_ref().expect("icon").light.contains("<rect"));
+    }
+
+    #[test]
+    fn the_index_lists_declared_and_contribution_capabilities() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let out = tmp.path().join("out");
+        let key = tmp.path().join("acme.key");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::create_dir(&out).unwrap();
+        std::fs::write(&key, PublisherKey::from_seed([8; 32]).seed_base64()).unwrap();
+        std::fs::write(src.join("agent.jar"), b"agent fixture").unwrap();
+        std::fs::write(
+            src.join("plugin.toml"),
+            r#"
+id = "acme.agent"
+name = "Agent"
+version = "0.1.0"
+engines.openidea = "^1.19"
+
+[capabilities]
+required = ["project.read"]
+optional = ["clipboard.read"]
+
+[capabilities.reasons]
+"java.agent" = "Captures SQL."
+
+[[contributes.javaAgents]]
+path = "agent.jar"
+
+[[contributes.runDetectors]]
+id = "acme"
+name = "ACME"
+files = ["acme.toml"]
+command = "acme-tool"
+"#,
+        )
+        .unwrap();
+        let key = key.to_str().unwrap();
+        let package = out.join("acme.agent-0.1.0.oiplugin");
+        cmd_pack(&strings(&[
+            src.to_str().unwrap(),
+            "--key",
+            key,
+            "--publisher",
+            "acme",
+            "--out",
+            package.to_str().unwrap(),
+        ]))
+        .unwrap();
+        cmd_index(&strings(&[out.to_str().unwrap(), "--publisher", "acme", "--key", key])).unwrap();
+        let index = Index::parse(&std::fs::read_to_string(out.join("index.json")).unwrap()).unwrap();
+        assert_eq!(
+            index.plugins[0].capabilities,
+            ["project.read", "clipboard.read", "java.agent", "process:acme-tool"]
+        );
     }
 
     #[test]

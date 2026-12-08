@@ -982,6 +982,32 @@ fn files_matching_until_uses_hot_files_skips_ignored_and_stops_on_lock_waits() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn files_matching_uses_original_bytes_for_non_utf8_paths() {
+    use crate::data::{FileEntry, FileRecord};
+    use std::os::unix::ffi::OsStrExt;
+
+    let f = Fixture::new(&[("src/bad-�.rs", "")]);
+    let idx = f.open();
+    let rel = Path::new(OsStr::from_bytes(b"src/bad-\xff.rs"));
+    let invalid = f.root.join(rel);
+    // Insert directly so the case runs even on filesystems that reject this filename.
+    let (entry, symbols) = FileEntry::new(invalid.clone(), filter::rel_string(rel), FileRecord::default());
+    idx.shared.data.write().insert(entry, symbols);
+
+    for (glob, expected) in [("bad-?.rs", invalid), ("bad-�.rs", f.root.join("src/bad-�.rs"))] {
+        let matcher = globset::Glob::new(glob).unwrap().compile_matcher();
+        let dir = f.root.join("src");
+        assert_eq!(
+            idx.files_matching_until(&dir, |name| matcher.is_match(name), |rel| matcher.is_match(rel), 10, &|| false),
+            FilesMatch::Found(vec![expected.clone()]),
+            "hot scan for {glob}"
+        );
+        assert_eq!(idx.files_matching(&dir, |rel| matcher.is_match(rel), 10), Some(vec![expected]));
+    }
+}
+
 #[test]
 fn symbol_search_can_stop_during_scanning_and_lock_waits() {
     use std::sync::atomic::AtomicUsize;

@@ -607,6 +607,7 @@ const ICONS = {
   "git-pull": "vcs/update",
   "git-push": "vcs/push",
   "git-fetch": "vcs/fetch",
+  "git-merge": "vcs/merge",
   // Branch widget incoming / outgoing markers (dvcs-impl `icons/new`).
   "vcs-incoming": "vcs/changesUpdate@12x12",
   "vcs-outgoing": "vcs/changesPush@12x12",
