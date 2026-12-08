@@ -176,8 +176,55 @@ pub(crate) fn blame(
         return converted_blame(r, &history_path, (history, &given, revision), &text, encoding, &args, options);
     }
     let line_count = text.split_inclusive('\n').count();
-    if crate::repo::blob_at(&r.gix()?, history, revision)?.is_none() {
+    let repo = r.gix()?;
+    if crate::repo::blob_at(&repo, history, revision)?.is_none() {
         return Ok(uncommitted_lines(line_count));
+    }
+    // A clean filter, ident expansion or working-tree encoding can change even an untouched
+    // line. In a trusted worktree, let Git translate the editor contents as it would on add.
+    if crate::execution_allowed() {
+        let index = repo.index_or_empty().map_err(gx)?;
+        let mut attributes = repo
+            .attributes_only(&index, gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping)
+            .map_err(gx)?;
+        let mut matches = attributes.selected_attribute_matches(["filter", "ident", "working-tree-encoding"]);
+        attributes.at_path(history, None).map_err(gx)?.matching_attributes(&mut matches);
+        if matches.iter_selected().any(|m| m.assignment.state.is_set()) {
+            let disk = match std::fs::read(r.abs_path(&rel)) {
+                Ok(bytes) => bytes,
+                Err(_) if current_text.is_some() => Vec::new(),
+                Err(error) => return Err(error.into()),
+            };
+            let disk_text = decode(&disk, encoding);
+            let contents = if crate::diff::normalize_eol(&text) == crate::diff::normalize_eol(&disk_text) {
+                disk
+            } else {
+                let eol = if disk_text.contains("\r\n") {
+                    "\r\n"
+                } else if disk_text.contains('\r') {
+                    "\r"
+                } else {
+                    "\n"
+                };
+                encode(&crate::diff::normalize_eol(&text).replace('\n', eol), encoding, has_bom(&disk, encoding))?
+            };
+            let ignore = ignore_revs_args(r);
+            let mut command: Vec<_> = args.iter().chain(&ignore).map(String::as_str).collect();
+            command.extend(["--no-textconv", "--contents", "-"]);
+            if revision != "HEAD" {
+                command.push(revision);
+            }
+            command.extend(["--", history]);
+            let out = cli::run_raw(r.root(), &command, Some(&contents))?;
+            if out.code == Some(0) {
+                let lines = crate::blame::parse_porcelain(&out.stdout_str(), r.root(), &given);
+                return Ok(finish_blame(lines, line_count));
+            }
+            // Git before 2.41 cannot combine --contents and a revision.
+            if !String::from_utf8_lossy(&out.stderr).contains("cannot use --contents") {
+                return Err(cli::failure(&command, &out.stderr, &out.stdout, out.code));
+            }
+        }
     }
     // The revision is blamed once and kept; edited text is mapped onto it with the gutter's
     // line diff, so unchanged lines keep their commit and edited ones show as not committed.
@@ -194,6 +241,10 @@ pub(crate) fn blame(
         old = (hunk.old_start + hunk.old_lines) as usize;
     }
     lines.extend_from_slice(&kept[old.min(kept.len())..]);
+    Ok(finish_blame(lines, line_count))
+}
+
+fn finish_blame(mut lines: Vec<BlameLine>, line_count: usize) -> Vec<BlameLine> {
     for line in &mut lines {
         if line.commit.bytes().all(|b| b == b'0') {
             line.author = UNCOMMITTED_AUTHOR.to_string();
@@ -206,7 +257,7 @@ pub(crate) fn blame(
     while lines.len() < line_count {
         lines.extend(uncommitted_lines(1));
     }
-    Ok(lines)
+    lines
 }
 
 /// `git blame <commit> -- <history>` with `args`, kept in the repository's blame cache.
@@ -216,7 +267,25 @@ fn revision_blame(
     args: &[String],
 ) -> IdeResult<std::sync::Arc<crate::blame::Blamed>> {
     let key = || {
-        let commit = resolve(&r.gix()?, revision)?.to_string();
+        let repo = r.gix()?;
+        let commit = resolve(&repo, revision)?.to_string();
+        // A project can be opened below its Git root, and configuration can name files
+        // outside the project. Their changes need not have reached any project watcher.
+        let config = repo.config_snapshot();
+        let mut files = vec![
+            r.root().join(".mailmap"),
+            repo.common_dir().join("config"),
+            repo.git_dir().join("config.worktree"),
+            repo.common_dir().join("shallow"),
+            repo.common_dir().join("info/grafts"),
+        ];
+        if let Some(file) = config.string("mailmap.file") {
+            files.push(r.root().join(file.to_str_lossy().trim()));
+        }
+        for file in config.plumbing().strings("blame.ignoreRevsFile").into_iter().flatten() {
+            files.push(r.root().join(file.to_str_lossy().trim()));
+        }
+        let inputs = crate::repo::stamp(&files);
         let mut slot = args.to_vec();
         slot.extend(ignore_revs_args(r));
         let mut key = slot.clone();
@@ -224,7 +293,7 @@ fn revision_blame(
         // reported against, which isn't an argument.
         slot.extend([revision.into(), "--".into(), history.into(), given.into()]);
         key.extend([commit, "--".into(), history.into(), given.into()]);
-        Ok(crate::blame::BlameKey { slot, key })
+        Ok(crate::blame::BlameKey { inputs, slot, key })
     };
     r.blames.get(key, |key, cancel| {
         let (given, args) = key.split_last().expect("the key ends with the given name");

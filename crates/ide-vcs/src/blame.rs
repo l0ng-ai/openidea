@@ -17,9 +17,12 @@ pub(crate) struct Blamed {
     pub(crate) lines: Vec<BlameLine>,
 }
 
+pub(crate) type InputStamps = Vec<Option<(std::time::SystemTime, u64)>>;
+
 /// A request's blame: `key` is the whole `git blame` command line with the commit the revision
 /// resolved to, `slot` the same with the revision as requested (`HEAD`).
 pub(crate) struct BlameKey {
+    pub(crate) inputs: InputStamps,
     pub(crate) slot: Vec<String>,
     pub(crate) key: Vec<String>,
 }
@@ -35,6 +38,7 @@ pub(crate) struct BlameCache {
 
 #[derive(Default)]
 struct State {
+    inputs: InputStamps,
     epoch: u64,
     /// Newest first.
     kept: VecDeque<(Vec<String>, Arc<Blamed>)>,
@@ -59,8 +63,13 @@ impl BlameCache {
         run: impl Fn(&[String], &CancellationToken) -> IdeResult<Blamed>,
     ) -> IdeResult<Arc<Blamed>> {
         loop {
-            let BlameKey { slot, key } = key()?;
+            let BlameKey { slot, key, inputs } = key()?;
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if state.inputs != inputs {
+                state.epoch = state.epoch.wrapping_add(1);
+                state.kept.clear();
+                state.inputs = inputs;
+            }
             if let Some(at) = state.kept.iter().position(|(k, _)| *k == key) {
                 let entry = state.kept.remove(at).expect("position is in range");
                 let blamed = entry.1.clone();
@@ -68,7 +77,9 @@ impl BlameCache {
                 return Ok(blamed);
             }
             let epoch = state.epoch;
-            if let Some(flight) = state.running.iter().find(|f| f.key == key && f.epoch == epoch).cloned() {
+            if let Some(flight) =
+                state.running.iter().find(|f| f.key == key && f.epoch == epoch && !f.cancel.is_cancelled()).cloned()
+            {
                 while flight.result.get().is_none() && !flight.cancel.is_cancelled() {
                     state = self.done.wait(state).unwrap_or_else(|p| p.into_inner());
                 }

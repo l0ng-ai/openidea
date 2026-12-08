@@ -322,28 +322,55 @@ fn a_request_after_the_inputs_changed_does_not_share_the_running_blame() {
 }
 
 #[test]
-fn a_clean_filter_that_changes_the_blob_still_blames_the_revision() {
+fn a_clean_filter_preserves_unchanged_lines_in_an_edited_buffer() {
     let fx = Fixture::new();
     git(&fx.dir, &["config", "filter.mark.clean", "sed 's/^/>/'"]);
     std::fs::write(fx.dir.join(".gitattributes"), "a.txt filter=mark\n").unwrap();
     let first = fx.commit("a.txt", "one\ntwo\n", "first");
     let repo = fx.repo();
     assert_eq!(git(&fx.dir, &["cat-file", "blob", "HEAD:a.txt"]), ">one\n>two");
-    let lines = commits(&repo, &fx.dir.join("a.txt"), Some(">one\n>two\nnew\n"));
+    let lines = commits(&repo, &fx.dir.join("a.txt"), Some("one\ntwo\nnew\n"));
     assert_eq!(lines, [first.as_str(), first.as_str(), uncommitted().as_str()]);
     assert_eq!(fx.blames(), 1);
 }
 
 #[test]
-fn a_file_whose_clean_filter_rewrites_every_line_shows_as_not_committed() {
+fn a_clean_working_file_with_a_filter_preserves_its_commit() {
     let fx = Fixture::new();
     git(&fx.dir, &["config", "filter.mark.clean", "sed 's/^/>/'"]);
     std::fs::write(fx.dir.join(".gitattributes"), "a.txt filter=mark\n").unwrap();
-    fx.commit("a.txt", "one\ntwo\n", "first");
+    let first = fx.commit("a.txt", "one\ntwo\n", "first");
     let repo = fx.repo();
-    // The working file differs from its blob on every line, as the gutter's change markers show.
     let lines = commits(&repo, &fx.dir.join("a.txt"), None);
-    assert_eq!(lines, [uncommitted(), uncommitted()]);
+    assert_eq!(lines, [first.as_str(), first.as_str()]);
+}
+
+#[test]
+fn mailmap_outside_the_project_is_refreshed_without_a_watcher_event() {
+    let fx = Fixture::new();
+    let mailmap = fx.dir.parent().unwrap().join("authors.map");
+    git(&fx.dir, &["config", "mailmap.file", mailmap.to_str().unwrap()]);
+    fx.commit("a.txt", "one\n", "first");
+    let repo = fx.repo();
+    let author = || repo.blame(&fx.dir.join("a.txt"), None, None, UTF8).unwrap()[0].author.clone();
+    assert_eq!(author(), "Test User");
+    std::fs::write(mailmap, "Mapped Name <test@example.com>\n").unwrap();
+    assert_eq!(author(), "Mapped Name");
+}
+
+#[test]
+fn working_tree_encoding_preserves_unchanged_lines() {
+    let fx = Fixture::new();
+    std::fs::write(fx.dir.join(".gitattributes"), "a.txt working-tree-encoding=UTF-16LE\n").unwrap();
+    let path = fx.dir.join("a.txt");
+    let bytes: Vec<_> = "one\ntwo\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    std::fs::write(&path, bytes).unwrap();
+    git(&fx.dir, &["add", "-A"]);
+    git(&fx.dir, &["commit", "-q", "-m", "first"]);
+    let first = git(&fx.dir, &["rev-parse", "HEAD"]);
+    let repo = fx.repo();
+    let lines = repo.blame(&path, Some("one\nchanged\n"), None, encoding_rs::UTF_16LE).unwrap();
+    assert_eq!(lines.iter().map(|line| &line.commit).collect::<Vec<_>>(), [&first, &uncommitted()]);
 }
 
 #[test]
