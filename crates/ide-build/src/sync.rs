@@ -93,6 +93,27 @@ struct SbtCache {
     error: Option<String>,
     #[serde(default)]
     projects: Vec<crate::sbt::ReportedSbtProject>,
+    /// The build files as evaluated ([`hash_sbt_files`]); empty in caches written before it.
+    #[serde(default)]
+    hash: String,
+}
+
+/// Like [`hash_gradle_files`]: a comment or whitespace edit does not make the sync stale.
+fn hash_sbt_files(files: &[PathBuf]) -> String {
+    hash_contents(files, |f| {
+        let text = std::fs::read_to_string(f).unwrap_or_default();
+        let script = f.extension().is_some_and(|e| e == "sbt" || e == "scala");
+        if script { gradle::script_fingerprint(&text) } else { text }.into_bytes()
+    })
+}
+
+/// Marks `build` (in `root`) as evaluated and whether its build files changed since.
+pub fn apply_sbt_cache(root: &Path, cache_dir: &Path, build: &mut crate::sbt::SbtBuild) {
+    let Some(cache) = read_cache::<SbtCache>(&crate::sbt::cache_dir(cache_dir, &build.dir), SBT_CACHE) else {
+        return;
+    };
+    build.synced_at = Some(cache.at_ms);
+    build.stale = cache.hash != hash_sbt_files(&crate::sbt::build_files(&root.join(&build.dir)));
 }
 
 /// The projects of the last sbt sync of `cache_dir`, memoised on the cache file's mtime and
@@ -618,6 +639,9 @@ pub fn sync_sbt(
     // Removed when dropped, on every exit path.
     let plugin = tempfile::Builder::new().prefix("openidea-sbt-").tempdir()?;
     let plugin_sbt = crate::sbt::write_report_plugin(plugin.path())?;
+    // The inputs sbt starts evaluating, not the files after it exits: an edit saved during the
+    // run stays stale. Recorded after a failure too, so the banner waits for the next edit.
+    let input_hash = hash_sbt_files(&crate::sbt::build_files(&build_root));
     let args: Vec<String> = vec![
         "-batch".into(),
         "-Dsbt.color=false".into(),
@@ -639,7 +663,7 @@ pub fn sync_sbt(
     }
     let projects = if out.success { crate::sbt::parse_reported_projects(&out.text) } else { Vec::new() };
     let error = if !out.success { Some(error_summary(&out)) } else { truncation_note(&out) };
-    let cache = SbtCache { at_ms: now_ms(), error: error.clone(), projects };
+    let cache = SbtCache { at_ms: now_ms(), error: error.clone(), projects, hash: input_hash };
     write_cache(&cache_dir, SBT_CACHE, &cache)?;
     Ok(error)
 }
@@ -1489,6 +1513,24 @@ mod tests {
         let projects = reported_sbt_projects(&crate::sbt::cache_dir(&cache, ""));
         assert_eq!(projects.len(), 1);
         assert_eq!(projects[0].id, "core");
+        // Fresh after the sync; a comment does not change that, a real edit does.
+        let state = || {
+            let mut b = crate::sbt::load(root).remove(0);
+            apply_sbt_cache(root, &cache, &mut b);
+            (b.synced_at.is_some(), b.stale)
+        };
+        assert_eq!(state(), (true, false));
+        std::fs::write(root.join("build.sbt"), "// a note\n").unwrap();
+        assert_eq!(state(), (true, false));
+        std::fs::write(root.join("build.sbt"), "lazy val core = project\n").unwrap();
+        assert_eq!(state(), (true, true));
+        std::fs::write(root.join("build.sbt"), "").unwrap();
+        std::fs::create_dir_all(root.join("project")).unwrap();
+        std::fs::write(root.join("project/Dependencies.scala"), "object Dependencies").unwrap();
+        assert_eq!(state(), (true, true), "project/*.scala is part of the build");
+        std::fs::remove_file(root.join("project/Dependencies.scala")).unwrap();
+        std::fs::write(root.join("project/metals.sbt"), "addSbtPlugin(x)").unwrap();
+        assert_eq!(state(), (true, false), "Metals' own plugin file is not the user's build");
         let roots = crate::sbt_source_roots(root, &cache);
         assert_eq!(
             roots
@@ -1502,6 +1544,33 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn sbt_sync_keeps_an_edit_during_evaluation_stale() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let cache = root.join("cache");
+        std::fs::write(root.join("build.sbt"), "name := \"before\"\n").unwrap();
+        let launcher = root.join("sbt");
+        // Save new input after the launcher has consumed the old one, without a timing race.
+        std::fs::write(
+            &launcher,
+            "#!/bin/sh\nset -e\ncp build.sbt evaluated\nprintf '%s\\n' 'name := \"after\"' > build.sbt\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut build = crate::sbt::load(root).remove(0);
+        for (evaluated, stale) in [("before", true), ("after", false)] {
+            let error =
+                sync_sbt(root, &cache, &build, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
+            assert_eq!(error, None);
+            assert_eq!(std::fs::read_to_string(root.join("evaluated")).unwrap(), format!("name := \"{evaluated}\"\n"));
+            apply_sbt_cache(root, &cache, &mut build);
+            assert_eq!(build.stale, stale, "evaluated {evaluated}");
+        }
+    }
+
     #[test]
     fn sbt_sync_caches_a_launcher_that_cannot_start_and_honours_cancellation() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1512,6 +1581,8 @@ mod tests {
             command: "./missing-sbt".into(),
             version: None,
             projects: Vec::new(),
+            synced_at: None,
+            stale: false,
         };
         let cache = root.join("cache");
         let cancel = CancellationToken::new();
@@ -1525,6 +1596,15 @@ mod tests {
         assert!(cached.error.is_some());
         assert!(cached.projects.is_empty());
         assert!(!root.join("project").exists());
+        // A failed reload of unchanged files is not offered again until a build file changes.
+        let stale = || {
+            let mut b = build.clone();
+            apply_sbt_cache(root, &cache, &mut b);
+            b.stale
+        };
+        assert!(!stale());
+        std::fs::write(root.join("build.sbt"), "lazy val core = project\n").unwrap();
+        assert!(stale());
     }
 
     /// Two windows reloading one build: the first import's sbt is still running when the
