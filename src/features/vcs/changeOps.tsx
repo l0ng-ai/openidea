@@ -6,6 +6,7 @@ import { executeAction } from "@/platform/actions";
 import { call, commands, IpcError, isTauri } from "@/platform/ipc";
 import { Button, Checkbox, Dialog, Input, Radio, T } from "@/ui";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
+import { upsertTaskSoon } from "@/workbench/tasks";
 import { groupOf, remainingOverrides, renamedFromPath } from "./changes";
 import { runCommitChecks, runCommitModifications, syncCommitEdits } from "./commitChecks";
 import { contributedCheckProblems, currentPlan, selectionOf } from "./commitSelection";
@@ -152,6 +153,8 @@ export async function checkCommitChanges(): Promise<void> {
   await runCommitOperation("check");
 }
 
+let commitTaskSeq = 0;
+
 async function runCommitOperation(
   operation: "commit" | "check",
   onEmpty?: () => void,
@@ -160,6 +163,9 @@ async function runCommitOperation(
   const { amend, amendPreview, operation: active } = useCommit.getState();
   if (active || (amend && amendPreview?.status === "loading")) return;
   useCommit.setState({ operation });
+  // The checks, hooks and commit show as one background task in the status bar, as in IDEA.
+  const task = operation === "commit" ? { id: `vcs.commit:${++commitTaskSeq}`, title: tx("Committing…") } : null;
+  if (task) upsertTaskSoon({ ...task, message: null, fraction: null, done: false });
   try {
     return await prepareAndCommit(operation === "check", onEmpty, requireSyncChecks);
   } catch (error) {
@@ -169,6 +175,7 @@ async function runCommitOperation(
     notifications().notify({ group: "vcs", level: "error", title: message });
     return undefined;
   } finally {
+    if (task) upsertTaskSoon({ ...task, message: null, fraction: 1, done: true });
     useCommit.setState({ operation: null });
   }
 }
