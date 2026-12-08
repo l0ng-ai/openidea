@@ -9,7 +9,7 @@ import { useShallow } from "zustand/react/shallow";
 import { editorsFor, useEditorRegistry } from "@/editor/api";
 import { onLspRefresh } from "@/editor/lsp/availability";
 import { projectPythonHierarchy, pythonSupertypeItems } from "@/editor/navigation/pythonHierarchy";
-import { call, commands, IpcError, type OutlineItem, type Pos } from "@/platform/ipc";
+import { call, commands, IpcError, nextRequestId, type OutlineItem, type Pos } from "@/platform/ipc";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import type { MenuItem } from "@/ui";
 import { loadJson, saveJson } from "../common/open";
@@ -62,7 +62,7 @@ async function withDoc<T>(path: string, fn: (doc: number) => Promise<T>): Promis
   }
 }
 
-const supertypesOf = (doc: number, pos: Pos) => call(commands.lspTypeHierarchy(doc, pos, "incoming"));
+const supertypesOf = (doc: number, pos: Pos) => call(commands.lspTypeHierarchy(nextRequestId(), doc, pos, "incoming"));
 
 /** Python's supertypes: its servers declare no `typeHierarchyProvider`, the IDE's graph answers instead. */
 async function pythonSupertypesOf(path: string, pos: Pos) {

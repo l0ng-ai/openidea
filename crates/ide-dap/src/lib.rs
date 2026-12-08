@@ -14,6 +14,7 @@ mod cargo;
 pub mod connection;
 mod debugpy;
 mod disassembly;
+mod dotnet_symbols;
 mod exception_classes;
 pub mod jdwp;
 mod js_cdp;
@@ -29,6 +30,8 @@ mod session;
 mod stream_trace;
 mod swiftpm;
 pub mod unity;
+
+pub use dotnet_symbols::{fetch_source, set_cache_root};
 
 use adapter::{AdapterIo, AdapterLauncher, AdapterSpec, ProcessLauncher};
 use connection::{Connection, DapError};
@@ -149,7 +152,7 @@ pub struct DebugCapabilities {
     pub conditional_breakpoints: bool,
     pub hit_conditional_breakpoints: bool,
     pub log_points: bool,
-    /// HotSwap ("Reload Changed Classes"): java-debug's `redefineClasses` request.
+    /// HotSwap ("Reload Changed Classes"): java-debug's or java-analyzer's `redefineClasses` request.
     pub hot_code_replace: bool,
     /// The session debugs a JVM, so it has a Memory view; [`DebugManager::jvm_memory_classes`]
     /// says why when it has no data (platform, remote JVM, ...).
@@ -184,8 +187,9 @@ pub struct HotSwapResult {
     pub error_message: Option<String>,
 }
 
-/// Adapters that implement java-debug's hot code replace protocol.
-pub const HOT_CODE_REPLACE_ADAPTERS: &[&str] = &["java-debug"];
+/// Adapters that can reload changed classes into a running JVM: java-debug's hot code
+/// replace, and java-analyzer's `redefineClasses` (which takes the class files instead).
+pub const HOT_CODE_REPLACE_ADAPTERS: &[&str] = &["java-debug", adapter::JAVA_ANALYZER];
 
 /// java-debug's `HotCodeReplaceEvent.changeType` (an enum name, or its numeric code).
 pub(crate) fn hot_code_replace_type(v: Option<&Value>) -> String {
@@ -213,6 +217,26 @@ pub(crate) fn hot_swap_result(body: &Value) -> HotSwapResult {
             .unwrap_or_default(),
         error_message: body.get("errorMessage").and_then(Value::as_str).filter(|m| !m.is_empty()).map(str::to_owned),
     }
+}
+
+/// java-analyzer's `redefineClasses`: `{ classes: [{ name, status: "redefined" | "failed", message }],
+/// notLoaded }`. A class it could not redefine (a structural change) is its own failure; classes
+/// that were not loaded yet need no reload and are only counted.
+pub(crate) fn java_analyzer_hot_swap_result(body: &Value) -> HotSwapResult {
+    let mut changed_classes = Vec::new();
+    let mut errors = Vec::new();
+    for class in body.get("classes").and_then(Value::as_array).into_iter().flatten() {
+        let name = class.get("name").and_then(Value::as_str).unwrap_or_default();
+        match class.get("status").and_then(Value::as_str) {
+            Some("redefined") => changed_classes.push(name.to_owned()),
+            Some("failed") => {
+                let message = class.get("message").and_then(Value::as_str).unwrap_or("hot swap failed");
+                errors.push(if name.is_empty() { message.to_owned() } else { format!("{name}: {message}") });
+            }
+            _ => {}
+        }
+    }
+    HotSwapResult { changed_classes, error_message: (!errors.is_empty()).then(|| errors.join("\n")) }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -243,6 +267,19 @@ pub struct StackFrame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub instruction_pointer_reference: Option<String>,
+    /// `path` is a cache file to download from this Source Link URL first (`debug_fetch_source`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub source_url: Option<String>,
+    /// Why the frame has no source to show: `symbols` (none loaded for its module) or
+    /// `source` (its symbols name a file that isn't on disk and can't be downloaded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub missing_source: Option<String>,
+    /// The module (DLL file name) of a frame missing its symbols.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub module: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -658,6 +695,9 @@ pub(crate) fn frame_from(f: &Value) -> StackFrame {
             .and_then(Value::as_str)
             .filter(|r| !r.is_empty())
             .map(str::to_owned),
+        source_url: None,
+        missing_source: None,
+        module: None,
     }
 }
 
@@ -1490,6 +1530,17 @@ impl DebugManager {
             arguments["port"] = json!(port);
         }
         s.jvm_located.send_replace(true);
+        if s.adapter == dotnet_symbols::ADAPTER
+            && request == "launch"
+            && let Some(program) = arguments.get("program").and_then(Value::as_str)
+        {
+            // netcoredbg's own default is Just My Code on.
+            if arguments.get("justMyCode") == Some(&Value::Bool(false)) {
+                dotnet_symbols::prefetch(s, Path::new(program)).await;
+            } else {
+                dotnet_symbols::withdraw_for(s, Path::new(program)).await;
+            }
+        }
         // Launch/attach may wait for a slow runtime or a remote target. Let the adapter report
         // failure; Stop cancels configuration and a closed connection fails the pending reply.
         // Many adapters answer only after `configurationDone`, so don't wait for the reply yet.
@@ -1973,7 +2024,18 @@ impl DebugManager {
             }
             frame
         };
-        Ok(raw.iter().map(frame).collect())
+        let mut frames: Vec<StackFrame> = raw.iter().map(frame).collect();
+        if session.adapter == dotnet_symbols::ADAPTER {
+            // Reads PDBs from disk the first time a module shows up.
+            let s = session.clone();
+            frames = tokio::task::spawn_blocking(move || {
+                dotnet_symbols::annotate(&s, &raw, &mut frames);
+                frames
+            })
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))?;
+        }
+        Ok(frames)
     }
 
     pub async fn scopes(&self, s: DebugSessionId, frame_id: i64) -> IdeResult<Vec<Scope>> {
@@ -2517,14 +2579,34 @@ impl DebugManager {
     }
 
     /// HotSwap: reloads the classes compiled since the session started (or since the
-    /// last reload) into the debuggee (java-debug `redefineClasses`).
-    pub async fn redefine_classes(&self, s: DebugSessionId) -> IdeResult<HotSwapResult> {
+    /// last reload) into the debuggee. java-debug follows its own build deltas; java-analyzer
+    /// tracks the class files under the given output directories (its own recorded ones when
+    /// none are given) by their modification time and size.
+    pub async fn redefine_classes(
+        &self,
+        s: DebugSessionId,
+        output_dirs: Option<Vec<String>>,
+        class_files: Option<Vec<String>>,
+    ) -> IdeResult<HotSwapResult> {
         let session = self.session(s)?;
         if !HOT_CODE_REPLACE_ADAPTERS.contains(&session.adapter.as_str()) {
             return Err(IdeError::unavailable(format!(
                 "debug adapter `{}` cannot reload changed classes",
                 session.adapter
             )));
+        }
+        if session.adapter == adapter::JAVA_ANALYZER {
+            // The class files a build wrote when the caller knows them; else the adapter finds
+            // what changed in these directories (or in the ones it recorded at session start).
+            let args = match class_files {
+                Some(files) if !files.is_empty() => json!({ "classFiles": files }),
+                _ => match output_dirs {
+                    Some(dirs) if !dirs.is_empty() => json!({ "outputDirs": dirs }),
+                    _ => json!({}),
+                },
+            };
+            let body = session.conn.request_timeout("redefineClasses", args, HOT_SWAP_TIMEOUT).await?;
+            return Ok(java_analyzer_hot_swap_result(&body));
         }
         let body = session.conn.request_timeout("redefineClasses", json!({}), HOT_SWAP_TIMEOUT).await?;
         Ok(hot_swap_result(&body))

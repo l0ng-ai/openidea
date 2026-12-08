@@ -547,6 +547,11 @@ async fn start_inner(
     } else if !plugin_authorized {
         ide_sdk::apply::resolve_run_command(&mut config, root, &settings);
     }
+    // A plugin's Maven or Gradle goal (a Maven Helper run) runs on the JDK the IDE's own runs of
+    // that build use; the approved program itself stays as it is.
+    if ide_run::is_plugin_owned(&config) {
+        ide_sdk::apply::apply_build_tool_env(&mut config, root, &settings);
+    }
     if config.kind == "go" {
         ide_sdk::apply::apply_to_run_configs_in(
             std::slice::from_mut(&mut config),
@@ -736,10 +741,10 @@ fn split_build_log(
     let name: String =
         config.id.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
     let project_key = project.cache_dir.file_name().unwrap_or_default();
-    let path = std::env::temp_dir().join("openidea-xcode-build").join(project_key).join(format!("{name}.log"));
-    let file = std::fs::create_dir_all(path.parent().unwrap_or(&path))
-        .and_then(|()| std::fs::File::create(&path))
-        .map(std::io::BufWriter::new);
+    let dir = ide_core::private_temp::dir("xcode-build").map(|d| d.join(project_key));
+    let path = dir.as_ref().map(|d| d.join(format!("{name}.log"))).unwrap_or_default();
+    let file =
+        dir.and_then(std::fs::create_dir_all).and_then(|()| std::fs::File::create(&path)).map(std::io::BufWriter::new);
     let file = match file {
         Ok(file) => Some(file),
         Err(e) => {

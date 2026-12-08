@@ -59,6 +59,7 @@ fn lang(id: &str, ext: &str, server: LanguageServerConfig) -> LanguageConfig {
         formatter: None,
         scratch_template: None,
         rainbow_brackets: Default::default(),
+        editing: Default::default(),
         tree_sitter: None,
         language_servers: vec![server],
         debugger: None,
@@ -363,6 +364,7 @@ async fn intellij_java_formatter_preserves_manual_breaks_and_wraps_long_lines() 
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, source).unwrap();
     let mut java = LanguageRegistry::load(None).unwrap().get(&LanguageId::new("java")).unwrap();
+    java.language_servers.retain(|s| s.name == "jdtls");
     let server = &mut java.language_servers[0];
     if let Ok(bin) = std::env::var("OPENIDEA_TEST_JDTLS") {
         server.command = bin;
@@ -2151,4 +2153,85 @@ async fn some_sass_indented_end_to_end() {
     .await;
     assert!(errors.iter().any(|d| d.range.start.line >= 5), "{errors:?}");
     tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
+}
+
+/// #7733: opening a reactor and its child in independent windows must not
+/// run a second automatic compiler over the existing Maven output directories.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires jdtls on PATH (or OPENIDEA_TEST_JDTLS), a compatible JDK and Maven"]
+async fn jdtls_overlapping_windows_do_not_rebuild_the_same_maven_outputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(dir.path()).unwrap().join("reactor");
+    let child = root.join("core");
+    let source = child.join("src/main/java/demo/Greeter.java");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    std::fs::write(root.join("pom.xml"), r#"<project><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>reactor</artifactId><version>1</version><packaging>pom</packaging><modules><module>core</module></modules><properties><maven.compiler.release>21</maven.compiler.release></properties></project>"#).unwrap();
+    std::fs::write(child.join("pom.xml"), r#"<project><modelVersion>4.0.0</modelVersion><parent><groupId>t</groupId><artifactId>reactor</artifactId><version>1</version></parent><artifactId>core</artifactId></project>"#).unwrap();
+    let text = "package demo;\npublic class Greeter { public int value() { return 1; } }\n";
+    std::fs::write(&source, text).unwrap();
+    let coordinator = Arc::new(ide_lsp::JavaBuildCoordinator::default());
+    let create = |root: &Path, workspace: &str| {
+        let mut java = LanguageRegistry::load(None).unwrap().get(&LanguageId::new("java")).unwrap();
+        java.language_servers.retain(|s| s.name == "jdtls");
+        let server = &mut java.language_servers[0];
+        if let Ok(bin) = std::env::var("OPENIDEA_TEST_JDTLS") {
+            server.command = bin;
+        }
+        server.args.extend(["-data".into(), dir.path().join(workspace).to_string_lossy().into_owned()]);
+        let (mgr, events) = manager(root, LanguageRegistry::from_configs(vec![java]));
+        mgr.set_java_build_coordinator(coordinator.clone());
+        (mgr, events)
+    };
+    let (parent, _) = create(&root, "parent-data");
+    let (secondary, _) = create(&child, "child-data");
+    let parent_doc = DocId::next();
+    parent.did_open(parent_doc, &source, &LanguageId::new("java"), 1, text);
+    assert_eq!(
+        parent.java_build(&child, false, &Default::default()).await.unwrap(),
+        ide_lsp::jdtls::JavaBuildStatus::Succeeded
+    );
+    let output = child.join("target/classes/demo/Greeter.class");
+    let before = std::fs::metadata(&output).unwrap().modified().unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let child_doc = DocId::next();
+    secondary.did_open(child_doc, &source, &LanguageId::new("java"), 1, text);
+    secondary
+        .wait_jdtls_imported(&source, tokio::time::Instant::now() + Duration::from_secs(120), &Default::default())
+        .await
+        .unwrap();
+    let cp = secondary.java_classpath(&child, false, &Default::default()).await.unwrap();
+    assert!(cp.class_paths.iter().any(|p| p.ends_with("target/classes") || p.ends_with("target\\classes")));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        std::fs::metadata(&output).unwrap().modified().unwrap(),
+        before,
+        "the secondary workspace automatically rebuilt the shared class"
+    );
+    eprintln!("secondary imported the Maven project without rewriting Greeter.class");
+
+    assert_eq!(
+        secondary.java_build(&child, false, &Default::default()).await.unwrap(),
+        ide_lsp::jdtls::JavaBuildStatus::Succeeded
+    );
+    parent.shutdown_all().await;
+    let changed = text.replace("return 1;", "return 2;");
+    let line = text.lines().nth(1).unwrap();
+    secondary.did_change(
+        child_doc,
+        2,
+        &[AppliedChange {
+            range: Range::new(Pos::new(1, 0), Pos::new(1, line.len() as u32)),
+            text: changed.lines().nth(1).unwrap().to_owned(),
+        }],
+        &|| changed.clone(),
+    );
+    std::fs::write(&source, &changed).unwrap();
+    secondary.did_save(child_doc, &changed);
+    let previous = std::fs::read(&output).unwrap();
+    retry("promoted secondary automatically compiles the saved change", Duration::from_secs(60), || async {
+        std::fs::read(&output).ok().filter(|bytes| bytes != &previous).map(|_| ())
+    })
+    .await;
+    secondary.shutdown_all().await;
 }

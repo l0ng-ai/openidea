@@ -10,6 +10,7 @@
  */
 import {
   createContext,
+  createElement,
   useContext,
   useEffect,
   useRef,
@@ -22,6 +23,7 @@ import type {
   CommitSelection,
   ConsoleLinkRule,
   ConsoleRule,
+  DataSource,
   FileMatches,
   Location,
   SearchQuery,
@@ -162,7 +164,7 @@ export interface EditorKindContribution {
   /**
    * Its recently used tabs stay mounted, hidden, while another tab is active: switching back
    * shows them as they were instead of building them again (long agent conversations). A hidden
-   * tab keeps running; `useEditorShown` tells it whether it is the one shown.
+   * tab keeps running; `usePaneShown` tells it whether it is the one shown.
    */
   keepAlive?: boolean;
   /**
@@ -320,6 +322,7 @@ export interface ServiceItemAction {
   id: string;
   title: string;
   icon: string;
+  shortcut?: string;
   tone?: "default" | "danger";
   disabled?: boolean;
   run(): void;
@@ -507,20 +510,20 @@ export function registerWorktreeReviewProvider(lookup: WorktreeReviewProvider): 
   };
 }
 
-const EditorShown = createContext(true);
-export const EditorShownProvider = EditorShown.Provider;
-/** Whether this editor tab is the one its pane shows (a `keepAlive` tab stays mounted when it isn't). */
-export const useEditorShown = () => useContext(EditorShown);
+const PaneShown = createContext(true);
+/** Kept-alive contents can move between editor tabs and tool windows, or nest inside either. */
+function PaneShownProvider({ value, children }: { value: boolean; children?: ReactNode }) {
+  const parentShown = useContext(PaneShown);
+  return createElement(PaneShown.Provider, { value: parentShown && value }, children);
+}
+export const EditorShownProvider = PaneShownProvider;
+export const ToolWindowShownProvider = PaneShownProvider;
+export const usePaneShown = () => useContext(PaneShown);
 
 const EditorTabId = createContext<string | null>(null);
 export const EditorTabIdProvider = EditorTabId.Provider;
 /** Unique `Tab.id` of the enclosing custom editor tab, or `null` outside an editor pane. */
 export const useEditorTabId = () => useContext(EditorTabId);
-
-const ToolWindowShown = createContext(true);
-export const ToolWindowShownProvider = ToolWindowShown.Provider;
-/** Whether this tool window is showing (one shown once stays mounted while hidden). */
-export const useToolWindowShown = () => useContext(ToolWindowShown);
 
 export const registerEditorKind = (c: EditorKindContribution) => register("editorKinds", c.kind, c);
 export const registerTitleItem = (c: TitleItemContribution) => register("titleItems", c.id, c);
@@ -1122,6 +1125,11 @@ export interface CommitChanges {
 
 /** Opening database views, provided by the Database feature (plugins' `database.open-*`). */
 export interface DatabaseService {
+  parseJetBrainsDataSources(
+    xml: string | undefined,
+    localXml?: string,
+    home?: string,
+  ): { sources: DataSource[]; skipped: number };
   openConsole(sourceId: string, schema?: string): Promise<void>;
   /** The console with `sql` filled in, not run. */
   openConsoleWith(sourceId: string, sql: string, schema?: string): Promise<void>;
@@ -1141,6 +1149,21 @@ export interface AgentsService {
 let agentsServiceImpl: AgentsService | undefined;
 export const provideAgentsService = (s: AgentsService | undefined) => void (agentsServiceImpl = s);
 export const maybeAgentsService = (): AgentsService | undefined => agentsServiceImpl;
+
+export interface ServicesActionOptions {
+  /** When true, returns false if no matching action is enabled (allowing global fallbacks). */
+  onlyEnabled?: boolean;
+}
+
+/** Runs toolbar/context actions on the current Services tree selection, provided by the services feature. */
+export interface ServicesActionService {
+  trigger(ids: readonly string[], options?: ServicesActionOptions): boolean;
+}
+
+let servicesActionServiceImpl: ServicesActionService | undefined;
+export const provideServicesActionService = (s: ServicesActionService | undefined) =>
+  void (servicesActionServiceImpl = s);
+export const maybeServicesActionService = (): ServicesActionService | undefined => servicesActionServiceImpl;
 
 let commitServiceImpl: CommitService | undefined;
 export const provideCommitService = (s: CommitService | undefined) => void (commitServiceImpl = s);

@@ -173,7 +173,8 @@ pub async fn run_env_files(files: Vec<std::path::PathBuf>) -> IdeResult<std::col
 pub async fn run_gradle_jvm_args_script(jvm_args: Vec<String>) -> IdeResult<String> {
     // The forked JVMs: `bootRun`, `run`, tests; the path is for `--init-script`.
     tokio::task::spawn_blocking(move || {
-        ide_run::gradle_jvm::write_init_script(&ide_run::gradle_jvm::default_dir(), &jvm_args)
+        ide_run::gradle_jvm::default_dir()
+            .and_then(|dir| ide_run::gradle_jvm::write_init_script(&dir, &jvm_args))
             .map(|p| p.to_string_lossy().into_owned())
             .map_err(|e| IdeError::internal(format!("cannot write the Gradle init script: {e}")))
     })
@@ -189,7 +190,8 @@ pub async fn run_gradle_init_script(name: String, text: String) -> IdeResult<Str
         return Err(IdeError::invalid(format!("invalid init script name {name:?}")));
     }
     tokio::task::spawn_blocking(move || {
-        ide_run::gradle_jvm::write_script(&ide_run::gradle_jvm::default_dir(), &name, &text)
+        ide_run::gradle_jvm::default_dir()
+            .and_then(|dir| ide_run::gradle_jvm::write_script(&dir, &name, &text))
             .map(|p| p.to_string_lossy().into_owned())
             .map_err(|e| IdeError::internal(format!("cannot write the Gradle init script: {e}")))
     })

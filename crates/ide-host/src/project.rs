@@ -74,6 +74,9 @@ pub struct Project {
     pub structure: Arc<StructureService>,
     /// Roots auto-detected from build files; see [`Project::roots`].
     pub detected_roots: Arc<RwLock<Vec<SourceFolder>>>,
+    /// Roots detected in the Maven modules outside the project (linked POMs, `../` reactor
+    /// modules); see [`external_maven_roots`].
+    external_roots: Arc<RwLock<Vec<SourceFolder>>>,
     /// The excluded folders of the workspace's other projects; see [`member_excludes`].
     pub(crate) member_excludes: MemberExcludes,
     /// Last reported trust state of attached workspace members, so trust changes on an
@@ -240,8 +243,19 @@ impl Host {
                     .collect()
             })
             .unwrap_or_default();
-        let excludes = exclude_globs(&root, &settings.effective(), &detected_roots.read(), &member_excludes.read());
         let build_cache = self.local_data_dir.join("cache").join(project_key(&root)).join("build");
+        let external_roots = Arc::new(RwLock::new(external_maven_roots(
+            &root,
+            &settings.effective(),
+            &build_cache,
+            trusted.load(Ordering::Acquire),
+        )));
+        let excludes = exclude_globs(
+            &root,
+            &settings.effective(),
+            &with_external(&detected_roots.read(), &external_roots.read()),
+            &member_excludes.read(),
+        );
         let extra_roots = content_roots(&settings.effective(), &root, &build_cache, trusted.load(Ordering::Acquire));
         mark("roots");
 
@@ -272,6 +286,7 @@ impl Host {
         )?;
         mark("index");
         let lsp = LspManager::new(root.clone(), languages.clone(), sink.clone());
+        lsp.set_java_build_coordinator(self.java_build_coordinator.clone());
         crate::plugins::injections::configure_lsp(&lsp);
         lsp.set_execution_allowed(trusted.load(Ordering::Acquire));
         lsp.set_content_roots(language_server_roots(&root, extra_roots.clone()));
@@ -416,6 +431,7 @@ impl Host {
                         &effective.inspections,
                         lang_level,
                     );
+                    let generated_workspace = !cfg.args.iter().any(|arg| arg == "-data");
                     ide_sdk::java::configure_jdtls(
                         cfg,
                         server_root,
@@ -427,6 +443,12 @@ impl Host {
                         &bundles,
                         lombok.jar(),
                     );
+                    if generated_workspace && server_root != window_root {
+                        // The same build can be selected from a containing window and from a
+                        // window opened directly on it. They must not lock the same Eclipse
+                        // metadata directory while keeping independent editor buffers.
+                        scope_java_workspace(cfg, window_root);
+                    }
                     ide_sdk::apply::configure_gradle_runtime(cfg, root, server_root, &effective);
                     let gradle_dirs: Vec<_> = std::iter::once(data_dir.join("gradle"))
                         .chain(dirs::cache_dir().map(|dir| dir.join("openidea").join("gradle")))
@@ -579,7 +601,7 @@ impl Host {
         for repo in repos.read().all() {
             repo.set_execution_allowed(trusted.load(Ordering::Acquire));
         }
-        let git_metadata = git_metadata_watch(&root, &sink);
+        let git_metadata = git_metadata_watch(&root, &sink, &repos);
         if let Some(watch) = &git_metadata {
             watch.set_repos(repos.read().all(), &root);
         }
@@ -613,6 +635,7 @@ impl Host {
             let sink = sink.clone();
             let root = root.clone();
             let detected_roots = detected_roots.clone();
+            let external_roots = external_roots.clone();
             let member_excludes = member_excludes.clone();
             let history = history.clone();
             let remote = self.remote.clone();
@@ -762,7 +785,12 @@ impl Host {
                             // leave the index and watcher too.
                             let effective = settings.effective();
                             let members = member_excludes.read();
-                            let fresh_excludes = exclude_globs(&root, &effective, &fresh, &members);
+                            let fresh_excludes = exclude_globs(
+                                &root,
+                                &effective,
+                                &with_external(&fresh, &external_roots.read()),
+                                &members,
+                            );
                             index.set_scope(
                                 index_roots(
                                     &root,
@@ -790,8 +818,9 @@ impl Host {
                             trusted.load(Ordering::Acquire),
                         );
                     }
-                    let vcs_moved = batch.vcs.iter().any(|p| vcs_path_changed(p));
-                    if git_dirs || vcs_moved {
+                    let vcs: Vec<PathBuf> = batch.vcs.iter().filter(|p| vcs_path_changed(p)).cloned().collect();
+                    forget_blames(repos.read().all(), &[&changed[..], &batch.removed, &batch.ignored, &vcs].concat());
+                    if git_dirs || !vcs.is_empty() {
                         sink.emit(IdeEvent::VcsChanged { root: root.clone().into() });
                     }
                     // A working copy appeared below the project (a checkout made inside it, a
@@ -919,6 +948,7 @@ impl Host {
                     &lsp,
                     Some(&kotlin_bridge),
                     Some(&phpstan),
+                    &repos,
                 )?;
                 Some((r.clone(), w))
             })
@@ -986,6 +1016,7 @@ impl Host {
             structure: Arc::new(StructureService::new(syntax.clone())),
             syntax,
             detected_roots,
+            external_roots,
             member_excludes,
             member_trust: RwLock::new(initial_member_trust),
             cache_dir: self.local_data_dir.join("cache").join(&project_key),
@@ -1413,6 +1444,7 @@ impl Host {
             structure: Arc::new(StructureService::new(syntax.clone())),
             syntax,
             detected_roots: Arc::default(),
+            external_roots: Arc::default(),
             member_excludes: Arc::default(),
             member_trust: RwLock::default(),
             cache_dir: self.local_data_dir.join("cache").join(&project_key),
@@ -2202,7 +2234,7 @@ impl Project {
             &self.root,
             &self.build_cache_dir(),
             &settings.languages.java.gradle,
-            &self.detected_roots.read(),
+            &with_external(&self.detected_roots.read(), &self.external_roots.read()),
         );
         linked_roots(&self.root, &settings, &detected)
     }
@@ -2283,7 +2315,12 @@ impl Project {
 
     /// `files.exclude`, the ignored names and the effective excluded roots (user-marked and detected).
     pub fn exclude_globs(&self) -> Vec<String> {
-        exclude_globs(&self.root, &self.settings.effective(), &self.detected_roots.read(), &self.member_excludes.read())
+        exclude_globs(
+            &self.root,
+            &self.settings.effective(),
+            &with_external(&self.detected_roots.read(), &self.external_roots.read()),
+            &self.member_excludes.read(),
+        )
     }
 
     /// The exclude globs below `dir` (the project folder or a content root), relative to it: a
@@ -2345,6 +2382,12 @@ impl Project {
             return;
         }
         *self.member_excludes.write() = member_excludes(&self.settings, &self.root);
+        let external =
+            external_maven_roots(&self.root, &self.settings.effective(), &self.build_cache_dir(), self.is_trusted());
+        if *self.external_roots.read() != external {
+            *self.external_roots.write() = external;
+            self.sink.emit(IdeEvent::ProjectRootsChanged { root: self.root.clone().into() });
+        }
         let (roots, excludes) = (self.content_roots(), self.exclude_globs());
         self.lsp.set_content_roots(language_server_roots(&self.root, roots.clone()));
         self.lsp.set_jdtls_import_roots(ide_build::maven_external_roots(
@@ -2378,6 +2421,7 @@ impl Project {
                 &self.lsp,
                 self.kotlin_bridge.as_ref(),
                 self.phpstan.as_ref(),
+                &self.repos,
             ) {
                 watchers.push((r, w));
             }
@@ -2737,8 +2781,9 @@ fn content_root_watcher(
     lsp: &Arc<LspManager>,
     kotlin_bridge: Option<&Arc<crate::kotlin_bridge::KotlinBridge>>,
     phpstan: Option<&Arc<crate::phpstan::Phpstan>>,
+    repos: &Arc<RwLock<Repos>>,
 ) -> Option<Watcher> {
-    let (kotlin_bridge, phpstan) = (kotlin_bridge.cloned(), phpstan.cloned());
+    let (kotlin_bridge, phpstan, repos) = (kotlin_bridge.cloned(), phpstan.cloned(), Arc::downgrade(repos));
     let (index, documents, history, lsp) = (index.clone(), documents.clone(), history.clone(), lsp.clone());
     let (root, events) = (dir.to_path_buf(), sink.clone());
     Watcher::start(
@@ -2764,9 +2809,13 @@ fn content_root_watcher(
             }
             documents.on_disk_changed(&[&changed[..], &ignored].concat());
             record_external_changes(&history, &changed, &batch.removed);
+            let vcs: Vec<PathBuf> = batch.vcs.iter().filter(|p| vcs_path_changed(p)).cloned().collect();
+            if let Some(repos) = repos.upgrade() {
+                forget_blames(repos.read().all(), &[&changed[..], &batch.removed, &batch.ignored, &vcs].concat());
+            }
             // A member outside the project folder: its repository changes (commit, checkout,
             // fetch, pull) reach the UI only through this watcher.
-            if batch.vcs.iter().any(|p| vcs_path_changed(p)) {
+            if !vcs.is_empty() {
                 events.emit(IdeEvent::VcsChanged { root: root.clone().into() });
             }
         }),
@@ -2946,6 +2995,42 @@ fn with_gradle_roots(
     out
 }
 
+/// Roots detected in the Maven modules outside `root` that the project links (linked POMs and,
+/// when trusted, `../` reactor modules), as IDEA gives such modules source folders of their own.
+/// Paths are absolute in `normalize` form (`Users/me/svc/src/main/java`), the form the UI
+/// compares; `detected_from` keeps the absolute POM path, like [`with_gradle_roots`] owners.
+fn external_maven_roots(
+    root: &Path,
+    settings: &ide_core::settings::Settings,
+    build_cache: &Path,
+    trusted: bool,
+) -> Vec<SourceFolder> {
+    let mut out: Vec<SourceFolder> = Vec::new();
+    for dir in ide_build::maven_external_roots(root, build_cache, &settings.languages.java.maven, trusted) {
+        let dir = dunce::canonicalize(&dir).unwrap_or(dir);
+        if dir.starts_with(root) || root.starts_with(&dir) {
+            continue;
+        }
+        let base = dir.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_owned();
+        for folder in ide_workspace::roots::detect(&dir) {
+            let abs = if folder.path.is_empty() { base.clone() } else { format!("{base}/{}", folder.path) };
+            let path = ide_workspace::roots::normalize(&abs);
+            if !out.iter().any(|o| o.path == path) {
+                let detected_from = folder.detected_from.map(|from| format!("{base}/{from}"));
+                out.push(SourceFolder { path, kind: folder.kind, detected_from });
+            }
+        }
+    }
+    out
+}
+
+/// `detected` followed by the external roots it doesn't already have.
+fn with_external(detected: &[SourceFolder], external: &[SourceFolder]) -> Vec<SourceFolder> {
+    let mut out = detected.to_vec();
+    out.extend(external.iter().filter(|e| !detected.iter().any(|d| d.path == e.path)).cloned());
+    out
+}
+
 /// Project-relative paths of explicitly attached workspace projects or content roots inside `root`.
 fn attached_in_root(root: &Path, settings: &ide_core::settings::Settings) -> Vec<String> {
     let mut out = Vec::new();
@@ -3033,6 +3118,15 @@ fn exclude_globs(
     globs
 }
 
+fn scope_java_workspace(cfg: &mut ide_language::LanguageServerConfig, window_root: &Path) {
+    if let Some(index) = cfg.args.iter().position(|arg| arg == "-data")
+        && let Some(data) = cfg.args.get_mut(index + 1)
+    {
+        data.push_str("-window-");
+        data.push_str(&project_key(window_root));
+    }
+}
+
 pub(crate) fn project_key(root: &Path) -> String {
     // Stable FNV-1a directory name per project for caches.
     let s = root.to_string_lossy();
@@ -3099,7 +3193,7 @@ impl DocumentObserver for LspObserver {
     ) {
         self.0.did_change(doc, version, changes, full_text);
     }
-    fn saved(&self, doc: ide_core::DocId, _path: &Path, text: &str) {
+    fn saved(&self, doc: ide_core::DocId, _path: &Path, text: &str, _bytes: &[u8]) {
         self.0.did_save(doc, text);
     }
     fn closed(&self, doc: ide_core::DocId, _path: &Path) {
@@ -3171,8 +3265,8 @@ impl DocumentObserver for HistoryObserver {
             tracing::warn!("local history: {e}");
         }
     }
-    fn saved(&self, _doc: ide_core::DocId, path: &Path, text: &str) {
-        if let Err(e) = self.history.record_saved(path, text, "Saved") {
+    fn saved(&self, _doc: ide_core::DocId, path: &Path, text: &str, bytes: &[u8]) {
+        if let Err(e) = self.history.record_saved(path, text, "Saved", bytes) {
             tracing::warn!("local history: {e}");
         }
     }
@@ -3192,7 +3286,7 @@ struct DeployObserver {
 }
 
 impl DocumentObserver for DeployObserver {
-    fn saved(&self, _doc: ide_core::DocId, path: &Path, _text: &str) {
+    fn saved(&self, _doc: ide_core::DocId, path: &Path, _text: &str, _bytes: &[u8]) {
         if !self.trusted.load(Ordering::Acquire) {
             return;
         }
@@ -3271,6 +3365,20 @@ mod vue_release_tests {
 
 #[cfg(test)]
 mod maven_linkage_tests {
+    #[test]
+    fn nested_java_workspaces_have_distinct_metadata_paths() {
+        let mut cfg: ide_language::LanguageServerConfig = serde_json::from_value(serde_json::json!({
+            "name": "jdtls", "command": "jdtls", "args": ["-data", "workspace"]
+        }))
+        .unwrap();
+        let original = cfg.clone();
+        super::scope_java_workspace(&mut cfg, std::path::Path::new("/parent"));
+        assert_ne!(cfg.args, original.args);
+        let mut other = original;
+        super::scope_java_workspace(&mut other, std::path::Path::new("/other"));
+        assert_ne!(cfg.args, other.args);
+    }
+
     #[test]
     fn explicit_gradle_links_preserve_independent_eclipse_projects() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3420,9 +3528,17 @@ mod maven_linkage_tests {
 
 /// Commits, checkouts and resets made outside the IDE in a git directory the project
 /// watcher doesn't see (the project is a subfolder of its repository, or a linked worktree).
-fn git_metadata_watch(root: &Path, sink: &SharedSink) -> Option<Arc<ide_vcs::MetadataWatch>> {
-    let (root, sink) = (root.to_path_buf(), sink.clone());
+fn git_metadata_watch(
+    root: &Path,
+    sink: &SharedSink,
+    repos: &Arc<RwLock<Repos>>,
+) -> Option<Arc<ide_vcs::MetadataWatch>> {
+    let (root, sink, repos) = (root.to_path_buf(), sink.clone(), Arc::downgrade(repos));
     ide_vcs::MetadataWatch::new(move |paths| {
+        if let Some(repos) = repos.upgrade() {
+            let paths: Vec<PathBuf> = paths.iter().filter(|p| vcs_path_changed(p)).cloned().collect();
+            forget_blames(repos.read().all(), &paths);
+        }
         if paths.iter().any(|p| vcs_path_changed(p)) {
             sink.emit(IdeEvent::VcsChanged { root: root.clone().into() });
         }
@@ -3430,6 +3546,17 @@ fn git_metadata_watch(root: &Path, sink: &SharedSink) -> Option<Arc<ide_vcs::Met
     .map(Arc::new)
     .map_err(|e| tracing::warn!("{}", e.message))
     .ok()
+}
+
+/// Drops the kept revision blames (Annotate, inline blame) that `changed` makes stale; the IDE's
+/// own index refreshes are left out, as for `VcsChanged`.
+fn forget_blames(repos: &[Arc<Repo>], changed: &[PathBuf]) {
+    if changed.is_empty() {
+        return;
+    }
+    for repo in repos {
+        repo.forget_blames_on_change(changed);
+    }
 }
 
 /// Whether a VCS metadata path changed for a reason other than our own status run

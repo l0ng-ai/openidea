@@ -120,6 +120,27 @@ pub trait PluginWorkspace: Send + Sync {
     fn indexed_files(&self, _root: &Path, _matches: &dyn Fn(&Path) -> bool, _limit: usize) -> Option<Vec<PathBuf>> {
         None
     }
+    /// Cooperatively interruptible variant of [`Self::indexed_files`] with a basename pre-filter.
+    ///
+    /// The default implementation only checks `stopped` once and delegates to `indexed_files`
+    /// without basename pre-filtering or mid-scan interruption; index-backed implementations
+    /// should override this to forward to `ProjectIndex::files_matching_until`.
+    fn indexed_files_until(
+        &self,
+        root: &Path,
+        _name_matches: &dyn Fn(&str) -> bool,
+        matches: &dyn Fn(&Path) -> bool,
+        limit: usize,
+        stopped: &dyn Fn() -> bool,
+    ) -> ide_index::FilesMatch {
+        if stopped() {
+            return ide_index::FilesMatch::Interrupted;
+        }
+        match self.indexed_files(root, matches, limit) {
+            Some(files) => ide_index::FilesMatch::Found(files),
+            None => ide_index::FilesMatch::Empty,
+        }
+    }
     /// Sends `method` to the running language server named `server` of the project at
     /// `root`: a request, or with `notify` a notification (the result is null).
     #[allow(clippy::too_many_arguments)]
@@ -326,6 +347,42 @@ pub(super) struct Timer {
 }
 /// Most output one stream of a handle holds until the plugin reads it.
 const MAX_PENDING: usize = 1 << 20;
+
+/// Fast basename pre-filter extracted from a `globset` pattern with `literal_separator(true)`.
+/// Only skips entries that provably cannot match the full glob; candidates are still verified by `globset`.
+enum GlobNameFilter<'a> {
+    Any,
+    Exact(&'a str),
+    Affix(&'a str, &'a str),
+}
+
+impl<'a> GlobNameFilter<'a> {
+    fn from_glob(glob: &'a str) -> Self {
+        if glob.contains(['{', '}', '[', ']', '?', '\\']) {
+            return Self::Any;
+        }
+        let tail = glob.rsplit('/').next().unwrap_or(glob);
+        if tail.is_empty() || tail == "*" || tail.contains("**") {
+            return Self::Any;
+        }
+        match tail.split_once('*') {
+            None => Self::Exact(tail),
+            Some((prefix, suffix)) if !suffix.contains('*') => Self::Affix(prefix, suffix),
+            Some(_) => Self::Any,
+        }
+    }
+
+    #[inline]
+    fn matches(&self, name: &str) -> bool {
+        match *self {
+            Self::Any => true,
+            Self::Exact(exact) => name == exact,
+            Self::Affix(prefix, suffix) => {
+                name.len() >= prefix.len() + suffix.len() && name.starts_with(prefix) && name.ends_with(suffix)
+            }
+        }
+    }
+}
 /// Most files `find-files` walks before giving up.
 const MAX_WALK: usize = 200_000;
 
@@ -3399,25 +3456,48 @@ impl HostApi for PluginApi {
         workspace.artifacts(root)
     }
 
-    fn find_files(&self, root: &Path, glob: &str, limit: usize) -> Result<Vec<String>, HostError> {
+    fn find_files(
+        &self,
+        root: &Path,
+        glob: &str,
+        limit: usize,
+        cancel: &CancellationToken,
+        deadline: Instant,
+    ) -> Result<Vec<String>, HostError> {
         let matcher = globset::GlobBuilder::new(glob)
             .literal_separator(true)
             .build()
             .map_err(|e| HostError::Invalid(format!("{glob:?}: {e}")))?
             .compile_matcher();
+        let name_filter = GlobNameFilter::from_glob(glob);
+        let stopped = || cancel.is_cancelled() || Instant::now() >= deadline;
+        let interrupted = || {
+            if cancel.is_cancelled() { HostError::Cancelled } else { HostError::Failed("file search timed out".into()) }
+        };
+        if stopped() {
+            return Err(interrupted());
+        }
         // Project scope visits hidden files and folders (`.github`, `.config`):
         // only `.git` internals stay out, as in the walk below.
         let visible = |rel: &Path| !rel.iter().any(|c| c == ".git");
         // The project index already lists the files: walking a large tree on every call can take
         // longer than an editor provider's deadline (the plugin is then stopped as crashed).
-        if let Some(files) = self
-            .shared
-            .workspace()
-            .and_then(|w| w.indexed_files(root, &|rel| visible(rel) && matcher.is_match(rel), limit))
-        {
-            let mut out: Vec<String> = files.iter().map(|p| to_ipc(p)).collect();
-            out.sort();
-            return Ok(out);
+        if let Some(workspace) = self.shared.workspace() {
+            match workspace.indexed_files_until(
+                root,
+                &|name| name_filter.matches(name),
+                &|rel| visible(rel) && matcher.is_match(rel),
+                limit,
+                &stopped,
+            ) {
+                ide_index::FilesMatch::Found(files) => {
+                    let mut out: Vec<String> = files.iter().map(|p| to_ipc(p)).collect();
+                    out.sort();
+                    return Ok(out);
+                }
+                ide_index::FilesMatch::Interrupted => return Err(interrupted()),
+                ide_index::FilesMatch::Empty => {}
+            }
         }
         // A project window group's members are project scope too (their files
         // are in the group's index, and a group root holds none of them).
@@ -3425,6 +3505,9 @@ impl HostApi for PluginApi {
         roots.extend(self.member_roots(root));
         let mut out = Vec::new();
         'walk: for root in &roots {
+            if stopped() {
+                return Err(interrupted());
+            }
             for (n, entry) in ignore::WalkBuilder::new(root)
                 .hidden(false)
                 .filter_entry(|e| e.file_name() != ".git")
@@ -3432,10 +3515,18 @@ impl HostApi for PluginApi {
                 .flatten()
                 .enumerate()
             {
+                if n & 0xff == 0 && stopped() {
+                    return Err(interrupted());
+                }
                 if n >= MAX_WALK || out.len() >= limit {
                     break 'walk;
                 }
                 if !entry.file_type().is_some_and(|t| t.is_file()) {
+                    continue;
+                }
+                if let Some(fname) = entry.file_name().to_str()
+                    && !name_filter.matches(fname)
+                {
                     continue;
                 }
                 let Ok(rel) = entry.path().strip_prefix(root) else { continue };
@@ -3443,6 +3534,9 @@ impl HostApi for PluginApi {
                     out.push(to_ipc(entry.path()));
                 }
             }
+        }
+        if stopped() {
+            return Err(interrupted());
         }
         out.sort();
         Ok(out)
@@ -4179,7 +4273,7 @@ impl HostApi for PluginApi {
         Ok(())
     }
 
-    fn post_view_message(&self, view: &str, message: String) -> Result<(), HostError> {
+    fn post_view_message(&self, client: Option<&str>, view: &str, message: String) -> Result<(), HostError> {
         let declared = super::ui_points::WEB_POINTS
             .iter()
             .any(|point| self.shared.ui.items(point, Some(self.id())).iter().any(|i| i.key == view));
@@ -4187,7 +4281,7 @@ impl HostApi for PluginApi {
             return Err(HostError::NotFound(format!("the plugin declares no view {view:?}")));
         }
         let event = PluginEvent::ViewMessage { plugin_id: self.id().to_owned(), view: view.to_owned(), message };
-        self.shared.sink.emit(None, event);
+        self.shared.sink.emit(client, event);
         Ok(())
     }
 
@@ -4667,6 +4761,20 @@ impl PluginWorkspace for HostWorkspace {
         // The index covering `root`: the project rooted there, or the workspace
         // group project whose member it is (a member's files are in the group's).
         HostWorkspace::project_covering(self, root)?.index.files_matching(root, matches, limit)
+    }
+
+    fn indexed_files_until(
+        &self,
+        root: &Path,
+        name_matches: &dyn Fn(&str) -> bool,
+        matches: &dyn Fn(&Path) -> bool,
+        limit: usize,
+        stopped: &dyn Fn() -> bool,
+    ) -> ide_index::FilesMatch {
+        let Some(project) = HostWorkspace::project_covering(self, root) else {
+            return ide_index::FilesMatch::Empty;
+        };
+        project.index.files_matching_until(root, name_matches, matches, limit, &stopped)
     }
 
     fn symbols(
@@ -5226,7 +5334,9 @@ mod tests {
         let file = root.join("src/Example.java");
         std::fs::write(&file, "class Example {}\n").unwrap();
         let api = api(&root, Arc::default());
-        assert_eq!(api.find_files(&root, "**/*.java", 8).unwrap(), [to_ipc(&file)]);
+        let cancel = CancellationToken::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        assert_eq!(api.find_files(&root, "**/*.java", 8, &cancel, deadline).unwrap(), [to_ipc(&file)]);
         assert_eq!(api.vcs_status(&root).unwrap().unwrap().root, to_ipc(&root));
     }
 
@@ -5266,29 +5376,72 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(tmp.path()).unwrap();
         let api = api(&root, Arc::default());
+        let cancel = CancellationToken::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
         *api.shared.workspace.write() = Some(Arc::new(Indexed(
             root.clone(),
             vec!["src/b/UserMapper.xml", "src/a/OrderMapper.xml", ".idea/workspace.xml", ".git/index.xml", "pom.xml"],
         )));
         // Listed by the index, not walked: none of these exist on disk.
         assert_eq!(
-            api.find_files(&root, "**/*Mapper.xml", 10).unwrap(),
+            api.find_files(&root, "**/*Mapper.xml", 10, &cancel, deadline).unwrap(),
             [to_ipc(&root.join("src/a/OrderMapper.xml")), to_ipc(&root.join("src/b/UserMapper.xml"))]
         );
         // Hidden folders are visited like any project scope; `.git` internals are not.
-        assert_eq!(api.find_files(&root, "**/*.xml", 10).unwrap().len(), 4);
-        assert_eq!(api.find_files(&root, ".idea/*.xml", 10).unwrap(), [to_ipc(&root.join(".idea/workspace.xml"))]);
-        assert_eq!(api.find_files(&root, "**/*.xml", 1).unwrap().len(), 1);
+        assert_eq!(api.find_files(&root, "**/*.xml", 10, &cancel, deadline).unwrap().len(), 4);
+        assert_eq!(
+            api.find_files(&root, ".idea/*.xml", 10, &cancel, deadline).unwrap(),
+            [to_ipc(&root.join(".idea/workspace.xml"))]
+        );
+        assert_eq!(api.find_files(&root, "**/*.xml", 1, &cancel, deadline).unwrap().len(), 1);
+        // Brace / character-class globs bypass literal basename pre-filtering cleanly.
+        assert_eq!(
+            api.find_files(&root, "**/{pom,workspace}.{xml,yml}", 10, &cancel, deadline).unwrap(),
+            [to_ipc(&root.join(".idea/workspace.xml")), to_ipc(&root.join("pom.xml"))]
+        );
         // Another root: no index covers it, so the disk is walked.
         let other = root.join("other");
         std::fs::create_dir_all(other.join(".config/tool")).unwrap();
         std::fs::write(other.join("a.xml"), "").unwrap();
         std::fs::write(other.join(".config/tool/index.xml"), "").unwrap();
-        assert_eq!(api.find_files(&other, "*.xml", 10).unwrap(), [to_ipc(&other.join("a.xml"))]);
+        assert_eq!(api.find_files(&other, "*.xml", 10, &cancel, deadline).unwrap(), [to_ipc(&other.join("a.xml"))]);
         assert_eq!(
-            api.find_files(&other, ".config/tool/*.xml", 10).unwrap(),
+            api.find_files(&other, ".config/tool/*.xml", 10, &cancel, deadline).unwrap(),
             [to_ipc(&other.join(".config/tool/index.xml"))]
         );
+    }
+
+    #[test]
+    fn find_files_honours_deadline_and_cancellation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::write(root.join("Chart.yaml"), "name: demo\n").unwrap();
+        let api = api(&root, Arc::default());
+
+        // Past deadline returns a recoverable failure instead of completing or hanging.
+        let expired = Instant::now().checked_sub(Duration::from_millis(1)).unwrap_or_else(Instant::now);
+        let err = api.find_files(&root, "**/Chart.yaml", 10, &CancellationToken::new(), expired).unwrap_err();
+        assert!(matches!(err, HostError::Failed(ref msg) if msg.contains("timed out")), "{err:?}");
+
+        // Cancelled token returns HostError::Cancelled.
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let err =
+            api.find_files(&root, "**/Chart.yaml", 10, &cancel, Instant::now() + Duration::from_secs(5)).unwrap_err();
+        assert!(matches!(err, HostError::Cancelled), "{err:?}");
+
+        // GlobNameFilter soundness across exact, affix, wildcard, and metacharacter patterns.
+        assert!(GlobNameFilter::from_glob("**/Chart.yaml").matches("Chart.yaml"));
+        assert!(!GlobNameFilter::from_glob("**/Chart.yaml").matches("Chart.yml"));
+        assert!(GlobNameFilter::from_glob("**/*Mapper.xml").matches("UserMapper.xml"));
+        assert!(!GlobNameFilter::from_glob("**/*Mapper.xml").matches("pom.xml"));
+        assert!(GlobNameFilter::from_glob("**/values-*.yaml").matches("values-prod.yaml"));
+        assert!(!GlobNameFilter::from_glob("**/values-*.yaml").matches("values.yaml"));
+        assert!(GlobNameFilter::from_glob("**/a*b").matches("ab"));
+        assert!(!GlobNameFilter::from_glob("**/a*b").matches("a"));
+        assert!(GlobNameFilter::from_glob("**/{Chart,values}.yaml").matches("anything"));
+        assert!(GlobNameFilter::from_glob("**/Chart.y?ml").matches("anything"));
+        assert!(GlobNameFilter::from_glob("src/**").matches("anything"));
     }
 
     /// A workspace whose container root has no files: the member holds them.
@@ -5330,14 +5483,22 @@ mod tests {
         std::fs::write(root.join(".openidea/workspace.json"), "{}").unwrap();
         std::fs::write(member.join("src/UserMapper.xml"), "<mapper/>").unwrap();
         let api = api(&root, Arc::default());
+        let cancel = CancellationToken::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
         *api.shared.workspace.write() = Some(Arc::new(Members(root.clone(), vec![member.clone()])));
         // The container holds no sources: the member's files are project scope.
-        assert_eq!(api.find_files(&root, "**/*Mapper.xml", 10).unwrap(), [to_ipc(&member.join("src/UserMapper.xml"))]);
+        assert_eq!(
+            api.find_files(&root, "**/*Mapper.xml", 10, &cancel, deadline).unwrap(),
+            [to_ipc(&member.join("src/UserMapper.xml"))]
+        );
         // A member root lists its own files, like any project root.
-        assert_eq!(api.find_files(&member, "src/*.xml", 10).unwrap(), [to_ipc(&member.join("src/UserMapper.xml"))]);
+        assert_eq!(
+            api.find_files(&member, "src/*.xml", 10, &cancel, deadline).unwrap(),
+            [to_ipc(&member.join("src/UserMapper.xml"))]
+        );
         // And a path outside the group is never listed.
         std::fs::write(base.join("OutsideMapper.xml"), "<mapper/>").unwrap();
-        assert!(api.find_files(&root, "**/*Mapper.xml", 10).unwrap().len() == 1);
+        assert!(api.find_files(&root, "**/*Mapper.xml", 10, &cancel, deadline).unwrap().len() == 1);
     }
 
     #[test]

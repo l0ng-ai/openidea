@@ -3,7 +3,10 @@
  * plus the explicit actions code.quickDocumentation (F1, sticky popup with
  * history, `docs.ts`) and code.quickDefinition (⌥Space, definition source popup).
  */
-import { EditorSelection } from "@codemirror/state";
+import { EditorSelection, type EditorState, type Text } from "@codemirror/state";
+import { javascriptLanguage } from "@codemirror/lang-javascript";
+import { syntaxTree } from "@codemirror/language";
+import type { SyntaxNode } from "@lezer/common";
 import {
   closeHoverTooltips,
   hasHoverTooltips,
@@ -52,12 +55,102 @@ import { tooltipBounds } from "@/editor/core/cm/setup";
 
 let hoverRequest: RequestId | null = null;
 
+const COMMENT_DOC_MAX_LINES = 20;
+const COMMENT_DOC_MAX_CHARS = 8_192;
+const COMMENT_DOC_LANGUAGES = new Set(["javascript", "typescript", "javascriptreact", "typescriptreact"]);
+const COMMENT_DOC_COMPONENTS = new Set(["vue", "svelte", "astro"]);
+const COMMENT_DOC_DECLARATIONS = new Set([
+  "VariableDeclaration",
+  "FunctionDeclaration",
+  "ClassDeclaration",
+  "InterfaceDeclaration",
+  "TypeAliasDeclaration",
+  "EnumDeclaration",
+  "NamespaceDeclaration",
+  "Property",
+  "PropertyDeclaration",
+  "MethodDeclaration",
+  "PropertyType",
+  "MethodType",
+]);
+
+function commentDeclaration(name: SyntaxNode): SyntaxNode | null {
+  let declaration = name.parent;
+  if (!declaration || !COMMENT_DOC_DECLARATIONS.has(declaration.name)) return null;
+  switch (name.name) {
+    case "VariableDefinition":
+      if (declaration.getChild("VariableDefinition")?.from !== name.from) return null;
+      break;
+    case "TypeDefinition":
+    case "PropertyDefinition":
+    case "PrivatePropertyDefinition":
+      break;
+    case "String":
+      if (declaration.name !== "Property" || declaration.firstChild?.from !== name.from) return null;
+      break;
+    default:
+      return null;
+  }
+  while (declaration.parent?.name === "ExportDeclaration" || declaration.parent?.name === "AmbientDeclaration") {
+    declaration = declaration.parent;
+  }
+  return declaration;
+}
+
+function leadingCommentDoc(doc: Text, declaration: SyntaxNode): string | null {
+  const start = doc.lineAt(declaration.from);
+  if (doc.sliceString(start.from, declaration.from).trim()) return null;
+  const blocks: string[] = [];
+  const earliest = doc.line(Math.max(1, start.number - COMMENT_DOC_MAX_LINES)).from;
+  const limit = Math.max(earliest, declaration.from - COMMENT_DOC_MAX_CHARS);
+  let next = start.number;
+  for (let node = declaration.prevSibling; node && node.from >= limit; node = node.prevSibling) {
+    if (node.name !== "LineComment" && node.name !== "BlockComment") break;
+    const first = doc.lineAt(node.from);
+    const last = doc.lineAt(node.to);
+    if (last.number !== next - 1) break;
+    if (first.from < limit || last.to - first.from > COMMENT_DOC_MAX_CHARS) break;
+    if (doc.sliceString(first.from, node.from).trim() || doc.sliceString(node.to, last.to).trim()) break;
+    const text = doc.sliceString(node.from, node.to);
+    if (node.name === "BlockComment" && (text.startsWith("/**") || !text.endsWith("*/"))) break;
+    blocks.push(
+      node.name === "LineComment"
+        ? text.slice(2).trim()
+        : text
+            .slice(2, -2)
+            .split("\n")
+            .map((line, index) => (index === 0 ? line.trim() : line.trim().replace(/^\*\s?/, "")))
+            .join("\n")
+            .trim(),
+    );
+    next = first.number;
+  }
+  return blocks.reverse().join("\n").trim() || null;
+}
+
+function addCommentDocs(state: EditorState, language: string, pos: number, hover: Hover): Hover {
+  if (!COMMENT_DOC_LANGUAGES.has(language) && !COMMENT_DOC_COMPONENTS.has(language)) return hover;
+  if (hover.contents.kind !== "markdown") return hover;
+  const markdown = hover.contents.value.trim();
+  const signature = /^(`{3,}|~{3,})[\w+#.-]*[ \t]*\r?\n[\s\S]*?^\1[ \t]*$/m.exec(markdown);
+  if (signature?.[0] !== markdown || signature.index !== 0) return hover;
+  const doc = state.doc;
+  const at = hover.range ? rangeToOffsets(doc, hover.range).from : pos;
+  const tree = syntaxTree(state);
+  const findDeclaration = (side: -1 | 1) =>
+    javascriptLanguage.isActiveAt(state, at, side) ? commentDeclaration(tree.resolveInner(at, side)) : null;
+  const declaration = findDeclaration(1) ?? findDeclaration(-1);
+  const docs = declaration && leadingCommentDoc(doc, declaration);
+  if (!docs || markdown.includes(docs)) return hover;
+  return { ...hover, contents: { kind: "markdown", value: `${hover.contents.value}\n\n---\n\n${docs}` } };
+}
+
 /** Documentation of a language construct (PHP's `empty`) at `pos`, via the language's registration. */
 function constructAt(state: EditorView["state"], pos: number, language: string | null | undefined) {
   return languageSemantics(language)?.constructAt?.(state, pos) ?? null;
 }
 
-export async function requestHover(view: EditorView, pos: number): Promise<Hover | null> {
+export async function requestHover(view: EditorView, pos: number, includeCommentDocs = false): Promise<Hover | null> {
   for (const own of contributedAtAll<ContributedHover>(view.state, CONTRIBUTED_HOVER, pos)) {
     const h = own(view.state, pos);
     if (!h) continue;
@@ -78,14 +171,23 @@ export async function requestHover(view: EditorView, pos: number): Promise<Hover
   if (hoverRequest !== null && isTauri()) void commands.cancelRequest(hoverRequest);
   const id = (hoverRequest = nextRequestId());
   try {
+    const state = view.state;
     const h = await lspRequest(
-      () => commands.lspHover(id, doc.doc, offsetToPos(view.state.doc, pos)),
+      () => commands.lspHover(id, doc.doc, offsetToPos(state.doc, pos)),
       () => hoverRequest === id,
     );
-    return h && !isEmptyMarkup(h.contents) ? h : null;
+    if (!h || isEmptyMarkup(h.contents)) return null;
+    return includeCommentDocs && view.state.doc === state.doc && docOf(view) === doc
+      ? addCommentDocs(view.state, doc.language, pos, h)
+      : h;
   } finally {
     if (hoverRequest === id) hoverRequest = null;
   }
+}
+
+/** Hover documentation with the plain comments above the declaration when the server sent none. */
+export function requestHoverWithCommentDocs(view: EditorView, pos: number): Promise<Hover | null> {
+  return requestHover(view, pos, true);
 }
 
 function diagnosticAction(label: string, shortcut: string | undefined, run: () => void): HTMLButtonElement {
@@ -202,7 +304,7 @@ export async function hoverSource(view: EditorView, pos: number) {
   let hover: Hover | null = null;
   if (editorPrefs().codeEditing.quickDocOnHover)
     try {
-      hover = await requestHover(view, pos);
+      hover = await requestHoverWithCommentDocs(view, pos);
     } catch (e) {
       reportLspError(view, e, false);
     }
@@ -346,23 +448,30 @@ export async function quickDocumentation(view: EditorView) {
     return;
   }
   const pos = view.state.selection.main.head;
+  // The Documentation tool window needs no anchor in the editor, so a tab left meanwhile still feeds it.
+  const gone = () => !view.dom.isConnected && !docWindowVisible();
+  // Only the popup needs the caret offset inside the text; a save trimming lines above can leave it past the end.
+  const stale = () => gone() || (pos > view.state.doc.length && !docWindowVisible());
   const lookup = showLookupDocs(view);
   if (lookup === "shown") return;
   if (lookup === "showing") {
+    // The item's documentation doesn't depend on the text typed while it loads.
     const doc = await selectedLookupDoc(view).catch(() => null);
+    if (gone()) return;
     if (!doc) showHint(view, "No documentation found");
-    else showDoc(view, { markup: doc.markup, language: doc.language }, pos);
+    else showDoc(view, { markup: doc.markup, language: doc.language }, Math.min(pos, view.state.doc.length));
     return;
   }
   try {
-    const hover = await requestHover(view, pos);
+    const hover = await requestHoverWithCommentDocs(view, pos);
+    if (stale()) return;
     if (!hover) {
       showHint(view, "No documentation found");
       return;
     }
     showDoc(view, docEntry(view, pos, hover), hover.range ? rangeToOffsets(view.state.doc, hover.range).from : pos);
   } catch (e) {
-    reportLspError(view, e, true);
+    if (!stale()) reportLspError(view, e, true);
   }
 }
 

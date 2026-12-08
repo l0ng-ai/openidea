@@ -13,6 +13,7 @@ const repoData = vi.hoisted(() => ({
   /** Roots whose tags cannot be read (a working copy: Git's tags are not its). */
   noTags: new Set<string>(),
   branchReads: [] as string[],
+  tagReads: [] as string[],
   /** Holds back every branch list until it resolves. */
   branchGate: null as Promise<void> | null,
 }));
@@ -27,12 +28,14 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
         const data = repoData.branches[root] ?? [];
         return (repoData.branchGate ?? Promise.resolve()).then(() => ({ status: "ok", data }));
       },
-      vcsTags: (root: string) =>
-        Promise.resolve(
+      vcsTags: (root: string) => {
+        repoData.tagReads.push(root);
+        return Promise.resolve(
           repoData.noTags.has(root)
             ? { status: "error", error: { message: "not a git repository" } }
             : { status: "ok", data: repoData.tags[root] ?? [] },
-        ),
+        );
+      },
       vcsLog,
       vcsConfigGet: () => Promise.resolve({ status: "ok", data: null }),
     },
@@ -47,6 +50,7 @@ vi.mock("@/platform/actions", async (importOriginal) => ({
 
 import { ContextMenuHost, iconMarkup } from "@/ui";
 import syncStyles from "../BranchSync.module.css";
+import { buildLogTree, type LogTreeInput } from "../log/branchTree";
 import { BranchesPanel } from "../log/BranchesPanel";
 import { FilterBar } from "../log/FilterBar";
 import { setLogOptions } from "../logOptions";
@@ -485,14 +489,59 @@ describe("Git Log branches pane with several repositories", () => {
       fireEvent.change(screen.getByLabelText("Filter branches and tags"), { target: { value: "v2" } });
       expect(await screen.findByText(/v2/)).toBeInTheDocument();
       fireEvent.change(screen.getByLabelText("Filter branches and tags"), { target: { value: "" } });
+      const gitReads = repoData.branchReads.filter((r) => r === "/p/a").length;
+      const tagReads = repoData.tagReads.length;
       const reads = repoData.branchReads.filter((r) => r === "/p/b").length;
       expect(reads).toBeGreaterThan(0);
       await act(async () => useVcs.setState({ version: useVcs.getState().version + 1 }));
-      await waitFor(() => expect(repoData.branchReads.filter((r) => r === "/p/a").length).toBeGreaterThan(1));
+      expect(repoData.tagReads).toHaveLength(tagReads);
+      expect(repoData.branchReads.filter((r) => r === "/p/a")).toHaveLength(gitReads);
+      repoData.tags["/p/a"] = ["v3.0"];
+      await act(async () => useVcs.setState((s) => ({ refsVersion: s.refsVersion + 1 })));
+      fireEvent.change(screen.getByLabelText("Filter branches and tags"), { target: { value: "v3" } });
+      expect(await screen.findByText(/v3/)).toBeInTheDocument();
+      expect(repoData.tagReads.slice(tagReads)).toEqual(["/p/a"]);
       expect(repoData.branchReads.filter((r) => r === "/p/b")).toHaveLength(reads);
     } finally {
       repoData.noTags = new Set();
       useVcs.setState({ kinds: {} });
+    }
+  });
+
+  it("reuses a large tag tree across refreshes and rebuilds it when a tag changes", async () => {
+    const jobs: LogTreeInput[] = [];
+    class TestWorker {
+      onmessage?: (event: { data: ReturnType<typeof buildLogTree> }) => void;
+      postMessage(input: LogTreeInput) {
+        jobs.push(input);
+        queueMicrotask(() => this.onmessage?.({ data: buildLogTree(input) }));
+      }
+      terminate() {}
+    }
+    vi.stubGlobal("Worker", TestWorker);
+    try {
+      const tags = Array.from({ length: 4096 }, (_, i) => `release-${i}`);
+      repoData.tags["/p/a"] = tags;
+      render(<BranchesPanel />);
+      const search = screen.getByLabelText("Filter branches and tags");
+      fireEvent.change(search, { target: { value: "release-4095" } });
+      expect(await screen.findByText("release-4095")).toBeInTheDocument();
+      const count = jobs.length;
+      expect(count).toBeGreaterThan(0);
+      const reads = repoData.tagReads.length;
+      repoData.tags["/p/a"] = [...tags];
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Refresh" })));
+      expect(repoData.tagReads.slice(reads).sort()).toEqual(["/p/a", "/p/b"]);
+      expect(jobs).toHaveLength(count);
+
+      repoData.tags["/p/a"] = [...tags.slice(0, -1), "release-new"];
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Refresh" })));
+      expect(jobs).toHaveLength(count + 1);
+      expect(screen.queryByText("release-4095")).toBeNull();
+      fireEvent.change(search, { target: { value: "release-new" } });
+      expect(await screen.findByText("release-new")).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 

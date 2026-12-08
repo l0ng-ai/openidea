@@ -651,7 +651,6 @@ export class DocModel {
           readOnly: this.meta.readOnly,
           docLength: this.sync.localText.length,
           appearanceOverride: s.currentState().field(localAppearanceField, false),
-          wrapOverride: this.softWrapOverride,
           renderedDocsOverride: this.renderedDocsOverride,
         }),
       ]);
@@ -679,7 +678,6 @@ export class DocModel {
             path: this.path,
             info: this.info,
             readOnly,
-            wrapOverride: this.softWrapOverride,
             renderedDocsOverride: this.renderedDocsOverride,
             appearanceOverride: s.currentState().field(localAppearanceField, false),
           }),
@@ -772,9 +770,9 @@ export class DocModel {
       });
       const effects: StateEffect<unknown>[] = chosen.map((r) => foldEffect.of({ from: r.from, to: r.to }));
       // Folding the header / imports shifts everything below: keep a navigation
-      // target (caret revealed on open) in view.
+      // target (caret revealed on open) in view, and a reopened file where it was.
       if (effects.length && head > 0 && !chosen.some((r) => r.from < head && head <= r.to))
-        effects.push(EditorView.scrollIntoView(head, { y: "center" }));
+        effects.push(s.keepRestoredScroll(head) ?? EditorView.scrollIntoView(head, { y: "center" }));
       if (effects.length) s.reconfigure(effects);
     }
   }

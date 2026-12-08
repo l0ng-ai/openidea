@@ -146,7 +146,12 @@ pub(crate) async fn resolve_launch(
                 if build {
                     apply_external_build_result(&mut info, outputs.failure, true);
                 }
-                info.class_paths = outputs.class_paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+                let class_dirs: Vec<String> =
+                    outputs.class_paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+                info.output_dirs = class_dirs.clone();
+                info.class_paths = class_dirs;
+                info.written_classes =
+                    outputs.written_classes.iter().map(|p| p.to_string_lossy().into_owned()).collect();
                 apply_library_classpath(&mut info, &scope.root, &scope.settings.project_structure.libraries, test);
                 finish_launch(&mut info, &scope.root, &module, &scope.settings, &model, &data_dir);
                 if cancel.is_cancelled() {
@@ -493,7 +498,11 @@ async fn resolve_launch_without_jdtls(
                     &on_event,
                 ) {
                     Ok(Some(outputs)) => {
-                        let built = compile::LaunchBuild { class_dirs: outputs.class_paths, failure: outputs.failure };
+                        let built = compile::LaunchBuild {
+                            class_dirs: outputs.class_paths,
+                            failure: outputs.failure,
+                            written_classes: outputs.written_classes,
+                        };
                         return (model, Some(Ok(built)), true);
                     }
                     Ok(None) => {}
@@ -533,6 +542,8 @@ async fn resolve_launch_without_jdtls(
             if policy != BuildPolicy::NoBuild {
                 info.build = Some(status);
             }
+            info.output_dirs = built.class_dirs.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+            info.written_classes = built.written_classes.iter().map(|p| p.to_string_lossy().into_owned()).collect();
             class_paths.extend(built.class_dirs.iter().map(|p| p.to_string_lossy().into_owned()));
         }
     }
