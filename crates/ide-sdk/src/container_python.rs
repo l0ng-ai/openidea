@@ -186,7 +186,8 @@ pub fn local_folders(dir: &Path, snapshot: &Snapshot) -> Vec<PathBuf> {
     if snapshot.distro.is_some() { folders.collect() } else { folders.filter(|p| p.is_dir()).collect() }
 }
 
-/// The neutral virtualenv's `site-packages` folders that hold a stub package (`django-stubs`):
+/// The neutral virtualenv's `site-packages` folders that hold a stub package (`django-types`
+/// installs `django-stubs`). Only stubs the IDE installed live there, so any `*-stubs` counts:
 /// they go before the snapshot's folders, which `extraPaths` would otherwise search first.
 fn stub_folders(venv: &Path) -> Vec<PathBuf> {
     let mut candidates = vec![venv.join("Lib").join("site-packages")];
@@ -204,6 +205,8 @@ fn stub_folders(venv: &Path) -> Vec<PathBuf> {
 /// basedpyright / pyright: the neutral interpreter and the snapshot's folders as
 /// `extraPaths`, after the stub packages installed in the neutral interpreter.
 /// Without a snapshot yet the server only loses the local interpreter.
+/// `extraPaths` are searched in order, before the interpreter's own packages
+/// (pyright `docs/import-resolution.md`), so the stubs must lead them.
 pub fn configure_server(cfg: &mut LanguageServerConfig, snapshot: Option<(&Path, &Snapshot)>) {
     let section = match cfg.name.as_str() {
         "basedpyright" => "basedpyright",
@@ -308,10 +311,13 @@ pub(crate) fn neutral_python_with(
         return None;
     }
     // Stub packages (django-types) are installed here: with pip when this Python ships ensurepip.
+    // Checked once per snapshot, which also covers a virtualenv made before pip was added.
     if !crate::python::has_pip(&python) {
         let dir = crate::python::neutral_dir();
         let args = ["-m", "ensurepip", "--default-pip"];
-        query_in(&python, &args, dir.as_ref().map(|d| d.path()), &[], Duration::from_secs(120));
+        if query_in(&python, &args, dir.as_ref().map(|d| d.path()), &[], Duration::from_secs(120)).is_none() {
+            tracing::warn!("no pip in {}: stub packages need uv to be installed", python.display());
+        }
     }
     Some(python)
 }
