@@ -25,12 +25,12 @@ interface JavaImportLayout {
   imports: readonly TopNode[];
 }
 
-function subtreeHasError(node: SyntaxNode): boolean {
-  const cursor = node.cursor();
-  do {
-    if (cursor.type.isError) return true;
-  } while (cursor.next() && cursor.from < node.to);
-  return false;
+function isPlainImport(node: SyntaxNode): boolean {
+  let plain = true;
+  node.cursor().iterate((child) => {
+    if (child.type.isError || child.name === "LineComment" || child.name === "BlockComment") plain = false;
+  });
+  return plain;
 }
 
 function analyzeJavaImports(raw: string): JavaImportLayout {
@@ -42,7 +42,7 @@ function analyzeJavaImports(raw: string): JavaImportLayout {
   const imports: TopNode[] = [];
 
   for (let child = top.firstChild; child; child = child.nextSibling) {
-    const isError = child.type.isError || (child.name === "ImportDeclaration" && subtreeHasError(child));
+    const isError = child.type.isError || (child.name === "ImportDeclaration" && !isPlainImport(child));
     const entry: TopNode = { name: child.name, from: child.from, to: child.to, isError };
     nodes.push(entry);
 
@@ -63,7 +63,10 @@ function analyzeJavaImports(raw: string): JavaImportLayout {
 }
 
 function normalizeImport(statement: string): string {
-  return statement.replace(/\s+/g, " ").trim();
+  return statement
+    .replace(/\s*([.;])\s*/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 /**

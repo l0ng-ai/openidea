@@ -111,6 +111,20 @@ describe("resolveJavaImportConflicts (#8326)", () => {
     );
   });
 
+  it("deduplicates imports with different whitespace around punctuation", () => {
+    const file = (...lines: string[]) => ["package app;", ...lines, "class App {}", ""].join("\n");
+    const m = createMergeState(file("import a.A;", "import b.B;"), file(), file("import a . A ;", "import c.C;"));
+    expect(m.resolveImports()).toBe(true);
+    expect(m.text).toBe(file("import a.A;", "import b.B;", "import c.C;"));
+  });
+
+  it.each(["import a.A", "import a /* keep */ .A;"])("leaves the conflict unresolved for %s", (statement) => {
+    const file = (...lines: string[]) => ["package app;", ...lines, "class App {}", ""].join("\n");
+    const m = createMergeState(file(statement), file(), file("import c.C;"));
+    expect(m.resolveImports()).toBe(false);
+    expect(summarize(m.state).conflicts).toBe(1);
+  });
+
   it("keeps a moved import and emits shared additions once across two conflicts", () => {
     const file = (...names: string[]) =>
       ["package app;", ...names.map((name) => `import lib.${name};`), "class App { Moved field; }", ""].join("\n");
