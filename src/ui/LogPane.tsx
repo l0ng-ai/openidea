@@ -9,6 +9,7 @@ import { IconButton } from "./Button";
 import { logLineColor } from "./logColors";
 import { Toggle } from "./Checkbox";
 import { copySelectionOnKeyDown } from "./selectableText";
+import { useConsoleSelection } from "./useConsoleSelection";
 import styles from "./LogPane.module.css";
 
 export interface LogLine {
@@ -151,7 +152,9 @@ function LogStream(
     };
   }, []);
 
+  const { rangeExtractor, selecting } = useConsoleSelection(scroller, () => setFollow(false));
   const virtualizer = useVirtualizer({
+    rangeExtractor,
     count: lines.length,
     getScrollElement: () => scroller.current,
     estimateSize: () => ROW_HEIGHT,
@@ -253,7 +256,7 @@ function LogStream(
         aria-label={ariaLabel}
         onScroll={(e) => {
           const el = e.currentTarget;
-          setFollow(el.scrollHeight - el.scrollTop - el.clientHeight < 24);
+          if (!selecting) setFollow(el.scrollHeight - el.scrollTop - el.clientHeight < 24);
         }}
       >
         <div ref={inner} className={styles.rows} style={{ height: totalSize }}>
