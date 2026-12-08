@@ -18,9 +18,11 @@ describe("auxiliaryWindow", () => {
     expect(auxiliaryWindow("new-project-project-2")).toEqual({ kind: "new-project", parent: "project-2" });
     expect(auxiliaryWindow("clone-main")).toEqual({ kind: "clone", parent: "main" });
     expect(auxiliaryWindow("connect-project-2")).toEqual({ kind: "connect", parent: "project-2" });
+    expect(auxiliaryWindow("run-configs-main")).toEqual({ kind: "run-configs", parent: "main" });
+    expect(auxiliaryWindow("run-configs-project-2")).toEqual({ kind: "run-configs", parent: "project-2" });
   });
 
-  it.each(["settings", "comparison", "diff", "editor", "deployment", "new-project", "clone", "connect"])(
+  it.each(["settings", "comparison", "diff", "editor", "deployment", "new-project", "clone", "connect", "run-configs"])(
     "grants %s windows permission to close",
     (kind) => {
       expect(capability.windows).toContain(`${kind}-*`);
@@ -31,7 +33,15 @@ describe("auxiliaryWindow", () => {
   );
 
   it("leaves project windows and malformed labels alone", () => {
-    for (const label of ["", "main", "project-1", "settings-", "comparison-main", "comparison-main-x"]) {
+    for (const label of [
+      "",
+      "main",
+      "project-1",
+      "settings-",
+      "run-configs-",
+      "comparison-main",
+      "comparison-main-x",
+    ]) {
       expect(auxiliaryWindow(label)).toBeNull();
     }
   });
