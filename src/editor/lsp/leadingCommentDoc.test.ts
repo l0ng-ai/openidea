@@ -1,6 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
-import { leadingCommentDoc } from "./hover";
+import { EditorView } from "@codemirror/view";
+import { javascript } from "@codemirror/lang-javascript";
+import { html } from "@codemirror/lang-html";
+import type { Extension } from "@codemirror/state";
+import { astro } from "@/editor/core/cm/astro";
+import { vueLanguage } from "@/editor/core/cm/vue";
+import { leadingCommentDoc, requestHoverWithCommentDocs } from "./hover";
+import * as lsp from "./lsp";
 
 function doc(text: string) {
   return EditorState.create({ doc: text }).doc;
@@ -36,4 +43,39 @@ describe("leadingCommentDoc", () => {
     const d = doc("// far above\n\n// near\nfykUsage: 'x',");
     expect(leadingCommentDoc(d, 3)).toBe("near");
   });
+});
+
+const property = "// local comment\nfield: 1,";
+const object = `const example = {\n${property}\n};`;
+const cases: [string, string, string, Extension, boolean][] = [
+  [".ts", "typescript", object, javascript({ typescript: true }), true],
+  [".js", "javascript", object, javascript(), true],
+  [".tsx", "typescriptreact", object, javascript({ typescript: true, jsx: true }), true],
+  [".jsx", "javascriptreact", object, javascript({ jsx: true }), true],
+  [".java", "java", "class Example {\n// local comment\nfield() {}\n}", [], false],
+  [".rs", "rust", "struct Example {\n// local comment\nfield: i32,\n}", [], false],
+  [".vue", "vue", `<script lang="ts">\n${object}\n</script>`, vueLanguage(), true],
+  [".svelte", "svelte", `<script>\n${object}\n</script>`, html(), true],
+  [".astro", "astro", `---\n${object}\n---`, astro(), true],
+  [".vue template", "vue", `<template>\n${property}\n</template>`, vueLanguage(), false],
+  [".svelte markup", "svelte", `<div>\n${property}\n</div>`, html(), false],
+  [".astro style", "astro", `<style>\n${property}\n</style>`, astro(), false],
+];
+
+it.each(cases)("scopes the LSP hover fallback in %s", async (suffix, language, text, support, expected) => {
+  const server = vi.spyOn(lsp, "lspRequest").mockResolvedValue({ contents: { kind: "markdown", value: "signature" } });
+  const view = new EditorView({
+    doc: text,
+    extensions: [
+      support,
+      lsp.lspDoc.of({ doc: 1, path: `/p/example${suffix.split(" ")[0]}`, language, uiMode: null, readOnly: false }),
+    ],
+  });
+  try {
+    const hover = await requestHoverWithCommentDocs(view, text.indexOf("field") + 1);
+    expect(hover?.contents.value).toBe(expected ? "signature\n\n---\n\nlocal comment" : "signature");
+  } finally {
+    view.destroy();
+    server.mockRestore();
+  }
 });

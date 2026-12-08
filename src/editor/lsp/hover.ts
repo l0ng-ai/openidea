@@ -4,6 +4,7 @@
  * history, `docs.ts`) and code.quickDefinition (⌥Space, definition source popup).
  */
 import { EditorSelection, type Text } from "@codemirror/state";
+import { javascriptLanguage } from "@codemirror/lang-javascript";
 import {
   closeHoverTooltips,
   hasHoverTooltips,
@@ -53,6 +54,8 @@ import { tooltipBounds } from "@/editor/core/cm/setup";
 let hoverRequest: RequestId | null = null;
 
 const COMMENT_DOC_MAX_LINES = 20;
+const COMMENT_DOC_LANGUAGES = new Set(["javascript", "typescript", "javascriptreact", "typescriptreact"]);
+const COMMENT_DOC_COMPONENTS = new Set(["vue", "svelte", "astro"]);
 
 /** One comment line's text without its markers (empty for pure open / close lines). */
 function commentText(t: string): string | null {
@@ -119,9 +122,16 @@ function declarationLikeLine(text: string): boolean {
 
 /** Docs shown when the server returned none: the plain comments above the declaration. */
 function commentDocFallback(view: EditorView, pos: number, hover: Hover): string | null {
+  const language = docOf(view)?.language;
+  if (!language) return null;
   const doc = view.state.doc;
   if (pos > doc.length) return null; // a stale caret past a trimmed document
   const at = hover.range ? rangeToOffsets(doc, hover.range).from : pos;
+  if (
+    !COMMENT_DOC_LANGUAGES.has(language) &&
+    !(COMMENT_DOC_COMPONENTS.has(language) && javascriptLanguage.isActiveAt(view.state, at, 1))
+  )
+    return null;
   const line = doc.lineAt(at);
   if (!declarationLikeLine(line.text)) return null;
   const docs = leadingCommentDoc(doc, line.number - 1);
