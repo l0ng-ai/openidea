@@ -1751,13 +1751,27 @@ fn edit_path_calls_have_soft_and_hard_deadlines() {
     assert_eq!((info.stats.crashes, info.stats.activations), (0, 1));
 
     // Past the hard deadline: interrupted; the next call gets a new instance.
-    assert!(provider.highlights(&mis, "spin").is_none());
-    std::thread::sleep(Duration::from_millis(450));
-    // A slow runner may interrupt the spinning call a little after its deadline.
-    assert!(eventually(|| {
-        host.tick();
-        host.info_of("misbehave").unwrap().stats.crashes > 0
-    }));
+    // Nothing waits for the spin, so only `tick` can notice the crash. A call the
+    // plugin's thread starts after the soft deadline is skipped, so a loaded runner
+    // can drop the spin: if no crash comes, the instance must be idle, and the spin
+    // is sent again.
+    let mut crashed = false;
+    for _ in 0..3 {
+        assert!(provider.highlights(&mis, "spin").is_none());
+        std::thread::sleep(Duration::from_millis(450));
+        // A slow runner may interrupt the spinning call a little after its deadline.
+        crashed = eventually(|| {
+            host.tick();
+            host.info_of("misbehave").unwrap().stats.crashes > 0
+        });
+        if crashed {
+            break;
+        }
+        assert!(eventually(|| provider.highlights(&mis, "fast").is_some()));
+        let stats = host.info_of("misbehave").unwrap().stats;
+        assert_eq!((stats.crashes, stats.activations), (0, 1), "{stats:?}");
+    }
+    assert!(crashed, "{:?}", host.info_of("misbehave").unwrap().stats);
     let info = host.info_of("misbehave").unwrap();
     assert_eq!(info.stats.crashes, 1, "{:?}", info.error);
     assert!(info.error.as_deref().is_some_and(|e| e.contains("timed out after 400ms")), "{:?}", info.error);
@@ -6164,6 +6178,42 @@ fn view_messages_accept_multi_megabyte_snapshots_and_cap_at_8_mib() {
     assert!(err.message.contains("limited to"), "{}", err.message);
 }
 
+/// `post-message` 来自窗口的命令或事件时，消息只进那个窗口（与 `open-terminal`、
+/// `reveal`、`set-badge` 一致）；没有调用窗口时（激活、后台任务）保持广播。
+#[test]
+fn view_message_follows_the_invoking_window() {
+    let f = fixture(Limits::default());
+    f.install(&sample("jobs"));
+    f.take_events();
+
+    // 从窗口 `main` 的命令里推送：事件的目标是 `main`，不再广播
+    f.host.view_event("jobs", "jobs", ide_plugin::ViewEvent::Message { text: "waiting".into() }, f.inv()).unwrap();
+    let events = f.take_events();
+    let hit = events
+        .iter()
+        .find(|(_, e)| matches!(e, PluginEvent::ViewMessage { view, .. } if view == "jobs"))
+        .expect("the view message is emitted");
+    assert_eq!(hit.0.as_deref(), Some("main"), "{events:?}");
+
+    // 没有窗口上下文（激活、后台任务）：仍是广播
+    let background = Invocation {
+        command_chain: Vec::new(),
+        client: None,
+        workspace_root: Some(f.project.clone()),
+        editor: None,
+        selected_paths: Vec::new(),
+        global_settings: false,
+        git_action: None,
+    };
+    f.host.view_event("jobs", "jobs", ide_plugin::ViewEvent::Message { text: "tick".into() }, background).unwrap();
+    let events = f.take_events();
+    let hit = events
+        .iter()
+        .find(|(_, e)| matches!(e, PluginEvent::ViewMessage { view, .. } if view == "jobs"))
+        .expect("the background view message is emitted");
+    assert_eq!(hit.0, None, "{events:?}");
+}
+
 #[test]
 fn web_content_fixture_installs_and_bridges_view_messages() {
     let f = fixture(Limits::default());
@@ -7585,6 +7635,45 @@ fn api14_ipc_echo_checks_the_grant_in_the_wasm_binding() {
     worker.join().unwrap();
     f.host.set_capability("api14", &format!("ipc:{}", f._tmp.path().join("*.sock").display()), false).unwrap();
     assert!(f.run("api14", "ipc", path.to_str()).unwrap_err().contains("not granted"));
+}
+
+/// A helper that accepts the connection and then never answers: the read waits as long as the
+/// call's budget allows and returns empty to the guest, instead of running into the deadline and
+/// trapping the instance (which would count as a crash and eventually fail the plugin).
+#[cfg(unix)]
+#[test]
+fn ipc_read_from_a_stalled_peer_returns_to_the_guest_without_a_crash() {
+    let f = fixture(Limits {
+        timeout: Duration::from_millis(600),
+        max_failures: 3,
+        restart_backoff: Duration::ZERO,
+        ..Limits::default()
+    });
+    let pkg = f._tmp.path().join("api14-stalled-ipc");
+    copy_dir(&sample("api14"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest)
+        .unwrap()
+        .replace("ipc:$TMPDIR/api14-*", &format!("ipc:{}", f._tmp.path().join("*.sock").display()));
+    std::fs::write(manifest, text).unwrap();
+    f.install(&pkg);
+    let path = f._tmp.path().join("stalled.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let keep = held.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            keep.lock().push(stream);
+        }
+    });
+    // The fixture reads with a 2 s timeout, longer than the whole call may take.
+    for _ in 0..4 {
+        assert_eq!(f.run("api14", "ipc", path.to_str()).unwrap().as_deref(), Some(""));
+    }
+    let info = f.host.info_of("api14").unwrap();
+    assert_eq!(info.status, PluginStatus::Active);
+    assert_eq!(info.stats.crashes, 0);
+    assert_eq!(held.lock().len(), 4);
 }
 
 #[test]

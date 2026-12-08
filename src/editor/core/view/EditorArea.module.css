@@ -71,6 +71,7 @@
 }
 /* Keep the typeset page on its own layer. Hiding every glyph invalidates WebKit's text layout. */
 .keptText {
+  background: var(--bg-editor, var(--bg-island));
   will-change: transform;
   transform: translateZ(0);
 }
@@ -401,6 +402,7 @@
 }
 .statusCrumbs {
   margin-block-end: var(--statusbar-crumbs-lift);
+  color: var(--fg-secondary);
 }
 .crumbStrip {
   display: flex;
@@ -452,7 +454,8 @@
 }
 .statusSep {
   flex: none;
-  color: var(--fg-faint);
+  margin-top: 1px;
+  color: var(--fg-subtle);
 }
 .lock {
   display: inline-flex;

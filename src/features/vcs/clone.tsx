@@ -8,8 +8,8 @@ import { Channel } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { logError } from "@/platform/errorLog";
 import { tx } from "@/platform/i18n";
-import { call, callDesktop, commands, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
-import { openProject } from "@/platform/project";
+import { call, callDesktop, commands, isCancelled, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
+import { openProject, useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
 import {
   Button,
@@ -28,9 +28,9 @@ import { cloneSourceList, notifications, useCloneSources } from "@/workbench/con
 import { windowBackgroundHex } from "@/workbench/theme";
 import { WindowDialogFrame } from "@/workbench/WindowDialogFrame";
 import { openDialog } from "./dialogs";
-import { progressFraction } from "./model";
+import { baseName, progressFraction } from "./model";
 import { SVN_DEPTH_OPTIONS, pickSvnRemoteTarget, validateSvnRevision } from "./svnBrowser";
-import logo from "@/assets/openidea-logo.png";
+import logo from "@/assets/openidea-logo.svg";
 import styles from "./clone.module.css";
 
 const PARENT_KEY = "openidea.vcs.cloneParent";
@@ -200,6 +200,42 @@ async function openCloned(dir: string) {
   }
 }
 
+/** Notifies once a clone/checkout that was moved to background finishes. */
+export function installCloneFinishedEvents(): () => void {
+  return onIdeEvent("cloneFinished", ({ dest, vcs, error, cancelled }) => {
+    if (cancelled) return;
+    const name = baseName(dest) || dest;
+    if (error) {
+      notifications().notify({
+        group: "vcs",
+        level: "error",
+        title: vcs === "subversion" ? tx("Checkout failed") : tx("Clone failed"),
+        body: error,
+      });
+      return;
+    }
+    writeParent(parentOf(dest));
+    notifications().notify({
+      group: "vcs",
+      level: "info",
+      title: vcs === "subversion" ? tx`Checked out ${name}` : tx`Cloned ${name}`,
+      body: dest,
+      actions: [
+        {
+          label: tx("Open"),
+          run: () => {
+            if (useProject.getState().project || useProject.getState().lightEdit) {
+              void call(commands.windowOpenProject(dest, true, [], false));
+            } else {
+              void openCloned(dest);
+            }
+          },
+        },
+      ],
+    });
+  });
+}
+
 /** Opens what the Get from VCS window cloned, here in its project window. */
 export function installCloneHandoff(): () => void {
   if (!isTauri()) return () => {};
@@ -311,6 +347,7 @@ export function CloneDialog({
   const [error, setError] = useState<string | null>(null);
   const [httpsRetry, setHttpsRetry] = useState<string | null>(null);
   const request = useRef<number | null>(null);
+  const backgrounded = useRef(false);
   const urlField = useRef<HTMLDivElement>(null);
   const layout = useRef<HTMLDivElement>(null);
   const [compact, setCompact] = useState(false);
@@ -373,6 +410,20 @@ export function CloneDialog({
     setCustomDir(null);
   };
 
+  const moveToBackground = () => {
+    const id = request.current;
+    if (id !== null && !backgrounded.current) {
+      backgrounded.current = true;
+      void callDesktop("vcs_clone_background", { request: id });
+    }
+    onClose();
+  };
+
+  const handleClose = () => {
+    if (request.current !== null) moveToBackground();
+    else onClose();
+  };
+
   const cancel = () => {
     const id = request.current;
     if (id === null) onClose();
@@ -380,14 +431,26 @@ export function CloneDialog({
   };
 
   useEffect(() => {
+    return () => {
+      if (isTauri() && request.current !== null && !backgrounded.current) {
+        backgrounded.current = true;
+        void callDesktop("vcs_clone_background", { request: request.current });
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     if (!standalone || !isTauri()) return;
-    // Closing the window stops a clone in progress instead of leaving it running unseen.
+    // Closing the window moves a running clone/checkout to the background instead of cancelling it.
     let disposed = false;
     let off: (() => void) | undefined;
     void getCurrentWebviewWindow()
       .onCloseRequested(() => {
         const id = request.current;
-        if (id !== null) void callDesktop("cancel_request", { id });
+        if (id !== null && !backgrounded.current) {
+          backgrounded.current = true;
+          void callDesktop("vcs_clone_background", { request: id });
+        }
       })
       .then((u) => (disposed ? u() : (off = u)));
     return () => {
@@ -400,6 +463,7 @@ export function CloneDialog({
     const cloneUrl = picked ?? url;
     const target = (customDir ?? joinPath(parent, dirName(cloneUrl))).trim();
     if (validateClone(cloneUrl, target) || (shallow && !svn && depth === null) || svnRevInvalid || busy) return;
+    backgrounded.current = false;
     setBusy(true);
     setError(null);
     setHttpsRetry(null);
@@ -429,8 +493,9 @@ export function CloneDialog({
           depth,
           onOutput: channel,
         });
-      writeParent(parentOf(target));
       rememberUrl(cloneUrl.trim());
+      if (backgrounded.current) return;
+      writeParent(parentOf(target));
       if (onCloned) {
         await onCloned(target);
         return;
@@ -438,6 +503,7 @@ export function CloneDialog({
       onClose();
       await openCloned(target);
     } catch (e) {
+      if (backgrounded.current) return;
       if (isCancelled(e)) setError("Clone cancelled");
       else {
         const message = e instanceof Error ? e.message : String(e);
@@ -452,6 +518,7 @@ export function CloneDialog({
   };
 
   const buttons: DialogButton[] = [
+    ...(busy ? [{ label: "Run in Background", role: "extra" as const, onClick: moveToBackground }] : []),
     {
       label: svn ? "Checkout" : "Clone",
       role: "default",
@@ -678,7 +745,7 @@ export function CloneDialog({
   );
 
   return (
-    <Frame standalone={standalone} onCancel={cancel} buttons={buttons} sidebar={sourceList}>
+    <Frame standalone={standalone} onCancel={handleClose} buttons={buttons} sidebar={sourceList}>
       {standalone ? (
         formView
       ) : (

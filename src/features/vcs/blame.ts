@@ -677,7 +677,7 @@ function blameExtension(lines: BlameLine[], source: BlameSource): Extension {
                       icon: "diff",
                       run: () =>
                         void import("./annotateRevision").then((m) =>
-                          m.showRevisionDiff(origin, l.commit, l.originLine),
+                          m.showRevisionDiff(origin, l.commit, l.originLine, { pathAtCommit: kind === "git" }),
                         ),
                     },
                     {

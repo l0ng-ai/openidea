@@ -25,6 +25,7 @@ import { indentMore } from "@codemirror/commands";
 import { visibleColumn } from "./visibleColumn";
 import { lineLiteralAt, literalAt } from "./literals";
 import { SEMICOLON_LANGS, codeEnd, lineCommentToken } from "./editing";
+import { languageInfo } from "./languages";
 
 // --- Tab -------------------------------------------------------------------------------
 
@@ -60,7 +61,8 @@ export const tabKeymap: Extension = keymap.of([{ key: "Tab", run: insertTab }]);
 const NEAREST_INDENT_LANGS = new Set(["python", "gdscript", "yaml", "shellscript"]);
 
 export function smartBackspaceApplies(mode: string, language: string | undefined): boolean {
-  return mode === "autoindent" && !NEAREST_INDENT_LANGS.has(language ?? "");
+  if (mode !== "autoindent" || NEAREST_INDENT_LANGS.has(language ?? "")) return false;
+  return !(language && languageInfo(language)?.editing?.indentationBased);
 }
 
 /** The change one Backspace makes at `pos` in "To proper indent position" mode, or null to delete normally. */
@@ -207,6 +209,33 @@ export const skipClosingQuote = EditorView.inputHandler.of((view, _from, _to, te
   });
   return true;
 });
+
+/**
+ * Triple quotes of a definition's `[editing] pairs` in a language without a syntax tree (a plugin
+ * language): closeBrackets pairs them only where a tree says a string can start, so the third
+ * quote after `""` (a pair typed and stepped over) completes `"""|"""` here instead.
+ */
+export function tripleQuotePairs(pairs: readonly string[]): Extension {
+  const triples = new Set(pairs.filter((p) => p.length === 3 && p[0] === p[1] && p[1] === p[2]).map((p) => p[0]!));
+  if (!triples.size) return [];
+  return EditorView.inputHandler.of((view, from, to, text) => {
+    if (from !== to || !triples.has(text) || view.state.readOnly || syntaxTree(view.state).length > 0) return false;
+    const { state } = view;
+    if (state.selection.ranges.length > 1) return false;
+    const line = state.doc.lineAt(from);
+    const before = line.text.slice(0, from - line.from);
+    const after = line.text.slice(from - line.from);
+    // `""` right before, not itself inside a longer run of quotes or after a word character.
+    if (!before.endsWith(text + text) || /[\w"'`]$/.test(before.slice(0, -2)) || after.startsWith(text)) return false;
+    view.dispatch({
+      changes: { from, insert: text + text + text + text },
+      selection: EditorSelection.cursor(from + 1),
+      scrollIntoView: true,
+      userEvent: "input.type",
+    });
+    return true;
+  });
+}
 
 // --- closing bracket -------------------------------------------------------------------------
 

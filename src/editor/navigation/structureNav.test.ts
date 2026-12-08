@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { IpcError, type HierarchyItem, type OutlineItem, type SymbolKind } from "@/platform/ipc";
-import { memberAt, methodStop, methodStops, superMethods, topLevelTypeAt, withdrawnLevelsEmpty } from "./structureNav";
+import {
+  memberAt,
+  methodSignature,
+  methodStop,
+  methodStops,
+  superMethods,
+  topLevelTypeAt,
+  withdrawnLevelsEmpty,
+} from "./structureNav";
 
 const r = (l1: number, l2: number) => ({ start: { line: l1, col: 0 }, end: { line: l2, col: 1 } });
 function item(name: string, kind: SymbolKind, from: number, to: number, children: OutlineItem[] = []): OutlineItem {
@@ -13,6 +21,23 @@ function item(name: string, kind: SymbolKind, from: number, to: number, children
     children,
   };
 }
+
+/** A method as java-analyzer outlines it: a bare `name` and the parameters in `detail`. */
+const method = (name: string, detail: string | null, from: number, to: number): OutlineItem => ({
+  ...item(name, "method", from, to),
+  detail,
+});
+
+describe("methodSignature", () => {
+  it("reads the parameters from the name or from java-analyzer's detail", () => {
+    expect(methodSignature("eat(String)")).toBe("eat(String)");
+    expect(methodSignature("eat(String) : void")).toBe("eat(String)");
+    expect(methodSignature("eat", "(String s): void")).toBe("eat(String)");
+    expect(methodSignature("eat", "(String s, int times): void")).toBe("eat(String, int)");
+    expect(methodSignature("save", "(Map<String, String> map, int n): void")).toBe("save(Map<String, String>, int)");
+    expect(methodSignature("notify")).toBe("notify");
+  });
+});
 
 const OUTLINE = [
   item("Foo", "class", 0, 20, [
@@ -125,6 +150,41 @@ describe("Super Method", () => {
     // Without a matching signature (or without signatures at all), every overload.
     expect(await lines("eat(T)")).toEqual([2, 4]);
     expect(await lines("eat")).toEqual([2, 4]);
+  });
+
+  it("ignores a supertype's same-named method of another parameter count (java-analyzer outlines)", async () => {
+    const at = (name: string, path: string): HierarchyItem => ({
+      name,
+      kind: "class",
+      detail: null,
+      path,
+      range: r(0, 10),
+      selectionRange: { start: { line: 0, col: 4 }, end: { line: 0, col: 4 + name.length } },
+      fromRanges: [],
+    });
+    const listener = at("CoordinatorListener", "/Listener.java");
+    const object = at("Object", "/Object.java");
+    const outlines: Record<string, OutlineItem[]> = {
+      // java-analyzer names methods bare and puts the parameters in `detail`.
+      "/Listener.java": [
+        item("CoordinatorListener", "class", 0, 3, [
+          method("notify", "(ServerMetaInfo t): void", 2, 2),
+          method("notify", "(String s): void", 3, 3),
+        ]),
+      ],
+      "/Object.java": [item("Object", "class", 0, 5, [method("notify", "(): void", 2, 2)])],
+    };
+    const deps = {
+      supertypes: async (path: string) =>
+        path === "/Child.java" ? [listener] : path === "/Listener.java" ? [object] : [],
+      outline: async (path: string) => outlines[path] ?? [],
+    };
+    // The subclass's override still finds the listener's method, not Object's `notify()`.
+    expect(await superMethods("/Child.java", { line: 0, col: 4 }, "notify(ServerMetaInfo)", deps)).toEqual([
+      { path: "/Listener.java", range: { start: { line: 2, col: 4 }, end: { line: 2, col: 10 } } },
+    ]);
+    // The abstract declaration itself does not override `Object.notify()`.
+    expect(await superMethods("/Listener.java", { line: 0, col: 4 }, "notify(ServerMetaInfo)", deps)).toEqual([]);
   });
 });
 

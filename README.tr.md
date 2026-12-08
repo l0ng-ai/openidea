@@ -74,7 +74,7 @@ Eklentileri Ayarlar › Eklentiler (Settings › Plugins) bölümünden kur ya d
 - [Discord](https://discord.gg/AsZqMgxZm): sorular, geri bildirim ve sürüm haberleri.
 - WeChat grubu, katılmak için kodu okut:
 
-  <img src=".github/assets/wechat-group-5.png" alt="WeChat grubu QR kodu" width="200">
+  <img src=".github/assets/wechat-group-6.png" alt="WeChat grubu QR kodu" width="200">
 
 - Katkıda bulunmak için: [CONTRIBUTING.md](CONTRIBUTING.md) ve [katkıcı belgeleri](https://openidea.sh/en/contribute/setup).
 

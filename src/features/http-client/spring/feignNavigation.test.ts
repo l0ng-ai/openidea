@@ -5,6 +5,7 @@ import { useProject } from "@/platform/project";
 import { controllerMethods, feignMethods } from "./feign";
 import { feignClients, feignTargets, registerFeignNavigation, restTargets } from "./feignNavigation";
 import { restCalls } from "./restCalls";
+import { registerSpringEndpointProvider } from "./routeIndex";
 
 const root = "/p";
 const clientPath = "/p/client/src/main/java/Client.java";
@@ -126,6 +127,34 @@ describe("core service-aware Feign navigation", () => {
     });
     _emitEditorEvent({ type: "docChanged", doc: 9, path, baseVersion: 1, version: 2, changes: [] });
     expect((await resolve()).map((t) => t.path)).toEqual([users, path]);
+  });
+
+  it("reads a saved controller again without rescanning the project", async () => {
+    const provider = registerSpringEndpointProvider();
+    await resolve();
+    const path = "/p/users/src/main/kotlin/Added.kt";
+    files.set(
+      path,
+      `import org.springframework.web.bind.annotation.*\n@RestController class Added { @GetMapping("/users/{id}") fun added(): String = "" }`,
+    );
+    vi.spyOn(commands, "fsReadTexts").mockImplementation(async (paths) => ({
+      status: "ok",
+      data: paths.map((p) => files.get(p) ?? null),
+    }));
+    _emitEditorEvent({ type: "docSaved", doc: 9, path });
+    emitLocalIdeEvent({ type: "fsChanged", created: [path], modified: [], removed: [] });
+    expect((await resolve()).map((t) => t.path)).toEqual([users, path]);
+    expect(commands.springRouteSources).toHaveBeenCalledTimes(1);
+    expect(commands.fsReadTexts).toHaveBeenCalledWith([path]);
+    provider();
+  });
+
+  it("rescans the route index when a service configuration changes, as a generated source may have too", async () => {
+    await resolve();
+    const config = "/p/admin/src/main/resources/application.yaml";
+    emitLocalIdeEvent({ type: "fsChanged", created: [], modified: [config], removed: [] });
+    await resolve();
+    expect(commands.springRouteSources).toHaveBeenCalledTimes(2);
   });
 
   it("does not inherit parent module identities or leave the open project", async () => {

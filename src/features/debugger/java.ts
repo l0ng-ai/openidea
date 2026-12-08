@@ -221,9 +221,13 @@ export async function javaLaunchConfig(
         mainClass: parsed.mainClass,
         classPaths,
         modulePaths: info.modulePaths,
+        // HotSwap reloads the changed class files written here.
+        outputDirs: info.outputDirs,
         javaExec: resolved.command === "java" ? undefined : resolved.command,
         vmArgs: [...consoleVmArgs(rc), ...parsed.vmArgs],
         args: parsed.programArgs,
+        // On a terminal the program reads what is typed in the debug console (`System.in`).
+        console: "integratedTerminal",
         ...enhanced,
       }),
     };

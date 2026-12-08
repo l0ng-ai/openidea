@@ -661,6 +661,9 @@ for (const mode of ["Editor Only", "Editor and Preview"] as const) {
         (el, { section, column }) => {
           const view = (el as HTMLElement & { cmTile: { view: EditorView } }).cmTile.view;
           const line = view.state.doc.line(section * 4 + (column ? 3 : 1));
+
+          // Release the previous reveal as a user scroll would, then jump to the test position.
+          view.scrollDOM.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
           view.dispatch({
             effects: (view.constructor as typeof EditorView).scrollIntoView(line.from + column, {
               y: "start",
