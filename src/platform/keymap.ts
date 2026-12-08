@@ -16,6 +16,7 @@ import { create } from "zustand";
 import { executeAction, executeActionFrom, getAction, isActionEnabled, isActionKeyEnabled } from "./actions";
 import { evaluateWhen, getContext, type ContextKeys } from "./context";
 import { intellijMacos } from "./keymaps/intellij-macos";
+import { intellijClassicMacos } from "./keymaps/intellij-classic-macos";
 import { intellijWindows } from "./keymaps/intellij-windows";
 import { vscodeMacos } from "./keymaps/vscode-macos";
 import { vscodeWindows } from "./keymaps/vscode-windows";
@@ -44,6 +45,7 @@ export function defaultPreset(): string {
 
 export const PRESETS: Record<string, Keymap> = {
   "intellij-macos": intellijMacos,
+  "intellij-classic-macos": intellijClassicMacos,
   "intellij-windows": intellijWindows,
   "vscode-macos": vscodeMacos,
   "vscode-windows": vscodeWindows,
@@ -60,6 +62,7 @@ export const PRESETS: Record<string, Keymap> = {
 /** Display names of the presets, in menu order. */
 export const PRESET_TITLES: Record<string, string> = {
   "intellij-macos": "macOS",
+  "intellij-classic-macos": "IntelliJ IDEA Classic",
   "intellij-windows": "Windows",
   "vscode-macos": "VS Code (macOS)",
   "vscode-windows": "VS Code (Windows)",
