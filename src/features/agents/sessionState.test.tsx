@@ -251,6 +251,30 @@ const renderChanges = (id: string) =>
 /** The Changes tab's file tree (the diff beside it names the files too). */
 const changedFiles = () => screen.findByRole("tree", { name: "Changed files" });
 const stream = () => document.querySelector<HTMLDivElement>(`.${styles.stream}`)!;
+
+const claudeProvider: AgentProvider = {
+  id: "claude",
+  name: "Claude Code",
+  command: "claude",
+  program: "claude",
+  args: [],
+  defaultProgram: null,
+  defaultArgs: [],
+  loginHint: null,
+  commandOverridden: false,
+  commandEditable: true,
+  commandReadOnlyReason: null,
+  installed: true,
+  canSignIn: false,
+  canCheckCliUpdate: false,
+  canDuplicate: false,
+  env: {},
+  commands: [],
+  source: { kind: "builtin" },
+  config: [],
+  thoughtLevels: {},
+};
+
 const tool = (id: string, overrides: Partial<Extract<AgentEntry, { type: "tool" }>> = {}): AgentEntry => ({
   type: "tool",
   id,
@@ -3051,6 +3075,7 @@ describe("import sessions dialog", () => {
   const sessions = [
     { provider: "claude", sessionId: "abc", title: "Login fix", cwd: "/work/app", updatedMs: 0 },
     { provider: "codex", sessionId: "thread-1", title: "Add tests", cwd: null, updatedMs: 0 },
+    { provider: "jcode", sessionId: "session_one", title: "Parser fix", cwd: "/work/app", updatedMs: 0 },
   ];
   const third = {
     provider: "claude",
@@ -3073,6 +3098,18 @@ describe("import sessions dialog", () => {
     open();
     await listed("Login fix");
     expect(screen.getByRole("dialog", { name: "Import Sessions" })).toBeInTheDocument();
+  });
+
+  it("labels a jcode session with its provider name", async () => {
+    backend.external = sessions;
+    useAgents.setState({ providers: [{ ...claudeProvider, id: "jcode", name: "Jcode" }] });
+    try {
+      open();
+      await listed("Parser fix");
+      expect(within(row(/Parser fix/)).getByLabelText("Jcode")).toBeInTheDocument();
+    } finally {
+      useAgents.setState({ providers: [] });
+    }
   });
 
   it("imports the selected session and opens it", async () => {
@@ -3137,7 +3174,7 @@ describe("import sessions dialog", () => {
     await listed("Login fix");
     fireEvent.click(row(/Login fix/));
     fireEvent.click(row(/Fix flaky test/), { shiftKey: true });
-    expect(screen.getByRole("button", { name: "Import 3" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Import 4" })).toBeEnabled();
   });
 
   it("selects only the visible rows with ⌘A and Select All", async () => {
@@ -3146,14 +3183,14 @@ describe("import sessions dialog", () => {
     await listed("Login fix");
     fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "fix" } });
     fireEvent.keyDown(screen.getByRole("listbox"), { key: "a", ...primary });
-    expect(screen.getByRole("button", { name: "Import 2" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Import 3" })).toBeEnabled();
     fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "" } });
-    expect(screen.getByRole("button", { name: "Import 2" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Import 3" })).toBeEnabled();
     fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "fix" } });
     fireEvent.click(row(/Login fix/));
     expect(screen.getByRole("button", { name: "Import" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "Select All" }));
-    expect(screen.getByRole("button", { name: "Import 2" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Import 3" })).toBeEnabled();
   });
 
   it("closes before showing the batch's errors", async () => {
@@ -3164,7 +3201,7 @@ describe("import sessions dialog", () => {
     await listed("Login fix");
     fireEvent.click(screen.getByRole("button", { name: "Select All" }));
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Import 2" }));
+      fireEvent.click(screen.getByRole("button", { name: "Import 3" }));
     });
     await waitFor(() => expect(backend.errors).toHaveLength(1));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -3277,9 +3314,9 @@ describe("import sessions dialog", () => {
     await listed("Login fix");
     fireEvent.click(screen.getByRole("button", { name: "Select All" }));
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Import 3" }));
+      fireEvent.click(screen.getByRole("button", { name: "Import 4" }));
     });
-    expect(highlighted()).toHaveLength(3);
+    expect(highlighted()).toHaveLength(4);
     expect(screen.queryByText("No sessions from other apps")).toBeNull();
     await act(async () => release());
   });
