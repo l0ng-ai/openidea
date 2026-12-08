@@ -2981,8 +2981,8 @@
   color: var(--fg-muted);
 }
 
-.toolDirIcon {
-  flex: none;
+.toolDir .toolDirIcon {
+  display: inline-block;
   margin-right: 3px;
   vertical-align: -1px;
   color: var(--fg-muted);
