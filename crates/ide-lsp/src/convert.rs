@@ -813,28 +813,35 @@ pub fn goto_response(conv: &Conv, r: lsp::GotoDefinitionResponse) -> Vec<Locatio
     out
 }
 
-/// Drops repeated locations. A file the server spells two ways (a symlink and its target) is
-/// spelled canonically; one it spells one way keeps the server's spelling, which is what the server
-/// knows the file by when it is opened (Roslyn's decompiled sources below `/var/folders`, not
-/// `/private/var/folders`).
+/// Canonicalizes ordinary file locations for project membership and collapses aliases. Roslyn's
+/// generated metadata sources keep their spelling so Roslyn recognizes them when opened.
 pub fn dedup_locations(v: &mut Vec<Location>) {
-    let mut canonical = std::collections::HashMap::new();
-    for location in v.iter().filter(|l| l.uri.is_none()) {
-        canonical.entry(location.path.clone()).or_insert_with(|| dunce::canonicalize(&location.path).ok());
-    }
-    let mut spellings = std::collections::HashMap::<_, usize>::new();
-    for path in canonical.values().flatten() {
-        *spellings.entry(path).or_default() += 1;
-    }
-    for location in v.iter_mut().filter(|l| l.uri.is_none()) {
-        if let Some(Some(path)) = canonical.get(&location.path)
-            && spellings[path] > 1
-        {
-            location.path = path.clone().into();
-        }
-    }
+    let mut canonical = HashMap::new();
     let mut seen = std::collections::HashSet::new();
-    v.retain(|l| seen.insert(l.clone()));
+    v.retain_mut(|location| {
+        let mut key = location.clone();
+        if location.uri.is_none() {
+            let real =
+                canonical.entry(location.path.clone()).or_insert_with(|| dunce::canonicalize(&location.path).ok());
+            if let Some(real) = real {
+                key.path = real.clone().into();
+                if !roslyn_metadata_source(&location.path) || !roslyn_metadata_source(real) {
+                    location.path = key.path.clone();
+                }
+            }
+        }
+        seen.insert(key)
+    });
+}
+
+fn roslyn_metadata_source(path: &Path) -> bool {
+    path.ancestors().skip(1).any(|dir| {
+        dir.parent().and_then(Path::file_name).is_some_and(|name| name == "MetadataAsSource")
+            && dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    })
 }
 
 pub fn highlight(conv: &Conv, path: &Path, h: lsp::DocumentHighlight) -> Highlight {
@@ -1892,6 +1899,21 @@ mod alias_tests {
     use super::*;
 
     #[test]
+    fn a_single_alias_outside_the_workspace_resolves_inside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("workspace");
+        let src = workspace.join("Main.cs");
+        let alias = dir.path().join("alias.cs");
+        std::fs::create_dir(&workspace).unwrap();
+        std::fs::write(&src, "class Main {}").unwrap();
+        std::os::unix::fs::symlink(&src, &alias).unwrap();
+        let mut locations =
+            vec![Location { path: alias.into(), range: Range::new(Pos::new(0, 6), Pos::new(0, 10)), uri: None }];
+        dedup_locations(&mut locations);
+        assert_eq!(locations[0].path.as_ref(), dunce::canonicalize(src).unwrap());
+    }
+
+    #[test]
     fn references_to_a_file_and_its_symlink_are_one_location() {
         let dir = tempfile::tempdir().unwrap();
         let real = dir.path().join("main.cpp");
@@ -1908,18 +1930,19 @@ mod alias_tests {
     }
 
     #[test]
-    fn a_file_spelled_one_way_keeps_the_servers_spelling() {
+    fn roslyn_metadata_locations_keep_the_servers_spelling() {
         let dir = tempfile::tempdir().unwrap();
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(dir.path(), &link).unwrap();
-        let file = link.join("JsonConvert.cs");
+        let file = link.join("MetadataAsSource/0123456789abcdef0123456789abcdef/DecompilationMetadataAsSourceFileProvider/JsonConvert.cs");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "class JsonConvert {}").unwrap();
         let at = |line| Location {
             path: file.clone().into(),
             range: Range::new(Pos::new(line, 0), Pos::new(line, 1)),
             uri: None,
         };
-        let mut locations = vec![at(0), at(0), at(2)];
+        let mut locations = vec![at(0), Location { path: dunce::canonicalize(&file).unwrap().into(), ..at(0) }, at(2)];
         dedup_locations(&mut locations);
         assert_eq!(locations, vec![at(0), at(2)]);
     }
