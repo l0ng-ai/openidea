@@ -22,7 +22,7 @@ import {
   selectLineBoundaryForward,
   selectLineStart,
 } from "@codemirror/commands";
-import { foldEffect, syntaxTree, toggleFold } from "@codemirror/language";
+import { syntaxTree, toggleFold } from "@codemirror/language";
 import { acceptCompletion, completionStatus, moveCompletionSelection } from "@codemirror/autocomplete";
 import { executeAction, registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
@@ -85,6 +85,7 @@ import {
   expandAll,
   expandRecursively,
   collapseBlock,
+  dispatchFolding,
   expandToLevelEffects,
   foldAtCaret,
   foldRegions,
@@ -646,16 +647,8 @@ const LINE_SEPARATORS = [
 ] as const;
 
 function foldLevel(view: EditorView, level: number, all: boolean) {
-  const effects = expandToLevelEffects(view.state, level, all);
-  if (!effects.length) return;
-  // A caret inside a new fold would unfold it again: it moves to the fold's start.
-  const head = view.state.selection.main.head;
-  const hiding = effects
-    .filter((e) => e.is(foldEffect))
-    .map((e) => e.value as { from: number; to: number })
-    .filter((r) => r.from < head && head < r.to)
-    .sort((a, b) => a.from - b.from)[0];
-  view.dispatch({ effects, selection: hiding ? { anchor: hiding.from } : undefined });
+  // A caret inside a new fold moves to its start, and back there on the next expand.
+  dispatchFolding(view, expandToLevelEffects(view.state, level, all));
 }
 
 function foldDocComments(view: EditorView, slot: EditorSlot, collapse: boolean) {
