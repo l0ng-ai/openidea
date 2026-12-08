@@ -35,6 +35,9 @@ pub struct SbtProject {
     pub dir: String,
     /// The build's root project: its tasks run unscoped (and aggregate when sbt does).
     pub root: bool,
+    /// The external libraries of the last sbt sync; empty until one ran with dependencies.
+    #[serde(default)]
+    pub dependencies: Vec<SbtDependency>,
 }
 
 /// The sbt builds under `root` (outermost `build.sbt` folders).
@@ -247,7 +250,7 @@ pub fn projects(text: &str, name: &str) -> Vec<SbtProject> {
         }
         let Some(dir) = project_of(id, rhs, &text[masked.len() - rhs.len()..]) else { continue };
         if !out.iter().any(|p| p.id == id) {
-            out.push(SbtProject { id: id.to_owned(), root: dir.is_empty(), dir });
+            out.push(SbtProject { id: id.to_owned(), root: dir.is_empty(), dir, dependencies: Vec::new() });
         }
     }
     match out.iter().position(|p| p.root) {
@@ -255,7 +258,9 @@ pub fn projects(text: &str, name: &str) -> Vec<SbtProject> {
             let root = out.remove(i);
             out.insert(0, root);
         }
-        None => out.insert(0, SbtProject { id: name.to_owned(), dir: String::new(), root: true }),
+        None => {
+            out.insert(0, SbtProject { id: name.to_owned(), dir: String::new(), root: true, dependencies: Vec::new() })
+        }
     }
     out
 }
@@ -279,12 +284,22 @@ pub(crate) fn write_report_plugin(dir: &Path) -> std::io::Result<PathBuf> {
 /// Prefix of the line the plugin prints per evaluated project.
 const REPORT_MARKER: &str = "@openidea-model\t";
 
+/// Prefix of the line the plugin prints per project's resolved dependencies.
+const DEPS_MARKER: &str = "@openidea-deps\t";
+
 /// A project as sbt evaluated it (the import's plugin file).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReportedSbtProject {
     /// The project id sbt gave it.
     pub id: String,
+    /// Its `organization`; sbt defaults it to the project id, which is what a `dependsOn`
+    /// sibling reports as the dependency's group.
+    #[serde(default)]
+    pub org: String,
+    /// Its `version`, as a `dependsOn` sibling reports it.
+    #[serde(default)]
+    pub version: String,
     /// Absolute, the project's base directory.
     pub base: String,
     /// Absolute `Compile / unmanagedSourceDirectories`.
@@ -317,6 +332,61 @@ pub fn cache_dir(cache: &Path, build_dir: &str) -> PathBuf {
 /// The projects printed by the plugin file; malformed lines are skipped.
 pub fn parse_reported_projects(output: &str) -> Vec<ReportedSbtProject> {
     output.lines().filter_map(|l| serde_json::from_str(l.trim_end().strip_prefix(REPORT_MARKER)?).ok()).collect()
+}
+
+/// A module of a project's compile or test classpath, as sbt resolved it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SbtDependency {
+    /// The Maven group / Ivy organisation.
+    pub group: String,
+    /// The artifact name, with the Scala version suffix when cross-versioned (`core_2.13`).
+    pub name: String,
+    /// The resolved version.
+    pub version: String,
+}
+
+/// The dependency line the plugin printed for one project.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportedSbtDependencies {
+    /// The project id sbt gave it.
+    pub id: String,
+    #[serde(default)]
+    pub dependencies: Vec<SbtDependency>,
+}
+
+/// The dependencies printed by the plugin file; malformed lines are skipped.
+pub fn parse_reported_sbt_dependencies(output: &str) -> Vec<ReportedSbtDependencies> {
+    output.lines().filter_map(|l| serde_json::from_str(l.trim_end().strip_prefix(DEPS_MARKER)?).ok()).collect()
+}
+
+/// The reported dependencies without the build's own modules: a `dependsOn` sibling is in the
+/// update report as a module with the project's org, id and version, and the tool window lists
+/// it as a project, not as a library.
+pub fn external_dependencies(
+    deps: &[ReportedSbtDependencies],
+    projects: &[ReportedSbtProject],
+) -> Vec<ReportedSbtDependencies> {
+    let own = |p: &ReportedSbtProject, d: &SbtDependency| {
+        strip_scala_suffix(&d.name) == p.id && d.group == p.org && d.version == p.version
+    };
+    deps.iter()
+        .map(|d| ReportedSbtDependencies {
+            id: d.id.clone(),
+            dependencies: d.dependencies.iter().filter(|dep| !projects.iter().any(|p| own(p, dep))).cloned().collect(),
+        })
+        .collect()
+}
+
+/// `core_2.12` gives `core`; a name without a numeric suffix is unchanged.
+fn strip_scala_suffix(name: &str) -> &str {
+    match name.rfind('_') {
+        Some(i) if !name[i + 1..].is_empty() && name[i + 1..].bytes().all(|b| b.is_ascii_digit() || b == b'.') => {
+            &name[..i]
+        }
+        _ => name,
+    }
 }
 
 /// Source roots of the reported projects: `(absolute folder, role, absolute folder of its
@@ -433,6 +503,71 @@ lazy val projectSettings = Seq(scalacOptions += "-deprecation")
         assert_eq!(projects[1].id, "web");
         assert!(projects[1].main_src.is_empty());
         assert_eq!(projects[1].target, None);
+    }
+
+    #[test]
+    fn reported_dependencies_parse_from_marker_lines_only() {
+        let output = "[info] welcome to sbt 1.10.7\n\
+            @openidea-deps\t{\"id\":\"core\",\"dependencies\":[{\"group\":\"org.scala-lang\",\"name\":\"scala-library\",\"version\":\"2.13.16\"}]}\n\
+            [warn] noisy line\n\
+            @openidea-deps\t{not json\n\
+            @openidea-deps\t{\"id\":\"web\"}\n";
+        let deps = parse_reported_sbt_dependencies(output);
+        assert_eq!(deps.len(), 2);
+        assert_eq!(deps[0].id, "core");
+        assert_eq!(deps[0].dependencies[0].group, "org.scala-lang");
+        assert_eq!(deps[0].dependencies[0].name, "scala-library");
+        assert_eq!(deps[0].dependencies[0].version, "2.13.16");
+        assert_eq!(deps[1].id, "web");
+        assert!(deps[1].dependencies.is_empty());
+    }
+
+    #[test]
+    fn external_dependencies_drop_the_builds_own_modules() {
+        let dep = |group: &str, name: &str, version: &str| SbtDependency {
+            group: group.into(),
+            name: name.into(),
+            version: version.into(),
+        };
+        let projects = [
+            ReportedSbtProject {
+                id: "core".into(),
+                org: "com.acme".into(),
+                version: "1.0".into(),
+                base: "/p/core".into(),
+                ..Default::default()
+            },
+            ReportedSbtProject {
+                id: "bench".into(),
+                org: "bench".into(),
+                version: "1.0".into(),
+                base: "/p/b".into(),
+                ..Default::default()
+            },
+        ];
+        let deps = [ReportedSbtDependencies {
+            id: "bench".into(),
+            dependencies: vec![
+                // Kept: an external library, and one whose name ends in a Scala suffix but is
+                // not a module of this build.
+                dep("org.scala-lang", "scala-library", "2.13.16"),
+                dep("org.example", "scala-xml_2.13", "2.3.0"),
+                // Dropped: the `dependsOn` sibling, reported with core's org, id and version.
+                dep("com.acme", "core_2.13", "1.0"),
+            ],
+        }];
+        let out = external_dependencies(&deps, &projects);
+        let names: Vec<&str> = out[0].dependencies.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["scala-library", "scala-xml_2.13"]);
+    }
+
+    #[test]
+    fn the_scala_version_suffix_is_stripped_only_from_numeric_endings() {
+        assert_eq!(strip_scala_suffix("core_2.13"), "core");
+        assert_eq!(strip_scala_suffix("core_2.13.5"), "core");
+        assert_eq!(strip_scala_suffix("java-diff-utils"), "java-diff-utils");
+        assert_eq!(strip_scala_suffix("core_"), "core_");
+        assert_eq!(strip_scala_suffix("core_x2"), "core_x2");
     }
 
     #[test]

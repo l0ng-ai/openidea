@@ -123,13 +123,14 @@ pub fn load_linked_with_jdk(
             g
         })
         .collect();
-    let sbt = sbt::load(root)
+    let mut sbt: Vec<_> = sbt::load(root)
         .into_iter()
         .map(|mut b| {
             sync::apply_sbt_cache(root, cache_dir, &mut b);
             b
         })
         .collect();
+    sync::apply_sbt_dependencies(cache_dir, &mut sbt);
     BuildModel { maven, gradle, sbt }
 }
 
