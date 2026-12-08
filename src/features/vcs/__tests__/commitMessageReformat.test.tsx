@@ -103,6 +103,23 @@ describe("reformatCommitMessage", () => {
     );
   });
 
+  it("keeps git trailers, including BREAKING CHANGE and Closes #n, in their footer block", () => {
+    const trailers = [
+      "BREAKING CHANGE: the order book no longer accepts negative quantities at all",
+      "Fixes: #12",
+      "Refs: https://example.com/a/very/long/reference/to/a/design/document",
+      "Closes #8325",
+      "Signed-off-by: Alice Smith <alice@example.com>",
+    ];
+    const input = ["Subject", "", "A paragraph that needs wrapping right above the trailer block", ...trailers].join(
+      "\n",
+    );
+
+    expect(reformatCommitMessage(input, 30)).toBe(
+      ["Subject", "", "A paragraph that needs", "wrapping right above the", "trailer block", ...trailers].join("\n"),
+    );
+  });
+
   it("returns single-line messages unchanged", () => {
     expect(reformatCommitMessage("Only a subject line that is very long", 20)).toBe(
       "Only a subject line that is very long",

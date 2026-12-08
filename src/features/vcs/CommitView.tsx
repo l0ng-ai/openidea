@@ -29,7 +29,6 @@ import clsx from "clsx";
 import { EditorSelection } from "@codemirror/state";
 import { TextField, fieldEcho, type TextFieldHandle } from "@/editor/TextField";
 import {
-  isBodyLineTooLong,
   reformatActiveCommitMessage,
   registerCommitMessageField,
   setCommitMessageFocus,
@@ -1538,6 +1537,12 @@ export function addBlankLineAfterSubject(message: string): string {
   return end < 0 ? message : `${message.slice(0, end)}\n${message.slice(end)}`;
 }
 
+/** One commit message inspection: `kind` picks its quick fix, `template` is shown via `txTemplate`. */
+export interface MessageProblem {
+  kind: "subjectTooLong" | "missingBlankLine" | "bodyLineTooLong";
+  template: string;
+}
+
 /** Commit message inspections (Settings › Version Control › Commit). */
 export function messageProblems(
   message: string,
@@ -1548,15 +1553,17 @@ export function messageProblems(
     limitBody: boolean;
     bodyLimit: number;
   },
-): string[] {
+): MessageProblem[] {
   const lines = message.split("\n");
-  const out: string[] = [];
+  const out: MessageProblem[] = [];
   if (c.limitSubject && (lines[0]?.length ?? 0) > c.subjectLimit)
-    out.push(`Subject line is longer than ${c.subjectLimit} characters`);
-  if (c.blankLineAfterSubject && lines.length > 1 && lines[1]!.trim() !== "") out.push(MISSING_BLANK_LINE);
+    out.push({ kind: "subjectTooLong", template: `Subject line is longer than ${c.subjectLimit} characters` });
+  if (c.blankLineAfterSubject && lines.length > 1 && lines[1]!.trim() !== "")
+    out.push({ kind: "missingBlankLine", template: MISSING_BLANK_LINE });
   if (c.limitBody) {
     const long = lines.slice(1).findIndex((l) => l.length > c.bodyLimit);
-    if (long >= 0) out.push(`Body line ${long + 2} is longer than ${c.bodyLimit} characters`);
+    if (long >= 0)
+      out.push({ kind: "bodyLineTooLong", template: `Body line ${long + 2} is longer than ${c.bodyLimit} characters` });
   }
   return out;
 }
@@ -1665,7 +1672,7 @@ export function CommitMessageField({
   };
   const first = message.split("\n")[0] ?? "";
   const tooLong = cfg.limitSubject && first.length > cfg.subjectLimit;
-  const problems = messageProblems(message, cfg).filter((p) => !p.startsWith("Subject line"));
+  const problems = messageProblems(message, cfg).filter((p) => p.kind !== "subjectTooLong");
   const margin = cfg.limitBody ? cfg.bodyLimit : cfg.subjectLimit;
   const showMargin = cfg.showRightMargin && (cfg.limitBody || cfg.limitSubject);
   const history = messageHistory();
@@ -1793,10 +1800,10 @@ export function CommitMessageField({
       {problems.length > 0 && (
         <div className={styles.inspections} role="status">
           {problems.map((p, i) => (
-            <span key={p}>
+            <span key={p.kind}>
               {i > 0 && " · "}
-              {txTemplate(p)}
-              {p === MISSING_BLANK_LINE && (
+              {txTemplate(p.template)}
+              {p.kind === "missingBlankLine" && (
                 <button
                   type="button"
                   className={styles.inspectionFix}
@@ -1815,7 +1822,7 @@ export function CommitMessageField({
                   <T>Add blank line</T>
                 </button>
               )}
-              {isBodyLineTooLong(p) && (
+              {p.kind === "bodyLineTooLong" && (
                 <button
                   type="button"
                   className={styles.inspectionFix}

@@ -8,14 +8,16 @@ import { useCommit } from "./commitStore";
 
 const LIST_ITEM_RE = /^(?:[-*+]\s|\d+[.)]\s)/;
 const QUOTE_OR_COMMENT_RE = /^[>#]/;
-const HYPHENATED_TRAILER_RE = /^[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+:\s/;
+// Git trailer lines: `Token: value` or `Token #value` (`Signed-off-by:`, `Fixes: #12`,
+// `Closes #8325`), plus Conventional Commits' `BREAKING CHANGE:` footer.
+const TRAILER_RE = /^(?:BREAKING CHANGE|[A-Za-z][A-Za-z0-9-]*)(?::\s|\s#)/;
 
 function isPreservedBodyLine(line: string): boolean {
   if (line.trim() === "") return true;
   if (/^\s/.test(line)) return true;
   if (LIST_ITEM_RE.test(line)) return true;
   if (QUOTE_OR_COMMENT_RE.test(line)) return true;
-  if (HYPHENATED_TRAILER_RE.test(line)) return true;
+  if (TRAILER_RE.test(line)) return true;
   return false;
 }
 
@@ -40,7 +42,8 @@ function wrapParagraph(lines: readonly string[], limit: number): string[] {
 /**
  * Re-wraps prose paragraphs in the commit message body to `limit` columns at word boundaries.
  * Leaves the subject line, blank lines, indented blocks, list items, quotes/comments, and
- * hyphenated trailer lines (`Co-authored-by:`, `Signed-off-by:`, …) untouched.
+ * git trailer lines (`Signed-off-by:`, `Fixes: #12`, `Closes #8325`, `BREAKING CHANGE:`, …)
+ * untouched, so the trailer block keeps its place at the end.
  */
 export function reformatCommitMessage(message: string, limit: number): string {
   if (limit < 1 || !message.includes("\n")) return message;
@@ -66,11 +69,6 @@ export function reformatCommitMessage(message: string, limit: number): string {
   flush();
 
   return out.join("\n");
-}
-
-/** Whether a `messageProblems()` entry is the body line length inspection. */
-export function isBodyLineTooLong(problem: string): boolean {
-  return problem.startsWith("Body line ");
 }
 
 type ViewGetter = () => EditorView | null;
