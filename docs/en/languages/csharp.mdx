@@ -130,6 +130,16 @@ You can also right-click a project file (`.csproj`, `.fsproj` or `.vbproj`) in t
 
 See [Run configurations](/en/guide/run) for editing and creating configurations.
 
+## EF Core migrations
+
+Right-click a project file and choose **Entity Framework Core**, or run **Add EF Core Migration…**, **Remove Last EF Core Migration…**, **List EF Core Migrations** or **Update Database (EF Core)…** from Find Action. Run them on the project that holds the migrations. They use `dotnet ef`, installed as a global or a local tool; when it is missing, a notification offers `dotnet tool install --global dotnet-ef` (or `dotnet tool restore` when the project's tool manifest already lists it).
+
+The startup project, DbContext and target framework are asked for only when there are several. The startup project is built first, so compile errors show with their locations in the **Build** window. A new migration opens in the editor. **Update Database** offers the latest migration, an earlier one, or `0` to revert all.
+
+## User secrets
+
+**Manage User Secrets** on a project file (or from Find Action) opens its `secrets.json`, creating an empty one if needed: `%APPDATA%\Microsoft\UserSecrets\<id>\secrets.json` on Windows, `~/.microsoft/usersecrets/<id>/secrets.json` elsewhere. The id may come from `Directory.Build.props`. A project without a `UserSecretsId` is asked about first, because `dotnet user-secrets init` edits the project file.
+
 ## Tests
 
 Projects that reference `Microsoft.NET.Test.Sdk`, MSTest, NUnit or xUnit, or set `IsTestProject`, are test projects. Each gets a `dotnet test (<Project>)` configuration.
