@@ -804,6 +804,49 @@ export function cancelSync(tool: BuildTool) {
   else void commands.cancelRequest(s.request);
 }
 
+/** The in-flight sbt reload, so the toolbar shows it once and cancels it. */
+let sbtSyncRequest: RequestId | null = null;
+
+/** sbt has no `BuildTool`; its Reload runs the report task and caches the evaluated roots. */
+export async function syncSbt(): Promise<void> {
+  const root = useBuild.getState().root;
+  const gen = generation;
+  if (!root || useProject.getState().project?.trusted === false || !isTauri() || sbtSyncRequest !== null) return;
+  const request = nextRequestId();
+  sbtSyncRequest = request;
+  const taskId = "build-sync:sbt";
+  const title = "Syncing sbt projects";
+  const cancel = () => void commands.cancelRequest(request);
+  upsertTask({ id: taskId, title, message: null, fraction: null, done: false, cancel });
+  const channel = new Channel<SyncProgress>();
+  channel.onmessage = (p) => {
+    if (sbtSyncRequest !== request) return;
+    upsertTask({ id: taskId, title, message: p.message, fraction: p.fraction, done: false, cancel });
+  };
+  try {
+    const model = await call(commands.sbtSync(request, channel));
+    if (useBuild.getState().root !== root || gen !== generation) return;
+    const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
+    if (useBuild.getState().root !== root || gen !== generation) return;
+    useBuild.setState({ model, configs });
+    notifications().expire?.("build-sync-sbt");
+  } catch (e) {
+    if (!isCancelled(e))
+      notifications().notify({
+        group: "run",
+        level: "error",
+        title: "Cannot reload sbt projects",
+        ...buildToolRecovery(e instanceof Error ? e.message : String(e)),
+        key: "build-sync-sbt",
+      });
+  } finally {
+    if (sbtSyncRequest === request) {
+      sbtSyncRequest = null;
+      upsertTask({ id: taskId, title, message: null, fraction: 1, done: true });
+    }
+  }
+}
+
 export function resetBuild() {
   generation++;
   clearTimeout(profileReload);
@@ -816,6 +859,11 @@ export function resetBuild() {
     cancelSync(tool);
     removeTask(`build-sync:${tool}`);
   }
+  if (sbtSyncRequest !== null) {
+    void commands.cancelRequest(sbtSyncRequest);
+    sbtSyncRequest = null;
+  }
+  removeTask("build-sync:sbt");
   useBuild.setState({
     root: null,
     model: null,
