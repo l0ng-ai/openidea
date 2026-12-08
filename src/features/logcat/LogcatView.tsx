@@ -156,7 +156,7 @@ export function LogcatView() {
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ROW_HEIGHT,
     // Rows are identified by their line, not by position: the buffer drops old lines.
-    getItemKey: (index) => rows[index]!.id,
+    getItemKey: (index) => rows.at(index)!.id,
     overscan: 16,
   });
 
@@ -288,7 +288,7 @@ export function LogcatView() {
         >
           <div className={styles.canvas} style={{ height: virtualizer.getTotalSize() }}>
             {virtualizer.getVirtualItems().map((item) => {
-              const line = rows[item.index]!;
+              const line = rows.at(item.index)!;
               return (
                 <div
                   key={item.key}

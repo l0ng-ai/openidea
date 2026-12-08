@@ -769,6 +769,53 @@ pub fn save_global(dir: &Path, sources: &[DataSource]) -> IdeResult<()> {
     write(&dir.join(FILE), sources)
 }
 
+pub fn import_global(dir: &Path, imported: Vec<DataSource>) -> IdeResult<u32> {
+    let _guard = crate::plugin::EDIT.lock();
+    let mut sources = load_global(dir)?;
+    let before = sources.len();
+    let key = |source: &DataSource| {
+        (
+            source.name.clone(),
+            source.driver,
+            source.vendor.clone(),
+            source.host.clone(),
+            source.port,
+            source.database.clone(),
+            source.user.clone(),
+            source.file.clone(),
+            source.url_only.then(|| source.url.clone()),
+        )
+    };
+    let mut known: HashSet<_> = sources.iter().map(key).collect();
+    let mut ids: HashSet<_> = sources.iter().map(|source| source.id.clone()).collect();
+    for mut source in imported {
+        if source.plugin_owner.is_some()
+            || source.plugin_source_id.is_some()
+            || source.external_tunnel.is_some()
+            || source.ssh.is_some()
+            || source.duck_lake.is_some()
+        {
+            return Err(IdeError::invalid("imported data sources cannot include plugins or tunnels"));
+        }
+        let jetbrains_id = source.id.strip_prefix("jetbrains-").and_then(|id| uuid::Uuid::parse_str(id).ok());
+        source.id = jetbrains_id.map_or_else(|| uuid::Uuid::new_v4().to_string(), |id| format!("jetbrains-{id}"));
+        let connection = key(&source);
+        if ids.contains(&source.id) || (jetbrains_id.is_none() && known.contains(&connection)) {
+            continue;
+        }
+        known.insert(connection);
+        ids.insert(source.id.clone());
+        source.global = true;
+        source.save_password = false;
+        sources.push(source);
+    }
+    let added = u32::try_from(sources.len() - before).map_err(|_| IdeError::invalid("too many data sources"))?;
+    if added > 0 {
+        save_global(dir, &sources)?;
+    }
+    Ok(added)
+}
+
 fn read(path: &Path) -> IdeResult<Vec<DataSource>> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
@@ -801,8 +848,7 @@ fn write(path: &Path, sources: &[DataSource]) -> IdeResult<()> {
             table.remove("global");
         }
     }
-    std::fs::write(path, toml::to_string_pretty(&value).map_err(|e| internal(&e))?)?;
-    Ok(())
+    crate::local_settings::persist_local(path, toml::to_string_pretty(&value).map_err(|e| internal(&e))?.as_bytes())
 }
 
 /// A user folder grouping data sources in one project's Database tree.
@@ -932,6 +978,32 @@ mod tests {
         assert!(!text.contains("password ="), "{text}");
         assert_eq!(load(tmp.path()).unwrap(), vec![s]);
         assert!(save(tmp.path(), &[DataSource::default()]).is_err());
+    }
+
+    #[test]
+    fn importing_global_sources_never_replaces_existing_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = |id: &str, database: &str| DataSource {
+            id: id.into(),
+            name: "Team".into(),
+            driver: DbDriver::Postgres,
+            host: "localhost".into(),
+            database: database.into(),
+            ..Default::default()
+        };
+        let existing = DataSource { global: true, ..db("existing", "one") };
+        save_global(tmp.path(), std::slice::from_ref(&existing)).unwrap();
+        let first = db("jetbrains-00000000-0000-0000-0000-000000000001", "two");
+        let second = db("", "three");
+        let batch = vec![first.clone(), second.clone(), first.clone(), second, db("", "one")];
+        assert_eq!(import_global(tmp.path(), batch.clone()).unwrap(), 2);
+        assert_eq!(import_global(tmp.path(), batch).unwrap(), 0);
+        assert_eq!(import_global(tmp.path(), vec![db(&first.id, "renamed")]).unwrap(), 0);
+        let stored = load_global(tmp.path()).unwrap();
+        assert_eq!(stored[0], existing);
+        assert_eq!(stored[1], DataSource { global: true, ..first });
+        assert_eq!(stored[2].database, "three");
+        assert!(stored[2].global);
     }
 
     #[test]

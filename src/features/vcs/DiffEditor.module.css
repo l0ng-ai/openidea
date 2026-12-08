@@ -378,8 +378,8 @@
 .noHighlight :global(.cm-insertedLine),
 .noHighlight :global(.cm-changedText),
 .noHighlight :global(.cm-inlineChangedLine),
-.noHighlight :global(.cm-unifiedWorkingChunk),
-.noHighlight :global(.cm-unifiedWorkingWord),
+.noHighlight :global(.cm-diffChunkRows),
+.noHighlight :global(.cm-diffChunkWordRect),
 .noHighlight :global(.cm-diffLine),
 .noHighlight :global(.cm-diffChangedGutter) {
   background: none !important;
