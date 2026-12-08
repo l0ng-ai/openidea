@@ -12,6 +12,10 @@
   scrollbar-width: none;
 }
 
+.toolWindowRail::-webkit-scrollbar {
+  display: none;
+}
+
 .toolWindowRail[aria-orientation="vertical"] {
   --toolbar-icon-button-size: var(--size-icon-button-small);
 }
