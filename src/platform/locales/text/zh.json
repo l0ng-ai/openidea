@@ -13008,5 +13008,6 @@
   "Initialize User Secrets": "初始化用户机密",
   "{name} has no UserSecretsId. dotnet user-secrets init adds one to the project file.": "{name} 没有 UserSecretsId。dotnet user-secrets init 会在项目文件中添加一个。",
   "Could not open the user secrets": "无法打开用户机密",
-  "Restore Tools": "还原工具"
+  "Restore Tools": "还原工具",
+  "Markdown instructions the agent reads, for example: Use pnpm, not npm.": "智能体读取的 Markdown 指令，例如：使用 pnpm，不要用 npm。"
 }
