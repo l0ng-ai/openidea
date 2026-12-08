@@ -4,19 +4,21 @@
  */
 import clsx from "clsx";
 import { useEffect, useRef, useState } from "react";
-import type { AgentSwarm, AgentTask, SwarmMember, SwarmPost } from "@/bindings";
+import type { AgentSwarm, AgentTask, SwarmMachineInfo, SwarmMember, SwarmPost } from "@/bindings";
 import { formatMessage, useTx } from "@/platform/i18n";
-import { Button, Icon, IconButton, Select, T, Tabs, tooltipAttrs } from "@/ui";
+import { Button, Icon, IconButton, Select, showContextMenu, T, Tabs, tooltipAttrs, type MenuItem } from "@/ui";
 import { confirm, showError } from "@/workbench/messages";
 import { formatSentAt } from "./conversation";
 import { agentIcon, cancelTask, openTask, useAgents } from "./store";
 import {
   MEMBER_GROUPS,
   loadBoard,
-  memberState,
+  moveSwarmMember,
   removeSwarmMember,
   resumeSwarm,
+  stateOfMember,
   stopSwarm,
+  swarmMachines,
   swarmProgress,
   useBoard,
   useSwarm,
@@ -94,10 +96,11 @@ export function SwarmPanel({ swarmId, onClose }: { swarmId: string; onClose: () 
 
 function summaryText(
   tx: (s: string) => string,
-  progress: { total: number; working: number; needsInput: number; failed: number },
+  progress: { total: number; working: number; queued: number; needsInput: number; failed: number },
 ): string {
   const parts = [formatMessage(tx("{count} members"), { count: progress.total })];
   if (progress.working) parts.push(formatMessage(tx("{count} working"), { count: progress.working }));
+  if (progress.queued) parts.push(formatMessage(tx("{count} waiting for a place"), { count: progress.queued }));
   if (progress.needsInput) parts.push(formatMessage(tx("{count} need input"), { count: progress.needsInput }));
   if (progress.failed) parts.push(formatMessage(tx("Failed: {count}"), { count: progress.failed }));
   return parts.join(" · ");
@@ -243,12 +246,48 @@ function splitRefs(text: string): { key: string; part: string }[] {
 // ---------------------------------------------------------------------------------------------
 // Members
 
+/** Where a member can go: the other machines turned on for swarms, and anywhere with room. */
+async function memberMenu(
+  swarm: AgentSwarm,
+  member: SwarmMember,
+  state: MemberState,
+  remove: () => Promise<void>,
+): Promise<MenuItem[]> {
+  const machines = (await swarmMachines()).filter((m) => m.enabled);
+  const here = member.machine ?? "local";
+  const move = (machine: SwarmMachineInfo | null) => () =>
+    void moveSwarmMember(swarm.id, member.name, machine ? machine.handle : null).catch(failed);
+  const items: MenuItem[] = [];
+  if (member.task && state !== "queued" && machines.length > 1) {
+    items.push({
+      id: "move",
+      label: "Move to Another Machine",
+      submenu: [
+        ...machines.map((m) => ({
+          id: `move:${m.id}`,
+          label: m.label,
+          verbatim: m.id !== "local",
+          checked: m.id === here,
+          disabled: m.id === here,
+          run: move(m),
+        })),
+        { kind: "separator" as const },
+        { id: "move:auto", label: "Any Machine With Room", run: move(null) },
+      ],
+    });
+    items.push({ kind: "separator" });
+  }
+  items.push({ id: "remove", label: "Remove from Swarm…", icon: "trash", danger: true, run: () => void remove() });
+  return items;
+}
+
 const GROUP_LABELS: Record<MemberState, string> = {
   needsInput: "Needs Input",
   failed: "Failed",
   limited: "Usage Limit Reached",
   working: "Working",
   starting: "Starting",
+  queued: "Waiting for a Place",
   waiting: "Waiting",
   removed: "Removed",
 };
@@ -260,7 +299,7 @@ function Members({ swarm, tasks }: { swarm: AgentSwarm; tasks: ReadonlyMap<strin
     .map((m) => ({
       member: m,
       task: m.task ? tasks.get(m.task) : undefined,
-      state: memberState(m.task ? tasks.get(m.task) : undefined, m.removed ?? false),
+      state: stateOfMember(m, tasks),
     }));
   return (
     <div className={styles.members}>
@@ -300,6 +339,7 @@ function MemberRow({
   const provider = providers.find((p) => p.id === member.provider);
   const facts = [
     member.parent ? formatMessage(tx("helper of {name}"), { name: member.parent }) : null,
+    member.machineLabel ? formatMessage(tx("runs on {machine}"), { machine: member.machineLabel }) : null,
     provider?.name ?? member.provider,
     task?.model ?? member.model,
     task?.branch,
@@ -331,7 +371,17 @@ function MemberRow({
         <IconButton size="small" icon="stop" title="Stop" onClick={() => void cancelTask(task.id)} />
       )}
       {state !== "removed" && (
-        <IconButton size="small" icon="trash" title="Remove from Swarm" onClick={() => void remove()} />
+        <IconButton
+          size="small"
+          icon="more-horizontal"
+          title="More Actions"
+          onClick={(e) => {
+            const at = e.currentTarget.getBoundingClientRect();
+            void memberMenu(swarm, member, state, remove).then((items) =>
+              showContextMenu({ clientX: at.left, clientY: at.bottom }, items),
+            );
+          }}
+        />
       )}
     </li>
   );

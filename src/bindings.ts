@@ -322,6 +322,12 @@ export const commands = {
 	agentSwarmGet: (swarm: string) => typedError<AgentSwarmBoard_Serialize, IdeError>(__TAURI_INVOKE("agent_swarm_get", { swarm })),
 	/**  The project's swarms, newest first. */
 	agentSwarmList: () => typedError<AgentSwarm_Serialize[], IdeError>(__TAURI_INVOKE("agent_swarm_list")),
+	/**  The agents installed on a machine (connecting to it over SSH). */
+	agentSwarmMachineAgents: (machine: string) => typedError<string[], IdeError>(__TAURI_INVOKE("agent_swarm_machine_agents", { machine })),
+	/**  This computer and the SSH configurations swarm members may run on. */
+	agentSwarmMachines: () => typedError<SwarmMachineInfo[], IdeError>(__TAURI_INVOKE("agent_swarm_machines")),
+	/**  Moves a member to another machine (`machine`: its handle or id, or anywhere with room). */
+	agentSwarmMoveMember: (swarm: string, member: string, machine: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_swarm_move_member", { swarm, member, machine })),
 	/**  Takes a member off the swarm. Its task and branch stay. */
 	agentSwarmRemoveMember: (swarm: string, member: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_swarm_remove_member", { swarm, member })),
 	agentSwarmResume: (swarm: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_swarm_resume", { swarm })),
@@ -5074,6 +5080,8 @@ export type AgentSettings_Deserialize = {
 	plugins?: AgentPluginSettings_Deserialize,
 	/**  Scheduled agent automations and headless scheduler host policies (`[agents.automations]`). */
 	automations?: AgentAutomationSettings_Deserialize,
+	/**  Where swarm members may run and with which agents (`[agents.swarm]`). User settings only. */
+	swarm?: AgentSwarmSettings_Deserialize,
 };
 
 /**  Settings › Agents: what the conversation shows and how messages are sent. */
@@ -5160,6 +5168,8 @@ export type AgentSettings_Serialize = {
 	plugins: AgentPluginSettings_Serialize,
 	/**  Scheduled agent automations and headless scheduler host policies (`[agents.automations]`). */
 	automations: AgentAutomationSettings_Serialize,
+	/**  Where swarm members may run and with which agents (`[agents.swarm]`). User settings only. */
+	swarm: AgentSwarmSettings_Serialize,
 };
 
 /**  One discovered skill: a folder with a `SKILL.md`. */
@@ -5353,6 +5363,46 @@ export type AgentSwarmBoard_Serialize = {
 	posts: SwarmPost[],
 };
 
+/**
+ *  Settings › Agents › Swarm: the machines swarm members may run on and the agents they may be.
+ *  What a swarm does (how many members, who reviews) is up to its coordinator, not set here.
+ */
+export type AgentSwarmSettings = AgentSwarmSettings_Serialize | AgentSwarmSettings_Deserialize;
+
+/**
+ *  Settings › Agents › Swarm: the machines swarm members may run on and the agents they may be.
+ *  What a swarm does (how many members, who reviews) is up to its coordinator, not set here.
+ */
+export type AgentSwarmSettings_Deserialize = {
+	/**
+	 *  By machine: [`SWARM_LOCAL_MACHINE`] for this computer, else an SSH configuration's id.
+	 *  A machine not listed uses [`SwarmMachineSettings::default_for`].
+	 */
+	machines?: { [key in string]: SwarmMachineSettings_Deserialize },
+	/**
+	 *  The model members of an agent start with, by agent id; unset follows the coordinator
+	 *  when it is the same agent, else the agent's own default.
+	 */
+	memberModels?: { [key in string]: string },
+};
+
+/**
+ *  Settings › Agents › Swarm: the machines swarm members may run on and the agents they may be.
+ *  What a swarm does (how many members, who reviews) is up to its coordinator, not set here.
+ */
+export type AgentSwarmSettings_Serialize = {
+	/**
+	 *  By machine: [`SWARM_LOCAL_MACHINE`] for this computer, else an SSH configuration's id.
+	 *  A machine not listed uses [`SwarmMachineSettings::default_for`].
+	 */
+	machines: { [key in string]: SwarmMachineSettings_Serialize },
+	/**
+	 *  The model members of an agent start with, by agent id; unset follows the coordinator
+	 *  when it is the same agent, else the agent's own default.
+	 */
+	memberModels?: { [key in string]: string },
+};
+
 /**  A swarm's roster and state, without its posts. */
 export type AgentSwarm_Deserialize = {
 	id: string,
@@ -5488,6 +5538,11 @@ export type AgentTask_Deserialize = {
 	promptSuggestions?: string[],
 	/**  The swarm this task coordinates or works in. */
 	swarm?: AgentTaskSwarm | null,
+	/**
+	 *  The machine the agent runs on when it isn't this computer. `cwd` stays this computer's
+	 *  copy, which follows the remote one's commits.
+	 */
+	remote?: TaskRemote | null,
 };
 
 export type AgentTask_Serialize = {
@@ -5559,6 +5614,11 @@ export type AgentTask_Serialize = {
 	promptSuggestions?: string[],
 	/**  The swarm this task coordinates or works in. */
 	swarm?: AgentTaskSwarm | null,
+	/**
+	 *  The machine the agent runs on when it isn't this computer. `cwd` stays this computer's
+	 *  copy, which follows the remote one's commits.
+	 */
+	remote?: TaskRemote | null,
 };
 
 /**  Token pricing (Credits per 1M tokens) and context window capacity for one tier. */
@@ -18801,6 +18861,42 @@ export type SvnWorkingCopyInfo = {
 	formats: string[],
 };
 
+/**  A machine members may run on, as Settings and the composer show it. */
+export type SwarmMachineInfo = {
+	/**  [`SWARM_LOCAL_MACHINE`] for this computer, else the SSH configuration's id. */
+	id: string,
+	label: string,
+	/**  How the coordinator and `@` name it. */
+	handle: string,
+	enabled: boolean,
+	parallel: number,
+	/**  Members working there now. */
+	working: number,
+};
+
+/**  One machine of Settings › Agents › Swarm. */
+export type SwarmMachineSettings = SwarmMachineSettings_Serialize | SwarmMachineSettings_Deserialize;
+
+/**  One machine of Settings › Agents › Swarm. */
+export type SwarmMachineSettings_Deserialize = {
+	/**  Members may be placed here. */
+	enabled?: boolean,
+	/**  Members running here at once; more wait for a free place. */
+	parallel?: number,
+	/**  Agent ids that may not be members here. */
+	excludedAgents?: string[],
+};
+
+/**  One machine of Settings › Agents › Swarm. */
+export type SwarmMachineSettings_Serialize = {
+	/**  Members may be placed here. */
+	enabled: boolean,
+	/**  Members running here at once; more wait for a free place. */
+	parallel: number,
+	/**  Agent ids that may not be members here. */
+	excludedAgents?: string[],
+};
+
 export type SwarmMember = SwarmMember_Serialize | SwarmMember_Deserialize;
 
 export type SwarmMember_Deserialize = {
@@ -18823,6 +18919,14 @@ export type SwarmMember_Deserialize = {
 	removed?: boolean,
 	/**  The member that added it as a helper; `None` for the coordinator's members. */
 	parent?: string | null,
+	/**  Where it was asked to run: [`LOCAL_HANDLE`], a machine's id, or anywhere (`None`). */
+	want?: string | null,
+	/**  The machine it runs on (its id); `None` for this computer. */
+	machine?: string | null,
+	/**  That machine's name. */
+	machineLabel?: string | null,
+	/**  Waiting for a free place on a machine; it has no task yet. */
+	queued?: boolean,
 };
 
 export type SwarmMember_Serialize = {
@@ -18845,6 +18949,14 @@ export type SwarmMember_Serialize = {
 	removed: boolean,
 	/**  The member that added it as a helper; `None` for the coordinator's members. */
 	parent?: string | null,
+	/**  Where it was asked to run: [`LOCAL_HANDLE`], a machine's id, or anywhere (`None`). */
+	want?: string | null,
+	/**  The machine it runs on (its id); `None` for this computer. */
+	machine?: string | null,
+	/**  That machine's name. */
+	machineLabel?: string | null,
+	/**  Waiting for a free place on a machine; it has no task yet. */
+	queued?: boolean,
 };
 
 export type SwarmPost = {
@@ -19040,6 +19152,16 @@ export type TableSort = {
 
 /**  A long-running background task shown in the status bar. */
 export type TaskId = number;
+
+/**  Where a task's agent runs on another machine. */
+export type TaskRemote = {
+	/**  The SSH configuration's id. */
+	machine: string,
+	/**  The machine's name, as the user knows it. */
+	label: string,
+	/**  The agent's folder there. */
+	cwd: string,
+};
 
 /**  Snapshot and live binding returned when reattaching to an existing session. */
 export type TerminalAttach = {

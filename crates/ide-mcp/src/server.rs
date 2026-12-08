@@ -379,6 +379,23 @@ impl hyper::body::Body for EventStream {
     }
 }
 
+/// Loopback ports of other machines whose connections an SSH session forwards to this server
+/// (`Session::forward_remote`): a client there names that port in `Host`.
+static FORWARDED_PORTS: std::sync::RwLock<Vec<u16>> = std::sync::RwLock::new(Vec::new());
+
+/// Accepts requests whose `Host` is a loopback address with `port`, the port an SSH host
+/// listens on for this server.
+pub fn accept_forwarded_port(port: u16) {
+    let mut ports = FORWARDED_PORTS.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !ports.contains(&port) {
+        ports.push(port);
+    }
+}
+
+fn forwarded(port: u16) -> bool {
+    FORWARDED_PORTS.read().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&port)
+}
+
 /// No `Origin` other than this server's own, and a `Host` naming this server by IP address
 /// (loopback, the address listened on, or any when listening on every address) or as
 /// `localhost`: never another host name, so a web page (DNS rebinding) can't reach the tools
@@ -387,7 +404,8 @@ fn local_request(headers: &HeaderMap, address: IpAddr, port: u16) -> bool {
     let ours = |authority: &str| {
         authority.eq_ignore_ascii_case(&format!("localhost:{port}"))
             || authority.parse::<SocketAddr>().is_ok_and(|a| {
-                a.port() == port && (a.ip().is_loopback() || a.ip() == address || address.is_unspecified())
+                (a.port() == port && (a.ip().is_loopback() || a.ip() == address || address.is_unspecified()))
+                    || (a.ip().is_loopback() && forwarded(a.port()))
             })
     };
     let host_ok = headers.get(header::HOST).is_none_or(|h| h.to_str().is_ok_and(ours));
@@ -599,6 +617,9 @@ mod tests {
         ));
         assert!(!host("evil.example:80", loopback));
         assert!(!host("127.0.0.1:81", loopback));
+        accept_forwarded_port(41_873);
+        assert!(host("127.0.0.1:41873", loopback), "a port an SSH host forwards here");
+        assert!(!host("100.92.72.95:41873", loopback));
         assert!(!host("100.92.72.95:80", loopback), "another address of a loopback server");
         assert!(!local_request(&headers(&[(header::ORIGIN, "https://evil.example")]), loopback, 80));
         assert!(!local_request(&headers(&[(header::ORIGIN, "null")]), loopback, 80));

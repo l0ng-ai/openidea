@@ -1,5 +1,5 @@
 import type { AgentEntry, AgentImage } from "@/bindings";
-import { swarmNames, swarmNotice, useSwarm } from "../swarm";
+import { swarmNames, swarmNotice, useSwarm, useSwarms } from "../swarm";
 import { SwarmNotice } from "./SwarmNotice";
 import { useTx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
@@ -359,7 +359,16 @@ export function UserMessage({
   const [editWidth, setEditWidth] = useState<number | null>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
   const swarm = useSwarm(useAgents((s) => s.tasks.get(task.id)?.swarm?.swarmId));
-  const names = useMemo(() => (swarm ? swarmNames(swarm) : undefined), [swarm]);
+  const providers = useAgents((s) => s.providers);
+  const machines = useSwarms((s) => s.machines);
+  // In a swarm `@` also names agents and machines: they stay text too.
+  const names = useMemo(
+    () =>
+      swarm
+        ? new Set([...swarmNames(swarm), ...providers.map((p) => p.id), ...machines.map((m) => m.handle)])
+        : undefined,
+    [swarm, providers, machines],
+  );
   if (entry.recovery) {
     const attempt = entry.retryAttempt;
     return (

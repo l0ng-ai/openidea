@@ -216,6 +216,23 @@ pub struct AgentTask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub swarm: Option<Box<crate::swarm::AgentTaskSwarm>>,
+    /// The machine the agent runs on when it isn't this computer. `cwd` stays this computer's
+    /// copy, which follows the remote one's commits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub remote: Option<Box<TaskRemote>>,
+}
+
+/// Where a task's agent runs on another machine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskRemote {
+    /// The SSH configuration's id.
+    pub machine: String,
+    /// The machine's name, as the user knows it.
+    pub label: String,
+    /// The agent's folder there.
+    pub cwd: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]

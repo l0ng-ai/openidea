@@ -1,6 +1,6 @@
 /** An agent task as an editor tab: the conversation and a composer. */
 import type { AgentTask } from "@/bindings";
-import { useTx } from "@/platform/i18n";
+import { formatMessage, useTx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { Button, EmptyState, Icon, IconButton, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
 import { usePaneShown, type EditorInput } from "@/workbench/contributions";
@@ -228,11 +228,13 @@ function MemberBanner({ swarmId, member }: { swarmId: string; member: string }) 
   const tx = useTx();
   const swarm = useSwarm(swarmId);
   if (!swarm) return null;
+  const machine = swarm.members.find((m) => m.name === member)?.machineLabel;
   return (
     <div className={swarmStyles.memberBanner}>
       <Icon name="swarm" size={13} />
       <span>
         {tx("Member")} <strong>{member}</strong> · {swarm.title}
+        {machine && ` · ${formatMessage(tx("runs on {machine}"), { machine })}`}
       </span>
       <span className={swarmStyles.spacer} />
       <Button size="small" onClick={() => swarm.coordinator && openTask(swarm.coordinator)}>

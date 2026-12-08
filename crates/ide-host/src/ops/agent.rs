@@ -2995,6 +2995,32 @@ pub fn agent_swarm_remove_member(host: &Host, window: &str, swarm: String, membe
     host.project(window)?.agents.swarm_remove_member(&swarm, &member)
 }
 
+/// Moves a member to another machine (`machine`: its handle or id, or anywhere with room).
+#[command(trust = trusted)]
+pub async fn agent_swarm_move_member(
+    host: &Host,
+    window: &str,
+    swarm: String,
+    member: String,
+    machine: Option<String>,
+) -> IdeResult<()> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.swarm_move_member(&swarm, &member, machine.as_deref()).await
+}
+
+/// This computer and the SSH configurations swarm members may run on.
+#[command(trust = always)]
+pub fn agent_swarm_machines(host: &Host, window: &str) -> IdeResult<Vec<ide_agent::swarm::SwarmMachineInfo>> {
+    Ok(host.project(window)?.agents.swarm_machines())
+}
+
+/// The agents installed on a machine (connecting to it over SSH).
+#[command(trust = trusted)]
+pub async fn agent_swarm_machine_agents(host: &Host, window: &str, machine: String) -> IdeResult<Vec<String>> {
+    host.require_trust(window)?;
+    host.project(window)?.agents.swarm_machine_agents(&machine).await
+}
+
 /// Whether a swarm can start: its members reach the board through the built-in MCP server.
 #[command(trust = always)]
 pub fn agent_swarm_available(host: &Host, window: &str) -> IdeResult<bool> {
@@ -3108,6 +3134,9 @@ ide_command::domain!(
     agent_swarm_available,
     agent_swarm_get,
     agent_swarm_list,
+    agent_swarm_machine_agents,
+    agent_swarm_machines,
+    agent_swarm_move_member,
     agent_swarm_remove_member,
     agent_swarm_resume,
     agent_swarm_stop,

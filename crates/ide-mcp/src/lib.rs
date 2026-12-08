@@ -29,7 +29,7 @@ mod server;
 pub mod stdio;
 
 pub use discovery::{Discovery, discovery_path, kept_token, token_path};
-pub use server::{McpServer, ServerOptions, local_address};
+pub use server::{McpServer, ServerOptions, accept_forwarded_port, local_address};
 pub use tokio_util::sync::CancellationToken;
 
 /// The latest MCP protocol version advertised by the built-in IDE server.

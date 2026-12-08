@@ -48,6 +48,7 @@ import { useGitEnabled } from "@/platform/gitEnabled";
 import { useAgentSettings } from "./agentSettings";
 import { openAutomationDialog } from "./automationsModel";
 import styles from "./Home.module.css";
+import { useSwarmMentions } from "./swarmMentions";
 
 const NO_WORKTREES: Worktree[] = [];
 
@@ -315,6 +316,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const isolationValue = selectedWorktree ? `wt:${selectedWorktree.cwd}` : isolation;
   const typedSwarm = stripSwarmCommand(composer.text) !== null;
   const swarmOn = (draft.swarm ?? false) || typedSwarm;
+  const mentions = useSwarmMentions(swarmOn);
   const setSwarm = (on: boolean) => {
     updateDraft({ swarm: on });
     const rest = stripSwarmCommand(composer.text);
@@ -366,6 +368,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
         )}
         <Composer
           id={HOME}
+          mentions={mentions}
           className={docked ? undefined : styles.composer}
           autoFocus={shown}
           placeholder={docked ? "Describe a task…" : "Describe a task. @ for files, / for commands"}

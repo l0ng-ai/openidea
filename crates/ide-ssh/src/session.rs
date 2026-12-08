@@ -119,6 +119,9 @@ pub struct Session {
     forwards: Vec<PortForward>,
     /// `LocalForward` listeners, stopped with the session.
     listeners: Mutex<Vec<tokio::task::AbortHandle>>,
+    /// The `RemoteForward`s the client accepts connections for, the config's and those added
+    /// by [`Session::forward_remote`].
+    remote_forwards: Arc<Mutex<Vec<PortForward>>>,
 }
 
 impl Drop for Session {
@@ -154,9 +157,10 @@ impl Session {
                 .map_err(|e| io(format!("cannot read the SSH config: {e}")))??
         };
         let mut sessions: Vec<Handle<Client>> = Vec::new();
+        let mut remote_forwards = Arc::default();
         for (i, hop) in hops.iter().enumerate() {
             let last = i == hops.len() - 1;
-            let mut handle = match sessions.last() {
+            let (mut handle, forwards) = match sessions.last() {
                 None => connect_first_hop(hop, &files.known_hosts).await?,
                 Some(prev) => {
                     let channel = prev
@@ -170,6 +174,7 @@ impl Session {
             let mode = if last { target.auth } else { SshAuth::OpenSsh };
             authenticate(&mut handle, hop, mode, &target.key_file, secret).await?;
             sessions.push(handle);
+            remote_forwards = forwards;
         }
         let handle = sessions.pop().expect("at least one hop");
         let last = hops.last().expect("at least one hop");
@@ -179,6 +184,7 @@ impl Session {
             label: last.label(),
             forwards: last.forwards.clone(),
             listeners: Mutex::default(),
+            remote_forwards,
         })
     }
 
@@ -219,6 +225,21 @@ impl Session {
     }
 
     /// `user@host:port` of the target.
+    /// Asks the SSH host to listen on a free loopback port of its own and sends each connection
+    /// to `127.0.0.1:port` here, until the session closes. Returns the host's port.
+    pub async fn forward_remote(&self, port: u16) -> IdeResult<u16> {
+        let bound = self.handle.tcpip_forward("127.0.0.1", 0).await.map_err(|e| self.failed(e))?;
+        let bound = u16::try_from(bound).map_err(|_| io(format!("{}: the SSH host chose port {bound}", self.label)))?;
+        self.remote_forwards.lock().push(PortForward {
+            direction: ForwardDirection::Remote,
+            bind: "127.0.0.1".into(),
+            port: bound,
+            host: "127.0.0.1".into(),
+            host_port: port,
+        });
+        Ok(bound)
+    }
+
     pub fn label(&self) -> &str {
         &self.label
     }
@@ -519,7 +540,7 @@ pub struct Client {
     host_key_policy: HostKeyPolicy,
     issue: Arc<Mutex<Option<HostKeyIssue>>>,
     /// The `RemoteForward`s whose connections this client accepts.
-    remote_forwards: Vec<PortForward>,
+    remote_forwards: Arc<Mutex<Vec<PortForward>>>,
 }
 
 impl client::Handler for Client {
@@ -556,9 +577,15 @@ impl client::Handler for Client {
         _session: &mut client::Session,
     ) -> Result<(), Self::Error> {
         // Only a port this client asked the server to forward is accepted.
-        match self.remote_forwards.iter().find(|f| u32::from(f.port) == connected_port) {
-            Some(f) => {
-                tokio::spawn(remote_forward(channel, reply, f.host.clone(), f.host_port));
+        let target = self
+            .remote_forwards
+            .lock()
+            .iter()
+            .find(|f| u32::from(f.port) == connected_port)
+            .map(|f| (f.host.clone(), f.host_port));
+        match target {
+            Some((host, port)) => {
+                tokio::spawn(remote_forward(channel, reply, host, port));
             }
             None => reply.reject(russh::ChannelOpenFailure::AdministrativelyProhibited).await,
         }
@@ -682,7 +709,7 @@ fn spawn_proxy_command(command: &str) -> Result<ProxyStream, std::io::Error> {
     Ok(ProxyStream { child, stdin, stdout, stderr: stderr_buf })
 }
 
-async fn connect_first_hop(hop: &Hop, known_hosts: &Path) -> Result<Handle<Client>, ConnectError> {
+async fn connect_first_hop(hop: &Hop, known_hosts: &Path) -> Result<Connected, ConnectError> {
     if let Some(command) = hop.proxy_command.as_deref() {
         let stream = spawn_proxy_command(command).map_err(|e| {
             ConnectError::Other(io(format!("cannot start ProxyCommand for {}:{}: {e}", hop.host, hop.port)))
@@ -703,7 +730,10 @@ async fn connect_first_hop(hop: &Hop, known_hosts: &Path) -> Result<Handle<Clien
     }
 }
 
-async fn connect<S>(hop: &Hop, known_hosts: &Path, stream: Option<S>) -> Result<Handle<Client>, ConnectError>
+/// A hop's connection, and the `RemoteForward`s its client accepts.
+type Connected = (Handle<Client>, Arc<Mutex<Vec<PortForward>>>);
+
+async fn connect<S>(hop: &Hop, known_hosts: &Path, stream: Option<S>) -> Result<Connected, ConnectError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -716,6 +746,9 @@ where
         ..Default::default()
     });
     let issue = Arc::new(Mutex::new(None));
+    let remote_forwards = Arc::new(Mutex::new(
+        hop.forwards.iter().filter(|f| f.direction == ForwardDirection::Remote).cloned().collect::<Vec<_>>(),
+    ));
     let effective_known_hosts = hop.known_hosts.as_deref().unwrap_or(known_hosts).to_owned();
     let handler = Client {
         host: hop.host.clone(),
@@ -723,13 +756,13 @@ where
         known_hosts: effective_known_hosts,
         host_key_policy: hop.host_key_policy,
         issue: issue.clone(),
-        remote_forwards: hop.forwards.iter().filter(|f| f.direction == ForwardDirection::Remote).cloned().collect(),
+        remote_forwards: remote_forwards.clone(),
     };
     let result = match stream {
         None => client::connect(config, (hop.host.as_str(), hop.port), handler).await,
         Some(s) => client::connect_stream(config, s, handler).await,
     };
-    result.map_err(|e| match issue.lock().take() {
+    result.map(|handle| (handle, remote_forwards)).map_err(|e| match issue.lock().take() {
         Some(HostKeyIssue::Unknown(key)) => ConnectError::UnknownHostKey(Box::new(UnknownHostKey {
             host: hop.host.clone(),
             port: hop.port,

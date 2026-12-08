@@ -232,8 +232,9 @@ A swarm splits a larger task among several agents that work at the same time. Th
 <Steps>
   <Step title="Turn on Swarm">
     On the **New Agent Task** page, click **Swarm** in the composer toolbar, or start the message with `/swarm`. The
-    agent picker becomes the **Coordinator**. Name an agent or a model for a piece in the message (`API with Codex, the
-    review on Opus`) and the coordinator uses it for that member.
+    agent picker becomes the **Coordinator**. Name an agent, a model or a machine for a piece in the message (`API with
+    @codex on @build-01, the review on Opus`) and the coordinator uses it for that member: `@` offers the agents and
+    machines you can use, and in the coordinator's conversation the members too.
   </Step>
   <Step title="Talk to the coordinator">
     The coordinator is the only one you talk to. It looks at the project, adds members as the work needs them, briefs
@@ -256,8 +257,25 @@ A swarm splits a larger task among several agents that work at the same time. Th
 - A member that has finished its turn waits without running anything until a post mentions it. When every member has stopped and there are posts the coordinator has not read, the coordinator is woken to decide what comes next; a member that ends its turn without posting, or whose turn fails, is reported to it on the board.
 - Members ask for permissions like any task, and show under **Needs Input**. In the **Agents** tool window members list under their coordinator.
 - **Stop All** in the Swarm pane stops every member's turn, and nobody is woken until you click **Resume**. Removing a member also removes its helpers and keeps their tasks and branches. Deleting the coordinator deletes the swarm's board.
-- A swarm runs at most eight members at a time. Every member is a full agent session: a swarm of four uses about as much of your quota as four tasks.
+- A swarm runs at most eight members at a time, and each machine only as many as **Members at once** allows (four by default): the others wait under **Waiting for a Place** and start by themselves. Every member is a full agent session: a swarm of four uses about as much of your quota as four tasks.
 - Members reach the board through the [built-in MCP server](/en/guide/mcp), which must be on. In a folder that isn't a Git repository, every member works in the project folder.
+
+### Members on other machines
+
+A member can run on another machine you reach over SSH, so that a swarm isn't limited by one computer's agents or capacity. Its task, conversation and permission requests stay in OpenIDEA as for any member; only the agent runs there.
+
+1. Add the machine in **Tools › SSH Configurations**, and install and sign in to the agent CLIs there (for example `claude` or `codex`).
+2. In **Settings › Agents › Swarm**, turn the machine on, set **Members at once**, and click **Check Agents** to see which agents it has. Uncheck the agents members may not use there.
+3. Name the machine in your request (`@build-01`), or leave it to the coordinator: a member goes wherever there is room, this computer first.
+
+How it works:
+
+- The member's branch is copied to the machine with Git and checked out in a folder of its own under `~/.openidea/swarm/` there. Changes nobody committed are not copied.
+- The commits it makes there come back to its branch here before anyone is woken, so the coordinator and the reviewer read and merge them as usual. Files it did not commit stay there.
+- Before it is woken, the other members' branches are copied there too, as `swarm/heads/<branch>`.
+- The agent reaches the built-in MCP server through the SSH connection; other MCP servers, skills and memory files of this computer are not available there.
+- **More Actions › Move to Another Machine** in the **Members** tab moves a member, for example off a machine that went offline. It goes on from its branch's last commit that came back, with its conversation handed over to a fresh session there.
+- **Settings › Agents › Swarm** also sets the model members of each agent start with, unless the coordinator chooses one.
 
 ## Agent automations
 

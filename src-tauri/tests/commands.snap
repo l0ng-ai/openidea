@@ -106,6 +106,9 @@ agent_subscribe                              always             project_host bin
 agent_swarm_available                        always             project_host bindings sync
 agent_swarm_get                              always             project_host bindings sync
 agent_swarm_list                             always             project_host bindings sync
+agent_swarm_machine_agents                   trusted            project_host bindings async
+agent_swarm_machines                         always             project_host bindings sync
+agent_swarm_move_member                      trusted            project_host bindings async
 agent_swarm_remove_member                    always             project_host bindings sync
 agent_swarm_resume                           trusted            project_host bindings sync
 agent_swarm_stop                             always             project_host bindings sync

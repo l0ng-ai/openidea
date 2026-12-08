@@ -38,6 +38,8 @@ export const MEMORY_PAGE = "agents.memory";
 /** Settings › Agents › Automations: background scheduler, OS login service, misfire & worktree GC. */
 export const AUTOMATIONS_PAGE = "agents.automations";
 /** Settings › Agents › Command Rules. */
+export const SWARM_PAGE = "agents.swarm";
+
 export const POLICY_PAGE = "agents.policy";
 
 export const sessionKey = (task: string) => `agent:${task}`;

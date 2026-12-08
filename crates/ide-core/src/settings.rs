@@ -184,6 +184,10 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = AgentAutomationSettings)]
     pub automations: AgentAutomationSettings,
+    /// Where swarm members may run and with which agents (`[agents.swarm]`). User settings only.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentSwarmSettings)]
+    pub swarm: AgentSwarmSettings,
 }
 
 impl Default for AgentSettings {
@@ -219,7 +223,62 @@ impl Default for AgentSettings {
             memory: AgentMemorySettings::default(),
             plugins: AgentPluginSettings::default(),
             automations: AgentAutomationSettings::default(),
+            swarm: AgentSwarmSettings::default(),
         }
+    }
+}
+
+/// Settings › Agents › Swarm: the machines swarm members may run on and the agents they may be.
+/// What a swarm does (how many members, who reviews) is up to its coordinator, not set here.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentSwarmSettings {
+    /// By machine: [`SWARM_LOCAL_MACHINE`] for this computer, else an SSH configuration's id.
+    /// A machine not listed uses [`SwarmMachineSettings::default_for`].
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = BTreeMap<String, SwarmMachineSettings>)]
+    pub machines: BTreeMap<String, SwarmMachineSettings>,
+    /// The model members of an agent start with, by agent id; unset follows the coordinator
+    /// when it is the same agent, else the agent's own default.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub member_models: BTreeMap<String, String>,
+}
+
+/// This computer's key in [`AgentSwarmSettings::machines`].
+pub const SWARM_LOCAL_MACHINE: &str = "local";
+
+/// How many members a machine runs at once when nothing is set.
+pub const SWARM_DEFAULT_PARALLEL: u32 = 4;
+
+/// One machine of Settings › Agents › Swarm.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SwarmMachineSettings {
+    /// Members may be placed here.
+    pub enabled: bool,
+    /// Members running here at once; more wait for a free place.
+    pub parallel: u32,
+    /// Agent ids that may not be members here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_agents: Vec<String>,
+}
+
+impl Default for SwarmMachineSettings {
+    fn default() -> Self {
+        Self { enabled: true, parallel: SWARM_DEFAULT_PARALLEL, excluded_agents: Vec::new() }
+    }
+}
+
+impl SwarmMachineSettings {
+    /// This computer is on unless turned off; a remote machine only once turned on.
+    pub fn default_for(machine: &str) -> Self {
+        Self { enabled: machine == SWARM_LOCAL_MACHINE, ..Self::default() }
+    }
+}
+
+impl AgentSwarmSettings {
+    pub fn machine(&self, machine: &str) -> SwarmMachineSettings {
+        self.machines.get(machine).cloned().unwrap_or_else(|| SwarmMachineSettings::default_for(machine))
     }
 }
 

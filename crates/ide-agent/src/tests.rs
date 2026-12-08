@@ -8651,6 +8651,9 @@ async fn a_swarm_starts_its_plan_and_wakes_whoever_a_post_calls_on() {
     assert_eq!(names, ["coordinator", "api", "checker"]);
     let briefs: Vec<_> = board.posts.iter().filter(|p| p.author == "coordinator").map(|p| p.text.as_str()).collect();
     assert_eq!(briefs, ["@api again", "@checker again"]);
+    let odd = json!({ "action": "add", "members": [{ "name": "odd", "brief": "again", "model": "gpt-9" }] });
+    let odd = mgr.swarm_tool(&coordinator.id, "swarm", odd).await.unwrap_err();
+    assert!(odd.message.contains("has no model gpt-9; use one of big, small"), "{odd:?}");
     let dupe = json!({ "action": "add", "members": [{ "name": "api", "brief": "again" }] });
     assert!(mgr.swarm_tool(&coordinator.id, "swarm", dupe).await.is_err(), "names stay unique");
     let api = board.swarm.members[1].task.clone().unwrap();
@@ -8746,7 +8749,208 @@ async fn a_swarm_starts_its_plan_and_wakes_whoever_a_post_calls_on() {
     }
 
     // Deleting the coordinator deletes the swarm.
-    mgr.delete(&coordinator.id, false).await.unwrap();
+    mgr.delete(&coordinator.id, false, false).await.unwrap();
     assert!(mgr.swarm(&seat.swarm_id).is_err());
     shut_down(&mgr, &agent).await;
+}
+
+/// Other machines for swarm tests: one, `b1` ("Build 01"), whose agents are `agent`.
+struct FakeMachines {
+    agent: Arc<FakeAgent>,
+    settings: ide_core::settings::AgentSwarmSettings,
+    checkouts: Mutex<Vec<(String, String)>>,
+    /// The next checkout fails, as on a machine that can't be reached.
+    fail_checkout: AtomicBool,
+    pushes: Mutex<Vec<Vec<String>>>,
+    pulls: Mutex<Vec<String>>,
+    launches: Mutex<Vec<(String, String)>>,
+}
+
+impl crate::machines::Machines for FakeMachines {
+    fn list(&self) -> Vec<crate::machines::Machine> {
+        vec![crate::machines::Machine { id: "b1".into(), label: "Build 01".into() }]
+    }
+    fn settings(&self) -> ide_core::settings::AgentSwarmSettings {
+        self.settings.clone()
+    }
+    fn has_program<'a>(&'a self, _: &'a str, program: &'a str) -> crate::machines::BoxFuture<'a, IdeResult<bool>> {
+        Box::pin(async move { Ok(program == "gemini") })
+    }
+    fn checkout<'a>(
+        &'a self,
+        machine: &'a str,
+        _: &'a Path,
+        branch: &'a str,
+    ) -> crate::machines::BoxFuture<'a, IdeResult<String>> {
+        if self.fail_checkout.swap(false, Ordering::AcqRel) {
+            return Box::pin(async { Err(IdeError::internal("Build 01 can't be reached")) });
+        }
+        self.checkouts.lock().push((machine.into(), branch.into()));
+        Box::pin(async move { Ok(format!("/srv/{machine}/{branch}")) })
+    }
+    fn push<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a Path,
+        branches: Vec<String>,
+    ) -> crate::machines::BoxFuture<'a, IdeResult<()>> {
+        self.pushes.lock().push(branches);
+        Box::pin(async { Ok(()) })
+    }
+    fn pull<'a>(
+        &'a self,
+        _: &'a str,
+        remote_cwd: &'a str,
+        _: &'a str,
+        _: &'a Path,
+    ) -> crate::machines::BoxFuture<'a, IdeResult<bool>> {
+        self.pulls.lock().push(remote_cwd.into());
+        Box::pin(async { Ok(false) })
+    }
+    fn launch<'a>(
+        &'a self,
+        machine: &'a str,
+        launch: crate::machines::RemoteLaunch,
+    ) -> crate::machines::BoxFuture<'a, IdeResult<crate::machines::RemoteIo>> {
+        self.launches.lock().push((machine.into(), launch.cwd.clone()));
+        let (ours, theirs) = duplex(1 << 20);
+        let (tr, tw) = tokio::io::split(theirs);
+        let server = Peer::connect_framed(tr, tw, self.agent.clone(), Framing::Lines);
+        self.agent.servers.lock().push(server);
+        let (or, ow) = tokio::io::split(ours);
+        Box::pin(async move {
+            Ok(crate::machines::RemoteIo { stdin: Box::pin(ow), stdout: Box::pin(or), kill: Default::default() })
+        })
+    }
+    fn mcp_server<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a Path,
+        _: Option<&'a str>,
+    ) -> crate::machines::BoxFuture<'a, IdeResult<Option<Value>>> {
+        Box::pin(async {
+            Ok(Some(json!({ "type": "http", "name": "OpenIDEA", "url": "http://127.0.0.1:41873/mcp", "headers": [] })))
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn swarm_members_run_where_there_is_room_and_wait_for_a_place_when_full() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(root).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "start"]);
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = Arc::new(manager(root, agent.clone()));
+    mgr.start_swarms();
+    mgr.set_mcp_executable_hook(Box::new(|| Some(PathBuf::from("/opt/openidea/openidea-server"))));
+    let mut settings = ide_core::settings::AgentSwarmSettings::default();
+    for (machine, parallel) in [("local", 1), ("b1", 1)] {
+        settings.machines.insert(
+            machine.into(),
+            ide_core::settings::SwarmMachineSettings { enabled: true, parallel, excluded_agents: Vec::new() },
+        );
+    }
+    let machines = Arc::new(FakeMachines {
+        agent: agent.clone(),
+        settings,
+        checkouts: Mutex::default(),
+        fail_checkout: AtomicBool::new(true),
+        pushes: Mutex::default(),
+        pulls: Mutex::default(),
+        launches: Mutex::default(),
+    });
+    mgr.set_machines(machines.clone());
+    let coordinator = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), swarm: true, ..Default::default() })
+        .await
+        .unwrap();
+    let swarm = coordinator.swarm.clone().unwrap().swarm_id;
+    wait_for(&mgr, &coordinator.id, AgentStatus::Ready).await;
+    let listed = mgr.swarm_tool(&coordinator.id, "swarm", json!({ "action": "agents" })).await.unwrap();
+    assert!(
+        listed.contains("- this-computer: 1 of 1 places free") && listed.contains("- build-01 (Build 01)"),
+        "{listed}"
+    );
+
+    // A member that can't start leaves the roster: the coordinator can add it again.
+    let unreachable = json!({ "action": "add", "members": [
+        { "name": "api", "brief": "again", "agent": "gemini", "machine": "build-01" }
+    ]});
+    let failed = mgr.swarm_tool(&coordinator.id, "swarm", unreachable).await.unwrap_err();
+    assert!(failed.message.contains("can't be reached"), "{failed:?}");
+    let board = mgr.swarm(&swarm).unwrap();
+    assert_eq!(board.swarm.members.len(), 1, "only the coordinator");
+    assert!(board.posts.iter().any(|p| p.text.contains("[error] api could not start on Build 01")));
+    let branches =
+        std::process::Command::new("git").arg("-C").arg(root).args(["branch", "--list", "agent/*"]).output().unwrap();
+    assert!(
+        branches.stdout.is_empty(),
+        "its worktree and branch are gone: {}",
+        String::from_utf8_lossy(&branches.stdout)
+    );
+
+    // One member asks for Build 01; the next fits here; the third finds both full and waits.
+    let add = json!({ "action": "add", "members": [
+        { "name": "api", "brief": "again", "agent": "gemini", "machine": "@build-01" },
+        { "name": "web", "brief": "again" },
+        { "name": "docs", "brief": "again" }
+    ]});
+    let reply = mgr.swarm_tool(&coordinator.id, "swarm", add).await.unwrap();
+    assert!(reply.contains("api (on build-01), web, docs (waiting for a free place)"), "{reply}");
+    let roster = mgr.swarm(&swarm).unwrap().swarm.members;
+    assert_eq!(roster[1].machine.as_deref(), Some("b1"));
+    assert_eq!(roster[1].machine_label.as_deref(), Some("Build 01"));
+    assert!(roster[3].queued && roster[3].task.is_none());
+    let api = roster[1].task.clone().unwrap();
+    let remote = mgr.task_snapshot(&api).unwrap().remote.expect("api runs on Build 01");
+    let branch = mgr.task_snapshot(&api).unwrap().branch.unwrap();
+    assert_eq!(remote.cwd, format!("/srv/b1/{branch}"));
+    assert_eq!(*machines.checkouts.lock(), [("b1".to_owned(), branch.clone())]);
+    wait_for(&mgr, &api, AgentStatus::Ready).await;
+    assert_eq!(
+        machines.launches.lock()[0],
+        ("b1".to_owned(), remote.cwd.clone()),
+        "the agent starts in the checkout there"
+    );
+    assert!(
+        agent.mcp_calls.lock().iter().any(|(_, names)| names == &["OpenIDEA".to_owned()]),
+        "only the built-in server, reached through the SSH connection: {:?}",
+        agent.mcp_calls.lock()
+    );
+    // It ended its turn: its commits come here.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !machines.pulls.lock().contains(&remote.cwd) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the member's commits are fetched when its turn ends");
+
+    // A place frees up: docs starts by itself.
+    let docs = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let m = mgr.swarm(&swarm).unwrap().swarm.members[3].clone();
+            if let Some(task) = m.task.filter(|_| !m.queued) {
+                return task;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the waiting member starts when there is room");
+    wait_for(&mgr, &docs, AgentStatus::Ready).await;
+
+    // Moving api back here: its task goes on on this computer.
+    mgr.swarm_move_member(&swarm, "api", Some("this-computer")).await.unwrap();
+    assert!(mgr.task_snapshot(&api).unwrap().remote.is_none());
+    let board = mgr.swarm(&swarm).unwrap();
+    assert_eq!(board.swarm.members[1].machine, None);
+    assert!(board.posts.iter().any(|p| p.text.starts_with("@api You now run on this computer")));
+    let unknown = mgr.swarm_move_member(&swarm, "api", Some("gpu-box")).await.unwrap_err();
+    assert!(unknown.message.contains("no machine gpu-box"), "{unknown:?}");
 }

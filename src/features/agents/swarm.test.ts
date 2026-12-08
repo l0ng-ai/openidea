@@ -73,7 +73,12 @@ describe("swarm", () => {
       ["a", task("a", "needsInput")],
       ["w", task("w", "failed")],
     ]);
-    expect(swarmProgress(swarm(), tasks)).toEqual({ total: 2, working: 0, needsInput: 1, failed: 1 });
+    expect(swarmProgress(swarm(), tasks)).toEqual({ total: 2, working: 0, queued: 0, needsInput: 1, failed: 1 });
+  });
+
+  it("tells a member waiting for a place from one starting", () => {
+    expect(memberState(undefined, false, true)).toBe("queued");
+    expect(memberState(task("a", "running"), false, true)).toBe("working");
   });
 
   it("keeps posts of opened boards in order, once each", () => {

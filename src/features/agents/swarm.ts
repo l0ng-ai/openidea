@@ -1,21 +1,32 @@
 /** Swarms of the open project: their rosters and boards, mirrored from `ide-agent`. */
 import { create } from "zustand";
-import type { AgentStatus, AgentSwarm, AgentTask, SwarmPost } from "@/bindings";
+import type { AgentStatus, AgentSwarm, AgentTask, SwarmMachineInfo, SwarmMember, SwarmPost } from "@/bindings";
 import { call, commands, isTauri } from "@/platform/ipc";
 
 interface SwarmsState {
   swarms: Map<string, AgentSwarm>;
   /** Boards read so far, by swarm id. */
   posts: Map<string, SwarmPost[]>;
+  /** The machines members may run on, as last read. */
+  machines: SwarmMachineInfo[];
 }
 
-export const useSwarms = create<SwarmsState>(() => ({ swarms: new Map(), posts: new Map() }));
+export const useSwarms = create<SwarmsState>(() => ({ swarms: new Map(), posts: new Map(), machines: [] }));
 
 /** What the Swarm view says a member is doing, from its task. */
-export type MemberState = "needsInput" | "working" | "waiting" | "failed" | "limited" | "removed" | "starting";
+export type MemberState =
+  | "needsInput"
+  | "working"
+  | "waiting"
+  | "failed"
+  | "limited"
+  | "removed"
+  | "starting"
+  | "queued";
 
-export function memberState(task: AgentTask | undefined, removed: boolean): MemberState {
+export function memberState(task: AgentTask | undefined, removed: boolean, queued = false): MemberState {
   if (removed) return "removed";
+  if (queued && !task) return "queued";
   if (!task) return "starting";
   const byStatus: Record<AgentStatus, MemberState> = {
     starting: "working",
@@ -36,12 +47,13 @@ export const MEMBER_GROUPS: readonly MemberState[] = [
   "limited",
   "working",
   "starting",
+  "queued",
   "waiting",
   "removed",
 ];
 
 export function resetSwarms() {
-  useSwarms.setState({ swarms: new Map(), posts: new Map() });
+  useSwarms.setState({ swarms: new Map(), posts: new Map(), machines: [] });
 }
 
 /** Reads every swarm of the project (after the window subscribed to its agents). */
@@ -117,6 +129,29 @@ export const stopSwarm = (swarm: string) => call(commands.agentSwarmStop(swarm))
 export const resumeSwarm = (swarm: string) => call(commands.agentSwarmResume(swarm));
 export const removeSwarmMember = (swarm: string, member: string) =>
   call(commands.agentSwarmRemoveMember(swarm, member));
+export const moveSwarmMember = (swarm: string, member: string, machine: string | null) =>
+  call(commands.agentSwarmMoveMember(swarm, member, machine));
+
+/** This computer and the SSH configurations members may run on; empty without a backend. */
+export async function swarmMachines(): Promise<SwarmMachineInfo[]> {
+  if (!isTauri()) return [];
+  try {
+    return await call(commands.agentSwarmMachines());
+  } catch {
+    return [];
+  }
+}
+
+/** Reads the machines again, for the views that name them. */
+export async function loadMachines(): Promise<void> {
+  useSwarms.setState({ machines: await swarmMachines() });
+}
+
+export const swarmMachineAgents = (machine: string) => call(commands.agentSwarmMachineAgents(machine));
+
+/** The state of a member as the views group it. */
+export const stateOfMember = (m: SwarmMember, tasks: ReadonlyMap<string, AgentTask>) =>
+  memberState(m.task ? tasks.get(m.task) : undefined, m.removed ?? false, m.queued ?? false);
 
 /** Whether a swarm can start here (its members need the built-in MCP server). */
 export async function swarmAvailable(): Promise<boolean> {
@@ -131,10 +166,11 @@ export async function swarmAvailable(): Promise<boolean> {
 /** Done members over the workers, for the header: members waiting with no failure count as done. */
 export function swarmProgress(swarm: AgentSwarm, tasks: ReadonlyMap<string, AgentTask>) {
   const workers = swarm.members.filter((m) => m.name !== "coordinator" && !m.removed);
-  const states = workers.map((m) => memberState(m.task ? tasks.get(m.task) : undefined, m.removed ?? false));
+  const states = workers.map((m) => stateOfMember(m, tasks));
   return {
     total: workers.length,
     working: states.filter((s) => s === "working" || s === "starting").length,
+    queued: states.filter((s) => s === "queued").length,
     needsInput: states.filter((s) => s === "needsInput").length,
     failed: states.filter((s) => s === "failed" || s === "limited").length,
   };
