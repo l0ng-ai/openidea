@@ -806,6 +806,9 @@ fn append_process_env(command: &mut StdCommand, env: &[(String, String)]) -> Res
         if value.len() > 4096 || value.contains('\0') {
             return Err(HostError::Invalid(format!("the value of {key:?} is too long or holds a NUL")));
         }
+        if super::execution::is_loader_env(key) {
+            return Err(HostError::Invalid(format!("environment variable {key:?} controls program loading")));
+        }
         if inherited.iter().any(|(k, _)| env_name_eq(k, std::ffi::OsStr::new(key))) {
             return Err(HostError::Invalid(format!(
                 "environment variable {key:?} already exists; only new variables may be added"
@@ -5519,7 +5522,7 @@ mod tests {
             .0
             .into_string()
             .unwrap();
-        for key in ["PATH".to_owned(), inherited] {
+        for key in ["PATH".to_owned(), "LD_PRELOAD".to_owned(), "NODE_OPTIONS".to_owned(), inherited] {
             let cmd = ProcessCommand {
                 program: "lint".into(),
                 env: vec![(key.clone(), "replacement".into())],
