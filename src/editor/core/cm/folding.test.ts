@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { EditorSelection, EditorState, StateEffect } from "@codemirror/state";
 import { codeFolding, foldEffect, foldService, foldable, foldedRanges, syntaxTree } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
@@ -22,6 +22,7 @@ import {
   setBackendFolds,
 } from "./folding";
 import { findLanguageDescription, loadSupport } from "./languages";
+import { gherkinSupport } from "./gherkin";
 
 /** Folds `{ … }` blocks whose header line ends with `{`. */
 const braces = foldService.of((state, from, to) => {
@@ -39,21 +40,113 @@ const braces = foldService.of((state, from, to) => {
 const text = "fn a() {\n    if x {\n        y();\n    }\n    z();\n}\n";
 const make = () => EditorState.create({ doc: text, extensions: [braces, codeFolding()] });
 
-it("shows an unfold chevron under a collapsed block and unfolds it (#8555)", () => {
-  const view = new EditorView({
-    state: EditorState.create({ doc: text, extensions: [braces, codeFolding(), foldingExtension(false)] }),
-    parent: document.body,
+describe("bottom fold arrows", () => {
+  it("collapses the corresponding region and hides nested arrows until expanded", () => {
+    const view = new EditorView({ doc: text, extensions: [braces, foldingExtension()], parent: document.body });
+    const bottoms = () => [...view.dom.querySelectorAll<HTMLButtonElement>(".cm-foldGutter .cm-openidea-foldBottom")];
+    try {
+      expect(bottoms()).toHaveLength(2);
+      expect(bottoms()[0]!.title).toBe("Collapse");
+      expect(bottoms()[0]!.classList.contains("cm-openidea-foldOnHover")).toBe(true);
+      bottoms()[1]!.parentElement!.click();
+      expect(foldedRanges(view.state).size).toBe(1);
+      const fold = foldedRanges(view.state).iter();
+      expect([fold.from, fold.to]).toEqual([view.state.doc.line(1).to, text.lastIndexOf("}")]);
+      expect(bottoms()).toHaveLength(0);
+      view.dom.querySelector<HTMLButtonElement>(".cm-openidea-foldClosed")!.click();
+      expect(bottoms()).toHaveLength(2);
+    } finally {
+      view.destroy();
+    }
   });
-  try {
-    view.dispatch({ effects: foldEffect.of({ from: 8, to: text.length - 2 }) });
-    expect(foldedRanges(view.state).size).toBe(1);
-    const marker = view.dom.querySelector<HTMLElement>(".cm-openidea-foldBelow");
-    expect(marker).not.toBeNull();
-    marker!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-    expect(foldedRanges(view.state).size).toBe(0);
-  } finally {
-    view.destroy();
-  }
+
+  it.each([
+    [false, true],
+    [true, false],
+  ])("respects outline %s and bottom arrows %s", (outline, bottom) => {
+    const view = new EditorView({ doc: text, extensions: [braces, foldingExtension(outline, "always", bottom)] });
+    try {
+      expect(view.dom.querySelector(".cm-openidea-foldBottom")).toBeNull();
+      expect(!!view.dom.querySelector(".cm-openidea-foldOpen")).toBe(outline);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("keeps both controls on a shared closing and opening line", () => {
+    const doc = "if (ready) {\n  go();\n} else {\n  wait();\n}";
+    const view = new EditorView({ doc, extensions: [javascript(), foldingExtension()] });
+    try {
+      const bottom = view.dom.querySelector<HTMLButtonElement>(".cm-openidea-foldBottom")!;
+      expect(bottom.parentElement!.querySelector(".cm-openidea-foldOpen")).not.toBeNull();
+      bottom.click();
+      const fold = foldedRanges(view.state).iter();
+      expect([fold.from, fold.to]).toEqual([view.state.doc.line(1).to, view.state.doc.line(3).from]);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("finds a Gherkin section without first visiting its header and rebuilds its end index after edits", async () => {
+    const doc = [
+      "# Feature",
+      "Scenario: cold jump",
+      ...Array<string>(5).fill("  Given a step"),
+      "  Then done",
+      "Scenario: next",
+      "  Given more",
+    ].join("\n");
+    const view = new EditorView({ doc, extensions: [gherkinSupport()] });
+    // Limit the gutter to the closing line, as on restoring a scrolled editor in the desktop app.
+    const end = () => view.state.doc.line(8);
+    vi.spyOn(view, "viewport", "get").mockImplementation(() => ({ from: end().from, to: end().to }));
+    vi.spyOn(view, "visibleRanges", "get").mockImplementation(() => [view.viewport]);
+    vi.spyOn(view, "viewportLineBlocks", "get").mockImplementation(() => [view.lineBlockAt(end().from)]);
+    try {
+      view.dispatch({ effects: StateEffect.appendConfig.of(foldingExtension()) });
+      const bottom = () => view.dom.querySelector<HTMLButtonElement>(".cm-openidea-foldBottom");
+      await vi.waitFor(() => expect(bottom()).not.toBeNull());
+      view.dispatch({
+        changes: [
+          { from: 0, insert: "# " },
+          { from: view.state.doc.length, insert: "!" },
+        ],
+      });
+      await vi.waitFor(() => expect(bottom()).not.toBeNull());
+      bottom()!.click();
+      const fold = foldedRanges(view.state).iter();
+      expect([fold.from, fold.to]).toEqual([view.state.doc.line(2).to, end().to]);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("omits the bottom arrow for a single-line custom range", () => {
+    const single = foldService.of(() => ({ from: 2, to: 6 }));
+    const view = new EditorView({ doc: "a(test)", extensions: [single, foldingExtension()] });
+    try {
+      expect(view.dom.querySelector(".cm-openidea-foldOpen")).not.toBeNull();
+      expect(view.dom.querySelector(".cm-openidea-foldBottom")).toBeNull();
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("draws a backend import closing arrow only after ranges arrive", () => {
+    const doc = "import a;\nimport b;\nimport c;\n";
+    const view = new EditorView({ doc, extensions: [foldingExtension(true, "always")] });
+    try {
+      expect(view.dom.querySelector(".cm-openidea-foldBottom")).toBeNull();
+      view.dispatch({ effects: setBackendFolds.of([{ start_line: 0, end_line: 2, kind: "imports" }]) });
+      const bottom = view.dom.querySelector<HTMLButtonElement>(".cm-openidea-foldBottom")!;
+      expect(bottom.classList.contains("cm-openidea-foldOnHover")).toBe(false);
+      bottom.click();
+      const fold = foldedRanges(view.state).iter();
+      expect([fold.from, fold.to]).toEqual([view.state.doc.line(1).to, view.state.doc.line(3).to]);
+    } finally {
+      view.destroy();
+    }
+  });
 });
 
 describe("enclosingFoldRange", () => {
