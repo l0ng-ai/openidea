@@ -12923,5 +12923,9 @@
   "Browse SSH Host": "浏览 SSH 主机",
   "Browse SSH Host…": "浏览 SSH 主机…",
   "Show the files of a deployment server or SSH host in the Remote Host tool window": "在“远程主机”工具窗口中显示部署服务器或 SSH 主机的文件",
-  "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser).": "在“远程主机”文件浏览器中打开 SSH 配置（`arg`：其 ID；否则显示选择器）。"
+  "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser).": "在“远程主机”文件浏览器中打开 SSH 配置（`arg`：其 ID；否则显示选择器）。",
+  "Only Trusted Plugins": "仅允许受信任的插件",
+  "Block plugins without a verified marketplace publisher and hide them from Installed.": "阻止没有经过验证的市场发布者的插件，并在“已安装”中隐藏这些插件。",
+  "Could not load plugin trust policy": "无法加载插件信任策略",
+  "Could not update plugin trust policy": "无法更新插件信任策略"
 }

@@ -44,6 +44,8 @@ interface PluginsState {
   /** Plugins of the marketplace index; `null` until read. */
   market: MarketPlugin[] | null;
   marketError: string | null;
+  /** Show and run only plugins signed by a publisher trusted by the marketplace. */
+  trustedOnly: boolean;
 }
 
 export const usePlugins = create<PluginsState>(() => ({
@@ -61,7 +63,36 @@ export const usePlugins = create<PluginsState>(() => ({
   marketUrl: null,
   market: null,
   marketError: null,
+  trustedOnly: false,
 }));
+
+export async function refreshTrustedOnly(): Promise<void> {
+  try {
+    usePlugins.setState({ trustedOnly: await pluginsBackend().trustedOnly() });
+  } catch (e) {
+    notifications().notify({
+      group: "plugins",
+      level: "error",
+      title: tx("Could not load plugin trust policy"),
+      body: errorText(e),
+    });
+  }
+}
+
+export async function setTrustedOnly(enabled: boolean): Promise<void> {
+  try {
+    await pluginsBackend().setTrustedOnly(enabled);
+    usePlugins.setState({ trustedOnly: enabled });
+    await refreshPlugins();
+  } catch (e) {
+    notifications().notify({
+      group: "plugins",
+      level: "error",
+      title: tx("Could not update plugin trust policy"),
+      body: errorText(e),
+    });
+  }
+}
 
 /** A rejection's message: an `Error`, or an `IdeError` object from a command without a result type. */
 export const errorText = (e: unknown): string =>
@@ -127,11 +158,16 @@ export async function refreshPlugins(): Promise<void> {
   usePlugins.setState({ loading: true });
   try {
     const snapshot = await pluginsBackend().list();
+    // Re-read the trust policy too: it can change outside this page (settings, another window).
+    const trustedOnly = await pluginsBackend()
+      .trustedOnly()
+      .catch(() => null);
     if (gen !== generation) return;
     usePlugins.setState((s) => ({
       plugins: snapshot.plugins,
       ui: snapshot.ui,
       activeTheme: stamp === themeStamp ? snapshot.activeTheme : s.activeTheme,
+      trustedOnly: trustedOnly ?? s.trustedOnly,
       loaded: true,
       loading: false,
       error: null,

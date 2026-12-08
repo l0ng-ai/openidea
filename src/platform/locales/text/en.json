@@ -6042,5 +6042,9 @@
   "Browse SSH Host": "Browse SSH Host",
   "Browse SSH Host…": "Browse SSH Host…",
   "Show the files of a deployment server or SSH host in the Remote Host tool window": "Show the files of a deployment server or SSH host in the Remote Host tool window",
-  "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser).": "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser)."
+  "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser).": "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser).",
+  "Only Trusted Plugins": "Only Trusted Plugins",
+  "Block plugins without a verified marketplace publisher and hide them from Installed.": "Block plugins without a verified marketplace publisher and hide them from Installed.",
+  "Could not load plugin trust policy": "Could not load plugin trust policy",
+  "Could not update plugin trust policy": "Could not update plugin trust policy"
 }
