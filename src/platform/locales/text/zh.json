@@ -10508,6 +10508,8 @@
   "New Schema": "新建架构",
   "Character set:": "字符集：",
   "Drop database": "删除数据库",
+  "Drop {count} databases:": "删除以下 {count} 个数据库：",
+  "The IDE closes its own connections to each database first.": "IDE 将先关闭自身与每个数据库的连接。",
   "The IDE closes its own connections to the database first.": "IDE 会先关闭它自己与该数据库的连接。",
   "Close the sessions of other clients": "关闭其他客户端的会话",
   "Cannot drop database {database}": "无法删除数据库 {database}",
