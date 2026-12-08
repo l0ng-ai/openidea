@@ -33,7 +33,13 @@ import { QuestionCard, type QuestionAnswer } from "./session/QuestionForm";
 import { SessionComposer } from "./session/SessionComposer";
 import { SessionHeader } from "./session/SessionHeader";
 import { Stream } from "./session/Stream";
-import { focusedSession, registerReachableSession, setFocusedSession, type FocusedSession } from "./sessionFocus";
+import {
+  focusedSession,
+  registerReachableSession,
+  setFocusedSession,
+  useForwardComposerFocus,
+  type FocusedSession,
+} from "./sessionFocus";
 import { cancelTask, loadEntries, markVisible, useAgents } from "./store";
 
 export function SessionEditor({ input, docked = false }: { input: EditorInput; docked?: boolean }) {
@@ -107,13 +113,14 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const canFocusInput = shown && !!task && task.status !== "archived" && !view;
   const session = useMemo<FocusedSession>(
     () => ({
+      taskId: id,
       openFind: () => {
         setFinding(true);
         setFindFocus((n) => n + 1);
       },
       focusInput: canFocusInput ? () => setInputFocus((n) => n + 1) : undefined,
     }),
-    [canFocusInput],
+    [canFocusInput, id],
   );
   useLayoutEffect(() => {
     if (shown && sessionRoot.current?.contains(document.activeElement)) setFocusedSession(session);
@@ -124,6 +131,8 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   useLayoutEffect(() => {
     if (session.focusInput) return registerReachableSession(session);
   }, [session]);
+  const requestComposerFocus = useCallback(() => setInputFocus((n) => n + 1), []);
+  useForwardComposerFocus(sessionRoot, canFocusInput, requestComposerFocus);
   if (!task) return <EmptyState title="This agent task no longer exists" />;
   return (
     <div
@@ -157,6 +166,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
             revision={viewRevision}
             loadError={loadError}
             subagent={view ? (cards.at(-1) ?? null) : null}
+            rootCardIndex={cards[0] && entries?.indexOf(cards[0])}
             onOpenSubagent={openSubagent}
             finding={finding}
             findFocus={findFocus}

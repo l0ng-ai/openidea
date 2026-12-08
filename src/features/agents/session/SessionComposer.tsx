@@ -33,6 +33,7 @@ import { ConfigPickers } from "../ConfigPickers";
 import { HermesProfilePicker } from "../HermesProfilePicker";
 import { McpPicker } from "../McpPicker";
 import { MemoryPicker } from "../MemoryPicker";
+import type { PickerAnchor } from "../SessionPicker";
 import { SkillsPicker } from "../SkillsPicker";
 import styles from "../Session.module.css";
 import autoStyles from "../Automations.module.css";
@@ -48,10 +49,10 @@ import {
   useAutomations,
   useAutomationsSync,
 } from "../automationsModel";
-import { canSend, emptyDraft, retryParts } from "../composerModel";
+import { canSend, emptyDraft, isPerModelOption, retryParts, type ComposerDraft } from "../composerModel";
 import { formatDuration } from "../conversation";
 import { useEffortFocus } from "../effortFocus";
-import { age, interruptionBannerText, isBusy, isInterrupted, isWaitingForNetwork } from "../model";
+import { age, interruptionBannerText, isBusy, isInterrupted, isWaitingForNetwork, providerIcon } from "../model";
 import { asksInCard, type PermissionEntry } from "../permission";
 import {
   cancelQueuedEdit,
@@ -60,6 +61,11 @@ import {
   stopTask,
   editQueued,
   refreshTaskModels,
+  replySettings,
+  promptOf,
+  NO_COMMANDS,
+  draftConfig,
+  refreshModelsForProvider,
   removeQueued,
   resumeTask,
   sendMessage,
@@ -520,12 +526,24 @@ export function SessionComposer({
   const { sendWith, whileRunning } = useAgentSettings();
   const project = useProject((s) => s.project);
   const composer = useAgents((s) => s.composers.get(task.id)) ?? emptyDraft();
-  const provider = useAgents((s) => s.providers.find((p) => p.id === task.provider));
-  const catalog = useAgents((s) => s.modelCatalogs.get(task.provider));
-  const requestingModels = useAgents((s) => s.modelRequests.has(task.provider));
+  const providers = useAgents((s) => s.providers);
+  const { recipient: replyProvider, handoff: changingAgent, choices } = replySettings(task, composer);
+  const provider = providers.find((p) => p.id === replyProvider);
+  const agentOptions = providers
+    .filter((p) => p.installed || p.id === task.provider)
+    .map((p) => ({
+      value: p.id,
+      label: p.name,
+      icon: providerIcon(p.id, p.base),
+      verbatim: true,
+      disabled: !p.installed,
+    }));
+  const catalog = useAgents((s) => s.modelCatalogs.get(replyProvider));
+  const requestingModels = useAgents((s) => s.modelRequests.has(replyProvider));
   const model = task.config.find((o) => o.category === "model");
   const catalogModel = (catalog?.config ?? provider?.config)?.find((o) => o.category === "model");
   const canRefreshModels =
+    !changingAgent &&
     task.status !== "archived" &&
     (!!model || !!task.model || !!catalogModel) &&
     !!provider?.installed &&
@@ -556,19 +574,36 @@ export function SessionComposer({
     );
     return task.config.map((o) => (o === model ? { ...model, values: [...offered, ...kept] } : o));
   }, [task.config, task.model, model, model?.current, catalogModel, canRefreshModels]);
+  const config = changingAgent ? draftConfig(provider, choices) : pickerConfig;
+  const handoffModel = changingAgent ? config.find((o) => o.category === "model") : undefined;
+  const selectedModel = handoffModel?.current ?? null;
+  const unavailableModel =
+    !!handoffModel &&
+    choices.some((c) => c.id === handoffModel.id && !handoffModel.values.some((v) => v.value === c.value));
+  const canDiscoverRecipient =
+    changingAgent && provider?.installed && task.status !== "archived" && project?.trusted !== false;
+  useEffect(() => {
+    if (canDiscoverRecipient) void refreshModelsForProvider(replyProvider, false, selectedModel);
+  }, [canDiscoverRecipient, replyProvider, selectedModel, project?.root]);
   const [sending, setSending] = useState(false);
   const configChange = useRef<{ loadingModel: boolean } | null>(null);
   const [configuring, setConfiguring] = useState<typeof configChange.current>(null);
+  const addContextRef = useRef<HTMLButtonElement>(null);
+  const addAnchor: PickerAnchor = { button: addContextRef, placement: "top-start" };
   const [mcpOpenRequest, setMcpOpenRequest] = useState(0);
   const [skillsOpenRequest, setSkillsOpenRequest] = useState(0);
-  const [memoryOpenRequest, setMemoryOpenRequest] = useState(0);
+  const [memoryRequest, setMemoryRequest] = useState<{ count: number; anchor: PickerAnchor } | null>(null);
   useAutomationsSync();
   const sessionSchedules = useAutomations((s) => s.snapshot.sessionSchedules);
   const taskSchedules = useMemo(
     () => sessionSchedules.filter((sc) => sc.taskId === task.id),
     [sessionSchedules, task.id],
   );
-  const rawAgentCommands = useAgentCommands(task.provider, task.id, task.commands);
+  const rawAgentCommands = useAgentCommands(
+    replyProvider,
+    changingAgent ? null : task.id,
+    changingAgent ? (provider?.commands ?? NO_COMMANDS) : task.commands,
+  );
   const agentCommands = useMemo<AgentCommand[]>(() => {
     const builtins: AgentCommand[] = [
       {
@@ -596,7 +631,7 @@ export function SessionComposer({
   const canStop = busy || shellRunning;
   const [stopPhase, setStopPhase] = useStopPhase(task.id, canStop);
   const hasDraft = canSend(composer);
-  const submitDisabled = !hasDraft || sending || configuring !== null || task.status === "archived";
+  const submitDisabled = !hasDraft || unavailableModel || sending || configuring !== null || task.status === "archived";
   const showStopButton = canStop || stopPhase === "pending" || stopPhase === "timedOut";
   const showSubmitButton = !showStopButton || hasDraft;
   // ↑ recalls this conversation's messages, newest first (excluding synthetic recovery turns).
@@ -607,11 +642,12 @@ export function SessionComposer({
   // Only a running turn of an agent that takes messages mid-turn can be steered: otherwise
   // "now" would cancel the turn, so the message waits for it instead.
   const steers =
+    !changingAgent &&
     whileRunning === "steer" &&
     !!task.capabilities?.steer &&
     task.status === "running" &&
     (composer.images.length === 0 || !!task.capabilities.images);
-  const canAlternate = busy && (whileRunning === "queue" || steers);
+  const canAlternate = busy && !changingAgent && (whileRunning === "queue" || steers);
   const altHeld = useAlternateModifier(canAlternate && hasDraft, sendWith);
   const defaultNow = steers;
   const effectiveNow = busy && canAlternate ? defaultNow !== altHeld : false;
@@ -645,7 +681,7 @@ export function SessionComposer({
     });
   };
   const send = (now: boolean) => {
-    if (!canSend(composer) || sending || configChange.current || task.status === "archived") return;
+    if (!canSend(composer) || unavailableModel || sending || configChange.current || task.status === "archived") return;
     const rawSlashName = /^\/([a-z0-9_-]+)/i.exec(composer.text.trim())?.[1]?.toLowerCase();
     const providerOwnsSlash = !!rawSlashName && rawAgentCommands.some((c) => c.name.toLowerCase() === rawSlashName);
     const parsedSchedule =
@@ -665,7 +701,7 @@ export function SessionComposer({
       void defaultAutomationsBackend
         .createSessionSchedule({
           taskId: task.id,
-          prompt: { text: parsedSchedule.prompt, files: [], images: [] },
+          prompt: scheduledPrompt(task, composer, parsedSchedule.prompt),
           kind,
         })
         .then(async () => {
@@ -684,7 +720,7 @@ export function SessionComposer({
       return;
     }
     setSending(true);
-    sendMessage(task.id, now && (whileRunning !== "steer" || steers))
+    sendMessage(task.id, !changingAgent && now && (whileRunning !== "steer" || steers))
       .catch((e: unknown) =>
         notifications().notify({
           level: "error",
@@ -695,6 +731,14 @@ export function SessionComposer({
       .finally(() => setSending(false));
   };
   const setOption = (id: string, value: string) => {
+    if (changingAgent) {
+      const changingModel = id === handoffModel?.id && value !== selectedModel;
+      const retained = choices.filter(
+        (c) => c.id !== id && !(changingModel && config.some((o) => o.id === c.id && isPerModelOption(o))),
+      );
+      updateComposer(task.id, { targetProvider: replyProvider, targetConfig: [...retained, { id, value }] });
+      return;
+    }
     const pickerModel = pickerConfig.find((o) => o.category === "model");
     const changingModel = id === pickerModel?.id;
     const loadingModel = changingModel && !model?.values.some((v) => v.value === value);
@@ -721,9 +765,15 @@ export function SessionComposer({
   };
   const openMcp = () => setMcpOpenRequest((n) => n + 1);
   const openSkills = () => setSkillsOpenRequest((n) => n + 1);
-  const openMemory = () => setMemoryOpenRequest((n) => n + 1);
+  const showMemory = (anchor: PickerAnchor) => setMemoryRequest((prev) => ({ count: (prev?.count ?? 0) + 1, anchor }));
+  const openMemory = () => showMemory(addAnchor);
   const shown = usePaneShown();
-  const effortAnnouncement = useEffortFocus(focusRoot, shown && task.status !== "archived", task.config, setOption);
+  const effortAnnouncement = useEffortFocus(
+    focusRoot,
+    shown && task.status !== "archived",
+    changingAgent ? config : task.config,
+    setOption,
+  );
   const hasBanners = task.status === "archived" || isWaitingForNetwork(task) || isInterrupted(task) || !!queuedEdit;
   return (
     <div className={styles.composerArea}>
@@ -775,10 +825,11 @@ export function SessionComposer({
         projectRoot={task.projectRoot ?? project?.root ?? task.cwd}
         commands={agentCommands}
         history={history}
-        config={task.config}
+        config={changingAgent ? config : task.config}
         onConfig={setOption}
         onSubmit={send}
         onEditLastQueued={task.queue.length > 0 ? onEditLastQueued : undefined}
+        addContextRef={addContextRef}
         onOpenMcp={openMcp}
         onOpenSkills={openSkills}
         onOpenMemory={openMemory}
@@ -794,27 +845,54 @@ export function SessionComposer({
             label: "Schedule or Loop Message",
             icon: "clock",
             disabled: task.status === "archived",
-            submenu: scheduleMenuItems(task, composer.text),
+            submenu: scheduleMenuItems(task, composer),
           },
         ]}
         toolbar={
           <>
-            <HermesProfilePicker provider={task.provider} />
+            {agentOptions.length > 1 && (
+              <Select
+                variant="ghost"
+                aria-label="Choose Agent for Next Message"
+                title="Choose Agent for Next Message"
+                value={replyProvider}
+                options={agentOptions}
+                disabled={task.status === "archived" || sending}
+                renderValue={
+                  changingAgent ? undefined : (option) => option?.icon && <Icon name={option.icon} size={14} />
+                }
+                onChange={(id) => void executeAction("agents.chooseReplyAgent", { task: task.id, provider: id })}
+              />
+            )}
+            <HermesProfilePicker provider={replyProvider} />
             <ConfigPickers
-              config={pickerConfig}
-              provider={task.provider}
+              key={replyProvider}
+              config={config}
+              provider={replyProvider}
               onChange={setOption}
               modelRefresh={
-                canRefreshModels
+                changingAgent && provider?.installed
                   ? {
-                      refreshing: requestingModels || (catalog?.refreshing ?? false),
-                      loadingSettings: configuring?.loadingModel,
+                      draft: true,
+                      refreshing: requestingModels || !!catalog?.refreshing,
+                      loadingSettings:
+                        !!selectedModel &&
+                        !(catalog ?? provider).thoughtLevels?.[selectedModel] &&
+                        (requestingModels || !!catalog?.refreshing),
                       retryAtMs: catalog?.retryAtMs ?? null,
                       error: requestingModels ? null : (catalog?.error ?? null),
-                      onOpen: () => void refreshTaskModels(task.id, false),
-                      onRefresh: () => void executeAction("agents.refreshModels", task.id),
+                      onRefresh: () => void refreshModelsForProvider(replyProvider, true, selectedModel),
                     }
-                  : undefined
+                  : canRefreshModels
+                    ? {
+                        refreshing: requestingModels || (catalog?.refreshing ?? false),
+                        loadingSettings: configuring?.loadingModel,
+                        retryAtMs: catalog?.retryAtMs ?? null,
+                        error: requestingModels ? null : (catalog?.error ?? null),
+                        onOpen: () => void refreshTaskModels(task.id, false),
+                        onRefresh: () => void executeAction("agents.refreshModels", task.id),
+                      }
+                    : undefined
               }
             />
             <McpPicker
@@ -823,7 +901,7 @@ export function SessionComposer({
               disabled={task.status === "archived"}
               busy={busy}
               openRequest={mcpOpenRequest}
-              hideTrigger
+              externalAnchor={addAnchor}
               onChange={(next) =>
                 void setTaskMcpOverrides(task.id, next).catch((e: unknown) =>
                   notifications().notify({
@@ -840,7 +918,7 @@ export function SessionComposer({
               disabled={task.status === "archived"}
               busy={busy}
               openRequest={skillsOpenRequest}
-              hideTrigger
+              externalAnchor={addAnchor}
               onChange={(next) =>
                 void setTaskSkillOverrides(task.id, next).catch((e: unknown) =>
                   notifications().notify({
@@ -856,8 +934,8 @@ export function SessionComposer({
               overrides={task.memoryOverrides}
               disabled={task.status === "archived"}
               busy={busy}
-              openRequest={memoryOpenRequest}
-              hideTrigger
+              openRequest={memoryRequest?.count ?? 0}
+              externalAnchor={memoryRequest?.anchor ?? addAnchor}
               onChange={(next) =>
                 void setTaskMemoryOverrides(task.id, next).catch((e: unknown) =>
                   notifications().notify({
@@ -872,7 +950,12 @@ export function SessionComposer({
         }
         actions={
           <>
-            <ComposerContextMeter task={task} onOpenMemory={task.status === "archived" ? undefined : openMemory} />
+            <ComposerContextMeter
+              task={task}
+              onOpenMemory={
+                task.status === "archived" ? undefined : (button) => showMemory({ button, placement: "top-end" })
+              }
+            />
             {showSubmitButton && (
               <SubmitButton
                 label={submitLabel}
@@ -991,6 +1074,9 @@ function QueuedEditBanner({ taskId, hasStashed }: { taskId: string; hasStashed: 
 function QueueRow({ task, item }: { task: string; item: AgentQueued }) {
   const tx = useTx();
   const [pending, setPending] = useState(false);
+  const target = useAgents(
+    (s) => s.providers.find((p) => p.id === item.prompt.targetProvider)?.name ?? item.prompt.targetProvider,
+  );
   const fileCount = item.prompt.files.length;
   const imageCount = item.prompt.images.length;
   const attachmentCount = fileCount + imageCount;
@@ -1012,6 +1098,7 @@ function QueueRow({ task, item }: { task: string; item: AgentQueued }) {
       <Icon name="pause" size={12} className={clsx(styles.muted, styles.queuedIcon)} />
       <span className={styles.queuedBody}>
         <span className={styles.queuedText} title={item.prompt.text}>
+          {target && <strong>{target} · </strong>}
           {item.prompt.text || <T>Image</T>}
         </span>
         {attachmentCount > 0 && (
@@ -1037,7 +1124,13 @@ function QueueRow({ task, item }: { task: string; item: AgentQueued }) {
  * Compact context-window meter tucked into the composer's right rail; clicking it opens
  * the unified Session Info popover with cost, context breakdown, turn tokens and limits.
  */
-function ComposerContextMeter({ task, onOpenMemory }: { task: AgentTask; onOpenMemory?: () => void }) {
+function ComposerContextMeter({
+  task,
+  onOpenMemory,
+}: {
+  task: AgentTask;
+  onOpenMemory?: (button: RefObject<HTMLButtonElement | null>) => void;
+}) {
   const show = useProject((s) => s.settings?.agents);
   const busy = isBusy(task.status);
   const now = useNow(60_000);
@@ -1065,7 +1158,12 @@ function ComposerContextMeter({ task, onOpenMemory }: { task: AgentTask; onOpenM
   );
 }
 
-function scheduleMenuItems(task: AgentTask, draftText: string): MenuItem[] {
+function scheduledPrompt(task: AgentTask, composer: ComposerDraft, text: string) {
+  return { targetProvider: task.provider, ...promptOf(task.id, { ...composer, text }) };
+}
+
+function scheduleMenuItems(task: AgentTask, composer: ComposerDraft): MenuItem[] {
+  const draftText = composer.text;
   const hasDraft = !!draftText.trim();
 
   const scheduleDelayed = async (delaySecs: number) => {
@@ -1074,7 +1172,7 @@ function scheduleMenuItems(task: AgentTask, draftText: string): MenuItem[] {
     try {
       await defaultAutomationsBackend.createSessionSchedule({
         taskId: task.id,
-        prompt: { text, files: [], images: [] },
+        prompt: scheduledPrompt(task, composer, text),
         kind: { kind: "sendLater", runAtMs: Date.now() + delaySecs * 1000 },
       });
       updateComposer(task.id, emptyDraft());
@@ -1094,7 +1192,7 @@ function scheduleMenuItems(task: AgentTask, draftText: string): MenuItem[] {
     try {
       await defaultAutomationsBackend.createSessionSchedule({
         taskId: task.id,
-        prompt: { text, files: [], images: [] },
+        prompt: scheduledPrompt(task, composer, text),
         kind: { kind: "loop", intervalSecs },
       });
       updateComposer(task.id, emptyDraft());

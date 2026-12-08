@@ -1,5 +1,43 @@
 import { expect, ipcCalls, stubDesktop, test, visibleToolWindows } from "./fixtures";
 
+test("default terminal tab names are localized with their duplicate counter", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const module = "/src/platform/i18n.ts";
+    await (await import(/* @vite-ignore */ module)).setLocale("zh");
+  });
+  await page.keyboard.press("Alt+F12");
+  const strips = page.getByRole("tablist", { name: "终端会话" });
+  await expect(strips.getByRole("tab", { name: "本地" })).toBeVisible();
+  await page.keyboard.press("Meta+t");
+  await expect(strips.getByRole("tab")).toHaveText(["本地", "本地 (2)"]);
+});
+
+test("an explicitly renamed terminal tab keeps a default-looking name across locales", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(() => {
+    let id = 0;
+    window.__ipc.handlers.term_default_shell = () => "/bin/zsh";
+    window.__ipc.handlers.term_spawn = () => ({ id: ++id, title: "zsh", pid: id });
+    window.__ipc.handlers.term_resize = () => null;
+    window.__ipc.handlers.term_kill = () => null;
+  });
+  const strips = page.getByRole("tablist", { name: "Terminal sessions" });
+  await page.keyboard.press("Alt+F12");
+  await expect(strips.getByRole("tab", { name: "Local", exact: true })).toBeVisible();
+  await page.keyboard.press("Meta+t");
+  await strips.getByRole("tab", { name: "Local (2)", exact: true }).dblclick();
+  const name = page.getByRole("textbox", { name: "Tab name" });
+  await name.fill("Local (2)");
+  await name.press("Enter");
+  await expect(name).toBeHidden();
+
+  await page.evaluate(async () => {
+    const module = "/src/platform/i18n.ts";
+    await (await import(/* @vite-ignore */ module)).setLocale("zh");
+  });
+  await expect(page.getByRole("tablist", { name: "终端会话" }).getByRole("tab")).toHaveText(["本地", "Local (2)"]);
+});
+
 for (const anchor of ["left", "right", "bottom"] as const) {
   test(`maximized ${anchor} Terminal fills the workbench and restores the layout`, async ({ workbench: page }) => {
     await page.getByRole("treeitem", { name: "README.md", exact: true }).dblclick();
