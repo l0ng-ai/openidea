@@ -1833,6 +1833,18 @@ export function registerEditorActions(): () => void {
       run: () => ctrl.forward(),
     },
     {
+      id: "vim.jumpBack",
+      title: "Back",
+      hidden: true,
+      run: ({ arg }) => ctrl.walkVimJumps("back", arg),
+    },
+    {
+      id: "vim.jumpForward",
+      title: "Forward",
+      hidden: true,
+      run: ({ arg }) => ctrl.walkVimJumps("forward", arg),
+    },
+    {
       id: "navigate.navigationBar",
       title: "Jump to Navigation Bar",
       category: "Navigate",

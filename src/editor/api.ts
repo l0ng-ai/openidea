@@ -708,6 +708,9 @@ export async function contributedIntentionsAsync(
 
 // --- navigation history ------------------------------------------------------
 
+/** A Vim motion records its origin in the jump list without adding an IDE Back stop. */
+export const vimJumpOrigin = Annotation.define<{ line: number; col: number }>();
+
 /** One entry of the Back/Forward (⌘[ / ⌘]) history. 0-based line, UTF-16 col. */
 export interface NavigationLocation {
   path: string;
