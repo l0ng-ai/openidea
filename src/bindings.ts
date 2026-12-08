@@ -13894,6 +13894,11 @@ export type McpServerSettings_Deserialize = {
 	backgroundIdleMinutes?: number,
 	/**  Background projects loaded at once, 1 to 32; the least recently used one makes room. */
 	backgroundProjectLimit?: number,
+	/**
+	 *  Exposed IDE Tools turned off: the server neither lists nor runs them. Read from the IDE's
+	 *  own settings only, never a project's.
+	 */
+	disabledTools?: string[],
 };
 
 /**  Agents › MCP Server: agents use the IDE's built-in tools. */
@@ -13943,6 +13948,11 @@ export type McpServerSettings_Serialize = {
 	backgroundIdleMinutes: number,
 	/**  Background projects loaded at once, 1 to 32; the least recently used one makes room. */
 	backgroundProjectLimit: number,
+	/**
+	 *  Exposed IDE Tools turned off: the server neither lists nor runs them. Read from the IDE's
+	 *  own settings only, never a project's.
+	 */
+	disabledTools: string[],
 };
 
 /**  What Settings › Agents › IDE MCP Server shows. */
@@ -14024,6 +14034,10 @@ export type McpServer_Serialize = {
 export type McpToolSummary = {
 	name: string,
 	description: string | null,
+	/**  The group the IDE's own server lists the tool under (Settings › Exposed IDE Tools). */
+	category?: string | null,
+	/**  Turned off in the IDE's own server's settings: not listed to clients. */
+	disabled?: boolean,
 };
 
 /**  Transport of an MCP server configured in Settings › Agents › MCP Servers. */

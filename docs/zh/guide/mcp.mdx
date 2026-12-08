@@ -122,6 +122,8 @@ stdio 配置大致如下（路径以你机器上的为准）：
 - `xdebug_*` 工具把 IDE 的调试器开放给智能体（对应 JetBrains 的 Debugger MCP 工具集）。`xdebug_get_debugger_status` 列出当前会话；把返回的 `id`（会话名，重名时为 `名称#编号`）作为其他工具的 `sessionId`。`xdebug_start_debugger_session` 与 `execute_run_configuration` 使用相同的运行配置和代码运行点，询问后由 IDE 自己的 Debug 操作构建启动配置并在调试工具窗口中打开会话；程序输出在那里，而不在工具结果中。此工具需要项目窗口。
 - `xdebug_set_breakpoint` 设置的是编辑器的断点：它们显示在边栏和“查看断点”中，随项目一起持久化，并同步到后端供调试会话使用。`xdebug_list_breakpoints` 读取同一份列表，返回可用于更新和删除的规范 `id`。为兼容而接受 `temporary`、`isLogStack` 和 `suspendPolicy`，但未实现。`RESUME` 之后调用 `xdebug_control_session(action=WAIT_FOR_PAUSE)`，再用 `xdebug_get_stack` / `xdebug_get_frame_values`；上一次暂停得到的帧索引和值路径不能复用。
 
+**设置 › 智能体 › MCP › IDE 服务器 › 暴露的 IDE 工具** 在打开页面时按类别列出全部工具。取消勾选某个工具（或某个类别，作用于其中全部工具）并应用后，就不再提供该工具：客户端的 `tools/list` 里不再出现它，调用它也会被拒绝。该选择保存在全局 `settings.toml` 的 `[mcpServer]` 下的 `disabledTools` 中。
+
 ## 在运行工具窗口中执行命令
 
 `run_command` 在运行工具窗口的一个标签页中，用 **设置 › 工具 › 终端** 中配置的 shell 执行一条命令行。标签名由智能体指定，OpenIDEA 显示为 `_agent_<名称>`。输出实时可见，你也可以像对待其他运行一样向命令输入、重新运行或停止它。
