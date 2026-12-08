@@ -258,6 +258,7 @@ type MethodSort = "self" | "total" | "name" | "calls";
 const MAX_METHODS = 2000;
 /** Height of a method row, matching `.table td` in Profiler.module.css. */
 const METHOD_ROW = 22;
+const METHOD_HEADER = 24;
 
 function MethodList({ profile, query }: { profile: Profile; query: string }) {
   const tx = useTx();
@@ -281,13 +282,15 @@ function MethodList({ profile, query }: { profile: Profile; query: string }) {
     count: rows.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => METHOD_ROW,
+    scrollMargin: METHOD_HEADER,
+    scrollPaddingStart: METHOD_HEADER,
     overscan: 8,
   });
   const virtualRows = virtualizer.getVirtualItems();
   const first = virtualRows[0];
   const last = virtualRows[virtualRows.length - 1];
-  const padTop = first?.start ?? 0;
-  const padBottom = last ? virtualizer.getTotalSize() - last.end : 0;
+  const padTop = first ? first.start - METHOD_HEADER : 0;
+  const padBottom = last ? virtualizer.getTotalSize() + METHOD_HEADER - last.end : 0;
   const columns = counted ? 4 : 3;
   // Picking a caller or callee selects it in the list, even when the search hides it.
   const pendingReveal = useRef<number | null>(null);
