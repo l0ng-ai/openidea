@@ -64,7 +64,13 @@ export function fetchGithubMeta(
   githubRepo: string,
   kind: "pr" | "issue",
   number: number,
+  forceRefresh = false,
 ): Promise<RemoteItemMeta | null> {
+  // Force refresh: drop the cached answer so the server is asked again (#8749).
+  if (forceRefresh) {
+    ghMetaCache.delete(cacheKey);
+    ghResolvedMeta.delete(cacheKey);
+  }
   const existing = ghMetaCache.get(cacheKey);
   if (existing) return existing;
   const segment = kind === "pr" ? "pulls" : "issues";

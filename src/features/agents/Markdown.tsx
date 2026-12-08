@@ -544,6 +544,34 @@ export function Markdown({
     return () => clearBlocks(blocks, 0);
   }, []);
   useEffect(() => (ref.current ? referenceHover(ref.current) : undefined), []);
+  // Refresh GitHub PR/Issue metadata periodically, so a state change (a PR ready for review,
+  // an issue closed) replaces the icon without reopening the conversation (#8749).
+  useEffect(() => {
+    if (!isTauri()) return;
+    const refreshGithubLinks = () => {
+      const root = ref.current;
+      if (!root) return;
+      root.querySelectorAll<HTMLElement>("[data-gh-kind]").forEach((anchor) => {
+        const kind = anchor.dataset.ghKind as "pr" | "issue";
+        const repo = anchor.dataset.ghRepo!;
+        const number = Number(anchor.dataset.ghNumber);
+        if (!kind || !repo || !number) return;
+        void fetchGithubMeta(null, `${kind}:${repo}#${number}`, repo, kind, number, true).then((meta) => {
+          if (!anchor.isConnected || !meta) return;
+          const nextState = meta.state ?? "open";
+          anchor.dataset.ghState = nextState;
+          setLeadingIcon(
+            anchor,
+            kind === "pr" ? prIcon(nextState as PullRequestAssetState) : issueIcon(nextState as IssueAssetState),
+            13,
+          );
+          if (meta.title) anchor.title = `#${number} — ${meta.title}\n${anchor.getAttribute("href")}`;
+        });
+      });
+    };
+    const interval = setInterval(refreshGithubLinks, 60000);
+    return () => clearInterval(interval);
+  }, []);
   /** Symbol spans already looked up (or being looked up). */
   const looked = useRef(new WeakSet<Element>());
   // Symbols: once the text stops changing (a streamed reply changes its last block on every
