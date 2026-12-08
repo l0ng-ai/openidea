@@ -52,8 +52,10 @@ export function javaDeclarationRanges(tree: Tree, from?: number, to?: number): S
       const declarators = decl.getChildren("VariableDeclarator");
       for (const owner of declarators.length ? declarators : [decl]) {
         const name = owner.getChild("Definition");
-        // A declaration being typed has a zero-width recovery node for its missing name.
-        if (name && name.from < name.to) out.push({ from: name.from, to: name.to, className, source: "fallback" });
+        // A declaration being typed has a zero-width recovery node for its missing name. A declaration
+        // reaching into the range from outside is entered for each range: only names in the range count.
+        if (name && name.from < name.to && name.to >= (from ?? 0) && name.from <= (to ?? name.from))
+          out.push({ from: name.from, to: name.to, className, source: "fallback" });
       }
     },
   });

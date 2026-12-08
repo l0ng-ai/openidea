@@ -260,4 +260,23 @@ describe("parse-tree colours of a large Java file while editing", () => {
     expect(marks(view)).toEqual([]);
     view.destroy();
   });
+
+  it("colours a long method's name once when it is edited in several places", async () => {
+    const body = Array.from({ length: 1_000 }, (_, i) => `    int v${i} = ${i};`);
+    const view = await javaView(["class A {", "  void run() {", ...body, "  }", "}"].join("\n"), false);
+    const at = (n: number) => view.state.doc.line(n).from;
+    view.dispatch({
+      changes: [
+        { from: at(3), insert: "x" },
+        { from: at(500), insert: "x" },
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const { from, to } = view.viewport;
+    const typed = marks(view, from, to);
+    expect(typed.filter((m) => view.state.sliceDoc(m[0], m[1]) === "run")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(marks(view, from, to)).toEqual(typed);
+    view.destroy();
+  });
 });
