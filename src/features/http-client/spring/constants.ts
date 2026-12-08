@@ -1,7 +1,8 @@
 /**
  * Constants that mapping paths take from other classes: `Paths.API + "/orders"`,
  * statically imported ones and those of a superclass. Their classes are found by
- * file name in the index, read and kept until a Java / Kotlin file changes.
+ * file name in the index (else, when imported, in the dependency jars), read and kept until
+ * a Java / Kotlin file changes.
  */
 import { call, commands } from "@/platform/ipc";
 import { Constants, type ExternalConstant } from "./endpoints";
@@ -11,6 +12,8 @@ export interface ConstantFiles {
   /** The project's files called `name`. */
   filesNamed(name: string): Promise<string[]>;
   read(path: string): Promise<string | null>;
+  /** The constants of library class `fqn` (a dependency jar's) as Java source, null when no library has it. */
+  libraryClass?(fqn: string): Promise<string | null>;
 }
 
 const EXTENSIONS = [".java", ".kt"];
@@ -147,6 +150,11 @@ export class ConstantPool {
       const text = await this.files.read(path);
       if (text != null) return parseSource(text);
     }
+    // No source in the project: a dependency's class it imports (`com.acme.api.ApiConstant`, static imports too).
+    if (imported && this.files.libraryClass) {
+      const text = await this.files.libraryClass(`${pkg}.${name}`);
+      if (text != null) return parseSource(text);
+    }
     return null;
   }
 }
@@ -156,6 +164,13 @@ const projectFiles: ConstantFiles = {
   read: async (path) => {
     try {
       return await call(commands.fsReadText(path));
+    } catch {
+      return null;
+    }
+  },
+  libraryClass: async (fqn) => {
+    try {
+      return await call(commands.javaLibraryConstants(fqn));
     } catch {
       return null;
     }

@@ -756,3 +756,82 @@ describe("notebookSessions", () => {
     await Promise.all([closeNotebook(a), closeNotebook(b)]);
   });
 });
+
+describe("notebook run progress", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  async function running() {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => frames.push(frame));
+    const m = model();
+    const first = m.read().cells[0]!;
+    m.replace({ ...m.read(), cells: [first, { ...first, id: "cell-b" }] });
+    const done = deferred<NotebookSnapshot>();
+    const started = deferred<{ onmessage: (event: unknown) => void }>();
+    m.backend.execute = (_id, _cells, _python, _request, channel) => {
+      started.resolve(channel as never);
+      return done.promise;
+    };
+    const session = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await session.load();
+    const execution = session.execute().catch(() => {});
+    const channel = await started.promise;
+    const send = (cell: string, key: string, status?: string) => {
+      channel.onmessage({
+        id: "document-a",
+        cell,
+        kind: "execution_timing",
+        version: 1,
+        changedCells: [cell],
+        content: { key, date: "2026-01-01T00:00:00Z", status },
+      });
+    };
+    const paint = () => frames.splice(0).forEach((frame) => frame(0));
+    const finish = async () => {
+      done.resolve(m.read());
+      await execution;
+    };
+    const state = () => ({
+      executing: session.getState().executing?.cell ?? null,
+      queued: [...session.getState().queued],
+    });
+    return { session, send, paint, finish, state };
+  }
+
+  it("queues every cell, then marks the one the kernel is busy with", async () => {
+    const run = await running();
+    expect(run.state()).toEqual({ executing: null, queued: ["cell-a", "cell-b"] });
+    run.send("cell-a", "iopub.status.busy");
+    run.paint();
+    expect(run.state()).toEqual({ executing: "cell-a", queued: ["cell-b"] });
+    run.send("cell-a", "shell.execute_reply");
+    run.paint();
+    expect(run.state()).toEqual({ executing: null, queued: ["cell-b"] });
+    run.send("cell-b", "iopub.status.busy");
+    run.paint();
+    expect(run.state()).toEqual({ executing: "cell-b", queued: [] });
+    await run.finish();
+    expect(run.state()).toEqual({ executing: null, queued: [] });
+  });
+
+  it("keeps each reply's status for the cell that got it", async () => {
+    const run = await running();
+    run.send("cell-a", "shell.execute_reply", "ok");
+    run.send("cell-b", "shell.execute_reply", "aborted");
+    expect([...run.session.replies].map(([cell, reply]) => [cell, reply.ok])).toEqual([
+      ["cell-a", true],
+      ["cell-b", false],
+    ]);
+    await run.finish();
+  });
+
+  it("drops queued cells on interrupt and ignores a frame left over after the run", async () => {
+    const run = await running();
+    run.send("cell-a", "iopub.status.busy");
+    await run.session.interrupt();
+    expect(run.state().queued).toEqual([]);
+    await run.finish();
+    run.paint();
+    expect(run.state()).toEqual({ executing: null, queued: [] });
+  });
+});
