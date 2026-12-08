@@ -32,11 +32,17 @@ import {
   openGithubItem,
   parseGithubItemUrl,
   prIcon,
+  type ParsedGithubItemUrl,
 } from "./ghMeta";
 import { useAgentsHomeDir } from "./home";
 import { loadImages, type MessageImages } from "./markdownImages";
 import { fileExists, referenceHover } from "./ReferenceChip";
-import { parseRemoteCoordinates, type IssueAssetState, type PullRequestAssetState } from "./sessionAssetsModel";
+import {
+  parseRemoteCoordinates,
+  type IssueAssetState,
+  type PullRequestAssetState,
+  type RemoteItemMeta,
+} from "./sessionAssetsModel";
 import { inTaskFolder, lookupSymbols, symbolTargets } from "./symbolLinks";
 import styles from "./Session.module.css";
 
@@ -358,6 +364,21 @@ function flashCopied(button: HTMLElement) {
   );
 }
 
+const githubPills = new WeakMap<HTMLAnchorElement, { item: ParsedGithubItemUrl; pending: boolean }>();
+
+function paintGithubPill(anchor: HTMLAnchorElement, item: ParsedGithubItemUrl, meta?: RemoteItemMeta | null) {
+  const state = meta?.state ?? "open";
+  if (anchor.dataset.ghState !== state) {
+    anchor.dataset.ghState = state;
+    setLeadingIcon(
+      anchor,
+      item.kind === "pr" ? prIcon(state as PullRequestAssetState) : issueIcon(state as IssueAssetState),
+      13,
+    );
+  }
+  if (meta?.title) anchor.title = `#${item.number} — ${meta.title}\n${anchor.getAttribute("href")}`;
+}
+
 /** Highlighting, Copy buttons and file links over freshly rendered `root`. */
 function enhance(root: HTMLElement, cwd: string, home: string | null, images: MessageImages): () => void {
   let alive = true;
@@ -384,35 +405,12 @@ function enhance(root: HTMLElement, cwd: string, home: string | null, images: Me
     }
     const gh = parseGithubItemUrl(href);
     if (gh && !anchor.querySelector("img")) {
-      const cached = getResolvedMeta(gh.cacheKey);
-      const state = cached?.state ?? "open";
       anchor.classList.add(styles.entityLink!);
       anchor.dataset.ghKind = gh.kind;
       anchor.dataset.ghRepo = gh.ownerRepo;
       anchor.dataset.ghNumber = String(gh.number);
-      anchor.dataset.ghState = state;
-      setLeadingIcon(
-        anchor,
-        gh.kind === "pr" ? prIcon(state as PullRequestAssetState) : issueIcon(state as IssueAssetState),
-        13,
-      );
-      if (cached?.title) anchor.title = `#${gh.number} — ${cached.title}\n${href}`;
-      if (isTauri() && (cached === undefined || isStaleMeta(gh.cacheKey))) {
-        // First render fetches; a stale entry (older than the TTL) re-fetches
-        // so pills flip when a PR is marked ready or merged outside the IDE,
-        // instead of showing the first-seen icon forever (issue #8749).
-        void fetchGithubMeta(null, gh.cacheKey, gh.ownerRepo, gh.kind, gh.number).then((meta) => {
-          if (!alive || !anchor.isConnected || !meta) return;
-          const nextState = meta.state ?? "open";
-          anchor.dataset.ghState = nextState;
-          setLeadingIcon(
-            anchor,
-            gh.kind === "pr" ? prIcon(nextState as PullRequestAssetState) : issueIcon(nextState as IssueAssetState),
-            13,
-          );
-          if (meta.title) anchor.title = `#${gh.number} — ${meta.title}\n${href}`;
-        });
-      }
+      githubPills.set(anchor, { item: gh, pending: false });
+      paintGithubPill(anchor, gh, getResolvedMeta(gh.cacheKey));
     }
   });
   const copies: HTMLButtonElement[] = [];
@@ -554,6 +552,24 @@ export function Markdown({
     const blocks = painted.current;
     return () => clearBlocks(blocks, 0);
   }, []);
+  // Include pills in blocks reused across streamed chunks.
+  useEffect(() => {
+    const root = ref.current;
+    if (!root || !isTauri()) return;
+    for (const anchor of root.querySelectorAll<HTMLAnchorElement>("a[data-gh-kind]")) {
+      const pill = githubPills.get(anchor);
+      if (!pill || pill.pending) continue;
+      const { item } = pill;
+      const cached = getResolvedMeta(item.cacheKey);
+      if (cached) paintGithubPill(anchor, item, cached);
+      if (!isStaleMeta(item.cacheKey)) continue;
+      pill.pending = true;
+      void fetchGithubMeta(null, item.cacheKey, item.ownerRepo, item.kind, item.number).then((meta) => {
+        pill.pending = false;
+        if (meta && root.contains(anchor)) paintGithubPill(anchor, item, meta);
+      });
+    }
+  });
   useEffect(() => (ref.current ? referenceHover(ref.current) : undefined), []);
   /** Symbol spans already looked up (or being looked up). */
   const looked = useRef(new WeakSet<Element>());
