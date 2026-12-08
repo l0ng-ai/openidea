@@ -980,7 +980,7 @@ impl PluginHost {
         let plugin = self.get(id)?;
         self.check_not_uninstalling(&plugin)?;
         if enabled && self.state.lock().trusted_only && self.verified_publisher(plugin.dir()).is_none() {
-            return Err(IdeError::unavailable("plugin is blocked because it has no verified publisher"));
+            return Err(IdeError::unavailable(TRUST_POLICY_BLOCK));
         }
         {
             let mut state = self.state.lock();

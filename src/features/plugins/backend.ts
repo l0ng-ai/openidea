@@ -639,6 +639,7 @@ export function createMemoryPluginsBackend(
   let activeFile: string | null = null;
   const secrets = new Map<string, string>();
   let marketUrl: string | null = null;
+  let trustedOnly = false;
   const listeners = new Set<(e: PluginEvent) => void>();
   const emit = (e: PluginEvent) => listeners.forEach((l) => l(e));
   const find = (id: string) => {
@@ -801,8 +802,10 @@ export function createMemoryPluginsBackend(
     setMarketUrl: async (url) => {
       marketUrl = url;
     },
-    trustedOnly: async () => false,
-    setTrustedOnly: async () => {},
+    trustedOnly: async () => trustedOnly,
+    setTrustedOnly: async (enabled) => {
+      trustedOnly = enabled;
+    },
     marketDownload: async (id) => {
       throw new IpcError({ kind: "unavailable", message: `installing ${id} requires the desktop app` });
     },

@@ -158,11 +158,16 @@ export async function refreshPlugins(): Promise<void> {
   usePlugins.setState({ loading: true });
   try {
     const snapshot = await pluginsBackend().list();
+    // Re-read the trust policy too: it can change outside this page (settings, another window).
+    const trustedOnly = await pluginsBackend()
+      .trustedOnly()
+      .catch(() => null);
     if (gen !== generation) return;
     usePlugins.setState((s) => ({
       plugins: snapshot.plugins,
       ui: snapshot.ui,
       activeTheme: stamp === themeStamp ? snapshot.activeTheme : s.activeTheme,
+      trustedOnly: trustedOnly ?? s.trustedOnly,
       loaded: true,
       loading: false,
       error: null,
