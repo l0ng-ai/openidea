@@ -625,6 +625,12 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
         d.agents.resumeInterrupted,
       ),
       confirmTerminateOnClose: bool(agents.confirmTerminateOnClose, d.agents.confirmTerminateOnClose),
+      elicitationPrefillDefaults: bool(agents.elicitationPrefillDefaults, d.agents.elicitationPrefillDefaults),
+      elicitationDefaultOption: oneOf(
+        agents.elicitationDefaultOption,
+        ["first", "last", "none"] as const,
+        d.agents.elicitationDefaultOption,
+      ),
       defaults: agentDefaults(agents.defaults),
       mcpServers: agentMcpServers(agents.mcpServers),
       mcpRegistryUrl: typeof agents.mcpRegistryUrl === "string" ? agents.mcpRegistryUrl.trim() : "",

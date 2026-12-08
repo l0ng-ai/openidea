@@ -74,6 +74,11 @@ const THINKING_OPTIONS = [
   { value: "expanded", label: "Always open" },
   { value: "collapsed", label: "Folded" },
 ];
+const ELICITATION_DEFAULT_OPTION_OPTIONS = [
+  { value: "first", label: "First option" },
+  { value: "last", label: "Last option" },
+  { value: "none", label: "None" },
+];
 
 const L = WORKFLOW_LIMITS;
 const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent);
@@ -1029,6 +1034,18 @@ export const TOOLS_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "agents.confirmTerminateOnClose",
             label: "Confirm before closing window with running agent tasks",
+          },
+          {
+            kind: "toggle",
+            key: "agents.elicitationPrefillDefaults",
+            label: "Prefill agent forms with default values",
+            hint: "Fields start with the defaults the agent provides in the form.",
+          },
+          {
+            kind: "select",
+            key: "agents.elicitationDefaultOption",
+            label: "Choice field without a default starts with",
+            options: ELICITATION_DEFAULT_OPTION_OPTIONS,
           },
         ],
       },

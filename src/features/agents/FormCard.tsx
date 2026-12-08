@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import clsx from "clsx";
-import type { AgentForm, AgentFormField } from "@/bindings";
+import { useProject } from "@/platform/project";
+import type { AgentForm, AgentFormField, ElicitationDefaultOption } from "@/bindings";
 import { Button, Checkbox, Input, Radio, T } from "@/ui";
 import type { PermissionEntry } from "./permission";
 import type { RowTask } from "./session/shared";
@@ -31,15 +32,28 @@ function isValid(field: AgentFormField, value: string[]) {
   }
 }
 
+/** The values a field starts with: the agent's default, or the preselect setting for a choice without one. */
+function initialValues(form: AgentForm, prefill: boolean, preselect: ElicitationDefaultOption): Values {
+  if (!prefill) return {};
+  return Object.fromEntries(
+    form.fields.map((field) => {
+      if (field.kind === "boolean") return [field.name, [String(field.default?.[0] === "true")]];
+      if (field.kind === "choice" && !field.default?.length) {
+        const options = field.options ?? [];
+        const value =
+          preselect === "first" ? options[0]?.value : preselect === "last" ? options.at(-1)?.value : undefined;
+        return [field.name, value ? [value] : []];
+      }
+      return [field.name, field.default ?? []];
+    }),
+  );
+}
+
 /** An agent's open form (ACP elicitation), answered above the composer like a question. */
 export function FormCard({ task, entry, form }: { task: RowTask; entry: PermissionEntry; form: AgentForm }) {
+  const agents = useProject((s) => s.settings?.agents);
   const [values, setValues] = useState<Values>(() =>
-    Object.fromEntries(
-      form.fields.map((field) => [
-        field.name,
-        field.kind === "boolean" ? [String(field.default?.[0] === "true")] : (field.default ?? []),
-      ]),
-    ),
+    initialValues(form, agents?.elicitationPrefillDefaults ?? true, agents?.elicitationDefaultOption ?? "first"),
   );
   const [busy, setBusy] = useState(false);
   const complete = form.fields.every((field) => isValid(field, values[field.name] ?? []));
