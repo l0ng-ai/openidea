@@ -27,7 +27,13 @@ async fn idle_task(host: &Arc<Host>, window: &str, title: &str) -> ide_agent::Ag
         window,
         NewAgentTask {
             project_root: None,
-            prompt: AgentPrompt { text: title.to_owned(), files: Vec::new(), images: Vec::new() },
+            prompt: AgentPrompt {
+                target_provider: None,
+                target_config: Vec::new(),
+                text: title.to_owned(),
+                files: Vec::new(),
+                images: Vec::new(),
+            },
             provider: "claude".to_owned(),
             config: Vec::new(),
             isolation: Isolation::Local,
