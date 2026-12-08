@@ -45,6 +45,7 @@ import {
   CHANGES_DRAG,
   Checkbox,
   EmptyState,
+  HighlightedText,
   Icon,
   IconButton,
   MenuList,
@@ -1384,7 +1385,13 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
                 {...(n.type === "file" && n.kind && tooltipAttrs(KIND_LABEL[n.kind]))}
                 {...(repo && tooltipAttrs(n.label, undefined, true))}
               >
-                {nodeText(n)}
+                {/* Speed-search matches light up as you type (IDEA's speed search);
+                    without a query the plain text keeps the row's original DOM. */}
+                {st.matches?.length ? (
+                  <HighlightedText text={nodeText(n)} indices={st.matches} tone="accent" />
+                ) : (
+                  nodeText(n)
+                )}
               </span>
             );
             // Pointer-driven (HTML5 drag and drop never reaches the Tauri webview):

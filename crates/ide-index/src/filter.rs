@@ -86,7 +86,7 @@ fn glob_set(exclude_globs: &[String]) -> GlobSet {
     set.build().unwrap_or_else(|_| GlobSet::empty())
 }
 
-fn rel_string(rel: &Path) -> String {
+pub(crate) fn rel_string(rel: &Path) -> String {
     let mut out = String::new();
     for c in rel.components() {
         if !out.is_empty() {

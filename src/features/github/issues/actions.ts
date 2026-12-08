@@ -29,6 +29,9 @@ function resolveIssueRow(arg?: unknown): IssueRow | null {
     const d = arg as Partial<IssueRow>;
     if (typeof d.number === "number" && typeof d.title === "string" && (d.state === "OPEN" || d.state === "CLOSED"))
       return d as IssueRow;
+    if (typeof d.number === "number") {
+      return useGhIssueList.getState().items.find((i) => i.number === d.number) ?? null;
+    }
   }
   const s = useGhIssueList.getState();
   if (s.selectedNumber !== null) {
@@ -37,6 +40,12 @@ function resolveIssueRow(arg?: unknown): IssueRow | null {
   const active = maybeEditorService()?.activeInput?.();
   const data = active ? issueData(active) : null;
   return data ? { number: data.number, title: data.title, state: data.state } : null;
+}
+
+function fallbackIssueUrl(arg?: unknown): string | null {
+  if (!arg || typeof arg !== "object") return null;
+  const url = (arg as { fallbackUrl?: unknown }).fallbackUrl;
+  return typeof url === "string" && url.length > 0 ? url : null;
 }
 
 function resolveIssueUrl(arg?: unknown): string | null {
@@ -51,7 +60,11 @@ function resolveIssueUrl(arg?: unknown): string | null {
 export async function openIssue(arg?: unknown) {
   const connection = useGhRepository.getState().connection;
   const row = resolveIssueRow(arg);
-  if (!connection || !row) return;
+  if (!connection || !row) {
+    const fallback = fallbackIssueUrl(arg);
+    if (fallback) await openInBrowser(fallback);
+    return;
+  }
   await editorService().openInput(issueInput(repositoryKey(connection.coordinates), row), { focus: true });
 }
 

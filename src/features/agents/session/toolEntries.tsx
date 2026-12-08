@@ -4,17 +4,18 @@ import { basename } from "@/platform/project";
 import { Icon, IconButton, Spinner, T, copyText, fileIconName } from "@/ui";
 import { AnsiStream, spanStyle } from "@/ui/ansi";
 import clsx from "clsx";
-import { memo, useLayoutEffect } from "react";
+import { memo, useEffect, useLayoutEffect, useRef } from "react";
 import { AgentReply } from "../AgentReply";
 import styles from "../Session.module.css";
 import { useAgentSettings } from "../agentSettings";
 import { formatDuration } from "../conversation";
 import { Markdown, openPathLink } from "../Markdown";
 import { subagentTitle, subagentWorking, type SubagentEntry } from "../model";
+import { referenceHover } from "../ReferenceChip";
 import { useRevealedText } from "../reveal";
 import { toolDuration, toolRun } from "../timeline";
-import { cancelTask } from "../store";
-import { openChangeDiff } from "./ChangesTab";
+import { cancelTask, useAgents } from "../store";
+import { acceptTaskFile, openChangeDiff, rollbackTaskFile } from "./ChangesTab";
 import { Fold } from "./Folds";
 import { liveTool } from "./conversationRows";
 import { commandTitle, type RowTask, shortTitle, useNow } from "./shared";
@@ -119,8 +120,17 @@ function ToolOutput({ text }: { text: string }) {
   ));
 }
 
+/** Extracts the new-file starting line from a unified diff hunk header (`@@ -a,b +c,d @@`). */
+function hunkNewLine(line: string): number | null {
+  const m = /^@@\s+-\d+(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/.exec(line);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
 /** Renders unified diff lines from tool output with theme diff tokens; falls back to plain output. */
-function InlineDiffOutput({ text }: { text: string }) {
+function InlineDiffOutput({ text, onOpenLine }: { text: string; onOpenLine?: (line: number) => void }) {
+  const tx = useTx();
   const lines = text.split("\n");
   const looksLikeDiff = lines.some((l) => l.startsWith("@@ ") || l.startsWith("+++ ") || l.startsWith("--- "));
   if (!looksLikeDiff) {
@@ -136,6 +146,21 @@ function InlineDiffOutput({ text }: { text: string }) {
         const isAdd = line.startsWith("+") && !line.startsWith("+++");
         const isDel = line.startsWith("-") && !line.startsWith("---");
         const isHunk = line.startsWith("@@ ");
+        const hunkLine = isHunk && onOpenLine ? hunkNewLine(line) : null;
+        if (hunkLine !== null && onOpenLine) {
+          return (
+            <button
+              // oxlint-disable-next-line react/no-array-index-key -- diff lines follow their order in output.
+              key={i}
+              type="button"
+              className={clsx(styles.inlineDiffLine, styles.inlineDiffHunk, styles.inlineDiffHunkBtn)}
+              title={tx`Open at line ${hunkLine}`}
+              onClick={() => onOpenLine(hunkLine)}
+            >
+              {line}
+            </button>
+          );
+        }
         return (
           <div
             // oxlint-disable-next-line react/no-array-index-key -- diff lines follow their order in output.
@@ -226,18 +251,31 @@ export const ToolEntry = memo(function ToolEntry({
   const isEditCard = entry.diffs.length > 0;
   const isCard = isExecuteCard || isEditCard;
   const isFailed = entry.status === "failed" || (run?.exitCode != null && run.exitCode !== 0);
-  const openLocation = (path: string) =>
+  const liveChanges = useAgents((s) => (isEditCard ? s.changes.get(task.id) : undefined));
+  const quietRef = useRef<HTMLDivElement>(null);
+  const hasQuietLocations = !isCard && entry.locations.length > 0;
+  useEffect(
+    () => (hasQuietLocations && quietRef.current ? referenceHover(quietRef.current) : undefined),
+    [hasQuietLocations],
+  );
+  const openLocation = (path: string, line?: number) =>
     openPathLink({
       path: isAbsolute(path) ? path : `${task.cwd}/${path}`,
+      line,
     });
 
-  // Weight 2A: Edit card (rounded bordered card, file icon, diffstat, Open Diff button, inline diff body).
+  // Weight 2A: Edit card (rounded bordered card, file icon, diffstat, hover actions, inline diff body).
   if (isEditCard) {
     const primary = entry.diffs[0]!;
     const primaryName = basename(primary.path);
+    const primaryFull = isAbsolute(primary.path) ? primary.path : `${task.cwd}/${primary.path}`;
     const relFull = shortTitle(task, primary.path);
     const slash = relFull.lastIndexOf("/");
     const relDir = slash > 0 ? relFull.slice(0, slash) : "";
+    const liveChange = liveChanges?.find(
+      (c) => c.path === primary.path || c.path === primaryFull || c.relPath === relFull,
+    );
+    const canQuickReview = entry.diffs.length === 1 && !live && !isFailed && !!liveChange;
     const cardHead = (
       <>
         <Icon name={fileIconName(primaryName, primary.path)} size={14} className={styles.toolKindIcon} />
@@ -273,6 +311,30 @@ export const ToolEntry = memo(function ToolEntry({
           {live && <Spinner size={10} className={styles.toolSpinner} label={tx("Running")} />}
           {!live && isFailed && <Icon name="error" size={12} className={styles.toolFailedIcon} />}
           <span className={styles.toolCardAction}>
+            {canQuickReview && task.isolation === "worktree" && (
+              <IconButton
+                size="small"
+                icon="check"
+                title="Accept Changes"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void acceptTaskFile(task, liveChange.relPath);
+                }}
+              />
+            )}
+            {canQuickReview && (
+              <IconButton
+                size="small"
+                icon="revert"
+                title="Rollback Changes"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void rollbackTaskFile(task, liveChange.relPath);
+                }}
+              />
+            )}
             <IconButton
               size="small"
               icon="external-link"
@@ -307,7 +369,10 @@ export const ToolEntry = memo(function ToolEntry({
             </summary>
           }
         >
-          <InlineDiffOutput text={entry.output} />
+          <InlineDiffOutput
+            text={entry.output}
+            onOpenLine={entry.diffs.length === 1 ? (line) => openLocation(primary.path, line) : undefined}
+          />
         </Fold>
       </div>
     );
@@ -320,6 +385,7 @@ export const ToolEntry = memo(function ToolEntry({
         <Icon name="terminal" size={14} className={styles.toolKindIcon} />
         {dir && (
           <span className={styles.toolDir} title={dir}>
+            <Icon name="folder" size={11} className={styles.toolDirIcon} />
             {basename(dir)}
           </span>
         )}
@@ -396,9 +462,30 @@ export const ToolEntry = memo(function ToolEntry({
   const inTitle = named.find((n) => n.span);
   const links = named.filter((n) => !n.span).map((n) => n.path);
   const rowTooltip = took != null ? `${fullTitle} (${formatDuration(took)})` : fullTitle;
+  const resolveAbs = (path: string) => (isAbsolute(path) ? path : `${task.cwd}/${path}`);
+  const resolveRel = (path: string) => {
+    const abs = resolveAbs(path);
+    const normCwd = task.cwd.replace(/[\\/]+$/, "");
+    if (normCwd && (abs.startsWith(`${normCwd}/`) || abs.startsWith(`${normCwd}\\`))) {
+      return abs.slice(normCwd.length + 1);
+    }
+    return basename(path.replace(/[\\/]+$/, "")) || path;
+  };
+  const quietIcon = (() => {
+    const primaryLoc = locations[0];
+    if (
+      primaryLoc &&
+      (entry.kind === "read" || entry.kind === "edit" || entry.kind === "delete" || entry.kind === "move")
+    ) {
+      const isDir = primaryLoc.endsWith("/") || primaryLoc.endsWith("\\");
+      const clean = primaryLoc.replace(/[\\/]+$/, "");
+      return isDir ? "folder" : fileIconName(basename(clean), clean);
+    }
+    return TOOL_ICONS[entry.kind] ?? "run";
+  })();
   const head = (
     <>
-      <Icon name={TOOL_ICONS[entry.kind] ?? "run"} size={13} className={styles.toolKindIcon} />
+      <Icon name={quietIcon} size={13} className={styles.toolKindIcon} />
       <span className={styles.toolTitle} title={rowTooltip}>
         {inTitle?.span ? (
           <>
@@ -407,6 +494,8 @@ export const ToolEntry = memo(function ToolEntry({
               type="button"
               className={styles.toolTitlePath}
               title={inTitle.path}
+              data-ref-path={resolveAbs(inTitle.path)}
+              data-ref-rel={resolveRel(inTitle.path)}
               onClick={(e) => {
                 e.preventDefault();
                 openLocation(inTitle.path);
@@ -426,6 +515,8 @@ export const ToolEntry = memo(function ToolEntry({
           type="button"
           className={styles.toolPath}
           title={path}
+          data-ref-path={resolveAbs(path)}
+          data-ref-rel={resolveRel(path)}
           onClick={(e) => {
             e.preventDefault();
             openLocation(path);
@@ -443,7 +534,7 @@ export const ToolEntry = memo(function ToolEntry({
   const className = clsx(styles.process, styles.toolEntry, !isCard && styles.toolQuiet);
   if (!entry.output)
     return (
-      <div className={className}>
+      <div ref={quietRef} className={className}>
         <div className={styles.tool}>
           <span className={styles.toolChevronSpacer} aria-hidden="true" />
           {head}
@@ -451,7 +542,7 @@ export const ToolEntry = memo(function ToolEntry({
       </div>
     );
   return (
-    <div className={className}>
+    <div ref={quietRef} className={className}>
       <Fold
         className={styles.toolDetails}
         open={live || expandToolOutput}
