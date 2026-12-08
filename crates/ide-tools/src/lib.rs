@@ -592,7 +592,7 @@ impl Tools {
     }
 
     pub(crate) fn http(&self) -> IdeResult<Http> {
-        Ok(Http::new_secure(&self.system_path)?.with_gh_from(&self.child_path))
+        Ok(Http::new(&self.system_path)?.https_only().with_gh_from(&self.child_path))
     }
 
     /// [`Tools::command`] in the project directory.
@@ -2024,16 +2024,9 @@ fn fetch_verified(
 fn expected_sha256(http: &Http, dl: &sources::Download, cancel: &CancellationToken) -> IdeResult<Option<String>> {
     match (&dl.sha256, &dl.checksum_url) {
         (Some(h), _) => Ok(Some(h.clone())),
-        (None, Some(url)) => match http.get_text(url, cancel) {
-            Ok(text) => sources::parse_checksum(&text, &dl.name)
-                .map(Some)
-                .ok_or_else(|| IdeError::unavailable(format!("no SHA-256 for {} at {url}", dl.name))),
-            Err(e) => Err(if e.kind == ErrorKind::Cancelled {
-                e
-            } else {
-                IdeError::new(ErrorKind::Io, format!("cannot fetch the checksum for {}: {}", dl.name, e.message))
-            }),
-        },
+        (None, Some(url)) => sources::parse_checksum(&http.get_text(url, cancel)?, &dl.name)
+            .map(Some)
+            .ok_or_else(|| IdeError::unavailable(format!("no SHA-256 for {} at {url}", dl.name))),
         (None, None) => Ok(None),
     }
 }

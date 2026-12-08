@@ -28,7 +28,8 @@ mod when;
 
 /// Environment variables that make a program load or run code of the caller's choosing
 /// (`LD_PRELOAD`, `NODE_OPTIONS`, `GIT_SSH_COMMAND`, …). A `process:<tool>` grant covers
-/// the tool, not these, so plugin-supplied environments must not set them.
+/// the tool, not these, so plugin-supplied environments must not set them. Search paths
+/// (`PYTHONPATH`, `CLASSPATH`, `NODE_PATH`, …) stay allowed: toolchains need them.
 pub fn is_code_injection_env(name: &str) -> bool {
     const EXACT: &[&str] = &[
         "BASH_ENV",
@@ -36,18 +37,13 @@ pub fn is_code_injection_env(name: &str) -> bool {
         "SHELLOPTS",
         "PROMPT_COMMAND",
         "NODE_OPTIONS",
-        "NODE_PATH",
         "PYTHONSTARTUP",
-        "PYTHONPATH",
         "PYTHONHOME",
         "PERL5OPT",
-        "PERL5LIB",
         "RUBYOPT",
-        "RUBYLIB",
         "JAVA_TOOL_OPTIONS",
         "JDK_JAVA_OPTIONS",
         "_JAVA_OPTIONS",
-        "CLASSPATH",
         "GIT_SSH",
         "GIT_SSH_COMMAND",
         "GIT_ASKPASS",
@@ -95,7 +91,18 @@ mod env_tests {
         for name in ["GIT_CONFIG_KEY_0", "BASH_ENV", "JAVA_TOOL_OPTIONS"] {
             assert!(is_code_injection_env(name), "{name}");
         }
-        for name in ["RUST_LOG", "HOME", "CI", "GIT_DIR", "FORCE_COLOR"] {
+        for name in [
+            "RUST_LOG",
+            "HOME",
+            "CI",
+            "GIT_DIR",
+            "FORCE_COLOR",
+            "PYTHONPATH",
+            "CLASSPATH",
+            "NODE_PATH",
+            "PERL5LIB",
+            "RUBYLIB",
+        ] {
             assert!(!is_code_injection_env(name), "{name}");
         }
     }
