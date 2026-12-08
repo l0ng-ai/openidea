@@ -91,9 +91,12 @@ export function serverCodeLenses(ctx: EditorDocContext): Extension {
                       {
                         pos: posToOffset(text, l.range.start),
                         title: l.command.title,
-                        run: () => {
-                          void call(commands.lspExecuteCommand(ctx.doc, l.command!)).catch(console.warn);
-                        },
+                        // A command without a name is only a label (java-analyzer's implementation count).
+                        ...(l.command.command && {
+                          run: () => {
+                            void call(commands.lspExecuteCommand(ctx.doc, l.command!)).catch(console.warn);
+                          },
+                        }),
                       },
                     ]
                   : [],

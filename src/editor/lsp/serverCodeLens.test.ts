@@ -115,6 +115,37 @@ it("leaves reference counts to Code Vision's usages", async () => {
   expect(view.state.facet(codeLenses).map((l) => l.title)).toEqual(["2 implementations"]);
 });
 
+it("shows a lens whose command has no name as plain text", async () => {
+  vi.useFakeTimers();
+  const lens = (line: number, title: string, command: string) => ({
+    range: { start: { line, col: 0 }, end: { line, col: 1 } },
+    command: { title, command, arguments: [] },
+  });
+  ipc.lspCodeLens.mockResolvedValue({
+    status: "ok",
+    // java-analyzer resolves a count with an empty command name for clients that cannot list locations.
+    data: [lens(0, "1 implementation(s)", ""), lens(1, "2 implementations", "csharp.showImplementations")],
+  });
+  const view = new EditorView({
+    state: EditorState.create({
+      doc: "a\nb",
+      extensions: serverCodeLenses({ doc: 1, path: "/p/A.java", language: "java", uiMode: null, readOnly: false }),
+    }),
+    parent: document.body,
+  });
+  views.push(view);
+  await vi.advanceTimersByTimeAsync(400);
+  const [count, action] = view.state.facet(codeLenses);
+  expect([count!.title, action!.title]).toEqual(["1 implementation(s)", "2 implementations"]);
+  expect(count!.run).toBeUndefined();
+  action!.run!(view, new MouseEvent("click"));
+  expect(ipc.lspExecuteCommand).toHaveBeenCalledTimes(1);
+  expect(ipc.lspExecuteCommand).toHaveBeenCalledWith(
+    1,
+    expect.objectContaining({ command: "csharp.showImplementations" }),
+  );
+});
+
 it("keeps the shown lenses while the server is busy answering empty or failing, until it settles", async () => {
   vi.useFakeTimers();
   ipc.lspCodeLens.mockResolvedValue({
