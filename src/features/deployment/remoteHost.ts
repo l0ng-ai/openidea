@@ -65,8 +65,9 @@ async function whenLive(targetLike: RemoteHostLike): Promise<boolean> {
   const source = sourceKey(target);
   const live = (t: RemoteTreeState) => t.source === source && t.cached === null && t.error === null;
   const now = tree(target.id);
-  if (now.cached === null) return true;
-  if (now.error === null) await ensureRoot(target);
+  if (now.cached === null && now.error === null) return true;
+  // Not connected (or still connecting): join or start a connection first.
+  await ensureRoot(target);
   if (live(tree(target.id))) return true;
   const error = tree(target.id).error;
   if (error)
@@ -206,7 +207,7 @@ export async function refreshAll(targetLike: RemoteHostLike) {
   const t = tree(target.id);
   if (!t.root || t.source !== sourceKey(target) || t.cached) return ensureRoot(target, true);
   // Read again in place: the rows stay while each folder's new listing replaces its old one.
-  patchTree(target.id, { error: null });
+  patchTree(target.id, { error: null, folderErrors: {} });
   await loadFolder(target, t.root);
   await Promise.all([...t.expanded].map((p) => loadFolder(target, p)));
 }
