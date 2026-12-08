@@ -58,6 +58,7 @@ import {
   type TodoReviewSkippedFile,
 } from "@/workbench/todoReview";
 import { scanProject, scanScope, useTodos } from "./store";
+import toolbarStyles from "@/ui/Toolbar.module.css";
 import styles from "./TodoView.module.css";
 import { tx } from "@/platform/i18n";
 
@@ -445,7 +446,7 @@ function TodoToolbar({ review, groups }: { review: boolean; groups: readonly Tod
     editTodoFiltersItem,
   ];
   return (
-    <Toolbar aria-label="TODO actions" orientation="vertical" className={styles.toolbar}>
+    <Toolbar aria-label="TODO actions" orientation="vertical" className={toolbarStyles.toolWindowRail}>
       <IconButton icon="arrow-up" action="navigate.prevOccurrence" size="small" />
       <IconButton icon="arrow-down" action="navigate.nextOccurrence" size="small" />
       <IconButton icon="expand-all" title="Expand All" size="small" onClick={() => setShownCollapsed(false)} />
