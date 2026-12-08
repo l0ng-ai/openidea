@@ -14,12 +14,14 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 
 vi.mock("../DiffEditor", () => ({ DiffEditor: () => <div /> }));
 
-import type { ChangelistState, FileStatus } from "@/bindings";
+import type { ChangelistState, FileStatus, Settings } from "@/bindings";
+import { useProject } from "@/platform/project";
 import { showCommitDialog } from "../CommitDialog";
 import { commitLegend } from "../commitLegend";
-import { commonList, initialChangelists, useChangelists } from "../changelists";
+import { initialChangelists, useChangelists } from "../changelists";
 import { currentPlan } from "../commitSelection";
 import { useCommit } from "../commitStore";
+import { commitFromContext } from "../commitUi";
 import { VcsDialogHost } from "../dialogs";
 import { useVcs } from "../store";
 
@@ -70,6 +72,7 @@ describe.each(["git", "subversion"] as const)("the Commit Changes dialog in a %s
     act(() => fireEvent.click(within(dialog()).getByRole("button", { name: "Cancel" })));
     expect(useCommit.getState().dialogList).toBeNull();
     useVcs.setState({ roots: [], root: null, status: [], kinds: {} });
+    useProject.setState({ settings: null });
   });
 
   it("shows and commits the chosen list only, starting at the active one", () => {
@@ -92,6 +95,32 @@ describe.each(["git", "subversion"] as const)("the Commit Changes dialog in a %s
     expect(within(dialog()).getByRole("button", { name: "Changelist" }).textContent).toContain("Changes");
     expect([shown("a.ts"), shown("b.ts")]).toEqual([false, true]);
     expect(included()).toEqual(["b.ts"]);
+  });
+
+  it.each([
+    { selection: "/p/folder/", expected: ["folder/first.ts", "folder/nested/second.ts"] },
+    { selection: ["/p/folder/first.ts", "/p/a.ts"], expected: ["folder/first.ts"] },
+  ])("opens Changes with the selected changes for $selection", async ({ selection, expected }) => {
+    useProject.setState({ settings: { vcs: { commit: { nonModal: false } } } as Settings });
+    useChangelists.setState({
+      state: {
+        ...twoLists,
+        files: { ...twoLists.files, "folder/first.ts": "default", "folder/nested/second.ts": "default" },
+      },
+    });
+    useVcs.setState({
+      root: "/p",
+      repo: "/p",
+      roots: ["/p"],
+      heads: {},
+      status: [...status, file("folder/first.ts"), file("folder/nested/second.ts")],
+      kinds: { "/p": kind },
+    });
+    render(<VcsDialogHost />);
+    commitFromContext({ arg: selection });
+    const commitDialog = await screen.findByRole("dialog", { name: "Commit Changes" });
+    expect(within(commitDialog).getByRole("button", { name: "Changelist" })).toHaveTextContent("Changes");
+    expect(included()).toEqual(expected);
   });
 
   it("leaves out a file ticked in another list", () => {
@@ -164,19 +193,5 @@ describe("the Commit Changes dialog's size", () => {
     localStorage.setItem("openidea.vcs.commitDialogSize", JSON.stringify({ w: 900, h: 700 }));
     act(() => showCommitDialog());
     expect(dialog().hasAttribute("data-resized")).toBe(true);
-  });
-});
-
-describe("the list a Commit selection belongs to", () => {
-  it("is the one list all the picked files share, and none when they differ", () => {
-    // "Feature" is active; "Changes" holds b.ts.
-    expect(commonList(twoLists, ["a.ts", "gone.ts"])).toBe("feature");
-    expect(commonList(twoLists, ["b.ts"])).toBe("default");
-    expect(commonList(twoLists, ["a.ts", "b.ts"])).toBeNull();
-    expect(commonList(twoLists, [])).toBeNull();
-  });
-
-  it("puts a file no list claims in the active list", () => {
-    expect(commonList(twoLists, ["new.txt"])).toBe("feature");
   });
 });

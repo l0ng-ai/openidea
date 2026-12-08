@@ -26,16 +26,6 @@ export function listOf(state: ChangelistState, rel: string): string {
   return id && state.lists.some((l) => l.id === id) ? id : state.active;
 }
 
-/**
- * The list all of `rels` belong to, or null when they are spread over several (or there are
- * none): Commit… on a selection shows the list whose files it picked.
- */
-export function commonList(state: ChangelistState, rels: readonly string[]): string | null {
-  if (!rels.length) return null;
-  const ids = new Set(rels.map((rel) => listOf(state, rel)));
-  return ids.size === 1 ? [...ids][0]! : null;
-}
-
 export function activeList(state: ChangelistState): Changelist {
   return state.lists.find((l) => l.id === state.active) ?? state.lists[0]!;
 }
