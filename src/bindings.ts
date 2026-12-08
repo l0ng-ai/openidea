@@ -5183,6 +5183,10 @@ export type AgentSettings_Deserialize = {
 	 *  User settings only.
 	 */
 	confirmTerminateOnClose?: boolean,
+	/**  Whether the agent form (elicitation) starts with the agent-provided default values. */
+	elicitationPrefillDefaults?: boolean,
+	/**  Which option a single-choice field without a schema default preselects. */
+	elicitationDefaultOption?: ElicitationDefaultOption,
 	/**  Settings new tasks of an agent start with: agent id → option id → value. */
 	defaults?: { [key in string]: { [key in string]: string } },
 	/**
@@ -5278,6 +5282,10 @@ export type AgentSettings_Serialize = {
 	 *  User settings only.
 	 */
 	confirmTerminateOnClose: boolean,
+	/**  Whether the agent form (elicitation) starts with the agent-provided default values. */
+	elicitationPrefillDefaults: boolean,
+	/**  Which option a single-choice field without a schema default preselects. */
+	elicitationDefaultOption: ElicitationDefaultOption,
 	/**  Settings new tasks of an agent start with: agent id → option id → value. */
 	defaults: { [key in string]: { [key in string]: string } },
 	/**
@@ -10259,6 +10267,9 @@ export type EditorTabsSettings = {
 	/**  When the current tab is closed activate the `left` | `right` | `mru` tab. */
 	activateOnClose?: string,
 };
+
+/**  The option a single-choice agent form field preselects when the schema has no default. */
+export type ElicitationDefaultOption = "first" | "last" | "none";
 
 export type EmptyCherryPickAction = "skip" | "createEmpty";
 
