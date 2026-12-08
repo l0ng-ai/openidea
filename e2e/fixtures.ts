@@ -65,9 +65,11 @@ export async function stubDesktop(page: Page) {
       // This window is the only one.
       handlers: {
         "plugin:window|get_all_windows": () => [],
-        // The sample project is the page's own: answer the start-up trust question so the splash
-        // uncovers instead of waiting for a dialog nobody opens (specs that test trust override it).
-        project_trust_status: ({ path }) => ({ root: path, trusted: true, decided: true }),
+        // The browser workbench opens its sample project as trusted.
+        project_trust_status: ({ path }) => {
+          const trusted = path === "/dev/acme-api";
+          return { root: path, trusted, decided: trusted };
+        },
       },
       calls: [],
       send(channel, message) {
