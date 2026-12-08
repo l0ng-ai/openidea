@@ -522,6 +522,25 @@ export function AddInterpreterDialog({
                       });
                   }}
                 />
+                <IconButton
+                  icon="file-code"
+                  size="small"
+                  title="Select Python Executable"
+                  disabled={!!busy}
+                  onClick={async () => {
+                    const path = await choosePath({
+                      directory: false,
+                      title: "Select Python Executable",
+                      defaultPath: root,
+                      filters: [{ name: "Python executable", extensions: ["exe"] }],
+                    });
+                    if (path)
+                      checkExisting(path, (sdk) => {
+                        setBrowsed((current) => [sdk, ...current.filter((entry) => entry.path !== sdk.path)]);
+                        setExisting(sdk.path);
+                      });
+                  }}
+                />
               </div>
             </>
           )}
