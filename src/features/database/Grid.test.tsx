@@ -485,6 +485,23 @@ describe("JSON value editor (#2333)", () => {
     expect(onEdit).toHaveBeenCalledWith(0, 0, draft);
   });
 
+  it("moves the Value panel below the grid and back, and remembers where", () => {
+    const { container, unmount } = render(
+      <DataView columns={payload} rowCount={1} value={() => json} panel="value" onPanelChange={() => {}} />,
+    );
+    const panel = () => screen.getByRole("complementary", { name: "Value panel" });
+    fireEvent.click(screen.getByRole("button", { name: "Move to Bottom" }));
+    expect(panel().className).toMatch(/sidePanelBottom/);
+    expect((container.firstElementChild as HTMLElement).className).toMatch(/dataViewStacked/);
+    expect(localStorage.getItem("openidea.database.panelPosition.v1")).toBe("bottom");
+    unmount();
+    render(<DataView columns={payload} rowCount={1} value={() => json} panel="value" onPanelChange={() => {}} />);
+    expect(panel().className).toMatch(/sidePanelBottom/);
+    fireEvent.click(screen.getByRole("button", { name: "Move to Right" }));
+    expect(panel().className).not.toMatch(/sidePanelBottom/);
+    expect(localStorage.getItem("openidea.database.panelPosition.v1")).toBe("right");
+  });
+
   it("does not reformat or apply a read-only Value panel", () => {
     const onEdit = vi.fn();
     render(
