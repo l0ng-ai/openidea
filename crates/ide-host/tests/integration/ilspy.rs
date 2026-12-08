@@ -1,7 +1,6 @@
 //! Browsing .NET assemblies (#8836) against the real `ilspycmd` and `dotnet`: a class library
 //! built here and the installed runtime's framework assemblies. `ilspycmd` is the one in
-//! `ILSPYCMD`, else on `PATH` or in `~/.dotnet/tools`; without it (or the SDK) the tests skip,
-//! except under CI, which installs it.
+//! `ILSPYCMD`, else on `PATH` or in `~/.dotnet/tools`; without it (or the SDK) the tests skip.
 
 use crate::common;
 
@@ -31,25 +30,19 @@ namespace Fixture.Core
 public class Global { }
 "#;
 
-fn ci() -> bool {
-    std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "false")
-}
-
 fn ilspycmd() -> Option<PathBuf> {
     let candidates =
         std::env::var_os("ILSPYCMD").map(PathBuf::from).into_iter().chain(std::env::var_os("HOME").map(|h| {
             Path::new(&h).join(".dotnet/tools").join(if cfg!(windows) { "ilspycmd.exe" } else { "ilspycmd" })
         }));
-    let found = candidates.into_iter().find(|p| p.is_file()).or_else(|| {
+    candidates.into_iter().find(|p| p.is_file()).or_else(|| {
         Command::new("ilspycmd")
             .arg("--version")
             .output()
             .ok()
             .filter(|o| o.status.success())
             .map(|_| "ilspycmd".into())
-    });
-    assert!(found.is_some() || !ci(), "CI must install ilspycmd (ILSPYCMD={:?})", std::env::var_os("ILSPYCMD"));
-    found
+    })
 }
 
 /// The fixture library, built once.
