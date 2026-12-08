@@ -50,7 +50,7 @@ describe("Markdown preview search & selection highlights", () => {
 
   beforeEach(() => {
     disposers.push(registerMarkdownLiveSource());
-    act(() => useMarkdownModes.setState((s) => ({ byTab: { ...s.byTab, t: "preview" } })));
+    act(() => useMarkdownModes.setState((s) => ({ byTab: { ...s.byTab, t: "split" } })));
   });
 
   afterEach(() => {

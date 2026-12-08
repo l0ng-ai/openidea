@@ -92,6 +92,13 @@
 .stageGroupLabel {
   font-weight: 600;
 }
+/* A renamed file's origin keeps the row's own colour, as in IDEA; it gives way after the detail. */
+.origin {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .detail {
   flex: 0 10000 auto;
   min-width: 0;
@@ -519,6 +526,50 @@
 }
 .inspectionFix:hover {
   text-decoration: underline;
+}
+.trailerPopup {
+  min-width: 240px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.trailerSizer {
+  width: max-content;
+  max-width: min(560px, 70vw);
+  box-sizing: border-box;
+  height: 0;
+  padding-inline: calc(6px + 8px);
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+}
+.trailerSizer > span {
+  white-space: nowrap;
+}
+.trailerListWrap {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: var(--space-1) 0;
+  box-sizing: content-box;
+}
+.trailerList {
+  flex: 1;
+}
+.trailerRow {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+.trailerName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* The included changes at the right of the message toolbar (IDEA's CommitStatusPanel). */
