@@ -117,8 +117,17 @@ export function RemoteHostView() {
   const allowDragOut = canDragOutRemote("connection") && !isRemoteWindow();
   const canSyncWithLocal = target.kind === "deployment" && hasProject;
   const live = !tree.cached;
-  const time = tree.cached ? formatDateTime(new Date(tree.cached.savedAtMs)) : "";
-  const cachedText = tree.error ? tx`Cached from ${time} · Not connected` : tx`Cached from ${time} · Connecting…`;
+  const savedAtMs = tree.cached?.savedAtMs ?? null;
+  const time = savedAtMs !== null && savedAtMs > 0 ? formatDateTime(new Date(savedAtMs)) : null;
+  // A cache that does not say when it was saved shows no time (not 1970).
+  const cachedText =
+    time === null
+      ? tree.error
+        ? tx("Cached · Not connected")
+        : tx("Cached · Connecting…")
+      : tree.error
+        ? tx`Cached from ${time} · Not connected`
+        : tx`Cached from ${time} · Connecting…`;
   const syncWithLocal = (path: string) =>
     canSyncWithLocal && void executeAction("deployment.syncWithLocal", { server: target.id, path });
   // The toolbar's Sync with Local… works on the one selected entry, else on the root.

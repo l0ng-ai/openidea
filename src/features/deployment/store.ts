@@ -38,7 +38,7 @@ export interface RemoteTreeState {
    * The listings come from the desktop's tree cache (#8688) and are read again once the server
    * answers: when they were saved. File operations wait for the live tree.
    */
-  cached: { savedAtMs: number } | null;
+  cached: { savedAtMs: number | null } | null;
 }
 
 interface DeploymentState {
