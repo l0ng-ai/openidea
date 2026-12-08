@@ -790,13 +790,7 @@ fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_m
     }
     if let Some(proc) = c.proc.as_deref().filter(|p| !p.is_empty()) {
         args.push(format!("-proc:{proc}"));
-    } else if c.processor_path.is_none()
-        && jdk_major.is_some_and(|m| m >= 23)
-        && c.release.as_deref().or(c.source.as_deref()).and_then(feature).is_some_and(|r| r < 23)
-    {
-        // javac 23 stopped running the processors on the class path by default; the javac of a
-        // module targeting an older Java ran them (Maven only: Gradle always sets a processor
-        // path). A `-proc:` among the compiler arguments, later, still wins.
+    } else if jdk_major.is_some_and(|m| m >= 23) && c.processor_path.as_ref().is_none_or(|path| !path.is_empty()) {
         args.push("-proc:full".into());
     }
     args.push("-g".into());
