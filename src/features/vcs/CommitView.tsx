@@ -33,6 +33,7 @@ import { fontWeightOf } from "@/platform/editorSettings";
 import { resolveMonoFont } from "@/platform/fonts";
 import { basename, dirname, useProject } from "@/platform/project";
 import { useProjectPresentation } from "@/platform/projectPresentation";
+import { useRemote } from "@/platform/remote";
 import {
   isTestFile,
   useDetectedRoots,
@@ -95,6 +96,7 @@ import {
 import { amendPreviewNode } from "./amendPreview";
 import { AmendTargetMenu } from "./AmendTargetMenu";
 import { useChangeModules } from "./changeModules";
+import { changeTreeKey, loadCollapsed, saveCollapsed } from "./changeTreeState";
 import { commitChanges, deleteFiles } from "./changeOps";
 import { CommitOptionsPopup } from "./CommitOptions";
 import { CommitCheckSummary } from "./CommitCheckSummary";
@@ -904,7 +906,19 @@ export function LocalChangesView() {
  * checkboxes); `local`: the Git tool window's Local Changes tab of the modal commit
  * interface (no checkboxes, a Commit… button); `dialog`: the Commit dialog's.
  */
-export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dialog"; amended?: ChangeNode | null }) {
+export function ChangesTree(props: ChangesTreeProps) {
+  const root = useProject((s) => s.project?.root ?? null);
+  const target = useRemote((s) => s.session?.target ?? null);
+  const storageKey = changeTreeKey(root, props.mode, target);
+  return <ChangesTreeContent key={storageKey ?? props.mode} {...props} storageKey={storageKey} />;
+}
+
+interface ChangesTreeProps {
+  mode: "commit" | "local" | "dialog";
+  amended?: ChangeNode | null;
+}
+
+function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { storageKey: string | null }) {
   useFileIconRevision();
   const status = useVcs((s) => s.status);
   const root = useVcs((s) => s.root) ?? "";
@@ -942,7 +956,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
     mode !== "local" && n.group !== "amend" && (checkboxes || (staging && n.group === "changes"));
   const kinds = useVcs((s) => s.kinds);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(["group:unversioned", "group:ignored"]));
+  const [collapsed, setCollapsed] = useState(() => new Set(loadCollapsed(storageKey)));
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const treeRef = useRef<TreeHandle>(null);
   const viewRef = useRef<HTMLButtonElement>(null);
@@ -959,6 +973,10 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
   const unavailableRoots = useVcs((s) => s.unavailableRoots);
   const heads = useVcs((s) => s.heads);
   const projectRoot = useProject((s) => s.project?.root ?? null);
+  // The groups and folders the user collapsed survive a restart (#8478).
+  useEffect(() => {
+    saveCollapsed(storageKey, collapsed);
+  }, [collapsed, storageKey]);
   const projectRoots = useEffectiveRoots();
   const changeModules = useChangeModules();
   const detectedRoots = useDetectedRoots();
