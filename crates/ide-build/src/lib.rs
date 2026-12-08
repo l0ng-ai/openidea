@@ -75,6 +75,7 @@ pub fn load(root: &Path, cache_dir: &Path, maven_repo: Option<PathBuf>) -> Build
         maven_repo,
         &ide_core::settings::MavenSettings::default(),
         &ide_core::settings::GradleSettings::default(),
+        &ide_core::settings::SbtSettings::default(),
     )
 }
 
@@ -85,8 +86,9 @@ pub fn load_linked(
     maven_repo: Option<PathBuf>,
     settings: &ide_core::settings::MavenSettings,
     gradle_settings: &ide_core::settings::GradleSettings,
+    sbt_settings: &ide_core::settings::SbtSettings,
 ) -> BuildModel {
-    load_linked_with_jdk(root, cache_dir, maven_repo, settings, gradle_settings, None, |_| false)
+    load_linked_with_jdk(root, cache_dir, maven_repo, settings, gradle_settings, sbt_settings, None, |_| false)
 }
 
 /// [`load_linked`] with the JDK Maven runs on, for JDK-activated Maven profiles.
@@ -96,6 +98,7 @@ pub fn load_linked_with_jdk(
     maven_repo: Option<PathBuf>,
     settings: &ide_core::settings::MavenSettings,
     gradle_settings: &ide_core::settings::GradleSettings,
+    sbt_settings: &ide_core::settings::SbtSettings,
     maven_jdk_version: Option<u32>,
     skip_maven_dir: impl Fn(&Path) -> bool,
 ) -> BuildModel {
@@ -126,7 +129,7 @@ pub fn load_linked_with_jdk(
             g
         })
         .collect();
-    let mut sbt: Vec<_> = sbt::load(root)
+    let mut sbt: Vec<_> = sbt::load_linked(root, sbt_settings)
         .into_iter()
         .map(|mut b| {
             sync::apply_sbt_cache(root, cache_dir, &mut b);
@@ -180,6 +183,17 @@ pub fn maven_external_roots(
         dirs.extend(maven::reactor_external_dirs(root, &activation, &settings.unlinked_projects));
     }
     let owned: Vec<String> = dirs.iter().map(|dir| dir.to_string_lossy().into_owned()).collect();
+    gradle::external_roots(root, owned.iter().map(String::as_str))
+}
+
+/// Linked sbt build folders outside `root` (builds linked from outside the project):
+/// extra content roots, as Gradle's and Maven's. Discovery without links only finds
+/// builds under `root`, so there are none then.
+pub fn sbt_external_roots(root: &Path, settings: &ide_core::settings::SbtSettings) -> Vec<PathBuf> {
+    let Some(linked) = &settings.linked_projects else {
+        return Vec::new();
+    };
+    let owned: Vec<String> = linked.iter().map(|dir| root.join(dir).to_string_lossy().into_owned()).collect();
     gradle::external_roots(root, owned.iter().map(String::as_str))
 }
 
@@ -248,10 +262,14 @@ pub fn android_modules(
     )
 }
 
-/// Source, resource and build folders of the last sbt sync of every build under `root`,
+/// Source, resource and build folders of the last sbt sync of every linked build,
 /// with the folder of the project reporting each; all absolute.
-pub fn sbt_source_roots(root: &Path, cache_dir: &Path) -> Vec<(PathBuf, gradle::ReportedRoot, PathBuf)> {
-    let reported = sbt::load(root)
+pub fn sbt_source_roots(
+    root: &Path,
+    cache_dir: &Path,
+    settings: &ide_core::settings::SbtSettings,
+) -> Vec<(PathBuf, gradle::ReportedRoot, PathBuf)> {
+    let reported = sbt::load_linked(root, settings)
         .iter()
         .flat_map(|b| sync::reported_sbt_projects(&sbt::cache_dir(cache_dir, &b.dir)).as_ref().clone())
         .collect::<Vec<_>>();
@@ -423,9 +441,18 @@ mod tests {
             serde_json::from_value(serde_json::json!({"autoDiscover": false})).unwrap();
         assert!(!maven::has_projects(root, &settings));
         let load = |settings: &ide_core::settings::MavenSettings| {
-            load_linked_with_jdk(root, &root.join("cache"), None, settings, &Default::default(), None, |_| {
-                panic!("automatic discovery is off")
-            })
+            load_linked_with_jdk(
+                root,
+                &root.join("cache"),
+                None,
+                settings,
+                &Default::default(),
+                &Default::default(),
+                None,
+                |_| {
+                    panic!("automatic discovery is off")
+                },
+            )
         };
         assert!(load(&settings).maven.is_none());
         std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
@@ -525,7 +552,8 @@ mod tests {
             user_settings: root.join("settings.xml").to_string_lossy().into_owned(),
             ..Default::default()
         };
-        let load = || load_linked(root, &cache, None, &settings, &Default::default()).maven.unwrap();
+        let load =
+            || load_linked(root, &cache, None, &settings, &Default::default(), &Default::default()).maven.unwrap();
         let flags =
             |m: &maven::MavenModel| m.profiles.iter().map(|p| (p.id.clone(), p.active_by_default)).collect::<Vec<_>>();
         let pair = |id: &str, on: bool| (id.to_owned(), on);
@@ -557,7 +585,10 @@ mod tests {
         let cache = root.join("cache");
         let settings = ide_core::settings::MavenSettings { active_profiles: "extra".into(), ..Default::default() };
         let modules = |settings: &ide_core::settings::MavenSettings| {
-            load_linked(root, &cache, None, settings, &Default::default()).maven.unwrap().projects[0].modules.clone()
+            load_linked(root, &cache, None, settings, &Default::default(), &Default::default()).maven.unwrap().projects
+                [0]
+            .modules
+            .clone()
         };
         assert!(modules(&Default::default()).is_empty());
         assert_eq!(modules(&settings), ["extra/pom.xml"]);
@@ -599,7 +630,7 @@ mod tests {
             user_settings: settings_xml.to_string_lossy().into_owned(),
             ..Default::default()
         };
-        let model = load_linked(root, &cache, None, &settings, &Default::default()).maven.unwrap();
+        let model = load_linked(root, &cache, None, &settings, &Default::default(), &Default::default()).maven.unwrap();
         let flags: Vec<(&str, bool)> = model.profiles.iter().map(|p| (p.id.as_str(), p.active_by_default)).collect();
         assert!(
             flags.contains(&("test3", true)),

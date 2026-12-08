@@ -44,20 +44,73 @@ pub struct SbtProject {
 pub fn load(root: &Path) -> Vec<SbtBuild> {
     ide_core::project_roots::discover(root, &["build.sbt"])
         .into_iter()
-        .filter_map(|dir| {
-            let text = std::fs::read_to_string(dir.join("build.sbt")).ok()?;
-            let rel = dir.strip_prefix(root).unwrap_or(&dir).to_string_lossy().replace('\\', "/");
-            let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "root".to_owned());
-            Some(SbtBuild {
-                dir: rel,
-                command: launcher(&dir),
-                version: build_version(&dir),
-                projects: projects(&text, &name),
-                synced_at: None,
-                stale: false,
-            })
-        })
+        .filter_map(|dir| load_build(root, &dir))
         .collect()
+}
+
+/// The sbt builds of the linked folders: the saved links when there are any
+/// (replacing discovery, like Gradle's), else the discovered ones.
+pub fn load_linked(root: &Path, settings: &ide_core::settings::SbtSettings) -> Vec<SbtBuild> {
+    let Some(dirs) = &settings.linked_projects else {
+        return load(root);
+    };
+    let mut out: Vec<SbtBuild> = Vec::new();
+    for dir in dirs {
+        if let Some(build) = load_build(root, Path::new(dir)) {
+            if !out.iter().any(|b| b.dir == build.dir) {
+                out.push(build);
+            }
+        }
+    }
+    out
+}
+
+fn load_build(root: &Path, dir: &Path) -> Option<SbtBuild> {
+    // Linked builds are saved with forward slashes; rebuild the path so the launcher
+    // and project folders use the platform's separators.
+    let dir: PathBuf = root.join(dir).components().collect();
+    let text = std::fs::read_to_string(dir.join("build.sbt")).ok()?;
+    let rel = dir.strip_prefix(root).unwrap_or(&dir).to_string_lossy().replace('\\', "/");
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "root".to_owned());
+    Some(SbtBuild {
+        dir: rel,
+        command: launcher(&dir),
+        version: build_version(&dir),
+        projects: projects(&text, &name),
+        synced_at: None,
+        stale: false,
+    })
+}
+
+fn rel(root: &Path, p: &Path) -> String {
+    p.strip_prefix(root).unwrap_or(p).to_string_lossy().replace('\\', "/")
+}
+
+/// Checks linked folders have a `build.sbt` and returns the form they are saved in:
+/// project-relative with forward slashes inside the root, canonical absolute outside it.
+pub fn normalize_linked_projects(root: &Path, dirs: &[String]) -> ide_core::IdeResult<Vec<String>> {
+    let root = dunce::canonicalize(root)?;
+    let mut out = Vec::new();
+    for dir in dirs {
+        let path = dunce::canonicalize(root.join(dir))?;
+        if !path.is_dir() || !path.join("build.sbt").is_file() {
+            return Err(ide_core::IdeError::invalid(format!("No sbt build in {}", path.display())));
+        }
+        let dir = rel(&root, &path);
+        if !out.contains(&dir) {
+            out.push(dir);
+        }
+    }
+    Ok(out)
+}
+
+/// The form `normalize_linked_projects` saves `dir` in, also for a folder that no longer
+/// exists, so a path the UI sends (`C:\…` on Windows) matches the saved entry.
+pub fn linked_project_key(root: &Path, dir: &str) -> String {
+    match (dunce::canonicalize(root), dunce::canonicalize(root.join(dir))) {
+        (Ok(root), Ok(path)) => rel(&root, &path),
+        _ => dir.replace('\\', "/"),
+    }
 }
 
 /// The files sbt reads to define `build` (`dir` absolute): what makes its last evaluation stale.
@@ -486,6 +539,80 @@ lazy val projectSettings = Seq(scalacOptions += "-deprecation")
         let b = &builds[0];
         assert_eq!((b.dir.as_str(), b.command.as_str(), b.version.as_deref()), ("svc", "sbt", Some("1.10.7")));
         assert_eq!(b.projects.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["svc", "core"]);
+    }
+
+    #[test]
+    fn linked_builds_come_from_the_settings_and_their_folders_are_validated() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for dir in ["a", "b"] {
+            std::fs::create_dir(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("build.sbt"), "").unwrap();
+        }
+        assert_eq!(
+            load_linked(root, &Default::default()).iter().map(|b| b.dir.as_str()).collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+        let settings = ide_core::settings::SbtSettings {
+            linked_projects: Some(vec!["b".into(), "./b".into(), "a".into()]),
+            ..Default::default()
+        };
+        assert_eq!(load_linked(root, &settings).iter().map(|b| b.dir.as_str()).collect::<Vec<_>>(), ["b", "a"]);
+        let unlinked = ide_core::settings::SbtSettings { linked_projects: Some(vec![]), ..Default::default() };
+        assert!(load_linked(root, &unlinked).is_empty());
+        assert!(normalize_linked_projects(root, &["missing".into()]).is_err());
+        let err = normalize_linked_projects(root, &["".into()]).unwrap_err();
+        assert!(err.message.contains("No sbt build"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_linked_build_outside_the_root_keeps_its_absolute_dir() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root = base.join("workspace");
+        let outside = base.join("elsewhere");
+        for dir in [&root, &outside] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("build.sbt"), "").unwrap();
+        }
+        std::fs::create_dir_all(root.join("svc")).unwrap();
+        std::fs::write(root.join("svc/build.sbt"), "").unwrap();
+        let saved = normalize_linked_projects(&root, &["svc".into(), "../elsewhere".into()]).unwrap();
+        let outside_key = outside.to_string_lossy().replace('\\', "/");
+        assert_eq!(saved, ["svc".to_owned(), outside_key.clone()]);
+        let settings = ide_core::settings::SbtSettings { linked_projects: Some(saved), ..Default::default() };
+        let builds = load_linked(&root, &settings);
+        let dirs: Vec<&str> = builds.iter().map(|b| b.dir.as_str()).collect();
+        assert!(dirs.contains(&"svc"), "{dirs:?}");
+        assert!(dirs.contains(&outside_key.as_str()), "{dirs:?}");
+        // Every loaded build resolves back to its own build.sbt.
+        for b in &builds {
+            assert!(root.join(&b.dir).join("build.sbt").is_file(), "{}", b.dir);
+        }
+    }
+
+    #[test]
+    fn a_path_from_the_ui_finds_the_saved_link() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("workspace");
+        let external = temp.path().join("external");
+        for dir in [root.join("a"), external.clone()] {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("build.sbt"), "").unwrap();
+        }
+        let native = |p: &Path| p.to_string_lossy().into_owned();
+        // Saved by linking; unlinking may send a native, absolute or non-canonical spelling.
+        for (dir, sent) in [
+            ("a", native(&root.join("a"))),
+            ("a", "a".to_owned()),
+            ("a", native(&root.join("a").join("..").join("a"))),
+            ("../external", native(&external)),
+        ] {
+            let saved = normalize_linked_projects(&root, &[dir.into()]).unwrap();
+            assert_eq!(linked_project_key(&root, &sent), saved[0], "{sent}");
+        }
+        // A folder deleted since it was linked still matches its saved entry.
+        assert_eq!(linked_project_key(&root, r"gone\build"), "gone/build");
     }
 
     #[test]
