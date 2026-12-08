@@ -154,6 +154,10 @@ impl Connection {
         }
     }
 
+    pub(crate) fn ssh_session(&self) -> Option<Arc<ide_ssh::Session>> {
+        self.session.clone()
+    }
+
     /// This machine's decision about the project (`None`: none yet). A dev container is its local
     /// folder's project, trusted before it was started.
     pub fn trusted_here(&self, trust: &ide_host::trust::TrustStore) -> Option<bool> {

@@ -392,8 +392,13 @@ async fn plugin_run_output_mode_precedence_and_disallowed_combinations() {
 
     let package = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/execution-output");
     plugins.install_from_dir(&package, &Consent::all()).unwrap();
-    let exe = std::env::current_exe().unwrap();
-    plugins.choose_program("test.execution-output", "process:execution-tool", Some(&f.root), Some(&exe)).unwrap();
+    // Nothing runs it, but every start re-hashes the approved file: the test binary (hundreds of MB)
+    // can take a busy runner past the 5 s command timeout.
+    let tool = f.root.with_file_name("execution-tool");
+    std::fs::write(&tool, "").unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    plugins.choose_program("test.execution-output", "process:execution-tool", Some(&f.root), Some(&tool)).unwrap();
 
     plugins.refresh_run_configurations(&f.root);
     let detected = plugins.run_detection().detect(&f.root);

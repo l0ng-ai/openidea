@@ -92,13 +92,22 @@ function insertTextIntoComposer(taskId: string, token: string, fileRef?: FileRef
 export interface SessionAssetsProps {
   task: AgentTask;
   entries: readonly AgentEntry[] | null;
+  /** Bumped when `entries` was grown in place (streamed text). */
+  entriesRevision?: number;
   head: string | null;
   onFocusComposer?: () => void;
   /** Popup placement when rendered inside the session header (default) vs above the composer. */
   placement?: "bottom-end" | "top-start";
 }
 
-export function SessionAssets({ task, entries, head, onFocusComposer, placement = "bottom-end" }: SessionAssetsProps) {
+export function SessionAssets({
+  task,
+  entries,
+  entriesRevision = 0,
+  head,
+  onFocusComposer,
+  placement = "bottom-end",
+}: SessionAssetsProps) {
   const tx = useTx();
   const workspace = useProject((s) => !!s.project?.workspace);
   const projectRoot = useProject((s) => s.project?.root ?? null);
@@ -186,7 +195,8 @@ export function SessionAssets({ task, entries, head, onFocusComposer, placement 
         remoteMeta,
         dismissed,
       }),
-    [task, entries, home, remoteUrl, effectiveBranchPrs, remoteMeta, dismissed],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `entriesRevision` marks in-place streamed appends
+    [task, entries, entriesRevision, home, remoteUrl, effectiveBranchPrs, remoteMeta, dismissed],
   );
 
   // Enrich GitHub PRs and Issues whose title or state wasn't present in the conversation text.
