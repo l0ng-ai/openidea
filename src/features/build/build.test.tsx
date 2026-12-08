@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
+import { executeAction, getAction, isActionEnabled, registerActions } from "@/platform/actions";
 import { clearContext, getContext, setContext } from "@/platform/context";
 import { bindingsFor, installKeyboardDispatcher } from "@/platform/keymap";
 import { IpcError, type BuildEvent, type BuildMessage, type BuildResult } from "@/platform/ipc";
@@ -152,6 +152,22 @@ class FakeBackend implements BuildBackend {
     onEvent: (e: BuildEvent) => void,
   ) {
     this.calls.push({ kind: `${command} ${options.join(" ")}`, file, clear });
+    this.emit = onEvent;
+    return new Promise<BuildResult>((resolve, reject) => {
+      this.finish = resolve;
+      this.fail = reject;
+    });
+  }
+  dotnetEf(
+    file: string,
+    startup: string,
+    _framework: string,
+    args: string[],
+    _request: number,
+    clear: string[],
+    onEvent: (e: BuildEvent) => void,
+  ) {
+    this.calls.push({ kind: `ef ${args.join(" ")} ${startup}`, file, clear });
     this.emit = onEvent;
     return new Promise<BuildResult>((resolve, reject) => {
       this.finish = resolve;
@@ -312,6 +328,43 @@ describe("build feature", () => {
       fake.resolve(result([], true));
     });
     expect(notes.at(-1)).toMatchObject({ level: "info" });
+  });
+
+  it("runs dotnet ef in the Build window, cancels it, and reruns through its action (#8814)", async () => {
+    const done: boolean[] = [];
+    const asked: unknown[] = [];
+    const dispose = registerActions([
+      { id: "dotnet.ef.remove", title: "Remove", category: "Build", run: ({ arg }) => void asked.push(arg) },
+    ]);
+    const ran = executeAction("build.dotnetEf", {
+      file: "/p/Data/Data.csproj",
+      startup: "/p/App/App.csproj",
+      framework: "",
+      args: ["migrations", "remove"],
+      rerun: "dotnet.ef.remove",
+      onDone: (success: boolean) => done.push(success),
+    });
+    await act(async () => {});
+    const calls = fake.calls.length;
+    expect(fake.calls.at(-1)).toMatchObject({
+      kind: "ef migrations remove /p/App/App.csproj",
+      file: "/p/Data/Data.csproj",
+    });
+    await act(async () => {
+      stopBuild();
+      fake.reject(new IpcError({ kind: "cancelled", message: "cancelled" }));
+    });
+    await ran;
+    expect(fake.cancelled).toHaveLength(1);
+    expect(useBuildRun.getState().status).toBe("cancelled");
+    expect(done).toEqual([]);
+
+    // Not the same command again: the action asks before it removes another migration.
+    void rerunBuild();
+    await act(async () => {});
+    expect(asked).toEqual(["/p/Data/Data.csproj"]);
+    expect(fake.calls).toHaveLength(calls);
+    dispose();
   });
 
   it("titles dotnet clean and restore after the command", async () => {

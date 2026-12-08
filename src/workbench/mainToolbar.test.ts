@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { TitleItemContribution } from "./contributions";
-import { defaultToolbar, editableToolbar, resolveToolbar, SEARCH_ENTRY, toggleWidget, VCS_WIDGET } from "./mainToolbar";
+import {
+  defaultToolbar,
+  editableToolbar,
+  PROJECT_WIDGET,
+  resolveToolbar,
+  SEARCH_ENTRY,
+  toggleWidget,
+  VCS_WIDGET,
+  widgetIcon,
+} from "./mainToolbar";
 
 const item = (id: string, align: "left" | "right", priority: number): TitleItemContribution => ({
   id,
@@ -65,5 +74,15 @@ describe("main toolbar layout", () => {
     expect(toggleWidget(layout, SEARCH_ENTRY, "right").hidden).toEqual([]);
     // A hidden widget stays hidden after reload.
     expect(resolveToolbar(hidden, items).right).not.toContain("run.widget");
+  });
+
+  it("lists each widget with its own icon in Customize Main Toolbar", () => {
+    const byId = new Map(items.map((i) => [i.id, i]));
+    byId.set("build.project", { ...byId.get("build.project")!, icon: "build-project" });
+    expect(widgetIcon(PROJECT_WIDGET, byId)).toBe("toolwindow-project");
+    expect(widgetIcon("build.project", byId)).toBe("build-project");
+    // The "Version Control" fallback shown before a repository is detected.
+    expect(widgetIcon(VCS_WIDGET, new Map())).toBe("branch");
+    expect(widgetIcon("run.widget", byId)).toBe("main-menu");
   });
 });
