@@ -76,12 +76,15 @@ export function useForwardComposerFocus(
     host.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("pointerup", onPointerUp, true);
     window.addEventListener("pointercancel", onPointerUp, true);
+    // A press released outside the window never sends pointerup here.
+    window.addEventListener("blur", onPointerUp);
     host.addEventListener("focus", onFocus);
     if (document.activeElement === host) forward();
     return () => {
       host.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("pointerup", onPointerUp, true);
       window.removeEventListener("pointercancel", onPointerUp, true);
+      window.removeEventListener("blur", onPointerUp);
       host.removeEventListener("focus", onFocus);
     };
   }, [root, enabled, onFallback]);

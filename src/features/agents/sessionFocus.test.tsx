@@ -184,4 +184,16 @@ describe("Agent editor focus forwarding (#8319)", () => {
     });
     expect(document.activeElement).toBe(getByTestId("composer"));
   });
+
+  it("forwards again after a press that was released outside the window", () => {
+    const { container, getByTestId } = render(<StreamAndComposer />);
+    const host = container.querySelector<HTMLElement>("[data-editor-focus]")!;
+    fireEvent.pointerDown(getByTestId("reply"));
+    // The pointer leaves the window and is released there: no pointerup, only a blur.
+    fireEvent.blur(window);
+    act(() => {
+      host.focus();
+    });
+    expect(document.activeElement).toBe(getByTestId("composer"));
+  });
 });
