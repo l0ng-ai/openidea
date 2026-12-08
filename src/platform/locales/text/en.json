@@ -1295,6 +1295,10 @@
   "The marketplace counterparts of your JetBrains plugins are installed already.": "The marketplace counterparts of your JetBrains plugins are installed already.",
   "Live templates": "Live templates",
   "{imported} imported, {skipped} skipped": "{imported} imported, {skipped} skipped",
+  "{imported} to import, {skipped} skipped": "{imported} to import, {skipped} skipped",
+  "{imported} to import": "{imported} to import",
+  "{skipped} data sources without usable connection details": "{skipped} data sources without usable connection details",
+  "Data sources added: {dataSources}": "Data sources added: {dataSources}",
   "Unsupported template expressions (kept as text, not evaluated): {unsupported}.": "Unsupported template expressions (kept as text, not evaluated): {unsupported}.",
   "Code Style options other than Tabs and Indents": "Code Style options other than Tabs and Indents",
   "No settings OpenIDEA can import were found": "No settings OpenIDEA can import were found",
@@ -5998,5 +6002,13 @@
   "Checkout failed": "Checkout failed",
   "Clone failed": "Clone failed",
   "Cloned {name}": "Cloned {name}",
-  "{done}/{total} steps": "{done}/{total} steps"
+  "{done}/{total} steps": "{done}/{total} steps",
+  "No deployment servers or SSH configurations": "No deployment servers or SSH configurations",
+  "Parent Folder": "Parent Folder",
+  "Home Folder": "Home Folder",
+  "Remote path": "Remote path",
+  "Browse SSH Host": "Browse SSH Host",
+  "Browse SSH Host…": "Browse SSH Host…",
+  "Show the files of a deployment server or SSH host in the Remote Host tool window": "Show the files of a deployment server or SSH host in the Remote Host tool window",
+  "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser).": "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser)."
 }

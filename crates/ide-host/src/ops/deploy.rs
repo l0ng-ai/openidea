@@ -151,6 +151,12 @@ pub async fn deploy_server_root(window: &str, host: &Host, server: String) -> Id
 }
 
 #[command(trust = always)]
+pub async fn remote_resolve_root(host: &Host, connection: FsConnection, path: String) -> IdeResult<String> {
+    // Resolves `~`, `~/…`, or an explicit remote path to an absolute remote folder path.
+    host.remote.resolve_path(&connection, &path).await
+}
+
+#[command(trust = always)]
 pub async fn remote_list(host: &Host, connection: FsConnection, path: String) -> IdeResult<Vec<RemoteEntry>> {
     // Entries of a folder on the selected filesystem (`~`: its home directory).
     host.remote.list(&connection, &path).await
@@ -194,9 +200,9 @@ pub async fn remote_download_into(
 ) -> IdeResult<TransferReport> {
     // Remote Host › Download to…: remote files and folders into a local folder, each under its
     // own name.
-    let project = host.project(window)?;
+    let sink = host.window_sink(window);
     let token = host.begin_request(request);
-    let (mut report, done) = progress(project.sink.clone(), "Downloading", token.clone());
+    let (mut report, done) = progress(sink, "Downloading", token.clone());
     let r = host.remote.download_into(&connection, &paths, &target, &token, &mut report).await;
     done();
     host.end_request(request);
@@ -224,9 +230,9 @@ pub async fn remote_upload_into(
     replace: bool,
     request: RequestId,
 ) -> IdeResult<TransferReport> {
-    let project = host.project(window)?;
+    let sink = host.window_sink(window);
     let token = host.begin_request(request);
-    let (mut report, done) = progress(project.sink.clone(), "Uploading", token.clone());
+    let (mut report, done) = progress(sink, "Uploading", token.clone());
     let result = host.remote.upload_into(&connection, &local(paths), &target, replace, &token, &mut report).await;
     done();
     host.end_request(request);
@@ -252,4 +258,5 @@ ide_command::domain!(
     remote_of,
     remote_open,
     remote_rename,
+    remote_resolve_root,
 );

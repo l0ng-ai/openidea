@@ -285,7 +285,11 @@ test("a long side shows only the lines it changed against the base", async ({ pa
     ["Your version", 3],
     ["Their version", 50],
   ] as const) {
-    const deleted = page.getByRole("region", { name }).locator(".cm-deletedChunk").first().locator(".cm-deletedLine");
+    const deleted = page
+      .getByRole("region", { name })
+      .locator(".cm-diffChunkRows-deleted")
+      .first()
+      .locator(".cm-diffChunkRow");
     await expect(deleted).toHaveText([base[line]!]);
   }
 });

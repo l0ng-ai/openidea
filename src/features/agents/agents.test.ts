@@ -537,6 +537,26 @@ describe("agent composer", () => {
     });
     expect(imageFromDataUrl("data:text/plain;base64,AAA")).toBeNull();
   });
+
+  it("renders an ACP boolean config option as a two-state setting", () => {
+    // What `config::parse_options` makes of a `type: "boolean"` option.
+    const thinking: AgentConfigOption = {
+      id: "show_thinking",
+      name: "Show thinking",
+      description: null,
+      category: "model_config",
+      current: "true",
+      defaultValue: "false",
+      values: [
+        { value: "false", name: "Off", description: null },
+        { value: "true", name: "On", description: null },
+      ],
+      via: "option",
+    };
+    // `model_config` puts it in the composer's settings popup, next to `fast` and `context`.
+    expect(modelConfigOptions([thinking]).map((o) => o.id)).toEqual(["show_thinking"]);
+    expect(nextValue(thinking)).toBe("false");
+  });
 });
 
 describe("usage meters", () => {
