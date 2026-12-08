@@ -3,6 +3,7 @@
  * hierarchy + the supertypes' document symbols), minus the ones the type
  * itself or a nearer supertype declares.
  */
+import { baseName, outlineSignature } from "@/editor/navigation/structureNav";
 import type { HierarchyItem, OutlineItem, Pos } from "@/platform/ipc";
 import { isTypeKind } from "../common/open";
 
@@ -19,8 +20,6 @@ export interface InheritedDeps {
   outline: (path: string) => Promise<OutlineItem[]>;
 }
 
-/** `beta(int)` (jdtls) and `beta` name the same member. */
-const baseName = (name: string) => name.replace(/\s*[(<].*$/, "");
 const SKIPPED = new Set(["constructor"]);
 
 /** Key of a type in the current file: its identifier's position. */
@@ -47,14 +46,32 @@ function typeAt(outline: readonly OutlineItem[], at: Pos): OutlineItem | null {
   return null;
 }
 
-/** Inherited members of `type` (declared in `path`), nearest supertypes first, up to `depth` levels. */
+/**
+ * Inherited members of `type` (declared in `path`), nearest supertypes first, up to `depth` levels.
+ * With `bySignature` (Java), a method hides only one with the same signature (`eat()` leaves the
+ * overload `eat(String)`) and a field never hides a method; otherwise any member hides by name,
+ * as languages without overloading (Python) override by name whatever the parameters.
+ */
 export async function inheritedMembers(
   path: string,
   type: OutlineItem,
   deps: InheritedDeps,
+  bySignature = false,
   depth = 6,
 ): Promise<InheritedMember[]> {
-  const own = new Set(type.children.map((c) => baseName(c.name)));
+  // Signatures read from source text (java-analyzer, tree-sitter) keep the author's spacing, and
+  // `T...` is `T[]` (`String...args` too).
+  const varargs = (text: string) => text.replace(/\.\.\./g, "[] ");
+  const key = (m: OutlineItem) =>
+    bySignature && m.kind === "method"
+      ? `m:${outlineSignature({ ...m, name: varargs(m.name), detail: m.detail && varargs(m.detail) }).replace(/\s+/g, "")}`
+      : baseName(m.name);
+  const own = new Set(type.children.map(key));
+  // A record component's implicit accessor implements an interface's `name()` (`record User(String
+  // name) implements Named`), and outlines list only the component, as a field.
+  const accessors = new Set(
+    bySignature ? type.children.filter((c) => c.kind === "field").map((c) => `m:${baseName(c.name)}()`) : [],
+  );
   const out: InheritedMember[] = [];
   const seen = new Set<string>();
   const outlines = new Map<string, Promise<OutlineItem[]>>();
@@ -87,10 +104,11 @@ export async function inheritedMembers(
       const decl = typeAt(outlineLists[i]!, s.selectionRange.start);
       // Overloads within one supertype all show; a nearer declaration hides farther ones.
       const declared: string[] = [];
+      const fromInterface = decl?.kind === "interface";
       for (const m of decl?.children ?? []) {
-        const name = baseName(m.name);
-        if (SKIPPED.has(m.kind) || isTypeKind(m.kind) || own.has(name)) continue;
-        declared.push(name);
+        const k = key(m);
+        if (SKIPPED.has(m.kind) || isTypeKind(m.kind) || own.has(k) || (fromInterface && accessors.has(k))) continue;
+        declared.push(k);
         out.push({ item: m, path: s.path, owner: baseName(s.name) });
       }
       declared.forEach((n) => own.add(n));

@@ -110,7 +110,9 @@ async function loadInherited(doc: number, path: string, items: readonly OutlineI
   useOutline.setState({ inheritedSupported: true });
   const deps = inheritedDeps(path, doc, language === "python");
   const entries = await Promise.all(
-    types.map(async (t) => [typeKey(t), await inheritedMembers(path, t, deps).catch(() => [])] as const),
+    types.map(
+      async (t) => [typeKey(t), await inheritedMembers(path, t, deps, language === "java").catch(() => [])] as const,
+    ),
   );
   if (my === seq) useOutline.setState({ inherited: new Map(entries.filter(([, m]) => m.length)) });
 }
