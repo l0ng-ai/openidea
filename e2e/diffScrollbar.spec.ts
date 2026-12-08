@@ -100,7 +100,7 @@ for (const mode of ["split", "unified"] as const) {
         const scroller = ed.querySelector<HTMLElement>(".cm-scroller")!;
         scroller.scrollLeft = scroller.scrollWidth;
         const lane = ed.querySelector(".cm-openidea-overview")!.getBoundingClientRect();
-        const ends = [...ed.querySelectorAll(".cm-line, .cm-deletedLine")]
+        const ends = [...ed.querySelectorAll(".cm-line, .cm-diffChunkRows-deleted > .cm-diffChunkRow")]
           .filter((l) => l.textContent?.endsWith("line end"))
           .map((l) => {
             const range = document.createRange();

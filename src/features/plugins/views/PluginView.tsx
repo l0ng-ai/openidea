@@ -15,6 +15,7 @@ import {
   useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type UIEvent as ReactUIEvent,
 } from "react";
 import clsx from "clsx";
 import type { View, ViewEvent, ViewField, ViewTable, ViewTreeItem, Viewport } from "@/bindings";
@@ -518,6 +519,9 @@ function TableBody({
   const { widthOf, divider } = useTableColumnWidths(pluginId, view, table.columns.length);
   const scroller = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
+  /** Latest scroll offset; applied to state at most once per frame. */
+  const pendingTop = useRef(0);
+  const scrollFrame = useRef(0);
   const [height, setHeight] = useState(400);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [editing, setEditing] = useState<{ row: number; column: number } | null>(null);
@@ -529,6 +533,18 @@ function TableBody({
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  useEffect(() => () => cancelAnimationFrame(scrollFrame.current), []);
+
+  // Trackpads emit scroll events faster than the display refreshes: keep the
+  // newest offset and re-render once per frame instead of once per event.
+  const onScroll = (e: ReactUIEvent<HTMLDivElement>) => {
+    pendingTop.current = e.currentTarget.scrollTop;
+    scrollFrame.current ||= requestAnimationFrame(() => {
+      scrollFrame.current = 0;
+      setScrollTop(pendingTop.current);
+    });
+  };
 
   const first = Math.floor(scrollTop / ROW_HEIGHT);
   const visible = Math.ceil(height / ROW_HEIGHT) + 1;
@@ -652,7 +668,7 @@ function TableBody({
       role="grid"
       aria-rowcount={table.totalRows + 1}
       aria-colcount={table.columns.length}
-      onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+      onScroll={onScroll}
     >
       <div className={styles.tableCanvas} style={{ height: (table.totalRows + 1) * ROW_HEIGHT }}>
         <div className={`${styles.tableRow} ${styles.tableHeader}`} role="row" aria-rowindex={1}>
