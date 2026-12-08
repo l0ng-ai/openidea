@@ -9,14 +9,7 @@
   background: none;
 }
 .toolbar {
-  flex: none;
-  width: 32px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-0-5);
-  padding: 4px 0;
-  border-right: 1px solid var(--border);
+  composes: toolWindowRail from "../../ui/Toolbar.module.css";
 }
 .toolbarSep {
   width: 16px;
