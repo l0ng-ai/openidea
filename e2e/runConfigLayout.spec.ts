@@ -65,6 +65,69 @@ test("expands VM options beside the field and returns edited text to the configu
   await expect(field).toHaveValue(original + "\n-Ddemo.mode=local");
 });
 
+test("changing Run on drops the old Compose pair but leaves siblings and the target alone", async ({
+  workbench: page,
+}) => {
+  await page.evaluate(async () => {
+    const projectModule = "/src/platform/project.ts";
+    const runModule = "/src/features/run/store.ts";
+    const { useProject } = await import(/* @vite-ignore */ projectModule);
+    const { useRun } = await import(/* @vite-ignore */ runModule);
+    const target = {
+      id: "stack",
+      kind: "compose",
+      name: "Shared service",
+      ports: ["8019:8069"],
+      runOptions: "--no-deps",
+    };
+    useProject.setState({
+      settings: { ...useProject.getState().settings, run: { defaultTarget: target.id }, runTargets: [target] },
+    });
+    const base = {
+      kind: "shell",
+      command: "echo",
+      args: [],
+      env: {},
+      cwd: null,
+      detected: false,
+      isTest: false,
+      debugAdapter: null,
+    };
+    useRun.setState({
+      configs: [
+        { ...base, id: "blue", name: "Blue" },
+        { ...base, id: "green", name: "Green" },
+      ],
+      loaded: true,
+      editorOpen: true,
+      editTarget: "green",
+    });
+  });
+  const dialog = page.getByRole("dialog", { name: "Run/Debug Configurations", exact: true });
+  const inherit = dialog.getByRole("checkbox", { name: "Inherit ports and run options from target" });
+  const ports = dialog.getByRole("textbox", { name: "Published ports" });
+  const options = dialog.getByRole("textbox", { name: "Run options" });
+  await expect(inherit).toBeChecked();
+  await inherit.uncheck();
+  await ports.fill("8020:8069");
+  await options.fill("");
+  await dialog.getByRole("treeitem", { name: /^Blue/ }).click();
+  await expect(ports).toHaveValue("8019:8069");
+  await expect(options).toHaveValue("--no-deps");
+  await dialog.getByRole("treeitem", { name: /^Green/ }).click();
+  await expect(ports).toHaveValue("8020:8069");
+  await expect(options).toHaveValue("");
+  const runOn = dialog.getByRole("button", { name: "Run on", exact: true });
+  await runOn.click();
+  await page.getByRole("option", { name: "Local machine", exact: true }).click();
+  await expect(inherit).toHaveCount(0);
+  await runOn.click();
+  await page.getByRole("option", { name: "Shared service", exact: true }).click();
+  await expect(inherit).toBeChecked();
+  await expect(ports).toHaveValue("8019:8069");
+  await expect(options).toHaveValue("--no-deps");
+});
+
 async function openConfigurations(page: Page, target?: string, beforeLaunch?: BeforeLaunchTask[]) {
   await page.evaluate(
     async ({ target, beforeLaunch }) => {
