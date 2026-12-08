@@ -1288,6 +1288,18 @@ impl LspManager {
         if let Err(e) = peer.notify("workspace/didChangeConfiguration", json!({ "settings": settings })) {
             tracing::debug!("{}: didChangeConfiguration: {e}", server.name);
         }
+        if server.name == roslyn::NAME {
+            let root = server.root.clone();
+            let projects = tokio::task::spawn_blocking(move || roslyn::referenced_projects_outside(&root))
+                .await
+                .unwrap_or_default();
+            if !projects.is_empty() {
+                let projects: Vec<_> = projects.iter().map(|p| uri::path_to_uri_string(p)).collect();
+                if let Err(e) = peer.notify("project/open", json!({ "projects": projects })) {
+                    tracing::debug!("{}: project/open: {e}", server.name);
+                }
+            }
+        }
 
         self.refresh_external_project(&server, &run).await;
         self.replay_java_source_attachments(&server, &run).await;

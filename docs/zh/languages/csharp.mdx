@@ -20,11 +20,11 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 使用 Roslyn 时，在声明上方输入 `///` 会插入它的 XML 文档注释：`<summary>`（光标停在其中），然后按声明生成 `<typeparam>`、`<param>`、`<returns>`（属性为 `<value>`），函数体抛出的异常列为 `<exception>`。已经有文档注释的声明不会再生成，撤销一次即可去掉生成的内容。可用 **Settings › Editor › General › Smart Keys** 中的 **Insert documentation comment stub** 关闭。使用 csharp-ls 时，回车仍会延续 `///` 行，但不生成骨架。
 
-语言服务器会加载根据这些标记找到的解决方案或项目。FsAutoComplete 启动时开启了 `AutomaticWorkspaceInit`，无需等待编辑器请求就会自动加载项目。
+语言服务器会加载根据这些标记找到的解决方案或项目。Roslyn 还会打开这些项目从其他文件夹引用的项目，因此引用同级项目的项目无需解决方案文件也能正常工作。FsAutoComplete 启动时开启了 `AutomaticWorkspaceInit`，无需等待编辑器请求就会自动加载项目。
 
 使用 Roslyn 时，在诊断上按 `⌥↵` / `Alt+Enter` 会出现 **Suppress or configure issues**，条目按组排列：抑制该诊断，或设置它、它所属类别或全部分析器的严重级别（None、Silent、Suggestion、Warning、Error）。级别写入最近的 `.editorconfig`；没有该文件时，服务器在解决方案旁（没有解决方案时在项目旁）创建。修改可以撤销，诊断无需重启服务器即可更新。
 
-跳转到类库类型的定义时，语言服务器返回反编译后的源码，以只读文档打开；源生成器生成的代码同样以只读方式打开。
+跳转到 NuGet 包或 .NET 框架中符号（类型、方法、扩展方法、属性、事件）的定义时，语言服务器返回反编译后的源码（部分框架类型只有签名和文档注释），以只读文档打开，开头注明程序集及其路径；源生成器生成的代码同样以只读方式打开。在其中悬停、跳转到定义和查找用法与自己的代码一样可用；解决方案中其他项目的符号打开的是该项目的源文件。使用 Roslyn 时，源码由 ICSharpCode.Decompiler 反编译，即使包带有含 Source Link 的 PDB 也是如此：该语言服务器不会下载 Source Link 源码。若只想看签名，在 Roslyn 服务器的设置中填 `{"navigation": {"dotnet_navigate_to_decompiled_sources": false}}`。要阅读原始源码，可在调试时步入该库（见[外部代码](#外部代码)），它会通过 Source Link 下载源码。
 
 `ProjectSettings/ProjectVersion.txt` 这个标记是为 Unity 项目准备的。把 OpenIDEA 设为 Unity 外部编辑器的方法见 [Unity](/zh/languages/unity)。
 
