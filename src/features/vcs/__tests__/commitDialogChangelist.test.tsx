@@ -17,7 +17,7 @@ vi.mock("../DiffEditor", () => ({ DiffEditor: () => <div /> }));
 import type { ChangelistState, FileStatus } from "@/bindings";
 import { showCommitDialog } from "../CommitDialog";
 import { commitLegend } from "../commitLegend";
-import { initialChangelists, useChangelists } from "../changelists";
+import { commonList, initialChangelists, useChangelists } from "../changelists";
 import { currentPlan } from "../commitSelection";
 import { useCommit } from "../commitStore";
 import { VcsDialogHost } from "../dialogs";
@@ -48,11 +48,11 @@ const dialog = () => screen.getByRole("dialog", { name: "Commit Changes" });
 const shown = (name: string) => within(dialog()).queryByText(name, { exact: true }) !== null;
 const legend = () => within(dialog()).queryByRole("status", { name: "Included changes" })?.textContent ?? "";
 
-function open(lists: ChangelistState, kind: "git" | "subversion") {
+function open(lists: ChangelistState, kind: "git" | "subversion", preferredList: string | null = null) {
   useChangelists.setState({ state: lists });
   useVcs.setState({ root: "/p", repo: "/p", roots: ["/p"], heads: {}, status, kinds: { "/p": kind } });
   render(<VcsDialogHost />);
-  act(() => showCommitDialog());
+  act(() => showCommitDialog(preferredList));
 }
 
 function choose(name: string) {
@@ -85,6 +85,13 @@ describe.each(["git", "subversion"] as const)("the Commit Changes dialog in a %s
     expect(included()).toEqual(["b.ts"]);
     // Unversioned files are offered with every list.
     expect(shown("Unversioned Files")).toBe(true);
+  });
+
+  it("opens on the list of the files Commit was invoked on, not the active one (#8540)", () => {
+    open(twoLists, kind, "default");
+    expect(within(dialog()).getByRole("button", { name: "Changelist" }).textContent).toContain("Changes");
+    expect([shown("a.ts"), shown("b.ts")]).toEqual([false, true]);
+    expect(included()).toEqual(["b.ts"]);
   });
 
   it("leaves out a file ticked in another list", () => {
@@ -157,5 +164,19 @@ describe("the Commit Changes dialog's size", () => {
     localStorage.setItem("openidea.vcs.commitDialogSize", JSON.stringify({ w: 900, h: 700 }));
     act(() => showCommitDialog());
     expect(dialog().hasAttribute("data-resized")).toBe(true);
+  });
+});
+
+describe("the list a Commit selection belongs to", () => {
+  it("is the one list all the picked files share, and none when they differ", () => {
+    // "Feature" is active; "Changes" holds b.ts.
+    expect(commonList(twoLists, ["a.ts", "gone.ts"])).toBe("feature");
+    expect(commonList(twoLists, ["b.ts"])).toBe("default");
+    expect(commonList(twoLists, ["a.ts", "b.ts"])).toBeNull();
+    expect(commonList(twoLists, [])).toBeNull();
+  });
+
+  it("puts a file no list claims in the active list", () => {
+    expect(commonList(twoLists, ["new.txt"])).toBe("feature");
   });
 });
