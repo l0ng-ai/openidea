@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { csvField, csvFieldRange } from "./csv";
 import { csvCellAt, detectDelimiter, looksLikeHeader, parseCsv } from "./csv";
 
 const BOM = String.fromCharCode(0xfeff);
@@ -76,5 +77,31 @@ describe("csvCellAt", () => {
 
   it("is null on a blank line", () => {
     expect(csvCellAt(text, ",", text.indexOf("\n\n") + 1)).toBeNull();
+  });
+});
+
+describe("csvFieldRange", () => {
+  const text = 'id,name,note\r\n1,"a, b",x\n\n2,"say ""hi""\nthere"\n3';
+  const field = (record: number, col: number) => {
+    const r = csvFieldRange(text, ",", record, col);
+    return r && { text: text.slice(r.from, r.to), missing: r.missing };
+  };
+  it("finds quoted, multi-line and missing fields, skipping blank lines", () => {
+    expect(field(0, 2)).toEqual({ text: "note", missing: 0 });
+    expect(field(1, 1)).toEqual({ text: '"a, b"', missing: 0 });
+    expect(field(1, 2)).toEqual({ text: "x", missing: 0 });
+    expect(field(2, 1)).toEqual({ text: '"say ""hi""\nthere"', missing: 0 });
+    // A short record: the end of its line, with the delimiters still to add.
+    expect(field(2, 2)).toEqual({ text: "", missing: 1 });
+    expect(field(3, 0)).toEqual({ text: "3", missing: 0 });
+    expect(field(3, 2)).toEqual({ text: "", missing: 2 });
+    expect(field(4, 0)).toBeNull();
+  });
+  it("quotes a value only when it needs to", () => {
+    expect(csvField("plain", ",")).toBe("plain");
+    expect(csvField("a,b", ",")).toBe('"a,b"');
+    expect(csvField('say "hi"', ";")).toBe('"say ""hi"""');
+    expect(csvField("two\nlines", "\t")).toBe('"two\nlines"');
+    expect(csvField("a,b", ";")).toBe("a,b");
   });
 });
