@@ -6162,5 +6162,6 @@
   "Show Color Picker": "Show Color Picker",
   "Also move the agents' own session histories to the Trash": "Also move the agents' own session histories to the Trash",
   "Also move the agent's own session history to the Trash": "Also move the agent's own session history to the Trash",
-  "Host port {port} is also published by {names}.": "Host port {port} is also published by {names}."
+  "Host port {port} is also published by {names}.": "Host port {port} is also published by {names}.",
+  "Delete Columns": "Delete Columns"
 }

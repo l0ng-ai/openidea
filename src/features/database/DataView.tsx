@@ -403,8 +403,8 @@ export function DataView(props: DataViewProps) {
             onSort={onSort}
             copySelectedCells={copySelectedCells}
             copyAs={extractor && ((rows) => sqlCopies(rows.map(at), extractor))}
-            rowMenu={(rows) => {
-              const own = props.rowMenu?.(rows.map(at)) ?? [];
+            rowMenu={(rows, cols) => {
+              const own = props.rowMenu?.(rows.map(at), cols) ?? [];
               const view = viewMenu(panel, onPanelChange, props.extractor);
               return own.length ? [...own, { kind: "separator" }, ...view] : view;
             }}

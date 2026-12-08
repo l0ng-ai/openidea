@@ -90,7 +90,8 @@ export interface GridProps {
   sort?: ReadonlyArray<{ column: string; descending: boolean }>;
   onSort?: (column: string, add: boolean) => void;
   /** Extra context menu items for the selected rows. */
-  rowMenu?: (rows: number[]) => MenuItem[];
+  /** Extra context-menu items for the selected rows (and columns). */
+  rowMenu?: (rows: number[], cols: number[]) => MenuItem[];
   /** More Copy as entries for the selected rows (SQL statements of the whole rows). */
   copyAs?: (rows: number[]) => MenuItem[];
   /** Row number shown for row 0 (paging). */
@@ -708,7 +709,7 @@ export function Grid(props: GridProps) {
     if (props.onFilter) {
       items.push({ kind: "separator" }, { kind: "action", action: "db.localFilter", arg: cellActions.current });
     }
-    const extra = rowMenu?.(selectedRows()) ?? [];
+    const extra = rowMenu?.(selectedRows(), selectedCols()) ?? [];
     if (extra.length) items.push({ kind: "separator" }, ...extra);
     showContextMenu(e, items);
   };
