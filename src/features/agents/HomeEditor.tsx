@@ -26,6 +26,7 @@ import {
   HOME,
   NO_COMMANDS,
   draftConfig,
+  focusComposer,
   refreshProviders,
   refreshModels,
   setDraftMcpOverrides,
@@ -256,6 +257,22 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const effortAnnouncement = useEffortFocus(homeRoot, shown && !starting && !unavailableModel, config, setDraftOption);
   const agentCommands = useAgentCommands(provider?.id, null, provider?.commands ?? NO_COMMANDS);
   const providerOptions: SelectOption[] = agentOptions(providers, tx, providerIcon);
+
+  // When the editor area focuses this tab's wrapper ([data-editor-focus]), hand focus on to the
+  // Composer so typing goes straight into the prompt box (#8736). The same pattern is used by
+  // CliEditor and DiffEditor to forward focus to their own input.
+  useEffect(() => {
+    if (!shown) return;
+    const el = homeRoot.current;
+    const host = el?.closest<HTMLElement>("[data-editor-focus]");
+    if (!host) return;
+    const onFocus = (e: FocusEvent) => {
+      if (e.target === host) focusComposer(HOME);
+    };
+    host.addEventListener("focus", onFocus);
+    if (document.activeElement === host) focusComposer(HOME);
+    return () => host.removeEventListener("focus", onFocus);
+  }, [shown]);
   // Without git under the project there are no worktrees: force the local checkout.
   const gitOn = useGitEnabled();
   const isGit = gitOn && (project?.workspace ? repoState?.root === root && repoState.isGit : (project?.isGit ?? false));

@@ -1,5 +1,5 @@
 /** Main menu for the frameless title bar, with hamburger and persistent title modes. */
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import clsx from "clsx";
 import { useContextKeys } from "@/platform/context";
 import { useProject } from "@/platform/project";
@@ -224,24 +224,25 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
   // IDEA `ide.windows.main.menu.focus.on.alt`: when off, a lone Alt press does
   // nothing instead of opening or focusing the menu.
   const altMenu = useProject((s) => s.settings?.appearance?.mainMenuAlt !== false);
+  const onLoneAltPress = useEffectEvent(() => {
+    if (open !== null || expanded) {
+      close();
+      if (persistent) focusTitle(focused);
+    } else if (persistent) {
+      if (bar?.contains(document.activeElement)) previousFocus.current?.focus();
+      else {
+        rememberFocus(document.activeElement);
+        focusTitle(0);
+      }
+    } else {
+      rememberFocus(document.activeElement);
+      void expand();
+    }
+  });
   useEffect(() => {
     if (!altMenu) return;
-    return onLoneAlt(window, () => {
-      if (open !== null || expanded) {
-        close();
-        if (persistent) focusTitle(focused);
-      } else if (persistent) {
-        if (bar?.contains(document.activeElement)) previousFocus.current?.focus();
-        else {
-          rememberFocus(document.activeElement);
-          focusTitle(0);
-        }
-      } else {
-        rememberFocus(document.activeElement);
-        void expand();
-      }
-    });
-  });
+    return onLoneAlt(window, () => onLoneAltPress());
+  }, [altMenu]);
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
       if (!menus.length) return;

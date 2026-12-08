@@ -10,6 +10,11 @@ export function navigationScrollDuration(distance: number, lineHeight: number): 
   return Math.round(Math.min(Math.max((distance / lineHeight - 1) / 10, 0), 1) * 100);
 }
 
+/** How many frames the position must stay put after a scroll before it is left alone. */
+const RESTING_FRAMES = 10;
+/** Input with which the user scrolls on their own, which a scroll still under way gives way to. */
+const USER_SCROLLS = ["wheel", "pointerdown", "touchstart"] as const;
+
 export interface SmoothScrollOptions {
   /** The element that scrolls: the view's own scroller unless the view sits in a taller one. */
   scroller?: HTMLElement;
@@ -34,14 +39,45 @@ export function smoothScrollIntoView(view: EditorView, pos: number, options: Smo
   const { scroller = view.scrollDOM, step = () => {}, smooth = true } = options;
   let frame = -1;
   let stopped = false;
+  // The view's own overview lanes and scrollbar sit outside a pane's scroller.
+  const inputs = [scroller, view.dom];
+  const stop = () => {
+    stopped = true;
+    cancelAnimationFrame(frame);
+    for (const el of inputs) for (const type of USER_SCROLLS) el.removeEventListener(type, stop);
+  };
+  const { doc, selection } = view.state;
+  // Where the position is in the document; null once it is no longer drawn.
+  const at = () => {
+    const caret = view.coordsAtPos(pos);
+    return caret && caret.top - view.documentTop;
+  };
   const settle = () => {
     if (stopped) return;
     view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: "center" }) });
     step();
+    // Its scroll is applied in this frame's measure, which runs before this callback.
+    frame = requestAnimationFrame(() => rest(undefined, scroller.scrollTop, 0));
   };
+  // Lines drawn after the jump can still move the position: the other pane of an aligned diff
+  // draws its lines only once it has followed, resizing the spacers above it. Aim again whenever
+  // it moves, until it has rested a few frames or the user has scrolled or moved the selection.
+  // `top` is undefined in the first frame after an aim, which takes it as it finds it.
+  const rest = (top: number | undefined, scrollTop: number, quiet: number) => {
+    if (stopped) return;
+    // A changed document may no longer hold `pos`.
+    if (view.state.doc !== doc || view.state.selection !== selection) return stop();
+    const now = at();
+    if (now === null) return stop();
+    if (top === undefined) top = now;
+    if (Math.abs(now - top) > 0.5) return settle();
+    if (scroller.scrollTop !== scrollTop || quiet >= RESTING_FRAMES) return stop();
+    frame = requestAnimationFrame(() => rest(top, scrollTop, quiet + 1));
+  };
+  for (const el of inputs) for (const type of USER_SCROLLS) el.addEventListener(type, stop, { passive: true });
   if (!smooth) {
     settle();
-    return () => (stopped = true);
+    return stop;
   }
   view.requestMeasure({
     read: () => ({
@@ -68,8 +104,5 @@ export function smoothScrollIntoView(view: EditorView, pos: number, options: Smo
       });
     },
   });
-  return () => {
-    stopped = true;
-    cancelAnimationFrame(frame);
-  };
+  return stop;
 }
