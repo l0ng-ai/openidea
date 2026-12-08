@@ -1518,6 +1518,13 @@ export const commands = {
 	/**  The Remote Development projects of the frontend's recent list, for Open Recent. */
 	menuSetRemoteRecent: (projects: RemoteRecent[]) => __TAURI_INVOKE<void>("menu_set_remote_recent", { projects }),
 	/**
+	 *  The file whose folder a path typed in `doc` resolves against.
+	 * 
+	 *  A notebook's cell is a document of the language servers only, and its own uri names no file:
+	 *  a relative path typed there has to resolve from the notebook, as it does from a text file.
+	 */
+	navDocumentFile: (doc: DocId) => typedError<string | null, IdeError>(__TAURI_INVOKE("nav_document_file", { doc })),
+	/**
 	 *  Index definitions named `name` within the roots `from` may navigate into (its own root
 	 *  plus its configured dependencies).
 	 */
