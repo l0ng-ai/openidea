@@ -8,7 +8,8 @@ import { ContextMenuHost } from "@/ui";
 import { within } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { DataView } from "./DataView";
-import { Grid } from "./Grid";
+import { Grid, gridRowHeight } from "./Grid";
+import { useProject } from "@/platform/project";
 import { CELL_PREVIEW_LIMIT, cellPreview } from "./cellPreview";
 import { exportData } from "./export";
 import { installCellActions } from "./cellActions";
@@ -35,6 +36,18 @@ vi.mock("@tanstack/react-virtual", () => ({
 }));
 
 describe("database grid", () => {
+  it("grows its rows with Editor › Font › Size so a larger font is not clipped (#8625)", () => {
+    expect([gridRowHeight(undefined), gridRowHeight(13), gridRowHeight(18)]).toEqual([24, 24, 29]);
+    try {
+      useProject.setState({ settings: { editor: { fontSize: 18 } } as never });
+      render(<Grid columns={[{ name: "a", type: "text" }]} rowCount={2} value={() => "x"} />);
+      const rows = screen.getAllByRole("row");
+      expect(rows.map((row) => row.style.height)).toEqual(["29px", "29px", "29px"]);
+    } finally {
+      useProject.setState({ settings: null });
+    }
+  });
+
   const disposers: Array<() => void> = [];
   afterEach(() => {
     disposers

@@ -37,6 +37,7 @@ import {
 } from "./cellEditors";
 import { copyAggregate, registerCellGrid, type CellActions } from "./cellActions";
 import { AGGREGATE_ROWS, aggregateText, aggregates } from "./resultView";
+import { useProject } from "@/platform/project";
 import type { DbDriver } from "@/platform/ipc";
 
 export interface GridColumn {
@@ -140,6 +141,14 @@ interface Sel {
 
 const ROW_H = 24;
 
+/**
+ * A row's height: the theme's 24px, or taller when Editor › Font › Size is larger, so a bigger
+ * font is not clipped (#8625).
+ */
+export function gridRowHeight(fontSize: number | undefined): number {
+  return fontSize ? Math.max(ROW_H, Math.round(fontSize * 1.6)) : ROW_H;
+}
+
 /** Wide enough for the whole header (icon, name, filter, sort) and the longest sampled value. */
 function initialWidth(c: GridColumn, sample: Cell[], decorations: number): number {
   const header = c.name.length * 8 + 32 + decorations;
@@ -213,6 +222,7 @@ export function Grid(props: GridProps) {
     copyFormat = "tsv",
   } = props;
   const scrollRef = useRef<HTMLDivElement>(null);
+  const rowH = gridRowHeight(useProject((s) => s.settings?.editor?.fontSize) ?? undefined);
   const numberWidth = Math.max(40, String(firstRowNumber + rowCount - 1).length * 8 + 8);
   const [sel, setSel] = useState<Sel | null>(null);
   /** A drag that started on a cell extends the block; one on a row number extends whole rows. */
@@ -266,11 +276,11 @@ export function Grid(props: GridProps) {
   const virtualizer = useVirtualizer({
     count: rowCount,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => ROW_H,
+    estimateSize: () => rowH,
     overscan: 12,
     // Rows are drawn one header row lower than the virtualizer places them, and a horizontal
     // scrollbar takes the bottom of the viewport: keep a revealed row clear of both.
-    scrollPaddingEnd: ROW_H + (scrollRef.current ? scrollRef.current.offsetHeight - scrollRef.current.clientHeight : 0),
+    scrollPaddingEnd: rowH + (scrollRef.current ? scrollRef.current.offsetHeight - scrollRef.current.clientHeight : 0),
   });
   /** Scrolls sideways so column `c` is visible (the first one with the row numbers). */
   const scrollColumnIntoView = (c: number) => {
@@ -782,8 +792,12 @@ export function Grid(props: GridProps) {
           />
         </Dialog>
       )}
-      <div className={styles.gridInner} style={{ width: totalWidth, height: virtualizer.getTotalSize() + ROW_H }}>
-        <div className={clsx(styles.gridRow, styles.gridHeader)} style={{ gridTemplateColumns: template }} role="row">
+      <div className={styles.gridInner} style={{ width: totalWidth, height: virtualizer.getTotalSize() + rowH }}>
+        <div
+          className={clsx(styles.gridRow, styles.gridHeader)}
+          style={{ gridTemplateColumns: template, height: rowH }}
+          role="row"
+        >
           <div className={styles.rowNumber} />
           {columns.map((c, ci) => {
             const s = sort?.find((k) => k.column === c.name);
@@ -847,7 +861,7 @@ export function Grid(props: GridProps) {
                 state === "deleted" && styles.rowDeleted,
                 state === "inserted" && styles.rowInserted,
               )}
-              style={{ gridTemplateColumns: template, transform: `translateY(${v.start + ROW_H}px)` }}
+              style={{ gridTemplateColumns: template, height: rowH, transform: `translateY(${v.start + rowH}px)` }}
             >
               <div
                 className={clsx(styles.rowNumber, rowSelected(r) && styles.rowNumberSelected)}
