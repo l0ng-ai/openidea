@@ -331,6 +331,10 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
                   data-testid="list-popup-item"
                   data-path={item.location?.path}
                   data-line={item.location?.line}
+                  onMouseEnter={(e) => {
+                    if (item.submenu?.length && !item.disabled) openSub(item, e.currentTarget);
+                    else setSub(null);
+                  }}
                 >
                   {leadingDetailChars > 0 && (
                     <span className={styles.leadingDetail} title={item.leadingDetail}>

@@ -130,6 +130,29 @@ describe("list popup", () => {
     expect(useLspPopup.getState().popup).toBeNull();
   });
 
+  it("opens a row's → menu when the pointer enters the row (#8610)", () => {
+    openPopup({
+      kind: "list",
+      anchor: { x: 0, y: 0 },
+      title: "Intentions",
+      items: [
+        {
+          id: "fix",
+          label: "Typo: Change to…",
+          run: vi.fn(),
+          submenu: [{ label: "Disable inspection", run: vi.fn() }],
+        },
+        { id: "plain", label: "Reformat", run: vi.fn() },
+      ],
+    });
+    render(<LspPopups />);
+    fireEvent.mouseOver(screen.getAllByTestId("list-popup-item")[0]!);
+    expect(screen.getByRole("menu", { name: "Typo: Change to…" })).toBeTruthy();
+    // A row without a submenu closes the one the pointer left.
+    fireEvent.mouseOver(screen.getAllByTestId("list-popup-item")[1]!);
+    expect(screen.queryByRole("menu", { name: "Typo: Change to…" })).toBeNull();
+  });
+
   it("reports the selected row and cleans up on close", () => {
     const onActive = [vi.fn(), vi.fn()];
     const onClose = vi.fn();
