@@ -99,3 +99,16 @@ fn acl_entries_stay_and_one_that_denies_deleting_does_not_stop_a_save() {
     saved.unwrap();
     assert_eq!(fs::read_to_string(&kept).unwrap(), "new\n");
 }
+
+#[test]
+fn a_properties_save_returns_the_bytes_the_file_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("messages.properties");
+    let (_, written) = save_properties_text(&path, "key=\u{fc}ber\n").unwrap();
+    assert_eq!(written, b"key=\\u00FCber\n");
+    // The same text with other escapes on disk is kept as it is.
+    fs::write(&path, "key=\\u00fcber\n").unwrap();
+    let (_, kept) = save_properties_text(&path, "key=\u{fc}ber\n").unwrap();
+    assert_eq!(kept, b"key=\\u00fcber\n");
+    assert_eq!(fs::read(&path).unwrap(), kept);
+}

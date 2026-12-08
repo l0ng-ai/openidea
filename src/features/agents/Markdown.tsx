@@ -378,7 +378,7 @@ function enhance(root: HTMLElement, cwd: string, home: string | null, images: Me
     if (gh && !anchor.querySelector("img")) {
       const cached = getResolvedMeta(gh.cacheKey);
       const state = cached?.state ?? "open";
-      anchor.classList.add(styles.entityPill!);
+      anchor.classList.add(styles.entityLink!);
       anchor.dataset.ghKind = gh.kind;
       anchor.dataset.ghRepo = gh.ownerRepo;
       anchor.dataset.ghNumber = String(gh.number);
