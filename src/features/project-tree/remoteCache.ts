@@ -108,12 +108,30 @@ interface PendingSave {
   expanded: ReadonlySet<string>;
 }
 
-/** The tree to save for this window's remote project, or null when there is none to save. */
-function currentSave(): PendingSave | null {
-  const location = sessionLocation();
+/**
+ * The tree to save, or null when there is none. `treeLocation` is the remote location the tree
+ * was loaded for: while the window switches to another host the tree may still be the old one,
+ * even with the same root path, and must not be saved under the new location.
+ */
+export function currentSave(treeLocation: string | null): PendingSave | null {
   const { root, listings, expanded, cached } = useProjectTree.getState();
-  if (!location || cached || !root || root !== useRemote.getState().session?.root || listings.size === 0) return null;
-  return { location, root, listings, expanded };
+  if (!treeLocation || cached || !root || listings.size === 0) return null;
+  if (sessionLocation() !== treeLocation || useRemote.getState().session?.root !== root) return null;
+  return { location: treeLocation, root, listings, expanded };
+}
+
+/**
+ * Follows which remote location the tree's listings belong to: the session's when the first
+ * listing comes in after the tree was reset (a new project resets it to none).
+ */
+export function trackTreeLocation(): { current: () => string | null; dispose: () => void } {
+  let location: string | null = null;
+  const dispose = useProjectTree.subscribe((s, prev) => {
+    if (s.listings.size === 0) location = null;
+    else if (prev.listings.size === 0)
+      location = s.root && useRemote.getState().session?.root === s.root ? sessionLocation() : null;
+  });
+  return { current: () => location, dispose };
 }
 
 /**
@@ -150,14 +168,17 @@ export function remoteTreeSaver(write: (cache: RemoteTreeCache) => void, delayMs
 export function startRemoteTreeCache(): () => void {
   if (!isTauri()) return () => {};
   const saver = remoteTreeSaver((cache) => void call(commands.remoteTreeCacheWrite(cache)).catch(() => {}));
+  // Subscribed before the saves below, so a change is saved under the location it belongs to.
+  const tree = trackTreeLocation();
 
   // Read the cache of the remote location this window starts opening.
   const unsubOpening = useProject.subscribe((s, prev) => {
     if (s.openingPath === prev.openingPath) return;
     const location = s.openingPath;
     if (!location || !parseRemoteLocation(location)) {
-      // The attach below consumed it, or the opening ended without a project (failed, cancelled).
-      if (!s.project) useOpeningCache.setState({ location: null, cache: null, queuedOpen: null });
+      // The attach below already consumed it when the project opened; otherwise the opening failed
+      // or was cancelled, and a file queued in its preview must not open in a later project.
+      useOpeningCache.setState({ location: null, cache: null, queuedOpen: null });
       return;
     }
     useOpeningCache.setState({ location, cache: null, queuedOpen: null });
@@ -179,7 +200,7 @@ export function startRemoteTreeCache(): () => void {
     if (queuedOpen) void openFile(queuedOpen);
     if (!cache || cache.root !== session.root) return;
     void showCachedListings(cache.root, cachedListings(cache), new Set(cache.expanded), cache.savedAtMs).then(() =>
-      saver.now(currentSave()),
+      saver.now(currentSave(tree.current())),
     );
   });
 
@@ -187,7 +208,7 @@ export function startRemoteTreeCache(): () => void {
   const unsubTree = useProjectTree.subscribe((s, prev) => {
     if (s.cached) return;
     if (s.listings !== prev.listings || s.expanded !== prev.expanded || (prev.cached && !s.cached)) {
-      saver.soon(currentSave());
+      saver.soon(currentSave(tree.current()));
     }
   });
 
@@ -200,5 +221,6 @@ export function startRemoteTreeCache(): () => void {
     unsubOpening();
     unsubAttach();
     unsubTree();
+    tree.dispose();
   };
 }
