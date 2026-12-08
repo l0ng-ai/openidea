@@ -40,6 +40,7 @@ import {
   addContributedSnippets,
   registerEditorKind,
   registerExternalOpenSuppression,
+  firstFileEditorCandidate,
   registerFileEditorProvider,
   registerCommitCheckProvider,
   registerMenuGroup,
@@ -840,7 +841,8 @@ export function defineViewUiPoints(): () => void {
               : registerFileEditorProvider({
                   id: editorId,
                   order: 40,
-                  resolve: (path) => (matches(path) ? customEditorInput(pluginId, decl, path) : null),
+                  matches,
+                  resolve: (path) => customEditorInput(pluginId, decl, path),
                 });
         openWith.set(`${pluginId}/${decl.id}`, { pluginId, decl, matches });
         return () => {
@@ -981,7 +983,12 @@ export function startViewUi(openInput: (input: ReturnType<typeof customEditorInp
         const path = ctx.paths[0];
         if ((menu === "projectView" || menu === "editorTab") && path && !ctx.dirs?.[0]) {
           const editors = [...openWith.values()].filter((e) => e.matches(path));
-          if (editors.length)
+          const [only] = editors;
+          const opensDirectly =
+            editors.length === 1 &&
+            only &&
+            firstFileEditorCandidate(path) === `plugin.${only.pluginId}.${only.decl.id}`;
+          if (editors.length && !opensDirectly)
             items.push({
               label: tx("Open With"),
               submenu: editors.map((e) => ({

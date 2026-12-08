@@ -151,6 +151,12 @@
   padding-left: 12px;
   color: var(--fg-subtle);
 }
+.cardImage {
+  display: block;
+  max-width: min(360px, calc(100vw - 24px));
+  max-height: min(240px, 40vh);
+  margin: 0 auto;
+}
 .cardCode {
   display: flex;
   margin: 0;

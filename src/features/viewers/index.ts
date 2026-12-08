@@ -1,6 +1,6 @@
 /**
- * Non-text editors and the Markdown preview: images open in an image viewer,
- * binary and very large files in a read-only hex view (both through file
+ * Non-text editors and the Markdown preview: images open in an image viewer, audio and
+ * video in a media player, binary and very large files in a read-only hex view (both through file
  * editor providers consulted by `openFile`), and Markdown, reStructuredText and SVG files get IDEA's
  * Editor / Editor and Preview / Preview layouts around the text editor.
  */
@@ -24,9 +24,11 @@ import {
 import {
   BINARY_KIND,
   IMAGE_KIND,
+  MEDIA_KIND,
   associatedApplication,
   binaryInput,
   imageInput,
+  mediaInput,
   isImagePath,
   isMarkdownPath,
   isMarkdownRevision,
@@ -36,6 +38,8 @@ import {
 } from "./fileKinds";
 import { ImageViewer, toggleChessboard, useImageViewers } from "./ImageViewer";
 import { HexViewer } from "./HexViewer";
+import { MediaViewer } from "./MediaViewer";
+import { isMediaPath, MAX_MEDIA_SIZE } from "./previewMedia";
 import { registerMarkdownLiveSource } from "./markdown/live";
 import { setMarkdownMode, useMarkdownModes, useMarkdownSourceHidden } from "./markdown/modes";
 import type { LayoutMode } from "./layoutModes";
@@ -128,6 +132,15 @@ function markdownActions(): Action[] {
 
 export function activate(): () => void {
   const probes = new Map<string, Promise<FileProbe>>();
+  /** Shares an in-flight `fs_probe` per path between the media and hex providers. */
+  const probe = (path: string) => {
+    let pending = probes.get(path);
+    if (!pending) {
+      pending = call(commands.fsProbe(path)).finally(() => probes.delete(path));
+      probes.set(path, pending);
+    }
+    return pending;
+  };
   const disposers = [
     // Open tabs gain or lose the Markdown preview when File Types change.
     onFileTypesChange(() => useTextEditorWrappers.setState((w) => ({ wrappers: new Map(w.wrappers) }))),
@@ -142,25 +155,29 @@ export function activate(): () => void {
     }),
     registerEditorKind({ kind: IMAGE_KIND, component: ImageViewer, title: titleOf, icon: iconOf }),
     registerEditorKind({ kind: BINARY_KIND, component: HexViewer, title: titleOf, icon: iconOf }),
+    registerEditorKind({ kind: MEDIA_KIND, component: MediaViewer, title: titleOf, icon: iconOf }),
     registerFileEditorProvider({
       id: "viewers.image",
       order: 10,
-      resolve: (path) =>
-        isImagePath(path) && !textEditorWrapperFor(useTextEditorWrappers.getState().wrappers, path)
-          ? imageInput(path)
-          : null,
+      matches: (path) => isImagePath(path) && !textEditorWrapperFor(useTextEditorWrappers.getState().wrappers, path),
+      resolve: imageInput,
+    }),
+    // Audio and video play in the media viewer; past the size it loads, they get the hex view.
+    registerFileEditorProvider({
+      id: "viewers.media",
+      order: 20,
+      matches: isMediaPath,
+      resolve: async (path) => {
+        const { size } = await probe(path);
+        return size <= MAX_MEDIA_SIZE ? mediaInput(path, size) : null;
+      },
     }),
     registerFileEditorProvider({
       id: "viewers.hex",
       order: 50,
       resolve: async (path) => {
-        let pending = probes.get(path);
-        if (!pending) {
-          pending = call(commands.fsProbe(path)).finally(() => probes.delete(path));
-          probes.set(path, pending);
-        }
-        const probe = await pending;
-        return wantsHexView(probe) ? binaryInput(path, probe) : null;
+        const found = await probe(path);
+        return wantsHexView(found) ? binaryInput(path, found) : null;
       },
     }),
     registerTextEditorWrapper({
