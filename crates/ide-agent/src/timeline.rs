@@ -49,6 +49,14 @@ impl Timeline {
         t
     }
 
+    /// Agent-local identifiers and plans from earlier providers cannot be updated by this session.
+    pub(crate) fn isolate_session(&mut self, start: usize) {
+        self.tools.retain(|_, index| *index >= start);
+        self.cards.retain(|_, index| *index >= start);
+        self.messages.retain(|_, index| *index >= start);
+        self.plan = self.plan.filter(|index| *index >= start);
+    }
+
     pub fn push(&mut self, entry: AgentEntry) -> usize {
         self.entries.push(entry);
         self.entries.len() - 1

@@ -1,5 +1,5 @@
 /** Pure VCS model helpers: effective file status, colours, decorations. */
-import type { ChangeKind, FileStatus } from "@/bindings";
+import type { ChangeKind, FileStatus, VcsKind } from "@/bindings";
 import type { FileDecoration } from "@/workbench/contributions";
 import { formatTimestamp } from "@/platform/dateFormat";
 import { tx, txPart } from "@/platform/i18n";
@@ -102,6 +102,19 @@ export function rootOf(path: string, roots: readonly string[]): string | null {
   let best: string | null = null;
   for (const r of roots) if (p.startsWith(`${r}/`) && (!best || r.length > best.length)) best = r;
   return best ?? (roots.includes(p) ? p : null);
+}
+
+const VCS_NAMES: Record<VcsKind, string> = { git: "Git", subversion: "SVN", perforce: "Perforce" };
+
+/** What the add and remove messages call the version control holding `paths`. */
+export function vcsNameOf(paths: readonly string[], roots: readonly string[], kinds: Record<string, VcsKind>): string {
+  const [first, ...others] = new Set(paths.map((p) => VCS_NAMES[kinds[rootOf(p, roots) ?? ""] ?? "git"]));
+  return others.length ? tx("Version Control") : (first ?? "Git");
+}
+
+export function addFilesTitle(n: number, system: string): string {
+  if (system === "Git") return n === 1 ? tx("Add 1 file to Git") : tx`Add ${n} files to Git`;
+  return n === 1 ? tx`Add 1 file to ${system}` : tx`Add ${n} files to ${system}`;
 }
 
 /** Repository name for display: its folder relative to the project, else its folder name. */
