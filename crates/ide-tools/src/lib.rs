@@ -592,7 +592,7 @@ impl Tools {
     }
 
     pub(crate) fn http(&self) -> IdeResult<Http> {
-        Ok(Http::new(&self.system_path)?.with_gh_from(&self.child_path))
+        Ok(Http::new(&self.system_path)?.https_only().with_gh_from(&self.child_path))
     }
 
     /// [`Tools::command`] in the project directory.
@@ -1969,7 +1969,7 @@ fn fetch_verified(
     cancel: &CancellationToken,
     emit: Emit,
 ) -> IdeResult<PathBuf> {
-    let archive = staging.join(&dl.name);
+    let archive = staging.join("download");
     let candidates = mirror::candidates(&dl.url, downloads);
     let expected = expected_sha256(http, dl, cancel)?;
     let mut failures: Vec<String> = Vec::new();
@@ -2024,11 +2024,9 @@ fn fetch_verified(
 fn expected_sha256(http: &Http, dl: &sources::Download, cancel: &CancellationToken) -> IdeResult<Option<String>> {
     match (&dl.sha256, &dl.checksum_url) {
         (Some(h), _) => Ok(Some(h.clone())),
-        (None, Some(url)) => match http.get_text(url, cancel) {
-            Ok(text) => Ok(sources::parse_checksum(&text, &dl.name)),
-            Err(e) if e.kind == ErrorKind::Cancelled => Err(e),
-            Err(_) => Ok(None),
-        },
+        (None, Some(url)) => sources::parse_checksum(&http.get_text(url, cancel)?, &dl.name)
+            .map(Some)
+            .ok_or_else(|| IdeError::unavailable(format!("no SHA-256 for {} at {url}", dl.name))),
         (None, None) => Ok(None),
     }
 }

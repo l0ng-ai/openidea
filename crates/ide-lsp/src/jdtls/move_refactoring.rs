@@ -7,7 +7,7 @@
 use super::COMMAND_TIMEOUT;
 use super::signature::{RefactorEdit, changed};
 use crate::caps::ServerCaps;
-use crate::types::{MoveChoice, MoveInfo, ProblemSeverity, RefactoringProblem, ServerRefactored};
+use crate::types::{MoveChoice, MoveInfo, MoveKind, ProblemSeverity, RefactoringProblem, ServerRefactored};
 use crate::{DocSnap, LspManager, Target, convert};
 use ide_core::{CancellationToken, DocId, IdeError, IdeResult, Pos};
 use serde::Deserialize;
@@ -154,6 +154,7 @@ impl LspManager {
         &self,
         doc: DocId,
         pos: Pos,
+        kind: MoveKind,
         destination: MoveChoice,
         cancel: CancellationToken,
     ) -> IdeResult<ServerRefactored> {
@@ -161,7 +162,8 @@ impl LspManager {
         let params = json!({
             "textDocument": { "uri": snap.uri },
             "position": snap.position(&t, pos),
-            "destination": { "kind": destination.kind, "id": destination.id },
+            "kind": kind,
+            "destination": { "kind": destination.kind, "id": destination.id, "name": destination.name },
         });
         let answer: Option<JavaMoveResult> = self.call(&t, JAVA_EDIT, params, Some(&cancel), COMMAND_TIMEOUT).await?;
         if cancel.is_cancelled() {

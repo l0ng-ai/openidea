@@ -726,6 +726,45 @@ fn javac_options_follow_the_compiler_configuration() {
 }
 
 #[test]
+fn javac_options_keep_class_path_processors_running_on_jdk_23() {
+    let set = |release: Option<&str>, proc: Option<&str>, processor_path: Option<Vec<PathBuf>>| SourceSet {
+        output: PathBuf::from("/o"),
+        compiler: Some(CompilerConfig {
+            release: release.map(str::to_owned),
+            proc: proc.map(str::to_owned),
+            processor_path,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let proc = |set: &SourceSet, jdk: Option<u32>| {
+        javac_options(set, &[], Path::new("/gen"), jdk)
+            .into_iter()
+            .filter(|a| a.starts_with("-proc:"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(proc(&set(Some("8"), None, None), Some(25)), ["-proc:full"]);
+    assert_eq!(proc(&set(Some("17"), None, None), Some(23)), ["-proc:full"]);
+    assert_eq!(proc(&set(Some("23"), None, None), Some(23)), ["-proc:full"]);
+    assert_eq!(proc(&set(Some("23"), None, None), Some(25)), ["-proc:full"]);
+    // The usual Java 8 POM sets only `maven.compiler.source` / `target`.
+    let source_only = SourceSet {
+        output: PathBuf::from("/o"),
+        compiler: Some(CompilerConfig { source: Some("1.8".into()), target: Some("1.8".into()), ..Default::default() }),
+        ..Default::default()
+    };
+    assert_eq!(proc(&source_only, Some(25)), ["-proc:full"]);
+    assert!(proc(&set(Some("8"), None, None), Some(21)).is_empty());
+    assert!(proc(&set(Some("8"), None, None), None).is_empty());
+    assert_eq!(proc(&set(None, None, None), Some(25)), ["-proc:full"]);
+    // The project's choice, and Gradle's processor path (empty: Gradle runs no processors).
+    assert_eq!(proc(&set(Some("8"), Some("none"), None), Some(25)), ["-proc:none"]);
+    assert_eq!(proc(&set(Some("23"), Some("only"), None), Some(25)), ["-proc:only"]);
+    assert!(proc(&set(Some("8"), None, Some(Vec::new())), Some(25)).is_empty());
+    assert_eq!(proc(&set(Some("23"), None, Some(vec![PathBuf::from("/p.jar")])), Some(25)), ["-proc:full"]);
+}
+
+#[test]
 fn javac_options_always_keep_debug_info() {
     // `<debug>false</debug>` makes Maven pass `-g:none`; the IDE's build still emits the line
     // numbers and variables the debugger needs (#7786).

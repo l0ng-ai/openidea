@@ -27,7 +27,7 @@ import { confirmDialog, openDialog } from "./dialogs";
 import { validateBranchName } from "./branchOps";
 import { useBranches, useBranchInfo } from "./gitMenuDialogs";
 import { RepoPicker } from "./RepoPicker";
-import { baseName, effectiveKind, stripSlash } from "./model";
+import { addFilesTitle, baseName, effectiveKind, stripSlash, vcsNameOf } from "./model";
 import { errorMessage, logConsole, runOp, saveAll } from "./ops";
 import { ensureCommitIdentity } from "./commitIdentity";
 import { startPostCommitChecks, startPostCommitTests } from "./postCommitChecks";
@@ -764,7 +764,7 @@ export function addToVcsTargets(paths: readonly string[], status: readonly FileS
   return [...out];
 }
 
-/** Stages unversioned files (`git add`). */
+/** Puts unversioned files under version control (`git add`, `svn add`). */
 export async function addToVcs(paths: readonly string[]) {
   const targets = addToVcsTargets(paths, useVcs.getState().status);
   if (!targets.length) {
@@ -786,7 +786,8 @@ export async function addToVcs(paths: readonly string[]) {
   // A locked index in one repository must not skip the remaining repositories.
   for (const [repo, files] of byRepo) {
     if (useProject.getState().project !== project) return;
-    const action = files.length === 1 ? tx("Add 1 file to Git") : tx`Add ${files.length} files to Git`;
+    const { roots, kinds } = useVcs.getState();
+    const action = addFilesTitle(files.length, vcsNameOf(files, roots, kinds));
     const title = repo && byRepo.size > 1 ? `${repoName(repo)}: ${action}` : action;
     // oxlint-disable-next-line no-await-in-loop -- staging runs per repository with a project-change check so a locked index in one does not skip the others
     await runOp(title, () => call(commands.vcsStage(files)), { refresh: false });

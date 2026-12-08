@@ -552,6 +552,19 @@ impl Manifest {
             .collect()
     }
 
+    /// Declared capabilities and any additional ones from validated contributions,
+    /// with their optional status. Refusing a contribution's capability leaves
+    /// the rest of the plugin working.
+    pub fn capabilities_with_contributions<'a>(
+        &'a self,
+        derived: &'a [Capability],
+    ) -> impl Iterator<Item = (&'a Capability, bool)> {
+        self.capabilities
+            .all()
+            .map(|cap| (cap, self.capabilities.is_optional(cap)))
+            .chain(derived.iter().filter(|cap| !self.declares(cap)).map(|cap| (cap, true)))
+    }
+
     /// The declarations of one extension point: `[[contributes.x]]` gives
     /// several, `[contributes.x]` one.
     pub fn declarations(&self, point: &str) -> Vec<toml::Value> {
