@@ -3,9 +3,6 @@
   display: flex;
   min-height: 0;
 }
-.toolbar {
-  composes: toolWindowRail from "../../ui/Toolbar.module.css";
-}
 .content {
   flex: 1;
   min-width: 0;
