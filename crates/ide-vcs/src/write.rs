@@ -58,14 +58,31 @@ pub const BLAME_IGNORE_REVS_FILE: &str = ".git-blame-ignore-revs";
 /// so resolving it starts no program.
 fn configured_ignore_revs(r: &Repo) -> Option<PathBuf> {
     let repo = r.gix().ok()?;
-    let configured = repo.config_snapshot().string("blame.ignoreRevsFile")?;
-    let configured = configured.to_str_lossy();
-    let configured = configured.trim();
-    if configured.is_empty() {
+    config_file(r, repo.config_snapshot().string("blame.ignoreRevsFile")?.as_ref())
+}
+
+/// The file a path-valued Git setting names, resolved as Git does: `~/` and `~user/` from the
+/// home directory, a relative path from the worktree root.
+fn config_file(r: &Repo, value: &BStr) -> Option<PathBuf> {
+    let value = value.trim().as_bstr();
+    if value.is_empty() {
         return None;
     }
-    let path = Path::new(configured);
-    Some(if path.is_absolute() { path.to_path_buf() } else { r.root().join(path) })
+    if !value.starts_with(b"~") {
+        return Some(r.root().join(value.to_str_lossy().as_ref()));
+    }
+    use gix::config::path::interpolate;
+    let home = gix::path::env::home_dir();
+    let context = interpolate::Context {
+        git_install_dir: None,
+        home_dir: home.as_deref(),
+        home_for_user: Some(interpolate::home_for_user),
+    };
+    // With no such home, Git itself fails; the literal path is then a missing file that annotate skips.
+    let path = gix::config::Path::from(value)
+        .interpolate(context)
+        .unwrap_or_else(|_| PathBuf::from(value.to_str_lossy().as_ref()));
+    Some(r.root().join(path))
 }
 
 /// Arguments for the file `blame.ignoreRevsFile` names, which git does not accept as an
@@ -122,7 +139,7 @@ pub(crate) fn blame_inputs_changed(r: &Repo, changed: &[PathBuf]) -> bool {
         return true;
     }
     let Ok(repo) = r.gix() else { return true };
-    let mailmap = repo.config_snapshot().string("mailmap.file").map(|f| r.root().join(f.to_str_lossy().trim()));
+    let mailmap = repo.config_snapshot().string("mailmap.file").and_then(|f| config_file(r, f.as_ref()));
     // Watchers report canonical paths; configured ones may hold `..` (a linked worktree's
     // `commondir`).
     let inputs = [repo.common_dir().to_path_buf()]
@@ -279,11 +296,9 @@ fn revision_blame(
             repo.common_dir().join("shallow"),
             repo.common_dir().join("info/grafts"),
         ];
-        if let Some(file) = config.string("mailmap.file") {
-            files.push(r.root().join(file.to_str_lossy().trim()));
-        }
+        files.extend(config.string("mailmap.file").and_then(|file| config_file(r, file.as_ref())));
         for file in config.plumbing().strings("blame.ignoreRevsFile").into_iter().flatten() {
-            files.push(r.root().join(file.to_str_lossy().trim()));
+            files.extend(config_file(r, file.as_ref()));
         }
         let inputs = crate::repo::stamp(&files);
         let mut slot = args.to_vec();
