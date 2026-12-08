@@ -80,6 +80,7 @@ Var UpdateMode
 Var NoShortcutMode
 Var WixMode
 Var OldMainBinaryName
+Var ContextMenuState
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
@@ -402,6 +403,44 @@ FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_DIRECTORY
 
+; 5b. Explorer context menu page (opt-in, unchecked by default)
+Var ContextMenuCheckbox
+Page custom ContextMenuPage ContextMenuPageLeave
+
+Function ContextMenuPage
+  ; Skipped when the installer cannot ask: silent, passive and in-place updates.
+  ; Updates keep the previous choice through the registry check in .onInit.
+  ${If} ${Silent}
+  ${OrIf} $PassiveMode = 1
+  ${OrIf} $UpdateMode = 1
+    Abort
+  ${EndIf}
+
+  !insertmacro MUI_HEADER_TEXT "Explorer integration" "Choose how ${PRODUCTNAME} appears in the Windows Explorer context menu."
+
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    Abort
+  ${EndIf}
+  ${IfThen} $(^RTL) = 1 ${|} nsDialogs::SetRTL $(^RTL) ${|}
+
+  ${NSD_CreateLabel} 0 0 100% 26u "Add an $\"Open with ${PRODUCTNAME}$\" entry to the context menu of files, folders and the empty space inside a folder."
+  Pop $0
+
+  ${NSD_CreateCheckbox} 0 34u 100% 12u "Add $\"Open with ${PRODUCTNAME}$\" to the Explorer context menu"
+  Pop $ContextMenuCheckbox
+  ${If} $ContextMenuState = 1
+    ${NSD_Check} $ContextMenuCheckbox
+  ${EndIf}
+
+  nsDialogs::Show
+FunctionEnd
+
+Function ContextMenuPageLeave
+  ${NSD_GetState} $ContextMenuCheckbox $ContextMenuState
+FunctionEnd
+
 ; 6. Start menu shortcut page
 Var AppStartMenuFolder
 !if "${STARTMENUFOLDER}" != ""
@@ -535,6 +574,20 @@ Function .onInit
   !if "${INSTALLMODE}" == "both"
     !insertmacro MULTIUSER_INIT
   !endif
+
+  ; Explorer context menu is opt-in: silently off unless `/CONTEXTMENU` is passed,
+  ; and an in-place update keeps the previous choice (the entries already exist).
+  StrCpy $ContextMenuState 0
+  ${GetOptions} $CMDLINE "/CONTEXTMENU" $0
+  ${IfNot} ${Errors}
+    StrCpy $ContextMenuState 1
+  ${EndIf}
+  ${If} $UpdateMode = 1
+    ReadRegStr $0 SHCTX "Software\Classes\Directory\shell\OpenIDEA" ""
+    ${If} $0 != ""
+      StrCpy $ContextMenuState 1
+    ${EndIf}
+  ${EndIf}
 
   ; Abort downgrades if they are disabled, in the modes that skip the reinstall page choice:
   ; silent, passive and update
@@ -695,13 +748,24 @@ Section Install
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
   {{/each}}
 
-  ; Register Explorer entries in the installation's registry scope.
-  WriteRegStr SHCTX "Software\Classes\Directory\shell\OpenIDEA" "" "Open with ${PRODUCTNAME}"
-  WriteRegStr SHCTX "Software\Classes\Directory\shell\OpenIDEA" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
-  WriteRegStr SHCTX "Software\Classes\Directory\shell\OpenIDEA\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
-  WriteRegStr SHCTX "Software\Classes\*\shell\OpenIDEA" "" "Open with ${PRODUCTNAME}"
-  WriteRegStr SHCTX "Software\Classes\*\shell\OpenIDEA" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
-  WriteRegStr SHCTX "Software\Classes\*\shell\OpenIDEA\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+  ; Register Explorer entries in the installation's registry scope when enabled.
+  ${If} $ContextMenuState = 1
+    WriteRegStr SHCTX "Software\Classes\Directory\shell\OpenIDEA" "" "Open with ${PRODUCTNAME}"
+    WriteRegStr SHCTX "Software\Classes\Directory\shell\OpenIDEA" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+    WriteRegStr SHCTX "Software\Classes\Directory\shell\OpenIDEA\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+    WriteRegStr SHCTX "Software\Classes\*\shell\OpenIDEA" "" "Open with ${PRODUCTNAME}"
+    WriteRegStr SHCTX "Software\Classes\*\shell\OpenIDEA" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+    WriteRegStr SHCTX "Software\Classes\*\shell\OpenIDEA\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+    ; Empty space inside an open folder; `%V` is that folder's path.
+    WriteRegStr SHCTX "Software\Classes\Directory\Background\shell\OpenIDEA" "" "Open with ${PRODUCTNAME}"
+    WriteRegStr SHCTX "Software\Classes\Directory\Background\shell\OpenIDEA" "Icon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+    WriteRegStr SHCTX "Software\Classes\Directory\Background\shell\OpenIDEA\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%V$\""
+  ${Else}
+    ; Reinstall with the option cleared: drop entries left by a previous install.
+    DeleteRegKey SHCTX "Software\Classes\Directory\shell\OpenIDEA"
+    DeleteRegKey SHCTX "Software\Classes\*\shell\OpenIDEA"
+    DeleteRegKey SHCTX "Software\Classes\Directory\Background\shell\OpenIDEA"
+  ${EndIf}
 
   ; Create uninstaller
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -843,6 +907,7 @@ Section Uninstall
   ${If} $UpdateMode <> 1
     DeleteRegKey SHCTX "Software\Classes\Directory\shell\OpenIDEA"
     DeleteRegKey SHCTX "Software\Classes\*\shell\OpenIDEA"
+    DeleteRegKey SHCTX "Software\Classes\Directory\Background\shell\OpenIDEA"
   ${EndIf}
 
   ; Delete uninstaller
