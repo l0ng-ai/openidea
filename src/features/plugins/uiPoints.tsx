@@ -981,7 +981,8 @@ export function startViewUi(openInput: (input: ReturnType<typeof customEditorInp
         const path = ctx.paths[0];
         if ((menu === "projectView" || menu === "editorTab") && path && !ctx.dirs?.[0]) {
           const editors = [...openWith.values()].filter((e) => e.matches(path));
-          if (editors.length)
+          const singleDefaultOnly = editors.length === 1 && editors[0]!.decl.priority === "default";
+          if (editors.length && !singleDefaultOnly)
             items.push({
               label: tx("Open With"),
               submenu: editors.map((e) => ({
