@@ -317,6 +317,8 @@ export function activate() {
       title: (input) => basename(input.path ?? input.key),
       icon: (input) => fileIconName(basename(input.path ?? input.key)),
       restorable: true,
+      // Switching back keeps the expanded tree instead of listing the types again.
+      keepAlive: true,
     }),
     registerFileEditorProvider({
       id: "dotnet.assembly",

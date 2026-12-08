@@ -87,6 +87,20 @@ export function AssemblyView({ input }: { input: EditorInput }) {
   const [installing, setInstalling] = useState(false);
   const loading = useRef<RequestId | null>(null);
   const lead = useRef<AssemblyNode | null>(null);
+  const root = useRef<HTMLDivElement>(null);
+
+  // The editor area focuses the tab's host element: hand focus on to the tree (or the Install
+  // button), also once the types arrive while the host still has it.
+  useEffect(() => {
+    const el = root.current;
+    const host = el?.closest<HTMLElement>("[data-editor-focus]");
+    if (!el || !host) return;
+    const forward = () => el.querySelector<HTMLElement>("[role=tree], button")?.focus({ preventScroll: true });
+    const onFocus = (e: FocusEvent) => e.target === host && forward();
+    host.addEventListener("focus", onFocus);
+    if (document.activeElement === host) forward();
+    return () => host.removeEventListener("focus", onFocus);
+  }, [state.status]);
 
   useEffect(() => {
     const request = nextRequestId();
@@ -254,7 +268,7 @@ export function AssemblyView({ input }: { input: EditorInput }) {
       break;
   }
   return (
-    <div className={styles.view} onKeyDown={onKeyDown} onFocus={() => setActiveAssemblyView(view)}>
+    <div ref={root} className={styles.view} onKeyDown={onKeyDown} onFocus={() => setActiveAssemblyView(view)}>
       {body}
     </div>
   );

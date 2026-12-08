@@ -238,10 +238,11 @@ fn decompiled_file(
         return Err(not_assembly(assembly));
     }
     let top = top_level(type_name);
-    let dir = cache_dir(cache_root, &key);
-    // `/` and `\` can't appear in a metadata name; anything else a file system rejects is rare.
-    let file =
-        dir.join(format!("{}.{}", top.replace(['<', '>', ':', '"', '|', '?', '*'], "_"), if il { "il" } else { "cs" }));
+    // A folder per type holding `<Name>.cs` (or `.il`), like Roslyn's decompiled sources (A1), so
+    // the tab reads `Box.cs`. `/` and `\` can't appear in a metadata name; anything else a file
+    // system rejects is rare.
+    let dir = cache_dir(cache_root, &key).join(top.replace(['<', '>', ':', '"', '|', '?', '*'], "_"));
+    let file = dir.join(format!("{}.{}", simple_name(top), if il { "il" } else { "cs" }));
     if file.is_file() {
         return Ok(file);
     }

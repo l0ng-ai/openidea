@@ -35,13 +35,17 @@ describe("assembly tree", () => {
       type("Ns.Color", "enum"),
       type("Global"),
       type("System.String", null, "System.Private.CoreLib"),
+      type("System.Action`10", null, "System.Private.CoreLib"),
+      type("System.Action`2", null, "System.Private.CoreLib"),
     ]);
     expect(shape(roots)).toEqual([
       ["-", ["Global"]],
       ["Ns", [["Box<T>", ["Inner"]], "Color"]],
-      ["System", ["String"]],
+      ["System", ["Action<T1, T2>", "Action<T1, T2, T3, T4, T5, T6, T7, T8, T9, T10>", "String"]],
     ]);
     expect(roots.map(nodeIcon)).toEqual(["symbol-namespace", "symbol-namespace", "symbol-namespace"]);
+    const system = roots[2]!.kind === "namespace" ? roots[2]!.children : [];
+    expect(system.map(nodeIcon)).toEqual(["symbol-type", "symbol-type", "symbol-type"]);
   });
 
   it("names constructors after their type", () => {

@@ -43,7 +43,8 @@ export const GLOBAL_NAMESPACE = "-";
 export function buildTree(types: readonly AssemblyType[]): AssemblyNode[] {
   const namespaces = new Map<string, AssemblyNode & { kind: "namespace" }>();
   const byName = new Map<string, AssemblyNode & { kind: "type" }>();
-  const sorted = [...types].sort((a, b) => a.name.localeCompare(b.name));
+  // Numeric, so `Action`2` comes before `Action`10`.
+  const sorted = [...types].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   for (const type of sorted) {
     const segments = type.name.split("+");
     const own = segments[segments.length - 1]!;
@@ -89,6 +90,8 @@ export function nodeIcon(node: AssemblyNode): string {
       property: "symbol-property",
       event: "symbol-field",
     }[node.member.kind];
+  // A forwarded type's kind is only known to the assembly it lives in.
+  if (node.type.forwardedTo) return "symbol-type";
   switch (node.type.kind) {
     case "interface":
       return "symbol-interface";

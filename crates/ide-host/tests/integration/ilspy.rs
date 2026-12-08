@@ -156,7 +156,7 @@ fn decompiles_types_and_members_to_csharp_once() {
     };
     let generic = decompile("Fixture.Core.Box`1", None);
     let path = generic.path.clone().into_path_buf();
-    assert!(path.starts_with(cache.path()) && path.extension().unwrap() == "cs", "{}", path.display());
+    assert!(path.starts_with(cache.path()) && path.file_name().unwrap() == "Box.cs", "{}", path.display());
     assert_eq!(line_of(&path, generic.line), "public class Box<T>");
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("public event EventHandler Changed;"), "{text}");
@@ -185,7 +185,7 @@ fn shows_il() {
     let il =
         assembly::decompile(&tool, library(), "Fixture.Core.Box`1", Some("Set"), true, cache.path(), &cancel).unwrap();
     let path = il.path.into_path_buf();
-    assert_eq!(path.extension().unwrap(), "il");
+    assert_eq!(path.file_name().unwrap(), "Box.il");
     assert!(line_of(&path, il.line).starts_with(".method public hidebysig"), "{}", line_of(&path, il.line));
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains(".class public auto ansi beforefieldinit Fixture.Core.Box`1<T>"), "{text}");
