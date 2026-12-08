@@ -1276,6 +1276,21 @@
   min-height: 0;
   border-left: 1px solid var(--border);
 }
+/* The panel below the grid: full width, about a third of the height (#8705). */
+.dataViewStacked {
+  flex-direction: column;
+}
+.dataViewStacked > .dataMain {
+  min-height: 0;
+}
+.sidePanelBottom {
+  width: auto;
+  max-width: none;
+  height: clamp(120px, 38%, 360px);
+  max-height: 60%;
+  border-left: none;
+  border-top: 1px solid var(--border);
+}
 .sidePanelHead {
   display: flex;
   align-items: center;

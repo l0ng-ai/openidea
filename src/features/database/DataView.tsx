@@ -7,6 +7,7 @@
 import { writeClipboardText } from "@/platform/clipboard";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import clsx from "clsx";
+import { create } from "zustand";
 import { Button, Checkbox, Icon, IconButton, Input, Popup, SearchField, Select, Tabs, T, type MenuItem } from "@/ui";
 import { EXPORT_FORMATS, SQL_FORMATS, exportData, selectionWhere, type ExportData, type ExportFormat } from "./export";
 import { Grid, type CopyFormat, type GridColumn, type GridProps, type GridRange } from "./Grid";
@@ -155,11 +156,33 @@ function sqlCopies(rows: readonly number[], extractor: ExtractorMenu): MenuItem[
   ];
 }
 
+type PanelPosition = "right" | "bottom";
+const PANEL_POSITION_KEY = "openidea.database.panelPosition.v1";
+
+/** Where the Record / Value / Aggregates panel sits beside the grid, the same in every data view. */
+const usePanelPosition = create<{ position: PanelPosition }>(() => {
+  try {
+    return { position: localStorage.getItem(PANEL_POSITION_KEY) === "bottom" ? "bottom" : "right" };
+  } catch {
+    return { position: "right" };
+  }
+});
+
+function setPanelPosition(position: PanelPosition): void {
+  usePanelPosition.setState({ position });
+  try {
+    localStorage.setItem(PANEL_POSITION_KEY, position);
+  } catch {
+    // Still applies until the IDE restarts.
+  }
+}
+
 /** The Record / Value / Aggregates panel's toggle (IDEA's "Show Value Editor"). */
 export function PanelToggle({ panel, onChange }: { panel: DataPanel | null; onChange: (p: DataPanel | null) => void }) {
+  const bottom = usePanelPosition((s) => s.position === "bottom");
   return (
     <IconButton
-      icon="split"
+      icon={bottom ? "split-horizontal" : "split"}
       title={panel ? "Hide Record / Value / Aggregates" : "Show Record / Value / Aggregates"}
       aria-pressed={!!panel}
       onClick={() => onChange(panel ? null : "record")}
@@ -338,8 +361,9 @@ export function DataView(props: DataViewProps) {
       : []
     : props.sort;
 
+  const panelAtBottom = usePanelPosition((s) => s.position === "bottom");
   return (
-    <div className={styles.dataView}>
+    <div className={clsx(styles.dataView, panelAtBottom && styles.dataViewStacked)}>
       <div className={styles.dataMain}>
         {searchOpen && (
           <GridSearchBar
@@ -614,8 +638,9 @@ function SidePanel(props: {
   onEdit: (row: number, col: number, v: Cell) => void;
 }) {
   const { range, value, columns } = props;
+  const bottom = usePanelPosition((s) => s.position === "bottom");
   return (
-    <aside className={styles.sidePanel} aria-label={tx("Value panel")}>
+    <aside className={clsx(styles.sidePanel, bottom && styles.sidePanelBottom)} aria-label={tx("Value panel")}>
       <div className={styles.sidePanelHead}>
         <Tabs
           variant="compact"
@@ -629,6 +654,12 @@ function SidePanel(props: {
           ]}
         />
         <span className={styles.spacer} />
+        <IconButton
+          icon={bottom ? "split" : "split-horizontal"}
+          title={bottom ? "Move to Right" : "Move to Bottom"}
+          size="small"
+          onClick={() => setPanelPosition(bottom ? "right" : "bottom")}
+        />
         <IconButton icon="close" title="Hide" size="small" onClick={() => props.onPanelChange(null)} />
       </div>
       <div className={styles.sidePanelBody}>
