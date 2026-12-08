@@ -1,4 +1,5 @@
 {
+  "Inherit ports and run options from target": "从运行目标继承端口和运行选项",
   "Show bottom arrows": "显示底部箭头",
   "Finish or stop the agent’s background work before switching agents.": "请等待智能体的后台任务完成，或停止后台任务后再切换智能体。",
   "The conversation history could not be loaded for the next agent.": "无法为接手的智能体加载对话历史。",
