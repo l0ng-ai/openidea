@@ -35,6 +35,7 @@ import { useProject } from "@/platform/project";
 import { maybeEditorService, notifications, registerFontZoomSurface, usePaneShown } from "@/workbench/contributions";
 import { useToolWindowLayout, viewModeOf } from "@/workbench/toolwindows/store";
 import { editorsFor, setShownLine } from "@/editor/api";
+import { POINTER_DRAG_SLOP } from "@/editor/core/cm/prefs";
 import { highlightInto } from "@/editor/lsp/markdown";
 import {
   Button,
@@ -804,6 +805,8 @@ function MarkdownPreview({
   const renderSvg = hasMath ? use(loadSvgRenderer()) : null;
   const ref = useRef<HTMLDivElement>(null);
   const linkRequest = useRef(0);
+  /** Where the pointer went down, the selection before the browser started a new one, and whether it dragged since. */
+  const pointerDown = useRef<{ x: number; y: number; selection: SelectionEnds | null; dragged: boolean } | null>(null);
   const blocks = useRef<ReturnType<typeof blocksOf>>([]);
   const theme = useSyncExternalStore(subscribeTheme, themeKey, () => "");
   const diagrams = useRef<Node[]>([]);
@@ -1542,6 +1545,18 @@ function MarkdownPreview({
       if (!root || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
       // In Split mode the source editor keeps its own caret: a click in the preview is reading, not navigating.
       if (sync) return;
+      // The click ending a drag or double-click selection is reading too, and recording it would let
+      // CodeMirror move the DOM selection into the hidden editor, dropping the selected text. A plain
+      // click on an older selection still records: the browser collapses that one only after the click.
+      const selection = document.getSelection();
+      const down = pointerDown.current;
+      if (
+        selection &&
+        !selection.isCollapsed &&
+        root.contains(selection.anchorNode) &&
+        (e.detail > 1 || down?.dragged || !sameSelectionEnds(selectionEnds(selection), down?.selection ?? null))
+      )
+        return;
       const clickedLine = previewLineAtClick(root, blocks.current, el, e.clientY, renderedSource.lines);
       if (clickedLine !== null) recordPreviewLine(clickedLine, "select.pointer", true);
       return;
@@ -1616,6 +1631,20 @@ function MarkdownPreview({
           onBlur={(e) => {
             if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("markdownPreviewFocus", false);
           }}
+          onMouseDown={(e) => {
+            pointerDown.current = {
+              x: e.clientX,
+              y: e.clientY,
+              selection: selectionEnds(document.getSelection()),
+              dragged: false,
+            };
+          }}
+          onMouseMove={(e) => {
+            // Same threshold as the editor's own drag detection (caretGlide in prefs.ts).
+            const down = pointerDown.current;
+            if (down && e.buttons & 1 && Math.hypot(e.clientX - down.x, e.clientY - down.y) > POINTER_DRAG_SLOP)
+              down.dragged = true;
+          }}
           onClick={onClick}
           onScroll={onScroll}
         />
@@ -1624,6 +1653,17 @@ function MarkdownPreview({
     </div>
   );
 }
+
+type SelectionEnds = Pick<Selection, "anchorNode" | "anchorOffset" | "focusNode" | "focusOffset">;
+
+const selectionEnds = (s: Selection | null): SelectionEnds | null =>
+  s && { anchorNode: s.anchorNode, anchorOffset: s.anchorOffset, focusNode: s.focusNode, focusOffset: s.focusOffset };
+
+const sameSelectionEnds = (a: SelectionEnds | null, b: SelectionEnds | null) =>
+  a?.anchorNode === b?.anchorNode &&
+  a?.anchorOffset === b?.anchorOffset &&
+  a?.focusNode === b?.focusNode &&
+  a?.focusOffset === b?.focusOffset;
 
 function newPreviewContent(html: string): HTMLElement {
   const content = document.createElement("div");
