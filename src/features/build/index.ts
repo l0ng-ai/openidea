@@ -73,6 +73,7 @@ export function activate(): () => void {
     registerTitleItem({
       id: "build.project",
       title: "Build Project",
+      icon: "build-project",
       align: "right",
       priority: -1,
       component: BuildTitleItem,

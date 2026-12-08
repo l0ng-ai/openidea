@@ -2110,7 +2110,7 @@ async fn shutdown_writes_the_saves_still_waiting_and_a_delete_drops_them() {
     }
     // This runtime runs one thing at a time and nothing has yielded to it: the saves wait.
     assert_eq!(saved_title(&kept_path).as_deref(), Some("kept"));
-    mgr.delete(&gone.id, false).await.unwrap();
+    mgr.delete(&gone.id, false, false).await.unwrap();
     mgr.shutdown();
     assert_eq!(saved_title(&kept_path).as_deref(), Some("renamed"), "shutdown left the task unsaved");
 
@@ -3513,7 +3513,7 @@ async fn cancelling_resolves_the_open_permission_and_delete_forgets_the_task() {
     assert_eq!(entries.last(), Some(&AgentEntry::Agent { text: "chose none".into() }));
     assert_eq!(mgr.task(&task.id).unwrap().state.lock().task.model.as_deref(), Some("big"), "the agent's default");
 
-    mgr.delete(&task.id, false).await.unwrap();
+    mgr.delete(&task.id, false, false).await.unwrap();
     assert!(mgr.entries(&task.id, None).is_err());
     assert!(!tmp.path().join("store").join(format!("{}.json", task.id)).exists());
     assert!(
@@ -4000,6 +4000,39 @@ fn plant_codex_session(root: &Path, session_id: &str) {
         ),
     )
     .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_task_can_also_delete_the_agents_own_session() {
+    const OTHER: &str = "22222222-2222-4222-8222-222222222222";
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+    plant_claude_session(&mgr, tmp.path(), NATIVE_SOURCE);
+    plant_claude_session(&mgr, tmp.path(), OTHER);
+    plant_codex_session(tmp.path(), NATIVE_SOURCE);
+    plant_copilot_session(tmp.path(), NATIVE_SOURCE);
+    let escaped: String =
+        tmp.path().to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let claude = tmp.path().join("claude-config/projects").join(escaped);
+    std::fs::create_dir_all(claude.join(NATIVE_SOURCE).join("subagents")).unwrap();
+    let codex = tmp.path().join(".codex/sessions/2026/11/23").join(format!("rollout-{NATIVE_SOURCE}.jsonl"));
+    let copilot = tmp.path().join(".copilot/session-state").join(NATIVE_SOURCE);
+
+    // Without the option, the CLI's history stays.
+    let kept = mgr.import_session("claude", OTHER).unwrap().id;
+    mgr.delete(&kept, false, false).await.unwrap();
+    assert!(claude.join(format!("{OTHER}.jsonl")).is_file());
+
+    for provider in ["claude", "codex", "copilot"] {
+        let id = mgr.import_session(provider, NATIVE_SOURCE).unwrap().id;
+        mgr.delete(&id, false, true).await.unwrap();
+    }
+    assert!(!claude.join(format!("{NATIVE_SOURCE}.jsonl")).exists());
+    assert!(!claude.join(NATIVE_SOURCE).exists(), "the transcript's folder goes with it");
+    assert!(claude.join(format!("{OTHER}.jsonl")).is_file(), "other sessions stay");
+    assert!(!codex.exists());
+    assert!(!copilot.exists());
 }
 
 /// Plants a recorded Copilot session below the test home.
@@ -5187,7 +5220,7 @@ async fn task_project_root_controls_local_and_worktree_repositories() {
         let mut old = serde_json::to_value(&task).unwrap();
         old.as_object_mut().unwrap().remove("projectRoot");
         assert!(serde_json::from_value::<AgentTask>(old).unwrap().project_root.is_none());
-        mgr.delete(&task.id, true).await.unwrap();
+        mgr.delete(&task.id, true, false).await.unwrap();
         if isolation == Isolation::Worktree {
             assert!(!task.cwd.0.exists());
         }
@@ -5550,7 +5583,7 @@ async fn deleting_rejects_invalid_task_ids() {
     let id = uuid::Uuid::new_v4();
     let absolute = tmp.path().join(id.simple().to_string());
     for invalid in [format!("../{}", id.simple()), absolute.display().to_string(), id.to_string(), String::new()] {
-        assert!(mgr.delete(&invalid, false).await.is_err(), "accepted invalid task id {invalid:?}");
+        assert!(mgr.delete(&invalid, false, false).await.is_err(), "accepted invalid task id {invalid:?}");
     }
     mgr.shutdown();
 }
@@ -5579,7 +5612,7 @@ async fn deleting_a_task_the_store_skipped_clears_its_record_and_notifies() {
     };
     mgr.subscribe_as("main", sink);
 
-    mgr.delete(id, false).await.unwrap();
+    mgr.delete(id, false, false).await.unwrap();
     assert!(!file.exists(), "the record of the task that cannot be loaded is gone");
     assert!(!turn.exists());
     assert!(!farm.exists());
@@ -5589,7 +5622,7 @@ async fn deleting_a_task_the_store_skipped_clears_its_record_and_notifies() {
     );
 
     // Still a no-op: the docked conversation may ask twice.
-    mgr.delete(id, false).await.unwrap();
+    mgr.delete(id, false, false).await.unwrap();
     mgr.shutdown();
 }
 
@@ -5606,7 +5639,7 @@ async fn deleting_a_skipped_task_leaves_files_outside_the_store() {
     std::os::unix::fs::symlink(&other_store, store.join("session-skills")).unwrap();
 
     let mgr = manager(tmp.path(), Arc::default());
-    mgr.delete(&id, false).await.unwrap();
+    mgr.delete(&id, false, false).await.unwrap();
     assert!(other_farm.is_dir());
     mgr.shutdown();
 }
@@ -5704,7 +5737,7 @@ async fn delete_running_agent(no_load: bool) {
         );
     }
 
-    mgr.delete(&task.id, true).await.unwrap();
+    mgr.delete(&task.id, true, false).await.unwrap();
     assert!(!task.cwd.0.exists());
     // Killed and reaped: not even a zombie is left.
     #[cfg(unix)]
@@ -6157,7 +6190,7 @@ async fn rolling_back_restores_the_start_of_the_task_and_keeps_the_users_own_edi
     assert_eq!(read("later.txt"), "mine\n", "not the task's to roll back");
     assert!(changed(&mgr, &task.id).await.is_empty());
 
-    mgr.delete(&task.id, false).await.unwrap();
+    mgr.delete(&task.id, false, false).await.unwrap();
     assert!(!dir.join("store").join(format!("{}.before", task.id)).exists());
 }
 
@@ -6479,7 +6512,7 @@ async fn the_last_turn_lists_and_rolls_back_only_its_own_changes() {
             let whole: Vec<String> = changed(&mgr, &task.id).await;
             assert!(["a.txt", "one.txt"].iter().all(|f| whole.iter().any(|w| w == f)), "{case}: {whole:?}");
 
-            mgr.delete(&task.id, true).await.unwrap();
+            mgr.delete(&task.id, true, false).await.unwrap();
             assert!(!repo.dir.join("store").join(format!("{}.turn", task.id)).exists(), "{case}");
         }
     }
@@ -6547,7 +6580,7 @@ async fn rolling_back_to_a_message_puts_back_the_files_as_it_was_sent() {
         assert!(mgr.task(&task.id).unwrap().state.lock().history.turns.is_empty(), "{case}");
         let left = std::fs::read_dir(repo.dir.join("store").join(format!("{}.turn", task.id)));
         assert!(left.map_or(true, |mut d| d.next().is_none()), "{case}: no copies left");
-        mgr.delete(&task.id, true).await.unwrap();
+        mgr.delete(&task.id, true, false).await.unwrap();
     }
 }
 
@@ -6692,7 +6725,7 @@ async fn a_commit_made_in_the_last_turn_is_among_its_changes() {
     mgr.rollback_changes(&task.id, None, AgentChangesView::LastTurn).await.unwrap();
     assert_eq!(std::fs::read_to_string(cwd.join("a.txt")).unwrap(), "base\n");
     assert!(!cwd.join("new.txt").exists());
-    mgr.delete(&task.id, true).await.unwrap();
+    mgr.delete(&task.id, true, false).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -8347,11 +8380,11 @@ async fn shared_worktree_delete_preserves_checkout_across_subdirs() {
     assert!(sub_task.cwd.0.starts_with(&root_task.cwd.0));
 
     // Deleting the root task with `remove_worktree = true` MUST keep the shared worktree intact.
-    mgr.delete(&root_task.id, true).await.unwrap();
+    mgr.delete(&root_task.id, true, false).await.unwrap();
     assert!(sub_task.cwd.0.exists(), "shared worktree was deleted while subdir sibling still exists");
 
     // Deleting the final surviving task removes the worktree.
-    mgr.delete(&sub_task.id, true).await.unwrap();
+    mgr.delete(&sub_task.id, true, false).await.unwrap();
     assert!(!root_task.cwd.0.exists(), "worktree should be removed once no tasks share it");
 }
 

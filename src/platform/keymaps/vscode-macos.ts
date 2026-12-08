@@ -494,6 +494,8 @@ export const vscodeMacos: Record<string, string[]> = {
   "image.actualSize": [],
   "image.fitToWindow": [],
   "image.toggleChessboard": [],
+  "image.copyImage": [],
+  "image.showColorPicker": [],
   "markdown.editorOnly": [],
   "markdown.editorAndPreview": ["Meta+K V"],
   "markdown.previewOnly": ["Meta+Shift+V"],

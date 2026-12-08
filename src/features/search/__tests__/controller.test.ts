@@ -106,6 +106,54 @@ describe("SeController", () => {
     expect(deps.cancel).toHaveBeenCalled();
   });
 
+  it("limits a trailing-slash All query to directories", async () => {
+    const { c, last } = setup({
+      findFiles: async () => [fm("src/commission/LICENSE")],
+      findDirs: async () => [{ ...fm("src/commission"), relPath: "src/commission/" }],
+    });
+    c.run({ query: "commission/", tab: "all", includeNonProject: false, extra: {} });
+    await flush();
+    expect(
+      last()
+        .sections.get("files")!
+        .items.map((item) => item.key),
+    ).toEqual(["d:/p/src/commission"]);
+  });
+
+  it.each([
+    ["all", "commission"],
+    ["files", "src/commission"],
+  ] as const)("preserves the %s directory lookup for %s/", async (tab, needle) => {
+    const findDirs = vi.fn(async () => [{ ...fm("src/commission"), relPath: "src/commission/" }]);
+    const outsideFiles = vi.fn(async () => []);
+    const { c, deps, last } = setup({ findDirs, outsideFiles });
+    c.run({ query: `${needle}/`, tab, includeNonProject: false, extra: {} });
+    await flush();
+    expect(findDirs).toHaveBeenLastCalledWith(needle, expect.any(Number));
+    expect([...last().sections.keys()]).toEqual(["files"]);
+    expect(last().sections.get("files")!.items).toMatchObject([{ folder: true, name: "commission" }]);
+    expect(deps.findFiles).not.toHaveBeenCalled();
+    expect(outsideFiles).not.toHaveBeenCalled();
+  });
+
+  it("withdraws mixed rows while directory matches are pending", async () => {
+    const pending = deferred<ReturnType<typeof fm>[]>();
+    const { c, last } = setup({
+      findFiles: async () => [fm("src/commission/LICENSE")],
+      findDirs: vi.fn().mockResolvedValueOnce([]).mockReturnValueOnce(pending.promise),
+    });
+    const req = { tab: "all" as const, includeNonProject: false, extra: {} };
+    c.run({ ...req, query: "commission" });
+    await flush();
+    expect(last().sections.get("files")!.items).toHaveLength(1);
+    c.run({ ...req, query: "commission/" });
+    await flush();
+    expect(buildRows(last().sections, { headers: false, mix: "commission/" })).toEqual([]);
+    pending.resolve([]);
+    await flush();
+    expect(last().sections.get("files")).toMatchObject({ items: [], loading: false, hasMore: false });
+  });
+
   it("lists directories with the files, by score, files first on a tie", async () => {
     const { c, last } = setup({
       findFiles: async () => [
@@ -513,7 +561,7 @@ describe("SeController", () => {
     });
 
     c.run({
-      query: "other",
+      query: "commission/",
       tab: "text",
       includeNonProject: false,
       filter: { mask: "" },
@@ -521,7 +569,7 @@ describe("SeController", () => {
     });
     await flush();
     expect(searchText.mock.calls.at(-1)![1]).toMatchObject({
-      pattern: "other",
+      pattern: "commission/",
       caseSensitive: false,
       wholeWord: false,
       isRegex: false,
@@ -577,6 +625,9 @@ describe("Endpoints in the All tab", () => {
       },
     ];
     const { c, last } = setup({ root: () => "/p", routes: async () => routes });
+    c.run({ query: "/deeplink/menu/search/", tab: "endpoints", includeNonProject: false, extra: {} });
+    await flush();
+    expect(last().sections.get("endpoints")?.items).toHaveLength(1);
     c.run({ query: "/tg-tenant/deeplink/menu/search", tab: "all", includeNonProject: false, extra: {} });
     await flush();
     const section = last().sections.get("endpoints");

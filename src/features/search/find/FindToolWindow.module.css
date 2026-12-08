@@ -118,3 +118,8 @@
   min-width: 0;
   min-height: 0;
 }
+
+/* Holds the results tree only to scope ⌘F to the preview; no box of its own. */
+.resultsScope {
+  display: contents;
+}
