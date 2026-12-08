@@ -10,7 +10,7 @@ import {
   startRemoteHostCache,
   toTreeEntry,
 } from "./remoteCache";
-import { deleteEntries, ensureRoot, newFolder, refreshAll, sourceKey } from "./remoteHost";
+import { deleteEntries, ensureRoot, newFolder, openRemote, refreshAll, sourceKey } from "./remoteHost";
 import { EMPTY_TREE, useDeployment } from "./store";
 
 const ipc = vi.hoisted(() => ({
@@ -22,6 +22,7 @@ const ipc = vi.hoisted(() => ({
   prompt: vi.fn(),
   mkdir: vi.fn(),
   resolve: vi.fn(),
+  open: vi.fn(),
 }));
 vi.mock("./actions", () => ({}));
 vi.mock("./ssh", () => ({ withSsh: (_: string, run: () => unknown) => run() }));
@@ -46,6 +47,7 @@ vi.mock("@/platform/ipc", async (original) => ({
     remoteTreeCacheWrite: ipc.write,
     remoteMkdir: ipc.mkdir,
     remoteResolveRoot: ipc.resolve,
+    remoteOpen: ipc.open,
   },
 }));
 
@@ -170,6 +172,24 @@ describe("ensureRoot with a cache", () => {
     expect(useDeployment.getState().trees[ssh.id]?.cached).toBeNull();
   });
 
+  it("reads the cached folders again a few at a time", async () => {
+    const cache = savedCache();
+    for (let i = 0; i < 20; i++) cache.listings.push({ path: `/zone/data/d${i}`, entries: [] });
+    ipc.read.mockResolvedValue(ok(cache));
+    let running = 0;
+    let most = 0;
+    ipc.list.mockImplementation(async (_c: unknown, path: string) => {
+      most = Math.max(most, ++running);
+      await new Promise((r) => setTimeout(r, 1));
+      running--;
+      return ok(live[path] ?? []);
+    });
+    await ensureRoot(server);
+    expect(ipc.list).toHaveBeenCalledTimes(22);
+    expect(most).toBeLessThanOrEqual(8);
+    expect(state().cached).toBeNull();
+  });
+
   it("loads live as today without a cache", async () => {
     await ensureRoot(server);
     expect(state().cached).toBeNull();
@@ -186,6 +206,27 @@ describe("while cached", () => {
     await deleteEntries(server, [file("/zone/data/a.txt")]);
     expect(ipc.prompt).not.toHaveBeenCalled();
     expect(ipc.confirm).not.toHaveBeenCalled();
+  });
+
+  it("opening a file waits for the connection, starting one when none is running", async () => {
+    ipc.open.mockResolvedValue(ok("/tmp/a.txt"));
+    useDeployment.setState({
+      trees: { [server.id]: { ...EMPTY_TREE, source: sourceKey(server), ...cachedState(savedCache()) } },
+    });
+    await openRemote(server, file("/zone/data/a.txt"));
+    expect(ipc.root).toHaveBeenCalledTimes(1);
+    expect(state().cached).toBeNull();
+    expect(ipc.open).toHaveBeenCalledTimes(1);
+  });
+
+  it("opening a file gives up when the connection fails", async () => {
+    ipc.root.mockResolvedValue({ status: "error", error: { kind: "io", message: "timed out" } });
+    useDeployment.setState({
+      trees: { [server.id]: { ...EMPTY_TREE, source: sourceKey(server), ...cachedState(savedCache()) } },
+    });
+    await openRemote(server, file("/zone/data/a.txt"));
+    expect(state().error).toBeTruthy();
+    expect(ipc.open).not.toHaveBeenCalled();
   });
 });
 

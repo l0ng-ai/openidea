@@ -10,11 +10,11 @@ import { useProject } from "@/platform/project";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { lazyComponent, type MenuItem } from "@/ui";
 import { registerMenuGroup, registerOverlay, registerToolWindow } from "@/workbench/contributions";
-import { startRemoteHostCache } from "./remoteCache";
 import { executeAction } from "@/platform/actions";
 import { autoUploadOn, registerDeploymentActions } from "./actions";
 import { DeploymentDialogs } from "./Dialogs";
 import { transferMenuEntries } from "./model";
+import { startRemoteHostCache } from "./remoteCache";
 import { REMOTE_HOST_WINDOW, useDeployment } from "./store";
 import { installDeploymentEditorHost } from "./windowBridge";
 
