@@ -1728,6 +1728,7 @@
   "Tests run against the working tree.": "测试针对当前工作树运行。",
   "Choose configuration": "选择配置",
   "Run configurations are unavailable.": "运行配置不可用。",
+  "Committing…": "正在提交…",
   "Running tests for commit": "正在运行提交测试",
   "Run configuration \"{selection.name}\" is unavailable.": "运行配置“{selection.name}”不可用。",
   "\"{name}\" could not start.": "无法启动“{name}”。",
