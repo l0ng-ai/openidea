@@ -267,6 +267,7 @@ public final class OpenIdeaJdbc {
         String current = connection.getCatalog();
         header(out, "catalog", "current");
         try (ResultSet rs = connection.getMetaData().getCatalogs()) {
+            if (rs == null) return;
             int n = 0;
             while (rs.next() && n < 20000) {
                 String name = rs.getString("TABLE_CAT");
@@ -282,7 +283,7 @@ public final class OpenIdeaJdbc {
         header(out, "schema");
         Set<String> names = new TreeSet<>();
         try (ResultSet rs = catalog == null ? m.getSchemas() : m.getSchemas(catalog, "%")) {
-            while (rs.next() && names.size() < 20000) {
+            if (rs != null) while (rs.next() && names.size() < 20000) {
                 if (catalog != null && !catalog.equals(rs.getString("TABLE_CATALOG"))) continue;
                 String s = rs.getString("TABLE_SCHEM");
                 if (s != null && !s.isEmpty()) names.add(s);
@@ -295,7 +296,7 @@ public final class OpenIdeaJdbc {
             namespaceKnown = true;
             if (catalogs) {
                 try (ResultSet rs = m.getCatalogs()) {
-                    while (rs.next() && names.size() < 20000) {
+                    if (rs != null) while (rs.next() && names.size() < 20000) {
                         String s = rs.getString(1);
                         if (s != null && !s.isEmpty()) names.add(s);
                     }
@@ -337,6 +338,7 @@ public final class OpenIdeaJdbc {
         if (op.equals("tables")) {
             header(out, "name", "kind", "comment");
             try (ResultSet rs = m.getTables(catalog, schema, "%", null)) {
+                if (rs == null) return;
                 int n = 0;
                 while (rs.next() && n < 20000) {
                     if (!inNamespace(rs, scope, name)) continue;
@@ -350,6 +352,7 @@ public final class OpenIdeaJdbc {
             // Every column of the namespace in one call (SQL completion), without primary keys.
             header(out, "table", "name", "type", "nullable", "default", "comment");
             try (ResultSet rs = m.getColumns(catalog, schema, "%", "%")) {
+                if (rs == null) return;
                 int n = 0;
                 while (rs.next() && n < 100000) {
                     if (!inNamespace(rs, scope, name)) continue;
@@ -363,13 +366,14 @@ public final class OpenIdeaJdbc {
             String table = a.get(1);
             Set<String> keys = new HashSet<>();
             try (ResultSet rs = m.getPrimaryKeys(catalog, schemaName, table)) {
-                while (rs.next()) {
+                if (rs != null) while (rs.next()) {
                     if (inNamespace(rs, scope, name) && (scope == null || table.equals(rs.getString("TABLE_NAME")))) {
                         keys.add(rs.getString("COLUMN_NAME"));
                     }
                 }
             } catch (SQLFeatureNotSupportedException ignored) {}
             try (ResultSet rs = m.getColumns(catalog, schema, pattern(m, table), "%")) {
+                if (rs == null) return;
                 int n = 0;
                 while (rs.next() && n < 20000) {
                     if (!inNamespace(rs, scope, name) || !table.equals(rs.getString("TABLE_NAME"))) continue;
