@@ -5484,6 +5484,38 @@ async fn deleting_a_task_waits_for_its_agent_to_exit_before_removing_the_worktre
     }
 }
 
+/// A store file `restore` could not read is skipped, so the id stays in the views with no task
+/// behind it: deleting it is the only way out, and it must clear the record and tell the views.
+#[tokio::test]
+async fn deleting_a_task_the_store_skipped_clears_its_record_and_notifies() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = tmp.path().join("store");
+    std::fs::create_dir_all(&store).unwrap();
+    let id = "b3e27d53bf4546ccb81f8609ceeb9456";
+    let file = store.join(format!("{id}.json"));
+    std::fs::write(&file, b"{\"task\": {\"id\": ").unwrap();
+    let mgr = manager(tmp.path(), Arc::default());
+    assert!(mgr.entries(id, None).is_err(), "the unreadable file leaves no task holding the id");
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = {
+        let events = events.clone();
+        Arc::new(move |event| events.lock().push(event))
+    };
+    mgr.subscribe_as("main", sink);
+
+    mgr.delete(id, false).await.unwrap();
+    assert!(!file.exists(), "the record of the task that cannot be loaded is gone");
+    assert!(
+        events.lock().iter().any(|e| matches!(e, AgentEvent::Removed { id: removed } if removed == id)),
+        "the views are told, or the conversation stays in the dock"
+    );
+
+    // Still a no-op: the docked conversation may ask twice.
+    mgr.delete(id, false).await.unwrap();
+    mgr.shutdown();
+}
+
 async fn delete_running_agent(no_load: bool) {
     let tmp = tempfile::tempdir().unwrap();
     let root = dunce::canonicalize(tmp.path()).unwrap();
