@@ -2423,6 +2423,7 @@ export const commands = {
 	runWithoutDerived: (configs: RunConfig_Deserialize[]) => typedError<RunConfig_Serialize[], IdeError>(__TAURI_INVOKE("run_without_derived", { configs })),
 	/**  The tests of an `xcodebuild test` result bundle, as `xcresulttool` reports them (JSON). */
 	runXcodeTestResults: (bundle: string) => typedError<string, IdeError>(__TAURI_INVOKE("run_xcode_test_results", { bundle })),
+	sbtLinkProjects: (paths: string[]) => typedError<BuildModel, IdeError>(__TAURI_INVOKE("sbt_link_projects", { paths })),
 	/**
 	 *  Runs the sbt report task of every sbt build of the window's project (the sbt tool
 	 *  window's Reload), reporting progress on `on_progress`; cancellable with
@@ -2430,6 +2431,7 @@ export const commands = {
 	 *  overlay the statically detected folders, and Project Structure marks still win.
 	 */
 	sbtSync: (request: RequestId, onProgress: Channel<SyncProgress>) => typedError<BuildModel, IdeError>(__TAURI_INVOKE("sbt_sync", { request, onProgress })),
+	sbtUnlinkProjects: (paths: string[]) => typedError<BuildModel, IdeError>(__TAURI_INVOKE("sbt_unlink_projects", { paths })),
 	/**  The project generators File › New Project offers, in list order. */
 	scaffoldCatalog: () => __TAURI_INVOKE<GeneratorInfo[]>("scaffold_catalog"),
 	/**
@@ -13657,6 +13659,8 @@ export type LanguagesSettings_Deserialize = {
 	swift?: SwiftSettings,
 	android?: AndroidSettings,
 	unity?: UnitySettings,
+	/**  Build Tools › sbt. */
+	sbt?: SbtSettings,
 };
 
 export type LanguagesSettings_Serialize = {
@@ -13684,6 +13688,8 @@ export type LanguagesSettings_Serialize = {
 	swift: SwiftSettings,
 	android: AndroidSettings,
 	unity: UnitySettings,
+	/**  Build Tools › sbt. */
+	sbt: SbtSettings,
 };
 
 export type LargeCommitFile = {
@@ -18100,6 +18106,16 @@ export type SbtProject = {
 	root: boolean,
 	/**  The external libraries of the last sbt sync; empty until one ran with dependencies. */
 	dependencies?: SbtDependency[],
+};
+
+/**  Build Tools › sbt. */
+export type SbtSettings = {
+	/**
+	 *  Linked build directories; absent preserves automatic discovery, empty unlinks all builds.
+	 *  Inside the opened project a folder is project-relative with forward slashes; outside it,
+	 *  the canonical absolute path.
+	 */
+	linkedProjects?: string[] | null,
 };
 
 /**  Progress of `scaffold_create`. */
