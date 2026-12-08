@@ -1688,19 +1688,28 @@ fn detect_repositories(
 ) -> IdeResult<Repos> {
     let mut roots = vec![root.to_path_buf()];
     roots.extend(content_roots(settings, root, build_cache, trusted));
-    Repos::discover_roots(&roots, &repository_scan_skips(settings))
+    Repos::discover_roots(&roots, &repository_scan_skips(root, settings))
 }
 
-/// Folders the search for nested repositories leaves out, besides hidden and dependency ones.
-fn repository_scan_skips(settings: &ide_core::settings::Settings) -> impl Fn(&Path) -> bool {
+/// Folders the search for nested repositories leaves out, besides hidden and dependency ones:
+/// the ignored names, Unity's generated folders and the folders marked Excluded in the project
+/// at `root` (like IDEA's `VcsRootScanner`, which doesn't visit excluded folders).
+fn repository_scan_skips(root: &Path, settings: &ide_core::settings::Settings) -> impl Fn(&Path) -> bool {
     let ignored = settings.ignored_names();
+    let excluded: Vec<PathBuf> = ProjectRoots::compute(Vec::new(), &settings.project_structure)
+        .roots
+        .into_iter()
+        .filter(|r| r.kind == ide_workspace::RootKind::Excluded && !r.path.is_empty())
+        .map(|r| root.join(r.path))
+        .collect();
     move |p: &Path| {
-        p.file_name().is_some_and(|n| {
-            let name = n.to_string_lossy();
-            ignored.is_ignored_name(&name)
-                || (ide_workspace::unity::GENERATED_DIRS.contains(&name.as_ref())
-                    && p.parent().is_some_and(ide_workspace::unity::is_project))
-        })
+        excluded.iter().any(|e| e == p)
+            || p.file_name().is_some_and(|n| {
+                let name = n.to_string_lossy();
+                ignored.is_ignored_name(&name)
+                    || (ide_workspace::unity::GENERATED_DIRS.contains(&name.as_ref())
+                        && p.parent().is_some_and(ide_workspace::unity::is_project))
+            })
     }
 }
 
@@ -1708,7 +1717,7 @@ fn repository_scan_skips(settings: &ide_core::settings::Settings) -> impl Fn(&Pa
 fn repository_searched(root: &Path, dir: &Path, settings: &ide_core::settings::Settings) -> bool {
     settings.vcs.git.enabled
         && !repository_excluded(root, dir, &settings.vcs.mappings)
-        && Repos::searched(root, dir, &repository_scan_skips(settings))
+        && Repos::searched(root, dir, &repository_scan_skips(root, settings))
 }
 
 fn repository_excluded(project_root: &Path, repo_root: &Path, mappings: &VcsMappings) -> bool {
@@ -1781,7 +1790,7 @@ impl BackendScan<'_> {
             let mut folders = vec![root.to_path_buf()];
             folders.extend(content_roots(&settings, root, build_cache, trusted));
             let markers: Vec<&str> = self.providers.iter().filter_map(|p| p.marker()).collect();
-            let skip = repository_scan_skips(&settings);
+            let skip = repository_scan_skips(root, &settings);
             for folder in &folders {
                 // The folder itself (its working copy may start above it): every provider.
                 if !found.iter().any(|b| folder.starts_with(b.root())) {
@@ -4215,5 +4224,50 @@ mod external_git_metadata_tests {
             assert!(*seen.lock() > 0, "no VcsChanged for a commit in {}", repo.display());
             host.close_project("main");
         }
+    }
+}
+
+#[cfg(test)]
+mod repository_scan_tests {
+    use super::{detect_repositories, repository_searched};
+    use ide_core::settings::Settings;
+    use std::path::Path;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git").current_dir(dir).args(args).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    fn init(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        git(dir, &["init", "-q", "-b", "main"]);
+        git(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
+    }
+
+    #[test]
+    fn folders_marked_excluded_are_not_searched_for_repositories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+        let (clone, sibling, lib) =
+            (root.join("research/clones/x"), root.join("research/notes"), root.join("research/clones/lib"));
+        init(&root);
+        init(&clone);
+        init(&sibling);
+        // A submodule the project declares stays a root inside an excluded folder.
+        init(&lib);
+        git(
+            &root,
+            &["-c", "protocol.file.allow=always", "submodule", "add", "-q", lib.to_str().unwrap(), "vendored/lib"],
+        );
+        let submodule = root.join("vendored/lib");
+        let mut settings = Settings::default();
+        settings.project_structure.excluded = vec!["research/clones/".into(), "vendored".into()];
+
+        let found = detect_repositories(&root, &settings, &tmp.path().join("cache"), true).unwrap().roots();
+        assert!(found.contains(&root) && found.contains(&sibling), "{found:?}");
+        assert!(found.contains(&submodule), "declared submodule: {found:?}");
+        assert!(!found.contains(&clone) && !found.contains(&lib), "repositories in an excluded folder: {found:?}");
+        assert!(!repository_searched(&root, &clone, &settings), "the watcher's rescan looks in excluded folders");
+        assert!(repository_searched(&root, &sibling, &settings));
     }
 }
