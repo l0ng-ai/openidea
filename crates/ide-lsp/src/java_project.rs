@@ -89,15 +89,23 @@ impl LspManager {
             if run.caps.read().raw["experimental"][CLASS_FILE] != true {
                 continue;
             }
-            let params = match archive {
-                Some((jar, entry)) => json!({ "archive": uri::path_to_uri_string(&jar), "entry": entry }),
+            let params = match &archive {
+                Some((jar, entry)) => json!({ "archive": uri::path_to_uri_string(jar), "entry": entry }),
                 None => disk_class_params(path, &internal_name.await?),
             };
             let target = Target::new(server.clone(), run);
             let result: Option<ClassFileDocument> =
                 self.call(&target, CLASS_FILE, params, None, REQUEST_TIMEOUT).await?;
-            let doc = result
-                .ok_or_else(|| IdeError::not_found(format!("{} could not resolve {}", server.name, path.display())))?;
+            let Some(doc) = result else {
+                // The class sits outside the server's project model — a disk file dragged into
+                // the window, say (java-analyzer#178). jdtls decompiles any class file it is
+                // handed a file URI for, even off the class path, so fall back to it before
+                // giving up; without jdtls, report the original server's answer.
+                if let Ok(target) = self.jdtls_class_file(path, archive).await {
+                    return Ok(target);
+                }
+                return Err(IdeError::not_found(format!("{} could not resolve {}", server.name, path.display())));
+            };
             // Go-to-definition also opens these materialized file URIs as ordinary editor paths.
             return uri::uri_to_path(&doc.uri)
                 .map(|path| path.to_string_lossy().into_owned())
