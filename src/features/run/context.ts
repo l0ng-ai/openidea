@@ -5,6 +5,7 @@
  */
 import type { RunConfig } from "@/platform/ipc";
 import { validateLanguages, type PythonTestRunner } from "@/platform/languageSettings";
+import { isAbsolutePath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { jvmModuleDir } from "@/platform/javaLaunch";
 import { djangoLabel, djangoTestsOf, hasDjangoTests } from "./djangoTypes";
@@ -463,7 +464,7 @@ export function pythonModuleRun(
 
 /** A command relative to the project root (`.venv/bin/python`), from `cwd` inside it. */
 function fromSubfolder(command: string, cwd: string): string {
-  if (!cwd || !command.includes("/") || command.startsWith("/") || /^[A-Za-z]:/.test(command)) return command;
+  if (!cwd || !/[\\/]/.test(command) || isAbsolutePath(command)) return command;
   return "../".repeat(cwd.split("/").length) + command;
 }
 

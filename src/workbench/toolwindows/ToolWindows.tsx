@@ -765,10 +765,15 @@ function HeaderRow({
           toggleMaximizeToolWindow(tw.id);
       }}
       onMouseDown={(e) => {
-        // A middle click on the header hides the window (like the Hide button).
-        // Not a press on the header's tabs or buttons, which close and act
-        // themselves: their event would otherwise hide the whole window too.
-        if (e.button !== 1 || (e.target as Element).closest('button, a, [role="tablist"], [role="separator"]')) return;
+        // A middle click, or a left click held with Shift, hides the window
+        // (like the Hide button, and like IDEA's Shift+click on the title bar;
+        // issue #8557). Not a press on the header's tabs or buttons, which
+        // close and act themselves: their event would otherwise hide the whole
+        // window too.
+        const middle = e.button === 1;
+        const shiftLeft = e.button === 0 && e.shiftKey;
+        if ((!middle && !shiftLeft) || (e.target as Element).closest('button, a, [role="tablist"], [role="separator"]'))
+          return;
         e.preventDefault();
         hideToolWindow(tw.id);
       }}

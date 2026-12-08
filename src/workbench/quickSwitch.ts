@@ -8,7 +8,7 @@ import { editorPrefs } from "@/platform/editorSettings";
 import { PRESET_TITLES, useKeymap } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import { showContextMenu, useContextMenuStore, type MenuItem } from "@/ui";
-import { themeGroups, type ThemeChoiceId } from "@/platform/themes";
+import { schemeGroups, themeGroups, useContributedSchemes, type ThemeChoiceId } from "@/platform/themes";
 import { currentThemeChoice, previewTheme, setTheme } from "./theme";
 
 async function setGlobal(key: string, value: unknown, what: string) {
@@ -87,7 +87,8 @@ export function keymapItems(keymapId: string, customKeymaps: string[]): MenuItem
 }
 
 export function colorSchemeItems(current: string | undefined): MenuItem[] {
-  const schemes = listSchemes(editorPrefs().customSchemes);
+  const contributed = useContributedSchemes.getState().schemes;
+  const schemes = listSchemes(editorPrefs().customSchemes, contributed);
   const value = current && schemes.some((s) => s.id === current) ? current : "theme-default";
   return [
     {
@@ -96,12 +97,24 @@ export function colorSchemeItems(current: string | undefined): MenuItem[] {
       checked: value === "theme-default",
       run: () => void setGlobal("editor.colorScheme", "theme-default", "color scheme"),
     },
-    ...schemes.map<MenuItem>((s) => ({
-      id: `scheme.${s.id}`,
-      label: s.name,
-      checked: s.id === value,
-      run: () => void setGlobal("editor.colorScheme", s.id, "color scheme"),
-    })),
+    ...schemes
+      .filter((s) => !s.pluginId)
+      .map<MenuItem>((s) => ({
+        id: `scheme.${s.id}`,
+        label: s.name,
+        checked: s.id === value,
+        run: () => void setGlobal("editor.colorScheme", s.id, "color scheme"),
+      })),
+    ...schemeGroups(contributed).flatMap<MenuItem>((group) => [
+      { kind: "header" as const, label: group.origin ?? group.pluginId, verbatim: true },
+      ...group.schemes.map<MenuItem>((s) => ({
+        id: `scheme.${s.id}`,
+        label: s.label,
+        verbatim: true,
+        checked: s.id === value,
+        run: () => void setGlobal("editor.colorScheme", s.id, "color scheme"),
+      })),
+    ]),
   ];
 }
 

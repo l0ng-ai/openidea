@@ -63,11 +63,13 @@
   min-height: min(40vh, 280px);
 }
 .field :global(.cm-editor) {
+  --composer-selection-bg: var(--bg-editor-selection-inactive);
   background: transparent;
   color: var(--fg-strong);
   font-size: var(--agent-fs-ui, var(--fs-ui));
 }
 .field :global(.cm-editor.cm-focused) {
+  --composer-selection-bg: var(--bg-editor-selection);
   outline: none;
 }
 .field :global(.cm-scroller) {
@@ -126,8 +128,16 @@
 .field :global(.cm-cursor) {
   border-left-color: var(--fg-strong);
 }
-.field ::selection {
-  background: var(--bg-editor-selection);
+.field :global(.cm-content)::selection {
+  background: transparent;
+}
+.field :global(.cm-selectionBackground),
+.field
+  :global(.cm-editor.cm-focused)
+  > :global(.cm-scroller)
+  > :global(.cm-selectionLayer)
+  :global(.cm-selectionBackground) {
+  background: var(--composer-selection-bg);
 }
 /* A dragged file over the box: what dropping does. */
 .dropOverlay {
@@ -461,6 +471,67 @@
 .refreshModels:disabled {
   color: var(--fg-muted);
 }
+/* Compact subscription usage limits shown inside the model popup when reported. */
+.modelLimitsFooter {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+}
+.modelLimitRow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+.modelLimitMeta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--fs-tiny, 11px);
+  line-height: 1.3;
+}
+.modelLimitName {
+  color: var(--fg-secondary);
+}
+.modelLimitRight {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-1-5);
+  font-variant-numeric: tabular-nums;
+}
+.modelLimitReset {
+  color: var(--fg-muted);
+}
+.modelLimitPercent {
+  color: var(--fg-strong);
+  font-weight: 500;
+}
+.modelLimitRow[data-tone="warning"] .modelLimitPercent {
+  color: var(--warning);
+}
+.modelLimitRow[data-tone="danger"] .modelLimitPercent {
+  color: var(--danger);
+}
+.modelLimitTrack {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--bg-hover);
+  overflow: hidden;
+}
+.modelLimitFill {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.modelLimitWarning {
+  background: var(--warning);
+}
+.modelLimitDanger {
+  background: var(--danger);
+}
 .quickSettings {
   display: flex;
   flex-direction: column;
@@ -647,9 +718,8 @@
   color: var(--fg-strong);
 }
 
-/* Attached files and the current-file suggestion: one height, like the chips in the text. */
-.attachment,
-.suggestion {
+/* Attached files: one height, like the chips in the text. */
+.attachment {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -661,31 +731,6 @@
   box-shadow: inset 0 0 0 1px var(--border);
   font-size: var(--fs-small);
   color: var(--fg-strong);
-}
-.suggestion {
-  padding-right: 8px;
-  border: 0;
-  background: none;
-  box-shadow: none;
-  outline: 1px dashed var(--border-strong);
-  outline-offset: -1px;
-  color: var(--fg-muted);
-  transition:
-    color var(--dur-fast) var(--ease),
-    background var(--dur-fast) var(--ease);
-}
-.suggestion:hover {
-  background: var(--bg-hover);
-  color: var(--fg-strong);
-}
-.suggestion:focus-visible {
-  outline: 2px solid var(--focus-ring);
-}
-/* The file name truncates first; the hint stays on one line. */
-.suggestionHint {
-  flex: none;
-  white-space: nowrap;
-  color: var(--fg-faint);
 }
 .removeChip {
   display: grid;
@@ -708,14 +753,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.selectionLines {
-  flex: none;
-  color: var(--fg-muted);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
 
-/* `@` / `/` completion; aligned to the composer width so it never jitters or overflows narrow panes. */
+/* `@` / `/` completion; capped to the composer width to fit narrow panes. */
 .popup {
   display: flex;
   flex-direction: column;

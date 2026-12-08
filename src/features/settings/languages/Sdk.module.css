@@ -279,7 +279,7 @@
   padding: 6px 8px;
   border-radius: var(--radius-small);
   background: var(--bg-editor);
-  color: var(--fg-secondary);
+  color: var(--fg-editor);
   font-family: var(--font-mono);
   font-size: var(--fs-small);
   white-space: pre-wrap;
@@ -621,15 +621,20 @@
   flex-wrap: wrap;
   min-height: 0;
 }
+/* The module list takes the height of the module's details beside it and scrolls inside it; its
+   own items don't grow the row. Wrapped below the details, it keeps a height of its own. */
 .modulesLayout > .sideList {
   flex: 1 1 140px;
   min-width: 0;
+  contain: size;
+  min-height: min(360px, 42vh);
 }
 .modulesLayout > .detailPane {
   flex: 4 1 370px;
 }
 .modulesLayout .sideItems {
-  max-height: min(360px, 42vh);
+  flex: 1 1 0;
+  min-height: 0;
 }
 .splitLayout {
   display: grid;

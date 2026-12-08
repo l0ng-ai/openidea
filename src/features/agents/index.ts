@@ -272,6 +272,7 @@ export function activate(): () => void {
     registerTitleItem({
       id: "agents.newTask",
       title: "New Agent Task",
+      icon: "toolwindow-agents",
       align: "right",
       priority: 10,
       component: NewTaskTitleItem,

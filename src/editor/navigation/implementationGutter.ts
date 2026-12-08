@@ -555,8 +555,8 @@ async function superMethodsFrom(
  * Overriders of a type's methods from one walk of its subtypes and their outlines, instead of one
  * implementation request per method: jdtls builds the type hierarchy again for every implementation
  * request, so a large interface kept it busy long enough to hold up navigation. Only for servers
- * whose outline names carry the signature (`save(T, int)`), and only while the walk takes fewer
- * requests than it replaces. A method whose name a subtype reuses with another signature
+ * whose outline names or details carry the signature (`save(T, int)`), and only while the walk
+ * takes fewer requests than it replaces. A method whose name a subtype reuses with another signature
  * (`save(Order)` for a generic `save(T)`) is left to its implementation request. The type's own
  * marker lists the subtypes found.
  */

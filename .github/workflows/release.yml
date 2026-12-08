@@ -38,7 +38,7 @@ jobs:
       release_id: ${{ steps.release.outputs.id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { ref: "${{ env.TAG }}" }
+        with: { ref: "${{ env.TAG }}", persist-credentials: false }
       - name: Tag matches app version
         run: |
           app="v$(jq -r .version src-tauri/tauri.conf.json)"
@@ -114,21 +114,22 @@ jobs:
     environment: release
     runs-on: ubuntu-22.04
     env:
-      SIGNING_KEY: ${{ secrets.PLUGIN_SIGNING_KEY }}
       NIGHTLY: ${{ inputs.nightly == true }}
     steps:
       - id: key
+        env:
+          HAS_SIGNING_KEY: ${{ secrets.PLUGIN_SIGNING_KEY != '' }}
         run: |
           if [ "$NIGHTLY" = true ]; then
             echo "a nightly does not publish the official plugins"
             echo "skip=true" >> "$GITHUB_OUTPUT"
-          elif [ -z "$SIGNING_KEY" ]; then
+          elif [ "$HAS_SIGNING_KEY" != true ]; then
             echo "::warning::PLUGIN_SIGNING_KEY is not set: the official plugins are not published"
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.key.outputs.skip != 'true'
-        with: { ref: "${{ env.TAG }}" }
+        with: { ref: "${{ env.TAG }}", persist-credentials: false }
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         if: steps.key.outputs.skip != 'true'
         with: { targets: wasm32-wasip2 }
@@ -151,6 +152,7 @@ jobs:
         if: steps.key.outputs.skip != 'true'
         shell: bash
         env:
+          SIGNING_KEY: ${{ secrets.PLUGIN_SIGNING_KEY }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail

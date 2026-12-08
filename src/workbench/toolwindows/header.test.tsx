@@ -59,6 +59,28 @@ it("middle click on the header title hides the tool window", () => {
   expect(isToolWindowVisible("run")).toBe(false);
 });
 
+it("shift-click on the header hides the tool window, as IDEA does", () => {
+  showToolWindow("run");
+  render(<ToolWindowLayout editor={null} />);
+  expect(isToolWindowVisible("run")).toBe(true);
+  fireEvent.mouseDown(header("run"), { button: 0, shiftKey: true });
+  expect(isToolWindowVisible("run")).toBe(false);
+});
+
+it("a plain left click on the header leaves the tool window open", () => {
+  showToolWindow("run");
+  render(<ToolWindowLayout editor={null} />);
+  fireEvent.mouseDown(header("run"), { button: 0 });
+  expect(isToolWindowVisible("run")).toBe(true);
+});
+
+it("shift-click on a header button leaves the tool window open", () => {
+  showToolWindow("run");
+  render(<ToolWindowLayout editor={null} />);
+  fireEvent.mouseDown(screen.getByRole("button", { name: "Hide" }), { button: 0, shiftKey: true });
+  expect(isToolWindowVisible("run")).toBe(true);
+});
+
 it("middle click on a header button leaves the tool window open", () => {
   showToolWindow("run");
   render(<ToolWindowLayout editor={null} />);

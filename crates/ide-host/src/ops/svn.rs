@@ -456,26 +456,49 @@ pub async fn svn_checkout(
     revision: Option<String>,
     depth: Option<SvnDepth>,
     ignore_externals: Option<bool>,
+    force: Option<bool>,
 ) -> IdeResult<()> {
     let ctx = svn_context_for_window(host, window);
+    let dest_for_work = dest.clone();
+    crate::clone::run_clone_task(
+        host.clone_tasks.clone(),
+        host.requests.clone(),
+        host.runtime.clone(),
+        request,
+        "Checking out",
+        "subversion",
+        dest,
+        on_output,
+        move |cancel, report| {
+            WorkingCopy::checkout_with_options(
+                &url,
+                revision.as_deref(),
+                &dest_for_work,
+                depth.map(Into::into).unwrap_or_default(),
+                ignore_externals.unwrap_or(false),
+                force.unwrap_or(false),
+                ctx,
+                &cancel,
+                report,
+            )
+            .map(|_| ())
+        },
+    )
+    .await
+}
+
+/// The root URL of the repository a remote `url` is in: Get from VCS › Subversion checks a
+/// folder out under its path from there, as IntelliJ's checkout does.
+#[command(trust = outside_restricted)]
+pub async fn svn_url_repository_root(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    url: String,
+) -> IdeResult<String> {
+    let ctx = svn_context_for_window(host, window);
     let cancel = host.begin_request(request);
-    let result = blocking(move || {
-        let report = |line: String| {
-            let _ = on_output.send(line);
-        };
-        WorkingCopy::checkout_with_options(
-            &url,
-            revision.as_deref(),
-            &dest,
-            depth.map(Into::into).unwrap_or_default(),
-            ignore_externals.unwrap_or(false),
-            ctx,
-            &cancel,
-            &report,
-        )
-        .map(|_| ())
-    })
-    .await;
+    let result = blocking(move || ide_svn::repository_root_url(&url, ctx, &cancel)).await;
     host.end_request(request);
     result
 }
@@ -1356,6 +1379,7 @@ ide_command::domain!(
     svn_switch_url,
     svn_unlock,
     svn_upgrade,
+    svn_url_repository_root,
     svn_update_options,
     svn_version,
     svn_working_copy_info,

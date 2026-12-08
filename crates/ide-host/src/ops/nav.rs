@@ -398,6 +398,40 @@ pub async fn fs_resolve_reference(
     .await
 }
 
+/// The file `path` names elsewhere in the project when it reaches it through a symlink: a
+/// workspace package a language server links through `node_modules`. `None` for other paths.
+#[command(trust = always)]
+pub async fn fs_real_project_path(host: &Host, window: &str, path: IpcPath) -> IdeResult<Option<IpcPath>> {
+    let Ok(project) = host.project(window) else { return Ok(None) };
+    let root = project.root.clone();
+    blocking(move || Ok(real_project_path(&path, &root).map(Into::into))).await
+}
+
+/// Only for paths spelled under the (canonical) project `root`: shares and other paths are not probed.
+fn real_project_path(path: &Path, root: &Path) -> Option<PathBuf> {
+    if !path.starts_with(root) || ide_core::network_path::is_network_path(path) {
+        return None;
+    }
+    let real = dunce::canonicalize(path).ok()?;
+    (real != path && real.starts_with(root)).then_some(real)
+}
+
+/// The file whose folder a path typed in `doc` resolves against.
+///
+/// A notebook's cell is a document of the language servers only, and its own uri names no file:
+/// a relative path typed there has to resolve from the notebook, as it does from a text file.
+#[command(trust = always)]
+pub async fn nav_document_file(host: &Host, window: &str, doc: DocId) -> IdeResult<Option<IpcPath>> {
+    let project = host.project(window)?;
+    blocking(move || {
+        if let Ok(snap) = project.documents.snapshot(doc) {
+            return Ok(Some(snap.path));
+        }
+        Ok(project.lsp.cell_text(doc).map(|cell| IpcPath::from(cell.path)))
+    })
+    .await
+}
+
 /// Files and folders that continue `prefix`, a path being typed in `from`.
 #[command(trust = always)]
 pub async fn path_completions(
@@ -629,10 +663,12 @@ ide_command::domain!(
     find_files_named,
     find_symbols,
     find_symbols_named,
+    fs_real_project_path,
     fs_resolve_reference,
     index_file_extensions,
     index_status,
     mark_recent,
+    nav_document_file,
     nav_index_definitions,
     nav_inheritance,
     nav_pytest_fixture_rename,
@@ -650,3 +686,33 @@ ide_command::domain!(
     web_goto,
     web_unresolved_references,
 );
+
+#[cfg(all(test, unix))]
+mod real_project_path_tests {
+    use super::*;
+
+    #[test]
+    fn links_through_symlinks_resolve_to_the_file_in_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap().join("repo");
+        let core = root.join("packages/core");
+        std::fs::create_dir_all(&core).unwrap();
+        std::fs::write(core.join("_colors.scss"), "").unwrap();
+        std::fs::create_dir_all(root.join("node_modules/@scope")).unwrap();
+        std::os::unix::fs::symlink(&core, root.join("node_modules/@scope/core")).unwrap();
+        std::os::unix::fs::symlink(root.join("node_modules/@scope/core"), root.join("node_modules/again")).unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("a.scss"), "").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("node_modules/ext")).unwrap();
+
+        let real = |p: &Path| real_project_path(p, &root);
+        let colors = Some(core.join("_colors.scss"));
+        assert_eq!(real(&root.join("node_modules/@scope/core/_colors.scss")), colors);
+        assert_eq!(real(&root.join("node_modules/again/_colors.scss")), colors, "nested links");
+        assert_eq!(real(&core.join("_colors.scss")), None, "already the file itself");
+        assert_eq!(real(&root.join("node_modules/ext/a.scss")), None, "resolves outside the project");
+        assert_eq!(real(&root.join("node_modules/@scope/core/missing.scss")), None);
+        assert_eq!(real(&outside.join("a.scss")), None, "outside the project");
+    }
+}
