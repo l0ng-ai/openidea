@@ -37,6 +37,7 @@ export const visualStudioMacos: Record<string, string[]> = {
   "code.overrideMethods": [],
   "code.quickDocumentation": ["Meta+K I", "Meta+K Meta+I", "Ctrl+Shift+F1"],
   "code.reformat": ["Alt+Meta+Enter", "Meta+K F", "Meta+K Meta+F", "Meta+K D", "Meta+K Meta+D"],
+  "vcs.reformatCommitMessage": ["Alt+Meta+Enter", "Meta+K F", "Meta+K Meta+F", "Meta+K D", "Meta+K Meta+D"],
   "code.selectAllOccurrences": ["Alt+Shift+;"],
   "code.showErrorDescription": [],
   "code.shrinkSelection": ["Alt+Meta+Left"],

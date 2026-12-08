@@ -33,10 +33,21 @@ import {
   registerServiceProvider,
   registerTitleItem,
   registerToolWindow,
+  onBuildCompleted,
 } from "@/workbench/contributions";
 import { useFlutterRunApps } from "@/workbench/flutterRunApps";
 import { restartFlutterDaemon, selectFlutterDevice, useFlutterDevices } from "@/workbench/flutterDevices";
 import { chooserJustClosed, ConfigChooserOverlay } from "./ConfigChooser";
+import {
+  discover,
+  resetUnitTests,
+  runUnitTests,
+  stopDiscovery,
+  UNIT_TESTS,
+  unitTestsSelection,
+  useUnitTests,
+  watchTestRuns,
+} from "./unitTests";
 import {
   compiledDebugPlan,
   contextMenuItems,
@@ -608,6 +619,70 @@ export function activate(): () => void {
           },
         ])
       : () => {},
+    registerToolWindow({
+      id: UNIT_TESTS,
+      title: "Unit Tests",
+      icon: "toolwindow-unit-tests",
+      anchor: "bottom",
+      // Listed under the stripe's "…" until first opened: most projects are not .NET ones.
+      stripe: "onUse",
+      order: 7,
+      component: lazyComponent(() => import("./UnitTestsView").then((m) => m.UnitTestsView)),
+    }),
+    registerActions([
+      {
+        id: "unitTests.run",
+        title: "Run Unit Tests",
+        description: "Runs the tests selected in the Unit Tests window, or all of them.",
+        category: "Run",
+        icon: "run",
+        when: "projectOpen",
+        run: () => runUnitTests(unitTestsSelection.ids, "run"),
+      },
+      {
+        id: "unitTests.debug",
+        title: "Debug Unit Tests",
+        description: "Debugs the tests selected in the Unit Tests window, or all of them.",
+        category: "Run",
+        icon: "debug",
+        when: "projectOpen",
+        run: () => runUnitTests(unitTestsSelection.ids, "debug"),
+      },
+      {
+        id: "unitTests.runWithCoverage",
+        title: "Run Unit Tests with Coverage",
+        description: "Runs the tests selected in the Unit Tests window, or all of them, with coverage.",
+        category: "Run",
+        icon: "run-coverage",
+        when: "projectOpen",
+        run: () => runUnitTests(unitTestsSelection.ids, "coverage"),
+      },
+      {
+        id: "unitTests.refresh",
+        title: "Refresh Unit Tests",
+        description: "Builds the .NET test projects and lists their tests again.",
+        category: "Run",
+        icon: "refresh",
+        when: "projectOpen",
+        run: () => discover(),
+      },
+      {
+        id: "unitTests.stopDiscovery",
+        title: "Stop Test Discovery",
+        category: "Run",
+        icon: "stop",
+        when: "projectOpen",
+        run: () => stopDiscovery(),
+      },
+    ]),
+    watchTestRuns(),
+    // A build refreshes the window once it has listed the tests.
+    onBuildCompleted((e) => {
+      if (useUnitTests.getState().loaded && e.system === "dotnet") void discover();
+    }),
+    useProject.subscribe((s, prev) => {
+      if (prev.project?.root && s.project?.root !== prev.project.root) resetUnitTests();
+    }),
     registerToolWindow({
       id: "run",
       title: "Run",
