@@ -181,7 +181,7 @@ export function activateDiffWindow(parent: string): () => void {
               return;
             }
           }
-          await save();
+          await documents.saveAndHandOff(parent, save);
           await documents.dispose();
           closed = true;
         } catch (error) {

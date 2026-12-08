@@ -1,5 +1,6 @@
 /** Editor actions (ids from keymaps/intellij-macos.ts). */
 import { writeClipboardText } from "@/platform/clipboard";
+import type { SyntaxNode } from "@lezer/common";
 import { EditorSelection, type EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import {
@@ -314,11 +315,49 @@ function resetAllFontSize(): void {
 /** One stack per selection range (by index): ⌥↑ / ⌥↓ work on every caret. */
 const stacks = new WeakMap<EditorSlot, SelectionStack[]>();
 
+function isGroupMember(state: EditorState, node: SyntaxNode): boolean {
+  return (
+    node.type.is("Statement") ||
+    node.name === "LineComment" ||
+    (node.name === "BlockComment" && state.sliceDoc(node.from, node.from + 3) !== "/**")
+  );
+}
+
+/** Select adjacent sibling statements and comments, leaving switch labels and blank lines as boundaries. */
+function statementGroup(state: EditorState, sel: SimpleRange): SimpleRange | null {
+  const line = state.doc.lineAt(sel.from);
+  const pos = Math.max(sel.from, line.from + line.text.length - line.text.trimStart().length);
+  for (let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, 1); node; node = node.parent) {
+    if (!node.parent || !["Block", "SwitchBlock", "SwitchBody"].includes(node.parent.name)) continue;
+    if (!isGroupMember(state, node)) continue;
+    let first = node;
+    let last = node;
+    for (let prev = first.prevSibling; prev && isGroupMember(state, prev); prev = first.prevSibling) {
+      if (state.doc.lineAt(first.from).number - state.doc.lineAt(prev.to).number > 1) break;
+      first = prev;
+    }
+    for (let next = last.nextSibling; next && isGroupMember(state, next); next = last.nextSibling) {
+      if (state.doc.lineAt(next.from).number - state.doc.lineAt(last.to).number > 1) break;
+      last = next;
+    }
+    if (first.from === last.from) continue;
+    const start = state.doc.lineAt(first.from);
+    const end = state.doc.lineAt(last.to);
+    if (state.sliceDoc(start.from, first.from).trim() || state.sliceDoc(last.to, end.to).trim()) {
+      return { from: first.from, to: last.to };
+    }
+    return { from: start.from, to: end.to };
+  }
+  return null;
+}
+
 /** Syntax-tree candidates when the backend has nothing (or the language isn't parsed there). */
 export function syntaxCandidates(state: EditorState, sel: SimpleRange): SimpleRange[] {
   const out: SimpleRange[] = [];
   const word = state.wordAt(sel.from);
   if (word) out.push({ from: word.from, to: word.to });
+  const group = statementGroup(state, sel);
+  if (group) out.push(group);
   const tree = syntaxTree(state);
   for (
     let node: ReturnType<typeof tree.resolveInner> | null = tree.resolveInner(sel.from, 1);
