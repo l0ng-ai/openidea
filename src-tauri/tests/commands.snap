@@ -126,6 +126,7 @@ app_update_window_ready                      always             desktop      bin
 apply_workspace_edit                         always             project_host bindings async
 build_compile_file                           trusted            project_host bindings async
 build_dotnet_command                         trusted            project_host bindings async
+build_dotnet_ef                              trusted            project_host bindings async
 build_dotnet_format                          trusted            project_host bindings async
 build_dotnet_publish                         trusted            project_host bindings async
 build_model                                  trusted            project_host bindings async
@@ -777,6 +778,7 @@ sdk_container_python_refresh                 trusted            project_host bin
 sdk_detect                                   outside_restricted project_host bindings async
 sdk_dotnet_pin                               outside_restricted project_host bindings async
 sdk_dotnet_status                            outside_restricted project_host bindings async
+sdk_dotnet_user_secrets                      trusted            project_host bindings async
 sdk_flutter_at                               outside_restricted project_host bindings async
 sdk_jdk_at                                   outside_restricted project_host bindings async
 sdk_locate_tools                             outside_restricted project_host bindings async
