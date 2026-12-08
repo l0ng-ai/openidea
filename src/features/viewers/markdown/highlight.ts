@@ -293,8 +293,11 @@ export function previewSelectionOf(root: HTMLElement): { text: string; range: Ra
       const trimmed = range.cloneRange();
       trimmed.setEnd(end, range.endOffset - trailing.length);
       if (trimmed.toString() === text) {
-        sel.removeAllRanges();
-        sel.addRange(trimmed);
+        // Move the selection in place instead of clearing it: this runs on every
+        // `selectionchange`, and a drag across a word boundary briefly ends in a space, so
+        // `removeAllRanges()` kept dropping the drag's anchor and the selection the user had
+        // just made disappeared (#8771).
+        sel.setBaseAndExtent(trimmed.startContainer, trimmed.startOffset, end, range.endOffset - trailing.length);
         range = trimmed;
       }
     }

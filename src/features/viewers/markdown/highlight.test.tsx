@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
@@ -349,6 +349,30 @@ describe("a word selected in the preview", () => {
       sel.addRange(range);
       expect(previewSelectionOf(root)?.text).toBe("Order");
       expect(sel.toString()).toBe("Order");
+    } finally {
+      root.remove();
+    }
+  });
+
+  it("moves the selection in place, so a drag through a word boundary keeps its anchor (#8771)", () => {
+    const root = document.createElement("div");
+    root.innerHTML = "<p>Manage <strong>Order</strong> items</p>";
+    document.body.append(root);
+    try {
+      const strong = root.querySelector("strong")!.firstChild!;
+      const after = root.querySelector("strong")!.nextSibling!;
+      const range = document.createRange();
+      range.setStart(strong, 0);
+      range.setEnd(after, 1);
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(range);
+      const clear = vi.spyOn(sel, "removeAllRanges");
+      expect(previewSelectionOf(root)?.text).toBe("Order");
+      // Clearing the ranges mid-drag drops the selection WebKit is dragging out.
+      expect(clear).not.toHaveBeenCalled();
+      expect(sel.toString()).toBe("Order");
+      clear.mockRestore();
     } finally {
       root.remove();
     }
