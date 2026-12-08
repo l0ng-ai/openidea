@@ -3,6 +3,8 @@
  * hierarchy + the supertypes' document symbols), minus the ones the type
  * itself or a nearer supertype declares.
  */
+import { javaLanguage } from "@codemirror/lang-java";
+import type { Text } from "@codemirror/state";
 import { baseName, outlineSignature } from "@/editor/navigation/structureNav";
 import type { HierarchyItem, OutlineItem, Pos } from "@/platform/ipc";
 import { isTypeKind } from "../common/open";
@@ -18,12 +20,32 @@ export interface InheritedMember {
 export interface InheritedDeps {
   supertypes: (path: string, pos: Pos) => Promise<HierarchyItem[]>;
   outline: (path: string) => Promise<OutlineItem[]>;
+  recordComponents?: ReadonlyMap<string, readonly string[]>;
 }
 
 const SKIPPED = new Set(["constructor"]);
 
 /** Key of a type in the current file: its identifier's position. */
 export const typeKey = (item: OutlineItem) => `${item.selection_range.start.line}:${item.selection_range.start.col}`;
+
+export function javaRecordComponents(source: Text): Map<string, string[]> {
+  const records = new Map<string, string[]>();
+  javaLanguage.parser.parse(source.toString()).iterate({
+    enter(node) {
+      if (node.name !== "RecordDeclaration") return;
+      const name = node.node.getChild("Definition");
+      const header = node.node.getChild("RecordHeader");
+      if (!name || !header) return;
+      const line = source.lineAt(name.from);
+      const components = header.getChildren("RecordComponent").flatMap((component) => {
+        const definition = component.getChild("Definition");
+        return definition ? [source.sliceString(definition.from, definition.to)] : [];
+      });
+      records.set(`${line.number - 1}:${name.from - line.from}`, components);
+    },
+  });
+  return records;
+}
 
 /** Every type declared in `items`, nested ones included. */
 export function typesIn(items: readonly OutlineItem[], out: OutlineItem[] = []): OutlineItem[] {
@@ -67,11 +89,8 @@ export async function inheritedMembers(
       ? `m:${outlineSignature({ ...m, name: varargs(m.name), detail: m.detail && varargs(m.detail) }).replace(/\s+/g, "")}`
       : baseName(m.name);
   const own = new Set(type.children.map(key));
-  // A record component's implicit accessor implements an interface's `name()` (`record User(String
-  // name) implements Named`), and outlines list only the component, as a field.
-  const accessors = new Set(
-    bySignature ? type.children.filter((c) => c.kind === "field").map((c) => `m:${baseName(c.name)}()`) : [],
-  );
+  const components = bySignature ? deps.recordComponents?.get(typeKey(type)) : undefined;
+  const accessors = new Set(components?.map((name) => `m:${name}()`));
   const out: InheritedMember[] = [];
   const seen = new Set<string>();
   const outlines = new Map<string, Promise<OutlineItem[]>>();

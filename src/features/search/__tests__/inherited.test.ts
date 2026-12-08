@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { Text } from "@codemirror/state";
 import type { ClassInheritance, HierarchyItem, OutlineItem, Pos } from "@/platform/ipc";
 import { pythonHierarchy, pythonSupertypeItems } from "@/editor/navigation/pythonHierarchy";
-import { inheritedMembers, typeKey, typesIn } from "../structure/inherited";
+import { inheritedMembers, javaRecordComponents, typeKey, typesIn } from "../structure/inherited";
 import { keyOutline, symbolPathAt, withInherited } from "../structure/outline";
 
 const item = (
@@ -127,6 +128,14 @@ describe("Show Inherited hides only what the type overrides", () => {
     expect(members.map((m) => m.item.name)).toEqual(["name()", "ordinal()"]);
   });
 
+  it("keeps an interface method named like an ordinary class field", async () => {
+    const own = item("User", "class", 0, [item("name", "field", 1)]);
+    const named = item("Named", "interface", 0, [item("name()", "method", 1)]);
+    const recordComponents = javaRecordComponents(Text.of(["class User implements Named { String name; }"]));
+    const members = await inheritedMembers("/p/Dog.java", own, { ...animalDeps(named), recordComponents }, true);
+    expect(members.map((m) => m.item.name)).toEqual(["name()"]);
+  });
+
   it("compares source-text parameters regardless of spacing and varargs", async () => {
     const own = item("Dog", "class", 0, [
       item("take", "method", 1, [], "(Map<String,Integer> m)"),
@@ -141,13 +150,19 @@ describe("Show Inherited hides only what the type overrides", () => {
     expect(await inheritedMembers("/p/Dog.java", own, animalDeps(animal), true)).toEqual([]);
   });
 
-  it("hides an interface method a record component implements, but not a class method", async () => {
-    const user = item("User", "class", 0, [item("name", "field", 1, [], "String")]);
-    const named = item("Named", "interface", 0, [item("name", "method", 1, [], "(): String")]);
-    expect(await inheritedMembers("/p/Dog.java", user, animalDeps(named), true)).toEqual([]);
-    const base = item("Base", "class", 0, [item("name", "method", 1, [], "(): String")]);
-    const members = await inheritedMembers("/p/Dog.java", user, animalDeps(base), true);
-    expect(members.map((m) => m.item.name)).toEqual(["name"]);
+  it("hides only the interface method implemented by a record component accessor", async () => {
+    const user = item("User", "class", 0, [item("name", "field", 1), item("flag", "field", 2)]);
+    user.selection_range = { start: { line: 0, col: 7 }, end: { line: 0, col: 11 } };
+    const named = item("Named", "interface", 0, [
+      item("name()", "method", 1),
+      item("name(int)", "method", 2),
+      item("flag()", "method", 3),
+    ]);
+    const recordComponents = javaRecordComponents(
+      Text.of(["record User(String name) implements Named { static int flag; }"]),
+    );
+    const members = await inheritedMembers("/p/Dog.java", user, { ...animalDeps(named), recordComponents }, true);
+    expect(members.map((m) => m.item.name)).toEqual(["name(int)", "flag()"]);
   });
 
   it("hides a field by name, whatever its detail", async () => {
