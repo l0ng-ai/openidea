@@ -198,6 +198,18 @@ fn cancel_pending_tab_switch() {
     }
 }
 
+/// Makes the window's WKWebView first responder on the AppKit main thread so a newly shown
+/// or focused window accepts keyboard input immediately without an extra click.
+pub fn focus_webview(window: &WebviewWindow) {
+    let target = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        let Some(native) = native(&target) else { return };
+        if let Some(view) = web_view(native) {
+            native.makeFirstResponder(Some(&view));
+        }
+    });
+}
+
 fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, target: &WebviewWindow) -> bool {
     let Some(shown) = native(target) else {
         tracing::debug!(target = target.label(), "cannot sync native tab group without the target window");
@@ -231,6 +243,9 @@ fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, targe
         hide_tab_bar(shown);
         if !shown.isKeyWindow() {
             shown.makeKeyAndOrderFront(None);
+        }
+        if let Some(view) = web_view(shown) {
+            shown.makeFirstResponder(Some(&view));
         }
         for member in members {
             if let Some(window) = native(member) {

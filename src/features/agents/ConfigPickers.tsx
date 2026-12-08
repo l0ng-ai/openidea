@@ -9,7 +9,15 @@ import { Icon, IconButton, Popup, Select, T, Toggle } from "@/ui";
 import { SelectListbox, type SelectOption } from "@/ui/Select";
 import { Spinner } from "@/ui/Spinner";
 import { useAgentSettings } from "./agentSettings";
-import { isContextOption, limitParts, mainOptions, meterTone, modelConfigOptions, modeIcon } from "./composerModel";
+import {
+  isContextOption,
+  isUncategorizedBooleanOption,
+  limitParts,
+  mainOptions,
+  meterTone,
+  modelConfigOptions,
+  modeIcon,
+} from "./composerModel";
 import { togglePinnedModel, useAgents } from "./store";
 import styles from "./Composer.module.css";
 
@@ -110,10 +118,10 @@ function agentValueOption(v: AgentConfigOption["values"][number]): SelectOption 
   return { value: v.value, label: v.name, verbatim: true, detail: v.description ?? undefined, verbatimDetail: true };
 }
 
-/** The on and off values of a two-state permissions or fast option, or null when it has other values. */
+/** The on and off values for options presented as switches. */
 function switchValues(option: AgentConfigOption): { on: string; off: string } | null {
   const isFast = option.id === "fast" || (option.category === "model_config" && !isContextOption(option.id));
-  if (option.category !== "permissions" && !isFast) return null;
+  if (option.category !== "permissions" && !isFast && !isUncategorizedBooleanOption(option)) return null;
   const on = option.values.find((v) => /^(on|true)$/i.test(v.value))?.value;
   const off = option.values.find((v) => /^(off|false)$/i.test(v.value))?.value;
   return on && off ? { on, off } : null;

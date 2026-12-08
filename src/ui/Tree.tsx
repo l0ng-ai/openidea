@@ -179,6 +179,8 @@ export interface TreeProps<T> {
   /** Rows can be dragged to other components: what dragging `nodes` (the pressed row, or the
    *  selection containing it) carries, or null when they can't be dragged. */
   getDragData?: (nodes: T[]) => DragData | null;
+  /** Optional OS drag handoff when a row drag leaves the window viewport; returns true when started. */
+  onDragOut?: (nodes: T[]) => boolean;
 }
 
 /** Remember intrinsic widths by identity, including rows outside the virtual window. */
@@ -980,7 +982,11 @@ export function Tree<T>(props: TreeProps<T>) {
                             ? rows.filter((r) => selected.has(r.key)).map((r) => r.node)
                             : [row.node];
                           const data = props.getDragData!(nodes);
-                          if (data) startPointerDrag(e, e.currentTarget, data, { always: true });
+                          if (data)
+                            startPointerDrag(e, e.currentTarget, data, {
+                              always: true,
+                              onLeaveWindow: props.onDragOut ? () => props.onDragOut!(nodes) : undefined,
+                            });
                         }
                       : undefined
                 }

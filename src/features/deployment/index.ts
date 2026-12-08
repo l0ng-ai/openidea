@@ -79,7 +79,7 @@ export function activate(): () => void {
       icon: "web",
       anchor: "right",
       order: 30,
-      requiresProject: true,
+      requiresProject: false,
       stripe: "onUse",
       component: lazyComponent(() => import("./RemoteHostView").then((m) => m.RemoteHostView)),
     }),

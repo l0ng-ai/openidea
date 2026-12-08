@@ -9,6 +9,7 @@ import type {
   AgentChangesView,
   AgentCommand,
   AgentConfigOption,
+  AgentConfigChoice,
   AgentEntry,
   AgentEvent,
   AgentImage,
@@ -76,6 +77,7 @@ import {
   SESSION_KIND,
   TOOL_WINDOW,
   appendEntry,
+  appendEntryInPlace,
   changesKey,
   entriesKey,
   isBusy,
@@ -139,6 +141,12 @@ interface AgentsState {
   unread: Set<string>;
   /** Entries of the tasks (and subagents) opened in this window, by `entriesKey`. */
   entries: Map<string, AgentEntry[]>;
+  /**
+   * Bumped for each conversation whose streamed text grew an entry in place: `entries` keeps its
+   * identity there, so its subscribers read the conversation again when this changes. Mutated in
+   * place (like `scrollPositions`) so a streamed chunk stays O(1).
+   */
+  entryRevisions: Map<string, number>;
   /** Local echoes while an idle task accepts its next message. Never part of backend history. */
   pendingPrompts: Map<string, Extract<AgentEntry, { type: "user" }>>;
   entryLoads: Map<string, { error: string | null }>;
@@ -217,6 +225,8 @@ function save(key: string, value: unknown) {
 }
 
 interface SavedComposerDraft {
+  targetProvider?: string;
+  targetConfig?: AgentConfigChoice[];
   text: string;
   files: FileRef[];
 }
@@ -233,7 +243,15 @@ export function loadSavedComposerDrafts(): Map<string, ComposerDraft> {
           (f): f is FileRef => !!f && typeof f === "object" && typeof f.path === "string" && typeof f.rel === "string",
         )
       : [];
-    const draft: ComposerDraft = { text: entry.text, files, images: [] };
+    const draft: ComposerDraft = {
+      text: entry.text,
+      files,
+      images: [],
+      ...(typeof entry.targetProvider === "string" && { targetProvider: entry.targetProvider }),
+      ...(Array.isArray(entry.targetConfig) && {
+        targetConfig: entry.targetConfig.filter((c) => c && typeof c.id === "string" && typeof c.value === "string"),
+      }),
+    };
     if (canSend(draft) && draft.text.length <= MAX_SAVED_DRAFT_CHARS) out.set(key, draft);
     if (out.size >= MAX_SAVED_DRAFTS) break;
   }
@@ -254,7 +272,10 @@ function writeComposerDrafts(composers: Map<string, ComposerDraft>) {
     ) {
       continue;
     }
-    entries.push([key, { text: draft.text, files: draft.files }]);
+    entries.push([
+      key,
+      { text: draft.text, files: draft.files, targetProvider: draft.targetProvider, targetConfig: draft.targetConfig },
+    ]);
   }
   const trimmed = entries.slice(-MAX_SAVED_DRAFTS);
   save(COMPOSER_DRAFTS_KEY, Object.fromEntries(trimmed));
@@ -354,6 +375,7 @@ export const useAgents = create<AgentsState>(() => ({
   tasks: new Map(),
   unread: new Set(),
   entries: new Map(),
+  entryRevisions: new Map(),
   pendingPrompts: new Map(),
   entryLoads: new Map(),
   changes: new Map(),
@@ -420,21 +442,22 @@ export const agentIcon = (id: string, providers: readonly AgentProvider[] = useA
  */
 export function draftConfig(
   provider: AgentProvider | undefined,
-  draft: Draft,
+  draft: Draft | AgentConfigChoice[],
   defaults: Record<string, string> = providerDefaults(provider?.id),
   newTaskApprovals: "bypass" | "ask" = useProject.getState().settings?.agents?.newTaskApprovals ?? "bypass",
 ): AgentConfigOption[] {
+  const choices = Array.isArray(draft) ? Object.fromEntries(draft.map((c) => [c.id, c.value])) : draft.config;
   const catalog = provider && useAgents.getState().modelCatalogs.get(provider.id);
   const offered = catalog?.config ?? provider?.config ?? [];
-  const priorModel = provider?.config.find((o) => o.category === "model");
+  const priorModel = provider?.config?.find((o) => o.category === "model");
   const source =
-    priorModel && draft.config[priorModel.id] !== undefined && !offered.some((o) => o.category === "model")
+    priorModel && choices[priorModel.id] !== undefined && !offered.some((o) => o.category === "model")
       ? [...offered, { ...priorModel, values: [] }]
       : offered;
   const base = source.filter((o) => !isPerModelOption(o));
   const approvals = approvalDefaults(base, newTaskApprovals);
   const config = base.map((o) => {
-    const explicit = draft.config[o.id];
+    const explicit = choices[o.id];
     const choice = explicit ?? defaults[o.id] ?? approvals[o.id];
     return {
       ...o,
@@ -452,7 +475,7 @@ export function draftConfig(
     config.push(
       ...(draftModelSettings(
         (catalog ?? provider)?.thoughtLevels?.[model],
-        draft.thoughtLevels?.[model],
+        Array.isArray(draft) ? choices : draft.thoughtLevels?.[model],
         defaults,
         provider?.base ?? provider?.id,
       ) ?? []),
@@ -872,6 +895,7 @@ export async function connect(): Promise<void> {
     tasks: new Map(tasks.map((t) => [t.id, t])),
     unread: initialUnread,
     entries: new Map(),
+    entryRevisions: new Map(),
     pendingPrompts: new Map(),
     entryLoads: new Map(),
     changes: new Map(),
@@ -924,6 +948,14 @@ function applyEntryEvent(entries: AgentEntry[], e: EntryEvent): AgentEntry[] | n
   return upsertEntry(entries, e.index, e.entry);
 }
 
+/** A conversation's streamed text grew in place: tell its subscribers to read it again. */
+function bumpEntryRevision(key: string) {
+  const revisions = useAgents.getState().entryRevisions;
+  revisions.set(key, (revisions.get(key) ?? 0) + 1);
+  // The map changed in place, so publish the state object to run the selectors.
+  useAgents.setState({ entryRevisions: revisions });
+}
+
 function onEntryEvent(s: AgentsState, e: EntryEvent) {
   const key = entriesKey(e.task, e.subagent);
   if (s.entryLoads.get(key)?.error === null) {
@@ -932,6 +964,14 @@ function onEntryEvent(s: AgentsState, e: EntryEvent) {
   }
   const current = s.entries.get(key);
   if (!current) return;
+  if (e.type === "append" || e.type === "toolOutput") {
+    // Streamed text writes into the conversation it grows: copying it per chunk is O(entries)
+    // work and allocation. The revision tells subscribers to read the changed conversation instead.
+    const changed = appendEntryInPlace(current, e.index, e.from, e.text);
+    if (changed === null) void loadEntries(e.task, e.subagent);
+    else if (changed) bumpEntryRevision(key);
+    return;
+  }
   const next = applyEntryEvent(current, e);
   if (!next) void loadEntries(e.task, e.subagent);
   else if (next !== current) useAgents.setState({ entries: new Map(s.entries).set(key, next) });
@@ -960,6 +1000,10 @@ function clearTaskMaps(taskId: string) {
   const positions = useAgents.getState().scrollPositions;
   for (const key of [...positions.keys()]) {
     if (isTaskKey(key, taskId)) positions.delete(key);
+  }
+  const revisions = useAgents.getState().entryRevisions;
+  for (const key of [...revisions.keys()]) {
+    if (isTaskKey(key, taskId)) revisions.delete(key);
   }
   cancelScheduledChanges(taskId);
   const last = changeRefreshes.get(taskId);
@@ -1062,6 +1106,7 @@ export function disconnect() {
     tasks: new Map(),
     unread: new Set(),
     entries: new Map(),
+    entryRevisions: new Map(),
     pendingPrompts: new Map(),
     entryLoads: new Map(),
     changes: new Map(),
@@ -1591,6 +1636,14 @@ export function openHome(prompt?: string) {
   void editorService().openInput({ kind: HOME_KIND, key: HOME_KEY, data: {} }, { focus: true });
 }
 
+function sessionChoices(options: AgentConfigOption[], serviceTier?: string): AgentConfigChoice[] {
+  return options.flatMap((o) => {
+    // An untouched Codex tier inherits the runtime's default; explicit Off must still be sent.
+    const value = o.id === "service_tier" ? (serviceTier ?? null) : o.current;
+    return value !== null && o.values.some((v) => v.value === value) ? [{ id: o.id, value }] : [];
+  });
+}
+
 /** `isolation` overrides the draft's (a project without git can only use the local checkout). */
 export async function startTask(
   isolation: Isolation = useAgents.getState().draft.isolation,
@@ -1617,14 +1670,10 @@ export async function startTask(
     return;
   const model = options.find((o) => o.category === "model")?.current;
   const defaults = providerDefaults(providerId);
-  const config = options.flatMap((o) => {
-    // An untouched Codex tier inherits the runtime's default; explicit Off must still be sent.
-    const value =
-      o.id === "service_tier"
-        ? ((model ? draft.thoughtLevels?.[model]?.[o.id] : undefined) ?? defaults[o.id] ?? null)
-        : o.current;
-    return value !== null && o.values.some((v) => v.value === value) ? [{ id: o.id, value }] : [];
-  });
+  const config = sessionChoices(
+    options,
+    (model ? draft.thoughtLevels?.[model]?.service_tier : undefined) ?? defaults.service_tier,
+  );
   const reusedWorktree =
     isolation === "worktree" ? (worktreePath !== undefined ? worktreePath : (draft.worktreePath ?? null)) : null;
   try {
@@ -1807,9 +1856,32 @@ export async function forkExternalSessions(
   );
 }
 
+export function replySettings(task: AgentTask, composer: ComposerDraft) {
+  const queued = task.queue?.findLast((item) => item.prompt.targetProvider)?.prompt;
+  const target = composer.targetProvider ?? queued?.targetProvider;
+  const recipient = target ?? task.provider;
+  const handoff =
+    composer.targetConfig !== undefined ||
+    recipient !== task.provider ||
+    (!!queued?.targetProvider && queued.targetProvider !== recipient);
+  const choices =
+    composer.targetConfig ?? (queued && queued.targetProvider === recipient ? queued.targetConfig : undefined) ?? [];
+  return { target, recipient, handoff, choices };
+}
+
 /** The prompt of composer `key`. */
-function promptOf(_key: string, composer: ComposerDraft): AgentPrompt {
-  return toPrompt(composer);
+export function promptOf(key: string, composer: ComposerDraft): AgentPrompt {
+  const prompt = toPrompt(composer);
+  const state = useAgents.getState();
+  const task = state.tasks.get(key);
+  if (!task) return prompt;
+  const { target, recipient, handoff, choices } = replySettings(task, composer);
+  if (!handoff) return target ? { ...prompt, targetProvider: target } : prompt;
+  const provider = state.providers.find((p) => p.id === recipient);
+  const options = draftConfig(provider, choices);
+  const tier = choices.find((c) => c.id === "service_tier")?.value ?? providerDefaults(recipient).service_tier;
+  const targetConfig = sessionChoices(options, tier);
+  return { ...prompt, targetProvider: recipient, ...(targetConfig.length > 0 && { targetConfig }) };
 }
 
 function remember(text: string) {
@@ -2231,6 +2303,8 @@ export async function editQueued(task: string, queued: string): Promise<void> {
     queuedEdits: new Map(s.queuedEdits).set(task, { original: item, stashed }),
   }));
   updateComposer(task, {
+    targetProvider: item.prompt.targetProvider ?? undefined,
+    targetConfig: item.prompt.targetConfig,
     text: item.prompt.text,
     files,
     images: item.prompt.images,
@@ -2253,7 +2327,7 @@ export async function cancelQueuedEdit(task: string): Promise<void> {
     queuedEdits.delete(task);
     return { queuedEdits };
   });
-  updateComposer(task, edit.stashed ?? emptyDraft());
+  updateComposer(task, { ...emptyDraft(), ...edit.stashed });
   focusComposer(task);
 }
 

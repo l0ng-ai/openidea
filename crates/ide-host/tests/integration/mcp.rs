@@ -250,6 +250,28 @@ async fn reads_unsaved_text_and_searches_the_overlay_with_a_limit() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn external_library_reads_require_project_trust() {
+    let h = Harness::new();
+    let library = h.tmp.path().join("library");
+    std::fs::create_dir(&library).unwrap();
+    let file = library.join("fixture.txt");
+    std::fs::write(&file, "library text").unwrap();
+    let project = h.host.project("main").unwrap();
+    project
+        .settings
+        .set(
+            ide_workspace::SettingsScope::Project,
+            "projectStructure.libraries",
+            json!([{"name": "sample", "sources": [library]}]),
+        )
+        .unwrap();
+    assert!(h.error("read_file", json!({"file_path": file})).await.contains("outside"));
+    assert!(h.error("list_directory_tree", json!({"directoryPath": library})).await.contains("outside"));
+    h.trust().await;
+    assert_eq!(h.call("read_file", json!({"file_path": file})).await, "L1: library text");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn every_match_of_a_long_line_is_found_once() {
     let h = Harness::new();
     std::fs::write(
@@ -3061,7 +3083,7 @@ async fn automation_tools_enforce_trust_mandatory_confirm_even_in_brave_mode_and
             id: None,
             name: "Global ChatOnly".into(),
             enabled: true,
-            prompt: ide_agent::AgentPrompt { text: "chat".into(), files: vec![], images: vec![] },
+            prompt: ide_agent::AgentPrompt { text: "chat".into(), ..Default::default() },
             workspace: ide_agent::AutomationWorkspace::ChatOnly,
             continuity: ide_agent::AutomationContinuity::NewTask,
             provider: "claude".into(),
@@ -3087,7 +3109,7 @@ async fn automation_tools_enforce_trust_mandatory_confirm_even_in_brave_mode_and
             id: None,
             name: "Second Project Cron".into(),
             enabled: true,
-            prompt: ide_agent::AgentPrompt { text: "second".into(), files: vec![], images: vec![] },
+            prompt: ide_agent::AgentPrompt { text: "second".into(), ..Default::default() },
             workspace: ide_agent::AutomationWorkspace::Project {
                 root: ide_core::IpcPath(second.clone()),
                 isolation: ide_agent::Isolation::Local,

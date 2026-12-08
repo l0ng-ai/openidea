@@ -52,6 +52,7 @@ import {
   localAppearanceField,
   methodLinesField,
   prefsExtension,
+  codeSoftWraps,
   softWrapActive,
   type LocalAppearanceOverride,
 } from "./prefs";
@@ -214,7 +215,8 @@ export function wrapExtension(
   path: string,
   override?: boolean | null,
 ): Extension {
-  return (override ?? softWrapActive(settings?.softWrap, prefsOf(settings), path)) ? EditorView.lineWrapping : [];
+  const prefs = prefsOf(settings);
+  return codeSoftWraps(override ?? softWrapActive(settings?.softWrap, prefs, path), prefs.general.softWrapIndent);
 }
 
 export function stickyExtension(settings: EditorSettings | undefined, language: string): Extension {
@@ -286,8 +288,8 @@ export function distractionFreeExtension(
 }
 
 export function foldingFor(settings: EditorSettings | undefined): Extension {
-  const { showOutline, outlineVisibility } = prefsOf(settings).folding;
-  return foldingExtension(showOutline, outlineVisibility);
+  const { showOutline, outlineVisibility, showBottomArrows } = prefsOf(settings).folding;
+  return foldingExtension(showOutline, outlineVisibility, showBottomArrows);
 }
 
 export function caretFor(settings: EditorSettings | undefined): Extension {
@@ -299,15 +301,12 @@ export function prefsFor(o: {
   path: string;
   info: LanguageInfo | undefined;
   readOnly: boolean;
-  wrapOverride?: boolean | null;
   renderedDocsOverride?: boolean | null;
   appearanceOverride?: LocalAppearanceOverride | null;
 }): Extension {
   return prefsExtension({
     prefs: prefsOf(o.settings),
     path: o.path,
-    softWrap: o.settings?.softWrap,
-    wrapOverride: o.wrapOverride,
     renderedDocsOverride: o.renderedDocsOverride,
     appearanceOverride: o.appearanceOverride,
     showWhitespace: o.settings?.showWhitespace,
@@ -326,7 +325,6 @@ export interface AppearanceOptions {
   readOnly: boolean;
   docLength: number;
   appearanceOverride?: LocalAppearanceOverride | null;
-  wrapOverride?: boolean | null;
   renderedDocsOverride?: boolean | null;
 }
 
@@ -342,7 +340,6 @@ export function appearanceEffects(o: AppearanceOptions): StateEffect<unknown>[] 
         info: o.info,
         readOnly: o.readOnly,
         appearanceOverride: o.appearanceOverride,
-        wrapOverride: o.wrapOverride,
         renderedDocsOverride: o.renderedDocsOverride,
       }),
     ),
@@ -475,7 +472,6 @@ export function baseExtensions(o: SetupOptions): Extension {
         path: o.ctx.path,
         info: o.info,
         readOnly: o.ctx.readOnly,
-        wrapOverride: o.wrapOverride,
         renderedDocsOverride: o.renderedDocsOverride,
       }),
     ),
