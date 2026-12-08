@@ -1,5 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { executeAction, getAction } from "@/platform/actions";
+import englishText from "@/platform/locales/text/en.json";
+import chineseText from "@/platform/locales/text/zh.json";
 import { registerEditorActions } from "./actions";
 import { editorController, useTabs } from "./controller";
 import { initialTabsState } from "./model/tabs";
@@ -39,6 +41,15 @@ const activePath = () => {
 };
 
 describe("Window › Select Tab N", () => {
+  it("lists all ten action titles in the source-text catalogs", () => {
+    const actions = [...Array.from({ length: 9 }, (_, index) => `editor.goToTab${index + 1}`), "editor.goToLastTab"];
+    for (const id of actions) {
+      const title = getAction(id)!.title;
+      expect(englishText).toHaveProperty([title], title);
+      expect(chineseText).toHaveProperty([title], expect.any(String));
+    }
+  });
+
   it("registers Alt+1…9's actions and the last-tab one, only in the editor tabs", () => {
     expect(getAction("editor.goToTab1")).toMatchObject({
       title: "Select Tab 1",

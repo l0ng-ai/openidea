@@ -48,7 +48,7 @@ export const vscodeWindows: Record<string, string[]> = {
   "editor.goToTab7": ["Alt+7"],
   "editor.goToTab8": ["Alt+8"],
   "editor.goToTab9": ["Alt+9"],
-  "editor.goToLastTab": ["Alt+0"],
+  "editor.goToLastTab": ["Alt+0", "Ctrl+9"],
   "editor.prevTab": ["Ctrl+PageUp"],
   "db.nextResultTab": ["Ctrl+PageDown"],
   "db.previousResultTab": ["Ctrl+PageUp"],

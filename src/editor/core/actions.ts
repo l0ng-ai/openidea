@@ -1947,7 +1947,6 @@ export function registerEditorActions(): () => void {
       enabled: canCycleTabs,
       run: () => cycleTabs(-1),
     },
-    // VS Code's Alt+1…9 (⌘ on macOS) select the tab at that position, Alt+0 the last one.
     ...GO_TO_TAB_TITLES.map((title, i): Action => ({
       id: `editor.goToTab${i + 1}`,
       title,

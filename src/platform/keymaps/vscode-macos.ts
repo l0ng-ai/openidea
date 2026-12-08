@@ -257,7 +257,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "editor.goToTab7": ["Ctrl+7"],
   "editor.goToTab8": ["Ctrl+8"],
   "editor.goToTab9": ["Ctrl+9"],
-  "editor.goToLastTab": ["Ctrl+0"],
+  "editor.goToLastTab": ["Ctrl+0", "Meta+9"],
   "editor.splitRight": ["Meta+\\"],
   "editor.splitAndMoveRight": [],
   "editor.splitAndMoveDown": [],
