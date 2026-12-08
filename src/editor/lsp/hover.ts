@@ -28,7 +28,7 @@ import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import { diagnosticsAt, type PlacedDiagnostic, type EditorDiagnostic } from "./diagnostics";
-import { isEmptyMarkup, languageForPath } from "./markdown";
+import { isEmptyMarkup, hasProse, languageForPath } from "./markdown";
 import { selectableText } from "@/ui/selectableText";
 import { docOf, lspRequest, reportLspError } from "./lsp";
 import { requestNavigation } from "./configurationNavigation";
@@ -37,6 +37,7 @@ import { showHint } from "./hint";
 import { caretAnchor, focusPopup, openPopup, useLspPopup, type DefinitionTarget, type DocEntry } from "./popupStore";
 import { selectedLookupDoc, showLookupDocs } from "./completion";
 import { readFileLines, targetLabel, withDocument } from "./files";
+import { commentsAbove, commentsAboveLine } from "./lineComments";
 import { docWindowVisible, hoverDoc, moveDocPopupToWindow, showInDocWindow } from "./docs";
 import { mountHoverDoc } from "./DocView";
 import { structure } from "@/editor/structure";
@@ -55,6 +56,28 @@ let hoverRequest: RequestId | null = null;
 /** Documentation of a language construct (PHP's `empty`) at `pos`, via the language's registration. */
 function constructAt(state: EditorView["state"], pos: number, language: string | null | undefined) {
   return languageSemantics(language)?.constructAt?.(state, pos) ?? null;
+}
+
+/**
+ * Comments above a declaration whose hover documentation the server left empty: its own `//`
+ * lines or `/* … *\/` block, which tsserver and vtsls do not report (issue #8541). The
+ * declaration is looked up through the server, so a usage in another file documents itself the
+ * same way; the hovered line's own comments are the answer when that lookup fails.
+ */
+async function documentationComments(view: EditorView, pos: number, hover: Hover): Promise<string | null> {
+  const doc = docOf(view);
+  if (doc) {
+    const target = await lspRequest(
+      () => commands.lspGoto(doc.doc, offsetToPos(view.state.doc, pos), "definition"),
+      () => true,
+    ).then(
+      (locs) => locs[0] ?? null,
+      () => null,
+    );
+    const comments = target ? await commentsAboveLine(target.path, target.range.start.line) : null;
+    if (comments) return comments;
+  }
+  return hover.range ? commentsAbove(view.state.doc.toJSON(), hover.range.start.line) : null;
 }
 
 export async function requestHover(view: EditorView, pos: number): Promise<Hover | null> {
@@ -82,7 +105,11 @@ export async function requestHover(view: EditorView, pos: number): Promise<Hover
       () => commands.lspHover(id, doc.doc, offsetToPos(view.state.doc, pos)),
       () => hoverRequest === id,
     );
-    return h && !isEmptyMarkup(h.contents) ? h : null;
+    if (!h || isEmptyMarkup(h.contents)) return h ?? null;
+    // A signature without documentation still says what the code says above it.
+    if (h.contents.kind !== "markdown" || hasProse(h.contents)) return h;
+    const comments = await documentationComments(view, pos, h);
+    return comments ? { ...h, contents: { kind: "markdown", value: `${h.contents.value}\n\n${comments}` } } : h;
   } finally {
     if (hoverRequest === id) hoverRequest = null;
   }

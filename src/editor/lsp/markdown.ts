@@ -72,6 +72,22 @@ export function isEmptyMarkup(m: Markup | null | undefined): boolean {
 }
 
 /**
+ * Whether `m` says more than its fenced code: hover documentation made of the declaration's
+ * signature alone (`(property) fykUsage: string`) has no prose, and no description to show.
+ */
+export function hasProse(m: Markup): boolean {
+  let fenced = false;
+  for (const line of m.value.split("\n")) {
+    if (line.trimStart().startsWith("```")) {
+      fenced = !fenced;
+      continue;
+    }
+    if (!fenced && line.trim()) return true;
+  }
+  return false;
+}
+
+/**
  * The declaration line(s) of hover documentation, for the brief ⌘-hover info: the first fenced code block, else the first paragraph.
  */
 export function declarationSummary(
