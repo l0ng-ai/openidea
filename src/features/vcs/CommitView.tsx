@@ -95,6 +95,7 @@ import {
 import { amendPreviewNode } from "./amendPreview";
 import { AmendTargetMenu } from "./AmendTargetMenu";
 import { useChangeModules } from "./changeModules";
+import { loadCollapsed, saveCollapsed } from "./changeTreeState";
 import { commitChanges, deleteFiles } from "./changeOps";
 import { CommitOptionsPopup } from "./CommitOptions";
 import { CommitCheckSummary } from "./CommitCheckSummary";
@@ -942,7 +943,9 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
     mode !== "local" && n.group !== "amend" && (checkboxes || (staging && n.group === "changes"));
   const kinds = useVcs((s) => s.kinds);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(["group:unversioned", "group:ignored"]));
+  const [collapsed, setCollapsed] = useState<Set<string>>(
+    () => new Set(mode === "dialog" ? [] : loadCollapsed(useProject.getState().project?.root ?? null, mode)),
+  );
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const treeRef = useRef<TreeHandle>(null);
   const viewRef = useRef<HTMLButtonElement>(null);
@@ -959,6 +962,10 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
   const unavailableRoots = useVcs((s) => s.unavailableRoots);
   const heads = useVcs((s) => s.heads);
   const projectRoot = useProject((s) => s.project?.root ?? null);
+  // The groups and folders the user collapsed survive a restart (#8478).
+  useEffect(() => {
+    if (mode !== "dialog") saveCollapsed(projectRoot, mode, collapsed);
+  }, [collapsed, mode, projectRoot]);
   const projectRoots = useEffectiveRoots();
   const changeModules = useChangeModules();
   const detectedRoots = useDetectedRoots();
