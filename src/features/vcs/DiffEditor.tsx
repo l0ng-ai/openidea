@@ -34,7 +34,7 @@ import {
 import { useStore } from "zustand";
 import { attachDocument, diffSideExtensions, embeddedEditorExtensions, type DocumentAttachment } from "@/editor/api";
 import { findChangedRanges, setFindOpen } from "@/editor/core/cm/find";
-import { softWrapActive } from "@/editor/core/cm/prefs";
+import { codeSoftWraps, softWrapActive } from "@/editor/core/cm/prefs";
 import { smoothScrollIntoView } from "@/editor/core/cm/smoothScroll";
 import { FindPanel, searchAgain, seedFind, type FindTarget } from "@/editor/core/view/FindBar";
 import { executeAction, getAction } from "@/platform/actions";
@@ -802,9 +802,13 @@ function TwoPaneDiff({
   // Soft wraps follow the editor's (Settings › Editor › General) unless toggled in the viewer settings.
   const editorSoftWrap = useProject((s) => softWrapActive(s.settings?.editor?.softWrap, editorPrefs(s.settings), path));
   const softWrap = opts.softWrap ?? editorSoftWrap;
+  // Wrapped parts hang at the line's indent, as in the editor ("Use original line's indent for wrapped parts").
+  const softWrapIndent = useProject((s) => editorPrefs(s.settings).general.softWrapIndent);
   const wrapSlot = useMemo(() => new Compartment(), []);
   const softWrapRef = useRef(softWrap);
   softWrapRef.current = softWrap;
+  const softWrapIndentRef = useRef(softWrapIndent);
+  softWrapIndentRef.current = softWrapIndent;
   const toggleSoftWrapRef = useRef(() => {});
   toggleSoftWrapRef.current = () => setOpts({ softWrap: !softWrapRef.current });
 
@@ -923,7 +927,7 @@ function TwoPaneDiff({
       }),
       collapseUnchanged ? collapsedDiffLines() : [],
       changedRanges,
-      wrapSlot.of(softWrapRef.current ? EditorView.lineWrapping : []),
+      wrapSlot.of(codeSoftWraps(softWrapRef.current, softWrapIndentRef.current)),
       // Esc closes the find bar before it collapses the selection (a found match); open popups go first.
       Prec.high(keymap.of([{ key: "Escape", run: () => findEscape.current() }])),
       lang,
@@ -1263,7 +1267,7 @@ function TwoPaneDiff({
       if (!view) continue;
       const anchor = anchors ? (view === views.a ? anchors.a : anchors.b) : view.scrollSnapshot();
       view.dispatch({
-        effects: [wrapSlot.reconfigure(softWrap ? EditorView.lineWrapping : []), ...(anchor ? [anchor] : [])],
+        effects: [wrapSlot.reconfigure(codeSoftWraps(softWrap, softWrapIndent)), ...(anchor ? [anchor] : [])],
       });
     }
     // MergeView inserts alignment spacers on its next measure, after the panes have reflowed.
@@ -1278,7 +1282,7 @@ function TwoPaneDiff({
       });
       return () => cancelAnimationFrame(frame);
     }
-  }, [softWrap, wrapSlot, fit]);
+  }, [softWrap, softWrapIndent, wrapSlot, fit]);
 
   useEffect(() => viewsRef.current?.panes?.setSync(opts.syncScroll), [opts.syncScroll]);
 

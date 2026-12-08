@@ -7,6 +7,7 @@ import { highlightingFor, language, syntaxHighlighting, type LanguageSupport } f
 import { highlightTree } from "@lezer/highlight";
 import {
   Compartment,
+  EditorSelection,
   EditorState,
   RangeSet,
   RangeSetBuilder,
@@ -19,11 +20,13 @@ import {
   Decoration,
   EditorView,
   GutterMarker,
+  RectangleMarker,
   ViewPlugin,
   gutter,
   gutterLineClass,
   highlightActiveLine,
   keymap,
+  layer,
   lineNumberMarkers,
   lineNumberWidgetMarker,
   lineNumbers,
@@ -42,7 +45,8 @@ import { languageDescriptionFor, loadSupport } from "@/editor/core/cm/languages"
 import { occurrenceSearch } from "@/editor/core/cm/editing";
 import { findExtension } from "@/editor/core/cm/find";
 import { overviewLane } from "@/editor/core/cm/lanes";
-import { LINE_INSET } from "@/editor/core/cm/lineInset";
+import { LINE_INSET, LINE_INSET_VAR } from "@/editor/core/cm/lineInset";
+import { growToLineBoxes, rowBoxes } from "@/editor/core/cm/selectionLayer";
 import { caretExtension, richTextCopyExtension } from "@/editor/core/cm/prefs";
 import { fontExtension, tooltipBounds } from "@/editor/core/cm/setup";
 import { caretStyles, findLocals, findStyles, markWidgetStyles, overviewStyles } from "@/editor/core/cm/theme";
@@ -76,8 +80,6 @@ const lineDecos = byKind((kind) => ({
   coarse: Decoration.line({ class: `cm-diffLine cm-diffLine-${kind}` }),
   fine: Decoration.line({ class: `cm-diffLine cm-diffLine-${kind} cm-diffLine-fine` }),
 }));
-
-const wordDecos = byKind((kind) => Decoration.mark({ class: `cm-diffWord cm-diffWord-${kind}` }));
 
 /** A word on the other side only: a thin bar where it would be (DiffEmptyHighlighterRenderer). */
 class EmptyWordMarker extends WidgetType {
@@ -143,18 +145,35 @@ function lineDeco(view: EditorView): DecorationSet {
   return builder.finish();
 }
 
+/** A piece of an inner fragment within one line, in the colour of its type. */
+export interface DiffWordPiece {
+  from: number;
+  to: number;
+  kind: DiffKind;
+}
+
 /**
- * The inner fragments of chunks whose words were compared, each in the colour
- * of its own type (SimpleDiffChangeUi.createInlineHighlighter); a fragment
- * empty on this side is a thin bar.
+ * The inner fragments of chunks whose words were compared, each in the colour of its own type
+ * (SimpleDiffChangeUi.createInlineHighlighter), cut at line ends; `empty` gets the fragments empty
+ * on this side. The unified view's are the words of its own lines, all of one type.
  */
-function wordDeco(view: EditorView): DecorationSet {
+export function diffWordPieces(view: EditorView, empty?: (pos: number, kind: DiffKind) => void): DiffWordPiece[] {
   const info = getChunks(view.state);
-  // The unified view highlights words itself (`highlightChanges`).
-  if (!info || !info.side || !mergeViewSiblings(view)) return Decoration.none;
+  const unified = !mergeViewSiblings(view);
+  if (!info || (!unified && !info.side)) return [];
   const isA = info.side === "a";
+  const unifiedKind: DiffKind = view.dom.classList.contains("cm-unified-left") ? "deleted" : "inserted";
   const { from: vpFrom, to: vpTo } = view.viewport;
-  const builder = new RangeSetBuilder<Decoration>();
+  const { doc } = view.state;
+  const pieces: DiffWordPiece[] = [];
+  const add = (from: number, to: number, kind: DiffKind) => {
+    for (let pos = from; pos < to;) {
+      const line = doc.lineAt(pos);
+      const end = Math.min(to, line.to);
+      if (end > pos) pieces.push({ from: pos, to: end, kind });
+      pos = line.to + 1;
+    }
+  };
   const moved = getDiffInsights(info.chunks)
     .moves.map((m) => (isA ? { from: m.fromA, to: m.toA } : { from: m.fromB, to: m.toB }))
     .sort((a, b) => a.from - b.from);
@@ -165,25 +184,63 @@ function wordDeco(view: EditorView): DecorationSet {
     if ((isA ? chunk.toA : chunk.toB) < vpFrom || !hasInnerFragments(chunk)) continue;
     for (const c of chunk.changes) {
       const [from, to] = isA ? [c.fromA, c.toA] : [c.fromB, c.toB];
-      const kind = kindOf(c.fromA !== c.toA, c.fromB !== c.toB);
+      const kind = unified ? unifiedKind : kindOf(c.fromA !== c.toA, c.fromB !== c.toB);
       let cursor = base + from;
       const end = base + to;
       while (moveIndex < moved.length && moved[moveIndex]!.to <= cursor) moveIndex++;
       if (from === to) {
-        if (!moved[moveIndex] || moved[moveIndex]!.from > cursor) builder.add(cursor, cursor, emptyWordDecos[kind]);
+        if (!moved[moveIndex] || moved[moveIndex]!.from > cursor) empty?.(cursor, kind);
         continue;
       }
       // Moved ranges have their own comparison against the actual counterpart.
       for (let i = moveIndex; i < moved.length && moved[i]!.from < end; i++) {
         const move = moved[i]!;
-        if (move.from > cursor) builder.add(cursor, Math.min(move.from, end), wordDecos[kind]);
+        if (move.from > cursor) add(cursor, Math.min(move.from, end), kind);
         cursor = Math.max(cursor, move.to);
       }
-      if (cursor < end) builder.add(cursor, end, wordDecos[kind]);
+      if (cursor < end) add(cursor, end, kind);
     }
   }
+  return pieces;
+}
+
+/** The thin bars of fragments empty on this side of a side-by-side pane. */
+function emptyWordDeco(view: EditorView): DecorationSet {
+  const builder = new RangeSetBuilder<Decoration>();
+  if (mergeViewSiblings(view)) diffWordPieces(view, (pos, kind) => builder.add(pos, pos, emptyWordDecos[kind]));
   return builder.finish();
 }
+
+/**
+ * The word backgrounds, drawn under the text as IDEA paints its highlighters: full line height,
+ * one rectangle per visual row so a soft-wrapped fragment covers only its text. Painted, not
+ * marked: a mark that fills the line height has to be an inline-block, which wraps as one box and
+ * so ignores the line's hanging indent.
+ */
+const wordLayer = layer({
+  above: false,
+  class: "cm-diffWordLayer",
+  markers(view) {
+    const out: RectangleMarker[] = [];
+    const rows = rowBoxes(view);
+    for (const { from, to, kind } of diffWordPieces(view)) {
+      const className = `cm-diffWord cm-diffWord-${kind}`;
+      for (let start = from; start < to;) {
+        const rowEnd = Math.min(to, view.moveToLineBoundary(EditorSelection.cursor(start, 1), true, true).head);
+        if (rowEnd <= start) break;
+        const glyphs = RectangleMarker.forRange(view, className, EditorSelection.range(start, rowEnd));
+        out.push(...growToLineBoxes(glyphs, className, rows));
+        start = rowEnd;
+      }
+    }
+    return out;
+  },
+  update: (u) =>
+    u.docChanged ||
+    u.viewportChanged ||
+    u.geometryChanged ||
+    getChunks(u.startState)?.chunks !== getChunks(u.state)?.chunks,
+});
 
 class LineClassMarker extends GutterMarker {
   constructor(readonly elementClass: string) {
@@ -394,7 +451,8 @@ export function unifiedLeftDiff(words: boolean): Extension {
  * chunks whose words were compared, over their lighter line background.
  */
 export const diffWords: Extension = [
-  chunkDecorations(wordDeco),
+  wordLayer,
+  chunkDecorations(emptyWordDeco),
   EditorView.editorAttributes.of({ class: "cm-diffWords" }),
 ];
 
@@ -423,7 +481,7 @@ export const viewerTheme = EditorView.theme(
       WebkitUserSelect: "text",
       userSelect: "text",
     },
-    ".cm-line": { padding: `0 2px 0 ${LINE_INSET}px` },
+    ".cm-line": { [LINE_INSET_VAR]: `${LINE_INSET}px`, padding: `0 2px 0 var(${LINE_INSET_VAR})` },
     // The overview lane lies over the scrollbar and the right end of the text: the end of the
     // longest line, or of the unified view's old lines, stays clear of it.
     ".cm-line, .cm-deletedChunk": { paddingRight: "calc(2px + var(--cm-overview-width, 0px))" },
@@ -481,12 +539,16 @@ export const viewerTheme = EditorView.theme(
         },
       ]),
     ),
-    // Full line height, as IDEA paints them: an inline background only covers the font's height,
-    // leaving stripes between the lines of a multi-line fragment.
-    ".cm-diffWord": { display: "inline-block" },
     ".cm-diffWord-modified": { backgroundColor: diffTint("modified", 85) },
     ".cm-diffWord-inserted": { backgroundColor: diffTint("inserted", 85) },
     ".cm-diffWord-deleted": { backgroundColor: diffTint("deleted", 85) },
+    // The word layer sits under the lines' translucent tint of the same colour, so it paints the
+    // colour whole: seen through the tint it reads as a word highlight drawn over the line.
+    ...Object.fromEntries(
+      KINDS.map((k) => [`.cm-diffWordLayer .cm-diffWord-${k}`, { backgroundColor: `var(--diff-${k})` }]),
+    ),
+    // The unified view's own word marks: the word layer paints them.
+    "&.cm-diffWords .cm-line .cm-changedText": { background: "none" },
     ".cm-diffWordEmpty": {
       display: "inline-block",
       width: "2px",
@@ -507,7 +569,7 @@ export const viewerTheme = EditorView.theme(
       color: "var(--fg-editor-selection)",
     },
     "&.cm-merge-a .cm-changedText": { background: diffTint("deleted", 85) },
-    "&.cm-merge-b .cm-changedText": { display: "inline-block", background: diffTint("inserted", 85) },
+    "&.cm-merge-b .cm-changedText": { background: diffTint("inserted", 85) },
     ".cm-changeGutter": { width: "3px", paddingLeft: "0" },
     "&.cm-merge-a .cm-changedLineGutter, .cm-deletedLineGutter": { background: "var(--gutter-deleted)" },
     "&.cm-merge-b .cm-changedLineGutter": { background: "var(--gutter-modified)" },

@@ -14,13 +14,19 @@ import {
 } from "../diffOptions";
 import { clipboardDiffData, compareFilesData, parseTextsArg } from "../compare";
 import { diffInput, diffTitle, sideFile, sideKey } from "../diffInput";
-import { changedLineGutters, chunkKind, diffWords, viewerBase } from "../cm";
+import { changedLineGutters, chunkKind, diffWordPieces, diffWords, viewerBase } from "../cm";
 
 const doc = (s: string) => Text.of(s.split("\n"));
 
 function chunks(a: string, b: string, ignore: IgnorePolicy) {
   return ideaChunks(doc(a), doc(b), ignore, "words");
 }
+
+/** The highlighted words of a pane by type, as the word layer paints them (one piece per line). */
+const wordTexts = (v: EditorView, kind: string) =>
+  diffWordPieces(v)
+    .filter((p) => p.kind === kind)
+    .map((p) => v.state.sliceDoc(p.from, p.to));
 
 describe("diff options", () => {
   it("parses stored options with per-field defaults", () => {
@@ -173,8 +179,7 @@ describe("diff options", () => {
     });
     // The left pane highlights its words once the right one exists.
     await Promise.resolve();
-    const words = (v: EditorView, kind: string) =>
-      [...v.dom.querySelectorAll(`.cm-diffWord.cm-diffWord-${kind}`)].map((e) => e.textContent);
+    const words = (v: EditorView, kind: string) => wordTexts(v, kind);
     // The edited identifier is highlighted whole, joined by the comment added before it.
     expect(words(mv.a, "modified")).toEqual(["syncScroll"]);
     expect(words(mv.b, "modified").join("")).toBe("/** Docs. */  syncScrolling");
@@ -196,8 +201,7 @@ describe("diff options", () => {
     });
     // The left pane highlights its words once the right one exists.
     await Promise.resolve();
-    const words = (v: EditorView, kind: string) =>
-      [...v.dom.querySelectorAll(`.cm-diffWord.cm-diffWord-${kind}`)].map((e) => e.textContent);
+    const words = (v: EditorView, kind: string) => wordTexts(v, kind);
     expect(words(mv.a, "deleted").join("")).toContain("extra");
     expect(words(mv.b, "inserted").join("")).toContain("more");
     expect(words(mv.a, "inserted")).toEqual([]);
@@ -249,7 +253,7 @@ describe("diff options", () => {
       "  return a + b;",
     ]);
     // IDEA keeps the space before an inserted word in the fragment.
-    expect([...mv.b.dom.querySelectorAll(".cm-diffWord-inserted")].map((e) => e.textContent).join("")).toBe(" + b");
+    expect(wordTexts(mv.b, "inserted").join("")).toBe(" + b");
     // and marks where it would be on the other side
     expect(mv.a.dom.querySelectorAll(".cm-diffWordEmpty.cm-diffWord-inserted")).toHaveLength(1);
     mv.destroy();
@@ -346,6 +350,31 @@ describe("diff options", () => {
     parent.remove();
   });
 
+  it("paints the unified view's words itself, in the inserted colour, one piece per line", () => {
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    const view = new EditorView({
+      parent,
+      doc: "f() {\n  return a + b\n    + c;\n}\n",
+      extensions: [
+        viewerBase({ readOnly: true }),
+        diffWords,
+        unifiedMergeView({
+          original: "f() {\n  return a;\n}\n",
+          highlightChanges: true,
+          diffConfig: ideaDiffConfig("none", "words"),
+        }),
+      ],
+    });
+    const pieces = diffWordPieces(view);
+    expect(pieces.every((p) => p.kind === "inserted")).toBe(true);
+    // The fragment runs onto the next line: cut there, so each row's highlight follows its own line.
+    expect(pieces.every((p) => view.state.doc.lineAt(p.from).number === view.state.doc.lineAt(p.to).number)).toBe(true);
+    expect(pieces.map((p) => view.state.sliceDoc(p.from, p.to)).join("|")).toContain("|");
+    view.destroy();
+    parent.remove();
+  });
+
   it("keeps word highlighting for a single-line replacement", async () => {
     const parent = document.createElement("div");
     document.body.appendChild(parent);
@@ -358,8 +387,8 @@ describe("diff options", () => {
     });
     // The left pane highlights its words once the right one exists.
     await Promise.resolve();
-    expect([...mv.a.dom.querySelectorAll(".cm-diffWord-modified")].map((e) => e.textContent)).toEqual(["old"]);
-    expect([...mv.b.dom.querySelectorAll(".cm-diffWord-modified")].map((e) => e.textContent)).toEqual(["new"]);
+    expect(wordTexts(mv.a, "modified")).toEqual(["old"]);
+    expect(wordTexts(mv.b, "modified")).toEqual(["new"]);
     mv.destroy();
     parent.remove();
   });
