@@ -749,6 +749,7 @@ impl LspManager {
     /// Open editors may have cached empty tokens or inheritance results during the import.
     /// Attach generated Maven sources before refreshing either, so both see the new classpath.
     pub(crate) fn java_projects_updated(self: &Arc<Self>, server: Arc<Server>, generation: u64) {
+        self.forget_document_symbols(None);
         let uris: Vec<String> = self
             .docs
             .lock()
