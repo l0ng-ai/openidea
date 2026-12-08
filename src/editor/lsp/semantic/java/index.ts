@@ -80,14 +80,16 @@ const javaSemantics: LanguageSemantics = {
     ...javaUnterminatedLiteralRanges(tree, doc),
   ],
   fallbackRanges: (tree) => javaDeclarationRanges(tree),
-  rangesIn: (tree, doc, from, to) => ({
+  rangesIn: (tree, doc, windows) => ({
     syntax: [
-      ...javaKeywordRanges(tree, doc, from, to),
       // Escapes are cached per literal and buffer, so the whole-tree pass stays cheap.
       ...javaEscapeRanges(tree, doc),
-      ...javaUnterminatedLiteralRanges(tree, doc, from, to),
+      ...windows.flatMap(({ from, to }) => [
+        ...javaKeywordRanges(tree, doc, from, to),
+        ...javaUnterminatedLiteralRanges(tree, doc, from, to),
+      ]),
     ],
-    fallback: javaDeclarationRanges(tree, from, to),
+    fallback: windows.flatMap(({ from, to }) => javaDeclarationRanges(tree, from, to)),
   }),
   tokenClasses({ type, modifiers, classes, from, doc, tree }) {
     // Relies on jdtls sending only contextual keywords (`sealed`, `permits`, `record`, `non-sealed`) as `modifier` tokens.

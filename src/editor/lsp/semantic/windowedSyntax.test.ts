@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EditorState, type ChangeSpec, type Transaction } from "@codemirror/state";
+import { Compartment, EditorState, type ChangeSpec, type Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { history, redo, undo } from "@codemirror/commands";
@@ -8,7 +8,7 @@ import { findLanguageDescription, loadSupport } from "../../core/cm/languages";
 import type { SemanticTokens } from "@/platform/ipc";
 import type { EditorDocContext } from "@/editor/api";
 import { lspDoc } from "../lsp";
-import { semanticExtension, semanticHighlights } from "./index";
+import { languageSemantics, semanticExtension, semanticHighlights } from "./index";
 
 const server = vi.hoisted(() => ({ tokens: null as SemanticTokens | null }));
 vi.mock("../lsp", async (importOriginal) => ({
@@ -54,20 +54,18 @@ function javaSource(lines: number): string {
   return out.join("\n");
 }
 
-/** A server token (`variable`) on every identifier, as jdtls sends one per name. */
+/** A server `property` token (absolute `[line, col, len, type, modifiers]`, as the backend decodes them) on each field name. */
 function tokensFor(text: string): SemanticTokens {
   const data: number[] = [];
-  let line = 0,
-    col = 0;
   text.split("\n").forEach((t, l) => {
-    for (const m of t.matchAll(/\b[a-z][A-Za-z0-9]*\b/g)) {
-      data.push(l - line, l === line ? m.index - col : m.index, m[0].length, 0, 0);
-      line = l;
-      col = m.index;
-    }
+    for (const m of t.matchAll(/\b(?:count|other)\d+\b/g)) data.push(l, m.index, m[0].length, 0, 0);
   });
-  return { data, tokenTypes: ["variable"], tokenModifiers: ["static"] };
+  return { data, tokenTypes: ["property"], tokenModifiers: [] };
 }
+
+/** Exactly what a server token gives a field name here; declarations made from the parse tree add more classes. */
+const SERVER_CLASS = "cm-sem-property cm-sem-java-instance-field";
+const language = new Compartment();
 
 async function javaView(doc: string, withTokens: boolean) {
   const support = await loadSupport(findLanguageDescription("Java", "Big.java")!);
@@ -78,9 +76,8 @@ async function javaView(doc: string, withTokens: boolean) {
     state: EditorState.create({
       doc,
       extensions: [
-        support!,
+        language.of([support!, lspDoc.of({ doc: 70, language: "java" } as EditorDocContext)]),
         history(),
-        lspDoc.of({ doc: 70, language: "java" } as EditorDocContext),
         semanticExtension(),
       ],
     }),
@@ -156,6 +153,12 @@ describe("parse-tree colours of a large Java file while editing", () => {
         const windows = [lines(view.viewport.from, view.viewport.to), ...changed.map(([f, t]) => lines(f, t))];
         const typed = windows.map(([f, t]) => marks(view, f, t));
         expect(typed.flat().length, name).toBeGreaterThan(0);
+        // The server's marks on screen are kept (mapped), not replaced by the parse-tree guesses.
+        if (withTokens && name !== "replacing the whole text")
+          expect(
+            typed[0]!.some((m) => m[2] === SERVER_CLASS),
+            name,
+          ).toBe(true);
         // oxlint-disable-next-line no-await-in-loop -- the settled pass of this edit runs before the next edit
         await vi.advanceTimersByTimeAsync(300);
         expect(
@@ -163,7 +166,8 @@ describe("parse-tree colours of a large Java file while editing", () => {
           name,
         ).toEqual(typed);
       }
-      // A whole-file pass leaves them as they would be after opening the final text.
+      // A whole-file pass leaves them as they would be after opening the final text (without the server's marks,
+      // which a fresh view gets only from a new answer).
       const settled = marks(view);
       const fresh = await javaView(view.state.doc.toString(), false);
       if (!withTokens) expect(settled).toEqual(marks(fresh));
@@ -202,5 +206,58 @@ describe("parse-tree colours of a large Java file while editing", () => {
     const large = await perKey(10_000);
     expect(small).toBeGreaterThan(0);
     expect(large).toBeLessThan(small * 1.5);
+  });
+
+  it("colours lines scrolled into view before the pause as a whole-file pass would", async () => {
+    const view = await javaView(javaSource(3_000), true);
+    const at = (n: number) => view.state.doc.line(n).from;
+    view.dispatch({
+      changes: [
+        { from: at(110), insert: "/* a */" },
+        { from: at(2_100), insert: "/* b */" },
+      ],
+      effects: EditorView.scrollIntoView(at(100), { y: "start" }),
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    // Removing the first comment's end on screen makes it run to the second one's, far below.
+    const close = view.state.doc.toString().indexOf("*/");
+    view.dispatch({ changes: { from: close, to: close + 2 } });
+    await vi.advanceTimersByTimeAsync(0);
+    view.dispatch({ effects: EditorView.scrollIntoView(at(2_000), { y: "start" }) });
+    await vi.advanceTimersByTimeAsync(0);
+    const { from, to } = view.viewport;
+    expect(from).toBeGreaterThan(at(1_900));
+    const scrolled = marks(view, from, to);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(marks(view, from, to)).toEqual(scrolled);
+    expect(scrolled.some((m) => m[2].includes("cm-sem-declaration"))).toBe(false);
+    view.destroy();
+  });
+
+  it("recomputes an edit in many places (Replace All) with one whole-file pass", async () => {
+    const view = await javaView(javaSource(10_000), false);
+    const java = languageSemantics("java")!;
+    const windowed = vi.spyOn(java, "rangesIn");
+    const whole = vi.spyOn(java, "syntaxRanges");
+    const text = view.state.doc.toString();
+    const changes = [...text.matchAll(/count/g)].map((m) => ({ from: m.index, to: m.index + 5, insert: "total" }));
+    expect(changes.length).toBeGreaterThan(500);
+    view.dispatch({ changes });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(windowed).not.toHaveBeenCalled();
+    expect(whole).toHaveBeenCalledTimes(1);
+    // Nothing waits for a pause: the pass was whole.
+    await vi.advanceTimersByTimeAsync(300);
+    expect(whole).toHaveBeenCalledTimes(1);
+    view.destroy();
+  });
+
+  it("drops the Java colours at once when the document becomes another language", async () => {
+    const view = await javaView(javaSource(3_000), false);
+    view.dispatch(view.state.replaceSelection("x"));
+    view.dispatch({ effects: language.reconfigure(lspDoc.of({ doc: 70, language: "plaintext" } as EditorDocContext)) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(marks(view)).toEqual([]);
+    view.destroy();
   });
 });

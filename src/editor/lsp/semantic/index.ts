@@ -242,6 +242,8 @@ export function semanticHighlights(state: EditorState): DecorationSet {
 
 /** After the last edit, how long until the whole file's syntax colours are recomputed (see `rangesIn`). */
 const SETTLE_MS = 300;
+/** More separate edited places than this (Replace All, many carets) are recomputed with the whole file at once. */
+const MAX_WINDOWS = 8;
 
 /** `ranges` grown to whole lines, sorted and merged. */
 function lineWindows(doc: Text, ranges: ReadonlyArray<{ from: number; to: number }>) {
@@ -268,6 +270,10 @@ const semanticPlugin = ViewPlugin.fromClass(
     }, SETTLE_MS);
     /** Changed ranges (in the current document) waiting for `refreshWindows`; null when none is queued. */
     private pending: Array<{ from: number; to: number }> | null = null;
+    /** Whether the queued ranges come from an edit or a new tree, which restart the wait for `settle`. */
+    private pendingEdit = false;
+    /** Lines off screen may still have mapped marks: `settle` has not run since the last windowed pass. */
+    private unsettled = false;
     private offReady: () => void;
     private offSettled: () => void;
     private rainbow = editorPrefs().semanticHighlighting;
@@ -305,6 +311,7 @@ const semanticPlugin = ViewPlugin.fromClass(
           }));
           u.changes.iterChangedRanges((_fromA, _toA, from, to) => void ranges.push({ from, to }));
           this.pending = ranges;
+          this.pendingEdit = true;
           if (!queued) queueMicrotask(() => this.refreshWindows());
         } else {
           const doc = u.state.doc;
@@ -312,6 +319,10 @@ const semanticPlugin = ViewPlugin.fromClass(
             if (!this.destroyed && this.view.state.doc === doc) this.refreshSyntax(doc);
           });
         }
+      } else if (u.viewportChanged && this.unsettled && this.pending === null) {
+        // Lines scrolled into view before the pause get their colours now.
+        this.pending = [];
+        queueMicrotask(() => this.refreshWindows());
       }
       const rainbow = editorPrefs().semanticHighlighting;
       const dimInactive = editorPrefs().dimInactiveCode;
@@ -346,7 +357,9 @@ const semanticPlugin = ViewPlugin.fromClass(
      */
     refreshWindows() {
       const ranges = this.pending;
+      const edit = this.pendingEdit;
       this.pending = null;
+      this.pendingEdit = false;
       if (this.destroyed || !ranges) return;
       const state = this.view.state;
       const doc = state.doc;
@@ -355,6 +368,7 @@ const semanticPlugin = ViewPlugin.fromClass(
       if (
         !semantics?.rangesIn ||
         highlightingLevelOf(state) === "none" ||
+        windows.length > MAX_WINDOWS ||
         windows.reduce((n, w) => n + w.to - w.from, 0) > doc.length / 2
       ) {
         this.settle.cancel();
@@ -363,9 +377,9 @@ const semanticPlugin = ViewPlugin.fromClass(
       }
       const tree = syntaxTree(state);
       let deco = state.field(semanticField);
+      const { syntax, fallback } = semantics.rangesIn(tree, doc, windows);
       for (const w of windows) {
         const touches = (r: { from: number; to: number }) => r.from <= w.to && r.to >= w.from;
-        const { syntax, fallback } = semantics.rangesIn(tree, doc, w.from, w.to);
         const shown = syntax.filter((r) => nonEmpty(r) && touches(r));
         const covered = rangeCoverage([...shown]);
         const keep = (from: number, to: number, d: Decoration) =>
@@ -382,9 +396,11 @@ const semanticPlugin = ViewPlugin.fromClass(
         deco = deco.update({ filter: keep, filterFrom: w.from, filterTo: w.to, add, sort: true });
       }
       this.view.dispatch({ effects: setSemantic.of(deco) });
-      this.settle();
+      this.unsettled = true;
+      if (edit) this.settle();
     }
     refreshSyntax(doc: Text) {
+      this.unsettled = false;
       if (highlightingLevelOf(this.view.state) === "none") {
         this.view.dispatch({ effects: setSemantic.of(Decoration.none) });
         return;
@@ -423,6 +439,7 @@ const semanticPlugin = ViewPlugin.fromClass(
     }
     decorate(doc: Text, tokens: SemanticTokens | null) {
       this.last = { doc, tokens };
+      this.unsettled = false;
       if (highlightingLevelOf(this.view.state) === "none") {
         this.view.dispatch({ effects: setSemantic.of(Decoration.none) });
         return;
