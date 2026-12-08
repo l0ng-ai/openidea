@@ -71,6 +71,35 @@ describe("syntaxCandidates", () => {
     expect(got[12]).toBe("{\n  void m() {\n    int total = compute(a + b, c);\n    y();\n  }\n}");
   });
 
+  it("adds IDEA's paragraph step: the statements next to the caret up to a blank line (#8473)", () => {
+    const got = steps(
+      "class A {\n  void save(Order order) {\n    validate(order);\n\n" +
+        "    Money total = order.|total();\n    Money tax = taxes.of(total);\n" +
+        "    order.setTotal(total.plus(tax));\n\n    repository.save(order);\n  }\n}\n",
+      java(),
+      [],
+    );
+    expect(got).toContain(
+      "    Money total = order.total();\n    Money tax = taxes.of(total);\n    order.setTotal(total.plus(tax));",
+    );
+    // The blank lines keep the neighbouring statements out of the paragraph.
+    const paragraph =
+      "    Money total = order.total();\n    Money tax = taxes.of(total);\n    order.setTotal(total.plus(tax));";
+    expect(got[got.indexOf(paragraph)]).not.toContain("validate");
+  });
+
+  it("keeps the paragraph inside the enclosing block", () => {
+    const got = steps(
+      "class A {\n  void a() {\n    x();\n    y|();\n  }\n  void b() {\n    z();\n  }\n}\n",
+      java(),
+      [],
+    );
+    const groupAt = got.indexOf("    x();\n    y();");
+    expect(groupAt).toBeGreaterThanOrEqual(0);
+    // Nothing from the next method is reached before the block step.
+    expect(got.slice(0, groupAt + 1).some((s) => s.includes("z();"))).toBe(false);
+  });
+
   it("trims the whitespace inside brackets without a backend", () => {
     const got = steps("function f() {\n  const t = g(\n    |a\n  );\n}\n", javascript({ typescript: true }), []);
     expect(got).toContain("a");

@@ -1,5 +1,6 @@
 /** Editor actions (ids from keymaps/intellij-macos.ts). */
 import { writeClipboardText } from "@/platform/clipboard";
+import type { SyntaxNode } from "@lezer/common";
 import { EditorSelection, type EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import {
@@ -302,11 +303,46 @@ function resetAllFontSize(): void {
 /** One stack per selection range (by index): ⌥↑ / ⌥↓ work on every caret. */
 const stacks = new WeakMap<EditorSlot, SelectionStack[]>();
 
+/**
+ * The statements around the selection with no blank line between them, as IDEA's
+ * StatementGroupSelectioner: code is written in paragraphs, so one more Extend Selection picks
+ * "this paragraph" for moving, extracting or commenting out. Bounded by the enclosing `{…}`;
+ * a paragraph of one line is the line step that already exists, so it adds nothing.
+ */
+export function statementGroup(state: EditorState, sel: SimpleRange): SimpleRange | null {
+  const first = state.doc.lineAt(sel.from);
+  const last = state.doc.lineAt(sel.to);
+  if (!first.text.trim() || !last.text.trim()) return null;
+  const block = enclosingBlock(state, sel);
+  const limitFrom = block ? state.doc.lineAt(block.from).number + 1 : 1;
+  const limitTo = block ? state.doc.lineAt(block.to).number - 1 : state.doc.lines;
+  let from = first.number;
+  let to = last.number;
+  while (from > limitFrom && state.doc.line(from - 1).text.trim()) from--;
+  while (to < limitTo && state.doc.line(to + 1).text.trim()) to++;
+  if (to === from) return null;
+  const group = { from: state.doc.line(from).from, to: state.doc.line(to).to };
+  return group.from < sel.from || group.to > sel.to ? group : null;
+}
+
+/** The innermost `{…}` block around `sel`. */
+function enclosingBlock(state: EditorState, sel: SimpleRange): SimpleRange | null {
+  const tree = syntaxTree(state);
+  for (let node: SyntaxNode | null = tree.resolveInner(sel.from, 1); node; node = node.parent) {
+    if (node.to - node.from < 2) continue;
+    if (state.sliceDoc(node.from, node.from + 1) !== "{" || state.sliceDoc(node.to - 1, node.to) !== "}") continue;
+    return { from: node.from, to: node.to };
+  }
+  return null;
+}
+
 /** Syntax-tree candidates when the backend has nothing (or the language isn't parsed there). */
 export function syntaxCandidates(state: EditorState, sel: SimpleRange): SimpleRange[] {
   const out: SimpleRange[] = [];
   const word = state.wordAt(sel.from);
   if (word) out.push({ from: word.from, to: word.to });
+  const group = statementGroup(state, sel);
+  if (group) out.push(group);
   const tree = syntaxTree(state);
   for (
     let node: ReturnType<typeof tree.resolveInner> | null = tree.resolveInner(sel.from, 1);
