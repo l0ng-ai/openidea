@@ -107,13 +107,14 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const canFocusInput = shown && !!task && task.status !== "archived" && !view;
   const session = useMemo<FocusedSession>(
     () => ({
+      taskId: id,
       openFind: () => {
         setFinding(true);
         setFindFocus((n) => n + 1);
       },
       focusInput: canFocusInput ? () => setInputFocus((n) => n + 1) : undefined,
     }),
-    [canFocusInput],
+    [canFocusInput, id],
   );
   useLayoutEffect(() => {
     if (shown && sessionRoot.current?.contains(document.activeElement)) setFocusedSession(session);
@@ -157,6 +158,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
             revision={viewRevision}
             loadError={loadError}
             subagent={view ? (cards.at(-1) ?? null) : null}
+            rootCardIndex={cards[0] && entries?.indexOf(cards[0])}
             onOpenSubagent={openSubagent}
             finding={finding}
             findFocus={findFocus}
