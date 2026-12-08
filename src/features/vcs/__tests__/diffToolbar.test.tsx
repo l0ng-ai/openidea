@@ -40,6 +40,7 @@ vi.mock("@/editor/api", async (importOriginal) => ({
     Promise.resolve({
       path,
       text: () => working,
+      contents: () => Text.of(working.split("\n")),
       lineEnding: () => workingEol,
       readOnly: false,
       subscribeReadOnly: () => () => {},
@@ -52,6 +53,7 @@ vi.mock("@/editor/api", async (importOriginal) => ({
 }));
 
 import { DiffEditor, mapLine } from "../DiffEditor";
+import { diffWordPieces } from "../cm";
 import { DiffEditorTab } from "../diff-editor-tab";
 import { diffInput, withChain, type DiffData } from "../diffInput";
 import { useToolWindowLayout } from "@/workbench/toolwindows/store";
@@ -74,6 +76,12 @@ const input = {
 } as unknown as EditorInput;
 
 /** `d` attributes of an SVG, which is what tells two icons apart. */
+/** The highlighted words of every diff pane in `root`. */
+const wordsIn = (root: HTMLElement) =>
+  [...root.querySelectorAll<HTMLElement>(".cm-editor")].flatMap((e) => {
+    const view = EditorView.findFromDOM(e);
+    return view ? diffWordPieces(view).map((p) => view.state.sliceDoc(p.from, p.to)) : [];
+  });
 const paths = (html: string) => [...html.matchAll(/ d="([^"]+)"/g)].map((m) => m[1]);
 
 beforeEach(() => {
@@ -155,7 +163,8 @@ describe("Diff toolbar", () => {
     await waitFor(() => expect(mounted.container.querySelectorAll(".cm-editor")).toHaveLength(1));
     expect(mounted.container.querySelector(".cm-mergeView")).toBeNull();
     // Nothing to compare word by word: the lines are tinted, without darker fragments.
-    expect(mounted.container.querySelector(".cm-changedText, .cm-diffWord")).toBeNull();
+    expect(mounted.container.querySelector(".cm-changedText")).toBeNull();
+    expect(wordsIn(mounted.container)).toEqual([]);
     expect(screen.getByRole("button", { name: "Side-by-side Viewer" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Unified Viewer" })).toBeDisabled();
     expect(JSON.parse(localStorage.getItem("openidea.vcs.diffOptions")!).mode).toBe("split");
@@ -172,7 +181,8 @@ describe("Diff toolbar", () => {
     const mounted = render(<DiffEditor input={{ ...input, data } as EditorInput} />);
     await waitFor(() => expect(mounted.container.querySelectorAll(".cm-diffLine-inserted")).toHaveLength(3));
     expect(mounted.container.querySelector(".cm-mergeView")).toBeNull();
-    expect(mounted.container.querySelector(".cm-changedText, .cm-deletedText, .cm-diffWord")).toBeNull();
+    expect(mounted.container.querySelector(".cm-changedText, .cm-diffChunkWord")).toBeNull();
+    expect(wordsIn(mounted.container)).toEqual([]);
     mounted.unmount();
     localStorage.removeItem("openidea.vcs.diffOptions");
   });
@@ -932,6 +942,38 @@ describe("Diff navigation caret", () => {
       view().dispatch({ selection: { anchor: 0 } });
       fireEvent.keyDown(view().contentDOM, { key: "F7", code: "F7" });
       await waitFor(() => expect(view().state.doc.lineAt(view().state.selection.main.head).number).toBe(2));
+    } finally {
+      mounted.unmount();
+      uninstall();
+      unregister();
+      useKeymap.setState(keymap);
+    }
+  });
+
+  it("hides Jump to Source and ignores F4 for a folder property diff", async () => {
+    const keymap = useKeymap.getState();
+    applyKeymapSettings("intellij-macos", {});
+    const unregister = registerCompareActions();
+    const uninstall = installKeyboardDispatcher(window);
+    probe.mockResolvedValue({ status: "error", error: { kind: "invalid", message: "/p/EJSH is a directory" } });
+    const folderDiff = {
+      kind: "diff",
+      key: "diff:folder",
+      data: {
+        path: "/p/EJSH",
+        left: { type: "rev", rev: "HEAD" },
+        right: { type: "worktree" },
+      },
+    } as unknown as EditorInput;
+    const mounted = render(<DiffEditor input={folderDiff} />);
+    try {
+      await waitFor(() => expect(document.querySelectorAll(".cm-editor")).toHaveLength(2));
+      expect(screen.queryByRole("button", { name: /Jump to Source/ })).toBeNull();
+      const right = document.querySelectorAll<HTMLElement>(".cm-content")[1]!;
+      right.focus();
+      fireEvent.keyDown(right, { key: "F4", code: "F4" });
+      await waitFor(() => expect(probe).toHaveBeenCalledWith("/p/EJSH"));
+      expect(openFile).not.toHaveBeenCalled();
     } finally {
       mounted.unmount();
       uninstall();

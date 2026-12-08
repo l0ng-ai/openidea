@@ -317,7 +317,28 @@ export function syntaxCandidates(state: EditorState, sel: SimpleRange): SimpleRa
     const text =
       state.sliceDoc(node.from, Math.min(node.to, node.from + 1)) +
       state.sliceDoc(Math.max(node.from, node.to - 1), node.to);
-    if (/^[([{"'`][)\]}"'`]$/.test(text) && node.to - node.from > 2) out.push({ from: node.from + 1, to: node.to - 1 });
+    if (!/^[([{"'`][)\]}"'`]$/.test(text) || node.to - node.from <= 2) continue;
+    const inner = { from: node.from + 1, to: node.to - 1 };
+    // Real bracket tokens only (not text that happens to start with "["), like IDEA's
+    // CodeBlockOrInitializerSelectioner: the trimmed content, and its whole lines when it owns them.
+    if (["()", "[]", "{}"].includes(text) && node.firstChild?.to === inner.from && node.lastChild?.from === inner.to) {
+      // Scan only the padding: slicing the whole content of every enclosing block is slow on big files.
+      const trimmed = { ...inner };
+      while (trimmed.from < trimmed.to && !state.sliceDoc(trimmed.from, trimmed.from + 1).trim()) trimmed.from++;
+      while (trimmed.to > trimmed.from && !state.sliceDoc(trimmed.to - 1, trimmed.to).trim()) trimmed.to--;
+      const first = state.doc.lineAt(trimmed.from);
+      const last = state.doc.lineAt(trimmed.to);
+      const lines = { from: first.from, to: last.to };
+      const blank = (from: number, to: number) => {
+        for (let i = from; i < to; i++) if (state.sliceDoc(i, i + 1).trim()) return false;
+        return true;
+      };
+      const ownsLines = blank(first.from, trimmed.from) && blank(trimmed.to, last.to);
+      if (trimmed.from < trimmed.to) out.push(trimmed);
+      if (trimmed.from < trimmed.to && ownsLines) out.push(lines);
+      // A selection inside the padding still gets the raw content, so carets there don't merge.
+      if (trimmed.from >= trimmed.to || sel.to <= trimmed.from || sel.from >= trimmed.to) out.push(inner);
+    } else out.push(inner);
   }
   const line = state.doc.lineAt(sel.from);
   const endLine = state.doc.lineAt(sel.to);

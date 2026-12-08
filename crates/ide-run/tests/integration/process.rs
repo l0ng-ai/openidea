@@ -624,7 +624,7 @@ fn long_java_classpath_is_shortened() {
     let file = first
         .split(' ')
         .map(|a| a.trim_matches('\'').trim_start_matches('@'))
-        .find(|a| a.contains("openidea-classpath"))
+        .find(|a| a.contains("/classpath/classpath-"))
         .unwrap_or_else(|| panic!("no pathing jar / argfile in {first}"));
     assert!(!Path::new(file).exists(), "{file} not deleted");
 }

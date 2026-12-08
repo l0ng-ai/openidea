@@ -33,7 +33,7 @@ import { findOutputLinks, type OutputLink } from "./links";
 import { debugConsoleUrl, openTarget, openUrl } from "./navigate";
 import { mergeSegmentLinks, segmentLine, type SegmentLink, type SegmentMark } from "./segments";
 import styles from "./Run.module.css";
-import { useConsoleSelection } from "./useConsoleSelection";
+import { useConsoleSelection } from "@/ui/useConsoleSelection";
 import { useConsoleCaret } from "./useConsoleCaret";
 import { caretFromDom, type CaretPosition, type CaretRows } from "@/ui/consoleCaret";
 import { hostBinding, formatBinding, hasPrimaryModifier, registerKeyClaim } from "@/platform/keymap";
@@ -394,7 +394,7 @@ export function ConsoleView({
     count,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => rowHeight,
-    overscan: 30,
+    overscan: 10,
     getItemKey: (i) => {
       const r = rows[i];
       if (!r) return "input";
@@ -410,11 +410,15 @@ export function ConsoleView({
   useLayoutEffect(() => {
     if (!follow || count === 0) return;
     programmatic.current = true;
-    virtualizer.scrollToIndex(count - 1, { align: "end" });
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (softWrap) {
+      virtualizer.scrollToIndex(count - 1, { align: "end" });
+      if (el) el.scrollTop = el.scrollHeight;
+    } else if (el) {
+      el.scrollTop = virtualizer.getTotalSize();
+    }
     requestAnimationFrame(() => (programmatic.current = false));
-  }, [version, count, follow, virtualizer]);
+  }, [version, count, follow, softWrap, virtualizer]);
 
   const onScroll = () => {
     const el = scrollRef.current;

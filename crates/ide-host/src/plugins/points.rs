@@ -26,6 +26,10 @@ pub struct CommandDecl {
     /// Enablement, evaluated by the client against context keys (`editorLang == rust`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<String>,
+    /// Kept out of Search Everywhere, the Keymap and the toolbar picker (API 1.22): a command
+    /// that only gutter actions, links, menus or `prepareCommand` run. Still runnable.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 fn command(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
@@ -36,6 +40,9 @@ fn command(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
         if icon.is_empty() || icon.len() > 256 {
             return Err("command icon: expected 1–256 bytes".into());
         }
+    }
+    if c.hidden {
+        pkg.manifest.needs_api("contributes.commands.hidden", 22)?;
     }
     if c.title.trim().is_empty() {
         return Err(format!("command {:?} has an empty title", c.id));
@@ -170,5 +177,44 @@ mod tests {
         ] {
             assert!(registry.prepare(&package(&bad)).err().unwrap().contains(expected));
         }
+    }
+
+    #[test]
+    fn hidden_commands_need_api_1_22_and_keep_their_flag() {
+        let registry = ExtensionRegistry::new();
+        let ui = Arc::new(UiStore::default());
+        register_builtin_points(
+            &registry,
+            &ui,
+            &Arc::default(),
+            &Arc::default(),
+            &Arc::default(),
+            &Arc::default(),
+            &Arc::default(),
+            &Arc::default(),
+        )
+        .unwrap();
+        let source = r#"
+            id = "bazel"
+            name = "Bazel"
+            version = "0.1.0"
+            engines.openidea = "^1.22"
+            [[contributes.commands]]
+            id = "open-label"
+            title = "Bazel: Open Label"
+            hidden = true
+            [[contributes.commands]]
+            id = "sync"
+            title = "Bazel: Sync"
+        "#;
+        let package =
+            |source: &str| Package::new(ide_extension::Manifest::parse(source).unwrap(), std::env::temp_dir());
+        let older = source.replace("^1.22", "^1.21");
+        assert!(registry.prepare(&package(&older)).err().unwrap().contains("1.22"));
+        registry.commit(registry.prepare(&package(source)).unwrap()).unwrap();
+        let commands = ui.items(COMMANDS, Some("bazel"));
+        let hidden = |id: &str| commands.iter().find(|c| c.key == id).unwrap().decl.get("hidden").cloned();
+        assert_eq!(hidden("open-label"), Some(serde_json::Value::Bool(true)));
+        assert_eq!(hidden("sync"), None);
     }
 }

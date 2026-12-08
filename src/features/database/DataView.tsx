@@ -5,7 +5,7 @@
  * Record / Value / Aggregates side panel following the selection.
  */
 import { writeClipboardText } from "@/platform/clipboard";
-import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import clsx from "clsx";
 import { Button, Checkbox, Icon, IconButton, Input, Popup, SearchField, Select, Tabs, T, type MenuItem } from "@/ui";
 import { EXPORT_FORMATS, SQL_FORMATS, exportData, selectionWhere, type ExportData, type ExportFormat } from "./export";
@@ -210,12 +210,18 @@ export interface DataViewProps extends Pick<
   revealColumn?: GridProps["revealColumn"];
   /** A new object selects that cell of the loaded rows, wherever sorting put it; nothing when a filter hides it. */
   revealCell?: { row: number; col: number } | null;
+  /** A new object opens and focuses the search bar, or moves to the next or previous match. */
+  findRequest?: { action: "find.inFile" | "find.next" | "find.previous" } | null;
+  /** The search bar's state, when its owner keeps it (a file's table outlives its view); otherwise the view does. */
+  search?: DataSearch;
+  onSearchChange?: (search: DataSearch) => void;
   "aria-label"?: string;
 }
 
 const NO_SEARCH: SearchOptions = { caseSensitive: false, wholeWord: false, regex: false };
+export const EMPTY_SEARCH: DataSearch = { query: "", options: NO_SEARCH, filterRows: false, current: 0 };
 
-interface SearchState {
+export interface DataSearch {
   query: string;
   options: SearchOptions;
   /** Show only the rows with a match (IDEA's Filter rows). */
@@ -250,7 +256,13 @@ export function DataView(props: DataViewProps) {
 
   // Search covers the loaded rows only (the page shown).
   const { searchOpen = false, onSearchOpenChange } = props;
-  const [search, setSearch] = useState<SearchState>({ query: "", options: NO_SEARCH, filterRows: false, current: 0 });
+  const [ownSearch, setOwnSearch] = useState<DataSearch>(EMPTY_SEARCH);
+  const search = props.search ?? ownSearch;
+  const setSearch = (update: (s: DataSearch) => DataSearch) => {
+    const next = update(search);
+    if (props.onSearchChange) props.onSearchChange(next);
+    else setOwnSearch(next);
+  };
   const searchInput = useRef<HTMLInputElement>(null);
   const matcher = useMemo(
     () => (searchOpen ? cellMatcher(search.query, search.options) : null),
@@ -296,6 +308,20 @@ export function DataView(props: DataViewProps) {
       searchInput.current?.select();
     });
   };
+  const { findRequest } = props;
+  useEffect(() => {
+    if (!findRequest) return;
+    if (findRequest.action === "find.inFile") onSearchOpenChange?.(true);
+    else step(findRequest.action === "find.next" ? 1 : -1);
+    // A new request only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [findRequest]);
+  // After the bar is mounted: a frame may come before the render an effect's update starts.
+  useEffect(() => {
+    if (findRequest?.action !== "find.inFile" || !searchOpen) return;
+    searchInput.current?.focus();
+    searchInput.current?.select();
+  }, [findRequest, searchOpen]);
 
   const onSort = local
     ? (column: string) => {
@@ -417,8 +443,8 @@ export function DataView(props: DataViewProps) {
 /** IDEA's search bar above the grid: Match Case / Words / Regex, n/m, previous / next, Filter rows. */
 function GridSearchBar(props: {
   inputRef: RefObject<HTMLInputElement | null>;
-  search: SearchState;
-  onChange: (patch: Partial<Omit<SearchState, "current">>) => void;
+  search: DataSearch;
+  onChange: (patch: Partial<Omit<DataSearch, "current">>) => void;
   count: number;
   /** Zero-based current match; -1 when there is none. */
   active: number;

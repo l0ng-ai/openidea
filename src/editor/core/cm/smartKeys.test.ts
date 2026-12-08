@@ -21,6 +21,24 @@ import {
   tabOutOfScope,
 } from "./smartKeys";
 import { prefsExtension } from "./prefs";
+import { loadLanguageInfos } from "./languages";
+
+const STARLARK = {
+  id: "starlark",
+  name: "Starlark",
+  extensions: ["bzl"],
+  uiMode: null,
+  lineComment: "#",
+  blockComment: null,
+  indent: { tabSize: 4, insertSpaces: true },
+  editing: {
+    indentAfter: [":"],
+    dedentAfter: ["return", "pass", "fail"],
+    pairs: ['"""', "'''"],
+    stringPrefixes: ["r", "b"],
+    indentationBased: true,
+  },
+};
 import { interpolationParser } from "./interpolation";
 
 /** One unit (2) deeper after a (non-blank) line ending in `{`, one less on a line starting with `}`. */
@@ -229,7 +247,6 @@ describe("quote pairs per language", () => {
       prefsExtension({
         prefs: validateEditorExtras({}),
         path: "",
-        softWrap: false,
         showWhitespace: false,
         hardWrapAt: 120,
         readOnly: false,
@@ -253,6 +270,34 @@ describe("quote pairs per language", () => {
     expect(typed("python", py, "label = f|", '"')).toBe('label = f"|"');
     expect(typed("python", py, "p = rb|", "'")).toBe("p = rb'|'");
     expect(typed("python", py, "    |", '"""')).toBe('    """|"""');
+  });
+
+  it("pairs a definition's [editing] quotes and prefixes in a language without a mode", async () => {
+    await loadLanguageInfos({ languages: async () => [STARLARK] } as never);
+    // Typed through the input handlers, as a keyboard does.
+    const keyed = (text: string, chars: string) => {
+      const v = make(text, [
+        closeBrackets(),
+        prefsExtension({
+          prefs: validateEditorExtras({}),
+          path: "",
+          showWhitespace: false,
+          hardWrapAt: 120,
+          readOnly: false,
+          language: "starlark",
+        }),
+      ]);
+      for (const ch of chars) {
+        const r = v.state.selection.main;
+        const insert = () => v.state.update(v.state.replaceSelection(ch), { userEvent: "input.type" });
+        if (!v.state.facet(EditorView.inputHandler).some((h) => h(v, r.from, r.to, ch, insert))) v.dispatch(insert());
+      }
+      return show(v);
+    };
+    expect(keyed("    |", '"""')).toBe('    """|"""');
+    expect(keyed("x = |", "'''")).toBe("x = '''|'''");
+    expect(keyed("p = r|", '"')).toBe('p = r"|"');
+    expect(smartBackspaceApplies("autoindent", "starlark")).toBe(false);
   });
 
   it("keeps plain quotes for other languages and respects the options", () => {
@@ -291,7 +336,6 @@ describe("Rust lifetimes", () => {
       prefsExtension({
         prefs: validateEditorExtras({}),
         path: "",
-        softWrap: false,
         showWhitespace: false,
         hardWrapAt: 120,
         readOnly: false,
@@ -330,7 +374,6 @@ describe("smart angle brackets", () => {
       prefsExtension({
         prefs: validateEditorExtras({ smartKeys }),
         path: "",
-        softWrap: false,
         showWhitespace: false,
         hardWrapAt: 120,
         readOnly: false,
@@ -517,7 +560,6 @@ describe("semicolon at statement end", () => {
     prefsExtension({
       prefs: validateEditorExtras({ smartKeys }),
       path: "",
-      softWrap: false,
       showWhitespace: false,
       hardWrapAt: 120,
       readOnly: false,

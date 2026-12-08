@@ -6,6 +6,7 @@ use ide_text::{AppliedChange, ByteEdit, Document, LineEnding};
 use parking_lot::{Mutex, ReentrantMutex, RwLock};
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -108,7 +109,8 @@ pub struct Documents {
     detect_language: Box<DetectLanguage>,
     detect_ui_mode: Box<DetectUiMode>,
     editorconfig: EditorConfig,
-    defaults: RwLock<FileDefaults>,
+    /// Shared so readers get a cheap snapshot; writers copy it only when a reader still holds it.
+    defaults: RwLock<Arc<FileDefaults>>,
 }
 
 /// Hook so other subsystems (LSP sync, local history) observe document life-cycle
@@ -132,7 +134,8 @@ pub trait DocumentObserver: Send + Sync {
     /// The same changes as the preceding [`DocumentObserver::changed`] call, in
     /// byte coordinates of the `\n`-normalized text (incremental re-parsing).
     fn edited(&self, _doc: DocId, _version: u32, _edits: &[ByteEdit]) {}
-    fn saved(&self, _doc: DocId, _path: &Path, _text: &str) {}
+    /// `bytes`: the file as the save left it.
+    fn saved(&self, _doc: DocId, _path: &Path, _text: &str, _bytes: &[u8]) {}
     fn closed(&self, _doc: DocId, _path: &Path) {}
 }
 
@@ -343,13 +346,14 @@ impl Documents {
 
     /// Settings-derived defaults for new files, fallback decoding and EditorConfig support.
     pub fn set_file_defaults(&self, defaults: FileDefaults) {
-        *self.defaults.write() = defaults;
+        *self.defaults.write() = Arc::new(defaults);
     }
 
     /// The settings changed: `defaults` replace the current ones, except for what the build
     /// model contributed.
     pub fn set_settings_defaults(&self, defaults: FileDefaults) {
         let mut current = self.defaults.write();
+        let current = Arc::make_mut(&mut current);
         let pom_encodings = std::mem::take(&mut current.pom_encodings);
         *current = FileDefaults { pom_encodings, ..defaults };
     }
@@ -360,6 +364,7 @@ impl Documents {
     pub fn set_pom_encodings(&self, encodings: Vec<(PathBuf, String)>) {
         let changed: Vec<PathBuf> = {
             let mut defaults = self.defaults.write();
+            let defaults = Arc::make_mut(&mut defaults);
             let mut changed: Vec<PathBuf> = defaults
                 .pom_encodings
                 .iter()
@@ -543,7 +548,9 @@ impl Documents {
         Ok((loaded.with_code_insight_limit(defaults.max_code_insight_bytes), false))
     }
 
-    pub fn file_defaults(&self) -> FileDefaults {
+    /// The current defaults, as a cheap shared snapshot: later settings changes do not
+    /// alter it, and readers must not hold it to keep settings fresh.
+    pub fn file_defaults(&self) -> Arc<FileDefaults> {
         self.defaults.read().clone()
     }
 
@@ -956,7 +963,10 @@ impl Documents {
         if !st.observed {
             return;
         }
-        let full_text = || st.doc.text();
+        // Several observers (language servers, linters) may ask for the whole
+        // text of the same edit: convert the rope once and hand out copies.
+        let text = OnceCell::new();
+        let full_text = || text.get_or_init(|| st.doc.text()).clone();
         for o in self.observers() {
             o.changed(doc, &st.path, st.doc.version(), applied, &full_text);
             o.edited(doc, st.doc.version(), edits);
@@ -1146,18 +1156,13 @@ impl Documents {
             if !st.dirty || st.uri.is_some() {
                 return Ok(());
             }
-            let text = st.doc.text_for_save();
-            let mtime = if st.native_to_ascii {
-                ide_vfs::save_properties_text(&st.path, &text)?
-            } else {
-                ide_vfs::save_text(&st.path, &text, &st.encoding, st.has_bom)?
-            };
+            let (mtime, bytes) = Self::save_buffer(st, &st.path)?;
             st.synced(mtime, disk_len(&st.path));
             self.set_dirty(doc, st, false);
             if st.observed {
                 let text = st.doc.text();
                 for o in self.observers() {
-                    o.saved(doc, &st.path, &text);
+                    o.saved(doc, &st.path, &text, &bytes);
                 }
             }
             Ok(())
@@ -1165,16 +1170,22 @@ impl Documents {
     }
 
     /// Writes the current buffer with its encoding, BOM, line ending and file-type conversion.
-    fn write_to(st: &DocState, target: &Path) -> IdeResult<f64> {
+    /// Returns the new mtime and the bytes the file holds after the save.
+    fn save_buffer(st: &DocState, target: &Path) -> IdeResult<(f64, Vec<u8>)> {
+        if st.native_to_ascii {
+            ide_vfs::save_properties_text(target, &st.doc.text_for_save())
+        } else {
+            let bytes = st.bytes_for_save(&st.doc)?;
+            Ok((ide_vfs::save_file(target, &bytes)?, bytes))
+        }
+    }
+
+    /// [`save_buffer`](Self::save_buffer), creating missing parent folders.
+    fn write_to(st: &DocState, target: &Path) -> IdeResult<(f64, Vec<u8>)> {
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let text = st.doc.text_for_save();
-        if st.native_to_ascii {
-            ide_vfs::save_properties_text(target, &text)
-        } else {
-            ide_vfs::save_text(target, &text, &st.encoding, st.has_bom)
-        }
+        Self::save_buffer(st, target)
     }
 
     /// Save As for an untitled buffer: writes it to `target` (creating missing
@@ -1202,7 +1213,7 @@ impl Documents {
             if st.uri.is_none() || !is_untitled(&st.path) {
                 return Err(IdeError::invalid("only an untitled document can be saved to a new path"));
             }
-            let mtime = Self::write_to(st, &target)?;
+            let (mtime, bytes) = Self::write_to(st, &target)?;
             // Re-key the registry before anyone opens the new path in parallel.
             let keys = keys_for(&target);
             {
@@ -1243,7 +1254,7 @@ impl Documents {
                 for o in self.observers() {
                     o.closed(doc, &old_path);
                     o.opened(&info);
-                    o.saved(doc, &st.path, &st.doc.text());
+                    o.saved(doc, &st.path, &st.doc.text(), &bytes);
                 }
             }
             if language_changed {
@@ -1387,6 +1398,16 @@ impl Documents {
     /// Current generation without copying the document text.
     pub fn version(&self, doc: DocId) -> IdeResult<u32> {
         self.with_doc(doc, |st| Ok(st.doc.version()))
+    }
+
+    /// Language of an open document, without copying its text.
+    pub fn language(&self, doc: DocId) -> IdeResult<LanguageId> {
+        self.with_doc(doc, |st| Ok(st.language.clone()))
+    }
+
+    /// One line of an open document, without copying its text.
+    pub fn line(&self, doc: DocId, line: u32) -> IdeResult<Option<String>> {
+        self.with_doc(doc, |st| Ok(st.doc.line(line)))
     }
 
     /// Ids of all open documents.

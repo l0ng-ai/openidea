@@ -704,6 +704,10 @@ fn a_folder_row_is_its_own_change_not_everything_below_it() {
     assert_eq!(by_name("dir/notes.txt"), Some(ChangeKind::Untracked));
     assert_eq!(by_name("dir/g.txt"), Some(ChangeKind::Conflicted));
 
+    let statuses = wc.status().unwrap();
+    assert!(statuses.iter().find(|s| s.rel_path == "dir").is_some_and(|s| s.dir));
+    assert!(statuses.iter().find(|s| s.rel_path == "dir/f.txt").is_some_and(|s| !s.dir));
+
     // Discarding it reverts the property and nothing else.
     wc.discard(std::slice::from_ref(&dir)).unwrap();
     assert!(wc.ignore_patterns(&dir).unwrap().is_empty());
