@@ -24,7 +24,15 @@ import { editorService, type DeclarationChoice } from "@/workbench/contributions
 import { hasMermaid, renderMermaidIn } from "@/features/viewers/markdown/mermaid";
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import { fileHref, pathLink, symbolRef, type PathLink, type SymbolRef } from "./conversation";
-import { fetchGithubMeta, getResolvedMeta, issueIcon, openGithubItem, parseGithubItemUrl, prIcon } from "./ghMeta";
+import {
+  fetchGithubMeta,
+  getResolvedMeta,
+  isStaleMeta,
+  issueIcon,
+  openGithubItem,
+  parseGithubItemUrl,
+  prIcon,
+} from "./ghMeta";
 import { useAgentsHomeDir } from "./home";
 import { loadImages, type MessageImages } from "./markdownImages";
 import { fileExists, referenceHover } from "./ReferenceChip";
@@ -389,7 +397,10 @@ function enhance(root: HTMLElement, cwd: string, home: string | null, images: Me
         13,
       );
       if (cached?.title) anchor.title = `#${gh.number} — ${cached.title}\n${href}`;
-      if (isTauri() && cached === undefined) {
+      if (isTauri() && (cached === undefined || isStaleMeta(gh.cacheKey))) {
+        // First render fetches; a stale entry (older than the TTL) re-fetches
+        // so pills flip when a PR is marked ready or merged outside the IDE,
+        // instead of showing the first-seen icon forever (issue #8749).
         void fetchGithubMeta(null, gh.cacheKey, gh.ownerRepo, gh.kind, gh.number).then((meta) => {
           if (!alive || !anchor.isConnected || !meta) return;
           const nextState = meta.state ?? "open";
