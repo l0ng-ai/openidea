@@ -20,12 +20,10 @@ import { createFontProbeCanvas, fontsLoaded, monoFontFamily } from "@/platform/f
 import { tx } from "@/platform/i18n";
 import { importScheme, parseIcls } from "@/platform/icls";
 import { addIdeaKeymap, parseIdeaKeymap } from "@/platform/ideaKeymap";
-import { loadSources, useDatabase } from "@/features/database/store";
-import { parseJetbrainsDataSources } from "./jetbrainsDataSources";
 import { call, commands } from "@/platform/ipc";
 import { guessOs } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
-import { notifications } from "@/workbench/contributions";
+import { maybeDatabaseService, notifications } from "@/workbench/contributions";
 import { ask } from "@/workbench/messages";
 import { loadRecent } from "@/features/welcome/recent";
 import { parseJetBrainsTemplates, type JetBrainsTemplateImport } from "@/features/templates/live/jetbrains";
@@ -526,8 +524,11 @@ export async function planJetBrainsImport(
   const home = dataSourcesXml
     ? await import("@tauri-apps/api/path").then((paths) => paths.homeDir()).catch(() => undefined)
     : undefined;
-  const parsedSources = parseJetbrainsDataSources(dataSourcesXml, bundle.files["options/dataSources.local.xml"], home);
-  const { sources, skipped } = parsedSources;
+  const { sources, skipped } = maybeDatabaseService()?.parseJetBrainsDataSources(
+    dataSourcesXml,
+    bundle.files["options/dataSources.local.xml"],
+    home,
+  ) ?? { sources: [], skipped: 0 };
   if (sources.length) {
     plan.dataSources = sources;
     const imported = sources.length;
@@ -662,31 +663,26 @@ export async function importJetBrainsSettings(path: string) {
     // oxlint-disable-next-line no-await-in-loop -- each write updates the settings value stored once at the end
     settings = await call(commands.settingsSet("global", key, JSON.stringify(value)));
   if (plan.liveTemplates?.templates.length) saveImportedTemplates(plan.liveTemplates.templates);
-  if (plan.dataSources?.length) await importDataSources(plan.dataSources);
   useProject.setState({ settings });
+  const dataSources = plan.dataSources?.length ? await call(commands.dbImportGlobalSources(plan.dataSources)) : null;
   if (plugins?.vim && !actionToggled(getAction("vim.toggle"))) void executeAction("vim.toggle");
   const imported = hasRecent ? await call(commands.recentImportJetbrains(path, false)).catch(() => null) : null;
   if (imported) void loadRecent();
   notifications().notify({
     level: "info",
     title: "Settings imported",
-    body: imported ? recentImportSummary(imported) : path,
+    body:
+      [
+        imported ? recentImportSummary(imported) : null,
+        dataSources === null ? null : tx`Data sources added: ${dataSources}`,
+      ]
+        .filter(Boolean)
+        .join("\n") || path,
     key: "app.settingsImport",
   });
   if (useProject.getState().project && plan.inspectionProfiles?.length)
     offerInspectionProfiles(plan.inspectionProfiles);
   void pending?.then((s) => s?.install.length && offerPlugins(s.install));
-}
-
-/** Skips the sources already there (a re-imported settings archive), then saves the new ones. */
-async function importDataSources(sources: DataSource[]) {
-  const existing = useDatabase.getState().sources;
-  const key = (s: DataSource) => [s.name, s.host, s.file ?? ""].join("\u0000");
-  const known = new Set(existing.map(key));
-  const fresh = sources.filter((s) => !known.has(key(s)));
-  if (!fresh.length) return;
-  await call(commands.dbSaveSources([...existing, ...fresh]));
-  await loadSources();
 }
 
 /** JetBrains keeps the profile in use per project, so the import only offers it for the open one. */

@@ -6,7 +6,7 @@
  * parse keeps the original JDBC URL (`urlOnly`) for manual configuration.
  */
 import type { DataSource } from "@/bindings";
-import { newSourceId, parseSourceUrl } from "@/features/database/model";
+import { parseSourceUrl } from "./model";
 
 export interface JetBrainsDataSourcesImport {
   /** The sources to add, in the file's order. */
@@ -130,7 +130,7 @@ export function parseJetbrainsDataSources(
 ): JetBrainsDataSourcesImport {
   const localUsers = new Map<string, string>();
   for (const el of dataSourceElements(localXml, ["dataSourceStorageLocal"])) {
-    const uuid = el.getAttribute("uuid");
+    const uuid = el.getAttribute("uuid")?.trim().toLowerCase();
     const user = sourceUser(el);
     if (uuid && user) localUsers.set(uuid, user);
   }
@@ -138,6 +138,7 @@ export function parseJetbrainsDataSources(
   let skipped = 0;
   for (const el of dataSourceElements(xml, ["dataSourceStorage", "DataSourceManagerImpl"])) {
     const name = el.getAttribute("name")?.trim() ?? "";
+    const uuid = el.getAttribute("uuid")?.trim().toLowerCase() ?? "";
     const url = childText(el, "jdbc-url");
     if (!name || !url) {
       skipped++;
@@ -151,12 +152,14 @@ export function parseJetbrainsDataSources(
       skipped++;
       continue;
     }
+    const defaults = blankSource();
     const source: DataSource = {
-      ...blankSource(),
+      ...defaults,
       ...parsed,
-      id: newSourceId(),
+      options: { ...defaults.options, ...parsed.options },
+      id: uuid ? `jetbrains-${uuid}` : "",
       name,
-      user: localUsers.get(el.getAttribute("uuid") ?? "") ?? sourceUser(el) ?? parsed.user ?? "",
+      user: localUsers.get(uuid) ?? sourceUser(el) ?? parsed.user ?? "",
       comment: childText(el, "remarks") ?? "",
       global: true,
     };

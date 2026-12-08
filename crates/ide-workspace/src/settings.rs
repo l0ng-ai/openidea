@@ -1517,8 +1517,8 @@ mod tests {
         assert_eq!(
             read.entries,
             [
-                "options/dataSources.xml",
                 "options/dataSources.local.xml",
+                "options/dataSources.xml",
                 "options/editor-font.xml",
                 "options/vcs.xml",
                 "options/mac/keymap.xml",

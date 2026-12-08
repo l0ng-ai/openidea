@@ -1298,6 +1298,7 @@
   "{imported} to import, {skipped} skipped": "{imported} to import, {skipped} skipped",
   "{imported} to import": "{imported} to import",
   "{skipped} data sources without usable connection details": "{skipped} data sources without usable connection details",
+  "Data sources added: {dataSources}": "Data sources added: {dataSources}",
   "Unsupported template expressions (kept as text, not evaluated): {unsupported}.": "Unsupported template expressions (kept as text, not evaluated): {unsupported}.",
   "Code Style options other than Tabs and Indents": "Code Style options other than Tabs and Indents",
   "No settings OpenIDEA can import were found": "No settings OpenIDEA can import were found",

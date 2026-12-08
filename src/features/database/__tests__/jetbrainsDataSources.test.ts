@@ -18,7 +18,7 @@ describe("parseJetbrainsDataSources", () => {
     expect(skipped).toBe(0);
     expect(sources).toHaveLength(1);
     const { id, ...source } = sources[0]!;
-    expect(id).not.toBe("");
+    expect(id).toBe("jetbrains-uuid-1");
     expect(source).toMatchObject({
       name: "prod",
       driver: "postgres",

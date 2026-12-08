@@ -180,6 +180,7 @@ db_export_file                               always             desktop      bin
 db_finish_console_transaction                trusted            project_host bindings async
 db_finish_transaction                        trusted            project_host bindings async
 db_history                                   trusted            project_host bindings async
+db_import_global_sources                     always             desktop      bindings async
 db_jdbc_driver_classes                       trusted            project_host bindings async
 db_jdbc_drivers                              trusted            project_host bindings sync
 db_object_ddl                                trusted            project_host bindings async

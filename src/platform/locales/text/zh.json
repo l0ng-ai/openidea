@@ -4679,6 +4679,7 @@
   "{imported} to import, {skipped} skipped": "将导入 {imported} 个，跳过 {skipped} 个",
   "{imported} to import": "将导入 {imported} 个",
   "{skipped} data sources without usable connection details": "{skipped} 个数据源缺少可用的连接信息",
+  "Data sources added: {dataSources}": "已添加 {dataSources} 个数据源",
   "Unsupported template expressions (kept as text, not evaluated): {unsupported}.": "不支持的模板表达式（保留为文本，不执行）：{unsupported}。",
   "Code Style options other than Tabs and Indents": "制表符和缩进以外的代码样式选项",
   "No settings OpenIDEA can import were found": "没有找到 OpenIDEA 可以导入的设置",
