@@ -34,6 +34,7 @@ import {
   type SelectOption,
 } from "@/ui";
 import type { RunConfigTypeContribution } from "@/workbench/contributions";
+import { ComposePortWarning } from "./ComposePortWarning";
 import { BeforeLaunchTasks } from "./BeforeLaunchTasks";
 import { ExpandableTextarea } from "./ExpandableTextarea";
 import { CWD_MACROS } from "./cwdMacros";
@@ -560,7 +561,13 @@ export function ConfigForm({
             </Field>
           )}
           {!noProcess && compose && (
-            <ComposeRunFields key={`${config.id}:${compose.id}`} target={compose} config={config} onChange={onChange} />
+            <ComposeRunFields
+              key={`${config.id}:${compose.id}`}
+              target={compose}
+              config={config}
+              all={template ? [] : all}
+              onChange={onChange}
+            />
           )}
           <div className={styles.formSection}>
             <span className={styles.formSectionTitle}>{tx(type?.label ?? kindLabel(config.kind))}</span>
@@ -1180,9 +1187,10 @@ function MemberPicker({
 function ComposeRunFields({
   target,
   config,
+  all,
   onChange,
-}: Pick<ConfigFormProps, "config" | "onChange"> & {
-  target: ComposeOverride;
+}: Pick<ConfigFormProps, "config" | "all" | "onChange"> & {
+  target: ComposeOverride & { id: string };
 }) {
   const tx = useTx();
   const [draft, setDraft] = useState<string | null>(null);
@@ -1219,6 +1227,7 @@ function ComposeRunFields({
             onChange({ ...config, composeOverride: { ...values, ports: text.split(/[\s,;]+/).filter(Boolean) } });
           }}
         />
+        <ComposePortWarning config={config} all={all} target={target} />
       </Field>
       <Field label="Run options">
         <Input
