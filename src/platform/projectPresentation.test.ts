@@ -4,14 +4,18 @@ import type { BuildModel } from "./ipc";
 
 const model = (partial: unknown) => ({ maven: null, gradle: [], ...(partial as object) }) as BuildModel;
 describe("build presentation context", () => {
-  it.each(["maven", "gradle"] as const)("uses distinct %s root and nested module glyphs", (tool) => {
+  it.each(["maven", "gradle"] as const)("uses the %s folder glyphs for roots and nested modules", (tool) => {
     const modules = new Map([
       ["", tool],
       ["app", tool],
     ]);
-    expect(moduleFolderIcon("", true, modules)).toBe(`${tool}-project`);
+    expect(moduleFolderIcon("", true, modules)).toBe(tool === "maven" ? "maven-module" : "gradle-project");
     expect(moduleFolderIcon("app", false, modules)).toBe(`${tool}-module`);
     expect(moduleFolderIcon("plain", false, modules)).toBeNull();
+  });
+  it("uses the same Maven folder glyph for attached project roots", () => {
+    const modules = new Map([["/other", "maven"]] as const);
+    expect(moduleFolderIcon("/other", true, modules)).toBe("maven-module");
   });
   it("marks nested module folders, not the project root or plain folders", () => {
     const modules = new Map<string, "maven" | "gradle">([

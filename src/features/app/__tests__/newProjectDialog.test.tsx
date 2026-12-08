@@ -128,6 +128,35 @@ describe("File › New Project… name and location", () => {
     localStorage.clear();
   });
 
+  it("creates a module inside the current project without opening another project or initializing Git", async () => {
+    mocks.create.mockImplementation(() => ok("/work/project/api"));
+    const created = vi.fn(async () => {});
+    render(
+      <NewProjectDialog moduleRoot="/work/project" location="/work/project" onClose={() => {}} onCreated={created} />,
+    );
+    expect(screen.getByRole("dialog", { name: "New Module" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Create Git repository")).not.toBeInTheDocument();
+    fireEvent.change(nameInput(), { target: { value: "api" } });
+    await waitFor(() => expect(createButton()).toBeEnabled());
+    fireEvent.click(createButton());
+    await waitFor(() => expect(created).toHaveBeenCalledWith("/work/project/api", {}));
+    expect(mocks.create).toHaveBeenCalledWith(
+      expect.objectContaining({ location: "/work/project", name: "api", git: false }),
+      expect.any(Number),
+      expect.any(Object),
+    );
+    expect(mocks.open).not.toHaveBeenCalled();
+    expect(localStorage.getItem("openidea.newProject.location")).toBe("/work/projects");
+  });
+
+  it("blocks creating a module outside the current project", async () => {
+    render(<NewProjectDialog moduleRoot="/work/project" location="/work/project" onClose={() => {}} />);
+    fireEvent.change(screen.getByLabelText("Location:"), { target: { value: "/work/project/../other" } });
+    expect(await screen.findByText("Create the module inside the opened project")).toBeInTheDocument();
+    expect(createButton()).toBeDisabled();
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
   it("drops the previous generator's missing-tool warning as soon as another generator is chosen", async () => {
     let pending = false;
     mocks.requirements.mockImplementation((id: string) => {

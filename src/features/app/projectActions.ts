@@ -13,6 +13,7 @@ import { loadRecent } from "@/features/welcome/recent";
 import { importJetBrainsSettings, recentImportSummary } from "./jetbrainsSettings";
 import { showNewProject } from "./NewProject";
 import { tx } from "@/platform/i18n";
+import { showNewModule } from "./NewModule";
 
 /** localStorage prefixes of IDE-level state exported with the settings (templates, macros, layouts). */
 export const EXPORTED_STORAGE = [
@@ -212,6 +213,15 @@ const desktop = (run: () => Promise<void>) => () => {
 
 export function projectActions(): Action[] {
   return [
+    {
+      id: "project.newModule",
+      title: "New Module…",
+      category: "Project",
+      icon: "module",
+      when: "projectOpen",
+      keywords: ["create module", "submodule"],
+      run: ({ arg }) => showNewModule(arg),
+    },
     {
       id: "file.newProject",
       title: "New Project…",

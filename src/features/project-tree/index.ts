@@ -122,6 +122,8 @@ export function activate(): () => void {
   });
   // Excluded folders / exclude globs change which entries are `ignored`.
   const unsubExcludes = useProject.subscribe((s, prev) => {
+    if (s.settings?.projectStructure?.facets !== prev.settings?.projectStructure?.facets)
+      useProjectTree.setState((tree) => ({ listings: new Map(tree.listings) }));
     const ex = (x: typeof s.settings) =>
       JSON.stringify([
         x?.files?.exclude,
@@ -186,7 +188,7 @@ export function activate(): () => void {
           id: root.id,
           label: root.label,
           detail: root.detail,
-          icon: "maven-project",
+          icon: "maven-module",
           path: root.path,
           order: -50 + i,
         }),

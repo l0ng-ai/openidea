@@ -1387,6 +1387,7 @@ mod tests {
                 kind: "web".into(),
                 module: ".".into(),
                 descriptor: "WebRoot/WEB-INF/web.xml".into(),
+                descriptor_version: String::new(),
                 web_root: String::new(),
             }],
             ..Default::default()
@@ -1556,6 +1557,7 @@ mod tests {
                 kind: "web".into(),
                 module: ".".into(),
                 descriptor: "WebRoot/WEB-INF/web.xml".into(),
+                descriptor_version: String::new(),
                 web_root: String::new(),
             }],
             artifacts: vec![
@@ -2065,6 +2067,7 @@ mod tests {
                 kind: "web".into(),
                 module: ".".into(),
                 descriptor: "WebRoot/WEB-INF/web.xml".into(),
+                descriptor_version: String::new(),
                 web_root: "WebRoot".into(),
             }],
             artifacts: vec![

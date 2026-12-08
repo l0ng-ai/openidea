@@ -2348,7 +2348,7 @@ pub struct ModuleStructureSettings {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct FacetConfig {
-    /// `"web"` | `"spring"` | `"jpa"`.
+    /// `"groovy"` | `"hibernate"` | `"jpa"` | `"javaee"` | `"kotlin"` | `"spring"` | `"web"`.
     pub kind: String,
     /// Module relative path (`"."` for root module).
     pub module: String,
@@ -2356,6 +2356,9 @@ pub struct FacetConfig {
     pub descriptor: String,
     /// Web resource root directory for Web facets (e.g. `src/main/webapp`).
     pub web_root: String,
+    /// Servlet version used when creating a missing web.xml; empty for older settings.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub descriptor_version: String,
 }
 
 /// Packaging type of a Project Structure artifact.
@@ -2914,6 +2917,7 @@ mod tests {
             kind: "web".into(),
             module: "backend".into(),
             descriptor: "src/main/webapp/WEB-INF/web.xml".into(),
+            descriptor_version: String::new(),
             web_root: "src/main/webapp".into(),
         });
         settings.project_structure.artifacts.push(ArtifactConfig {
@@ -2931,6 +2935,20 @@ mod tests {
         assert_eq!(value["projectStructure"]["artifacts"][0]["kind"], "warExploded");
         let restored: Settings = serde_json::from_value(value).unwrap();
         assert_eq!(restored, settings);
+    }
+
+    #[test]
+    fn web_descriptor_versions_round_trip_and_old_facets_do_not_generate_descriptors() {
+        let old: FacetConfig =
+            serde_json::from_str(r#"{"kind":"web","module":".","descriptor":"web/WEB-INF/web.xml"}"#).unwrap();
+        assert!(old.descriptor_version.is_empty());
+        assert!(serde_json::to_value(&old).unwrap().get("descriptorVersion").is_none());
+        for version in ["2.4", "2.5", "3.0", "3.1", "4.0", "5.0", "6.0", "6.1"] {
+            let facet = FacetConfig { descriptor_version: version.into(), ..old.clone() };
+            let value = serde_json::to_value(&facet).unwrap();
+            assert_eq!(value["descriptorVersion"], version);
+            assert_eq!(serde_json::from_value::<FacetConfig>(value).unwrap(), facet);
+        }
     }
 
     #[test]
