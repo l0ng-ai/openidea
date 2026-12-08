@@ -55,6 +55,18 @@ describe("effective roots", () => {
     expect(markFolder(ps, "docs", null, DETECTED).testResourceRoots).toEqual([]);
   });
 
+  it("marks a folder of a module outside the project by its absolute path", () => {
+    const sdk: RootFolder[] = [{ path: "w/sdk/src/main/java", kind: "source", detectedFrom: "/w/sdk/pom.xml" }];
+    let ps = markFolder(validateProjectStructure({}), "/w/sdk/src/main", "resources", sdk);
+    expect(ps.resourceRoots).toEqual(["/w/sdk/src/main"]);
+    expect(folderRole(ps, "/w/sdk/src/main")).toBe("resources");
+    expect(rootRole(effectiveRoots(sdk, ps), "/w/sdk/src/main")).toBe("resources");
+    ps = markFolder(ps, "/w/sdk/src/main/java", null, sdk);
+    expect(ps.unmarked).toEqual(["/w/sdk/src/main/java"]);
+    expect(rootRole(effectiveRoots(sdk, ps), "/w/sdk/src/main/java")).toBeNull();
+    expect(restoreDetected(ps, sdk).unmarked).toEqual([]);
+  });
+
   it("stores the content root as '.'", () => {
     const go: RootFolder[] = [{ path: "", kind: "source", detectedFrom: "go.mod" }];
     const ps = markFolder(validateProjectStructure({}), "", null, go);

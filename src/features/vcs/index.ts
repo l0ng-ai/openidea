@@ -57,7 +57,7 @@ import { registerCompareActions } from "./compare";
 import { activateDiffViewer } from "./diffViewer";
 import { installDiffEditorHost } from "./DiffWindow";
 import { VcsDialogHost } from "./dialogs";
-import { installCloneHandoff } from "./clone";
+import { installCloneFinishedEvents, installCloneHandoff } from "./clone";
 import { changeMarkers, hasLinkedHistory } from "./gutter";
 import { installHunkPopup } from "./HunkPopup";
 import { LOCAL_HISTORY_KIND } from "./localHistoryKind";
@@ -223,6 +223,7 @@ function registerGitContributions(): () => void {
     trackMergeRebaseItem(),
     installHunkPopup(),
     installCloneHandoff(),
+    installCloneFinishedEvents(),
     registerOverlay({ id: "vcs.branches", component: BranchesPopupHost }),
     registerOverlay({ id: "vcs.syncCommits", component: SyncCommitsPopupHost }),
     activateConflictBanner(),

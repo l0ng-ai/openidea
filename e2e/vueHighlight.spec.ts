@@ -10,5 +10,7 @@ for (const [theme, custom, tag] of [
     await expect(line.getByText("Icon", { exact: true })).toHaveCSS("color", custom);
     await expect(line.getByText("el-input", { exact: true }).first()).toHaveCSS("color", custom);
     await expect(line.getByText("div", { exact: true }).first()).toHaveCSS("color", tag);
+    // The component's own blocks too (#8602).
+    await expect(page.locator(".cm-line").first().getByText("template", { exact: true })).toHaveCSS("color", custom);
   });
 }

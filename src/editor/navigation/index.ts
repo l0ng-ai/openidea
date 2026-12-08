@@ -29,6 +29,7 @@ import { projectPythonHierarchy, pythonSuperDeps } from "./pythonHierarchy";
 import {
   baseName,
   memberAt,
+  methodSignature,
   methodStop,
   superMethods,
   topLevelTypeAt,
@@ -109,7 +110,12 @@ async function superMethod(view: EditorView) {
   const deps = await superDeps(ctx);
   let locs: Location[] = [];
   if (method && type)
-    locs = await superMethods(ctx.path, type.selection_range.start, method.name, withdrawnLevelsEmpty(deps));
+    locs = await superMethods(
+      ctx.path,
+      type.selection_range.start,
+      methodSignature(method.name, method.detail),
+      withdrawnLevelsEmpty(deps),
+    );
   else if (type) {
     const supers = await deps.supertypes(ctx.path, type.selection_range.start).catch(() => []);
     locs = supers.map((s) => ({ path: s.path, range: s.selectionRange, uri: s.uri ?? null }));

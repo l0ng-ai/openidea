@@ -193,8 +193,31 @@ pub struct DockerContainerLimits {
     pub cpus: Option<f64>,
     /// Memory limit in bytes (`HostConfig.Memory`), `None` if unlimited (`0`).
     pub memory_bytes: Option<u64>,
-    /// Memory + swap limit in bytes (`HostConfig.MemorySwap`, if > 0).
-    pub memory_swap_bytes: Option<u64>,
+    /// Memory + swap limit in bytes (`HostConfig.MemorySwap`): positive for a total cap,
+    /// `-1` for unlimited swap, or `None` when unset (`0`).
+    pub memory_swap_bytes: Option<i64>,
+}
+
+/// Positive resource limit changes passed to `docker update` / `POST /containers/{id}/update`.
+///
+/// Docker cannot remove an existing CPU or memory limit on a running container (sending `0`
+/// succeeds as a no-op and leaves the previous cap applied), so non-positive values are ignored.
+/// Removing a limit requires recreating the container.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DockerContainerUpdate {
+    pub cpus: Option<f64>,
+    pub memory_bytes: Option<u64>,
+    pub memory_swap_bytes: Option<i64>,
+}
+
+impl DockerContainerUpdate {
+    /// Returns `true` when there are no positive CPU or memory changes to send to Docker.
+    pub fn is_empty(&self) -> bool {
+        let has_cpus = self.cpus.is_some_and(|c| c.is_finite() && c > 0.0);
+        let has_mem = self.memory_bytes.is_some_and(|m| m > 0);
+        !has_cpus && !has_mem
+    }
 }
 
 /// Exit / OOM state of a Docker container (`State`).
@@ -899,6 +922,35 @@ struct RawInfo {
     operating_system: Option<String>,
 }
 
+/// Parses the current memory usage (left side of `used / limit`) from `docker stats` `MemUsage`
+/// (e.g. `"512MiB / 4GiB"`, `"1.42GiB / 8GiB"`, `"256MB / 2GB"`).
+pub fn parse_mem_usage_bytes(mem_usage: &str) -> Option<u64> {
+    let used = mem_usage.split('/').next()?.trim();
+    if used.is_empty() {
+        return None;
+    }
+    let split = used.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(used.len());
+    let (num_str, unit_raw) = used.split_at(split);
+    let num: f64 = num_str.parse().ok()?;
+    if !num.is_finite() || num < 0.0 {
+        return None;
+    }
+    let mult: f64 = match unit_raw.trim() {
+        "" | "B" | "b" => 1.0,
+        "KiB" | "Ki" => 1024.0,
+        "MiB" | "Mi" => 1024.0 * 1024.0,
+        "GiB" | "Gi" => 1024.0 * 1024.0 * 1024.0,
+        "TiB" | "Ti" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        "kB" | "KB" | "K" | "k" => 1000.0,
+        "MB" | "M" | "m" => 1000.0 * 1000.0,
+        "GB" | "G" | "g" => 1000.0 * 1000.0 * 1000.0,
+        "TB" | "T" | "t" => 1000.0 * 1000.0 * 1000.0 * 1000.0,
+        _ => return None,
+    };
+    let bytes = (num * mult).round();
+    (bytes.is_finite() && bytes >= 0.0 && bytes <= u64::MAX as f64).then_some(bytes as u64)
+}
+
 /// Parses `docker info --format` [`INFO_FORMAT`] or Engine API `GET /info` JSON.
 pub fn parse_info(text: &str) -> Option<DockerHostResources> {
     let raw: RawInfo = text
@@ -966,7 +1018,13 @@ pub fn parse_container_resource_inspect(text: &str) -> Option<DockerContainerRes
         None
     };
     let memory_bytes = (raw.host_config.memory > 0).then_some(raw.host_config.memory as u64);
-    let memory_swap_bytes = (raw.host_config.memory_swap > 0).then_some(raw.host_config.memory_swap as u64);
+    let memory_swap_bytes = if raw.host_config.memory_swap > 0 {
+        Some(raw.host_config.memory_swap)
+    } else if raw.host_config.memory_swap == -1 {
+        Some(-1)
+    } else {
+        None
+    };
     let oom_killed_flag = raw.state.oom_killed;
     let oom_killed = !raw.state.running && oom_killed_flag;
     let finished_at = (!raw.state.finished_at.is_empty() && !raw.state.finished_at.starts_with("0001-01-01"))
@@ -1263,10 +1321,27 @@ mod tests {
         let parsed_quota = parse_container_resource_inspect(inspect_quota).unwrap();
         assert_eq!(parsed_quota.limits.cpus, Some(1.5));
         assert_eq!(parsed_quota.limits.memory_bytes, None);
-        assert_eq!(parsed_quota.limits.memory_swap_bytes, None);
+        assert_eq!(parsed_quota.limits.memory_swap_bytes, Some(-1));
         assert!(!parsed_quota.oom.oom_killed);
         assert!(!parsed_quota.oom.oom_killed_flag);
         assert_eq!(parsed_quota.oom.finished_at, None);
+
+        let inspect_unset_swap = r#"{
+            "HostConfig": { "NanoCpus": 0, "Memory": 0, "MemorySwap": 0 },
+            "State": { "Status": "running", "Running": true, "OOMKilled": false },
+            "Config": {}
+        }"#;
+        let parsed_unset = parse_container_resource_inspect(inspect_unset_swap).unwrap();
+        assert_eq!(parsed_unset.limits.memory_swap_bytes, None);
+    }
+
+    #[test]
+    fn parses_docker_stats_memory_usage_bytes() {
+        assert_eq!(parse_mem_usage_bytes("512MiB / 4GiB"), Some(512 * 1024 * 1024));
+        assert_eq!(parse_mem_usage_bytes("1.5GiB / 8GiB"), Some(1536 * 1024 * 1024));
+        assert_eq!(parse_mem_usage_bytes("250MB / 2GB"), Some(250_000_000));
+        assert_eq!(parse_mem_usage_bytes("0B / 0B"), Some(0));
+        assert_eq!(parse_mem_usage_bytes("invalid"), None);
     }
 
     #[test]
