@@ -421,7 +421,8 @@ impl Handler for FakeAgent {
                 let first = match params.pointer("/prompt/0/text").and_then(Value::as_str) {
                     Some(t)
                         if t.starts_with("<bash-input>")
-                            || t.starts_with("Previous conversation in this OpenIDEA task") =>
+                            || t.starts_with("Previous conversation in this OpenIDEA task")
+                            || t.starts_with("[OpenIDEA swarm]") =>
                     {
                         1
                     }
@@ -454,6 +455,10 @@ impl Handler for FakeAgent {
                 }
                 if text.starts_with("<send_user_message_question_reply>") {
                     self.say(&session, "answer received");
+                    return Ok(json!({"stopReason": "end_turn"}));
+                }
+                if text.starts_with(crate::swarm::NOTICE_PREFIX) {
+                    self.say(&session, "noted");
                     return Ok(json!({"stopReason": "end_turn"}));
                 }
                 if text == "again" {
@@ -7248,6 +7253,7 @@ async fn per_session_mcp_overrides_filter_session_and_reload_when_idle() {
             skill_overrides: BTreeMap::new(),
             memory_overrides: None,
             ephemeral: false,
+            swarm: false,
         })
         .await
         .unwrap();
@@ -7312,6 +7318,7 @@ async fn per_session_memory_overrides_deliver_only_for_native_claude_and_codex()
             memory_overrides: Some(AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off) }),
             idle: false,
             ephemeral: false,
+            swarm: false,
         })
         .await
         .unwrap();
@@ -7363,6 +7370,7 @@ async fn per_session_memory_overrides_deliver_only_for_native_claude_and_codex()
             memory_overrides: Some(AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::ReadOnly) }),
             idle: false,
             ephemeral: false,
+            swarm: false,
         })
         .await
         .unwrap();
@@ -7392,6 +7400,7 @@ async fn per_session_memory_overrides_deliver_only_for_native_claude_and_codex()
                 memory_overrides: Some(AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off) }),
                 idle: false,
                 ephemeral: false,
+                swarm: false,
             })
             .await
             .unwrap();
@@ -7442,6 +7451,7 @@ async fn per_session_skill_overrides_filter_commands_persist_and_reload_when_idl
             ]),
             memory_overrides: None,
             ephemeral: false,
+            swarm: false,
         })
         .await
         .unwrap();
@@ -7589,6 +7599,7 @@ async fn copilot_falls_back_to_acp_when_headless_probe_session_or_prompt_fails()
             skill_overrides: BTreeMap::new(),
             memory_overrides: None,
             ephemeral: false,
+            swarm: false,
         })
         .await
         .unwrap();
@@ -7618,6 +7629,7 @@ async fn copilot_falls_back_to_acp_when_headless_probe_session_or_prompt_fails()
             skill_overrides: BTreeMap::new(),
             memory_overrides: None,
             ephemeral: false,
+            swarm: false,
         })
         .await
         .unwrap();
@@ -8591,4 +8603,130 @@ async fn sending_a_handoff_first_preserves_the_recipient_of_the_earlier_queued_m
     assert_eq!(finished.provider, "claude");
     assert_eq!(finished.previous_agents.iter().map(|s| s.provider.as_str()).collect::<Vec<_>>(), ["claude", "codex"]);
     assert!(finished.queue.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_swarm_starts_its_plan_and_wakes_whoever_a_post_calls_on() {
+    use crate::swarm::{COORDINATOR_GUIDE, SwarmState, SwarmWorkspace};
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = Arc::new(manager(tmp.path(), agent.clone()));
+    mgr.start_swarms();
+    let events = Arc::new(Mutex::new(Vec::<AgentEvent>::new()));
+    let sink = events.clone();
+    mgr.subscribe_as("", Arc::new(move |e| sink.lock().push(e)));
+
+    let coordinator = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), swarm: true, ..Default::default() })
+        .await
+        .unwrap();
+    let seat = coordinator.swarm.clone().expect("the task coordinates a swarm");
+    assert!(seat.is_coordinator());
+    wait_for(&mgr, &coordinator.id, AgentStatus::Ready).await;
+    let first = agent.prompts.lock()[0].clone();
+    assert_eq!(first[0]["text"], COORDINATOR_GUIDE, "the guide goes ahead of the first message");
+    assert_eq!(first[1]["text"], "again");
+    assert!(
+        !mgr.entries(&coordinator.id, None)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, AgentEntry::User { text, .. } if text.contains("coordinates a swarm"))),
+        "the guide is not part of the conversation"
+    );
+
+    // Workers can't plan; the coordinator's plan waits for the user.
+    let plan = json!({ "action": "plan", "title": "Lexer", "members": [
+        { "name": "api", "owns": "src/api", "brief": "again" },
+        { "name": "reviewer", "brief": "again", "workspace": "shared" }
+    ]});
+    let reply = mgr.swarm_tool(&coordinator.id, "swarm", plan).await.unwrap();
+    assert!(reply.contains("End your turn"), "{reply}");
+    let board = mgr.swarm(&seat.swarm_id).unwrap();
+    assert_eq!(board.swarm.title, "Lexer");
+    assert_eq!(board.swarm.state, SwarmState::Planning);
+    let mut plan = board.swarm.plan.clone().expect("a plan waits");
+    assert_eq!(plan.members[1].workspace, SwarmWorkspace::Shared);
+    plan.members[1].name = "checker".into(); // The user renames one before starting.
+
+    mgr.swarm_start(&seat.swarm_id, plan).await.unwrap();
+    let board = mgr.swarm(&seat.swarm_id).unwrap();
+    assert_eq!(board.swarm.state, SwarmState::Running);
+    let names: Vec<_> = board.swarm.members.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["coordinator", "api", "checker"]);
+    let briefs: Vec<_> = board.posts.iter().filter(|p| p.author == "coordinator").map(|p| p.text.as_str()).collect();
+    assert_eq!(briefs, ["@api again", "@checker again"]);
+    let api = board.swarm.members[1].task.clone().unwrap();
+    let checker = board.swarm.members[2].task.clone().unwrap();
+    wait_for(&mgr, &api, AgentStatus::Ready).await;
+    wait_for(&mgr, &checker, AgentStatus::Ready).await;
+    assert_eq!(mgr.task_snapshot(&api).unwrap().swarm.unwrap().member, "api");
+    let api_first = agent
+        .prompts
+        .lock()
+        .iter()
+        .find(|p| p[1]["text"] == "again" && p[0]["text"].as_str().is_some_and(|t| t.contains("You are \"api\"")))
+        .cloned();
+    assert!(api_first.is_some(), "the member's rules go ahead of its brief");
+    assert!(
+        mgr.swarm_tool(&api, "swarm", json!({ "action": "add", "members": [] })).await.is_err(),
+        "only the coordinator adds"
+    );
+
+    // A post that mentions the checker wakes it with the post in the message.
+    let reply =
+        mgr.swarm_tool(&api, "post_message", json!({ "text": "@checker please review, and @nobody" })).await.unwrap();
+    assert!(reply.contains("No member is called @nobody"), "{reply}");
+    let woke = |task: &str, needle: &str| {
+        mgr.entries(task, None)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, AgentEntry::User { text, .. } if text.contains(needle)))
+    };
+    for _ in 0..500 {
+        if woke(&checker, "please review") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(woke(&checker, "api: @checker please review"), "the checker was woken with the post");
+    assert!(!woke(&api, "please review"), "its author is not woken");
+
+    // The checker ends its turn without posting: the coordinator hears of it.
+    for _ in 0..800 {
+        if woke(&coordinator.id, "[silent] checker ended its turn without posting") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(woke(&coordinator.id, "[silent] checker ended its turn without posting"));
+    let posts = mgr.swarm(&seat.swarm_id).unwrap().posts;
+    assert!(posts.iter().any(|p| p.author == "openidea" && p.text.starts_with("@coordinator [silent] checker")));
+    let _ = posts;
+
+    // The user's post on the board reaches the coordinator; the coordinator's [done] ends the swarm.
+    mgr.swarm_post(&seat.swarm_id, "@coordinator wrap up").unwrap();
+    for _ in 0..500 {
+        if woke(&coordinator.id, "wrap up") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(woke(&coordinator.id, "you: @coordinator wrap up"));
+    mgr.swarm_tool(&coordinator.id, "post_message", json!({ "text": "[done] lexer built" })).await.unwrap();
+    assert_eq!(mgr.swarm(&seat.swarm_id).unwrap().swarm.state, SwarmState::Done);
+    assert!(events.lock().iter().any(|e| matches!(e, AgentEvent::SwarmPost { .. })));
+
+    // The swarm outlives a restart.
+    let live = mgr.swarm(&seat.swarm_id).unwrap();
+    let reloaded = crate::swarm::Swarms::load(crate::swarm::dir_for(&tmp.path().join("store")));
+    let runs = reloaded.runs.lock();
+    let run = runs.get(&seat.swarm_id).unwrap();
+    assert_eq!(run.posts, live.posts);
+    assert_eq!(run.swarm.state, SwarmState::Done);
+    drop(runs);
+
+    // Deleting the coordinator deletes the swarm.
+    mgr.delete(&coordinator.id, false).await.unwrap();
+    assert!(mgr.swarm(&seat.swarm_id).is_err());
+    shut_down(&mgr, &agent).await;
 }

@@ -32,6 +32,7 @@ pub mod security;
 mod shell;
 pub mod skill_installer;
 pub mod skills;
+pub mod swarm;
 mod timeline;
 mod worktree;
 
@@ -218,6 +219,7 @@ const MAX_CHANGE_READS: usize = 4;
 pub struct AgentManager {
     shared: Arc<Shared>,
     tasks: RwLock<HashMap<String, Arc<Task>>>,
+    swarms: swarm::Swarms,
 }
 
 pub struct AgentPaths {
@@ -1280,7 +1282,8 @@ impl AgentManager {
                 Err(e) => tracing::warn!("skipping agent task {}: {e}", path.display()),
             }
         }
-        Self { shared, tasks: RwLock::new(tasks) }
+        let swarms = swarm::Swarms::load(swarm::dir_for(&shared.paths.store_dir));
+        Self { shared, tasks: RwLock::new(tasks), swarms }
     }
 
     /// Routes events to `sink`, replacing only the sink `subscriber` (a view of the project) had;
@@ -1759,6 +1762,7 @@ impl AgentManager {
             recovery_window_mins: None,
             automation: None,
             prompt_suggestions: Box::default(),
+            swarm: None,
         };
         let file = TaskFile {
             task: task.clone(),
@@ -1859,6 +1863,7 @@ impl AgentManager {
             recovery_window_mins: None,
             automation: None,
             prompt_suggestions: Box::default(),
+            swarm: None,
         };
         let file = TaskFile {
             task: task.clone(),
@@ -1895,7 +1900,10 @@ impl AgentManager {
     /// Creates the task (and its worktree) and sends `req.prompt` as its first message, unless
     /// `req.idle`.
     pub async fn create(&self, req: NewAgentTask) -> IdeResult<AgentTask> {
-        self.create_with_meta(req, None, None).await
+        if req.swarm {
+            return self.create_swarm_coordinator(req).await;
+        }
+        self.create_with_meta(req, None, None, None).await
     }
 
     /// Creates an automated task with an explicit display title and [`automation::AgentTaskAutomation`] provenance.
@@ -1905,15 +1913,20 @@ impl AgentManager {
         title: String,
         automation: automation::AgentTaskAutomation,
     ) -> IdeResult<AgentTask> {
-        self.create_with_meta(req, Some(title), Some(automation)).await
+        self.create_with_meta(req, Some(title), Some(automation), None).await
     }
 
     async fn create_with_meta(
         &self,
-        req: NewAgentTask,
+        mut req: NewAgentTask,
         explicit_title: Option<String>,
         automation_meta: Option<automation::AgentTaskAutomation>,
+        seat: Option<swarm::Seat>,
     ) -> IdeResult<AgentTask> {
+        if seat.is_some() {
+            // The swarm's tools come from the built-in MCP server.
+            req.mcp_overrides.remove(mcp::BUILTIN_MCP_NAME);
+        }
         let spec = self
             .shared
             .spec(&req.provider)
@@ -2042,6 +2055,7 @@ impl AgentManager {
             recovery_window_mins: None,
             automation: automation_meta.clone().map(Box::new),
             prompt_suggestions: Box::default(),
+            swarm: seat.as_ref().map(|seat| Box::new(seat.meta.clone())),
         };
         let initial_scheduled = automation_meta.as_ref().map(|m| ScheduledTurnMeta {
             permissions: m.permissions,
@@ -2075,6 +2089,9 @@ impl AgentManager {
             if !req.idle {
                 s.pending_prompt = Some(prompt.clone());
                 s.active_scheduled_turn = initial_scheduled.clone();
+            }
+            if let Some(seat) = seat {
+                s.shell_context.push(swarm::fill_branch(&seat.preface, task.branch.as_deref()));
             }
         }
         let epoch = {
@@ -2544,6 +2561,7 @@ impl AgentManager {
                 unread: false,
                 automation: None,
                 prompt_suggestions: Box::default(),
+                swarm: None,
                 ..s.task.clone()
             };
             let (session, cut) = match session {
@@ -3636,6 +3654,8 @@ impl AgentManager {
         });
         self.tasks.write().remove(id);
         task.file.lock().deleted = true;
+        let snapshot = task.state.lock().task.clone();
+        self.forget_swarm_of(&snapshot);
         let saved = task.state.lock().saved.clone();
         if let Some(saved) = saved
             && !self.tasks.read().values().any(|t| t.state.lock().saved.as_ref() == Some(&saved))

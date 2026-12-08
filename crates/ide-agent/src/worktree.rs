@@ -452,7 +452,7 @@ fn first_child_under(base: &Path, path: &Path) -> Option<PathBuf> {
     None
 }
 
-fn worktree_checkout_root(worktrees_dir: &Path, path: &Path) -> (PathBuf, PathBuf) {
+pub(crate) fn worktree_checkout_root(worktrees_dir: &Path, path: &Path) -> (PathBuf, PathBuf) {
     if let Some(child) = first_child_under(worktrees_dir, path) {
         return (child, worktrees_dir.to_path_buf());
     }
