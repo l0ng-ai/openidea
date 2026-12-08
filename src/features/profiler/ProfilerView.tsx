@@ -3,7 +3,7 @@
  * (click to zoom, search highlights), the call tree (top-down) and the method
  * list (self / total). Double-click opens a frame's source when known.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import clsx from "clsx";
 import { call, commands, type Profile } from "@/platform/ipc";
 import { Button, EmptyState, Icon, IconButton, Input, Select, Tabs, Tree, T } from "@/ui";
@@ -20,6 +20,7 @@ import {
   matchingFrames,
   share,
   type CallSite,
+  type FlameRect as FlameRectData,
 } from "./model";
 import {
   activeSnapshot,
@@ -108,6 +109,59 @@ export function ProfilerTabs() {
   );
 }
 
+/**
+ * One rectangle of the flame graph. Memoized so a keyboard move, which only
+ * changes `current` on two rects, skips the location, title and style work of
+ * every other rect.
+ */
+const FlameRect = memo(function FlameRect({
+  profile,
+  rect,
+  width,
+  current,
+  match,
+  onPick,
+}: {
+  profile: Profile;
+  rect: FlameRectData;
+  /** Pixel width of the graph. */
+  width: number;
+  current: boolean;
+  /** undefined when not searching, else whether the frame matches the query. */
+  match: boolean | undefined;
+  onPick: (node: number) => void;
+}) {
+  const tx = useTx();
+  const node = profile.nodes[rect.node]!;
+  const frame = profile.frames[node.frame]!;
+  const total = profile.total ?? 0;
+  const w = rect.width * width;
+  const location = frameLocation(profile, node.frame);
+  const label = rect.node === 0 ? `all (${formatWeight(total, profile.unit)})` : frame.name;
+  return (
+    <div
+      id={`flame-frame-${rect.node}`}
+      data-node={rect.node}
+      role="treeitem"
+      aria-label={label}
+      aria-selected={current}
+      className={clsx(
+        styles.frame,
+        current && styles.current,
+        styles[`c${colorSlot(frame.name)}`],
+        frame.kind === "allocatedType" && styles.typeFrame,
+        match !== undefined && (match ? styles.match : styles.dim),
+      )}
+      style={{ left: rect.x * width, width: Math.max(w - 1, 1), bottom: rect.depth * ROW }}
+      title={`${frame.kind === "allocatedType" ? `${tx("Allocated type")}\n` : ""}${frame.name}${location ? ` (${location})` : ""}\nTotal: ${formatWeight(node.total ?? 0, profile.unit)} (${share(node.total ?? 0, total)})\nSelf: ${formatWeight(node.selfWeight ?? 0, profile.unit)}`}
+      onClick={() => onPick(rect.node)}
+      onDoubleClick={() => openFrame(profile, node.frame)}
+    >
+      {w > 28 && <span className={styles.frameText}>{label}</span>}
+    </div>
+  );
+});
+
 function FlameGraph({ profile, query }: { profile: Profile; query: string }) {
   const tx = useTx();
   const ref = useRef<HTMLDivElement>(null);
@@ -145,8 +199,10 @@ function FlameGraph({ profile, query }: { profile: Profile; query: string }) {
     ref.current?.querySelector(`[data-node="${shown}"]`)?.scrollIntoView?.({ block: "nearest" });
   }, [shown]);
   const matches = useMemo(() => matchingFrames(profile, query), [profile, query]);
-  const unit = profile.unit;
-  const total = profile.total ?? 0;
+  const pick = useCallback((node: number) => {
+    setCurrent(node);
+    setFocus(node);
+  }, []);
 
   return (
     <div className={styles.flamePane}>
@@ -167,39 +223,17 @@ function FlameGraph({ profile, query }: { profile: Profile; query: string }) {
           onKeyDown={onKeyDown}
         >
           {width > 0 &&
-            layout.rects.map((r) => {
-              const node = profile.nodes[r.node]!;
-              const frame = profile.frames[node.frame]!;
-              const w = r.width * width;
-              const location = frameLocation(profile, node.frame);
-              const label = r.node === 0 ? `all (${formatWeight(total, unit)})` : frame.name;
-              return (
-                <div
-                  key={r.node}
-                  id={`flame-frame-${r.node}`}
-                  data-node={r.node}
-                  role="treeitem"
-                  aria-label={label}
-                  aria-selected={r.node === shown}
-                  className={clsx(
-                    styles.frame,
-                    r.node === shown && styles.current,
-                    styles[`c${colorSlot(frame.name)}`],
-                    frame.kind === "allocatedType" && styles.typeFrame,
-                    matches && (matches.has(node.frame) ? styles.match : styles.dim),
-                  )}
-                  style={{ left: r.x * width, width: Math.max(w - 1, 1), bottom: r.depth * ROW }}
-                  title={`${frame.kind === "allocatedType" ? `${tx("Allocated type")}\n` : ""}${frame.name}${location ? ` (${location})` : ""}\nTotal: ${formatWeight(node.total ?? 0, unit)} (${share(node.total ?? 0, total)})\nSelf: ${formatWeight(node.selfWeight ?? 0, unit)}`}
-                  onClick={() => {
-                    setCurrent(r.node);
-                    setFocus(r.node);
-                  }}
-                  onDoubleClick={() => openFrame(profile, node.frame)}
-                >
-                  {w > 28 && <span className={styles.frameText}>{label}</span>}
-                </div>
-              );
-            })}
+            layout.rects.map((r) => (
+              <FlameRect
+                key={r.node}
+                profile={profile}
+                rect={r}
+                width={width}
+                current={r.node === shown}
+                match={matches ? matches.has(profile.nodes[r.node]!.frame) : undefined}
+                onPick={pick}
+              />
+            ))}
         </div>
       </div>
     </div>
