@@ -151,9 +151,12 @@ jobs:
       - name: ilspycmd
         shell: bash
         run: |
-          dotnet tool install --tool-path "$RUNNER_TEMP/ilspy" ilspycmd --version 11.2.0.10050
-          exe=ilspycmd; [ "$RUNNER_OS" = Windows ] && exe=ilspycmd.exe
-          echo "ILSPYCMD=$RUNNER_TEMP/ilspy/$exe" >> "$GITHUB_ENV"
+          dir="$RUNNER_TEMP/ilspy"
+          [ "$RUNNER_OS" = Windows ] && dir=$(cygpath -w "$dir")
+          dotnet tool install --tool-path "$dir" ilspycmd --version 11.2.0.10050
+          exe="$dir/ilspycmd"; [ "$RUNNER_OS" = Windows ] && exe="$dir\\ilspycmd.exe"
+          "$exe" --version
+          echo "ILSPYCMD=$exe" >> "$GITHUB_ENV"
       - name: Linux deps
         if: runner.os == 'Linux'
         run: |

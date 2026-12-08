@@ -1728,6 +1728,7 @@
   "Tests run against the working tree.": "测试针对当前工作树运行。",
   "Choose configuration": "选择配置",
   "Run configurations are unavailable.": "运行配置不可用。",
+  "Committing…": "正在提交…",
   "Running tests for commit": "正在运行提交测试",
   "Run configuration \"{selection.name}\" is unavailable.": "运行配置“{selection.name}”不可用。",
   "\"{name}\" could not start.": "无法启动“{name}”。",
@@ -7886,6 +7887,7 @@
   "Apply All Non-Conflicting Changes": "应用所有非冲突更改",
   "Apply Non-Conflicting Changes from the Right Side": "应用右侧的非冲突更改",
   "Automatically Apply Non-Conflicting Changes": "自动应用非冲突更改",
+  "Resolve Conflicts in Import Statements": "解决导入语句中的冲突",
   "Resolve Automatically": "自动解决",
   "Resolve Simple Conflicts": "解决简单冲突",
   "Revert Conflict Resolution": "还原冲突解决",
@@ -8984,6 +8986,7 @@
   "Close Diff": "关闭差异",
   "Remote project files cannot be shown in {fileManager}": "无法在{fileManager}中显示远程项目的文件",
   "Reformat": "重新格式化",
+  "Reformat Commit Message": "重新格式化提交消息",
   "Open in Window": "在窗口中打开",
   "JSON validation failed": "JSON 验证失败",
   "Download Sources": "下载源代码",
@@ -12941,5 +12944,10 @@
   "Types of {file}": "{file} 中的类型",
   "This assembly defines no types": "此程序集未定义类型",
   "Decompile": "反编译",
-  "Show IL": "显示 IL"
+  "Show IL": "显示 IL",
+  "Queued": "排队中",
+  "Succeeded": "成功",
+  "Running: {time}": "运行中：{time}",
+  "Executed at {time}": "执行于 {time}",
+  "Failed at {time}": "失败于 {time}"
 }

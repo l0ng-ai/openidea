@@ -18,6 +18,8 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 使用 Roslyn 时，编辑器显示内联提示：字面量、`new` 对象和索引器实参前的参数名（变量和其他表达式前不显示，方法名或实参名已经说明含义时也不显示），以及 `var` 和 lambda 参数的类型。可在 **Settings › Editor › Inlay Hints** 中关闭（类型、参数名，或整个 C#）。服务器自身的选项优先于这些默认值：在 **Settings › Languages & Frameworks › Language Servers** › Roslyn (C#) › settings 中设置，例如 `{"csharp|inlay_hints": {"dotnet_enable_inlay_hints_for_other_parameters": true}}`。csharp-ls 发送它自己的内联提示。输入 `(` 和 `,` 之后或按 ⌘P / Ctrl+P 会弹出参数信息，当前参数以粗体显示。
 
+使用 Roslyn 时，在声明上方输入 `///` 会插入它的 XML 文档注释：`<summary>`（光标停在其中），然后按声明生成 `<typeparam>`、`<param>`、`<returns>`（属性为 `<value>`），函数体抛出的异常列为 `<exception>`。已经有文档注释的声明不会再生成，撤销一次即可去掉生成的内容。可用 **Settings › Editor › General › Smart Keys** 中的 **Insert documentation comment stub** 关闭。使用 csharp-ls 时，回车仍会延续 `///` 行，但不生成骨架。
+
 语言服务器会加载根据这些标记找到的解决方案或项目。Roslyn 还会打开这些项目从其他文件夹引用的项目，因此引用同级项目的项目无需解决方案文件也能正常工作。FsAutoComplete 启动时开启了 `AutomaticWorkspaceInit`，无需等待编辑器请求就会自动加载项目。
 
 使用 Roslyn 时，在诊断上按 `⌥↵` / `Alt+Enter` 会出现 **Suppress or configure issues**，条目按组排列：抑制该诊断，或设置它、它所属类别或全部分析器的严重级别（None、Silent、Suggestion、Warning、Error）。级别写入最近的 `.editorconfig`；没有该文件时，服务器在解决方案旁（没有解决方案时在项目旁）创建。修改可以撤销，诊断无需重启服务器即可更新。

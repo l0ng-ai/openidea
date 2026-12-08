@@ -48,7 +48,7 @@ fn ilspycmd() -> Option<PathBuf> {
             .filter(|o| o.status.success())
             .map(|_| "ilspycmd".into())
     });
-    assert!(found.is_some() || !ci(), "CI must install ilspycmd (ILSPYCMD)");
+    assert!(found.is_some() || !ci(), "CI must install ilspycmd (ILSPYCMD={:?})", std::env::var_os("ILSPYCMD"));
     found
 }
 
