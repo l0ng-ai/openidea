@@ -1,13 +1,4 @@
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useId,
-  useMemo,
-  type KeyboardEvent,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { createContext, useContext, useEffect, useId, useMemo, type ReactNode, type RefObject } from "react";
 import type { EditorView } from "@codemirror/view";
 import { create } from "zustand";
 import {
@@ -18,9 +9,8 @@ import {
   setSharedFontZoom,
   subscribeSharedFontZoom,
 } from "@/editor/core/cm/prefs";
-import { getAction } from "@/platform/actions";
+import { useTabs } from "@/editor/core/controller";
 import { editorPrefs } from "@/platform/editorSettings";
-import { bindingsFor, isMacHost, normalizeBinding, registerKeyClaim, strokeOf } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import { wheelZoomStep } from "@/platform/wheelZoom";
 import { registerFontZoomSurface, useEditorTabId } from "@/workbench/contributions";
@@ -35,8 +25,39 @@ export const useDiffFontZoom = create<{ shared: number; bySurface: Record<string
   bySurface: {},
 }));
 
-subscribeSharedFontZoom((shared) => {
-  if (useDiffFontZoom.getState().shared !== shared) useDiffFontZoom.setState({ shared });
+subscribeSharedFontZoom((shared, reset) => {
+  const s = useDiffFontZoom.getState();
+  if (reset) {
+    if (s.shared !== 0 || Object.keys(s.bySurface).length) useDiffFontZoom.setState({ shared: 0, bySurface: {} });
+    return;
+  }
+  if (s.shared !== shared) useDiffFontZoom.setState({ shared });
+});
+
+function tabIdsOf(state: ReturnType<typeof useTabs.getState>): Set<string> {
+  const ids = new Set<string>();
+  for (const pane of Object.values(state.panes)) {
+    for (const tab of pane.tabs) ids.add(tab.id);
+  }
+  return ids;
+}
+
+useTabs.subscribe((next, prev) => {
+  const { bySurface } = useDiffFontZoom.getState();
+  const keys = Object.keys(bySurface).filter((k) => k.startsWith("tab:"));
+  if (!keys.length) return;
+  const prevIds = tabIdsOf(prev);
+  const nextIds = tabIdsOf(next);
+  const removed = keys.filter((k) => {
+    const id = k.slice(4);
+    return prevIds.has(id) && !nextIds.has(id);
+  });
+  if (!removed.length) return;
+  useDiffFontZoom.setState((s) => {
+    const nextBySurface = { ...s.bySurface };
+    for (const k of removed) delete nextBySurface[k];
+    return { bySurface: nextBySurface };
+  });
 });
 
 export function currentDiffSurfaceFontZoom(surfaceKey: string): number {
@@ -49,7 +70,6 @@ export function stepDiffSurfaceFontZoom(surfaceKey: string, delta: number): void
   if (editorPrefs().general.wheelZoomScope === "all") {
     if (delta === 0) {
       resetAllEditorsFontZoom();
-      useDiffFontZoom.setState((s) => (Object.keys(s.bySurface).length ? { shared: 0, bySurface: {} } : { shared: 0 }));
       return;
     }
     setSharedFontZoom(getSharedFontZoom() + delta);
@@ -75,38 +95,8 @@ export function clearDiffSurfaceFontZoom(surfaceKey: string): void {
   });
 }
 
-export function clearDiffTabFontZoom(tabId: string): void {
-  clearDiffSurfaceFontZoom(`tab:${tabId}`);
-}
-
 export function resetAllDiffFontZoom(): void {
   useDiffFontZoom.setState({ shared: getSharedFontZoom(), bySurface: {} });
-}
-
-function isActionStroke(stroke: string, actionId: string): boolean {
-  return bindingsFor(actionId).some((b) => normalizeBinding(b) === stroke);
-}
-
-const INCREASE_STROKES_MAC = new Set(["Meta+=", "Shift+Meta+=", "Meta++", "Meta+NumpadAdd"]);
-const DECREASE_STROKES_MAC = new Set(["Meta+-", "Meta+NumpadSubtract"]);
-const INCREASE_STROKES_WIN = new Set(["Ctrl+=", "Ctrl+Shift+=", "Ctrl++", "Ctrl+NumpadAdd"]);
-const DECREASE_STROKES_WIN = new Set(["Ctrl+-", "Ctrl+NumpadSubtract"]);
-
-/**
- * Matches primary-modifier font zoom shortcuts (`⌘=` / `⌘-` on macOS, `Ctrl+=` / `Ctrl+-` on
- * Windows/Linux, plus `Shift+=` and numpad +/-). Leaves `⌘0` (`toolwindow.commit`) and macOS
- * `Ctrl+-` (`navigate.back` in VS Code keymap) untouched.
- */
-export function diffFontZoomDeltaForStroke(stroke: string | null): 1 | -1 | 0 | null {
-  if (!stroke) return null;
-  const mac = isMacHost();
-  if ((mac ? INCREASE_STROKES_MAC : INCREASE_STROKES_WIN).has(stroke)) return 1;
-  if ((mac ? DECREASE_STROKES_MAC : DECREASE_STROKES_WIN).has(stroke)) return -1;
-  // Standalone diff windows do not register workbench editor actions: honor configured bindings there too.
-  if (!getAction("editor.increaseFontSize") && isActionStroke(stroke, "editor.increaseFontSize")) return 1;
-  if (!getAction("editor.decreaseFontSize") && isActionStroke(stroke, "editor.decreaseFontSize")) return -1;
-  if (!getAction("editor.resetFontSize") && isActionStroke(stroke, "editor.resetFontSize")) return 0;
-  return null;
 }
 
 /** Applies `zoom` to each CodeMirror pane of a diff viewer and schedules re-measurement. */
@@ -121,7 +111,7 @@ export function applyDiffFontZoom(views: Iterable<EditorView | null | undefined>
 
 interface DiffFontZoomScope {
   surfaceKey: string;
-  /** When true, an ancestor (`CombinedDiffView`) owns key, wheel, and surface registration. */
+  /** When true, an ancestor (`CombinedDiffView`) owns surface and wheel registration. */
   ownedByParent: boolean;
 }
 
@@ -141,9 +131,9 @@ export function DiffFontZoomProvider({
 }
 
 /**
- * Wires diff review font zoom (`⌘=`/`⌘-` on macOS, `Ctrl+=`/`Ctrl+-` on Windows/Linux,
- * `editor.increaseFontSize`/`decreaseFontSize`/`resetFontSize`, and `⌘/Ctrl+wheel` when
- * `editor.general.wheelZoom` is enabled) to a diff surface, respecting `editor.general.wheelZoomScope`.
+ * Wires diff review font zoom (`editor.increaseFontSize`/`decreaseFontSize`/`resetFontSize` via
+ * `registerFontZoomSurface` and `⌘/Ctrl+wheel` when `editor.general.wheelZoom` is enabled) to a
+ * diff surface, respecting `editor.general.wheelZoomScope`.
  */
 export function useDiffFontZoomSurface(
   ref: RefObject<HTMLElement | null>,
@@ -151,31 +141,27 @@ export function useDiffFontZoomSurface(
 ): {
   surfaceKey: string;
   fontZoom: number;
-  handleKeyDown: (e: KeyboardEvent) => boolean;
 } {
   const parent = useContext(DiffFontZoomContext);
   const tabId = useEditorTabId();
   const fallbackId = useId();
   const surfaceKey = options?.surfaceKey ?? parent?.surfaceKey ?? (tabId ? `tab:${tabId}` : `diff:${fallbackId}`);
   const ownedByParent = !options?.surfaceKey && !!parent?.ownedByParent;
+  const ownsEphemeralKey = !options?.surfaceKey && !parent && !tabId;
   const enabled = options?.enabled ?? true;
   const allScope = useProject((s) => editorPrefs(s.settings).general.wheelZoomScope === "all");
   const fontZoom = useDiffFontZoom((s) => (allScope ? s.shared : (s.bySurface[surfaceKey] ?? 0)));
+
+  useEffect(() => {
+    if (!ownsEphemeralKey) return;
+    return () => clearDiffSurfaceFontZoom(surfaceKey);
+  }, [ownsEphemeralKey, surfaceKey]);
 
   useEffect(() => {
     const el = ref.current;
     if (!enabled || ownedByParent || !el) return;
     const step = (delta: number) => stepDiffSurfaceFontZoom(surfaceKey, delta);
     const releaseSurface = registerFontZoomSurface(el, step);
-    const releaseClaim = registerKeyClaim((e, stroke) => {
-      if (!el.contains(e.target as Node | null)) return false;
-      const delta = diffFontZoomDeltaForStroke(stroke);
-      if (delta === null) return false;
-      e.preventDefault();
-      e.stopPropagation();
-      step(delta);
-      return true;
-    });
     const onWheel = (e: WheelEvent) => {
       if (!editorPrefs().general.wheelZoom) return;
       const zoom = wheelZoomStep(e);
@@ -187,20 +173,9 @@ export function useDiffFontZoomSurface(
     el.addEventListener("wheel", onWheel, { capture: true, passive: false });
     return () => {
       el.removeEventListener("wheel", onWheel, { capture: true });
-      releaseClaim();
       releaseSurface();
     };
   }, [ref, enabled, ownedByParent, surfaceKey]);
 
-  const handleKeyDown = (e: KeyboardEvent): boolean => {
-    if (!enabled || ownedByParent || e.defaultPrevented) return false;
-    const delta = diffFontZoomDeltaForStroke(strokeOf(e.nativeEvent));
-    if (delta === null) return false;
-    e.preventDefault();
-    e.stopPropagation();
-    stepDiffSurfaceFontZoom(surfaceKey, delta);
-    return true;
-  };
-
-  return { surfaceKey, fontZoom, handleKeyDown };
+  return { surfaceKey, fontZoom };
 }

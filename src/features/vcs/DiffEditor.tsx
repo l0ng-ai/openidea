@@ -600,11 +600,7 @@ function TwoPaneDiff({
   const reloadTicket = useRef(0);
   const hostRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
-  const {
-    surfaceKey: fontZoomKey,
-    fontZoom,
-    handleKeyDown: handleFontZoomKeyDown,
-  } = useDiffFontZoomSurface(rootRef, {
+  const { surfaceKey: fontZoomKey, fontZoom } = useDiffFontZoomSurface(rootRef, {
     enabled: !binary,
   });
   useEmbeddedStagedSave(!!data.embedded, indexDoc, rootRef);
@@ -1697,7 +1693,6 @@ function TwoPaneDiff({
   };
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.defaultPrevented) return;
-    if (handleFontZoomKeyDown(e)) return;
     if (isStrokeOf(e, "find.inFile")) openFind(false);
     else if (isStrokeOf(e, "find.replaceInFile")) openFind(true);
     else if (isStrokeOf(e, "find.next") || isStrokeOf(e, "find.previous")) {

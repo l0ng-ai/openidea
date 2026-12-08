@@ -2,7 +2,6 @@ import { tx } from "@/platform/i18n";
 import { lazyComponent } from "@/ui";
 import { registerEditorKind } from "@/workbench/contributions";
 import { COMBINED_DIFF_KIND, combinedDiffDocumentOwner, type CombinedDiffData } from "./allInOneDiff";
-import { clearDiffTabFontZoom } from "./diffFontZoom";
 import { DIFF_KIND, diffInput, diffInputAtCaret, diffTitle, type DiffData } from "./diffInput";
 import { stagedDiffPath, stagedDocumentLifecycle } from "./stagedDocument";
 
@@ -26,7 +25,6 @@ export function activateDiffViewer(): () => void {
     icon: () => "diff",
     navigationInput: diffInputAtCaret,
     document: (input) => (stagedDiffPath(input.data as DiffData) ? staged : undefined),
-    onTabClose: clearDiffTabFontZoom,
   });
   const combined = registerEditorKind({
     kind: COMBINED_DIFF_KIND,
@@ -37,7 +35,6 @@ export function activateDiffViewer(): () => void {
     title: (input) => (input.data as CombinedDiffData).title ?? tx("Combined Changes Diff"),
     document: (input) => ((input.data as CombinedDiffData).items.some(stagedDiffPath) ? combinedStaged : undefined),
     icon: () => "diff",
-    onTabClose: clearDiffTabFontZoom,
   });
   return () => {
     single();

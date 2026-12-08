@@ -153,11 +153,7 @@ export function ThreePaneDiff({
   const rootRef = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const views = useRef<PaneViews | null>(null);
-  const {
-    surfaceKey: fontZoomKey,
-    fontZoom,
-    handleKeyDown: handleFontZoomKeyDown,
-  } = useDiffFontZoomSurface(rootRef, {
+  const { surfaceKey: fontZoomKey, fontZoom } = useDiffFontZoomSurface(rootRef, {
     enabled: !model?.binary,
   });
   const latest = useRef({ model, controls, onEditors, onLocalText });
@@ -241,7 +237,7 @@ export function ThreePaneDiff({
     if (views.current) applyDiffFontZoom(views.current.editors, fontZoom);
   }, [fontZoom]);
   return (
-    <div ref={rootRef} className={styles.root} onKeyDown={(e) => void handleFontZoomKeyDown(e)}>
+    <div ref={rootRef} className={styles.root}>
       <div className={titlePaths ? `${styles.labels} ${styles.versionLabels}` : styles.labels}>
         {labels.map((label, i) => {
           const file = titlePaths?.[i];

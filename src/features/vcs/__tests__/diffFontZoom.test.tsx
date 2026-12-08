@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { _addEditor, _removeEditor, type EditorDocContext } from "@/editor/api";
 import { registerEditorActions } from "@/editor/core/actions";
 import { fontZoom as cmFontZoom, resetAllEditorsFontZoom } from "@/editor/core/cm/prefs";
+import { useTabs } from "@/editor/core/controller";
+import { closeTab, initialTabsState, openTab } from "@/editor/core/model/tabs";
 import { executeAction, registerAction } from "@/platform/actions";
 import { useContextKeys } from "@/platform/context";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
@@ -37,7 +39,7 @@ vi.mock("@/workbench/contributions", async (importOriginal) => ({
 
 import { CombinedDiffView } from "../CombinedDiff";
 import { DiffEditor } from "../DiffEditor";
-import { clearDiffTabFontZoom, resetAllDiffFontZoom, stepDiffSurfaceFontZoom, useDiffFontZoom } from "../diffFontZoom";
+import { resetAllDiffFontZoom, stepDiffSurfaceFontZoom, useDiffFontZoom } from "../diffFontZoom";
 import { compareThreeTexts, ThreePaneDiff } from "../ThreePaneDiff";
 
 function makeDiffInput(key: string, mode?: "split" | "unified"): EditorInput {
@@ -71,6 +73,7 @@ describe("diff review font zoom", () => {
   const extraViews: EditorView[] = [];
   const prevOs = usePlatform.getState().os;
   const prevKeymap = useKeymap.getState();
+  const prevTabs = useTabs.getState();
 
   beforeEach(() => {
     localStorage.removeItem("openidea.vcs.diffOptions");
@@ -78,6 +81,7 @@ describe("diff review font zoom", () => {
     resetAllDiffFontZoom();
     usePlatform.setState({ os: "macos" });
     useKeymap.setState({ preset: "intellij-macos", overrides: {}, extensions: {} });
+    useTabs.setState(initialTabsState(), true);
     useProject.setState({ settings: { editor: { fontSize: 13 } } as never });
     useContextKeys.setState({ projectOpen: true });
     disposers.push(registerEditorActions(), installKeyboardDispatcher());
@@ -91,11 +95,13 @@ describe("diff review font zoom", () => {
     resetAllDiffFontZoom();
     usePlatform.setState({ os: prevOs });
     useKeymap.setState(prevKeymap);
+    useTabs.setState(prevTabs, true);
     useProject.setState({ settings: null });
     useContextKeys.setState({}, true);
   });
 
-  it("scales both side-by-side panes with ⌘= / ⌘- and keeps zoom when switching to unified view", async () => {
+  it("scales both side-by-side panes via keymap font-size actions and keeps zoom when switching to unified view", async () => {
+    useKeymap.setState({ preset: "eclipse-macos", overrides: {}, extensions: {} });
     const { container } = render(
       <EditorTabIdProvider value="diff-tab-1">
         <DiffEditor input={makeDiffInput("a", "split")} />
@@ -107,22 +113,16 @@ describe("diff review font zoom", () => {
     const leftContent = panes[0]!.querySelector<HTMLElement>(".cm-content")!;
     leftContent.focus();
 
-    act(() => {
+    await act(async () => {
       keydown(leftContent, { key: "=", code: "Equal", metaKey: true });
     });
     expect(cmZooms(container)).toEqual([1, 1]);
     expect(panes[0]!.style.getPropertyValue("--openidea-editor-font-size")).toContain("+ 1px");
     expect(panes[1]!.style.getPropertyValue("--openidea-editor-font-size")).toContain("+ 1px");
 
-    act(() => {
-      keydown(leftContent, { key: "+", code: "Equal", metaKey: true, shiftKey: true });
-      keydown(leftContent, { key: "+", code: "NumpadAdd", metaKey: true });
-    });
-    expect(cmZooms(container)).toEqual([3, 3]);
-
-    act(() => {
+    await act(async () => {
+      keydown(leftContent, { key: "=", code: "Equal", metaKey: true });
       keydown(leftContent, { key: "-", code: "Minus", metaKey: true });
-      keydown(leftContent, { key: "-", code: "NumpadSubtract", metaKey: true });
     });
     expect(cmZooms(container)).toEqual([1, 1]);
 
@@ -133,59 +133,21 @@ describe("diff review font zoom", () => {
 
     const unifiedContent = container.querySelector<HTMLElement>(".cm-content")!;
     unifiedContent.focus();
-    act(() => {
+    await act(async () => {
       keydown(unifiedContent, { key: "=", code: "Equal", metaKey: true });
     });
     expect(cmZooms(container)).toEqual([2]);
   });
 
-  it("uses Ctrl+= / Ctrl+- on Windows/Linux and clamps zoom to -6..36", async () => {
-    usePlatform.setState({ os: "linux" });
-    useKeymap.setState({ preset: "intellij-windows", overrides: {}, extensions: {} });
-
-    const { container } = render(
-      <EditorTabIdProvider value="diff-tab-win">
-        <DiffEditor input={makeDiffInput("win", "split")} />
-      </EditorTabIdProvider>,
-    );
-
-    await waitFor(() => expect(container.querySelectorAll(".cm-editor")).toHaveLength(2));
-    const content = container.querySelector<HTMLElement>(".cm-content")!;
-    content.focus();
-
-    act(() => {
-      keydown(content, { key: "=", code: "Equal", ctrlKey: true });
-    });
-    expect(cmZooms(container)).toEqual([1, 1]);
-
-    act(() => {
-      stepDiffSurfaceFontZoom("tab:diff-tab-win", 100);
-    });
-    expect(cmZooms(container)).toEqual([36, 36]);
-
-    act(() => {
-      keydown(content, { key: "-", code: "Minus", ctrlKey: true });
-    });
-    expect(cmZooms(container)).toEqual([35, 35]);
-
-    act(() => {
-      stepDiffSurfaceFontZoom("tab:diff-tab-win", -100);
-    });
-    expect(cmZooms(container)).toEqual([-6, -6]);
-  });
-
-  it("does not hijack ⌘0 or macOS Ctrl+-, and takes precedence over IDE view.zoomIn on ⌘=", async () => {
-    const commitAction = vi.fn();
-    const backAction = vi.fn();
+  it("respects custom keymap overrides and does not claim unbound ⌘= / ⌘- strokes", async () => {
     const ideZoomIn = vi.fn();
-    disposers.push(
-      registerAction({ id: "toolwindow.commit", title: "Commit", run: commitAction }),
-      registerAction({ id: "navigate.back", title: "Back", run: backAction }),
-      registerAction({ id: "view.zoomIn", title: "Zoom In IDE", run: ideZoomIn }),
-    );
+    disposers.push(registerAction({ id: "view.zoomIn", title: "Zoom In IDE", run: ideZoomIn }));
     useKeymap.setState({
       preset: "vscode-macos",
-      overrides: { "toolwindow.commit": ["Meta+0"] },
+      overrides: {
+        "editor.increaseFontSize": ["Alt+Shift+."],
+        "editor.decreaseFontSize": ["Alt+Shift+,"],
+      },
       extensions: {},
     });
 
@@ -199,19 +161,58 @@ describe("diff review font zoom", () => {
     const content = container.querySelector<HTMLElement>(".cm-content")!;
     content.focus();
 
-    act(() => {
+    // ⌘= belongs to view.zoomIn in vscode-macos and must not be hijacked by the diff viewer.
+    await act(async () => {
       keydown(content, { key: "=", code: "Equal", metaKey: true });
     });
-    expect(cmZooms(container)).toEqual([1, 1]);
-    expect(ideZoomIn).not.toHaveBeenCalled();
+    expect(cmZooms(container)).toEqual([0, 0]);
+    expect(ideZoomIn).toHaveBeenCalledTimes(1);
 
-    act(() => {
-      keydown(content, { key: "0", code: "Digit0", metaKey: true });
-      keydown(content, { key: "-", code: "Minus", ctrlKey: true });
+    // Configured keymap bindings for editor.increaseFontSize / decreaseFontSize zoom the diff.
+    await act(async () => {
+      keydown(content, { key: ">", code: "Period", altKey: true, shiftKey: true });
     });
     expect(cmZooms(container)).toEqual([1, 1]);
-    expect(commitAction).toHaveBeenCalledTimes(1);
-    expect(backAction).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      keydown(content, { key: "<", code: "Comma", altKey: true, shiftKey: true });
+    });
+    expect(cmZooms(container)).toEqual([0, 0]);
+  });
+
+  it("clamps zoom to -6..36 on Windows/Linux keymap presets", async () => {
+    usePlatform.setState({ os: "linux" });
+    useKeymap.setState({ preset: "eclipse-windows", overrides: {}, extensions: {} });
+
+    const { container } = render(
+      <EditorTabIdProvider value="diff-tab-win">
+        <DiffEditor input={makeDiffInput("win", "split")} />
+      </EditorTabIdProvider>,
+    );
+
+    await waitFor(() => expect(container.querySelectorAll(".cm-editor")).toHaveLength(2));
+    const content = container.querySelector<HTMLElement>(".cm-content")!;
+    content.focus();
+
+    await act(async () => {
+      keydown(content, { key: "=", code: "Equal", ctrlKey: true });
+    });
+    expect(cmZooms(container)).toEqual([1, 1]);
+
+    act(() => {
+      stepDiffSurfaceFontZoom("tab:diff-tab-win", 100);
+    });
+    expect(cmZooms(container)).toEqual([36, 36]);
+
+    await act(async () => {
+      keydown(content, { key: "-", code: "Minus", ctrlKey: true });
+    });
+    expect(cmZooms(container)).toEqual([35, 35]);
+
+    act(() => {
+      stepDiffSurfaceFontZoom("tab:diff-tab-win", -100);
+    });
+    expect(cmZooms(container)).toEqual([-6, -6]);
   });
 
   it("follows wheelZoomScope ('active' per tab by default, or 'all' synced across diffs and editors)", async () => {
@@ -269,9 +270,7 @@ describe("diff review font zoom", () => {
       useProject.setState({ settings: { editor: { fontSize: 13, general: { wheelZoomScope: "all" } } } } as never);
     });
     firstContent.focus();
-    act(() => {
-      keydown(firstContent, { key: "=", code: "Equal", metaKey: true });
-    });
+    await act(() => executeAction("editor.increaseFontSize"));
     expect(cmZooms(first)).toEqual([1, 1]);
     expect(cmZooms(second)).toEqual([1, 1]);
     expect(codeView.state.field(cmFontZoom)).toBe(1);
@@ -307,13 +306,17 @@ describe("diff review font zoom", () => {
     expect(cmZooms(container)).toEqual([1, 1]);
   });
 
-  it("zooms CombinedDiffView blocks together without double-stepping and cleans up tab state", async () => {
+  it("zooms CombinedDiffView blocks together without double-stepping and cleans up when its tab closes", async () => {
     const items = [
       { key: "k1", data: makeDiffInput("f1", "split").data as never },
       { key: "k2", data: makeDiffInput("f2", "split").data as never },
     ];
+    const init = initialTabsState();
+    const opened = openTab(init, init.activePane, makeDiffInput("combined", "split"));
+    useTabs.setState(opened.state, true);
+
     const { container } = render(
-      <EditorTabIdProvider value="combined-tab">
+      <EditorTabIdProvider value={opened.tabId}>
         <CombinedDiffView items={items} tabKey="combined-tab" />
       </EditorTabIdProvider>,
     );
@@ -322,38 +325,38 @@ describe("diff review font zoom", () => {
     const content = container.querySelector<HTMLElement>(".cm-content")!;
     content.focus();
 
-    act(() => {
-      keydown(content, { key: "=", code: "Equal", metaKey: true });
-    });
+    await act(() => executeAction("editor.increaseFontSize"));
     const zooms = cmZooms(container);
     expect(zooms.length).toBeGreaterThanOrEqual(2);
     expect(zooms.every((z) => z === 1)).toBe(true);
+    expect(useDiffFontZoom.getState().bySurface[`tab:${opened.tabId}`]).toBe(1);
 
-    clearDiffTabFontZoom("combined-tab");
-    expect(useDiffFontZoom.getState().bySurface["tab:combined-tab"]).toBeUndefined();
+    // Closing the tab cleans up its diff font zoom entry without needing onTabClose wiring.
+    act(() => {
+      useTabs.setState(closeTab(useTabs.getState(), init.activePane, opened.tabId), true);
+    });
+    expect(useDiffFontZoom.getState().bySurface[`tab:${opened.tabId}`]).toBeUndefined();
   });
 
-  it("scales all three panes of ThreePaneDiff together", async () => {
+  it("scales all three panes of ThreePaneDiff together and cleans up ephemeral non-tab surfaces on unmount", async () => {
     const model = compareThreeTexts(["a\n", "b\n", "c\n"]);
-    const { container } = render(
-      <EditorTabIdProvider value="three-pane-tab">
-        <ThreePaneDiff path="/p/three.ts" labels={["HEAD", "Staged", "Local"]} model={model} />
-      </EditorTabIdProvider>,
+    const { container, unmount } = render(
+      <ThreePaneDiff path="/p/three.ts" labels={["HEAD", "Staged", "Local"]} model={model} />,
     );
 
     await waitFor(() => expect(container.querySelectorAll(".cm-editor")).toHaveLength(3));
     const content = container.querySelector<HTMLElement>(".cm-content")!;
     content.focus();
 
-    act(() => {
-      keydown(content, { key: "=", code: "Equal", metaKey: true });
-      keydown(content, { key: "=", code: "Equal", metaKey: true });
-    });
+    await act(() => executeAction("editor.increaseFontSize"));
+    await act(() => executeAction("editor.increaseFontSize"));
     expect(cmZooms(container)).toEqual([2, 2, 2]);
+    expect(Object.keys(useDiffFontZoom.getState().bySurface)).toHaveLength(1);
 
-    act(() => {
-      keydown(content, { key: "-", code: "Minus", metaKey: true });
-    });
+    await act(() => executeAction("editor.decreaseFontSize"));
     expect(cmZooms(container)).toEqual([1, 1, 1]);
+
+    unmount();
+    expect(useDiffFontZoom.getState().bySurface).toEqual({});
   });
 });

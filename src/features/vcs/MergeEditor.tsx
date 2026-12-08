@@ -142,11 +142,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   const accepting = useRef(false);
   const paneId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
-  const {
-    surfaceKey: fontZoomKey,
-    fontZoom,
-    handleKeyDown: handleFontZoomKeyDown,
-  } = useDiffFontZoomSurface(rootRef, {
+  const { surfaceKey: fontZoomKey, fontZoom } = useDiffFontZoomSurface(rootRef, {
     enabled: !binary,
   });
   const paneRef = useRef<MergeSide | "result">("result");
@@ -659,7 +655,6 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     // ancestor, which must be this editor for the footer and toolbar buttons to keep it the
     // focused merge editor their actions run in.
     tabIndex: -1,
-    onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => void handleFontZoomKeyDown(e),
     onFocusCapture: (e: React.FocusEvent<HTMLDivElement>) => {
       const target = e.target as Node;
       if (oursRef.current?.contains(target)) paneRef.current = "left";

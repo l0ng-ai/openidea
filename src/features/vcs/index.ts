@@ -55,7 +55,6 @@ import { SyncCommitsPopupHost } from "./SyncCommitsPopup";
 import { clearUnstashConflictNotices, showConflictsDialog } from "./conflictsUi";
 import { registerCompareActions } from "./compare";
 import { activateDiffViewer } from "./diffViewer";
-import { clearDiffTabFontZoom } from "./diffFontZoom";
 import { installDiffEditorHost } from "./DiffWindow";
 import { VcsDialogHost } from "./dialogs";
 import { installCloneFinishedEvents, installCloneHandoff } from "./clone";
@@ -488,7 +487,6 @@ export function activate(): () => void {
       icon: () => "diff",
       restorable: true,
       onClose: (input) => comparisonPaneIds(input.key).forEach(closeLogTab),
-      onTabClose: clearDiffTabFontZoom,
     }),
     registerEditorKind({
       kind: "git-merge-diff",
@@ -498,7 +496,6 @@ export function activate(): () => void {
       title: (input) => (input.data as { path: string }).path,
       icon: () => "diff",
       restorable: true,
-      onTabClose: clearDiffTabFontZoom,
     }),
     activateDiffViewer(),
     registerStagedEditor(),
@@ -508,7 +505,6 @@ export function activate(): () => void {
       component: lazyComponent(() => import("./MergeEditor").then((m) => m.MergeEditor)),
       title: (input) => `Merge: ${baseName((input.data as MergeData).path)}`,
       icon: () => "branch",
-      onTabClose: clearDiffTabFontZoom,
     }),
     registerEditorKind({
       kind: DIRECTORY_COMPARE_KIND,
@@ -516,14 +512,12 @@ export function activate(): () => void {
       title: (input) => directoryCompareTitle(input.data as DirectoryCompareData),
       icon: () => "diff",
       restorable: true,
-      onTabClose: clearDiffTabFontZoom,
     }),
     registerEditorKind({
       kind: LOCAL_HISTORY_KIND,
       component: lazyComponent(() => import("./LocalHistory").then((m) => m.LocalHistoryEditor)),
       title: (input) => `Local History: ${baseName((input.data as { path: string }).path)}`,
       icon: () => "clock",
-      onTabClose: clearDiffTabFontZoom,
     }),
     registerEditorKind({
       kind: SELECTION_HISTORY_KIND,
@@ -533,7 +527,6 @@ export function activate(): () => void {
         return `History: ${baseName(path)}:${lines[0] + 1}-${lines[1] + 1}`;
       },
       icon: () => "history",
-      onTabClose: clearDiffTabFontZoom,
     }),
     // Everything that shows or runs Git: registered only while Settings › Git › Enable Git integration
     // is on, or while the project has a working copy of another system (Git's own parts hidden by `vcsKind`).

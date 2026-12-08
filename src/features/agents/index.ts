@@ -55,7 +55,6 @@ import { diagnoseTestFailure, isTestFailure } from "./testFailure";
 import { focusedSession, inputSession } from "./sessionFocus";
 import { cycleFocusedEffort } from "./effortFocus";
 import { clearAgentTabFontZoom } from "./fontZoom";
-import { clearDiffTabFontZoom } from "@/features/vcs/diffFontZoom";
 import {
   activeAgentTasks,
   agentIcon,
@@ -235,7 +234,6 @@ export function activate(): () => void {
       },
       icon: () => "diff",
       restorable: true,
-      onTabClose: clearDiffTabFontZoom,
       canNavigate: (input, open) => {
         if (open) return true;
         const task = (input.data as { task?: string } | undefined)?.task;

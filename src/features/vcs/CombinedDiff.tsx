@@ -261,7 +261,7 @@ export function CombinedDiffView({
   const [mode, setMode] = useState(() => loadDiffOptions().mode);
   const rootRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const { surfaceKey, fontZoom, handleKeyDown: handleFontZoomKeyDown } = useDiffFontZoomSurface(rootRef);
+  const { surfaceKey, fontZoom } = useDiffFontZoomSurface(rootRef);
   const [heights] = useState(() => new Map<string, number>());
   const prevZoomRef = useRef(fontZoom);
   useEffect(() => {
@@ -404,7 +404,7 @@ export function CombinedDiffView({
 
   return (
     <DiffFontZoomProvider surfaceKey={surfaceKey} ownedByParent>
-      <div ref={rootRef} className={styles.root} onKeyDown={(e) => void handleFontZoomKeyDown(e)}>
+      <div ref={rootRef} className={styles.root}>
         <div className={styles.toolbar} role="toolbar" aria-label={tx("Combined Changes Diff")}>
           {toolbarStart && (
             <>

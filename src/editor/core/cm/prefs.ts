@@ -538,13 +538,13 @@ export function richTextCopyExtension(byDefault: boolean): Extension {
  * same value (#2480), so editors opened afterwards match the others.
  */
 let sharedFontZoom = 0;
-const sharedFontZoomListeners = new Set<(zoom: number) => void>();
+const sharedFontZoomListeners = new Set<(zoom: number, reset: boolean) => void>();
 
 export function getSharedFontZoom(): number {
   return sharedFontZoom;
 }
 
-export function subscribeSharedFontZoom(listener: (zoom: number) => void): () => void {
+export function subscribeSharedFontZoom(listener: (zoom: number, reset: boolean) => void): () => void {
   sharedFontZoomListeners.add(listener);
   return () => void sharedFontZoomListeners.delete(listener);
 }
@@ -558,7 +558,7 @@ export function setSharedFontZoom(value: number): void {
     if (ed.view.state.field(fontZoom, false) === undefined) continue;
     if (ed.view.state.field(fontZoom) !== next) ed.view.dispatch({ effects: setFontZoom.of(next) });
   }
-  if (changed) for (const listener of sharedFontZoomListeners) listener(next);
+  if (changed) for (const listener of sharedFontZoomListeners) listener(next, false);
 }
 
 const fontZoomListeners = new WeakMap<EditorView, (zoom: number | null) => void>();
@@ -627,10 +627,9 @@ export function resetEditorFontZoom(view: EditorView): void {
 
 /** Resets every open editor's font zoom, and the value new editors start from. */
 export function resetAllEditorsFontZoom(): void {
-  const changed = sharedFontZoom !== 0;
   sharedFontZoom = 0;
   for (const ed of useEditorRegistry.getState().editors) resetEditorFontZoom(ed.view);
-  if (changed) for (const listener of sharedFontZoomListeners) listener(0);
+  for (const listener of sharedFontZoomListeners) listener(0, true);
 }
 
 /** Steps font zoom according to `editor.general.wheelZoomScope` (`active` editor by default, or `all` editors). */
