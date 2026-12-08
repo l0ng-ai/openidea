@@ -108,7 +108,7 @@ export function activateEmbeddedDocuments() {
       Promise.all(paths.map((path) => manager.get(path)?.save("explicit"))).then(() => {}),
     /**
      * The save before this window releases its documents. `save` skips a document made read-only on
-     * disk, so the project window takes a reference to those with changes, which then stay unsaved
+     * disk, so the project window then takes a reference to those with changes, which stay unsaved
      * there. Each handoff is followed by a save, which keeps text typed while it waited.
      */
     async saveAndHandOff(parent: string, save: () => Promise<void>) {
@@ -122,7 +122,6 @@ export function activateEmbeddedDocuments() {
         for (const model of unsaved) handed.add(model);
         return true;
       };
-      await handOffNew();
       // oxlint-disable-next-line no-await-in-loop -- each save writes what was typed during the handoff before it
       do await save();
       // oxlint-disable-next-line no-await-in-loop -- then hands off what that save skipped

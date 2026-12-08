@@ -160,17 +160,23 @@ it("keeps the documents when the project window does not take them", async () =>
   const stop = installEmbeddedDocumentHost(adopt);
   tauri.label = "diff-main-1";
   const { documents, doc, release } = await editReadOnly("/p/a.txt");
-  const save = vi.fn(documents.save);
+  const writable = await attachDocument("/p/b.txt");
+  const view = new EditorView({ doc: writable.text(), extensions: [writable.extension] });
   try {
     await vi.waitFor(() => expect(tauri.listeners.has("openidea://documents/adopt")).toBe(true));
+    const before = (ipcBackend as MemoryBackend).files.get("/p/b.txt");
+    view.dispatch({ changes: { from: 0, insert: "kept " } });
     adopt.mockRejectedValueOnce(new Error("Cannot open"));
-    await expect(documents.saveAndHandOff("main", save)).rejects.toThrow("Cannot open");
+    await expect(documents.saveAndHandOff("main", documents.save)).rejects.toThrow("Cannot open");
+    // Writable files are saved first, as on a close without a handoff.
+    expect((ipcBackend as MemoryBackend).files.get("/p/b.txt")).toBe(`kept ${before}`);
     // An answer for another document is no handoff.
     adopt.mockResolvedValueOnce(doc.doc + 1000);
-    await expect(documents.saveAndHandOff("main", save)).rejects.toThrow("File is read-only: /p/a.txt");
-    expect(save).not.toHaveBeenCalled();
+    await expect(documents.saveAndHandOff("main", documents.save)).rejects.toThrow("File is read-only: /p/a.txt");
     expect(documents.dirty()).toBe(true);
   } finally {
+    view.destroy();
+    writable.release();
     stop();
     await release();
   }
