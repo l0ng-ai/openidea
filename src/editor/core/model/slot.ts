@@ -27,6 +27,7 @@ import {
   documentSynced,
   viewShown,
   isExternalChange,
+  navigationOrigin,
   transientChange,
   type EditorDocContext,
   type TextEditorHandle,
@@ -385,10 +386,13 @@ export class EditorSlot {
     let reindented = false;
     let navigatedFrom: { line: number; col: number } | undefined;
     for (const tr of trs) {
-      if (!navigatedFrom && tr.selection && isNavigation(tr)) {
-        const head = tr.startState.selection.main.head;
-        const line = tr.startState.doc.lineAt(head);
-        navigatedFrom = { line: line.number - 1, col: head - line.from };
+      if (!navigatedFrom && tr.selection) {
+        navigatedFrom = tr.annotation(navigationOrigin);
+        if (!navigatedFrom && isNavigation(tr)) {
+          const head = tr.startState.selection.main.head;
+          const line = tr.startState.doc.lineAt(head);
+          navigatedFrom = { line: line.number - 1, col: head - line.from };
+        }
       }
       if (tr.docChanged && !isExternalChange(tr) && !tr.annotation(transientChange)) {
         this.model.onLocal(tr.changes, this, restoresVcsText(tr));

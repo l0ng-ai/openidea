@@ -52,7 +52,7 @@ export class NavigationHistory {
    * Records the caret position or editor tab. `navigation`: the move came
    * from a navigation command; a tab or split-pane switch always counts as one.
    */
-  update(loc: Omit<NavigationLocation, "time">, navigation = false) {
+  update(loc: Omit<NavigationLocation, "time">, navigation = false, exact = false) {
     const entry = { ...loc, time: this.now() };
     const cur = this.current;
     if (!cur) {
@@ -62,14 +62,14 @@ export class NavigationHistory {
       return;
     }
     const switched = !sameTarget(cur, loc);
-    if (!switched && (!navigation || cur.line === loc.line)) {
+    if (!switched && (!navigation || (cur.line === loc.line && (!exact || cur.col === loc.col)))) {
       this.entries[this.index] = entry;
       return;
     }
     // The place we leave becomes a back entry, merged with a close one before it.
     this.entries = this.entries.slice(0, this.index + 1);
     const prev = this.entries[this.index - 1];
-    if (prev && samePlace(prev, cur)) this.entries.splice(this.index - 1, 1);
+    if (!exact && prev && samePlace(prev, cur)) this.entries.splice(this.index - 1, 1);
     this.entries.push(entry);
     if (this.entries.length > MAX_ENTRIES) this.entries.splice(0, this.entries.length - MAX_ENTRIES);
     this.index = this.entries.length - 1;

@@ -1798,14 +1798,14 @@ export function registerEditorActions(): () => void {
       title: "Back",
       category: "Navigate",
       icon: "arrow-left",
-      run: () => ctrl.back(),
+      run: ({ arg }) => ctrl.back(typeof arg === "number" && arg > 0 && Number.isInteger(arg) ? arg : 1),
     },
     {
       id: "navigate.forward",
       title: "Forward",
       category: "Navigate",
       icon: "arrow-right",
-      run: () => ctrl.forward(),
+      run: ({ arg }) => ctrl.forward(typeof arg === "number" && arg > 0 && Number.isInteger(arg) ? arg : 1),
     },
     {
       id: "navigate.navigationBar",

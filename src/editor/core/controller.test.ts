@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { EditorSelection } from "@codemirror/state";
+import { getCM, Vim } from "@replit/codemirror-vim";
 import { EditorController, openFilePaths, useEditorStatus, useTabErrors, useTabs } from "./controller";
 import { createMemoryBackend } from "./backend";
 import { initialTabsState } from "./model/tabs";
@@ -23,7 +24,8 @@ import { evaluateWhen, getContext, setContext } from "@/platform/context";
 import { installKeyboardDispatcher } from "@/platform/keymap";
 import { TEXT_WHEN } from "./actions";
 import { EDITOR_WHEN } from "@/editor/lsp/actions";
-import { setShownLine } from "@/editor/api";
+import { registerEditorContribution, setShownLine } from "@/editor/api";
+import { vimExtension } from "@/features/vim/engine";
 import { registerProjectActions } from "@/features/project-tree/actions";
 
 /** `isTauri` is a spy (File Color writes need it true); the settings commands stand in for the backend. */
@@ -1096,6 +1098,68 @@ describe("editor action when clauses", () => {
 });
 
 describe("non-file tabs and split panes in Back / Forward", () => {
+  it("walks IDE and Vim jumps together with Ctrl+O, Ctrl+I, and Vim counts", async () => {
+    const text = Array.from({ length: 8 }, (_, i) => `line ${i}`).join("\n");
+    const controller = (ctrl = new EditorController(createMemoryBackend({ "/p/a.txt": text, "/p/b.txt": text })));
+    controller.start();
+    onTestFinished(registerEditorContribution({ id: "vim-jumps", extensions: vimExtension }));
+    onTestFinished(
+      registerActions([
+        { id: "navigate.back", title: "Back", run: ({ arg }) => controller.back(Number(arg)) },
+        { id: "navigate.forward", title: "Forward", run: ({ arg }) => controller.forward(Number(arg)) },
+      ]),
+    );
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    onTestFinished(() => host.remove());
+    const mount = () => {
+      const slot = controller.activeSlot!;
+      const view = slot.mount(host);
+      controller.onMounted(slot);
+      view.focus();
+      return getCM(view)!;
+    };
+    const place = () => ({ path: controller.activePath(), ...controller.activeSlot?.caret() });
+    const waitForPlace = (path: string, line: number, col: number) =>
+      vi.waitFor(() => expect(place()).toMatchObject({ path, line, col }));
+
+    await controller.openFile("/p/a.txt", { selection: { line: 1, col: 5 }, focus: false });
+    const a = mount();
+    Vim.handleKey(a, "G", "user");
+    expect(place()).toMatchObject({ path: "/p/a.txt", line: 7, col: 0 });
+    Vim.handleKey(a, "2", "user");
+    Vim.handleKey(a, "G", "user");
+    expect(place()).toMatchObject({ path: "/p/a.txt", line: 1, col: 0 });
+
+    await controller.openFile("/p/b.txt", { selection: { line: 2, col: 3 }, focus: false });
+    const b = mount();
+    Vim.handleKey(b, "<C-o>", "user");
+    await waitForPlace("/p/a.txt", 1, 0);
+    Vim.handleKey(a, "2", "user");
+    Vim.handleKey(a, "<C-o>", "user");
+    await waitForPlace("/p/a.txt", 1, 5);
+    Vim.handleKey(a, "3", "user");
+    Vim.handleKey(a, "<C-i>", "user");
+    await waitForPlace("/p/b.txt", 2, 3);
+
+    let releaseNavigation!: () => void;
+    const navigationGate = new Promise<void>((resolve) => {
+      releaseNavigation = resolve;
+    });
+    const openFile = controller.openFile.bind(controller);
+    const delayed = vi.spyOn(controller, "openFile").mockImplementationOnce(async (...args) => {
+      await navigationGate;
+      return openFile(...args);
+    });
+    onTestFinished(releaseNavigation);
+    Vim.handleKey(b, "<C-o>", "user");
+    Vim.handleKey(b, "<C-o>", "user");
+    await vi.waitFor(() => expect(delayed).toHaveBeenCalledTimes(1));
+    releaseNavigation();
+    await waitForPlace("/p/a.txt", 7, 0);
+  });
+
   it("navigates back and forward across text files and non-path custom tabs while keeping Recent Locations text-only", async () => {
     ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one\ntwo\n", "/p/b.ts": "three\n" }));
     ctrl.start();

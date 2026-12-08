@@ -708,6 +708,12 @@ export async function contributedIntentionsAsync(
 
 // --- navigation history ------------------------------------------------------
 
+/** Explicit jump origin when an editor extension moved the caret before dispatching the jump. */
+export const navigationOrigin = Annotation.define<{ line: number; col: number }>();
+
+/** Keep distinct navigation points even when they are close together. */
+export const exactNavigationHistory = Facet.define<boolean, boolean>({ combine: (values) => values.includes(true) });
+
 /** One entry of the Back/Forward (⌘[ / ⌘]) history. 0-based line, UTF-16 col. */
 export interface NavigationLocation {
   path: string;

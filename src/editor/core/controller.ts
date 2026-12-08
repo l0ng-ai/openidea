@@ -20,6 +20,7 @@ import {
   _provideNavigationHistory,
   _provideOpenEditorPaths,
   _setActiveEditor,
+  exactNavigationHistory,
   focusedCellEditor,
   isLibraryPath,
   markLibraryFile,
@@ -1252,7 +1253,8 @@ export class EditorController implements SlotHost {
   /** `navigation`: the caret got here by a navigation (see NavigationHistory.update). */
   private recordNav(slot: EditorSlot, navigation = false, preferCaret = false) {
     if (this.navSuppress > 0 || slot.disposed) return;
-    this.nav.update(this.slotLocation(slot, preferCaret), navigation);
+    const exact = navigation && slot.currentState().facet(exactNavigationHistory);
+    this.nav.update(this.slotLocation(slot, preferCaret), navigation, exact);
   }
 
   private recordInput(input: EditorInput, paneId: string | undefined, navigation = true) {
@@ -1362,20 +1364,30 @@ export class EditorController implements SlotHost {
     if (input && !isTextInput(input) && cur.input?.key === input.key) this.recordInput(input, cur.paneId, false);
   }
 
-  back() {
+  private walkNavigation(direction: "back" | "forward", count: number, target: NavigationLocation | null = null) {
+    for (let visited = target ? 1 : 0; visited < count; visited++) {
+      const next = this.nav[direction]((loc) => this.canNavigateTo(loc));
+      if (!next) break;
+      target = next;
+    }
+    return this.navigateTo(target);
+  }
+
+  back(count = 1) {
     // Nothing shows the current place (its last tab was closed, or another tab is active):
     // going back returns to it first, as in IDEA.
     if (!this.showsCurrentPlace()) {
-      if (this.nav.current && this.canNavigateTo(this.nav.current)) return this.navigateTo(this.nav.current);
+      if (this.nav.current && this.canNavigateTo(this.nav.current))
+        return this.walkNavigation("back", count, this.nav.current);
     } else {
       this.refreshCurrentPlace();
     }
-    return this.navigateTo(this.nav.back((loc) => this.canNavigateTo(loc)));
+    return this.walkNavigation("back", count);
   }
 
-  forward() {
+  forward(count = 1) {
     if (this.showsCurrentPlace()) this.refreshCurrentPlace();
-    return this.navigateTo(this.nav.forward((loc) => this.canNavigateTo(loc)));
+    return this.walkNavigation("forward", count);
   }
 
   /** Navigate › Last Edit Location (⇧⌘⌫): repeated, walks back through older edits. */
