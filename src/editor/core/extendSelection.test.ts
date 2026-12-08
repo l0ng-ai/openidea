@@ -88,6 +88,17 @@ describe("syntaxCandidates", () => {
     expect(got[got.indexOf(paragraph)]).not.toContain("validate");
   });
 
+  it("stops at switch labels and keeps multiline statements together across internal blank lines", () => {
+    const got = steps(
+      "class A { void m() { switch (x) {\ncase 1:\n  a|();\n  b(\n\n    x);\ndefault:\n  c();\n} } }",
+      java(),
+      [],
+    );
+    expect(got).toContain("  a();\n  b(\n\n    x);");
+    expect(got).not.toContain("case 1:\n  a();\n  b(");
+    expect(got).not.toContain("  a();\n  b(");
+  });
+
   it("keeps the paragraph inside the enclosing block", () => {
     const got = steps(
       "class A {\n  void a() {\n    x();\n    y|();\n  }\n  void b() {\n    z();\n  }\n}\n",

@@ -303,35 +303,38 @@ function resetAllFontSize(): void {
 /** One stack per selection range (by index): ⌥↑ / ⌥↓ work on every caret. */
 const stacks = new WeakMap<EditorSlot, SelectionStack[]>();
 
-/**
- * The statements around the selection with no blank line between them, as IDEA's
- * StatementGroupSelectioner: code is written in paragraphs, so one more Extend Selection picks
- * "this paragraph" for moving, extracting or commenting out. Bounded by the enclosing `{…}`;
- * a paragraph of one line is the line step that already exists, so it adds nothing.
- */
-export function statementGroup(state: EditorState, sel: SimpleRange): SimpleRange | null {
-  const first = state.doc.lineAt(sel.from);
-  const last = state.doc.lineAt(sel.to);
-  if (!first.text.trim() || !last.text.trim()) return null;
-  const block = enclosingBlock(state, sel);
-  const limitFrom = block ? state.doc.lineAt(block.from).number + 1 : 1;
-  const limitTo = block ? state.doc.lineAt(block.to).number - 1 : state.doc.lines;
-  let from = first.number;
-  let to = last.number;
-  while (from > limitFrom && state.doc.line(from - 1).text.trim()) from--;
-  while (to < limitTo && state.doc.line(to + 1).text.trim()) to++;
-  if (to === from) return null;
-  const group = { from: state.doc.line(from).from, to: state.doc.line(to).to };
-  return group.from < sel.from || group.to > sel.to ? group : null;
+function isGroupMember(state: EditorState, node: SyntaxNode): boolean {
+  return (
+    node.type.is("Statement") ||
+    node.name === "LineComment" ||
+    (node.name === "BlockComment" && state.sliceDoc(node.from, node.from + 3) !== "/**")
+  );
 }
 
-/** The innermost `{…}` block around `sel`. */
-function enclosingBlock(state: EditorState, sel: SimpleRange): SimpleRange | null {
-  const tree = syntaxTree(state);
-  for (let node: SyntaxNode | null = tree.resolveInner(sel.from, 1); node; node = node.parent) {
-    if (node.to - node.from < 2) continue;
-    if (state.sliceDoc(node.from, node.from + 1) !== "{" || state.sliceDoc(node.to - 1, node.to) !== "}") continue;
-    return { from: node.from, to: node.to };
+/** Select adjacent sibling statements and comments, leaving switch labels and blank lines as boundaries. */
+function statementGroup(state: EditorState, sel: SimpleRange): SimpleRange | null {
+  const line = state.doc.lineAt(sel.from);
+  const pos = Math.max(sel.from, line.from + line.text.length - line.text.trimStart().length);
+  for (let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, 1); node; node = node.parent) {
+    if (!node.parent || !["Block", "SwitchBlock", "SwitchBody"].includes(node.parent.name)) continue;
+    if (!isGroupMember(state, node)) continue;
+    let first = node;
+    let last = node;
+    for (let prev = first.prevSibling; prev && isGroupMember(state, prev); prev = first.prevSibling) {
+      if (state.doc.lineAt(first.from).number - state.doc.lineAt(prev.to).number > 1) break;
+      first = prev;
+    }
+    for (let next = last.nextSibling; next && isGroupMember(state, next); next = last.nextSibling) {
+      if (state.doc.lineAt(next.from).number - state.doc.lineAt(last.to).number > 1) break;
+      last = next;
+    }
+    if (first.from === last.from) continue;
+    const start = state.doc.lineAt(first.from);
+    const end = state.doc.lineAt(last.to);
+    if (state.sliceDoc(start.from, first.from).trim() || state.sliceDoc(last.to, end.to).trim()) {
+      return { from: first.from, to: last.to };
+    }
+    return { from: start.from, to: end.to };
   }
   return null;
 }
