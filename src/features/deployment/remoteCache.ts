@@ -4,7 +4,12 @@
  * File names only. Keyed by server and by the tree's `source` (connection, root path, mappings,
  * project), so another configuration never shows a stale tree.
  */
-import { REMOTE_TREE_CACHE_MAX_FOLDERS, type RemoteTreeCache, type RemoteTreeEntry } from "@/bindings";
+import {
+  REMOTE_TREE_CACHE_MAX_FOLDERS,
+  REMOTE_TREE_CACHE_VERSION,
+  type RemoteTreeCache,
+  type RemoteTreeEntry,
+} from "@/bindings";
 import { call, commands, isTauri, type RemoteEntry } from "@/platform/ipc";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { deploymentCachePrefix } from "@/platform/remoteSettings";
@@ -84,7 +89,7 @@ export function snapshot(server: string, tree: RemoteTreeState, now = Date.now()
       }
   }
   return {
-    version: 1,
+    version: REMOTE_TREE_CACHE_VERSION,
     location: cacheLocation(server, tree.source),
     root: tree.root,
     savedAtMs: now,

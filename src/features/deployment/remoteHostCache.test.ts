@@ -295,6 +295,26 @@ it("refresh keeps the rows while it reads again", async () => {
   await refreshing;
 });
 
+it("refresh clears the errors of folders it does not read again", async () => {
+  await ensureRoot(server);
+  useDeployment.setState((s) => ({
+    trees: { [server.id]: { ...s.trees[server.id]!, folderErrors: { "/zone/gone": "No such file" } } },
+  }));
+  await refreshAll(server);
+  expect(state().folderErrors["/zone/gone"]).toBeUndefined();
+});
+
+it("opening a file on a tree that failed to connect retries, then says it is not connected", async () => {
+  ipc.root.mockResolvedValue({ status: "error", error: { kind: "io", message: "timed out" } });
+  await ensureRoot(server);
+  expect(state().cached).toBeNull();
+  expect(state().error).toBeTruthy();
+  await openRemote(server, file("/zone/data/a.txt"));
+  expect(ipc.root).toHaveBeenCalledTimes(2);
+  expect(ipc.open).not.toHaveBeenCalled();
+  expect(ipc.notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Not connected" }));
+});
+
 it("saves the live tree once it replaces a cached one", async () => {
   ipc.write.mockResolvedValue(ok(null));
   ipc.read.mockResolvedValue(ok(savedCache()));
