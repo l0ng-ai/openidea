@@ -6,6 +6,7 @@ import { buildSearchDecorations } from "./theme";
 import { findTerminalLinks, resolvePath, trimUrl } from "./links";
 import {
   layoutGroups,
+  localizeTabName,
   nextTabName,
   removeFromLayout,
   reorderTabs,
@@ -312,6 +313,15 @@ describe("tab names", () => {
     expect(nextTabName(["Local"])).toBe("Local (2)");
     expect(nextTabName(["Local", "Local (2)"])).toBe("Local (3)");
     expect(nextTabName(["Local"], "api")).toBe("api");
+  });
+
+  it("localizes a default name but not its duplicate counter", () => {
+    const zh = (text: string) => (text === "Local" ? "本地" : text);
+    expect(localizeTabName("Local", zh)).toBe("本地");
+    expect(localizeTabName("Local (2)", zh)).toBe("本地 (2)");
+    expect(localizeTabName("Local (12)", zh)).toBe("本地 (12)");
+    expect(localizeTabName("app (2)", zh)).toBe("app (2)");
+    expect(localizeTabName("My Tab (2) Name", zh)).toBe("My Tab (2) Name");
   });
 });
 

@@ -1,5 +1,17 @@
 import { expect, ipcCalls, stubDesktop, test, visibleToolWindows } from "./fixtures";
 
+test("default terminal tab names are localized with their duplicate counter", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const module = "/src/platform/i18n.ts";
+    await (await import(/* @vite-ignore */ module)).setLocale("zh");
+  });
+  await page.keyboard.press("Alt+F12");
+  const strips = page.getByRole("tablist", { name: "终端会话" });
+  await expect(strips.getByRole("tab", { name: "本地" })).toBeVisible();
+  await page.keyboard.press("Meta+t");
+  await expect(strips.getByRole("tab")).toHaveText(["本地", "本地 (2)"]);
+});
+
 for (const anchor of ["left", "right", "bottom"] as const) {
   test(`maximized ${anchor} Terminal fills the workbench and restores the layout`, async ({ workbench: page }) => {
     await page.getByRole("treeitem", { name: "README.md", exact: true }).dblclick();

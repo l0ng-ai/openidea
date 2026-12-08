@@ -180,6 +180,12 @@ export function nextTabName(existing: readonly string[], base = "Local"): string
   }
 }
 
+/** Localizes a default tab name; the "(2)" counter is not part of its catalog entry. */
+export function localizeTabName(name: string, translate: (text: string) => string): string {
+  const numbered = /^(.*) \((\d+)\)$/.exec(name);
+  return numbered ? `${translate(numbered[1]!)} (${numbered[2]})` : translate(name);
+}
+
 /** Shortens `text` to `max` characters by eliding its middle. */
 export function trimMiddle(text: string, max: number): string {
   if (text.length <= max) return text;

@@ -33,6 +33,7 @@ import {
   groupDropIndex,
   groupTabs,
   layoutGroups,
+  localizeTabName,
   moveTab,
   moveTabToSplit,
   newTab,
@@ -422,11 +423,13 @@ function GroupTabs({ group }: { group: string }) {
         {tx("Finished")}
       </Badge>
     ) : null;
+    const label = tabTitle(t, sessions);
+    const verbatim = label !== t.name;
     return {
       id: t.id,
-      label: tabTitle(t, sessions),
       // A renamed tab or the running program's title; the default name stays localized.
-      verbatim: tabTitle(t, sessions) !== t.name,
+      label: verbatim ? label : localizeTabName(label, tx),
+      verbatim,
       closable: true,
       italic: dead,
       color: dead ? "var(--fg-subtle)" : undefined,
