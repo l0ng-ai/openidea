@@ -3,10 +3,11 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { registerActions } from "@/platform/actions";
 import { commands, emitLocalIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { setContext } from "@/platform/context";
 import { deferred } from "@/test/deferred";
 import { EditorShownProvider } from "@/workbench/contributions";
 import { hideContextMenu, useContextMenuStore } from "@/ui";
-import type { AgentChange, AgentCommit, AgentEntry, AgentTask } from "@/bindings";
+import type { AgentProvider, AgentChange, AgentCommit, AgentEntry, AgentTask } from "@/bindings";
 import { AgentsView } from "./AgentsView";
 import { SessionEditor } from "./SessionEditor";
 import { conversationRows } from "./session/conversationRows";
@@ -15,6 +16,9 @@ import { ChangesTab } from "./session/ChangesTab";
 import {
   acceptChanges,
   disconnect,
+  updateComposer,
+  cancelQueuedEdit,
+  replySettings,
   forkExternalSession,
   hideImportSessions,
   importExternalSessions,
@@ -338,6 +342,59 @@ it("offers recovery for a Codex writer conflict and keeps the failed message in 
   fireEvent.click(screen.getByRole("button", { name: "Fork" }));
   await waitFor(() => expect(backend.forkTask).toHaveBeenCalledWith("A", null));
   await waitFor(() => expect(useAgents.getState().composers.get("forked")?.text).toBe("Please continue"));
+});
+
+it("queues the next message for the chosen agent and preserves earlier reply authors", async () => {
+  setContext("projectOpen", true);
+  try {
+    const active = { ...task("A"), status: "running" as const, previousAgents: [{ provider: "claude", endEntry: 1 }] };
+    const providers = ["claude", "codex"].map((id) => ({ id, name: id, installed: true }) as AgentProvider);
+    backend.entries.set("A", [{ type: "agent", text: "First agent's answer" }]);
+    useAgents.setState({ providers, tasks: new Map([["A", active]]), entries: new Map(backend.entries) });
+    render(<SessionEditor input={input("A")} />);
+    expect((await screen.findByText("First agent's answer")).closest("[data-author]")).toHaveTextContent("claude");
+    fireEvent.click(screen.getByRole("button", { name: "Choose Agent for Next Message" }));
+    fireEvent.click(screen.getByRole("option", { name: "claude" }));
+    const editor = screen.getByRole("textbox", { name: /message/i });
+    await act(async () => typeIn(editor, "Continue the fix"));
+    fireEvent.click(screen.getByRole("button", { name: "Queue" }));
+    await waitFor(() =>
+      expect(backend.retryPrompt).toHaveBeenCalledWith(
+        "A",
+        expect.objectContaining({
+          text: "Continue the fix",
+          targetProvider: "claude",
+        }),
+        false,
+      ),
+    );
+  } finally {
+    setContext("projectOpen", false);
+  }
+});
+
+it("restores the recipient when cancelling an edit of a queued handoff", async () => {
+  const active = task("A");
+  const original = { id: "queued", prompt: { text: "For Claude", files: [], images: [], targetProvider: "claude" } };
+  const stashed = { text: "For Codex", files: [], images: [] };
+  useAgents.setState({ queuedEdits: new Map([["A", { original, stashed }]]) });
+  updateComposer("A", {
+    text: original.prompt.text,
+    targetProvider: "claude",
+    targetConfig: [{ id: "effort", value: "high" }],
+  });
+  await cancelQueuedEdit("A");
+  const restored = useAgents.getState().composers.get("A")!;
+  expect(restored.text).toBe(stashed.text);
+  expect(replySettings(active, restored)).toMatchObject({ recipient: "codex", handoff: false, choices: [] });
+});
+
+it("shows the original provider on an archived subagent's reply", async () => {
+  const active = { ...task("A"), previousAgents: [{ provider: "claude", endEntry: 2 }] };
+  useAgents.setState({ tasks: new Map([["A", active]]), providers: [] });
+  render(<SessionEditor input={input("A")} />);
+  fireEvent.click(screen.getByRole("button", { name: /Explore task A/ }));
+  expect((await screen.findByText("Child answer")).closest("[data-author]")).toHaveTextContent("claude");
 });
 
 describe("conversation rows", () => {
@@ -715,6 +772,9 @@ describe("folded content", () => {
       expect(thoughtDetails.open).toBe(true);
       await waitFor(() => expect([...(registry.get("agent-find") ?? [])]).toHaveLength(2));
       expect([...(registry.get("agent-find-current") ?? [])]).toHaveLength(1);
+      fireEvent.keyDown(findBox, { key: "Escape" });
+      await waitFor(() => expect(registry.has("agent-find")).toBe(false));
+      expect(registry.has("agent-find-current")).toBe(false);
     } finally {
       rectSpy.mockRestore();
       (globalThis as { CSS?: unknown }).CSS = prevCss;

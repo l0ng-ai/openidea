@@ -245,10 +245,12 @@ const usePopupOptions = create<PopupOptions>(loadOptions);
 
 /** The size the popup was last resized to, as IDEA keeps it across sessions. */
 const SIZE_KEY = "openidea.vcs.branchesPopup.size";
+/** The same for a repository's branches opened from the multi-repository popup. */
+const REPO_SIZE_KEY = "openidea.vcs.branchesPopup.repoSize";
 
-function loadPopupSize(): { w: number; h: number } | null {
+function loadPopupSize(key = SIZE_KEY): { w: number; h: number } | null {
   try {
-    const v: unknown = JSON.parse(localStorage.getItem(SIZE_KEY) ?? "null");
+    const v: unknown = JSON.parse(localStorage.getItem(key) ?? "null");
     const { w, h } = (v ?? {}) as Record<string, unknown>;
     return typeof w === "number" && typeof h === "number" ? { w, h } : null;
   } catch {
@@ -256,9 +258,9 @@ function loadPopupSize(): { w: number; h: number } | null {
   }
 }
 
-function savePopupSize(size: { w: number; h: number }) {
+function savePopupSize(size: { w: number; h: number }, key = SIZE_KEY) {
   try {
-    localStorage.setItem(SIZE_KEY, JSON.stringify(size));
+    localStorage.setItem(key, JSON.stringify(size));
   } catch {
     // Storage unavailable: the next popup opens at its default size.
   }
@@ -467,7 +469,7 @@ function BranchesPopup({ anchor, onClose }: { anchor: PopupAnchor; onClose: () =
       minWidth={280}
       minHeight={200}
       initialSize={initialSize}
-      onResized={savePopupSize}
+      onResized={(size) => savePopupSize(size)}
     >
       {multi ? (
         <MultiRepoPanel onClose={onClose} actions={actions} roots={roots} current={current} worktreeFor={worktreeFor} />
@@ -923,11 +925,22 @@ function MultiRepoPanel({
     if (rows[i]?.type === "repo") openSub(i, false);
     else setRepoMenu(null);
   };
+  // The open branch list's popup and its rect: measured once per menu open, not on every pointer move.
+  const aimTarget = useRef<{ el: HTMLElement; rect: DOMRect } | null>(null);
+  const popupTarget = () => {
+    if (aimTarget.current) return aimTarget.current;
+    const el =
+      repoMenu && document.querySelector<HTMLElement>(`[data-popup][aria-label="${CSS.escape(repoMenuLabel)}"]`);
+    if (!el) return null;
+    aimTarget.current = { el, rect: el.getBoundingClientRect() };
+    return aimTarget.current;
+  };
   /** While the pointer heads for the open branch list, the rows it crosses wait (like submenus of a menu). */
   const aiming = () => {
     const { previous, pointer } = aim.current;
-    const popup = repoMenu && document.querySelector(`[data-popup][aria-label="${CSS.escape(repoMenuLabel)}"]`);
-    return !!popup && !!pointer && isSubmenuAim(previous, pointer, popup.getBoundingClientRect());
+    if (!pointer) return false;
+    const popup = popupTarget();
+    return !!popup && isSubmenuAim(previous, pointer, popup.rect);
   };
   const deferHover = (i: number) => {
     clearTimeout(aim.current.timer);
@@ -943,24 +956,51 @@ function MultiRepoPanel({
     else applyHover(i);
   };
   // Pointer positions for the aim check, recorded before the rows see the move (capture phase).
-  useEffect(() => {
-    if (!repoMenu) return;
-    const onMove = (e: PointerEvent) => {
+  // The listener stays while the menu is open and calls the latest handler through a ref,
+  // so re-renders no longer re-register it.
+  const onAimMove = useRef<(e: PointerEvent) => void>(() => undefined);
+  useLayoutEffect(() => {
+    onAimMove.current = (e: PointerEvent) => {
       const a = aim.current;
       if (a.pointer?.x === e.clientX && a.pointer.y === e.clientY) return;
       a.previous = a.pointer;
       a.pointer = { x: e.clientX, y: e.clientY };
       a.moved = true;
       if (a.pending === null) return;
-      const popup = document.querySelector(`[data-popup][aria-label="${CSS.escape(repoMenuLabel)}"]`);
-      if (popup?.contains(e.target as Node)) {
+      const popup = popupTarget();
+      if (popup?.el.contains(e.target as Node)) {
         clearTimeout(a.timer);
         a.pending = null;
       } else if (!aiming()) applyHover(a.pending);
     };
+  });
+  const repoMenuOpen = repoMenu !== null;
+  useEffect(() => {
+    if (!repoMenuOpen) return;
+    const onMove = (e: PointerEvent) => onAimMove.current(e);
     document.addEventListener("pointermove", onMove, true);
     return () => document.removeEventListener("pointermove", onMove, true);
-  });
+  }, [repoMenuOpen]);
+  // Drop the cached rect when the menu opens, closes, moves or resizes.
+  useEffect(() => {
+    aimTarget.current = null;
+    if (!repoMenu) return;
+    const invalidate = () => {
+      aimTarget.current = null;
+    };
+    window.addEventListener("resize", invalidate);
+    // Scrolling moves the row the popup is anchored to, and the popup with it.
+    document.addEventListener("scroll", invalidate, true);
+    const el = document.querySelector<HTMLElement>(`[data-popup][aria-label="${CSS.escape(repoMenuLabel)}"]`);
+    const resize = el && typeof ResizeObserver !== "undefined" ? new ResizeObserver(invalidate) : null;
+    if (el && resize) resize.observe(el);
+    return () => {
+      aimTarget.current = null;
+      window.removeEventListener("resize", invalidate);
+      document.removeEventListener("scroll", invalidate, true);
+      resize?.disconnect();
+    };
+  }, [repoMenu, repoMenuLabel]);
   useEffect(() => () => clearTimeout(aim.current.timer), []);
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -1078,6 +1118,12 @@ function MultiRepoPanel({
           aria-label={repoMenuLabel}
           onClose={closeRepoMenu}
           className={styles.popup}
+          resizable="both"
+          minWidth={280}
+          minHeight={200}
+          // Read on each opening: the submenu remounts, and the last resize applies to the next one.
+          initialSize={loadPopupSize(REPO_SIZE_KEY)}
+          onResized={(size) => savePopupSize(size, REPO_SIZE_KEY)}
         >
           <BranchesPanel
             key={repoMenu.root}

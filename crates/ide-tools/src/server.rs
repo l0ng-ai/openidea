@@ -70,7 +70,7 @@ pub fn fetch(
     std::fs::create_dir_all(dir)?;
     let staging = tempfile_dir(dir)?;
     let result = (|| {
-        let http = Http::new(&ide_core::tool_path::search_path())?;
+        let http = Http::new(&ide_core::tool_path::search_path())?.https_only();
         if let Some(pubkey) = source.updater_pubkey.as_deref()
             && let Some(archive) = fetch_signed(&http, source.bases(), version, &name, pubkey, &staging, cancel, emit)?
         {

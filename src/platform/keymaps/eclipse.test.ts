@@ -51,7 +51,7 @@ const shared = [
   ["find.previous", "find.popup.previousResult"],
   ["find.usages", "project.findUsages"],
   ["code.quickDocumentation", "db.quickDoc", "debug.setValue", "vcs.changelist.edit", "vcs.shelf.rename"],
-  ["code.reformat", "project.reformatCode", "db.reformatValue"],
+  ["code.reformat", "project.reformatCode", "db.reformatValue", "vcs.reformatCommitMessage"],
   ["code.optimizeImports", "project.optimizeImports"],
   ["code.deleteLine", "db.duplicateSource", "project.compareWith", "vcs.showDiff", "vcs.log.changes.showDiff"],
   ["code.moveStatementDown", "find.field.recentSearches", "find.popup.recentSearches"],

@@ -1,10 +1,43 @@
 //! `events.schedule` (API 1.21): one-shot timers a plugin sets for itself, fired in the
 //! window that set them, replaced by id, cancelled, and dropped with the window.
-use ide_host::plugins::{Consent, PluginHost};
-use ide_plugin::{Invocation, Limits};
+use ide_core::ipc_path::to_ipc;
+use ide_host::plugins::{Consent, PluginHost, PluginWorkspace};
+use ide_plugin::{HostError, Invocation, Limits};
+use parking_lot::Mutex;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+#[derive(Default)]
+struct Windows(Mutex<BTreeMap<String, PathBuf>>);
+
+impl PluginWorkspace for Windows {
+    fn projects(&self) -> Vec<PathBuf> {
+        let mut roots: Vec<PathBuf> = self.0.lock().values().cloned().collect();
+        roots.sort();
+        roots.dedup();
+        roots
+    }
+    fn buffer_text(&self, _: &Path) -> Option<String> {
+        None
+    }
+    fn document(&self, _: &Path) -> Option<(u64, String)> {
+        None
+    }
+    fn apply_edits(&self, _: &Path, _: u64, _: &[ide_core::TextEdit], _: bool) -> Result<u64, HostError> {
+        Err(HostError::NotFound("not open".into()))
+    }
+    fn trusted(&self, _: &Path) -> bool {
+        true
+    }
+    fn project_of(&self, window: &str) -> Option<PathBuf> {
+        self.0.lock().get(window).cloned()
+    }
+    fn publish_diagnostics(&self, _: &str, _: &Path, _: Vec<ide_core::Diagnostic>) -> Result<(), HostError> {
+        Ok(())
+    }
+}
 
 const ID: &str = "timers";
 
@@ -77,4 +110,30 @@ fn schedule_checks_its_bounds() {
     }
     assert!(s.run("schedule", "t16 1000").unwrap_err().contains("at most 16"));
     s.run("schedule", "t0 2000").unwrap();
+}
+
+#[test]
+fn timer_scheduled_in_activate_fires_with_no_window_or_project() {
+    let s = setup();
+    let project = s._tmp.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let windows = Arc::new(Windows::default());
+    windows.0.lock().insert("main".into(), project.clone());
+    s.host.set_workspace(Some(windows));
+
+    // Persist an instruction for the next `activate` call, then reload so `activate` runs
+    // windowlessly even though `"main"` has `project` open.
+    s.run("arm-on-activate", "boot 300").unwrap();
+    s.host.reload(ID).unwrap();
+    // First command wakes the plugin (`activate` runs with no client and schedules `"boot"`),
+    // then schedules a window-scoped timer `"win"` for comparison.
+    let inv = Invocation { client: Some("main".into()), workspace_root: Some(project.clone()), ..Default::default() };
+    s.host.run_command(ID, "schedule", Some("win 300"), inv.clone()).unwrap();
+
+    s.host.flush_events_at(Instant::now() + Duration::from_secs(2));
+    assert!(s.host.wait_events(Duration::from_secs(10)));
+
+    let stored = s.run("fired-contexts", "").unwrap().unwrap();
+    let contexts: Vec<(String, Option<String>)> = serde_json::from_str(&stored).unwrap();
+    assert_eq!(contexts, vec![("boot".to_owned(), None), ("win".to_owned(), Some(to_ipc(&project)))]);
 }

@@ -76,10 +76,6 @@ tempfile.workspace = true
 # The updater's version order (tauri-plugin-updater compares with semver).
 semver = "1"
 
-[[test]]
-name = "background_tab_appkit"
-harness = false
-
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 # Plugin secrets in the login keychain.

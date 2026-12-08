@@ -25,6 +25,7 @@ import type { CommitSelection, FileStatus } from "@/bindings";
 import { useProject } from "@/platform/project";
 import { deferred } from "@/test/deferred";
 import { maybeCommitService, registerCommitCheckProvider } from "@/workbench/contributions";
+import { useTasks } from "@/workbench/tasks";
 import { checkCommitChanges, commitChanges } from "../changeOps";
 import { registerCommitCheck } from "../commitCheckRegistry";
 import { draftRevision, installDraftRevision, provideCommit } from "../commitSelection";
@@ -311,5 +312,16 @@ describe("contributed before-commit checks", () => {
     expect(useCommit.getState().checkResult).toBeNull();
     expect(useCommit.getState().operation).toBeNull();
     expect(commit).not.toHaveBeenCalled();
+  });
+
+  it("shows Committing… in the status bar until the commit finishes", async () => {
+    const written = deferred<{ status: "ok"; data: string }>();
+    commit.mockImplementationOnce(() => written.promise);
+    const committing = () => useTasks.getState().tasks.find((t) => t.title === "Committing…");
+    const pending = commitChanges();
+    await vi.waitFor(() => expect(committing()).toMatchObject({ done: false }), { timeout: 2000 });
+    written.resolve({ status: "ok", data: "commit1" });
+    expect(await pending).toEqual([{ repo: "/p", id: "commit1" }]);
+    expect(committing()?.done ?? true).toBe(true);
   });
 });

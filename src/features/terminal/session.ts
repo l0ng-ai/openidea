@@ -26,7 +26,7 @@ import { watchWindowsPty, windowsPtyOptions } from "./windowsPty";
 import { installTerminalDrop } from "./drop";
 import { isHomePath, terminalHome } from "./home";
 import { installDomRowCache } from "./domRowCache";
-import { installLinkHighlights, xtermLink, type LinkHighlightController } from "./linkHighlights";
+import { installLinkHighlights, xtermLinksAt, type LinkHighlightController } from "./linkHighlights";
 import { installModifierPathLinks, type ModifierPathLinksController } from "./pathLinks";
 import {
   installSmartCommands,
@@ -41,7 +41,7 @@ import { installTerminalPaste, pasteIntoTerminal, pasteTerminalClipboard } from 
 import { ImeCommitGate } from "./imeCommit";
 import { installImeAnchor } from "./imeAnchor";
 import { ownTerminalInput } from "./imeInput";
-import { findTerminalLinks, resolvePath, type TerminalLink } from "./links";
+import { resolvePath, type TerminalLink } from "./links";
 import { parseShellCommand } from "@/platform/commandLine";
 import { useProject } from "@/platform/project";
 import { hostOs, useRemote } from "@/platform/remote";
@@ -710,19 +710,12 @@ export class TerminalSession {
   }
 
   private linksAt(y: number): ILink[] | undefined {
-    const line = this.term.buffer.active.getLine(y - 1);
-    if (!line) return undefined;
-    const text = line.translateToString(true);
-    const found = findTerminalLinks(text);
-    if (found.length === 0) return undefined;
-    return found.map((l) =>
-      xtermLink(this.term, line, y, l, (event) => {
-        // Plain click opens; a click that ends a drag-selection never reaches here.
-        event.preventDefault();
-        if (l.kind === "url") void openExternal(l.url);
-        else void openFileLink(l, this.snapshot.cwd);
-      }),
-    );
+    // Plain click opens; a click that ends a drag-selection never reaches here.
+    return xtermLinksAt(this.term, y, (l, event) => {
+      event.preventDefault();
+      if (l.kind === "url") void openExternal(l.url);
+      else void openFileLink(l, this.snapshot.cwd);
+    });
   }
 
   /** Moves the host into `container` and fits / starts once the pane has a size. */

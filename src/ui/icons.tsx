@@ -273,6 +273,7 @@ const ICONS = {
   "toolwindow-python-packages": "openidea/toolwindows/pythonPackages",
   "toolwindow-jupyter-variables": "openidea/toolwindows/jupyterVariables",
   "toolwindow-nuget": "openidea/toolwindows/nuget",
+  "toolwindow-unit-tests": "openidea/toolwindows/unitTests",
   "toolwindow-ports": "openidea/toolwindows/ports",
   "toolwindow-endpoints": "openidea/toolwindows/endpoints",
   // Coding agents (logos via Paseo)
@@ -383,6 +384,7 @@ const ICONS = {
   maximize: "image/fitContent",
   fullscreen: "openidea/general/fullscreen",
   download: "openidea/general/download",
+  "update-available": "openidea/general/updateAvailable",
   "zoom-in": "openidea/general/zoomIn",
   "zoom-out": "openidea/general/zoomOut",
   "actual-size": "openidea/general/actualZoom",
@@ -607,6 +609,7 @@ const ICONS = {
   "git-pull": "vcs/update",
   "git-push": "vcs/push",
   "git-fetch": "vcs/fetch",
+  "git-merge": "vcs/merge",
   // Branch widget incoming / outgoing markers (dvcs-impl `icons/new`).
   "vcs-incoming": "vcs/changesUpdate@12x12",
   "vcs-outgoing": "vcs/changesPush@12x12",

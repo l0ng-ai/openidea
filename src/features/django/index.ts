@@ -2,21 +2,30 @@
 import { registerEditorContribution, registerNavigationProvider } from "@/editor/api";
 import { docOf } from "@/editor/lsp/lsp";
 import { executeAction, registerActions } from "@/platform/actions";
-import { onIdeEvent, type RunConfig } from "@/platform/ipc";
+import { call, commands, onIdeEvent, type RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { notifications, registerEditorBanner, registerRunAnythingProvider } from "@/workbench/contributions";
 import { loadCommands, locateManage, manageRunAnything, resetManage } from "./manage";
 import { forgetModels, lookupCompletionExtension } from "./models";
-import { checkStubs, resetStubs, useStubs, useStubsBanner } from "./stubs";
+import { checkStubs, isCurrent, resetStubs, snapshotRetryDelay, startCheck, useStubs, useStubsBanner } from "./stubs";
 import { forgetUrlNames, urlCompletionExtension, urlNavigation } from "./urls";
 
 const isUrls = (path: string) => path.endsWith("/urls.py");
 const isModels = (path: string) => path.endsWith("/models.py");
 
 /** A Django project's interpreter without type stubs gets the banner. */
-async function checkProject() {
+async function checkProject(attempt = 0) {
+  const token = startCheck();
   const { manage, python } = await locateManage().catch(() => ({ manage: null, python: null }));
-  if (manage && python) await checkStubs(python);
+  // No longer a Django project (another interpreter, manage.py gone): the previous banner goes.
+  if (!manage) return checkStubs(null, undefined, token);
+  const container = await call(commands.sdkContainerPython()).catch(() => null);
+  if (!container) return checkStubs(python, undefined, token);
+  // The snapshot is being taken: its packages and interpreter come once it is done.
+  const delay = container.updating ? snapshotRetryDelay(attempt) : null;
+  if (delay !== null) setTimeout(() => isCurrent(token) && void checkProject(attempt + 1), delay);
+  const packages = container.packages.map((p) => p.name);
+  return checkStubs(container.stubsPython, packages, token);
 }
 
 const run = (config: RunConfig) => executeAction("run.runConfig", config);

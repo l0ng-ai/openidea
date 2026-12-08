@@ -19,14 +19,22 @@ import {
   extractSessionAssets,
   isFeatureBranch,
   loadTaskDismissed,
+  parseRemoteCoordinates,
   saveTaskDismissed,
-  type IssueAssetState,
-  type PullRequestAssetState,
   type RemoteItemMeta,
   type SessionArtifact,
   type SessionIssue,
   type SessionPullRequest,
 } from "./sessionAssetsModel";
+import {
+  fetchGithubMeta,
+  getResolvedMeta,
+  issueIcon,
+  openGithubItem,
+  prIcon,
+  resetGithubMetaCacheForTests,
+  snapshotResolvedMeta,
+} from "./ghMeta";
 import { composerDraft, updateComposer } from "./store";
 import styles from "./SessionAssets.module.css";
 
@@ -53,101 +61,8 @@ interface PopupSection {
   items: PopupItem[];
 }
 
-const MAX_GH_META = 500;
-/** Shared per-process cache so repeated renders/tabs never re-query `gh api` for the same PR or issue. */
-const ghMetaCache = new Map<string, Promise<RemoteItemMeta | null>>();
-const ghResolvedMeta = new Map<string, RemoteItemMeta | null>();
-
-function snapshotResolvedMeta(): Map<string, RemoteItemMeta> {
-  const map = new Map<string, RemoteItemMeta>();
-  for (const [k, v] of ghResolvedMeta) {
-    if (v) map.set(k, v);
-  }
-  return map;
-}
-
 export function resetSessionAssetsCacheForTests() {
-  ghMetaCache.clear();
-  ghResolvedMeta.clear();
-}
-
-function parseGhItemResponse(raw: string, kind: "pr" | "issue"): RemoteItemMeta | null {
-  try {
-    const data = JSON.parse(raw) as Record<string, unknown>;
-    const title = typeof data.title === "string" ? data.title.trim() : undefined;
-    if (kind === "pr") {
-      const merged = data.merged === true || (typeof data.merged_at === "string" && data.merged_at.length > 0);
-      const draft = data.draft === true;
-      const rawState = typeof data.state === "string" ? data.state.toLowerCase() : "";
-      const state: PullRequestAssetState | undefined = merged
-        ? "merged"
-        : draft
-          ? "draft"
-          : rawState === "closed"
-            ? "closed"
-            : rawState === "open"
-              ? "open"
-              : undefined;
-      return title || state ? { title, state } : null;
-    }
-    const rawState = typeof data.state === "string" ? data.state.toLowerCase() : "";
-    const state: IssueAssetState | undefined =
-      rawState === "closed" ? "closed" : rawState === "open" ? "open" : undefined;
-    return title || state ? { title, state } : null;
-  } catch {
-    return null;
-  }
-}
-
-function fetchGithubMeta(
-  repoRoot: string | null,
-  cacheKey: string,
-  githubRepo: string,
-  kind: "pr" | "issue",
-  number: number,
-): Promise<RemoteItemMeta | null> {
-  const existing = ghMetaCache.get(cacheKey);
-  if (existing) return existing;
-  const segment = kind === "pr" ? "pulls" : "issues";
-  const req = call(
-    commands.ghApi(repoRoot, {
-      method: "GET",
-      endpoint: `repos/${githubRepo}/${segment}/${number}`,
-      body: null,
-      paginate: false,
-      host: null,
-    }),
-  )
-    .then((text) => parseGhItemResponse(text, kind))
-    .catch(() => null)
-    .then((meta) => {
-      if (ghMetaCache.get(cacheKey) === req) ghResolvedMeta.set(cacheKey, meta);
-      return meta;
-    });
-  if (ghMetaCache.size >= MAX_GH_META) {
-    const oldest = ghMetaCache.keys().next().value!;
-    ghMetaCache.delete(oldest);
-    ghResolvedMeta.delete(oldest);
-  }
-  ghMetaCache.set(cacheKey, req);
-  return req;
-}
-
-function prIcon(state: PullRequestAssetState): IconName {
-  switch (state) {
-    case "merged":
-      return "github-pr-merged";
-    case "closed":
-      return "github-pr-closed";
-    case "draft":
-      return "github-pr-draft";
-    case "open":
-      return "github-pr-open";
-  }
-}
-
-function issueIcon(state: IssueAssetState | undefined): IconName {
-  return state === "closed" ? "issue-closed" : "issue-open";
+  resetGithubMetaCacheForTests();
 }
 
 async function openFileArtifact(artifact: Extract<SessionArtifact, { kind: "file" }>) {
@@ -177,13 +92,22 @@ function insertTextIntoComposer(taskId: string, token: string, fileRef?: FileRef
 export interface SessionAssetsProps {
   task: AgentTask;
   entries: readonly AgentEntry[] | null;
+  /** Bumped when `entries` was grown in place (streamed text). */
+  entriesRevision?: number;
   head: string | null;
   onFocusComposer?: () => void;
   /** Popup placement when rendered inside the session header (default) vs above the composer. */
   placement?: "bottom-end" | "top-start";
 }
 
-export function SessionAssets({ task, entries, head, onFocusComposer, placement = "bottom-end" }: SessionAssetsProps) {
+export function SessionAssets({
+  task,
+  entries,
+  entriesRevision = 0,
+  head,
+  onFocusComposer,
+  placement = "bottom-end",
+}: SessionAssetsProps) {
   const tx = useTx();
   const workspace = useProject((s) => !!s.project?.workspace);
   const projectRoot = useProject((s) => s.project?.root ?? null);
@@ -271,7 +195,8 @@ export function SessionAssets({ task, entries, head, onFocusComposer, placement 
         remoteMeta,
         dismissed,
       }),
-    [task, entries, home, remoteUrl, effectiveBranchPrs, remoteMeta, dismissed],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `entriesRevision` marks in-place streamed appends
+    [task, entries, entriesRevision, home, remoteUrl, effectiveBranchPrs, remoteMeta, dismissed],
   );
 
   // Enrich GitHub PRs and Issues whose title or state wasn't present in the conversation text.
@@ -280,7 +205,7 @@ export function SessionAssets({ task, entries, head, onFocusComposer, placement 
     let alive = true;
     const targets: Array<{ key: string; repo: string; kind: "pr" | "issue"; number: number }> = [];
     for (const pr of assets.pullRequests) {
-      if (pr.githubRepo && (!pr.hasExplicitTitle || !pr.hasExplicitState) && !ghResolvedMeta.has(pr.key)) {
+      if (pr.githubRepo && (!pr.hasExplicitTitle || !pr.hasExplicitState) && getResolvedMeta(pr.key) === undefined) {
         targets.push({ key: pr.key, repo: pr.githubRepo, kind: "pr", number: pr.number });
       }
     }
@@ -289,7 +214,7 @@ export function SessionAssets({ task, entries, head, onFocusComposer, placement 
         issue.githubRepo &&
         issue.number !== null &&
         (!issue.hasExplicitTitle || !issue.hasExplicitState) &&
-        !ghResolvedMeta.has(issue.key)
+        getResolvedMeta(issue.key) === undefined
       ) {
         targets.push({ key: issue.key, repo: issue.githubRepo, kind: "issue", number: issue.number });
       }
@@ -325,6 +250,11 @@ export function SessionAssets({ task, entries, head, onFocusComposer, placement 
     [task.id, onFocusComposer],
   );
 
+  const currentOwnerRepo = useMemo(() => {
+    const parsed = parseRemoteCoordinates(remoteUrl);
+    return parsed?.kind === "github" ? parsed.repo : null;
+  }, [remoteUrl]);
+
   const prItem = (pr: SessionPullRequest): PopupItem => ({
     key: pr.key,
     icon: prIcon(pr.state),
@@ -334,7 +264,7 @@ export function SessionAssets({ task, entries, head, onFocusComposer, placement 
     copyValue: pr.url,
     onOpen: () => {
       setOpenCategory(null);
-      void openExternalUrl(pr.url);
+      void openGithubItem({ kind: "pr", number: pr.number, ownerRepo: pr.githubRepo, url: pr.url }, currentOwnerRepo);
     },
     onInsert: () => insertAndFocus(pr.url),
   });
@@ -348,7 +278,14 @@ export function SessionAssets({ task, entries, head, onFocusComposer, placement 
     copyValue: issue.url,
     onOpen: () => {
       setOpenCategory(null);
-      void openExternalUrl(issue.url);
+      if (issue.number !== null) {
+        void openGithubItem(
+          { kind: "issue", number: issue.number, ownerRepo: issue.githubRepo, url: issue.url },
+          currentOwnerRepo,
+        );
+      } else {
+        void openExternalUrl(issue.url);
+      }
     },
     onInsert: () => insertAndFocus(issue.url),
   });

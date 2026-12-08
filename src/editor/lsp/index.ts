@@ -33,6 +33,7 @@ import { usagesLensExtension } from "./codeLens";
 import { unimplementedFunctionsExtension } from "./semantic/cpp/unimplemented";
 import { autoImportExtension } from "./autoImport";
 import { jsxAttrValueExtension } from "./jsxAttrValue";
+import { docCommentStubExtension } from "./docCommentStub";
 import { importsOnPasteExtension, registerImportsOnPasteActions } from "./importsOnPaste";
 import { installConfigurationNavigationEvents } from "./configurationNavigation";
 import { installAvailabilityEvents } from "./availability";
@@ -88,6 +89,7 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
     ...(C_FAMILY.has(ctx.language ?? "") ? [unimplementedFunctionsExtension()] : []),
     autoImportExtension(),
     jsxAttrValueExtension(ctx.language),
+    ...(ctx.language === "csharp" ? [docCommentStubExtension] : []),
     importsOnPasteExtension(),
     unresolvedReferences(),
     syntaxErrorsExtension(),
@@ -123,6 +125,20 @@ export function cellLspExtensions(ctx: EditorDocContext): Extension[] {
  */
 export function diffLspExtensions(ctx: EditorDocContext): Extension[] {
   return [lspDoc.of(ctx), lspTheme, hintExtension(), hoverExtension(), navigationExtension(), semanticExtension(ctx)];
+}
+
+/**
+ * A window that shows diffs without editor tabs (Show Diff in New Window, comparisons): the
+ * diff panes' language features (`diffLspExtensions`) and the popups their quick docs open.
+ */
+export function activateDiffLsp(): () => void {
+  const disposers = [
+    installAvailabilityEvents(),
+    // These windows have no editor tabs, so only the diff panes get extensions.
+    registerEditorContribution({ id: "lsp", order: 50, extensions: () => [], diffExtensions: diffLspExtensions }),
+    registerOverlay({ id: "editor-lsp.popups", component: LspPopups }),
+  ];
+  return () => disposers.reverse().forEach((d) => d());
 }
 
 export function activate(): () => void {

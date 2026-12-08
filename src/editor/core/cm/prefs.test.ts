@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
-import { indentPastedText, matchesFilePatterns, softWrapActive } from "./prefs";
+import { EditorView } from "@codemirror/view";
+import { codeSoftWraps, indentPastedText, matchesFilePatterns, softWrapActive } from "./prefs";
 import { detectIndent, effectiveIndent, prefsOf, wrapExtension } from "./setup";
 import { ModifiedRanges, saveCleanupChanges } from "../model/document";
 import { enforceTabLimit, initialTabsState, openTab } from "../model/tabs";
@@ -9,6 +10,38 @@ import { DEFAULT_SETTINGS } from "@/features/settings/model/schema";
 import type { EditorSettings } from "@/platform/ipc";
 
 describe("editor settings behaviour", () => {
+  it("hangs soft-wrapped parts of a diff pane at the line's indent", () => {
+    const linesWith = (on: boolean, indent: boolean) => {
+      const view = new EditorView({
+        parent: document.body,
+        state: EditorState.create({
+          doc: "    getAll(videoManagerId);\n\tx\nplain",
+          extensions: codeSoftWraps(on, indent),
+        }),
+      });
+      const lines = [...view.contentDOM.querySelectorAll<HTMLElement>(".cm-line")].map((l) => l.style.textIndent);
+      const wrapping = view.lineWrapping;
+      view.destroy();
+      return { lines, wrapping };
+    };
+    expect(linesWith(true, true)).toEqual({ lines: ["-4ch", "-4ch", ""], wrapping: true });
+    expect(linesWith(true, false)).toEqual({ lines: ["", "", ""], wrapping: true });
+    expect(linesWith(false, true)).toEqual({ lines: ["", "", ""], wrapping: false });
+  });
+
+  it("keeps inline-blocks in a hanging line from inheriting its negative indent", () => {
+    const view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({ doc: "        if (customer == null) {", extensions: codeSoftWraps(true, true) }),
+    });
+    const line = view.contentDOM.querySelector<HTMLElement>(".cm-line")!;
+    const word = line.appendChild(document.createElement("span"));
+    word.style.display = "inline-block";
+    expect(getComputedStyle(line).textIndent).toBe("-64px");
+    expect(getComputedStyle(word).textIndent).toBe("0px");
+    view.destroy();
+  });
+
   it("matches soft-wrap file patterns and treats an unset softWrap like the default settings", () => {
     expect(matchesFilePatterns("*.md; *.txt", "/p/README.md")).toBe(true);
     expect(matchesFilePatterns("*.md; *.txt", "/p/main.rs")).toBe(false);
