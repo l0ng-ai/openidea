@@ -287,6 +287,59 @@ html:not(.dark) .oi-home {
   font-weight: 500;
 }
 
+/* Homepage sponsors */
+
+.oi-sponsors {
+  scroll-margin-top: 96px;
+}
+
+.oi-sponsor-row {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 16px;
+  margin-top: 12px;
+  padding: 16px 20px;
+  border: 1px solid var(--oi-line);
+  border-radius: 14px;
+  background: var(--oi-card);
+}
+
+.oi-sponsor-row img {
+  display: block;
+  width: 64px;
+  height: 64px;
+  margin: 0;
+  border-radius: 10px;
+}
+
+.oi-sponsor-row h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.oi-sponsor-row p {
+  margin: 4px 0 0;
+  color: var(--oi-fg-2);
+  font-size: 14px;
+}
+
+.oi-sponsor-row .oi-link {
+  margin: 0;
+}
+
+@media (max-width: 640px) {
+  .oi-sponsor-row {
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: 8px;
+  }
+
+  .oi-sponsor-row .oi-link {
+    grid-column: 2;
+  }
+}
+
 /* Stats */
 
 .oi-stats {

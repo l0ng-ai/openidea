@@ -329,6 +329,7 @@ export class EditorController implements SlotHost {
   readonly slots = new Map<string, EditorSlot>();
   private pending = new Map<string, Promise<EditorSlot | null>>();
   readonly nav = new NavigationHistory();
+  private readonly vimNav = new NavigationHistory(Date.now, true);
   readonly edits = new EditHistory();
   private navSuppress = 0;
   /** Caret explicitly placed by a user click/navigation, protected from passive `shownLine` scroll overwrites. */
@@ -497,6 +498,7 @@ export class EditorController implements SlotHost {
           this.closeCommitted = false;
           this.preparedDocuments.clear();
           this.nav.clear();
+          this.vimNav.clear();
           this.pinnedNavCaret = null;
           this.edits.clear();
           this.restoredTabs.clear();
@@ -947,14 +949,20 @@ export class EditorController implements SlotHost {
     saveOnBlur(() => !!slot.view?.hasFocus, save);
   }
 
-  onSelection(slot: EditorSlot, navigatedFrom?: { line: number; col: number }) {
+  onSelection(slot: EditorSlot, navigatedFrom?: { line: number; col: number }, vimOnlyJump = false) {
     if (slot !== this.activeSlot) return;
     if (navigatedFrom && this.navSuppress === 0 && !slot.disposed) {
       // The place left behind is where the caret was right before the navigation.
       const paneId = this.locateTab(slot.tabId)?.paneId;
-      this.nav.update({ path: slot.model.path, ...navigatedFrom, ...(paneId ? { paneId } : {}) });
+      const origin = { path: slot.model.path, ...navigatedFrom, ...(paneId ? { paneId } : {}) };
       this.pinnedNavCaret = { slot, line: slot.caret().line };
-      this.recordNav(slot, true, true);
+      const destination = this.slotLocation(slot, true);
+      this.vimNav.update(origin);
+      this.vimNav.update(destination, true);
+      if (!vimOnlyJump) {
+        this.nav.update(origin);
+        this.nav.update(destination, true);
+      }
     }
     // The status bar reflects the view state synchronously (programmatic and
     // synthetic selection changes included); events / history are throttled.
@@ -1197,7 +1205,10 @@ export class EditorController implements SlotHost {
       col: status.col,
       offset: status.offset,
     });
-    this.recordNav(slot);
+    if (this.navSuppress === 0) {
+      this.refreshCurrentPlace(this.nav);
+      this.refreshCurrentPlace(this.vimNav);
+    }
     this.publishContext();
   }
 
@@ -1246,34 +1257,33 @@ export class EditorController implements SlotHost {
   recordClickedLine(slot: EditorSlot, line: number) {
     if (this.navSuppress > 0 || slot.disposed) return;
     const paneId = this.locateTab(slot.tabId)?.paneId;
-    this.nav.update({ path: slot.model.path, line, col: 0, ...(paneId ? { paneId } : {}) }, true);
+    this.recordLocation({ path: slot.model.path, line, col: 0, ...(paneId ? { paneId } : {}) }, true);
   }
 
   /** `navigation`: the caret got here by a navigation (see NavigationHistory.update). */
   private recordNav(slot: EditorSlot, navigation = false, preferCaret = false) {
     if (this.navSuppress > 0 || slot.disposed) return;
-    this.nav.update(this.slotLocation(slot, preferCaret), navigation);
+    this.recordLocation(this.slotLocation(slot, preferCaret), navigation);
   }
 
-  private recordInput(input: EditorInput, paneId: string | undefined, navigation = true) {
-    if (this.navSuppress > 0 || isTextInput(input)) return;
+  private recordLocation(loc: Omit<NavigationLocation, "time">, navigation: boolean) {
+    this.nav.update(loc, navigation);
+    this.vimNav.update(loc, navigation);
+  }
+
+  private activeNavigationLocation(preferCaret = false): Omit<NavigationLocation, "time"> | undefined {
+    if (this.activeSlot && !this.activeSlot.disposed) return this.slotLocation(this.activeSlot, preferCaret);
+    const input = this.activeInput();
+    if (!input || isTextInput(input)) return;
     const kind = useContributions.getState().editorKinds.get(input.kind);
     const place = kind?.navigationInput?.(input) ?? input;
-    this.nav.update(
-      { path: input.path ?? "", line: 0, col: 0, input: place, ...(paneId ? { paneId } : {}) },
-      navigation,
-    );
+    return { path: input.path ?? "", line: 0, col: 0, input: place, paneId: useTabs.getState().activePane };
   }
 
   private recordActiveEditor(navigation = true, preferCaret = false) {
     if (this.navSuppress > 0) return;
-    if (this.activeSlot && !this.activeSlot.disposed) {
-      this.recordNav(this.activeSlot, navigation, preferCaret);
-      return;
-    }
-    const input = this.activeInput();
-    if (!input || isTextInput(input)) return;
-    this.recordInput(input, useTabs.getState().activePane, navigation);
+    const loc = this.activeNavigationLocation(preferCaret);
+    if (loc) this.recordLocation(loc, navigation);
   }
 
   /**
@@ -1281,20 +1291,11 @@ export class EditorController implements SlotHost {
    * (diff, agent chat, terminal tab…) as a whole, so Back returns to it as IDEA does.
    */
   private recordLeaving() {
-    if (this.navSuppress > 0) return;
-    if (this.activeSlot && !this.activeSlot.disposed) {
-      this.recordNav(this.activeSlot);
-      return;
-    }
-    const input = this.activeInput();
-    if (!input || isTextInput(input)) return;
-    this.recordInput(input, useTabs.getState().activePane, true);
+    this.recordActiveEditor(!this.activeSlot || this.activeSlot.disposed);
   }
 
-  /** Whether the active editor tab and split pane already show `nav.current`. */
-  private showsCurrentPlace(): boolean {
-    const cur = this.nav.current;
-    if (!cur) return false;
+  /** Whether the active editor tab and split pane already show this place. */
+  private showsPlace(cur: NavigationLocation): boolean {
     const matchesTab = cur.input
       ? this.activeInput()?.key === cur.input.key
       : !!this.activeSlot && !this.activeSlot.disposed && this.activeSlot.model.path === cur.path;
@@ -1326,8 +1327,9 @@ export class EditorController implements SlotHost {
     return openElsewhere ? undefined : id;
   }
 
-  async navigateTo(loc: NavigationLocation | null) {
+  private async navigateTo(loc: NavigationLocation | null, history: NavigationHistory) {
     if (!loc) return;
+    const vimOrigin = history === this.nav ? this.activeNavigationLocation() : undefined;
     const gen = ++this.navGeneration;
     this.navSuppress++;
     try {
@@ -1342,40 +1344,53 @@ export class EditorController implements SlotHost {
         });
     } finally {
       this.navSuppress--;
-      if (gen === this.navGeneration && this.activeSlot) {
-        this.pinnedNavCaret = loc.input ? null : { slot: this.activeSlot, line: this.activeSlot.caret().line };
-        this.recordNav(this.activeSlot, false, !loc.input);
+      if (gen === this.navGeneration && this.showsPlace(loc)) {
+        const slot = this.activeSlot;
+        this.pinnedNavCaret = !loc.input && slot ? { slot, line: slot.caret().line } : null;
+        const destination = this.activeNavigationLocation(!loc.input);
+        if (destination) {
+          history.update(destination);
+          if (vimOrigin) {
+            this.vimNav.update(vimOrigin);
+            this.vimNav.update(destination, true);
+          }
+        }
       }
     }
   }
 
-  private refreshCurrentPlace() {
-    const cur = this.nav.current;
-    if (!cur) return;
-    if (this.activeSlot && !this.activeSlot.disposed) {
-      const loc = this.slotLocation(this.activeSlot);
-      if (!cur.input && loc.path === cur.path)
-        this.nav.update({ ...loc, ...(cur.paneId ? { paneId: cur.paneId } : {}) });
-      return;
+  private refreshCurrentPlace(history: NavigationHistory) {
+    const cur = history.current;
+    if (!cur || !this.showsPlace(cur)) return;
+    const loc = this.activeNavigationLocation();
+    if (loc) history.update({ ...loc, paneId: cur.paneId });
+  }
+
+  private walkNavigation(history: NavigationHistory, direction: "back" | "forward", count: number) {
+    const current = history.current;
+    let target: NavigationLocation | null = null;
+    // If nothing shows the current place (e.g. its tab closed), go Back to it first.
+    if (current && this.showsPlace(current)) this.refreshCurrentPlace(history);
+    else if (direction === "back" && current && this.canNavigateTo(current)) target = current;
+    for (let visited = target ? 1 : 0; visited < count; visited++) {
+      const next = history[direction]((loc) => this.canNavigateTo(loc));
+      if (!next) break;
+      target = next;
     }
-    const input = this.activeInput();
-    if (input && !isTextInput(input) && cur.input?.key === input.key) this.recordInput(input, cur.paneId, false);
+    return this.navigateTo(target, history);
   }
 
   back() {
-    // Nothing shows the current place (its last tab was closed, or another tab is active):
-    // going back returns to it first, as in IDEA.
-    if (!this.showsCurrentPlace()) {
-      if (this.nav.current && this.canNavigateTo(this.nav.current)) return this.navigateTo(this.nav.current);
-    } else {
-      this.refreshCurrentPlace();
-    }
-    return this.navigateTo(this.nav.back((loc) => this.canNavigateTo(loc)));
+    return this.walkNavigation(this.nav, "back", 1);
   }
 
   forward() {
-    if (this.showsCurrentPlace()) this.refreshCurrentPlace();
-    return this.navigateTo(this.nav.forward((loc) => this.canNavigateTo(loc)));
+    return this.walkNavigation(this.nav, "forward", 1);
+  }
+
+  walkVimJumps(direction: "back" | "forward", count: unknown) {
+    const steps = typeof count === "number" && Number.isInteger(count) && count > 0 ? count : 1;
+    return this.walkNavigation(this.vimNav, direction, steps);
   }
 
   /** Navigate › Last Edit Location (⇧⌘⌫): repeated, walks back through older edits. */
@@ -1435,6 +1450,28 @@ export class EditorController implements SlotHost {
       generation.sequence === this.openSequence &&
       generation.activation === this.activationGeneration
     );
+  }
+
+  /**
+   * Takes a reference to a document a comparison window hands over with unsaved changes, as a
+   * closed tab with unsaved changes keeps one, then shows it in a text tab without waiting for it.
+   */
+  async adoptDocument(path: string, doc: number): Promise<number> {
+    const generation = this.projectGeneration;
+    // Already held here, perhaps under another spelling of its path (a symlink).
+    const held = this.manager.byId.get(doc) ?? this.manager.get(path);
+    const model = held ?? (await this.manager.acquire(path));
+    if (generation !== this.projectGeneration) {
+      // The old project's document: drop this reference, changes included, as for a moved tab.
+      if (!held) {
+        model.handoffRelease = true;
+        this.manager.release(model);
+      }
+      throw new Error("The project changed while opening the editor");
+    }
+    if (!findTab(useTabs.getState(), fileKey(model.path)))
+      void this.openFile(model.path, { preview: false, external: false, asText: true }).catch(() => {});
+    return model.doc;
   }
 
   async openFile(path: string, o: OpenOptions = {}): Promise<void> {
@@ -2454,6 +2491,7 @@ export class EditorController implements SlotHost {
       });
       if (input.path) {
         this.nav.removePath(input.path);
+        this.vimNav.removePath(input.path);
         this.edits.removePath(input.path);
       }
     }
