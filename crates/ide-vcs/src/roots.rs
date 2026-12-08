@@ -21,11 +21,16 @@ fn not_searched(path: &Path, skip: &dyn Fn(&Path) -> bool) -> bool {
     name.starts_with('.') || SKIPPED.contains(&name.as_ref()) || skip(path)
 }
 
-/// Calls `visit` with every folder below `root` that nested repositories are looked for in:
-/// up to [`MAX_DEPTH`] levels, skipping hidden and dependency folders and those `skip` rejects.
-fn walk_nested(root: &Path, skip: &dyn Fn(&Path) -> bool, mut visit: impl FnMut(&Path)) {
-    let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
-    while let Some((dir, depth)) = stack.pop() {
+/// Walks folders up to [`MAX_DEPTH`] levels below `root`, passing the parent's context to
+/// `visit`. A visit can prune the folder or return the context for its children.
+fn walk_nested<C: Copy>(
+    root: &Path,
+    skip: &dyn Fn(&Path) -> bool,
+    context: C,
+    mut visit: impl FnMut(&Path, C) -> Option<C>,
+) {
+    let mut stack = vec![(root.to_path_buf(), 0, context)];
+    while let Some((dir, depth, context)) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
             if !entry.file_type().is_ok_and(|t| t.is_dir()) {
@@ -35,9 +40,10 @@ fn walk_nested(root: &Path, skip: &dyn Fn(&Path) -> bool, mut visit: impl FnMut(
             if not_searched(&path, skip) {
                 continue;
             }
-            visit(&path);
-            if depth + 1 < MAX_DEPTH {
-                stack.push((path, depth + 1));
+            if let Some(child_context) = visit(&path, context)
+                && depth + 1 < MAX_DEPTH
+            {
+                stack.push((path, depth + 1, child_context));
             }
         }
     }
@@ -48,10 +54,11 @@ fn walk_nested(root: &Path, skip: &dyn Fn(&Path) -> bool, mut visit: impl FnMut(
 /// folders left out. `root` itself is not included. Sorted.
 pub fn marked_folders(root: &Path, markers: &[&str], skip: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    walk_nested(root, skip, |path| {
+    walk_nested(root, skip, (), |path, ()| {
         if markers.iter().any(|m| path.join(m).exists()) {
             found.push(path.to_path_buf());
         }
+        Some(())
     });
     found.sort();
     found
@@ -62,6 +69,35 @@ pub fn marked_folders(root: &Path, markers: &[&str], skip: &dyn Fn(&Path) -> boo
 pub struct Repos {
     repos: Vec<Arc<Repo>>,
     primary: Option<usize>,
+}
+
+struct IgnoreRules {
+    git: gix::Repository,
+    excludes: gix::worktree::Stack,
+}
+
+impl IgnoreRules {
+    fn read(repo: &Repo) -> Option<Self> {
+        let git = repo
+            .gix()
+            .inspect_err(
+                |e| tracing::debug!(root = %repo.root().display(), error = %e.message, "cannot read ignore rules"),
+            )
+            .ok()?;
+        let index = git.index_or_empty().ok()?;
+        let excludes = git
+            .excludes(&index, None, gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped)
+            .ok()?
+            .detach();
+        Some(Self { git, excludes })
+    }
+
+    fn ignores(&mut self, repo: &Repo, path: &Path) -> bool {
+        let Ok(rel) = repo.given_rel_path(path) else { return false };
+        self.excludes
+            .at_path(gix::bstr::BStr::new(rel.as_bytes()), Some(gix::index::entry::Mode::DIR), &self.git.objects)
+            .is_ok_and(|platform| platform.is_excluded())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -104,19 +140,41 @@ impl Repos {
     /// root lies below it (up to [`MAX_DEPTH`] levels; hidden and dependency folders and
     /// folders `skip` rejects are not searched).
     pub fn discover(project_root: &Path, skip: &dyn Fn(&Path) -> bool) -> IdeResult<Self> {
-        let mut repos: Vec<Repo> = Vec::new();
-        if let Some(r) = Repo::discover(project_root)? {
-            repos.push(r);
-        }
-        walk_nested(project_root, skip, |path| {
+        Self::discover_nested(project_root, skip, false)
+    }
+
+    /// [`Self::discover`], pruning folders ignored by their enclosing repository's rules.
+    /// Rules that can't be read leave every folder in that repository searched.
+    pub fn discover_unignored(project_root: &Path, skip: &dyn Fn(&Path) -> bool) -> IdeResult<Self> {
+        Self::discover_nested(project_root, skip, true)
+    }
+
+    fn discover_nested(project_root: &Path, skip: &dyn Fn(&Path) -> bool, respect_ignores: bool) -> IdeResult<Self> {
+        let with_rules = |repo: Repo| {
+            let rules = if respect_ignores { IgnoreRules::read(&repo) } else { None };
+            (repo, rules)
+        };
+        let mut repos: Vec<_> = Repo::discover(project_root)?.into_iter().map(with_rules).collect();
+        let enclosing = (!repos.is_empty()).then_some(0usize);
+        walk_nested(project_root, skip, enclosing, |path, owner| {
+            if let Some(owner) = owner {
+                let (repo, rules) = &mut repos[owner];
+                if rules.as_mut().is_some_and(|rules| rules.ignores(repo, path)) {
+                    return None;
+                }
+            }
             if path.join(".git").exists()
                 && let Ok(Some(r)) = Repo::discover(path)
                 && r.root() == path
-                && !repos.iter().any(|x| x.root() == r.root())
+                && !repos.iter().any(|(repo, _)| repo.root() == r.root())
             {
-                repos.push(r);
+                let owner = repos.len();
+                repos.push(with_rules(r));
+                return Some(Some(owner));
             }
+            Some(owner)
         });
+        let mut repos: Vec<_> = repos.into_iter().map(|(repo, _)| repo).collect();
         // Declared submodules remain Git roots under ignored folders or beyond the
         // filesystem scan's depth. An uninitialized submodule has no Git worktree.
         let mut next = 0;
@@ -138,36 +196,6 @@ impl Repos {
             next += 1;
         }
         Ok(Self::new(repos, project_root))
-    }
-
-    /// [`Self::discover`], also leaving out the folders that the repository containing
-    /// `project_root` ignores (`.gitignore`, `info/exclude`): clones kept there are the user's,
-    /// not the project's. Rules that can't be read leave every folder searched.
-    pub fn discover_unignored(project_root: &Path, skip: &dyn Fn(&Path) -> bool) -> IdeResult<Self> {
-        let Some(outer) = Repo::discover(project_root)? else { return Self::discover(project_root, skip) };
-        let gix = match outer.gix() {
-            Ok(gix) => gix,
-            Err(e) => {
-                tracing::debug!(root = %outer.root().display(), error = %e.message, "cannot read ignore rules");
-                return Self::discover(project_root, skip);
-            }
-        };
-        let index = gix.index_or_empty().ok();
-        let excludes = index.as_ref().and_then(|index| {
-            gix.excludes(index, None, gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped)
-                .ok()
-        });
-        let Some(excludes) = excludes.map(std::cell::RefCell::new) else { return Self::discover(project_root, skip) };
-        let ignored = |path: &Path| {
-            let Ok(rel) = outer.given_rel_path(path) else { return false };
-            excludes
-                .borrow_mut()
-                .at_entry(gix::bstr::BStr::new(rel.as_bytes()), Some(gix::index::entry::Mode::DIR))
-                .is_ok_and(|platform| platform.is_excluded())
-        };
-        // The walk skips an ignored folder before descending, so a folder's parents are never
-        // ignored and its own rule decides.
-        Self::discover(project_root, &|path| skip(path) || ignored(path))
     }
 
     /// Only the repository containing `project_root` (the quick lookup on project open).
@@ -434,6 +462,28 @@ mod tests {
             assert_eq!(Repos::searched(&root, &dir, &skip), found.contains(&dir), "{}", dir.display());
         }
         assert!(!Repos::searched(&root, &root, &skip), "the project root itself is no nested repository");
+    }
+
+    #[test]
+    fn unignored_discovery_uses_each_enclosing_repositorys_rules() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = dunce::canonicalize(tmp.path()).unwrap();
+        let root = workspace.join("project");
+        let middle = root.join("middle");
+        let kept = middle.join("kept");
+        let ignored = middle.join("local-cache/private");
+        let excluded = middle.join("local-exclude");
+        for repo in [&root, &middle, &kept, &ignored, &excluded] {
+            git_init(repo);
+        }
+        std::fs::write(root.join(".gitignore"), "/middle/kept/\n").unwrap();
+        std::fs::write(middle.join(".gitignore"), "/local-cache/\n").unwrap();
+        std::fs::write(middle.join(".git/info/exclude"), "/local-exclude/\n").unwrap();
+
+        let expected = [root.clone(), middle.clone(), kept.clone()];
+        assert_eq!(Repos::discover_unignored(&root, &|_| false).unwrap().roots(), expected);
+        assert_eq!(Repos::discover_unignored(&workspace, &|_| false).unwrap().roots(), expected);
+        assert_eq!(Repos::discover(&root, &|_| false).unwrap().roots(), [root, middle, kept, ignored, excluded]);
     }
 
     #[test]
