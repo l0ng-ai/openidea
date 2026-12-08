@@ -346,7 +346,35 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
     ]);
   };
 
+  const openRepositories = (anchor: HTMLElement) =>
+    menuBelow(anchor, [
+      {
+        label: "All repositories",
+        checked: !filters.repositories?.length,
+        run: () => setLogFilters({ repositories: [] }),
+      },
+      { kind: "separator" },
+      ...[...repositories]
+        .sort((a, b) => repoName(a).localeCompare(repoName(b)))
+        .map((repo) => ({
+          label: repoName(repo),
+          verbatim: true,
+          checked: filters.repositories?.includes(repo) ?? false,
+          run: () => selectRepositories([repo]),
+        })),
+    ]);
+
   const logFilters: LogFilter[] = [
+    ...(repositories.length > 1
+      ? [
+          {
+            label: "Repository",
+            value: filters.repositories?.map(repoName).join(", ") || null,
+            onOpen: openRepositories,
+            onClear: () => setLogFilters({ repositories: [] }),
+          },
+        ]
+      : []),
     ...(comparison
       ? []
       : [

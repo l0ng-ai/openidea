@@ -603,17 +603,24 @@ test("the Paths filter replaces the repository filter and can be cleared from ov
     const log = handlers.vcs_log!;
     handlers.vcs_log = (args) => {
       const { paths } = args.query as { paths?: string[] };
-      return log({ ...args, query: { ...(args.query as object), skip: paths?.includes(root + "/api.ts") ? 1 : 0 } });
+      const skip = args.repo === other ? 2 : paths?.includes(root + "/api.ts") ? 1 : 0;
+      return log({ ...args, query: { ...(args.query as object), skip } });
     };
   });
   await page.setViewportSize({ width: 600, height: 550 });
   const toolbar = page.getByRole("toolbar", { name: "Log filters" });
   const overflow = toolbar.getByRole("button", { name: "More Filters" });
-  await overflow.click();
-  await page.getByRole("menuitem", { name: "Paths", exact: true }).click();
+  const repositoryFilter = toolbar.getByRole("button", { name: "Repository", exact: true });
+  if (await repositoryFilter.isVisible()) {
+    await repositoryFilter.click();
+  } else {
+    await overflow.click();
+    await page.getByRole("menuitem", { name: "Repository", exact: true }).click();
+  }
+  await page.getByRole("menuitemcheckbox", { name: "tools", exact: true }).click();
+  const firstCommit = page.getByRole("listbox", { name: "Commits" }).getByRole("option").first();
+  await expect(firstCommit.getByText("Commit 2", { exact: true })).toBeVisible();
   const acme = page.getByRole("menuitemcheckbox", { name: "acme-api" });
-  await expect(acme).toHaveAttribute("aria-checked", "true");
-  await acme.click();
   await overflow.click();
   await page.getByRole("menuitem", { name: "Paths: tools", exact: true }).click();
   await expect(acme).toHaveAttribute("aria-checked", "false");
@@ -640,7 +647,6 @@ test("the Paths filter replaces the repository filter and can be cleared from ov
   await repo.locator("xpath=ancestor::*[@data-row]").locator("[data-tree-toggle]").click();
   await picker.getByRole("checkbox", { name: "api.ts" }).check();
   await picker.getByRole("button", { name: "OK" }).click();
-  const firstCommit = page.getByRole("listbox", { name: "Commits" }).getByRole("option").first();
   await expect(firstCommit.getByText("Commit 1", { exact: true })).toBeVisible();
   await overflow.click();
   await page.getByRole("menuitem", { name: /^Paths:/ }).click();
