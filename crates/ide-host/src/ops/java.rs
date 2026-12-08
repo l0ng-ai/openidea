@@ -97,7 +97,7 @@ pub(crate) async fn resolve_launch(
             let served = served_by_service(root, &model, &scope.settings, &module);
             let needs_cleanup = build && is_maven && cache::needs_cleanup(root, &scope.cache, &model, &module, test);
             let delegated =
-                build && delegates_to_external_build(is_maven, policy, non_java, needs_cleanup, prefer_maven);
+                build && delegates_to_external_build(is_maven, policy, non_java, needs_cleanup, prefer_maven, debug);
             let external = non_java || delegated;
             (std::sync::Arc::new(model), external, delegated, is_maven, non_java, served, needs_cleanup)
         })
@@ -167,7 +167,7 @@ pub(crate) async fn resolve_launch(
             .map_err(|e| IdeError::internal(e.to_string()))?;
         }
     }
-    let waiting = launches.waiting.add(module.clone(), test, policy, events.clone());
+    let waiting = launches.waiting.add(module.clone(), test, policy, debug, events.clone());
     let mut external_build =
         if delegated { Some(project.lsp.java_external_build(&module, cancel).await?) } else { None };
     if build && !delegated {
@@ -816,6 +816,7 @@ fn joining_launches(
                     compile::launch_has_non_java_sources(root, model, &o.module, test),
                     is_maven && cache::needs_cleanup(root, cache_dir, model, &o.module, test),
                     prefer_maven,
+                    o.debug,
                 )
         })
         .collect()
@@ -824,14 +825,19 @@ fn joining_launches(
 /// A Rebuild has to clean the output; jdtls' full build only recompiles sources, so
 /// Maven modules always delegate for it, even when every source is Java.
 /// `prefer_maven` is Settings › Maven › Delegate IDE build/run actions to Maven.
+/// A debug launch never delegates: java-debug redefines classes with jdtls' output,
+/// and javac's classes differ from ecj's in synthetic methods, so a JVM running the
+/// build system's classes refuses the HotSwap (#8773). Maven still runs for a debug
+/// launch of a module with non-Java sources, through `external` in [`resolve_launch`].
 fn delegates_to_external_build(
     is_maven: bool,
     policy: BuildPolicy,
     non_java: bool,
     needs_cleanup: bool,
     prefer_maven: bool,
+    debug: bool,
 ) -> bool {
-    is_maven && (prefer_maven || policy == BuildPolicy::Rebuild || non_java || needs_cleanup)
+    !debug && is_maven && (prefer_maven || policy == BuildPolicy::Rebuild || non_java || needs_cleanup)
 }
 
 fn same_entry(a: &str, b: &str, windows: bool) -> bool {
@@ -1415,15 +1421,30 @@ mod tests {
 
     #[test]
     fn rebuild_delegates_maven_builds_to_the_build_system() {
-        assert!(delegates_to_external_build(true, BuildPolicy::Rebuild, false, false, false));
-        assert!(delegates_to_external_build(true, BuildPolicy::Automatic, true, false, false));
-        assert!(delegates_to_external_build(true, BuildPolicy::Make, false, true, false));
-        assert!(!delegates_to_external_build(true, BuildPolicy::Automatic, false, false, false));
-        assert!(!delegates_to_external_build(true, BuildPolicy::Make, false, false, false));
-        assert!(!delegates_to_external_build(false, BuildPolicy::Rebuild, false, false, false));
-        assert!(delegates_to_external_build(true, BuildPolicy::Automatic, false, false, true));
-        assert!(delegates_to_external_build(true, BuildPolicy::Make, false, false, true));
-        assert!(!delegates_to_external_build(false, BuildPolicy::Automatic, false, false, true));
+        assert!(delegates_to_external_build(true, BuildPolicy::Rebuild, false, false, false, false));
+        assert!(delegates_to_external_build(true, BuildPolicy::Automatic, true, false, false, false));
+        assert!(delegates_to_external_build(true, BuildPolicy::Make, false, true, false, false));
+        assert!(!delegates_to_external_build(true, BuildPolicy::Automatic, false, false, false, false));
+        assert!(!delegates_to_external_build(true, BuildPolicy::Make, false, false, false, false));
+        assert!(!delegates_to_external_build(false, BuildPolicy::Rebuild, false, false, false, false));
+        assert!(delegates_to_external_build(true, BuildPolicy::Automatic, false, false, true, false));
+        assert!(delegates_to_external_build(true, BuildPolicy::Make, false, false, true, false));
+        assert!(!delegates_to_external_build(false, BuildPolicy::Automatic, false, false, true, false));
+    }
+
+    /// A debug launch never delegates the build: java-debug redefines classes with jdtls'
+    /// output, and javac's classes differ from ecj's in synthetic methods (lambda names),
+    /// so a JVM running Maven's classes refuses the swap with "Add method not
+    /// implemented" even when only a method body changed (#8773).
+    #[test]
+    fn debug_launches_never_delegate_the_build() {
+        assert!(!delegates_to_external_build(true, BuildPolicy::Rebuild, false, false, false, true));
+        assert!(!delegates_to_external_build(true, BuildPolicy::Automatic, true, false, false, true));
+        assert!(!delegates_to_external_build(true, BuildPolicy::Make, false, true, false, true));
+        assert!(!delegates_to_external_build(true, BuildPolicy::Automatic, false, false, true, true));
+        assert!(!delegates_to_external_build(true, BuildPolicy::Rebuild, true, true, true, true));
+        // The same settings still delegate for a plain run launch.
+        assert!(delegates_to_external_build(true, BuildPolicy::Rebuild, false, false, false, false));
     }
 
     #[test]
@@ -1466,6 +1487,7 @@ mod tests {
                     module: root.join(name),
                     test: false,
                     policy: BuildPolicy::Automatic,
+                    debug: false,
                     events: None,
                 })
             })

@@ -198,6 +198,9 @@ pub(super) struct WaitingLaunch {
     pub module: PathBuf,
     pub test: bool,
     pub policy: BuildPolicy,
+    /// Whether the launch debugs: its build stays with jdtls so HotSwap redefines
+    /// what the JVM runs (#8773).
+    pub debug: bool,
     /// The launch's build events, for a build it joins.
     pub events: Option<LaunchEvents>,
 }
@@ -214,9 +217,10 @@ impl Waiting {
         module: PathBuf,
         test: bool,
         policy: BuildPolicy,
+        debug: bool,
         events: Option<LaunchEvents>,
     ) -> WaitingGuard {
-        let launch = Arc::new(WaitingLaunch { module, test, policy, events });
+        let launch = Arc::new(WaitingLaunch { module, test, policy, debug, events });
         self.0.lock().push(launch.clone());
         WaitingGuard { all: self.0.clone(), launch }
     }
@@ -979,17 +983,20 @@ mod tests {
         let root = dir.path();
         let model = reactor_fixture(root);
         let waiting = Waiting::default();
-        let lead = waiting.add(root.join("a"), false, BuildPolicy::Automatic, None);
+        let lead = waiting.add(root.join("a"), false, BuildPolicy::Automatic, false, None);
         let _guards = [
-            waiting.add(root.join("b"), false, BuildPolicy::Make, None),
-            waiting.add(root.join("lib"), false, BuildPolicy::Automatic, None),
-            waiting.add(root.join("b"), false, BuildPolicy::Automatic, None),
-            waiting.add(root.join("a"), false, BuildPolicy::Automatic, None),
-            waiting.add(root.join("lib"), true, BuildPolicy::Automatic, None),
-            waiting.add(root.join("lib"), false, BuildPolicy::Rebuild, None),
-            waiting.add(root.join("lib"), false, BuildPolicy::MakeAndContinueOnErrors, None),
-            waiting.add(root.join("lib"), false, BuildPolicy::NoBuild, None),
-            waiting.add(root.join("other"), false, BuildPolicy::Automatic, None),
+            waiting.add(root.join("b"), false, BuildPolicy::Make, false, None),
+            waiting.add(root.join("lib"), false, BuildPolicy::Automatic, false, None),
+            waiting.add(root.join("b"), false, BuildPolicy::Automatic, false, None),
+            // A debug launch keeps its build with the language server (#8773), so it never
+            // joins a Maven build.
+            waiting.add(root.join("b"), false, BuildPolicy::Automatic, true, None),
+            waiting.add(root.join("a"), false, BuildPolicy::Automatic, false, None),
+            waiting.add(root.join("lib"), true, BuildPolicy::Automatic, false, None),
+            waiting.add(root.join("lib"), false, BuildPolicy::Rebuild, false, None),
+            waiting.add(root.join("lib"), false, BuildPolicy::MakeAndContinueOnErrors, false, None),
+            waiting.add(root.join("lib"), false, BuildPolicy::NoBuild, false, None),
+            waiting.add(root.join("other"), false, BuildPolicy::Automatic, false, None),
         ];
         let join = |prefer_maven| {
             super::super::joining_launches(
