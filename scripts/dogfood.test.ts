@@ -179,6 +179,7 @@ describe("dogfood local, servers and all", () => {
       ["openidea.svg", "openidea-dogfood.svg"],
       ["openidea-macos.svg", "openidea-dogfood-macos.svg"],
       ["openidea-windows.svg", "openidea-dogfood-windows.svg"],
+      ["openidea-linux.svg", "openidea-dogfood-linux.svg"],
     ] as const) {
       const vanilla = readFileSync(join(sourceDir, vanillaName), "utf8");
       const dogfood = readFileSync(join(sourceDir, dogfoodName), "utf8");

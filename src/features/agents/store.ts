@@ -2520,7 +2520,8 @@ export const answerQuestion = (task: string, question: string, answer: string | 
 export const unarchiveTask = (task: string) => call(commands.agentUnarchive(task));
 export const renameTask = (task: string, title: string) => call(commands.agentRename(task, title));
 export const archiveTask = (task: string) => call(commands.agentArchive(task));
-export const deleteTask = (task: string, removeWorktree: boolean) => call(commands.agentDelete(task, removeWorktree));
+export const deleteTask = (task: string, removeWorktree: boolean, deleteSession = false) =>
+  call(commands.agentDelete(task, removeWorktree, deleteSession));
 
 function withOrder(base: Omit<TaskOrganize, "order">, order: Record<string, string[]> | undefined): TaskOrganize {
   return order ? { ...base, order } : base;

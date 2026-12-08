@@ -869,7 +869,7 @@
   padding: 0 6px 0 10px;
   background: color-mix(in srgb, var(--danger) 10%, var(--bg-editor));
   border-top: 1px solid var(--border);
-  color: var(--fg-strong);
+  color: var(--fg-editor);
   font-family: var(--font-ui);
   font-size: var(--fs-ui);
 }
@@ -1560,7 +1560,7 @@
   padding: 8px 10px 8px 8px;
   border-right: 1px solid var(--border);
   background: var(--bg-editor);
-  color: var(--fg-muted);
+  color: var(--fg-line-number);
   text-align: right;
   user-select: none;
 }

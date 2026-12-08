@@ -618,6 +618,38 @@ fn an_api_change_from_a_failed_build_still_reaches_other_modules() {
 }
 
 #[test]
+fn reads_the_compile_time_constants_of_a_class_file() {
+    let Some((home, _)) = tools() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "p/Api.java",
+        "package p;\npublic interface Api {\n  String BASE = \"/manage/api\";\n  String V1 = BASE + \"/1\";\n  int PORT = 8080; long BIG = 1L << 40; boolean ON = true; char SEP = '/'; double RATIO = 0.5;\n  java.util.List<String> NOT_CONSTANT = java.util.List.of();\n}\n",
+    );
+    let status = std::process::Command::new(home.join("bin/javac"))
+        .args(["-d", "out", "p/Api.java"])
+        .current_dir(tmp.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let constants = classfile::constant_fields(&fs::read(tmp.path().join("out/p/Api.class")).unwrap()).unwrap();
+    use classfile::ConstantValue as V;
+    assert_eq!(
+        constants,
+        [
+            ("BASE".to_owned(), V::String("/manage/api".into())),
+            ("V1".to_owned(), V::String("/manage/api/1".into())),
+            ("PORT".to_owned(), V::Integer(8080)),
+            ("BIG".to_owned(), V::Integer(1 << 40)),
+            ("ON".to_owned(), V::Boolean(true)),
+            ("SEP".to_owned(), V::Char('/')),
+            ("RATIO".to_owned(), V::Float(0.5)),
+        ]
+    );
+    assert_eq!(classfile::constant_fields(b"not a class"), None);
+}
+
+#[test]
 fn reads_what_a_class_file_declares() {
     let Some((home, _)) = tools() else { return };
     let tmp = tempfile::tempdir().unwrap();

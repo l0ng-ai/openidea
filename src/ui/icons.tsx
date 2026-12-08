@@ -273,6 +273,7 @@ const ICONS = {
   "toolwindow-python-packages": "openidea/toolwindows/pythonPackages",
   "toolwindow-jupyter-variables": "openidea/toolwindows/jupyterVariables",
   "toolwindow-nuget": "openidea/toolwindows/nuget",
+  "toolwindow-unit-tests": "openidea/toolwindows/unitTests",
   "toolwindow-ports": "openidea/toolwindows/ports",
   "toolwindow-endpoints": "openidea/toolwindows/endpoints",
   // Coding agents (logos via Paseo)
@@ -589,6 +590,7 @@ const ICONS = {
   "maven-profiles": "maven/mavenProfiles",
   "maven-load-changes": "maven/mavenLoadChanges",
   "gradle-load-changes": "build/gradleLoadChanges",
+  "sbt-load-changes": "openidea/toolwindows/sbtLoadChanges",
   "build-task": "externalSystem/task",
   "build-task-group": "build/taskGroup",
   "build-offline": "build/toggleOfflineMode",

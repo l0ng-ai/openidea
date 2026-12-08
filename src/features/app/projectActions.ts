@@ -32,6 +32,7 @@ const EXPORTED_KEYS = new Set([
   "openidea.vcs.diffPreview",
   "openidea.vcs.branchesPopup.options",
   "openidea.merge.autoApplyNonConflicting",
+  "openidea.merge.resolveImportConflicts",
   "openidea.markdown.defaultMode",
   "openidea.imageViewer.chessboard",
   "openidea.welcome.reopenLastProject",
