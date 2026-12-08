@@ -50,6 +50,15 @@ export function resetStubs() {
   useStubs.setState(initial());
 }
 
+/**
+ * The wait before checking again while a snapshot is being taken: backs off to 30 s and gives up
+ * (null) after about 30 min, beyond the snapshot's own probe and copy timeouts.
+ */
+export function snapshotRetryDelay(attempt: number): number | null {
+  if (attempt >= 64) return null;
+  return Math.min(2000 * 2 ** attempt, 30_000);
+}
+
 /** Django without django-types or django-stubs. */
 export const needsStubs = (packages: readonly string[]) =>
   packages.includes("django") && !packages.some((p) => p === STUBS || p === "django-stubs");
@@ -87,6 +96,7 @@ export async function checkStubs(
         normalized(p.name),
       ),
     ]);
+  // Without an interpreter to install into there is no banner, so the container's packages are not kept either.
   if (isCurrent(token)) useStubs.setState({ python, container: python ? (container ?? null) : null, missing });
 }
 

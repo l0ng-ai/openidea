@@ -39,7 +39,8 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
   },
 }));
 
-const { checkStubs, install, needsStubs, resetStubs, startCheck, useStubs } = await import("./stubs");
+const { checkStubs, install, needsStubs, resetStubs, snapshotRetryDelay, startCheck, useStubs } =
+  await import("./stubs");
 
 beforeEach(() => {
   resetStubs();
@@ -55,6 +56,11 @@ it("asks for stubs when Django has none", () => {
   expect(needsStubs(["django", "django-types"])).toBe(false);
   expect(needsStubs(["django", "django-stubs"])).toBe(false);
   expect(needsStubs(["flask"])).toBe(false);
+});
+
+it("stops waiting for a snapshot that never finishes", () => {
+  expect([0, 1, 2, 3, 4, 10].map(snapshotRetryDelay)).toEqual([2000, 4000, 8000, 16_000, 30_000, 30_000]);
+  expect(snapshotRetryDelay(64)).toBeNull();
 });
 
 it("offers the install only for a virtual environment", async () => {
