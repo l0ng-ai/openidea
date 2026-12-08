@@ -27,7 +27,7 @@ export default defineConfig({
   projects: [
     {
       name: "webkit",
-      testMatch: ["paneHighlightDrag.spec.ts", "customEditorTabSplit.spec.ts"],
+      testMatch: ["paneHighlightDrag.spec.ts", "customEditorTabSplit.spec.ts", "dragSelectionDom.spec.ts"],
       use: { ...devices["Desktop Safari"], viewport: { width: 1400, height: 900 } },
     },
     {

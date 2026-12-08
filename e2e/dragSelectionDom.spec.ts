@@ -1,0 +1,80 @@
+import { expect, openFromTree, test } from "./fixtures";
+
+test("a mouse drag leaves the hidden DOM selection alone until the button is released", async ({
+  workbench: page,
+  browserName,
+}) => {
+  await openFromTree(page, "build.gradle.kts");
+  const text = "alpha = 111;\nbravo = 222;\ncharl = 333;\ndelta = 444;";
+  const points = await page.evaluate(async (text) => {
+    const controllerModule = "/src/editor/core/controller.ts";
+    const { editorController } = await import(/* @vite-ignore */ controllerModule);
+    const view = editorController().activeSlot.view;
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: 0 } });
+    view.contentDOM.blur();
+    const at = (pos: number) => {
+      const r = view.coordsAtPos(pos);
+      return { x: r.left + 0.5, y: (r.top + r.bottom) / 2 };
+    };
+    return { start: at(2), mid: at(view.state.doc.line(3).from + 3), end: at(view.state.doc.line(4).from + 5) };
+  }, text);
+  // [state anchor, state head, DOM anchor, DOM focus] in document positions.
+  const read = () =>
+    page.evaluate(async () => {
+      const controllerModule = "/src/editor/core/controller.ts";
+      const { editorController } = await import(/* @vite-ignore */ controllerModule);
+      const view = editorController().activeSlot.view;
+      const sel = document.getSelection()!;
+      const { anchor, head } = view.state.selection.main;
+      return [
+        anchor,
+        head,
+        view.posAtDOM(sel.anchorNode!, sel.anchorOffset),
+        view.posAtDOM(sel.focusNode!, sel.focusOffset),
+      ];
+    });
+  const line3 = text.indexOf("charl");
+  const line4 = text.indexOf("delta");
+
+  // Pressing in the unfocused editor focuses it; the selectionchange that follows must not move the caret.
+  await page.mouse.move(points.start.x, points.start.y);
+  await page.mouse.down();
+  await page.waitForTimeout(100);
+  const pressed = await read();
+  expect(pressed.slice(0, 2)).toEqual([2, 2]);
+  await page.mouse.move(points.mid.x, points.mid.y, { steps: 5 });
+  await expect.poll(async () => (await read()).slice(0, 2)).toEqual([2, line3 + 3]);
+  // Moving the DOM selection made WebKit walk every selected element on each update. (Chrome still
+  // moves it when the line holding it is redrawn, CodeMirror's workaround for its issue #218.)
+  if (browserName === "webkit") expect((await read()).slice(2)).toEqual(pressed.slice(2));
+  await page.mouse.move(points.end.x, points.end.y, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(read).toEqual([2, line4 + 5, 2, line4 + 5]);
+
+  // A plain click puts both selections at the click.
+  await page.mouse.click(points.mid.x, points.mid.y);
+  await expect.poll(read).toEqual([line3 + 3, line3 + 3, line3 + 3, line3 + 3]);
+
+  // Shift-click and a double click still extend and pick from the synced selection.
+  const back = await page.evaluate(async () => {
+    const controllerModule = "/src/editor/core/controller.ts";
+    const { editorController } = await import(/* @vite-ignore */ controllerModule);
+    const view = editorController().activeSlot.view;
+    const r = view.coordsAtPos(view.state.doc.line(2).from + 1);
+    return { x: r.left + 0.5, y: (r.top + r.bottom) / 2 };
+  });
+  await page.keyboard.down("Shift");
+  await page.mouse.click(back.x, back.y);
+  await page.keyboard.up("Shift");
+  const line2 = text.indexOf("bravo");
+  await expect.poll(read).toEqual([line3 + 3, line2 + 1, line3 + 3, line2 + 1]);
+  const word = await page.evaluate(async () => {
+    const controllerModule = "/src/editor/core/controller.ts";
+    const { editorController } = await import(/* @vite-ignore */ controllerModule);
+    const view = editorController().activeSlot.view;
+    const r = view.coordsAtPos(view.state.doc.line(4).from + 2);
+    return { x: r.left + 0.5, y: (r.top + r.bottom) / 2 };
+  });
+  await page.mouse.dblclick(word.x, word.y);
+  await expect.poll(read).toEqual([line4, line4 + 5, line4, line4 + 5]);
+});
