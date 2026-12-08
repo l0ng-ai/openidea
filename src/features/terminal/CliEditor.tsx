@@ -7,7 +7,7 @@
 import { useEffect, useLayoutEffect, useRef, type FocusEvent } from "react";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
-import { useEditorShown, type EditorInput } from "@/workbench/contributions";
+import { usePaneShown, type EditorInput } from "@/workbench/contributions";
 import { Button, EmptyState, T } from "@/ui";
 import { cliData, reattachCliTab, startTab, useClis } from "./cli";
 import { cliSession } from "./cliSessions";
@@ -18,7 +18,7 @@ import terminalStyles from "./Terminal.module.css";
 export function CliEditor({ input }: { input: EditorInput }) {
   const data = cliData(input);
   const live = useClis((s) => !!s.sessions[input.key]);
-  const shown = useEditorShown();
+  const shown = usePaneShown();
   const project = useProject((s) => s.project);
   const remote = useRemote((s) => s.session !== null);
   const ref = useRef<HTMLDivElement>(null);

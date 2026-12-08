@@ -383,6 +383,7 @@ const ICONS = {
   maximize: "image/fitContent",
   fullscreen: "openidea/general/fullscreen",
   download: "openidea/general/download",
+  "update-available": "openidea/general/updateAvailable",
   "zoom-in": "openidea/general/zoomIn",
   "zoom-out": "openidea/general/zoomOut",
   "actual-size": "openidea/general/actualZoom",

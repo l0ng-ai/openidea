@@ -168,6 +168,11 @@ export function startPointerDrag(
      * `display: contents` element carrying them, so the container's descendant rules still match it.
      */
     ghostContext?: string;
+    /**
+     * Called when the pointer leaves the viewport while the drag is active; returning `true`
+     * hands ownership to an OS drag and tears down the in-window drag ghost.
+     */
+    onLeaveWindow?: () => boolean;
   } = {},
 ) {
   if (e.button !== 0 || (!opts.always && requiresAlt() && !e.altKey)) return;
@@ -208,6 +213,17 @@ export function startPointerDrag(
     }
     // Late moves after release may still precede the pointerup; ignore, don't cancel the drop.
     if (!(ev.buttons & 1)) return;
+    if (
+      opts.onLeaveWindow &&
+      isOutsideWindow({ left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }, ev.clientX, ev.clientY)
+    ) {
+      session.cancel();
+      cleanup();
+      if (opts.onLeaveWindow()) {
+        opts.onEnd?.(true);
+        return;
+      }
+    }
     ghost.style.transform = `translate(${ev.clientX - start.x}px, ${ev.clientY - start.y}px)`;
     ghost.classList.toggle(styles.noTarget!, !session.move(ev.clientX, ev.clientY));
   };

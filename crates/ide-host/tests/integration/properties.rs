@@ -78,7 +78,7 @@ async fn properties_search_git_and_document_coordinates_agree() {
     }
     git(&root, &["add", "."]);
     git(&root, &["commit", "-m", "Properties"]);
-    let mut defaults = project.documents.file_defaults();
+    let mut defaults = (*project.documents.file_defaults()).clone();
     defaults.native_to_ascii = true;
     project.documents.set_file_defaults(defaults);
     let displayed = "hello=你好😀target\nsecond=unchanged\nescaped=line\\u000Alogical\n";

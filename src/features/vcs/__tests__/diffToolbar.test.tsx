@@ -53,6 +53,7 @@ vi.mock("@/editor/api", async (importOriginal) => ({
 }));
 
 import { DiffEditor, mapLine } from "../DiffEditor";
+import { diffWordPieces } from "../cm";
 import { DiffEditorTab } from "../diff-editor-tab";
 import { diffInput, withChain, type DiffData } from "../diffInput";
 import { useToolWindowLayout } from "@/workbench/toolwindows/store";
@@ -75,6 +76,12 @@ const input = {
 } as unknown as EditorInput;
 
 /** `d` attributes of an SVG, which is what tells two icons apart. */
+/** The highlighted words of every diff pane in `root`. */
+const wordsIn = (root: HTMLElement) =>
+  [...root.querySelectorAll<HTMLElement>(".cm-editor")].flatMap((e) => {
+    const view = EditorView.findFromDOM(e);
+    return view ? diffWordPieces(view).map((p) => view.state.sliceDoc(p.from, p.to)) : [];
+  });
 const paths = (html: string) => [...html.matchAll(/ d="([^"]+)"/g)].map((m) => m[1]);
 
 beforeEach(() => {
@@ -156,7 +163,8 @@ describe("Diff toolbar", () => {
     await waitFor(() => expect(mounted.container.querySelectorAll(".cm-editor")).toHaveLength(1));
     expect(mounted.container.querySelector(".cm-mergeView")).toBeNull();
     // Nothing to compare word by word: the lines are tinted, without darker fragments.
-    expect(mounted.container.querySelector(".cm-changedText, .cm-diffWord")).toBeNull();
+    expect(mounted.container.querySelector(".cm-changedText")).toBeNull();
+    expect(wordsIn(mounted.container)).toEqual([]);
     expect(screen.getByRole("button", { name: "Side-by-side Viewer" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Unified Viewer" })).toBeDisabled();
     expect(JSON.parse(localStorage.getItem("openidea.vcs.diffOptions")!).mode).toBe("split");
@@ -173,7 +181,8 @@ describe("Diff toolbar", () => {
     const mounted = render(<DiffEditor input={{ ...input, data } as EditorInput} />);
     await waitFor(() => expect(mounted.container.querySelectorAll(".cm-diffLine-inserted")).toHaveLength(3));
     expect(mounted.container.querySelector(".cm-mergeView")).toBeNull();
-    expect(mounted.container.querySelector(".cm-changedText, .cm-deletedText, .cm-diffWord")).toBeNull();
+    expect(mounted.container.querySelector(".cm-changedText, .cm-diffChunkWord")).toBeNull();
+    expect(wordsIn(mounted.container)).toEqual([]);
     mounted.unmount();
     localStorage.removeItem("openidea.vcs.diffOptions");
   });
