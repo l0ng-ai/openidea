@@ -1,7 +1,16 @@
 /** Commit tool window model: change groups, directory tree, inclusion (pure). */
 import type { ChangelistState, FileStatus, StagingPatchEntry } from "@/bindings";
-import { baseName, dirName, effectiveKind, relTo, repoLabel, rootOf, stripSlash, type EffectiveKind } from "./model";
-import { tx } from "@/platform/i18n";
+import {
+  baseName,
+  dirName,
+  effectiveKind,
+  relTo,
+  renameFrom,
+  repoLabel,
+  rootOf,
+  stripSlash,
+  type EffectiveKind,
+} from "./model";
 import type { ChangeModule } from "./changeModules";
 import type { DiffData } from "./diffInput";
 import type { RepoHead } from "./store";
@@ -51,7 +60,9 @@ export interface ChangeNode {
   repository?: string;
   /** Module root path of a module grouping node. */
   module?: string;
-  /** Detail text: the relative directory (flat mode), the old name or a repository's branch. */
+  /** A renamed file's origin, after its name: `- moved from ../old/`. */
+  origin?: string;
+  /** Detail text: the relative directory (flat mode) or a repository's branch. */
   detail?: string;
   /** A file's path relative to its root, shown when its row is cut off. */
   relPath?: string;
@@ -148,13 +159,8 @@ function fileNode(fs: FileStatus, root: string, group: GroupId, flat: boolean, s
     kind,
     path,
     relPath: rel,
-    detail: !fs.renamedFrom
-      ? flat
-        ? dir
-        : undefined
-      : flat && dir
-        ? tx`${dir} · from ${fs.renamedFrom}`
-        : tx`from ${fs.renamedFrom}`,
+    origin: fs.renamedFrom ? renameFrom(fs.relPath, fs.renamedFrom) : undefined,
+    detail: flat ? dir : undefined,
   };
 }
 

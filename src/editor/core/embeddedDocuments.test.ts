@@ -4,11 +4,38 @@ import { attachDocument } from "@/editor/api";
 import { useProject } from "@/platform/project";
 import { _resetLanguages } from "./cm/languages";
 import { ipcBackend, type MemoryBackend } from "./backend";
-import { activateEmbeddedDocuments } from "./embeddedDocuments";
+import { activateEmbeddedDocuments, installEmbeddedDocumentHost } from "./embeddedDocuments";
+import { DocumentManager } from "./model/document";
+
+const tauri = vi.hoisted(() => ({
+  label: "diff-main-1",
+  listeners: new Map<string, (event: { payload: unknown }) => unknown>(),
+  // Delivers an event to the window listening for it: the test's two windows use distinct events.
+  emit: vi.fn(async (_target: string, event: string, payload: unknown) => {
+    await tauri.listeners.get(event)?.({ payload });
+  }),
+}));
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    label: tauri.label,
+    listen: async (event: string, handler: (event: { payload: unknown }) => unknown) => {
+      tauri.listeners.set(event, handler);
+      return () => tauri.listeners.delete(event);
+    },
+  }),
+}));
+vi.mock("@tauri-apps/api/event", () => ({ emitTo: tauri.emit }));
+vi.mock("@/platform/ipc", async (original) => ({
+  ...(await original<typeof import("@/platform/ipc")>()),
+  isTauri: () => true,
+}));
 
 vi.mock("./backend", async (original) => {
   const module = await original<typeof import("./backend")>();
-  return { ...module, ipcBackend: module.createMemoryBackend({ "/p/a.txt": "original\n", "/p/b.txt": "other\n" }) };
+  return {
+    ...module,
+    ipcBackend: module.createMemoryBackend({ "/p/a.txt": "original\n", "/p/b.txt": "other\n", "/p/c.txt": "third\n" }),
+  };
 });
 
 afterEach(() => useProject.setState({ settings: null }));
@@ -43,4 +70,114 @@ it("retains local changes when another comparison row is selected and saves befo
     await documents.dispose();
   }
   expect(backend.docs.size).toBe(0);
+});
+
+async function editReadOnly(path: string) {
+  const backend = ipcBackend as MemoryBackend;
+  let readOnly: Parameters<NonNullable<MemoryBackend["onReadOnly"]>>[0] = () => {};
+  backend.onReadOnly = (handler) => {
+    readOnly = handler;
+    return () => {};
+  };
+  const documents = activateEmbeddedDocuments();
+  const doc = await attachDocument(path);
+  const view = new EditorView({ doc: doc.text(), extensions: [doc.extension] });
+  view.dispatch({ changes: { from: 0, insert: "mine " } });
+  readOnly({ doc: doc.doc, readOnly: true });
+  const release = async () => {
+    delete backend.onReadOnly;
+    view.destroy();
+    doc.release();
+    await documents.dispose();
+  };
+  return { documents, doc, readOnly, release };
+}
+
+it("hands changes to a file made read-only on disk to the project window, which keeps them after the comparison closes", async () => {
+  _resetLanguages();
+  const backend = ipcBackend as MemoryBackend;
+  const project = new DocumentManager(backend, { settings: () => null, notify: () => {} });
+  tauri.label = "main";
+  let duringHandOff = () => {};
+  const adopt = vi.fn(async (path: string, _doc: number) => {
+    duringHandOff();
+    return (await project.acquire(path)).doc;
+  });
+  const stop = installEmbeddedDocumentHost(adopt);
+  await vi.waitFor(() => expect(tauri.listeners.has("openidea://documents/adopt")).toBe(true));
+  // Only this project window's own auxiliary windows are served.
+  await tauri.listeners.get("openidea://documents/adopt")!({
+    payload: { id: "x", label: "diff-project-2-1", paths: ["/p/a.txt"], docs: [1] },
+  });
+  expect(adopt).not.toHaveBeenCalled();
+  tauri.label = "diff-main-1";
+  const { documents, doc, readOnly, release } = await editReadOnly("/p/a.txt");
+  const typed = await attachDocument("/p/b.txt");
+  const typedView = new EditorView({ doc: typed.text(), extensions: [typed.extension] });
+  const other = await attachDocument("/p/c.txt");
+  const otherView = new EditorView({ doc: other.text(), extensions: [other.extension] });
+  try {
+    const before = { a: backend.files.get("/p/a.txt"), b: backend.files.get("/p/b.txt") };
+    otherView.dispatch({ changes: { from: 0, insert: "also " } });
+    // Typed in a writable file while the project window answers: a later save writes it.
+    duringHandOff = () => typedView.dispatch({ changes: { from: 0, insert: "typed " } });
+    let saves = 0;
+    await documents.saveAndHandOff("main", async () => {
+      // c.txt turns read-only while the first closing save runs, so the save skips it.
+      if (saves++ === 0) readOnly({ doc: other.doc, readOnly: true });
+      await documents.save();
+    });
+    expect(adopt.mock.calls).toEqual([
+      ["/p/a.txt", doc.doc],
+      ["/p/c.txt", other.doc],
+    ]);
+    expect(backend.files.get("/p/b.txt")).toBe(`typed typed ${before.b}`);
+    // A later close hands its documents over again: the project window may have let go of them.
+    duringHandOff = () => {};
+    await documents.saveAndHandOff("main", documents.save);
+    expect(adopt).toHaveBeenCalledTimes(4);
+    typedView.destroy();
+    typed.release();
+    otherView.destroy();
+    other.release();
+    await release();
+    const kept = project.get("/p/a.txt")!;
+    expect(kept.doc).toBe(doc.doc);
+    expect(kept.getMeta().dirty).toBe(true);
+    expect(backend.docs.get(doc.doc)?.text).toBe(`mine ${before.a}`);
+    expect(backend.files.get("/p/a.txt")).toBe(before.a);
+  } finally {
+    stop();
+    await Promise.all([...project.byId.values()].map((model) => backend.close(model.doc)));
+    tauri.label = "diff-main-1";
+  }
+});
+
+it("keeps the documents when the project window does not take them", async () => {
+  _resetLanguages();
+  tauri.label = "main";
+  const adopt = vi.fn<(path: string, doc: number) => Promise<number>>();
+  const stop = installEmbeddedDocumentHost(adopt);
+  tauri.label = "diff-main-1";
+  const { documents, doc, release } = await editReadOnly("/p/a.txt");
+  const writable = await attachDocument("/p/b.txt");
+  const view = new EditorView({ doc: writable.text(), extensions: [writable.extension] });
+  try {
+    await vi.waitFor(() => expect(tauri.listeners.has("openidea://documents/adopt")).toBe(true));
+    const before = (ipcBackend as MemoryBackend).files.get("/p/b.txt");
+    view.dispatch({ changes: { from: 0, insert: "kept " } });
+    adopt.mockRejectedValueOnce(new Error("Cannot open"));
+    await expect(documents.saveAndHandOff("main", documents.save)).rejects.toThrow("Cannot open");
+    // Writable files are saved first, as on a close without a handoff.
+    expect((ipcBackend as MemoryBackend).files.get("/p/b.txt")).toBe(`kept ${before}`);
+    // An answer for another document is no handoff.
+    adopt.mockResolvedValueOnce(doc.doc + 1000);
+    await expect(documents.saveAndHandOff("main", documents.save)).rejects.toThrow("File is read-only: /p/a.txt");
+    expect(documents.dirty()).toBe(true);
+  } finally {
+    view.destroy();
+    writable.release();
+    stop();
+    await release();
+  }
 });
