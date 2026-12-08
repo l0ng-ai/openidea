@@ -6,7 +6,7 @@ import type { View, ViewEvent } from "@/bindings";
 import { executeAction, registerAction } from "@/platform/actions";
 import { bindingsFor, effectiveBindings, registerExtensionBindings, useKeymap } from "@/platform/keymap";
 import { gitBranchActions } from "@/workbench/gitActions";
-import { menuGroupItems } from "@/workbench/contributions";
+import { menuGroupItems, registerFileEditorProvider } from "@/workbench/contributions";
 import { createMemoryPluginsBackend, setPluginsBackend, type PluginsBackend } from "../backend";
 import { commandArgs, defineBuiltinUiPoints } from "../points";
 import { clearUiContributions, syncUiContributions } from "../projection";
@@ -1065,6 +1065,18 @@ describe("custom editor Open With menu", () => {
       expect(zipItems.some((item) => "label" in item && item.label === "Open With")).toBe(false);
       const zipTabItems = menuGroupItems("editorTab", { paths: ["/p/bundle.zip"], dirs: [false] });
       expect(zipTabItems.some((item) => "label" in item && item.label === "Open With")).toBe(false);
+
+      const release = registerFileEditorProvider({
+        id: "builtin",
+        order: 5,
+        resolve: (path) => ({ kind: "builtin", key: path }),
+      });
+      try {
+        const items = menuGroupItems("projectView", { paths: ["/p/bundle.zip"], dirs: [false] });
+        expect(items.some((item) => "label" in item && item.label === "Open With")).toBe(true);
+      } finally {
+        release();
+      }
 
       // Single option custom editor: Open With is shown so user can choose it
       const mdItems = menuGroupItems("projectView", { paths: ["/p/README.md"], dirs: [false] });
