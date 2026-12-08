@@ -188,7 +188,7 @@ export const commands = {
 	 */
 	agentProbe: (provider: string, refresh: boolean) => typedError<AgentProbe, IdeError>(__TAURI_INVOKE("agent_probe", { provider, refresh })),
 	/**  Sends a message; while the agent works it is queued, or with `now` it interrupts the turn. */
-	agentPrompt: (task: string, prompt: AgentPrompt, now: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("agent_prompt", { task, prompt, now })),
+	agentPrompt: (task: string, prompt: AgentPrompt_Deserialize, now: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("agent_prompt", { task, prompt, now })),
 	/**
 	 *  Reads the ACP registry's install state for every provider from disk, so it runs on the
 	 *  blocking pool.
@@ -232,6 +232,10 @@ export const commands = {
 	 *  With `files`, the files those turns changed go back as they were before them.
 	 */
 	agentRollback: (task: string, turns: number, files: boolean) => typedError<{
+	/**  Continue this task with the selected provider when the message is dispatched. */
+	targetProvider?: string | null,
+	/**  Settings to apply to the recipient before dispatching this message. */
+	targetConfig?: AgentConfigChoice[],
 	text: string,
 	files: IpcPath[],
 	images: AgentImage[],
@@ -247,7 +251,7 @@ export const commands = {
 	/**  Sends a queued message now, interrupting the current turn. */
 	agentSendQueuedNow: (task: string, queued: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_send_queued_now", { task, queued })),
 	/**  Attaches a `Send Later` one-shot or `/loop` recurring schedule to an existing task session. */
-	agentSessionScheduleCreate: (input: CreateSessionScheduleInput) => typedError<SessionSchedule_Serialize, IdeError>(__TAURI_INVOKE("agent_session_schedule_create", { input })),
+	agentSessionScheduleCreate: (input: CreateSessionScheduleInput_Deserialize) => typedError<SessionSchedule_Serialize, IdeError>(__TAURI_INVOKE("agent_session_schedule_create", { input })),
 	/**  Cancels and deletes an in-session `Send Later` or `/loop` schedule. */
 	agentSessionScheduleDelete: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_session_schedule_delete", { id })),
 	/**  Sends a queued `Send Later` prompt or fires a `/loop` iteration immediately. */
@@ -364,6 +368,14 @@ export const commands = {
 	appUpdateWindowReady: (ready: boolean, systemLocale: string) => typedError<null, IdeError>(__TAURI_INVOKE("app_update_window_ready", { ready, systemLocale })),
 	/**  Applies a (previewed) workspace edit, e.g. after rename confirmation. */
 	applyWorkspaceEdit: (edit: WorkspaceEdit) => typedError<null, IdeError>(__TAURI_INVOKE("apply_workspace_edit", { edit })),
+	/**  `type_name` (at `member`, when given) decompiled to a read-only C# file, or IL with `il`. */
+	assemblyDecompile: (request: RequestId, path: string, typeName: string, member: string | null, il: boolean) => typedError<DecompiledType, IdeError>(__TAURI_INVOKE("assembly_decompile", { request, path, typeName, member, il })),
+	/**  The members `type_name` of the assembly at `path` declares. */
+	assemblyMembers: (request: RequestId, path: string, typeName: string) => typedError<AssemblyMember[], IdeError>(__TAURI_INVOKE("assembly_members", { request, path, typeName })),
+	/**  Whether `path` is a .NET assembly (a native DLL or EXE opens in the hex view instead). */
+	assemblyProbe: (path: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("assembly_probe", { path })),
+	/**  The types of the assembly at `path`. Cancel with `cancel_request(request)`. */
+	assemblyTypes: (request: RequestId, path: string) => typedError<AssemblyType[], IdeError>(__TAURI_INVOKE("assembly_types", { request, path })),
 	/**
 	 *  Build › Recompile: compiles one Java source file with `javac`, streaming the
 	 *  console and messages on `on_event`; cancellable with `cancel_request(request)`.
@@ -376,6 +388,11 @@ export const commands = {
 	 *  streaming like a build; cancellable with `cancel_request(request)`.
 	 */
 	buildDotnetCommand: (file: string, command: DotnetCommand, options: string[], request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_dotnet_command", { file, command, options, request, clear, onEvent })),
+	/**
+	 *  EF Core migrations: builds `startup`, then `dotnet ef <args>` on `file`, streaming like a build;
+	 *  cancellable with `cancel_request(request)`.
+	 */
+	buildDotnetEf: (file: string, startup: string, framework: string, args: string[], request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_dotnet_ef", { file, startup, framework, args, request, clear, onEvent })),
 	/**
 	 *  Run dotnet format: `dotnet format` on a solution or project file (`verify`:
 	 *  `--verify-no-changes`), streaming like a build; cancellable with `cancel_request(request)`.
@@ -522,6 +539,7 @@ export const commands = {
 	dbFinishConsoleTransaction: (id: string, console: string, commit: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_finish_console_transaction", { id, console, commit })),
 	dbFinishTransaction: (id: string, commit: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("db_finish_transaction", { id, commit })),
 	dbHistory: (id: string) => typedError<DbHistoryEntry[], IdeError>(__TAURI_INVOKE("db_history", { id })),
+	dbImportGlobalSources: (sources: DataSource_Deserialize[]) => typedError<number, IdeError>(__TAURI_INVOKE("db_import_global_sources", { sources })),
 	dbJdbcDriverClasses: (jars: string[]) => typedError<string[], IdeError>(__TAURI_INVOKE("db_jdbc_driver_classes", { jars })),
 	dbJdbcDrivers: () => typedError<DbJdbcDriver_Serialize[], IdeError>(__TAURI_INVOKE("db_jdbc_drivers")),
 	dbObjectDdl: (id: string, schema: string, kind: DbObjectKind, name: string) => typedError<string, IdeError>(__TAURI_INVOKE("db_object_ddl", { id, schema, kind, name })),
@@ -966,6 +984,11 @@ export const commands = {
 	 *  each of hundreds of files): `None` for one that can't be read.
 	 */
 	fsReadTexts: (paths: string[]) => typedError<(string | null)[], IdeError>(__TAURI_INVOKE("fs_read_texts", { paths })),
+	/**
+	 *  The file `path` names elsewhere in the project when it reaches it through a symlink: a
+	 *  workspace package a language server links through `node_modules`. `None` for other paths.
+	 */
+	fsRealProjectPath: (path: IpcPath) => typedError<string | null, IdeError>(__TAURI_INVOKE("fs_real_project_path", { path })),
 	fsRename: (from: string, to: string) => typedError<null, IdeError>(__TAURI_INVOKE("fs_rename", { from, to })),
 	/**  The existing file or directory a path written in `from` names (`href`, `url()`, a string literal). */
 	fsResolveReference: (from: IpcPath, value: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("fs_resolve_reference", { from, value })),
@@ -1117,6 +1140,13 @@ export const commands = {
 	 */
 	javaJunitRunner: (module: string, classPaths: string[]) => typedError<JunitLaunch, IdeError>(__TAURI_INVOKE("java_junit_runner", { module, classPaths })),
 	/**
+	 *  The compile-time constants of library class `class_name` (`com.acme.Api`, `com.acme.Api$Paths`)
+	 *  as Java source (`package com.acme; public final class Api { public static final String BASE = "/api"; }`), read from
+	 *  the first library jar of the project that has it; `None` when none does. Lets source
+	 *  scans (Spring mapping paths) resolve constants a dependency declares.
+	 */
+	javaLibraryConstants: (className: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("java_library_constants", { className })),
+	/**
 	 *  Cancellable with `cancel_request(request)`.
 	 *  Builds according to `policy`, then resolves the runtime (or test)
 	 *  classpath and the JDK of the module at `module` (absolute, or relative to the project root).
@@ -1176,6 +1206,11 @@ export const commands = {
 	/**  How the server that reported `color` writes it with new components. */
 	lspColorPresentations: (doc: DocId, color: DocumentColor) => typedError<ColorPresentation[], IdeError>(__TAURI_INVOKE("lsp_color_presentations", { doc, color })),
 	lspCompletion: (request: RequestId, doc: DocId, pos: Pos, trigger: string | null) => typedError<CompletionList, IdeError>(__TAURI_INVOKE("lsp_completion", { request, doc, pos, trigger })),
+	/**  The XML documentation comment stub for the `///` typed just before `pos` (Roslyn). */
+	lspDocCommentStub: (doc: DocId, pos: Pos, tabSize: number, insertSpaces: boolean) => typedError<{
+	range: Range,
+	new_text: string,
+} | null, IdeError>(__TAURI_INVOKE("lsp_doc_comment_stub", { doc, pos, tabSize, insertSpaces })),
 	/**  Colors in a document from its language servers (Tailwind classes, CSS values…). */
 	lspDocumentColors: (doc: DocId) => typedError<DocumentColor[], IdeError>(__TAURI_INVOKE("lsp_document_colors", { doc })),
 	lspDocumentHighlights: (doc: DocId, pos: Pos) => typedError<Highlight[], IdeError>(__TAURI_INVOKE("lsp_document_highlights", { doc, pos })),
@@ -1287,8 +1322,8 @@ export const commands = {
 	 *  language server runs: the question waits in that process, a remote project's server included.
 	 */
 	lspMessageRequestAnswer: (id: number, choice: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_message_request_answer", { id, choice })),
-	/**  Checks the chosen move and computes its edit (java-analyzer's `move`). */
-	lspMoveEdit: (request: RequestId, doc: DocId, pos: Pos, destination: MoveChoice) => typedError<ServerRefactored, IdeError>(__TAURI_INVOKE("lsp_move_edit", { request, doc, pos, destination })),
+	/**  Checks the chosen move of `kind` and computes its edit (java-analyzer's `move`). */
+	lspMoveEdit: (request: RequestId, doc: DocId, pos: Pos, kind: MoveKind, destination: MoveChoice) => typedError<ServerRefactored, IdeError>(__TAURI_INVOKE("lsp_move_edit", { request, doc, pos, kind, destination })),
 	/**  What can move at `pos` and where it can go (java-analyzer's `moveInfo`). */
 	lspMoveInfo: (request: RequestId, doc: DocId, pos: Pos) => typedError<MoveInfo, IdeError>(__TAURI_INVOKE("lsp_move_info", { request, doc, pos })),
 	/**
@@ -1508,6 +1543,13 @@ export const commands = {
 	/**  The Remote Development projects of the frontend's recent list, for Open Recent. */
 	menuSetRemoteRecent: (projects: RemoteRecent[]) => __TAURI_INVOKE<void>("menu_set_remote_recent", { projects }),
 	/**
+	 *  The file whose folder a path typed in `doc` resolves against.
+	 * 
+	 *  A notebook's cell is a document of the language servers only, and its own uri names no file:
+	 *  a relative path typed there has to resolve from the notebook, as it does from a text file.
+	 */
+	navDocumentFile: (doc: DocId) => typedError<string | null, IdeError>(__TAURI_INVOKE("nav_document_file", { doc })),
+	/**
 	 *  Index definitions named `name` within the roots `from` may navigate into (its own root
 	 *  plus its configured dependencies).
 	 */
@@ -1590,6 +1632,22 @@ export const commands = {
 	notebookOpen: (path: string) => typedError<NotebookSnapshot, IdeError>(__TAURI_INVOKE("notebook_open", { path })),
 	notebookRedo: (id: string) => typedError<NotebookSnapshot, IdeError>(__TAURI_INVOKE("notebook_redo", { id })),
 	notebookReload: (id: string) => typedError<NotebookSnapshot, IdeError>(__TAURI_INVOKE("notebook_reload", { id })),
+	/**
+	 *  Takes the notebook file another program changed, unless it has unsaved changes or is
+	 *  running here; `None` when nothing was taken.
+	 */
+	notebookReloadExternal: (id: string) => typedError<{
+	id: string,
+	path: IpcPath,
+	version: number,
+	dirty: boolean,
+	canUndo: boolean,
+	canRedo: boolean,
+	nbformat: number,
+	nbformatMinor: number,
+	metadata: unknown,
+	cells: NotebookCell[],
+} | null, IdeError>(__TAURI_INVOKE("notebook_reload_external", { id })),
 	notebookRestart: (id: string) => typedError<NotebookSnapshot, IdeError>(__TAURI_INVOKE("notebook_restart", { id })),
 	notebookSave: (id: string) => typedError<NotebookSnapshot, IdeError>(__TAURI_INVOKE("notebook_save", { id })),
 	notebookUndo: (id: string) => typedError<NotebookSnapshot, IdeError>(__TAURI_INVOKE("notebook_undo", { id })),
@@ -2098,6 +2156,7 @@ export const commands = {
 	remoteOf: (path: IpcPath) => __TAURI_INVOKE<[FsConnection, string] | null>("remote_of", { path }),
 	remoteOpen: (connection: FsConnection, path: string) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("remote_open", { connection, path })),
 	remoteRename: (connection: FsConnection, from: string, to: string) => typedError<null, IdeError>(__TAURI_INVOKE("remote_rename", { connection, from, to })),
+	remoteResolveRoot: (connection: FsConnection, path: string) => typedError<string, IdeError>(__TAURI_INVOKE("remote_resolve_root", { connection, path })),
 	/**
 	 *  Stops the persistent `openidea-server` daemon for this window's remote project,
 	 *  terminating its terminals, runs, language servers and agent sessions, then disconnects.
@@ -2166,6 +2225,8 @@ export const commands = {
 	 *  the run starts: the debugger listens first, then Xdebug connects to it.
 	 */
 	runContainerXdebug: (target: string) => typedError<ContainerXdebug, IdeError>(__TAURI_INVOKE("run_container_xdebug", { target })),
+	/**  Builds a .NET test project and lists its tests without running them (Unit Tests tool window). */
+	runDotnetDiscoverTests: (project: string, framework: string, request: RequestId) => typedError<DotnetTestDiscovery, IdeError>(__TAURI_INVOKE("run_dotnet_discover_tests", { project, framework, request })),
 	runDotnetResolve: (config: RunConfig_Deserialize, debug: boolean) => typedError<RunConfig_Serialize, IdeError>(__TAURI_INVOKE("run_dotnet_resolve", { config, debug })),
 	/**  Variables of the `.env` files a debug launch names, for the debugger to start with. */
 	runEnvFiles: (files: string[]) => typedError<{ [key in string]: string }, IdeError>(__TAURI_INVOKE("run_env_files", { files })),
@@ -2276,6 +2337,11 @@ export const commands = {
 	folders: IpcPath[],
 	/**  Packages of the snapshot (read-only). */
 	packages: PythonPackage[],
+	/**
+	 *  The IDE's local interpreter for the type checker: stub packages installed in it
+	 *  (`django-types`) take precedence over the snapshot's.
+	 */
+	stubsPython: IpcPath | null,
 	/**  A snapshot is being taken. */
 	updating: boolean,
 } | null, IdeError>(__TAURI_INVOKE("sdk_container_python")),
@@ -2295,6 +2361,11 @@ export const commands = {
 	folders: IpcPath[],
 	/**  Packages of the snapshot (read-only). */
 	packages: PythonPackage[],
+	/**
+	 *  The IDE's local interpreter for the type checker: stub packages installed in it
+	 *  (`django-types`) take precedence over the snapshot's.
+	 */
+	stubsPython: IpcPath | null,
 	/**  A snapshot is being taken. */
 	updating: boolean,
 } | null, IdeError>(__TAURI_INVOKE("sdk_container_python_refresh")),
@@ -2307,6 +2378,8 @@ export const commands = {
 	 *  applies. Runs `dotnet` in the project folder, where `global.json` may name SDK folders inside it.
 	 */
 	sdkDotnetStatus: () => typedError<DotnetStatus, IdeError>(__TAURI_INVOKE("sdk_dotnet_status")),
+	/**  Manage User Secrets: the `secrets.json` of a `UserSecretsId`, created with `{}` when missing. */
+	sdkDotnetUserSecrets: (id: string) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("sdk_dotnet_user_secrets", { id })),
 	/**
 	 *  `flutter --version --machine` of the Flutter SDK at `path`, or of the `flutter` on the
 	 *  search path when `path` is empty; `None` when there is no Flutter SDK. Also from Settings on
@@ -3085,6 +3158,12 @@ export const commands = {
 	 *  with whether a target took the files.
 	 */
 	windowDragFiles: (paths: string[]) => typedError<boolean, IdeError>(__TAURI_INVOKE("window_drag_files", { paths })),
+	/**
+	 *  Drags remote files and folders out of `window` as OS file promises (`NSFilePromiseProvider` on
+	 *  macOS). Resolves as soon as the drag gesture ends; when accepted by Finder or another app,
+	 *  promised items download asynchronously over SFTP with cancellable status-bar progress.
+	 */
+	windowDragRemoteFiles: (source: RemoteDragSource, items: RemoteDragItem[]) => typedError<boolean, IdeError>(__TAURI_INVOKE("window_drag_remote_files", { source, items })),
 	/**  Releases the interactive prompt turn held by this window. */
 	windowEndPrompt: () => __TAURI_INVOKE<void>("window_end_prompt"),
 	/**
@@ -3499,7 +3578,7 @@ export type AgentAutomation_Deserialize = {
 	id: string,
 	name: string,
 	enabled: boolean,
-	prompt: AgentPrompt,
+	prompt: AgentPrompt_Deserialize,
 	workspace: AutomationWorkspace_Deserialize,
 	continuity: AutomationContinuity,
 	lastTaskId?: string | null,
@@ -3541,7 +3620,7 @@ export type AgentAutomation_Serialize = {
 	id: string,
 	name: string,
 	enabled: boolean,
-	prompt: AgentPrompt,
+	prompt: AgentPrompt_Serialize,
 	workspace: AutomationWorkspace_Serialize,
 	continuity: AutomationContinuity,
 	lastTaskId?: string | null,
@@ -3696,7 +3775,7 @@ export type AgentConfigChoice = {
 	value: string,
 };
 
-/**  A session setting: an ACP select config option, or the older `modes` / `models`. */
+/**  A session setting: an ACP select or boolean config option, or the older `modes` / `models`. */
 export type AgentConfigOption = {
 	id: string,
 	name: string,
@@ -3708,6 +3787,11 @@ export type AgentConfigOption = {
 	defaultValue?: string | null,
 	values: AgentConfigValue[],
 	via: AgentConfigVia,
+	/**
+	 *  An ACP `type: "boolean"` option: `values` are its two states (`"false"`, `"true"`) and
+	 *  the setter sends a JSON bool rather than a string.
+	 */
+	boolean?: boolean | null,
 };
 
 /**  One value of a select-type session setting. */
@@ -4656,7 +4740,25 @@ export type AgentProbe = {
 };
 
 /**  A message to the agent: text, plus files to look at and images. */
-export type AgentPrompt = {
+export type AgentPrompt = AgentPrompt_Serialize | AgentPrompt_Deserialize;
+
+/**  A message to the agent: text, plus files to look at and images. */
+export type AgentPrompt_Deserialize = {
+	/**  Continue this task with the selected provider when the message is dispatched. */
+	targetProvider?: string | null,
+	/**  Settings to apply to the recipient before dispatching this message. */
+	targetConfig?: AgentConfigChoice[],
+	text: string,
+	files: IpcPath[],
+	images: AgentImage[],
+};
+
+/**  A message to the agent: text, plus files to look at and images. */
+export type AgentPrompt_Serialize = {
+	/**  Continue this task with the selected provider when the message is dispatched. */
+	targetProvider?: string | null,
+	/**  Settings to apply to the recipient before dispatching this message. */
+	targetConfig?: AgentConfigChoice[],
 	text: string,
 	files: IpcPath[],
 	images: AgentImage[],
@@ -4775,12 +4877,12 @@ export type AgentQueued = AgentQueued_Serialize | AgentQueued_Deserialize;
 
 export type AgentQueued_Deserialize = {
 	id: string,
-	prompt: AgentPrompt,
+	prompt: AgentPrompt_Deserialize,
 };
 
 export type AgentQueued_Serialize = {
 	id: string,
-	prompt: AgentPrompt,
+	prompt: AgentPrompt_Serialize,
 };
 
 /**  Summary returned when reconciling interrupted tasks for a connected project window. */
@@ -4832,6 +4934,11 @@ export type AgentSecuritySettings = {
 	allowedCommands?: string[],
 	/**  Commands or patterns (`rm -rf *`, `mkfs*`) automatically rejected. */
 	blockedCommands?: string[],
+};
+
+export type AgentSegment = {
+	provider: string,
+	endEntry: number,
 };
 
 export type AgentSessionStats = {
@@ -5225,6 +5332,8 @@ export type AgentTask_Deserialize = {
 	title: string,
 	/**  [`AgentProvider::id`]. */
 	provider: string,
+	/**  Previous providers up to their exclusive end index in the IDE conversation. */
+	previousAgents?: AgentSegment[],
 	/**  Model the task runs on (its `model` setting), when known. */
 	model: string | null,
 	status: AgentStatus,
@@ -5292,6 +5401,8 @@ export type AgentTask_Serialize = {
 	title: string,
 	/**  [`AgentProvider::id`]. */
 	provider: string,
+	/**  Previous providers up to their exclusive end index in the IDE conversation. */
+	previousAgents?: AgentSegment[],
 	/**  Model the task runs on (its `model` setting), when known. */
 	model: string | null,
 	status: AgentStatus,
@@ -5676,6 +5787,25 @@ export type AskpassKind =
 "text" | 
 /**  Yes / no (an unknown host key); answered with `yes` or `no`. */
 "confirm";
+
+export type AssemblyMember = {
+	/**  The metadata name; constructors are `.ctor` / `.cctor`. */
+	name: string,
+	kind: MemberKind,
+};
+
+/**  A type an assembly defines, or forwards to another assembly. */
+export type AssemblyType = {
+	/**
+	 *  Metadata name: namespace, `` `arity `` for generics, `+` before a nested type's name
+	 *  (`Ns.Box`1+Inner`).
+	 */
+	name: string,
+	/**  `None` for a forwarded type, whose kind only its own assembly knows. */
+	kind: TypeKind | null,
+	/**  The assembly a forwarded type lives in (`System.Private.CoreLib`). */
+	forwardedTo: string | null,
+};
 
 export type AttachKind = "unity" | "java" | "node" | "python" | "dotnet" | "go" | "native";
 
@@ -7285,6 +7415,11 @@ export type ContainerPython = {
 	folders: IpcPath[],
 	/**  Packages of the snapshot (read-only). */
 	packages: PythonPackage[],
+	/**
+	 *  The IDE's local interpreter for the type checker: stub packages installed in it
+	 *  (`django-types`) take precedence over the snapshot's.
+	 */
+	stubsPython: IpcPath | null,
 	/**  A snapshot is being taken. */
 	updating: boolean,
 };
@@ -7444,9 +7579,19 @@ export type CreateRequest = {
 };
 
 /**  Request to attach a `Send Later` or `/loop` schedule to an existing session. */
-export type CreateSessionScheduleInput = {
+export type CreateSessionScheduleInput = CreateSessionScheduleInput_Serialize | CreateSessionScheduleInput_Deserialize;
+
+/**  Request to attach a `Send Later` or `/loop` schedule to an existing session. */
+export type CreateSessionScheduleInput_Deserialize = {
 	taskId: string,
-	prompt: AgentPrompt,
+	prompt: AgentPrompt_Deserialize,
+	kind: SessionScheduleKind,
+};
+
+/**  Request to attach a `Send Later` or `/loop` schedule to an existing session. */
+export type CreateSessionScheduleInput_Serialize = {
+	taskId: string,
+	prompt: AgentPrompt_Serialize,
 	kind: SessionScheduleKind,
 };
 
@@ -8438,6 +8583,12 @@ export type DebuggerSettings = {
 	cpp?: CppDebuggerSettings,
 };
 
+/**  A decompiled file and the line (0-based) of the type or member asked for. */
+export type DecompiledType = {
+	path: IpcPath,
+	line: number,
+};
+
 /**  An editor decoration. */
 export type Decoration = {
 	range: Range,
@@ -8922,6 +9073,17 @@ export type DiscoveredProject = {
 	relative_path: string,
 };
 
+export type DiscoveredTest = {
+	/**  Fully qualified class name; nested classes are joined with `+`. */
+	className: string,
+	method: string,
+	/**  A parameterised case's name, when discovery reports cases (NUnit, xUnit v3 on MTP). */
+	case: string | null,
+	file: string | null,
+	/**  1-based. */
+	line: number | null,
+};
+
 /**  Checking out remote `origin/x` while local `x` has commits `origin/x` lacks. */
 export type DivergedLocal = 
 /**  Rebase local `x` onto `origin/x` (IDEA "Rebase onto Remote"). */
@@ -9251,6 +9413,14 @@ export type DotnetStatus = {
 	/**  `dotnet --version` in the project folder; `None` when no installed SDK satisfies it. */
 	effective: string | null,
 	globalJson: GlobalJson | null,
+};
+
+export type DotnetTestDiscovery = {
+	/**  The test assembly; TRX reports name it as the tests' `codeBase`. */
+	targetPath: string,
+	/**  The build's errors when the project does not build; its tests are not listed then. */
+	error: string | null,
+	tests: DiscoveredTest[],
 };
 
 /**  One file of a [`remote_download_local`] transfer starting: `done` of `total` files are finished. */
@@ -10332,6 +10502,7 @@ export type FoldingOutlineVisibility = "hover" | "always";
 /**  Editor › General › Code Folding. */
 export type FoldingSettings = {
 	showOutline?: boolean,
+	showBottomArrows?: boolean,
 	outlineVisibility?: FoldingOutlineVisibility,
 	fileHeader?: boolean,
 	imports?: boolean,
@@ -13869,6 +14040,8 @@ background?: boolean } | { type: "openFile"; path: IpcPath; line: number | null;
 
 export type MdxExecutionPolicy = "ask" | "trusted" | "off";
 
+export type MemberKind = "field" | "constructor" | "method" | "property" | "event";
+
 /**  Answer of `readMemory`: `data` starts at `address`; the `unreadable_bytes` after it could not be read. */
 export type MemoryBlock = {
 	/**  Address of the first byte, as the adapter writes it (`0x7ffd…`; may be wider than 53 bits). */
@@ -14056,15 +14229,23 @@ export type ModuleStructureSettings = {
 	dependencies?: ModuleDependency[],
 };
 
-/**  A Move destination choice, as the dialog sends it back. */
+/**
+ *  A Move destination choice, as the dialog sends it back. `class` and `package` are
+ *  client-chosen; `newFile` carries the name the user typed.
+ */
 export type MoveChoice = {
 	kind: string,
 	id: string,
+	/**  New file name for `newFile`; empty for `class` and `package`. */
+	name?: string,
 };
 
-/**  One destination Move can go to. */
+/**
+ *  One local destination Move can go to (`newFile`, `field` or `parameter`). Classes and
+ *  packages are chosen by the client, so the server does not list them.
+ */
 export type MoveDestination = {
-	/**  `package`, `class`, `newFile`, `field` or `parameter`. */
+	/**  `newFile`, `field` or `parameter`. */
 	kind: string,
 	/**  Server-owned identity, passed back unchanged. */
 	id: string,
@@ -14083,6 +14264,8 @@ export type MoveInfo = {
 	/**  The element being moved, as the server renders it. */
 	label: string,
 	destinations: MoveDestination[],
+	/**  Only a top-level type can be moved to a package. */
+	topLevel?: boolean,
 };
 
 /**  The kind of element Move (F6) would move, as java-analyzer reports it. */
@@ -14137,7 +14320,7 @@ export type NewAgentTask = NewAgentTask_Serialize | NewAgentTask_Deserialize;
 export type NewAgentTask_Deserialize = {
 	/**  Validated by the host; defaults to the window project root. */
 	projectRoot?: IpcPath | null,
-	prompt: AgentPrompt,
+	prompt: AgentPrompt_Deserialize,
 	provider: string,
 	/**  Settings for the new session (model, mode…). */
 	config: AgentConfigChoice[],
@@ -14167,7 +14350,7 @@ export type NewAgentTask_Deserialize = {
 export type NewAgentTask_Serialize = {
 	/**  Validated by the host; defaults to the window project root. */
 	projectRoot: IpcPath | null,
-	prompt: AgentPrompt,
+	prompt: AgentPrompt_Serialize,
 	provider: string,
 	/**  Settings for the new session (model, mode…). */
 	config: AgentConfigChoice[],
@@ -16225,6 +16408,20 @@ export type RemoteDevelopmentSettings = {
 	idleTimeoutMinutes?: number,
 };
 
+/**  One remote file or folder offered to another app as a file promise. */
+export type RemoteDragItem = {
+	path: string,
+	name: string,
+	isDir: boolean,
+};
+
+/**  Where promised remote drag-out files are downloaded from. */
+export type RemoteDragSource = 
+/**  Active SSH remote development project of this window. */
+{ kind: "remoteProject" } | 
+/**  Desktop-managed filesystem connection (Remote Host: Deployment server or SSH configuration). */
+{ kind: "connection"; connection: FsConnection };
+
 /**  Manage Remotes edits. */
 export type RemoteEdit = { op: "add"; name: string; url: string } | { op: "remove"; name: string } | 
 /**  Renames `name` to `new_name` (when different) and sets its URL. */
@@ -16968,7 +17165,7 @@ export type SaveAutomationInput_Deserialize = {
 	id?: string | null,
 	name: string,
 	enabled: boolean,
-	prompt: AgentPrompt,
+	prompt: AgentPrompt_Deserialize,
 	workspace: AutomationWorkspace_Deserialize,
 	continuity?: AutomationContinuity,
 	provider: string,
@@ -16994,7 +17191,7 @@ export type SaveAutomationInput_Serialize = {
 	id?: string | null,
 	name: string,
 	enabled: boolean,
-	prompt: AgentPrompt,
+	prompt: AgentPrompt_Serialize,
 	workspace: AutomationWorkspace_Serialize,
 	continuity: AutomationContinuity,
 	provider: string,
@@ -17284,7 +17481,7 @@ export type SessionSchedule_Deserialize = {
 	id: string,
 	taskId: string,
 	projectRoot: IpcPath,
-	prompt: AgentPrompt,
+	prompt: AgentPrompt_Deserialize,
 	kind: SessionScheduleKind,
 	paused?: boolean,
 	pausedReason?: string | null,
@@ -17298,7 +17495,7 @@ export type SessionSchedule_Serialize = {
 	id: string,
 	taskId: string,
 	projectRoot: IpcPath,
-	prompt: AgentPrompt,
+	prompt: AgentPrompt_Serialize,
 	kind: SessionScheduleKind,
 	paused: boolean,
 	pausedReason?: string | null,
@@ -19109,6 +19306,8 @@ export type TrustStatus = {
 
 /**  tsserver's log verbosity, as vtsls' `typescript.tsserver.log` spells it. */
 export type TsServerLog = "off" | "terse" | "normal" | "requestTime" | "verbose";
+
+export type TypeKind = "class" | "interface" | "struct" | "delegate" | "enum";
 
 /**  A file vtsls opens for a document: its project's configuration or the TS Server log. */
 export type TypeScriptFile = "projectConfig" | "serverLog";

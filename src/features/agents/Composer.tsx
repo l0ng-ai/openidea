@@ -18,9 +18,10 @@ import {
   type RefObject,
 } from "react";
 import clsx from "clsx";
+import type { VirtualElement } from "@floating-ui/react-dom";
 import { history, historyKeymap, insertNewline, isolateHistory, standardKeymap } from "@codemirror/commands";
 import { Annotation, Compartment, EditorState, Prec, Transaction } from "@codemirror/state";
-import { EditorView, keymap, placeholder as placeholderText, type ViewUpdate } from "@codemirror/view";
+import { EditorView, drawSelection, keymap, placeholder as placeholderText, type ViewUpdate } from "@codemirror/view";
 import type {
   AgentCommand,
   AgentCommandChoice,
@@ -33,7 +34,7 @@ import type {
   SymbolMatch,
   WhileRunning,
 } from "@/bindings";
-import { useEditorRegistry, openEditorPaths } from "@/editor/api";
+import { openEditorPaths } from "@/editor/api";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { isDraggingOut } from "@/platform/dragOut";
 import { nativeDropPoint } from "@/platform/nativeDrop";
@@ -77,9 +78,7 @@ import {
   commandArgSuggestions,
   commandChoices,
   indentLineChange,
-  isMentioned,
   isPathQuery,
-  linesLabel,
   listContinuationAt,
   shellHistoryMatches,
   mergeMatches,
@@ -114,9 +113,7 @@ import { referenceHover } from "./ReferenceChip";
 import {
   composerDraft,
   deleteStashedPrompt,
-  provideIdeContext,
   restoreStashedPrompt,
-  setIdeContext,
   stashComposerDraft,
   updateComposer,
   useAgents,
@@ -231,8 +228,6 @@ export interface ComposerProps {
   onEscape?: () => void;
   /** Override the user's send-key preference (e.g. `"modEnter"` for inline message editing). */
   sendWithOverride?: SendKey;
-  /** Suppress the IDE Current File context chip (e.g. when editing an earlier sent message). */
-  hideContextSuggestion?: boolean;
   /** Hide Prompt Stash controls (e.g. in ephemeral inline message editors). */
   hideStash?: boolean;
   /** Prevent editing text while a submission is in flight. */
@@ -253,6 +248,7 @@ export interface ComposerProps {
   toolbar?: ReactNode;
   /** Right of the bottom row: send / stop buttons. */
   actions?: ReactNode;
+  addContextRef?: RefObject<HTMLButtonElement | null>;
   /** Extra items for the Add Context menu, after the file and image items. */
   addMenu?: MenuItem[];
   className?: string;
@@ -396,6 +392,7 @@ export function Composer(props: ComposerProps) {
         doc: composerDraft(id).text,
         extensions: [
           history(),
+          drawSelection(),
           EditorView.lineWrapping,
           placeholderSlot.current.of([]),
           readOnlySlot.current.of([]),
@@ -829,6 +826,25 @@ export function Composer(props: ComposerProps) {
       ((activeItem.command.name === "memory" || activeItem.command.name === "memories") && !!props.onOpenMemory)) &&
     commandChoices(activeItem.command).length > 0;
   const open = !!completion && items.some((item) => !isSection(item));
+  // Re-anchor as the caret moves, including wrapping and scrolling within the message.
+  const [completionAnchor, setCompletionAnchor] = useState<VirtualElement | null>(null);
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (!view || !completion) {
+      setCompletionAnchor(null);
+      return;
+    }
+    setCompletionAnchor({
+      contextElement: view.contentDOM,
+      getBoundingClientRect: () => {
+        const caret = view.state.selection.main;
+        const rect = view.coordsAtPos(caret.head, caret.assoc || -1);
+        return rect
+          ? new DOMRect(rect.left, rect.top, 0, rect.bottom - rect.top)
+          : view.contentDOM.getBoundingClientRect();
+      },
+    });
+  }, [completion]);
   const [popupWidth, setPopupWidth] = useState<number | null>(null);
   useLayoutEffect(() => {
     if (!open) return;
@@ -1672,59 +1688,9 @@ export function Composer(props: ComposerProps) {
     onKeyDownRef.current = onKeyDown;
   });
 
-  // The file in the focused editor, offered as a reference until the draft has it.
-  const activeEditor = useEditorRegistry((s) => s.active);
-  const activePath = props.hideContextSuggestion ? null : (activeEditor?.ctx.path ?? null);
-  const suggested = useMemo(() => {
-    if (!activePath || isVirtualUri(activePath)) return null;
-    const rel = refOf(activePath)?.rel;
-    if (!rel || rel === "." || isMentioned(text, rel)) return null;
-    return { path: activePath, rel };
-  }, [activePath, refOf, text]);
-
-  const ideContext = useAgents((s) => s.ideContext);
-  const readSelectionLines = useCallback((editor: typeof activeEditor): { from: number; to: number } | null => {
-    const state = editor?.view?.state;
-    if (!state) return null;
-    const { doc, selection } = state;
-    const { from, to } = selection.main;
-    if (from === to) return null;
-    const first = doc.lineAt(from).number;
-    const end = doc.lineAt(to);
-    // A selection ending at the start of a line does not take that line.
-    const last = end.from === to && end.number > first ? end.number - 1 : end.number;
-    return { from: first, to: last };
-  }, []);
-  const [, setSelectionTick] = useState(0);
-  useEffect(() => {
-    const dom = activeEditor?.view?.dom;
-    if (!suggested || !ideContext || !dom?.addEventListener) return;
-    const bump = () => setSelectionTick((n) => n + 1);
-    dom.addEventListener("mouseup", bump);
-    dom.addEventListener("keyup", bump);
-    return () => {
-      dom.removeEventListener("mouseup", bump);
-      dom.removeEventListener("keyup", bump);
-    };
-  }, [activeEditor, suggested, ideContext]);
-  const suggestedLines = suggested && ideContext ? readSelectionLines(activeEditor) : null;
-
-  useEffect(
-    () =>
-      provideIdeContext(id, () => {
-        const active = useEditorRegistry.getState().active;
-        const path = active?.ctx.path;
-        if (!active || !path || isVirtualUri(path)) return null;
-        const rel = refOf(path)?.rel;
-        if (!rel || rel === ".") return null;
-        const lines = readSelectionLines(active);
-        return lines ? { path, rel, lines } : { path, rel };
-      }),
-    [id, refOf, readSelectionLines],
-  );
-
   const [addOpen, setAddOpen] = useState(false);
-  const addAnchor = useRef<HTMLButtonElement>(null);
+  const ownAddAnchor = useRef<HTMLButtonElement>(null);
+  const addAnchor = props.addContextRef ?? ownAddAnchor;
   const insertMention = () => {
     const view = viewRef.current;
     if (!view) return;
@@ -1735,7 +1701,7 @@ export function Composer(props: ComposerProps) {
     replace(from, to, before && !/\s/.test(before) ? " @" : "@");
     view.focus();
   };
-  const showContext = unplacedImages.length > 0 || attached.length > 0 || !!suggested;
+  const showContext = unplacedImages.length > 0 || attached.length > 0;
   const showExpand = expanded || text.includes("\n") || text.length >= 120;
 
   return (
@@ -1748,6 +1714,7 @@ export function Composer(props: ComposerProps) {
         fileOver && styles.fileOver,
         props.className,
       )}
+      data-agent-composer=""
       data-completing={open ? "" : undefined}
       data-expanded={expanded ? "" : undefined}
       data-escape-owner={props.onEscape ? "" : undefined}
@@ -1773,11 +1740,11 @@ export function Composer(props: ComposerProps) {
         }
       }}
     >
-      {open && (
+      {open && completionAnchor && (
         <Popup
           open
-          anchor={boxRef}
-          placement="top-start"
+          anchor={completionAnchor}
+          placement="bottom-start"
           autoFocus={false}
           restoreFocus={false}
           closeOnOutsideClick={false}
@@ -1954,43 +1921,6 @@ export function Composer(props: ComposerProps) {
       )}
       {showContext && (
         <div className={styles.context} onMouseDown={(e) => e.stopPropagation()}>
-          {suggested && ideContext && (
-            <span
-              className={styles.attachment}
-              title={
-                suggestedLines
-                  ? tx`${suggested.rel}:${linesLabel(suggestedLines)} is added to your request`
-                  : tx`${suggested.rel} is added to your request`
-              }
-            >
-              <Icon name={fileIconName(basename(suggested.rel), suggested.rel)} size={14} />
-              <span className={styles.attachmentName}>{basename(suggested.rel)}</span>
-              {suggestedLines && <span className={styles.selectionLines}>{linesLabel(suggestedLines)}</span>}
-              <span className={styles.suggestionHint}>{tx("Current File")}</span>
-              {/* The chip is the IDE context switch: off here, back on from the dashed chip. */}
-              <IconButton
-                type="button"
-                className={styles.removeChip}
-                aria-label={tx("Don't Add the Current File")}
-                onClick={() => setIdeContext(false)}
-                icon="close"
-                size="small"
-              />
-            </span>
-          )}
-          {suggested && !ideContext && (
-            <button
-              type="button"
-              className={styles.suggestion}
-              title={tx`Add ${suggested.rel} and the selection to your requests`}
-              onClick={() => setIdeContext(true)}
-            >
-              <Icon name="plus" size={12} />
-              <Icon name={fileIconName(basename(suggested.rel), suggested.rel)} size={14} />
-              <span className={styles.attachmentName}>{basename(suggested.rel)}</span>
-              <span className={styles.suggestionHint}>{tx("Current File")}</span>
-            </button>
-          )}
           {attached.map((file) => (
             <span key={file.path} className={styles.attachment} title={file.path}>
               <Icon name={fileIconName(file.rel, file.path)} size={14} />

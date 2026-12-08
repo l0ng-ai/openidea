@@ -30,6 +30,8 @@ interface ProcessRunProps {
   busy: boolean;
   /** How long each finished thought took, by entry index. */
   thinking: ReadonlyMap<number, number> | null;
+  /** Latest plan step progress within this turn, when a plan exists. */
+  planSteps?: { done: number; total: number } | null;
   onDiagramDrawn: () => void;
 }
 
@@ -42,6 +44,7 @@ const sameRun = samePropsExcept<ProcessRunProps>({
   row: (a, b) => sameRow(a.row, b.row),
   busy: () => true,
   lastIndex: (a, b) => holdsLive(a) === holdsLive(b),
+  planSteps: (a, b) => a.planSteps?.done === b.planSteps?.done && a.planSteps?.total === b.planSteps?.total,
   thinking: (a, b) =>
     a.row.entries.every(
       ({ index, entry }) => entry.type !== "thought" || a.thinking?.get(index) === b.thinking?.get(index),
@@ -55,6 +58,7 @@ export const ProcessRun = memo(function ProcessRun({
   lastIndex,
   busy,
   thinking,
+  planSteps,
   onDiagramDrawn,
 }: ProcessRunProps) {
   const tx = useTx();
@@ -92,6 +96,14 @@ export const ProcessRun = memo(function ProcessRun({
           <span className={clsx(styles.processParts, (working || live) && !current && styles.shimmer)}>
             {summaryLabel}
           </span>
+          {planSteps && planSteps.total > 0 && (
+            <span className={styles.processSteps}>
+              <Icon name="todo" size={11} />
+              {tx("{done}/{total} steps")
+                .replace("{done}", String(planSteps.done))
+                .replace("{total}", String(planSteps.total))}
+            </span>
+          )}
           {added > 0 && <span className={styles.added}>+{added}</span>}
           {removed > 0 && <span className={styles.removed}>−{removed}</span>}
           {current && <span className={clsx(styles.processCurrent, styles.shimmer)}>{current}</span>}

@@ -575,7 +575,15 @@ pub trait HostApi: Send + Sync {
     fn set_commit_message(&self, client: Option<&str>, revision: u64, message: String) -> Result<(), HostError>;
     /// Subscribes to (or unsubscribes from) a kind of workbench event.
     /// Project files matching `glob` (root-relative), at most `limit`.
-    fn find_files(&self, root: &Path, glob: &str, limit: usize) -> Result<Vec<String>, HostError>;
+    /// Stops cooperatively on `cancel` or once `deadline` passes.
+    fn find_files(
+        &self,
+        root: &Path,
+        glob: &str,
+        limit: usize,
+        cancel: &CancellationToken,
+        deadline: Instant,
+    ) -> Result<Vec<String>, HostError>;
     /// Replaces the plugin's diagnostics for `path`.
     fn publish_diagnostics(&self, path: &Path, items: Vec<ide_core::Diagnostic>) -> Result<(), HostError>;
     /// Performs `request` (its host is granted), filling in secret placeholders.

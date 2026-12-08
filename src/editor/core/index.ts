@@ -27,6 +27,7 @@ import { GotoLineDialog } from "./view/GotoLineDialog";
 import { PasteHistoryDialogHost, registerPasteHistoryActions } from "./view/PasteHistoryDialog";
 import { NavBarPopup } from "./view/NavBarPopup";
 import { installClipboardTracking } from "./clipboardHistory";
+import { installEmbeddedDocumentHost } from "./embeddedDocuments";
 import {
   CaretStatus,
   EncodingStatus,
@@ -99,6 +100,7 @@ export function activate(): void | (() => void) {
     registerOverlay({ id: "editor.pasteHistory", component: PasteHistoryDialogHost }),
     registerOverlay({ id: "editor.navigationBar", component: NavBarPopup }),
     installClipboardTracking(),
+    installEmbeddedDocumentHost((path, doc) => ctrl.adoptDocument(path, doc)),
     registerStatusItem({
       id: "editor.breadcrumbs",
       align: "left",

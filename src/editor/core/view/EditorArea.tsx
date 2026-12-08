@@ -49,7 +49,7 @@ import {
   useTextEditorWrappers,
   type EditorInput,
   type EditorKindContribution,
-  useEditorShown,
+  usePaneShown,
   type TextEditorWrapperContribution,
 } from "@/workbench/contributions";
 import { useDistractionFree } from "@/workbench/distractionFree";
@@ -578,13 +578,14 @@ function PaneBreadcrumbs({
 }
 
 function PaneContent({ paneId, tab, tabsVisible }: { paneId: string; tab: Tab; tabsVisible: boolean }) {
-  const shown = useEditorShown();
+  const shown = usePaneShown();
   const crumbs = !useDistractionFree((s) => s.active) && shown;
   const wrappers = useTextEditorWrappers((s) => s.wrappers);
   if (isTextInput(tab.input)) {
     const virtual = tab.input.kind === "virtual" ? virtualData(tab.input) : undefined;
     const wrapper = wrapperForInput(wrappers, tab.input);
     const host = shown && <TextEditorHost key={tab.id} tabId={tab.id} />;
+    const findBar = shown && <FindBar paneId={paneId} />;
     return (
       <>
         {shown &&
@@ -593,7 +594,7 @@ function PaneContent({ paneId, tab, tabsVisible }: { paneId: string; tab: Tab; t
           ) : (
             <EditorBanners path={tab.input.path} />
           ))}
-        {shown && <FindBar paneId={paneId} />}
+        {!wrapper?.findBarInSource && findBar}
         {crumbs && (
           <PaneBreadcrumbs
             key={`top:${wrapper?.id}`}
@@ -610,6 +611,7 @@ function PaneContent({ paneId, tab, tabsVisible }: { paneId: string; tab: Tab; t
             tabId={tab.id}
             actionsInTabs={tabsVisible && !!wrapper.tabActions}
           >
+            {wrapper.findBarInSource && findBar}
             {host}
           </wrapper.component>
         ) : (

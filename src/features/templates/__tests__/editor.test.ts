@@ -1,5 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerAction } from "@/platform/actions";
+import { hoistRefusal } from "@/editor/refactor/introduce";
+import { activeEditor } from "@/editor/api";
+
+vi.mock("@/editor/api", async (original) => ({
+  ...(await original<typeof import("@/editor/api")>()),
+  activeEditor: vi.fn(() => null),
+}));
+vi.mock("@/editor/refactor/introduce", async (original) => ({
+  ...(await original<typeof import("@/editor/refactor/introduce")>()),
+  hoistRefusal: vi.fn(async () => null),
+}));
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap, runScopeHandlers } from "@codemirror/view";
 import { cursorCharRight, history, redo, standardKeymap, undo } from "@codemirror/commands";
@@ -284,6 +295,154 @@ describe("Java .var", () => {
       );
     await vi.waitFor(() => expect(v.state.doc.toString()).toContain("var name = name();"));
     expect(v.state.doc.toString()).toBe("class A { void f() {\n  var name = name();\n} }");
+  });
+
+  it("introduces a variable for an expression nested in a call (#8517)", async () => {
+    let seen: { doc: string; selected: string } | null = null;
+    const dispose = registerAction({
+      id: "refactor.extractVariable",
+      title: "Introduce Variable…",
+      run: () => {
+        const sel = view!.state.selection.main;
+        seen = { doc: view!.state.doc.toString(), selected: view!.state.sliceDoc(sel.from, sel.to) };
+      },
+    });
+    try {
+      const v = await editor(
+        "java",
+        "class A { void f() {\n  a.setName(b.getName().var);\n} }",
+        "class A { void f() {\n  a.setName(b.getName().var".length,
+      );
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      await vi.waitFor(() => expect(seen).not.toBeNull());
+      expect(seen).toEqual({ doc: "class A { void f() {\n  a.setName(b.getName());\n} }", selected: "b.getName()" });
+    } finally {
+      dispose();
+    }
+  });
+
+  it("doesn't run Introduce Variable where the declaration would change evaluation", async () => {
+    // A server (JDT LS) would move `check()` before the statement, out of the `&&`.
+    const run = vi.fn();
+    const dispose = registerAction({ id: "refactor.extractVariable", title: "Introduce Variable…", run });
+    vi.mocked(hoistRefusal).mockResolvedValueOnce(
+      "the expression is evaluated conditionally or repeatedly by its statement",
+    );
+    try {
+      const doc = "class A { void f() {\n  sink(ready && check().var);\n} }";
+      const v = await editor("java", doc, doc.indexOf(".var") + 4);
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      const req = useChooser.getState().request;
+      if (req)
+        req.onPick(
+          req.items.find((i) => i.label === "check()")!,
+          "",
+        );
+      await vi.waitFor(() => expect(hoistRefusal).toHaveBeenCalled());
+      await new Promise((r) => setTimeout(r, 0));
+      expect(run).not.toHaveBeenCalled();
+      expect(v.state.doc.toString()).toBe(doc);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("doesn't run Introduce Variable when the syntax can't be checked", async () => {
+    const run = vi.fn();
+    const dispose = registerAction({ id: "refactor.extractVariable", title: "Introduce Variable…", run });
+    vi.mocked(hoistRefusal).mockRejectedValueOnce(new Error("syntax service down"));
+    try {
+      const doc = "class A { void f() {\n  a.setName(b.getName().var);\n} }";
+      const v = await editor("java", doc, doc.indexOf(".var") + 4);
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      await vi.waitFor(() => expect(hoistRefusal).toHaveBeenCalled());
+      await new Promise((r) => setTimeout(r, 0));
+      expect(run).not.toHaveBeenCalled();
+      expect(v.state.doc.toString()).toBe(doc);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("doesn't run Introduce Variable once another editor became active", async () => {
+    const run = vi.fn();
+    const dispose = registerAction({ id: "refactor.extractVariable", title: "Introduce Variable…", run });
+    let answer!: (why: string | null) => void;
+    vi.mocked(hoistRefusal).mockReturnValueOnce(new Promise((r) => (answer = r)));
+    try {
+      const doc = "class A { void f() {\n  a.setName(b.getName().var);\n} }";
+      const v = await editor("java", doc, doc.indexOf(".var") + 4);
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      await vi.waitFor(() => expect(hoistRefusal).toHaveBeenCalled());
+      vi.mocked(activeEditor).mockReturnValueOnce({ view: new EditorView() } as ReturnType<typeof activeEditor>);
+      answer(null);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(run).not.toHaveBeenCalled();
+      expect(v.state.doc.toString()).toBe(doc);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("is listed in completion inside a call, so the server's own var isn't used (#8517)", async () => {
+    const dispose = registerAction({ id: "refactor.extractVariable", title: "Introduce Variable…", run: () => {} });
+    try {
+      const doc = "class A { void f() {\n  a.setName(b.getName().var);\n} }";
+      const pos = "class A { void f() {\n  a.setName(b.getName().var".length;
+      const v = await editor("java", doc, pos);
+      const r = await templateCompletionSource(new CompletionContext(v.state, pos, false));
+      expect(r?.options.map((o) => o.label)).toContain("var");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("ends the statement when an inner operand is picked", async () => {
+    let seen: { doc: string; selected: string } | null = null;
+    const dispose = registerAction({
+      id: "refactor.extractVariable",
+      title: "Introduce Variable…",
+      run: () => {
+        const sel = view!.state.selection.main;
+        seen = { doc: view!.state.doc.toString(), selected: view!.state.sliceDoc(sel.from, sel.to) };
+      },
+    });
+    try {
+      const v = await editor(
+        "java",
+        "class A { void f() {\n  a + b.var\n} }",
+        "class A { void f() {\n  a + b.var".length,
+      );
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      const req = useChooser.getState().request!;
+      expect(req.items.map((i) => i.label)).toEqual(["b", "a + b"]);
+      req.onPick(req.items[0]!, "");
+      await vi.waitFor(() => expect(seen).not.toBeNull());
+      expect(seen).toEqual({ doc: "class A { void f() {\n  a + b;\n} }", selected: "b" });
+    } finally {
+      dispose();
+    }
+  });
+
+  it("doesn't expand with the caret inside a longer name", async () => {
+    const dispose = registerAction({ id: "refactor.extractVariable", title: "Introduce Variable…", run: () => {} });
+    try {
+      const doc = "class A { void f() {\n  sink(obj.variant);\n} }";
+      const v = await editor("java", doc, doc.indexOf("iant"));
+      expect(expandPostfixAtCaret(v)).toBe(false);
+      expect(v.state.doc.toString()).toBe(doc);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("isn't offered inside an expression without Introduce Variable", async () => {
+    const v = await editor(
+      "java",
+      "class A { void f() {\n  a.setName(b.getName().var);\n} }",
+      "class A { void f() {\n  a.setName(b.getName().var".length,
+    );
+    expect(expandPostfixAtCaret(v)).toBe(false);
   });
 });
 

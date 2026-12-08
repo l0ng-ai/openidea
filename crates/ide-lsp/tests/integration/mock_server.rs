@@ -6261,6 +6261,48 @@ async fn class_file_opening_routes_archive_and_output_classes() {
     assert!(h.launcher.state("java-analyzer").requested("java-analyzer/classFile").is_empty());
 }
 
+/// #8613: with no build file at the project root (modules linked from below it), an output
+/// class opens through the jdtls of its module, as the module's sources do.
+#[tokio::test(flavor = "multi_thread")]
+async fn class_file_opening_finds_the_module_jdtls_below_a_root_without_a_build() {
+    let h = harness_for(
+        "java",
+        "java",
+        &[("java-analyzer", json!({"experimental":{"java-analyzer/classFile":true}})), ("jdtls", incremental_caps())],
+        &["jdtls"],
+    );
+    h.launcher.state("java-analyzer").missing.store(true, Ordering::SeqCst);
+    std::fs::create_dir_all(h.root.join("app/src")).unwrap();
+    std::fs::write(h.root.join("app/mock.toml"), "").unwrap();
+    h.open("app/src/App.java", "class App {}\n");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let path = h.root.join("app/target/classes/p/App.class");
+    let unused_name = || async { panic!("jdtls does not need the internal class name") };
+    assert_eq!(h.mgr.java_class_file(&path, None, unused_name()).await.unwrap(), uri_of(&path));
+    assert_eq!(h.statuses("jdtls").iter().filter(|s| **s == ServerStatus::Starting).count(), 1);
+    // A module none of whose sources is open: its preferred server turns out missing first.
+    std::fs::create_dir_all(h.root.join("lib")).unwrap();
+    std::fs::write(h.root.join("lib/mock.toml"), "").unwrap();
+    let path = h.root.join("lib/target/classes/p/Lib.class");
+    assert_eq!(h.mgr.java_class_file(&path, None, unused_name()).await.unwrap(), uri_of(&path));
+
+    // A jdtls serving the root keeps opening the modules' classes, as on main.
+    let h = harness_for(
+        "java",
+        "java",
+        &[("java-analyzer", json!({"experimental":{"java-analyzer/classFile":true}})), ("jdtls", incremental_caps())],
+        &["jdtls"],
+    );
+    h.launcher.state("java-analyzer").missing.store(true, Ordering::SeqCst);
+    std::fs::create_dir_all(h.root.join("lib")).unwrap();
+    std::fs::write(h.root.join("lib/mock.toml"), "").unwrap();
+    h.open("Root.java", "class Root {}\n");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let path = h.root.join("lib/target/classes/p/Lib.class");
+    assert_eq!(h.mgr.java_class_file(&path, None, unused_name()).await.unwrap(), uri_of(&path));
+    assert_eq!(h.statuses("jdtls").iter().filter(|s| **s == ServerStatus::Starting).count(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn class_file_opening_starts_java_analyzer_for_archive_classes() {
     const METHOD: &str = "java-analyzer/classFile";
@@ -8198,6 +8240,214 @@ async fn configuration_definition_uses_java_without_yaml_definition_capability()
     assert!(s.requested("textDocument/definition").is_empty());
 }
 
+/// java-analyzer answers Spring Boot configuration files itself; they are opened on it for
+/// Go to Declaration and Find Usages, with the editor's text, and closed again.
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_configuration_navigation_asks_java_analyzer_for_its_files() {
+    let h = harness_for(
+        "java",
+        "java",
+        &[("java-analyzer", incremental_caps()), ("jdtls", incremental_caps())],
+        &["jdtls"],
+    );
+    std::fs::write(h.root.join("pom.xml"), "<project/>").unwrap();
+    let s = h.launcher.state("java-analyzer");
+    let field = uri_of(&h.root.join("AppProps.java"));
+    let range = json!({"start": {"line": 6, "character": 16}, "end": {"line": 6, "character": 23}});
+    s.respond("textDocument/definition", json!([{"uri": field, "range": range}]));
+    s.respond("textDocument/references", json!([{"uri": uri_of(&h.root.join("Uses.java")), "range": range}]));
+    let open = |name: &str, language: &str, text: &str| {
+        let path = h.root.join(name);
+        std::fs::write(&path, "stale on disk").unwrap();
+        let doc = DocId::next();
+        h.mgr.did_open(doc, &path, &LanguageId::new(language), 1, text);
+        (doc, path)
+    };
+
+    // Navigation never starts it: until something else does, the file's own servers answer.
+    let (doc, yaml) = open("application.yml", "yaml", "app:\n  timeout: 5\n");
+    assert!(h.mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition).await.unwrap_or_default().is_empty());
+    assert!(h.statuses("java-analyzer").is_empty());
+    h.open("AppProps.java", "class AppProps {}");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+
+    let found = h.mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].range.start, Pos::new(6, 16));
+    let opened = s.notified("textDocument/didOpen");
+    let sent = opened.iter().find(|v| v["textDocument"]["uri"] == uri_of(&yaml)).expect("opened on java-analyzer");
+    assert_eq!(sent["textDocument"]["text"], "app:\n  timeout: 5\n");
+    assert_eq!(s.requested("textDocument/definition")[0]["position"], json!({"line": 1, "character": 4}));
+    eventually(|| s.notified("textDocument/didClose").iter().any(|v| v["textDocument"]["uri"] == uri_of(&yaml))).await;
+
+    let (doc, _) = open("bootstrap-prod.properties", "properties", "app.timeout=5\n");
+    let refs =
+        h.mgr.references_streaming(doc, Pos::new(0, 6), false, true, true, Default::default(), None).await.unwrap();
+    assert_eq!(refs.locations.len(), 1);
+    assert_eq!(s.requested("textDocument/references")[0]["context"]["includeDeclaration"], false);
+
+    // Other YAML is not sent, and jdtls is never started for any of it.
+    let asked = s.requested("textDocument/definition").len();
+    let (doc, other) = open("deployment.yml", "yaml", "app:\n  timeout: 5\n");
+    assert!(h.mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition).await.unwrap_or_default().is_empty());
+    assert_eq!(s.requested("textDocument/definition").len(), asked);
+    assert!(!s.notified("textDocument/didOpen").iter().any(|v| v["textDocument"]["uri"] == uri_of(&other)));
+    assert!(h.statuses("jdtls").is_empty());
+    h.mgr.shutdown_all().await;
+}
+
+/// Where java-analyzer is turned off or not installed, the files are left to their own servers.
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_configuration_navigation_skips_java_analyzer_when_it_is_not_the_java_server() {
+    for missing in [false, true] {
+        let h = harness_for(
+            "java",
+            "java",
+            &[("java-analyzer", incremental_caps()), ("jdtls", incremental_caps())],
+            &["jdtls"],
+        );
+        std::fs::write(h.root.join("pom.xml"), "<project/>").unwrap();
+        if missing {
+            h.launcher.state("java-analyzer").missing.store(true, Ordering::SeqCst);
+        } else {
+            h.mgr.set_servers_hook(Box::new(|_, configs| {
+                configs.iter().filter(|c| c.name != "java-analyzer").cloned().collect()
+            }));
+        }
+        let path = h.root.join("application.yml");
+        std::fs::write(&path, "app:\n  timeout: 5\n").unwrap();
+        let doc = DocId::next();
+        h.mgr.did_open(doc, &path, &LanguageId::new("yaml"), 1, "app:\n  timeout: 5\n");
+        let found = h.mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition).await.unwrap_or_default();
+        assert!(found.is_empty(), "missing={missing}");
+        let s = h.launcher.state("java-analyzer");
+        assert!(s.notified("textDocument/didOpen").is_empty() && s.requested("textDocument/definition").is_empty());
+        if !missing {
+            assert!(h.statuses("java-analyzer").is_empty());
+        }
+        h.mgr.shutdown_all().await;
+    }
+}
+
+const SPRING_YAML: &str = "app:\n  timeout: 5\n";
+
+fn app_props_field(h: &Harness) -> Value {
+    json!([{"uri": uri_of(&h.root.join("AppProps.java")), "range": {
+        "start": {"line": 6, "character": 16}, "end": {"line": 6, "character": 23}}}])
+}
+
+/// Opens `application.yml` as YAML once java-analyzer is ready.
+async fn open_spring_yaml(h: &Harness) -> (DocId, PathBuf) {
+    std::fs::write(h.root.join("pom.xml"), "<project/>").unwrap();
+    h.open("AppProps.java", "class AppProps {}");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let yaml = h.root.join("application.yml");
+    std::fs::write(&yaml, SPRING_YAML).unwrap();
+    let doc = DocId::next();
+    h.mgr.did_open(doc, &yaml, &LanguageId::new("yaml"), 1, SPRING_YAML);
+    (doc, yaml)
+}
+
+fn notified_for(s: &MockState, path: &Path, method: &str) -> usize {
+    s.notified(method).iter().filter(|v| v["textDocument"]["uri"] == uri_of(path)).count()
+}
+
+/// Navigation left out of java-analyzer's features is not asked of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_configuration_navigation_follows_java_analyzer_features() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |cfg| {
+        cfg.features = vec!["diagnostics".into()];
+    });
+    let s = h.launcher.state("java-analyzer");
+    s.respond("textDocument/definition", app_props_field(&h));
+    let (doc, yaml) = open_spring_yaml(&h).await;
+    assert!(h.mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition).await.unwrap_or_default().is_empty());
+    assert_eq!(notified_for(&s, &yaml, "textDocument/didOpen"), 0);
+    assert!(s.requested("textDocument/definition").is_empty());
+    h.mgr.shutdown_all().await;
+}
+
+/// While a request holds the file on java-analyzer, another one would share text it may not
+/// have: it leaves the file to its own servers. An answer the server withdraws is not a
+/// cancelled navigation either.
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_configuration_navigation_does_not_share_a_held_file() {
+    let h = harness_for("java", "java", &[("java-analyzer", incremental_caps())], &[]);
+    let s = h.launcher.state("java-analyzer");
+    let gate = Arc::new(Gate::default());
+    let (held, answer) = (gate.clone(), app_props_field(&h));
+    *s.responder.lock() = Some(Arc::new(move |_, method, _| {
+        (method == "textDocument/definition").then(|| {
+            held.hold();
+            answer.clone()
+        })
+    }));
+    let (doc, yaml) = open_spring_yaml(&h).await;
+    let first = h.mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition);
+    let second = async {
+        eventually(|| gate.entered()).await;
+        let found = h.mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition).await.unwrap_or_default();
+        gate.open();
+        found
+    };
+    let (first, second) = tokio::join!(first, second);
+    assert_eq!(first.unwrap().len(), 1);
+    assert!(second.is_empty());
+    assert_eq!(s.requested("textDocument/definition").len(), 1);
+    assert_eq!(notified_for(&s, &yaml, "textDocument/didOpen"), 1);
+
+    *s.responder.lock() = None;
+    s.errors.lock().insert("textDocument/definition".into(), (-32801, "content modified".into()));
+    // No YAML server here: the navigation goes on to report that, not a cancellation.
+    let withdrawn = h.mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition).await;
+    assert!(withdrawn.is_err_and(|e| e.kind == ide_core::error::ErrorKind::Unavailable));
+    h.mgr.shutdown_all().await;
+}
+
+/// A java-analyzer that stops answering holds up the YAML server's answer only briefly.
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_configuration_navigation_does_not_wait_long_for_a_stuck_java_analyzer() {
+    let (ja, yaml_ls) = ([("java-analyzer", incremental_caps())], [("yaml-ls", incremental_caps())]);
+    let h = harness_languages(&[("java", "java", &ja), ("yaml", "yml", &yaml_ls)], |_| {});
+    let s = h.launcher.state("java-analyzer");
+    let gate = Arc::new(Gate::default());
+    let held = gate.clone();
+    *s.responder.lock() = Some(Arc::new(move |_, method, _| {
+        (method == "textDocument/definition").then(|| {
+            held.hold();
+            Value::Null
+        })
+    }));
+    let key = json!({"uri": uri_of(&h.root.join("application.yml")), "range": {
+        "start": {"line": 1, "character": 2}, "end": {"line": 1, "character": 9}}});
+    h.launcher.state("yaml-ls").respond("textDocument/definition", key);
+    let (doc, _) = open_spring_yaml(&h).await;
+    h.wait_status("yaml-ls", ServerStatus::Ready).await;
+    let started = std::time::Instant::now();
+    let found = h.mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition).await.unwrap();
+    let waited = started.elapsed();
+    gate.open();
+    assert!(gate.entered());
+    assert_eq!(found.len(), 1);
+    assert!(waited < Duration::from_secs(5), "{waited:?}");
+    h.mgr.shutdown_all().await;
+}
+
+/// With java-analyzer configured for YAML too, the editor's document is not closed under it.
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_configuration_navigation_keeps_a_document_open_on_java_analyzer() {
+    let ja = [("java-analyzer", incremental_caps())];
+    let h = harness_languages(&[("java", "java", &ja), ("yaml", "yml", &ja)], |_| {});
+    let s = h.launcher.state("java-analyzer");
+    s.respond("textDocument/definition", app_props_field(&h));
+    let (doc, yaml) = open_spring_yaml(&h).await;
+    eventually(|| notified_for(&s, &yaml, "textDocument/didOpen") == 1).await;
+    assert_eq!(h.mgr.goto(doc, Pos::new(1, 4), GotoKind::Definition).await.unwrap().len(), 1);
+    assert_eq!(notified_for(&s, &yaml, "textDocument/didOpen"), 1);
+    assert_eq!(notified_for(&s, &yaml, "textDocument/didClose"), 0);
+    h.mgr.shutdown_all().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn configuration_usages_merge_native_and_unsaved_profiles_without_sibling_modules() {
     let mut caps = incremental_caps();
@@ -9932,7 +10182,7 @@ async fn a_joining_server_reads_the_files_only_while_it_serves_the_other_languag
     h.wait_status("main", ServerStatus::Missing).await;
     h.wait_status("alt", ServerStatus::Ready).await;
     eventually(|| opened(&h, "alt", &template)).await;
-    assert!(opened(&h, "own", &template));
+    eventually(|| opened(&h, "own", &template)).await;
     let code = h.root.join("a.cd");
     std::fs::write(&code, "y").unwrap();
     h.mgr.did_open(DocId::next(), &code, &LanguageId::new("code"), 1, "y");
@@ -11091,32 +11341,32 @@ async fn move_uses_java_analyzer_when_advertised() {
         "java-analyzer/move": true,
     });
     let h = harness_configured("java", "java", &[("java-analyzer", ja_caps), ("jdtls", incremental_caps())], |_| {});
-    let (doc, path) =
-        h.open("Dog.java", "package app;\npublic class Dog extends Animal {\n    int bark() { return 1; }\n}\n");
+    let (doc, path) = h.open("Dog.java", "package app;\npublic class Dog {\n}\n");
     for name in ["java-analyzer", "jdtls"] {
         h.wait_status(name, ServerStatus::Ready).await;
     }
     let (ja, jdtls) = (h.launcher.state("java-analyzer"), h.launcher.state("jdtls"));
     eventually(|| !ja.notified("textDocument/didOpen").is_empty()).await;
-    let caret = Pos::new(2, 9);
+    let caret = Pos::new(1, 13);
+    let at = |l0: u32, c0: u32, l1: u32, c1: u32| json!({"start":{"line":l0,"character":c0},"end":{"line":l1,"character":c1}});
 
     ja.respond(
         "java-analyzer/moveInfo",
         json!({
-            "kind": "instanceMethod",
-            "label": "app.Dog.bark()",
-            "destinations": [{
-                "kind": "parameter", "id": "parameter:target", "name": "target",
-                "qualifiedName": "app.Target", "targetType": "app.Target", "isField": false,
-            }],
+            "kind": "type",
+            "label": "app.Dog",
+            "topLevel": true,
+            "destinations": [{ "kind": "newFile", "id": "newFile", "name": "NewDog" }],
         }),
     );
     let info = h.mgr.java_move_info(doc, caret, Default::default()).await.unwrap();
-    assert_eq!(info.label, "app.Dog.bark()");
-    assert_eq!(info.destinations[0].id, "parameter:target");
+    assert_eq!(info.kind, MoveKind::Type);
+    assert_eq!(info.label, "app.Dog");
+    assert!(info.top_level);
+    assert_eq!(info.destinations[0].name, "NewDog");
     assert_eq!(
         ja.requested("java-analyzer/moveInfo")[0],
-        json!({ "textDocument": { "uri": uri_of(&path) }, "position": { "line": 2, "character": 9 } })
+        json!({ "textDocument": { "uri": uri_of(&path) }, "position": { "line": 1, "character": 13 } })
     );
     assert!(jdtls.requested("java/getMoveDestinations").is_empty());
 
@@ -11124,12 +11374,12 @@ async fn move_uses_java_analyzer_when_advertised() {
         "java-analyzer/move",
         json!({
             "edit": { "changes": {
-                uri_of(&path): [{
-                    "range": { "start": { "line": 2, "character": 0 }, "end": { "line": 2, "character": 0 } },
-                    "newText": "",
-                }],
+                uri_of(&path): [{ "range": at(1, 0, 1, 0), "newText": "" }],
             } },
-            "problems": [{ "severity": "warning", "message": "Review this call" }],
+            "problems": [{
+                "severity": "warning", "message": "Review this call",
+                "location": { "uri": uri_of(&path), "range": at(1, 13, 1, 16) },
+            }],
         }),
     );
     let res = h
@@ -11137,23 +11387,80 @@ async fn move_uses_java_analyzer_when_advertised() {
         .java_move_refactor(
             doc,
             caret,
-            MoveChoice { kind: "parameter".to_owned(), id: "parameter:target".to_owned() },
+            MoveKind::Type,
+            MoveChoice { kind: "newFile".to_owned(), id: "newFile".to_owned(), name: "NewDog".to_owned() },
             Default::default(),
         )
         .await
         .unwrap();
     assert_eq!(res.problems[0].severity, ProblemSeverity::Warning);
+    let location = res.problems[0].location.as_ref().expect("the problem location is converted");
+    assert_eq!(location.path, path);
+    assert_eq!(location.range, rng(1, 13, 1, 16));
     assert!(res.edit.is_some());
     assert!(res.confirmation.is_none());
     assert_eq!(
         ja.requested("java-analyzer/move")[0],
         json!({
             "textDocument": { "uri": uri_of(&path) },
-            "position": { "line": 2, "character": 9 },
-            "destination": { "kind": "parameter", "id": "parameter:target" },
+            "position": { "line": 1, "character": 13 },
+            "kind": "type",
+            "destination": { "kind": "newFile", "id": "newFile", "name": "NewDog" },
         })
     );
     assert!(jdtls.requested("java/move").is_empty());
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn move_sends_the_element_kind_and_a_client_chosen_class() {
+    let mut ja_caps = incremental_caps();
+    ja_caps["positionEncoding"] = json!("utf-8");
+    ja_caps["experimental"] = json!({
+        "java-analyzer/moveInfo": true,
+        "java-analyzer/move": true,
+    });
+    let h = harness_configured("java", "java", &[("java-analyzer", ja_caps)], |_| {});
+    let (doc, path) = h.open("Dog.java", "package app;\nclass Dog {\n    static void bark() {}\n}\n");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let ja = h.launcher.state("java-analyzer");
+    eventually(|| !ja.notified("textDocument/didOpen").is_empty()).await;
+    let caret = Pos::new(2, 15);
+    let at = |l0: u32, c0: u32, l1: u32, c1: u32| json!({"start":{"line":l0,"character":c0},"end":{"line":l1,"character":c1}});
+
+    // A static member has no local destinations: the class comes from workspace/symbol.
+    ja.respond(
+        "java-analyzer/moveInfo",
+        json!({ "kind": "staticMember", "label": "app.Dog.bark()", "destinations": [] }),
+    );
+    let info = h.mgr.java_move_info(doc, caret, Default::default()).await.unwrap();
+    assert_eq!(info.kind, MoveKind::StaticMember);
+    assert!(info.destinations.is_empty());
+    assert!(!info.top_level);
+
+    ja.respond(
+        "java-analyzer/move",
+        json!({ "edit": { "changes": { uri_of(&path): [{ "range": at(2, 0, 2, 0), "newText": "" }] } } }),
+    );
+    h.mgr
+        .java_move_refactor(
+            doc,
+            caret,
+            MoveKind::StaticMember,
+            MoveChoice { kind: "class".to_owned(), id: "app.Cat".to_owned(), name: String::new() },
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        ja.requested("java-analyzer/move")[0],
+        json!({
+            "textDocument": { "uri": uri_of(&path) },
+            "position": { "line": 2, "character": 15 },
+            "kind": "staticMember",
+            "destination": { "kind": "class", "id": "app.Cat", "name": "" },
+        })
+    );
     h.mgr.shutdown_all().await;
 }
 

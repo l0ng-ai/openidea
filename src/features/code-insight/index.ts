@@ -3,6 +3,7 @@
  * type hierarchies, and language server status. Editor-side LSP features live
  * in `editor/lsp`; the two talk only through actions.
  */
+import { alsoInDiff } from "@/editor/lsp/lsp";
 import { registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import {
@@ -30,6 +31,7 @@ import {
   showUsageResults,
   showUsagesPopup,
 } from "./usages";
+import { viewContext } from "./ipc";
 import { HierarchyTabs, HierarchyView } from "./HierarchyView";
 import { resetHierarchy, showHierarchy } from "./hierarchy";
 import { installServerEvents, linterCovers } from "./servers";
@@ -142,14 +144,20 @@ export function activate(): () => void {
     }),
     registerOverlay({ id: "code-insight.usagesPopup", component: UsagesPopup }),
     registerActions([
-      { id: "find.usages", title: "Find Usages", category: "Find", when: EDITOR_WHEN, run: () => findUsages() },
-      {
-        id: "find.showUsages",
-        title: "Show Usages",
-        category: "Find",
-        when: EDITOR_WHEN,
-        run: () => showUsagesPopup(),
-      },
+      alsoInDiff(
+        { id: "find.usages", title: "Find Usages", category: "Find", when: EDITOR_WHEN, run: () => findUsages() },
+        (view) => findUsages(viewContext(view)),
+      ),
+      alsoInDiff(
+        {
+          id: "find.showUsages",
+          title: "Show Usages",
+          category: "Find",
+          when: `${EDITOR_WHEN} || usagesWidenable`,
+          run: () => showUsagesPopup(),
+        },
+        (view) => showUsagesPopup(viewContext(view)),
+      ),
       {
         id: "find.recentUsages",
         title: "Recent Find Usages",

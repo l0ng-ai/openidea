@@ -17,7 +17,7 @@ import {
   findMatchesInNode,
   openDetailsContaining,
   revealPreviewRange,
-  setPreviewHighlight,
+  usePreviewHighlights,
 } from "./highlight";
 
 export function PreviewFind({
@@ -29,8 +29,9 @@ export function PreviewFind({
   shown: boolean;
   previewOnly: boolean;
 }) {
-  const available = shown && previewOnly;
+  const available = shown;
   const [open, setOpen] = useState(false);
+  const setPreviewHighlight = usePreviewHighlights(available && open);
   const [search, setSearch] = useState("");
   const [options, setOptions] = useState<FindOptions>(DEFAULT_FIND_OPTIONS);
   const [count, setCount] = useState({ total: 0, current: 0 });
@@ -39,20 +40,23 @@ export function PreviewFind({
   const ranges = useRef<Range[]>([]);
   const index = useRef(0);
 
-  const highlight = useCallback((pane: HTMLElement, reveal: boolean) => {
-    const current = ranges.current[index.current];
-    if (current && reveal) {
-      openDetailsContaining(current, pane);
-      revealPreviewRange(current, pane);
-    }
-    setPreviewHighlight(
-      PREVIEW_FIND_HIGHLIGHT,
-      pane,
-      ranges.current.filter((range) => range !== current),
-    );
-    setPreviewHighlight(PREVIEW_FIND_CURRENT_HIGHLIGHT, pane, current ? [current] : []);
-    setCount({ total: ranges.current.length, current: current ? index.current + 1 : 0 });
-  }, []);
+  const highlight = useCallback(
+    (pane: HTMLElement, reveal: boolean) => {
+      const current = ranges.current[index.current];
+      if (current && reveal) {
+        openDetailsContaining(current, pane);
+        revealPreviewRange(current, pane);
+      }
+      setPreviewHighlight(
+        PREVIEW_FIND_HIGHLIGHT,
+        pane,
+        ranges.current.filter((range) => range !== current),
+      );
+      setPreviewHighlight(PREVIEW_FIND_CURRENT_HIGHLIGHT, pane, current ? [current] : []);
+      setCount({ total: ranges.current.length, current: current ? index.current + 1 : 0 });
+    },
+    [setPreviewHighlight],
+  );
 
   const step = useCallback(
     (pane: HTMLElement | null, delta: number) => {
@@ -89,7 +93,8 @@ export function PreviewFind({
         if (matchesFindBinding("find.next", stroke)) return "next";
         if (matchesFindBinding("find.previous", stroke)) return "previous";
       }
-      if (matchesFindBinding("find.inFile", stroke) && (inPreview || ownsPreviewPane(pane, target))) return "open";
+      if (!matchesFindBinding("find.inFile", stroke)) return;
+      if (inPreview || (previewOnly && ownsPreviewPane(pane, target))) return "open";
     };
     const off = registerKeyClaim((event, stroke) => !!actionFor(event, stroke));
     const keydown = (event: KeyboardEvent) => {
@@ -113,7 +118,7 @@ export function PreviewFind({
       off();
       document.removeEventListener("keydown", keydown, true);
     };
-  }, [available, close, open, root, step]);
+  }, [available, close, open, previewOnly, root, step]);
 
   useEffect(() => {
     const pane = root.current;
@@ -143,8 +148,6 @@ export function PreviewFind({
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
-      setPreviewHighlight(PREVIEW_FIND_HIGHLIGHT, pane, []);
-      setPreviewHighlight(PREVIEW_FIND_CURRENT_HIGHLIGHT, pane, []);
     };
   }, [available, highlight, options, open, root, search]);
 

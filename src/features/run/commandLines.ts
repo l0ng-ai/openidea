@@ -8,6 +8,7 @@
 import { executeAction } from "@/platform/actions";
 import { activePython, parseArgs } from "@/platform/commandLine";
 import type { RunConfig } from "@/platform/ipc";
+import { isAbsolutePath } from "@/platform/paths";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import type { RunAnythingProvider, TerminalCommandContext } from "@/workbench/contributions";
@@ -52,11 +53,10 @@ export function parseCommandLine(line: string, windowsPaths = false): CommandLin
 
 const trimDir = (dir: string | null | undefined) => (dir ?? "").replace(/^\.(?:\/|$)/, "").replace(/\/+$/, "");
 const join = (dir: string, path: string) => (path ? `${dir.replace(/\/+$/, "")}/${path}` : dir);
-const isAbsolute = (path: string) => path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path);
 
 /** A configuration's relative program (`.venv/bin/pytest`) made absolute, so it runs from another folder. */
 function absoluteCommand(command: string, dir: string): string {
-  return /[\\/]/.test(command) && !isAbsolute(command) ? join(dir, command) : command;
+  return /[\\/]/.test(command) && !isAbsolutePath(command) ? join(dir, command) : command;
 }
 
 /**

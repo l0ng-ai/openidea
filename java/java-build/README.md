@@ -14,7 +14,11 @@ The IDE's own build of Maven and Gradle modules (`ide_build::jbuild`). The jar h
 
   Replies carry the request's `id`: `diagnostic` (1-based line, 0-based UTF-16 column),
   `output` (a class file and the source it came from), `generated` (a source an annotation
-  processor wrote), `output-text`, then `done`. `ready` and `fatal` concern the server.
+  processor wrote, with the source of its originating element when there is one), `output-text`,
+  then `done`. `ready` and `fatal` concern the server. On JDKs before 18, whose javac drops
+  originating elements, the server wraps the annotation processors' `Filer` to find that source
+  (`Origins.java`). `-Dopenidea.javac.recordOrigins=false` in `.mvn/jvm.config` turns that off;
+  `=true` turns it on for a newer JDK.
 
 - `ai.openidea.javac.maven.BuildModel` (`maven/`): a Maven core extension, loaded with
   `-Dmaven.ext.class.path`. With `-Dopenidea.build.output=<dir>` it redirects every project's
