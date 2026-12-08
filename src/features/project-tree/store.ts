@@ -203,9 +203,8 @@ interface ProjectTreeState {
   unavailableRoots: ReadonlySet<string>;
   /**
    * The listings come from the remote tree cache and are being read again (#8677): when they
-   * were saved. File operations wait for the live tree.
+   * were saved (null when the cache does not say). File operations wait for the live tree.
    */
-  /** `savedAtMs` is null when the cache does not say when it was saved. */
   cached: { savedAtMs: number | null } | null;
 }
 

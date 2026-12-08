@@ -61,7 +61,9 @@ import { projectFolder, relativePath, useProject } from "@/platform/project";
 export type { PathKind } from "@/platform/copyPath";
 
 /** Nodes that may be renamed, moved or deleted (not roots, groups, library sources or unavailable paths). */
-const mutable = (n: ProjectNode) => !n.root && !n.placeholder && !n.readOnly && !isUnavailablePath(n.path);
+/** Not while the tree shows the remote tree cache (#8677): its nodes may be gone on the server. */
+const mutable = (n: ProjectNode) =>
+  !n.root && !n.placeholder && !n.readOnly && !isUnavailablePath(n.path) && !get().cached;
 
 const get = () => useProjectTree.getState();
 const caseInsensitiveOs = (os: string) => os === "windows" || os === "macos";

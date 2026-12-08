@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { REMOTE_TREE_CACHE_MAX_FOLDERS, type FileEntry, type RemoteTreeCache } from "@/bindings";
+import { REMOTE_TREE_CACHE_MAX_FOLDERS, type FileEntry, type RemoteSession, type RemoteTreeCache } from "@/bindings";
 import { evaluateWhen } from "@/platform/context";
 import { IpcError } from "@/platform/ipc";
+import { remoteLocation, useRemote } from "@/platform/remote";
 import { setProjectFsForTests, type ProjectFs } from "./fs";
-import { cachedListings, remoteTreeSaver, snapshot } from "./remoteCache";
+import type { ProjectNode } from "./model";
+import { beginRename, openRenameDialog } from "./operations";
+import { cachedListings, currentSave, remoteTreeSaver, snapshot, trackTreeLocation } from "./remoteCache";
 import { initProjectTree, isReadOnlyPath, setSelection, showCachedListings, useProjectTree } from "./store";
 
 const ROOT = "/home/u/app";
@@ -48,7 +51,15 @@ beforeEach(() => localStorage.clear());
 afterEach(() => {
   setProjectFsForTests(null);
   initProjectTree(null);
+  useRemote.setState({ session: null });
 });
+
+/** Connects this window to `distro` at ROOT (the session alone, without routing commands). */
+function connect(distro: string) {
+  const session = { target: { kind: "wsl", distro }, root: ROOT, host: distro, os: "linux", commands: [] };
+  useRemote.setState({ session: session as RemoteSession });
+  return remoteLocation(session.target as RemoteSession["target"], ROOT);
+}
 
 describe("snapshot", () => {
   it("keeps the root's folders, root and expanded first, and round-trips entries", () => {
@@ -194,7 +205,59 @@ describe("showCachedListings", () => {
   });
 });
 
+describe("the location a save goes to", () => {
+  it("is the one the tree was loaded for, not a later session with the same root", () => {
+    const tracker = trackTreeLocation();
+    try {
+      const a = connect("a");
+      initProjectTree(ROOT, "app");
+      useProjectTree.setState({ listings: new Map([[ROOT, [entry(`${ROOT}/a.txt`)]]]) });
+      expect(tracker.current()).toBe(a);
+      expect(currentSave(tracker.current())?.location).toBe(a);
+
+      // The window switches to host b: the tree is still a's until it is reset.
+      connect("b");
+      useProjectTree.setState({ listings: new Map([[ROOT, [entry(`${ROOT}/a2.txt`)]]]) });
+      expect(tracker.current()).toBe(a);
+      expect(currentSave(tracker.current())).toBeNull();
+
+      initProjectTree(ROOT, "app");
+      expect(tracker.current()).toBeNull();
+      useProjectTree.setState({ listings: new Map([[ROOT, [entry(`${ROOT}/b.txt`)]]]) });
+      expect(currentSave(tracker.current())?.location).toBe(connect("b"));
+    } finally {
+      tracker.dispose();
+    }
+  });
+});
+
 describe("file operations while cached", () => {
+  it("are refused from anywhere, the context menu too", async () => {
+    const fs = fakeFs({ [ROOT]: [entry(`${ROOT}/a.txt`)] });
+    initProjectTree(ROOT, "app");
+    const done = showCachedListings(ROOT, new Map([[ROOT, [entry(`${ROOT}/a.txt`)]]]), new Set(), 1);
+    const node = {
+      key: `${ROOT}/a.txt`,
+      path: `${ROOT}/a.txt`,
+      chain: [`${ROOT}/a.txt`],
+      label: "a.txt",
+      dir: false,
+      root: false,
+      entry: entry(`${ROOT}/a.txt`),
+      ignored: false,
+      excluded: false,
+      symlink: false,
+    } as ProjectNode;
+    beginRename(node);
+    await openRenameDialog(node);
+    expect(useProjectTree.getState().editing).toBeNull();
+
+    fs.release();
+    await done;
+    beginRename(node);
+    expect(useProjectTree.getState().editing).not.toBeNull();
+  });
+
   it("are disabled by their when clauses", () => {
     expect(
       evaluateWhen("projectViewFocus && !projectTreeCached", { projectViewFocus: true, projectTreeCached: true }),
