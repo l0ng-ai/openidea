@@ -74,7 +74,14 @@ import { usePluginT } from "./pluginText";
 import { setPluginOutput } from "./views/outputStore";
 import { PLUGIN_LOG_EDITOR_KIND } from "./views/logEditor";
 import type { PluginLogEditorData } from "./views/logTab";
-import { bumpView, clearViewBadges, deliverViewMessage, replaceViewBadges, setViewBadge } from "./views/viewStore";
+import {
+  bumpView,
+  clearPendingViewMessages,
+  clearViewBadges,
+  deliverViewMessage,
+  replaceViewBadges,
+  setViewBadge,
+} from "./views/viewStore";
 import { revealWindowView } from "./views/viewWindows";
 import { openPluginDialog } from "./views/dialog";
 import { openPluginSettings } from "./settings";
@@ -981,6 +988,7 @@ function refreshOnProjectChange(): () => void {
     windowStatus.clear();
     usePluginStatusItems.setState({ items: new Map() });
     clearViewBadges();
+    clearPendingViewMessages();
     refreshEventKinds();
     refreshStatusItems();
     refreshViewBadges();
