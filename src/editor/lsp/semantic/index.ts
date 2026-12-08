@@ -302,14 +302,19 @@ const semanticPlugin = ViewPlugin.fromClass(
       if (u.docChanged || tree !== this.tree) {
         this.tree = tree;
         this.refresh();
-        if (languageSemantics(docOf(this.view)?.language)?.rangesIn) {
+        const semantics = languageSemantics(docOf(this.view)?.language);
+        if (semantics?.rangesIn) {
           // Recompute the lines on screen and those edited; the rest of the file waits for a pause.
           const queued = this.pending !== null;
           const ranges = (this.pending ?? []).map((r) => ({
             from: u.changes.mapPos(r.from, -1),
             to: u.changes.mapPos(r.to, 1),
           }));
-          u.changes.iterChangedRanges((_fromA, _toA, from, to) => void ranges.push({ from, to }));
+          const reach = semantics.rangesReach ?? 0;
+          const end = u.state.doc.length;
+          u.changes.iterChangedRanges(
+            (_fromA, _toA, from, to) => void ranges.push({ from, to: Math.min(end, to + reach) }),
+          );
           this.pending = ranges;
           this.pendingEdit = true;
           if (!queued) queueMicrotask(() => this.refreshWindows());

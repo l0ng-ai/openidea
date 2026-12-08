@@ -91,6 +91,8 @@ const javaSemantics: LanguageSemantics = {
     ],
     fallback: windows.flatMap(({ from, to }) => javaDeclarationRanges(tree, from, to)),
   }),
+  // `javaKeywordRanges` reads up to 300 characters before `yield` and `when`.
+  rangesReach: 300,
   tokenClasses({ type, modifiers, classes, from, doc, tree }) {
     // Relies on jdtls sending only contextual keywords (`sealed`, `permits`, `record`, `non-sealed`) as `modifier` tokens.
     if (type === "modifier" || type === "keyword") classes.push("cm-sem-keyword");

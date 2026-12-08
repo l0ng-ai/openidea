@@ -279,4 +279,42 @@ describe("parse-tree colours of a large Java file while editing", () => {
     expect(marks(view, from, to)).toEqual(typed);
     view.destroy();
   });
+
+  it("drops a server colour that an edit on the line before turns into a keyword, though off screen", async () => {
+    const fields = Array.from({ length: 1_500 }, (_, i) => `  int f${i};`);
+    const lines = ["class A {", ...fields, "  public static int", "  yield() { return 42; }", "}"];
+    const text = lines.join("\n");
+    const yieldLine = lines.length - 2;
+    // jdtls: `yield` declares a static method.
+    server.tokens = {
+      data: [yieldLine, 2, 5, 0, 3],
+      tokenTypes: ["method"],
+      tokenModifiers: ["static", "declaration"],
+    };
+    const support = await loadSupport(findLanguageDescription("Java", "A.java")!);
+    vi.useFakeTimers();
+    const view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({
+        doc: text,
+        extensions: [support!, lspDoc.of({ doc: 71, language: "java" } as EditorDocContext), semanticExtension()],
+      }),
+    });
+    ensureSyntaxTree(view.state, view.state.doc.length, 60_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const yieldAt = text.indexOf("yield()");
+    const yieldMarks = () => marks(view, yieldAt, yieldAt + 5).map((m) => m[2]);
+    expect(yieldMarks()).toEqual(["cm-sem-function cm-sem-static cm-sem-declaration"]);
+    expect(view.viewport.to).toBeLessThan(yieldAt);
+    // Without the modifiers `yield` follows `;` and is a keyword, which drops the server's mark; typing others
+    // back before the pause leaves it a method declared from the parse tree, as a whole-file pass would.
+    const modifiers = text.indexOf("public static int");
+    view.dispatch({ changes: { from: modifiers, to: modifiers + "public static int".length } });
+    await vi.advanceTimersByTimeAsync(0);
+    view.dispatch({ changes: { from: modifiers, insert: "public int" } });
+    await vi.advanceTimersByTimeAsync(300);
+    const at = view.state.doc.toString().indexOf("yield()");
+    expect(marks(view, at, at + 5).map((m) => m[2])).toEqual(["cm-sem-function cm-sem-declaration"]);
+    view.destroy();
+  });
 });
