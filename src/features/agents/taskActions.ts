@@ -310,7 +310,8 @@ export const taskActions: Action[] = [
           })
         )?.[0];
       if (!available.some((p) => p.id === provider)) return;
-      updateComposer(task.id, { targetProvider: provider });
+      if (state.composers.get(task.id)?.targetProvider !== provider)
+        updateComposer(task.id, { targetProvider: provider, targetConfig: undefined });
       focusComposer(task.id);
     },
   },

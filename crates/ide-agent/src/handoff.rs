@@ -15,8 +15,28 @@ pub(super) fn retain_history(segments: &mut Vec<AgentSegment>, provider: &str, e
 }
 
 impl Task {
-    pub(super) async fn prepare_handoff(self: &Arc<Self>, target: &str, epoch: u64) -> Result<(), String> {
+    pub(super) async fn prepare_handoff(
+        self: &Arc<Self>,
+        target: &str,
+        choices: &[AgentConfigChoice],
+        epoch: u64,
+    ) -> Result<(), String> {
         if self.state.lock().task.provider == target {
+            // An earlier queued message may already have opened this recipient's session.
+            for choice in choices {
+                let current = self
+                    .state
+                    .lock()
+                    .task
+                    .config
+                    .iter()
+                    .any(|o| o.id == choice.id && o.current.as_ref() == Some(&choice.value));
+                if !current {
+                    AgentManager::set_task_config(self.clone(), &choice.id, choice.value.clone())
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
+            }
             return Ok(());
         }
         if self.adopts_replay() {
@@ -49,7 +69,7 @@ impl Task {
         if self.shared.shut_down_since(epoch) {
             return Err("The agent manager shut down.".into());
         }
-        let config = self.shared.known_config(target);
+        let config = self.shared.session_config(target, choices);
         let commands = self.shared.known_commands(target);
         let capabilities = self.shared.probes.lock().get(target).map(|p| p.capabilities).unwrap_or_default();
         let mut s = self.state.lock();
@@ -64,7 +84,7 @@ impl Task {
         s.pending_model = None;
         s.model_choice += 1;
         s.discovering_model = None;
-        s.wanted.clear();
+        s.wanted = choices.to_vec();
         s.task.model = model_of(&config);
         s.task.config = config;
         s.task.commands = commands;

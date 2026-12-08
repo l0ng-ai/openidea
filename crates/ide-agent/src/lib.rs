@@ -528,6 +528,30 @@ impl Shared {
         self.config_for_new_task(config, provider)
     }
 
+    fn session_config(&self, provider: &str, wanted: &[AgentConfigChoice]) -> Vec<AgentConfigOption> {
+        let catalog = self.paths.catalogs.cached(self, provider);
+        let mut levels = self.thought_levels_for_new_task(catalog.thought_levels, provider);
+        let mut config = self.config_for_new_task(catalog.config, provider);
+        for choice in wanted {
+            if let Some(o) = config.iter_mut().find(|o| o.id == choice.id) {
+                o.current = Some(choice.value.clone());
+            }
+        }
+        if let Some(model) = model_of(&config)
+            && let Some(levels) = levels.remove(&model)
+        {
+            config.extend(levels.into_iter().map(|mut o| {
+                if let Some(choice) =
+                    wanted.iter().find(|c| c.id == o.id && o.values.iter().any(|v| v.value == c.value))
+                {
+                    o.current = Some(choice.value.clone());
+                }
+                o
+            }));
+        }
+        config
+    }
+
     fn config_for_new_task(&self, mut config: Vec<AgentConfigOption>, provider: &str) -> Vec<AgentConfigOption> {
         // Model-specific options are offered separately, never as provider-wide defaults.
         config.retain(|o| !config::is_per_model_option(o));
@@ -1876,6 +1900,7 @@ impl AgentManager {
             .spec(&req.provider)
             .ok_or_else(|| IdeError::invalid(format!("unknown agent {}", req.provider)))?;
         let mut prompt = clean(req.prompt).ok_or_else(|| IdeError::invalid("describe the task first"))?;
+        prompt.target_config.clear();
         prompt.target_provider = None; // The new task's provider is selected by the create request.
         let custom_title = explicit_title.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
         let title_renamed = custom_title.is_some();
@@ -1937,27 +1962,8 @@ impl AgentManager {
             }
         };
         // Until the session reports its own, show what the agent offered last time with the choices applied.
-        let catalog = self.shared.paths.catalogs.cached(&self.shared, &spec.id);
-        let mut levels = self.shared.thought_levels_for_new_task(catalog.thought_levels, &spec.id);
-        let mut config = self.shared.config_for_new_task(catalog.config, &spec.id);
         let mut wanted = req.config;
-        for choice in &wanted {
-            if let Some(o) = config.iter_mut().find(|o| o.id == choice.id) {
-                o.current = Some(choice.value.clone());
-            }
-        }
-        if let Some(model) = model_of(&config)
-            && let Some(levels) = levels.remove(&model)
-        {
-            config.extend(levels.into_iter().map(|mut o| {
-                if let Some(choice) =
-                    wanted.iter().find(|c| c.id == o.id && o.values.iter().any(|v| v.value == c.value))
-                {
-                    o.current = Some(choice.value.clone());
-                }
-                o
-            }));
-        }
+        let mut config = self.shared.session_config(&spec.id, &wanted);
         if let Some(meta) = &automation_meta {
             let interactive = self
                 .shared
@@ -2229,13 +2235,16 @@ impl AgentManager {
 
     /// Changes a session setting (model, mode…): right away when the agent runs, else when it next starts.
     pub async fn set_config(&self, id: &str, option: &str, value: String) -> IdeResult<()> {
-        let task = self.task(id)?;
+        Self::set_task_config(self.task(id)?, option, value).await
+    }
+
+    async fn set_task_config(task: Arc<Task>, option: &str, value: String) -> IdeResult<()> {
         let provider = task.state.lock().task.provider.clone();
-        let discovered = self
+        let discovered = task
             .shared
             .paths
             .catalogs
-            .cached(&self.shared, &provider)
+            .cached(&task.shared, &provider)
             .config
             .iter()
             .find(|o| o.id == option && o.category.as_deref() == Some("model"))
@@ -2317,7 +2326,7 @@ impl AgentManager {
             && (previous.as_deref() != Some(value.as_str()) || !model_options)
         {
             let provider = task.state.lock().task.provider.clone();
-            let levels = self.shared.paths.catalogs.load_levels(&self.shared, &provider, &value).await;
+            let levels = task.shared.paths.catalogs.load_levels(&task.shared, &provider, &value).await;
             // Another selection may have superseded this discovery while it was waiting.
             if task.state.lock().model_choice != model_choice {
                 return Ok(());
@@ -4958,7 +4967,7 @@ impl Task {
             }
             self.state.lock().active_scheduled_turn = scheduled.clone();
             if let Some(target) = &prompt.target_provider
-                && let Err(reason) = self.prepare_handoff(target, epoch).await
+                && let Err(reason) = self.prepare_handoff(target, &prompt.target_config, epoch).await
             {
                 if self.shared.shut_down_since(epoch) {
                     return;
@@ -5595,7 +5604,8 @@ impl Task {
     async fn steer(self: &Arc<Self>, prompt: AgentPrompt) -> Result<(), AgentPrompt> {
         let live = self.live.lock().clone().filter(|l| l.capabilities.steer && !l.peer.is_closed());
         let provider = self.state.lock().task.provider.clone();
-        if prompt.target_provider.as_ref().is_some_and(|target| target != &provider) {
+        if !prompt.target_config.is_empty() || prompt.target_provider.as_ref().is_some_and(|target| target != &provider)
+        {
             return Err(prompt);
         }
         let cursor = self.shared.base_id(&provider) == "cursor";
@@ -7529,6 +7539,7 @@ fn continuation_prompt_for(reason: InterruptionReason) -> AgentPrompt {
     };
     AgentPrompt {
         target_provider: None,
+        target_config: Vec::new(),
         text: format!(
             "The previous turn was interrupted because {cause}. Inspect the current workspace and git state before repeating any side-effecting commands, then continue from where you left off."
         ),

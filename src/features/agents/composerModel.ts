@@ -27,6 +27,7 @@ export interface FileRef {
 
 export interface ComposerDraft {
   targetProvider?: string;
+  targetConfig?: AgentPrompt["targetConfig"];
   text: string;
   files: FileRef[];
   images: AgentImage[];

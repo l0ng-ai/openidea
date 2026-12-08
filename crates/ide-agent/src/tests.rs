@@ -8350,16 +8350,25 @@ async fn rollback_clears_prompt_suggestions() {
 async fn provider_handoff_waits_for_the_turn_and_seeds_only_the_new_session() {
     let tmp = tempfile::tempdir().unwrap();
     let agent = Arc::new(FakeAgent::default());
+    *agent.extra_options.lock() = effort_options(&["low", "high"], "low");
     let mgr = manager(tmp.path(), agent.clone());
     let task = mgr
         .create(NewAgentTask { prompt: text("first request"), provider: "claude".into(), ..Default::default() })
         .await
         .unwrap();
     wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
-    let next = AgentPrompt { target_provider: Some("codex".into()), ..text("again") };
+    let next = AgentPrompt {
+        target_provider: Some("codex".into()),
+        target_config: vec![
+            AgentConfigChoice { id: "model".into(), value: "small".into() },
+            AgentConfigChoice { id: "effort".into(), value: "high".into() },
+        ],
+        ..text("again")
+    };
     mgr.prompt(&task.id, next, false).await.unwrap();
     let state = mgr.task(&task.id).unwrap();
     assert_eq!(state.state.lock().task.provider, "claude");
+    assert!(!agent.calls.lock().iter().any(|c| c == "session/set_config_option \"high\""));
     let request = *state.permissions.lock().keys().next().unwrap();
     mgr.respond(&task.id, request, Some("yes".into())).unwrap();
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
@@ -8367,6 +8376,9 @@ async fn provider_handoff_waits_for_the_turn_and_seeds_only_the_new_session() {
         let s = state.state.lock();
         assert_eq!(s.task.cwd, task.cwd);
         assert_eq!(s.task.provider, "codex");
+        assert_eq!(s.task.model.as_deref(), Some("small"));
+        assert!(agent.calls.lock().iter().any(|c| c == "session/set_config_option \"high\""));
+
         assert_eq!(s.task.previous_agents[0].provider, "claude");
         let sent = agent.prompts.lock();
         let context = sent[1][0]["text"].as_str().unwrap();

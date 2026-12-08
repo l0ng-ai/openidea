@@ -234,6 +234,8 @@ export const commands = {
 	agentRollback: (task: string, turns: number, files: boolean) => typedError<{
 	/**  Continue this task with the selected provider when the message is dispatched. */
 	targetProvider?: string | null,
+	/**  Settings to apply to the recipient before dispatching this message. */
+	targetConfig?: AgentConfigChoice[],
 	text: string,
 	files: IpcPath[],
 	images: AgentImage[],
@@ -4698,6 +4700,8 @@ export type AgentPrompt = AgentPrompt_Serialize | AgentPrompt_Deserialize;
 export type AgentPrompt_Deserialize = {
 	/**  Continue this task with the selected provider when the message is dispatched. */
 	targetProvider?: string | null,
+	/**  Settings to apply to the recipient before dispatching this message. */
+	targetConfig?: AgentConfigChoice[],
 	text: string,
 	files: IpcPath[],
 	images: AgentImage[],
@@ -4707,6 +4711,8 @@ export type AgentPrompt_Deserialize = {
 export type AgentPrompt_Serialize = {
 	/**  Continue this task with the selected provider when the message is dispatched. */
 	targetProvider?: string | null,
+	/**  Settings to apply to the recipient before dispatching this message. */
+	targetConfig?: AgentConfigChoice[],
 	text: string,
 	files: IpcPath[],
 	images: AgentImage[],
