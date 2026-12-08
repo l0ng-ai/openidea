@@ -8532,6 +8532,7 @@
   "Previous": "上一题",
   "Next": "下一题",
   "Running in the background": "后台运行中",
+  "in background": "后台运行",
   "Couldn't stop the background task": "无法停止后台任务",
   "Stage {count} files": "暂存 {count} 个文件",
   "Unstage {count} files": "取消暂存 {count} 个文件",

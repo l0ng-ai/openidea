@@ -33,7 +33,9 @@ import {
   SESSION_KIND,
   TASK_DRAG,
   age,
+  backgroundTaskIcon,
   branchLabel,
+  hasBackgroundTasks,
   interruptionBannerText,
   isInterrupted,
   isWaitingForNetwork,
@@ -195,6 +197,7 @@ const sessionPayloadTask = (payload: string): string | null => {
 };
 
 function TaskStatusIcon({ task }: { task: AgentTask }) {
+  const tx = useTx();
   if (isWaitingForNetwork(task)) {
     return <Icon name="clock" size={13} className={styles.interrupted} label="Waiting for network" />;
   }
@@ -212,6 +215,14 @@ function TaskStatusIcon({ task }: { task: AgentTask }) {
     case "limited":
       return <Icon name="clock" size={13} className={styles.failed} label="Usage limit" />;
     case "ready":
+      return hasBackgroundTasks(task) ? (
+        <Icon
+          name={backgroundTaskIcon(task)}
+          size={13}
+          className={styles.autoCue}
+          label={tx("Running in the background")}
+        />
+      ) : null;
     case "archived":
       return null;
   }

@@ -7,7 +7,7 @@ import type {
   AutomationRunStatus,
   InterruptionReason,
 } from "@/bindings";
-import { isIconName } from "@/ui/icons";
+import { isIconName, type IconName } from "@/ui/icons";
 
 export const SESSION_KIND = "agent-session";
 export const HOME_KIND = "agent-home";
@@ -104,6 +104,16 @@ export function providerIcon(provider: string, base?: string | null): string {
 }
 
 export const isBusy = (s: AgentStatus) => s === "running" || s === "starting" || s === "needsInput";
+
+/** Work that outlives the turn: shells and monitors, not subagents (they show as their own chips). */
+export const backgroundTasks = (task: Pick<AgentTask, "background">) =>
+  (task.background ?? []).filter((background) => background.kind !== "local_agent");
+
+export const hasBackgroundTasks = (task: Pick<AgentTask, "background">) => backgroundTasks(task).length > 0;
+
+export function backgroundTaskIcon(task: Pick<AgentTask, "background">): IconName {
+  return backgroundTasks(task).some((background) => background.kind === "local_bash") ? "terminal" : "eye";
+}
 
 export const isInterrupted = (t: Pick<AgentTask, "status" | "interrupted"> | null | undefined) =>
   t?.status === "ready" && !!t.interrupted;
