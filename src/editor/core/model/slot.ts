@@ -208,7 +208,6 @@ export class EditorSlot {
         readOnly: this.model.getMeta().readOnly,
         docLength: this.model.sync.localText.length,
         appearanceOverride: next,
-        wrapOverride: this.model.softWrapOverride,
         renderedDocsOverride: this.model.renderedDocsOverride,
       }),
     ]);

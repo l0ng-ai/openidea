@@ -47,7 +47,7 @@ import { Composer } from "./Composer";
 import { ReferencedText } from "./ReferenceChip";
 import { provideNotificationService, registerAgentContextSource } from "@/workbench/contributions";
 import { useEditorRegistry, type TextEditorHandle } from "@/editor/api";
-import { composerDraft, sendMessage, setIdeContext, updateComposer, useAgents } from "./store";
+import { composerDraft, sendMessage, updateComposer } from "./store";
 import { emptyDraft, toPrompt } from "./composerModel";
 
 const ID = "folders-test";
@@ -548,59 +548,17 @@ describe("Composer links", () => {
 });
 
 describe("Composer current file", () => {
-  it("offers the focused editor's file, and adds it with the selection to requests when chosen", () => {
-    const view = {} as TextEditorHandle["view"];
-    act(() => setIdeContext(false));
-    act(() =>
-      useEditorRegistry.setState({ active: { view, ctx: { path: "/p/src/main.ts" } as TextEditorHandle["ctx"] } }),
-    );
-    try {
-      renderComposer();
-      const offer = screen.getByRole("button", { name: /main\.ts/ });
-      expect(offer).toHaveTextContent("Current File");
-      fireEvent.click(offer);
-      expect(useAgents.getState().ideContext).toBe(true);
-      expect(composerDraft(ID).text).toBe("");
-      expect(screen.queryByRole("button", { name: /main\.ts/ })).toBeNull();
-      expect(screen.getByTitle("src/main.ts is added to your request")).toHaveTextContent("Current File");
-    } finally {
-      act(() => useEditorRegistry.setState({ active: null }));
-    }
-  });
-});
-
-describe("Composer IDE context", () => {
-  it("sends the focused editor's file, or its selected lines, while IDE context is on", async () => {
+  it("does not auto-offer or silently attach the focused editor's file", async () => {
     const view = new EditorView({ doc: "a\nb\nc\nd\n" });
-    act(() => setIdeContext(true));
     act(() =>
       useEditorRegistry.setState({ active: { view, ctx: { path: "/p/src/main.ts" } as TextEditorHandle["ctx"] } }),
     );
     try {
       renderComposer();
-      expect(screen.queryByRole("button", { name: /main\.ts/ })).toBeNull();
-      expect(screen.getByTitle("src/main.ts is added to your request")).toHaveTextContent("Current File");
-
-      const send = async (text: string) => {
-        updateComposer(ID, { text });
-        await sendMessage(ID, false);
-        return agentPrompt.mock.lastCall?.[1];
-      };
-      expect(await send("explain")).toEqual({ text: "explain", files: ["/p/src/main.ts"], images: [] });
-      // Lines 2–3: the selection ends at the start of line 4.
-      view.dispatch({ selection: { anchor: 2, head: 6 } });
-      expect(await send("explain")).toEqual({
-        text: "explain\n\n@src/main.ts:2-3",
-        files: ["/p/src/main.ts"],
-        images: [],
-      });
-      // A draft that already references the file is sent as written.
-      expect(await send("see @src/main.ts:1")).toEqual({ text: "see @src/main.ts:1", files: [], images: [] });
-
-      fireEvent.click(screen.getByRole("button", { name: "Don't Add the Current File" }));
-      expect(useAgents.getState().ideContext).toBe(false);
-      expect(screen.getByRole("button", { name: /main\.ts/ })).toHaveTextContent("Current File");
-      expect(await send("explain")).toEqual({ text: "explain", files: [], images: [] });
+      expect(screen.queryByText("Current File")).toBeNull();
+      updateComposer(ID, { text: "explain" });
+      await sendMessage(ID, false);
+      expect(agentPrompt.mock.lastCall?.[1]).toEqual({ text: "explain", files: [], images: [] });
     } finally {
       act(() => useEditorRegistry.setState({ active: null }));
       view.destroy();

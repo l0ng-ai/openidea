@@ -459,7 +459,6 @@ pub fn set_height(window: &tauri::WebviewWindow, height: f64) -> tauri::Result<(
     let label = window.label().to_owned();
     let app = window.app_handle().clone();
     let target = window.clone();
-    // The window's own handle works while a background tab's web view is detached.
     window.run_on_main_thread(move || unsafe {
         let Some(mtm) = MainThreadMarker::new() else { return };
         let Ok(native) = target.ns_window() else { return };
