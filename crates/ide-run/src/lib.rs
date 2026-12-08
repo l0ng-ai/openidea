@@ -3,6 +3,7 @@
 mod config;
 mod detect;
 pub mod dotnet;
+pub mod dotnet_tests;
 pub mod envfile;
 mod external;
 pub mod go;

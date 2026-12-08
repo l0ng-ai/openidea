@@ -289,6 +289,10 @@ function setLeadingIcon(el: HTMLElement, icon: string, size: number) {
     holder.className = styles.inlineEntityIcon!;
     holder.setAttribute("aria-hidden", "true");
     el.prepend(holder);
+    el.style.setProperty("--reference-icon-size", `${size}px`);
+    el.classList.add(styles.iconReference!);
+    // A short identifier can set a table column’s minimum width. Long paths and titles must wrap.
+    if (/^\S{1,16}$/u.test(el.textContent ?? "")) el.classList.add(styles.shortReference!);
   }
   holder.replaceChildren(iconNode(icon, size));
 }
