@@ -220,6 +220,24 @@ for (const theme of ["light", "dark"] as const) {
   });
 }
 
+test("aligns a GitHub link label with the surrounding reply text", async ({ page }) => {
+  const reply = await openReply(page, "[PR #8759](https://github.com/example/repo/pull/8759) 已创建，PR 可审阅。");
+  const link = reply.locator("a[data-gh-kind='pr']");
+  await expect(link.locator("svg")).toBeVisible();
+  const offset = await link.evaluate((anchor) => {
+    // Compare the same glyphs so CJK font fallback cannot affect the measurement.
+    function textBottom(node: Node) {
+      const start = node.textContent!.indexOf("PR");
+      const range = document.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, start + 2);
+      return range.getBoundingClientRect().bottom;
+    }
+    return Math.abs(textBottom(anchor.lastChild!) - textBottom(anchor.nextSibling!));
+  });
+  expect(offset).toBeLessThanOrEqual(0.5);
+});
+
 test("styles tables so a reply reads as a table", async ({ page }) => {
   const reply = await openReply(page, REPLY);
   expect(await css(reply, "td", "border-top-width")).toBe("1px");
