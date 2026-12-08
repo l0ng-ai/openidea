@@ -228,6 +228,26 @@ impl Fixture {
         write(&self.root, rel, text);
     }
 
+    /// The incremental state files under the cache, for an assertion's message.
+    fn build_states(&self) -> String {
+        fn walk(dir: &Path, out: &mut String) {
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if let Ok(text) = fs::read_to_string(&path)
+                    && text.contains("generated")
+                {
+                    let text: String = text.chars().take(8000).collect();
+                    out.push_str(&format!("{}: {text}\n", path.display()));
+                }
+            }
+        }
+        let mut out = String::new();
+        walk(&self.cache, &mut out);
+        out
+    }
+
     fn out(&self, rel: &str) -> PathBuf {
         model::output_root(&self.cache, self.key).join(rel)
     }
@@ -1304,11 +1324,7 @@ fn generated_source_follows_its_origin(extra: &[(&str, &str)]) {
     // A change to A compiles A alone, and regenerates AImpl with it.
     f.write("app/src/main/java/p/A.java", "package p;\n@Svc public class A { void changed() {} }\n");
     let steps = f.steps_of_launch();
-    // On Windows the generated source isn't matched to its origin yet, so the change compiles
-    // every source, as before generated origins were tracked (#8422).
-    if !cfg!(windows) {
-        assert_eq!(steps, ["javac app (main, 1 of 3 files)"]);
-    }
+    assert_eq!(steps, ["javac app (main, 1 of 3 files)"], "{}", f.build_states());
     assert!(a_impl.is_file());
 
     // Deleting A takes AImpl's source and class with it.

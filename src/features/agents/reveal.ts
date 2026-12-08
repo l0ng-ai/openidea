@@ -5,7 +5,7 @@
  * burst catches up faster rather than jumping. The store keeps the whole text: only what
  * is painted is paced.
  */
-import { useEditorShown } from "@/workbench/contributions";
+import { usePaneShown } from "@/workbench/contributions";
 import { useEffect, useState } from "react";
 
 /** The backlog is drained over this long. Longer reads smoother but trails the model. */
@@ -65,7 +65,7 @@ export function withoutBrokenTail(text: string): string {
  * is painted there, and shown again it has all of the text at once.
  */
 export function useRevealedText(text: string, streaming: boolean): string {
-  const shown = useEditorShown();
+  const shown = usePaneShown();
   const live = streaming && shown;
   const [state, setState] = useState({ text, count: text.length, shown });
   let count = state.count;
