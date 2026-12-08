@@ -1508,7 +1508,12 @@ mod untrusted_tests {
         let args = ["diff", "--cached", "--name-status", "-z", "HEAD", "--"];
         assert!(run_env(root, &args, None, &[]).is_ok());
 
-        let other_owner = [("GIT_TEST_ASSUME_DIFFERENT_OWNER", std::ffi::OsStr::new("1"))];
+        // CI runner images trust every directory (`safe.directory = *` in system/global config).
+        let other_owner = [
+            ("GIT_TEST_ASSUME_DIFFERENT_OWNER", std::ffi::OsStr::new("1")),
+            ("GIT_CONFIG_NOSYSTEM", std::ffi::OsStr::new("1")),
+            ("GIT_CONFIG_GLOBAL", std::ffi::OsStr::new("/dev/null")),
+        ];
         let Err(error) = run_env(root, &args, None, &other_owner) else { panic!("the diff succeeded") };
         let message = error.message;
         assert!(message.contains("dubious ownership") && message.contains("safe.directory"), "{message}");

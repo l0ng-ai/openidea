@@ -226,12 +226,27 @@ impl SftpFs {
     }
 
     pub async fn download(&self, remote: &str, local: &Path) -> IdeResult<()> {
-        let data = self.read(remote).await?;
+        self.download_cancellable(remote, local, &CancellationToken::new()).await
+    }
+
+    /// Streams `remote` into `local`, aborting promptly and cleaning up partial data on cancel or error.
+    pub async fn download_cancellable(&self, remote: &str, local: &Path, cancel: &CancellationToken) -> IdeResult<()> {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let mut input = self.sftp.open(remote).await.map_err(|e| err(remote, e))?;
         if let Some(dir) = local.parent() {
             tokio::fs::create_dir_all(dir).await?;
         }
-        tokio::fs::write(local, data).await?;
-        Ok(())
+        let mut output = tokio::fs::File::create(local).await?;
+        let copied = crate::filesystem::copy_stream(&mut input, &mut output, cancel).await;
+        let closed = output.shutdown().await.map_err(IdeError::from);
+        drop(output);
+        let result = copied.and(closed);
+        if result.is_err() {
+            let _ = tokio::fs::remove_file(local).await;
+        }
+        result
     }
 
     /// `mkdir -p`.

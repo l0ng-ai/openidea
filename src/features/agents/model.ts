@@ -1,5 +1,12 @@
 /** Pure helpers: task grouping, entry updates, labels. */
-import type { AgentEntry, AgentStatus, AgentSubagentStatus, AgentTask, InterruptionReason } from "@/bindings";
+import type {
+  AgentEntry,
+  AgentStatus,
+  AgentSubagentStatus,
+  AgentTask,
+  AutomationRunStatus,
+  InterruptionReason,
+} from "@/bindings";
 import { isIconName } from "@/ui/icons";
 
 export const SESSION_KIND = "agent-session";
@@ -103,6 +110,32 @@ export const isInterrupted = (t: Pick<AgentTask, "status" | "interrupted"> | nul
 
 export const isWaitingForNetwork = (t: Pick<AgentTask, "status" | "retry"> | null | undefined) =>
   !!t && isBusy(t.status) && t.retry?.deadlineMs != null;
+
+type AttentionTone = "neutral" | "success" | "warning" | "danger";
+
+export function taskAttentionTone(
+  task: Pick<AgentTask, "status" | "interrupted" | "retry">,
+  unread: boolean,
+): Exclude<AttentionTone, "neutral"> | null {
+  if (task.status === "failed" || task.status === "limited") return "danger";
+  if (task.status === "needsInput" || isWaitingForNetwork(task) || isInterrupted(task)) return "warning";
+  if (task.status === "ready" && unread) return "success";
+  return null;
+}
+
+export function automationRunTone(status: AutomationRunStatus): AttentionTone {
+  switch (status) {
+    case "completed":
+      return "success";
+    case "needsInput":
+      return "warning";
+    case "failed":
+      return "danger";
+    case "running":
+    case "cancelled":
+      return "neutral";
+  }
+}
 
 export interface TaskGroup {
   status: "needsInput" | "failed" | "limited" | "running" | "interrupted" | "ready" | "automated" | "archived";

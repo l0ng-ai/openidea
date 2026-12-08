@@ -4,6 +4,7 @@ import clsx from "clsx";
 import type { AgentTask } from "@/bindings";
 import { EDITOR_TAB_MIME, maybeEditorService, type EditorInput } from "@/workbench/contributions";
 import {
+  Badge,
   EmptyState,
   HighlightedText,
   Icon,
@@ -31,7 +32,9 @@ import {
   providerIcon,
   sessionKey,
   taskDisplayTitle,
+  taskAttentionTone,
   taskGroupStatus,
+  taskStatusLabel,
   type TaskGroup,
 } from "./model";
 import {
@@ -728,6 +731,7 @@ export function AgentsView() {
               );
             case "task": {
               const interrupted = isInterrupted(n.task);
+              const unreadTone = unread.has(n.task.id) ? taskAttentionTone(n.task, true) : null;
               const autoMeta = n.task.automation;
               const parentAuto = autoMeta ? automationsById.get(autoMeta.automationId) : undefined;
               const detached = Boolean(autoMeta && automationsLoaded && !parentAuto);
@@ -775,8 +779,12 @@ export function AgentsView() {
                       <T>Detached</T>
                     </span>
                   )}
-                  {unread.has(n.task.id) && (
-                    <span className={styles.unreadDot} role="img" aria-label={tx("Unread")} title={tx("Unread")} />
+                  {unreadTone && (
+                    <span title={tx(taskStatusLabel(n.task))}>
+                      <Badge dot tone={unreadTone}>
+                        {tx(taskStatusLabel(n.task))}
+                      </Badge>
+                    </span>
                   )}
                   {project?.workspace && !rootOf && (
                     <span className={styles.taskProject} title={n.task.projectRoot ?? project.root}>
