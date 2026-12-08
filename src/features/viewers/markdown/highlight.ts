@@ -297,7 +297,9 @@ export function previewSelectionOf(root: HTMLElement): { text: string; range: Ra
         // `selectionchange`, and a drag across a word boundary briefly ends in a space, so
         // `removeAllRanges()` kept dropping the drag's anchor and the selection the user had
         // just made disappeared (#8771).
-        sel.setBaseAndExtent(trimmed.startContainer, trimmed.startOffset, end, range.endOffset - trailing.length);
+        const backward = sel.anchorNode === end && sel.anchorOffset === range.endOffset;
+        if (backward) sel.setBaseAndExtent(end, trimmed.endOffset, trimmed.startContainer, trimmed.startOffset);
+        else sel.setBaseAndExtent(trimmed.startContainer, trimmed.startOffset, end, trimmed.endOffset);
         range = trimmed;
       }
     }
