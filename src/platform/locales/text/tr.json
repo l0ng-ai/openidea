@@ -6811,7 +6811,6 @@
   "Changelist '{name}' contains {count} changes. They will be moved to '{target}'. Delete the changelist?": "'{name}' değişiklik listesinde {count} değişiklik var. '{target}' listesine taşınacak. Liste silinsin mi?",
   "{name} (active)": "{name} (etkin)",
   "from {path}": "{path} konumundan",
-  "{dir} · from {path}": "{dir} · {path} konumundan",
   "Clipboard ↔ {file} (selection)": "Pano ↔ {file} (seçim)",
   "Clipboard ↔ {file}": "Pano ↔ {file}",
   "Pull to {head}": "{head} Dalına Çek",
