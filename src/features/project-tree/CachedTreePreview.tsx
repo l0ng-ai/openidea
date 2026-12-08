@@ -21,11 +21,18 @@ interface PreviewNode {
 
 const isDir = (e: FileEntry) => e.kind === "dir" || (e.kind === "symlink" && e.targetKind === "dir");
 
-export function CachedStatus({ savedAtMs, connected }: { savedAtMs: number; connected: boolean }) {
+function cachedStatusText(savedAtMs: number | null, connected: boolean): string {
+  if (savedAtMs === null || !Number.isFinite(savedAtMs) || savedAtMs <= 0) {
+    return connected ? tx("Cached · Refreshing…") : tx("Cached · Connecting…");
+  }
   const time = formatDateTime(new Date(savedAtMs));
+  return connected ? tx`Cached from ${time} · Refreshing…` : tx`Cached from ${time} · Connecting…`;
+}
+
+export function CachedStatus({ savedAtMs, connected }: { savedAtMs: number | null; connected: boolean }) {
   return (
     <div className={styles.status} role="status" data-project-cached>
-      {connected ? tx`Cached from ${time} · Refreshing…` : tx`Cached from ${time} · Connecting…`}
+      {cachedStatusText(savedAtMs, connected)}
     </div>
   );
 }
@@ -57,7 +64,7 @@ export function CachedTreePreview({ location }: { location: string }) {
   return (
     <aside className={styles.island} aria-label={tx("Project")} data-project-preview>
       <div className={styles.header}>{tx("Project")}</div>
-      <CachedStatus savedAtMs={cache.savedAtMs ?? 0} connected={false} />
+      <CachedStatus savedAtMs={cache.savedAtMs} connected={false} />
       <Tree<PreviewNode>
         className={styles.tree}
         roots={roots}
