@@ -3,7 +3,16 @@
  * ASCII, virtualised over a scaled scroll range, reading 64 KB pages from the
  * backend as rows come into view.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type UIEvent,
+} from "react";
 import clsx from "clsx";
 import { executeAction, getAction } from "@/platform/actions";
 import { canOpenWithSystemApp } from "@/platform/fileManager";
@@ -33,6 +42,68 @@ const ROW_H = 20;
 const OPEN_WITH_APP = "project.openWithAssociatedApp";
 const COLUMNS = Array.from({ length: BYTES_PER_ROW }, (_, i) => i);
 
+/**
+ * One row's cells. Memoized on the data it reads, so a scroll that only moves
+ * the layer (same first row) does not rebuild ~32 spans per row.
+ */
+const HexRow = memo(function HexRow({
+  row,
+  pages,
+  total,
+  digits,
+  selected,
+  onSelect,
+}: {
+  row: number;
+  pages: ReadonlyMap<number, Uint8Array>;
+  total: number;
+  digits: number;
+  selected: number | null;
+  onSelect: (offset: number) => void;
+}) {
+  const bytes = rowBytes(pages, row, total);
+  const base = row * BYTES_PER_ROW;
+  return (
+    <>
+      <span className={styles.hexOffset}>{formatOffset(base, digits)}</span>
+      <span className={styles.hexBytes}>
+        {COLUMNS.map((i) => {
+          const b = bytes?.[i];
+          return (
+            <span
+              key={i}
+              className={clsx(
+                styles.hexByte,
+                b === 0 && styles.zero,
+                !bytes && styles.pending,
+                selected === base + i && b !== undefined && styles.selectedByte,
+              )}
+              onMouseDown={() => b !== undefined && onSelect(base + i)}
+            >
+              {bytes ? (b === undefined ? "  " : hexByte(b)) : "··"}
+            </span>
+          );
+        })}
+      </span>
+      <span className={styles.hexAscii}>
+        {bytes &&
+          [...bytes].map((b, i) => {
+            const offset = base + i;
+            return (
+              <span
+                key={offset}
+                className={clsx(styles.hexChar, selected === offset && styles.selectedByte)}
+                onMouseDown={() => onSelect(offset)}
+              >
+                {asciiChar(b)}
+              </span>
+            );
+          })}
+      </span>
+    </>
+  );
+});
+
 export function HexViewer({ input }: { input: EditorInput }) {
   const path = input.path!;
   const data = input.data as BinaryInputData | undefined;
@@ -44,6 +115,9 @@ export function HexViewer({ input }: { input: EditorInput }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   useForwardFocus(scrollRef);
   const [scrollTop, setScrollTop] = useState(0);
+  /** Latest scroll offset; applied to state at most once per frame. */
+  const pendingTop = useRef(0);
+  const scrollFrame = useRef(0);
   const [viewH, setViewH] = useState(0);
   const [selected, setSelected] = useState<number | null>(null);
 
@@ -61,6 +135,18 @@ export function HexViewer({ input }: { input: EditorInput }) {
     setViewH(el.clientHeight);
     return () => ro.disconnect();
   }, []);
+
+  useEffect(() => () => cancelAnimationFrame(scrollFrame.current), []);
+
+  // Trackpads emit scroll events faster than the display refreshes: keep the
+  // newest offset and re-render once per frame instead of once per event.
+  const onScroll = (e: UIEvent<HTMLDivElement>) => {
+    pendingTop.current = e.currentTarget.scrollTop;
+    scrollFrame.current ||= requestAnimationFrame(() => {
+      scrollFrame.current = 0;
+      setScrollTop(pendingTop.current);
+    });
+  };
 
   const load = useCallback(
     (page: number) => {
@@ -124,45 +210,9 @@ export function HexViewer({ input }: { input: EditorInput }) {
 
   const rowsOut = [];
   for (let r = vp.first; r <= last && r < rows; r++) {
-    const bytes = rowBytes(pages, r, total);
-    const base = r * BYTES_PER_ROW;
     rowsOut.push(
       <div key={r} className={styles.hexRow} style={{ top: (r - vp.first) * ROW_H - vp.shift, height: ROW_H }}>
-        <span className={styles.hexOffset}>{formatOffset(base, digits)}</span>
-        <span className={styles.hexBytes}>
-          {COLUMNS.map((i) => {
-            const b = bytes?.[i];
-            return (
-              <span
-                key={i}
-                className={clsx(
-                  styles.hexByte,
-                  b === 0 && styles.zero,
-                  !bytes && styles.pending,
-                  selected === base + i && b !== undefined && styles.selectedByte,
-                )}
-                onMouseDown={() => b !== undefined && setSelected(base + i)}
-              >
-                {bytes ? (b === undefined ? "  " : hexByte(b)) : "··"}
-              </span>
-            );
-          })}
-        </span>
-        <span className={styles.hexAscii}>
-          {bytes &&
-            [...bytes].map((b, i) => {
-              const offset = base + i;
-              return (
-                <span
-                  key={offset}
-                  className={clsx(styles.hexChar, selected === offset && styles.selectedByte)}
-                  onMouseDown={() => setSelected(offset)}
-                >
-                  {asciiChar(b)}
-                </span>
-              );
-            })}
-        </span>
+        <HexRow row={r} pages={pages} total={total} digits={digits} selected={selected} onSelect={setSelected} />
       </div>,
     );
   }
@@ -226,7 +276,7 @@ export function HexViewer({ input }: { input: EditorInput }) {
             role="region"
             aria-label={`Hex view of ${path}`}
             aria-readonly="true"
-            onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+            onScroll={onScroll}
             onKeyDown={onKeyDown}
           >
             <div style={{ height: Math.max(vp.spacer, viewH) }}>

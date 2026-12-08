@@ -651,7 +651,6 @@ export class DocModel {
           readOnly: this.meta.readOnly,
           docLength: this.sync.localText.length,
           appearanceOverride: s.currentState().field(localAppearanceField, false),
-          wrapOverride: this.softWrapOverride,
           renderedDocsOverride: this.renderedDocsOverride,
         }),
       ]);
@@ -679,7 +678,6 @@ export class DocModel {
             path: this.path,
             info: this.info,
             readOnly,
-            wrapOverride: this.softWrapOverride,
             renderedDocsOverride: this.renderedDocsOverride,
             appearanceOverride: s.currentState().field(localAppearanceField, false),
           }),

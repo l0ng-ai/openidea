@@ -170,10 +170,15 @@ public final class Server {
         StringWriter printed = new StringWriter();
         boolean success = false;
         boolean cancelled = false;
+        Origins.Setup origins = null;
         try {
             JavaCompiler.CompilationTask task =
                 compiler.getTask(printed, manager, diagnostics, request.options, null, units);
             stopWhenCancelled(task, request);
+            if (Origins.needed()) {
+                origins = Origins.processors(request.options, manager);
+                if (origins != null) task.setProcessors(origins.processors);
+            }
             success = Boolean.TRUE.equals(task.call()) && errors[0] == 0;
         } catch (RuntimeException e) {
             if (isCancelled(e)) {
@@ -186,6 +191,10 @@ public final class Server {
                 throw e;
             }
         } finally {
+            try {
+                if (origins != null) origins.close();
+            } catch (IOException ignored) {
+            }
             try {
                 manager.close();
             } catch (IOException ignored) {
@@ -308,8 +317,12 @@ public final class Server {
             StringBuilder json = new StringBuilder("{\"id\":").append(id).append(",\"kind\":")
                 .append(Json.quote(generatedSource ? "generated" : "output"))
                 .append(",\"path\":").append(Json.quote(path(file.toUri())));
-            if (sibling != null && sibling.toUri().getScheme() != null)
-                json.append(",\"source\":").append(Json.quote(path(sibling.toUri())));
+            // A file a wrapped annotation processor creates names the source we found (javac
+            // before 18 passes no sibling for it).
+            Origins.Creating creating = Origins.CURRENT.get();
+            FileObject source = creating != null ? creating.source : sibling;
+            if (source != null && source.toUri().getScheme() != null)
+                json.append(",\"source\":").append(Json.quote(path(source.toUri())));
             json.append(",\"location\":").append(Json.quote(location.getName()));
             send(json.append('}').toString());
         }

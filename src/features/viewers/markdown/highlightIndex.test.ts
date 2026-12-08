@@ -1,3 +1,4 @@
+import { renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { MAX_COUNT } from "@/editor/core/cm/find";
 import {
@@ -6,7 +7,7 @@ import {
   invalidatePreviewIndex,
   openDetailsContaining,
   selectionMatchesInNode,
-  setPreviewHighlight,
+  usePreviewHighlights,
 } from "./highlight";
 import type { LiveMarkdownFind } from "./live";
 
@@ -79,12 +80,34 @@ describe("preview text index", () => {
     expect(findMatchesInNode(root, { ...query, wholeWord: true }).map((r) => r.toString())).toEqual(["token"]);
   });
 
+  it("registers highlights only while a preview has matches, including across split panes", () => {
+    const name = "markdown-find";
+    const first = preview("first token");
+    const second = preview("second token");
+    const ranges = (root: HTMLElement) => findMatchesInNode(root, query);
+    const a = renderHook(({ enabled }) => usePreviewHighlights(enabled), { initialProps: { enabled: true } });
+    const b = renderHook(() => usePreviewHighlights());
+    a.result.current(name, first, []);
+    expect(CSS.highlights.has(name)).toBe(false);
+    a.result.current(name, first, ranges(first));
+    b.result.current(name, second, ranges(second));
+    expect(CSS.highlights.get(name)?.size).toBe(2);
+    a.rerender({ enabled: false });
+    // A delayed update from the hidden pane must not reclaim the shared highlight.
+    a.result.current(name, first, ranges(first));
+    expect(CSS.highlights.get(name)?.size).toBe(1);
+    expect([...CSS.highlights.get(name)!][0]?.startContainer).toBe(second.firstChild);
+    b.unmount();
+    expect(CSS.highlights.has(name)).toBe(false);
+  });
+
   it("silently skips registration when the Custom Highlight API is unavailable", () => {
     const root = preview("token");
     vi.stubGlobal("Highlight", undefined);
     try {
-      expect(() => setPreviewHighlight("markdown-find", root, findMatchesInNode(root, query))).not.toThrow();
-      setPreviewHighlight("markdown-find", root, []);
+      const { result } = renderHook(() => usePreviewHighlights());
+      expect(() => result.current("markdown-find", root, findMatchesInNode(root, query))).not.toThrow();
+      result.current("markdown-find", root, []);
     } finally {
       vi.unstubAllGlobals();
     }

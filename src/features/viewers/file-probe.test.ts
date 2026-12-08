@@ -53,4 +53,19 @@ describe("file probes", () => {
     await Promise.all([resolveFileEditor("/p/a.ts"), resolveFileEditor("/p/b.ts")]);
     expect(probe.mock.calls).toEqual([["/p/a.ts"], ["/p/b.ts"]]);
   });
+
+  it("opens audio and video in the media viewer, and the hex view past the size it loads", async () => {
+    const probe = vi.spyOn(commands, "fsProbe").mockResolvedValue({
+      status: "ok",
+      data: { size: 2048, binary: true, tooLarge: false },
+    });
+    dispose = activate();
+    const paths = ["/p/clip.mp4", "/p/clip.MOV", "/p/voice.m4a", "/p/song.mp3", "/p/tone.wav"];
+    const inputs = await Promise.all(paths.map(async (path) => (await resolveFileEditor(path))?.input));
+    expect(inputs).toMatchObject(paths.map((path) => ({ kind: "media", path, data: { size: 2048 } })));
+    probe.mockResolvedValue({ status: "ok", data: { size: 129 * 1024 * 1024, binary: true, tooLarge: true } });
+    expect((await resolveFileEditor("/p/long.mp4"))?.input.kind).toBe("binary");
+    // Other binaries are unchanged.
+    expect((await resolveFileEditor("/p/archive.zip"))?.input.kind).toBe("binary");
+  });
 });

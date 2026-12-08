@@ -49,7 +49,7 @@ test("includes and excludes original and working lines in a unified diff selecti
   const file = page.getByRole("checkbox", { name: "Include file in commit" });
   await expect(file).toBeChecked();
   // The block checkbox sits on the block's first row, its first deleted line.
-  const first = page.locator(".cm-deletedLine").filter({ hasText: "old one" });
+  const first = page.locator(".cm-diffChunkRows-deleted > .cm-diffChunkRow").filter({ hasText: "old one" });
   await expect
     .poll(async () => {
       const box = await marker.boundingBox();
@@ -61,7 +61,7 @@ test("includes and excludes original and working lines in a unified diff selecti
   await expect(file).not.toBeChecked();
   await marker.check();
   await expect(file).toBeChecked();
-  const old = page.locator(".cm-deletedLine").filter({ hasText: "old two" });
+  const old = page.locator(".cm-diffChunkRows-deleted > .cm-diffChunkRow").filter({ hasText: "old two" });
   await old.click({ button: "right", position: { x: 14, y: 8 } });
   const menu = page.getByRole("menu", { name: "Context menu" });
   await menu.getByRole("menuitem", { name: "Exclude Selected Lines from Commit" }).click();
@@ -449,6 +449,62 @@ for (const reducedMotion of ["reduce", "no-preference"] as const) {
   });
 }
 
+for (const reducedMotion of ["reduce", "no-preference"] as const) {
+  test.describe(`far navigation with reducedMotion=${reducedMotion}`, () => {
+    test.use({ reducedMotion });
+    test("centres a far difference past wrapped lines and alignment spacers", async ({ workbench: page }) => {
+      // Lines CodeMirror has not drawn have estimated heights: wrapped lines and the spacers that
+      // align inserted lines are taller, which once left the caret near the bottom edge.
+      await page.evaluate(async () => {
+        const inputPath = "/src/features/vcs/diffInput.ts";
+        const { openDiff } = await import(inputPath);
+        localStorage.setItem(
+          "openidea.vcs.diffOptions",
+          JSON.stringify({ mode: "split", alignChanges: true, softWrap: true, collapse: false, syncScroll: true }),
+        );
+        const comment = ` # ${"a comment long enough to wrap in a side-by-side pane ".repeat(4)}`;
+        const left = Array.from({ length: 400 }, (_, i) => `  key${i}: value${i}${i % 3 ? "" : comment}`);
+        // Two lines inserted every 50 lines: each difference is several screens below the last.
+        const right = left.flatMap((line, i) =>
+          i % 50 === 24 ? [line, `  inserted${i}a: x`, `  inserted${i}b: x`] : [line],
+        );
+        await openDiff({
+          path: "/dev/acme-api/configmap.yaml",
+          line: 0,
+          left: { type: "text", text: left.join("\n"), label: "Before" },
+          right: { type: "text", text: right.join("\n"), label: "After" },
+        });
+      });
+      const toolbar = page.getByRole("toolbar", { name: "Diff", exact: true });
+      await expect(toolbar).toContainText("8 differences");
+      const content = toolbar.locator("..").locator(".cm-editor").nth(1).locator(".cm-content");
+      await content.focus();
+      for (let n = 1; n <= 8; n++) {
+        await page.keyboard.press("F7");
+        await expect(toolbar).toContainText(`${n} of 8 differences`);
+        await expect
+          .poll(() =>
+            content.evaluate(async (content) => {
+              // Judge where the caret rests, not where it passes: the other pane draws its lines
+              // a few frames after the jump, which can still move it.
+              for (let i = 0; i < 20; i++) await new Promise(requestAnimationFrame);
+              const view = (content as HTMLElement & { cmTile: { view: EditorView } }).cmTile.view;
+              const head = view.state.selection.main.head;
+              const caret = view.coordsAtPos(head);
+              const rect = view.scrollDOM.getBoundingClientRect();
+              const middle = rect.top + view.scrollDOM.clientHeight / 2;
+              return {
+                line: view.state.doc.lineAt(head).text.trim(),
+                centred: !!caret && Math.abs((caret.top + caret.bottom) / 2 - middle) < 3,
+              };
+            }),
+          )
+          .toEqual({ line: `inserted${n * 50 - 26}a: x`, centred: true });
+      }
+    });
+  });
+}
+
 test("Go to Implementation works in the working-copy pane of a diff, by key and by Option+Command-click", async ({
   workbench: page,
 }) => {
@@ -508,4 +564,71 @@ test("Go to Implementation works in the working-copy pane of a diff, by key and 
   const second = (await requests())[1]!;
   expect(second.doc).toBe(first!.doc);
   expect(second.pos).toEqual(first!.pos);
+});
+
+test("Find Usages and Show Usages work on a declaration in the working-copy pane of a diff", async ({
+  workbench: page,
+}) => {
+  await stubDesktop(page);
+  const path = "/dev/acme-api/Billing.kt";
+  const other = "/dev/acme-api/settings.gradle.kts";
+  await page.evaluate(
+    async ({ path, other }) => {
+      const after = "val order = service.create(req)\nprintln(order)\n";
+      const handlers = window.__ipc.handlers;
+      handlers.vcs_file_at = () => "val order = service.make(req)\nprintln(order)\n";
+      handlers.vcs_diff_hunks = () => [
+        { kind: "modified", start: 0, lines: 1, oldStart: 0, oldLines: 1, oldText: "val order = service.make(req)\n" },
+      ];
+      handlers.fs_probe = () => ({ size: after.length, binary: false, tooLarge: false });
+      handlers.lsp_references = () => ({
+        locations: [
+          { path, range: { start: { line: 0, col: 4 }, end: { line: 0, col: 9 } } },
+          { path: other, range: { start: { line: 20, col: 12 }, end: { line: 20, col: 17 } } },
+        ],
+        incomplete: null,
+      });
+      const keymap = "/src/platform/keymap.ts";
+      (await import(/* @vite-ignore */ keymap)).applyKeymapSettings("intellij-macos", {});
+      const backendPath = "/src/editor/core/backend.ts";
+      const { docBackend } = await import(/* @vite-ignore */ backendPath);
+      (docBackend() as MemoryBackend).files.set(path, after);
+      const storePath = "/src/features/vcs/store.ts";
+      const { useVcs } = await import(/* @vite-ignore */ storePath);
+      const status = { path, relPath: "Billing.kt", unstaged: "modified", staged: null, renamedFrom: null };
+      useVcs.setState({ status: [status], byPath: new Map([[path, status]]) });
+      const inputPath = "/src/features/vcs/diffInput.ts";
+      const { openDiff } = await import(/* @vite-ignore */ inputPath);
+      await openDiff({ path, left: { type: "rev", rev: "HEAD" }, right: { type: "worktree" }, mode: "split" });
+    },
+    { path, other },
+  );
+
+  const diffTab = page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab", { name: /Billing\.kt/ });
+  const right = page.locator(".cm-merge-b .cm-content");
+  const requests = async () => (await ipcCalls(page, "lsp_references")) as { pos: unknown }[];
+
+  await right
+    .locator(".cm-line")
+    .first()
+    .click({ position: { x: 30, y: 8 } });
+  await expect(right).toBeFocused();
+  await page.keyboard.press("Alt+F7");
+  const tree = page.getByRole("tree", { name: /usages/i });
+  await expect(tree.getByRole("treeitem", { name: "settings.gradle.kts 1 usage" })).toBeVisible();
+  await expect(diffTab).toBeVisible();
+  expect((await requests())[0]).toMatchObject({ pos: { line: 0 } });
+
+  await diffTab.click();
+  await right
+    .locator(".cm-line")
+    .first()
+    .click({ position: { x: 30, y: 8 } });
+  await expect(right).toBeFocused();
+  await page.keyboard.press("Alt+Meta+F7");
+  const popup = page.getByRole("dialog", { name: "Usages" });
+  await expect(popup.getByTestId("usage-row")).toHaveCount(2);
+  await expect(popup.getByRole("option", { name: /^settings\.gradle\.kts/ })).toBeVisible();
+  await expect(diffTab).toBeVisible();
+  await expect.poll(async () => (await requests()).length).toBe(2);
 });

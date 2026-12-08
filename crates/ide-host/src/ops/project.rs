@@ -243,6 +243,12 @@ pub fn cancel_task(id: TaskId) -> bool {
     ide_core::task::cancel(id)
 }
 
+/// Snapshot of running host-level background tasks for newly opened windows.
+#[command(trust = always)]
+pub fn active_tasks(host: &Host) -> Vec<crate::clone::ActiveTask> {
+    host.active_tasks()
+}
+
 #[command(trust = always)]
 pub fn project_trust_status(host: &Host, path: PathBuf) -> IdeResult<crate::trust::TrustStatus> {
     host.trust.status(&path)
@@ -623,6 +629,7 @@ pub async fn gh_set_project_account(
 
 ide_command::domain!(
     project:
+    active_tasks,
     cancel_request,
     cancel_task,
     close_project,

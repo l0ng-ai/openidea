@@ -1666,7 +1666,12 @@ async fn wait_for(mgr: &AgentManager, id: &str, status: AgentStatus) {
 /// waiting for an answer holds a blocking thread until its side reads that end; a test that
 /// returned first would drop the runtime, and the drop waits for that thread forever.
 async fn shut_down(mgr: &AgentManager, agent: &FakeAgent) {
-    mgr.shutdown();
+    shut_down_with(mgr, agent, AgentShutdownReason::default()).await;
+}
+
+/// [`shut_down`] for `reason`.
+async fn shut_down_with(mgr: &AgentManager, agent: &FakeAgent, reason: AgentShutdownReason) {
+    mgr.shutdown_with(reason);
     let servers = agent.servers.lock().clone();
     for server in servers {
         tokio::time::timeout(Duration::from_secs(5), server.closed())
@@ -7598,7 +7603,7 @@ async fn shutdown_reasons_mark_only_in_flight_tasks_interrupted_and_keep_idle_ta
             .unwrap();
         wait_for(&mgr, &active.id, AgentStatus::Running).await;
 
-        mgr.shutdown_with(shutdown_reason);
+        shut_down_with(&mgr, &agent, shutdown_reason).await;
 
         let reopened = manager(tmp.path(), Arc::new(FakeAgent::default()));
         let tasks = reopened.subscribe_as("", Arc::new(|_| {}));
@@ -7742,7 +7747,7 @@ async fn manual_resume_appends_recovery_turn_drains_queue_and_dismiss_clears_sta
         .await
         .unwrap();
     wait_for(&mgr2, &task2.id, AgentStatus::Running).await;
-    mgr2.shutdown_with(AgentShutdownReason::Quit);
+    shut_down_with(&mgr2, &agent2, AgentShutdownReason::Quit).await;
 
     let mgr3 = manager(tmp.path(), Arc::new(FakeAgent::default()));
     mgr3.dismiss_interrupted(&task2.id).unwrap();
@@ -7864,7 +7869,8 @@ async fn reconcile_interrupted_enforces_policies_one_shot_flag_and_all_safety_gu
 
     // 2. Shared Local checkout contention: two interrupted Local tasks sharing cwd refuse auto-resume
     //    even under Window policy, while isolated Worktree tasks auto-resume.
-    let mgr3 = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let agent3 = Arc::new(FakeAgent::default());
+    let mgr3 = manager(tmp.path(), agent3.clone());
     let local_a = mgr3
         .create(NewAgentTask {
             prompt: text("wait"),
@@ -7885,7 +7891,7 @@ async fn reconcile_interrupted_enforces_policies_one_shot_flag_and_all_safety_gu
         .unwrap();
     wait_for(&mgr3, &local_a.id, AgentStatus::Running).await;
     wait_for(&mgr3, &local_b.id, AgentStatus::Running).await;
-    mgr3.shutdown_with(AgentShutdownReason::Restart);
+    shut_down_with(&mgr3, &agent3, AgentShutdownReason::Restart).await;
 
     let mgr4 = manager(tmp.path(), Arc::new(FakeAgent::default()));
     mgr4.set_recovery_settings_hook(Arc::new(|| (NetworkRetryWindow::Hour1, ResumeInterruptedPolicy::Restart)));
@@ -7915,6 +7921,7 @@ async fn reconcile_interrupted_enforces_policies_one_shot_flag_and_all_safety_gu
                     default_value: None,
                     via: AgentConfigVia::Mode,
                     values: Vec::new(),
+                    boolean: None,
                 });
             }
         }

@@ -458,26 +458,31 @@ pub async fn svn_checkout(
     ignore_externals: Option<bool>,
 ) -> IdeResult<()> {
     let ctx = svn_context_for_window(host, window);
-    let cancel = host.begin_request(request);
-    let result = blocking(move || {
-        let report = |line: String| {
-            let _ = on_output.send(line);
-        };
-        WorkingCopy::checkout_with_options(
-            &url,
-            revision.as_deref(),
-            &dest,
-            depth.map(Into::into).unwrap_or_default(),
-            ignore_externals.unwrap_or(false),
-            ctx,
-            &cancel,
-            &report,
-        )
-        .map(|_| ())
-    })
-    .await;
-    host.end_request(request);
-    result
+    let dest_for_work = dest.clone();
+    crate::clone::run_clone_task(
+        host.clone_tasks.clone(),
+        host.requests.clone(),
+        host.runtime.clone(),
+        request,
+        "Checking out",
+        "subversion",
+        dest,
+        on_output,
+        move |cancel, report| {
+            WorkingCopy::checkout_with_options(
+                &url,
+                revision.as_deref(),
+                &dest_for_work,
+                depth.map(Into::into).unwrap_or_default(),
+                ignore_externals.unwrap_or(false),
+                ctx,
+                &cancel,
+                report,
+            )
+            .map(|_| ())
+        },
+    )
+    .await
 }
 
 /// Lists direct child entries of a remote repository URL (`svn list --xml`).
