@@ -1892,6 +1892,12 @@ pub struct McpImportSelection {
 pub struct McpToolSummary {
     pub name: String,
     pub description: Option<String>,
+    /// The group the IDE's own server lists the tool under (Settings › Exposed IDE Tools).
+    #[serde(default)]
+    pub category: Option<String>,
+    /// Turned off in the IDE's own server's settings: not listed to clients.
+    #[serde(default)]
+    pub disabled: bool,
 }
 
 /// Result of testing/probing an MCP server (`initialize` + `tools/list`).
