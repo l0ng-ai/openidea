@@ -435,8 +435,18 @@ export interface WorkbenchBannerContribution {
   component: ComponentType;
 }
 
+/**
+ * Drawn left of the progress while a project opens (a remote project's cached tree); renders
+ * nothing when it has nothing to show for `location`.
+ */
+export interface OpeningPreviewContribution {
+  id: string;
+  component: ComponentType<{ location: string }>;
+}
+
 interface Contributions {
   workbenchBanners: Map<string, WorkbenchBannerContribution>;
+  openingPreviews: Map<string, OpeningPreviewContribution>;
   toolWindows: Map<string, ToolWindowContribution>;
   statusItems: Map<string, StatusItemContribution>;
   overlays: Map<string, OverlayContribution>;
@@ -447,6 +457,7 @@ interface Contributions {
 
 export const useContributions = create<Contributions>(() => ({
   workbenchBanners: new Map(),
+  openingPreviews: new Map(),
   toolWindows: new Map(),
   statusItems: new Map(),
   overlays: new Map(),
@@ -475,6 +486,7 @@ function register<K extends keyof Contributions>(
 }
 
 export const registerWorkbenchBanner = (c: WorkbenchBannerContribution) => register("workbenchBanners", c.id, c);
+export const registerOpeningPreview = (c: OpeningPreviewContribution) => register("openingPreviews", c.id, c);
 export const registerToolWindow = (c: ToolWindowContribution) => register("toolWindows", c.id, c);
 export const registerStatusItem = (c: StatusItemContribution) => register("statusItems", c.id, c);
 export const registerOverlay = (c: OverlayContribution) => register("overlays", c.id, c);

@@ -607,6 +607,24 @@ export function rememberRemote(entry: RecentRemote) {
 
 export function forgetRemote(target: RemoteTarget, path: string) {
   saveRemotes(recentRemotes().filter((r) => !sameRemote(r, { target, path })));
+  forgetRemoteTrees([remoteLocation(target, path)]);
+}
+
+/** Removes the desktop's cached Project views of `locations` (#8677). */
+function forgetRemoteTrees(locations: readonly string[]) {
+  if (!isTauri() || locations.length === 0) return;
+  void call(commands.remoteTreeCacheDelete([...locations])).catch(() => {});
+}
+
+/** The SSH configurations `ids` were deleted: drop the cached Project views of their recent projects. */
+export function forgetSshConfigurations(ids: readonly string[]) {
+  if (ids.length === 0) return;
+  const gone = new Set(ids);
+  forgetRemoteTrees(
+    recentRemotes()
+      .filter((r) => r.target.kind === "ssh" && gone.has(r.target.config))
+      .map((r) => remoteLocation(r.target, r.path)),
+  );
 }
 
 // Any way of leaving the remote project (Close Project, opening a local one) ends remote routing.

@@ -70,6 +70,8 @@ import { tx, txPart } from "@/platform/i18n";
 
 const FOCUS = "projectViewFocus";
 const OPEN = "projectOpen";
+/** File operations wait while the tree shows the remote tree cache (#8677). */
+const LIVE = "!projectTreeCached";
 
 /** Nodes for an action: paths passed as the argument, else the tree selection. */
 function nodesFrom(arg: unknown): ProjectNode[] {
@@ -319,7 +321,7 @@ export function registerProjectActions(): () => void {
       title: "New File",
       category: "File",
       icon: "file",
-      when: OPEN,
+      when: `${OPEN} && ${LIVE}`,
       keywords: ["create"],
       run: ({ arg, ctx }) => {
         // ⌘N inside the project view opens the New popup (File, Directory, templates);
@@ -337,7 +339,7 @@ export function registerProjectActions(): () => void {
       title: "New in This Directory…",
       category: "File",
       icon: "plus",
-      when: OPEN,
+      when: `${OPEN} && ${LIVE}`,
       keywords: ["create", "file", "same place", "current directory"],
       run: ({ ctx }) => {
         if (ctx[FOCUS] && showNewPopup()) return;
@@ -361,7 +363,7 @@ export function registerProjectActions(): () => void {
       title: "New Directory",
       category: "File",
       icon: "folder",
-      when: OPEN,
+      when: `${OPEN} && ${LIVE}`,
       keywords: ["create", "folder", "directory"],
       run: ({ arg }) => {
         // No focus request: the inline editor takes focus itself.
@@ -412,7 +414,7 @@ export function registerProjectActions(): () => void {
       category: "Project View",
       icon: "edit",
       // Also from editor tabs and Find Action (the active file); ⇧F6 only in the project view.
-      when: OPEN,
+      when: `${OPEN} && ${LIVE}`,
       keyWhen: FOCUS,
       keywords: ["refactor"],
       run: ({ arg, ctx }) => {
@@ -426,14 +428,14 @@ export function registerProjectActions(): () => void {
       title: "Rename File Inline",
       category: "Project View",
       hidden: true,
-      when: FOCUS,
+      when: `${FOCUS} && ${LIVE}`,
       run: () => beginRename(),
     },
     {
       id: "project.move",
       title: "Move File…",
       category: "Project View",
-      when: FOCUS,
+      when: `${FOCUS} && ${LIVE}`,
       keywords: ["refactor", "package"],
       run: ({ arg }) => openMoveDialog(nodesFrom(arg)),
     },
@@ -441,7 +443,7 @@ export function registerProjectActions(): () => void {
       id: "project.undoMove",
       title: "Undo Move / Rename",
       category: "Project View",
-      when: OPEN,
+      when: `${OPEN} && ${LIVE}`,
       keywords: ["refactor", "undo"],
       description: "Reverts the last file move or rename and its reference updates",
       run: () => {
@@ -453,7 +455,7 @@ export function registerProjectActions(): () => void {
       title: "Delete…",
       category: "Project View",
       icon: "trash",
-      when: FOCUS,
+      when: `${FOCUS} && ${LIVE}`,
       // Not while speed search (a popup) owns ⌫.
       keyWhen: "!popupOpen",
       keywords: ["remove", "trash"],
@@ -529,8 +531,14 @@ export function registerProjectActions(): () => void {
       },
     },
     { id: "project.copy", title: "Copy", category: "Project View", when: FOCUS, run: () => copySelection(false) },
-    { id: "project.cut", title: "Cut", category: "Project View", when: FOCUS, run: () => copySelection(true) },
-    { id: "project.paste", title: "Paste", category: "Project View", when: FOCUS, run: () => paste() },
+    {
+      id: "project.cut",
+      title: "Cut",
+      category: "Project View",
+      when: `${FOCUS} && ${LIVE}`,
+      run: () => copySelection(true),
+    },
+    { id: "project.paste", title: "Paste", category: "Project View", when: `${FOCUS} && ${LIVE}`, run: () => paste() },
     {
       id: "project.copyPath",
       title: "Copy Path",
