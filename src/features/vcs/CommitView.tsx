@@ -1686,6 +1686,8 @@ export function CommitMessageField({
         value={message}
         placeholder={tx("Commit Message")}
         ariaLabel={tx("Commit message")}
+        ariaControls={trailerCompletion.listboxId}
+        ariaActiveDescendant={trailerCompletion.activeOptionId}
         spellCheck
         autoFocus={!focusOnRequest || messageFocus || false}
         onBlur={() => {

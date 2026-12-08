@@ -145,15 +145,29 @@ describe("Commit trailer author completion (#8327)", () => {
     const view = viewOf();
 
     typeDoc(view, "Signed-off-by: ");
-    await screen.findByRole("listbox", { name: "Commit authors" });
+    const list = await screen.findByRole("listbox", { name: "Commit authors" });
+    expect(view.contentDOM).toHaveAttribute("aria-controls", list.id);
+    expect(view.contentDOM).toHaveAttribute(
+      "aria-activedescendant",
+      screen.getByRole("option", { name: AUTHORS[0] }).id,
+    );
 
     fireEvent.keyDown(view.contentDOM, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(view.contentDOM);
+    expect(view.contentDOM).toHaveAttribute(
+      "aria-activedescendant",
+      screen.getByRole("option", { name: AUTHORS[1] }).id,
+    );
     fireEvent.keyDown(view.contentDOM, { key: "Tab" });
+    expect(view.contentDOM).not.toHaveAttribute("aria-controls");
+    expect(view.contentDOM).not.toHaveAttribute("aria-activedescendant");
     expect(useCommit.getState().message).toBe("Signed-off-by: Bob Jones <bob@example.com>");
 
     typeDoc(view, "Reviewed-by: ");
     await screen.findByRole("listbox", { name: "Commit authors" });
     fireEvent.keyDown(view.contentDOM, { key: "Escape" });
+    expect(view.contentDOM).not.toHaveAttribute("aria-controls");
+    expect(view.contentDOM).not.toHaveAttribute("aria-activedescendant");
     expect(screen.queryByRole("listbox", { name: "Commit authors" })).toBeNull();
     expect(document.activeElement).toBe(view.contentDOM);
   });

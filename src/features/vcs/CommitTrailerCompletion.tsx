@@ -250,5 +250,13 @@ export function useCommitTrailerCompletion({
     </Popup>
   );
 
-  return { onChange, onSelectionChange, onKeyDownFirst, onBlur: close, popup };
+  return {
+    onChange,
+    onSelectionChange,
+    onKeyDownFirst,
+    onBlur: close,
+    listboxId: open ? listId : undefined,
+    activeOptionId: open ? `${listId}-${activeIndex}` : undefined,
+    popup,
+  };
 }
