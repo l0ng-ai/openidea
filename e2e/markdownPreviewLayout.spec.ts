@@ -224,6 +224,48 @@ test("finds rendered text in Markdown Preview Only", async ({ workbench: page })
   await expect(sourceFind).toBeHidden();
 });
 
+test("finds in the focused pane of a Markdown split", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicePath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(servicePath);
+    const path = "/dev/acme-api/split-find.md";
+    docBackend().files.set(path, "# Search\n\nA **blue** foxglove.\n\nA second blue foxglove.");
+    await editorService().openFile(path);
+  });
+
+  await page.getByRole("button", { name: "Editor and Preview", exact: true }).click();
+  const editor = page.locator(".cm-content");
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  const sourceFind = page.getByRole("search", { name: "Find in file" });
+  const sourceField = sourceFind.getByRole("textbox", { name: "Find", exact: true });
+  const previewFind = page.getByRole("search", { name: "Find in Preview" });
+  const previewField = previewFind.getByRole("textbox", { name: "Find in Preview" });
+
+  await editor.click();
+  await page.keyboard.press("Meta+F");
+  await expect(sourceField).toBeFocused();
+  await sourceField.fill("Search");
+
+  await preview.getByText("A blue foxglove.", { exact: true }).click();
+  await page.keyboard.press("Meta+F");
+  await expect(previewField).toBeFocused();
+  await previewField.fill("blue foxglove");
+  await expect(previewFind.locator("[aria-live]")).toHaveText("1/2");
+  await previewField.press("Enter");
+  await expect(previewFind.locator("[aria-live]")).toHaveText("2/2");
+  await expect(sourceField).toHaveValue("Search");
+
+  await previewField.press("Escape");
+  await expect(previewFind).toBeHidden();
+  await expect(preview).toBeFocused();
+  await expect(sourceField).toHaveValue("Search");
+  await editor.focus();
+  await page.keyboard.press("Meta+F");
+  await expect(sourceField).toBeFocused();
+});
+
 test("keeps unchanged preview blocks mounted while their source lines move", async ({ workbench: page }) => {
   const path = "/dev/acme-api/incremental-markdown.md";
   const workerCounts = await page.evaluateHandle(() => {
