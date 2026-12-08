@@ -345,7 +345,7 @@ impl ProjectIndex {
     }
 
     /// Like [`Self::files_matching`], scanning contiguous [`HotFiles`] with an optional basename
-    /// pre-filter (`name_matches`) and cooperative interruption (`stopped`), including lock waits.
+    /// pre-filter for UTF-8 names and cooperative interruption (`stopped`), including lock waits.
     pub fn files_matching_until(
         &self,
         dir: &Path,
@@ -371,60 +371,30 @@ impl ProjectIndex {
 
         let arena = d.hot.text();
         let mut out = Vec::new();
-        let fast_root = !self.shared.filter().has_extra_roots();
-
-        if fast_root && let Ok(sub) = dir.strip_prefix(&self.root) {
-            let sub_prefix = if sub.as_os_str().is_empty() {
-                None
-            } else {
-                let mut prefix = filter::rel_string(sub);
-                if !prefix.ends_with('/') {
-                    prefix.push('/');
-                }
-                Some(prefix)
-            };
-            for (slot, row) in d.hot.rows.iter().enumerate() {
-                if slot & 0xfff == 0 && stopped() {
-                    return FilesMatch::Interrupted;
-                }
-                if !row.live || row.ignored || !name_matches(row.name(arena)) {
-                    continue;
-                }
-                let rel = row.rel(arena);
-                let rel_under_dir = match sub_prefix.as_deref() {
-                    Some(prefix) => match rel.strip_prefix(prefix) {
-                        Some(rest) => rest,
-                        None => continue,
-                    },
-                    None => rel,
-                };
-                if matches(Path::new(rel_under_dir))
-                    && let Some(file) = &d.files[slot]
-                {
-                    debug_assert_eq!(file.ignored, row.ignored);
-                    out.push(file.path.clone());
-                    if out.len() >= limit {
-                        break;
-                    }
-                }
+        for (slot, row) in d.hot.rows.iter().enumerate() {
+            if slot & 0xfff == 0 && stopped() {
+                return FilesMatch::Interrupted;
             }
-        } else {
-            for (slot, row) in d.hot.rows.iter().enumerate() {
-                if slot & 0xfff == 0 && stopped() {
-                    return FilesMatch::Interrupted;
-                }
-                if !row.live || row.ignored || !name_matches(row.name(arena)) {
-                    continue;
-                }
-                let Some(file) = &d.files[slot] else { continue };
-                debug_assert_eq!(file.ignored, row.ignored);
-                if let Ok(rel) = file.path.strip_prefix(dir)
-                    && matches(rel)
-                {
-                    out.push(file.path.clone());
-                    if out.len() >= limit {
-                        break;
-                    }
+            if !row.live || row.ignored {
+                continue;
+            }
+            let name = row.name(arena);
+            let name_matched = name_matches(name);
+            // A rejected display name might contain replacement characters for invalid UTF-8.
+            if !name_matched && (row.ascii || !name.contains('\u{fffd}')) {
+                continue;
+            }
+            let Some(file) = &d.files[slot] else { continue };
+            debug_assert_eq!(file.ignored, row.ignored);
+            if !name_matched && file.path.file_name().and_then(OsStr::to_str).is_some() {
+                continue;
+            }
+            if let Ok(rel) = file.path.strip_prefix(dir)
+                && matches(rel)
+            {
+                out.push(file.path.clone());
+                if out.len() >= limit {
+                    break;
                 }
             }
         }

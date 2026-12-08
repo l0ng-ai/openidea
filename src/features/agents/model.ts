@@ -1,5 +1,12 @@
 /** Pure helpers: task grouping, entry updates, labels. */
-import type { AgentEntry, AgentStatus, AgentSubagentStatus, AgentTask, InterruptionReason } from "@/bindings";
+import type {
+  AgentEntry,
+  AgentStatus,
+  AgentSubagentStatus,
+  AgentTask,
+  AutomationRunStatus,
+  InterruptionReason,
+} from "@/bindings";
 import { isIconName } from "@/ui/icons";
 
 export const SESSION_KIND = "agent-session";
@@ -103,6 +110,32 @@ export const isInterrupted = (t: Pick<AgentTask, "status" | "interrupted"> | nul
 
 export const isWaitingForNetwork = (t: Pick<AgentTask, "status" | "retry"> | null | undefined) =>
   !!t && isBusy(t.status) && t.retry?.deadlineMs != null;
+
+type AttentionTone = "neutral" | "success" | "warning" | "danger";
+
+export function taskAttentionTone(
+  task: Pick<AgentTask, "status" | "interrupted" | "retry">,
+  unread: boolean,
+): Exclude<AttentionTone, "neutral"> | null {
+  if (task.status === "failed" || task.status === "limited") return "danger";
+  if (task.status === "needsInput" || isWaitingForNetwork(task) || isInterrupted(task)) return "warning";
+  if (task.status === "ready" && unread) return "success";
+  return null;
+}
+
+export function automationRunTone(status: AutomationRunStatus): AttentionTone {
+  switch (status) {
+    case "completed":
+      return "success";
+    case "needsInput":
+      return "warning";
+    case "failed":
+      return "danger";
+    case "running":
+    case "cancelled":
+      return "neutral";
+  }
+}
 
 export interface TaskGroup {
   status: "needsInput" | "failed" | "limited" | "running" | "interrupted" | "ready" | "automated" | "archived";
@@ -208,6 +241,24 @@ function grown(shown: string, from: number, text: string): string | null {
 }
 
 /**
+ * `entry` with `text` appended, which read its first `from` UTF-16 units when the backend last
+ * sent it: the entry itself when it already holds the text, `null` when it can't take it.
+ */
+function appendedEntry(entry: AgentEntry | undefined, from: number, text: string): AgentEntry | null {
+  if (entry?.type === "tool") {
+    const output = grown(entry.output ?? "", from, text);
+    if (output === null) return null;
+    return output === entry.output ? entry : { ...entry, output };
+  }
+  if (entry?.type === "agent" || entry?.type === "thought") {
+    const added = grown(entry.text, from, text);
+    if (added === null) return null;
+    return added === entry.text ? entry : { ...entry, text: added };
+  }
+  return null;
+}
+
+/**
  * `entries` with `text` appended to the message at `index` (or to the output of the tool call
  * there), which read its first `from` UTF-16 units when the backend last sent it; `null` when
  * the copy here can't take it (a gap, or another kind of entry), so the conversation is
@@ -215,23 +266,26 @@ function grown(shown: string, from: number, text: string): string | null {
  */
 export function appendEntry(entries: AgentEntry[], index: number, from: number, text: string): AgentEntry[] | null {
   const entry = entries[index];
-  let next: AgentEntry;
-  if (entry?.type === "tool") {
-    const output = grown(entry.output ?? "", from, text);
-    if (output === null) return null;
-    if (output === entry.output) return entries;
-    next = { ...entry, output };
-  } else if (entry?.type === "agent" || entry?.type === "thought") {
-    const added = grown(entry.text, from, text);
-    if (added === null) return null;
-    if (added === entry.text) return entries;
-    next = { ...entry, text: added };
-  } else {
-    return null;
-  }
+  const next = appendedEntry(entry, from, text);
+  if (!next) return null;
+  if (next === entry) return entries;
   const copy = entries.slice();
   copy[index] = next;
   return copy;
+}
+
+/**
+ * `appendEntry` writing into `entries` itself: the conversation keeps its identity, so its
+ * subscribers read it again by revision instead. `null` when it can't take the text, `false`
+ * when it already holds it.
+ */
+export function appendEntryInPlace(entries: AgentEntry[], index: number, from: number, text: string): boolean | null {
+  const entry = entries[index];
+  const next = appendedEntry(entry, from, text);
+  if (!next) return null;
+  if (next === entry) return false;
+  entries[index] = next;
+  return true;
 }
 
 /** "agent/fix-lexer" → "fix-lexer". */

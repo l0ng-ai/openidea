@@ -1,4 +1,9 @@
 {
+  "Video": "Video",
+  "Audio": "Audio",
+  "Media player": "Media player",
+  "This format can't be played here": "This format can't be played here",
+  "Open as Hex": "Open as Hex",
   "No implementations found": "No implementations found",
   "Conversation turns": "Conversation turns",
   "Turn {turnNumber}": "Turn {turnNumber}",
@@ -5846,6 +5851,8 @@
   "Shows the language server and rule code beneath each problem in editor tooltips. The Problems tool window always shows them.": "Shows the language server and rule code beneath each problem in editor tooltips. The Problems tool window always shows them.",
   "Collapse editor": "Collapse editor",
   "Expand editor": "Expand editor",
+  "Collapse {label}": "Collapse {label}",
+  "Expand {label}": "Expand {label}",
   "Steer ({altShortcut} to queue)": "Steer ({altShortcut} to queue)",
   "Send now ({altShortcut} to queue)": "Send now ({altShortcut} to queue)",
   "Queue ({altShortcut} to steer)": "Queue ({altShortcut} to steer)",

@@ -104,6 +104,7 @@ describe("Stream TurnRail", () => {
     render(
       <Stream
         task={task}
+        revision={0}
         entries={[userEntry("First"), agentEntry("One"), userEntry("Second"), agentEntry("Two")]}
         loadError={null}
         subagent={null}
@@ -123,6 +124,7 @@ describe("Stream TurnRail", () => {
     render(
       <Stream
         task={task}
+        revision={0}
         entries={[
           userEntry("First question"),
           agentEntry("One"),

@@ -59,6 +59,8 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const shown = usePaneShown();
   const task = useAgents((s) => s.tasks.get(id));
   const entries = useAgentsWhileShown(shown, (s) => s.entries.get(id));
+  // Streamed text grows `entries` in place: the revision says to read it again.
+  const entriesRevision = useAgentsWhileShown(shown, (s) => s.entryRevisions.get(id) ?? 0);
   const { changes, commits } = useTaskChanges(id);
   useChangesRefresh(id);
   const project = useProject((s) => s.project);
@@ -70,6 +72,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const [path, setPath] = useState<string[]>([]);
   const view = path.at(-1) ?? null;
   const viewEntries = useAgentsWhileShown(shown, (s) => s.entries.get(entriesKey(id, view)));
+  const viewRevision = useAgentsWhileShown(shown, (s) => s.entryRevisions.get(entriesKey(id, view)) ?? 0);
   const loadError = useAgents((s) => s.entryLoads.get(entriesKey(id, view))?.error);
   // Each subagent's card, from its parent's conversation.
   const cards = useAgentsWhileShown(
@@ -139,6 +142,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
           <SessionHeader
             task={task}
             entries={entries ?? null}
+            entriesRevision={entriesRevision}
             head={head}
             onFocusComposer={() => setInputFocus((n) => n + 1)}
           />
@@ -150,6 +154,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
             key={view ?? ""}
             task={task}
             entries={viewEntries ?? null}
+            revision={viewRevision}
             loadError={loadError}
             subagent={view ? (cards.at(-1) ?? null) : null}
             onOpenSubagent={openSubagent}
