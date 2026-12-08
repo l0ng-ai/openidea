@@ -996,7 +996,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
     keys.push(
       { key: "Enter", run: enterInBlockComment },
       { key: "Enter", run: enterInLineComment },
-      { key: "Enter", run: enterAfterDocLineComment(o.language ?? "") },
+      { key: "Enter", run: enterAfterDocLineComment(o.language ?? "", k.insertDocStub) },
       { key: "Enter", run: enterInStringLiteral(o.language ?? "") },
     );
   if (!k.smartIndent) keys.push({ key: "Enter", run: insertNewlineKeepIndent });

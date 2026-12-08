@@ -10,6 +10,7 @@ import {
   type EditorState,
   type SelectionRange,
 } from "@codemirror/state";
+import type { Line } from "@codemirror/state";
 import type { Command, EditorView } from "@codemirror/view";
 import { indentString, syntaxTree } from "@codemirror/language";
 import { toggleBlockComment, toggleComment } from "@codemirror/commands";
@@ -511,7 +512,112 @@ const DOC_LINE_COMMENT_LANGS = new Set(["rust", "csharp", "dart", "swift", "fsha
  * Enter at the end of a `///` / `//!` documentation line continues the documentation on the
  * next line (`/// |`), as RustRover and Rider do; plain `//` comments end there.
  */
-export function enterAfterDocLineComment(language: string): Command {
+/** Whether `line` continues a `///` block: only its first line starts a doc comment stub. */
+function isDocContinuation(state: EditorState, line: Line): boolean {
+  return (
+    line.number > 1 &&
+    state.doc
+      .line(line.number - 1)
+      .text.trimStart()
+      .startsWith("///")
+  );
+}
+
+/** The declaration a `///` above `line` describes: the text of the next line that is not blank. */
+function declarationBelow(state: EditorState, line: Line): string {
+  for (let n = line.number + 1; n <= state.doc.lines; n++) {
+    const start = state.doc.line(n).from;
+    if (!state.doc.line(n).text.trim()) continue;
+    return state.sliceDoc(start, Math.min(state.doc.length, start + 2000));
+  }
+  return "";
+}
+
+/**
+ * The XML doc comment of the C# member declared in `text`, as Visual Studio writes it: the
+ * summary block, a `<param>` per parameter and `<returns>` unless the member returns void.
+ * Null when `text` is not a declaration with a parameter list, so a `///` elsewhere just continues.
+ */
+export function csharpDocStub(text: string): string[] | null {
+  const trimmed = text.trim();
+  const decl = /^[^;{}=]*?\(([^)]*)\)/.exec(trimmed);
+  if (!decl) return null;
+  const lines = ["<summary>", "", "</summary>"];
+  for (const raw of splitParams(decl[1]!)) {
+    const name = /([A-Za-z_]\w*)\s*(?:=.*)?$/s.exec(raw.trim());
+    if (name) lines.push(`<param name="${name[1]}"></param>`);
+  }
+  if (returnsValue(trimmed.slice(0, trimmed.indexOf("(")))) lines.push("<returns></returns>");
+  return lines;
+}
+
+const CSHARP_MODIFIERS = new Set([
+  "public",
+  "private",
+  "protected",
+  "internal",
+  "static",
+  "virtual",
+  "override",
+  "abstract",
+  "sealed",
+  "async",
+  "partial",
+  "extern",
+  "unsafe",
+  "new",
+  "readonly",
+  "const",
+]);
+
+/** Whether a member declared by `head` (the text before its parameter list) gives a value back. */
+function returnsValue(head: string): boolean {
+  const words = head
+    .replace(/\[[^\]]*\]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w && !CSHARP_MODIFIERS.has(w));
+  // A constructor has only its name; a void method names void as its return type.
+  return words.length > 1 && words[0] !== "void";
+}
+
+/** Splits a C# parameter list at its top-level commas; generics and defaults keep theirs. */
+function splitParams(list: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i]!;
+    if (c === "(" || c === "[" || c === "<") depth++;
+    else if (c === ")" || c === "]" || c === ">") depth--;
+    else if (c === "," && depth === 0) {
+      out.push(list.slice(start, i));
+      start = i + 1;
+    }
+  }
+  out.push(list.slice(start));
+  return out.filter((p) => p.trim());
+}
+
+/** Replaces the `///` line with the stub, the caret on its summary line. */
+function insertCsharpStub(
+  view: EditorView,
+  lineFrom: number,
+  lineTo: number,
+  indent: string,
+  lines: readonly string[],
+): boolean {
+  const br = view.state.lineBreak;
+  const rendered = lines.map((l, i) => (i === 0 ? `${indent}/// ${l}` : `${br}${indent}/// ${l}`));
+  view.dispatch({
+    changes: { from: lineFrom, to: lineTo, insert: rendered.join("") },
+    selection: { anchor: lineFrom + rendered[0]!.length + rendered[1]!.length },
+    scrollIntoView: true,
+    userEvent: "input",
+  });
+  return true;
+}
+
+export function enterAfterDocLineComment(language: string, insertDocStub = true): Command {
   return (view) => {
     const { state } = view;
     if (!DOC_LINE_COMMENT_LANGS.has(language) || state.readOnly) return false;
@@ -521,6 +627,17 @@ export function enterAfterDocLineComment(language: string): Command {
     if (state.sliceDoc(pos, line.to).trim()) return false;
     const m = /^([ \t]*)(\/\/\/|\/\/!)(?!\/)/.exec(line.text);
     if (!m || (m[2] === "//!" && language !== "rust")) return false;
+    // A bare `///` above a C# member starts its XML doc comment, as Visual Studio does.
+    if (
+      insertDocStub &&
+      language === "csharp" &&
+      m[2] === "///" &&
+      line.text.trimEnd() === `${m[1]}///` &&
+      !isDocContinuation(state, line)
+    ) {
+      const stub = csharpDocStub(declarationBelow(state, line));
+      if (stub) return insertCsharpStub(view, line.from, line.to, m[1]!, stub);
+    }
     const insert = `${state.lineBreak}${m[1]}${m[2]} `;
     view.dispatch({
       changes: { from: pos, to: line.to, insert },

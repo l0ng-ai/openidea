@@ -23,6 +23,33 @@ describe("Enter after a documentation line comment", () => {
     expect(enter("/// Summary|", "csharp")).toBe("/// Summary\n/// |");
   });
 
+  it("starts the XML doc comment of the C# member below", () => {
+    expect(enter("    ///|\n    public int Add(int a, int b) { return a + b; }", "csharp")).toBe(
+      "    /// <summary>\n" +
+        "    /// |\n" +
+        "    /// </summary>\n" +
+        '    /// <param name="a"></param>\n' +
+        '    /// <param name="b"></param>\n' +
+        "    /// <returns></returns>\n" +
+        "    public int Add(int a, int b) { return a + b; }",
+    );
+  });
+
+  it("leaves <returns> off a void member, and continues a doc comment that already started", () => {
+    expect(enter("///|\nvoid Run(string order, int count) {}", "csharp")).toBe(
+      "/// <summary>\n" +
+        "/// |\n" +
+        "/// </summary>\n" +
+        '/// <param name="order"></param>\n' +
+        '/// <param name="count"></param>\n' +
+        "void Run(string order, int count) {}",
+    );
+    expect(enter("/// <summary>|\npublic int Add(int a) {}", "csharp")).toBe(
+      "/// <summary>\n/// |\npublic int Add(int a) {}",
+    );
+    expect(enter("///|\nint x;", "csharp")).toBe("///\n/// |\nint x;");
+  });
+
   it("leaves plain comments, mid-line carets and other languages alone", () => {
     expect(enter("// note|", "rust")).toBeNull();
     expect(enter("//// banner|", "rust")).toBeNull();
