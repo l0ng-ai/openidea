@@ -3520,7 +3520,14 @@ impl AgentManager {
 
     /// Forgets the task; with `remove_worktree` also deletes its worktree (the branch stays).
     pub async fn delete(&self, id: &str, remove_worktree: bool) -> IdeResult<()> {
-        let task = self.task(id)?;
+        // A store file `restore` skipped (unreadable, or written by a newer build) leaves its id in
+        // the views with no task behind it. Deleting it is the only way out, so it succeeds and drops
+        // the record: nothing is left to kill or to unwatch, and there is no worktree to remove.
+        let existing = self.tasks.read().get(id).cloned();
+        let Some(task) = existing else {
+            self.forget(id);
+            return Ok(());
+        };
         let live = task.kill();
         let (isolation, cwd, root) = {
             let s = task.state.lock();
@@ -3540,17 +3547,13 @@ impl AgentManager {
         });
         self.tasks.write().remove(id);
         task.file.lock().deleted = true;
-        let _ = std::fs::remove_file(self.shared.paths.store_dir.join(format!("{id}.json")));
-        let _ = std::fs::remove_dir_all(task.turn_dir());
-        skills::remove_farm(&self.shared.paths.store_dir, id);
         let saved = task.state.lock().saved.clone();
         if let Some(saved) = saved
             && !self.tasks.read().values().any(|t| t.state.lock().saved.as_ref() == Some(&saved))
         {
             let _ = std::fs::remove_dir_all(self.shared.paths.store_dir.join(saved));
         }
-        // The list drops the task now; removing a large worktree's folder can take a while.
-        self.shared.emit(AgentEvent::Removed { id: id.to_owned() });
+        self.forget(id);
         if remove_worktree && !shared && isolation == Isolation::Worktree && cwd.exists() {
             // On Windows the agent's processes lock the folder (their working directory,
             // open files) until they have exited.
@@ -3561,6 +3564,18 @@ impl AgentManager {
             vcs(&self.shared, move || worktree::remove(&root, &worktrees, &cwd)).await?;
         }
         Ok(())
+    }
+
+    /// Drops what the store keeps for `id` and tells the views: the record, its turn directory and
+    /// the skills farm it was given. Only the id is needed, so it also clears a task that
+    /// [`Self::delete`] was handed without a task behind it.
+    fn forget(&self, id: &str) {
+        let store = &self.shared.paths.store_dir;
+        let _ = std::fs::remove_file(store.join(format!("{id}.json")));
+        let _ = std::fs::remove_dir_all(store.join(format!("{id}.turn")));
+        skills::remove_farm(store, id);
+        // The list drops the task now; removing a large worktree's folder can take a while.
+        self.shared.emit(AgentEvent::Removed { id: id.to_owned() });
     }
 
     /// Files the task changed since it started.
