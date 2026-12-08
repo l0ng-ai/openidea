@@ -505,7 +505,8 @@ describe("debugging build tool configurations", () => {
 
   it("debugs the Test tasks Gradle reported, whatever their name", () => {
     const functional = cfg({ id: "ft", kind: "gradle", args: [":app:functionalTest"] });
-    expect(jdwpLaunch(functional)).toBeNull();
+    // Not yet known as a Test task: every forked JVM gets the agent through an init script.
+    expect(jdwpLaunch(functional)!.args).toEqual([":app:functionalTest"]);
     useBuildModel.setState({
       model: {
         maven: null,
@@ -648,7 +649,14 @@ describe("debugging build tool configurations", () => {
     for (const kind of ["application", "spring-boot"])
       expect(jdwpLaunch(cfg({ id: "a", kind, command: "java", debugAdapter: "java-debug" }))).toBeNull();
     expect(jdwpLaunch(cfg({ id: "s", kind: "shell", command: "./run.sh", debugAdapter: "debugpy" }))).toBeNull();
-    expect(jdwpLaunch(cfg({ id: "g", kind: "gradle", args: ["build"], debugAdapter: "java-debug" }))).toBeNull();
+  });
+
+  it("debugs any Gradle task: the forked JVMs get the agent when the launch starts", () => {
+    const build = cfg({ id: "g", kind: "gradle", args: ["build"], debugAdapter: "java-debug" });
+    expect(jdwpLaunch(build)!.args).toEqual(["build"]);
+    // A run target has no local init script: a JavaExec task takes `--debug-jvm`.
+    const remote = { ...build, target: "docker" } as unknown as RunConfig;
+    expect(jdwpLaunch(remote)!.args).toEqual(["build", "--debug-jvm"]);
   });
 });
 

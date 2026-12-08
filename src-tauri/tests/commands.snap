@@ -126,6 +126,7 @@ app_update_window_ready                      always             desktop      bin
 apply_workspace_edit                         always             project_host bindings async
 build_compile_file                           trusted            project_host bindings async
 build_dotnet_command                         trusted            project_host bindings async
+build_dotnet_ef                              trusted            project_host bindings async
 build_dotnet_format                          trusted            project_host bindings async
 build_dotnet_publish                         trusted            project_host bindings async
 build_model                                  trusted            project_host bindings async
@@ -430,6 +431,7 @@ java_build_workspace                         trusted            project_host bin
 java_debug_adapter                           trusted            project_host bindings sync
 java_debug_server                            trusted            project_host bindings async
 java_junit_runner                            trusted            project_host bindings async
+java_library_constants                       trusted            project_host bindings async
 java_resolve_launch                          trusted            project_host bindings async
 jdk_download                                 always             project_host bindings async
 jdk_download_location                        always             project_host bindings sync
@@ -453,6 +455,7 @@ lsp_code_actions                             trusted            project_host bin
 lsp_code_lens                                trusted            project_host bindings async
 lsp_color_presentations                      trusted            project_host bindings async
 lsp_completion                               trusted            project_host bindings async
+lsp_doc_comment_stub                         trusted            project_host bindings async
 lsp_document_colors                          trusted            project_host bindings async
 lsp_document_highlights                      trusted            project_host bindings async
 lsp_document_links                           trusted            project_host bindings async
@@ -733,6 +736,7 @@ run_close_stdin                              trusted            project_host bin
 run_configs                                  trusted            project_host bindings async
 run_container_path                           trusted            project_host bindings async
 run_container_xdebug                         trusted            project_host bindings async
+run_dotnet_discover_tests                    trusted            project_host bindings async
 run_dotnet_resolve                           trusted            project_host bindings async
 run_env_files                                trusted            project_host bindings async
 run_gradle_init_script                       trusted            project_host bindings async
@@ -774,6 +778,7 @@ sdk_container_python_refresh                 trusted            project_host bin
 sdk_detect                                   outside_restricted project_host bindings async
 sdk_dotnet_pin                               outside_restricted project_host bindings async
 sdk_dotnet_status                            outside_restricted project_host bindings async
+sdk_dotnet_user_secrets                      trusted            project_host bindings async
 sdk_flutter_at                               outside_restricted project_host bindings async
 sdk_jdk_at                                   outside_restricted project_host bindings async
 sdk_locate_tools                             outside_restricted project_host bindings async

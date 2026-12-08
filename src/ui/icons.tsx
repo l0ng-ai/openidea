@@ -273,6 +273,7 @@ const ICONS = {
   "toolwindow-python-packages": "openidea/toolwindows/pythonPackages",
   "toolwindow-jupyter-variables": "openidea/toolwindows/jupyterVariables",
   "toolwindow-nuget": "openidea/toolwindows/nuget",
+  "toolwindow-unit-tests": "openidea/toolwindows/unitTests",
   "toolwindow-ports": "openidea/toolwindows/ports",
   "toolwindow-endpoints": "openidea/toolwindows/endpoints",
   // Coding agents (logos via Paseo)

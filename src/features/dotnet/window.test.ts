@@ -73,6 +73,9 @@ describe("standalone .NET tool window removal", () => {
       "dotnet.format /repo/src/App/App.csproj",
       "dotnet.formatVerify /repo/src/App/App.csproj",
       "dotnet.publish /repo/src/App/App.csproj",
+      // The Entity Framework Core submenu (#8814).
+      undefined,
+      "dotnet.userSecrets /repo/src/App/App.csproj",
       "separator",
       "dotnet.project.editFile /repo/src/App/App.csproj",
       "dotnet.project.addReference [object Object]",
