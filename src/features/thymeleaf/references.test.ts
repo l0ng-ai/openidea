@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   fragmentDefinition,
   inBundle,
@@ -97,7 +97,9 @@ describe("unresolvedThymeleafReferences", () => {
   };
   const read = async (path: string) => files[path] ?? null;
   const check = async (text: string, application = "", path = `${ROOT}/index.html`, project = "/p") =>
-    (await unresolvedThymeleafReferences(path, text, application, project, read)).map((r) => text.slice(r.from, r.to));
+    (await unresolvedThymeleafReferences(path, text, async () => application, project, read)).map((r) =>
+      text.slice(r.from, r.to),
+    );
 
   it("reports a missing template once and a fragment the template lacks", async () => {
     expect(await check(`<div th:replace="~{fragments/navx :: menu}"></div>`)).toEqual(["fragments/navx"]);
@@ -128,6 +130,27 @@ describe("unresolvedThymeleafReferences", () => {
     expect(await check(`<!-- <div th:replace="~{old :: x}"></div> -->`)).toEqual([]);
     expect(await check(`<div th:insert="~{fragments/nav :: salutation} ?: _"></div>`)).toEqual([]);
     expect(await check(`<div th:insert="~{common :: salutation}?:~{x}"></div>`)).toEqual(["x"]);
+  });
+
+  it("skips configuration reads for attributes without fragment references", async () => {
+    const config = vi.fn(async () => "");
+    const text = '<div th:abc="1" data-th-text="${name}"></div><script th:inline="javascript"></script>';
+    expect(await unresolvedThymeleafReferences(`${ROOT}/index.html`, text, config, "/p", read)).toEqual([]);
+    expect(config).not.toHaveBeenCalled();
+  });
+
+  it("keeps checking templates when a sibling Spring section sets a prefix", async () => {
+    const application = [
+      "spring:",
+      "  thymeleaf:",
+      "    mode: HTML",
+      "    encoding: UTF-8",
+      "    cache: false",
+      "  mvc:",
+      "    view:",
+      "      prefix: /WEB-INF/views/",
+    ].join("\n");
+    expect(await check('<th:block th:include="include :: header" />', application)).toEqual(["include"]);
   });
 
   it("reports nothing outside Spring's default template location", async () => {

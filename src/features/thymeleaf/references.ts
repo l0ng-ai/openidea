@@ -150,10 +150,25 @@ const FALLBACK = /[^}]*\}\s*\?:/y;
 
 /** Whether `application.properties` / `.yml` text sets `spring.thymeleaf.prefix` or `suffix`. */
 function customTemplateLocation(application: string): boolean {
-  return (
-    /spring\.thymeleaf\.(?:prefix|suffix)\b/.test(application) ||
-    /thymeleaf:[ \t]*\n(?:[ \t]+.*\n)*?[ \t]+(?:prefix|suffix)[ \t]*:/m.test(application)
-  );
+  if (/spring\.thymeleaf\.(?:prefix|suffix)\b/.test(application)) return true;
+
+  // Scan the YAML block one line at a time. Matching across indented lines can
+  // repeatedly backtrack through the whole configuration on the editor thread.
+  let sectionIndent: number | null = null;
+  let childIndent: number | null = null;
+  for (const raw of application.split("\n")) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const indent = raw.length - raw.trimStart().length;
+    if (sectionIndent !== null && indent > sectionIndent) {
+      childIndent ??= indent;
+      if (indent === childIndent && /^(?:prefix|suffix)[ \t]*:/.test(line)) return true;
+    } else {
+      sectionIndent = /^(?:spring\.)?thymeleaf:[ \t]*(?:#.*)?$/.test(line) ? indent : null;
+      childIndent = null;
+    }
+  }
+  return false;
 }
 
 /** Whether `text` has a fragment `name` selects: `th:fragment`, `th:ref`, `id` or an element named so. */
@@ -169,19 +184,19 @@ function definesFragment(text: string, name: string): boolean {
  * The template and fragment references in the template `text` at `path` that name no template, or
  * a fragment the named template lacks; `read` gives a file's text, `null` when it does not exist.
  * Only where names resolve as Spring Boot's defaults resolve them (`templates/<name>.html`, no
- * `spring.thymeleaf.prefix` / `suffix` in `application`): elsewhere nothing is reported. A missing
+ * `spring.thymeleaf.prefix` / `suffix` in the application config): elsewhere nothing is reported. A missing
  * template is reported only in the project's own `src/main/resources/templates`: a nested module
  * may get templates from another module or a jar.
  */
 export async function unresolvedThymeleafReferences(
   path: string,
   text: string,
-  application: string,
+  readApplication: () => Promise<string>,
   projectRoot: string | null,
   read: (path: string) => Promise<string | null>,
 ): Promise<Array<Exclude<ThymeleafReference, { kind: "message" }>>> {
   const spring = path.lastIndexOf(SPRING_TEMPLATES);
-  if (spring < 0 || customTemplateLocation(application)) return [];
+  if (spring < 0) return [];
   const root = path.slice(0, spring + SPRING_TEMPLATES.length - 1);
   const ownModule =
     projectRoot !== null && root === `${projectRoot.replace(/\/$/, "")}${SPRING_TEMPLATES.slice(0, -1)}`;
@@ -194,6 +209,7 @@ export async function unresolvedThymeleafReferences(
       !comments.some(([from, to]) => from <= ref.from && ref.from < to) &&
       !((FALLBACK.lastIndex = ref.to), FALLBACK.test(text)),
   );
+  if (!refs.length || customTemplateLocation(await readApplication())) return [];
   const names = [...new Set(refs.map((ref) => ref.template).filter(Boolean))];
   // The edited template itself is checked against its unsaved text.
   const texts = await Promise.all(

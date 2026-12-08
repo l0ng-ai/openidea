@@ -100,7 +100,7 @@ function unresolvedReferences(ctx: EditorDocContext): Extension {
           ? await unresolvedThymeleafReferences(
               path,
               text,
-              await applicationConfig(resources),
+              () => applicationConfig(resources),
               projectFolder(useProject.getState().project, path)?.root ?? null,
               read,
             )
