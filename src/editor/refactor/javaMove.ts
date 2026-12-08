@@ -65,11 +65,9 @@ export function targetTypes(types: readonly unknown[], exclude: ReadonlySet<stri
     .sort((a, b) => text(a.name).localeCompare(text(b.name)));
 }
 
-const PACKAGE_LINE = /^\s*package\s+([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*;/m;
-
-/** The package the file declares, empty for the default package. */
-export function currentPackage(text: string): string {
-  return text.match(PACKAGE_LINE)?.[1] ?? "";
+/** The server identifies the primary top-level type even when Move starts on a reference. */
+export function currentPackage(qualifiedType: string): string {
+  return qualifiedType.substring(0, qualifiedType.lastIndexOf("."));
 }
 
 interface ClassDestination {
@@ -356,7 +354,8 @@ function promptPackage(view: EditorView, doc: number, pos: Pos, head: number, in
     kind: "rename",
     anchor: caretAnchor(view, head),
     title: tx`Move ${name} to Package`,
-    initial: currentPackage(view.state.doc.toString()),
+    initial: currentPackage(info.label),
+    allowEmpty: true,
     hint: tx("Package name"),
     onSubmit: (pkg) => {
       // An empty name is the default package; only a cancelled prompt is ignored.

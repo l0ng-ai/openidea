@@ -87,11 +87,10 @@ describe("java move", () => {
     expect(moveDestinationRows(info("staticMember", "app.Dog.bark()"))).toEqual([]);
   });
 
-  it("reads the declared package, ignoring whitespace and comments before it", () => {
-    expect(currentPackage("package app.order;\nclass Dog {}\n")).toBe("app.order");
-    expect(currentPackage("\n  package   com.example ;\n")).toBe("com.example");
-    expect(currentPackage("// package fake;\nclass Dog {}\n")).toBe("");
-    expect(currentPackage("class Dog {}\n")).toBe("");
+  it("prefills the package of the resolved type, including Unicode and the default package", () => {
+    expect(currentPackage("app.order.Dog")).toBe("app.order");
+    expect(currentPackage("示例.订单.Dog")).toBe("示例.订单");
+    expect(currentPackage("Dog")).toBe("");
   });
 
   it("finds top-level and nested source classes by qualified name", () => {
