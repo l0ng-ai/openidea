@@ -172,6 +172,21 @@ describe("Commit trailer author completion (#8327)", () => {
     expect(document.activeElement).toBe(view.contentDOM);
   });
 
+  it("closes the list once the value matches an author exactly, so Enter starts a new line", async () => {
+    render(<CommitMessageField runner={runnerOf()} />);
+    const view = viewOf();
+
+    typeDoc(view, "Fix crash\n\nCo-authored-by: Bob Jones");
+    await screen.findByRole("option", { name: AUTHORS[1] });
+
+    typeDoc(view, "Fix crash\n\nCo-authored-by: Bob Jones <bob@example.com>");
+    await vi.waitFor(() => expect(screen.queryByRole("listbox", { name: "Commit authors" })).toBeNull());
+    expect(view.contentDOM).not.toHaveAttribute("aria-controls");
+
+    fireEvent.keyDown(view.contentDOM, { key: "Enter" });
+    expect(view.state.doc.toString()).toBe("Fix crash\n\nCo-authored-by: Bob Jones <bob@example.com>\n");
+  });
+
   it("does not show completions on regular lines of the commit message", async () => {
     render(<CommitMessageField runner={runnerOf()} />);
     const view = viewOf();
