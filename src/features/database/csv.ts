@@ -98,3 +98,60 @@ export function csvCellAt(text: string, delimiter: string, at: number): { record
   const blank = !quoted && col === 0 && length === 0 && (at >= text.length || text[at] === "\n" || text[at] === "\r");
   return blank ? null : { record, col };
 }
+
+/**
+ * The text range of field `col` of record `record`, counted as `csvCellAt` counts (blank lines
+ * skipped, the header row included), quotes included; for a field past the end of a short
+ * record, the empty range at its end with the delimiters still `missing` before it. Null when the
+ * record doesn't exist.
+ */
+export function csvFieldRange(
+  text: string,
+  delimiter: string,
+  record: number,
+  col: number,
+): { from: number; to: number; missing: number } | null {
+  let rec = 0;
+  let c = 0;
+  let start = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  let length = 0;
+  let quoted = false;
+  for (let i = start; i <= text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === undefined) return rec === record && c === col ? { from: start, to: i, missing: 0 } : null;
+      if (ch !== '"') length++;
+      else if (text[i + 1] === '"') {
+        length++;
+        i++;
+      } else quoted = false;
+      continue;
+    }
+    const end = ch === undefined || ch === "\n" || ch === "\r";
+    if (ch === '"' && length === 0 && i === start) {
+      quoted = true;
+      continue;
+    }
+    if (ch === delimiter || end) {
+      if (rec === record && c === col) return { from: start, to: i, missing: 0 };
+      if (end) {
+        const blank = c === 0 && i === start;
+        if (!blank && rec === record) return { from: i, to: i, missing: col - c };
+        if (!blank) rec++;
+        if (ch === undefined) return null;
+        if (ch === "\r" && text[i + 1] === "\n") i++;
+        c = 0;
+      } else c++;
+      start = i + 1;
+      length = 0;
+      continue;
+    }
+    length++;
+  }
+  return null;
+}
+
+/** `value` as one field of a `delimiter`-separated line: quoted when it holds the delimiter, a quote or a line break. */
+export function csvField(value: string, delimiter: string): string {
+  return value.includes(delimiter) || /["\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+}
