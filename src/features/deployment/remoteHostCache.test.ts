@@ -112,6 +112,11 @@ describe("entries", () => {
     expect(cacheLocation(server.id, sourceKey(server))).not.toBe(cacheLocation(server.id, sourceKey(other)));
   });
 
+  it("name the configuration with a 64-bit hash", () => {
+    // FNV-1a 64 of "a", a published test vector.
+    expect(cacheLocation("s1", "a")).toBe("deploy:s1:af63dc4c8601ec8c");
+  });
+
   it("saves only folders reachable from the root, capped", () => {
     const listings: Record<string, RemoteEntry[]> = { "/zone": [], "/gone": [file("/gone/x")] };
     for (let i = 0; i < MAX_CACHED_FOLDERS + 5; i++) {
