@@ -368,6 +368,8 @@ html[data-os="windows"] {
   --h-header: 40px;
   /* JBUI.CurrentTheme.ToolWindow.defaultHeaderHeight(): 41, no Islands override. */
   --h-toolwindow-header: 41px;
+  --w-toolwindow-toolbar: 32px;
+  --size-icon-button-small: 20px;
   --h-tabbar: 38px;
   --h-tab: 28px;
   --h-row: 24px;

@@ -1,7 +1,15 @@
 /** Pure helpers of the deployment feature: target paths, sync defaults, reports, remote paths. */
 import { tx } from "@/platform/i18n";
-import type { ResolvedMapping, SyncAction, SyncEntry, SyncStatus, TransferReport } from "@/platform/ipc";
-import type { DeploymentServerValid, DeploymentSettingsValid, SshAuthValid } from "@/platform/remoteSettings";
+import type { FsConnection, ResolvedMapping, SyncAction, SyncEntry, SyncStatus, TransferReport } from "@/platform/ipc";
+import {
+  deploymentConnection,
+  deploymentSecretKey,
+  sshLabel,
+  type DeploymentServerValid,
+  type DeploymentSettingsValid,
+  type SshAuthValid,
+  type SshConfigValid,
+} from "@/platform/remoteSettings";
 
 /** Which part had focus last: the project view's selection or the editor's file is the target. */
 export type FocusedPart = "project" | "editor" | null;
@@ -98,6 +106,78 @@ export function resolveServer(settings: DeploymentSettingsValid, id: string | nu
 }
 
 export const serverLabel = (s: Pick<DeploymentServerValid, "id" | "name">) => s.name.trim() || s.id;
+
+/** Prefix separating direct SSH configurations from deployment server ids in Remote Host state. */
+export const SSH_TARGET_PREFIX = "ssh:";
+
+export const sshTargetId = (sshId: string) => `${SSH_TARGET_PREFIX}${sshId}`;
+
+/** One browsable target in the Remote Host tool window: a Deployment server or a direct SSH Configuration. */
+export type RemoteHostTarget =
+  | { kind: "deployment"; id: string; label: string; server: DeploymentServerValid }
+  | { kind: "ssh"; id: string; label: string; config: SshConfigValid };
+
+export type RemoteHostLike = RemoteHostTarget | DeploymentServerValid;
+
+export function toRemoteHostTarget(target: RemoteHostLike): RemoteHostTarget {
+  if ("server" in target || "config" in target) return target;
+  return { kind: "deployment", id: target.id, label: serverLabel(target), server: target };
+}
+
+export function targetConnection(target: RemoteHostLike): FsConnection {
+  const t = toRemoteHostTarget(target);
+  return t.kind === "deployment" ? deploymentConnection(t.server) : { kind: "sftp", ssh: t.config.id };
+}
+
+export function targetSecretKey(target: RemoteHostLike): string {
+  const t = toRemoteHostTarget(target);
+  return t.kind === "deployment" ? deploymentSecretKey(t.server) : t.config.id;
+}
+
+export function targetSshConfig(target: RemoteHostLike): string | null {
+  const t = toRemoteHostTarget(target);
+  if (t.kind === "ssh") return t.config.id;
+  return t.server.kind === "sftp" && t.server.sshConfig ? t.server.sshConfig : null;
+}
+
+export function targetLabel(target: RemoteHostLike): string {
+  return toRemoteHostTarget(target).label;
+}
+
+const sshTargetLabel = (config: SshConfigValid) => `SSH: ${config.name.trim() || sshLabel(config) || config.id}`;
+
+/** Browsable Remote Host targets: configured Deployment servers followed by SSH Configurations with a host. */
+export function remoteHostTargets(
+  deployment: DeploymentSettingsValid,
+  sshConfigs: readonly SshConfigValid[],
+): RemoteHostTarget[] {
+  const deployments: RemoteHostTarget[] = deployment.servers.map((server) => ({
+    kind: "deployment",
+    id: server.id,
+    label: serverLabel(server),
+    server,
+  }));
+  const sshTargets: RemoteHostTarget[] = sshConfigs
+    .filter((config) => config.host.trim().length > 0)
+    .map((config) => ({
+      kind: "ssh",
+      id: sshTargetId(config.id),
+      label: sshTargetLabel(config),
+      config,
+    }));
+  return [...deployments, ...sshTargets];
+}
+
+export function resolveRemoteHostTarget(
+  deployment: DeploymentSettingsValid,
+  sshConfigs: readonly SshConfigValid[],
+  id: string | null | undefined,
+): RemoteHostTarget | null {
+  const all = remoteHostTargets(deployment, sshConfigs);
+  if (id) return all.find((t) => t.id === id) ?? null;
+  const def = resolveServer(deployment, null);
+  return (def ? all.find((t) => t.kind === "deployment" && t.id === def.id) : null) ?? all[0] ?? null;
+}
 
 /** The default target when it is a server group: its name and servers, in upload order. */
 export function defaultGroup(
