@@ -87,53 +87,92 @@ test("a mouse drag leaves the hidden DOM selection alone until the button is rel
   await expect.poll(read).toEqual([line4, line4 + 5, line4, line4 + 5]);
 });
 
-test("text input while the mouse still selects replaces the selection", async ({ workbench: page, browserName }) => {
-  // Chrome's DOM selection already follows the drag (see above), so the browser places the text itself.
-  test.skip(browserName !== "webkit", "the DOM selection is only deferred in WebKit");
+const inputCases = [
+  { name: "replaces the selection", input: "文", readOnly: false, text: "al文vo = 222;\ncharl = 333;", caret: 3 },
+  {
+    name: "goes through the input handlers",
+    input: "(",
+    readOnly: false,
+    text: "al(pha = 111;\nbra)vo = 222;\ncharl = 333;",
+    caret: 17,
+  },
+  {
+    name: "leaves a read-only file alone",
+    input: "文",
+    readOnly: true,
+    text: "alpha = 111;\nbravo = 222;\ncharl = 333;",
+    caret: 16,
+  },
+];
+
+for (const c of inputCases) {
+  test(`text input while the mouse still selects ${c.name}`, async ({ workbench: page, browserName }) => {
+    // Chrome's DOM selection already follows the drag (see above), so the browser places the text itself.
+    test.skip(browserName !== "webkit", "the DOM selection is only deferred in WebKit");
+    await openFromTree(page, "build.gradle.kts");
+    const points = await page.evaluate(async (readOnly) => {
+      const controllerModule = "/src/editor/core/controller.ts";
+      const { editorController } = await import(/* @vite-ignore */ controllerModule);
+      const slot = editorController().activeSlot;
+      const view = slot.view;
+      const text = "alpha = 111;\nbravo = 222;\ncharl = 333;";
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: 0 } });
+      slot.model.setReadOnly(readOnly);
+      view.focus();
+      // The read-only banner moves the editor down.
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const at = (pos: number) => {
+        const r = view.coordsAtPos(pos);
+        return { x: r.left + 0.5, y: (r.top + r.bottom) / 2 };
+      };
+      return { start: at(2), end: at(view.state.doc.line(2).from + 3) };
+    }, c.readOnly);
+    const state = () =>
+      page.evaluate(async () => {
+        const controllerModule = "/src/editor/core/controller.ts";
+        const { editorController } = await import(/* @vite-ignore */ controllerModule);
+        const view = editorController().activeSlot.view;
+        return { text: view.state.doc.toString(), caret: view.state.selection.main.head };
+      });
+    await page.mouse.move(points.start.x, points.start.y);
+    await page.mouse.down();
+    await page.mouse.move(points.end.x, points.end.y, { steps: 5 });
+    await expect.poll(async () => (await state()).caret).toBe(16);
+    // Text input without a key press, as dictation or the character viewer sends it. A synthetic event
+    // because the test browser inserts its own text at a stale range even without this change.
+    await page.evaluate((data) => {
+      const event = new InputEvent("beforeinput", { inputType: "insertText", data, cancelable: true, bubbles: true });
+      document.querySelector("[data-editor-host] .cm-content")!.dispatchEvent(event);
+    }, c.input);
+    await page.mouse.up();
+    await expect.poll(state).toEqual({ text: c.text, caret: c.caret });
+  });
+}
+
+test("releasing the button leaves focus in a field opened during the drag", async ({ workbench: page }) => {
   await openFromTree(page, "build.gradle.kts");
-  const text = "alpha = 111;\nbravo = 222;\ncharl = 333;";
-  const points = await page.evaluate(async (text) => {
+  const points = await page.evaluate(async () => {
     const controllerModule = "/src/editor/core/controller.ts";
     const { editorController } = await import(/* @vite-ignore */ controllerModule);
     const view = editorController().activeSlot.view;
-    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: 0 } });
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "alpha = 111;\nbravo = 222;" } });
     view.focus();
     const at = (pos: number) => {
       const r = view.coordsAtPos(pos);
       return { x: r.left + 0.5, y: (r.top + r.bottom) / 2 };
     };
-    return { start: at(2), end: at(view.state.doc.line(2).from + 3) };
-  }, text);
+    return { start: at(2), end: at(16) };
+  });
   await page.mouse.move(points.start.x, points.start.y);
   await page.mouse.down();
   await page.mouse.move(points.end.x, points.end.y, { steps: 5 });
-  await expect
-    .poll(() =>
-      page.evaluate(async () => {
-        const controllerModule = "/src/editor/core/controller.ts";
-        const { editorController } = await import(/* @vite-ignore */ controllerModule);
-        return editorController().activeSlot.view.state.selection.main.head;
-      }),
-    )
-    .toBe(16);
-  // Text input without a key press, as dictation or the character viewer sends it. A synthetic event
-  // because the test browser inserts its own text at a stale range even without this change.
+  // As when the find bar opens from the keyboard while the button is still held.
   await page.evaluate(() => {
-    const event = new InputEvent("beforeinput", {
-      inputType: "insertText",
-      data: "文",
-      cancelable: true,
-      bubbles: true,
-    });
-    document.querySelector("[data-editor-host] .cm-content")!.dispatchEvent(event);
+    const field = document.createElement("input");
+    field.id = "drag-focus-field";
+    document.body.append(field);
+    field.focus();
   });
   await page.mouse.up();
-  const result = () =>
-    page.evaluate(async () => {
-      const controllerModule = "/src/editor/core/controller.ts";
-      const { editorController } = await import(/* @vite-ignore */ controllerModule);
-      const view = editorController().activeSlot.view;
-      return { text: view.state.doc.toString(), caret: view.state.selection.main.head };
-    });
-  await expect.poll(result).toEqual({ text: "al文vo = 222;\ncharl = 333;", caret: 3 });
+  await expect(page.locator("#drag-focus-field")).toBeFocused();
 });
