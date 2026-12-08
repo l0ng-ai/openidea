@@ -23,12 +23,12 @@ public class SelfTest {
         private int changes;
         private Path started;
 
-        @SuppressWarnings("unchecked")
         /** The DatabaseMetaData calls the Redis and Mongo drivers answer with null. */
         private static final Set<String> NULL_METADATA = Set.of(
             "getCatalogs", "getSchemas", "getTables", "getColumns", "getPrimaryKeys", "getImportedKeys",
             "getExportedKeys", "getIndexInfo", "getTableTypes", "getSearchStringEscape");
 
+        @SuppressWarnings("unchecked")
         static <T> T proxy(Class<T> type, java.lang.reflect.InvocationHandler handler) {
             return (T) Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, handler);
         }
