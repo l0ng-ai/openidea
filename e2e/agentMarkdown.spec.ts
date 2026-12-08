@@ -172,6 +172,37 @@ test("opens slash-prefixed Windows Markdown links with preview content and hover
   }
 });
 
+for (const theme of ["light", "dark"] as const) {
+  test(`keeps inline references visually flat in Markdown (${theme})`, async ({ page }) => {
+    const reply = await openReply(
+      page,
+      [
+        "See [#7895](https://github.com/example/repo/issues/7895), [source file](src/main.ts), [source folder](src/), `87a608d25` and `const value = 1`.",
+        "",
+        "| Issue | Summary |",
+        "| --- | --- |",
+        "| [#7895](https://github.com/example/repo/issues/7895) | Windows opens Thymeleaf |",
+        "| [#8020](https://github.com/example/repo/pull/8020) | Memory usage |",
+      ].join("\n"),
+      undefined,
+      theme,
+    );
+    const links = reply.locator("a[data-gh-kind], a[data-ref-path], code[data-commit-sha]");
+    await expect(links).toHaveCount(6);
+    for (const link of await links.all()) {
+      await expect(link.locator("svg")).toBeVisible();
+      await expect(link).toHaveCSS("border-top-width", "0px");
+      await expect(link).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      await expect(link).toHaveCSS("box-shadow", "none");
+      await link.hover();
+      await expect(link).toHaveCSS("text-decoration-line", "underline");
+      await expect(link).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    }
+    const inlineCode = reply.locator("code").filter({ hasText: "const value = 1" });
+    await expect(inlineCode).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  });
+}
+
 test("styles tables so a reply reads as a table", async ({ page }) => {
   const reply = await openReply(page, REPLY);
   expect(await css(reply, "td", "border-top-width")).toBe("1px");
