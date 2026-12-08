@@ -14,14 +14,14 @@ import { useDeployment, type RemoteTreeState } from "./store";
 export const MAX_CACHED_FOLDERS = 3000;
 const PERSIST_DELAY_MS = 2000;
 
-/** FNV-1a, 32 bits: a short, stable name for a `source` key. */
+/** FNV-1a, 64 bits (as the cache files' names): a short, stable name for a `source` key. */
 function hash(text: string): string {
-  let h = 0x811c9dc5;
+  let h = 0xcbf29ce484222325n;
   for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 0x01000193) >>> 0;
+    h ^= BigInt(text.charCodeAt(i));
+    h = BigInt.asUintN(64, h * 0x100000001b3n);
   }
-  return h.toString(16).padStart(8, "0");
+  return h.toString(16).padStart(16, "0");
 }
 
 export const cacheLocation = (server: string, source: string) => `${deploymentCachePrefix(server)}${hash(source)}`;
@@ -71,8 +71,8 @@ export function snapshot(server: string, tree: RemoteTreeState, now = Date.now()
   const order: string[] = [];
   const queue = [tree.root];
   const seen = new Set(queue);
-  while (queue.length && order.length < MAX_CACHED_FOLDERS) {
-    const path = queue.shift()!;
+  for (let next = 0; next < queue.length && order.length < MAX_CACHED_FOLDERS; next++) {
+    const path = queue[next]!;
     const listing = tree.listings[path];
     if (!listing) continue;
     order.push(path);

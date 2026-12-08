@@ -72,14 +72,14 @@ async function whenLive(targetLike: RemoteHostLike): Promise<boolean> {
 const RELOAD_CONCURRENCY = 8;
 
 async function loadFolders(target: RemoteHostTarget, paths: string[]) {
-  const queue = [...paths];
+  let next = 0;
   const worker = async () => {
-    for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
+    for (let path = paths[next++]; path !== undefined; path = paths[next++]) {
       // oxlint-disable-next-line no-await-in-loop -- workers drain a shared queue; concurrency is bounded by the worker count
       await loadFolder(target, path);
     }
   };
-  await Promise.all(Array.from({ length: Math.min(RELOAD_CONCURRENCY, queue.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(RELOAD_CONCURRENCY, paths.length) }, worker));
 }
 
 export async function loadFolder(targetLike: RemoteHostLike, path: string) {
