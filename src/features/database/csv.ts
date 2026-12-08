@@ -155,3 +155,97 @@ export function csvFieldRange(
 export function csvField(value: string, delimiter: string): string {
   return value.includes(delimiter) || /["\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
 }
+
+export interface CsvRecord {
+  /** Each field's text range, quotes included. */
+  fields: Array<{ from: number; to: number }>;
+  /** Where the next record may start: after this record's line break, or the end of the text. */
+  end: number;
+}
+
+/** The file's records with the text range of each field, counted as `parseCsv` reads them (blank lines skipped). */
+export function csvRecords(text: string, delimiter: string): CsvRecord[] {
+  const records: CsvRecord[] = [];
+  let fields: CsvRecord["fields"] = [];
+  let start = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  let quoted = false;
+  for (let i = start; i <= text.length; i++) {
+    const ch = text[i];
+    if (quoted && ch !== undefined) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') i++;
+        else quoted = false;
+      }
+      continue;
+    }
+    if (ch === '"' && i === start) {
+      quoted = true;
+      continue;
+    }
+    const end = ch === undefined || ch === "\n" || ch === "\r";
+    if (ch !== delimiter && !end) continue;
+    fields.push({ from: start, to: i });
+    if (end) {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      const blank = fields.length === 1 && fields[0]!.from === fields[0]!.to;
+      if (!blank) records.push({ fields, end: Math.min(i + 1, text.length) });
+      fields = [];
+    }
+    start = i + 1;
+  }
+  return records;
+}
+
+type Change = { from: number; to?: number; insert?: string };
+
+const lineBreak = (text: string) => (text.includes("\r\n") ? "\r\n" : "\n");
+
+/** An empty record of `width` fields after record `after` (-1: before the first), or at the end. */
+export function csvAddRow(text: string, delimiter: string, width: number, after?: number): Change {
+  const records = csvRecords(text, delimiter);
+  const eol = lineBreak(text);
+  // A record of one empty field would read as a blank line, so it is quoted.
+  const row = width > 1 ? delimiter.repeat(width - 1) : '""';
+  const at = after === undefined || after >= records.length - 1 ? undefined : after;
+  if (at === undefined) {
+    const tail = text.length > 0 && !/[\r\n]$/.test(text) ? eol : "";
+    return { from: text.length, insert: tail + row + eol };
+  }
+  const from = at < 0 ? (records[0]?.fields[0]?.from ?? 0) : records[at]!.end;
+  return { from, insert: row + eol };
+}
+
+/** The records `indexes` removed with their line breaks. */
+export function csvDeleteRows(text: string, delimiter: string, indexes: readonly number[]): Change[] {
+  const records = csvRecords(text, delimiter);
+  return [...new Set(indexes)]
+    .filter((r) => records[r])
+    .sort((a, b) => a - b)
+    .map((r) => ({ from: records[r]!.fields[0]!.from, to: records[r + 1]?.fields[0]?.from ?? text.length }));
+}
+
+/** A column after column `after` in every record long enough to have it, `name` in the header record. */
+export function csvAddColumn(text: string, delimiter: string, after: number, name: string | null): Change[] {
+  return csvRecords(text, delimiter).flatMap((record, i) => {
+    const field = record.fields[after];
+    if (!field) return [];
+    const value = i === 0 && name !== null ? csvField(name, delimiter) : "";
+    return [{ from: field.to, insert: delimiter + value }];
+  });
+}
+
+/** Columns `cols` removed from every record, each with one delimiter next to it. */
+export function csvDeleteColumns(text: string, delimiter: string, cols: readonly number[]): Change[] {
+  const set = [...new Set(cols)].sort((a, b) => a - b);
+  return csvRecords(text, delimiter).flatMap((record) => {
+    const { fields } = record;
+    const kept = fields.filter((_, c) => !set.includes(c));
+    if (kept.length === fields.length) return [];
+    if (!kept.length) return [{ from: fields[0]!.from, to: fields.at(-1)!.to, insert: '""' }];
+    // The leading removed fields go up to the first kept one; any other takes the delimiter before it.
+    const first = fields.findIndex((_, c) => !set.includes(c));
+    const changes: Change[] = first > 0 ? [{ from: fields[0]!.from, to: fields[first]!.from }] : [];
+    for (const c of set) if (c > first && fields[c]) changes.push({ from: fields[c - 1]!.to, to: fields[c]!.to });
+    return changes;
+  });
+}

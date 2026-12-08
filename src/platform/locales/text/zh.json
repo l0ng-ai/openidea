@@ -13040,5 +13040,6 @@
   "Show Color Picker": "显示颜色选择器",
   "Also move the agents' own session histories to the Trash": "同时将这些智能体自己的会话记录移到回收站",
   "Also move the agent's own session history to the Trash": "同时将智能体自己的会话记录移到回收站",
-  "Host port {port} is also published by {names}.": "主机端口 {port} 也由以下配置发布：{names}。"
+  "Host port {port} is also published by {names}.": "主机端口 {port} 也由以下配置发布：{names}。",
+  "Delete Columns": "删除列"
 }
