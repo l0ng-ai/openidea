@@ -4,7 +4,7 @@ import { undo } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 import { getAction, isActionEnabled } from "@/platform/actions";
 import { getContext, setContext } from "@/platform/context";
-import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
+import { installKeyboardDispatcher, PRESETS, useKeymap } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import { registerVcsActions } from "../actions";
 import { CommitMessageField, type CommitRunner } from "../CommitView";
@@ -32,6 +32,10 @@ const viewOf = (): EditorView => {
 };
 
 describe("reformatCommitMessage", () => {
+  it.each(Object.entries(PRESETS))("uses the Reformat Code shortcut in %s", (_name, preset) => {
+    expect(preset["vcs.reformatCommitMessage"]).toEqual(preset["code.reformat"]);
+  });
+
   it("re-wraps body paragraphs at word boundaries while keeping subject and blank lines", () => {
     const input = [
       "Subject line that is deliberately longer than thirty characters",
