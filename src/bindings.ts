@@ -368,6 +368,14 @@ export const commands = {
 	appUpdateWindowReady: (ready: boolean, systemLocale: string) => typedError<null, IdeError>(__TAURI_INVOKE("app_update_window_ready", { ready, systemLocale })),
 	/**  Applies a (previewed) workspace edit, e.g. after rename confirmation. */
 	applyWorkspaceEdit: (edit: WorkspaceEdit) => typedError<null, IdeError>(__TAURI_INVOKE("apply_workspace_edit", { edit })),
+	/**  `type_name` (at `member`, when given) decompiled to a read-only C# file, or IL with `il`. */
+	assemblyDecompile: (request: RequestId, path: string, typeName: string, member: string | null, il: boolean) => typedError<DecompiledType, IdeError>(__TAURI_INVOKE("assembly_decompile", { request, path, typeName, member, il })),
+	/**  The members `type_name` of the assembly at `path` declares. */
+	assemblyMembers: (request: RequestId, path: string, typeName: string) => typedError<AssemblyMember[], IdeError>(__TAURI_INVOKE("assembly_members", { request, path, typeName })),
+	/**  Whether `path` is a .NET assembly (a native DLL or EXE opens in the hex view instead). */
+	assemblyProbe: (path: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("assembly_probe", { path })),
+	/**  The types of the assembly at `path`. Cancel with `cancel_request(request)`. */
+	assemblyTypes: (request: RequestId, path: string) => typedError<AssemblyType[], IdeError>(__TAURI_INVOKE("assembly_types", { request, path })),
 	/**
 	 *  Build › Recompile: compiles one Java source file with `javac`, streaming the
 	 *  console and messages on `on_event`; cancellable with `cancel_request(request)`.
@@ -380,6 +388,11 @@ export const commands = {
 	 *  streaming like a build; cancellable with `cancel_request(request)`.
 	 */
 	buildDotnetCommand: (file: string, command: DotnetCommand, options: string[], request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_dotnet_command", { file, command, options, request, clear, onEvent })),
+	/**
+	 *  EF Core migrations: builds `startup`, then `dotnet ef <args>` on `file`, streaming like a build;
+	 *  cancellable with `cancel_request(request)`.
+	 */
+	buildDotnetEf: (file: string, startup: string, framework: string, args: string[], request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_dotnet_ef", { file, startup, framework, args, request, clear, onEvent })),
 	/**
 	 *  Run dotnet format: `dotnet format` on a solution or project file (`verify`:
 	 *  `--verify-no-changes`), streaming like a build; cancellable with `cancel_request(request)`.
@@ -1127,6 +1140,13 @@ export const commands = {
 	 */
 	javaJunitRunner: (module: string, classPaths: string[]) => typedError<JunitLaunch, IdeError>(__TAURI_INVOKE("java_junit_runner", { module, classPaths })),
 	/**
+	 *  The compile-time constants of library class `class_name` (`com.acme.Api`, `com.acme.Api$Paths`)
+	 *  as Java source (`package com.acme; public final class Api { public static final String BASE = "/api"; }`), read from
+	 *  the first library jar of the project that has it; `None` when none does. Lets source
+	 *  scans (Spring mapping paths) resolve constants a dependency declares.
+	 */
+	javaLibraryConstants: (className: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("java_library_constants", { className })),
+	/**
 	 *  Cancellable with `cancel_request(request)`.
 	 *  Builds according to `policy`, then resolves the runtime (or test)
 	 *  classpath and the JDK of the module at `module` (absolute, or relative to the project root).
@@ -1186,6 +1206,11 @@ export const commands = {
 	/**  How the server that reported `color` writes it with new components. */
 	lspColorPresentations: (doc: DocId, color: DocumentColor) => typedError<ColorPresentation[], IdeError>(__TAURI_INVOKE("lsp_color_presentations", { doc, color })),
 	lspCompletion: (request: RequestId, doc: DocId, pos: Pos, trigger: string | null) => typedError<CompletionList, IdeError>(__TAURI_INVOKE("lsp_completion", { request, doc, pos, trigger })),
+	/**  The XML documentation comment stub for the `///` typed just before `pos` (Roslyn). */
+	lspDocCommentStub: (doc: DocId, pos: Pos, tabSize: number, insertSpaces: boolean) => typedError<{
+	range: Range,
+	new_text: string,
+} | null, IdeError>(__TAURI_INVOKE("lsp_doc_comment_stub", { doc, pos, tabSize, insertSpaces })),
 	/**  Colors in a document from its language servers (Tailwind classes, CSS values…). */
 	lspDocumentColors: (doc: DocId) => typedError<DocumentColor[], IdeError>(__TAURI_INVOKE("lsp_document_colors", { doc })),
 	lspDocumentHighlights: (doc: DocId, pos: Pos) => typedError<Highlight[], IdeError>(__TAURI_INVOKE("lsp_document_highlights", { doc, pos })),
@@ -1517,6 +1542,13 @@ export const commands = {
 	menuSetDisabled: (ids: string[]) => __TAURI_INVOKE<void>("menu_set_disabled", { ids }),
 	/**  The Remote Development projects of the frontend's recent list, for Open Recent. */
 	menuSetRemoteRecent: (projects: RemoteRecent[]) => __TAURI_INVOKE<void>("menu_set_remote_recent", { projects }),
+	/**
+	 *  The file whose folder a path typed in `doc` resolves against.
+	 * 
+	 *  A notebook's cell is a document of the language servers only, and its own uri names no file:
+	 *  a relative path typed there has to resolve from the notebook, as it does from a text file.
+	 */
+	navDocumentFile: (doc: DocId) => typedError<string | null, IdeError>(__TAURI_INVOKE("nav_document_file", { doc })),
 	/**
 	 *  Index definitions named `name` within the roots `from` may navigate into (its own root
 	 *  plus its configured dependencies).
@@ -2193,6 +2225,8 @@ export const commands = {
 	 *  the run starts: the debugger listens first, then Xdebug connects to it.
 	 */
 	runContainerXdebug: (target: string) => typedError<ContainerXdebug, IdeError>(__TAURI_INVOKE("run_container_xdebug", { target })),
+	/**  Builds a .NET test project and lists its tests without running them (Unit Tests tool window). */
+	runDotnetDiscoverTests: (project: string, framework: string, request: RequestId) => typedError<DotnetTestDiscovery, IdeError>(__TAURI_INVOKE("run_dotnet_discover_tests", { project, framework, request })),
 	runDotnetResolve: (config: RunConfig_Deserialize, debug: boolean) => typedError<RunConfig_Serialize, IdeError>(__TAURI_INVOKE("run_dotnet_resolve", { config, debug })),
 	/**  Variables of the `.env` files a debug launch names, for the debugger to start with. */
 	runEnvFiles: (files: string[]) => typedError<{ [key in string]: string }, IdeError>(__TAURI_INVOKE("run_env_files", { files })),
@@ -2303,6 +2337,11 @@ export const commands = {
 	folders: IpcPath[],
 	/**  Packages of the snapshot (read-only). */
 	packages: PythonPackage[],
+	/**
+	 *  The IDE's local interpreter for the type checker: stub packages installed in it
+	 *  (`django-types`) take precedence over the snapshot's.
+	 */
+	stubsPython: IpcPath | null,
 	/**  A snapshot is being taken. */
 	updating: boolean,
 } | null, IdeError>(__TAURI_INVOKE("sdk_container_python")),
@@ -2322,6 +2361,11 @@ export const commands = {
 	folders: IpcPath[],
 	/**  Packages of the snapshot (read-only). */
 	packages: PythonPackage[],
+	/**
+	 *  The IDE's local interpreter for the type checker: stub packages installed in it
+	 *  (`django-types`) take precedence over the snapshot's.
+	 */
+	stubsPython: IpcPath | null,
 	/**  A snapshot is being taken. */
 	updating: boolean,
 } | null, IdeError>(__TAURI_INVOKE("sdk_container_python_refresh")),
@@ -2334,6 +2378,8 @@ export const commands = {
 	 *  applies. Runs `dotnet` in the project folder, where `global.json` may name SDK folders inside it.
 	 */
 	sdkDotnetStatus: () => typedError<DotnetStatus, IdeError>(__TAURI_INVOKE("sdk_dotnet_status")),
+	/**  Manage User Secrets: the `secrets.json` of a `UserSecretsId`, created with `{}` when missing. */
+	sdkDotnetUserSecrets: (id: string) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("sdk_dotnet_user_secrets", { id })),
 	/**
 	 *  `flutter --version --machine` of the Flutter SDK at `path`, or of the `flutter` on the
 	 *  search path when `path` is empty; `None` when there is no Flutter SDK. Also from Settings on
@@ -2567,7 +2613,7 @@ export const commands = {
 	 *  window's project settings when it has a project, the global ones otherwise. svn's progress
 	 *  lines go to `on_output`; `cancel_request(request)` stops it (as Git's clone).
 	 */
-	svnCheckout: (request: RequestId, url: string, dest: string, onOutput: Channel<string>, revision: string | null, depth: "empty" | "files" | "immediates" | "infinity" | null, ignoreExternals: boolean | null) => typedError<null, IdeError>(__TAURI_INVOKE("svn_checkout", { request, url, dest, onOutput, revision, depth, ignoreExternals })),
+	svnCheckout: (request: RequestId, url: string, dest: string, onOutput: Channel<string>, revision: string | null, depth: "empty" | "files" | "immediates" | "infinity" | null, ignoreExternals: boolean | null, force: boolean | null) => typedError<null, IdeError>(__TAURI_INVOKE("svn_checkout", { request, url, dest, onOutput, revision, depth, ignoreExternals, force })),
 	/**
 	 *  VCS › Subversion › Cleanup: finishes or undoes an interrupted operation and
 	 *  releases the working copy's lock.
@@ -2644,6 +2690,11 @@ export const commands = {
 	 *  to the format `version` (`1.8`, `1.15`).
 	 */
 	svnUpgrade: (request: RequestId, repo: string, version: string) => typedError<null, IdeError>(__TAURI_INVOKE("svn_upgrade", { request, repo, version })),
+	/**
+	 *  The root URL of the repository a remote `url` is in: Get from VCS › Subversion checks a
+	 *  folder out under its path from there, as IntelliJ's checkout does.
+	 */
+	svnUrlRepositoryRoot: (request: RequestId, url: string) => typedError<string, IdeError>(__TAURI_INVOKE("svn_url_repository_root", { request, url })),
 	/**
 	 *  Settings › Subversion › Test. Auto-detection runs anywhere; a path of the user's or the
 	 *  project's choosing runs only in a trusted project (as Git's Test does).
@@ -5742,6 +5793,25 @@ export type AskpassKind =
 /**  Yes / no (an unknown host key); answered with `yes` or `no`. */
 "confirm";
 
+export type AssemblyMember = {
+	/**  The metadata name; constructors are `.ctor` / `.cctor`. */
+	name: string,
+	kind: MemberKind,
+};
+
+/**  A type an assembly defines, or forwards to another assembly. */
+export type AssemblyType = {
+	/**
+	 *  Metadata name: namespace, `` `arity `` for generics, `+` before a nested type's name
+	 *  (`Ns.Box`1+Inner`).
+	 */
+	name: string,
+	/**  `None` for a forwarded type, whose kind only its own assembly knows. */
+	kind: TypeKind | null,
+	/**  The assembly a forwarded type lives in (`System.Private.CoreLib`). */
+	forwardedTo: string | null,
+};
+
 export type AttachKind = "unity" | "java" | "node" | "python" | "dotnet" | "go" | "native";
 
 export type AttachableProcess = {
@@ -7350,6 +7420,11 @@ export type ContainerPython = {
 	folders: IpcPath[],
 	/**  Packages of the snapshot (read-only). */
 	packages: PythonPackage[],
+	/**
+	 *  The IDE's local interpreter for the type checker: stub packages installed in it
+	 *  (`django-types`) take precedence over the snapshot's.
+	 */
+	stubsPython: IpcPath | null,
 	/**  A snapshot is being taken. */
 	updating: boolean,
 };
@@ -8513,6 +8588,12 @@ export type DebuggerSettings = {
 	cpp?: CppDebuggerSettings,
 };
 
+/**  A decompiled file and the line (0-based) of the type or member asked for. */
+export type DecompiledType = {
+	path: IpcPath,
+	line: number,
+};
+
 /**  An editor decoration. */
 export type Decoration = {
 	range: Range,
@@ -8997,6 +9078,17 @@ export type DiscoveredProject = {
 	relative_path: string,
 };
 
+export type DiscoveredTest = {
+	/**  Fully qualified class name; nested classes are joined with `+`. */
+	className: string,
+	method: string,
+	/**  A parameterised case's name, when discovery reports cases (NUnit, xUnit v3 on MTP). */
+	case: string | null,
+	file: string | null,
+	/**  1-based. */
+	line: number | null,
+};
+
 /**  Checking out remote `origin/x` while local `x` has commits `origin/x` lacks. */
 export type DivergedLocal = 
 /**  Rebase local `x` onto `origin/x` (IDEA "Rebase onto Remote"). */
@@ -9326,6 +9418,14 @@ export type DotnetStatus = {
 	/**  `dotnet --version` in the project folder; `None` when no installed SDK satisfies it. */
 	effective: string | null,
 	globalJson: GlobalJson | null,
+};
+
+export type DotnetTestDiscovery = {
+	/**  The test assembly; TRX reports name it as the tests' `codeBase`. */
+	targetPath: string,
+	/**  The build's errors when the project does not build; its tests are not listed then. */
+	error: string | null,
+	tests: DiscoveredTest[],
 };
 
 /**  One file of a [`remote_download_local`] transfer starting: `done` of `total` files are finished. */
@@ -10407,6 +10507,7 @@ export type FoldingOutlineVisibility = "hover" | "always";
 /**  Editor › General › Code Folding. */
 export type FoldingSettings = {
 	showOutline?: boolean,
+	showBottomArrows?: boolean,
 	outlineVisibility?: FoldingOutlineVisibility,
 	fileHeader?: boolean,
 	imports?: boolean,
@@ -13942,6 +14043,8 @@ background?: boolean } | { type: "openFile"; path: IpcPath; line: number | null;
 { type: "flushBreakpoints" };
 
 export type MdxExecutionPolicy = "ask" | "trusted" | "off";
+
+export type MemberKind = "field" | "constructor" | "method" | "property" | "event";
 
 /**  Answer of `readMemory`: `data` starts at `address`; the `unreadable_bytes` after it could not be read. */
 export type MemoryBlock = {
@@ -18490,6 +18593,16 @@ export type SvnSettings = {
 	configDir?: string,
 	/**  Configured trunk/branch locations keyed by normalized repository root URL or WC root. */
 	branchConfigurations?: { [key in string]: SvnBranchConfig },
+	/**
+	 *  Get from VCS › Subversion's repository locations (IntelliJ's `SvnApplicationSettings`
+	 *  checkout URLs), newest first. Global only.
+	 */
+	checkoutUrls?: string[],
+	/**
+	 *  URLs typed into New Repository Location / Edit Location URL, newest first (at most 20).
+	 *  Global only.
+	 */
+	typedUrls?: string[],
 };
 
 export type SvnUpdateOptions = {
@@ -19209,6 +19322,8 @@ export type TrustStatus = {
 
 /**  tsserver's log verbosity, as vtsls' `typescript.tsserver.log` spells it. */
 export type TsServerLog = "off" | "terse" | "normal" | "requestTime" | "verbose";
+
+export type TypeKind = "class" | "interface" | "struct" | "delegate" | "enum";
 
 /**  A file vtsls opens for a document: its project's configuration or the TS Server log. */
 export type TypeScriptFile = "projectConfig" | "serverLog";

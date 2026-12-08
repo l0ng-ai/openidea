@@ -1452,6 +1452,28 @@ export class EditorController implements SlotHost {
     );
   }
 
+  /**
+   * Takes a reference to a document a comparison window hands over with unsaved changes, as a
+   * closed tab with unsaved changes keeps one, then shows it in a text tab without waiting for it.
+   */
+  async adoptDocument(path: string, doc: number): Promise<number> {
+    const generation = this.projectGeneration;
+    // Already held here, perhaps under another spelling of its path (a symlink).
+    const held = this.manager.byId.get(doc) ?? this.manager.get(path);
+    const model = held ?? (await this.manager.acquire(path));
+    if (generation !== this.projectGeneration) {
+      // The old project's document: drop this reference, changes included, as for a moved tab.
+      if (!held) {
+        model.handoffRelease = true;
+        this.manager.release(model);
+      }
+      throw new Error("The project changed while opening the editor");
+    }
+    if (!findTab(useTabs.getState(), fileKey(model.path)))
+      void this.openFile(model.path, { preview: false, external: false, asText: true }).catch(() => {});
+    return model.doc;
+  }
+
   async openFile(path: string, o: OpenOptions = {}): Promise<void> {
     // The place left behind, as it is now (a preview may have scrolled since it was recorded).
     this.recordLeaving();

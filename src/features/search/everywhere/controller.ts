@@ -153,11 +153,12 @@ export class SeController {
     // `File.kt:42` is a location only where a result opens at it; text, actions,
     // endpoints and plugin categories match the query as typed (`localhost:8080`).
     const raw = req.query.trim();
+    const directoriesOnly = (req.tab === "all" || req.tab === "files") && raw.endsWith("/") && text.length > 1;
     const queryOf = (id: SectionId) => (LITERAL_SECTIONS.has(id) || isCustomTab(id) ? raw : text);
     const wanted =
       isCustomTab(req.tab) && !this.deps.categories?.().some((c) => c.id === req.tab)
         ? []
-        : sectionsFor(req.tab, !(req.tab === "all" ? text : queryOf(req.tab)));
+        : sectionsFor(directoriesOnly ? "files" : req.tab, !(req.tab === "all" ? text : queryOf(req.tab)));
     this.started = this.deps.now();
     this.elapsed = null;
 
@@ -182,14 +183,21 @@ export class SeController {
       if (this.signatures.get(id) === sig && this.sections.has(id)) continue;
       this.signatures.set(id, sig);
       this.cancelSection(id);
-      const prev = this.sections.get(id);
+      const prev = directoriesOnly || isCustomTab(id) ? undefined : this.sections.get(id);
       this.sections.set(id, {
-        items: isCustomTab(id) ? [] : (prev?.items ?? []),
-        hasMore: isCustomTab(id) ? false : (prev?.hasMore ?? false),
+        items: prev?.items ?? [],
+        hasMore: prev?.hasMore ?? false,
         loading: true,
       });
       this.live.set(id, gen);
-      void this.start(id, gen, { text: queryOf(id), line: parsed.line, col: parsed.col, req, limit });
+      void this.start(id, gen, {
+        text: directoriesOnly ? text.slice(0, -1) : queryOf(id),
+        line: parsed.line,
+        col: parsed.col,
+        directoriesOnly,
+        req,
+        limit,
+      });
     }
     this.notify();
   }
@@ -252,7 +260,14 @@ export class SeController {
   private async start(
     id: SectionId,
     gen: number,
-    q: { text: string; line: number | null; col: number | null; req: SeRequest; limit: number },
+    q: {
+      text: string;
+      line: number | null;
+      col: number | null;
+      directoriesOnly: boolean;
+      req: SeRequest;
+      limit: number;
+    },
   ) {
     const { text, limit, req } = q;
     try {
@@ -340,9 +355,9 @@ export class SeController {
           const withDirs = !!this.deps.findDirs && !!text && !filter && q.line === null;
           const search = async (query: string) => {
             const [indexed, dirs, outside] = await Promise.all([
-              this.deps.findFiles(query, want),
+              q.directoriesOnly ? [] : this.deps.findFiles(query, want),
               withDirs ? this.deps.findDirs!(query, want).catch(() => []) : [],
-              query && this.deps.outsideFiles ? this.deps.outsideFiles().catch(() => []) : [],
+              !q.directoriesOnly && query && this.deps.outsideFiles ? this.deps.outsideFiles().catch(() => []) : [],
             ]);
             const fetched = outside.length ? [...indexed, ...matchOutsideFiles(outside, query)] : indexed;
             const merged =

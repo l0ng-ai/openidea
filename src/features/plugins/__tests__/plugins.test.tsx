@@ -7,7 +7,13 @@ import type { Consent, InstallPreview, MarketPlugin, PluginInfo, ProjectInfo } f
 import { _setActiveEditor } from "@/editor/api";
 import { executeAction, executeActionFrom, getAction, registerAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
-import { pluginThemeRef, useContributedIconThemes } from "@/platform/themes";
+import {
+  contributedScheme,
+  pluginSchemeRef,
+  pluginThemeRef,
+  useContributedIconThemes,
+  useContributedSchemes,
+} from "@/platform/themes";
 import { ContextMenuHost, hideContextMenu } from "@/ui";
 import { InputDialogsHost } from "@/workbench/inputDialogs";
 import { MessagesHost } from "@/workbench/messages";
@@ -142,6 +148,7 @@ beforeEach(() => {
 
 afterEach(() => {
   clearUiContributions();
+  useContributedSchemes.setState({ schemes: [] });
   undefinePoints();
   setConsentPrompt(null);
   setPluginsBackend(null);
@@ -436,6 +443,25 @@ describe("store", () => {
       useThemeOverride.setState({ theme: null });
       useProject.setState({ settings: null as never });
     }
+  });
+
+  it("offers a plugin theme's editor colours as a color scheme, and withdraws them with the plugin", async () => {
+    const id = pluginSchemeRef("theme-harbor-night", "harbor-night");
+    const stop = syncProjection();
+    try {
+      await refreshPlugins();
+      await waitFor(() =>
+        expect(contributedScheme(id)).toMatchObject({
+          label: "Harbor Night",
+          kind: "dark",
+          origin: "Harbor Night Theme",
+        }),
+      );
+      expect(contributedScheme(id)?.tokens["--syn-keyword"]).toBe("#e0a46e");
+    } finally {
+      stop();
+    }
+    expect(contributedScheme(id)).toBeUndefined();
   });
 
   it("restyles the selected plugin theme in place when its plugin reloads with new tokens", async () => {

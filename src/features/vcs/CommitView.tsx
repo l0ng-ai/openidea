@@ -28,6 +28,12 @@ import { tx, txPart, txTemplate } from "@/platform/i18n";
 import clsx from "clsx";
 import { EditorSelection } from "@codemirror/state";
 import { TextField, fieldEcho, type TextFieldHandle } from "@/editor/TextField";
+import { useCommitTrailerCompletion } from "./CommitTrailerCompletion";
+import {
+  reformatActiveCommitMessage,
+  registerCommitMessageField,
+  setCommitMessageFocus,
+} from "./commitMessageReformat";
 import { executeAction } from "@/platform/actions";
 import { fontWeightOf } from "@/platform/editorSettings";
 import { resolveMonoFont } from "@/platform/fonts";
@@ -1518,6 +1524,7 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
                   <Icon name={fileIconName(n.label, n.path ?? null)} size={16} className={styles.icon} />
                 )}
                 {label}
+                {n.origin && <span className={styles.origin}>{n.origin}</span>}
                 {n.type !== "file" && (n.group !== "amend" || n.historicalFileCount !== undefined) && (
                   <span className={styles.nodeCount}>
                     {n.group === "ignored"
@@ -1550,6 +1557,12 @@ export function addBlankLineAfterSubject(message: string): string {
   return end < 0 ? message : `${message.slice(0, end)}\n${message.slice(end)}`;
 }
 
+/** One commit message inspection: `kind` picks its quick fix, `template` is shown via `txTemplate`. */
+export interface MessageProblem {
+  kind: "subjectTooLong" | "missingBlankLine" | "bodyLineTooLong";
+  template: string;
+}
+
 /** Commit message inspections (Settings › Version Control › Commit). */
 export function messageProblems(
   message: string,
@@ -1560,15 +1573,17 @@ export function messageProblems(
     limitBody: boolean;
     bodyLimit: number;
   },
-): string[] {
+): MessageProblem[] {
   const lines = message.split("\n");
-  const out: string[] = [];
+  const out: MessageProblem[] = [];
   if (c.limitSubject && (lines[0]?.length ?? 0) > c.subjectLimit)
-    out.push(`Subject line is longer than ${c.subjectLimit} characters`);
-  if (c.blankLineAfterSubject && lines.length > 1 && lines[1]!.trim() !== "") out.push(MISSING_BLANK_LINE);
+    out.push({ kind: "subjectTooLong", template: `Subject line is longer than ${c.subjectLimit} characters` });
+  if (c.blankLineAfterSubject && lines.length > 1 && lines[1]!.trim() !== "")
+    out.push({ kind: "missingBlankLine", template: MISSING_BLANK_LINE });
   if (c.limitBody) {
     const long = lines.slice(1).findIndex((l) => l.length > c.bodyLimit);
-    if (long >= 0) out.push(`Body line ${long + 2} is longer than ${c.bodyLimit} characters`);
+    if (long >= 0)
+      out.push({ kind: "bodyLineTooLong", template: `Body line ${long + 2} is longer than ${c.bodyLimit} characters` });
   }
   return out;
 }
@@ -1657,6 +1672,9 @@ export function CommitMessageField({
   useEffect(() => {
     if (focusTick) field.current?.focus();
   }, [focusTick]);
+
+  const getFieldView = useCallback(() => field.current?.view() ?? null, []);
+  useEffect(() => registerCommitMessageField(getFieldView), [getFieldView]);
   // Show Commit Message History (⌃M) asks through the store.
   const [seenHistoryTick, setSeenHistoryTick] = useState(historyTick);
   if (historyTick !== seenHistoryTick) {
@@ -1674,10 +1692,20 @@ export function CommitMessageField({
   };
   const first = message.split("\n")[0] ?? "";
   const tooLong = cfg.limitSubject && first.length > cfg.subjectLimit;
-  const problems = messageProblems(message, cfg).filter((p) => !p.startsWith("Subject line"));
+  const problems = messageProblems(message, cfg).filter((p) => p.kind !== "subjectTooLong");
   const margin = cfg.limitBody ? cfg.bodyLimit : cfg.subjectLimit;
   const showMargin = cfg.showRightMargin && (cfg.limitBody || cfg.limitSubject);
   const history = messageHistory();
+  const trailerCompletion = useCommitTrailerCompletion({
+    enabled: git,
+    message,
+    field,
+    fieldAnchor,
+    onApplied: (nextMessage) => {
+      useCommit.setState({ message: nextMessage });
+      runner.clearEmptyError();
+    },
+  });
 
   return (
     <>
@@ -1762,15 +1790,21 @@ export function CommitMessageField({
         value={message}
         placeholder={tx("Commit Message")}
         ariaLabel={tx("Commit message")}
+        ariaControls={trailerCompletion.listboxId}
+        ariaActiveDescendant={trailerCompletion.activeOptionId}
         spellCheck
         autoFocus={!focusOnRequest || messageFocus || false}
+        onFocus={() => setCommitMessageFocus(getFieldView, true)}
         onBlur={() => {
+          trailerCompletion.onBlur();
+          setCommitMessageFocus(getFieldView, false);
           if (useCommit.getState().messageFocus) useCommit.setState({ messageFocus: false });
         }}
         wrap
-        onChange={(text, view) => {
+        onChange={(text, view, update) => {
+          const isInput = update.transactions.some((tr) => tr.isUserEvent("input"));
           const wrapped =
-            cfg.limitBody && cfg.wrapAtMargin
+            isInput && cfg.limitBody && cfg.wrapAtMargin
               ? wrapAtMargin(text, view.state.selection.main.head, cfg.bodyLimit)
               : null;
           useCommit.setState({ message: wrapped?.text ?? text });
@@ -1781,7 +1815,10 @@ export function CommitMessageField({
               selection: EditorSelection.cursor(wrapped.caret),
               annotations: fieldEcho.of(true),
             });
+          trailerCompletion.onChange(wrapped?.text ?? text, view);
         }}
+        onSelectionChange={trailerCompletion.onSelectionChange}
+        onKeyDownFirst={trailerCompletion.onKeyDownFirst}
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
@@ -1791,6 +1828,7 @@ export function CommitMessageField({
           return false;
         }}
       />
+      {trailerCompletion.popup}
       {emptyError && (
         <div className={clsx(styles.inspections, styles.inspectionError)} role="alert">
           <T>Specify commit message</T>
@@ -1799,10 +1837,10 @@ export function CommitMessageField({
       {problems.length > 0 && (
         <div className={styles.inspections} role="status">
           {problems.map((p, i) => (
-            <span key={p}>
+            <span key={p.kind}>
               {i > 0 && " · "}
-              {txTemplate(p)}
-              {p === MISSING_BLANK_LINE && (
+              {txTemplate(p.template)}
+              {p.kind === "missingBlankLine" && (
                 <button
                   type="button"
                   className={styles.inspectionFix}
@@ -1819,6 +1857,18 @@ export function CommitMessageField({
                   }}
                 >
                   <T>Add blank line</T>
+                </button>
+              )}
+              {p.kind === "bodyLineTooLong" && (
+                <button
+                  type="button"
+                  className={styles.inspectionFix}
+                  onClick={() => {
+                    reformatActiveCommitMessage(field.current?.view());
+                    field.current?.focus();
+                  }}
+                >
+                  <T>Reformat</T>
                 </button>
               )}
             </span>

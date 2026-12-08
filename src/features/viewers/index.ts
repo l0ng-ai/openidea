@@ -190,6 +190,7 @@ export function activate(): () => void {
       }),
       tabActions: MarkdownLayoutActions,
       useSourceHidden: useMarkdownSourceHidden,
+      findBarInSource: true,
     }),
     registerMarkdownLiveSource(),
     registerTextEditorWrapper({
