@@ -813,13 +813,24 @@ pub fn goto_response(conv: &Conv, r: lsp::GotoDefinitionResponse) -> Vec<Locatio
     out
 }
 
+/// Drops repeated locations. A file the server spells two ways (a symlink and its target) is
+/// spelled canonically; one it spells one way keeps the server's spelling, which is what the server
+/// knows the file by when it is opened (Roslyn's decompiled sources below `/var/folders`, not
+/// `/private/var/folders`).
 pub fn dedup_locations(v: &mut Vec<Location>) {
     let mut canonical = std::collections::HashMap::new();
+    for location in v.iter().filter(|l| l.uri.is_none()) {
+        canonical.entry(location.path.clone()).or_insert_with(|| dunce::canonicalize(&location.path).ok());
+    }
+    let mut spellings = std::collections::HashMap::<_, usize>::new();
+    for path in canonical.values().flatten() {
+        *spellings.entry(path).or_default() += 1;
+    }
     for location in v.iter_mut().filter(|l| l.uri.is_none()) {
-        let path =
-            canonical.entry(location.path.clone()).or_insert_with(|| dunce::canonicalize(&location.path).ok()).clone();
-        if let Some(path) = path {
-            location.path = path.into();
+        if let Some(Some(path)) = canonical.get(&location.path)
+            && spellings[path] > 1
+        {
+            location.path = path.clone().into();
         }
     }
     let mut seen = std::collections::HashSet::new();
@@ -1894,5 +1905,22 @@ mod alias_tests {
         dedup_locations(&mut locations);
         assert_eq!(locations.len(), 1);
         assert_eq!(locations[0].path.as_ref(), dunce::canonicalize(real).unwrap());
+    }
+
+    #[test]
+    fn a_file_spelled_one_way_keeps_the_servers_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+        let file = link.join("JsonConvert.cs");
+        std::fs::write(&file, "class JsonConvert {}").unwrap();
+        let at = |line| Location {
+            path: file.clone().into(),
+            range: Range::new(Pos::new(line, 0), Pos::new(line, 1)),
+            uri: None,
+        };
+        let mut locations = vec![at(0), at(0), at(2)];
+        dedup_locations(&mut locations);
+        assert_eq!(locations, vec![at(0), at(2)]);
     }
 }
