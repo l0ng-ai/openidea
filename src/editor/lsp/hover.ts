@@ -3,8 +3,10 @@
  * plus the explicit actions code.quickDocumentation (F1, sticky popup with
  * history, `docs.ts`) and code.quickDefinition (⌥Space, definition source popup).
  */
-import { EditorSelection, type Text } from "@codemirror/state";
+import { EditorSelection, type EditorState, type Text } from "@codemirror/state";
 import { javascriptLanguage } from "@codemirror/lang-javascript";
+import { syntaxTree } from "@codemirror/language";
+import type { SyntaxNode } from "@lezer/common";
 import {
   closeHoverTooltips,
   hasHoverTooltips,
@@ -54,88 +56,93 @@ import { tooltipBounds } from "@/editor/core/cm/setup";
 let hoverRequest: RequestId | null = null;
 
 const COMMENT_DOC_MAX_LINES = 20;
+const COMMENT_DOC_MAX_CHARS = 8_192;
 const COMMENT_DOC_LANGUAGES = new Set(["javascript", "typescript", "javascriptreact", "typescriptreact"]);
 const COMMENT_DOC_COMPONENTS = new Set(["vue", "svelte", "astro"]);
+const COMMENT_DOC_DECLARATIONS = new Set([
+  "VariableDeclaration",
+  "FunctionDeclaration",
+  "ClassDeclaration",
+  "InterfaceDeclaration",
+  "TypeAliasDeclaration",
+  "EnumDeclaration",
+  "NamespaceDeclaration",
+  "Property",
+  "PropertyDeclaration",
+  "MethodDeclaration",
+  "PropertyType",
+  "MethodType",
+]);
 
-/** One comment line's text without its markers (empty for pure open / close lines). */
-function commentText(t: string): string | null {
-  if (t === "*/") return "";
-  if (t.startsWith("/*"))
-    return t
-      .slice(2)
-      .replace(/\*\/\s*$/, "")
-      .trim();
-  if (t.startsWith("*")) return t.slice(1).trim();
-  if (t.startsWith("//")) return t.slice(2).trim();
-  return null;
-}
-
-/**
- * The plain (non-JSDoc) comment lines immediately above `line` (0-based), as
- * documentation text: consecutive `//` lines or a plain block comment. A JSDoc
- * block is the server's job (it already fills the hover), so it yields nothing.
- */
-export function leadingCommentDoc(doc: Text, line: number, maxLines = COMMENT_DOC_MAX_LINES): string | null {
-  const blocks: string[][] = [];
-  let i = line - 1;
-  while (i >= 0 && blocks.length < maxLines) {
-    const t = doc.line(i + 1).text.trim();
-    if (!t) break;
-    if (t.startsWith("//")) {
-      blocks.push([t.slice(2).trim()]);
-      i--;
-      continue;
-    }
-    if (t.endsWith("*/")) {
-      // A block comment: climb to its opening line before extracting the text.
-      let j = i;
-      while (j >= 0 && !doc.line(j + 1).text.includes("/*")) j--;
-      if (j < 0) break;
-      if (
-        doc
-          .line(j + 1)
-          .text.trim()
-          .startsWith("/**")
-      )
-        break; // JSDoc: the server already returned it
-      const inner: string[] = [];
-      for (let k = j; k <= i; k++) {
-        const s = commentText(doc.line(k + 1).text.trim());
-        if (s) inner.push(s);
-      }
-      if (inner.length) blocks.push(inner);
-      i = j - 1;
-      continue;
-    }
-    break;
+function commentDeclaration(name: SyntaxNode): SyntaxNode | null {
+  let declaration = name.parent;
+  if (!declaration || !COMMENT_DOC_DECLARATIONS.has(declaration.name)) return null;
+  switch (name.name) {
+    case "VariableDefinition":
+      if (declaration.getChild("VariableDefinition")?.from !== name.from) return null;
+      break;
+    case "TypeDefinition":
+    case "PropertyDefinition":
+    case "PrivatePropertyDefinition":
+      break;
+    case "String":
+      if (declaration.name !== "Property" || declaration.firstChild?.from !== name.from) return null;
+      break;
+    default:
+      return null;
   }
-  if (!blocks.length) return null;
-  return blocks.reverse().flat().join("\n");
+  while (declaration.parent?.name === "ExportDeclaration" || declaration.parent?.name === "AmbientDeclaration") {
+    declaration = declaration.parent;
+  }
+  return declaration;
 }
 
-/** Whether `line` reads as a declaration (member, property, function) rather than a plain use of the symbol. */
-function declarationLikeLine(text: string): boolean {
-  return /^(export\s+)?(declare\s+)?(abstract\s+)?(public\s+|private\s+|protected\s+|static\s+|readonly\s+|async\s+)*[A-Za-z_$][\w$]*\s*(?::|\?(?!\.)|=(?!=)|\()/.test(
-    text,
-  );
+function leadingCommentDoc(doc: Text, declaration: SyntaxNode): string | null {
+  const start = doc.lineAt(declaration.from);
+  if (doc.sliceString(start.from, declaration.from).trim()) return null;
+  const blocks: string[] = [];
+  const earliest = doc.line(Math.max(1, start.number - COMMENT_DOC_MAX_LINES)).from;
+  const limit = Math.max(earliest, declaration.from - COMMENT_DOC_MAX_CHARS);
+  let next = start.number;
+  for (let node = declaration.prevSibling; node && node.from >= limit; node = node.prevSibling) {
+    if (node.name !== "LineComment" && node.name !== "BlockComment") break;
+    const first = doc.lineAt(node.from);
+    const last = doc.lineAt(node.to);
+    if (last.number !== next - 1) break;
+    if (first.from < limit || last.to - first.from > COMMENT_DOC_MAX_CHARS) break;
+    if (doc.sliceString(first.from, node.from).trim() || doc.sliceString(node.to, last.to).trim()) break;
+    const text = doc.sliceString(node.from, node.to);
+    if (node.name === "BlockComment" && (text.startsWith("/**") || !text.endsWith("*/"))) break;
+    blocks.push(
+      node.name === "LineComment"
+        ? text.slice(2).trim()
+        : text
+            .slice(2, -2)
+            .split("\n")
+            .map((line, index) => (index === 0 ? line.trim() : line.trim().replace(/^\*\s?/, "")))
+            .join("\n")
+            .trim(),
+    );
+    next = first.number;
+  }
+  return blocks.reverse().join("\n").trim() || null;
 }
 
-/** Docs shown when the server returned none: the plain comments above the declaration. */
-function commentDocFallback(view: EditorView, pos: number, hover: Hover): string | null {
-  const language = docOf(view)?.language;
-  if (!language) return null;
-  const doc = view.state.doc;
-  if (pos > doc.length) return null; // a stale caret past a trimmed document
+function addCommentDocs(state: EditorState, language: string, pos: number, hover: Hover): Hover {
+  if (!COMMENT_DOC_LANGUAGES.has(language) && !COMMENT_DOC_COMPONENTS.has(language)) return hover;
+  if (hover.contents.kind !== "markdown") return hover;
+  const markdown = hover.contents.value.trim();
+  const signature = /^(`{3,}|~{3,})[\w+#.-]*[ \t]*\r?\n[\s\S]*?^\1[ \t]*$/m.exec(markdown);
+  if (signature?.[0] !== markdown || signature.index !== 0) return hover;
+  const doc = state.doc;
   const at = hover.range ? rangeToOffsets(doc, hover.range).from : pos;
-  if (
-    !COMMENT_DOC_LANGUAGES.has(language) &&
-    !(COMMENT_DOC_COMPONENTS.has(language) && javascriptLanguage.isActiveAt(view.state, at, 1))
-  )
-    return null;
-  const line = doc.lineAt(at);
-  if (!declarationLikeLine(line.text)) return null;
-  const docs = leadingCommentDoc(doc, line.number - 1);
-  return docs && hover.contents.kind === "markdown" && !hover.contents.value.includes(docs) ? docs : null;
+  const tree = syntaxTree(state);
+  const findDeclaration = (side: -1 | 1) =>
+    javascriptLanguage.isActiveAt(state, at, side) ? commentDeclaration(tree.resolveInner(at, side)) : null;
+  const declaration = findDeclaration(1) ?? findDeclaration(-1);
+  const docs = declaration && leadingCommentDoc(doc, declaration);
+  if (!docs || markdown.includes(docs)) return hover;
+  return { ...hover, contents: { kind: "markdown", value: `${hover.contents.value}\n\n---\n\n${docs}` } };
 }
 
 /** Documentation of a language construct (PHP's `empty`) at `pos`, via the language's registration. */
@@ -143,7 +150,7 @@ function constructAt(state: EditorView["state"], pos: number, language: string |
   return languageSemantics(language)?.constructAt?.(state, pos) ?? null;
 }
 
-export async function requestHover(view: EditorView, pos: number): Promise<Hover | null> {
+export async function requestHover(view: EditorView, pos: number, includeCommentDocs = false): Promise<Hover | null> {
   for (const own of contributedAtAll<ContributedHover>(view.state, CONTRIBUTED_HOVER, pos)) {
     const h = own(view.state, pos);
     if (!h) continue;
@@ -164,23 +171,23 @@ export async function requestHover(view: EditorView, pos: number): Promise<Hover
   if (hoverRequest !== null && isTauri()) void commands.cancelRequest(hoverRequest);
   const id = (hoverRequest = nextRequestId());
   try {
+    const state = view.state;
     const h = await lspRequest(
-      () => commands.lspHover(id, doc.doc, offsetToPos(view.state.doc, pos)),
+      () => commands.lspHover(id, doc.doc, offsetToPos(state.doc, pos)),
       () => hoverRequest === id,
     );
-    return h && !isEmptyMarkup(h.contents) ? h : null;
+    if (!h || isEmptyMarkup(h.contents)) return null;
+    return includeCommentDocs && view.state.doc === state.doc && docOf(view) === doc
+      ? addCommentDocs(view.state, doc.language, pos, h)
+      : h;
   } finally {
     if (hoverRequest === id) hoverRequest = null;
   }
 }
 
 /** Hover documentation with the plain comments above the declaration when the server sent none. */
-export async function requestHoverWithCommentDocs(view: EditorView, pos: number): Promise<Hover | null> {
-  const h = await requestHover(view, pos);
-  if (!h) return null;
-  const docs = commentDocFallback(view, pos, h);
-  if (!docs) return h;
-  return { ...h, contents: { kind: "markdown", value: `${h.contents.value}\n\n---\n\n${docs}` } };
+export function requestHoverWithCommentDocs(view: EditorView, pos: number): Promise<Hover | null> {
+  return requestHover(view, pos, true);
 }
 
 function diagnosticAction(label: string, shortcut: string | undefined, run: () => void): HTMLButtonElement {

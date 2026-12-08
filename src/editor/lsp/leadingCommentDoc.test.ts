@@ -6,47 +6,13 @@ import { html } from "@codemirror/lang-html";
 import type { Extension } from "@codemirror/state";
 import { astro } from "@/editor/core/cm/astro";
 import { vueLanguage } from "@/editor/core/cm/vue";
-import { leadingCommentDoc, requestHoverWithCommentDocs } from "./hover";
+import { requestHoverWithCommentDocs } from "./hover";
 import * as lsp from "./lsp";
-
-function doc(text: string) {
-  return EditorState.create({ doc: text }).doc;
-}
-
-describe("leadingCommentDoc", () => {
-  it("collects consecutive `//` lines above the declaration", () => {
-    const d = doc("const a = 1;\n\n// one\n// two\nfykUsage: 'x',");
-    expect(leadingCommentDoc(d, 4)).toBe("one\ntwo");
-  });
-
-  it("strips markers from a plain block comment", () => {
-    const d = doc("/* 2023-9-11 note */\nssoKey: 'x',");
-    expect(leadingCommentDoc(d, 1)).toBe("2023-9-11 note");
-  });
-
-  it("reads a multi-line plain block comment in order", () => {
-    const d = doc("/* first\n* second\n*/\nfoo: 1,");
-    expect(leadingCommentDoc(d, 3)).toBe("first\nsecond");
-  });
-
-  it("yields nothing for a JSDoc block (the server already documents it)", () => {
-    const d = doc("/** jsdoc */\nssoKey: 'x',");
-    expect(leadingCommentDoc(d, 1)).toBeNull();
-  });
-
-  it("yields nothing when the line above is code", () => {
-    const d = doc("const a = 1;\nfykUsage: 'x',");
-    expect(leadingCommentDoc(d, 1)).toBeNull();
-  });
-
-  it("stops at a blank line", () => {
-    const d = doc("// far above\n\n// near\nfykUsage: 'x',");
-    expect(leadingCommentDoc(d, 3)).toBe("near");
-  });
-});
 
 const property = "// local comment\nfield: 1,";
 const object = `const example = {\n${property}\n};`;
+const signature = "```typescript\n(property) field: number\n```";
+const typescript = javascript({ typescript: true });
 const cases: [string, string, string, Extension, boolean][] = [
   [".ts", "typescript", object, javascript({ typescript: true }), true],
   [".js", "javascript", object, javascript(), true],
@@ -62,20 +28,65 @@ const cases: [string, string, string, Extension, boolean][] = [
   [".astro style", "astro", `<style>\n${property}\n</style>`, astro(), false],
 ];
 
-it.each(cases)("scopes the LSP hover fallback in %s", async (suffix, language, text, support, expected) => {
-  const server = vi.spyOn(lsp, "lspRequest").mockResolvedValue({ contents: { kind: "markdown", value: "signature" } });
+async function hoverValue(text: string, language: string, path: string, support: Extension, value = signature) {
+  const server = vi.spyOn(lsp, "lspRequest").mockResolvedValue({ contents: { kind: "markdown", value } });
   const view = new EditorView({
-    doc: text,
-    extensions: [
-      support,
-      lsp.lspDoc.of({ doc: 1, path: `/p/example${suffix.split(" ")[0]}`, language, uiMode: null, readOnly: false }),
-    ],
+    state: EditorState.create({
+      doc: text,
+      extensions: [support, lsp.lspDoc.of({ doc: 1, path, language, uiMode: null, readOnly: false })],
+    }),
   });
   try {
-    const hover = await requestHoverWithCommentDocs(view, text.indexOf("field") + 1);
-    expect(hover?.contents.value).toBe(expected ? "signature\n\n---\n\nlocal comment" : "signature");
+    const hover = await requestHoverWithCommentDocs(view, text.lastIndexOf("field") + 1);
+    return hover?.contents.value;
   } finally {
     view.destroy();
     server.mockRestore();
   }
+}
+
+it.each(cases)("scopes the LSP hover fallback in %s", async (suffix, language, text, support, expected) => {
+  expect(await hoverValue(text, language, `/p/example${suffix.split(" ")[0]}`, support)).toBe(
+    expected ? `${signature}\n\n---\n\nlocal comment` : signature,
+  );
+});
+
+describe("leading comment documentation", () => {
+  it.each([
+    ["collects consecutive line comments", "// one\n// two\nconst field = 1;", "one\ntwo"],
+    ["strips block markers", "/* 2023-9-11 note */\nexport const field = 1;", "2023-9-11 note"],
+    [
+      "reads plain block interiors on indented members",
+      "class A {\n  /* first\n     second\n   * third */\n  field = 1;\n}",
+      "first\nsecond\nthird",
+    ],
+    ["skips JSDoc", "/** jsdoc */\nconst field = 1;", null],
+    ["stops at code", "// far above\nconst a = 1;\nconst field = 1;", null],
+    ["stops at a blank line", "// far above\n\n// near\nconst field = 1;", "near"],
+    ["skips trailing block comments", "const a = 1; /* belongs above */\nconst field = 1;", null],
+    ["skips calls", "// a call\nfield();", null],
+    ["skips assignments", "// an assignment\nfield = 1;", null],
+    ["skips comments in template literals", "const sample = `\n// not a comment\nfield: 1\n`;", null],
+    [
+      "caps line-comment runs",
+      "// too far\n" + "// near\n".repeat(20) + "const field = 1;",
+      Array(20).fill("near").join("\n"),
+    ],
+    [
+      "skips a block that would exceed the line cap",
+      "/* start\n" + " * interior\n".repeat(19) + " */\n// near\nconst field = 1;",
+      "near",
+    ],
+  ])("%s", async (_, text, docs) => {
+    expect(await hoverValue(text, "typescript", "/p/example.ts", typescript)).toBe(
+      docs ? `${signature}\n\n---\n\n${docs}` : signature,
+    );
+  });
+
+  it.each([
+    `${signature}\n\nExisting server documentation.`,
+    `${signature}\n\nServer docs\n\n\`\`\`ts\nexample()\n\`\`\``,
+  ])("preserves server-provided documentation", async (value) => {
+    expect(await hoverValue(object, "typescript", "/p/example.ts", typescript, value)).toBe(value);
+  });
 });
