@@ -15,6 +15,7 @@ pub use requests::Requests;
 mod files;
 mod http;
 mod page;
+mod plugins;
 pub mod reports;
 mod search;
 pub mod service;
@@ -69,6 +70,7 @@ fn tool_groups(local_desktop: bool) -> Vec<(&'static str, Vec<tool::Tool>)> {
         groups.push(("Dev Containers", devcontainer::tools()));
     }
     groups.push(("Automations", automations::tools()));
+    groups.push(("Plugins", plugins::tools()));
     groups
 }
 
@@ -412,7 +414,7 @@ impl Registry {
                 project.require_trust()?;
             }
             let invocation = ide_plugin::Invocation {
-                client: Some(window),
+                client: (!BackgroundProjects::is_key(&window)).then_some(window),
                 workspace_root: Some(project.root.clone()),
                 ..Default::default()
             };
