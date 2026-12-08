@@ -12,7 +12,7 @@ import type {
 } from "@/bindings";
 import { call, commands, IpcError, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
 import { notifyEditorDocumentChanged } from "@/workbench/contributions";
-import { OutputReducer } from "./outputs";
+import { object, OutputReducer } from "./outputs";
 
 let savedServers: Promise<JupyterServer[]> | null = null;
 
@@ -65,6 +65,10 @@ export interface NotebookViewState {
   loading: boolean;
   error: string | null;
   running: boolean;
+  /** The cell the kernel is running now; `since` is this client's clock, for the live timer. */
+  executing: { cell: string; since: number } | null;
+  /** Cells of the current run that have not started. */
+  queued: ReadonlySet<string>;
   frozen: boolean;
   kernel: string;
   python: string | null;
@@ -135,6 +139,8 @@ export class NotebookSession {
     loading: false,
     error: null,
     running: false,
+    executing: null,
+    queued: new Set(),
     frozen: false,
     kernel: "idle",
     python: null,
@@ -231,7 +237,7 @@ export class NotebookSession {
         cells: snapshot.cells.map((cell) => {
           const newer = outputCells.get(cell.id);
           return newer && cell.cellType === "code"
-            ? { ...cell, outputs: newer.outputs, executionCount: newer.executionCount }
+            ? { ...cell, outputs: newer.outputs, executionCount: newer.executionCount, metadata: newer.metadata }
             : cell;
         }),
       };
@@ -556,12 +562,23 @@ export class NotebookSession {
       if (!ids.length) return;
       const request = nextRequestId();
       this.request = request;
+      let { executing, queued } = this.state;
+      queued = new Set(ids);
+      this.publish({ queued });
       const channel = new Channel<NotebookOutputEvent>();
       let buffered: NotebookOutputEvent[] = [];
       let frame: number | null = null;
       let overflow = false;
       channel.onmessage = (event) => {
         if (this.disposed || generation !== this.generation || event.id !== snapshot.id) return;
+        // Read here, not from the bounded buffer below: a flood must not hide which cell runs.
+        if (event.kind === "execution_timing") {
+          const { key } = object(event.content);
+          if (key === "iopub.status.busy") {
+            executing = { cell: event.cell, since: Date.now() };
+            queued = new Set([...queued].filter((id) => id !== event.cell));
+          } else if (key === "shell.execute_reply") executing = null;
+        }
         // Bound retained Channel work. A flood recovers from backend state instead
         // of retaining an unbounded browser queue or losing authoritative output.
         if (buffered.length < 256 && !overflow) buffered.push(event);
@@ -586,7 +603,10 @@ export class NotebookSession {
             refresh ||= result.refresh;
           }
           buffered = [];
-          if (current !== this.state.snapshot) this.publish({ snapshot: current });
+          // A frame left over from a finished run must not mark its cells again.
+          const live = this.request === request;
+          const run = live ? { executing, queued: this.executionCancelled ? new Set<string>() : queued } : {};
+          if (live || current !== this.state.snapshot) this.publish({ snapshot: current, ...run });
           if (refresh) void this.refresh().catch((error) => this.reportOperation(error, "execution"));
         });
       };
@@ -605,12 +625,13 @@ export class NotebookSession {
       .finally(() => {
         this.request = null;
         this.execution = null;
-        this.publish({ running: false });
+        this.publish({ running: false, executing: null, queued: new Set() });
       });
     return this.execution;
   }
   async interrupt() {
     this.executionCancelled = true;
+    this.publish({ queued: new Set() });
     if (!this.state.snapshot) return;
     // Batch cancellation precedes interrupt in the host; cancelRequest is an
     // additional route for requests still waiting on kernel admission/startup.
