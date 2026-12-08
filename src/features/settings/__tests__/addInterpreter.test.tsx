@@ -377,6 +377,33 @@ describe("Add Python Interpreter", () => {
     await waitFor(() => expect(useSdks.getState().byKind.python?.some((s) => s.path === OUTSIDE.path)).toBe(true));
   });
 
+  it("adds a system interpreter selected as an executable file", async () => {
+    const PYTHON23: Sdk = {
+      path: "C:\\Python23\\python.exe",
+      name: "Python 2.3",
+      version: "2.3.3",
+      source: "system",
+      home: "C:\\Python23",
+      extra: null,
+    };
+    mocks.interpreter.mockResolvedValue(ok(PYTHON23));
+    mocks.choosePath.mockResolvedValue(PYTHON23.path);
+    const onAdded = open();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Base interpreter" })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("radio", { name: "Existing environment" }));
+    fireEvent.click(screen.getByRole("button", { name: "Select Python Executable" }));
+    await waitFor(() => expect(mocks.interpreter).toHaveBeenCalledWith(PYTHON23.path));
+    expect(mocks.choosePath).toHaveBeenCalledWith({
+      directory: false,
+      multiple: false,
+      title: "Select Python Executable",
+      defaultPath: "/project",
+      filters: [{ name: "Python executable", extensions: ["exe"] }],
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "OK" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith(PYTHON23.path));
+  });
+
   it.each([
     ["/project/.venv", "/project/.venv/bin/python"],
     ["C:\\project\\.venv", "C:\\project\\.venv\\Scripts\\python.exe"],

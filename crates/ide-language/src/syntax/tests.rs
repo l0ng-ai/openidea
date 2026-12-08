@@ -341,6 +341,15 @@ def top(a, b=1):
 }
 
 #[test]
+fn python_23_syntax_parses_with_the_bundled_grammar() {
+    let src = "from __future__ import division\nprint 'ready'\nexec 'answer = 42' in globals(), locals()\ntry:\n    raise ValueError, 'bad value'\nexcept ValueError, error:\n    print error\n";
+    let tree = syntax().debug_tree(&lang("python"), src).expect("Python grammar is bundled");
+    assert!(!tree.contains("(ERROR"), "Python 2 syntax produced parser errors:\n{tree}");
+    assert!(tree.contains("print_statement"), "{tree}");
+    assert!(tree.contains("exec_statement"), "{tree}");
+}
+
+#[test]
 fn outline_go() {
     let src = r#"package main
 
