@@ -5,6 +5,7 @@ import { EditorView } from "@codemirror/view";
 import { setSearchQuery } from "@codemirror/search";
 import { _addEditor, _removeEditor, editorContributions, type EditorDocContext } from "@/editor/api";
 import { findExtension, findNext, findPrevious, makeQuery, setFindOpen, type FindOptions } from "@/editor/core/cm/find";
+import { EditorShownProvider } from "@/workbench/contributions";
 import { fontZoom } from "@/editor/core/cm/prefs";
 import { seedFind, useFindOptions, useFindSessions, type FindTarget } from "@/editor/core/view/FindBar";
 import { FIND_CURRENT_HIGHLIGHT, FIND_HIGHLIGHT, SELECTION_MATCH_HIGHLIGHT, previewSelectionOf } from "./highlight";
@@ -105,6 +106,31 @@ describe("Markdown preview search & selection highlights", () => {
     });
     expect(highlightTexts(FIND_CURRENT_HIGHLIGHT)).toEqual([]);
     expect(highlightTexts(FIND_HIGHLIGHT)).toEqual([]);
+  });
+
+  it("withdraws a hidden tab's find highlights and restores them on return", () => {
+    openEditor("find this word twice: word");
+    const pane = (shown: boolean) => (
+      <EditorShownProvider value={shown}>
+        <MarkdownEditor path={path} tabId="t">
+          <div />
+        </MarkdownEditor>
+      </EditorShownProvider>
+    );
+    const { rerender } = render(pane(true));
+    act(() => {
+      view.dispatch({
+        effects: [setFindOpen.of(true), setSearchQuery.of(makeQuery({ ...defaultFindOptions, search: "word" }))],
+      });
+      findNext(view);
+    });
+    expect(highlightTexts(FIND_CURRENT_HIGHLIGHT)).toEqual(["word"]);
+    rerender(pane(false));
+    expect(CSS.highlights.has(FIND_CURRENT_HIGHLIGHT)).toBe(false);
+    expect(CSS.highlights.has(FIND_HIGHLIGHT)).toBe(false);
+    rerender(pane(true));
+    expect(highlightTexts(FIND_CURRENT_HIGHLIGHT)).toEqual(["word"]);
+    expect(highlightTexts(FIND_HIGHLIGHT)).toEqual(["word"]);
   });
 
   it("honours Match Case, Words and Regex options and spans inline markup", () => {

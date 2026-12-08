@@ -7,7 +7,7 @@ import {
   registerToolWindow,
   toolWindowService,
   ToolWindowShownProvider,
-  useToolWindowShown,
+  usePaneShown,
   type ToolWindowAnchor,
 } from "@/workbench/contributions";
 import {
@@ -90,7 +90,7 @@ function GroupView({ group, id }: { group: WindowGroup; id: string }) {
   const active =
     member(selected) ?? member(saved) ?? member(fallback?.location === location ? fallback.id : null) ?? members[0];
   const activeId = active?.decl.id;
-  const shown = useToolWindowShown();
+  const shown = usePaneShown();
   // Like separate tool windows, opened tabs retain their local state until withdrawn.
   const [visited, setVisited] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
