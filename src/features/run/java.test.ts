@@ -425,6 +425,12 @@ describe("java command lines", () => {
     });
     expect(parseJavaArgs(["-cp", "lib/*", "a.Main"]).explicitClasspath).toBe("lib/*");
     expect(parseJavaArgs(["-Dx=1"]).mainClass).toBeNull();
+    // An argument file is expanded among the VM options, before the main class (#8815).
+    expect(parseJavaArgs(["@C:\\opts.vmoptions", "-cp", "${classpath}", "a.Main"])).toMatchObject({
+      vmArgs: ["@C:\\opts.vmoptions"],
+      mainClass: "a.Main",
+      classpath: "runtime",
+    });
   });
 
   it("substitutes the classpath and the project JDK", () => {
