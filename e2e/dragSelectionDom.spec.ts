@@ -86,3 +86,54 @@ test("a mouse drag leaves the hidden DOM selection alone until the button is rel
   await page.mouse.dblclick(word.x, word.y);
   await expect.poll(read).toEqual([line4, line4 + 5, line4, line4 + 5]);
 });
+
+test("text input while the mouse still selects replaces the selection", async ({ workbench: page, browserName }) => {
+  // Chrome's DOM selection already follows the drag (see above), so the browser places the text itself.
+  test.skip(browserName !== "webkit", "the DOM selection is only deferred in WebKit");
+  await openFromTree(page, "build.gradle.kts");
+  const text = "alpha = 111;\nbravo = 222;\ncharl = 333;";
+  const points = await page.evaluate(async (text) => {
+    const controllerModule = "/src/editor/core/controller.ts";
+    const { editorController } = await import(/* @vite-ignore */ controllerModule);
+    const view = editorController().activeSlot.view;
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: 0 } });
+    view.focus();
+    const at = (pos: number) => {
+      const r = view.coordsAtPos(pos);
+      return { x: r.left + 0.5, y: (r.top + r.bottom) / 2 };
+    };
+    return { start: at(2), end: at(view.state.doc.line(2).from + 3) };
+  }, text);
+  await page.mouse.move(points.start.x, points.start.y);
+  await page.mouse.down();
+  await page.mouse.move(points.end.x, points.end.y, { steps: 5 });
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const controllerModule = "/src/editor/core/controller.ts";
+        const { editorController } = await import(/* @vite-ignore */ controllerModule);
+        return editorController().activeSlot.view.state.selection.main.head;
+      }),
+    )
+    .toBe(16);
+  // Text input without a key press, as dictation or the character viewer sends it. A synthetic event
+  // because the test browser inserts its own text at a stale range even without this change.
+  await page.evaluate(() => {
+    const event = new InputEvent("beforeinput", {
+      inputType: "insertText",
+      data: "文",
+      cancelable: true,
+      bubbles: true,
+    });
+    document.querySelector("[data-editor-host] .cm-content")!.dispatchEvent(event);
+  });
+  await page.mouse.up();
+  const result = () =>
+    page.evaluate(async () => {
+      const controllerModule = "/src/editor/core/controller.ts";
+      const { editorController } = await import(/* @vite-ignore */ controllerModule);
+      const view = editorController().activeSlot.view;
+      return { text: view.state.doc.toString(), caret: view.state.selection.main.head };
+    });
+  await expect.poll(result).toEqual({ text: "al文vo = 222;\ncharl = 333;", caret: 3 });
+});

@@ -1,5 +1,5 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index a16387f46d565aa3716de5650757b6d593683207..28e539b7d1aa70b1e094f25fa3ea2b047feabb83 100644
+index a16387f46d565aa3716de5650757b6d593683207..b0ef2dafb0e7ac41128f4197248296b5651570d7 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -3134,6 +3134,20 @@ class DocView {
@@ -83,7 +83,7 @@ index a16387f46d565aa3716de5650757b6d593683207..28e539b7d1aa70b1e094f25fa3ea2b04
          let sx = 0, sy = 0;
          let left = 0, top = 0, right = this.view.win.innerWidth, bottom = this.view.win.innerHeight;
          if (this.scrollParents.x)
-@@ -4926,18 +4962,32 @@ class MouseSelection {
+@@ -4926,18 +4962,42 @@ class MouseSelection {
          this.setScrollSpeed(sx, sy);
      }
      up(event) {
@@ -106,18 +106,28 @@ index a16387f46d565aa3716de5650757b6d593683207..28e539b7d1aa70b1e094f25fa3ea2b04
          this.view.inputState.mouseSelection = this.view.inputState.draggedContent = null;
 +        this.syncDOMSelection();
 +    }
-+    syncDOMSelection() {
-+        let docView = this.view.docView;
++    syncDOMSelection(event) {
++        let { view } = this, docView = view.docView;
 +        if (!docView.pointerSelectionPending)
 +            return;
 +        docView.pointerSelectionPending = false;
 +        docView.forceSelection = true;
-+        if (this.view.updateState == 0 /* UpdateState.Idle */)
-+            docView.updateSelection();
++        if (view.updateState == 0 /* UpdateState.Idle */)
++            docView.updateSelection(false, true);
++        // The browser picks the range a text input replaces before beforeinput runs, so text that
++        // arrives without a key press (dictation, the character viewer) goes to the selection here.
++        if (event && event.type == "beforeinput" && event.cancelable &&
++            (event.inputType == "insertText" || event.inputType == "insertReplacementText")) {
++            let text = event.data != null ? event.data : event.dataTransfer && event.dataTransfer.getData("text/plain");
++            if (text) {
++                event.preventDefault();
++                view.dispatch(view.state.update(view.state.replaceSelection(text), { userEvent: "input.type", scrollIntoView: true }));
++            }
++        }
      }
      setScrollSpeed(sx, sy) {
          this.scrollSpeed = { x: sx, y: sy };
-@@ -6699,6 +6749,14 @@ class ViewState {
+@@ -6699,6 +6759,14 @@ class ViewState {
              }
              gaps.push(gap);
          };
@@ -132,7 +142,7 @@ index a16387f46d565aa3716de5650757b6d593683207..28e539b7d1aa70b1e094f25fa3ea2b04
          let checkLine = (line) => {
              if (line.length < doubleMargin || line.type != exports.BlockType.Text)
                  return;
-@@ -6735,11 +6793,10 @@ class ViewState {
+@@ -6735,11 +6803,10 @@ class ViewState {
                      }
                  let pxLeft = this.pixelViewport.left + horizOffset, pxRight = this.pixelViewport.right + horizOffset;
                  let left, right;
@@ -148,7 +158,7 @@ index a16387f46d565aa3716de5650757b6d593683207..28e539b7d1aa70b1e094f25fa3ea2b04
                  }
                  else {
                      left = (pxLeft - marginWidth) / totalWidth;
-@@ -9840,7 +9897,9 @@ const hideNativeSelection = state.Prec.highest(EditorView.theme({
+@@ -9840,7 +9907,9 @@ const hideNativeSelection = state.Prec.highest(EditorView.theme({
          "& :focus": {
              caretColor: "initial !important",
              ...drawMainRange ? {
@@ -160,7 +170,7 @@ index a16387f46d565aa3716de5650757b6d593683207..28e539b7d1aa70b1e094f25fa3ea2b04
                  }
              } : {}
 diff --git a/dist/index.js b/dist/index.js
-index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..1515c48ebc5669277b800384693743c2b236e886 100644
+index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..5c4323dbe835623f7ec9d7d5ef4c256590c0a009 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -3130,6 +3130,20 @@ class DocView {
@@ -244,7 +254,7 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..1515c48ebc5669277b800384693743c2
          let sx = 0, sy = 0;
          let left = 0, top = 0, right = this.view.win.innerWidth, bottom = this.view.win.innerHeight;
          if (this.scrollParents.x)
-@@ -4922,18 +4958,32 @@ class MouseSelection {
+@@ -4922,18 +4958,42 @@ class MouseSelection {
          this.setScrollSpeed(sx, sy);
      }
      up(event) {
@@ -267,18 +277,28 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..1515c48ebc5669277b800384693743c2
          this.view.inputState.mouseSelection = this.view.inputState.draggedContent = null;
 +        this.syncDOMSelection();
 +    }
-+    syncDOMSelection() {
-+        let docView = this.view.docView;
++    syncDOMSelection(event) {
++        let { view } = this, docView = view.docView;
 +        if (!docView.pointerSelectionPending)
 +            return;
 +        docView.pointerSelectionPending = false;
 +        docView.forceSelection = true;
-+        if (this.view.updateState == 0 /* UpdateState.Idle */)
-+            docView.updateSelection();
++        if (view.updateState == 0 /* UpdateState.Idle */)
++            docView.updateSelection(false, true);
++        // The browser picks the range a text input replaces before beforeinput runs, so text that
++        // arrives without a key press (dictation, the character viewer) goes to the selection here.
++        if (event && event.type == "beforeinput" && event.cancelable &&
++            (event.inputType == "insertText" || event.inputType == "insertReplacementText")) {
++            let text = event.data != null ? event.data : event.dataTransfer && event.dataTransfer.getData("text/plain");
++            if (text) {
++                event.preventDefault();
++                view.dispatch(view.state.update(view.state.replaceSelection(text), { userEvent: "input.type", scrollIntoView: true }));
++            }
++        }
      }
      setScrollSpeed(sx, sy) {
          this.scrollSpeed = { x: sx, y: sy };
-@@ -6694,6 +6744,14 @@ class ViewState {
+@@ -6694,6 +6754,14 @@ class ViewState {
              }
              gaps.push(gap);
          };
@@ -293,7 +313,7 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..1515c48ebc5669277b800384693743c2
          let checkLine = (line) => {
              if (line.length < doubleMargin || line.type != BlockType.Text)
                  return;
-@@ -6730,11 +6788,10 @@ class ViewState {
+@@ -6730,11 +6798,10 @@ class ViewState {
                      }
                  let pxLeft = this.pixelViewport.left + horizOffset, pxRight = this.pixelViewport.right + horizOffset;
                  let left, right;
@@ -309,7 +329,7 @@ index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..1515c48ebc5669277b800384693743c2
                  }
                  else {
                      left = (pxLeft - marginWidth) / totalWidth;
-@@ -9835,7 +9892,9 @@ const hideNativeSelection = /*@__PURE__*/Prec.highest(/*@__PURE__*/EditorView.th
+@@ -9835,7 +9902,9 @@ const hideNativeSelection = /*@__PURE__*/Prec.highest(/*@__PURE__*/EditorView.th
          "& :focus": {
              caretColor: "initial !important",
              ...drawMainRange ? {
