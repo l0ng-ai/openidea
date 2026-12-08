@@ -100,7 +100,8 @@ export const visualStudioWindows: Record<string, string[]> = {
   "navigate.gotoSymbol": ["Ctrl+Alt+Shift+T"],
   "navigate.gotoTest": [],
   "navigate.headerSource": ["Alt+O", "Ctrl+K O", "Ctrl+K Ctrl+O"],
-  "navigate.implementation": ["Alt+End"],
+  // Rider adds Ctrl+Alt+Shift+B (ReSharperGotoImplementation) (#8624).
+  "navigate.implementation": ["Alt+End", "Ctrl+Alt+Shift+B"],
   "navigate.lastEditLocation": ["Ctrl+Shift+Backspace"],
   "navigate.navigationBar": ["Ctrl+F2"],
   "navigate.nextBookmark": ["Ctrl+K N", "Ctrl+K Ctrl+N"],
@@ -153,6 +154,8 @@ export const visualStudioWindows: Record<string, string[]> = {
   "view.zoomIn": [],
   "view.zoomOut": [],
   "window.toggleFullScreen": ["Alt+Shift+Enter"],
+  // Rider adds Alt+Shift+L (LocateInSolutionView) (#8624).
+  "project.selectOpenedFile": ["Alt+Shift+L"],
   // Inherited keys this keymap gives to other actions.
   "code.applyQuickFix": [],
   "code.foldSelection": [],
