@@ -6163,5 +6163,7 @@
   "Also move the agents' own session histories to the Trash": "Also move the agents' own session histories to the Trash",
   "Also move the agent's own session history to the Trash": "Also move the agent's own session history to the Trash",
   "Host port {port} is also published by {names}.": "Host port {port} is also published by {names}.",
-  "Delete Columns": "Delete Columns"
+  "Delete Columns": "Delete Columns",
+  "Run `codebuddy` in a terminal and sign in.": "Run `codebuddy` in a terminal and sign in.",
+  "Run `jcode login` in a terminal.": "Run `jcode login` in a terminal."
 }
