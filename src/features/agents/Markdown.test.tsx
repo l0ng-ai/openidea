@@ -548,7 +548,7 @@ describe("inline semantic entities", () => {
     expect(link!.dataset.refLines).toBe("12");
   });
 
-  it("renders GitHub PR and Issue URLs as inline status pills with icons", () => {
+  it("renders GitHub PR and Issue URLs as inline status links with icons", () => {
     const { container } = render(
       <Markdown
         text={
@@ -577,7 +577,7 @@ describe("inline semantic entities", () => {
     expect(chips[0]!.querySelector("svg")).not.toBeNull();
   });
 
-  it("opens same-repo canonical PR/Issue pills natively and falls back to exact URLs for deep links", async () => {
+  it("opens same-repo canonical PR/Issue links natively and falls back to exact URLs for deep links", async () => {
     mockIPC((cmd) => {
       if (cmd === "vcs_remotes") {
         return [{ name: "origin", url: "https://github.com/l0ng-ai/openidea.git", resolvedUrl: null }];

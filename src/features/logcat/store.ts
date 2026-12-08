@@ -5,6 +5,7 @@
 import { create } from "zustand";
 import type { AndroidDevice, BootedSimulator, LogcatLevel, LogcatLine } from "@/platform/ipc";
 import { loadFilters } from "./history";
+import { LineBuffer } from "./lines";
 
 /** Picker value of a simulator; an Android serial never starts with it. */
 export const IOS_PREFIX = "ios:";
@@ -45,7 +46,7 @@ interface LogcatState {
   follow: boolean;
   status: LogcatStatus;
   error: string | null;
-  lines: LogcatRow[];
+  lines: LineBuffer<LogcatRow>;
 }
 
 export const useLogcat = create<LogcatState>(() => ({
@@ -61,19 +62,14 @@ export const useLogcat = create<LogcatState>(() => ({
   follow: true,
   status: "idle",
   error: null,
-  lines: [],
+  lines: LineBuffer.empty(MAX_LINES),
 }));
 
 /** Lines received while paused, applied on resume. */
-let pending: LogcatRow[] = [];
+let pending = LineBuffer.empty<LogcatRow>(MAX_LINES);
 
 /** Row ids keep growing: a reopened window's stale keys can never collide. */
 let nextId = 0;
-
-function push(lines: LogcatRow[], batch: LogcatRow[]): LogcatRow[] {
-  const next = lines.concat(batch);
-  return next.length > MAX_LINES ? next.slice(next.length - MAX_LINES) : next;
-}
 
 /**
  * Applies a stream batch. While paused the lines wait in `pending` instead, so
@@ -83,26 +79,25 @@ export function appendLines(batch: LogcatLine[]) {
   const rows = batch.map((line) => ({ ...line, id: ++nextId }));
   const { paused } = useLogcat.getState();
   if (paused) {
-    pending = pending.concat(rows);
-    if (pending.length > MAX_LINES) pending = pending.slice(pending.length - MAX_LINES);
+    pending = pending.append(rows);
     return;
   }
-  useLogcat.setState((s) => ({ lines: push(s.lines, rows) }));
+  useLogcat.setState((s) => ({ lines: s.lines.append(rows) }));
 }
 
 export function setPaused(paused: boolean) {
   if (!paused && pending.length) {
     const lines = pending;
-    pending = [];
-    useLogcat.setState((s) => ({ lines: push(s.lines, lines), paused }));
+    pending = LineBuffer.empty<LogcatRow>(MAX_LINES);
+    useLogcat.setState((s) => ({ lines: s.lines.append(lines.toArray()), paused }));
     return;
   }
   useLogcat.setState({ paused });
 }
 
 export function clearLines() {
-  pending = [];
-  useLogcat.setState({ lines: [] });
+  pending = LineBuffer.empty<LogcatRow>(MAX_LINES);
+  useLogcat.setState({ lines: LineBuffer.empty(MAX_LINES) });
 }
 
 /** Takes fresh device lists, keeping the watched device while it is still there. */
@@ -130,7 +125,7 @@ export function setStatus(status: LogcatStatus, error: string | null = null) {
 }
 
 export function resetLogcat() {
-  pending = [];
+  pending = LineBuffer.empty<LogcatRow>(MAX_LINES);
   useLogcat.setState({
     devices: [],
     simulators: [],
@@ -140,6 +135,6 @@ export function resetLogcat() {
     paused: false,
     status: "idle",
     error: null,
-    lines: [],
+    lines: LineBuffer.empty(MAX_LINES),
   });
 }
