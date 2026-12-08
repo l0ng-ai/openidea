@@ -3519,6 +3519,9 @@ impl AgentManager {
 
     /// Forgets the task; with `remove_worktree` also deletes its worktree (the branch stays).
     pub async fn delete(&self, id: &str, remove_worktree: bool) -> IdeResult<()> {
+        if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) {
+            return Err(IdeError::invalid("invalid agent task id"));
+        }
         // A store file `restore` skipped (unreadable, or written by a newer build) leaves its id in
         // the views with no task behind it. Deleting it is the only way out, so it succeeds and drops
         // the record: nothing is left to kill or to unwatch, and there is no worktree to remove.
@@ -3549,8 +3552,12 @@ impl AgentManager {
         let saved = task.state.lock().saved.clone();
         if let Some(saved) = saved
             && !self.tasks.read().values().any(|t| t.state.lock().saved.as_ref() == Some(&saved))
+            && let Ok(store) = dunce::canonicalize(&self.shared.paths.store_dir)
         {
-            let _ = std::fs::remove_dir_all(self.shared.paths.store_dir.join(saved));
+            let path = store.join(saved);
+            if Self::store_contains(&store, &path) {
+                let _ = std::fs::remove_dir_all(path);
+            }
         }
         self.forget(id);
         if remove_worktree && !shared && isolation == Isolation::Worktree && cwd.exists() {
@@ -3569,12 +3576,25 @@ impl AgentManager {
     /// the skills farm it was given. Only the id is needed, so it also clears a task that
     /// [`Self::delete`] was handed without a task behind it.
     fn forget(&self, id: &str) {
-        let store = &self.shared.paths.store_dir;
-        let _ = std::fs::remove_file(store.join(format!("{id}.json")));
-        let _ = std::fs::remove_dir_all(store.join(format!("{id}.turn")));
-        skills::remove_farm(store, id);
+        if let Ok(store) = dunce::canonicalize(&self.shared.paths.store_dir) {
+            let record = store.join(format!("{id}.json"));
+            if Self::store_contains(&store, &record) {
+                let _ = std::fs::remove_file(record);
+            }
+            let turn = store.join(format!("{id}.turn"));
+            if Self::store_contains(&store, &turn) {
+                let _ = std::fs::remove_dir_all(turn);
+            }
+            if Self::store_contains(&store, &skills::farm_dir(&store, id)) {
+                skills::remove_farm(&store, id);
+            }
+        }
         // The list drops the task now; removing a large worktree's folder can take a while.
         self.shared.emit(AgentEvent::Removed { id: id.to_owned() });
+    }
+
+    fn store_contains(store: &Path, path: &Path) -> bool {
+        dunce::canonicalize(path).is_ok_and(|resolved| resolved != store && resolved.starts_with(store))
     }
 
     /// Files the task changed since it started.
