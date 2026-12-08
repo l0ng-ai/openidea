@@ -157,6 +157,7 @@ function FindInFilesDialog() {
   const [progress, setProgress] = useState<ReplaceProgress | null>(null);
   const busy = !!running;
   const patternRef = useRef<HTMLInputElement>(null);
+  const resultsRef = useRef<HTMLDivElement>(null);
   const patternBoxRef = useRef<HTMLDivElement>(null);
   const replaceBoxRef = useRef<HTMLDivElement>(null);
   const maskRef = useRef<HTMLDivElement>(null);
@@ -566,6 +567,7 @@ function FindInFilesDialog() {
 
   const resultsBox = (
     <div
+      ref={resultsRef}
       className={clsx(styles.results, stale && styles.outdated)}
       data-stale={stale || undefined}
       aria-busy={stale || state.status === "searching"}
@@ -905,6 +907,7 @@ function FindInFilesDialog() {
                       line={selected?.line ?? 0}
                       highlights={fileHighlights}
                       version={previewVersion}
+                      findScope={resultsRef}
                     />
                   )}
                 </div>
