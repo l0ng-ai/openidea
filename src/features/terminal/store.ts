@@ -31,6 +31,7 @@ export interface TerminalTab {
   id: string;
   /** Default name ("Local", "Local (2)", or the directory name for "Open in Terminal"). */
   name: string;
+  generatedName: boolean;
   /** Set by the user via rename; wins over `name`. */
   customName: string | null;
   /** Predefined shell program. Absent for the default shell and for one-shot commands. */
@@ -186,6 +187,10 @@ export function localizeTabName(name: string, translate: (text: string) => strin
   return numbered ? `${translate(numbered[1]!)} (${numbered[2]})` : translate(name);
 }
 
+function isLegacyGeneratedName(name: string): boolean {
+  return /^Local(?: \(\d+\))?$/.test(name);
+}
+
 /** Shortens `text` to `max` characters by eliding its middle. */
 export function trimMiddle(text: string, max: number): string {
   if (text.length <= max) return text;
@@ -210,10 +215,15 @@ function appTitle(tab: TerminalTab, sessions?: Record<string, SessionSnapshot>):
  * The tab's label: a name the user gave it, else the title the running command
  * set (OSC 0/2, middle-trimmed), else the default name.
  */
-export function tabTitle(tab: TerminalTab, sessions?: Record<string, SessionSnapshot>): string {
+export function tabTitle(
+  tab: TerminalTab,
+  sessions?: Record<string, SessionSnapshot>,
+  translate?: (text: string) => string,
+): string {
   if (tab.customName) return tab.customName;
   const app = appTitle(tab, sessions);
-  return app ? trimMiddle(app, APP_TITLE_MAX) : tab.name;
+  if (app) return trimMiddle(app, APP_TITLE_MAX);
+  return translate && tab.generatedName ? localizeTabName(tab.name, translate) : tab.name;
 }
 
 /** Untrimmed title for the tab's tooltip. */
@@ -239,11 +249,15 @@ function tabOfSession(key: string): TerminalTab | undefined {
   return useTerminals.getState().tabs.find((t) => t.session === key);
 }
 
-function defaultTabName(base = workflowSettings().terminal.tabName): string {
-  return nextTabName(
-    useTerminals.getState().tabs.map((t) => t.name),
-    base,
-  );
+function defaultTabName(base?: string): Pick<TerminalTab, "name" | "generatedName"> {
+  const configured = workflowSettings().terminal.tabName;
+  return {
+    name: nextTabName(
+      useTerminals.getState().tabs.map((t) => t.name),
+      base ?? configured,
+    ),
+    generatedName: base === undefined && configured === "Local",
+  };
 }
 
 /** Opens a tab in the active tab's group. */
@@ -252,7 +266,7 @@ export function newTab(cwd: string, name?: string, command?: SessionOptions["com
   const { tabs, layout, activeTab } = useTerminals.getState();
   const tab: TerminalTab = {
     id: `t${seq}`,
-    name: defaultTabName(name),
+    ...defaultTabName(name),
     customName: null,
     shell: command?.shell ? command.program : null,
     session: session.key,
@@ -276,7 +290,7 @@ export function newTabRunning(cwd: string, name: string | undefined, lines: read
 }
 
 export function newTabAt(dir: string): TerminalTab {
-  return newTab(dir, basename(dir) || "Local");
+  return newTab(dir, basename(dir) || undefined);
 }
 
 type Placement = Pick<TerminalState, "tabs" | "layout" | "selected" | "activeTab">;
@@ -331,6 +345,7 @@ export interface TerminalDropTarget {
 
 export interface AdoptedTabMeta {
   name: string;
+  generatedName?: boolean;
   customName?: string | null;
   shell?: string | null;
 }
@@ -358,12 +373,13 @@ export function adoptTab(session: TerminalSession, meta: AdoptedTabMeta, target?
   const groups = layoutGroups(s.layout);
   const fallback = s.tabs.find((t) => t.id === s.activeTab)?.group ?? groups[0]!;
   const anchor = target?.group && groups.includes(target.group) ? target.group : fallback;
+  const name = { name: meta.name, generatedName: meta.generatedName ?? isLegacyGeneratedName(meta.name) };
   if (target?.edge && groupTabs(s.tabs, anchor).length > 0) {
     const group = newGroupId();
     const orientation: SplitOrientation = target.edge === "left" || target.edge === "right" ? "horizontal" : "vertical";
     const tab: TerminalTab = {
       id: `t${++seq}`,
-      name: meta.name,
+      ...name,
       customName: meta.customName ?? null,
       shell: meta.shell ?? null,
       session: session.key,
@@ -387,7 +403,7 @@ export function adoptTab(session: TerminalSession, meta: AdoptedTabMeta, target?
   }
   const tab: TerminalTab = {
     id: `t${++seq}`,
-    name: meta.name,
+    ...name,
     customName: meta.customName ?? null,
     shell: meta.shell ?? null,
     session: session.key,
@@ -581,7 +597,7 @@ export function splitTab(id: string, orientation: SplitOrientation, move = false
   const session = createSession(sessions.get(tab.session)?.state.cwd ?? "/", undefined, boundProject ?? undefined);
   const copy: TerminalTab = {
     id: `t${seq}`,
-    name: defaultTabName(),
+    ...defaultTabName(),
     customName: null,
     shell: null,
     session: session.key,
@@ -736,6 +752,7 @@ function capture(): StoredTerminals {
           {
             id: t.id,
             name: t.name,
+            generatedName: t.generatedName,
             customName: t.customName,
             cwd,
             group: t.group,
@@ -814,6 +831,7 @@ function restore(saved: StoredTerminals, root: string, remote: boolean) {
     tabs.push({
       id,
       name: savedTab.name,
+      generatedName: savedTab.generatedName ?? isLegacyGeneratedName(savedTab.name),
       customName: savedTab.customName,
       shell: savedTab.shell,
       session: session.key,
@@ -861,7 +879,7 @@ async function reconcileRemoteTerminals(scope: string, root: string) {
     const { tabs, layout, activeTab } = useTerminals.getState();
     const tab: TerminalTab = {
       id: `t${seq}`,
-      name: defaultTabName(info.title || undefined),
+      ...defaultTabName(info.title || undefined),
       customName: null,
       shell: null,
       session: session.key,
