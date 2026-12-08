@@ -623,6 +623,29 @@ describe("docking a conversation in the tool window", () => {
   });
 });
 
+describe("streaming entries", () => {
+  it("grows the conversation in place, by revision, instead of copying it", () => {
+    const user: AgentEntry = { type: "user", text: "Hi", attachments: [] };
+    const entries: AgentEntry[] = [user, { type: "agent", text: "He" }];
+    useAgents.setState({ entries: new Map([["one", entries]]) });
+    const before = useAgents.getState();
+    const beforeList = before.entries.get("one")!;
+
+    emit({ type: "append", task: "one", subagent: null, index: 1, from: 2, text: "llo" });
+
+    const after = useAgents.getState();
+    expect(after.entries).toBe(before.entries);
+    expect(after.entries.get("one")).toBe(beforeList);
+    expect(beforeList[1]).toEqual({ type: "agent", text: "Hello" });
+    expect(after.entryRevisions.get("one")).toBe(1);
+
+    // A new entry is a structural change: the copy is replaced so array subscribers see it.
+    emit({ type: "entry", task: "one", subagent: null, index: 2, entry: { type: "agent", text: "More" } });
+    expect(useAgents.getState().entries).not.toBe(after.entries);
+    expect(useAgents.getState().entries.get("one")).toHaveLength(3);
+  });
+});
+
 describe("streaming while the conversation loads", () => {
   it("applies what arrived meanwhile on top of the loaded copy", async () => {
     let resolve!: (entries: AgentEntry[]) => void;

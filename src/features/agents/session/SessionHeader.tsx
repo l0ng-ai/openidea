@@ -22,11 +22,14 @@ import { taskMenu } from "../taskActions";
 export function SessionHeader({
   task,
   entries,
+  entriesRevision,
   head,
   onFocusComposer,
 }: {
   task: AgentTask;
   entries: readonly AgentEntry[] | null;
+  /** Bumped when `entries` was grown in place. */
+  entriesRevision: number;
   head: string | null;
   onFocusComposer: () => void;
 }) {
@@ -136,6 +139,7 @@ export function SessionHeader({
         <SessionAssets
           task={task}
           entries={entries}
+          entriesRevision={entriesRevision}
           head={head}
           placement="bottom-end"
           onFocusComposer={onFocusComposer}
