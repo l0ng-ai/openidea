@@ -424,9 +424,8 @@ function GroupTabs({ group }: { group: string }) {
     ) : null;
     return {
       id: t.id,
-      label: tabTitle(t, sessions),
-      // A renamed tab or the running program's title; the default name stays localized.
-      verbatim: tabTitle(t, sessions) !== t.name,
+      label: tabTitle(t, sessions, tx),
+      verbatim: true,
       closable: true,
       italic: dead,
       color: dead ? "var(--fg-subtle)" : undefined,
