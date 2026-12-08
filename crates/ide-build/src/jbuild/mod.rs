@@ -22,7 +22,7 @@ mod incremental;
 mod javac;
 mod model;
 
-pub use classfile::{ClassFile, class_file_name};
+pub use classfile::{ClassFile, ConstantValue, class_file_name, constant_fields};
 pub use javac::{JavacPool, Reply, ServerKey};
 
 use incremental::{ClassRecord, SetStamp, SetState};
@@ -790,6 +790,8 @@ fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_m
     }
     if let Some(proc) = c.proc.as_deref().filter(|p| !p.is_empty()) {
         args.push(format!("-proc:{proc}"));
+    } else if jdk_major.is_some_and(|m| m >= 23) && c.processor_path.as_ref().is_none_or(|path| !path.is_empty()) {
+        args.push("-proc:full".into());
     }
     args.push("-g".into());
     if c.parameters == Some(true) {

@@ -1,5 +1,6 @@
 /** Editor actions (ids from keymaps/intellij-macos.ts). */
 import { writeClipboardText } from "@/platform/clipboard";
+import type { SyntaxNode } from "@lezer/common";
 import { EditorSelection, type EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import {
@@ -195,6 +196,7 @@ import { shortcutLabel } from "@/platform/keymap";
 export const TEXT_WHEN =
   "editorTextFocus || textEditorActive && popupOpen && !toolWindowFocus && !suspendEditorKeys && !embeddedEditorFocus";
 const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus)";
+const SOURCE_SEARCH_WHEN = `${EDITOR_WHEN} && !markdownPreviewOnly`;
 const TABS_WHEN = "editorTabsOpen && !toolWindowFocus";
 /** IDEA's Next / Previous Tab: the editor tabs, or in a focused tool window its content tabs (terminal sessions, Run and Find tabs). */
 const TAB_CYCLE_WHEN = `(${TABS_WHEN}) || toolWindowFocus`;
@@ -202,6 +204,18 @@ const canCycleTabs = () => {
   const tw = useToolWindowLayout.getState().focused;
   return tw ? canSelectAdjacentContent(tw) : true;
 };
+/** Titles of the "select the tab at position N" actions, spelled out for the text catalog. */
+const GO_TO_TAB_TITLES = [
+  "Select Tab 1",
+  "Select Tab 2",
+  "Select Tab 3",
+  "Select Tab 4",
+  "Select Tab 5",
+  "Select Tab 6",
+  "Select Tab 7",
+  "Select Tab 8",
+  "Select Tab 9",
+] as const;
 
 function activeSlot(): EditorSlot | null {
   const slot = editorController().activeSlot;
@@ -302,11 +316,49 @@ function resetAllFontSize(): void {
 /** One stack per selection range (by index): ⌥↑ / ⌥↓ work on every caret. */
 const stacks = new WeakMap<EditorSlot, SelectionStack[]>();
 
+function isGroupMember(state: EditorState, node: SyntaxNode): boolean {
+  return (
+    node.type.is("Statement") ||
+    node.name === "LineComment" ||
+    (node.name === "BlockComment" && state.sliceDoc(node.from, node.from + 3) !== "/**")
+  );
+}
+
+/** Select adjacent sibling statements and comments, leaving switch labels and blank lines as boundaries. */
+function statementGroup(state: EditorState, sel: SimpleRange): SimpleRange | null {
+  const line = state.doc.lineAt(sel.from);
+  const pos = Math.max(sel.from, line.from + line.text.length - line.text.trimStart().length);
+  for (let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, 1); node; node = node.parent) {
+    if (!node.parent || !["Block", "SwitchBlock", "SwitchBody"].includes(node.parent.name)) continue;
+    if (!isGroupMember(state, node)) continue;
+    let first = node;
+    let last = node;
+    for (let prev = first.prevSibling; prev && isGroupMember(state, prev); prev = first.prevSibling) {
+      if (state.doc.lineAt(first.from).number - state.doc.lineAt(prev.to).number > 1) break;
+      first = prev;
+    }
+    for (let next = last.nextSibling; next && isGroupMember(state, next); next = last.nextSibling) {
+      if (state.doc.lineAt(next.from).number - state.doc.lineAt(last.to).number > 1) break;
+      last = next;
+    }
+    if (first.from === last.from) continue;
+    const start = state.doc.lineAt(first.from);
+    const end = state.doc.lineAt(last.to);
+    if (state.sliceDoc(start.from, first.from).trim() || state.sliceDoc(last.to, end.to).trim()) {
+      return { from: first.from, to: last.to };
+    }
+    return { from: start.from, to: end.to };
+  }
+  return null;
+}
+
 /** Syntax-tree candidates when the backend has nothing (or the language isn't parsed there). */
 export function syntaxCandidates(state: EditorState, sel: SimpleRange): SimpleRange[] {
   const out: SimpleRange[] = [];
   const word = state.wordAt(sel.from);
   if (word) out.push({ from: word.from, to: word.to });
+  const group = statementGroup(state, sel);
+  if (group) out.push(group);
   const tree = syntaxTree(state);
   for (
     let node: ReturnType<typeof tree.resolveInner> | null = tree.resolveInner(sel.from, 1);
@@ -909,6 +961,19 @@ export function registerEditorActions(): () => void {
     const tw = useToolWindowLayout.getState().focused;
     if (tw) selectAdjacentContent(tw, delta);
     else ctrl.cycle(delta);
+  };
+  const tabAt = (position: number | "last") => {
+    const s = useTabs.getState();
+    const pane = s.panes[s.activePane];
+    if (!pane?.tabs.length) return null;
+    return pane.tabs[position === "last" ? pane.tabs.length - 1 : position] ?? null;
+  };
+  /** VS Code's Alt+1…9 / Alt+0: the tab at that position in the active group. */
+  const goToTab = (position: number | "last") => {
+    const s = useTabs.getState();
+    const pane = s.panes[s.activePane];
+    const tab = tabAt(position);
+    if (pane && tab) ctrl.activate(pane.id, tab.id);
   };
   const text = (
     id: string,
@@ -1745,7 +1810,7 @@ export function registerEditorActions(): () => void {
       title: "Find",
       category: "Find",
       icon: "search",
-      when: EDITOR_WHEN,
+      when: SOURCE_SEARCH_WHEN,
       run: () => openFindBar(useTabs.getState().activePane, false),
     },
     {
@@ -1753,7 +1818,7 @@ export function registerEditorActions(): () => void {
       title: "Replace",
       category: "Find",
       icon: "replace",
-      when: EDITOR_WHEN,
+      when: SOURCE_SEARCH_WHEN,
       run: () => openFindBar(useTabs.getState().activePane, true),
     },
     {
@@ -1761,7 +1826,7 @@ export function registerEditorActions(): () => void {
       title: "Find Next Occurrence",
       category: "Find",
       icon: "arrow-down",
-      when: EDITOR_WHEN,
+      when: SOURCE_SEARCH_WHEN,
       run: () => findAgain(useTabs.getState().activePane, true),
     },
     {
@@ -1769,7 +1834,7 @@ export function registerEditorActions(): () => void {
       title: "Find Previous Occurrence",
       category: "Find",
       icon: "arrow-up",
-      when: EDITOR_WHEN,
+      when: SOURCE_SEARCH_WHEN,
       run: () => findAgain(useTabs.getState().activePane, false),
     },
     {
@@ -1806,6 +1871,18 @@ export function registerEditorActions(): () => void {
       category: "Navigate",
       icon: "arrow-right",
       run: () => ctrl.forward(),
+    },
+    {
+      id: "vim.jumpBack",
+      title: "Back",
+      hidden: true,
+      run: ({ arg }) => ctrl.walkVimJumps("back", arg),
+    },
+    {
+      id: "vim.jumpForward",
+      title: "Forward",
+      hidden: true,
+      run: ({ arg }) => ctrl.walkVimJumps("forward", arg),
     },
     {
       id: "navigate.navigationBar",
@@ -1921,6 +1998,22 @@ export function registerEditorActions(): () => void {
       when: TAB_CYCLE_WHEN,
       enabled: canCycleTabs,
       run: () => cycleTabs(-1),
+    },
+    ...GO_TO_TAB_TITLES.map((title, i): Action => ({
+      id: `editor.goToTab${i + 1}`,
+      title,
+      category: "Window",
+      when: TABS_WHEN,
+      enabled: () => tabAt(i) !== null,
+      run: () => goToTab(i),
+    })),
+    {
+      id: "editor.goToLastTab",
+      title: "Select Last Tab",
+      category: "Window",
+      when: TABS_WHEN,
+      enabled: () => tabAt("last") !== null,
+      run: () => goToTab("last"),
     },
     {
       id: "editor.splitRight",

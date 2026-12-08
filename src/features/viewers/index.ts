@@ -159,17 +159,15 @@ export function activate(): () => void {
     registerFileEditorProvider({
       id: "viewers.image",
       order: 10,
-      resolve: (path) =>
-        isImagePath(path) && !textEditorWrapperFor(useTextEditorWrappers.getState().wrappers, path)
-          ? imageInput(path)
-          : null,
+      matches: (path) => isImagePath(path) && !textEditorWrapperFor(useTextEditorWrappers.getState().wrappers, path),
+      resolve: imageInput,
     }),
     // Audio and video play in the media viewer; past the size it loads, they get the hex view.
     registerFileEditorProvider({
       id: "viewers.media",
       order: 20,
+      matches: isMediaPath,
       resolve: async (path) => {
-        if (!isMediaPath(path)) return null;
         const { size } = await probe(path);
         return size <= MAX_MEDIA_SIZE ? mediaInput(path, size) : null;
       },
@@ -192,6 +190,7 @@ export function activate(): () => void {
       }),
       tabActions: MarkdownLayoutActions,
       useSourceHidden: useMarkdownSourceHidden,
+      findBarInSource: true,
     }),
     registerMarkdownLiveSource(),
     registerTextEditorWrapper({
