@@ -334,6 +334,7 @@ export const openideaTheme = EditorView.theme({
   },
   ".cm-foldGutter .cm-openidea-foldOpen, .cm-foldGutter .cm-openidea-foldClosed": { display: "inline-flex" },
   ".cm-foldGutter .cm-openidea-foldOnHover": { opacity: "0" },
+  ".cm-openidea-foldBelow": { display: "inline-flex", verticalAlign: "middle", marginLeft: "1px" },
   ".cm-gutters:hover .cm-foldGutter .cm-openidea-foldOnHover": { opacity: "1" },
   ".cm-foldGutter .cm-gutterElement:hover": { color: "var(--fg-secondary)" },
   ".cm-foldPlaceholder": {

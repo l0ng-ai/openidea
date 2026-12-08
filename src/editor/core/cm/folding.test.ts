@@ -39,6 +39,23 @@ const braces = foldService.of((state, from, to) => {
 const text = "fn a() {\n    if x {\n        y();\n    }\n    z();\n}\n";
 const make = () => EditorState.create({ doc: text, extensions: [braces, codeFolding()] });
 
+it("shows an unfold chevron under a collapsed block and unfolds it (#8555)", () => {
+  const view = new EditorView({
+    state: EditorState.create({ doc: text, extensions: [braces, codeFolding(), foldingExtension(false)] }),
+    parent: document.body,
+  });
+  try {
+    view.dispatch({ effects: foldEffect.of({ from: 8, to: text.length - 2 }) });
+    expect(foldedRanges(view.state).size).toBe(1);
+    const marker = view.dom.querySelector<HTMLElement>(".cm-openidea-foldBelow");
+    expect(marker).not.toBeNull();
+    marker!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    expect(foldedRanges(view.state).size).toBe(0);
+  } finally {
+    view.destroy();
+  }
+});
+
 describe("enclosingFoldRange", () => {
   it("folds the caret line's own region first", () => {
     const s = make();

@@ -13,8 +13,16 @@ import {
   Text,
   type Extension,
   type Line,
+  type Range,
 } from "@codemirror/state";
-import type { EditorView, ViewUpdate } from "@codemirror/view";
+import {
+  Decoration,
+  ViewPlugin,
+  WidgetType,
+  type DecorationSet,
+  type EditorView,
+  type ViewUpdate,
+} from "@codemirror/view";
 import {
   codeFolding,
   foldEffect,
@@ -570,6 +578,63 @@ export function markdownImageFolds(state: EditorState) {
   return effects;
 }
 
+/** The chevron a collapsed block shows at its end, which unfolds it again (#8555). */
+class BottomUnfold extends WidgetType {
+  constructor(
+    readonly fold: { from: number; to: number },
+    readonly visibility: FoldingOutlineVisibility,
+  ) {
+    super();
+  }
+
+  eq(other: BottomUnfold) {
+    return other.fold.from === this.fold.from && other.fold.to === this.fold.to;
+  }
+
+  toDOM(view: EditorView) {
+    const marker = chevron(false, this.visibility);
+    marker.classList.add("cm-openidea-foldBelow");
+    marker.setAttribute("role", "button");
+    marker.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      view.dispatch({ effects: unfoldEffect.of(this.fold) });
+    });
+    return marker;
+  }
+
+  ignoreEvent() {
+    return false;
+  }
+}
+
+/** Draws that chevron after every folded range. */
+function bottomUnfold(visibility: FoldingOutlineVisibility): Extension {
+  return ViewPlugin.fromClass(
+    class {
+      decorations: DecorationSet;
+
+      constructor(view: EditorView) {
+        this.decorations = this.build(view);
+      }
+
+      update(update: ViewUpdate) {
+        if (foldedRanges(update.startState) !== foldedRanges(update.state) || update.docChanged)
+          this.decorations = this.build(update.view);
+      }
+
+      build(view: EditorView): DecorationSet {
+        const marks: Range<Decoration>[] = [];
+        foldedRanges(view.state).between(0, view.state.doc.length, (from, to) => {
+          marks.push(Decoration.widget({ widget: new BottomUnfold({ from, to }, visibility), side: 1 }).range(to));
+        });
+        return Decoration.set(marks, true);
+      }
+    },
+    { decorations: (v) => v.decorations },
+  );
+}
+
 export function foldingExtension(showOutline = true, visibility: FoldingOutlineVisibility = "hover"): Extension {
   return [
     // The chevron column sits right of contributed icon gutters (IDEA new UI).
@@ -578,6 +643,7 @@ export function foldingExtension(showOutline = true, visibility: FoldingOutlineV
           foldGutter({ markerDOM: (open) => chevron(open, visibility), foldingChanged: backendFoldingChanged }),
         )
       : [],
+    bottomUnfold(visibility),
     backendFolds,
     backendFoldService,
     foldPreviewExtension,
