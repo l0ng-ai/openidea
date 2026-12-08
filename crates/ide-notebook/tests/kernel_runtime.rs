@@ -862,7 +862,8 @@ async fn real_kernel_times_successful_failed_and_interrupted_runs() {
                 .execute(
                     &notebook,
                     &python,
-                    "import time\nprint('READY', flush=True)\ntime.sleep(60)",
+                    // On Windows one long `time.sleep` does not wake for ipykernel's interrupt.
+                    "import time\nprint('READY', flush=True)\nfor _ in range(600): time.sleep(0.1)",
                     CancellationToken::new(),
                     Arc::new(move |output| {
                         if output.kind == "stream"
