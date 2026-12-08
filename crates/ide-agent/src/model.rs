@@ -323,7 +323,7 @@ pub enum AgentConfigVia {
     Model,
 }
 
-/// A session setting: an ACP select config option, or the older `modes` / `models`.
+/// A session setting: an ACP select or boolean config option, or the older `modes` / `models`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentConfigOption {
@@ -339,6 +339,11 @@ pub struct AgentConfigOption {
     pub default_value: Option<String>,
     pub values: Vec<AgentConfigValue>,
     pub via: AgentConfigVia,
+    /// An ACP `type: "boolean"` option: `values` are its two states (`"false"`, `"true"`) and
+    /// the setter sends a JSON bool rather than a string.
+    #[serde(default)]
+    #[specta(optional)]
+    pub boolean: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, Type)]

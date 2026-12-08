@@ -32,7 +32,7 @@ import {
 import type { SelectOption } from "@/ui/Select";
 import { revealVertically } from "@/ui/Tabs";
 import { setMuted, useBreakpoints } from "../breakpoints/store";
-import { frameLabel, groupFrames } from "../frames";
+import { frameLabel, frameSourceNote, groupFrames } from "../frames";
 import { blurDebugView, focusDebugView } from "./focusedView";
 import { useActionEnabled } from "./useActionEnabled";
 import {
@@ -70,7 +70,7 @@ import { useExpressionCompletion } from "./ExpressionCompletion";
 import { pushHistory, readHistory } from "./expressionHistory";
 import { sortVariables } from "../values";
 import { workflowSettings } from "@/platform/workflowSettings";
-import { useDebugSessionExtensions, useToolWindowShown } from "@/workbench/contributions";
+import { useDebugSessionExtensions, usePaneShown } from "@/workbench/contributions";
 import { useToolWindowLayout } from "@/workbench/toolwindows/store";
 import styles from "./DebugToolWindow.module.css";
 import { tx, useTx } from "@/platform/i18n";
@@ -584,6 +584,11 @@ function FramesPane({ session }: { session: DebugSession }) {
           </div>
         )}
         {stopNote(session) && <div className={styles.note}>{stopNote(session)}</div>}
+        {paused && frameSourceNote(session) && (
+          <div className={styles.note} role="status">
+            {frameSourceNote(session)}
+          </div>
+        )}
         {paused && session.framesError && session.selectedThread != null && (
           <div className={clsx(styles.note, styles.framesError)} role="alert">
             <span>{tx`Could not load the frames: ${session.framesError}`}</span>
@@ -668,6 +673,13 @@ function FramesPane({ session }: { session: DebugSession }) {
                   )}
                 </span>
                 {item.frame.path && <span className={styles.frameFile}>, {basename(item.frame.path)}</span>}
+                {item.frame.missingSource && (
+                  <span className={styles.frameFile}>
+                    {`${item.frame.module && !item.frame.path ? `, ${item.frame.module}` : ""} (${
+                      item.frame.missingSource === "symbols" ? tx("no symbols") : tx("no source")
+                    })`}
+                  </span>
+                )}
               </span>
             </button>
           ),
@@ -715,7 +727,7 @@ function VariablesPane({ session }: { session: DebugSession }) {
   const editor = settings?.editor;
   const live = liveWatchesApply(session);
   // A hidden tool window stays mounted: its watches must not go on running in the page.
-  const liveWatches = useLiveWatches(session, watches, useToolWindowShown());
+  const liveWatches = useLiveWatches(session, watches, usePaneShown());
   // Same thread and stack depth across stops: compare like with like.
   const changeScope = `${session.id}:${session.selectedThread}:${session.frames.findIndex((f) => f.id === frame)}`;
 

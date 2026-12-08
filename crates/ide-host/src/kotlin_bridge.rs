@@ -461,7 +461,7 @@ async fn remove_directory(path: PathBuf) {
 }
 
 impl DocumentObserver for KotlinBridge {
-    fn saved(&self, _doc: ide_core::DocId, path: &Path, _text: &str) {
+    fn saved(&self, _doc: ide_core::DocId, path: &Path, _text: &str, _bytes: &[u8]) {
         self.files_changed(std::iter::once(&path.to_path_buf()));
     }
 }

@@ -715,6 +715,9 @@ describe("folded content", () => {
       expect(thoughtDetails.open).toBe(true);
       await waitFor(() => expect([...(registry.get("agent-find") ?? [])]).toHaveLength(2));
       expect([...(registry.get("agent-find-current") ?? [])]).toHaveLength(1);
+      fireEvent.keyDown(findBox, { key: "Escape" });
+      await waitFor(() => expect(registry.has("agent-find")).toBe(false));
+      expect(registry.has("agent-find-current")).toBe(false);
     } finally {
       rectSpy.mockRestore();
       (globalThis as { CSS?: unknown }).CSS = prevCss;
@@ -1344,7 +1347,7 @@ describe("tool calls", () => {
     ]);
     useAgents.setState({ entries: new Map(backend.entries) });
     render(<SessionEditor input={input("A")} />);
-    const summary = await screen.findByText("Edited 1 file · Ran 1 command · Read 1 file · Searched once");
+    const summary = await screen.findByText("Edited 1 file · Ran 1 command · 2 other actions");
     const fold = summary.closest("details")!;
     expect(fold).toHaveClass(styles.processRun!);
     expect(fold.open).toBe(false);
@@ -1932,7 +1935,7 @@ describe("a pending permission request above the composer", () => {
     expect(screen.getAllByRole("region", { name: "codex wants to run a command" })).toHaveLength(1);
     expect(screen.queryByRole("alert")).toBeNull();
     expect(stream()).not.toContainElement(card);
-    expect(card.closest(`.${styles.tray}`)).not.toBeNull();
+    expect(card.closest(`.${styles.activityBar}`)).not.toBeNull();
     expect(card.querySelector("pre")?.textContent).toBe(command);
     const buttons = within(card).getAllByRole("button");
     expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual([
@@ -2258,7 +2261,10 @@ describe("session state across tasks and hosts", () => {
     const message = screen.getByRole("textbox", { name: "Message" });
     typeIn(message, "Draft to keep");
     editors.openInput.mockClear();
+    // Clicking the changed files chip toggles the inline drawer; clicking Review opens the Changes tab.
     fireEvent.click(await screen.findByRole("button", { name: /1 changed file/ }));
+    expect(screen.getByText("very-long-file-name.ts")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
     expect(editors.openInput).toHaveBeenCalledWith(
       { kind: CHANGES_KIND, key: changesKey("A"), data: { task: "A" } },
       { focus: true },

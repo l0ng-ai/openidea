@@ -8,7 +8,7 @@ import { confirm, confirmChecked } from "@/workbench/messages";
 import { promptText } from "./dialogs";
 import { openContainerLogInEditor } from "./logEditor";
 import { hasComposeSource, jumpToComposeProjectSource, jumpToContainerComposeSource } from "./composeSource";
-import { devContainerConfigOf, devContainerFolderOf } from "./containerResources";
+import { devContainerConfigOf, devContainerFolderOf, openServiceDevContainerLimitsDialog } from "./containerResources";
 import {
   isDevContainer,
   isRunning,
@@ -282,9 +282,19 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
         : []),
       ...(isDevContainer(n.container) && (devContainerConfigOf(n.container) || devContainerFolderOf(n.container))
         ? [
+            ...(devContainerFolderOf(n.container)
+              ? [
+                  {
+                    label: "Change Limits…",
+                    icon: "settings" as const,
+                    disabled: !running,
+                    run: () => void openServiceDevContainerLimitsDialog(conn, n.container),
+                  },
+                ]
+              : []),
             {
               label: "Open Dev Container Configuration",
-              icon: "autoscroll-to-source",
+              icon: "autoscroll-to-source" as const,
               run: () => {
                 const folder = devContainerFolderOf(n.container);
                 const cfg = devContainerConfigOf(n.container) || `${folder}/.devcontainer/devcontainer.json`;

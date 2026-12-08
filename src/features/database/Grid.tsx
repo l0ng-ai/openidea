@@ -268,6 +268,9 @@ export function Grid(props: GridProps) {
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ROW_H,
     overscan: 12,
+    // Rows are drawn one header row lower than the virtualizer places them, and a horizontal
+    // scrollbar takes the bottom of the viewport: keep a revealed row clear of both.
+    scrollPaddingEnd: ROW_H + (scrollRef.current ? scrollRef.current.offsetHeight - scrollRef.current.clientHeight : 0),
   });
   /** Scrolls sideways so column `c` is visible (the first one with the row numbers). */
   const scrollColumnIntoView = (c: number) => {
