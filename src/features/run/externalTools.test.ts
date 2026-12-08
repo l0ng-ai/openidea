@@ -4,7 +4,7 @@ import { setContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
 import { DEFAULT_EXTERNAL_TOOL } from "@/platform/workflowSettings";
 import { clearProjectViewLead, setProjectViewLead } from "@/workbench/contributions";
-import { externalToolConfig } from "./externalTools";
+import { externalToolConfig, externalToolMenuItems } from "./externalTools";
 
 const editor = vi.hoisted(() => ({ current: null as unknown }));
 vi.mock("@/editor/api", () => ({ activeEditor: () => editor.current }));
@@ -80,5 +80,31 @@ describe("external tool macros", () => {
     editor.current = null;
     setProjectViewLead({ path: "/p/lib/B.kt", dir: false });
     expect((await argsFor())?.[0]).toBe("/p/lib/B.kt");
+  });
+});
+
+describe("external tools in context menus", () => {
+  it("lists enabled tools in one submenu per group", () => {
+    const tool = (id: string, group: string, enabled = true) => ({
+      ...DEFAULT_EXTERNAL_TOOL,
+      id,
+      name: id,
+      group,
+      enabled,
+    });
+    expect(
+      externalToolMenuItems([tool("fmt", ""), tool("lint", "Checks"), tool("off", "", false), tool("cov", "Checks")]),
+    ).toEqual([
+      { label: "External Tools", verbatim: false, submenu: [{ kind: "action", action: "externalTools.fmt" }] },
+      {
+        label: "Checks",
+        verbatim: true,
+        submenu: [
+          { kind: "action", action: "externalTools.lint" },
+          { kind: "action", action: "externalTools.cov" },
+        ],
+      },
+    ]);
+    expect(externalToolMenuItems([tool("off", "", false)])).toEqual([]);
   });
 });
