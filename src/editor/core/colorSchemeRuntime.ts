@@ -11,6 +11,7 @@ import { editorFontVars, editorPrefs, fontWeightVars } from "@/platform/editorSe
 import { schemeAfterThemeChange, schemeCss } from "@/platform/colorScheme";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { useSystemFontStore } from "@/platform/systemFonts";
+import { useContributedSchemes } from "@/platform/themes";
 
 function fontVars(): Record<string, string> {
   const settings = useProject.getState().settings;
@@ -69,6 +70,8 @@ export function installColorScheme(): () => void {
   });
   // The installed font list arrives after startup and changes how a family resolves (`monoFontFamily`).
   const unsubscribeFonts = useSystemFontStore.subscribe(apply);
+  // Theme plugins contribute schemes as they load, unload or update: re-apply while one is chosen.
+  const unsubscribeSchemes = useContributedSchemes.subscribe(apply);
   const observer =
     typeof MutationObserver !== "undefined"
       ? new MutationObserver(() => {
@@ -83,6 +86,7 @@ export function installColorScheme(): () => void {
   return () => {
     unsubscribe();
     unsubscribeFonts();
+    unsubscribeSchemes();
     clearTimeout(clearPicked);
     observer?.disconnect();
     el.remove();
