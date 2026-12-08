@@ -431,12 +431,27 @@ impl PluginHost {
         keep: impl Fn(&str) -> bool,
         f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
     ) -> Vec<(Arc<LoadedPlugin>, R)> {
-        let plugins = self
-            .provider_plugins(kind, &doc.language)
+        self.edit_calls_plugins(self.document_plugins(kind, doc, keep), f)
+    }
+    /// [`Self::document_calls`], plus the ids of the plugins whose call was dropped as late.
+    pub(super) fn document_calls_late<R: Send + 'static>(
+        &self,
+        kind: ProviderKind,
+        doc: &ProviderDocument,
+        f: impl FnOnce(&mut Runtime, Duration) -> Result<R, CallError> + Clone + Send + 'static,
+    ) -> (Vec<(Arc<LoadedPlugin>, R)>, Vec<String>) {
+        self.edit_calls_plugins_late(self.document_plugins(kind, doc, |_| true), f)
+    }
+    fn document_plugins(
+        &self,
+        kind: ProviderKind,
+        doc: &ProviderDocument,
+        keep: impl Fn(&str) -> bool,
+    ) -> Vec<Arc<LoadedPlugin>> {
+        self.provider_plugins(kind, &doc.language)
             .into_iter()
             .filter(|p| p.dev_root.as_ref().is_none_or(|r| doc.path.starts_with(r)) && keep(p.id()))
-            .collect();
-        self.edit_calls_plugins(plugins, f)
+            .collect()
     }
     fn edit_calls_plugins<R: Send + 'static>(
         &self,

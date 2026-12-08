@@ -920,6 +920,25 @@ describe("Tab in the results (IDEA: Tab enters the table and moves between its c
   });
 });
 
+describe("database output log", () => {
+  it("shows only the console's lines and clears only them", async () => {
+    useDatabase.setState({
+      results: [],
+      activeResult: 0,
+      output: [
+        { id: 1, time: 0, kind: "info", text: "from this console", path: "console.sql" },
+        { id: 2, time: 0, kind: "info", text: "from another console", path: "other.sql" },
+      ],
+    });
+    await act(async () => render(<ResultsContent path="console.sql" />));
+    const log = screen.getByRole("log", { name: "Database output" });
+    expect(log).toHaveTextContent("from this console");
+    expect(log).not.toHaveTextContent("from another console");
+    fireEvent.click(screen.getByRole("button", { name: "Clear All" }));
+    expect(useDatabase.getState().output.map((line) => line.id)).toEqual([2]);
+  });
+});
+
 it("omits a reset inserted cell from Submit instead of writing SQL NULL", async () => {
   show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
   useKeymap.setState({ preset: "intellij-macos", overrides: {} });

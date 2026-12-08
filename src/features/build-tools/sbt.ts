@@ -2,6 +2,7 @@
  * Tree model and run configurations of the sbt tool window (pure): each build's root
  * project with its Tasks, the build's sbt run configurations and its other projects.
  */
+import { tx } from "@/platform/i18n";
 import type { RunConfig, SbtBuild, SbtProject } from "@/platform/ipc";
 import { normalizeDir } from "./model";
 
@@ -93,11 +94,11 @@ export function sbtLabel(node: SbtNode): string {
     case "project":
       return node.project.id;
     case "tasks":
-      return "Tasks";
+      return tx("Tasks");
     case "task":
       return node.task;
     case "runConfigs":
-      return "Run Configurations";
+      return tx("Run Configurations");
     case "runConfig":
       return node.config.name;
   }

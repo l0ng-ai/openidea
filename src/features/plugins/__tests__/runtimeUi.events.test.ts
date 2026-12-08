@@ -7,7 +7,8 @@ import { commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { createMemoryPluginsBackend, setPluginsBackend, tauriPluginsBackend } from "../backend";
 import { providePluginEditorContext } from "../editorContext";
-import { startRuntimeUi } from "../runtimeUi";
+import { refreshEventKinds, startRuntimeUi } from "../runtimeUi";
+import { notifyProjectViewExpanded } from "@/workbench/contributions";
 
 const project: ProjectInfo = { root: "/work", name: "work", trusted: true, isGit: false, settings: {} };
 let received: WorkbenchEvent[];
@@ -65,6 +66,28 @@ describe("runtime UI caret event lifetime", () => {
     _emitEditorEvent({ type: "docClosed", doc: 1, path: "/work/a.ts" });
     await vi.advanceTimersByTimeAsync(1000);
     expect(received).toEqual([{ kind: "fileClosed", value: "/work/a.ts" }]);
+  });
+});
+
+describe("project tree expansion events", () => {
+  it("are posted with the folder at once, together with the events already queued", async () => {
+    setPluginsBackend({
+      ...createMemoryPluginsBackend(),
+      eventKinds: async () => ["file-saved", "project-tree-expanded"],
+      postEvents: async (events) => {
+        received.push(...events);
+      },
+    });
+    refreshEventKinds();
+    await vi.advanceTimersByTimeAsync(0);
+    _emitEditorEvent({ type: "docSaved", doc: 1, path: "/work/a.ts" });
+    notifyProjectViewExpanded(["/work/src"]);
+    expect(received).toEqual([
+      { kind: "fileSaved", value: "/work/a.ts" },
+      { kind: "projectTreeExpanded", value: ["/work/src"] },
+    ]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(received).toHaveLength(2);
   });
 });
 

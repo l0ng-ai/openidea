@@ -89,6 +89,11 @@ describe("TextField", () => {
     expect(onChange).toHaveBeenLastCalledWith("typed");
   });
 
+  it("paints its caret in the theme's caret colour, not CodeMirror's black (#7433)", () => {
+    renderControlled("Field", "");
+    expect(getComputedStyle(contentOf("Field")).caretColor).toBe("var(--caret, var(--fg-strong))");
+  });
+
   it("follows an external value change", () => {
     const { rerender } = renderStatic("Field", "first");
     const view = viewOf("Field");

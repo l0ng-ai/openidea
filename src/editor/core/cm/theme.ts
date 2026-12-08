@@ -7,7 +7,7 @@
  */
 import { EditorView } from "@codemirror/view";
 import { BRACKET_COLORS } from "./rainbowBrackets";
-import { LINE_INSET } from "./lineInset";
+import { LINE_INSET, LINE_INSET_VAR } from "./lineInset";
 import { GUIDE_COLORS } from "./indentGuides";
 import { inlineBackground, inlineFramedFallback, inlineFramedModern } from "./inlineBg";
 
@@ -202,7 +202,8 @@ export const openideaTheme = EditorView.theme({
     fontSize: "var(--openidea-editor-font-size, var(--fs-code))",
     lineHeight: "var(--openidea-editor-line-height, var(--lh-code))",
   },
-  ".cm-scroller": { overscrollBehavior: "contain" },
+  // Paint the editor's opaque background onto the composited scroll layer so Chromium/WebView2 keeps LCD subpixel text.
+  ".cm-scroller": { overscrollBehavior: "contain", backgroundColor: "inherit" },
   ".cm-content": {
     // no top padding: the first line starts at the top edge, as in IDEA, and so does its selection
     padding: "0 0 8px 0",
@@ -210,7 +211,10 @@ export const openideaTheme = EditorView.theme({
     cursor: "text",
   },
   // The right side also leaves room for the floating corner widgets (core/cm/cornerInset.ts).
-  ".cm-line": { padding: `0 calc(16px + var(--cm-corner-inset, 0px)) 0 ${LINE_INSET}px` },
+  ".cm-line": {
+    [LINE_INSET_VAR]: `${LINE_INSET}px`,
+    padding: `0 calc(16px + var(--cm-corner-inset, 0px)) 0 var(${LINE_INSET_VAR})`,
+  },
   ...caretStyles,
   "&.cm-openidea-methodSeparators .cm-openidea-methodSeparator": {
     boxShadow: "inset 0 1px 0 var(--border-method-separator, var(--border))",

@@ -472,6 +472,17 @@ function post(event: WorkbenchEvent) {
     const queued = queue.findIndex((queued) => queued.kind === "caretMoved" && queued.value.path === event.value.path);
     if (queued >= 0) queue.splice(queued, 1);
   }
+  // Project-tree expand notes must appear with the folder, not after the 500ms
+  // workbench batch — flush this event (and anything already queued) immediately.
+  if (event.kind === "projectTreeExpanded") {
+    queue.push(event);
+    if (postTimer) {
+      clearTimeout(postTimer);
+      postTimer = null;
+    }
+    flush();
+    return;
+  }
   queue.push(event);
   const delay = event.kind === "caretMoved" ? CARET_FLUSH_MS : POST_INTERVAL_MS;
   const due = Date.now() + delay;

@@ -212,10 +212,17 @@ describe("plugin actions", () => {
       decl: { id, title: `T ${id}`, ...extra },
     });
     syncUiContributions(
-      [cmd("a", "go"), cmd("a", "when", { when: "editorFocus", category: "Cat" }), cmd("gone", "x")],
+      [
+        cmd("a", "go"),
+        cmd("a", "when", { when: "editorFocus", category: "Cat" }),
+        cmd("a", "plumbing", { hidden: true }),
+        cmd("gone", "x"),
+      ],
       [plugin({ id: "a", name: "Alpha" })],
     );
     expect(getAction("plugin.a.go")).toMatchObject({ title: "T go", category: "Alpha", indicatesRunning: true });
+    expect(getAction("plugin.a.go")?.hidden).toBe(false);
+    expect(getAction("plugin.a.plumbing")?.hidden).toBe(true);
     expect(getAction("plugin.a.when")).toMatchObject({ when: "editorFocus", category: "Cat" });
     expect(getAction("plugin.gone.x")).toBeUndefined();
     expect(pluginActionId("p", "c.d")).toBe("plugin.p.c.d");

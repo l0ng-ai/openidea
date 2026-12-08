@@ -21,6 +21,13 @@ import type { RunConfig } from "@/platform/ipc";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { useDebugRunSessions } from "@/workbench/contributions";
 import { commandLine, configIcon, groupConfigs } from "./configs";
+import {
+  cmakeChooserConfigs,
+  cmakeConfigName,
+  cmakeDebugUnavailable,
+  isCMakeCTest,
+  isCMakeProjectConfig,
+} from "./cmake";
 import { targetName } from "./remote";
 import {
   canDeleteConfig,
@@ -31,6 +38,7 @@ import {
   selectConfig,
   startRun,
   toggleAllConfigurations,
+  toggleGroupCollapsed,
   togglePinned,
   useRun,
 } from "./store";
@@ -40,8 +48,16 @@ import { tx } from "@/platform/i18n";
 import { confirm } from "@/workbench/messages";
 
 type Row =
-  /** A labelled group, or a thin separator when `label` is empty. */
-  | { type: "section"; key: string; label: string }
+  /** A labelled group (collapsible when `group` is set), or a thin separator when `label` is empty. */
+  | {
+      type: "section";
+      key: string;
+      label: string;
+      /** The collapsible group's id (a kind, or "pinned" / "recent"); present only without a search. */
+      group?: string;
+      collapsed?: boolean;
+      count?: number;
+    }
   | { type: "config"; key: string; config: RunConfig; indices: number[] | null }
   | { type: "all"; key: string; count: number; expanded: boolean }
   | { type: "edit"; key: string }
@@ -64,38 +80,73 @@ export function buildRows(
   pinned: readonly string[] = [],
   recent: readonly string[] = [],
   allExpanded = false,
+  collapsedGroups: readonly string[] = [],
 ): Row[] {
   const rows: Row[] = [];
+  const cmake = configs.some(isCMakeProjectConfig);
+  if (cmake) configs = cmakeChooserConfigs(configs);
   // IDEA: "Save '<name>' Configuration" first while a temporary configuration is selected.
   if (!query && selected && temporary.includes(selected.id)) rows.push({ type: "save", key: "save", config: selected });
   const matching = (list: readonly RunConfig[]) =>
-    list.map((c) => ({ c, indices: query ? fuzzyMatch(c.name, query) : null })).filter((x) => !query || x.indices);
-  const pushGroup = (label: string, key: string, list: readonly RunConfig[], prefix = "c") => {
+    list
+      .map((c) => ({ c, indices: query ? fuzzyMatch(cmakeConfigName(c), query) : null }))
+      .filter((x) => !query || x.indices);
+  const pushGroup = (label: string | null, key: string, list: readonly RunConfig[], prefix = "c", group?: string) => {
     const matched = matching(list);
     if (matched.length === 0) return;
-    rows.push({ type: "section", key, label });
-    for (const { c, indices } of matched) rows.push({ type: "config", key: `${prefix}:${c.id}`, config: c, indices });
+    // A collapsible group hides its rows while folded; a search ignores the folding, so it still finds them.
+    const collapsible = label !== null && group !== undefined && !query;
+    const collapsed = collapsible && collapsedGroups.includes(group);
+    if (label !== null)
+      rows.push({ type: "section", key, label, ...(collapsible ? { group, collapsed, count: matched.length } : {}) });
+    if (!collapsed)
+      for (const { c, indices } of matched) rows.push({ type: "config", key: `${prefix}:${c.id}`, config: c, indices });
   };
   // IDEA: pinned configurations come first, in the order they were pinned.
   const pinnedConfigs = pinned.flatMap((id) => configs.find((c) => c.id === id) ?? []);
-  pushGroup(tx("Pinned"), "s:pinned", pinnedConfigs);
+  pushGroup(tx("Pinned"), "s:pinned", pinnedConfigs, "c", "pinned");
   // Then the ones started last, newest first.
   const recentConfigs = recent.flatMap((id) => configs.find((c) => c.id === id && !pinned.includes(id)) ?? []);
-  pushGroup(tx("Recent"), "s:recent", recentConfigs);
+  pushGroup(cmake ? tx("Recent Configurations") : tx("Recent"), "s:recent", recentConfigs, "c", "recent");
   const rest = configs.filter((c) => !pinnedConfigs.includes(c) && !recentConfigs.includes(c));
   // IDEA: once there are pinned or recent configurations, the others fold under "All Configurations"
   // (collapsed by default). Expanded, it lists every configuration by type; a search finds the folded ones.
   const folded = (pinnedConfigs.length > 0 || recentConfigs.length > 0) && configs.length >= MAX_RECENT;
-  if (folded && !query) {
+  if (cmake) {
+    if (!query && configs.length) {
+      if (rows.length) rows.push({ type: "section", key: "sep:all", label: "" });
+      rows.push({ type: "all", key: "all", count: configs.length, expanded: allExpanded });
+    }
+    if (query || allExpanded) {
+      const listed = query ? rest : configs;
+      const targets = listed.filter(isCMakeProjectConfig);
+      const regular = targets.filter((c) => !c.isTest && !isCMakeCTest(c));
+      regular.sort(
+        (a, b) => Number(b.params?.cmakeTargetKind === "UTILITY") - Number(a.params?.cmakeTargetKind === "UTILITY"),
+      );
+      pushGroup(null, "a:targets", regular, "a");
+      pushGroup(rows.length && !query ? "" : null, "a:ctest", targets.filter(isCMakeCTest), "a");
+      pushGroup(
+        rows.length && !query ? "" : null,
+        "a:tests",
+        targets.filter((c) => c.isTest && !isCMakeCTest(c)),
+        "a",
+      );
+      for (const group of groupConfigs(listed.filter((c) => !isCMakeProjectConfig(c))))
+        pushGroup(group.label, `a:${group.kind}`, group.configs, "a", `kind:${group.kind}`);
+    }
+  } else if (folded && !query) {
     rows.push({ type: "all", key: "all", count: configs.length, expanded: allExpanded });
     if (allExpanded)
-      for (const group of groupConfigs(configs)) pushGroup(group.label, `a:${group.kind}`, group.configs, "a");
+      for (const group of groupConfigs(configs))
+        pushGroup(group.label, `a:${group.kind}`, group.configs, "a", `kind:${group.kind}`);
   } else {
-    for (const group of groupConfigs(rest)) pushGroup(group.label, `s:${group.kind}`, group.configs);
+    for (const group of groupConfigs(rest))
+      pushGroup(group.label, `s:${group.kind}`, group.configs, "c", `kind:${group.kind}`);
   }
   // IDEA: the permanent "Current File" entry (runs the active file's context) follows the configurations.
   const currentIndices = query ? fuzzyMatch(CURRENT_FILE_LABEL, query) : null;
-  if (!query || currentIndices) {
+  if ((!cmake || configs.some((c) => !isCMakeProjectConfig(c))) && (!query || currentIndices)) {
     if (rows.length) rows.push({ type: "section", key: "sep:current", label: "" });
     rows.push({ type: "current", key: "current", indices: currentIndices });
   }
@@ -172,6 +223,7 @@ function ConfigChooser() {
   const pinned = useRun((s) => s.pinned);
   const recent = useRun((s) => s.recent);
   const allExpanded = useRun((s) => s.allExpanded);
+  const collapsedGroups = useRun((s) => s.collapsedGroups);
   const runTargets = useWorkflowSettings((s) => s.runTargets);
   const sessions = useRun((s) => s.sessions);
   const debugSessions = useDebugRunSessions((s) => s.sessions);
@@ -186,8 +238,9 @@ function ConfigChooser() {
         pinned,
         recent,
         allExpanded,
+        collapsedGroups,
       ),
-    [configs, query, selectedId, temporary, pinned, recent, allExpanded],
+    [configs, query, selectedId, temporary, pinned, recent, allExpanded, collapsedGroups],
   );
   const isSection = (r: Row) => r.type === "section";
   const [active, setActive] = useState(() =>
@@ -199,7 +252,7 @@ function ConfigChooser() {
   // The configuration whose actions menu (⋮) is open.
   const [menu, setMenu] = useState<{ name: string; anchor: Element; items: MenuItem[] } | null>(null);
   const [anchor] = useState(anchorElement);
-  const width = useMemo(() => chooserWidth(configs, anchor), [configs, anchor]);
+  const width = useMemo(() => chooserWidth(cmakeChooserConfigs(configs), anchor), [configs, anchor]);
   const close = () => {
     closedAt = Date.now();
     useRun.setState({ chooserOpen: false });
@@ -232,6 +285,7 @@ function ConfigChooser() {
       toggleAllConfigurations();
       return;
     }
+    if (row.type === "config" && how === "debug" && cmakeDebugUnavailable(row.config)) return;
     close();
     if (row.type === "edit") {
       void executeAction("run.editConfigs");
@@ -308,7 +362,7 @@ function ConfigChooser() {
 
   const height = Math.min(
     rows.reduce((sum, r) => sum + heightOf(r, rowHeight), 0),
-    14 * rowHeight,
+    (configs.some(isCMakeProjectConfig) ? 26 : 14) * rowHeight,
   );
 
   // IDEA: a configuration's submenu lists its executors, then Edit and Pin.
@@ -316,14 +370,15 @@ function ConfigChooser() {
     const row: Row = { type: "config", key: `c:${c.id}`, config: c, indices: null };
     return [
       { label: "Run", icon: "run", run: () => activate(row, "run") },
-      { label: "Debug", icon: "debug", run: () => activate(row, "debug") },
+      ...(cmakeDebugUnavailable(c) ? [] : [{ label: "Debug", icon: "debug", run: () => activate(row, "debug") }]),
       { kind: "header", label: "Configuration" },
       { label: "Edit…", icon: "edit", run: () => activate(row, "edit") },
       { label: pinned.includes(c.id) ? "Unpin" : "Pin", icon: "pin", run: () => togglePinned(c.id) },
       ...(canDeleteConfig(c.id) ? [{ label: "Delete", danger: true, run: () => void askDeleteConfig(c) }] : []),
     ];
   };
-  const openMenu = (c: RunConfig, at: Element) => setMenu({ name: c.name, anchor: at, items: menuItems(c) });
+  const openMenu = (c: RunConfig, at: Element) =>
+    setMenu({ name: cmakeConfigName(c), anchor: at, items: menuItems(c) });
   const more = (c: RunConfig) => (
     <IconButton
       icon="more"
@@ -380,7 +435,26 @@ function ConfigChooser() {
           sectionHeightOf={(r) => (r.type === "section" && !r.label ? SEPARATOR : undefined)}
           renderSection={(r) =>
             r.type === "section" && r.label ? (
-              <T>{r.label}</T>
+              r.group ? (
+                <button
+                  type="button"
+                  className={clsx(styles.chooserRow, styles.chooserGroup)}
+                  aria-expanded={!r.collapsed}
+                  title={r.collapsed ? tx`Expand ${r.label}` : tx`Collapse ${r.label}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (r.group) toggleGroupCollapsed(r.group);
+                  }}
+                >
+                  <Icon name={r.collapsed ? "chevron-right" : "chevron-down"} size={13} />
+                  <span className={styles.chooserName}>
+                    <T>{r.label}</T>
+                    <span className={styles.chooserCount}>{r.count}</span>
+                  </span>
+                </button>
+              ) : (
+                <T>{r.label}</T>
+              )
             ) : (
               <span className={styles.chooserSeparator} role="separator" />
             )
@@ -438,6 +512,7 @@ function ConfigChooser() {
             }
             if (r.type !== "config") return null;
             const c = r.config;
+            const name = cmakeConfigName(c);
             const target = c.target ? targetName(c, runTargets) : null;
             const running = selectedTarget(c.id, sessions, debugSessions);
             return (
@@ -450,18 +525,15 @@ function ConfigChooser() {
                   />
                 </span>
                 {numbers.size > 0 && <span className={styles.chooserMnemonic}>{numbers.get(r.key) ?? ""}</span>}
-                <span
-                  className={clsx(styles.chooserName, c.id === selectedId && styles.chooserSelected)}
-                  title={c.name}
-                >
-                  {r.indices ? <HighlightedText text={c.name} indices={r.indices} /> : c.name}
+                <span className={clsx(styles.chooserName, c.id === selectedId && styles.chooserSelected)} title={name}>
+                  {r.indices ? <HighlightedText text={name} indices={r.indices} /> : name}
                 </span>
                 {target && (
                   <span className={styles.chooserMuted} title={target}>
                     @ {target}
                   </span>
                 )}
-                {c.isTest && (
+                {c.isTest && !isCMakeProjectConfig(c) && (
                   <span className={styles.badge}>
                     <T>test</T>
                   </span>
@@ -511,24 +583,26 @@ function ConfigChooser() {
                       icon="run"
                       size="small"
                       iconSize={11}
-                      title={tx`Run '${c.name}'`}
+                      title={tx`Run '${name}'`}
                       tabIndex={-1}
                       onClick={(e) => {
                         e.stopPropagation();
                         activate(r, "run");
                       }}
                     />
-                    <IconButton
-                      icon="debug"
-                      size="small"
-                      iconSize={13}
-                      title={tx`Debug '${c.name}'`}
-                      tabIndex={-1}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        activate(r, "debug");
-                      }}
-                    />
+                    {!cmakeDebugUnavailable(c) && (
+                      <IconButton
+                        icon="debug"
+                        size="small"
+                        iconSize={13}
+                        title={tx`Debug '${name}'`}
+                        tabIndex={-1}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          activate(r, "debug");
+                        }}
+                      />
+                    )}
                     {more(c)}
                   </span>
                 )}

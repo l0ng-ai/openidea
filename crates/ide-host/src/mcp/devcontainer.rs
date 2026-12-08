@@ -302,7 +302,8 @@ fn status() -> Tool {
 or null), `configFiles` (every configuration the project has, including `.devcontainer/<name>/devcontainer.json`), \
 `forwardPorts` of the configuration, the project's `containers` (`id`, `name`, `state`, `status`, `image`, `ports`, \
 `service` for Docker Compose, `primary`: the one the other tools act on; none when it was never started), `resources` \
-(the primary container's limits, usage and OOM status, plus host requirements when Docker is ready), `docker` \
+(the primary container's limits, any active local override, pending limit removals awaiting rebuild, usage and OOM \
+status, plus host requirements when Docker is ready), `docker` \
 (`ready`, or why Docker cannot be used), `dockerLocal` (the Docker daemon is on this machine) and `cliInstalled` \
 (the Dev Containers CLI that starts it). Starts nothing. {WHICH}"
         ),
@@ -360,12 +361,14 @@ or null), `configFiles` (every configuration the project has, including `.devcon
             if docker == "ready"
                 && let Some(config) = target.config()
             {
+                let local_data = call.host.local_data_dir.clone();
                 let folder = target.folder().to_path_buf();
                 let config = ide_core::ipc_path::to_ipc(config);
                 let resources = call
                     .host
                     .blocking(move || {
                         crate::ops::devcontainer::inspect_status(
+                            &local_data,
                             &DockerEndpoint::Default,
                             &folder,
                             &config,
@@ -516,6 +519,8 @@ async fn start(call: Call) -> IdeResult<Output> {
         }
     }
     let removed = removed.map(str::to_owned);
+    let folder_for_override = target.folder().to_path_buf();
+    let config_for_override = ide_core::ipc_path::to_ipc(config);
     let cancel = call.cancel.clone();
     let up = call
         .host
@@ -535,11 +540,39 @@ async fn start(call: Call) -> IdeResult<Output> {
             )
         })
         .await?;
+    let mut warnings: Vec<String> = Vec::new();
+    {
+        let local_data = call.host.local_data_dir.clone();
+        let cid = up.container.clone();
+        if let Err(error) = call
+            .host
+            .blocking(move || {
+                crate::ops::devcontainer::apply_saved_override(
+                    &local_data,
+                    &DockerEndpoint::Default,
+                    &folder_for_override,
+                    &config_for_override,
+                    &cid,
+                )
+            })
+            .await
+        {
+            tracing::warn!(
+                %error,
+                container = %up.container,
+                "failed to re-apply saved dev container resource limits after devcontainer up"
+            );
+            warnings.push(format!("Could not re-apply saved resource limits: {}", error.message));
+        }
+    }
     let mut out = json!({
         "containerId": up.container, "remoteUser": up.user, "remoteWorkspaceFolder": up.folder, "outcome": "success",
     });
     if rebuild {
         out["removed"] = removed.into();
+    }
+    if !warnings.is_empty() {
+        out["warnings"] = warnings.into();
     }
     Output::json(out)
 }
@@ -556,7 +589,8 @@ and starts it again, to pick up a changed `devcontainer.json`, Dockerfile or fea
 are not in the project folder or a volume are lost, and a container a window is open in is refused (use Rebuild \
 Container in that window). Waits for it to finish, up to `timeout` milliseconds (default 30 minutes; the CLI is \
 stopped when it passes), and returns `containerId`, `remoteUser`, `remoteWorkspaceFolder` and `outcome`, and with \
-`rebuild` `removed`, the id of the container it replaced (null when there was none). An error carries the end of \
+`rebuild` `removed`, the id of the container it replaced (null when there was none). Re-applies any saved \
+per-machine IDE resource limit overrides after starting. An error carries the end of \
 the CLI's log. One start per project folder runs at a time. {WHICH}"
         ),
         start,

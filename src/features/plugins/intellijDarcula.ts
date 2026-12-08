@@ -20,6 +20,7 @@ export const DARCULA_TOKENS: Readonly<Record<string, string>> = {
   "--fg-line-number-current": "#a4a3a3",
   "--border-method-separator": "#4d4d4d",
   "--border-right-margin": "#4d4d4d",
+  "--border-doc-comment-guide": "#3b4b38",
   "--border-indent-guide-active": "#505050",
   "--bg-editor-selection": "#214283",
   "--fg-whitespace": "#606060",

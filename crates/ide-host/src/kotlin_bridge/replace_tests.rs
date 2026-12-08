@@ -140,6 +140,20 @@ fn start(importing: bool, refused: &[usize]) -> Fixture {
     });
     let languages = Arc::new(LanguageRegistry::load(None).unwrap());
     let lsp = LspManager::with_launcher(root.clone(), languages, sink.clone(), Arc::new(Launch(jdtls.clone())));
+    // The bridge extends jdtls: Java served by jdtls, as when it is chosen over java-analyzer.
+    lsp.set_servers_hook(Box::new(|language, servers| {
+        servers
+            .iter()
+            .filter(|s| language.as_str() != "java" || s.name == "jdtls")
+            .cloned()
+            .map(|mut s| {
+                if s.name == "jdtls" {
+                    s.fallback = false;
+                }
+                s
+            })
+            .collect()
+    }));
     let bridge = KotlinBridge::new(
         root,
         base.join("cache"),

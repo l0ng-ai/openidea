@@ -64,4 +64,18 @@ describe("Visual Studio and ReSharper keymaps", () => {
     expect(parent("ReSharper OSX")).toBe("resharper-macos");
     expect(parent("NetBeans 6.5")).toBe("netbeans-windows");
   });
+
+  it("include Rider's extra bindings for Go to Implementation and Select Opened File (#8624)", () => {
+    expect(resharperWindows["navigate.implementation"]).toEqual(["Ctrl+Alt+B", "Ctrl+Alt+Shift+B"]);
+    expect(resharperWindows["project.selectOpenedFile"]).toEqual(["Alt+Shift+L"]);
+    expect(visualStudioWindows["navigate.implementation"]).toEqual(["Alt+End", "Ctrl+Alt+Shift+B"]);
+    expect(visualStudioWindows["project.selectOpenedFile"]).toEqual(["Alt+Shift+L"]);
+    // Alt+Shift+L is otherwise free on these presets.
+    expect(owners(resharperWindows, "Alt+Shift+L")).toEqual(["project.selectOpenedFile"]);
+    expect(owners(visualStudioWindows, "Alt+Shift+L")).toEqual(["project.selectOpenedFile"]);
+    // Ctrl+Alt+Shift+B is also Generate DDL to Query Console, which only runs
+    // while the Database tree has focus (keyWhen: databaseViewFocus).
+    expect(owners(resharperWindows, "Ctrl+Alt+Shift+B")).toEqual(["db.ddlToConsole", "navigate.implementation"]);
+    expect(owners(visualStudioWindows, "Ctrl+Alt+Shift+B")).toEqual(["db.ddlToConsole", "navigate.implementation"]);
+  });
 });
