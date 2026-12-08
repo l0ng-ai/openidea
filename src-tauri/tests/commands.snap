@@ -431,6 +431,7 @@ java_build_workspace                         trusted            project_host bin
 java_debug_adapter                           trusted            project_host bindings sync
 java_debug_server                            trusted            project_host bindings async
 java_junit_runner                            trusted            project_host bindings async
+java_library_constants                       trusted            project_host bindings async
 java_resolve_launch                          trusted            project_host bindings async
 jdk_download                                 always             project_host bindings async
 jdk_download_location                        always             project_host bindings sync
@@ -454,6 +455,7 @@ lsp_code_actions                             trusted            project_host bin
 lsp_code_lens                                trusted            project_host bindings async
 lsp_color_presentations                      trusted            project_host bindings async
 lsp_completion                               trusted            project_host bindings async
+lsp_doc_comment_stub                         trusted            project_host bindings async
 lsp_document_colors                          trusted            project_host bindings async
 lsp_document_highlights                      trusted            project_host bindings async
 lsp_document_links                           trusted            project_host bindings async
@@ -539,6 +541,7 @@ menu_model                                   always             desktop      bin
 menu_refresh                                 always             desktop      bindings sync
 menu_set_disabled                            always             desktop      bindings sync
 menu_set_remote_recent                       always             desktop      bindings sync
+nav_document_file                            always             project_host bindings async
 nav_index_definitions                        always             project_host bindings async
 nav_inheritance                              always             project_host bindings async
 nav_pytest_fixture_rename                    always             project_host bindings async
