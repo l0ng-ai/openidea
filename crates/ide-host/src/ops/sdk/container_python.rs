@@ -89,6 +89,22 @@ fn current(dirs: &Dirs, root: &Path, settings: &Settings) -> Option<(PathBuf, Sn
     snapshots::current(&dirs.target(root, target))
 }
 
+pub(super) fn is_stubs_interpreter(local_data_dir: &Path, root: &Path, settings: &Settings, python: &Path) -> bool {
+    matches_stubs_interpreter(&Dirs::new(local_data_dir, local_data_dir), root, settings, python)
+}
+
+fn matches_stubs_interpreter(dirs: &Dirs, root: &Path, settings: &Settings, python: &Path) -> bool {
+    let Some((_, snapshot)) = current(dirs, root, settings) else { return false };
+    let Some(home) = ide_sdk::venv_of(python) else { return false };
+    if snapshot.neutral_python.as_deref() != Some(python) || home.parent() != Some(&dirs.cache.join("neutral")) {
+        return false;
+    }
+    dunce::canonicalize(&home)
+        .ok()
+        .zip(dunce::canonicalize(&dirs.cache).ok())
+        .is_some_and(|(home, cache)| home.parent() == Some(&cache.join("neutral")))
+}
+
 /// Language server configuration: basedpyright / pyright see the container's libraries.
 pub(crate) fn configure_server(
     cfg: &mut ide_language::LanguageServerConfig,
@@ -420,9 +436,11 @@ mod describe_tests {
         let target = dirs.target(&root, "web");
         assert_eq!(describe(&dirs, &root, &settings).unwrap().stubs_python, None, "no snapshot yet");
 
-        let python = tmp.path().join("neutral").join("bin").join("python");
+        let home = dirs.cache.join("neutral").join("default");
+        let python = home.join("bin").join("python");
         std::fs::create_dir_all(python.parent().unwrap()).unwrap();
         std::fs::write(&python, "").unwrap();
+        std::fs::write(home.join("pyvenv.cfg"), "").unwrap();
         let dir = target.join(snapshots::dir_name("sha256:abc"));
         std::fs::create_dir_all(&dir).unwrap();
         let snapshot =
@@ -430,6 +448,18 @@ mod describe_tests {
         snapshots::write(&dir, &snapshot).unwrap();
         snapshots::make_current(&target, "sha256:abc").unwrap();
 
+        assert!(matches_stubs_interpreter(&dirs, &root, &settings, &python));
+        let other = dirs.cache.join("neutral").join("other");
+        std::fs::create_dir_all(other.join("bin")).unwrap();
+        std::fs::write(other.join("pyvenv.cfg"), "").unwrap();
+        assert!(!matches_stubs_interpreter(&dirs, &root, &settings, &other.join("bin/python")));
+        let wrong_venv = target.join("outside");
+        std::fs::create_dir_all(wrong_venv.join("bin")).unwrap();
+        std::fs::write(wrong_venv.join("pyvenv.cfg"), "").unwrap();
+        let wrong_python = wrong_venv.join("bin/python");
+        snapshots::write(&dir, &Snapshot { neutral_python: Some(wrong_python.clone()), ..snapshot.clone() }).unwrap();
+        assert!(!matches_stubs_interpreter(&dirs, &root, &settings, &wrong_python));
+        snapshots::write(&dir, &snapshot).unwrap();
         let described = describe(&dirs, &root, &settings).unwrap();
         assert_eq!(described.stubs_python, Some(python.into()));
     }

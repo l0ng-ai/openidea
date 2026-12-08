@@ -307,19 +307,7 @@ pub(crate) fn neutral_python_with(
         let location = venv.to_string_lossy().into_owned();
         query_in(&base, &["-m", "venv", "--without-pip", &location], None, &[], Duration::from_secs(60));
     }
-    if !python.is_file() {
-        return None;
-    }
-    // Stub packages (django-types) are installed here: with pip when this Python ships ensurepip.
-    // Checked once per snapshot, which also covers a virtualenv made before pip was added.
-    if !crate::python::has_pip(&python) {
-        let dir = crate::python::neutral_dir();
-        let args = ["-m", "ensurepip", "--default-pip"];
-        if query_in(&python, &args, dir.as_ref().map(|d| d.path()), &[], Duration::from_secs(120)).is_none() {
-            tracing::warn!("no pip in {}: stub packages need uv to be installed", python.display());
-        }
-    }
-    Some(python)
+    python.is_file().then_some(python)
 }
 
 #[cfg(test)]
@@ -529,9 +517,42 @@ mod tests {
         assert!(python.starts_with(tmp.path().join("neutral").join("default")));
         let cfg = std::fs::read_to_string(crate::venv_of(&python).unwrap().join("pyvenv.cfg")).unwrap();
         assert!(cfg.contains("include-system-site-packages = false"));
-        let ships_ensurepip = query_in(&base, &["-c", "import ensurepip"], None, &[], Duration::from_secs(10));
-        assert_eq!(crate::python::has_pip(&python), ships_ensurepip.is_some(), "pip to install stub packages");
-        assert_eq!(neutral_python_with(tmp.path(), "0.0.1", which), Some(python), "reused");
+        assert!(!crate::python::has_pip(&python), "snapshot setup must not install pip");
+        assert_eq!(neutral_python_with(tmp.path(), "0.0.1", which), Some(python.clone()), "reused");
+        assert!(!crate::python::has_pip(&python), "reusing a snapshot must not install pip");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn explicit_stub_install_bootstraps_pip_only_when_needed() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let python = tmp.path().join("python");
+        std::fs::write(
+            &python,
+            r#"#!/bin/sh
+case "$*" in
+    '-m pip --version') test -f "$0.pip" ;;
+    '-I -m ensurepip --default-pip') touch "$0.pip" ;;
+    '-m pip install django-types --disable-pip-version-check') test -f "$0.pip" ;;
+    *) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let cancel = ide_core::CancellationToken::new();
+        let output = std::cell::RefCell::new(Vec::new());
+        for _ in 0..2 {
+            crate::python::install_container_django_stubs(&python, &cancel, &|line| output.borrow_mut().push(line))
+                .unwrap();
+        }
+        let output = output.into_inner();
+        assert_eq!(output.len(), 3);
+        assert!(output[0].ends_with("-m ensurepip --default-pip"));
+        assert!(
+            output[1..].iter().all(|line| line.ends_with("-m pip install django-types --disable-pip-version-check"))
+        );
     }
 
     #[test]
