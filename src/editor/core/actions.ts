@@ -1798,14 +1798,26 @@ export function registerEditorActions(): () => void {
       title: "Back",
       category: "Navigate",
       icon: "arrow-left",
-      run: ({ arg }) => ctrl.back(typeof arg === "number" && arg > 0 && Number.isInteger(arg) ? arg : 1),
+      run: () => ctrl.back(),
     },
     {
       id: "navigate.forward",
       title: "Forward",
       category: "Navigate",
       icon: "arrow-right",
-      run: ({ arg }) => ctrl.forward(typeof arg === "number" && arg > 0 && Number.isInteger(arg) ? arg : 1),
+      run: () => ctrl.forward(),
+    },
+    {
+      id: "vim.jumpBack",
+      title: "Back",
+      hidden: true,
+      run: ({ arg }) => ctrl.walkVimJumps("back", arg),
+    },
+    {
+      id: "vim.jumpForward",
+      title: "Forward",
+      hidden: true,
+      run: ({ arg }) => ctrl.walkVimJumps("forward", arg),
     },
     {
       id: "navigate.navigationBar",

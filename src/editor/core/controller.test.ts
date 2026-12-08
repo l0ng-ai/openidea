@@ -1098,6 +1098,30 @@ describe("editor action when clauses", () => {
 });
 
 describe("non-file tabs and split panes in Back / Forward", () => {
+  it("skips Vim-only motion when walking IDE Back and Forward", async () => {
+    const text = Array.from({ length: 8 }, (_, index) => `line ${index}`).join("\n");
+    const controller = (ctrl = new EditorController(createMemoryBackend({ "/p/a.txt": text, "/p/b.txt": text })));
+    controller.start();
+    onTestFinished(registerEditorContribution({ id: "vim-jumps", extensions: vimExtension }));
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    onTestFinished(() => host.remove());
+
+    await controller.openFile("/p/a.txt", { selection: { line: 2, col: 4 }, focus: false });
+    await controller.openFile("/p/b.txt", { selection: { line: 1, col: 5 }, focus: false });
+    const slot = controller.activeSlot!;
+    const view = slot.mount(host);
+    controller.onMounted(slot);
+    Vim.handleKey(getCM(view)!, "G", "user");
+    expect(slot.caret()).toMatchObject({ line: 7, col: 0 });
+
+    await controller.back();
+    expect(controller.activePath()).toBe("/p/a.txt");
+    expect(controller.activeSlot?.caret()).toMatchObject({ line: 2, col: 4 });
+    await controller.forward();
+    expect(controller.activePath()).toBe("/p/b.txt");
+  });
+
   it("walks IDE and Vim jumps together with Ctrl+O, Ctrl+I, and Vim counts", async () => {
     const text = Array.from({ length: 8 }, (_, i) => `line ${i}`).join("\n");
     const controller = (ctrl = new EditorController(createMemoryBackend({ "/p/a.txt": text, "/p/b.txt": text })));
@@ -1105,8 +1129,8 @@ describe("non-file tabs and split panes in Back / Forward", () => {
     onTestFinished(registerEditorContribution({ id: "vim-jumps", extensions: vimExtension }));
     onTestFinished(
       registerActions([
-        { id: "navigate.back", title: "Back", run: ({ arg }) => controller.back(Number(arg)) },
-        { id: "navigate.forward", title: "Forward", run: ({ arg }) => controller.forward(Number(arg)) },
+        { id: "vim.jumpBack", title: "Back", run: ({ arg }) => controller.walkVimJumps("back", arg) },
+        { id: "vim.jumpForward", title: "Forward", run: ({ arg }) => controller.walkVimJumps("forward", arg) },
       ]),
     );
 
@@ -1158,6 +1182,7 @@ describe("non-file tabs and split panes in Back / Forward", () => {
     await vi.waitFor(() => expect(delayed).toHaveBeenCalledTimes(1));
     releaseNavigation();
     await waitForPlace("/p/a.txt", 7, 0);
+    expect(controller.nav.snapshot().entries.map(({ path }) => path)).toEqual(["/p/a.txt", "/p/b.txt"]);
   });
 
   it("navigates back and forward across text files and non-path custom tabs while keeping Recent Locations text-only", async () => {
