@@ -30,6 +30,7 @@ import { Icon, IconButton, SplitGroup, SplitHandle, SplitPanel, T, fileIconName 
 import { editorService, type EditorInput } from "@/workbench/contributions";
 import { combinedDiffDocumentOwner, setAllInOneDiff, type CombinedDiffData } from "./allInOneDiff";
 import { ResolvedDiffEditor, type DiffSidesCache, type DiffViewState } from "./DiffEditor";
+import { DiffFontZoomProvider, useDiffFontZoomSurface } from "./diffFontZoom";
 import { diffInput, hasGitlink, openDiff, withChain, type DiffData } from "./diffInput";
 import { loadDiffOptions, saveDiffOptions } from "./diffOptions";
 import { useGitDiffEntries, type DiffEntriesCache } from "./gitDiffEntries";
@@ -258,8 +259,16 @@ export function CombinedDiffView({
   const items = useMemo(() => entries.map((e) => e.data), [entries]);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [mode, setMode] = useState(() => loadDiffOptions().mode);
+  const rootRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const { surfaceKey, fontZoom, handleKeyDown: handleFontZoomKeyDown } = useDiffFontZoomSurface(rootRef);
   const [heights] = useState(() => new Map<string, number>());
+  const prevZoomRef = useRef(fontZoom);
+  useEffect(() => {
+    if (prevZoomRef.current === fontZoom) return;
+    prevZoomRef.current = fontZoom;
+    heights.clear();
+  }, [fontZoom, heights]);
   const [viewStates] = useState(() => new Map<string, DiffViewState>());
   const [entriesCache] = useState<DiffEntriesCache>(() => new Map());
   const [sidesCache] = useState<DiffSidesCache>(() => new Map());
@@ -394,69 +403,71 @@ export function CombinedDiffView({
   );
 
   return (
-    <div className={styles.root}>
-      <div className={styles.toolbar} role="toolbar" aria-label={tx("Combined Changes Diff")}>
-        {toolbarStart && (
-          <>
-            {toolbarStart}
-            <span className={styles.sep} />
-          </>
-        )}
-        <IconButton icon="arrow-up" title="Previous File" size="small" onClick={() => step(-1)} />
-        <IconButton icon="arrow-down" title="Next File" size="small" onClick={() => step(1)} />
-        <IconButton
-          icon={allCollapsed ? "expand-all" : "collapse-all"}
-          title={allCollapsed ? "Expand All Files" : "Collapse All Files"}
-          size="small"
-          onClick={() => setCollapsed(allCollapsed ? new Set() : new Set(keys))}
-        />
-        <span className={styles.sep} />
-        <IconButton
-          icon="diff-side-by-side"
-          title="Side-by-side Viewer"
-          size="small"
-          pressed={mode === "split"}
-          onClick={() => setViewer("split")}
-        />
-        <IconButton
-          icon="diff-unified"
-          title="Unified Viewer"
-          size="small"
-          pressed={mode === "unified"}
-          onClick={() => setViewer("unified")}
-        />
-        {!files && <span className={styles.count}>{fileCount(items.length)}</span>}
-        <span className={styles.grow} />
-        {toolbarEnd}
-        {onSeparateTabs && (
+    <DiffFontZoomProvider surfaceKey={surfaceKey} ownedByParent>
+      <div ref={rootRef} className={styles.root} onKeyDown={(e) => void handleFontZoomKeyDown(e)}>
+        <div className={styles.toolbar} role="toolbar" aria-label={tx("Combined Changes Diff")}>
+          {toolbarStart && (
+            <>
+              {toolbarStart}
+              <span className={styles.sep} />
+            </>
+          )}
+          <IconButton icon="arrow-up" title="Previous File" size="small" onClick={() => step(-1)} />
+          <IconButton icon="arrow-down" title="Next File" size="small" onClick={() => step(1)} />
           <IconButton
-            icon="editor-only"
-            title="Show Files in Separate Diff Tabs"
+            icon={allCollapsed ? "expand-all" : "collapse-all"}
+            title={allCollapsed ? "Expand All Files" : "Collapse All Files"}
             size="small"
-            onClick={() => onSeparateTabs(Math.max(0, current()))}
+            onClick={() => setCollapsed(allCollapsed ? new Set() : new Set(keys))}
           />
+          <span className={styles.sep} />
+          <IconButton
+            icon="diff-side-by-side"
+            title="Side-by-side Viewer"
+            size="small"
+            pressed={mode === "split"}
+            onClick={() => setViewer("split")}
+          />
+          <IconButton
+            icon="diff-unified"
+            title="Unified Viewer"
+            size="small"
+            pressed={mode === "unified"}
+            onClick={() => setViewer("unified")}
+          />
+          {!files && <span className={styles.count}>{fileCount(items.length)}</span>}
+          <span className={styles.grow} />
+          {toolbarEnd}
+          {onSeparateTabs && (
+            <IconButton
+              icon="editor-only"
+              title="Show Files in Separate Diff Tabs"
+              size="small"
+              onClick={() => onSeparateTabs(Math.max(0, current()))}
+            />
+          )}
+        </div>
+        {files ? (
+          <SplitGroup orientation="horizontal" storageKey={files.storageKey} className={styles.split}>
+            <SplitPanel
+              id="combined-files"
+              defaultSize={240}
+              minSize={160}
+              maxSize="50%"
+              className={styles.files}
+              style={CLIP}
+            >
+              {files.content}
+            </SplitPanel>
+            <SplitHandle aria-label={files.label} />
+            <SplitPanel id="combined-diffs" minSize={240} className={styles.diffs} style={CLIP}>
+              {scroller}
+            </SplitPanel>
+          </SplitGroup>
+        ) : (
+          scroller
         )}
       </div>
-      {files ? (
-        <SplitGroup orientation="horizontal" storageKey={files.storageKey} className={styles.split}>
-          <SplitPanel
-            id="combined-files"
-            defaultSize={240}
-            minSize={160}
-            maxSize="50%"
-            className={styles.files}
-            style={CLIP}
-          >
-            {files.content}
-          </SplitPanel>
-          <SplitHandle aria-label={files.label} />
-          <SplitPanel id="combined-diffs" minSize={240} className={styles.diffs} style={CLIP}>
-            {scroller}
-          </SplitPanel>
-        </SplitGroup>
-      ) : (
-        scroller
-      )}
-    </div>
+    </DiffFontZoomProvider>
   );
 }
