@@ -165,6 +165,40 @@ describe("run targets", () => {
     expect(pair.ports).not.toContain("8020:8069");
   });
 
+  it("warns only about other process configurations publishing on the same effective Compose target", () => {
+    const stack = { ...box, id: "stack", kind: "compose", ports: ["8019:8069"] };
+    useProject.setState({ settings: { runTargets: [stack], run: { defaultTarget: stack.id } } as never });
+    const blue = cfg("Blue", { target: stack.id });
+    const all = [
+      blue,
+      cfg("Default"),
+      cfg("Remote", { target: "elsewhere" }),
+      cfg("Local", { target: "" }),
+      cfg("template:shell"),
+      cfg("Group", { kind: "compound" }),
+      cfg("Empty", { composeOverride: { ports: [], runOptions: "" } }),
+    ];
+    const form = (template = false, peers = all) => (
+      <ConfigForm
+        config={blue}
+        all={peers}
+        type={undefined}
+        errors={{}}
+        onChange={vi.fn()}
+        template={template}
+        modifyRequest={0}
+      />
+    );
+    const view = render(form());
+    const button = () => screen.queryByRole("button", { name: "Overlapping host ports" });
+    expect(button()).toHaveAccessibleDescription(/Default/);
+    expect(button()).not.toHaveAccessibleDescription(/Blue|Remote|Local|template|Group|Empty/);
+    view.rerender(form(true));
+    expect(button()).not.toBeInTheDocument();
+    view.rerender(form(false, [blue]));
+    expect(button()).not.toBeInTheDocument();
+  });
+
   it("inherits the effective Compose pair live and detaches both values together", () => {
     const stack = { ...box, id: "stack", kind: "compose", ports: ["8019:8069"], runOptions: "--no-deps" };
     const others = [box, { ...box, id: "image", kind: "docker" }, { ...box, id: "distro", kind: "wsl" }];

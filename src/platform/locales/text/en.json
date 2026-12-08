@@ -1,4 +1,7 @@
 {
+  "Overlapping host ports": "Overlapping host ports",
+  "Also configured in {names}.": "Also configured in {names}.",
+  "This compares configurations only, not ports in use.": "This compares configurations only, not ports in use.",
   "Inherit ports and run options from target": "Inherit ports and run options from target",
   "Show bottom arrows": "Show bottom arrows",
   "Finish or stop the agent’s background work before switching agents.": "Finish or stop the agent’s background work before switching agents.",
