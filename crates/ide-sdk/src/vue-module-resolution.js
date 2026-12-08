@@ -1,6 +1,6 @@
 "use strict";
 // Companion tsserver plugin for `@vue/typescript-plugin`: when TypeScript cannot resolve an
-// extension-less relative import, retry it with the `.vue` extension. The Vue plugin only
+// extension-less import, retry it with the `.vue` extension. The Vue plugin only
 // resolves specifiers that already name the `.vue` file (through a faked `.d.vue.ts`
 // declaration), so a directory `index.js` re-exporting a sibling `.vue`
 // (`import X from './X'`) leaves the component `any`, and with it every `@event="method"`
@@ -15,16 +15,12 @@ module.exports = ({ typescript }) => ({
     }
     const VUE = ".vue";
     const DECLARATION = ".d.vue.ts";
-    // Specifiers TypeScript never resolves on its own that could still name an SFC:
-    // relative and without a known extension (`./ChildButton`, `./ChildButton/`).
+    // Specifiers TypeScript never resolves on its own that could still name an SFC: without a
+    // known extension, relative (`./ChildButton`, `./ChildButton/`) or mapped by `paths`
+    // (`@/views/ChildButton`, as webpack and Vite resolve it with `.vue` in their extensions).
     const withVueExtension = (moduleName) => {
       const base = moduleName.replace(/\/+$/, "");
-      if (
-        !ts.isExternalModuleNameRelative(base) ||
-        base.endsWith(VUE) ||
-        /\.[cm]?[jt]sx?$/.test(base) ||
-        /\.json$/.test(base)
-      ) {
+      if (!base || base.endsWith(VUE) || /\.[cm]?[jt]sx?$/.test(base) || /\.json$/.test(base)) {
         return undefined;
       }
       return base + VUE;

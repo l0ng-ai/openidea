@@ -270,6 +270,95 @@
   background: var(--bg-hover);
   color: var(--fg-strong);
 }
+
+/* Minimal right-edge turn navigation rail for long multi-turn conversations. */
+.turnRail {
+  position: absolute;
+  top: 50%;
+  right: var(--space-1-5);
+  transform: translateY(-50%);
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-0-5);
+  max-height: calc(100% - 24px);
+  padding: var(--space-1) 2px;
+}
+.turnRailTick {
+  position: relative;
+  flex: 0 1 10px;
+  min-height: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 18px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.turnRailTick:focus-visible {
+  outline: 1px solid var(--focus-ring);
+  border-radius: var(--radius-small);
+}
+.turnRailBar {
+  display: block;
+  width: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--fg-faint);
+  opacity: 0.55;
+  transition:
+    width var(--dur-fast) var(--ease),
+    background var(--dur-fast) var(--ease),
+    opacity var(--dur-fast) var(--ease);
+}
+.turnRailTick:hover .turnRailBar,
+.turnRailTick:focus-visible .turnRailBar {
+  width: 14px;
+  background: var(--fg-secondary);
+  opacity: 1;
+}
+.turnRailTickActive .turnRailBar {
+  width: 14px;
+  background: var(--accent);
+  opacity: 1;
+}
+.turnRailLabel {
+  position: absolute;
+  right: calc(100% + 6px);
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-1);
+  max-width: 240px;
+  padding: 3px var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-popup);
+  box-shadow: var(--shadow-popup);
+  color: var(--fg);
+  font-size: var(--fs-tiny, 11px);
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.turnRailNum {
+  flex: none;
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+.turnRailPreview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@container (max-width: 560px) {
+  .turnRail {
+    display: none;
+  }
+}
 /* Your message with its actions, shown on hover. */
 .message {
   position: relative;
@@ -465,10 +554,10 @@
   white-space: nowrap;
 }
 
-::highlight(agent-find) {
+.stream ::highlight(agent-find) {
   background-color: var(--bg-text-search-result);
 }
-::highlight(agent-find-current) {
+.stream ::highlight(agent-find-current) {
   background-color: var(--bg-text-search-result-current);
 }
 
@@ -618,9 +707,23 @@
 .codeCopy:hover {
   background: var(--bg-toolbar-hover);
 }
-/* Mermaid diagrams: the source stays until the diagram is drawn (and next to an
-   error), and the Copy button lives on the block — the drawn diagram hides the
-   code block that would otherwise carry it. */
+.diagramPending {
+  display: none;
+  color: var(--fg-muted);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.markdown[data-streaming] .codeBlock:has(> .diagramPending),
+.markdown :global([data-mermaid-state="pending"]):has(> .diagramPending) {
+  > .diagramPending {
+    display: block;
+  }
+  > :global(pre),
+  > .codeCopy {
+    display: none;
+  }
+}
+/* Keep the source copyable beside an error and after the diagram hides the code. */
 .markdown :global([data-mermaid]) {
   position: relative;
   margin: 0 0 8px;
@@ -673,14 +776,6 @@
   text-align: left;
   white-space: pre-wrap;
 }
-.fileLink {
-  color: var(--link);
-  cursor: pointer;
-}
-.fileLink:hover {
-  text-decoration: underline;
-}
-
 .markdown :global(ul),
 .markdown :global(ol) {
   --md-list-indent: 1.55em;
@@ -2560,18 +2655,44 @@
 .activityFileRow {
   display: flex;
   align-items: center;
-  gap: var(--space-1-5);
+  gap: var(--space-1);
   min-height: 24px;
-  padding: 0 var(--space-1-5);
-  border: 0;
+  padding: 0 var(--space-1) 0 var(--space-1-5);
   border-radius: var(--radius-row);
+}
+.activityFileRow:hover {
+  background: var(--bg-tree-hover);
+}
+.activityFileMain {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 0;
+  border: 0;
   background: transparent;
   color: var(--fg);
   font: inherit;
   text-align: left;
+  cursor: pointer;
 }
-.activityFileRow:hover {
-  background: var(--bg-tree-hover);
+.activityFileActions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+.activityFileRow:hover .activityFileActions,
+.activityFileRow:focus-within .activityFileActions {
+  opacity: 1;
+}
+@media (hover: none) {
+  .activityFileActions {
+    opacity: 1;
+  }
 }
 .activityFileIcon {
   flex: none;
@@ -2631,6 +2752,9 @@
   border-color: var(--danger);
 }
 .toolCardAction {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
   opacity: 0;
   transition: opacity var(--dur-fast) var(--ease);
 }
@@ -2748,6 +2872,19 @@
   color: var(--fg-muted);
   background: var(--bg-elev);
 }
+.inlineDiffHunkBtn {
+  display: block;
+  width: 100%;
+  border: 0;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.inlineDiffHunkBtn:hover,
+.inlineDiffHunkBtn:focus-visible {
+  background: var(--bg-tree-hover);
+  color: var(--link);
+}
 
 /* Structured clickable search matches inside expanded search tools. */
 .searchMatches {
@@ -2799,4 +2936,64 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: var(--fg-secondary);
+}
+
+/* Inline references are links, including those written as code spans in a reply. */
+.inlineEntityIcon {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: -2px;
+  margin-right: 4px;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.markdown :is(.fileLink, .entityLink, .commitChip) {
+  border-radius: var(--radius-small);
+  background: transparent;
+  box-shadow: none;
+  color: var(--link);
+  cursor: pointer;
+  text-decoration: none;
+  transition: background var(--dur-fast) var(--ease);
+}
+.markdown :is(.fileLink, .entityLink, .commitChip):hover {
+  background: var(--bg-toolbar-hover);
+  text-decoration: underline;
+}
+.entityLink {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-0-5);
+  font-size: var(--agent-fs-small, var(--fs-small));
+  line-height: 1.45;
+  vertical-align: baseline;
+}
+.entityLink[data-gh-state="open"] .inlineEntityIcon {
+  color: var(--success);
+}
+.entityLink[data-gh-state="merged"] .inlineEntityIcon {
+  color: var(--accent);
+}
+.entityLink[data-gh-state="closed"] .inlineEntityIcon {
+  color: var(--danger);
+}
+.entityLink[data-gh-state="draft"] .inlineEntityIcon {
+  color: var(--fg-muted);
+}
+
+.toolDirIcon {
+  flex: none;
+  margin-right: 3px;
+  vertical-align: -1px;
+  color: var(--fg-muted);
+}
+
+.processSteps {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }

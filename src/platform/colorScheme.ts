@@ -382,6 +382,8 @@ const BASE_ATTRIBUTES: readonly AttributeDef[] = [
   syn("docCommentTag", "Comments › Doc comment › Tag", [LD], "doc-comment-tag"),
   syn("docCommentTagValue", "Comments › Doc comment › Tag value", [LD], "doc-comment-tag-value"),
   { ...syn("docCommentMarkup", "Comments › Doc comment › Markup", [LD], "doc-markup"), bg: "--syn-doc-markup-bg" },
+  // The line beside a rendered doc comment (IDEA's DOC_COMMENT_GUIDE).
+  { id: "docCommentGuide", name: "Comments › Doc comment › Guide", path: [LD], fg: "--border-doc-comment-guide" },
   syn("metadata", "Metadata", [LD], "decorator"),
   syn("operator", "Braces and Operators", [LD], "punct"),
   syn("markupTag", "Markup › Tag", [LD], "tag"),
@@ -543,6 +545,13 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
   // Rider colours the predefined types (`int`, `string`, `bool`, …) as keywords.
   {
     ...syn("csharp.predefinedKeyword", "Classes › Predefined type", ["C#"], "csharp-predefined-type", {
+      inherit: "keyword",
+    }),
+    language: "C#",
+  },
+  // Rider colours the control-flow keywords (`if`, `return`, `throw`, …) apart from other keywords.
+  {
+    ...syn("csharp.controlFlowKeyword", "Keyword › Control flow keyword", ["C#"], "csharp-control-flow", {
       inherit: "keyword",
     }),
     language: "C#",
