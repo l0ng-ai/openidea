@@ -995,8 +995,9 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (!o.readOnly)
     keys.push(
       { key: "Enter", run: enterInBlockComment },
-      { key: "Enter", run: enterInLineComment },
+      // Before the plain line comment, which would continue a split C# `///` line as `//`.
       { key: "Enter", run: enterAfterDocLineComment(o.language ?? "") },
+      { key: "Enter", run: enterInLineComment },
       { key: "Enter", run: enterInStringLiteral(o.language ?? "") },
     );
   if (!k.smartIndent) keys.push({ key: "Enter", run: insertNewlineKeepIndent });

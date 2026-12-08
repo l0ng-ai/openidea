@@ -1352,6 +1352,7 @@
   "Tests run against the working tree.": "Tests run against the working tree.",
   "Choose configuration": "Choose configuration",
   "Run configurations are unavailable.": "Run configurations are unavailable.",
+  "Committing…": "Committing…",
   "Running tests for commit": "Running tests for commit",
   "Run configuration \"{selection.name}\" is unavailable.": "Run configuration \"{selection.name}\" is unavailable.",
   "\"{name}\" could not start.": "\"{name}\" could not start.",
@@ -2082,8 +2083,10 @@
   "Remote of {name}": "Remote of {name}",
   "Target branch of {name}": "Target branch of {name}",
   "Close Diff": "Close Diff",
+  "Resolve Conflicts in Import Statements": "Resolve Conflicts in Import Statements",
   "Remote project files cannot be shown in {fileManager}": "Remote project files cannot be shown in {fileManager}",
   "Reformat": "Reformat",
+  "Reformat Commit Message": "Reformat Commit Message",
   "Open in Window": "Open in Window",
   "JSON validation failed": "JSON validation failed",
   "Download Sources": "Download Sources",
@@ -6058,5 +6061,11 @@
   "Runs the tests selected in the Unit Tests window, or all of them, with coverage.": "Runs the tests selected in the Unit Tests window, or all of them, with coverage.",
   "Refresh Unit Tests": "Refresh Unit Tests",
   "Builds the .NET test projects and lists their tests again.": "Builds the .NET test projects and lists their tests again.",
-  "Stop Test Discovery": "Stop Test Discovery"
+  "Stop Test Discovery": "Stop Test Discovery",
+  "Queued": "Queued",
+  "Succeeded": "Succeeded",
+  "Failed": "Failed",
+  "Running: {time}": "Running: {time}",
+  "Executed at {time}": "Executed at {time}",
+  "Failed at {time}": "Failed at {time}"
 }

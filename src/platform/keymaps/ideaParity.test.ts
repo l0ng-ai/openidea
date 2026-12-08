@@ -225,5 +225,6 @@ describe("IDEA keymap parity", () => {
     // Inline (text editor only) wins over New Branch.
     order(km, "vcs.newBranch", "refactor.inline");
     order(km, "vcs.addToVcs", "diff.applyRightSide");
+    order(km, "code.reformat", "vcs.reformatCommitMessage");
   });
 });

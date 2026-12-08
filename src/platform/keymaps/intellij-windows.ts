@@ -403,6 +403,7 @@ export const intellijWindows: Record<string, string[]> = {
   "vcs.commitAndPush": ["Ctrl+Alt+K"],
   "vcs.toggleAmend": ["Alt+M"],
   "vcs.showMessageHistory": ["Ctrl+M"],
+  "vcs.reformatCommitMessage": ["Ctrl+Alt+L"],
   "vcs.update": ["Ctrl+T"],
   "vcs.rollback": ["Ctrl+Alt+Z"],
   "vcs.addToVcs": ["Ctrl+Alt+A"],
