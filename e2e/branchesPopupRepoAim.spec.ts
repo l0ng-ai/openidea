@@ -99,3 +99,34 @@ test("multi-repository Git Branches lists the current repository first and keeps
   await expect(page.getByRole("dialog", { name: "Branches of lib" })).toBeVisible();
   await expect(branchesOfApp).toBeHidden();
 });
+
+test("a repository's branch list resizes by its corner and reopens at that size (#8892)", async ({
+  workbench: page,
+}) => {
+  const list = await openBranches(page);
+  const rows = list.getByRole("option").filter({ has: page.locator("[data-row-key^='repo:']") });
+  const first = await center(rows.nth(0));
+  await page.mouse.move(first.x, first.y);
+  let branches = page.getByRole("dialog", { name: "Branches of tools" });
+  await expect(branches).toBeVisible();
+  const before = (await branches.boundingBox())!;
+
+  const corner = (await branches.getByRole("separator", { name: "Resize" }).boundingBox())!;
+  await page.mouse.move(corner.x + corner.width / 2, corner.y + corner.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(corner.x + corner.width / 2 + 120, corner.y + corner.height / 2 + 60, { steps: 5 });
+  await page.mouse.up();
+  const grown = (await branches.boundingBox())!;
+  expect(grown.width).toBeCloseTo(before.width + 120, 0);
+  expect(grown.height).toBeCloseTo(before.height + 60, 0);
+
+  // Another repository's list opens at the size the last one was given.
+  const second = await center(rows.nth(1));
+  await page.mouse.move(second.x - 40, second.y);
+  await page.mouse.move(second.x - 60, second.y);
+  branches = page.getByRole("dialog", { name: "Branches of app" });
+  await expect(branches).toBeVisible();
+  const reopened = (await branches.boundingBox())!;
+  expect(reopened.width).toBeCloseTo(grown.width, 0);
+  expect(reopened.height).toBeCloseTo(grown.height, 0);
+});

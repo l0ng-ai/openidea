@@ -16,6 +16,7 @@ const COMMANDS = [
   ["compare", "Compare Contents", "diff"],
   ["settings", "Merge Settings", "settings"],
   ["autoApply", "Automatically Apply Non-Conflicting Changes"],
+  ["resolveImportConflicts", "Resolve Conflicts in Import Statements"],
   ["compareYoursResult", "Yours and Result"],
   ["compareResultTheirs", "Result and Theirs"],
   ["compareYoursTheirs", "Yours and Theirs"],
@@ -41,6 +42,7 @@ export interface MergeActionHost {
   enabled(command: MergeCommand): boolean;
   run(command: MergeCommand, arg?: unknown): void | Promise<void>;
   autoApply(): boolean;
+  resolveImportConflicts(): boolean;
 }
 
 let focused: MergeActionHost | null = null;
@@ -67,9 +69,16 @@ export function registerMergeActions(): () => void {
       icon,
       category: "Merge",
       when: `mergeEditorFocus && merge.${command}`,
+      visibleWhen:
+        command === "resolveImportConflicts" ? "mergeEditorFocus && merge.resolveImportConflicts" : undefined,
       keywords: ["merge", "conflict"],
       hidden: command === "change",
-      toggled: command === "autoApply" ? () => focused?.autoApply() ?? false : undefined,
+      toggled:
+        command === "autoApply"
+          ? () => focused?.autoApply() ?? false
+          : command === "resolveImportConflicts"
+            ? () => focused?.resolveImportConflicts() ?? false
+            : undefined,
       run: ({ arg }) => focused?.run(command, arg),
     })),
   );

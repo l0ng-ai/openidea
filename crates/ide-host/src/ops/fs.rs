@@ -225,6 +225,10 @@ pub async fn fs_read_dir(host: &Host, window: &str, path: PathBuf) -> IdeResult<
                 }
                 None => globs,
             };
+        if root != p.root {
+            // An external member is outside the primary watcher but still has its own exclusion root.
+            return ide_vfs::read_dir_in(&path, &root, &excludes);
+        }
         p.watcher.read_dir(&path, &excludes)
     })
     .await

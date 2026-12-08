@@ -21,6 +21,23 @@ import { buildTomcatArtifact, TOMCAT_BUILD_TASK } from "./tomcat";
 
 export const BUILD_ACTION = "build.buildProject";
 
+/**
+ * The workspace member root a configuration belongs to: the innermost attached
+ * project folder that contains the configuration's module (or working
+ * directory). Null when the project has no workspace, the configuration has no
+ * location of its own, or the location is outside every attached project.
+ */
+export function configBuildRoot(config: RunConfig, project = useProject.getState().project): string | null {
+  if (!project?.workspace) return null;
+  const base = config.module ?? config.cwd ?? "";
+  if (!base) return null;
+  const absolute = /^(?:[A-Za-z]:[\\/]|\/)/.test(base) ? base : `${project.root}/${base}`;
+  const root = project.workspace.projects
+    .filter((r) => absolute === r || absolute.startsWith(`${r}/`))
+    .sort((a, b) => b.length - a.length)[0];
+  return root ?? null;
+}
+
 export type BeforeLaunchKind =
   | "run"
   | "build"
@@ -120,7 +137,16 @@ async function runTask(
     }
     case "build": {
       if (target) return buildCMake(target, show === true);
-      const error = await buildTask(BUILD_ACTION, { activate: false });
+      // A configuration saved in one workspace member must not build the others
+      // (#8722): the whole-window Build Project runs every member's build, so
+      // another member's Maven errors abort a launch that never compiled them.
+      // Scope the task to the configuration's own member; only a configuration
+      // without a module or cwd (the open project itself) builds the window.
+      const owner = configBuildRoot(config);
+      const error = await buildTask(
+        owner ? "build.buildModule" : BUILD_ACTION,
+        owner ? { target: owner, activate: false, wait: true } : { activate: false },
+      );
       if (error) return error;
       return null;
     }
