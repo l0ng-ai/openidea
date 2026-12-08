@@ -11492,6 +11492,7 @@
   "SQLite cannot drop the index of a primary key or unique constraint.": "SQLite 无法删除主键或唯一约束的索引。",
   "Cannot list the manage.py commands": "无法列出 manage.py 命令",
   "Install django-types into this project's virtual environment to complete Django model fields and managers": "将 django-types 安装到此项目的虚拟环境，以补全 Django 模型字段和管理器",
+  "Install django-types for the IDE's type checker to complete Django model fields and managers. The image and the project are not changed": "为 IDE 的类型检查器安装 django-types，以补全 Django 模型字段和管理器。镜像和项目保持不变",
   "No local changes in {path}": "{path} 中没有本地更改",
   "From file:": "源文件：",
   "To file:": "目标文件：",
