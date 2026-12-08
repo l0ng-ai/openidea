@@ -51,7 +51,7 @@ async fn gbk_document_gutter_diff_stage_and_rollback_share_encoding() {
     git(&root, &["add", "."]);
     git(&root, &["commit", "-m", "GBK Java"]);
     let (host, project) = open(&base, &root).await;
-    let mut defaults = project.documents.file_defaults();
+    let mut defaults = (*project.documents.file_defaults()).clone();
     defaults.project_fallback = "gbk".into();
     project.documents.set_file_defaults(defaults);
     assert_eq!(project.text_of(&path).unwrap(), old);
@@ -59,7 +59,7 @@ async fn gbk_document_gutter_diff_stage_and_rollback_share_encoding() {
     let doc = project.documents.open(&path).unwrap();
     assert_eq!(doc.encoding, "gbk");
     // A live document's explicit selection wins over later project defaults.
-    let mut defaults = project.documents.file_defaults();
+    let mut defaults = (*project.documents.file_defaults()).clone();
     defaults.project_fallback = "windows-1252".into();
     project.documents.set_file_defaults(defaults);
     assert!(vcs::vcs_line_hunks(&host, "main", path.clone()).await.unwrap().is_empty());
@@ -108,7 +108,7 @@ async fn gbk_document_gutter_diff_stage_and_rollback_share_encoding() {
     assert!(vcs::vcs_blame(&host, "main", path.clone(), None, None).await.unwrap().iter().all(|l| l.author == "Test"));
     // Missing working files still use configured encoding for historical content.
     project.documents.close(doc.id);
-    let mut defaults = project.documents.file_defaults();
+    let mut defaults = (*project.documents.file_defaults()).clone();
     defaults.project_fallback = "gbk".into();
     project.documents.set_file_defaults(defaults);
     std::fs::remove_file(&path).unwrap();
@@ -181,7 +181,7 @@ async fn vcs_labels_ascii_files_like_the_editor() {
     git(&root, &["add", "."]);
     git(&root, &["commit", "-m", "ascii"]);
     let (host, project) = open(&base, &root).await;
-    let mut defaults = project.documents.file_defaults();
+    let mut defaults = (*project.documents.file_defaults()).clone();
     defaults.project_fallback = "iso-8859-15".into();
     project.documents.set_file_defaults(defaults);
 
