@@ -33,7 +33,7 @@ import { findOutputLinks, type OutputLink } from "./links";
 import { debugConsoleUrl, openTarget, openUrl } from "./navigate";
 import { mergeSegmentLinks, segmentLine, type SegmentLink, type SegmentMark } from "./segments";
 import styles from "./Run.module.css";
-import { useConsoleSelection } from "./useConsoleSelection";
+import { useConsoleSelection } from "@/ui/useConsoleSelection";
 import { useConsoleCaret } from "./useConsoleCaret";
 import { caretFromDom, type CaretPosition, type CaretRows } from "@/ui/consoleCaret";
 import { hostBinding, formatBinding, hasPrimaryModifier, registerKeyClaim } from "@/platform/keymap";

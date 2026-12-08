@@ -11,6 +11,7 @@ const STORAGE_PREFIX = "openidea.terminal.tabs.v1:";
 export interface StoredTab {
   id: string;
   name: string;
+  generatedName?: boolean;
   customName: string | null;
   cwd: string;
   group: string;
@@ -94,6 +95,7 @@ function decodeTab(item: unknown, groups: Set<string>, fallback: string): Stored
   return {
     id: t.id,
     name: t.name.trim(),
+    ...(typeof t.generatedName === "boolean" ? { generatedName: t.generatedName } : {}),
     customName,
     cwd: t.cwd,
     group,

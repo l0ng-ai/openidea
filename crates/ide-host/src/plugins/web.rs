@@ -293,6 +293,7 @@ impl PluginHost {
         if command.env.len() > 64
             || command.env.iter().any(|(k, v)| {
                 k.is_empty()
+                    || super::execution::is_loader_env(k)
                     || k.len() > 256
                     || k.contains(['=', '\0'])
                     || v.len() > 4096

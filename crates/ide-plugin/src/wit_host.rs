@@ -1168,7 +1168,12 @@ impl workspace::HostProject for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
-        Ok(self.host.find_files(&root, &glob, limit.min(MAX_FIND) as usize).map_err(to_wit))
+        let deadline = Instant::now() + self.io_timeout();
+        let result = self.host.find_files(&root, &glob, limit.min(MAX_FIND) as usize, &self.cancel.token(), deadline);
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result.map_err(to_wit))
     }
 
     fn symbols(

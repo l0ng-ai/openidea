@@ -16,7 +16,9 @@ import { openChangeDiff } from "./session/ChangesTab";
 import * as actions from "@/platform/actions";
 import { commands } from "@/platform/ipc";
 import { deferred } from "@/test/deferred";
-import { CHANGES_KIND, changesKey, SESSION_KIND, sessionKey, TASK_DRAG } from "./model";
+import feedbackStyles from "@/ui/Feedback.module.css";
+import agentsStyles from "./Agents.module.css";
+import { CHANGES_KIND, changesKey, SESSION_KIND, sessionKey, TASK_DRAG, taskAttentionTone } from "./model";
 import {
   HOME,
   connect,
@@ -433,7 +435,30 @@ describe("agent unread activity", () => {
 });
 
 describe("agent unread indicators", () => {
-  it("shows a dot on the task and a clickable status count even when all tasks are idle", () => {
+  it.each<[string, Partial<AgentTask>, boolean, ReturnType<typeof taskAttentionTone>]>([
+    ["finished and unread", { status: "ready" }, true, "success"],
+    ["finished and read", { status: "ready" }, false, null],
+    ["needs input", { status: "needsInput" }, true, "warning"],
+    ["failed", { status: "failed" }, true, "danger"],
+    ["usage limited", { status: "limited" }, true, "danger"],
+    ["interrupted", { status: "ready", interrupted: { reason: "windowClose", atMs: 1 } }, true, "warning"],
+    [
+      "waiting for network",
+      {
+        status: "running",
+        retry: { attempt: 1, maxRetries: null, retryAtMs: null, error: null, deadlineMs: 2 },
+      },
+      true,
+      "warning",
+    ],
+    ["running", { status: "running" }, true, null],
+    ["starting", { status: "starting" }, true, null],
+    ["archived", { status: "archived" }, true, null],
+  ])("maps %s to its attention tone", (_name, overrides, unread, expected) => {
+    expect(taskAttentionTone({ ...task("one"), ...overrides }, unread)).toBe(expected);
+  });
+
+  it("shows a success dot on the task and a clickable blue status count even when all tasks are idle", () => {
     emit({ type: "task", task: task("one", "ready") });
     emit({ type: "attention", task: "one", eventId: "one:finished:1", reason: "finished" });
     render(
@@ -442,14 +467,29 @@ describe("agent unread indicators", () => {
         <AgentsStatus />
       </>,
     );
-    expect(screen.getByRole("img", { name: "Unread" })).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "Ready" })).toHaveClass(feedbackStyles["tone-success"]!);
+    expect(screen.getByRole("button", { name: "1 unread" }).querySelector(`.${agentsStyles.unreadDot}`)).toHaveClass(
+      agentsStyles.unreadDot!,
+    );
     fireEvent.click(screen.getByRole("button", { name: "1 unread" }));
     expect(backend.openInput).toHaveBeenCalledWith(expect.objectContaining({ data: { task: "one", title: "one" } }), {
       focus: true,
     });
     show();
-    expect(screen.queryByRole("img", { name: "Unread" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "Ready" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /unread/ })).not.toBeInTheDocument();
+  });
+
+  it.each<[string, Partial<AgentTask>, string, string]>([
+    ["needs input", { status: "needsInput" }, "Needs input", "tone-warning"],
+    ["failed", { status: "failed" }, "Failed", "tone-danger"],
+    ["limited", { status: "limited" }, "Usage limit", "tone-danger"],
+    ["interrupted", { status: "ready", interrupted: { reason: "quit", atMs: 1 } }, "Interrupted", "tone-warning"],
+  ])("uses the %s outcome tone in the Agents list", (_name, overrides, label, toneClass) => {
+    emit({ type: "task", task: { ...task("one"), ...overrides } });
+    act(() => useAgents.setState((s) => ({ unread: new Set(s.unread).add("one") })));
+    render(<AgentsView />);
+    expect(screen.getByRole("status", { name: label })).toHaveClass(feedbackStyles[toneClass]!);
   });
 
   it("counts unread and needs-input tasks once each in the sidebar badge", () => {
@@ -580,6 +620,29 @@ describe("docking a conversation in the tool window", () => {
     disconnect();
     expect(useAgents.getState().docked).toBeNull();
     expect(useAgents.getState().sessionLocation).toBe("toolWindow");
+  });
+});
+
+describe("streaming entries", () => {
+  it("grows the conversation in place, by revision, instead of copying it", () => {
+    const user: AgentEntry = { type: "user", text: "Hi", attachments: [] };
+    const entries: AgentEntry[] = [user, { type: "agent", text: "He" }];
+    useAgents.setState({ entries: new Map([["one", entries]]) });
+    const before = useAgents.getState();
+    const beforeList = before.entries.get("one")!;
+
+    emit({ type: "append", task: "one", subagent: null, index: 1, from: 2, text: "llo" });
+
+    const after = useAgents.getState();
+    expect(after.entries).toBe(before.entries);
+    expect(after.entries.get("one")).toBe(beforeList);
+    expect(beforeList[1]).toEqual({ type: "agent", text: "Hello" });
+    expect(after.entryRevisions.get("one")).toBe(1);
+
+    // A new entry is a structural change: the copy is replaced so array subscribers see it.
+    emit({ type: "entry", task: "one", subagent: null, index: 2, entry: { type: "agent", text: "More" } });
+    expect(useAgents.getState().entries).not.toBe(after.entries);
+    expect(useAgents.getState().entries.get("one")).toHaveLength(3);
   });
 });
 

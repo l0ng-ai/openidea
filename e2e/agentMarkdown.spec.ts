@@ -108,6 +108,23 @@ const css = (reply: ReturnType<Page["locator"]>, selector: string, property: str
     .evaluate((el, name) => getComputedStyle(el).getPropertyValue(name), property);
 const px = (value: string) => Number.parseFloat(value);
 
+test("previews a linked local screenshot on hover", async ({ page }) => {
+  const reply = await openReply(page, "[After](/tmp/review%20shots/after.PNG)", PIXEL);
+  const link = reply.getByRole("link", { name: "After" });
+  await link.hover();
+  const card = page.getByRole("tooltip").filter({ hasText: "after.PNG" });
+  await expect(card).toBeVisible();
+  const image = card.getByRole("img", { name: "after.PNG" });
+  await expect(image).toBeVisible();
+  expect(await image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+  await page.mouse.move(0, 0);
+  await expect(card).toBeHidden();
+  await link.focus();
+  await expect(image).toBeVisible();
+  await link.press("Tab");
+  await expect(card).toBeHidden();
+});
+
 test("opens Windows file links in the editor at their line and column", async ({ page }) => {
   const path = "E:/work/笔记 list.txt";
   const reply = await openReply(
@@ -170,6 +187,55 @@ test("opens slash-prefixed Windows Markdown links with preview content and hover
       )
       .toBe(path);
   }
+});
+
+for (const theme of ["light", "dark"] as const) {
+  test(`keeps inline references visually flat in Markdown (${theme})`, async ({ page }) => {
+    const reply = await openReply(
+      page,
+      [
+        "See [#7895](https://github.com/example/repo/issues/7895), [source file](src/main.ts), [source folder](src/), `87a608d25` and `const value = 1`.",
+        "",
+        "| Issue | Summary |",
+        "| --- | --- |",
+        "| [#7895](https://github.com/example/repo/issues/7895) | Windows opens Thymeleaf |",
+        "| [#8020](https://github.com/example/repo/pull/8020) | Memory usage |",
+      ].join("\n"),
+      undefined,
+      theme,
+    );
+    const links = reply.locator("a[data-gh-kind], a[data-ref-path], code[data-commit-sha]");
+    await expect(links).toHaveCount(6);
+    for (const link of await links.all()) {
+      await expect(link.locator("svg")).toBeVisible();
+      await expect(link).toHaveCSS("border-top-width", "0px");
+      await expect(link).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      await expect(link).toHaveCSS("box-shadow", "none");
+      await link.hover();
+      await expect(link).toHaveCSS("text-decoration-line", "underline");
+      await expect(link).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    }
+    const inlineCode = reply.locator("code").filter({ hasText: "const value = 1" });
+    await expect(inlineCode).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  });
+}
+
+test("aligns a GitHub link label with the surrounding reply text", async ({ page }) => {
+  const reply = await openReply(page, "[PR #8759](https://github.com/example/repo/pull/8759) 已创建，PR 可审阅。");
+  const link = reply.locator("a[data-gh-kind='pr']");
+  await expect(link.locator("svg")).toBeVisible();
+  const offset = await link.evaluate((anchor) => {
+    // Compare the same glyphs so CJK font fallback cannot affect the measurement.
+    function textBottom(node: Node) {
+      const start = node.textContent!.indexOf("PR");
+      const range = document.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, start + 2);
+      return range.getBoundingClientRect().bottom;
+    }
+    return Math.abs(textBottom(anchor.lastChild!) - textBottom(anchor.nextSibling!));
+  });
+  expect(offset).toBeLessThanOrEqual(0.5);
 });
 
 test("styles tables so a reply reads as a table", async ({ page }) => {

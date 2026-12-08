@@ -1969,7 +1969,7 @@ fn fetch_verified(
     cancel: &CancellationToken,
     emit: Emit,
 ) -> IdeResult<PathBuf> {
-    let archive = staging.join(&dl.name);
+    let archive = staging.join("download");
     let candidates = mirror::candidates(&dl.url, downloads);
     let expected = expected_sha256(http, dl, cancel)?;
     let mut failures: Vec<String> = Vec::new();
@@ -2025,7 +2025,9 @@ fn expected_sha256(http: &Http, dl: &sources::Download, cancel: &CancellationTok
     match (&dl.sha256, &dl.checksum_url) {
         (Some(h), _) => Ok(Some(h.clone())),
         (None, Some(url)) => match http.get_text(url, cancel) {
-            Ok(text) => Ok(sources::parse_checksum(&text, &dl.name)),
+            Ok(text) => sources::parse_checksum(&text, &dl.name)
+                .map(Some)
+                .ok_or_else(|| IdeError::unavailable(format!("no SHA-256 for {} at {url}", dl.name))),
             Err(e) => Err(if e.kind == ErrorKind::Cancelled {
                 e
             } else {
