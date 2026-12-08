@@ -33,6 +33,7 @@ import { ConfigPickers } from "../ConfigPickers";
 import { HermesProfilePicker } from "../HermesProfilePicker";
 import { McpPicker } from "../McpPicker";
 import { MemoryPicker } from "../MemoryPicker";
+import type { PickerAnchor } from "../SessionPicker";
 import { SkillsPicker } from "../SkillsPicker";
 import styles from "../Session.module.css";
 import autoStyles from "../Automations.module.css";
@@ -559,9 +560,11 @@ export function SessionComposer({
   const [sending, setSending] = useState(false);
   const configChange = useRef<{ loadingModel: boolean } | null>(null);
   const [configuring, setConfiguring] = useState<typeof configChange.current>(null);
+  const addContextRef = useRef<HTMLButtonElement>(null);
+  const addAnchor: PickerAnchor = { button: addContextRef, placement: "top-start" };
   const [mcpOpenRequest, setMcpOpenRequest] = useState(0);
   const [skillsOpenRequest, setSkillsOpenRequest] = useState(0);
-  const [memoryOpenRequest, setMemoryOpenRequest] = useState(0);
+  const [memoryRequest, setMemoryRequest] = useState<{ count: number; anchor: PickerAnchor } | null>(null);
   useAutomationsSync();
   const sessionSchedules = useAutomations((s) => s.snapshot.sessionSchedules);
   const taskSchedules = useMemo(
@@ -721,7 +724,8 @@ export function SessionComposer({
   };
   const openMcp = () => setMcpOpenRequest((n) => n + 1);
   const openSkills = () => setSkillsOpenRequest((n) => n + 1);
-  const openMemory = () => setMemoryOpenRequest((n) => n + 1);
+  const showMemory = (anchor: PickerAnchor) => setMemoryRequest((prev) => ({ count: (prev?.count ?? 0) + 1, anchor }));
+  const openMemory = () => showMemory(addAnchor);
   const shown = usePaneShown();
   const effortAnnouncement = useEffortFocus(focusRoot, shown && task.status !== "archived", task.config, setOption);
   const hasBanners = task.status === "archived" || isWaitingForNetwork(task) || isInterrupted(task) || !!queuedEdit;
@@ -779,6 +783,7 @@ export function SessionComposer({
         onConfig={setOption}
         onSubmit={send}
         onEditLastQueued={task.queue.length > 0 ? onEditLastQueued : undefined}
+        addContextRef={addContextRef}
         onOpenMcp={openMcp}
         onOpenSkills={openSkills}
         onOpenMemory={openMemory}
@@ -823,7 +828,7 @@ export function SessionComposer({
               disabled={task.status === "archived"}
               busy={busy}
               openRequest={mcpOpenRequest}
-              hideTrigger
+              externalAnchor={addAnchor}
               onChange={(next) =>
                 void setTaskMcpOverrides(task.id, next).catch((e: unknown) =>
                   notifications().notify({
@@ -840,7 +845,7 @@ export function SessionComposer({
               disabled={task.status === "archived"}
               busy={busy}
               openRequest={skillsOpenRequest}
-              hideTrigger
+              externalAnchor={addAnchor}
               onChange={(next) =>
                 void setTaskSkillOverrides(task.id, next).catch((e: unknown) =>
                   notifications().notify({
@@ -856,8 +861,8 @@ export function SessionComposer({
               overrides={task.memoryOverrides}
               disabled={task.status === "archived"}
               busy={busy}
-              openRequest={memoryOpenRequest}
-              hideTrigger
+              openRequest={memoryRequest?.count ?? 0}
+              externalAnchor={memoryRequest?.anchor ?? addAnchor}
               onChange={(next) =>
                 void setTaskMemoryOverrides(task.id, next).catch((e: unknown) =>
                   notifications().notify({
@@ -872,7 +877,12 @@ export function SessionComposer({
         }
         actions={
           <>
-            <ComposerContextMeter task={task} onOpenMemory={task.status === "archived" ? undefined : openMemory} />
+            <ComposerContextMeter
+              task={task}
+              onOpenMemory={
+                task.status === "archived" ? undefined : (button) => showMemory({ button, placement: "top-end" })
+              }
+            />
             {showSubmitButton && (
               <SubmitButton
                 label={submitLabel}
@@ -1037,7 +1047,13 @@ function QueueRow({ task, item }: { task: string; item: AgentQueued }) {
  * Compact context-window meter tucked into the composer's right rail; clicking it opens
  * the unified Session Info popover with cost, context breakdown, turn tokens and limits.
  */
-function ComposerContextMeter({ task, onOpenMemory }: { task: AgentTask; onOpenMemory?: () => void }) {
+function ComposerContextMeter({
+  task,
+  onOpenMemory,
+}: {
+  task: AgentTask;
+  onOpenMemory?: (button: RefObject<HTMLButtonElement | null>) => void;
+}) {
   const show = useProject((s) => s.settings?.agents);
   const busy = isBusy(task.status);
   const now = useNow(60_000);

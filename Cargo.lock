@@ -4129,6 +4129,7 @@ dependencies = [
  "ide-core",
  "ide-jsonrpc",
  "ide-mcp",
+ "ide-sdk",
  "ide-tools",
  "ide-vcs",
  "ide-vfs",

@@ -88,9 +88,9 @@ function cachedUpdates(): CachedUpdates | null {
   }
 }
 
-function saveUpdates(at: number, updates: Readonly<Record<string, ToolUpdate>>) {
+function saveUpdates(cached: CachedUpdates) {
   try {
-    localStorage.setItem(UPDATES_KEY, JSON.stringify({ at, updates: Object.values(updates) }));
+    localStorage.setItem(UPDATES_KEY, JSON.stringify(cached));
   } catch {
     // Storage full or unavailable: the next start looks again.
   }
@@ -106,7 +106,7 @@ export function loadToolUpdates(now = Date.now()): Promise<void> {
   return cached && now - cached.at < UPDATES_EVERY_MS ? Promise.resolve() : checkToolUpdates();
 }
 
-/** Publishes the found updates to the workbench, and keeps the shared copy without installed ones. */
+/** Publishes the found updates to this window's status bar. */
 export function publishToolUpdates(): () => void {
   const publish = (updates: Readonly<Record<string, ToolUpdate>>) =>
     useToolUpdates.setState({
@@ -114,10 +114,7 @@ export function publishToolUpdates(): () => void {
     });
   publish(useTools.getState().updates);
   return useTools.subscribe((s, prev) => {
-    if (s.updates === prev.updates) return;
-    publish(s.updates);
-    const cached = cachedUpdates();
-    if (cached) saveUpdates(cached.at, s.updates);
+    if (s.updates !== prev.updates) publish(s.updates);
   });
 }
 
@@ -151,7 +148,7 @@ export function checkToolUpdates(): Promise<void> {
     try {
       const found = await toolsBackend().updates(nextRequestId());
       const updates = Object.fromEntries(found.map((u) => [u.name, u]));
-      saveUpdates(Date.now(), updates);
+      saveUpdates({ at: Date.now(), updates: found });
       useTools.setState({ updates });
     } catch {
       // A failed lookup leaves the last result.
@@ -228,6 +225,9 @@ export function installTool(name: string, opts: { notificationKey?: string } = {
       });
       upsertTool(info);
       endJob(name, null);
+      // Standalone Settings has no status bar. Remove the update from the cache other windows read.
+      const cached = cachedUpdates();
+      if (cached) saveUpdates({ at: cached.at, updates: cached.updates.filter((u) => u.name !== name) });
       useTools.setState((s) => {
         const { [name]: _updated, ...updates } = s.updates;
         return { updates };

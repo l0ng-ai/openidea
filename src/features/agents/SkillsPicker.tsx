@@ -29,6 +29,7 @@ import {
   PickerSessionPill,
   PickerToggle,
   SessionPicker,
+  type PickerAnchor,
 } from "./SessionPicker";
 
 export interface SkillsPickerProps {
@@ -40,8 +41,7 @@ export interface SkillsPickerProps {
   busy?: boolean;
   /** Bumped when `/skills` is invoked from the composer to open this popover. */
   openRequest?: number;
-  /** No button of its own: opened only through `openRequest`, above the composer. */
-  hideTrigger?: boolean;
+  externalAnchor?: PickerAnchor;
   /** Optional overrides for unit tests. */
   backend?: SkillsBackend;
   testData?: {
@@ -62,12 +62,12 @@ export function SkillsPicker({
   disabled = false,
   busy = false,
   openRequest = 0,
-  hideTrigger = false,
+  externalAnchor,
   backend = defaultSkillsBackend,
   testData,
 }: SkillsPickerProps) {
   const tx = useTx();
-  useSkillsCatalogSync(!hideTrigger, backend);
+  useSkillsCatalogSync(!externalAnchor, backend);
   const catalogSkills = useSkillsCatalog((s) => s.skills);
   const skills = testData?.skills ?? catalogSkills;
   const resolved = useMemo(() => resolveSessionSkills(skills, overrides ?? {}), [skills, overrides]);
@@ -93,7 +93,7 @@ export function SkillsPicker({
       disabled={disabled}
       busy={busy}
       openRequest={openRequest}
-      hideTrigger={hideTrigger}
+      externalAnchor={externalAnchor}
       refresh={testData ? undefined : () => void refreshSkillsCatalog(backend)}
       onReset={() => onChange({})}
       footerNote={

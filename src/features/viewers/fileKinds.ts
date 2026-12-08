@@ -11,20 +11,12 @@ export const IMAGE_KIND = "image";
 export const BINARY_KIND = "binary";
 export const MEDIA_KIND = "media";
 
-const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "bmp", "avif"]);
 const MARKDOWN_EXTENSIONS = new Set(["md", "markdown", "mdown", "mkd", "mkdn", "mdwn"]);
 const MDX_EXTENSIONS = new Set(["mdx"]);
 const RST_EXTENSIONS = new Set(["rst"]);
 const MARKDOWN_SOURCE_EXTENSIONS = new Set([...MARKDOWN_EXTENSIONS, "mdx", "ronn", "workbook"]);
 
-function extension(path: string): string {
-  const name = path.slice(path.lastIndexOf("/") + 1);
-  const dot = name.lastIndexOf(".");
-  return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
-}
-
-export const isImagePath = (path: string) => IMAGE_EXTENSIONS.has(extension(path));
-export const isSvgPath = (path: string) => extension(path) === "svg";
+export { isImagePath, isSvgPath } from "@/platform/fileTypes";
 
 /** Whether `path` is an MDX file under Settings › File Types. */
 export function isMdxPath(path: string): boolean {
