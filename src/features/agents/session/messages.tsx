@@ -1,4 +1,6 @@
 import type { AgentEntry, AgentImage } from "@/bindings";
+import { swarmNotice } from "../swarm";
+import { SwarmNotice } from "./SwarmNotice";
 import { useTx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { isMacHost } from "@/platform/keymap";
@@ -370,6 +372,8 @@ export function UserMessage({
       </div>
     );
   }
+  const notice = swarmNotice(entry.text);
+  if (notice !== null) return <SwarmNotice text={notice} />;
   const failed = (title: string) => (e: unknown) => notifications().notify({ level: "error", title, body: String(e) });
   const fail = failed("Couldn't send the message");
   const archived = task.status === "archived";

@@ -3,7 +3,16 @@ import { useTx } from "@/platform/i18n";
 import { Button, Icon, Spinner, tooltipAttrs, type ButtonProps, type IconName } from "@/ui";
 import styles from "./SubmitButton.module.css";
 
-export type SubmitButtonLabel = "Start" | "Starting…" | "Send" | "Queue" | "Steer" | "Send now" | "Stop" | "Stopping…";
+export type SubmitButtonLabel =
+  | "Start"
+  | "Starting…"
+  | "Plan Swarm"
+  | "Send"
+  | "Queue"
+  | "Steer"
+  | "Send now"
+  | "Stop"
+  | "Stopping…";
 
 function iconFor(label: SubmitButtonLabel): { name: IconName; size: number } {
   if (label === "Stop" || label === "Stopping…") return { name: "stop", size: 16 };

@@ -55,6 +55,7 @@ import {
 } from "./composerModel";
 import { highestImageNumber, prependImagePrompt, retainedImages } from "./composerImages";
 import { withQuote } from "./conversation";
+import { loadSwarms, onSwarmEvent, resetSwarms, stripSwarmCommand } from "./swarm";
 import {
   EMPTY_ORGANIZE,
   PINNED_SECTION,
@@ -109,6 +110,8 @@ export interface Draft {
   skillOverrides?: Record<string, AgentSkillMode>;
   /** Per-session memory overrides for the next task. */
   memoryOverrides?: AgentMemoryOverrides;
+  /** The next task coordinates a swarm. */
+  swarm?: boolean;
 }
 
 /** Composer key of the New Task page; sessions use their task id. */
@@ -364,7 +367,7 @@ const fallbackDraft: Draft = {
  */
 export function savedDraft(saved: Partial<Draft>): Draft {
   const { worktreePath: _ignored, ...rest } = saved;
-  const draft = { ...fallbackDraft, ...rest, worktreePath: null };
+  const draft = { ...fallbackDraft, ...rest, worktreePath: null, swarm: false };
   return draft.isolationChosen ? draft : { ...draft, isolation: "local" };
 }
 
@@ -906,6 +909,7 @@ export async function connect(): Promise<void> {
     organize: pruneOrganize(loadOrganize(organizeRoot), tasks),
   });
   notifyTabTitlesChanged();
+  void loadSwarms();
   if (
     !auxiliaryWindow() &&
     useProject.getState().project?.trusted !== false &&
@@ -1100,6 +1104,7 @@ export function disconnect() {
   closedTaskMru.length = 0;
   clearChangeRefreshes();
   resetAllAgentFontZoom();
+  resetSwarms();
   useAgents.setState({
     loaded: false,
     error: null,
@@ -1234,6 +1239,11 @@ function onEvent(e: AgentEvent) {
       onEntryEvent(s, e);
       break;
     }
+    case "swarm":
+    case "swarmPost":
+    case "swarmRemoved":
+      onSwarmEvent(e);
+      break;
   }
 }
 
@@ -1676,11 +1686,14 @@ export async function startTask(
   );
   const reusedWorktree =
     isolation === "worktree" ? (worktreePath !== undefined ? worktreePath : (draft.worktreePath ?? null)) : null;
+  const typedSwarm = command === null ? stripSwarmCommand(composer.text) : null;
+  const swarm = command === null && ((draft.swarm ?? false) || typedSwarm !== null);
+  const sent = typedSwarm !== null ? { ...composer, text: typedSwarm } : composer;
   try {
     const task = await call(
       commands.agentCreate({
         projectRoot,
-        prompt: promptOf(HOME, composer),
+        prompt: promptOf(HOME, sent),
         provider: providerId,
         config,
         isolation,
@@ -1691,6 +1704,7 @@ export async function startTask(
         memoryOverrides: draft.memoryOverrides ?? null,
         // A `!` command runs in the new task before the agent hears anything.
         idle: command !== null,
+        swarm,
       }),
     );
     if (generation !== started) return;
@@ -1698,7 +1712,8 @@ export async function startTask(
     useAgents.setState((s) => ({
       tasks: s.tasks.has(task.id) ? s.tasks : new Map(s.tasks).set(task.id, task),
     }));
-    updateDraft({ projectRoot, worktreePath: null });
+    // Each swarm is chosen on purpose: it costs several agents' usage.
+    updateDraft({ projectRoot, worktreePath: null, swarm: false });
     remember(composer.text.trim());
     clearSubmittedComposer(HOME, composer, started);
     const closed = await editorService().closeInput?.(HOME_KEY);

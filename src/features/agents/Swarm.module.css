@@ -1,0 +1,402 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  border-left: 1px solid var(--border);
+  background: var(--bg-app);
+  font-size: var(--agent-fs-ui, var(--fs-ui));
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-height: var(--h-toolwindow-header);
+  padding: 0 var(--space-2) 0 var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.spacer {
+  flex: 1;
+}
+
+.badge {
+  flex: none;
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-small);
+  background: var(--bg-counter);
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}
+
+.badgeLive {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.summary,
+.waiting {
+  margin: 0;
+  padding: var(--space-1-5) var(--space-3);
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+
+.muted {
+  color: var(--fg-muted);
+}
+
+.warning {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--fs-small);
+}
+
+/* The plan */
+.plan {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-popup);
+  background: var(--bg-island);
+}
+
+.planHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-weight: 600;
+}
+
+.planHead .muted {
+  font-weight: normal;
+  font-size: var(--fs-small);
+}
+
+.planRows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.planRow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.planLine {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.nameField {
+  flex: none;
+  width: 8.5em;
+}
+
+.owns {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+
+.agentValue {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.brief,
+.boardInput {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 0;
+  padding: var(--space-1-5) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-input);
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--fs-small);
+  resize: vertical;
+}
+
+.brief:focus-visible,
+.boardInput:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.planActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+/* The board */
+.board {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.boardBar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+}
+
+.posts {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 0 var(--space-3) var(--space-2);
+  overflow-y: auto;
+  list-style: none;
+}
+
+.post {
+  padding: var(--space-1-5) 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.systemPost .postText {
+  color: var(--fg-muted);
+}
+
+.postHead {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-1-5);
+  min-width: 0;
+  font-size: var(--fs-small);
+}
+
+.seq {
+  color: var(--fg-subtle);
+  font-family: var(--font-mono);
+}
+
+.author {
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.time {
+  flex: none;
+  color: var(--fg-subtle);
+}
+
+.label {
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-small);
+  background: var(--bg-counter);
+  color: var(--fg-secondary);
+}
+
+.label_done,
+.label_approved {
+  color: var(--success);
+}
+
+.label_error {
+  color: var(--danger);
+}
+
+.label_blocked,
+.label_silent {
+  color: var(--warning);
+}
+
+.postText {
+  margin-top: var(--space-0-5);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ref {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ref:hover {
+  text-decoration: underline;
+}
+
+.boardComposer {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--border);
+}
+
+/* Members */
+.members {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-1) var(--space-2) var(--space-2);
+  overflow-y: auto;
+}
+
+.groupHead {
+  margin: var(--space-2) var(--space-1) var(--space-1);
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--fg-secondary);
+}
+
+.memberRows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.memberRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  border-radius: var(--radius-row);
+}
+
+.memberRow:hover {
+  background: var(--bg-tree-hover);
+}
+
+.memberMain {
+  display: grid;
+  flex: 1;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: var(--space-1-5);
+  min-width: 0;
+  padding: var(--space-1) var(--space-1);
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.memberMain:disabled {
+  cursor: default;
+}
+
+.memberName {
+  font-weight: 600;
+}
+
+.memberFacts,
+.memberOwns,
+.memberError {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-small);
+}
+
+.memberFacts {
+  color: var(--fg-muted);
+}
+
+.memberOwns,
+.memberError {
+  grid-column: 2 / -1;
+}
+
+.memberOwns {
+  color: var(--fg-subtle);
+}
+
+.memberError {
+  color: var(--danger);
+}
+
+/* A member's conversation: where it belongs. */
+.memberBanner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: var(--space-1) var(--space-3);
+  border-bottom: 1px solid var(--border);
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+}
+
+.memberBanner strong {
+  color: var(--fg-strong);
+}
+
+/* The coordinator's session split between its conversation and the Swarm pane. */
+.pane {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+
+.fill {
+  flex: 1;
+  min-height: 0;
+}
+
+.pane > .panel {
+  flex: 1;
+}
+
+/* A message from the swarm in a member's conversation. */
+.notice {
+  align-self: stretch;
+  margin: var(--space-1) 0;
+  padding: var(--space-1-5) var(--space-3);
+  border-left: 2px solid var(--accent-soft);
+  color: var(--fg-secondary);
+  font-size: var(--agent-fs-small, var(--fs-small));
+}
+
+.noticeHead {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-bottom: var(--space-0-5);
+  color: var(--fg-muted);
+  font-weight: 600;
+}
+
+.noticeText {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

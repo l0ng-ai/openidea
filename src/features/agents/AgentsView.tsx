@@ -179,6 +179,23 @@ function GroupRow({
   );
 }
 
+/** Swarm members by their coordinator's task, and the ids that list under one. */
+function membersByCoordinator(tasks: Iterable<AgentTask>) {
+  const all = [...tasks];
+  const coordinators = new Map<string, string>();
+  for (const t of all) if (t.swarm?.member === "coordinator") coordinators.set(t.swarm.swarmId, t.id);
+  const byCoordinator = new Map<string, AgentTask[]>();
+  const nested = new Set<string>();
+  for (const t of all) {
+    const coordinator = t.swarm && t.swarm.member !== "coordinator" ? coordinators.get(t.swarm.swarmId) : undefined;
+    if (!coordinator) continue;
+    nested.add(t.id);
+    byCoordinator.set(coordinator, [...(byCoordinator.get(coordinator) ?? []), t]);
+  }
+  for (const list of byCoordinator.values()) list.sort((a, b) => (a.createdMs ?? 0) - (b.createdMs ?? 0));
+  return { byCoordinator, nested };
+}
+
 const sessionTask = (input: EditorInput | null | undefined) =>
   input?.kind === SESSION_KIND ? (input.data as { task?: string } | undefined)?.task : undefined;
 
@@ -301,9 +318,13 @@ export function AgentsView() {
     return `${Math.max(3, age(oldest).length) + 0.5}ch`;
   }, [tasks]);
   const latestAutomated = useMemo(() => latestAutomatedTaskIds(tasks.values()), [tasks]);
+  // Swarm members list under their coordinator, not on their own.
+  const swarmMembers = useMemo(() => membersByCoordinator(tasks.values()), [tasks]);
   const roots = useMemo<Node[]>(() => {
-    const all = [...tasks.values()].filter((t) =>
-      matches ? matches.has(t.id) : automatedTaskVisible(t, unread, automatedRunFilter, latestAutomated),
+    const all = [...tasks.values()].filter(
+      (t) =>
+        (matches ? matches.has(t.id) : automatedTaskVisible(t, unread, automatedRunFilter, latestAutomated)) &&
+        (matches !== null || !swarmMembers.nested.has(t.id)),
     );
     const pinned = pinnedMembers(all, organize);
     return [
@@ -322,10 +343,13 @@ export function AgentsView() {
         ];
       })(),
     ];
-  }, [tasks, organize, matches, unread, automatedRunFilter, latestAutomated, rootOf, workspaceProjects]);
+  }, [tasks, organize, matches, unread, automatedRunFilter, latestAutomated, rootOf, workspaceProjects, swarmMembers]);
   const expanded = useMemo(
-    () => new Set(roots.map(nodeKey).filter((k) => matches || !collapsed.has(k))),
-    [roots, collapsed, matches],
+    () =>
+      new Set(
+        [...roots.map(nodeKey), ...swarmMembers.byCoordinator.keys()].filter((k) => matches || !collapsed.has(k)),
+      ),
+    [roots, collapsed, matches, swarmMembers],
   );
   const searchingRef = useRef(false);
   useEffect(() => {
@@ -673,10 +697,12 @@ export function AgentsView() {
         }
         getChildren={(n) =>
           n.kind === "task"
-            ? undefined
+            ? matches
+              ? undefined
+              : swarmMembers.byCoordinator.get(n.task.id)?.map((task) => ({ kind: "task", task }) as Node)
             : (n.kind === "group" ? n.group.tasks : n.tasks).map((task) => ({ kind: "task", task }) as Node)
         }
-        isExpandable={(n) => n.kind !== "task"}
+        isExpandable={(n) => n.kind !== "task" || (!matches && swarmMembers.byCoordinator.has(n.task.id))}
         expanded={expanded}
         onExpandedChange={(_next, node, open) =>
           setCollapsed((c) => {
@@ -751,7 +777,12 @@ export function AgentsView() {
               const parentAuto = autoMeta ? automationsById.get(autoMeta.automationId) : undefined;
               const detached = Boolean(autoMeta && automationsLoaded && !parentAuto);
               const inAutomatedGroup = sectionOfTask(n.task, organize) === statusSection("automated");
-              const displayTitle = taskDisplayTitle(n.task);
+              const seat = n.task.swarm;
+              const displayTitle =
+                seat && seat.member !== "coordinator" && !matches ? seat.member : taskDisplayTitle(n.task);
+              const membersNeedInput = (swarmMembers.byCoordinator.get(n.task.id) ?? []).some(
+                (m) => m.status === "needsInput",
+              );
               const tooltipParts: string[] = [];
               if (interrupted) {
                 tooltipParts.push(
@@ -785,6 +816,8 @@ export function AgentsView() {
                       displayTitle
                     )}
                   </span>
+                  {seat?.member === "coordinator" && <Icon name="swarm" size={12} label={tx("Swarm")} />}
+                  {membersNeedInput && <Icon name="warning" size={12} label={tx("A member needs input")} />}
                   {autoMeta && <span className={styles.runNumber}>#{autoMeta.runNumber}</span>}
                   {autoMeta && !inAutomatedGroup && (
                     <Icon name="clock" size={12} className={styles.autoCue} label={tx("Automated")} />
