@@ -114,8 +114,10 @@ export function useCommitTrailerCompletion({
   );
 
   const activeIndex = suggestions.length > 0 ? Math.min(active, suggestions.length - 1) : -1;
-  // A value typed out in full needs no list: Enter then starts the next line.
-  const complete = activeQuery !== null && suggestions.some((s) => s.author === activeQuery.query.trim());
+  // A value typed out in full needs no list: Enter then starts the next line. A longer author
+  // that still matches keeps the list open.
+  const complete =
+    activeQuery !== null && suggestions.length === 1 && suggestions[0]!.author === activeQuery.query.trim();
   const open = activeQuery !== null && suggestions.length > 0 && !complete;
 
   const onChange = (text: string, view: EditorView) => {

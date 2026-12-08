@@ -187,6 +187,19 @@ describe("Commit trailer author completion (#8327)", () => {
     expect(view.state.doc.toString()).toBe("Fix crash\n\nCo-authored-by: Bob Jones <bob@example.com>\n");
   });
 
+  it("keeps the list open while a longer author still matches the typed one", async () => {
+    const longer = "Bob Jones <bob@example.com> (work)";
+    vi.mocked(commands.vcsLogUsers).mockResolvedValue({ status: "ok", data: [...AUTHORS, longer] });
+    render(<CommitMessageField runner={runnerOf()} />);
+    const view = viewOf();
+
+    typeDoc(view, "Fix crash\n\nCo-authored-by: Bob Jones <bob@example.com");
+    await screen.findByRole("option", { name: longer });
+    typeDoc(view, "Fix crash\n\nCo-authored-by: Bob Jones <bob@example.com>");
+    await vi.waitFor(() => expect(screen.getByRole("option", { name: AUTHORS[1] })).toBeTruthy());
+    expect(screen.getByRole("option", { name: longer })).toBeTruthy();
+  });
+
   it("does not show completions on regular lines of the commit message", async () => {
     render(<CommitMessageField runner={runnerOf()} />);
     const view = viewOf();
