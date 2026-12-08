@@ -1033,6 +1033,8 @@
   "Recent Configurations": "最近使用的配置",
   "Use Reload CMake Project, then choose the executable target. CMake builds files as part of their targets.": "请使用“重新加载 CMake 项目”，然后选择可执行目标。CMake 会将文件作为所属目标的一部分进行构建。",
   "CMake Build": "CMake 构建",
+  "CMake Install": "CMake 安装",
+  "Installs the CMake project (cmake --install) after building it": "构建后安装 CMake 项目（cmake --install）",
   "CTest": "CTest 测试",
   "Build {0}": "构建 {0}",
   "Not a CMake configure or build configuration": "不是 CMake 配置或构建配置",

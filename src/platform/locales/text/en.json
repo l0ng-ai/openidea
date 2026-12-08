@@ -1263,6 +1263,8 @@
   "Recent Configurations": "Recent Configurations",
   "Use Reload CMake Project, then choose the executable target. CMake builds files as part of their targets.": "Use Reload CMake Project, then choose the executable target. CMake builds files as part of their targets.",
   "CMake Build": "CMake Build",
+  "CMake Install": "CMake Install",
+  "Installs the CMake project (cmake --install) after building it": "Installs the CMake project (cmake --install) after building it",
   "CTest": "CTest",
   "Build {0}": "Build {0}",
   "Not a CMake configure or build configuration": "Not a CMake configure or build configuration",
