@@ -38,6 +38,7 @@ import {
   selectConfig,
   startRun,
   toggleAllConfigurations,
+  toggleGroupCollapsed,
   togglePinned,
   useRun,
 } from "./store";
@@ -47,8 +48,16 @@ import { tx } from "@/platform/i18n";
 import { confirm } from "@/workbench/messages";
 
 type Row =
-  /** A labelled group, or a thin separator when `label` is empty. */
-  | { type: "section"; key: string; label: string }
+  /** A labelled group (collapsible when `group` is set), or a thin separator when `label` is empty. */
+  | {
+      type: "section";
+      key: string;
+      label: string;
+      /** The collapsible group's id (a kind, or "pinned" / "recent"); present only without a search. */
+      group?: string;
+      collapsed?: boolean;
+      count?: number;
+    }
   | { type: "config"; key: string; config: RunConfig; indices: number[] | null }
   | { type: "all"; key: string; count: number; expanded: boolean }
   | { type: "edit"; key: string }
@@ -71,6 +80,7 @@ export function buildRows(
   pinned: readonly string[] = [],
   recent: readonly string[] = [],
   allExpanded = false,
+  collapsedGroups: readonly string[] = [],
 ): Row[] {
   const rows: Row[] = [];
   const cmake = configs.some(isCMakeProjectConfig);
@@ -81,18 +91,23 @@ export function buildRows(
     list
       .map((c) => ({ c, indices: query ? fuzzyMatch(cmakeConfigName(c), query) : null }))
       .filter((x) => !query || x.indices);
-  const pushGroup = (label: string | null, key: string, list: readonly RunConfig[], prefix = "c") => {
+  const pushGroup = (label: string | null, key: string, list: readonly RunConfig[], prefix = "c", group?: string) => {
     const matched = matching(list);
     if (matched.length === 0) return;
-    if (label !== null) rows.push({ type: "section", key, label });
-    for (const { c, indices } of matched) rows.push({ type: "config", key: `${prefix}:${c.id}`, config: c, indices });
+    // A collapsible group hides its rows while folded; a search ignores the folding, so it still finds them.
+    const collapsible = label !== null && group !== undefined && !query;
+    const collapsed = collapsible && collapsedGroups.includes(group);
+    if (label !== null)
+      rows.push({ type: "section", key, label, ...(collapsible ? { group, collapsed, count: matched.length } : {}) });
+    if (!collapsed)
+      for (const { c, indices } of matched) rows.push({ type: "config", key: `${prefix}:${c.id}`, config: c, indices });
   };
   // IDEA: pinned configurations come first, in the order they were pinned.
   const pinnedConfigs = pinned.flatMap((id) => configs.find((c) => c.id === id) ?? []);
-  pushGroup(tx("Pinned"), "s:pinned", pinnedConfigs);
+  pushGroup(tx("Pinned"), "s:pinned", pinnedConfigs, "c", "pinned");
   // Then the ones started last, newest first.
   const recentConfigs = recent.flatMap((id) => configs.find((c) => c.id === id && !pinned.includes(id)) ?? []);
-  pushGroup(cmake ? tx("Recent Configurations") : tx("Recent"), "s:recent", recentConfigs);
+  pushGroup(cmake ? tx("Recent Configurations") : tx("Recent"), "s:recent", recentConfigs, "c", "recent");
   const rest = configs.filter((c) => !pinnedConfigs.includes(c) && !recentConfigs.includes(c));
   // IDEA: once there are pinned or recent configurations, the others fold under "All Configurations"
   // (collapsed by default). Expanded, it lists every configuration by type; a search finds the folded ones.
@@ -118,14 +133,16 @@ export function buildRows(
         "a",
       );
       for (const group of groupConfigs(listed.filter((c) => !isCMakeProjectConfig(c))))
-        pushGroup(group.label, `a:${group.kind}`, group.configs, "a");
+        pushGroup(group.label, `a:${group.kind}`, group.configs, "a", `kind:${group.kind}`);
     }
   } else if (folded && !query) {
     rows.push({ type: "all", key: "all", count: configs.length, expanded: allExpanded });
     if (allExpanded)
-      for (const group of groupConfigs(configs)) pushGroup(group.label, `a:${group.kind}`, group.configs, "a");
+      for (const group of groupConfigs(configs))
+        pushGroup(group.label, `a:${group.kind}`, group.configs, "a", `kind:${group.kind}`);
   } else {
-    for (const group of groupConfigs(rest)) pushGroup(group.label, `s:${group.kind}`, group.configs);
+    for (const group of groupConfigs(rest))
+      pushGroup(group.label, `s:${group.kind}`, group.configs, "c", `kind:${group.kind}`);
   }
   // IDEA: the permanent "Current File" entry (runs the active file's context) follows the configurations.
   const currentIndices = query ? fuzzyMatch(CURRENT_FILE_LABEL, query) : null;
@@ -206,6 +223,7 @@ function ConfigChooser() {
   const pinned = useRun((s) => s.pinned);
   const recent = useRun((s) => s.recent);
   const allExpanded = useRun((s) => s.allExpanded);
+  const collapsedGroups = useRun((s) => s.collapsedGroups);
   const runTargets = useWorkflowSettings((s) => s.runTargets);
   const sessions = useRun((s) => s.sessions);
   const debugSessions = useDebugRunSessions((s) => s.sessions);
@@ -220,8 +238,9 @@ function ConfigChooser() {
         pinned,
         recent,
         allExpanded,
+        collapsedGroups,
       ),
-    [configs, query, selectedId, temporary, pinned, recent, allExpanded],
+    [configs, query, selectedId, temporary, pinned, recent, allExpanded, collapsedGroups],
   );
   const isSection = (r: Row) => r.type === "section";
   const [active, setActive] = useState(() =>
@@ -416,7 +435,26 @@ function ConfigChooser() {
           sectionHeightOf={(r) => (r.type === "section" && !r.label ? SEPARATOR : undefined)}
           renderSection={(r) =>
             r.type === "section" && r.label ? (
-              <T>{r.label}</T>
+              r.group ? (
+                <button
+                  type="button"
+                  className={clsx(styles.chooserRow, styles.chooserGroup)}
+                  aria-expanded={!r.collapsed}
+                  title={r.collapsed ? tx`Expand ${r.label}` : tx`Collapse ${r.label}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (r.group) toggleGroupCollapsed(r.group);
+                  }}
+                >
+                  <Icon name={r.collapsed ? "chevron-right" : "chevron-down"} size={13} />
+                  <span className={styles.chooserName}>
+                    <T>{r.label}</T>
+                    <span className={styles.chooserCount}>{r.count}</span>
+                  </span>
+                </button>
+              ) : (
+                <T>{r.label}</T>
+              )
             ) : (
               <span className={styles.chooserSeparator} role="separator" />
             )

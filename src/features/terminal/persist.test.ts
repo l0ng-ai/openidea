@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { decode } from "./persist";
+import { decode, storageKey } from "./persist";
 import { useProject } from "@/platform/project";
 import {
   closeAll,
@@ -9,6 +9,7 @@ import {
   renameTab,
   splitTab,
   syncTerminalProject,
+  tabTitle,
   unbindTerminals,
   useTerminals,
 } from "./store";
@@ -129,6 +130,40 @@ describe("terminal tab memory", () => {
     syncTerminalProject("/other");
     expect(names()).toEqual(["Local"]);
     expect(getSession(state().tabs[0]!.session)?.state.cwd).toBe("/other");
+  });
+
+  it("restores which default-looking names are generated, explicit, or renamed", () => {
+    syncTerminalProject("/repo");
+    newTab("/repo");
+    const renamed = newTab("/repo");
+    renameTab(renamed.id, renamed.name);
+    newTab("/repo", "Local (3)");
+    syncTerminalProject(null);
+    syncTerminalProject("/repo");
+
+    expect(state().tabs.map((tab) => tab.generatedName)).toEqual([true, true, false]);
+    expect(state().tabs.map((tab) => tabTitle(tab, undefined, () => "本地"))).toEqual([
+      "本地",
+      "Local (2)",
+      "Local (3)",
+    ]);
+  });
+
+  it("still localizes generated names in older saved tabs without the flag", () => {
+    localStorage.setItem(
+      storageKey("/repo"),
+      JSON.stringify({
+        v: 1,
+        layout: "g",
+        tabs: [
+          { id: "one", name: "Local (2)", cwd: "/repo", group: "g" },
+          { id: "two", name: "Build (2)", cwd: "/repo", group: "g" },
+        ],
+      }),
+    );
+    syncTerminalProject("/repo");
+
+    expect(state().tabs.map((tab) => tabTitle(tab, undefined, () => "本地"))).toEqual(["本地 (2)", "Build (2)"]);
   });
 
   it("reopens a predefined shell, and a one-shot command as a plain shell in the same directory", () => {
