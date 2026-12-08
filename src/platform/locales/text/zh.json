@@ -6427,7 +6427,6 @@
   "Automatic Upload": "自动上传",
   "Upload changed files to the default server automatically": "自动将更改的文件上传到默认服务器",
   "Browse Remote Host": "浏览远程主机",
-  "Show the files of a deployment server in the Remote Host tool window": "在“远程主机”工具窗口中显示部署服务器的文件",
   "Open in Browser (Deployed)": "在浏览器中打开（已部署）",
   "Open the deployed URL of the file on the default server's web server": "在默认服务器的 Web 服务器上打开该文件的部署 URL",
   "Deployment Configuration…": "部署配置…",
@@ -6485,7 +6484,6 @@
   "End '{label}' (PID {pid}) and its child processes on the remote host?": "结束远程主机上的“{label}”（PID {pid}）及其子进程？",
   "End '{label}' (PID {pid}) on the remote host?": "结束远程主机上的“{label}”（PID {pid}）？",
   "End Process": "结束进程",
-  "No deployment servers": "没有部署服务器",
   "Download to Project": "下载到项目",
   "New Folder…": "新建文件夹…",
   "Remote files": "远程文件",
@@ -12888,5 +12886,11 @@
   "Checkout failed": "签出失败",
   "Clone failed": "克隆失败",
   "Cloned {name}": "已克隆 {name}",
-  "{done}/{total} steps": "{done}/{total} 步"
+  "{done}/{total} steps": "{done}/{total} 步",
+  "No deployment servers or SSH configurations": "没有部署服务器或 SSH 配置",
+  "Home Folder": "主目录",
+  "Browse SSH Host": "浏览 SSH 主机",
+  "Browse SSH Host…": "浏览 SSH 主机…",
+  "Show the files of a deployment server or SSH host in the Remote Host tool window": "在“远程主机”工具窗口中显示部署服务器或 SSH 主机的文件",
+  "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser).": "在“远程主机”文件浏览器中打开 SSH 配置（`arg`：其 ID；否则显示选择器）。"
 }
