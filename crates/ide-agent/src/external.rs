@@ -927,13 +927,14 @@ mod tests {
         // Titled session.
         jcode_snapshot(&sessions_dir, "session_one", &cwd, None, Some("My custom name"), 20_000);
         // Untitled session falls back to its first prompt.
+        let cwd_escaped = cwd.replace('\\', "\\\\");
         std::fs::write(
             sessions_dir.join("session_two.json"),
             format!(
                 "{{\"id\":\"session_two\",\"messages\":[{{\"id\":\"m1\",\"role\":\"user\",\
                  \"content\":[{{\"type\":\"text\",\
                  \"text\":\"<system-reminder>context</system-reminder>fix the parser\"}}]}}],\
-                 \"working_dir\":\"{cwd}\",\"custom_title\":null,\"saved\":true}}"
+                 \"working_dir\":\"{cwd_escaped}\",\"custom_title\":null,\"saved\":true}}"
             ),
         )
         .unwrap();
@@ -942,7 +943,7 @@ mod tests {
             sessions_dir.join("session_three.json"),
             format!(
                 "{{\"id\":\"session_three\",\"messages\":[],\
-                 \"working_dir\":\"{cwd}\",\"custom_title\":null,\"saved\":true}}"
+                 \"working_dir\":\"{cwd_escaped}\",\"custom_title\":null,\"saved\":true}}"
             ),
         )
         .unwrap();
