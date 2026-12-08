@@ -1503,7 +1503,8 @@ mod tests {
             linked_projects: Some(vec!["a".into(), "b".into()]),
             ..Default::default()
         };
-        let mut model = crate::load_linked(root, &root.join("cache"), None, &Default::default(), &settings);
+        let mut model =
+            crate::load_linked(root, &root.join("cache"), None, &Default::default(), &settings, &Default::default());
         model.gradle[0].env.insert("JAVA_HOME".into(), "/jdk-a".into());
         model.gradle[1].env.insert("JAVA_HOME".into(), "/jdk-b".into());
         let all =
@@ -1577,7 +1578,8 @@ mod tests {
             linked_projects: Some(vec![external.to_string_lossy().into_owned()]),
             ..Default::default()
         };
-        let mut model = crate::load_linked(&root, &base.join("cache"), None, &Default::default(), &settings);
+        let mut model =
+            crate::load_linked(&root, &base.join("cache"), None, &Default::default(), &settings, &Default::default());
         model.gradle[0].env.insert("JAVA_HOME".into(), "/external-jdk".into());
         let all =
             super::plan(&root, &model, super::BuildKind::Build, None, None, None, &CancellationToken::new()).unwrap();

@@ -132,6 +132,7 @@ fn load_synced(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
         ide_sdk::apply::maven_local_repository(root, settings),
         &settings.languages.java.maven,
         &settings.languages.java.gradle,
+        &settings.languages.sbt,
         maven_jdk_version(root, settings),
     )
 }
@@ -638,6 +639,84 @@ pub async fn gradle_link_projects(host: &Host, window: &str, paths: Vec<String>)
 pub async fn gradle_unlink_projects(host: &Host, window: &str, paths: Vec<String>) -> IdeResult<BuildModel> {
     // Stops importing the selected independent builds; files and saved run configurations stay intact.
     set_gradle_projects(host, window, paths, false).await
+}
+
+fn linked_sbt_paths(
+    root: &Path,
+    settings: &ide_core::settings::SbtSettings,
+    paths: &[String],
+    link: bool,
+) -> IdeResult<Vec<String>> {
+    let existing = settings
+        .linked_projects
+        .clone()
+        .unwrap_or_else(|| ide_build::sbt::load_linked(root, settings).into_iter().map(|b| b.dir).collect());
+    let mut linked = Vec::new();
+    for path in existing {
+        let normalized =
+            ide_build::sbt::normalize_linked_projects(root, std::slice::from_ref(&path)).unwrap_or_else(|_| vec![path]);
+        for path in normalized {
+            if !linked.contains(&path) {
+                linked.push(path);
+            }
+        }
+    }
+    if link {
+        let directories: Vec<String> = paths
+            .iter()
+            .map(|path| {
+                let path = root.join(path);
+                let is_build_file = path.file_name().and_then(|n| n.to_str()) == Some("build.sbt");
+                if is_build_file && path.is_file() {
+                    path.parent().unwrap_or(root).to_string_lossy().into_owned()
+                } else {
+                    path.to_string_lossy().into_owned()
+                }
+            })
+            .collect();
+        for path in ide_build::sbt::normalize_linked_projects(root, &directories)? {
+            if !linked.contains(&path) {
+                linked.push(path);
+            }
+        }
+    } else {
+        let unlinked: Vec<String> = paths.iter().map(|p| ide_build::sbt::linked_project_key(root, p)).collect();
+        linked.retain(|path| !paths.contains(path) && !unlinked.contains(path));
+    }
+    Ok(linked)
+}
+
+async fn set_sbt_projects(host: &Host, window: &str, paths: Vec<String>, link: bool) -> IdeResult<BuildModel> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || {
+        if ide_workspace::workspace::Workspace::load(&project.root)?.is_some() {
+            return Err(IdeError::invalid("Open a workspace member as a project to link sbt builds"));
+        }
+        let linked =
+            linked_sbt_paths(&project.root, &project.settings.effective().languages.sbt, &paths, link)?;
+        let key = "languages.sbt.linkedProjects";
+        let settings =
+            project.settings.set(ide_workspace::settings::SettingsScope::Project, key, serde_json::json!(linked))?;
+        project.refresh_index_scope();
+        project.lsp.reconfigure_soon();
+        project.sink.emit(IdeEvent::SettingsChanged { key: key.into() });
+        project.sink.emit(IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
+        Ok::<BuildModel, IdeError>(load(&project.root, &project.build_cache_dir(), &settings))
+    })
+    .await
+}
+
+#[command(trust = trusted)]
+pub async fn sbt_link_projects(host: &Host, window: &str, paths: Vec<String>) -> IdeResult<BuildModel> {
+    // Links independent builds without changing their sbt files.
+    set_sbt_projects(host, window, paths, true).await
+}
+
+#[command(trust = trusted)]
+pub async fn sbt_unlink_projects(host: &Host, window: &str, paths: Vec<String>) -> IdeResult<BuildModel> {
+    // Stops importing the selected independent builds; files and saved run configurations stay intact.
+    set_sbt_projects(host, window, paths, false).await
 }
 
 struct MavenSourceRefresh {
@@ -2441,7 +2520,9 @@ ide_command::domain!(
     maven_goto_declaration,
     maven_local_repository,
     maven_managed_declarations,
+    sbt_link_projects,
     sbt_sync,
+    sbt_unlink_projects,
     toolchain_check,
     toolchains_detect,
 );

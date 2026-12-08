@@ -754,7 +754,7 @@ mod tests {
         for model in &models {
             run(model).unwrap();
         }
-        let loaded = crate::load_linked(root, &cache, None, &Default::default(), &settings);
+        let loaded = crate::load_linked(root, &cache, None, &Default::default(), &settings, &Default::default());
         assert!(loaded.gradle[0].sync_error.as_deref().unwrap().contains("cannot start"));
         assert!(loaded.gradle[1].sync_error.is_none());
         assert_eq!(loaded.gradle[1].projects[0].tasks[0].name, "healthy");
@@ -765,7 +765,7 @@ mod tests {
         std::fs::set_permissions(&plain_wrapper, std::fs::Permissions::from_mode(0o644)).unwrap();
         models[0].command = plain_wrapper.to_string_lossy().into_owned();
         run(&models[0]).unwrap();
-        let loaded = crate::load_linked(root, &cache, None, &Default::default(), &settings);
+        let loaded = crate::load_linked(root, &cache, None, &Default::default(), &settings, &Default::default());
         assert!(loaded.gradle[0].sync_error.is_none());
         assert_eq!(loaded.gradle[0].projects[0].tasks[0].name, "plain");
         assert!(loaded.gradle[1].sync_error.is_none());
@@ -825,7 +825,7 @@ mod tests {
                 root.join(&model.dir).canonicalize().unwrap().to_string_lossy()
             );
         }
-        let load = || crate::load_linked(root, &cache, None, &Default::default(), &settings);
+        let load = || crate::load_linked(root, &cache, None, &Default::default(), &settings, &Default::default());
         let model = load();
         assert_eq!(model.gradle[0].projects[0].tasks[0].name, "customa");
         assert_eq!(model.gradle[1].projects[0].tasks[0].name, "customb");
@@ -843,7 +843,11 @@ mod tests {
         assert!(sync_gradle_model(root, &cache, &models[0], &SyncOptions::default(), &cancel, &|_| {}).is_err());
         assert_eq!(std::fs::read(gradle::cache_dir(&cache, "a").join(GRADLE_CACHE)).unwrap(), before);
         let unlinked = ide_core::settings::GradleSettings { linked_projects: Some(vec![]), ..Default::default() };
-        assert!(crate::load_linked(root, &cache, None, &Default::default(), &unlinked).gradle.is_empty());
+        assert!(
+            crate::load_linked(root, &cache, None, &Default::default(), &unlinked, &Default::default())
+                .gradle
+                .is_empty()
+        );
         assert!(crate::gradle_source_roots(root, &cache, &unlinked).is_empty());
     }
 
@@ -1295,7 +1299,8 @@ mod tests {
         sync_maven(&root, &cache, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
         let args = std::fs::read_to_string(root.join("mvnw-args")).unwrap();
         assert!(args.contains("maven-help-plugin:"), "args: {args}");
-        let loaded = crate::load_linked(&root, &cache, None, &Default::default(), &Default::default());
+        let loaded =
+            crate::load_linked(&root, &cache, None, &Default::default(), &Default::default(), &Default::default());
         let maven = loaded.maven.unwrap();
         assert!(maven.synced_at.is_some() && maven.sync_error.is_none(), "{:?}", maven.sync_error);
         assert_eq!(std::fs::metadata(&mvnw).unwrap().permissions().mode() & 0o777, 0o644);
@@ -1335,7 +1340,17 @@ mod tests {
 
     #[cfg(unix)]
     fn loaded_with_jdk((root, cache): &(PathBuf, PathBuf), jdk: Option<u32>) -> MavenModel {
-        crate::load_linked_with_jdk(root, cache, None, &Default::default(), &Default::default(), jdk).maven.unwrap()
+        crate::load_linked_with_jdk(
+            root,
+            cache,
+            None,
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+            jdk,
+        )
+        .maven
+        .unwrap()
     }
 
     #[cfg(unix)]
@@ -1572,7 +1587,7 @@ mod tests {
         std::fs::remove_file(root.join("project/Dependencies.scala")).unwrap();
         std::fs::write(root.join("project/metals.sbt"), "addSbtPlugin(x)").unwrap();
         assert_eq!(state(), (true, false), "Metals' own plugin file is not the user's build");
-        let roots = crate::sbt_source_roots(root, &cache);
+        let roots = crate::sbt_source_roots(root, &cache, &Default::default());
         assert_eq!(
             roots
                 .iter()

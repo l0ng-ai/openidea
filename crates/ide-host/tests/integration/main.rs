@@ -81,6 +81,7 @@ mod roslyn_metadata_as_source;
 mod roslyn_project_references;
 mod rpc;
 mod run_configs;
+mod sbt_linkage;
 mod search_encoding;
 mod settings_sync;
 mod spell_dictionary;
