@@ -486,6 +486,52 @@ fn copilot_session_in_use(dir: &Path) -> bool {
     })
 }
 
+/// Whether `id` can be joined onto a directory: the CLIs' session ids are UUIDs, so a path
+/// separator or a dot never belongs in one.
+fn plain_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// What Claude Code keeps of session `id`: its transcript and the folder beside it (subagents,
+/// tool results).
+pub fn claude_session_files(config_dir: &Path, cwd: &Path, id: &str) -> Vec<PathBuf> {
+    if !plain_id(id) {
+        return Vec::new();
+    }
+    let projects = config_dir.join("projects");
+    let direct = projects.join(history::escape(cwd)).join(format!("{id}.jsonl"));
+    // Long paths are shortened in the folder name; the session id is unique anyway.
+    let transcript = std::iter::once(direct)
+        .chain(
+            std::fs::read_dir(&projects).into_iter().flatten().flatten().map(|d| d.path().join(format!("{id}.jsonl"))),
+        )
+        .find(|p| p.is_file());
+    let Some(transcript) = transcript else { return Vec::new() };
+    let folder = transcript.with_file_name(id);
+    std::iter::once(transcript).chain(folder.is_dir().then_some(folder)).collect()
+}
+
+/// Codex's rollout of thread `id`: `<home>/.codex/sessions/**/rollout-<time>-<id>.jsonl`.
+pub fn codex_session_files(codex_home: &Path, id: &str) -> Vec<PathBuf> {
+    if !plain_id(id) {
+        return Vec::new();
+    }
+    let mut files = Vec::new();
+    rollout_files(&codex_home.join("sessions"), 4, &mut files);
+    let suffix = format!("-{id}.jsonl");
+    files.retain(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(&suffix)));
+    files
+}
+
+/// Copilot's state folder of session `id`: `<config>/session-state/<id>`.
+pub fn copilot_session_files(copilot_home: &Path, id: &str) -> Vec<PathBuf> {
+    if !plain_id(id) {
+        return Vec::new();
+    }
+    let dir = copilot_home.join("session-state").join(id);
+    if dir.is_dir() { vec![dir] } else { Vec::new() }
+}
+
 /// Copilot sessions of the project at `root`: `<config>/session-state/<id>`, titled by VS Code's
 /// Agent Host summary/rename (when started from VS Code), their recorded CLI name, or first prompt.
 /// Directories without an event log are unfinished sessions and are not listed.

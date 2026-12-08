@@ -9196,7 +9196,6 @@
   "sbt projects": "Проекты sbt",
   "No sbt projects": "Нет проектов sbt",
   "Reload sbt Projects": "Перезагрузить проекты sbt",
-  "Re-reads the projects of build.sbt": "Повторно считывает проекты из build.sbt",
   "Run sbt Task": "Запустить задачу sbt",
   "sbt Task": "Задача sbt",
   "Open build.sbt": "Открыть build.sbt",
