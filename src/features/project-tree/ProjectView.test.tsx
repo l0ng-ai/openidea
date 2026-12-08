@@ -49,7 +49,9 @@ vi.mock("@/bindings", async (orig) => {
 });
 const dragOut = vi.hoisted(() => ({
   canDragOut: vi.fn(() => false),
+  canDragOutRemote: vi.fn(() => false),
   dragOut: vi.fn(async (_paths: readonly string[]) => true),
+  dragOutRemote: vi.fn(async () => true),
   isDraggingOut: vi.fn(() => false),
 }));
 vi.mock("@/platform/dragOut", () => dragOut);
@@ -1119,9 +1121,24 @@ describe("ProjectView", () => {
       move(-5);
       release();
       expect(dragOut.dragOut).toHaveBeenCalledOnce();
+
+      // Remote SSH window on macOS hands the selected entries to OS file-promise drag-out.
+      dragOut.canDragOut.mockReturnValue(false);
+      dragOut.canDragOutRemote.mockReturnValue(true);
+      press();
+      move(40);
+      move(window.innerWidth + 5);
+      expect(dragOut.dragOutRemote).toHaveBeenCalledExactlyOnceWith({ kind: "remoteProject" }, [
+        { path: `${ROOT}/README.md`, name: "README.md", isDir: false },
+        { path: `${ROOT}/src`, name: "src", isDir: true },
+      ]);
+      expect(ghost()).toBeNull();
+      release();
     } finally {
       dragOut.canDragOut.mockReturnValue(false);
+      dragOut.canDragOutRemote.mockReturnValue(false);
       dragOut.dragOut.mockClear();
+      dragOut.dragOutRemote.mockClear();
     }
   });
 

@@ -34,7 +34,9 @@ import {
 import { useStore } from "zustand";
 import { attachDocument, diffSideExtensions, embeddedEditorExtensions, type DocumentAttachment } from "@/editor/api";
 import { findChangedRanges, setFindOpen } from "@/editor/core/cm/find";
-import { softWrapActive } from "@/editor/core/cm/prefs";
+import { codeSoftWraps, softWrapActive } from "@/editor/core/cm/prefs";
+import { unifiedChunkRows } from "./chunkRows";
+import { smoothScrollIntoView } from "@/editor/core/cm/smoothScroll";
 import { FindPanel, searchAgain, seedFind, type FindTarget } from "@/editor/core/view/FindBar";
 import { executeAction, getAction } from "@/platform/actions";
 import { auxiliaryWindow } from "@/platform/auxWindow";
@@ -51,13 +53,7 @@ import { isRemoteWindow } from "@/platform/remote";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { Button, Icon, IconButton, Select, Spinner, T, isPopupOpen, showContextMenu, type MenuItem } from "@/ui";
 import { registerSoftWrapSurface } from "@/workbench/softWrap";
-import {
-  editorService,
-  notifications,
-  useEditorShown,
-  useToolWindowShown,
-  type EditorInput,
-} from "@/workbench/contributions";
+import { editorService, notifications, usePaneShown, type EditorInput } from "@/workbench/contributions";
 import {
   cachedLanguageFor,
   changedLineGutters,
@@ -66,7 +62,6 @@ import {
   documentTooltips,
   firstLineOf,
   languageFor,
-  unifiedLeftDiff,
   viewerBase,
 } from "./cm";
 import { collapsedDiffLines } from "./collapsedDiffLines";
@@ -131,7 +126,7 @@ import {
   type DiffViewerHost,
   type DiffViewerPane,
 } from "./diffViewerProviders";
-import { animateScrollTop, PaddedPanes, UnalignedPanes, type DiffPanes } from "./diffScroll";
+import { PaddedPanes, UnalignedPanes, type DiffPanes } from "./diffScroll";
 import { groupOf } from "./changes";
 import {
   commitLineTarget,
@@ -609,9 +604,7 @@ function TwoPaneDiff({
   const viewsRef = useRef<Views | null>(null);
   // The sides' tooltips live under `document.body` (`documentTooltips`): a hidden diff (another
   // tab, a hidden tool window) closes its hover popups, as an editor tab's leave with it.
-  const tabShown = useEditorShown();
-  const toolWindowShown = useToolWindowShown();
-  const shown = tabShown && toolWindowShown;
+  const shown = usePaneShown();
   useEffect(() => {
     if (shown) return;
     const views = viewsRef.current;
@@ -809,9 +802,13 @@ function TwoPaneDiff({
   // Soft wraps follow the editor's (Settings › Editor › General) unless toggled in the viewer settings.
   const editorSoftWrap = useProject((s) => softWrapActive(s.settings?.editor?.softWrap, editorPrefs(s.settings), path));
   const softWrap = opts.softWrap ?? editorSoftWrap;
+  // Wrapped parts hang at the line's indent, as in the editor ("Use original line's indent for wrapped parts").
+  const softWrapIndent = useProject((s) => editorPrefs(s.settings).general.softWrapIndent);
   const wrapSlot = useMemo(() => new Compartment(), []);
   const softWrapRef = useRef(softWrap);
   softWrapRef.current = softWrap;
+  const softWrapIndentRef = useRef(softWrapIndent);
+  softWrapIndentRef.current = softWrapIndent;
   const toggleSoftWrapRef = useRef(() => {});
   toggleSoftWrapRef.current = () => setOpts({ softWrap: !softWrapRef.current });
 
@@ -930,7 +927,7 @@ function TwoPaneDiff({
       }),
       collapseUnchanged ? collapsedDiffLines() : [],
       changedRanges,
-      wrapSlot.of(softWrapRef.current ? EditorView.lineWrapping : []),
+      wrapSlot.of(codeSoftWraps(softWrapRef.current, softWrapIndentRef.current)),
       // Esc closes the find bar before it collapses the selection (a found match); open popups go first.
       Prec.high(keymap.of([{ key: "Escape", run: () => findEscape.current() }])),
       lang,
@@ -1125,12 +1122,13 @@ function TwoPaneDiff({
               : [],
           includable ? unifiedCommitSelection : [],
           highlightChanges ? diffWords : [],
-          unifiedOnLeft ? unifiedLeftDiff(highlightChanges) : [],
+          unifiedChunkRows(unifiedOnLeft, highlightChanges),
           unifiedMergeView({
             original: unifiedOnLeft ? textB : textA,
             highlightChanges,
-            gutter: !unifiedOnLeft,
-            syntaxHighlightDeletions: true,
+            // `unifiedChunkRows` draws the other side's rows and the change gutter.
+            gutter: false,
+            syntaxHighlightDeletions: false,
             mergeControls: false,
             collapseUnchanged,
             diffConfig,
@@ -1270,7 +1268,7 @@ function TwoPaneDiff({
       if (!view) continue;
       const anchor = anchors ? (view === views.a ? anchors.a : anchors.b) : view.scrollSnapshot();
       view.dispatch({
-        effects: [wrapSlot.reconfigure(softWrap ? EditorView.lineWrapping : []), ...(anchor ? [anchor] : [])],
+        effects: [wrapSlot.reconfigure(codeSoftWraps(softWrap, softWrapIndent)), ...(anchor ? [anchor] : [])],
       });
     }
     // MergeView inserts alignment spacers on its next measure, after the panes have reflowed.
@@ -1285,7 +1283,7 @@ function TwoPaneDiff({
       });
       return () => cancelAnimationFrame(frame);
     }
-  }, [softWrap, wrapSlot, fit]);
+  }, [softWrap, softWrapIndent, wrapSlot, fit]);
 
   useEffect(() => viewsRef.current?.panes?.setSync(opts.syncScroll), [opts.syncScroll]);
 
@@ -1434,36 +1432,21 @@ function TwoPaneDiff({
         state: v.state,
         dispatch: (tr) => {
           const selection = tr.selection ?? v.state.selection;
-          // No scrollIntoView effect: it would set scrollTop in the same measure and cut off the
-          // smooth scroll below, which centres the caret.
+          // No scrollIntoView effect: it would cut off the smooth scroll below, which centres the caret.
           v.dispatch({ selection, userEvent: "select.byChunk" });
           // CodeMirror draws the caret only in a focused editor, so a difference reached from
           // the toolbar, a menu or F7 pressed after those would move an invisible caret.
           v.focus();
-          const scroller = views.merge && !views.panes ? views.merge.dom : v.scrollDOM;
-          v.requestMeasure({
-            key: step,
-            read: () => {
-              const documentTop = v.documentTop - scroller.getBoundingClientRect().top + scroller.scrollTop;
-              const caret = v.coordsAtPos(v.state.selection.main.head);
-              const lineTop = caret
-                ? (caret.top + caret.bottom) / 2 - v.documentTop
-                : v.lineBlockAt(v.state.selection.main.head).top;
-              return documentTop + lineTop - scroller.clientHeight / 2;
-            },
-            write: (top) => {
-              const options: ScrollToOptions = {
-                top: Math.max(0, top),
-                behavior: reducedMotion() ? "instant" : "smooth",
-              };
-              stopJump.current();
-              stopJump.current = () => {};
-              if (views.panes) views.panes.scrollTo(onA ? "a" : "b", options);
-              else if (options.behavior === "smooth")
-                stopJump.current = animateScrollTop(scroller, options.top!, v.defaultLineHeight);
-              else scroller.scrollTo(options);
-            },
-          });
+          const scroll = (follow?: () => void) =>
+            smoothScrollIntoView(v, selection.main.head, {
+              scroller: views.merge && !views.panes ? views.merge.dom : v.scrollDOM,
+              step: follow,
+              smooth: !reducedMotion(),
+            });
+          stopJump.current();
+          stopJump.current = () => {};
+          if (views.panes) views.panes.lead(onA ? "a" : "b", scroll);
+          else stopJump.current = scroll();
         },
       });
       if (v !== views.b) {
@@ -1882,7 +1865,8 @@ function TwoPaneDiff({
         ? selected
         : [{ first: line, last: line }];
       const lines =
-        unified ?? (target?.closest(".cm-deletedChunk") ? null : { [hit.side === "left" ? "old" : "current"]: ranges });
+        unified ??
+        (target?.closest(".cm-diffChunkRows-deleted") ? null : { [hit.side === "left" ? "old" : "current"]: ranges });
       const arg = lines && commitLineTarget({ path, view: local, selection: lines });
       if (arg) {
         inclusion.push(

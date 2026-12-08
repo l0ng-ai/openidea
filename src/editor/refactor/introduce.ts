@@ -259,8 +259,94 @@ async function perform(p: Prepared, expr: SyntaxNode): Promise<void> {
   else await introduceConstant(p, expr, at.chain, at.self);
 }
 
+/** `text` with string literals and comments blanked out, so their contents aren't read as code. */
+const codeOnly = (text: string) =>
+  text.replace(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, " ");
+
+/** `right` is the operand of `a && right` (`||`, `??`, `?:`, `and`, `or`): evaluated only sometimes. */
+function shortCircuits(doc: Text, parent: SyntaxNode, right: SyntaxNode): boolean {
+  const op = doc.sliceString(rangeToOffsets(doc, parent.range).from, rangeToOffsets(doc, right.range).from);
+  return /(&&|\|\||\?\?|\?:|\band|\bor)\s*$/.test(codeOnly(op));
+}
+
+const isAssignment = (text: string, i: number) =>
+  text[i] === "=" && text[i + 1] !== "=" && !"=!<>".includes(text[i - 1] ?? "");
+
+/**
+ * Whether code of the statement before the expression at `from`–`to` may run before it and change
+ * what it gives once declared above the statement — a call, `++` / `--`, or an assignment inside
+ * parentheses (`sink(i++, i)`, `f(next(), it.value)`) — or, when the expression itself may change
+ * something, read a value before it (`sink(counter, bump())`). Cautious: a refusal costs less than
+ * reordering.
+ */
+function runsEarlier(doc: Text, stmtFrom: number, from: number, to: number): boolean {
+  const text = codeOnly(doc.sliceString(stmtFrom, from));
+  if (/\+\+|--|\)/.test(text)) return true;
+  let depth = 0;
+  let rhs = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "(") depth++;
+    else if (isAssignment(text, i)) {
+      if (depth > 0) return true;
+      rhs = i + 1;
+    }
+  }
+  const expr = codeOnly(doc.sliceString(from, to));
+  const changes = /\(|\+\+|--/.test(expr) || [...expr].some((_, i) => isAssignment(expr, i));
+  // An operand evaluated before it: an earlier argument or the left side of an operator.
+  return changes && /[,+\-*/%<>&|^!?:~[]/.test(text.slice(rhs));
+}
+
 // ---------------------------------------------------------------------------
 // Variable
+
+/** Why declaring the expression before `statement` would change how often / whether it runs, or null. */
+function hoistBlocker(doc: Text, chain: SyntaxNode[], self: number, statement: SyntaxNode): string | null {
+  for (let i = self; i < chain.length; i++) {
+    const node = chain[i]!;
+    const parent = chain[i + 1];
+    if (!parent || sameRange(node.range, statement.range)) break;
+    if (
+      CONDITIONAL_FIELDS.has(node.field ?? "") ||
+      (node.field === "condition" && LOOP.test(parent.kind)) ||
+      (node.field === "right" && shortCircuits(doc, parent, node))
+    ) {
+      return "the expression is evaluated conditionally or repeatedly by its statement";
+    }
+    if (i > self && /comprehension|generator_expression/.test(node.kind))
+      return "the expression is inside a comprehension";
+  }
+  return null;
+}
+
+/**
+ * Why the expression at `from`–`to` can't be declared before its statement, from the syntax
+ * (postfix `.var` asks before running Introduce Variable, whose server may not check this).
+ */
+export async function hoistRefusal(view: EditorView, from: number, to: number): Promise<string | null> {
+  const ctx = docOf(view);
+  const support = ctx && (await structure.support(ctx.language).catch(() => null));
+  if (!ctx || !support?.tree) return null;
+  await whenSynced(view);
+  const doc = view.state.doc;
+  const at = await structure.expressionAt(ctx.doc, offsetsToRange(doc, from, to));
+  if (!at.expression) return null;
+  // A field initializer has no statement: the server would get an expression it can't hoist.
+  if (!at.statement || !at.block) return "no statement to put the declaration before";
+  // `assert` evaluates its expressions only when assertions are enabled.
+  if (/assert/.test(at.statement.kind))
+    return "the expression is evaluated conditionally or repeatedly by its statement";
+  if (at.functionBoundary)
+    return "the expression is in a lambda with an expression body; convert it to a block body first";
+  const c = chainOf(await structure.nodeAt(ctx.doc, at.expression.range), at.expression.range, at.expression.kind);
+  const blocked = c && hoistBlocker(doc, c.chain, c.self, at.statement);
+  if (blocked) return blocked;
+  const expr = rangeToOffsets(doc, at.expression.range);
+  return runsEarlier(doc, rangeToOffsets(doc, at.statement.range).from, expr.from, expr.to)
+    ? "code before the expression in its statement may run first or change its value"
+    : null;
+}
 
 async function introduceVariable(p: Prepared, expr: SyntaxNode, chain: SyntaxNode[], self: number) {
   const { doc, ctx, at } = p;
@@ -269,18 +355,8 @@ async function introduceVariable(p: Prepared, expr: SyntaxNode, chain: SyntaxNod
   if (at.functionBoundary) {
     return void refuse(p, "the expression is in a lambda with an expression body; convert it to a block body first");
   }
-  // Hoisting before the statement must not change how often / whether it runs.
-  for (let i = self; i < chain.length; i++) {
-    const node = chain[i]!;
-    const parent = chain[i + 1];
-    if (!parent || sameRange(node.range, statement.range)) break;
-    if (CONDITIONAL_FIELDS.has(node.field ?? "") || (node.field === "condition" && LOOP.test(parent.kind))) {
-      return void refuse(p, "the expression is evaluated conditionally or repeatedly by its statement");
-    }
-    if (i > self && /comprehension|generator_expression/.test(node.kind)) {
-      return void refuse(p, "the expression is inside a comprehension");
-    }
-  }
+  const blocked = hoistBlocker(doc, chain, self, statement);
+  if (blocked) return void refuse(p, blocked);
 
   const exprText = nodeText(doc, expr);
   const { from: exprFrom, to: exprTo } = rangeToOffsets(doc, expr.range);
