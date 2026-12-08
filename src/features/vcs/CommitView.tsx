@@ -1518,6 +1518,7 @@ function ChangesTreeContent({ mode, amended, storageKey }: ChangesTreeProps & { 
                   <Icon name={fileIconName(n.label, n.path ?? null)} size={16} className={styles.icon} />
                 )}
                 {label}
+                {n.origin && <span className={styles.origin}>{n.origin}</span>}
                 {n.type !== "file" && (n.group !== "amend" || n.historicalFileCount !== undefined) && (
                   <span className={styles.nodeCount}>
                     {n.group === "ignored"

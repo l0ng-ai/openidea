@@ -5311,7 +5311,6 @@
   "Changelist '{name}' contains {count} changes. They will be moved to '{target}'. Delete the changelist?": "變更清單 '{name}' 包含 {count} 個更改，它們將被移至 '{target}'。是否刪除該變更清單？",
   "{name} (active)": "{name}（活動）",
   "from {path}": "來自 {path}",
-  "{dir} · from {path}": "{dir} · 來自 {path}",
   "Clipboard ↔ {file} (selection)": "剪貼簿 ↔ {file}（所選內容）",
   "Clipboard ↔ {file}": "剪貼簿 ↔ {file}",
   "From Clipboard": "來自剪貼簿",

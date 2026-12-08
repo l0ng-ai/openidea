@@ -92,6 +92,13 @@
 .stageGroupLabel {
   font-weight: 600;
 }
+/* A renamed file's origin keeps the row's own colour, as in IDEA; it gives way after the detail. */
+.origin {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .detail {
   flex: 0 10000 auto;
   min-width: 0;
