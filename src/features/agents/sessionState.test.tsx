@@ -16,6 +16,9 @@ import { ChangesTab } from "./session/ChangesTab";
 import {
   acceptChanges,
   disconnect,
+  updateComposer,
+  cancelQueuedEdit,
+  replySettings,
   forkExternalSession,
   hideImportSessions,
   importExternalSessions,
@@ -368,6 +371,30 @@ it("queues the next message for the chosen agent and preserves earlier reply aut
   } finally {
     setContext("projectOpen", false);
   }
+});
+
+it("restores the recipient when cancelling an edit of a queued handoff", async () => {
+  const active = task("A");
+  const original = { id: "queued", prompt: { text: "For Claude", files: [], images: [], targetProvider: "claude" } };
+  const stashed = { text: "For Codex", files: [], images: [] };
+  useAgents.setState({ queuedEdits: new Map([["A", { original, stashed }]]) });
+  updateComposer("A", {
+    text: original.prompt.text,
+    targetProvider: "claude",
+    targetConfig: [{ id: "effort", value: "high" }],
+  });
+  await cancelQueuedEdit("A");
+  const restored = useAgents.getState().composers.get("A")!;
+  expect(restored.text).toBe(stashed.text);
+  expect(replySettings(active, restored)).toMatchObject({ recipient: "codex", handoff: false, choices: [] });
+});
+
+it("shows the original provider on an archived subagent's reply", async () => {
+  const active = { ...task("A"), previousAgents: [{ provider: "claude", endEntry: 2 }] };
+  useAgents.setState({ tasks: new Map([["A", active]]), providers: [] });
+  render(<SessionEditor input={input("A")} />);
+  fireEvent.click(screen.getByRole("button", { name: /Explore task A/ }));
+  expect((await screen.findByText("Child answer")).closest("[data-author]")).toHaveTextContent("claude");
 });
 
 describe("conversation rows", () => {

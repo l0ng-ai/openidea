@@ -268,6 +268,7 @@ interface StreamProps {
   loadError?: string | null;
   /** The card of the subagent whose conversation this is; `null`: the task's own. */
   subagent: SubagentEntry | null;
+  rootCardIndex?: number;
   onOpenSubagent: (id: string) => void;
   finding: boolean;
   /** Bumped by Find in Conversation: focus the find field again. */
@@ -346,6 +347,7 @@ export function Stream({
   entries,
   revision,
   subagent,
+  rootCardIndex,
   onOpenSubagent,
   finding: findOpen,
   findFocus,
@@ -976,9 +978,9 @@ export function Stream({
   const renderedRows = useMemo(
     () =>
       rows.map((row) => {
+        const index = subagent ? (rootCardIndex ?? -1) : row.index;
         const author =
-          (!subagent && task.previousAgents?.find((segment) => row.index < segment.endEntry)?.provider) ||
-          task.provider;
+          (index >= 0 && task.previousAgents?.find((segment) => index < segment.endEntry)?.provider) || task.provider;
         const images = toolImages(row);
         const isUserTurn = row.kind === "entry" && row.entry.type === "user" && !row.entry.steered;
         return (
@@ -1009,7 +1011,16 @@ export function Stream({
           </div>
         );
       }),
-    [rows, authorHeaders, subagent, task.previousAgents, task.provider, providers, renderConversationRow],
+    [
+      rows,
+      authorHeaders,
+      subagent,
+      rootCardIndex,
+      task.previousAgents,
+      task.provider,
+      providers,
+      renderConversationRow,
+    ],
   );
   return (
     <OpenFolds.Provider value={openFolds}>

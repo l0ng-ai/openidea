@@ -1870,7 +1870,7 @@ export function replySettings(task: AgentTask, composer: ComposerDraft) {
 }
 
 /** The prompt of composer `key`. */
-function promptOf(key: string, composer: ComposerDraft): AgentPrompt {
+export function promptOf(key: string, composer: ComposerDraft): AgentPrompt {
   const prompt = toPrompt(composer);
   const state = useAgents.getState();
   const task = state.tasks.get(key);
@@ -2327,7 +2327,7 @@ export async function cancelQueuedEdit(task: string): Promise<void> {
     queuedEdits.delete(task);
     return { queuedEdits };
   });
-  updateComposer(task, edit.stashed ?? emptyDraft());
+  updateComposer(task, { ...emptyDraft(), ...edit.stashed });
   focusComposer(task);
 }
 

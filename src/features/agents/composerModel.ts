@@ -36,6 +36,8 @@ export interface ComposerDraft {
 }
 
 export const emptyDraft = (): ComposerDraft => ({
+  targetProvider: undefined,
+  targetConfig: undefined,
   text: "",
   files: [],
   images: [],

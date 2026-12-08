@@ -49,7 +49,7 @@ import {
   useAutomations,
   useAutomationsSync,
 } from "../automationsModel";
-import { canSend, emptyDraft, isPerModelOption, retryParts } from "../composerModel";
+import { canSend, emptyDraft, isPerModelOption, retryParts, type ComposerDraft } from "../composerModel";
 import { formatDuration } from "../conversation";
 import { useEffortFocus } from "../effortFocus";
 import { age, interruptionBannerText, isBusy, isInterrupted, isWaitingForNetwork, providerIcon } from "../model";
@@ -62,6 +62,7 @@ import {
   editQueued,
   refreshTaskModels,
   replySettings,
+  promptOf,
   NO_COMMANDS,
   draftConfig,
   refreshModelsForProvider,
@@ -700,7 +701,7 @@ export function SessionComposer({
       void defaultAutomationsBackend
         .createSessionSchedule({
           taskId: task.id,
-          prompt: { text: parsedSchedule.prompt, files: [], images: [] },
+          prompt: scheduledPrompt(task, composer, parsedSchedule.prompt),
           kind,
         })
         .then(async () => {
@@ -844,7 +845,7 @@ export function SessionComposer({
             label: "Schedule or Loop Message",
             icon: "clock",
             disabled: task.status === "archived",
-            submenu: scheduleMenuItems(task, composer.text),
+            submenu: scheduleMenuItems(task, composer),
           },
         ]}
         toolbar={
@@ -1157,7 +1158,12 @@ function ComposerContextMeter({
   );
 }
 
-function scheduleMenuItems(task: AgentTask, draftText: string): MenuItem[] {
+function scheduledPrompt(task: AgentTask, composer: ComposerDraft, text: string) {
+  return { targetProvider: task.provider, ...promptOf(task.id, { ...composer, text }) };
+}
+
+function scheduleMenuItems(task: AgentTask, composer: ComposerDraft): MenuItem[] {
+  const draftText = composer.text;
   const hasDraft = !!draftText.trim();
 
   const scheduleDelayed = async (delaySecs: number) => {
@@ -1166,7 +1172,7 @@ function scheduleMenuItems(task: AgentTask, draftText: string): MenuItem[] {
     try {
       await defaultAutomationsBackend.createSessionSchedule({
         taskId: task.id,
-        prompt: { text, files: [], images: [] },
+        prompt: scheduledPrompt(task, composer, text),
         kind: { kind: "sendLater", runAtMs: Date.now() + delaySecs * 1000 },
       });
       updateComposer(task.id, emptyDraft());
@@ -1186,7 +1192,7 @@ function scheduleMenuItems(task: AgentTask, draftText: string): MenuItem[] {
     try {
       await defaultAutomationsBackend.createSessionSchedule({
         taskId: task.id,
-        prompt: { text, files: [], images: [] },
+        prompt: scheduledPrompt(task, composer, text),
         kind: { kind: "loop", intervalSecs },
       });
       updateComposer(task.id, emptyDraft());

@@ -158,6 +158,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
             revision={viewRevision}
             loadError={loadError}
             subagent={view ? (cards.at(-1) ?? null) : null}
+            rootCardIndex={cards[0] && entries?.indexOf(cards[0])}
             onOpenSubagent={openSubagent}
             finding={finding}
             findFocus={findFocus}

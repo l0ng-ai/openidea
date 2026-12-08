@@ -2081,10 +2081,17 @@ impl AgentManager {
     /// Sends or queues a scheduled turn (`SameTask`, `Send Later`, or `/loop`), carrying its
     /// provenance through `AgentTask::queue` so trust, worktree confinement, and the interactive
     /// approval ceiling are re-verified right before dispatch.
-    pub async fn prompt_scheduled(&self, id: &str, prompt: AgentPrompt, meta: ScheduledTurnMeta) -> IdeResult<()> {
+    pub async fn prompt_scheduled(&self, id: &str, prompt: AgentPrompt, mut meta: ScheduledTurnMeta) -> IdeResult<()> {
         let task = self.task(id)?;
         task.verify_worktree_cwd_confined()?;
-        if !task.state.lock().busy {
+        if prompt.target_provider.is_some() {
+            meta.extra_choices.extend(prompt.target_config.iter().cloned());
+        }
+        let check_current = {
+            let s = task.state.lock();
+            !s.busy && prompt.target_provider.as_ref().is_none_or(|target| target == &s.task.provider)
+        };
+        if check_current {
             self.enforce_scheduled_turn_permissions(id, meta.permissions, &meta.extra_choices).await?;
         }
         self.prompt_inner(id, prompt, false, Some(meta)).await
@@ -2123,6 +2130,8 @@ impl AgentManager {
                 return Err(IdeError::unavailable("Model settings are still loading"));
             }
             if s.busy {
+                let mut prompt = prompt;
+                prompt.target_provider.get_or_insert_with(|| s.task.provider.clone());
                 let item = AgentQueued { id: uuid::Uuid::new_v4().simple().to_string(), prompt, scheduled };
                 if now {
                     s.task.queue.insert(0, item);
@@ -2552,7 +2561,9 @@ impl AgentManager {
             source.release_when_idle();
         }
         let task = Task::restore(file, self.shared.clone());
-        if live.is_none() && !portable {
+        if portable {
+            task.state.lock().history.conversation.archive_session();
+        } else if live.is_none() {
             // Establish the fork before returning so its snapshot cannot drift while the source continues.
             task.ensure_session(epoch).await.map_err(IdeError::internal)?;
             task.release_when_idle();
@@ -2589,7 +2600,7 @@ impl AgentManager {
         if turns == 0 || !task.state.lock().task.previous_agents.is_empty() {
             task.kill();
             let restamped = self.write_rewind(&task, planned).await?;
-            let (first, dir, kept) = {
+            let (first, dir, kept, dirty) = {
                 let mut s = task.state.lock();
                 let first = match s.history.conversation.main.entries.get(cut) {
                     Some(AgentEntry::User { text, .. }) => {
@@ -2601,14 +2612,16 @@ impl AgentManager {
                 s.pending_model = None;
                 s.model_choice += 1;
                 s.discovering_model = None;
-                if turns == 0 {
+                let dirty = if turns == 0 {
                     s.history.conversation = Conversation::default();
                     s.task.previous_agents.clear();
+                    Vec::new()
                 } else {
                     s.history.conversation.truncate(cut);
                     let current = s.task.provider.clone();
                     handoff::retain_history(&mut s.task.previous_agents, &current, cut);
-                }
+                    s.history.conversation.archive_session()
+                };
                 s.needs_handoff = turns != 0;
                 // The fresh session reports its own usage; nothing carries over.
                 s.task.usage = None;
@@ -2616,13 +2629,14 @@ impl AgentManager {
                 s.pending_rollback = 0;
                 s.task.updated_ms = now_ms();
                 Self::finish_rewind(&mut s, turns as usize, restamped);
-                (first, task.turn_dir(), s.history.turns.clone())
+                (first, task.turn_dir(), s.history.turns.clone(), dirty)
             };
             drop(guard);
             task.streamed.lock().clear();
             task.persist();
             self.shared
                 .emit(AgentEvent::Truncated { task: id.to_owned(), length: if turns == 0 { 0 } else { cut as u32 } });
+            task.mark_dirty(dirty);
             task.emit_task();
             self.prune_turn_copies(dir, kept).await;
             return Ok(first);
@@ -4158,6 +4172,10 @@ impl Task {
     /// The task from the parts of `file` other than its history, which `history` holds.
     fn assemble(file: TaskFile, history: StoredHistory, adopt: bool, shared: Arc<Shared>) -> Arc<Self> {
         let mut task = file.task;
+        let mut recipient = &task.provider;
+        for item in &mut task.queue {
+            recipient = item.prompt.target_provider.get_or_insert_with(|| recipient.clone());
+        }
         task.prompt_suggestions.clear();
         config::add_client_options(&shared.base_id(&task.provider), &mut task.config);
         let mut wanted = file.wanted;
@@ -4966,8 +4984,10 @@ impl Task {
                 return;
             }
             self.state.lock().active_scheduled_turn = scheduled.clone();
+            // Scheduled choices are applied by the dispatch guard with the approval ceiling.
+            let choices = if scheduled.is_some() { &[][..] } else { prompt.target_config.as_slice() };
             if let Some(target) = &prompt.target_provider
-                && let Err(reason) = self.prepare_handoff(target, &prompt.target_config, epoch).await
+                && let Err(reason) = self.prepare_handoff(target, choices, epoch).await
             {
                 if self.shared.shut_down_since(epoch) {
                     return;
@@ -6306,6 +6326,7 @@ impl Task {
                 _ => 1,
             }
         });
+        let handoff = self.state.lock().needs_handoff && !resumed;
         let mut model_options = known;
         for choice in &wanted {
             let pending = pending_model.is_some_and(|p| &p.model == choice);
@@ -6343,7 +6364,7 @@ impl Task {
                 }
                 continue;
             }
-            if config::is_per_model_option(&o) && !model_options {
+            if config::is_per_model_option(&o) && !model_options && !handoff {
                 continue;
             }
             // A displayed tier can be inherited. Preserve an explicit Fast/Standard choice
@@ -6387,7 +6408,15 @@ impl Task {
                     } else {
                         if o.category.as_deref() == Some("model") {
                             if o.current.as_deref() != Some(choice.value.as_str()) {
-                                options.retain(|o| !config::is_per_model_option(o));
+                                // Some agents acknowledge the model switch without listing settings.
+                                // Ask the agent to apply the handoff's explicit choices on the new model.
+                                options.retain_mut(|option| {
+                                    if !config::is_per_model_option(option) {
+                                        return true;
+                                    }
+                                    option.current = None;
+                                    handoff && wanted.iter().any(|choice| choice.id == option.id)
+                                });
                             }
                             model_options = false;
                         }
@@ -6396,7 +6425,7 @@ impl Task {
                         }
                     }
                 }
-                Err(e) if pending || explicit || required_ceiling_opt => {
+                Err(e) if pending || explicit || handoff || required_ceiling_opt => {
                     return Err(SessionOpenError { message: self.describe(e), allow_acp_fallback: false });
                 }
                 Err(e) => tracing::warn!("agent task {}: setting {} to {} failed: {e}", self.id, o.id, choice.value),
