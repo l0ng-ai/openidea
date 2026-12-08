@@ -4702,6 +4702,7 @@ dependencies = [
  "lsp-types",
  "parking_lot 0.12.5",
  "percent-encoding",
+ "roxmltree",
  "serde",
  "serde_json",
  "specta",
@@ -7811,6 +7812,15 @@ checksum = "93411e420bcd1a75ddd1dc3caf18c23155eda2c090631a85af21ba19e97093b5"
 dependencies = [
  "smallvec",
  "str_indices",
+]
+
+[[package]]
+name = "roxmltree"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

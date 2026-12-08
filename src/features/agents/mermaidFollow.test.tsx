@@ -95,6 +95,7 @@ it.each([false, true])("preserves scroll ownership when a diagram finishes (away
   const block = await waitFor(() => {
     const el = container.querySelector("[data-mermaid]");
     expect(el).not.toBeNull();
+    expect(mermaid.render).toHaveBeenCalled();
     return el as HTMLElement;
   });
   // The stream holds the conversation at the end (the default when no offset was kept).
