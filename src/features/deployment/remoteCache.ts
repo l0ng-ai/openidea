@@ -6,6 +6,7 @@
  */
 import type { RemoteTreeCache, RemoteTreeEntry } from "@/bindings";
 import { call, commands, isTauri, type RemoteEntry } from "@/platform/ipc";
+import { workflowSettings } from "@/platform/workflowSettings";
 import { deploymentCachePrefix } from "@/platform/remoteSettings";
 import { SSH_TARGET_PREFIX } from "./model";
 import { useDeployment, type RemoteTreeState } from "./store";
@@ -108,6 +109,8 @@ export function startRemoteHostCache(): () => void {
   const persist = (server: string, tree = useDeployment.getState().trees[server]) => {
     timers.delete(server);
     if (!tree || tree.cached || tree.error) return;
+    // A server deleted meanwhile: its caches were removed, so don't write one back.
+    if (!workflowSettings().deployment.servers.some((s) => s.id === server)) return;
     const cache = snapshot(server, tree);
     if (cache) void call(commands.remoteTreeCacheWrite(cache)).catch(() => {});
   };

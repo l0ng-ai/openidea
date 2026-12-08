@@ -103,13 +103,18 @@ pub fn delete(dir: &Path, locations: &[String]) {
 
 /// Removes every cache whose location starts with `prefix` (all of a deployment server's).
 pub fn delete_prefix(dir: &Path, prefix: &str) {
+    /// Only the location: the listings are skipped, not built.
+    #[derive(Deserialize)]
+    struct Located {
+        location: String,
+    }
     let Ok(files) = std::fs::read_dir(dir) else { return };
     for file in files.flatten() {
         let path = file.path();
         let location = std::fs::read(&path)
             .ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .and_then(|v| v.get("location").and_then(|l| l.as_str()).map(str::to_owned));
+            .and_then(|bytes| serde_json::from_slice::<Located>(&bytes).ok())
+            .map(|v| v.location);
         if location.is_some_and(|l| l.starts_with(prefix)) {
             let _ = std::fs::remove_file(path);
         }
