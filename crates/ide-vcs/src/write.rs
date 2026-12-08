@@ -61,33 +61,20 @@ fn configured_ignore_revs(r: &Repo) -> Option<PathBuf> {
     config_file(r, repo.config_snapshot().string("blame.ignoreRevsFile")?.as_ref())
 }
 
-/// The file a path-valued Git setting names, resolved as Git does: `~/` and `~user/` from the
-/// home directory, a relative path from the worktree root.
+/// The file a path-valued Git setting names, resolved as Git does: `~/` from the home directory,
+/// a relative path from the worktree root.
 fn config_file(r: &Repo, value: &BStr) -> Option<PathBuf> {
-    let value = value.trim().as_bstr();
+    let value = value.to_str_lossy();
+    let value = value.trim();
     if value.is_empty() {
         return None;
     }
-    if !value.starts_with(b"~") {
-        return Some(r.root().join(value.to_str_lossy().as_ref()));
+    // `~user/` stays literal, as before: looking a user up (`getpwnam`) isn't thread-safe.
+    if let (Some(rest), Some(home)) = (value.strip_prefix("~/"), gix::path::env::home_dir()) {
+        // Git appends the rest to the home directory; a leading separator must not replace it.
+        return Some(home.join(rest.trim_start_matches(std::path::is_separator)));
     }
-    use gix::config::path::interpolate;
-    let home = gix::path::env::home_dir();
-    let context = interpolate::Context {
-        git_install_dir: None,
-        home_dir: home.as_deref(),
-        home_for_user: Some(interpolate::home_for_user),
-    };
-    // `PathBuf::push` would let the rest of `~//x` replace the home directory; Git keeps it.
-    let value: gix::bstr::BString = match value.find_byte(b'/') {
-        Some(slash) => [&value[..=slash], value[slash..].trim_start_with(|c| c == '/')].concat().into(),
-        None => value.to_owned(),
-    };
-    // A home Git can't find either makes Git fail too; the literal path keeps main's behaviour.
-    let path = gix::config::Path::from(value.as_bstr())
-        .interpolate(context)
-        .unwrap_or_else(|_| PathBuf::from(value.to_str_lossy().as_ref()));
-    Some(r.root().join(path))
+    Some(r.root().join(value))
 }
 
 /// Arguments for the file `blame.ignoreRevsFile` names, which git does not accept as an
