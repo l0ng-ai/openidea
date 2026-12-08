@@ -108,6 +108,23 @@ const css = (reply: ReturnType<Page["locator"]>, selector: string, property: str
     .evaluate((el, name) => getComputedStyle(el).getPropertyValue(name), property);
 const px = (value: string) => Number.parseFloat(value);
 
+test("previews a linked local screenshot on hover", async ({ page }) => {
+  const reply = await openReply(page, "[After](/tmp/review%20shots/after.PNG)", PIXEL);
+  const link = reply.getByRole("link", { name: "After" });
+  await link.hover();
+  const card = page.getByRole("tooltip").filter({ hasText: "after.PNG" });
+  await expect(card).toBeVisible();
+  const image = card.getByRole("img", { name: "after.PNG" });
+  await expect(image).toBeVisible();
+  expect(await image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+  await page.mouse.move(0, 0);
+  await expect(card).toBeHidden();
+  await link.focus();
+  await expect(image).toBeVisible();
+  await link.press("Tab");
+  await expect(card).toBeHidden();
+});
+
 test("opens Windows file links in the editor at their line and column", async ({ page }) => {
   const path = "E:/work/笔记 list.txt";
   const reply = await openReply(
