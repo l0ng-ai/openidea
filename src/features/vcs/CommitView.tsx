@@ -1663,6 +1663,7 @@ export function CommitMessageField({
   const history = messageHistory();
   const trailerCompletion = useCommitTrailerCompletion({
     enabled: git,
+    message,
     field,
     fieldAnchor,
     onApplied: (nextMessage) => {

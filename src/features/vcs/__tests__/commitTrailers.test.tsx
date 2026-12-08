@@ -200,6 +200,17 @@ describe("Commit trailer author completion (#8327)", () => {
     expect(screen.getByRole("option", { name: longer })).toBeTruthy();
   });
 
+  it("dismisses stale suggestions when the commit message is replaced externally", async () => {
+    render(<CommitMessageField runner={runnerOf()} />);
+    const view = viewOf();
+    typeDoc(view, "Co-authored-by: ");
+    await screen.findByRole("listbox", { name: "Commit authors" });
+
+    act(() => useCommit.setState({ message: "Fix" }));
+    expect(view.state.doc.toString()).toBe("Fix");
+    expect(screen.queryByRole("listbox", { name: "Commit authors" })).toBeNull();
+  });
+
   it("does not show completions on regular lines of the commit message", async () => {
     render(<CommitMessageField runner={runnerOf()} />);
     const view = viewOf();

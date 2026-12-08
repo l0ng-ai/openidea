@@ -74,18 +74,20 @@ function makeCaretAnchor(
 
 export function useCommitTrailerCompletion({
   enabled,
+  message,
   field,
   fieldAnchor,
   onApplied,
 }: {
   enabled: boolean;
+  message: string;
   field: RefObject<TextFieldHandle | null>;
   fieldAnchor: RefObject<HTMLDivElement | null>;
   onApplied: (nextMessage: string) => void;
 }) {
   const listId = useId();
   const rowHeight = useRowHeight(ROW_HEIGHT);
-  const [query, setQuery] = useState<TrailerQuery | null>(null);
+  const [query, setQuery] = useState<(TrailerQuery & { message: string }) | null>(null);
   const [authors, setAuthors] = useState<readonly string[]>([]);
   const [active, setActive] = useState(0);
   const fetchToken = useRef(0);
@@ -106,7 +108,7 @@ export function useCommitTrailerCompletion({
     setActive(0);
   };
 
-  const activeQuery = enabled ? query : null;
+  const activeQuery = enabled && query?.message === message ? query : null;
 
   const suggestions = useMemo(
     () => (activeQuery ? matchTrailerAuthors(authors, activeQuery.query) : []),
@@ -123,15 +125,16 @@ export function useCommitTrailerCompletion({
   const onChange = (text: string, view: EditorView) => {
     if (!enabled) return;
     const next = trailerAuthorQuery(text, view.state.selection.main.head);
-    setQuery(next);
+    setQuery(next && { ...next, message: text });
     setActive(0);
     if (next) loadAuthors();
   };
 
   const onSelectionChange = (head: number, view: EditorView) => {
     if (!activeQuery) return;
-    const next = trailerAuthorQuery(view.state.doc.toString(), head);
-    setQuery(next);
+    const text = view.state.doc.toString();
+    const next = trailerAuthorQuery(text, head);
+    setQuery(next && { ...next, message: text });
     if (!next) setActive(0);
   };
 
@@ -158,7 +161,7 @@ export function useCommitTrailerCompletion({
       if (next) {
         event.preventDefault();
         event.stopPropagation();
-        setQuery(next);
+        setQuery({ ...next, message: view.state.doc.toString() });
         setActive(0);
         loadAuthors();
         return true;
