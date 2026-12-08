@@ -736,6 +736,7 @@ run_close_stdin                              trusted            project_host bin
 run_configs                                  trusted            project_host bindings async
 run_container_path                           trusted            project_host bindings async
 run_container_xdebug                         trusted            project_host bindings async
+run_dotnet_discover_tests                    trusted            project_host bindings async
 run_dotnet_resolve                           trusted            project_host bindings async
 run_env_files                                trusted            project_host bindings async
 run_gradle_init_script                       trusted            project_host bindings async

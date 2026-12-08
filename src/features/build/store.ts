@@ -462,10 +462,11 @@ async function executeBuild(
           : [{ label: "Show Build", run: () => toolWindowService().show("build", true) }],
     });
     if (result.success) {
-      // The .NET tool window's commands leave nothing for HotSwap and deployment to pick up.
-      if (!isDotnetTask(meta.kind))
+      // The .NET tool window's other commands leave nothing for listeners (HotSwap, deployment,
+      // the Unit Tests window) to pick up; its Build does.
+      if (!isDotnetTask(meta.kind) || meta.kind === "dotnetBuild")
         notifyBuildCompleted({
-          kind: meta.kind,
+          kind: meta.kind === "dotnetBuild" ? "build" : meta.kind,
           file: meta.file,
           system: result.system,
           userInitiated: meta.userInitiated,
