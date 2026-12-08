@@ -127,6 +127,19 @@ describe("resolveJavaImportConflicts (#8326)", () => {
     expect(m.text).toBe(base);
   });
 
+  it("drops a base import that one side removed instead of bringing it back", () => {
+    const file = (...names: string[]) =>
+      ["package app;", "", ...names.map((name) => `import ${name};`), "", "class App {}", ""].join("\n");
+    const base = file("a.A");
+    const ours = file("b.B");
+    const theirs = file("a.A", "c.C");
+    const m = createMergeState(ours, base, theirs);
+    expect(summarize(m.state).conflicts).toBe(1);
+    expect(m.resolveImports()).toBe(true);
+    expect(m.text).toBe(file("b.B", "c.C"));
+    expect(summarize(m.state).conflicts).toBe(0);
+  });
+
   it("resolves imports added when base had no imports while keeping the blank line before class", () => {
     const base = ["package com.example;", "", "class App {}", ""].join("\n");
     const ours = ["package com.example;", "", "import java.util.List;", "", "class App {}", ""].join("\n");

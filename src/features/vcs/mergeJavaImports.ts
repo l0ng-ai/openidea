@@ -1,6 +1,7 @@
 /**
  * Automatic resolution of conflicts that lie entirely inside a Java file's import block:
- * replaces the conflict with the deduplicated union of both sides' import statements.
+ * replaces the conflict with the deduplicated union of both sides' import statements, minus the
+ * base imports that either side removed.
  */
 import { javaLanguage } from "@codemirror/lang-java";
 import type { EditorState, TransactionSpec } from "@codemirror/state";
@@ -111,7 +112,11 @@ function conflictImports(
   if (!leftImports || !rightImports || !resultImports) return null;
   if (leftImports.length === 0 && rightImports.length === 0) return null;
 
-  return [...leftImports, ...rightImports];
+  // Three-way: an import of the base (the unedited result) that either side removed stays removed.
+  const keys = (list: readonly string[]) => new Set(list.map(normalizeImport));
+  const kept = [keys(leftImports), keys(rightImports)];
+  const removed = new Set(resultImports.map(normalizeImport).filter((key) => kept.some((side) => !side.has(key))));
+  return [...leftImports, ...rightImports].filter((stmt) => !removed.has(normalizeImport(stmt)));
 }
 
 function renderImportConflict(change: MergeChange, statements: readonly string[], seen: Set<string>): string {
@@ -133,7 +138,7 @@ function renderImportConflict(change: MergeChange, statements: readonly string[]
 
 /**
  * Resolves every unresolved conflict in `state` that lies wholly within the Java import block
- * to the deduplicated union of both sides' imports.
+ * to the deduplicated union of both sides' imports, without the base imports either side removed.
  */
 export function resolveJavaImportConflicts(state: EditorState, ours: string, theirs: string): TransactionSpec | null {
   const left = analyzeJavaImports(ours);
