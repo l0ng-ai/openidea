@@ -39,9 +39,35 @@ import {
 } from "./edit";
 import { isDotnetFormatPath, isDotnetProjectPath, isDotnetSolutionPath } from "./target";
 import { closePublish, openPublish } from "./publish";
+import { cancelEf, runEf, type EfCommand } from "./ef";
+import { manageUserSecrets } from "./userSecrets";
 import { activateTree } from "./tree";
 
 const NUGET = "nuget";
+
+/** The title in Find Action, and the shorter one under the project menu's "Entity Framework Core". */
+const EF_ACTIONS: Array<[EfCommand, title: string, menu: string]> = [
+  ["add", "Add EF Core Migration…", "Add Migration…"],
+  ["remove", "Remove Last EF Core Migration…", "Remove Last Migration…"],
+  ["list", "List EF Core Migrations", "List Migrations"],
+  ["update", "Update Database (EF Core)…", "Update Database…"],
+];
+
+function projectToolItems(path: string): MenuItem[] {
+  return [
+    { kind: "action", action: "dotnet.publish", arg: path },
+    {
+      label: "Entity Framework Core",
+      submenu: EF_ACTIONS.map(([command, , label]): MenuItem => ({
+        kind: "action",
+        action: `dotnet.ef.${command}`,
+        arg: path,
+        label,
+      })),
+    },
+    { kind: "action", action: "dotnet.userSecrets", arg: path },
+  ];
+}
 
 export function activate() {
   const disposers = [
@@ -73,6 +99,7 @@ export function activate() {
           cancelCentral();
           cancelAudit();
           cancelDotnetEdit();
+          cancelEf();
         },
       },
       // #7421: solution and project-reference edits; the Project view menu passes the paths.
@@ -159,6 +186,20 @@ export function activate() {
         category: "Build",
         when: "projectOpen",
         run: ({ arg }) => openPublish(arg),
+      },
+      ...EF_ACTIONS.map(([command, title]) => ({
+        id: `dotnet.ef.${command}`,
+        title,
+        category: "Build",
+        when: "projectOpen && !build.running",
+        run: ({ arg }: { arg?: unknown }) => runEf(command, arg),
+      })),
+      {
+        id: "dotnet.userSecrets",
+        title: "Manage User Secrets",
+        category: "Build",
+        when: "projectOpen",
+        run: ({ arg }) => manageUserSecrets(arg),
       },
       {
         id: "dotnet.audit",
@@ -294,7 +335,7 @@ export function activate() {
                 arg: path,
               }))
             : []),
-          ...(isDotnetProjectPath(path) ? [{ kind: "action", action: "dotnet.publish", arg: path } as const] : []),
+          ...(isDotnetProjectPath(path) ? projectToolItems(path) : []),
           ...editItems(path),
         ];
       },

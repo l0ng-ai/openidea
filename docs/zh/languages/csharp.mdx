@@ -101,6 +101,16 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 运行配置的编辑与新建见[运行配置](/zh/guide/run)。
 
+## EF Core 迁移
+
+在项目视图中右键项目文件选择 **Entity Framework Core**，或从“查找操作”运行 **添加 EF Core 迁移…**、**移除最后一个 EF Core 迁移…**、**列出 EF Core 迁移**、**更新数据库（EF Core）…**。请在存放迁移的项目上运行。它们使用 `dotnet ef`（全局工具或本地工具均可）；缺少时通知会提供 `dotnet tool install --global dotnet-ef`（项目的工具清单已列出时提供 `dotnet tool restore`）。
+
+启动项目、DbContext 和目标框架只在有多个时才询问。运行前会先生成启动项目，因此编译错误会带着位置显示在 **构建** 窗口中。新添加的迁移会在编辑器中打开。**更新数据库** 可选择最新迁移、某个较早的迁移，或用 `0` 撤销全部。
+
+## 用户机密
+
+在项目文件上选择 **管理用户机密**（或从“查找操作”运行）会打开它的 `secrets.json`，不存在时创建一个空文件：Windows 上为 `%APPDATA%\Microsoft\UserSecrets\<id>\secrets.json`，其他系统为 `~/.microsoft/usersecrets/<id>/secrets.json`。Id 可以来自 `Directory.Build.props`。项目没有 `UserSecretsId` 时会先询问，因为 `dotnet user-secrets init` 会修改项目文件。
+
 ## 测试
 
 引用了 `Microsoft.NET.Test.Sdk`、MSTest、NUnit 或 xUnit，或者设置了 `IsTestProject` 的项目被视为测试项目，每个都会生成一个 `dotnet test (<项目>)` 配置。
