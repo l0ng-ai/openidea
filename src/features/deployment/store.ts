@@ -41,8 +41,10 @@ interface DeploymentState {
   secret: SecretPrompt | null;
   /** Which workbench part had focus last (targets of actions run from Find Action). */
   part: FocusedPart;
-  /** Server shown in the Remote Host tool window. */
+  /** Server or direct SSH target id shown in the Remote Host tool window. */
   remoteServer: string | null;
+  /** Navigated root paths for direct SSH targets (keyed by target id). */
+  customRoots: Record<string, string>;
   trees: Record<string, RemoteTreeState>;
 }
 
@@ -51,8 +53,13 @@ export const useDeployment = create<DeploymentState>(() => ({
   secret: null,
   part: null,
   remoteServer: null,
+  customRoots: {},
   trees: {},
 }));
+
+export function setCustomRoot(targetId: string, path: string) {
+  useDeployment.setState((s) => ({ customRoots: { ...s.customRoots, [targetId]: path } }));
+}
 
 export const EMPTY_TREE: RemoteTreeState = {
   source: null,
