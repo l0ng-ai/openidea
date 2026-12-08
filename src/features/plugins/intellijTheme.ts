@@ -108,6 +108,7 @@ export const ICLS_COLORS: Record<string, string[]> = {
   INDENT_GUIDE: ["--border-indent-guide"],
   SELECTED_INDENT_GUIDE: ["--border-indent-guide-active"],
   RIGHT_MARGIN_COLOR: ["--border-right-margin"],
+  DOC_COMMENT_GUIDE: ["--border-doc-comment-guide"],
   WHITESPACES: ["--fg-whitespace"],
   METHOD_SEPARATORS_COLOR: ["--border-method-separator"],
   FILESTATUS_MODIFIED: ["--vcs-modified"],

@@ -547,6 +547,11 @@ async fn start_inner(
     } else if !plugin_authorized {
         ide_sdk::apply::resolve_run_command(&mut config, root, &settings);
     }
+    // A plugin's Maven or Gradle goal (a Maven Helper run) runs on the JDK the IDE's own runs of
+    // that build use; the approved program itself stays as it is.
+    if ide_run::is_plugin_owned(&config) {
+        ide_sdk::apply::apply_build_tool_env(&mut config, root, &settings);
+    }
     if config.kind == "go" {
         ide_sdk::apply::apply_to_run_configs_in(
             std::slice::from_mut(&mut config),

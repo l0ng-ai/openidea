@@ -1,17 +1,21 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { DEFAULT_DEPLOYMENT_SERVER } from "@/platform/remoteSettings";
+import { DEFAULT_DEPLOYMENT_SERVER, DEFAULT_SSH_CONFIG } from "@/platform/remoteSettings";
+import { sshTargetId, type RemoteHostTarget } from "./model";
 import {
   chooseUploadFiles,
   chooseUploadFolder,
   downloadTo,
   downloadToProject,
   ensureRoot,
+  navigateRoot,
+  syncWithLocal,
   uploadLocalInto,
 } from "./remoteHost";
 import { useDeployment } from "./store";
 
 const ipc = vi.hoisted(() => ({
   root: vi.fn(),
+  resolveRoot: vi.fn(),
   list: vi.fn(),
   download: vi.fn(),
   downloadInto: vi.fn(),
@@ -22,9 +26,11 @@ const ipc = vi.hoisted(() => ({
   upload: vi.fn(),
   report: vi.fn(),
   confirm: vi.fn(),
+  compare: vi.fn(),
 }));
 vi.mock("./actions", () => ({
   downloadPaths: ipc.download,
+  openComparison: ipc.compare,
   downloadRemoteInto: ipc.downloadInto,
   showReport: ipc.report,
 }));
@@ -46,6 +52,7 @@ vi.mock("@/platform/ipc", async (original) => ({
   isTauri: () => true,
   commands: {
     deployServerRoot: ipc.root,
+    remoteResolveRoot: ipc.resolveRoot,
     remoteList: ipc.list,
     fsEntryKind: ipc.fsEntryKind,
     remoteUploadInto: ipc.upload,
@@ -53,9 +60,10 @@ vi.mock("@/platform/ipc", async (original) => ({
 }));
 
 beforeEach(() => {
-  useDeployment.setState({ trees: {} });
+  useDeployment.setState({ trees: {}, customRoots: {} });
   vi.clearAllMocks();
   ipc.root.mockResolvedValue({ status: "ok", data: { root: "/srv", mappings: [] } });
+  ipc.resolveRoot.mockResolvedValue({ status: "ok", data: "/home/dev" });
   ipc.list.mockResolvedValue({ status: "ok", data: [] });
   ipc.openDialog.mockResolvedValue("/project/src");
   ipc.fsEntryKind.mockResolvedValue({ status: "ok", data: "dir" });
@@ -238,4 +246,58 @@ it("Download to… preselects the Project view folder and downloads by remote ba
   await downloadTo(server, [entry]);
   expect(ipc.openDialog).toHaveBeenLastCalledWith(expect.objectContaining({ defaultPath: "/project/src" }));
   expect(ipc.downloadInto).toHaveBeenLastCalledWith(server, [entry.path], "/chosen");
+});
+
+it("Sync with Local… compares the selected remote path with the local path its mapping gives", async () => {
+  const server = { ...uploadServer, id: "sync-local" };
+  ipc.root.mockResolvedValue({
+    status: "ok",
+    data: { root: "/srv", mappings: [{ local: "/project/site", deployment: "/srv/www" }] },
+  });
+  await syncWithLocal(server, "/srv/www/css");
+  expect(ipc.compare).toHaveBeenCalledWith(server, ["/project/site/css"]);
+
+  await syncWithLocal(server, "/srv/www");
+  expect(ipc.compare).toHaveBeenLastCalledWith(server, ["/project/site"]);
+});
+
+it("Sync with Local… on an unmapped path says so and compares nothing", async () => {
+  const server = { ...uploadServer, id: "sync-unmapped" };
+  ipc.root.mockResolvedValue({
+    status: "ok",
+    data: { root: "/srv", mappings: [{ local: "/project/site", deployment: "/srv/www" }] },
+  });
+  await syncWithLocal(server, "/srv/logs");
+  expect(ipc.compare).not.toHaveBeenCalled();
+  expect(ipc.notify).toHaveBeenCalledWith(
+    expect.objectContaining({ level: "warning", title: "Not mapped to a project path", body: "logs" }),
+  );
+});
+
+it("resolves home root and navigates custom folders for direct SSH targets", async () => {
+  const sshTarget: RemoteHostTarget = {
+    kind: "ssh",
+    id: sshTargetId("prod"),
+    label: "SSH: Prod",
+    config: { ...DEFAULT_SSH_CONFIG, id: "prod", name: "Prod", host: "prod.example" },
+  };
+  await ensureRoot(sshTarget);
+  expect(ipc.resolveRoot).toHaveBeenCalledWith({ kind: "sftp", ssh: "prod" }, "~");
+  expect(ipc.list).toHaveBeenCalledWith({ kind: "sftp", ssh: "prod" }, "/home/dev");
+  expect(useDeployment.getState().trees[sshTarget.id]?.root).toBe("/home/dev");
+
+  ipc.resolveRoot.mockResolvedValueOnce({ status: "ok", data: "/var/log" });
+  await navigateRoot(sshTarget, "/var/log");
+  expect(ipc.resolveRoot).toHaveBeenLastCalledWith({ kind: "sftp", ssh: "prod" }, "/var/log");
+  expect(ipc.list).toHaveBeenLastCalledWith({ kind: "sftp", ssh: "prod" }, "/var/log");
+  expect(useDeployment.getState().trees[sshTarget.id]?.root).toBe("/var/log");
+
+  await uploadLocalInto(sshTarget, ["/Users/dev/app.tar.gz"], "/var/log");
+  expect(ipc.upload).toHaveBeenCalledWith(
+    { kind: "sftp", ssh: "prod" },
+    ["/Users/dev/app.tar.gz"],
+    "/var/log",
+    false,
+    expect.any(Number),
+  );
 });

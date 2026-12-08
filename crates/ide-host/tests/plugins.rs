@@ -7637,6 +7637,45 @@ fn api14_ipc_echo_checks_the_grant_in_the_wasm_binding() {
     assert!(f.run("api14", "ipc", path.to_str()).unwrap_err().contains("not granted"));
 }
 
+/// A helper that accepts the connection and then never answers: the read waits as long as the
+/// call's budget allows and returns empty to the guest, instead of running into the deadline and
+/// trapping the instance (which would count as a crash and eventually fail the plugin).
+#[cfg(unix)]
+#[test]
+fn ipc_read_from_a_stalled_peer_returns_to_the_guest_without_a_crash() {
+    let f = fixture(Limits {
+        timeout: Duration::from_millis(600),
+        max_failures: 3,
+        restart_backoff: Duration::ZERO,
+        ..Limits::default()
+    });
+    let pkg = f._tmp.path().join("api14-stalled-ipc");
+    copy_dir(&sample("api14"), &pkg);
+    let manifest = pkg.join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest)
+        .unwrap()
+        .replace("ipc:$TMPDIR/api14-*", &format!("ipc:{}", f._tmp.path().join("*.sock").display()));
+    std::fs::write(manifest, text).unwrap();
+    f.install(&pkg);
+    let path = f._tmp.path().join("stalled.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let keep = held.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            keep.lock().push(stream);
+        }
+    });
+    // The fixture reads with a 2 s timeout, longer than the whole call may take.
+    for _ in 0..4 {
+        assert_eq!(f.run("api14", "ipc", path.to_str()).unwrap().as_deref(), Some(""));
+    }
+    let info = f.host.info_of("api14").unwrap();
+    assert_eq!(info.status, PluginStatus::Active);
+    assert_eq!(info.stats.crashes, 0);
+    assert_eq!(held.lock().len(), 4);
+}
+
 #[test]
 fn api14_oauth_wait_excludes_the_call_budget_and_closes_after_redirect() {
     use std::io::{Read, Write};

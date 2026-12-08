@@ -278,7 +278,7 @@ async fn properties_reload_preserves_native_to_ascii_decoding() {
     let f = Fixture::new();
     let path = f.outside.with_extension("properties");
     std::fs::write(&path, "key=\\u4F60\n").unwrap();
-    let mut defaults = f.project.documents.file_defaults();
+    let mut defaults = (*f.project.documents.file_defaults()).clone();
     defaults.native_to_ascii = true;
     f.project.documents.set_file_defaults(defaults);
     let original = f.open(&path).await;

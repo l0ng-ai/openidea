@@ -226,6 +226,8 @@ export async function javaLaunchConfig(
         javaExec: resolved.command === "java" ? undefined : resolved.command,
         vmArgs: [...consoleVmArgs(rc), ...parsed.vmArgs],
         args: parsed.programArgs,
+        // On a terminal the program reads what is typed in the debug console (`System.in`).
+        console: "integratedTerminal",
         ...enhanced,
       }),
     };

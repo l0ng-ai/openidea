@@ -131,6 +131,14 @@ xUnit、NUnit 和 MSTest 模板默认已引用 `coverlet.collector`。如果配�
 
 `dotnet test` 配置、C# 测试行号栏图标以及测试树中的测试项也支持 **调试**：VSTest 通过 `VSTEST_HOST_DEBUG=1` 暂停测试宿主进程并由 netcoredbg 附加（支持多目标框架运行），单项目的 Microsoft.Testing.Platform 测试会先构建测试程序集再以 `--debug` 启动并附加调试器；测试树与输出控制台仍保留在 **运行** 窗口中。缺少 netcoredbg 时会弹出通知提供安装。
 
+### 外部代码
+
+**不要步入库脚本**（设置 › 构建、执行、部署 › 调试器 › 单步执行）即 .NET 的“仅我的代码”，默认开启：单步步入会跳过 NuGet 包和框架代码，它们的栈帧显示**无符号**。
+
+关闭它即可调试进去。启动前，IDE 会从 Microsoft 和 NuGet 符号服务器下载输出目录中 NuGet 程序集以及应用所用框架程序集的 PDB，缓存后放到各自 DLL 旁边，因为 netcoredbg 只从那里读取符号。控制台会说明加载了哪些、服务器上没有哪些，以及无法连接服务器的情况。框架符号需要 .NET 安装目录可写（例如 `~/.dotnet`）；在 `/usr/share/dotnet` 这类只读目录中会跳过框架代码。首次在无符号状态下加载的框架程序集，从下一次调试会话起获得符号。重新开启该设置时，IDE 会移除它放置的 PDB（缓存保留），因为 netcoredbg 会把所有带符号的程序集都当作你的代码。
+
+栈帧的源文件不在磁盘上时，按其 PDB 中的 Source Link 得到下载地址：文件下载后缓存（切换到其他栈帧时取消下载），以只读方式在该帧所在行打开。暂不支持需要登录的源（例如私有仓库）；帧面板会说明栈帧没有源代码的原因。
+
 详见[调试](/zh/guide/debugging)。
 
 ## 已知限制
@@ -141,4 +149,5 @@ xUnit、NUnit 和 MSTest 模板默认已引用 `coverlet.collector`。如果配�
 - 没有 Visual Basic 语言服务器。
 - 使用 csharp-ls 时，输入最后一个实参的过程中它不返回当前参数，参数信息会加粗第一个参数。Roslyn 没有这个问题。
 - netcoredbg 没有 Intel Mac 和 Windows ARM64 的预编译包，这两个平台不提供**安装**。请[从源码编译](https://github.com/Samsung/netcoredbg#building-from-source-code)，然后把 `netcoredbg` 放到 `PATH` 上，或在 **Settings › Languages & Frameworks › Language Servers** 里设置它的可执行文件路径。
+- 没有符号的程序集不会反编译，也还不能在下载的源代码或反编译代码中设置断点。附加到运行中的进程时不会下载符号。
 - 没有 WinForms、WPF 或 XAML 设计器。

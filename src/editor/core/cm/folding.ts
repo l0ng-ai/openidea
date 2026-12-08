@@ -242,8 +242,7 @@ export function foldAtCaret(view: EditorView): boolean {
     const r = enclosingFoldRange(view.state, range.head);
     if (r) effects.push(foldEffect.of(r));
   }
-  if (effects.length) view.dispatch({ effects });
-  return effects.length > 0;
+  return dispatchFolding(view, effects);
 }
 
 /**
@@ -304,17 +303,34 @@ export function foldRegions(
 
 function dispatchFolding(view: EditorView, effects: StateEffect<unknown>[]): boolean {
   if (!effects.length) return false;
-  // A caret inside a fold would unfold it again: it moves to the fold, as in IDEA.
-  const folds = effects.filter((e) => e.is(foldEffect)).map((e) => e.value as { from: number; to: number });
-  const sel = view.state.selection;
-  const selection = EditorSelection.create(
-    sel.ranges.map((r) => {
-      const f = folds.find((x) => x.from < r.head && r.head < x.to);
-      return f ? EditorSelection.cursor(f.from) : r;
-    }),
-    sel.mainIndex,
-  );
-  view.dispatch({ effects, selection });
+  // A caret inside a fold would unfold it again: it moves to the start of the
+  // outermost fold around it once the effects apply, as in IDEA.
+  const folded = foldedRanges(view.state.update({ effects }).state);
+  // Repeated for overlapping folds.
+  const outside = (pos: number): number => {
+    let start = pos;
+    folded.between(pos, pos, (from, to) => {
+      if (from < pos && pos < to) start = Math.min(start, from);
+    });
+    return start === pos ? pos : outside(start);
+  };
+  // A hidden head takes its anchor out too; a visible one keeps the range as it is.
+  // Merging ranges can flip one's direction and hide its head again, so repeat until stable.
+  const original = view.state.selection;
+  let sel = original;
+  for (;;) {
+    const next = EditorSelection.create(
+      sel.ranges.map((r) => {
+        const head = outside(r.head);
+        return head === r.head ? r : EditorSelection.range(outside(r.anchor), head);
+      }),
+      sel.mainIndex,
+    );
+    if (next.eq(sel)) break;
+    sel = next;
+  }
+  // An unchanged selection stays out of the transaction (Vim resets its repeat record on one).
+  view.dispatch(sel === original ? { effects } : { effects, selection: sel });
   return true;
 }
 
@@ -473,10 +489,10 @@ function dispatchEffects(view: EditorView, effects: StateEffect<unknown>[]): boo
   return effects.length > 0;
 }
 
-export const collapseAll = (view: EditorView) => dispatchEffects(view, collapseAllEffects(view.state));
+export const collapseAll = (view: EditorView) => dispatchFolding(view, collapseAllEffects(view.state));
 export const expandAll = (view: EditorView) => dispatchEffects(view, expandAllEffects(view.state));
 export const collapseRecursively = (view: EditorView) =>
-  dispatchEffects(
+  dispatchFolding(
     view,
     view.state.selection.ranges.flatMap((r) => collapseRecursivelyEffects(view.state, r.head)),
   );

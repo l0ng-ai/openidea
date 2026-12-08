@@ -234,6 +234,20 @@ describe("marker candidates", () => {
     const found = markerCandidates(outline, () => "");
     expect(found.map((c) => [c.name, c.inheritable, c.overriding])).toEqual([["len", false, true]]);
   });
+
+  it("takes a method's parameters from java-analyzer's detail", () => {
+    const listener = ["public abstract class Listener {", "    public abstract void notify(ServerMetaInfo t);", "}"];
+    const outline = [
+      item("Listener", "class", 0, 2, [
+        { ...item("notify", "method", 1, 1, [], 25), detail: "(ServerMetaInfo t): void" },
+      ]),
+    ];
+    const found = markerCandidates(outline, lines(listener));
+    expect(found.map((c) => [c.name, c.symbol])).toEqual([
+      ["Listener", "Listener"],
+      ["notify", "notify(ServerMetaInfo)"],
+    ]);
+  });
 });
 
 /** A server answering implementation and type hierarchy requests over the files above. */
@@ -415,6 +429,32 @@ describe("markers from server answers", () => {
     ]);
     expect(markers[1]!.chooserTitle).toBe("Choose Super Method of label (2 found)");
     expect(calls.supertypes).toBeGreaterThan(0);
+  });
+
+  it("does not mark a method as overriding a same-named method of another parameter count", async () => {
+    // java-analyzer names both `notify`, the parameters are in `detail`: `Listener.notify(ServerMetaInfo)`
+    // must not become `Object.notify()`.
+    const listener = ["public abstract class Listener {", "    public abstract void notify(ServerMetaInfo t);", "}"];
+    const outline = [
+      item("Listener", "class", 0, 2, [
+        { ...item("notify", "method", 1, 1, [], 25), detail: "(ServerMetaInfo t): void" },
+      ]),
+    ];
+    const deps: MarkerDeps = {
+      implementations: async (positions) => positions.map(() => []),
+      supers: {
+        supertypes: async () => [hier("Object", "class", "/jdk/Object.java")],
+        outline: async (p) =>
+          p === "/jdk/Object.java"
+            ? [item("Object", "class", 0, 5, [{ ...item("notify", "method", 2, 2), detail: "(): void" }])]
+            : [],
+      },
+      readFiles: async (paths) => new Map(paths.map((p) => [p, null])),
+    };
+    const candidates = markerCandidates(outline, lines(listener));
+    const cache = emptyCache();
+    await fillMarkers("/p/Listener.java", candidates, ALL, deps, cache);
+    expect(cachedMarkers(candidates, ALL, cache)).toEqual([]);
   });
 
   it("caches no super method marker from a walk with a cancelled level, and asks it again", async () => {

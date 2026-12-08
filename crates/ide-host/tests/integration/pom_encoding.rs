@@ -101,7 +101,15 @@ fn maven_source_encoding_configures_the_modules_sources() {
         pom_encodings_loaded(&host, "main").await;
         let doc =
             host.project("main").unwrap().documents.by_path(&project.join("legacy/src/main/java/A.java")).unwrap();
-        let now = host.project("main").unwrap().documents.snapshot(doc).unwrap().encoding;
+        // The open file is decoded again after the encodings are stored, not under the same lock.
+        let mut now = String::new();
+        for _ in 0..400 {
+            now = host.project("main").unwrap().documents.snapshot(doc).unwrap().encoding;
+            if now == "iso-8859-15" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
         assert_eq!(now, "iso-8859-15", "opened as {early}");
         assert_eq!(opened(&host, "main", project.join("windows/src/main/java/A.java")).await, "windows-1252");
         for unchanged in ["modern", "unknown", "plain"] {

@@ -14,6 +14,8 @@ import { isSameOrInside } from "@/platform/paths";
 import { agentRunSettings, onWorkflowSettingsChange } from "@/platform/workflowSettings";
 import { showContextMenu, lazyComponent, lazyWhen, type MenuItem } from "@/ui";
 import {
+  SERVICES_WINDOW,
+  maybeServicesActionService,
   menuGroupItems,
   parsePluginJavaDebug,
   useDebugRunSessions,
@@ -185,7 +187,14 @@ async function ensureConfigs() {
   if (!useRun.getState().loaded) await loadConfigs();
 }
 
-async function runSelected() {
+function triggerFocusedServices(ids: readonly string[], options?: { onlyEnabled?: boolean }): boolean {
+  const ctx = getContext();
+  if (!ctx.toolWindowFocus || ctx.activeToolWindow !== SERVICES_WINDOW) return false;
+  return maybeServicesActionService()?.trigger(ids, options) ?? false;
+}
+
+async function runSelected(arg?: unknown) {
+  if (arg !== "widget" && triggerFocusedServices(["run", "run-all", "start"])) return;
   await ensureConfigs();
   if (currentFileSelected()) return runCurrentFile(false);
   const config = selectedConfig();
@@ -346,7 +355,8 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
   await startRun(config, undefined, undefined, { prepared: true, typePrepared, show });
 }
 
-async function debugSelected() {
+async function debugSelected(arg?: unknown) {
+  if (arg !== "widget" && triggerFocusedServices(["debug"])) return;
   await ensureConfigs();
   if (currentFileSelected()) return runCurrentFile(true);
   const config = selectedConfig();
@@ -490,6 +500,7 @@ function stopAction(arg?: unknown) {
     void executeAction("debug.stop");
     return;
   }
+  if (arg !== "widget" && triggerFocusedServices(["stop", "stop-all"], { onlyEnabled: true })) return;
   const running = runningSessions();
   if (ctx.toolWindowFocus && ctx.activeToolWindow === "run") {
     const active = running.find((s) => s.id === useRun.getState().activeSession);
@@ -554,8 +565,12 @@ function stopAction(arg?: unknown) {
   ]);
 }
 
-/** IDEA's Rerun (⌘R / Ctrl+F5 in the Run tool window): restarts the selected tab without asking. */
+/** IDEA's Rerun (⌘R / Ctrl+F5 in Run or Services): restarts the active tab or selected service. */
 function rerunActive() {
+  if (getContext().activeToolWindow === SERVICES_WINDOW) {
+    maybeServicesActionService()?.trigger(["run", "restart-all", "restart"]);
+    return;
+  }
   const { activeSession, sessions } = useRun.getState();
   const id = activeSession ?? sessions[sessions.length - 1]?.id;
   if (id) rerunSession(id);
@@ -701,7 +716,7 @@ export function activate(): () => void {
         category: "Run",
         icon: "run",
         when: "projectOpen",
-        run: () => runSelected(),
+        run: ({ arg }) => runSelected(arg),
       },
       {
         id: "run.debug",
@@ -709,7 +724,7 @@ export function activate(): () => void {
         category: "Run",
         icon: "debug",
         when: "projectOpen",
-        run: () => debugSelected(),
+        run: ({ arg }) => debugSelected(arg),
       },
       {
         id: "run.attachUnity",
@@ -771,7 +786,7 @@ export function activate(): () => void {
         title: "Rerun",
         category: "Run",
         icon: "rerun",
-        when: "projectOpen && activeToolWindow == 'run'",
+        when: "projectOpen && (activeToolWindow == 'run' || activeToolWindow == 'services')",
         run: () => rerunActive(),
       },
       {
