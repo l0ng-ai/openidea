@@ -2192,6 +2192,15 @@ export function resetRuns(stopBackend = true) {
   });
 }
 
+let pendingModifyCancel: (() => void) | null = null;
+
+/** Settles a pending "Modify Run Configuration…" when the standalone window saves or closes. */
+export function settlePendingModify(saved: boolean) {
+  const cancel = pendingModifyCancel;
+  pendingModifyCancel = null;
+  if (!saved) cancel?.();
+}
+
 /**
  * "Modify Run Configuration…": `config` becomes the selected temporary
  * configuration and the edit dialog opens on it with pending changes, so OK
@@ -2199,22 +2208,39 @@ export function resetRuns(stopBackend = true) {
  */
 export function modifyTemporary(config: RunConfig) {
   const adopted = adoptTemporary({ ...config, detected: false });
-  const unsub = useRun.subscribe((s, prev) => {
-    if (s.editorOpen || !prev.editorOpen) return;
-    unsub();
-    useRun.setState({ editDirty: false });
-    // Not saved: back to an ordinary (detected) temporary configuration.
+  const revertIfTemporary = () => {
     const st = useRun.getState();
-    if (st.temporary.includes(adopted.id))
+    if (st.temporary.includes(adopted.id)) {
       useRun.setState({ configs: st.configs.map((c) => (c.id === adopted.id ? { ...c, detected: true } : c)) });
+    }
     persistTemporary();
-  });
-  useRun.setState({
-    editorOpen: true,
-    chooserOpen: false,
-    editTarget: adopted.id,
-    editDirty: adopted.detected === false,
-  });
+  };
+  const openInPage = () => {
+    pendingModifyCancel = null;
+    const unsub = useRun.subscribe((s, prev) => {
+      if (s.editorOpen || !prev.editorOpen) return;
+      unsub();
+      useRun.setState({ editDirty: false });
+      revertIfTemporary();
+    });
+    useRun.setState({
+      editorOpen: true,
+      chooserOpen: false,
+      editTarget: adopted.id,
+      editDirty: adopted.detected === false,
+    });
+  };
+  if (isTauri() && !isRemoteWindow()) {
+    pendingModifyCancel = revertIfTemporary;
+    void import("./runConfigsWindow")
+      .then((m) => m.openRunConfigsWindow({ target: adopted.id, dirty: true }))
+      .then((opened) => {
+        if (!opened) openInPage();
+      })
+      .catch(() => openInPage());
+    return;
+  }
+  openInPage();
 }
 
 const SAMPLE_LINES = [

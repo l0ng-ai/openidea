@@ -1111,6 +1111,7 @@ window_open_new_project                      always             desktop      bin
 window_open_project                          always             desktop      bindings async
 window_open_projects                         always             desktop      bindings sync
 window_open_remote                           always             desktop      bindings async
+window_open_run_configs                      always             desktop      bindings async
 window_open_settings                         always             desktop      bindings async
 window_ready_to_close                        always             desktop      bindings async
 window_set_smooth_scrolling                  always             desktop      bindings sync

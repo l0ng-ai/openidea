@@ -3,9 +3,25 @@ import { useRunTargets } from "@/platform/pluginRunTargets";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
+import { isImeKey } from "@/platform/ime";
 import { call, commands, isTauri, type RunConfig, type RunImportSource } from "@/platform/ipc";
 import { letterOf } from "@/platform/keymap";
-import { Button, Dialog, Icon, IconButton, Input, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
+import { usePlatform } from "@/platform/platformInfo";
+import {
+  Button,
+  Dialog,
+  DialogButtons,
+  Icon,
+  IconButton,
+  Input,
+  isPopupOpen,
+  SplitGroup,
+  SplitHandle,
+  SplitPanel,
+  T,
+  type DialogButton,
+} from "@/ui";
+import { TitleBar } from "@/workbench/TitleBar";
 import {
   notifications,
   useRunConfigTypes,
@@ -114,10 +130,34 @@ function uniqueFolder(
 
 const isMac = () => typeof navigator !== "undefined" && /mac/i.test(navigator.platform);
 
-function EditConfigsDialog() {
+export interface EditConfigsDialogProps {
+  standalone?: boolean;
+  initialTarget?: string | null;
+  initialDirty?: boolean;
+  requestedImport?: { source: RunImportSource; key: number } | null;
+  launchKey?: number;
+  onSaved?: (payload: { selectedId?: string | null; launch?: { id: string; debug: boolean } }) => Promise<void> | void;
+  onRequestClose?: () => void;
+}
+
+const ENTER_OWNERS =
+  'textarea, button, a[href], select, form, [contenteditable=""], [contenteditable="true"], [role="listbox"], [role="tree"], [role="grid"], [role="menu"], [role="combobox"][aria-expanded="true"]';
+
+export function EditConfigsDialog({
+  standalone = false,
+  initialTarget,
+  initialDirty = false,
+  requestedImport,
+  launchKey = 0,
+  onSaved,
+  onRequestClose,
+}: EditConfigsDialogProps = {}) {
+  const os = usePlatform((s) => s.os);
+  const ownTitleBar = usePlatform((s) => s.overlayTitleBar || s.framelessTitleBar);
   const initialConfigs = useRun((s) => s.configs);
   const temporary = useRun((s) => s.temporary);
-  const target = useRun((s) => s.editTarget ?? s.selectedId);
+  const storeTarget = useRun((s) => s.editTarget ?? s.selectedId);
+  const target = standalone ? (initialTarget ?? useRun.getState().selectedId) : storeTarget;
   const types = useRunConfigTypes((s) => s.types);
   const [draft, setDraft] = useState<RunConfig[]>(() => initialConfigs.map((c) => structuredClone(c)));
   const [selection, setSelection] = useState<Selection | null>(() => {
@@ -130,7 +170,7 @@ function EditConfigsDialog() {
   const [extraFolders, setExtraFolders] = useState<Array<{ kind: string; name: string }>>([]);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   // "Modify Run Configuration…": the would-be configuration is saved on OK even when unedited.
-  const [dirty, setDirty] = useState(() => useRun.getState().editDirty);
+  const [dirty, setDirty] = useState(() => (standalone ? initialDirty : useRun.getState().editDirty));
   const [removedDetectedIds, setRemovedDetectedIds] = useState<string[]>([]);
   const [formErrorsById, setFormErrorsById] = useState<Record<string, ConfigErrors>>({});
   const setFormErrors = useCallback((id: string, next: ConfigErrors) => {
@@ -190,13 +230,23 @@ function EditConfigsDialog() {
   // "Import Run Configurations from…" (Find Action): on opening, or while the dialog is open.
   const requested = useRun((s) => s.editImport);
   useEffect(() => {
+    if (standalone) return;
     // Consumed from the store, not the render's value: StrictMode runs this twice on mount.
     const pending = useRun.getState().editImport;
     if (!pending) return;
     useRun.setState({ editImport: null });
     void runImport(pending, draft);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs per request, with the draft of that moment
-  }, [requested]);
+  }, [requested, standalone]);
+
+  const lastImportKeyRef = useRef(-1);
+  useEffect(() => {
+    if (!standalone || !requestedImport || requestedImport.key === lastImportKeyRef.current) return;
+    lastImportKeyRef.current = requestedImport.key;
+    void runImport(requestedImport.source, draft);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs per standalone import request
+  }, [standalone, requestedImport?.source, requestedImport?.key]);
+
   useEffect(() => {
     if (!isTauri()) return;
     let live = true;
@@ -209,7 +259,7 @@ function EditConfigsDialog() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the dialog opens
   }, []);
 
-  const close = () => useRun.setState({ editorOpen: false, editTarget: null });
+  const close = () => (standalone ? onRequestClose?.() : useRun.setState({ editorOpen: false, editTarget: null }));
   const current = selection?.type === "config" ? (draft.find((c) => c.id === selection.id) ?? null) : null;
   const templateFor = (kind: string): RunConfig | null => {
     const t = typeFor(kind);
@@ -234,7 +284,25 @@ function EditConfigsDialog() {
   // invalid when it opened (an older temporary, a project file) doesn't block the others.
   // What the form on screen reports about itself (a plugin's `setErrors`) blocks too.
   const [opened] = useState(() => new Map(initialConfigs.map((c) => [c.id, JSON.stringify(c)])));
-  const [savedUnedited] = useState(() => (useRun.getState().editDirty ? target : null));
+  const [savedUnedited, setSavedUnedited] = useState(() =>
+    (standalone ? initialDirty : useRun.getState().editDirty) ? target : null,
+  );
+  const prevLaunchKeyRef = useRef(launchKey);
+  useEffect(() => {
+    if (!standalone || launchKey === prevLaunchKeyRef.current) return;
+    prevLaunchKeyRef.current = launchKey;
+    if (!initialTarget) return;
+    const latest = useRun.getState().configs.find((c) => c.id === initialTarget);
+    if (latest) {
+      setDraft((d) => (d.some((c) => c.id === latest.id) ? d : [...d, structuredClone(latest)]));
+    }
+    setMode("configs");
+    setSelection({ type: "config", id: initialTarget });
+    if (initialDirty) {
+      setDirty(true);
+      setSavedUnedited(initialTarget);
+    }
+  }, [standalone, launchKey, initialTarget, initialDirty]);
   const shownId = mode === "configs" && selection?.type === "config" ? selection.id : null;
   const blocking = useMemo(
     () =>
@@ -341,7 +409,7 @@ function EditConfigsDialog() {
     setTemplatesDirty(true);
   };
 
-  const save = async (andClose: boolean): Promise<boolean> => {
+  const save = async (andClose: boolean, launchAfter?: { id: string; debug: boolean }): Promise<boolean> => {
     if (invalid) {
       const firstBad = blocking[0];
       if (firstBad) {
@@ -360,7 +428,17 @@ function EditConfigsDialog() {
       setRemovedDetectedIds([]);
       setDirty(false);
       setTemplatesDirty(false);
-      if (andClose) {
+      if (standalone) {
+        if (launchAfter) {
+          await onSaved?.({ selectedId: launchAfter.id, launch: launchAfter });
+          close();
+        } else if (andClose) {
+          await onSaved?.({ selectedId: current?.id ?? null });
+          close();
+        } else {
+          await onSaved?.({});
+        }
+      } else if (andClose) {
         if (current) selectConfig(current.id);
         close();
       }
@@ -380,7 +458,12 @@ function EditConfigsDialog() {
 
   /** The dialog's Run / Debug: apply, close and launch the selected configuration. */
   const launch = async (debug: boolean) => {
-    if (!current || !(await save(true))) return;
+    if (!current) return;
+    if (standalone) {
+      await save(true, { id: current.id, debug });
+      return;
+    }
+    if (!(await save(true))) return;
     void executeAction(debug ? "run.debugConfig" : "run.runConfig", current.id);
   };
 
@@ -421,6 +504,403 @@ function EditConfigsDialog() {
   const templateTypes = runConfigTypes(types).filter((t) => t.id !== COMPOUND);
   const canRemove = selection?.type === "folder" || !!current;
 
+  const addingRef = useRef(adding);
+  const closeRef = useRef(close);
+  const saveRef = useRef(save);
+  const canOkRef = useRef(!saving && !invalid);
+  addingRef.current = adding;
+  closeRef.current = close;
+  saveRef.current = save;
+  canOkRef.current = !saving && !invalid;
+
+  useEffect(() => {
+    if (!standalone) return;
+    const onWindowKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.defaultPrevented || isImeKey(e)) return;
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "w") {
+        e.preventDefault();
+        closeRef.current();
+        return;
+      }
+      if (e.key === "Escape") {
+        if (isPopupOpen() || addingRef.current || document.querySelector('[role="dialog"]')) return;
+        e.preventDefault();
+        closeRef.current();
+        return;
+      }
+      if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
+        if (isPopupOpen() || addingRef.current || document.querySelector('[role="dialog"]')) return;
+        const t = e.target instanceof Element ? e.target : null;
+        if (!mod && t?.closest(ENTER_OWNERS)) return;
+        if (!canOkRef.current) return;
+        e.preventDefault();
+        void saveRef.current(true);
+      }
+    };
+    window.addEventListener("keydown", onWindowKeyDown);
+    return () => window.removeEventListener("keydown", onWindowKeyDown);
+  }, [standalone]);
+
+  const footerStart = (
+    <span className={styles.footerRun}>
+      <Button
+        icon="run"
+        disabled={!current || saving || cannotLaunch || mode !== "configs"}
+        onClick={() => void launch(false)}
+      >
+        <T>Run</T>
+      </Button>
+      <Button
+        icon="debug"
+        disabled={!current || saving || cannotLaunch || mode !== "configs"}
+        onClick={() => void launch(true)}
+      >
+        <T>Debug</T>
+      </Button>
+      {invalid && (
+        <span className={styles.footerError}>
+          <Icon name="error" size={13} /> <T>Fix the highlighted fields</T>
+        </span>
+      )}
+    </span>
+  );
+
+  const dialogButtons: readonly DialogButton[] = [
+    { label: "OK", role: "default", disabled: saving || invalid, onClick: () => void save(true) },
+    { label: "Cancel", role: "cancel" },
+    { label: "Apply", disabled: !(dirty || templatesDirty) || saving || invalid, onClick: () => void save(false) },
+  ];
+
+  const splitContent = (
+    <div className={clsx(styles.editBody, standalone && styles.editWindowBody)} onKeyDown={onKeyDown}>
+      <SplitGroup
+        id="run-configurations"
+        orientation="horizontal"
+        storageKey="openidea.run-configurations.layout"
+        className={styles.editSplit}
+      >
+        <SplitPanel
+          id="run-config-navigation"
+          defaultSize="30%"
+          minSize="160px"
+          maxSize="45%"
+          className={styles.editSidebar}
+        >
+          {mode === "configs" ? (
+            <>
+              <div className={styles.editToolbar} role="toolbar" aria-label={tx("Configurations")}>
+                <IconButton
+                  ref={addRef}
+                  icon="plus"
+                  size="small"
+                  iconSize={14}
+                  title="Add New Configuration"
+                  onClick={() => openAdd()}
+                />
+                <IconButton
+                  icon="minus"
+                  size="small"
+                  iconSize={14}
+                  title={
+                    selection?.type === "folder"
+                      ? "Remove Folder"
+                      : current && !current.detected && !current.id.startsWith("user:")
+                        ? "Remove Override (restore detected)"
+                        : "Remove Configuration"
+                  }
+                  disabled={!canRemove}
+                  onClick={remove}
+                />
+                <IconButton
+                  icon="copy"
+                  size="small"
+                  iconSize={13}
+                  title="Copy Configuration"
+                  disabled={!current}
+                  onClick={duplicate}
+                />
+                <IconButton
+                  icon="folder"
+                  size="small"
+                  iconSize={13}
+                  title="Create New Folder"
+                  disabled={!current && selection?.type !== "folder"}
+                  onClick={newFolder}
+                />
+                <IconButton
+                  icon="arrow-up"
+                  size="small"
+                  iconSize={13}
+                  title="Move Up"
+                  disabled={!current}
+                  onClick={() => move(-1)}
+                />
+                <IconButton
+                  icon="arrow-down"
+                  size="small"
+                  iconSize={13}
+                  title="Move Down"
+                  disabled={!current}
+                  onClick={() => move(1)}
+                />
+              </div>
+              <div
+                className={styles.editList}
+                role="tree"
+                tabIndex={0}
+                aria-label={tx("Run configurations")}
+                onKeyDown={(e) => {
+                  if (e.key === "Delete" && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && canRemove) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    remove();
+                  }
+                }}
+              >
+                {rows.map((r) => {
+                  if (r.type === "group")
+                    return (
+                      <button
+                        key={r.key}
+                        type="button"
+                        role="treeitem"
+                        aria-expanded={!collapsed.has(r.key)}
+                        className={styles.editItem}
+                        style={{ paddingLeft: 6 }}
+                        title={tx(r.label)}
+                        onClick={() => toggle(r.key)}
+                        onDragOver={(e) => e.preventDefault()}
+                        onDrop={(e) => onDrop(e, r.kind, null)}
+                      >
+                        <Icon name={collapsed.has(r.key) ? "chevron-right" : "chevron-down"} size={12} />
+                        <Icon name={r.icon} size={13} className={styles.chooserIcon} />
+                        <span className={clsx(styles.chooserName, styles.editGroupName)}>
+                          <T>{r.label}</T>
+                        </span>
+                      </button>
+                    );
+                  if (r.type === "folder") {
+                    const sel = selection?.type === "folder" && selection.kind === r.kind && selection.name === r.name;
+                    return (
+                      <button
+                        key={r.key}
+                        type="button"
+                        role="treeitem"
+                        aria-selected={sel}
+                        aria-expanded={!collapsed.has(r.key)}
+                        className={clsx(styles.editItem, sel && styles.editItemSelected)}
+                        style={{ paddingLeft: 22 }}
+                        title={r.name}
+                        onClick={() => setSelection({ type: "folder", kind: r.kind, name: r.name })}
+                        onDoubleClick={() => toggle(r.key)}
+                        onDragOver={(e) => e.preventDefault()}
+                        onDrop={(e) => onDrop(e, r.kind, r.name)}
+                      >
+                        <Icon name={collapsed.has(r.key) ? "chevron-right" : "chevron-down"} size={12} />
+                        <Icon name="folder" size={13} className={styles.chooserIcon} />
+                        <span className={styles.chooserName}>{r.name}</span>
+                      </button>
+                    );
+                  }
+                  const c = r.config;
+                  const isTomcat = c.kind === "tomcat";
+                  const name = c.name || tx("Unnamed");
+                  const target = c.target ? targetName(c, runTargets) : null;
+                  const scope = !c.detected && !isTomcat ? (c.local ? "local" : "user") : null;
+                  const tomcatNoArtifact =
+                    isTomcat &&
+                    ((c.params?.deployment ?? "artifact") === "artifact"
+                      ? !c.params?.artifact
+                      : !c.params?.deploymentPath?.trim());
+                  return (
+                    <button
+                      key={r.key}
+                      type="button"
+                      role="treeitem"
+                      aria-selected={current?.id === c.id}
+                      className={clsx(styles.editItem, current?.id === c.id && styles.editItemSelected)}
+                      style={{ paddingLeft: r.depth === 2 ? 50 : 34 }}
+                      onClick={() => setSelection({ type: "config", id: c.id })}
+                      title={[name + (target ? ` @ ${target}` : "") + (scope ? ` (${scope})` : ""), commandLine(c)]
+                        .filter(Boolean)
+                        .join("\n")}
+                      draggable
+                      onDragStart={(e) => {
+                        dragged.current = c.id;
+                        e.dataTransfer.effectAllowed = "move";
+                      }}
+                    >
+                      <span className={styles.tomcatTreeIconWrap}>
+                        <Icon
+                          name={configIcon(c)}
+                          size={13}
+                          className={clsx(styles.chooserIcon, temporary.includes(c.id) && styles.chooserTemporary)}
+                        />
+                        {tomcatNoArtifact && (
+                          <Icon name="close" size={9} className={styles.tomcatTreeErrorBadge} label="Invalid" />
+                        )}
+                      </span>
+                      <span className={styles.chooserName}>{c.name || <T>Unnamed</T>}</span>
+                      {target && <span className={clsx(styles.chooserMuted, styles.editTarget)}>@ {target}</span>}
+                      {errorsById[c.id] && <Icon name="error" size={12} className={styles.failed} label="Invalid" />}
+                      {scope && <span className={styles.chooserMuted}>{scope}</span>}
+                    </button>
+                  );
+                })}
+                {draft.length === 0 && (
+                  <div className={styles.editEmpty}>
+                    <T>No run configurations added.</T>
+                    <span>
+                      <button type="button" className={styles.noticeLink} onClick={(e) => openAdd(e.currentTarget)}>
+                        <T>Add new…</T>
+                      </button>{" "}
+                      <span className={styles.chooserMuted}>{isMac() ? "⌘N" : "Alt+Insert"}</span>
+                    </span>
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                className={clsx(styles.noticeLink, styles.editFooterLink)}
+                onClick={() => {
+                  setMode("templates");
+                  const first = templateTypes[0];
+                  setSelection(first ? { type: "template", kind: first.id } : null);
+                }}
+              >
+                <T>Edit configuration templates…</T>
+              </button>
+              {importSources.map((source) => (
+                <button
+                  key={source}
+                  type="button"
+                  className={clsx(styles.noticeLink, styles.editFooterLink, styles.editImportLink)}
+                  disabled={importing}
+                  onClick={() => void runImport(source, draft)}
+                >
+                  {importLabel(source)}
+                </button>
+              ))}
+            </>
+          ) : (
+            <>
+              <div className={styles.editToolbar}>
+                <span className={styles.formSectionTitle}>
+                  <T>Templates</T>
+                </span>
+              </div>
+              <div className={styles.editList} role="listbox" aria-label={tx("Configuration templates")}>
+                {templateTypes.map((t) => {
+                  const sel = selection?.type === "template" && selection.kind === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      role="option"
+                      aria-selected={sel}
+                      className={clsx(styles.editItem, sel && styles.editItemSelected)}
+                      onClick={() => setSelection({ type: "template", kind: t.id })}
+                    >
+                      <Icon name={t.icon} size={13} className={styles.chooserIcon} />
+                      <span className={styles.chooserName}>{tx(t.label)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                className={clsx(styles.noticeLink, styles.editFooterLink)}
+                onClick={() => {
+                  setMode("configs");
+                  setSelection(draft[0] ? { type: "config", id: draft[0].id } : null);
+                }}
+              >
+                <T>Back to configurations</T>
+              </button>
+            </>
+          )}
+        </SplitPanel>
+        <SplitHandle aria-label={tx("Run configurations")} />
+        <SplitPanel id="run-config-content" minSize="55%" className={styles.editDetails}>
+          <div
+            className={clsx(
+              styles.editForm,
+              ((mode === "configs" && (current?.kind === "tomcat" || currentType?.customFormLayout === "full")) ||
+                (mode === "templates" && currentTemplateType?.customFormLayout === "full")) &&
+                styles.editFormTomcat,
+            )}
+          >
+            {mode === "templates" ? (
+              currentTemplate ? (
+                <>
+                  <div className={styles.notice}>
+                    <T>New configurations of this type start with these values.</T>
+                  </div>
+                  <ConfigForm
+                    key={`template:${currentTemplate.kind}`}
+                    config={currentTemplate}
+                    all={draft}
+                    type={currentTemplateType}
+                    errors={{}}
+                    template
+                    modifyRequest={modifyRequest}
+                    onChange={updateTemplate}
+                  />
+                </>
+              ) : (
+                <div className={styles.editEmpty}>
+                  <T>Select a configuration type</T>
+                </div>
+              )
+            ) : current ? (
+              <ConfigForm
+                key={current.id}
+                config={current}
+                all={draft}
+                type={currentType}
+                errors={errors}
+                modifyRequest={modifyRequest}
+                onChange={replace}
+                onFormErrors={(errs) => setFormErrors(current.id, errs)}
+              />
+            ) : selection?.type === "folder" ? (
+              <FolderName
+                key={`${selection.kind}:${selection.name}`}
+                name={selection.name}
+                onRename={(to) => renameFolder(selection.kind, selection.name, to)}
+              />
+            ) : (
+              <div className={styles.editEmpty}>
+                <button type="button" className={styles.noticeLink} onClick={(e) => openAdd(e.currentTarget)}>
+                  <T>Add new run configuration…</T>
+                </button>
+                <T>or select run configuration to edit</T>
+              </div>
+            )}
+          </div>
+        </SplitPanel>
+      </SplitGroup>
+    </div>
+  );
+
+  if (standalone) {
+    return (
+      <section
+        className={clsx(styles.editWindow, os === "linux" && styles.editWindowEdge)}
+        aria-label={tx("Run/Debug Configurations")}
+      >
+        {ownTitleBar && <TitleBar minimal dialog maximize title={tx("Run/Debug Configurations")} />}
+        {splitContent}
+        <footer className={styles.editWindowFooter}>
+          <div className={styles.editWindowFooterStart}>{footerStart}</div>
+          <DialogButtons buttons={dialogButtons} onCancel={close} />
+        </footer>
+        {adding && <AddConfigPopup anchor={adding} onPick={add} onClose={() => setAdding(null)} />}
+      </section>
+    );
+  }
+
   return (
     <Dialog
       open
@@ -430,345 +910,10 @@ function EditConfigsDialog() {
       resizable="both"
       minWidth={640}
       className={styles.editDialog}
-      footerStart={
-        <span className={styles.footerRun}>
-          <Button
-            icon="run"
-            disabled={!current || saving || cannotLaunch || mode !== "configs"}
-            onClick={() => void launch(false)}
-          >
-            <T>Run</T>
-          </Button>
-          <Button
-            icon="debug"
-            disabled={!current || saving || cannotLaunch || mode !== "configs"}
-            onClick={() => void launch(true)}
-          >
-            <T>Debug</T>
-          </Button>
-          {invalid && (
-            <span className={styles.footerError}>
-              <Icon name="error" size={13} /> <T>Fix the highlighted fields</T>
-            </span>
-          )}
-        </span>
-      }
-      buttons={[
-        { label: "OK", role: "default", disabled: saving || invalid, onClick: () => void save(true) },
-        { label: "Cancel", role: "cancel" },
-        { label: "Apply", disabled: !(dirty || templatesDirty) || saving || invalid, onClick: () => void save(false) },
-      ]}
+      footerStart={footerStart}
+      buttons={dialogButtons}
     >
-      <div className={styles.editBody} onKeyDown={onKeyDown}>
-        <SplitGroup
-          id="run-configurations"
-          orientation="horizontal"
-          storageKey="openidea.run-configurations.layout"
-          className={styles.editSplit}
-        >
-          <SplitPanel
-            id="run-config-navigation"
-            defaultSize="30%"
-            minSize="160px"
-            maxSize="45%"
-            className={styles.editSidebar}
-          >
-            {mode === "configs" ? (
-              <>
-                <div className={styles.editToolbar} role="toolbar" aria-label={tx("Configurations")}>
-                  <IconButton
-                    ref={addRef}
-                    icon="plus"
-                    size="small"
-                    iconSize={14}
-                    title="Add New Configuration"
-                    onClick={() => openAdd()}
-                  />
-                  <IconButton
-                    icon="minus"
-                    size="small"
-                    iconSize={14}
-                    title={
-                      selection?.type === "folder"
-                        ? "Remove Folder"
-                        : current && !current.detected && !current.id.startsWith("user:")
-                          ? "Remove Override (restore detected)"
-                          : "Remove Configuration"
-                    }
-                    disabled={!canRemove}
-                    onClick={remove}
-                  />
-                  <IconButton
-                    icon="copy"
-                    size="small"
-                    iconSize={13}
-                    title="Copy Configuration"
-                    disabled={!current}
-                    onClick={duplicate}
-                  />
-                  <IconButton
-                    icon="folder"
-                    size="small"
-                    iconSize={13}
-                    title="Create New Folder"
-                    disabled={!current && selection?.type !== "folder"}
-                    onClick={newFolder}
-                  />
-                  <IconButton
-                    icon="arrow-up"
-                    size="small"
-                    iconSize={13}
-                    title="Move Up"
-                    disabled={!current}
-                    onClick={() => move(-1)}
-                  />
-                  <IconButton
-                    icon="arrow-down"
-                    size="small"
-                    iconSize={13}
-                    title="Move Down"
-                    disabled={!current}
-                    onClick={() => move(1)}
-                  />
-                </div>
-                <div
-                  className={styles.editList}
-                  role="tree"
-                  tabIndex={0}
-                  aria-label={tx("Run configurations")}
-                  onKeyDown={(e) => {
-                    if (e.key === "Delete" && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && canRemove) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      remove();
-                    }
-                  }}
-                >
-                  {rows.map((r) => {
-                    if (r.type === "group")
-                      return (
-                        <button
-                          key={r.key}
-                          type="button"
-                          role="treeitem"
-                          aria-expanded={!collapsed.has(r.key)}
-                          className={styles.editItem}
-                          style={{ paddingLeft: 6 }}
-                          title={tx(r.label)}
-                          onClick={() => toggle(r.key)}
-                          onDragOver={(e) => e.preventDefault()}
-                          onDrop={(e) => onDrop(e, r.kind, null)}
-                        >
-                          <Icon name={collapsed.has(r.key) ? "chevron-right" : "chevron-down"} size={12} />
-                          <Icon name={r.icon} size={13} className={styles.chooserIcon} />
-                          <span className={clsx(styles.chooserName, styles.editGroupName)}>
-                            <T>{r.label}</T>
-                          </span>
-                        </button>
-                      );
-                    if (r.type === "folder") {
-                      const sel =
-                        selection?.type === "folder" && selection.kind === r.kind && selection.name === r.name;
-                      return (
-                        <button
-                          key={r.key}
-                          type="button"
-                          role="treeitem"
-                          aria-selected={sel}
-                          aria-expanded={!collapsed.has(r.key)}
-                          className={clsx(styles.editItem, sel && styles.editItemSelected)}
-                          style={{ paddingLeft: 22 }}
-                          title={r.name}
-                          onClick={() => setSelection({ type: "folder", kind: r.kind, name: r.name })}
-                          onDoubleClick={() => toggle(r.key)}
-                          onDragOver={(e) => e.preventDefault()}
-                          onDrop={(e) => onDrop(e, r.kind, r.name)}
-                        >
-                          <Icon name={collapsed.has(r.key) ? "chevron-right" : "chevron-down"} size={12} />
-                          <Icon name="folder" size={13} className={styles.chooserIcon} />
-                          <span className={styles.chooserName}>{r.name}</span>
-                        </button>
-                      );
-                    }
-                    const c = r.config;
-                    const isTomcat = c.kind === "tomcat";
-                    const name = c.name || tx("Unnamed");
-                    const target = c.target ? targetName(c, runTargets) : null;
-                    const scope = !c.detected && !isTomcat ? (c.local ? "local" : "user") : null;
-                    const tomcatNoArtifact =
-                      isTomcat &&
-                      ((c.params?.deployment ?? "artifact") === "artifact"
-                        ? !c.params?.artifact
-                        : !c.params?.deploymentPath?.trim());
-                    return (
-                      <button
-                        key={r.key}
-                        type="button"
-                        role="treeitem"
-                        aria-selected={current?.id === c.id}
-                        className={clsx(styles.editItem, current?.id === c.id && styles.editItemSelected)}
-                        style={{ paddingLeft: r.depth === 2 ? 50 : 34 }}
-                        onClick={() => setSelection({ type: "config", id: c.id })}
-                        title={[name + (target ? ` @ ${target}` : "") + (scope ? ` (${scope})` : ""), commandLine(c)]
-                          .filter(Boolean)
-                          .join("\n")}
-                        draggable
-                        onDragStart={(e) => {
-                          dragged.current = c.id;
-                          e.dataTransfer.effectAllowed = "move";
-                        }}
-                      >
-                        <span className={styles.tomcatTreeIconWrap}>
-                          <Icon
-                            name={configIcon(c)}
-                            size={13}
-                            className={clsx(styles.chooserIcon, temporary.includes(c.id) && styles.chooserTemporary)}
-                          />
-                          {tomcatNoArtifact && (
-                            <Icon name="close" size={9} className={styles.tomcatTreeErrorBadge} label="Invalid" />
-                          )}
-                        </span>
-                        <span className={styles.chooserName}>{c.name || <T>Unnamed</T>}</span>
-                        {target && <span className={clsx(styles.chooserMuted, styles.editTarget)}>@ {target}</span>}
-                        {errorsById[c.id] && <Icon name="error" size={12} className={styles.failed} label="Invalid" />}
-                        {scope && <span className={styles.chooserMuted}>{scope}</span>}
-                      </button>
-                    );
-                  })}
-                  {draft.length === 0 && (
-                    <div className={styles.editEmpty}>
-                      <T>No run configurations added.</T>
-                      <span>
-                        <button type="button" className={styles.noticeLink} onClick={(e) => openAdd(e.currentTarget)}>
-                          <T>Add new…</T>
-                        </button>{" "}
-                        <span className={styles.chooserMuted}>{isMac() ? "⌘N" : "Alt+Insert"}</span>
-                      </span>
-                    </div>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  className={clsx(styles.noticeLink, styles.editFooterLink)}
-                  onClick={() => {
-                    setMode("templates");
-                    const first = templateTypes[0];
-                    setSelection(first ? { type: "template", kind: first.id } : null);
-                  }}
-                >
-                  <T>Edit configuration templates…</T>
-                </button>
-                {importSources.map((source) => (
-                  <button
-                    key={source}
-                    type="button"
-                    className={clsx(styles.noticeLink, styles.editFooterLink, styles.editImportLink)}
-                    disabled={importing}
-                    onClick={() => void runImport(source, draft)}
-                  >
-                    {importLabel(source)}
-                  </button>
-                ))}
-              </>
-            ) : (
-              <>
-                <div className={styles.editToolbar}>
-                  <span className={styles.formSectionTitle}>
-                    <T>Templates</T>
-                  </span>
-                </div>
-                <div className={styles.editList} role="listbox" aria-label={tx("Configuration templates")}>
-                  {templateTypes.map((t) => {
-                    const sel = selection?.type === "template" && selection.kind === t.id;
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        role="option"
-                        aria-selected={sel}
-                        className={clsx(styles.editItem, sel && styles.editItemSelected)}
-                        onClick={() => setSelection({ type: "template", kind: t.id })}
-                      >
-                        <Icon name={t.icon} size={13} className={styles.chooserIcon} />
-                        <span className={styles.chooserName}>{tx(t.label)}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-                <button
-                  type="button"
-                  className={clsx(styles.noticeLink, styles.editFooterLink)}
-                  onClick={() => {
-                    setMode("configs");
-                    setSelection(draft[0] ? { type: "config", id: draft[0].id } : null);
-                  }}
-                >
-                  <T>Back to configurations</T>
-                </button>
-              </>
-            )}
-          </SplitPanel>
-          <SplitHandle aria-label={tx("Run configurations")} />
-          <SplitPanel id="run-config-content" minSize="55%" className={styles.editDetails}>
-            <div
-              className={clsx(
-                styles.editForm,
-                ((mode === "configs" && (current?.kind === "tomcat" || currentType?.customFormLayout === "full")) ||
-                  (mode === "templates" && currentTemplateType?.customFormLayout === "full")) &&
-                  styles.editFormTomcat,
-              )}
-            >
-              {mode === "templates" ? (
-                currentTemplate ? (
-                  <>
-                    <div className={styles.notice}>
-                      <T>New configurations of this type start with these values.</T>
-                    </div>
-                    <ConfigForm
-                      key={`template:${currentTemplate.kind}`}
-                      config={currentTemplate}
-                      all={draft}
-                      type={currentTemplateType}
-                      errors={{}}
-                      template
-                      modifyRequest={modifyRequest}
-                      onChange={updateTemplate}
-                    />
-                  </>
-                ) : (
-                  <div className={styles.editEmpty}>
-                    <T>Select a configuration type</T>
-                  </div>
-                )
-              ) : current ? (
-                <ConfigForm
-                  key={current.id}
-                  config={current}
-                  all={draft}
-                  type={currentType}
-                  errors={errors}
-                  modifyRequest={modifyRequest}
-                  onChange={replace}
-                  onFormErrors={(errs) => setFormErrors(current.id, errs)}
-                />
-              ) : selection?.type === "folder" ? (
-                <FolderName
-                  key={`${selection.kind}:${selection.name}`}
-                  name={selection.name}
-                  onRename={(to) => renameFolder(selection.kind, selection.name, to)}
-                />
-              ) : (
-                <div className={styles.editEmpty}>
-                  <button type="button" className={styles.noticeLink} onClick={(e) => openAdd(e.currentTarget)}>
-                    <T>Add new run configuration…</T>
-                  </button>
-                  <T>or select run configuration to edit</T>
-                </div>
-              )}
-            </div>
-          </SplitPanel>
-        </SplitGroup>
-      </div>
+      {splitContent}
       {adding && <AddConfigPopup anchor={adding} onPick={add} onClose={() => setAdding(null)} />}
     </Dialog>
   );

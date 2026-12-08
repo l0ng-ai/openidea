@@ -3,10 +3,11 @@
  * test runner) and run/debug/stop actions.
  */
 import { registerEditorContribution } from "@/editor/api";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { executeAction, executeActionOrThrow, getAction, registerActions } from "@/platform/actions";
 import { useBuildModel } from "@/platform/buildModel";
 import { getContext, setContext, useContextKeys } from "@/platform/context";
-import { call, commands, onIdeEvent, type RunConfig } from "@/platform/ipc";
+import { call, commands, isTauri, onIdeEvent, type RunConfig } from "@/platform/ipc";
 import { projectFolder, useProject } from "@/platform/project";
 import { watchSavesForAutoRerun } from "./autoRerun";
 import { parseRemoteLocation, projectLocation } from "@/platform/remote";
@@ -121,12 +122,20 @@ import { activateStackTrace, useStackTraces } from "./stackTrace";
 import { activateThreadDumps } from "./threadDump/actions";
 import { clearRuntimeCache } from "./runtimes";
 import {
+  openRunConfigsWindow,
+  RUN_CONFIGS_CHANGED,
+  RUN_CONFIGS_CLOSED,
+  type RunConfigsChangedPayload,
+  type RunConfigsClosedPayload,
+} from "./runConfigsWindow";
+import {
   adoptTemporary,
   applyConsoleSettings,
   CURRENT_FILE,
   currentFileSelected,
   prepareLaunch,
   rescheduleConsoleFlushes,
+  settlePendingModify,
   setBeforeLaunchRunner,
   loadConfigs,
   failedTests,
@@ -593,8 +602,35 @@ function scheduleReload() {
 
 const useEditConfigsOpen = () => useRun((s) => s.editorOpen);
 
+function listenForRunConfigsWindow(): () => void {
+  if (!isTauri()) return () => {};
+  let disposed = false;
+  const unlisteners: Array<() => void> = [];
+  const win = getCurrentWebviewWindow();
+  void win
+    .listen<RunConfigsChangedPayload>(RUN_CONFIGS_CHANGED, async ({ payload }) => {
+      settlePendingModify(true);
+      await loadConfigs();
+      if (payload.selectedId) selectConfig(payload.selectedId);
+      if (payload.launch) {
+        void executeAction(payload.launch.debug ? "run.debugConfig" : "run.runConfig", payload.launch.id);
+      }
+    })
+    .then((u) => (disposed ? u() : unlisteners.push(u)));
+  void win
+    .listen<RunConfigsClosedPayload>(RUN_CONFIGS_CLOSED, ({ payload }) => {
+      settlePendingModify(payload.saved);
+    })
+    .then((u) => (disposed ? u() : unlisteners.push(u)));
+  return () => {
+    disposed = true;
+    unlisteners.forEach((u) => u());
+  };
+}
+
 export function activate(): () => void {
   const disposers: Array<() => void> = [
+    listenForRunConfigsWindow(),
     // The performance harness (`perf/`): a console streaming generated output.
     import.meta.env.DEV || import.meta.env.MODE === "perf"
       ? registerActions([
@@ -1023,10 +1059,13 @@ export function activate(): () => void {
         keywords: ["run configuration", "launch"],
         run: async ({ arg }) => {
           await ensureConfigs();
+          const target = typeof arg === "string" ? arg : null;
+          useRun.setState({ chooserOpen: false });
+          if (await openRunConfigsWindow({ target })) return;
           useRun.setState({
             editorOpen: true,
             chooserOpen: false,
-            editTarget: typeof arg === "string" ? arg : null,
+            editTarget: target,
           });
         },
       },

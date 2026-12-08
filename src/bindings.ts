@@ -3321,6 +3321,8 @@ export const commands = {
 	 *  Remote Development); a new window connects itself.
 	 */
 	windowOpenRemote: (target: RemoteTarget, path: string, newWindow: boolean, inTab: boolean) => typedError<OpenOutcome, IdeError>(__TAURI_INVOKE("window_open_remote", { target, path, newWindow, inTab })),
+	/**  Opens (or focuses) the Run/Debug Configurations window of `window`'s project window. */
+	windowOpenRunConfigs: (target: string | null, dirty: boolean, importSource: string | null, background: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("window_open_run_configs", { target, dirty, importSource, background })),
 	/**
 	 *  Opens this window's Settings window on `page` (or focuses it and navigates);
 	 *  `new_projects` edits the global layer only ("Settings for New Projects").
@@ -3383,6 +3385,8 @@ export const commands = {
 	editor: EditorLaunch_Serialize | null,
 	/**  Get from VCS windows: the repository URL to fill in. */
 	cloneUrl: string | null,
+	/**  Run/Debug Configurations windows: initial selection, pending dirty flag, or import request. */
+	runConfigs: RunConfigsLaunch_Serialize | null,
 } | null>("window_take_launch"),
 	/**
 	 *  Local bootstrap snapshot for a `settings-<parent>` window, avoiding a sequential
@@ -13343,6 +13347,8 @@ export type Launch_Deserialize = {
 	editor?: EditorLaunch_Deserialize | null,
 	/**  Get from VCS windows: the repository URL to fill in. */
 	cloneUrl?: string | null,
+	/**  Run/Debug Configurations windows: initial selection, pending dirty flag, or import request. */
+	runConfigs?: RunConfigsLaunch_Deserialize | null,
 };
 
 /**  What a freshly opened window should do once its frontend is up. */
@@ -13376,6 +13382,8 @@ export type Launch_Serialize = {
 	editor: EditorLaunch_Serialize | null,
 	/**  Get from VCS windows: the repository URL to fill in. */
 	cloneUrl: string | null,
+	/**  Run/Debug Configurations windows: initial selection, pending dirty flag, or import request. */
+	runConfigs: RunConfigsLaunch_Serialize | null,
 };
 
 export type LegacyPasswordAction = "check" | "retry" | "removePlaintext";
@@ -17294,6 +17302,32 @@ export type RunConfig_Serialize = {
 	/**  "Allow multiple instances": Run on a running config starts another one instead of restarting it. */
 	allowParallel?: boolean,
 } & RunExtras_Serialize;
+
+/**
+ *  Run/Debug Configurations window: which configuration to select, whether it has unsaved
+ *  pending changes ("Modify Run Configuration…"), and any pending import source.
+ */
+export type RunConfigsLaunch = RunConfigsLaunch_Serialize | RunConfigsLaunch_Deserialize;
+
+/**
+ *  Run/Debug Configurations window: which configuration to select, whether it has unsaved
+ *  pending changes ("Modify Run Configuration…"), and any pending import source.
+ */
+export type RunConfigsLaunch_Deserialize = {
+	target?: string | null,
+	dirty?: boolean,
+	import?: string | null,
+};
+
+/**
+ *  Run/Debug Configurations window: which configuration to select, whether it has unsaved
+ *  pending changes ("Modify Run Configuration…"), and any pending import source.
+ */
+export type RunConfigsLaunch_Serialize = {
+	target?: string | null,
+	dirty: boolean,
+	import?: string | null,
+};
 
 /**  RunExited data exchanged with the IDE. */
 export type RunExited = {

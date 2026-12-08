@@ -204,6 +204,26 @@ pub async fn window_open_connect(app: AppHandle, window: WebviewWindow, backgrou
     windows::open_connect_window(&app, &window, background)
 }
 
+/// Opens (or focuses) the Run/Debug Configurations window of `window`'s project window.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn window_open_run_configs(
+    app: AppHandle,
+    window: WebviewWindow,
+    target: Option<String>,
+    dirty: bool,
+    import_source: Option<String>,
+    background: Option<String>,
+) -> IdeResult<()> {
+    windows::open_run_configs_window(
+        &app,
+        &window,
+        windows::RunConfigsLaunch { target, dirty, import: import_source },
+        background,
+    )
+}
+
 /// Focuses the next / previous window (⌘` / ⇧⌘`).
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -1194,6 +1214,7 @@ ide_command::desktop_domain!(
     window_open_project,
     window_open_projects,
     window_open_remote,
+    window_open_run_configs,
     window_open_settings,
     window_ready_to_close,
     window_set_smooth_scrolling,
