@@ -93,6 +93,13 @@ pub async fn sdk_dotnet_pin(host: &Host, window: &str, version: String) -> IdeRe
     .await
 }
 
+/// Manage User Secrets: the `secrets.json` of a `UserSecretsId`, created with `{}` when missing.
+#[command(trust = trusted)]
+pub async fn sdk_dotnet_user_secrets(host: &Host, window: &str, id: String) -> IdeResult<ide_core::IpcPath> {
+    host.require_trust(window)?;
+    blocking(move || ide_sdk::dotnet::user_secrets(&id).map(Into::into).map_err(IdeError::invalid)).await
+}
+
 /// The Python interpreters of the recently opened projects, each with its project.
 #[command(trust = outside_restricted)]
 pub async fn sdk_python_project_interpreters(host: &Host, window: &str) -> IdeResult<Vec<ProjectInterpreter>> {
@@ -831,6 +838,7 @@ ide_command::domain!(
     sdk_detect,
     sdk_dotnet_pin,
     sdk_dotnet_status,
+    sdk_dotnet_user_secrets,
     sdk_flutter_at,
     sdk_jdk_at,
     sdk_locate_tools,

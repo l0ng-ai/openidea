@@ -1160,6 +1160,33 @@ fn drop_processor_recreate_errors(info: &mut JavaLaunchInfo) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn library_constants_read_back_as_source() {
+        use ide_build::jbuild::ConstantValue as V;
+        let constants = [
+            ("API_MANAGE".to_owned(), V::String("/manage/api".into())),
+            ("QUOTE".to_owned(), V::String("a\"b\\c\n".into())),
+            ("PORT".to_owned(), V::Integer(8080)),
+            ("ON".to_owned(), V::Boolean(true)),
+            ("SEP".to_owned(), V::Char('/')),
+            ("RATIO".to_owned(), V::Float(0.5)),
+        ];
+        assert_eq!(
+            super::constants_source("com.example.api.ApiConstant$Paths", &constants),
+            [
+                "package com.example.api;",
+                "public final class Paths {",
+                "  public static final String API_MANAGE = \"/manage/api\";",
+                "  public static final String QUOTE = \"a\\\"b\\\\c\\n\";",
+                "  public static final long PORT = 8080L;",
+                "  public static final boolean ON = true;",
+                "  public static final double RATIO = 0.5;",
+                "}\n",
+            ]
+            .join("\n")
+        );
+    }
+
     use super::*;
 
     #[tokio::test(start_paused = true)]
@@ -1635,4 +1662,91 @@ mod tests {
     }
 }
 
-ide_command::domain!(java: java_build_workspace, java_debug_adapter, java_debug_server, java_junit_runner, java_resolve_launch);
+/// The compile-time constants of library class `class_name` (`com.acme.Api`, `com.acme.Api$Paths`)
+/// as Java source (`package com.acme; public final class Api { public static final String BASE = "/api"; }`), read from
+/// the first library jar of the project that has it; `None` when none does. Lets source
+/// scans (Spring mapping paths) resolve constants a dependency declares.
+#[command(trust = trusted)]
+pub async fn java_library_constants(host: &Host, window: &str, class_name: String) -> IdeResult<Option<String>> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let valid = !class_name.is_empty()
+        && class_name
+            .split(['.', '$'])
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_alphanumeric() || c == '_'));
+    if !valid {
+        return Ok(None);
+    }
+    let (root, cache, settings) = (project.root.clone(), project.build_cache_dir(), project.settings.effective());
+    host.blocking(move || {
+        let model = load(&root, &cache, &settings);
+        let deps: Vec<ide_sdk::libraries::BuildDependency> = ide_build::dependency_coordinates(&root, &model)
+            .into_iter()
+            .map(|c| ide_sdk::libraries::BuildDependency {
+                gradle: c.gradle,
+                group: c.group_id,
+                artifact: c.artifact_id,
+                version: c.version,
+            })
+            .collect();
+        let groups = [
+            ide_sdk::libraries::dependency_groups(&root, &settings, &deps),
+            ide_sdk::libraries::project_libraries(&root, &settings, &[]),
+        ]
+        .concat();
+        let entry = format!("{}.class", class_name.replace('.', "/"));
+        for library in groups.iter().flat_map(|g| &g.roots) {
+            let path = Path::new(&library.path.0);
+            let bytes = match ide_vfs::split_archive_path(path) {
+                Some((archive, _)) => ide_vfs::read_archive_entry(&archive, &entry).ok().map(|(bytes, _)| bytes),
+                None => std::fs::read(path.join(&entry)).ok(),
+            };
+            let Some(bytes) = bytes else { continue };
+            let Some(constants) = ide_build::jbuild::constant_fields(&bytes) else { continue };
+            return Ok(Some(constants_source(&class_name, &constants)));
+        }
+        Ok(None)
+    })
+    .await
+}
+
+/// `constants` of `class` as the source of a class declaring them.
+fn constants_source(class: &str, constants: &[(String, ide_build::jbuild::ConstantValue)]) -> String {
+    use ide_build::jbuild::ConstantValue as V;
+    let (package, name) = class.rsplit_once('.').unwrap_or(("", class));
+    let name = name.rsplit('$').next().unwrap_or(name);
+    let mut out = if package.is_empty() { String::new() } else { format!("package {package};\n") };
+    out.push_str(&format!("public final class {name} {{\n"));
+    for (field, value) in constants {
+        let (ty, literal) = match value {
+            V::String(s) => ("String", java_string_literal(s)),
+            V::Integer(n) => ("long", format!("{n}L")),
+            V::Float(f) => ("double", format!("{f:?}")),
+            V::Boolean(b) => ("boolean", b.to_string()),
+            V::Char(_) => continue,
+        };
+        out.push_str(&format!("  public static final {ty} {field} = {literal};\n"));
+    }
+    out.push_str("}\n");
+    out
+}
+
+fn java_string_literal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+ide_command::domain!(java: java_build_workspace, java_debug_adapter, java_debug_server, java_junit_runner, java_library_constants, java_resolve_launch);
