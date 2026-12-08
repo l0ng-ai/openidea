@@ -2,9 +2,8 @@
  * The Database tool's data sources of `options/dataSources.xml` (DataGrip, and
  * every JetBrains IDE with the Database tool): each `<data-source>` entry
  * becomes one of OpenIDEA's data sources, stored app-wide (`global`). JetBrains
- * keeps the passwords in its own credential store, so a source asks for its
- * password at the first connect. A URL OpenIDEA cannot parse keeps the original
- * JDBC URL (`urlOnly`), so the entry is still there to complete by hand.
+ * keeps the passwords in its own credential store. A URL OpenIDEA cannot
+ * parse keeps the original JDBC URL (`urlOnly`) for manual configuration.
  */
 import type { DataSource } from "@/bindings";
 import { newSourceId, parseSourceUrl } from "@/features/database/model";
@@ -12,7 +11,7 @@ import { newSourceId, parseSourceUrl } from "@/features/database/model";
 export interface JetBrainsDataSourcesImport {
   /** The sources to add, in the file's order. */
   sources: DataSource[];
-  /** Entries OpenIDEA can not show: no URL (JetBrains' own data source templates and the like). */
+  /** Entries without usable connection details. */
   skipped: number;
 }
 
@@ -61,44 +60,103 @@ function blankSource(): DataSource {
   };
 }
 
-/** `<child>text</child>`, direct or nested. */
+function child(el: Element, tag: string): Element | undefined {
+  return Array.from(el.children).find((node) => node.tagName === tag);
+}
+
 function childText(el: Element, tag: string): string | null {
-  const child = el.getElementsByTagName(tag)[0];
-  return child?.textContent?.trim() || null;
+  return child(el, tag)?.textContent?.trim() || null;
 }
 
-/** The user name, as `<user-name>` or a `<property name="user">` of the source. */
-function sourceUser(el: Element): string {
-  const name = el.getElementsByTagName("user-name")[0]?.textContent?.trim();
+function sourceUser(el: Element): string | null {
+  const name = childText(el, "user-name");
   if (name) return name;
-  for (const property of el.getElementsByTagName("property")) {
-    if (property.getAttribute("name") === "user") return property.getAttribute("value")?.trim() ?? "";
+  const properties = child(el, "properties");
+  for (const property of properties?.children ?? []) {
+    if (property.tagName === "property" && property.getAttribute("name") === "user") {
+      return property.getAttribute("value")?.trim() || null;
+    }
   }
-  return "";
+  return null;
 }
 
-/** The data sources of `options/dataSources.xml`; nothing when the file has none. */
-export function parseJetbrainsDataSources(xml: string | undefined): JetBrainsDataSourcesImport {
-  const empty = { sources: [] as DataSource[], skipped: 0 };
-  if (!xml?.includes("<data-source")) return empty;
+function dataSourceElements(xml: string | undefined, components: string[]): Element[] {
+  if (!xml) return [];
   const doc = new DOMParser().parseFromString(xml, "application/xml");
-  if (doc.getElementsByTagName("parsererror").length) return empty;
+  if (doc.getElementsByTagName("parsererror").length) return [];
+  return Array.from(doc.getElementsByTagName("component"))
+    .filter((component) => components.includes(component.getAttribute("name") ?? ""))
+    .flatMap((component) => Array.from(component.children).filter((node) => node.tagName === "data-source"));
+}
+
+function expandPath(value: string, home: string | undefined): string | null {
+  const path = home ? value.replaceAll("$USER_HOME$", () => home.replace(/[/\\]+$/, "")) : value;
+  return /\$[A-Za-z_][\w.-]*\$/.test(path) ? null : path;
+}
+
+function sqliteSource(
+  urlPath: string,
+  workingDir: string | null,
+  home: string | undefined,
+): Partial<DataSource> | null {
+  let file = urlPath;
+  let readOnly = false;
+  if (/^file:/i.test(file)) {
+    const [uriPath = "", query = ""] = file.slice(5).split(/\?(.*)/s);
+    const params = new URLSearchParams(query);
+    if ([...params].some(([key, value]) => key !== "mode" || !["ro", "rw", "rwc"].includes(value))) return null;
+    readOnly = params.get("mode") === "ro";
+    try {
+      file = decodeURIComponent(uriPath.replace(/^\/\/(?:localhost(?=\/)|(?=\/))/i, ""));
+    } catch {
+      return null;
+    }
+  }
+  file = expandPath(file, home)?.replace(/^\/([A-Za-z]:[/\\])/, "$1") ?? "";
+  if (!file || file === ":memory:" || file.includes("\u0000")) return null;
+  const absolute = /^(?:[/\\]|[A-Za-z]:[/\\])/;
+  if (!absolute.test(file)) {
+    const directory = workingDir && expandPath(workingDir, home);
+    if (!directory || !absolute.test(directory) || /^[A-Za-z]:/.test(file)) return null;
+    file = `${directory.replace(/[/\\]+$/, "")}/${file}`;
+  }
+  return { driver: "sqlite", file, readOnly };
+}
+
+export function parseJetbrainsDataSources(
+  xml: string | undefined,
+  localXml?: string,
+  home?: string,
+): JetBrainsDataSourcesImport {
+  const localUsers = new Map<string, string>();
+  for (const el of dataSourceElements(localXml, ["dataSourceStorageLocal"])) {
+    const uuid = el.getAttribute("uuid");
+    const user = sourceUser(el);
+    if (uuid && user) localUsers.set(uuid, user);
+  }
   const sources: DataSource[] = [];
   let skipped = 0;
-  for (const el of doc.getElementsByTagName("data-source")) {
+  for (const el of dataSourceElements(xml, ["dataSourceStorage", "DataSourceManagerImpl"])) {
     const name = el.getAttribute("name")?.trim() ?? "";
     const url = childText(el, "jdbc-url");
     if (!name || !url) {
       skipped++;
       continue;
     }
-    const parsed = parseSourceUrl(url);
+    const sqlite = /^(?:jdbc:)?sqlite3?:(.*)$/i.exec(url);
+    const parsed = sqlite
+      ? sqliteSource(sqlite[1]!, childText(el, "working-dir"), home)
+      : (parseSourceUrl(url)?.source ?? { driver: "jdbc" as const, url, urlOnly: true });
+    if (!parsed) {
+      skipped++;
+      continue;
+    }
     const source: DataSource = {
       ...blankSource(),
-      ...(parsed?.source ?? { driver: "jdbc", url, urlOnly: true }),
+      ...parsed,
       id: newSourceId(),
       name,
-      user: sourceUser(el),
+      user: localUsers.get(el.getAttribute("uuid") ?? "") ?? sourceUser(el) ?? parsed.user ?? "",
       comment: childText(el, "remarks") ?? "",
       global: true,
     };

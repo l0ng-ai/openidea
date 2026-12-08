@@ -522,16 +522,21 @@ export async function planJetBrainsImport(
 
   const has = (prefix: string) => bundle.entries.some((e) => e.startsWith(prefix));
   if (has("codestyles/")) plan.skipped.push(tx("Code Style options other than Tabs and Indents"));
-  const parsedSources = parseJetbrainsDataSources(bundle.files["options/dataSources.xml"]);
-  if (parsedSources.sources.length) {
-    plan.dataSources = parsedSources.sources;
-    const { sources, skipped } = parsedSources;
+  const dataSourcesXml = bundle.files["options/dataSources.xml"];
+  const home = dataSourcesXml
+    ? await import("@tauri-apps/api/path").then((paths) => paths.homeDir()).catch(() => undefined)
+    : undefined;
+  const parsedSources = parseJetbrainsDataSources(dataSourcesXml, bundle.files["options/dataSources.local.xml"], home);
+  const { sources, skipped } = parsedSources;
+  if (sources.length) {
+    plan.dataSources = sources;
+    const imported = sources.length;
     plan.rows.push({
       label: tx("Data sources"),
-      value: skipped ? tx`${sources.length} imported, ${skipped} skipped` : tx`${sources.length} imported`,
+      value: skipped ? tx`${imported} to import, ${skipped} skipped` : tx`${imported} to import`,
     });
-  } else if (parsedSources.skipped) {
-    plan.skipped.push(tx`${parsedSources.skipped} data sources without a URL`);
+  } else if (skipped) {
+    plan.invalid.push(tx`${skipped} data sources without usable connection details`);
   }
   if (bundle.files["installed.txt"]) {
     const plugins = planJetBrainsPlugins(bundle.files["installed.txt"], bundle.files["disabled_plugins.txt"]);
