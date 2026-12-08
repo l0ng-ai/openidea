@@ -12,9 +12,11 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use tauri::State;
 
-/// Format of the files; another version is ignored.
+/// Format of the files; another version is ignored. Exported to the frontend as
+/// `REMOTE_TREE_CACHE_VERSION`.
 pub const VERSION: u32 = 1;
-/// Folders kept at most (the frontend persists expansion with the same cap).
+/// Folders kept at most. Exported to the frontend as `REMOTE_TREE_CACHE_MAX_FOLDERS`, which
+/// caps what it sends.
 pub const MAX_FOLDERS: usize = 3000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, specta::Type)]

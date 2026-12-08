@@ -205,7 +205,8 @@ interface ProjectTreeState {
    * The listings come from the remote tree cache and are being read again (#8677): when they
    * were saved. File operations wait for the live tree.
    */
-  cached: { savedAtMs: number } | null;
+  /** `savedAtMs` is null when the cache does not say when it was saved. */
+  cached: { savedAtMs: number | null } | null;
 }
 
 const EMPTY_UNAVAILABLE: ReadonlySet<string> = new Set();
@@ -589,7 +590,7 @@ export async function showCachedListings(
   root: string,
   listings: ReadonlyMap<string, readonly FileEntry[]>,
   expanded: ReadonlySet<string>,
-  savedAtMs: number,
+  savedAtMs: number | null,
 ): Promise<void> {
   if (get().root !== root || listings.size === 0) return;
   const gen = generation;

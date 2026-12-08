@@ -4,7 +4,14 @@
  * tree replaces it in place. File names only; the desktop commands keep the files.
  */
 import { create } from "zustand";
-import { commands, type FileEntry, type RemoteTreeCache, type RemoteTreeEntry } from "@/bindings";
+import {
+  commands,
+  REMOTE_TREE_CACHE_MAX_FOLDERS,
+  REMOTE_TREE_CACHE_VERSION,
+  type FileEntry,
+  type RemoteTreeCache,
+  type RemoteTreeEntry,
+} from "@/bindings";
 import { call, isTauri } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { parseRemoteLocation, remoteLocation, useRemote } from "@/platform/remote";
@@ -12,8 +19,6 @@ import { isSameOrInside } from "./paths";
 import { openFile } from "./operations";
 import { showCachedListings, useProjectTree } from "./store";
 
-/** Folders kept at most, like the persisted expansion (the command enforces it too). */
-export const MAX_CACHED_FOLDERS = 3000;
 const PERSIST_DELAY_MS = 2000;
 
 interface OpeningCache {
@@ -73,18 +78,19 @@ export function snapshot(
   expanded: ReadonlySet<string>,
   now = Date.now(),
 ): RemoteTreeCache {
+  // Expanded folders without a listing are left out too: nothing would show them.
   const keep = (p: string) => listings.has(p) && isSameOrInside(p, root) && !p.includes("!");
   const order = new Set<string>();
   if (keep(root)) order.add(root);
   for (const key of expanded) if (keep(key)) order.add(key);
   for (const path of listings.keys()) if (keep(path)) order.add(path);
-  const paths = [...order].slice(0, MAX_CACHED_FOLDERS);
+  const paths = [...order].slice(0, REMOTE_TREE_CACHE_MAX_FOLDERS);
   return {
-    version: 1,
+    version: REMOTE_TREE_CACHE_VERSION,
     location,
     root,
     savedAtMs: now,
-    expanded: [...expanded].filter((k) => isSameOrInside(k, root)).slice(0, MAX_CACHED_FOLDERS),
+    expanded: [...expanded].filter(keep).slice(0, REMOTE_TREE_CACHE_MAX_FOLDERS),
     listings: paths.map((path) => ({ path, entries: listings.get(path)!.map(fromEntry) })),
   };
 }
@@ -95,22 +101,55 @@ function sessionLocation(): string | null {
   return session ? remoteLocation(session.target, session.root) : null;
 }
 
+interface PendingSave {
+  location: string;
+  root: string;
+  listings: ReadonlyMap<string, readonly FileEntry[]>;
+  expanded: ReadonlySet<string>;
+}
+
+/** The tree to save for this window's remote project, or null when there is none to save. */
+function currentSave(): PendingSave | null {
+  const location = sessionLocation();
+  const { root, listings, expanded, cached } = useProjectTree.getState();
+  if (!location || cached || !root || root !== useRemote.getState().session?.root || listings.size === 0) return null;
+  return { location, root, listings, expanded };
+}
+
+/**
+ * Debounced saves of the tree. What to save is taken when a change comes in, not when the timer
+ * fires: closing the project clears the remote session and the tree first, and the last change
+ * would otherwise be lost.
+ */
+export function remoteTreeSaver(write: (cache: RemoteTreeCache) => void, delayMs = PERSIST_DELAY_MS) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let pending: PendingSave | null = null;
+  const flush = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    const save = pending;
+    pending = null;
+    if (save) write(snapshot(save.location, save.root, save.listings, save.expanded));
+  };
+  return {
+    /** Saves `save` after the delay, replacing a save still waiting. */
+    soon(save: PendingSave | null) {
+      if (!save) return;
+      pending = save;
+      clearTimeout(timer);
+      timer = setTimeout(flush, delayMs);
+    },
+    /** Saves `save` now, or the save still waiting when there is none. */
+    now(save: PendingSave | null = null) {
+      if (save) pending = save;
+      flush();
+    },
+  };
+}
+
 export function startRemoteTreeCache(): () => void {
   if (!isTauri()) return () => {};
-  let persistTimer: ReturnType<typeof setTimeout> | undefined;
-
-  const persistNow = () => {
-    clearTimeout(persistTimer);
-    persistTimer = undefined;
-    const location = sessionLocation();
-    const { root, listings, expanded, cached } = useProjectTree.getState();
-    if (!location || cached || !root || root !== useRemote.getState().session?.root || listings.size === 0) return;
-    void call(commands.remoteTreeCacheWrite(snapshot(location, root, listings, expanded))).catch(() => {});
-  };
-  const persistSoon = () => {
-    clearTimeout(persistTimer);
-    persistTimer = setTimeout(persistNow, PERSIST_DELAY_MS);
-  };
+  const saver = remoteTreeSaver((cache) => void call(commands.remoteTreeCacheWrite(cache)).catch(() => {}));
 
   // Read the cache of the remote location this window starts opening.
   const unsubOpening = useProject.subscribe((s, prev) => {
@@ -139,25 +178,25 @@ export function startRemoteTreeCache(): () => void {
     if (!s.project || !session || s.project.root !== session.root) return;
     if (queuedOpen) void openFile(queuedOpen);
     if (!cache || cache.root !== session.root) return;
-    void showCachedListings(cache.root, cachedListings(cache), new Set(cache.expanded), cache.savedAtMs ?? 0).then(
-      persistNow,
+    void showCachedListings(cache.root, cachedListings(cache), new Set(cache.expanded), cache.savedAtMs).then(() =>
+      saver.now(currentSave()),
     );
   });
 
   // Save again as the user expands folders and files come and go.
   const unsubTree = useProjectTree.subscribe((s, prev) => {
     if (s.cached) return;
-    if (s.listings !== prev.listings || s.expanded !== prev.expanded || (prev.cached && !s.cached)) persistSoon();
+    if (s.listings !== prev.listings || s.expanded !== prev.expanded || (prev.cached && !s.cached)) {
+      saver.soon(currentSave());
+    }
   });
 
-  const onHide = () => {
-    if (persistTimer !== undefined) persistNow();
-  };
+  const onHide = () => saver.now();
   window.addEventListener("pagehide", onHide);
 
   return () => {
     window.removeEventListener("pagehide", onHide);
-    if (persistTimer !== undefined) persistNow();
+    saver.now();
     unsubOpening();
     unsubAttach();
     unsubTree();

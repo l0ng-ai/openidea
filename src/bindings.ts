@@ -3355,6 +3355,11 @@ export const commands = {
 	xcodeIndexBuild: () => typedError<XcodeIndexBuild, IdeError>(__TAURI_INVOKE("xcode_index_build")),
 };
 
+/* Constants */
+export const REMOTE_TREE_CACHE_MAX_FOLDERS = 3000 as const;
+
+export const REMOTE_TREE_CACHE_VERSION = 1 as const;
+
 /* Types */
 export type AbortState = { kind: "interrupted" } | { kind: "stopped" } | 
 /**  Suspended threads that own a monitor the terminal may be waiting for: `(thread id, name)`. */

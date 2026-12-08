@@ -6013,5 +6013,7 @@
   "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser).": "Opens the Remote Host file browser for an SSH configuration (`arg`: its id; otherwise a chooser).",
   "Cached from {time} · Connecting…": "Cached from {time} · Connecting…",
   "Cached from {time} · Refreshing…": "Cached from {time} · Refreshing…",
-  "Opens when connected": "Opens when connected"
+  "Opens when connected": "Opens when connected",
+  "Cached · Connecting…": "Cached · Connecting…",
+  "Cached · Refreshing…": "Cached · Refreshing…"
 }
