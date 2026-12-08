@@ -34,6 +34,10 @@ pub struct FileStatus {
     /// Unstaged (working tree) change, if any.
     pub unstaged: Option<ChangeKind>,
     pub renamed_from: Option<String>,
+    /// True when the entry itself is a directory (e.g. a Subversion folder with property changes).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub dir: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

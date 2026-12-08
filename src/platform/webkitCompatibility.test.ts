@@ -15,3 +15,22 @@ it("keeps application regexes parseable in pre-16.4 WebKit", () => {
   }
   expect(offenders).toEqual([]);
 });
+
+it("keeps custom highlight styles pane-scoped and registration in the shared registry", () => {
+  const src = resolve(import.meta.dirname, "..");
+  const offenders: string[] = [];
+  for (const file of readdirSync(src, { recursive: true, encoding: "utf8" })) {
+    if (file.endsWith(".css")) {
+      const css = readFileSync(resolve(src, file), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+      if (/(?:^|[{},])\s*(?:\*\s*)?::highlight\(/.test(css)) offenders.push(file);
+    } else if (
+      /\.tsx?$/.test(file) &&
+      !/\.test\.tsx?$/.test(file) &&
+      resolve(src, file) !== resolve(src, "ui/paneHighlights.ts")
+    ) {
+      const code = readFileSync(resolve(src, file), "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
+      if (/\bCSS\s*\??\.\s*highlights\b/.test(code)) offenders.push(file);
+    }
+  }
+  expect(offenders).toEqual([]);
+});

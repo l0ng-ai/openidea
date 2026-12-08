@@ -92,6 +92,7 @@ function AgentMessage({
       <div className={styles.agentCard}>
         <AgentReply
           text={shown}
+          streaming={working}
           cwd={task.cwd}
           task={task}
           reply={reply}
@@ -338,16 +339,18 @@ function AgentErrorEntry({ task, message }: { task: RowTask; message: string }) 
   );
 }
 
-function UserMessage({
+export function UserMessage({
   task,
   entry,
   turn,
   turnCount,
+  pending = false,
 }: {
   task: RowTask;
   entry: UserEntry;
   turn: number | null;
   turnCount: number;
+  pending?: boolean;
 }) {
   const tx = useTx();
   const [editing, setEditing] = useState(false);
@@ -394,7 +397,7 @@ function UserMessage({
     <div className={clsx(styles.message, styles.userMessage)}>
       {/* Actions and the time sit beside the author on hover: the reply under it has the turn's duration. */}
       <div className={styles.messageHead}>
-        {!(editing && turn !== null) && (
+        {!pending && !(editing && turn !== null) && (
           <MessageActions>
             <IconButton size="small" icon="copy" title="Copy" onClick={() => void copyText(text)} />
             {inPlace && entry.text && <IconButton size="small" icon="edit" title="Edit" onClick={startEditing} />}
@@ -578,7 +581,6 @@ function MessageEditor({
           history={[]}
           config={[]}
           sendWithOverride="modEnter"
-          hideContextSuggestion
           hideStash
           readOnly={sending}
           disabled={!canSubmit || sending}

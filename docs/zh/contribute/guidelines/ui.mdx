@@ -49,6 +49,10 @@ description: "前端 UI 代码的规则：设计 token、CSS Modules、图标、
 - import attributes；
 - 在启动代码中使用较新的运行时 API，如 `Promise.withResolvers`、`Object.groupBy`、`Map.groupBy`、`Array.fromAsync`、`String.prototype.isWellFormed`。
 
+## 滚动编辑器
+
+要让某个位置进入视野，派发 CodeMirror 的 `EditorView.scrollIntoView`；要以动画滚动过去，使用 `src/editor/core/cm/smoothScroll.ts` 中的 `smoothScrollIntoView`。不要用 `lineBlockAt` 或 `coordsAtPos` 一次性算出 `scrollTop` 再滚动过去：CodeMirror 对尚未绘制的行只估算高度，因此当前位置与远处目标之间的折行和 diff 对齐占位行会在滚动开始后让目标位置发生偏移。
+
 ## 验证 UI 改动
 
 启动应用（`pnpm tauri dev`），在深色和浅色主题下都检查一遍。改变用户所见内容的 PR 需要前后对比截图，多步交互需要录屏；见[贡献流程](/zh/contribute/workflow)。
