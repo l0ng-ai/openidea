@@ -3815,6 +3815,8 @@
   "New Schema": "New Schema",
   "Character set:": "Character set:",
   "Drop database": "Drop database",
+  "Drop {count} databases:": "Drop {count} databases:",
+  "The IDE closes its own connections to each database first.": "The IDE closes its own connections to each database first.",
   "The IDE closes its own connections to the database first.": "The IDE closes its own connections to the database first.",
   "Close the sessions of other clients": "Close the sessions of other clients",
   "Cannot drop database {database}": "Cannot drop database {database}",
