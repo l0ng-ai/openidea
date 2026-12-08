@@ -130,7 +130,7 @@ agent 运行过一个任务后，新任务会以它自动批准所有操作的�
 
 **设置 › 智能体 › 编程智能体**（也可以在 agent 选择器中点 **更多 Agent…**）列出了内置智能体和 ACP Registry 提供的智能体。
 
-- **内置**：每个内置 agent 的可执行文件是否在 `PATH` 中找到、指定 **自定义可执行文件** 的输入框、传给 agent 进程的 **环境变量**（格式为 `NAME=value; OTHER=value`；这些值保存在系统凭据存储中）以及登录方式。改动对新会话生效。如果 agent 是 npm 全局安装（例如 Claude Code、Codex、Gemini CLI），**检查更新** 会与 npm 的最新稳定版比较，点击 **更新至…** 即可更新这份安装。
+- **内置**：每个内置 agent 的可执行文件是否在 `PATH` 中找到、指定 **自定义可执行文件** 的输入框、传给 agent 进程的 **环境变量**（格式为 `NAME=value; OTHER=value`；这些值保存在系统凭据存储中）以及登录方式。改动对新会话生效。对于支持的内置智能体（例如 GitHub Copilot、Claude Code、Codex、Gemini CLI），**检查更新** 会将当前版本与 npm 最新稳定版比较：可写的 npm 全局安装或 OpenIDEA 托管安装可点击 **更新至…** 就地更新；非 npm 或只读的 `PATH` 安装可点击 **在 OpenIDEA 中安装 …** 切换到 OpenIDEA 托管副本（也可随时点击 **移除 OpenIDEA 托管副本** 恢复使用 `PATH`）。
 - **ACP 注册表**：[ACP Registry](https://agentclientprotocol.com) 中发布的 agent，可以搜索、**安装**、**更新** 和 **移除**。安装的 agent 保存在 OpenIDEA 的数据目录中；注册表提供 SHA-256 时会校验下载内容。
 
 对于支持的内置智能体，**安装 CLI** 会先显示要运行的 npm 命令。命令以当前用户的身份在项目主机上运行，包括本机、SSH 主机、WSL 发行版和开发容器。项目主机须已安装 Node.js 和 npm。OpenIDEA 将 CLI 安装到自己的数据目录，无需 sudo，找到可执行文件后即可**登录…**。如果没有**安装 CLI**按钮，请在项目主机上使用智能体厂商提供的安装程序。
