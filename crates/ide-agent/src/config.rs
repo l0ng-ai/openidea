@@ -22,6 +22,7 @@ pub(crate) fn add_client_options(provider: &str, config: &mut Vec<AgentConfigOpt
         current: Some("ask".into()),
         default_value: Some("ask".into()),
         via: AgentConfigVia::Option,
+        boolean: None,
         values: vec![
             AgentConfigValue {
                 value: "ask".into(),
@@ -444,13 +445,16 @@ pub(crate) fn is_per_model_option(o: &AgentConfigOption) -> bool {
         || is_per_model_option_id(&o.id)
 }
 
-/// A `configOptions` array; only select options are kept (the UI shows them as dropdowns).
+/// A `configOptions` array; select and boolean options are kept (the UI shows them as
+/// dropdowns and toggles). ACP booleans carry no value list, so their two states are
+/// synthesized as `"false"` / `"true"` — the shape the composer already renders as a toggle.
 pub(crate) fn parse_options(options: &Value) -> Vec<AgentConfigOption> {
     let Some(list) = options.as_array() else { return Vec::new() };
     list.iter()
-        .filter(|o| o.get("type").and_then(Value::as_str).is_none_or(|t| t == "select"))
+        .filter(|o| matches!(o.get("type").and_then(Value::as_str), None | Some("select" | "boolean")))
         .filter_map(|o| {
             let id = o.get("id").or_else(|| o.get("configId")).and_then(Value::as_str)?.to_owned();
+            let boolean = o.get("type").and_then(Value::as_str) == Some("boolean");
             let mut values = Vec::new();
             for v in o.get("options").and_then(Value::as_array).into_iter().flatten() {
                 // Grouped options: `{ group, name, options: [...] }`.
@@ -459,8 +463,20 @@ pub(crate) fn parse_options(options: &Value) -> Vec<AgentConfigOption> {
                     None => values.extend(value_of(v)),
                 }
             }
-            let current = str_of(o, "currentValue");
-            let default_value = str_of(o, "defaultValue").or_else(|| current.clone());
+            let (current, default_value) = if boolean {
+                values = [("false", "Off"), ("true", "On")]
+                    .into_iter()
+                    .filter_map(|(value, name)| value_of(&json!({ "value": value, "name": name })))
+                    .collect();
+                // The spec's `currentValue` holds the bool; older bindings name it `currentBool`.
+                let current = bool_of(o, "currentValue").or_else(|| bool_of(o, "currentBool"));
+                let default = bool_of(o, "default").or_else(|| current.clone());
+                (current, default)
+            } else {
+                let current = str_of(o, "currentValue");
+                let default = str_of(o, "defaultValue").or_else(|| current.clone());
+                (current, default)
+            };
             Some(AgentConfigOption {
                 name: str_of(o, "name").unwrap_or_else(|| id.clone()),
                 description: str_of(o, "description"),
@@ -477,6 +493,7 @@ pub(crate) fn parse_options(options: &Value) -> Vec<AgentConfigOption> {
                 default_value,
                 values,
                 via: AgentConfigVia::Option,
+                boolean: boolean.then_some(true),
                 id,
             })
         })
@@ -520,6 +537,10 @@ pub(crate) fn set_mode(config: &mut [AgentConfigOption], mode: &str) {
 /// The request (method, params without the session id) that sets `option` to `value`.
 pub(crate) fn set_request(option: &AgentConfigOption, value: &str) -> (&'static str, Value) {
     match option.via {
+        // ACP booleans take a JSON bool and name their kind on the request.
+        AgentConfigVia::Option if option.boolean == Some(true) => {
+            ("session/set_config_option", json!({ "configId": option.id, "type": "boolean", "value": value == "true" }))
+        }
         AgentConfigVia::Option => ("session/set_config_option", json!({ "configId": option.id, "value": value })),
         AgentConfigVia::Mode => ("session/set_mode", json!({ "modeId": value })),
         AgentConfigVia::Model => ("session/set_model", json!({ "modelId": value })),
@@ -660,6 +681,7 @@ fn legacy(
         current,
         values,
         via,
+        boolean: None,
     }
 }
 
@@ -703,6 +725,11 @@ fn str_of(v: &Value, key: &str) -> Option<String> {
     v.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
+/// A JSON bool as the `"true"` / `"false"` a boolean option's `values` use.
+fn bool_of(v: &Value, key: &str) -> Option<String> {
+    v.get(key).and_then(Value::as_bool).map(|b| b.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -734,10 +761,19 @@ mod tests {
             "models": {"currentModelId": "m1", "availableModels": [{"modelId": "m1", "name": "One"}]}
         });
         let c = options_of(&r);
-        assert_eq!(ids(&c), [("mode", Some("plan")), ("effort", Some("medium")), ("model", Some("m1"))]);
+        assert_eq!(
+            ids(&c),
+            [("mode", Some("plan")), ("effort", Some("medium")), ("fast", Some("false")), ("model", Some("m1"))]
+        );
         assert_eq!(c[1].values.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["low", "Medium"]);
         assert_eq!(set_request(&c[0], "default").0, "session/set_config_option");
-        assert_eq!(set_request(&c[2], "m1"), ("session/set_model", json!({"modelId": "m1"})));
+        assert_eq!(set_request(&c[3], "m1"), ("session/set_model", json!({"modelId": "m1"})));
+        // A boolean option (`fast`) is kept as a toggle rather than dropped, and sets a JSON bool.
+        assert_eq!((c[2].category.as_deref(), c[2].boolean), (Some("model_config"), Some(true)));
+        assert_eq!(
+            set_request(&c[2], "true"),
+            ("session/set_config_option", json!({"configId": "fast", "type": "boolean", "value": true}))
+        );
     }
 
     #[test]
@@ -930,6 +966,40 @@ mod tests {
         assert_eq!(
             c.iter().map(|o| o.default_value.as_deref()).collect::<Vec<_>>(),
             [Some("ask"), Some("off"), Some("ask")]
+        );
+    }
+
+    /// An ACP `type: "boolean"` config option: no value list on the wire, a JSON bool for its
+    /// state, and a JSON bool — not a string — on the way back.
+    #[test]
+    fn boolean_config_options_are_kept_and_set_as_bools() {
+        let c = options_of(&json!({"configOptions": [
+            {"id": "show_thinking", "name": "Show thinking", "category": "model_config",
+             "type": "boolean", "currentValue": true, "default": false}
+        ]}));
+        assert_eq!(c.len(), 1, "a boolean option is not dropped");
+        let thinking = &c[0];
+        assert_eq!(thinking.boolean, Some(true));
+        assert_eq!(thinking.current.as_deref(), Some("true"));
+        assert_eq!(thinking.default_value.as_deref(), Some("false"));
+        // The two states are synthesized, so the composer's toggle finds its on/off values.
+        assert_eq!(
+            thinking.values.iter().map(|v| (v.value.as_str(), v.name.as_str())).collect::<Vec<_>>(),
+            [("false", "Off"), ("true", "On")]
+        );
+        assert_eq!(
+            set_request(thinking, "false"),
+            ("session/set_config_option", json!({"configId": "show_thinking", "type": "boolean", "value": false}))
+        );
+        // Select options keep sending their value as a string.
+        let select = &options_of(&json!({"configOptions": [{
+            "id": "mode", "category": "mode", "type": "select", "currentValue": "ask",
+            "options": [{"value": "ask"}]
+        }]}))[0];
+        assert_eq!(select.boolean, None);
+        assert_eq!(
+            set_request(select, "ask"),
+            ("session/set_config_option", json!({"configId": "mode", "value": "ask"}))
         );
     }
 

@@ -23,6 +23,7 @@ import type {
   CommitSelection,
   ConsoleLinkRule,
   ConsoleRule,
+  DataSource,
   FileMatches,
   Location,
   SearchQuery,
@@ -1124,6 +1125,11 @@ export interface CommitChanges {
 
 /** Opening database views, provided by the Database feature (plugins' `database.open-*`). */
 export interface DatabaseService {
+  parseJetBrainsDataSources(
+    xml: string | undefined,
+    localXml?: string,
+    home?: string,
+  ): { sources: DataSource[]; skipped: number };
   openConsole(sourceId: string, schema?: string): Promise<void>;
   /** The console with `sql` filled in, not run. */
   openConsoleWith(sourceId: string, sql: string, schema?: string): Promise<void>;

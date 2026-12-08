@@ -14,6 +14,7 @@ import { copyText } from "@/ui/selectableText";
 import { Button, Spinner, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
 import { editorService, type EditorInput } from "@/workbench/contributions";
 import { blameSlot, toggleAnnotations } from "./blame";
+import { unifiedChunkRows } from "./chunkRows";
 import { firstLineOf, languageFor, viewerBase } from "./cm";
 import { ideaDiffConfig } from "./diffOptions";
 import { confirmDialog } from "./dialogs";
@@ -200,7 +201,16 @@ export function MergeEditor({ input }: { input: EditorInput }) {
         if (u.selectionSet) refreshMergeActions(actionHost);
       }),
       state.base !== null
-        ? unifiedMergeView({ original: state.base, mergeControls: false, gutter: true, diffConfig: SIDE_DIFF })
+        ? [
+            unifiedChunkRows(false, true),
+            unifiedMergeView({
+              original: state.base,
+              mergeControls: false,
+              gutter: false,
+              syntaxHighlightDeletions: false,
+              diffConfig: SIDE_DIFF,
+            }),
+          ]
         : [],
       sideControls(which, controls),
       mergeStripe(which),

@@ -180,6 +180,7 @@ db_export_file                               always             desktop      bin
 db_finish_console_transaction                trusted            project_host bindings async
 db_finish_transaction                        trusted            project_host bindings async
 db_history                                   trusted            project_host bindings async
+db_import_global_sources                     always             desktop      bindings async
 db_jdbc_driver_classes                       trusted            project_host bindings async
 db_jdbc_drivers                              trusted            project_host bindings sync
 db_object_ddl                                trusted            project_host bindings async
@@ -371,6 +372,7 @@ fs_read_image                                always             project_host bin
 fs_read_range                                always             project_host bindings async
 fs_read_text                                 always             project_host bindings async
 fs_read_texts                                always             project_host bindings async
+fs_real_project_path                         always             project_host bindings async
 fs_rename                                    always             project_host bindings async
 fs_resolve_reference                         always             project_host bindings async
 fs_same_file                                 always             project_host bindings async
@@ -708,6 +710,7 @@ remote_mkdir                                 trusted            project_host bin
 remote_of                                    always             project_host bindings sync
 remote_open                                  always             project_host bindings async
 remote_rename                                trusted            project_host bindings async
+remote_resolve_root                          always             project_host bindings async
 remote_stop_backend                          always             desktop      bindings async
 remote_stop_forwarding                       trusted            desktop      bindings async
 remote_trust_remove_location                 always             desktop      bindings sync
@@ -1051,6 +1054,7 @@ window_close_context                         always             desktop      bin
 window_complete_launch                       always             desktop      bindings sync
 window_cycle                                 always             desktop      bindings sync
 window_drag_files                            always             desktop      bindings async
+window_drag_remote_files                     trusted            desktop      bindings async
 window_end_prompt                            always             desktop      bindings sync
 window_flash_taskbar                         always             desktop      bindings sync
 window_group_cancel_close                    always             desktop      bindings sync
