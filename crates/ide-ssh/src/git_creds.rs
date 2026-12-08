@@ -63,7 +63,12 @@ pub fn get() -> Option<GitCredentials> {
 /// `Password for 'https://user@host'`); `None` for anything else (SSH prompts,
 /// passphrases, host-key questions — none of git's business here).
 pub fn prompt_key(prompt: &str) -> Option<String> {
-    let quoted = prompt.split('\'').nth(1)?;
+    let prompt = prompt.trim_end_matches(' ');
+    let quoted =
+        prompt.strip_prefix("Username for '").or_else(|| prompt.strip_prefix("Password for '"))?.strip_suffix("':")?;
+    if quoted.contains('\'') || quoted.chars().any(char::is_control) {
+        return None;
+    }
     let (scheme, rest) = quoted.split_once("://")?;
     if !matches!(scheme, "http" | "https") {
         return None;
@@ -230,6 +235,13 @@ mod tests {
             prompt_key("Password for 'https://user%40mail.com@example.com:8443/x': ").as_deref(),
             Some("https://example.com:8443")
         );
+        for prompt in [
+            "Notice 'https://example.test'",
+            "Password for 'https://example.test': extra",
+            "Password for 'https://example.test",
+        ] {
+            assert_eq!(prompt_key(prompt), None);
+        }
         assert_eq!(prompt_key("git@github.com's password: "), None);
         assert_eq!(prompt_key("Enter passphrase for key '/u/.ssh/id_ed25519': "), None);
     }
