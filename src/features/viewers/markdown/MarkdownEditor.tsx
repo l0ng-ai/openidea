@@ -20,7 +20,7 @@ import {
 } from "react";
 import clsx from "clsx";
 import { EditorSelection, Text } from "@codemirror/state";
-import { editorController, useTabErrors } from "@/editor/core/controller";
+import { editorController, useTabErrors, useTabs } from "@/editor/core/controller";
 import { Direction, EditorView } from "@codemirror/view";
 import { call, commands, isTauri, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
@@ -181,6 +181,15 @@ export function MarkdownEditor({
   useEffect(() => pinMarkdownMode(tabId), [tabId]);
   const ref = useRef<HTMLDivElement>(null);
   const editorRef = useRef<HTMLDivElement>(null);
+
+  const active = useTabs((s) => s.panes[s.activePane]?.active === tabId);
+  const previewOnly = mode === "preview" && !tabError;
+
+  useLayoutEffect(() => {
+    if (!shown || !active || !previewOnly) return;
+    setContext("markdownPreviewOnly", true);
+    return () => setContext("markdownPreviewOnly", false);
+  }, [shown, active, previewOnly]);
 
   useEffect(() => {
     if (mode === "split" && editorRef.current) return installMarkdownSourceScroll(editorRef.current);
@@ -743,7 +752,7 @@ function MarkdownPreview({
   const caretLine = useLiveMarkdown((s) => s[path]?.caretLine ?? 0);
   const caretSeq = useLiveMarkdown((s) => s[path]?.caretSeq ?? 0);
   const navSeq = useLiveMarkdown((s) => s[path]?.navSeq ?? 0);
-  const find = useLiveMarkdown((s) => s[path]?.find ?? null);
+  const find = useLiveMarkdown((s) => (sync ? (s[path]?.find ?? null) : null));
   const editorSelection = useLiveMarkdown((s) => s[path]?.editorSelection ?? "");
   const highlightSelection = useEditorPrefs().codeEditing.highlightSelection;
   const breaks = useMarkdownSoftLineBreaks() === "break";

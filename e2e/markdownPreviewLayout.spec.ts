@@ -143,8 +143,32 @@ test("finds rendered text in Markdown Preview Only", async ({ workbench: page })
     await editorService().openFile(path);
   });
 
+  const replace = page.getByRole("search", { name: "Replace in file" });
+  await page.getByRole("button", { name: "Editor Only", exact: true }).click();
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("Meta+R");
+  const sourceQuery = replace.getByRole("textbox", { name: "Find", exact: true });
+  const replacement = replace.getByRole("textbox", { name: "Replace", exact: true });
+  await sourceQuery.fill("Search");
+  await replacement.fill("New heading");
+  await page.getByRole("button", { name: "Editor and Preview", exact: true }).click();
+  await expect(replace).toBeVisible();
+  expect(await replace.evaluate((bar) => !!bar.closest("[data-panel]")?.querySelector(".cm-content"))).toBe(true);
+
   await page.getByRole("button", { name: "Preview Only", exact: true }).click();
   const preview = page.getByRole("document", { name: "Markdown preview" });
+  await expect(preview).toBeVisible();
+  await expect(replace).toBeHidden();
+  await preview.focus();
+  await page.keyboard.press("Meta+R");
+  await expect(replace).toBeHidden();
+  expect(
+    await page.evaluate(async () => {
+      const actions = "/src/platform/actions.ts";
+      return (await import(actions)).executeAction("find.replaceInFile");
+    }),
+  ).toBe(false);
+
   await page.keyboard.press("Meta+F");
   const find = page.getByRole("search", { name: "Find in Preview" });
   const field = find.getByRole("textbox", { name: "Find in Preview" });
@@ -177,14 +201,27 @@ test("finds rendered text in Markdown Preview Only", async ({ workbench: page })
   await expect(count).toHaveText("0 results");
   await field.press("Escape");
   await expect(find).toBeHidden();
+  await expect(replace).toBeHidden();
   await expect(preview).toBeFocused();
   await page.keyboard.press("Meta+F");
   await expect(field).toBeFocused();
 
   await page.getByRole("button", { name: "Editor Only", exact: true }).click();
-  await page.locator(".cm-content").click();
+  await expect(find).toBeHidden();
+  await expect(sourceQuery).toHaveValue("Search");
+  await expect(replacement).toHaveValue("New heading");
   await page.keyboard.press("Meta+F");
-  await expect(page.getByRole("search", { name: "Find in file" })).toBeVisible();
+  await expect(replace).toBeHidden();
+  const sourceFind = page.getByRole("search", { name: "Find in file" });
+  const sourceField = sourceFind.getByRole("textbox", { name: "Find", exact: true });
+  await sourceField.fill("second");
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  await expect(sourceFind).toBeHidden();
+  await expect(find).toBeHidden();
+  await page.getByRole("button", { name: "Editor Only", exact: true }).click();
+  await expect(sourceField).toHaveValue("second");
+  await sourceField.press("Escape");
+  await expect(sourceFind).toBeHidden();
 });
 
 test("keeps unchanged preview blocks mounted while their source lines move", async ({ workbench: page }) => {
