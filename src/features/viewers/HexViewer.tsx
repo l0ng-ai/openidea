@@ -14,6 +14,8 @@ import {
   type UIEvent,
 } from "react";
 import clsx from "clsx";
+import { executeAction, getAction } from "@/platform/actions";
+import { canOpenWithSystemApp } from "@/platform/fileManager";
 import { call, commands } from "@/platform/ipc";
 import { editorService, type EditorInput } from "@/workbench/contributions";
 import { Icon, T } from "@/ui";
@@ -37,6 +39,7 @@ import styles from "./Viewers.module.css";
 import { tx } from "@/platform/i18n";
 
 const ROW_H = 20;
+const OPEN_WITH_APP = "project.openWithAssociatedApp";
 const COLUMNS = Array.from({ length: BYTES_PER_ROW }, (_, i) => i);
 
 /**
@@ -240,6 +243,12 @@ export function HexViewer({ input }: { input: EditorInput }) {
             onClick={() => void editorService().openFile(path, { asText: true })}
           >
             <T>Open as Text</T>
+          </button>
+        )}
+        {/* The Project view's action: same shortcut, Search Everywhere entry and Restricted Mode error. */}
+        {canOpenWithSystemApp() && getAction(OPEN_WITH_APP) && (
+          <button type="button" className={styles.textButton} onClick={() => void executeAction(OPEN_WITH_APP, path)}>
+            <T>Open in Associated Application</T>
           </button>
         )}
       </div>
