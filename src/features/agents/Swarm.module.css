@@ -41,6 +41,11 @@
   white-space: nowrap;
 }
 
+.badgeDone {
+  background: var(--bg-feedback-success);
+  color: var(--success);
+}
+
 .badgeLive {
   background: var(--accent-soft);
   color: var(--accent);
@@ -123,15 +128,18 @@
 
 .label_done,
 .label_approved {
+  background: var(--bg-feedback-success);
   color: var(--success);
 }
 
 .label_error {
+  background: var(--bg-feedback-error);
   color: var(--danger);
 }
 
 .label_blocked,
 .label_silent {
+  background: var(--bg-feedback-warning);
   color: var(--warning);
 }
 

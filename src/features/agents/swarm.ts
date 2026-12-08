@@ -103,6 +103,16 @@ export function onSwarmEvent(
 export const useSwarm = (id: string | null | undefined) => useSwarms((s) => (id ? s.swarms.get(id) : undefined));
 export const useBoard = (id: string | null | undefined) => useSwarms((s) => (id ? s.posts.get(id) : undefined));
 
+/** Who `@` can call on in a swarm: its members, their groups (`tester` for `tester-2`) and `all`. */
+export function swarmNames(swarm: AgentSwarm): Set<string> {
+  const names = new Set(["all"]);
+  for (const m of swarm.members) {
+    names.add(m.name);
+    names.add(m.name.replace(/-\d+$/, ""));
+  }
+  return names;
+}
+
 export const stopSwarm = (swarm: string) => call(commands.agentSwarmStop(swarm));
 export const resumeSwarm = (swarm: string) => call(commands.agentSwarmResume(swarm));
 export const removeSwarmMember = (swarm: string, member: string) =>

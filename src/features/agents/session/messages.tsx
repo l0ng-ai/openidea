@@ -1,5 +1,5 @@
 import type { AgentEntry, AgentImage } from "@/bindings";
-import { swarmNotice } from "../swarm";
+import { swarmNames, swarmNotice, useSwarm } from "../swarm";
 import { SwarmNotice } from "./SwarmNotice";
 import { useTx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
@@ -8,7 +8,7 @@ import { basename, useProject } from "@/platform/project";
 import { Button, copyText, fileIconName, Icon, IconButton, T } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 import clsx from "clsx";
-import { memo, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { AgentReply, MessageActions, ReplyActions } from "../AgentReply";
 import { CliSignInDialog } from "@/workbench/CliSignInDialog";
 import { Composer } from "../Composer";
@@ -358,6 +358,8 @@ export function UserMessage({
   const [editing, setEditing] = useState(false);
   const [editWidth, setEditWidth] = useState<number | null>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
+  const swarm = useSwarm(useAgents((s) => s.tasks.get(task.id)?.swarm?.swarmId));
+  const names = useMemo(() => (swarm ? swarmNames(swarm) : undefined), [swarm]);
   if (entry.recovery) {
     const attempt = entry.retryAttempt;
     return (
@@ -463,7 +465,7 @@ export function UserMessage({
         />
       ) : (
         <div ref={bubbleRef} className={styles.user}>
-          <ReferencedText text={text} cwd={task.cwd} />
+          <ReferencedText text={text} cwd={task.cwd} names={names} />
           <ImageStrip images={images} />
           {files.length > 0 && (
             <div className={styles.attachments}>

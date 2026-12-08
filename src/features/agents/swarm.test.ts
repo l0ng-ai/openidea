@@ -5,6 +5,7 @@ import {
   onSwarmEvent,
   resetSwarms,
   stripSwarmCommand,
+  swarmNames,
   swarmNotice,
   swarmProgress,
   useSwarms,
@@ -39,6 +40,18 @@ describe("swarm", () => {
     expect(stripSwarmCommand("/swarm")).toBe("");
     expect(stripSwarmCommand("/swarmy build")).toBeNull();
     expect(stripSwarmCommand("please /swarm")).toBeNull();
+  });
+
+  it("knows who a mention can call on", () => {
+    const names = swarmNames(
+      swarm({
+        members: [
+          { name: "coordinator", task: "c", provider: "claude" },
+          { name: "tester-2", task: "t", provider: "codex" },
+        ],
+      }),
+    );
+    expect([...names].sort()).toEqual(["all", "coordinator", "tester", "tester-2"]);
   });
 
   it("tells a swarm notice from the user's own words", () => {

@@ -1,6 +1,6 @@
 /**
- * The Swarm pane beside a coordinator's conversation: the plan waiting to start, the shared board,
- * and the members with what each is doing.
+ * The Swarm pane beside a coordinator's conversation: the shared board, read-only, and the members
+ * with what each is doing.
  */
 import clsx from "clsx";
 import { useEffect, useRef, useState } from "react";
@@ -51,7 +51,7 @@ export function SwarmPanel({ swarmId, onClose }: { swarmId: string; onClose: () 
         </span>
         <StateBadge swarm={swarm} />
         <span className={styles.spacer} />
-        {(swarm.state === "running" || swarm.state === "done") && workers.length > 0 && (
+        {swarm.state === "running" && workers.length > 0 && (
           <Button size="small" icon="stop" onClick={() => void stopSwarm(swarm.id).catch(failed)}>
             <T>Stop All</T>
           </Button>
@@ -106,7 +106,13 @@ function summaryText(
 function StateBadge({ swarm }: { swarm: AgentSwarm }) {
   const label = swarm.state === "running" ? "Running" : swarm.state === "stopped" ? "Stopped" : "Done";
   return (
-    <span className={clsx(styles.badge, swarm.state === "running" && styles.badgeLive)}>
+    <span
+      className={clsx(
+        styles.badge,
+        swarm.state === "running" && styles.badgeLive,
+        swarm.state === "done" && styles.badgeDone,
+      )}
+    >
       <T>{label}</T>
     </span>
   );
@@ -182,7 +188,7 @@ function Board({ swarm, posts }: { swarm: AgentSwarm; posts: readonly SwarmPost[
 
 function PostRow({ post, onJump }: { post: SwarmPost; onJump: (seq: number) => void }) {
   const label = postLabel(post.text);
-  const mentions = post.mentions ?? [];
+  const mentions = (post.mentions ?? []).filter((m) => m !== post.author);
   const system = post.author === "openidea";
   return (
     <li className={clsx(styles.post, system && styles.systemPost)} data-seq={post.seq}>
@@ -249,11 +255,13 @@ const GROUP_LABELS: Record<MemberState, string> = {
 
 function Members({ swarm, tasks }: { swarm: AgentSwarm; tasks: ReadonlyMap<string, AgentTask> }) {
   const tx = useTx();
-  const rows = swarm.members.map((m) => ({
-    member: m,
-    task: m.task ? tasks.get(m.task) : undefined,
-    state: memberState(m.task ? tasks.get(m.task) : undefined, m.removed ?? false),
-  }));
+  const rows = swarm.members
+    .filter((m) => m.name !== "coordinator")
+    .map((m) => ({
+      member: m,
+      task: m.task ? tasks.get(m.task) : undefined,
+      state: memberState(m.task ? tasks.get(m.task) : undefined, m.removed ?? false),
+    }));
   return (
     <div className={styles.members}>
       {MEMBER_GROUPS.map((group) => {
@@ -290,7 +298,6 @@ function MemberRow({
   const tx = useTx();
   const providers = useAgents((s) => s.providers);
   const provider = providers.find((p) => p.id === member.provider);
-  const coordinator = member.name === "coordinator";
   const facts = [
     member.parent ? formatMessage(tx("helper of {name}"), { name: member.parent }) : null,
     provider?.name ?? member.provider,
@@ -323,7 +330,7 @@ function MemberRow({
       {(state === "working" || state === "needsInput") && task && (
         <IconButton size="small" icon="stop" title="Stop" onClick={() => void cancelTask(task.id)} />
       )}
-      {!coordinator && state !== "removed" && (
+      {state !== "removed" && (
         <IconButton size="small" icon="trash" title="Remove from Swarm" onClick={() => void remove()} />
       )}
     </li>
