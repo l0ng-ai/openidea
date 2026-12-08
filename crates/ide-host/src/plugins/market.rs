@@ -10,7 +10,7 @@ use super::icons::{MAX_PLUGIN_ICON, sanitize_svg};
 use super::{PackageFile, PluginEvent, PluginHost, PluginSource, PluginStatus, PluginUpdate, install};
 use ide_core::{IdeError, IdeResult};
 use ide_extension::package::{self, Index, IndexEntry, PackageSignature, PluginIcon, SIGNATURE_FILE};
-use ide_extension::{MANIFEST_FILE, Manifest};
+use ide_extension::{Capability, MANIFEST_FILE, Manifest, Package};
 use ide_tools::mirror;
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -520,9 +520,19 @@ impl PluginHost {
 
     pub(super) fn package_files_in(&self, dir: &Path) -> IdeResult<Vec<PathBuf>> {
         let manifest = Manifest::load(dir).map_err(IdeError::invalid)?;
-        let pkg = ide_extension::Package::new(manifest, dir.to_path_buf());
-        let set = self.prepare(&pkg).map_err(IdeError::invalid)?;
-        Ok(set.files.into_iter().chain(pkg.manifest.wasm.clone()).collect())
+        let pkg = Package::new(manifest, dir.to_path_buf());
+        self.package_files_and_contribution_capabilities(&pkg).map(|(files, _)| files)
+    }
+
+    /// Validates package contributions and returns the package files and the
+    /// capabilities those contributions bring.
+    pub fn package_files_and_contribution_capabilities(
+        &self,
+        pkg: &Package,
+    ) -> IdeResult<(Vec<PathBuf>, Vec<Capability>)> {
+        let set = self.prepare(pkg).map_err(IdeError::invalid)?;
+        let files = set.files.into_iter().chain(pkg.manifest.wasm.clone()).collect();
+        Ok((files, set.capabilities))
     }
 
     /// The publisher whose valid, trusted signature the package in `dir` carries.

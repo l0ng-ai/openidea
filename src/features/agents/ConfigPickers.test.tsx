@@ -533,6 +533,31 @@ describe("model settings", () => {
     expect(within(dialog).getByRole("switch", { name: "Fast" })).toHaveAttribute("aria-checked", "false");
   });
 
+  it.each([null, "custom"])("shows a boolean session option with category %s as a toggle", (category) => {
+    const option: AgentConfigOption = {
+      id: "show_thinking",
+      name: "Show thinking",
+      category,
+      description: null,
+      current: "false",
+      via: "option",
+      boolean: true,
+      values: [value("false", "Off"), value("true", "On")],
+    };
+    const cfg = [...copilotConfig(null), option];
+    const onChange = vi.fn();
+    const { rerender } = render(<ConfigPickers config={cfg} onChange={onChange} />);
+    const toggle = screen.getByRole("switch", { name: option.name });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(toggle);
+    expect(onChange).toHaveBeenLastCalledWith(option.id, "true");
+
+    rerender(<ConfigPickers config={cfg} values={{ [option.id]: "true" }} onChange={onChange} />);
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(toggle);
+    expect(onChange).toHaveBeenLastCalledWith(option.id, "false");
+  });
+
   it("keeps the model list to models and the settings chip to every model setting", () => {
     const onChange = vi.fn();
     const cfg = copilotConfig().map((o) =>

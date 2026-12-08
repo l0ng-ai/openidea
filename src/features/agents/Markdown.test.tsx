@@ -567,6 +567,33 @@ describe("inline semantic entities", () => {
     expect(links[1]!.querySelector("svg")).not.toBeNull();
   });
 
+  it("refreshes stale GitHub pills in an unchanged block while another block streams", async () => {
+    const probe = vi
+      .fn()
+      .mockReturnValueOnce(JSON.stringify({ state: "open", draft: true, title: "Draft" }))
+      .mockReturnValue(JSON.stringify({ state: "open", draft: false, title: "Ready" }));
+    mockIPC((cmd) => (cmd === "gh_api" ? probe() : null));
+    vi.useFakeTimers();
+    try {
+      const prefix = "[#8749](https://github.com/example/repo/pull/8749)\n\n";
+      const { rerender } = render(<Markdown text={prefix + "Streaming"} streaming cwd="/repo" />);
+      await act(async () => {});
+      const pill = screen.getByRole("link", { name: "#8749" });
+      expect(pill).toHaveAttribute("data-gh-state", "draft");
+
+      vi.advanceTimersByTime(60_000);
+      rerender(<Markdown text={prefix + "Streaming more"} streaming cwd="/repo" />);
+      rerender(<Markdown text={prefix + "Streaming more text"} streaming cwd="/repo" />);
+      await act(async () => {});
+      expect(screen.getByRole("link", { name: "#8749" })).toBe(pill);
+      expect(pill).toHaveAttribute("data-gh-state", "open");
+      expect(pill).toHaveAttribute("title", expect.stringContaining("Ready"));
+      expect(probe).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("renders commit SHAs as clickable chips with a commit icon", () => {
     const { container } = render(
       <Markdown text={"Latest commit: `961301da6` (not `1234567` or `deadbeef`)."} cwd="/repo" />,
