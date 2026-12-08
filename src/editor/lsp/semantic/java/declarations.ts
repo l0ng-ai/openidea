@@ -31,9 +31,11 @@ export function javaFieldClass(isStaticField: boolean, isFinalField: boolean): s
  * jdtls missing), with the classes its tokens give them, so nothing changes colour when they arrive.
  * References are left alone: a bare name can be a field or a local, and only jdtls knows which.
  */
-export function javaDeclarationRanges(tree: Tree): SemanticRange[] {
+export function javaDeclarationRanges(tree: Tree, from?: number, to?: number): SemanticRange[] {
   const out: SemanticRange[] = [];
   tree.iterate({
+    from,
+    to,
     enter(cursor) {
       const classes = Object.hasOwn(DECLARATIONS, cursor.name) ? DECLARATIONS[cursor.name] : undefined;
       if (!classes) return;

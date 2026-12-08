@@ -53,6 +53,12 @@ export interface LanguageSemantics {
     rainbow: ((name: string) => string) | undefined,
     symbols: Map<string, string>,
   ): SemanticRange[];
+  /**
+   * `syntaxRanges` and `fallbackRanges` (without symbols) of the nodes overlapping `from`–`to`, for a language
+   * whose ranges each depend only on their node and its line: equal there to the whole-tree passes, so an edit
+   * recomputes the lines it touches instead of the whole file.
+   */
+  rangesIn?(tree: Tree, doc: Text, from: number, to: number): { syntax: SemanticRange[]; fallback: SemanticRange[] };
   /** Extra classes for a server token, on top of the generic ones. */
   tokenClasses?(token: SemanticToken): void;
   /** Whether a server token counts as a local for rainbow colouring; default: the generic rule. */
