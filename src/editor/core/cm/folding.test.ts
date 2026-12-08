@@ -1,12 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
 import { EditorSelection, EditorState, StateEffect } from "@codemirror/state";
-import { codeFolding, foldEffect, foldService, foldable, foldedRanges, syntaxTree } from "@codemirror/language";
+import {
+  codeFolding,
+  foldEffect,
+  foldService,
+  foldable,
+  foldedRanges,
+  syntaxTree,
+  unfoldEffect,
+} from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
 import { javascript } from "@codemirror/lang-javascript";
 import {
   backendFoldingChanged,
   backendFolds,
   collapseAll,
+  collapseBlock,
   collapseRecursively,
   compactFoldFits,
   enclosingFoldRange,
@@ -20,6 +29,7 @@ import {
   foldingExtension,
   foldToExpand,
   setBackendFolds,
+  unfoldAtCaret,
 } from "./folding";
 import { findLanguageDescription, loadSupport } from "./languages";
 import { gherkinSupport } from "./gherkin";
@@ -804,4 +814,69 @@ it("folds long embedded image payloads without changing the Markdown source", ()
     [b, b + data.length],
   ]);
   expect(folded.doc.toString()).toBe(source);
+});
+
+describe("the caret across a collapse and expand", () => {
+  const doc = "function a() {\n  one();\n  two();\n}\nfunction b() {\n  three();\n}";
+  const make = (heads: number[]) =>
+    new EditorView({
+      doc,
+      selection: EditorSelection.create(heads.map((h) => EditorSelection.cursor(h))),
+      extensions: [javascript(), foldingExtension(), EditorState.allowMultipleSelections.of(true)],
+    });
+  const inTwo = doc.indexOf("two") + 1;
+  const inThree = doc.indexOf("three") + 2;
+
+  it("goes back to where it was when the block is expanded again", () => {
+    const view = make([inTwo]);
+    try {
+      collapseBlock(view);
+      expect(view.state.selection.main.head).toBe(doc.indexOf("{") + 1);
+      unfoldAtCaret(view);
+      expect(view.state.selection.main.head).toBe(inTwo);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("goes back when the fold is expanded from the gutter", () => {
+    const view = make([inTwo]);
+    try {
+      collapseBlock(view);
+      const fold = foldedRanges(view.state).iter();
+      view.dispatch({ effects: unfoldEffect.of({ from: fold.from, to: fold.to }) });
+      expect(view.state.selection.main.head).toBe(inTwo);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("stays put after the caret was moved or the document edited", () => {
+    const view = make([inTwo]);
+    try {
+      collapseBlock(view);
+      view.dispatch({ selection: { anchor: 0 } });
+      view.dispatch({ selection: { anchor: doc.indexOf("{") + 1 } });
+      unfoldAtCaret(view);
+      expect(view.state.selection.main.head).toBe(doc.indexOf("{") + 1);
+      collapseBlock(view);
+      view.dispatch({ changes: { from: doc.length, insert: "\n" } });
+      unfoldAtCaret(view);
+      expect(view.state.selection.main.head).toBe(doc.indexOf("{") + 1);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("returns each caret to its own block", () => {
+    const view = make([inTwo, inThree]);
+    try {
+      collapseBlock(view);
+      expect(view.state.selection.ranges.map((r) => r.head)).toEqual([doc.indexOf("{") + 1, doc.lastIndexOf("{") + 1]);
+      unfoldAtCaret(view);
+      expect(view.state.selection.ranges.map((r) => r.head)).toEqual([inTwo, inThree]);
+    } finally {
+      view.destroy();
+    }
+  });
 });
