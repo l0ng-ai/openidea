@@ -26,21 +26,32 @@ beforeEach(() => {
 });
 afterEach(() => disposeCellActions());
 
-vi.mock("@tanstack/react-virtual", () => ({
-  useVirtualizer: ({ count }: { count: number }) => ({
-    getTotalSize: () => count * 24,
-    getVirtualItems: () => Array.from({ length: count }, (_, index) => ({ index, start: index * 24, key: index })),
-    scrollToIndex: () => {},
-    measure: () => {},
-  }),
-}));
+const { measure } = vi.hoisted(() => ({ measure: vi.fn() }));
+vi.mock("@tanstack/react-virtual", async () => {
+  const { useMemo } = await import("react");
+  return {
+    useVirtualizer: ({ count }: { count: number }) =>
+      useMemo(
+        () => ({
+          getTotalSize: () => count * 24,
+          getVirtualItems: () =>
+            Array.from({ length: count }, (_, index) => ({ index, start: index * 24, key: index })),
+          scrollToIndex: () => {},
+          measure,
+        }),
+        [count],
+      ),
+  };
+});
 
 describe("database grid", () => {
   it("grows its rows with Editor › Font › Size so a larger font is not clipped (#8625)", () => {
     expect([gridRowHeight(undefined), gridRowHeight(13), gridRowHeight(18)]).toEqual([24, 24, 29]);
     try {
-      useProject.setState({ settings: { editor: { fontSize: 18 } } as never });
       render(<Grid columns={[{ name: "a", type: "text" }]} rowCount={2} value={() => "x"} />);
+      measure.mockClear();
+      act(() => useProject.setState({ settings: { editor: { fontSize: 18 } } as never }));
+      expect(measure).toHaveBeenCalled();
       const rows = screen.getAllByRole("row");
       expect(rows.map((row) => row.style.height)).toEqual(["29px", "29px", "29px"]);
     } finally {

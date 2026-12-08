@@ -135,7 +135,7 @@
 }
 .cellEditor {
   min-width: 0;
-  height: 24px;
+  height: 100%;
   padding: 0 5px;
   border: 1px solid var(--focus-ring);
   background: var(--bg-input);

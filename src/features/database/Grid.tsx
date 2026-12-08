@@ -282,6 +282,9 @@ export function Grid(props: GridProps) {
     // scrollbar takes the bottom of the viewport: keep a revealed row clear of both.
     scrollPaddingEnd: rowH + (scrollRef.current ? scrollRef.current.offsetHeight - scrollRef.current.clientHeight : 0),
   });
+  useLayoutEffect(() => {
+    virtualizer.measure();
+  }, [rowH, virtualizer]);
   /** Scrolls sideways so column `c` is visible (the first one with the row numbers). */
   const scrollColumnIntoView = (c: number) => {
     const el = scrollRef.current;
