@@ -111,6 +111,22 @@ describe("resolveJavaImportConflicts (#8326)", () => {
     );
   });
 
+  it("keeps a moved import and emits shared additions once across two conflicts", () => {
+    const file = (...names: string[]) =>
+      ["package app;", ...names.map((name) => `import lib.${name};`), "class App { Moved field; }", ""].join("\n");
+    const anchors = ["AnchorOne", "AnchorTwo", "AnchorThree", "AnchorFour"];
+    const base = file("Moved", ...anchors, "OldLast");
+    const ours = file("LeftFirst", "Shared", ...anchors, "Moved");
+    const theirs = file("RightFirst", ...anchors, "RightLast", "Shared");
+    const m = createMergeState(ours, base, theirs);
+    expect(summarize(m.state).conflicts).toBe(2);
+    expect(m.resolveImports()).toBe(true);
+    expect(m.text).toBe(file("LeftFirst", "Shared", "RightFirst", ...anchors, "Moved", "RightLast"));
+    expect(summarize(m.state).conflicts).toBe(0);
+    expect(m.revert()).toBe(true);
+    expect(m.text).toBe(base);
+  });
+
   it("resolves imports added when base had no imports while keeping the blank line before class", () => {
     const base = ["package com.example;", "", "class App {}", ""].join("\n");
     const ours = ["package com.example;", "", "import java.util.List;", "", "class App {}", ""].join("\n");

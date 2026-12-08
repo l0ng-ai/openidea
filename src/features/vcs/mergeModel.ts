@@ -296,16 +296,19 @@ export const hasNonConflicting = (state: EditorState, side: MergeSide | "base") 
 /** Resolve Simple Conflicts: every change that can be resolved without a decision. */
 export const resolveSimple = (state: EditorState) => applyTo(state, allIndexes(state), { type: "auto", side: "base" });
 
-/** Resolves unresolved, unedited conflicts whose `resolve` callback returns merged text. */
+/** Applies a batch of replacements chosen from unresolved, unedited conflicts. */
 export function resolveConflictsWith(
   state: EditorState,
-  resolve: (change: MergeChange) => string | null,
+  resolve: (changes: readonly MergeChange[]) => ReadonlyMap<MergeChange, string>,
 ): TransactionSpec | null {
+  const changes = state.field(mergeField);
+  const replacements = resolve(
+    changes.filter((c) => isConflict(c) && !edited(state.doc, c) && !c.done.left && !c.done.right),
+  );
   const plans: Plan[] = [];
-  state.field(mergeField).forEach((c, index) => {
-    if (!isConflict(c) || edited(state.doc, c) || c.done.left || c.done.right) return;
-    const text = resolve(c);
-    if (text === null) return;
+  changes.forEach((c, index) => {
+    const text = replacements.get(c);
+    if (text === undefined) return;
     plans.push({ index, edit: replace(c, text), next: settled(c) });
   });
   return commit(state, plans, "input.resolve");

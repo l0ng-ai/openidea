@@ -99,26 +99,24 @@ function trailingBlankSuffix(slice: string): string {
   return match ? match[0].slice(1) : "";
 }
 
-function mergeImportConflict(
+function conflictImports(
   change: MergeChange,
   left: JavaImportLayout,
   right: JavaImportLayout,
   result: JavaImportLayout,
-): string | null {
+): string[] | null {
   const leftImports = extractPureImports(left, change.leftRange[0], change.leftRange[1]);
   const rightImports = extractPureImports(right, change.rightRange[0], change.rightRange[1]);
   const resultImports = extractPureImports(result, change.from, change.to);
   if (!leftImports || !rightImports || !resultImports) return null;
   if (leftImports.length === 0 && rightImports.length === 0) return null;
 
-  const seen = new Set<string>();
-  for (const node of result.imports) {
-    if (node.from >= change.from && node.to <= change.to) continue;
-    seen.add(normalizeImport(result.source.slice(node.from, node.to)));
-  }
+  return [...leftImports, ...rightImports];
+}
 
+function renderImportConflict(change: MergeChange, statements: readonly string[], seen: Set<string>): string {
   const merged: string[] = [];
-  for (const stmt of [...leftImports, ...rightImports]) {
+  for (const stmt of statements) {
     const key = normalizeImport(stmt);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -141,5 +139,20 @@ export function resolveJavaImportConflicts(state: EditorState, ours: string, the
   const left = analyzeJavaImports(ours);
   const right = analyzeJavaImports(theirs);
   const result = analyzeJavaImports(state.doc.toString());
-  return resolveConflictsWith(state, (change) => mergeImportConflict(change, left, right, result));
+  return resolveConflictsWith(state, (changes) => {
+    const candidates = changes.flatMap((change) => {
+      const statements = conflictImports(change, left, right, result);
+      return statements ? [{ change, statements }] : [];
+    });
+    // Imports inside these ranges will be replaced by the same transaction.
+    const seen = new Set<string>();
+    for (const node of result.imports) {
+      if (!candidates.some(({ change }) => node.from >= change.from && node.to <= change.to)) {
+        seen.add(normalizeImport(result.source.slice(node.from, node.to)));
+      }
+    }
+    return new Map(
+      candidates.map(({ change, statements }) => [change, renderImportConflict(change, statements, seen)]),
+    );
+  });
 }
