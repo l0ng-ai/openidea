@@ -25,6 +25,7 @@ mod docker_run_targets_real;
 mod external_log;
 mod gradle_linkage;
 mod ij_svn_roots;
+mod ilspy;
 mod java_build;
 mod jdtls_excluded_checkout;
 mod light_edit;

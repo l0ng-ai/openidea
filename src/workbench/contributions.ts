@@ -133,6 +133,8 @@ export interface TitleItemContribution {
   component: ComponentType;
   /** Name in Customize Main Toolbar (defaults to the id). */
   title?: string;
+  /** Icon beside the name in Customize Main Toolbar. */
+  icon?: string;
 }
 
 /** Popups / dialogs rendered above the workbench (Search Everywhere, Settings…). */
