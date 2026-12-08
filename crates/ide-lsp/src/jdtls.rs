@@ -893,20 +893,29 @@ impl LspManager {
     /// started if needed and waited for.
     async fn jdtls(&self, path: &Path, cancel: &CancellationToken) -> IdeResult<(Arc<Server>, Running)> {
         let java = LanguageId::new("java");
+        let pick = || self.servers_for(&java, path).into_iter().find(|s| s.name == SERVER);
+        self.ready_jdtls(pick, cancel)
+            .await?
+            .ok_or_else(|| IdeError::unavailable("no Java language server (jdtls) is configured"))
+    }
+
+    /// Starts the jdtls `pick` returns and waits until it is ready, following a restart or a
+    /// successor `pick` returns instead. `None` when `pick` returns none.
+    async fn ready_jdtls(
+        &self,
+        pick: impl Fn() -> Option<Arc<Server>>,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Option<(Arc<Server>, Running)>> {
         let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
         loop {
             if cancel.is_cancelled() {
                 return Err(IdeError::cancelled());
             }
-            let server = self
-                .servers_for(&java, path)
-                .into_iter()
-                .find(|s| s.name == SERVER)
-                .ok_or_else(|| IdeError::unavailable("no Java language server (jdtls) is configured"))?;
+            let Some(server) = pick() else { return Ok(None) };
             self.ensure_started(&server);
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if let Some(run) = cancellable_wait(cancel, server.wait_ready(remaining)).await? {
-                return Ok((server, run));
+                return Ok(Some((server, run)));
             }
             let status = server.status();
             if !matches!(
@@ -920,7 +929,7 @@ impl LspManager {
             {
                 // A restart publishes Down while reaping its old JVM. Its successor may
                 // also have a new identity after changing the shared workspace.
-                if let Some(current) = self.servers_for(&java, path).into_iter().find(|s| s.name == SERVER)
+                if let Some(current) = pick()
                     && current.root.is_dir()
                     && (current.id != server.id || current.is_starting() || current.running().is_some())
                 {
@@ -1007,6 +1016,53 @@ impl LspManager {
             cancel,
         )
         .await
+    }
+
+    /// The running jdtls instances of modules below a project root that has no build file and no
+    /// jdtls of its own running: there the root's route would start another jdtls, which imports
+    /// the modules again. Empty elsewhere, where the root's route is the one to take.
+    fn running_module_jdtls(&self) -> Vec<Arc<Server>> {
+        let jdtls: Vec<Arc<Server>> = self.servers.lock().iter().filter(|s| s.name == SERVER).cloned().collect();
+        let root_live = jdtls.iter().any(|s| s.root == self.project_root && (s.running().is_some() || s.is_starting()));
+        let root_marked = jdtls.iter().any(|s| {
+            crate::launch::marked_root(&self.project_root, &self.project_root, &s.config.root_markers).is_some()
+        });
+        if root_live || root_marked {
+            return Vec::new();
+        }
+        jdtls.into_iter().filter(|s| s.root.starts_with(&self.project_root) && s.running().is_some()).collect()
+    }
+
+    /// A command about `jdt:` class `uri`, sent to the jdtls that served the class (started again
+    /// when it is down) so the text and the commands about it come from one instance: another
+    /// one's attachment may differ. The root's jdtls when no such instance exists.
+    pub(crate) async fn jdt_class_command(
+        &self,
+        uri: &str,
+        command: &str,
+        arguments: Vec<Value>,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Value> {
+        let origin = || self.origin_server(uri).filter(|s| s.name == SERVER);
+        let ready = match self.ready_jdtls(origin, cancel).await {
+            // Removed while it was awaited (e.g. a shared JDT LS workspace switch): the root's route.
+            Err(_) if origin().is_none() && !cancel.is_cancelled() => None,
+            ready => ready?,
+        };
+        if let Some((server, run)) = ready {
+            let params = json!({ "command": command, "arguments": arguments });
+            return Self::jdtls_instance_request(
+                &server,
+                &run,
+                "workspace/executeCommand",
+                params,
+                COMMAND_TIMEOUT,
+                cancel,
+                0,
+            )
+            .await;
+        }
+        self.jdtls_command_cancellable(&self.project_root, command, arguments, cancel).await
     }
 
     fn jdtls_server(&self, path: &Path) -> Option<Arc<Server>> {
@@ -1377,17 +1433,41 @@ impl LspManager {
     /// `any_archive`, the one class of that name the model has when it knows `jar` by another path.
     pub(crate) async fn archive_class(&self, jar: PathBuf, entry: String, any_archive: bool) -> IdeResult<String> {
         let cancel = CancellationToken::new();
-        self.jdtls(&self.project_root, &cancel).await?;
         let entry =
             entry.strip_prefix("META-INF/versions/").and_then(|s| s.split_once('/').map(|(_, s)| s)).unwrap_or(&entry);
-        let class = entry.strip_suffix(".class").ok_or_else(|| IdeError::not_found("expected a class file"))?;
+        let class = entry.strip_suffix(".class");
+        // A module's jdtls already knows its dependencies: ask the running ones for this very jar
+        // first. Another jar's class of that name may be the wrong version: only the root decides.
+        let modules = self.running_module_jdtls();
+        if !modules.is_empty()
+            && let Some(class) = class
+            && let Ok(uri) = self.pick_archive_class(Some(modules), &jar, class, false, cancel.clone()).await
+        {
+            return Ok(uri);
+        }
+        self.jdtls(&self.project_root, &cancel).await?;
+        let class = class.ok_or_else(|| IdeError::not_found("expected a class file"))?;
+        self.pick_archive_class(None, &jar, class, any_archive, cancel).await
+    }
+
+    /// Asks `servers`, or every server.
+    async fn pick_archive_class(
+        &self,
+        servers: Option<Vec<Arc<Server>>>,
+        jar: &Path,
+        class: &str,
+        any_archive: bool,
+        cancel: CancellationToken,
+    ) -> IdeResult<String> {
         let outer = class.split('$').next().unwrap_or(class);
         let (package, name) = outer.rsplit_once('/').unwrap_or(("", outer));
         let query = outer.replace('/', ".");
-        let symbols = self.workspace_symbols(&query, cancel).await?;
+        let servers = servers.unwrap_or_else(|| self.servers.lock().clone());
+        let symbols = self.workspace_symbols_of(servers, &query, cancel).await?;
         let package = package.replace('/', ".");
         let name = name.to_owned();
         let outer = outer.to_owned();
+        let jar = jar.to_path_buf();
         tokio::task::spawn_blocking(move || {
             let uris = symbols.into_iter().filter_map(|s| s.location.uri);
             crate::virtual_doc::pick_class(uris, &jar, &package, &name, any_archive)

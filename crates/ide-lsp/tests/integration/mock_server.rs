@@ -28,6 +28,8 @@ struct MockState {
     launches: AtomicUsize,
     notifications: Mutex<Vec<(String, Value)>>,
     requests: Mutex<Vec<(String, Value)>>,
+    /// The launch (1-based) that served each `workspace/executeCommand`, with the command.
+    commands_by_launch: Mutex<Vec<(usize, String)>>,
     /// uri → text as reconstructed by the mock from didOpen/didChange.
     docs: Mutex<HashMap<String, String>>,
     responses: Mutex<HashMap<String, Value>>,
@@ -78,7 +80,7 @@ fn utf16_to_byte(text: &str, line: u64, col: u64) -> usize {
 
 type MockConnection = Mutex<Option<Peer>>;
 
-struct MockHandler(Arc<MockState>, std::sync::Weak<MockConnection>);
+struct MockHandler(Arc<MockState>, std::sync::Weak<MockConnection>, usize);
 
 impl Handler for MockHandler {
     fn on_notification(&self, method: &str, params: Value) {
@@ -141,6 +143,9 @@ impl Handler for MockHandler {
     fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
         let s = &self.0;
         s.requests.lock().push((method.to_owned(), params.clone()));
+        if method == "workspace/executeCommand" {
+            s.commands_by_launch.lock().push((self.2, params["command"].as_str().unwrap_or_default().to_owned()));
+        }
         match method {
             "initialize" => {
                 let gate = s.initialize_gate.lock().take();
@@ -211,12 +216,12 @@ impl Launcher for MockLauncher {
         if state.missing.load(Ordering::SeqCst) {
             return Err(LaunchError::Missing);
         }
-        state.launches.fetch_add(1, Ordering::SeqCst);
+        let launch = state.launches.fetch_add(1, Ordering::SeqCst) + 1;
         state.docs.lock().clear();
         let (client_io, server_io) = tokio::io::duplex(1 << 20);
         let (sr, sw) = tokio::io::split(server_io);
         let connection = Arc::new(Mutex::new(None));
-        let server = Peer::connect(sr, sw, Arc::new(MockHandler(state.clone(), Arc::downgrade(&connection))));
+        let server = Peer::connect(sr, sw, Arc::new(MockHandler(state.clone(), Arc::downgrade(&connection), launch)));
         *connection.lock() = Some(server.clone());
         self.connections.lock().push(connection);
         *state.peer.lock() = Some(server);
@@ -5843,7 +5848,7 @@ async fn noop_handler_is_usable_for_raw_peers() {
     let (a, b) = tokio::io::duplex(1024);
     let (ar, aw) = tokio::io::split(a);
     let (br, bw) = tokio::io::split(b);
-    let _server = Peer::connect(br, bw, Arc::new(MockHandler(Arc::default(), std::sync::Weak::new())));
+    let _server = Peer::connect(br, bw, Arc::new(MockHandler(Arc::default(), std::sync::Weak::new(), 0)));
     let client = Peer::connect(ar, aw, Arc::new(NoopHandler));
     let v: Value = client.request("shutdown", (), None).await.unwrap();
     assert_eq!(v, Value::Null);
@@ -6516,6 +6521,148 @@ async fn class_file_opening_finds_the_module_jdtls_below_a_root_without_a_build(
     let path = h.root.join("lib/target/classes/p/Lib.class");
     assert_eq!(h.mgr.java_class_file(&path, None, unused_name()).await.unwrap(), uri_of(&path));
     assert_eq!(h.statuses("jdtls").iter().filter(|s| **s == ServerStatus::Starting).count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn archive_class_opening_asks_the_module_jdtls_below_a_root_without_a_build() {
+    let jdt = "jdt://contents/lib.jar/p/Outer.java?=demo/%5C/m2%5C/lib.jar%3Cp%28Outer.class";
+    let other = "jdt://contents/lib-1.jar/p/Outer.java?=demo/%5C/m2%5C/lib-1.jar%3Cp%28Outer.class";
+    let archive = || Some((PathBuf::from("/m2/lib.jar"), "p/Outer.class".to_owned()));
+    let path = Path::new("/m2/lib.jar!/p/Outer.class");
+    let unused_name = || async { panic!("archive entries do not need the internal class name") };
+    // The module's jdtls knows the jar; only the root's does (the jar of another module); or the
+    // module knows only another jar's class of that name, which doesn't count.
+    for case in ["module", "root", "other jar"] {
+        let mut caps = incremental_caps();
+        caps["workspaceSymbolProvider"] = json!(true);
+        let h = harness_for(
+            "java",
+            "java",
+            &[("java-analyzer", json!({"experimental":{"java-analyzer/classFile":true}})), ("jdtls", caps)],
+            &["jdtls"],
+        );
+        h.launcher.state("java-analyzer").missing.store(true, Ordering::SeqCst);
+        std::fs::create_dir_all(h.root.join("app/src")).unwrap();
+        std::fs::write(h.root.join("app/mock.toml"), "").unwrap();
+        h.open("app/src/App.java", "class App {}\n");
+        h.wait_status("jdtls", ServerStatus::Ready).await;
+        let s = h.launcher.state("jdtls");
+        let asked = Arc::new(AtomicUsize::new(0));
+        *s.responder.lock() = Some(Arc::new({
+            let asked = asked.clone();
+            move |_: &MockState, method: &str, params: &Value| {
+                match method {
+                "java/classFileContents" => Some(json!("package p;\n\nclass Outer {}\n")),
+                "workspace/executeCommand" if params["command"] == "java.project.resolveSourceAttachment" => {
+                    Some(json!({"errorMessage": null, "attributes": {"sourceAttachmentPath": "/m2/lib-sources.jar", "sourceAttachmentEncoding": "utf-8", "canEditEncoding": true}}))
+                }
+                _ => (method == "workspace/symbol").then(|| {
+                    let first = asked.fetch_add(1, Ordering::SeqCst) == 0;
+                    let uri = if case == "other jar" { other } else { jdt };
+                    if case == "root" && first {
+                        return json!([]);
+                    }
+                    json!([{"name":"Outer", "kind":5, "location":{"uri":uri,"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}}}}])
+                }),
+            }
+            }
+        }));
+        let opened = h.mgr.java_class_file(path, archive(), unused_name()).await;
+        if case == "other jar" {
+            assert!(opened.unwrap_err().message.contains("could not resolve"), "{case}");
+        } else {
+            assert_eq!(opened.unwrap(), jdt, "{case}");
+            // Its attached source is looked up on the jdtls that served the class.
+            let doc = h.mgr.virtual_document(jdt).await.unwrap();
+            assert_eq!(doc.text, "package p;\n\nclass Outer {}\n", "{case}");
+        }
+        let starts = h.statuses("jdtls").iter().filter(|s| **s == ServerStatus::Starting).count();
+        assert_eq!(starts, if case == "module" { 1 } else { 2 }, "{case}");
+    }
+}
+
+/// Commands about a `jdt:` class go to the jdtls that served it, also once the root's jdtls runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn jdt_class_commands_go_to_the_jdtls_that_served_the_class() {
+    let jdt = "jdt://contents/lib.jar/p/Outer.java?=demo/%5C/m2%5C/lib.jar%3Cp%28Outer.class";
+    let mut caps = incremental_caps();
+    caps["workspaceSymbolProvider"] = json!(true);
+    let h = harness_for(
+        "java",
+        "java",
+        &[("java-analyzer", json!({"experimental":{"java-analyzer/classFile":true}})), ("jdtls", caps)],
+        &["jdtls"],
+    );
+    h.launcher.state("java-analyzer").missing.store(true, Ordering::SeqCst);
+    std::fs::create_dir_all(h.root.join("app/src")).unwrap();
+    std::fs::write(h.root.join("app/mock.toml"), "").unwrap();
+    h.open("app/src/App.java", "class App {}\n");
+    h.wait_status("jdtls", ServerStatus::Ready).await;
+    let s = h.launcher.state("jdtls");
+    let encoding: Arc<Mutex<Option<String>>> = Arc::default();
+    *s.responder.lock() = Some(Arc::new({
+        let encoding = encoding.clone();
+        move |_: &MockState, method: &str, params: &Value| match method {
+            "java/classFileContents" => Some(json!("package p;\n\nclass Outer {}\n")),
+            "workspace/symbol" => Some(
+                json!([{"name":"Outer", "kind":5, "location":{"uri":jdt,"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}}}}]),
+            ),
+            "workspace/executeCommand" => match params["command"].as_str()? {
+                "java.project.resolveSourceAttachment" => Some(json!({"attributes": {
+                    "sourceAttachmentPath": "/m2/lib-sources.jar",
+                    "sourceAttachmentEncoding": encoding.lock().clone(),
+                    "canEditEncoding": true,
+                }})),
+                "java.project.updateSourceAttachment" => {
+                    *encoding.lock() =
+                        params["arguments"][0]["attributes"]["sourceAttachmentEncoding"].as_str().map(str::to_owned);
+                    Some(json!({ "errorMessage": null }))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }));
+    let path = Path::new("/m2/lib.jar!/p/Outer.class");
+    let archive = Some((PathBuf::from("/m2/lib.jar"), "p/Outer.class".to_owned()));
+    let unused_name = async { panic!("archive entries do not need the internal class name") };
+    assert_eq!(h.mgr.java_class_file(path, archive, unused_name).await.unwrap(), jdt);
+    h.mgr.virtual_document(jdt).await.unwrap();
+    // The root's own jdtls starts for a source at the root.
+    h.open("Root.java", "class Root {}\n");
+    eventually(|| h.statuses("jdtls").iter().filter(|s| **s == ServerStatus::Ready).count() == 2).await;
+    h.mgr.reload_virtual(jdt, "gbk").await.unwrap();
+    // Attach Sources.
+    let tmp = tempfile::tempdir().unwrap();
+    let sources = tmp.path().join("lib-sources.jar");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&sources).unwrap());
+    zip.start_file("p/Outer.java", zip::write::SimpleFileOptions::default()).unwrap();
+    std::io::Write::write_all(&mut zip, b"package p;\n\nclass Outer {}\n").unwrap();
+    zip.finish().unwrap();
+    let cancel = CancellationToken::new();
+    assert!(h.mgr.library_source_location(jdt, sources, Pos::new(2, 7), &cancel).await.unwrap().is_some());
+    let commands = s.commands_by_launch.lock().clone();
+    let updates = commands.iter().filter(|(_, c)| c == "java.project.updateSourceAttachment").count();
+    assert!(updates >= 2, "{commands:?}");
+    assert!(commands.iter().all(|(launch, _)| *launch == 1), "{commands:?}");
+    // Once that instance stopped, it starts again rather than another one being asked.
+    let module =
+        || h.mgr.servers().into_iter().find(|s| s.name == "jdtls" && s.root.as_ref() == h.root.join("app")).unwrap().id;
+    h.mgr.stop(module()).await.unwrap();
+    let before = s.commands_by_launch.lock().len();
+    h.mgr.reload_virtual(jdt, "utf-8").await.unwrap();
+    let reload = s.commands_by_launch.lock()[before..].to_vec();
+    assert!(!reload.is_empty() && reload.iter().all(|(launch, _)| *launch == 3), "{reload:?}");
+    // Stopped again and read meanwhile, the text comes from the root's jdtls, which is also asked
+    // about the attachment, and then answers its commands: the stopped one stays down.
+    h.mgr.stop(module()).await.unwrap();
+    let before = s.commands_by_launch.lock().len();
+    h.mgr.invalidate_library_archives(&HashSet::from([PathBuf::from("/m2/lib.jar")]));
+    h.mgr.virtual_document(jdt).await.unwrap();
+    h.mgr.reload_virtual(jdt, "gbk").await.unwrap();
+    let read = s.commands_by_launch.lock()[before..].to_vec();
+    assert!(!read.is_empty() && read.iter().all(|(launch, _)| *launch == 2), "{read:?}");
+    assert_eq!(s.launches.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test(flavor = "multi_thread")]

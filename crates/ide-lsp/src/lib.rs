@@ -3478,6 +3478,15 @@ impl LspManager {
 
     pub async fn workspace_symbols(&self, query: &str, cancel: CancellationToken) -> IdeResult<Vec<WorkspaceSymbol>> {
         let servers: Vec<Arc<Server>> = self.servers.lock().clone();
+        self.workspace_symbols_of(servers, query, cancel).await
+    }
+
+    pub(crate) async fn workspace_symbols_of(
+        &self,
+        servers: Vec<Arc<Server>>,
+        query: &str,
+        cancel: CancellationToken,
+    ) -> IdeResult<Vec<WorkspaceSymbol>> {
         let targets = self.ready_targets(&servers, |c| c.has("workspaceSymbolProvider")).await;
         if targets.is_empty() {
             return Err(unsupported(&servers, "workspace symbols"));
@@ -4887,8 +4896,8 @@ impl LspManager {
         if found.is_some() {
             if virtual_doc::scheme(uri) == "jdt" {
                 let result = self
-                    .jdtls_command_cancellable(
-                        &self.project_root,
+                    .jdt_class_command(
+                        uri,
                         "java.project.updateSourceAttachment",
                         vec![json!({ "classFileUri": uri, "attributes": { "sourceAttachmentPath": sources } })],
                         cancel,
@@ -5034,6 +5043,7 @@ impl LspManager {
             // jdtls decodes attached sources itself: its attachment encoding is
             // the document's real charset, and editable ones can be re-decoded.
             let decoding = if scheme == "jdt" && t.server.name == jdtls::SERVER && !virtual_doc::is_decompiled(&text) {
+                self.bind_jdt_origin(uri, t.server.id);
                 match self.jdt_source_attachment(uri).await {
                     Some(att) if att.path.is_some() => Decoding {
                         encoding: att.encoding.unwrap_or_else(|| "utf-8".into()),
@@ -5094,7 +5104,9 @@ impl LspManager {
             has_bom: decoding.has_bom,
             can_reload_encoding: decoding.can_reload,
         };
-        if let Some(server) = server {
+        if let Some(server) = server
+            && !self.bind_jdt_origin(uri, server)
+        {
             self.virtual_origins.lock().entry(uri.to_owned()).or_insert(server);
         }
         let stamp = virtual_doc::archive_modified(uri);
@@ -5127,14 +5139,30 @@ impl LspManager {
         )
     }
 
-    /// The source attachment jdtls resolves for a `jdt:` class; `None` when the
+    /// Makes `server`, whose text of `jdt:` class `uri` is shown, the one its commands go to,
+    /// unless it was removed meanwhile (a late answer must not replace its successor). False for
+    /// other schemes.
+    fn bind_jdt_origin(&self, uri: &str, server: ide_core::ServerId) -> bool {
+        if virtual_doc::scheme(uri) != "jdt" {
+            return false;
+        }
+        // Held across the insert so a removal cannot slip in between.
+        let servers = self.servers.lock();
+        if servers.iter().any(|s| s.id == server) {
+            self.virtual_origins.lock().insert(uri.to_owned(), server);
+        }
+        true
+    }
+
+    /// The source attachment the jdtls serving `jdt:` class `uri` resolves; `None` when the
     /// command is unavailable or the class's container cannot be queried.
     async fn jdt_source_attachment(&self, uri: &str) -> Option<SourceAttachment> {
         let result = self
-            .jdtls_command(
-                &self.project_root,
+            .jdt_class_command(
+                uri,
                 "java.project.resolveSourceAttachment",
                 vec![json!({ "classFileUri": uri })],
+                &CancellationToken::new(),
             )
             .await
             .ok()?;
@@ -5155,13 +5183,14 @@ impl LspManager {
     /// sent along with the encoding.
     async fn update_jdt_source_encoding(&self, uri: &str, path: &str, encoding: &str) -> IdeResult<()> {
         let result = self
-            .jdtls_command(
-                &self.project_root,
+            .jdt_class_command(
+                uri,
                 "java.project.updateSourceAttachment",
                 vec![json!({
                     "classFileUri": uri,
                     "attributes": { "sourceAttachmentPath": path, "sourceAttachmentEncoding": encoding },
                 })],
+                &CancellationToken::new(),
             )
             .await?;
         if let Some(error) = result.get("errorMessage").and_then(Value::as_str).filter(|s| !s.is_empty()) {
@@ -5994,6 +6023,34 @@ mod external_go_routing_tests {
         assert_ne!(restored.id, consumer.id);
         assert_eq!(route(&manager, &dependency).id, restored.id);
         assert_eq!(manager.servers.lock().len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod jdt_origin_tests {
+    use super::*;
+
+    // A late answer from a removed instance must not replace the origin its successor recorded.
+    #[tokio::test]
+    async fn a_removed_server_does_not_replace_a_jdt_classs_origin() {
+        let workspace = tempfile::tempdir().unwrap();
+        let languages = Arc::new(LanguageRegistry::load(None).unwrap());
+        let manager = LspManager::new(workspace.path().to_owned(), languages, Arc::new(|_: ide_core::IdeEvent| {}));
+        let route = |id: &str, file: &str| {
+            let language = LanguageId::new(id);
+            let config = manager.languages.get(&language).unwrap();
+            manager.server_for(&config.language_servers[0], &language, &workspace.path().join(file))
+        };
+        let removed = route("java", "A.java");
+        let successor = route("fsharp", "Library.fs");
+        manager.servers.lock().retain(|s| s.id != removed.id);
+        let uri = "jdt://contents/lib.jar/p/A.class";
+
+        assert!(manager.bind_jdt_origin(uri, successor.id));
+        assert!(manager.bind_jdt_origin(uri, removed.id));
+        assert_eq!(manager.virtual_origins.lock().get(uri), Some(&successor.id));
+        // Other schemes keep the first origin through `store_virtual`'s own path.
+        assert!(!manager.bind_jdt_origin("jar:file:///lib.jar!/p/A.class", successor.id));
     }
 }
 
