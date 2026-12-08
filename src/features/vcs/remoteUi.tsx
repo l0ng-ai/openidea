@@ -329,32 +329,48 @@ export interface PushReviewTarget extends InspectionTarget {
   repo: string;
 }
 
+/** One Push dialog at a time: the refresh below takes a moment, and clicks arrive meanwhile. */
+let pushDialogOpen = false;
+
 export async function showPushDialog(target: PushTarget = {}) {
+  if (pushDialogOpen) return;
   const project = useProject.getState().project;
   const roots = target.review?.map(({ repo }) => repo) ?? target.repositories;
   const repositories = roots ? [...new Set(roots)] : undefined;
   if (repositories?.length === 0) return;
   const only = repositories?.length === 1 ? repositories[0] : target.repo;
   const repo = only === undefined ? undefined : (only ?? currentRepoRoot() ?? undefined);
-  await refreshNow();
-  if (useProject.getState().project !== project) return;
-  const multi = repositories
-    ? repositories.length > 1
-    : useVcs.getState().roots.length > 1 && !target.branch && !target.revision;
-  openDialog((close) =>
-    multi ? (
-      <MultiPushDialog
-        only={target.review ? undefined : repo}
-        repositories={repositories}
-        branch={target.branch}
-        selected={target.selected}
-        review={target.review}
-        onClose={close}
-      />
-    ) : (
-      <PushDialog target={{ ...target, repo }} reviewed={target.review?.[0]?.selection} onClose={close} />
-    ),
-  );
+  pushDialogOpen = true;
+  let opened = false;
+  try {
+    await refreshNow();
+    if (useProject.getState().project !== project) return;
+    const multi = repositories
+      ? repositories.length > 1
+      : useVcs.getState().roots.length > 1 && !target.branch && !target.revision;
+    const closing = (closeDialog: () => void) => () => {
+      pushDialogOpen = false;
+      closeDialog();
+    };
+    openDialog((closeDialog) => {
+      const done = closing(closeDialog);
+      return multi ? (
+        <MultiPushDialog
+          only={target.review ? undefined : repo}
+          repositories={repositories}
+          branch={target.branch}
+          selected={target.selected}
+          review={target.review}
+          onClose={done}
+        />
+      ) : (
+        <PushDialog target={{ ...target, repo }} reviewed={target.review?.[0]?.selection} onClose={done} />
+      );
+    });
+    opened = true;
+  } finally {
+    if (!opened) pushDialogOpen = false;
+  }
 }
 
 /** Whether any of `roots` has a pre-push hook: the Push dialog then offers Run Git hooks. */
