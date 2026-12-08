@@ -454,6 +454,14 @@ matching SDK. Plugins for 1.21 and earlier keep working. New in 1.22:
   and code-lens actions, console links, notification actions, status bar items,
   `[[contributes.menus]]`, `[[contributes.keymaps]]`, `prepareCommand` and
   `host::execute_command`. Use it for plumbing commands that need an argument.
+- **`host::pick_at(title, path, line, items)`** (`ui.pick-at`) is `pick` shown
+  as the IDE's native list popup at 0-based `line` of `path` when that file's
+  editor is visible in the calling window; elsewhere it falls back to the centred
+  `pick`. It takes the same `PickItem { key, label, description? }` list and
+  returns the chosen `key` (or `None` when dismissed), which the plugin handles
+  itself — no command declaration is needed. Same rules as `pick`: no capability,
+  the wait is outside the call's budget, and it fails with `invalid` outside a
+  window. An out-of-range line falls back to the centred `pick`.
 
 ### API 1.21
 
