@@ -2372,7 +2372,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
         "window for Project A must not answer permissions on Project B's task"
     );
     assert!(
-        ide_host::ops::agent::agent_delete(&host, "main", proj_b_tid.clone(), false).await.is_err(),
+        ide_host::ops::agent::agent_delete(&host, "main", proj_b_tid.clone(), false, None).await.is_err(),
         "window for Project A must not delete Project B's task"
     );
 

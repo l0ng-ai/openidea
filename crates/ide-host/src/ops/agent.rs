@@ -871,14 +871,22 @@ pub fn agent_rename(host: &Host, window: &str, task: String, title: String) -> I
     }
 }
 
+/// `delete_session`: also move the agent CLI's own record of the session to the trash.
 #[command(trust = trusted)]
-pub async fn agent_delete(host: &Host, window: &str, task: String, remove_worktree: bool) -> IdeResult<()> {
+pub async fn agent_delete(
+    host: &Host,
+    window: &str,
+    task: String,
+    remove_worktree: bool,
+    delete_session: Option<bool>,
+) -> IdeResult<()> {
     host.require_trust_if_project(window)?;
+    let delete_session = delete_session.unwrap_or(false);
     match host.automations.authorized_local_manager(host, window, &task, true)? {
-        Some(mgr) => mgr.delete(&task, remove_worktree).await,
+        Some(mgr) => mgr.delete(&task, remove_worktree, delete_session).await,
         None => {
             host.require_trust(window)?;
-            host.project(window)?.agents.delete(&task, remove_worktree).await
+            host.project(window)?.agents.delete(&task, remove_worktree, delete_session).await
         }
     }
 }
