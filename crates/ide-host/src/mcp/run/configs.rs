@@ -512,7 +512,8 @@ fn java_main_class(args: &[String]) -> (Option<&str>, Option<bool>) {
             i += 2;
             continue;
         }
-        if !a.starts_with('-') {
+        // `@file` is an argument file of VM options.
+        if !a.starts_with(['-', '@']) {
             return (Some(a), test);
         }
         i += 1;
@@ -990,6 +991,8 @@ mod tests {
         assert_eq!(java_main_class(&strings(&["-classpath", TEST_CLASSPATH, "T"])), (Some("T"), Some(true)));
         assert_eq!(java_main_class(&strings(&["-cp", "lib/*", "Main"])), (Some("Main"), None));
         assert_eq!(java_main_class(&strings(&["-jar", "app.jar"])), (None, None));
+        let argfile = strings(&["@opts.vmoptions", "-cp", CLASSPATH, "com.example.App"]);
+        assert_eq!(java_main_class(&argfile), (Some("com.example.App"), Some(false)));
     }
 
     #[test]
