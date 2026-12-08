@@ -202,7 +202,7 @@ function PanelRow({ row, focused, onFocus }: { row: SwitcherTask; focused: boole
       onClick={() => jumpToTask(row)}
       title={title}
     >
-      <TaskStatusMark task={task.id} />
+      <TaskStatusMark task={task.id} decorative />
       {!localStatus && current.status === "running" && !attentionBlocked(current) && (
         <Spinner size={10} label={tx("Running")} />
       )}
