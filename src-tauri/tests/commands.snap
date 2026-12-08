@@ -20,6 +20,7 @@ agent_cancel                                 always             project_host bin
 agent_changes                                trusted            project_host bindings async
 agent_checkout_branch                        trusted            project_host bindings async
 agent_cli_install                            trusted            project_host bindings async
+agent_cli_remove_managed                     trusted            project_host bindings async
 agent_cli_update                             trusted            project_host bindings async
 agent_cli_update_check                       trusted            project_host bindings async
 agent_commands                               always             project_host bindings async
@@ -867,6 +868,7 @@ svn_switch_url                               trusted            project_host bin
 svn_unlock                                   trusted            project_host bindings async
 svn_update_options                           trusted            project_host bindings async
 svn_upgrade                                  trusted            project_host bindings async
+svn_url_repository_root                      outside_restricted project_host bindings async
 svn_version                                  always             project_host bindings async
 svn_working_copy_info                        trusted            project_host bindings async
 syntax_errors                                always             project_host bindings async
