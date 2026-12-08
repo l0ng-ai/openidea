@@ -1,9 +1,18 @@
 /** Agents tool window: tasks pinned above the user's groups, then by what they need from the user. */
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
 import clsx from "clsx";
 import type { AgentTask } from "@/bindings";
 import { EDITOR_TAB_MIME, maybeEditorService, type EditorInput } from "@/workbench/contributions";
 import {
+  Badge,
   EmptyState,
   HighlightedText,
   Icon,
@@ -31,7 +40,9 @@ import {
   providerIcon,
   sessionKey,
   taskDisplayTitle,
+  taskAttentionTone,
   taskGroupStatus,
+  taskStatusLabel,
   type TaskGroup,
 } from "./model";
 import {
@@ -196,14 +207,13 @@ function TaskStatusIcon({ task }: { task: AgentTask }) {
     case "running":
     case "starting":
       return <Spinner size={11} />;
-    case "ready":
-      return <Icon name="check" size={13} className={styles.ready} label="Ready" />;
     case "failed":
       return <Icon name="close" size={13} className={styles.failed} label="Failed" />;
     case "limited":
       return <Icon name="clock" size={13} className={styles.failed} label="Usage limit" />;
+    case "ready":
     case "archived":
-      return <Icon name="minus" size={13} className={styles.archived} label="Archived" />;
+      return null;
   }
 }
 
@@ -283,6 +293,13 @@ export function AgentsView() {
     }
     return found;
   }, [tasks, query]);
+  const ageColumnWidth = useMemo(() => {
+    let oldest = Infinity;
+    for (const task of tasks.values()) {
+      if (task.updatedMs != null) oldest = Math.min(oldest, task.updatedMs);
+    }
+    return `${Math.max(3, age(oldest).length) + 0.5}ch`;
+  }, [tasks]);
   const latestAutomated = useMemo(() => latestAutomatedTaskIds(tasks.values()), [tasks]);
   const roots = useMemo<Node[]>(() => {
     const all = [...tasks.values()].filter((t) =>
@@ -570,6 +587,7 @@ export function AgentsView() {
   const taskList = (
     <div
       ref={setTasksEl}
+      style={{ "--task-age-width": ageColumnWidth } as CSSProperties}
       className={styles.tasks}
       onPointerDownCapture={() => {
         suppressClickRef.current = false;
@@ -728,6 +746,7 @@ export function AgentsView() {
               );
             case "task": {
               const interrupted = isInterrupted(n.task);
+              const unreadTone = unread.has(n.task.id) ? taskAttentionTone(n.task, true) : null;
               const autoMeta = n.task.automation;
               const parentAuto = autoMeta ? automationsById.get(autoMeta.automationId) : undefined;
               const detached = Boolean(autoMeta && automationsLoaded && !parentAuto);
@@ -775,8 +794,12 @@ export function AgentsView() {
                       <T>Detached</T>
                     </span>
                   )}
-                  {unread.has(n.task.id) && (
-                    <span className={styles.unreadDot} role="img" aria-label={tx("Unread")} title={tx("Unread")} />
+                  {unreadTone && (
+                    <span title={tx(taskStatusLabel(n.task))}>
+                      <Badge dot tone={unreadTone}>
+                        {tx(taskStatusLabel(n.task))}
+                      </Badge>
+                    </span>
                   )}
                   {project?.workspace && !rootOf && (
                     <span className={styles.taskProject} title={n.task.projectRoot ?? project.root}>
@@ -786,23 +809,29 @@ export function AgentsView() {
                   {n.task.isolation === "worktree" && (
                     <span className={styles.detail}>{branchLabel(n.task.branch)}</span>
                   )}
-                  <span className={styles.rowActions}>
-                    {(interrupted || isWaitingForNetwork(n.task)) &&
-                      rowButton("Resume", "agent-resume", () => void executeAction("agents.resumeTasks", [n.task.id]))}
-                    {pinned.has(n.task.id)
-                      ? rowButton("Unpin", "pin", () => pinTasks([n.task.id], false))
-                      : rowButton("Pin", "pin", () => pinTasks([n.task.id], true))}
-                    {canArchive(n.task) &&
-                      rowButton("Archive", "archive", () => void executeAction("agents.archiveTasks", [n.task.id]))}
-                  </span>
-                  {/* Plain Ready tasks say so by their group; interrupted and active tasks show their mark
-                      beside the age so the marks line up whatever the title length. */}
-                  {(n.task.status !== "ready" || interrupted) && (
+                  <span className={styles.rowTail}>
+                    <span className={styles.rowActions}>
+                      {(interrupted || isWaitingForNetwork(n.task)) &&
+                        rowButton(
+                          "Resume",
+                          "agent-resume",
+                          () => void executeAction("agents.resumeTasks", [n.task.id]),
+                        )}
+                      {canArchive(n.task) &&
+                        rowButton("Archive", "archive", () => void executeAction("agents.archiveTasks", [n.task.id]))}
+                    </span>
                     <span className={styles.status}>
                       <TaskStatusIcon task={n.task} />
                     </span>
-                  )}
-                  <span className={styles.age}>{age(n.task.updatedMs ?? 0)}</span>
+                    <span className={styles.rowEnd}>
+                      <span className={styles.age}>{n.task.updatedMs != null ? age(n.task.updatedMs) : null}</span>
+                      <span className={styles.rowActions}>
+                        {pinned.has(n.task.id)
+                          ? rowButton("Unpin", "pin", () => pinTasks([n.task.id], false))
+                          : rowButton("Pin", "pin", () => pinTasks([n.task.id], true))}
+                      </span>
+                    </span>
+                  </span>
                 </span>
               );
             }
@@ -908,7 +937,7 @@ export function AgentsView() {
                               <T>In use</T>
                             </span>
                           )}
-                          <span className={styles.age}>{age(s.updatedMs ?? 0)}</span>
+                          <span className={styles.age}>{s.updatedMs != null ? age(s.updatedMs) : null}</span>
                           <button
                             type="button"
                             className={styles.link}

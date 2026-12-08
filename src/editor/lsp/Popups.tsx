@@ -453,7 +453,7 @@ function RenamePopup({ popup }: { popup: Extract<LspPopup, { kind: "rename" }> }
             if ((e.key === "ArrowDown" || e.key === "ArrowUp") && pick(e.key === "ArrowDown" ? 1 : -1))
               e.preventDefault();
           }}
-          invalid={!value.trim()}
+          invalid={!popup.allowEmpty && !value.trim()}
           aria-label="New name"
         />
         {suggestions.length > 1 && (
