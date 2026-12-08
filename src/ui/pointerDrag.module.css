@@ -24,3 +24,8 @@
 .dragging :is(input, textarea, [contenteditable]) {
   pointer-events: none !important;
 }
+
+/* An iframe would receive pointer events in its own document during the drag. */
+.dragging iframe {
+  pointer-events: none !important;
+}

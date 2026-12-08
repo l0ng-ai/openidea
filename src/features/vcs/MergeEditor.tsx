@@ -1,5 +1,6 @@
 /** Three-pane merge editor: Yours | Result | Theirs, after IntelliJ's merge tool. */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { LanguageSupport } from "@codemirror/language";
 import { Transaction, type EditorState, type Extension, type TransactionSpec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { history, historyKeymap, undoDepth } from "@codemirror/commands";
@@ -35,6 +36,7 @@ import {
   type MergeControls,
 } from "./mergeGutters";
 import { COMPARISONS, showCompareMenu, showResultMenu, showSettingsMenu, showSideMenu } from "./mergeMenus";
+import { resolveJavaImportConflicts } from "./mergeJavaImports";
 import { openVcsDiff } from "./diffInput";
 import {
   clearFocusedMergeEditor,
@@ -98,6 +100,23 @@ const writeAutoApply = (on: boolean) => {
   }
 };
 
+// IntelliJ's "Resolve Conflicts in Import Statements" (Tools | Diff & Merge); off by default.
+const RESOLVE_IMPORTS_KEY = "openidea.merge.resolveImportConflicts";
+const readResolveImports = () => {
+  try {
+    return localStorage.getItem(RESOLVE_IMPORTS_KEY) === "true";
+  } catch {
+    return false;
+  }
+};
+const writeResolveImports = (on: boolean) => {
+  try {
+    localStorage.setItem(RESOLVE_IMPORTS_KEY, String(on));
+  } catch {
+    // The choice then lasts only until the editor closes.
+  }
+};
+
 // Each side against the base is compared line by line, as in the diff viewer. The default diff
 // gives up on long files and marks the whole file as one changed block.
 const SIDE_DIFF = ideaDiffConfig("none", "words");
@@ -117,6 +136,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   const [lang, setLang] = useState<Extension | null>(null);
   const [summary, setSummary] = useState<MergeSummary>(NOTHING_LEFT);
   const [autoApply, setAutoApply] = useState(readAutoApply);
+  const [resolveImports, setResolveImports] = useState(readResolveImports);
   const [resolved, setResolved] = useState(false);
   const accepting = useRef(false);
   const paneId = useId();
@@ -126,6 +146,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     enabled: () => false,
     run: () => {},
     autoApply: () => false,
+    resolveImportConflicts: () => false,
   }));
   const oursRef = useRef<HTMLDivElement>(null);
   const resultRef = useRef<HTMLDivElement>(null);
@@ -141,6 +162,11 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   useEffect(() => {
     autoApplyRef.current = autoApply;
   }, [autoApply]);
+  const resolveImportsRef = useRef(resolveImports);
+  useEffect(() => {
+    resolveImportsRef.current = resolveImports;
+  }, [resolveImports]);
+  const supportsImportResolve = lang instanceof LanguageSupport && lang.language.name === "java";
   const txt = useTxTemplate();
   const titles = mergeTitles(state?.sides);
 
@@ -254,6 +280,10 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       // The starting point, not a step to undo.
       if (spec) result.dispatch({ ...spec, annotations: Transaction.addToHistory.of(false) });
     }
+    if (supportsImportResolve && resolveImportsRef.current) {
+      const spec = resolveJavaImportConflicts(result.state, state.ours, state.theirs);
+      if (spec) result.dispatch({ ...spec, annotations: Transaction.addToHistory.of(false) });
+    }
     // Scroll the three panes together, lined up through their changes.
     const stopSync = syncMergeScroll({ ours, result, theirs });
     const stopWheel = [leftHandleRef.current, rightHandleRef.current].map((handle) =>
@@ -273,7 +303,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       oursView.current = null;
       theirsView.current = null;
     };
-  }, [state, lang, path, actionHost]);
+  }, [state, lang, path, actionHost, supportsImportResolve]);
 
   /**
    * Puts the caret at a change, brings it into view and focuses the pane: CodeMirror draws the
@@ -420,6 +450,14 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     if (on) command((s) => applyNonConflicting(s, "base"), true);
   };
 
+  const setResolveImportConflicts = (on: boolean) => {
+    setResolveImports(on);
+    writeResolveImports(on);
+    if (on && supportsImportResolve && state) {
+      command((s) => resolveJavaImportConflicts(s, state.ours, state.theirs), true);
+    }
+  };
+
   const activePane = () => {
     const which = paneRef.current;
     return (which === "left" ? oursView : which === "right" ? theirsView : resultView).current;
@@ -478,6 +516,8 @@ export function MergeEditor({ input }: { input: EditorInput }) {
         return !!activePane() && !activePane()!.state.selection.main.empty;
       case "paste":
         return paneRef.current === "result";
+      case "resolveImportConflicts":
+        return supportsImportResolve;
       default:
         return true;
     }
@@ -517,6 +557,8 @@ export function MergeEditor({ input }: { input: EditorInput }) {
         return showSettingsMenu(menuPosition("settings"));
       case "autoApply":
         return setAutoApplyNonConflicting(!autoApply);
+      case "resolveImportConflicts":
+        return setResolveImportConflicts(!resolveImports);
       case "accept":
       case "resolveUsingYours":
       case "resolveUsingTheirs":
@@ -577,7 +619,12 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   };
 
   useEffect(() => {
-    Object.assign(actionHost, { enabled, run: runAction, autoApply: () => autoApply });
+    Object.assign(actionHost, {
+      enabled,
+      run: runAction,
+      autoApply: () => autoApply,
+      resolveImportConflicts: () => resolveImports,
+    });
     refreshMergeActions(actionHost);
   });
 

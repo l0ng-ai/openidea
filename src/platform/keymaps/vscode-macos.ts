@@ -432,6 +432,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "vcs.commitAndPush": [],
   "vcs.toggleAmend": [],
   "vcs.showMessageHistory": [],
+  "vcs.reformatCommitMessage": ["Alt+Shift+F"],
   "vcs.update": [],
   "vcs.rollback": [],
   "vcs.addToVcs": [],

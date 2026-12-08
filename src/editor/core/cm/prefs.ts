@@ -754,7 +754,7 @@ function caretOnScreen(view: EditorView, pos: number): boolean {
 }
 
 /** Movement in px that turns an editor press into a drag rather than a click. */
-const POINTER_DRAG_SLOP = 4;
+export const POINTER_DRAG_SLOP = 4;
 
 /** The caret position transitions the glide adds; nothing else on a caret is ours to cancel. */
 const CARET_MOVE_PROPERTIES = new Set(["left", "top", "width", "height"]);
@@ -995,8 +995,9 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (!o.readOnly)
     keys.push(
       { key: "Enter", run: enterInBlockComment },
-      { key: "Enter", run: enterInLineComment },
+      // Before the plain line comment, which would continue a split C# `///` line as `//`.
       { key: "Enter", run: enterAfterDocLineComment(o.language ?? "") },
+      { key: "Enter", run: enterInLineComment },
       { key: "Enter", run: enterInStringLiteral(o.language ?? "") },
     );
   if (!k.smartIndent) keys.push({ key: "Enter", run: insertNewlineKeepIndent });

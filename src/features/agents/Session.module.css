@@ -2939,11 +2939,21 @@
 }
 
 /* Inline references are links, including those written as code spans in a reply. */
+.iconReference {
+  /* Reserve the icon’s space on the first line so long labels still flow with the paragraph. */
+  position: relative;
+  padding-inline-start: calc(var(--reference-icon-size) + var(--space-1));
+}
+.shortReference {
+  white-space: nowrap;
+}
 .inlineEntityIcon {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0;
   display: inline-flex;
+  height: 1em;
   align-items: center;
-  vertical-align: -2px;
-  margin-right: 4px;
   -webkit-user-select: none;
   user-select: none;
 }
@@ -2961,8 +2971,7 @@
   text-decoration: underline;
 }
 .entityLink {
-  display: inline-block;
-  padding: 0 var(--space-0-5);
+  padding-inline-end: var(--space-0-5);
 }
 .entityLink[data-gh-state="open"] .inlineEntityIcon {
   color: var(--success);
