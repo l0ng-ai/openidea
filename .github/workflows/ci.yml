@@ -154,7 +154,15 @@ jobs:
           dir="$RUNNER_TEMP/ilspy"
           [ "$RUNNER_OS" = Windows ] && dir=$(cygpath -w "$dir")
           dotnet tool install --tool-path "$dir" ilspycmd --version 11.2.0.10050
-          exe="$dir/ilspycmd"; [ "$RUNNER_OS" = Windows ] && exe="$dir\\ilspycmd.exe"
+          ls -la "$dir"
+          exe=
+          for c in ilspycmd.exe ilspycmd.cmd ilspycmd; do [ -f "$dir/$c" ] && { exe="$dir/$c"; break; }; done
+          # No shim (seen on Windows runners): run the tool's assembly through dotnet.
+          if [ -z "$exe" ]; then
+            dll=$(find "$dir/.store" -name ilspycmd.dll -print -quit)
+            exe="$dir/ilspycmd.cmd"
+            printf '@dotnet "%s" %%*\r\n' "$(cygpath -w "$dll")" > "$exe"
+          fi
           "$exe" --version
           echo "ILSPYCMD=$exe" >> "$GITHUB_ENV"
       - name: Linux deps
