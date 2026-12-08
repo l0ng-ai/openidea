@@ -1,4 +1,5 @@
 {
+  "Inherit ports and run options from target": "从运行目标继承端口和运行选项",
   "Show bottom arrows": "显示底部箭头",
   "Finish or stop the agent’s background work before switching agents.": "请等待智能体的后台任务完成，或停止后台任务后再切换智能体。",
   "The conversation history could not be loaded for the next agent.": "无法为接手的智能体加载对话历史。",
@@ -5554,6 +5555,7 @@
   "Code Cleanup processed {done} files": "代码清理已处理 {done} 个文件",
   "Load Maven Changes": "加载 Maven 更改",
   "Load Gradle Changes": "加载 Gradle 更改",
+  "Load sbt Changes": "加载 sbt 更改",
   "recent": "最近",
   "Shows `{ symbol, locations }` (found elsewhere, e.g. by Safe Delete) in the Find Usages tool window.": "在“查找用法”工具窗口中显示 `{ symbol, locations }`（由其他功能找到，例如安全删除）。",
   "Code insight features are unavailable for these files until it is installed.": "安装之前，这些文件无法使用代码洞察功能。",
@@ -9148,6 +9150,11 @@
   "npm could not complete the operation ({0}).": "npm 无法完成操作（{0}）。",
   "An update for this agent is already running.": "此智能体已有更新正在进行。",
   "This is not a global npm install OpenIDEA can update. Use its original installer.": "这不是 OpenIDEA 能更新的 npm 全局安装。请使用原安装工具更新。",
+  "Install {0} in OpenIDEA": "在 OpenIDEA 中安装 {0}",
+  "Remove OpenIDEA copy": "移除 OpenIDEA 托管副本",
+  "Installed: {0} · npm latest: {1}. OpenIDEA can install and manage {2} at {3}.": "已安装：{0} · npm 最新版本：{1}。OpenIDEA 可在 {3} 安装并管理 {2}。",
+  "Installed: {0} · npm latest: {1}. This is not a global npm install OpenIDEA can update. Use its original installer.": "已安装：{0} · npm 最新版本：{1}。这不是 OpenIDEA 能更新的 npm 全局安装。请使用原安装工具更新。",
+  "Installed: {0}. This is not a global npm install OpenIDEA can update. Use its original installer.": "已安装：{0}。这不是 OpenIDEA 能更新的 npm 全局安装。请使用原安装工具更新。",
   "Coding Agents": "编程智能体",
   "Install coding agents and configure how they launch, chat and connect to the IDE.": "安装编程 Agent，并配置其启动方式、聊天行为以及与 IDE 的连接。",
   "Fork Agent Task": "Fork Agent 任务",
@@ -10039,7 +10046,8 @@
   "sbt projects": "sbt 项目",
   "No sbt projects": "没有 sbt 项目",
   "Reload sbt Projects": "重新加载 sbt 项目",
-  "Re-reads the projects of build.sbt": "重新读取 build.sbt 中的项目",
+  "Evaluates the sbt projects and their source roots": "评估 sbt 项目及其源码根目录",
+  "Cannot reload sbt projects": "无法重新加载 sbt 项目",
   "Run sbt Task": "运行 sbt 任务",
   "sbt Task": "sbt 任务",
   "Open build.sbt": "打开 build.sbt",
@@ -13025,5 +13033,8 @@
   "{name} has no UserSecretsId. dotnet user-secrets init adds one to the project file.": "{name} 没有 UserSecretsId。dotnet user-secrets init 会在项目文件中添加一个。",
   "Could not open the user secrets": "无法打开用户机密",
   "Restore Tools": "还原工具",
-  "Markdown instructions the agent reads, for example: Use pnpm, not npm.": "智能体读取的 Markdown 指令，例如：使用 pnpm，不要用 npm。"
+  "Markdown instructions the agent reads, for example: Use pnpm, not npm.": "智能体读取的 Markdown 指令，例如：使用 pnpm，不要用 npm。",
+  "Show Color Picker": "显示颜色选择器",
+  "Also move the agents' own session histories to the Trash": "同时将这些智能体自己的会话记录移到回收站",
+  "Also move the agent's own session history to the Trash": "同时将智能体自己的会话记录移到回收站"
 }

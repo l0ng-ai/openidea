@@ -64,6 +64,8 @@ export const commands = {
 	agentCheckoutBranch: (task: string, branch: string, create: boolean) => typedError<CheckoutOutcome, IdeError>(__TAURI_INVOKE("agent_checkout_branch", { task, branch, create })),
 	/**  Installs a missing built-in CLI on the project host using the command shown in Agent Setup. */
 	agentCliInstall: (provider: string, approvedCommand: string, request: RequestId) => typedError<AgentCliInstallResult, IdeError>(__TAURI_INVOKE("agent_cli_install", { provider, approvedCommand, request })),
+	/**  Removes the IDE-managed CLI prefix for a built-in agent so it falls back to PATH. */
+	agentCliRemoveManaged: (provider: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_cli_remove_managed", { provider })),
 	/**  Installs the exact version offered if the selected installation still matches. */
 	agentCliUpdate: (provider: string, offer: AgentCliOffer, request: RequestId) => typedError<AgentCliUpdateResult, IdeError>(__TAURI_INVOKE("agent_cli_update", { provider, offer, request })),
 	/**  Checks the selected installation without modifying it. */
@@ -87,7 +89,8 @@ export const commands = {
 	 *  file; refuses built-in and ACP Registry ids and taken ids.
 	 */
 	agentCustomSave: (input: CustomAgentInput) => typedError<null, IdeError>(__TAURI_INVOKE("agent_custom_save", { input })),
-	agentDelete: (task: string, removeWorktree: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("agent_delete", { task, removeWorktree })),
+	/**  `delete_session`: also move the agent CLI's own record of the session to the trash. */
+	agentDelete: (task: string, removeWorktree: boolean, deleteSession: boolean | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_delete", { task, removeWorktree, deleteSession })),
 	/**  Clears a task's interrupted state without sending a continuation prompt. */
 	agentDismissInterrupted: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_dismiss_interrupted", { task })),
 	/**
@@ -2291,6 +2294,13 @@ export const commands = {
 	runWithoutDerived: (configs: RunConfig_Deserialize[]) => typedError<RunConfig_Serialize[], IdeError>(__TAURI_INVOKE("run_without_derived", { configs })),
 	/**  The tests of an `xcodebuild test` result bundle, as `xcresulttool` reports them (JSON). */
 	runXcodeTestResults: (bundle: string) => typedError<string, IdeError>(__TAURI_INVOKE("run_xcode_test_results", { bundle })),
+	/**
+	 *  Runs the sbt report task of every sbt build of the window's project (the sbt tool
+	 *  window's Reload), reporting progress on `on_progress`; cancellable with
+	 *  `cancel_request(request)`. The evaluated projects and their roots are cached; they
+	 *  overlay the statically detected folders, and Project Structure marks still win.
+	 */
+	sbtSync: (request: RequestId, onProgress: Channel<SyncProgress>) => typedError<BuildModel, IdeError>(__TAURI_INVOKE("sbt_sync", { request, onProgress })),
 	/**  The project generators File › New Project offers, in list order. */
 	scaffoldCatalog: () => __TAURI_INVOKE<GeneratorInfo[]>("scaffold_catalog"),
 	/**
@@ -3733,13 +3743,14 @@ export type AgentCliOffer = {
 	current: string,
 	latest: string,
 	prefix: string,
+	managedInstall?: boolean,
 };
 
 export type AgentCliUpdateResult = {
 	status: "available",
 } & AgentCliOffer | {
-	status: "permission",
-} & AgentCliOffer | ({ status: "current"; current: string }) & { code?: never } | ({ status: "channel"; current: string }) & { code?: never } | ({ status: "updated"; current: string }) & { code?: never } | ({ status: "unmanaged" }) & { code?: never; current?: never } | ({ status: "error"; code: string }) & { current?: never };
+	status: "installManaged",
+} & AgentCliOffer | ({ status: "permission"; current: string; latest: string; prefix: string; managedOffer: AgentCliOffer | null }) & { code?: never } | ({ status: "current"; current: string }) & { code?: never; latest?: never; managedOffer?: never; prefix?: never } | ({ status: "channel"; current: string }) & { code?: never; latest?: never; managedOffer?: never; prefix?: never } | ({ status: "updated"; current: string }) & { code?: never; latest?: never; managedOffer?: never; prefix?: never } | ({ status: "unmanaged"; current: string | null; latest: string | null }) & { code?: never; managedOffer?: never; prefix?: never } | ({ status: "error"; code: string }) & { current?: never; latest?: never; managedOffer?: never; prefix?: never };
 
 export type AgentCommand = {
 	/**  Without the leading `/`. */
@@ -7282,6 +7293,12 @@ export type ComposeFileOverride = "kept" | "excluded";
 export type ComposeOp = "start" | "stop" | "restart" | 
 /**  Stops and removes the project's containers and networks. */
 "down";
+
+/**  Replaces both Compose launch fields; an absent pair inherits the target's current values. */
+export type ComposeOverride = {
+	ports: string[],
+	runOptions: string,
+};
 
 /**  Why `composer install` is due in a Composer project. */
 export type ComposerInstall = 
@@ -16944,6 +16961,7 @@ export type RunExtras_Deserialize = {
 	stopCommand?: string | null,
 	/**  Settings › Run Targets id the process runs on (over SSH); `None` = this machine. */
 	target?: string | null,
+	composeOverride?: ComposeOverride | null,
 	/**
 	 *  The test framework a test configuration runs when detection recognised one that the
 	 *  command line doesn't name (a `package.json` script running `playwright test`): picks the
@@ -17001,6 +17019,7 @@ export type RunExtras_Serialize = {
 	stopCommand?: string | null,
 	/**  Settings › Run Targets id the process runs on (over SSH); `None` = this machine. */
 	target?: string | null,
+	composeOverride?: ComposeOverride | null,
 	/**
 	 *  The test framework a test configuration runs when detection recognised one that the
 	 *  command line doesn't name (a `package.json` script running `playwright test`): picks the
@@ -17225,6 +17244,20 @@ export type SbtBuild = {
 	version: string | null,
 	/**  The root project first, then the declared projects in source order. */
 	projects: SbtProject[],
+	/**  When sbt last evaluated this build (Unix ms); `None` before the first Reload. */
+	syncedAt?: number | null,
+	/**  A build file changed since that evaluation. */
+	stale?: boolean,
+};
+
+/**  A module of a project's compile or test classpath, as sbt resolved it. */
+export type SbtDependency = {
+	/**  The Maven group / Ivy organisation. */
+	group: string,
+	/**  The artifact name, with the Scala version suffix when cross-versioned (`core_2.13`). */
+	name: string,
+	/**  The resolved version. */
+	version: string,
 };
 
 export type SbtProject = {
@@ -17234,6 +17267,8 @@ export type SbtProject = {
 	dir: string,
 	/**  The build's root project: its tasks run unscoped (and aggregate when sbt does). */
 	root: boolean,
+	/**  The external libraries of the last sbt sync; empty until one ran with dependencies. */
+	dependencies?: SbtDependency[],
 };
 
 /**  Progress of `scaffold_create`. */

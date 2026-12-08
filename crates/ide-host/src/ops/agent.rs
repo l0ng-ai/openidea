@@ -687,6 +687,24 @@ pub async fn agent_cli_update(
     cli_update(host, window, provider, Some(offer), request).await
 }
 
+/// Removes the IDE-managed CLI prefix for a built-in agent so it falls back to PATH.
+#[command(trust = trusted)]
+pub async fn agent_cli_remove_managed(host: &Host, window: &str, provider: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let installing = Installing::begin(&provider)?;
+    let projects = host.projects();
+    blocking(move || {
+        let _installing = installing;
+        project.agents.cli_remove_managed(&provider)?;
+        for project in projects {
+            project.agents.reload_providers();
+        }
+        Ok(())
+    })
+    .await
+}
+
 async fn cli_update(
     host: &Host,
     window: &str,
@@ -698,9 +716,16 @@ async fn cli_update(
     let project = host.project(window)?;
     let installing = offer.as_ref().map(|_| Installing::begin(&provider)).transpose()?;
     let cancel = host.begin_project_request(window, request);
+    let projects = host.projects();
     let result = blocking(move || {
         let _installing = installing;
-        project.agents.cli_update(&provider, offer.as_ref(), &cancel)
+        let result = project.agents.cli_update(&provider, offer.as_ref(), &cancel)?;
+        if matches!(result, AgentCliUpdateResult::Updated { .. }) {
+            for project in projects {
+                project.agents.reload_providers();
+            }
+        }
+        Ok(result)
     })
     .await;
     host.end_request(request);
@@ -846,14 +871,22 @@ pub fn agent_rename(host: &Host, window: &str, task: String, title: String) -> I
     }
 }
 
+/// `delete_session`: also move the agent CLI's own record of the session to the trash.
 #[command(trust = trusted)]
-pub async fn agent_delete(host: &Host, window: &str, task: String, remove_worktree: bool) -> IdeResult<()> {
+pub async fn agent_delete(
+    host: &Host,
+    window: &str,
+    task: String,
+    remove_worktree: bool,
+    delete_session: Option<bool>,
+) -> IdeResult<()> {
     host.require_trust_if_project(window)?;
+    let delete_session = delete_session.unwrap_or(false);
     match host.automations.authorized_local_manager(host, window, &task, true)? {
-        Some(mgr) => mgr.delete(&task, remove_worktree).await,
+        Some(mgr) => mgr.delete(&task, remove_worktree, delete_session).await,
         None => {
             host.require_trust(window)?;
-            host.project(window)?.agents.delete(&task, remove_worktree).await
+            host.project(window)?.agents.delete(&task, remove_worktree, delete_session).await
         }
     }
 }
@@ -2942,6 +2975,7 @@ ide_command::domain!(
     agent_context_usage,
     agent_changes,
     agent_cli_install,
+    agent_cli_remove_managed,
     agent_cli_update,
     agent_automation_delete,
     agent_automation_export_markdown,

@@ -2230,12 +2230,12 @@ impl Project {
     /// Effective source / test / resource / excluded roots (detected + Project Structure marks).
     pub fn roots(&self) -> ProjectRoots {
         let settings = self.settings.effective();
-        let detected = with_gradle_roots(
+        let sbt = with_sbt_roots(
             &self.root,
             &self.build_cache_dir(),
-            &settings.languages.java.gradle,
             &with_external(&self.detected_roots.read(), &self.external_roots.read()),
         );
+        let detected = with_gradle_roots(&self.root, &self.build_cache_dir(), &settings.languages.java.gradle, &sbt);
         linked_roots(&self.root, &settings, &detected)
     }
 
@@ -2942,6 +2942,12 @@ fn independent_eclipse_projects(root: &Path) -> Vec<PathBuf> {
     projects
 }
 
+/// The detected roots with the last sbt sync's evaluated roots first, owned by
+/// `<folder>/sbt` the same way Gradle's are owned by `<folder>/Gradle`.
+fn with_sbt_roots(root: &Path, build_cache: &Path, detected: &[SourceFolder]) -> Vec<SourceFolder> {
+    overlay_reported_roots(root, "sbt", ide_build::sbt_source_roots(root, build_cache), detected)
+}
+
 /// The detected roots with the last Gradle sync's source sets first: Gradle evaluated what
 /// static detection guesses. Folders outside the project keep their absolute path, which
 /// `normalize` turns into the same form the UI compares (`Users/me/svc/src/main/java`);
@@ -2953,10 +2959,19 @@ fn with_gradle_roots(
     settings: &ide_core::settings::GradleSettings,
     detected: &[SourceFolder],
 ) -> Vec<SourceFolder> {
+    overlay_reported_roots(root, "Gradle", ide_build::gradle_source_roots(root, build_cache, settings), detected)
+}
+
+fn overlay_reported_roots(
+    root: &Path,
+    tag: &str,
+    reported: Vec<(PathBuf, ide_build::gradle::ReportedRoot, PathBuf)>,
+    detected: &[SourceFolder],
+) -> Vec<SourceFolder> {
     use ide_build::gradle::ReportedRoot;
     use ide_workspace::roots::RootKind;
     let mut out: Vec<SourceFolder> = Vec::new();
-    for (dir, kind, project) in ide_build::gradle_source_roots(root, build_cache, settings) {
+    for (dir, kind, project) in reported {
         if !dir.is_dir() {
             continue;
         }
@@ -2969,24 +2984,24 @@ fn with_gradle_roots(
             ReportedRoot::Excluded => RootKind::Excluded,
         };
         if !out.iter().any(|f| f.path == path) {
-            // `<module>/Gradle`, like the `<module>/build.gradle` static detection reports, so the
+            // `<module>/<tag>`, like the `<module>/build.gradle` static detection reports, so the
             // UI still finds the module after a sync. Projects outside the root keep their
             // absolute owner (without `normalize`, which strips a leading `/`), except an ancestor
             // of the root (opened from a subproject) or a filesystem/drive root, which stay
-            // `Gradle` so they cannot shadow in-project modules or collapse to a bare drive `D:`.
+            // `<tag>` so they cannot shadow in-project modules or collapse to a bare drive `D:`.
             let project = dunce::canonicalize(&project).unwrap_or(project);
             let detected_from = match project.strip_prefix(root) {
                 Ok(rel) if !rel.as_os_str().is_empty() => {
-                    format!("{}/Gradle", ide_workspace::roots::normalize(&rel.to_string_lossy()))
+                    format!("{}/{}", ide_workspace::roots::normalize(&rel.to_string_lossy()), tag)
                 }
                 Err(_) if !root.starts_with(&project) && project.parent().is_some() => {
                     let raw = project.to_string_lossy().replace('\\', "/");
                     let owner = raw.trim_end_matches('/');
                     let drive_root =
                         owner.len() == 2 && owner.as_bytes()[0].is_ascii_alphabetic() && owner.as_bytes()[1] == b':';
-                    if owner.is_empty() || drive_root { "Gradle".into() } else { format!("{owner}/Gradle") }
+                    if owner.is_empty() || drive_root { tag.into() } else { format!("{owner}/{tag}") }
                 }
-                _ => "Gradle".into(),
+                _ => tag.into(),
             };
             out.push(SourceFolder { path, kind, detected_from: Some(detected_from) });
         }
@@ -3570,6 +3585,51 @@ fn vcs_path_changed(path: &Path) -> bool {
 mod gradle_roots_tests {
     use super::*;
     use ide_workspace::RootKind;
+
+    #[test]
+    fn sbt_sync_roots_keep_the_project_they_belong_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let cache = root.join(".cache");
+        for d in [
+            root.join("core/src/main/scala"),
+            root.join("core/src/test/scala"),
+            root.join("core/target"),
+            cache.join("sbt"),
+        ] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(root.join("build.sbt"), "").unwrap();
+        let s = |p: PathBuf| p.to_string_lossy().into_owned();
+        let json = serde_json::json!({ "hash": "", "at_ms": 1.0, "error": null, "projects": [
+            { "id": "root", "base": s(root.clone()), "mainSrc": [], "testSrc": [], "mainRes": [], "testRes": [] },
+            { "id": "core", "base": s(root.join("core")),
+              "mainSrc": [s(root.join("core/src/main/scala"))],
+              "testSrc": [s(root.join("core/src/test/scala"))],
+              "mainRes": [], "testRes": [],
+              "target": s(root.join("core/target")) },
+        ]});
+        std::fs::write(cache.join("sbt/sbt.json"), json.to_string()).unwrap();
+        // What static detection reports for this layout before the first sync.
+        let detected = [SourceFolder {
+            path: "core/src/main/scala".into(),
+            kind: RootKind::Source,
+            detected_from: Some("build.sbt".into()),
+        }];
+        let out = with_sbt_roots(&root, &cache, &detected);
+        let got: Vec<_> = out.iter().map(|f| (f.path.as_str(), f.detected_from.as_deref())).collect();
+        assert_eq!(
+            got,
+            [
+                ("core/src/main/scala", Some("core/sbt")),
+                ("core/src/test/scala", Some("core/sbt")),
+                ("core/target", Some("core/sbt")),
+            ]
+        );
+        assert_eq!(out[0].kind, RootKind::Source);
+        assert_eq!(out[1].kind, RootKind::Test);
+        assert_eq!(out[2].kind, RootKind::Excluded);
+    }
 
     #[test]
     fn gradle_sync_roots_keep_the_module_they_belong_to() {

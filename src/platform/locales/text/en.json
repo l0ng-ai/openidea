@@ -1,4 +1,5 @@
 {
+  "Inherit ports and run options from target": "Inherit ports and run options from target",
   "Show bottom arrows": "Show bottom arrows",
   "Finish or stop the agent’s background work before switching agents.": "Finish or stop the agent’s background work before switching agents.",
   "The conversation history could not be loaded for the next agent.": "The conversation history could not be loaded for the next agent.",
@@ -2272,6 +2273,11 @@
   "npm could not complete the operation ({0}).": "npm could not complete the operation ({0}).",
   "An update for this agent is already running.": "An update for this agent is already running.",
   "This is not a global npm install OpenIDEA can update. Use its original installer.": "This is not a global npm install OpenIDEA can update. Use its original installer.",
+  "Install {0} in OpenIDEA": "Install {0} in OpenIDEA",
+  "Remove OpenIDEA copy": "Remove OpenIDEA copy",
+  "Installed: {0} · npm latest: {1}. OpenIDEA can install and manage {2} at {3}.": "Installed: {0} · npm latest: {1}. OpenIDEA can install and manage {2} at {3}.",
+  "Installed: {0} · npm latest: {1}. This is not a global npm install OpenIDEA can update. Use its original installer.": "Installed: {0} · npm latest: {1}. This is not a global npm install OpenIDEA can update. Use its original installer.",
+  "Installed: {0}. This is not a global npm install OpenIDEA can update. Use its original installer.": "Installed: {0}. This is not a global npm install OpenIDEA can update. Use its original installer.",
   "Coding Agents": "Coding Agents",
   "Command Rules": "Command Rules",
   "Install, update, or remove agents from the ACP Registry.": "Install, update, or remove agents from the ACP Registry.",
@@ -3272,7 +3278,8 @@
   "sbt projects": "sbt projects",
   "No sbt projects": "No sbt projects",
   "Reload sbt Projects": "Reload sbt Projects",
-  "Re-reads the projects of build.sbt": "Re-reads the projects of build.sbt",
+  "Evaluates the sbt projects and their source roots": "Evaluates the sbt projects and their source roots",
+  "Cannot reload sbt projects": "Cannot reload sbt projects",
   "Run sbt Task": "Run sbt Task",
   "sbt Task": "sbt Task",
   "Open build.sbt": "Open build.sbt",
@@ -6148,5 +6155,8 @@
   "{name} has no UserSecretsId. dotnet user-secrets init adds one to the project file.": "{name} has no UserSecretsId. dotnet user-secrets init adds one to the project file.",
   "Could not open the user secrets": "Could not open the user secrets",
   "Restore Tools": "Restore Tools",
-  "Markdown instructions the agent reads, for example: Use pnpm, not npm.": "Markdown instructions the agent reads, for example: Use pnpm, not npm."
+  "Markdown instructions the agent reads, for example: Use pnpm, not npm.": "Markdown instructions the agent reads, for example: Use pnpm, not npm.",
+  "Show Color Picker": "Show Color Picker",
+  "Also move the agents' own session histories to the Trash": "Also move the agents' own session histories to the Trash",
+  "Also move the agent's own session history to the Trash": "Also move the agent's own session history to the Trash"
 }
