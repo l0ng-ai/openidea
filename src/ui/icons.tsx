@@ -590,6 +590,7 @@ const ICONS = {
   "maven-profiles": "maven/mavenProfiles",
   "maven-load-changes": "maven/mavenLoadChanges",
   "gradle-load-changes": "build/gradleLoadChanges",
+  "sbt-load-changes": "openidea/toolwindows/sbtLoadChanges",
   "build-task": "externalSystem/task",
   "build-task-group": "build/taskGroup",
   "build-offline": "build/toggleOfflineMode",

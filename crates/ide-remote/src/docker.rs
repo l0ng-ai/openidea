@@ -266,13 +266,17 @@ pub fn container_config(config: &RunConfig, run: &ContainerRun) -> IdeResult<Run
             docker_env.insert(key.clone(), value.clone());
         }
     }
-    for port in target.ports.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
+    // Per-configuration replacements belong only to this launch, never interpreter probes.
+    let pair = config.extras.compose_override.as_ref().filter(|_| target.kind == RunTargetKind::Compose);
+    let (ports, options) = pair.map_or((&target.ports, &target.run_options), |p| (&p.ports, &p.run_options));
+    for port in ports.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
         args.extend(["--publish".into(), port.to_owned()]);
     }
     // A development server on a target without ports of its own: its port, on this machine's
     // loopback interface only (the service's mapping when it has one; `compose run` publishes
     // none of them).
-    if let Some(port) = server.filter(|_| target.ports.iter().all(|p| p.trim().is_empty())) {
+    // An explicit replacement, including an empty port list, opts out of this fallback.
+    if let Some(port) = server.filter(|_| pair.is_none() && ports.iter().all(|p| p.trim().is_empty())) {
         let here = run.service_ports.iter().find(|(_, inside)| *inside == port).map_or(port, |(here, _)| *here);
         args.extend(["--publish".into(), format!("127.0.0.1:{here}:{port}")]);
     }
@@ -290,7 +294,7 @@ pub fn container_config(config: &RunConfig, run: &ContainerRun) -> IdeResult<Run
             args.extend(["--volume".into(), format!("{}:{DEBUGPY_DIR}:ro", lib.to_string_lossy())]);
         }
     }
-    let options = target.run_options.trim();
+    let options = options.trim();
     if !options.is_empty() {
         args.extend(ide_run::import::split_args(options));
     }
@@ -333,6 +337,7 @@ pub fn container_config(config: &RunConfig, run: &ContainerRun) -> IdeResult<Run
     out.env = docker_env;
     let extras = &mut out.extras;
     extras.target = None;
+    extras.compose_override = None;
     extras.env_files.clear();
     // The docker CLI needs `HOME` (contexts, credentials); the container gets only `env`.
     extras.include_system_env = true;
@@ -959,6 +964,37 @@ mod tests {
 
         let target = RunTarget { kind: RunTargetKind::Compose, name: "c".into(), ..Default::default() };
         assert!(container_config(&c, &run(&target, &none, &none)).unwrap_err().message.contains("no service"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compose_override_replaces_both_fields_only_for_this_launch() {
+        let parent = RunTarget {
+            kind: RunTargetKind::Compose,
+            service: "web".into(),
+            ports: vec!["8000:80".into()],
+            run_options: "--no-deps".into(),
+            ..Default::default()
+        };
+        let none = BTreeMap::new();
+        let args =
+            |config: &RunConfig, target: &RunTarget| container_config(config, &run(target, &none, &none)).unwrap().args;
+        let mut c = config("python", &["main.py"]);
+        c.extras.compose_override = Some(ide_run::ComposeOverride {
+            ports: vec!["8100:80".into()],
+            run_options: r#"--label "profile=green api""#.into(),
+        });
+        let child = args(&c, &parent);
+        assert!(child.windows(2).any(|w| w == ["--publish", "8100:80"]));
+        assert!(child.windows(3).any(|w| w == ["--label", "profile=green api", "web"]));
+        assert!(!child.iter().any(|a| a == "8000:80" || a == "--no-deps"));
+        let docker = RunTarget { kind: RunTargetKind::Docker, image: "python".into(), ..parent.clone() };
+        assert!(args(&c, &docker).contains(&"--no-deps".into()));
+        c.extras.compose_override = Some(ide_run::ComposeOverride { ports: vec![], run_options: String::new() });
+        c.args = vec!["-m".into(), "flask".into(), "run".into()];
+        assert!(!args(&c, &parent).iter().any(|a| a == "--publish" || a == "--no-deps"));
+        c.extras.compose_override = None;
+        assert!(args(&c, &parent).windows(2).any(|w| w == ["--publish", "8000:80"]));
     }
 
     #[cfg(unix)]
