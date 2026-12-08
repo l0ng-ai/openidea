@@ -191,14 +191,14 @@ it("folds the other configurations under All Configurations once some are pinned
 });
 
 it("folds a collapsed group's configurations under its header, a search still finds them", () => {
-  expect(names(buildRows(many, "", null, [], [], [], true, ["npm"]))).toEqual([
+  expect(names(buildRows(many, "", null, [], [], [], true, ["kind:npm"]))).toEqual([
     "[npm]",
     "---",
     "current",
     "---",
     "edit",
   ]);
-  expect(names(buildRows(many, "e", null, [], [], [], false, ["npm"]))).toEqual([
+  expect(names(buildRows(many, "e", null, [], [], [], false, ["kind:npm"]))).toEqual([
     "[npm]",
     "e",
     "---",
@@ -215,13 +215,16 @@ it("collapses a labelled group from its header and remembers it per project", as
   useRun.setState({ chooserOpen: true, allExpanded: true });
   render(<ConfigChooserOverlay />);
   expect(screen.getByRole("option", { name: /^b$/ })).toBeInTheDocument();
-  fireEvent.click(screen.getByText("npm"));
-  expect(useRun.getState().collapsedGroups).toEqual(["npm"]);
+  // The group header is a real button (keyboard-togglable) with an expanded state.
+  const header = screen.getByRole("button", { name: /^npm/ });
+  expect(header).toHaveAttribute("aria-expanded", "true");
+  fireEvent.click(header);
+  expect(useRun.getState().collapsedGroups).toEqual(["kind:npm"]);
   expect(screen.queryByRole("option", { name: /^b$/ })).not.toBeInTheDocument();
   cleanup();
   resetRuns();
   await loadConfigs();
-  expect(useRun.getState().collapsedGroups).toEqual(["npm"]);
+  expect(useRun.getState().collapsedGroups).toEqual(["kind:npm"]);
   // A search ignores the folding and still lists the group's matches.
   useRun.setState({ chooserOpen: true, allExpanded: true });
   render(<ConfigChooserOverlay />);

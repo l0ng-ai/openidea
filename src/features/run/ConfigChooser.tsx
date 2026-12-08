@@ -133,15 +133,16 @@ export function buildRows(
         "a",
       );
       for (const group of groupConfigs(listed.filter((c) => !isCMakeProjectConfig(c))))
-        pushGroup(group.label, `a:${group.kind}`, group.configs, "a", group.kind);
+        pushGroup(group.label, `a:${group.kind}`, group.configs, "a", `kind:${group.kind}`);
     }
   } else if (folded && !query) {
     rows.push({ type: "all", key: "all", count: configs.length, expanded: allExpanded });
     if (allExpanded)
       for (const group of groupConfigs(configs))
-        pushGroup(group.label, `a:${group.kind}`, group.configs, "a", group.kind);
+        pushGroup(group.label, `a:${group.kind}`, group.configs, "a", `kind:${group.kind}`);
   } else {
-    for (const group of groupConfigs(rest)) pushGroup(group.label, `s:${group.kind}`, group.configs, "c", group.kind);
+    for (const group of groupConfigs(rest))
+      pushGroup(group.label, `s:${group.kind}`, group.configs, "c", `kind:${group.kind}`);
   }
   // IDEA: the permanent "Current File" entry (runs the active file's context) follows the configurations.
   const currentIndices = query ? fuzzyMatch(CURRENT_FILE_LABEL, query) : null;
@@ -435,7 +436,8 @@ function ConfigChooser() {
           renderSection={(r) =>
             r.type === "section" && r.label ? (
               r.group ? (
-                <span
+                <button
+                  type="button"
                   className={clsx(styles.chooserRow, styles.chooserGroup)}
                   aria-expanded={!r.collapsed}
                   title={r.collapsed ? tx`Expand ${r.label}` : tx`Collapse ${r.label}`}
@@ -449,7 +451,7 @@ function ConfigChooser() {
                     <T>{r.label}</T>
                     <span className={styles.chooserCount}>{r.count}</span>
                   </span>
-                </span>
+                </button>
               ) : (
                 <T>{r.label}</T>
               )
