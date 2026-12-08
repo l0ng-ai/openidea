@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "@/test/deferred";
 import { renderMarkdown } from "./render";
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import { hasMermaid, renderMermaidIn, resetMermaidForTests } from "./mermaid";
@@ -165,7 +166,7 @@ describe("mermaid in the markdown preview", () => {
   });
 
   it("gives each uncached diagram a frame and skips a pass cancelled during the yield", async () => {
-    const frames = [Promise.withResolvers<FrameRequestCallback>(), Promise.withResolvers<FrameRequestCallback>()];
+    const frames = [deferred<FrameRequestCallback>(), deferred<FrameRequestCallback>()];
     let requested = 0;
     const requestFrame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
       frames[requested++]?.resolve(callback);
