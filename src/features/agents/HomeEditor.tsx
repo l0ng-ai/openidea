@@ -148,6 +148,8 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const tasks = useAgents((s) => s.tasks);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const addContextRef = useRef<HTMLButtonElement>(null);
+  const addAnchor = { button: addContextRef, placement: "top-start" } as const;
   const [mcpOpenRequest, setMcpOpenRequest] = useState(0);
   const [skillsOpenRequest, setSkillsOpenRequest] = useState(0);
   const [memoryOpenRequest, setMemoryOpenRequest] = useState(0);
@@ -347,6 +349,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           config={config}
           onConfig={setDraftOption}
           onSubmit={start}
+          addContextRef={addContextRef}
           onOpenMcp={openMcp}
           onOpenSkills={openSkills}
           onOpenMemory={openMemory}
@@ -427,7 +430,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                   overrides={draft.mcpOverrides}
                   onChange={setDraftMcpOverrides}
                   openRequest={mcpOpenRequest}
-                  hideTrigger
+                  externalAnchor={addAnchor}
                 />
               )}
               {provider && (
@@ -436,7 +439,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                   overrides={draft.skillOverrides}
                   onChange={setDraftSkillOverrides}
                   openRequest={skillsOpenRequest}
-                  hideTrigger
+                  externalAnchor={addAnchor}
                 />
               )}
               {provider && (
@@ -445,7 +448,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                   overrides={draft.memoryOverrides}
                   onChange={setDraftMemoryOverrides}
                   openRequest={memoryOpenRequest}
-                  hideTrigger
+                  externalAnchor={addAnchor}
                 />
               )}
             </>

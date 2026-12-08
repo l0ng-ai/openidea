@@ -200,6 +200,41 @@ test("slash command arguments autocomplete subcommands, skills, and inline hints
   await expect(editor.locator('span[aria-hidden="true"]')).toHaveCount(0);
 });
 
+test("Add Context keeps each session picker next to the plus button", async ({ workbench: page }, info) => {
+  await openTask(page);
+  const add = page.getByRole("button", { name: "Add Context", exact: true });
+  for (const [item, title] of [
+    ["Memory…", "Session Memory"],
+    ["Skills…", "Session Skills"],
+    ["MCP Servers…", "Session MCP Servers"],
+  ]) {
+    await add.click();
+    await page.getByRole("menuitem", { name: item, exact: true }).click();
+    const popup = page.getByRole("dialog", { name: title, exact: true });
+    await expect(popup).toBeVisible();
+    if (item === "Memory…")
+      await page.screenshot({
+        path: info.outputPath("session-memory.png"),
+        animations: "disabled",
+      });
+    const button = (await add.boundingBox())!;
+    await expect
+      .poll(async () => {
+        const rect = (await popup.boundingBox())!;
+        return Math.abs(rect.x - button.x) < 2 && Math.abs(rect.y + rect.height - button.y + 6) < 2;
+      })
+      .toBe(true);
+    if (item === "Memory…") {
+      await add.click();
+      await expect(popup).toBeHidden();
+      await expect(page.getByRole("menu", { name: "Add Context" })).toBeVisible();
+    }
+    await page.keyboard.press("Escape");
+    await expect(popup).toBeHidden();
+    await expect(add).toBeFocused();
+  }
+});
+
 test("/memory opens Session Memory and navigates to Settings › Agents › Rules & Memory", async ({
   workbench: page,
 }) => {
