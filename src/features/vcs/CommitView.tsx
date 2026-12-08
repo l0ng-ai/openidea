@@ -28,6 +28,7 @@ import { tx, txPart, txTemplate } from "@/platform/i18n";
 import clsx from "clsx";
 import { EditorSelection } from "@codemirror/state";
 import { TextField, fieldEcho, type TextFieldHandle } from "@/editor/TextField";
+import { useCommitTrailerCompletion } from "./CommitTrailerCompletion";
 import {
   reformatActiveCommitMessage,
   registerCommitMessageField,
@@ -1695,6 +1696,16 @@ export function CommitMessageField({
   const margin = cfg.limitBody ? cfg.bodyLimit : cfg.subjectLimit;
   const showMargin = cfg.showRightMargin && (cfg.limitBody || cfg.limitSubject);
   const history = messageHistory();
+  const trailerCompletion = useCommitTrailerCompletion({
+    enabled: git,
+    message,
+    field,
+    fieldAnchor,
+    onApplied: (nextMessage) => {
+      useCommit.setState({ message: nextMessage });
+      runner.clearEmptyError();
+    },
+  });
 
   return (
     <>
@@ -1779,10 +1790,13 @@ export function CommitMessageField({
         value={message}
         placeholder={tx("Commit Message")}
         ariaLabel={tx("Commit message")}
+        ariaControls={trailerCompletion.listboxId}
+        ariaActiveDescendant={trailerCompletion.activeOptionId}
         spellCheck
         autoFocus={!focusOnRequest || messageFocus || false}
         onFocus={() => setCommitMessageFocus(getFieldView, true)}
         onBlur={() => {
+          trailerCompletion.onBlur();
           setCommitMessageFocus(getFieldView, false);
           if (useCommit.getState().messageFocus) useCommit.setState({ messageFocus: false });
         }}
@@ -1801,7 +1815,10 @@ export function CommitMessageField({
               selection: EditorSelection.cursor(wrapped.caret),
               annotations: fieldEcho.of(true),
             });
+          trailerCompletion.onChange(wrapped?.text ?? text, view);
         }}
+        onSelectionChange={trailerCompletion.onSelectionChange}
+        onKeyDownFirst={trailerCompletion.onKeyDownFirst}
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
@@ -1811,6 +1828,7 @@ export function CommitMessageField({
           return false;
         }}
       />
+      {trailerCompletion.popup}
       {emptyError && (
         <div className={clsx(styles.inspections, styles.inspectionError)} role="alert">
           <T>Specify commit message</T>
