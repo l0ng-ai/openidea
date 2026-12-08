@@ -5491,6 +5491,74 @@ async fn deleting_a_task_waits_for_its_agent_to_exit_before_removing_the_worktre
     }
 }
 
+#[tokio::test]
+async fn deleting_rejects_invalid_task_ids() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::default());
+    let id = uuid::Uuid::new_v4();
+    let absolute = tmp.path().join(id.simple().to_string());
+    for invalid in [format!("../{}", id.simple()), absolute.display().to_string(), id.to_string(), String::new()] {
+        assert!(mgr.delete(&invalid, false).await.is_err(), "accepted invalid task id {invalid:?}");
+    }
+    mgr.shutdown();
+}
+
+/// A store file `restore` could not read is skipped, so the id stays in the views with no task
+/// behind it: deleting it is the only way out, and it must clear the record and tell the views.
+#[tokio::test]
+async fn deleting_a_task_the_store_skipped_clears_its_record_and_notifies() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = tmp.path().join("store");
+    std::fs::create_dir_all(&store).unwrap();
+    let id = "b3e27d53bf4546ccb81f8609ceeb9456";
+    let file = store.join(format!("{id}.json"));
+    std::fs::write(&file, b"{\"task\": {\"id\": ").unwrap();
+    let turn = store.join(format!("{id}.turn"));
+    std::fs::create_dir(&turn).unwrap();
+    let farm = skills::farm_dir(&store, id);
+    std::fs::create_dir_all(&farm).unwrap();
+    let mgr = manager(tmp.path(), Arc::default());
+    assert!(mgr.entries(id, None).is_err(), "the unreadable file leaves no task holding the id");
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = {
+        let events = events.clone();
+        Arc::new(move |event| events.lock().push(event))
+    };
+    mgr.subscribe_as("main", sink);
+
+    mgr.delete(id, false).await.unwrap();
+    assert!(!file.exists(), "the record of the task that cannot be loaded is gone");
+    assert!(!turn.exists());
+    assert!(!farm.exists());
+    assert!(
+        events.lock().iter().any(|e| matches!(e, AgentEvent::Removed { id: removed } if removed == id)),
+        "the views are told, or the conversation stays in the dock"
+    );
+
+    // Still a no-op: the docked conversation may ask twice.
+    mgr.delete(id, false).await.unwrap();
+    mgr.shutdown();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn deleting_a_skipped_task_leaves_files_outside_the_store() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = tmp.path().join("store");
+    std::fs::create_dir(&store).unwrap();
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let other_store = tmp.path().join("store-backup");
+    let other_farm = other_store.join(&id);
+    std::fs::create_dir_all(&other_farm).unwrap();
+    std::os::unix::fs::symlink(&other_store, store.join("session-skills")).unwrap();
+
+    let mgr = manager(tmp.path(), Arc::default());
+    mgr.delete(&id, false).await.unwrap();
+    assert!(other_farm.is_dir());
+    mgr.shutdown();
+}
+
 async fn delete_running_agent(no_load: bool) {
     let tmp = tempfile::tempdir().unwrap();
     let root = dunce::canonicalize(tmp.path()).unwrap();
