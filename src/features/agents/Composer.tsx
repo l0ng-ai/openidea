@@ -1694,7 +1694,7 @@ export function Composer(props: ComposerProps) {
   const [addOpen, setAddOpen] = useState(false);
   // Edit › Start Dictation, when this system has one (macOS Dictation, Windows voice typing).
   const dictation = getAction(DICTATION);
-  const canDictate = !!dictation && isActionEnabled(dictation);
+  const canDictate = settings.dictationButton && !!dictation && isActionEnabled(dictation);
   const ownAddAnchor = useRef<HTMLButtonElement>(null);
   const addAnchor = props.addContextRef ?? ownAddAnchor;
   const insertMention = () => {

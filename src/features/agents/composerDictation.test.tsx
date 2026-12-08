@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { registerActions } from "@/platform/actions";
+import { useProject } from "@/platform/project";
 import { Composer } from "./Composer";
 
 let dispose: (() => void) | undefined;
@@ -31,6 +32,7 @@ function renderComposer() {
 
 afterEach(() => {
   cleanup();
+  useProject.setState({ settings: null });
   dispose?.();
   dispose = undefined;
 });
@@ -47,6 +49,13 @@ describe("composer dictation", () => {
 
   it("has no button where the system has no dictation", () => {
     registerDictation(false);
+    renderComposer();
+    expect(screen.queryByRole("button", { name: "Start Dictation" })).toBeNull();
+  });
+
+  it("has no button when Settings › Agents › General hides it", () => {
+    registerDictation();
+    useProject.setState({ settings: { agents: { dictationButton: false } } as never });
     renderComposer();
     expect(screen.queryByRole("button", { name: "Start Dictation" })).toBeNull();
   });

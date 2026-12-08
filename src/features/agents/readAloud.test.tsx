@@ -1,13 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import { useProject } from "@/platform/project";
 import { registerActions } from "@/platform/actions";
 import { ReplyActions } from "./AgentReply";
-import { chunks, installReadAloud, speakableParts, stopReading, toggleReadAloud, useReadAloud } from "./readAloud";
+import {
+  chunks,
+  installReadAloud,
+  speakableParts,
+  stopReading,
+  toggleReadAloud,
+  useReadAloud,
+  useReadAloudWhenFinished,
+} from "./readAloud";
 import { readReplyAloudAction } from "./replyActions";
 
 class FakeUtterance {
   voice: SpeechSynthesisVoice | null = null;
   lang = "";
+  rate = 1;
   onend: (() => void) | null = null;
   onerror: (() => void) | null = null;
   constructor(public text: string) {}
@@ -16,6 +26,7 @@ class FakeUtterance {
 const voices = [
   { name: "Samantha", lang: "en-US", localService: true },
   { name: "Kanya", lang: "th-TH", localService: true },
+  { name: "Daniel", lang: "en-GB", localService: true },
 ] as SpeechSynthesisVoice[];
 let spoken: FakeUtterance[];
 let synth: {
@@ -43,6 +54,7 @@ afterEach(() => {
   dispose = undefined;
   stopReading();
   useReadAloud.setState({ available: false, speaking: null });
+  useProject.setState({ settings: null });
   vi.unstubAllGlobals();
 });
 
@@ -98,6 +110,39 @@ describe("reading aloud", () => {
     expect(useReadAloud.getState().speaking).toBe("Second reply.");
     spoken[1]!.onend?.();
     expect(useReadAloud.getState().speaking).toBeNull();
+  });
+
+  it("uses the voice and speed chosen in Settings, and a Thai voice for Thai text", () => {
+    useProject.setState({
+      settings: { agents: { readAloudVoice: "Daniel", readAloudSpeed: "faster" } } as never,
+    });
+    toggleReadAloud("Good morning.\n\nอรุณสวัสดิ์");
+    expect(spoken.map((u) => [u.voice?.name ?? null, u.rate])).toEqual([
+      ["Daniel", 1.5],
+      ["Kanya", 1.5],
+    ]);
+  });
+
+  it("reads a reply once its turn finishes while shown, and not replies already finished", () => {
+    const { rerender } = renderHook(({ finished }) => useReadAloudWhenFinished(finished, "Done now.", true), {
+      initialProps: { finished: false },
+    });
+    expect(spoken).toEqual([]);
+    rerender({ finished: true });
+    expect(spoken.map((u) => u.text)).toEqual(["Done now."]);
+    rerender({ finished: true });
+    expect(spoken).toHaveLength(1);
+
+    renderHook(() => useReadAloudWhenFinished(true, "Old reply.", true));
+    expect(spoken).toHaveLength(1);
+  });
+
+  it("doesn't read a finished turn when reading replies is off", () => {
+    const { rerender } = renderHook(({ finished }) => useReadAloudWhenFinished(finished, "Quiet.", false), {
+      initialProps: { finished: false },
+    });
+    rerender({ finished: true });
+    expect(spoken).toEqual([]);
   });
 
   it("is available once the system has voices", () => {
