@@ -61,6 +61,10 @@ export interface TextFieldProps {
   wrap?: boolean;
   /** Reported on the editor as `aria-invalid` (a failed check at the field). */
   invalid?: boolean;
+  /** Listbox controlled while a completion popup is open. */
+  ariaControls?: string;
+  /** Active option in the controlled listbox. */
+  ariaActiveDescendant?: string;
   /** The editor's content gained the focus. */
   onFocus?: () => void;
   /** The editor's content lost the focus. */
@@ -87,6 +91,8 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
     path,
     placeholder,
     ariaLabel,
+    ariaControls,
+    ariaActiveDescendant,
     spellCheck,
     autoFocus,
     wrap = true,
@@ -225,6 +231,15 @@ export const TextField = forwardRef<TextFieldHandle, TextFieldProps>(function Te
     if (autoFocus) el.setAttribute("data-autofocus", "true");
     else el.removeAttribute("data-autofocus");
   }, [invalid, autoFocus]);
+
+  useLayoutEffect(() => {
+    const el = view.current?.contentDOM;
+    if (!el) return;
+    if (ariaControls) el.setAttribute("aria-controls", ariaControls);
+    else el.removeAttribute("aria-controls");
+    if (ariaActiveDescendant) el.setAttribute("aria-activedescendant", ariaActiveDescendant);
+    else el.removeAttribute("aria-activedescendant");
+  }, [ariaControls, ariaActiveDescendant]);
 
   useImperativeHandle(ref, () => ({
     focus: () => view.current?.focus(),
