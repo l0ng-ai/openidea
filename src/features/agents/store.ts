@@ -224,6 +224,7 @@ function save(key: string, value: unknown) {
 }
 
 interface SavedComposerDraft {
+  targetProvider?: string;
   text: string;
   files: FileRef[];
 }
@@ -240,7 +241,12 @@ export function loadSavedComposerDrafts(): Map<string, ComposerDraft> {
           (f): f is FileRef => !!f && typeof f === "object" && typeof f.path === "string" && typeof f.rel === "string",
         )
       : [];
-    const draft: ComposerDraft = { text: entry.text, files, images: [] };
+    const draft: ComposerDraft = {
+      text: entry.text,
+      files,
+      images: [],
+      ...(typeof entry.targetProvider === "string" && { targetProvider: entry.targetProvider }),
+    };
     if (canSend(draft) && draft.text.length <= MAX_SAVED_DRAFT_CHARS) out.set(key, draft);
     if (out.size >= MAX_SAVED_DRAFTS) break;
   }
@@ -261,7 +267,7 @@ function writeComposerDrafts(composers: Map<string, ComposerDraft>) {
     ) {
       continue;
     }
-    entries.push([key, { text: draft.text, files: draft.files }]);
+    entries.push([key, { text: draft.text, files: draft.files, targetProvider: draft.targetProvider }]);
   }
   const trimmed = entries.slice(-MAX_SAVED_DRAFTS);
   save(COMPOSER_DRAFTS_KEY, Object.fromEntries(trimmed));
@@ -1837,9 +1843,16 @@ export async function forkExternalSessions(
   );
 }
 
+export function queuedReplyProvider(task: AgentTask): string | undefined {
+  return task.queue?.findLast((item) => item.prompt.targetProvider)?.prompt.targetProvider ?? undefined;
+}
+
 /** The prompt of composer `key`. */
-function promptOf(_key: string, composer: ComposerDraft): AgentPrompt {
-  return toPrompt(composer);
+function promptOf(key: string, composer: ComposerDraft): AgentPrompt {
+  const prompt = toPrompt(composer);
+  const task = useAgents.getState().tasks.get(key);
+  const queued = task && queuedReplyProvider(task);
+  return queued && !prompt.targetProvider ? { ...prompt, targetProvider: queued } : prompt;
 }
 
 function remember(text: string) {
@@ -2261,6 +2274,7 @@ export async function editQueued(task: string, queued: string): Promise<void> {
     queuedEdits: new Map(s.queuedEdits).set(task, { original: item, stashed }),
   }));
   updateComposer(task, {
+    targetProvider: item.prompt.targetProvider ?? undefined,
     text: item.prompt.text,
     files,
     images: item.prompt.images,

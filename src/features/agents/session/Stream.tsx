@@ -910,8 +910,7 @@ export function Stream({
       ),
     [rowTask, lastIndex, busy, thinking, runPlans, onDiagramDrawn, renderRow],
   );
-  const icon = useAgents((s) => agentIcon(task.provider, s.providers));
-  const agentName = useAgents((s) => s.providers.find((p) => p.id === task.provider)?.name ?? task.provider);
+  const providers = useAgents((s) => s.providers);
   const userTurns = useMemo<TurnMarker[]>(() => {
     const list: TurnMarker[] = [];
     for (const row of rows) {
@@ -977,6 +976,9 @@ export function Stream({
   const renderedRows = useMemo(
     () =>
       rows.map((row) => {
+        const author =
+          (!subagent && task.previousAgents?.find((segment) => row.index < segment.endEntry)?.provider) ||
+          task.provider;
         const images = toolImages(row);
         const isUserTurn = row.kind === "entry" && row.entry.type === "user" && !row.entry.steered;
         return (
@@ -993,8 +995,8 @@ export function Stream({
             {authorHeaders.has(row.index) && (
               <div className={styles.agentAuthor}>
                 <div className={styles.role}>
-                  <Icon name={icon} size={13} />
-                  <span>{agentName}</span>
+                  <Icon name={agentIcon(author, providers)} size={13} />
+                  <span>{providers.find((p) => p.id === author)?.name ?? author}</span>
                 </div>
               </div>
             )}
@@ -1007,7 +1009,7 @@ export function Stream({
           </div>
         );
       }),
-    [rows, authorHeaders, icon, agentName, renderConversationRow],
+    [rows, authorHeaders, subagent, task.previousAgents, task.provider, providers, renderConversationRow],
   );
   return (
     <OpenFolds.Provider value={openFolds}>

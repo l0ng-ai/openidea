@@ -3,7 +3,7 @@ import { executeActionFrom, type Action } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import type { MenuItem } from "@/ui";
 import { confirm, showError, confirmChecked } from "@/workbench/messages";
-import { promptInput } from "@/workbench/inputDialogs";
+import { pickItems, promptInput } from "@/workbench/inputDialogs";
 import { canForkTask, isBusy, isInterrupted, isWaitingForNetwork } from "./model";
 import { groupNameError, type OrganizeGroup } from "./organize";
 import {
@@ -30,7 +30,10 @@ import {
   showImportSessions,
   undockTask,
   useAgents,
+  updateComposer,
+  focusComposer,
 } from "./store";
+import { inputSession } from "./sessionFocus";
 import { focusedTaskListSelection } from "./taskListFocus";
 import {
   defaultAutomationsBackend,
@@ -286,6 +289,31 @@ export function automationsGroupMenu(): MenuItem[] {
 }
 
 export const taskActions: Action[] = [
+  {
+    id: "agents.chooseReplyAgent",
+    title: "Choose Agent for Next Message",
+    category: "Agents",
+    when: "agentInputAvailable",
+    run: async ({ arg }) => {
+      const state = useAgents.getState();
+      const selection = arg as { task?: string; provider?: string } | undefined;
+      const task = state.tasks.get(selection?.task ?? inputSession()?.taskId ?? "");
+      if (!task || task.status === "archived") return;
+      const available = state.providers.filter((p) => p.installed);
+      const provider =
+        selection?.provider ??
+        (
+          await pickItems({
+            title: "Choose Agent for Next Message",
+            multiple: false,
+            items: available.map((p) => ({ key: p.id, label: p.name })),
+          })
+        )?.[0];
+      if (!available.some((p) => p.id === provider)) return;
+      updateComposer(task.id, { targetProvider: provider });
+      focusComposer(task.id);
+    },
+  },
   {
     id: "agents.importSessions",
     title: "Import Sessions…",

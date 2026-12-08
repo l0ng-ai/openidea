@@ -107,13 +107,14 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   const canFocusInput = shown && !!task && task.status !== "archived" && !view;
   const session = useMemo<FocusedSession>(
     () => ({
+      taskId: id,
       openFind: () => {
         setFinding(true);
         setFindFocus((n) => n + 1);
       },
       focusInput: canFocusInput ? () => setInputFocus((n) => n + 1) : undefined,
     }),
-    [canFocusInput],
+    [canFocusInput, id],
   );
   useLayoutEffect(() => {
     if (shown && sessionRoot.current?.contains(document.activeElement)) setFocusedSession(session);

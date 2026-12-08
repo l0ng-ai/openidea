@@ -419,7 +419,12 @@ impl Handler for FakeAgent {
                 }
                 // `!` commands run since the last message come first; the message follows.
                 let first = match params.pointer("/prompt/0/text").and_then(Value::as_str) {
-                    Some(t) if t.starts_with("<bash-input>") => 1,
+                    Some(t)
+                        if t.starts_with("<bash-input>")
+                            || t.starts_with("Previous conversation in this OpenIDEA task") =>
+                    {
+                        1
+                    }
                     _ => 0,
                 };
                 let text = params
@@ -3254,7 +3259,7 @@ fn image_blocks_declare_the_type_of_their_bytes() {
         (image("image/png", "AAA"), "image/png"),
     ];
     for (image, expected) in cases {
-        let p = AgentPrompt { text: String::new(), files: vec![], images: vec![image] };
+        let p = AgentPrompt { text: String::new(), files: vec![], images: vec![image], ..Default::default() };
         assert_eq!(blocks(&p, &[])[0]["mimeType"], expected, "{:?}", p.images[0].data);
     }
 }
@@ -3265,6 +3270,7 @@ fn prompts_become_acp_content_blocks() {
         text: "look".into(),
         files: vec![IpcPath(PathBuf::from("/p/my file.rs"))],
         images: vec![AgentImage { mime_type: "image/png".into(), data: "AAA".into(), name: None, inline_number: None }],
+        ..Default::default()
     };
     assert_eq!(
         blocks(&p, &[]),
@@ -8338,4 +8344,53 @@ async fn rollback_clears_prompt_suggestions() {
 
     mgr.rollback(&task.id, 0, false).await.unwrap();
     assert!(mgr.task_snapshot(&task.id).unwrap().prompt_suggestions.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn provider_handoff_waits_for_the_turn_and_seeds_only_the_new_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask { prompt: text("first request"), provider: "claude".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+    let next = AgentPrompt { target_provider: Some("codex".into()), ..text("again") };
+    mgr.prompt(&task.id, next, false).await.unwrap();
+    let state = mgr.task(&task.id).unwrap();
+    assert_eq!(state.state.lock().task.provider, "claude");
+    let request = *state.permissions.lock().keys().next().unwrap();
+    mgr.respond(&task.id, request, Some("yes".into())).unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    {
+        let s = state.state.lock();
+        assert_eq!(s.task.cwd, task.cwd);
+        assert_eq!(s.task.provider, "codex");
+        assert_eq!(s.task.previous_agents[0].provider, "claude");
+        let sent = agent.prompts.lock();
+        let context = sent[1][0]["text"].as_str().unwrap();
+        assert!(context.contains("User: first request"));
+        assert!(context.contains("Assistant (claude): chose yes"));
+        assert!(context.contains("Edit a.rs"));
+        assert_eq!(sent[1][1]["text"], "again");
+        assert!(!context.contains("User: again"));
+    }
+    assert_eq!(agent.calls.lock().iter().filter(|s| *s == "session/new").count(), 2);
+    shut_down(&mgr, &agent).await;
+    let restored = manager(tmp.path(), agent.clone());
+    restored.prompt(&task.id, text("again"), false).await.unwrap();
+    wait_for(&restored, &task.id, AgentStatus::Ready).await;
+    assert_eq!(agent.prompts.lock().last().unwrap().as_array().unwrap().len(), 1);
+    let fork = restored.fork(&task.id, Some(1)).await.unwrap();
+    restored.prompt(&fork.id, text("again"), false).await.unwrap();
+    wait_for(&restored, &fork.id, AgentStatus::Ready).await;
+    let context = agent.prompts.lock().last().unwrap()[0]["text"].as_str().unwrap().to_owned();
+    assert!(context.contains("chose yes"));
+    assert!(!context.contains("second turn"));
+    restored.rollback(&task.id, 1, false).await.unwrap();
+    restored.prompt(&task.id, text("again"), false).await.unwrap();
+    wait_for(&restored, &task.id, AgentStatus::Ready).await;
+    assert_eq!(agent.prompts.lock().last().unwrap()[0]["text"], context);
+    restored.shutdown();
 }

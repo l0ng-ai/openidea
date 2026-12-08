@@ -26,6 +26,7 @@ export interface FileRef {
 }
 
 export interface ComposerDraft {
+  targetProvider?: string;
   text: string;
   files: FileRef[];
   images: AgentImage[];
@@ -618,6 +619,7 @@ export function toPrompt(draft: ComposerDraft): AgentPrompt {
     return true;
   });
   return {
+    ...(draft.targetProvider && { targetProvider: draft.targetProvider }),
     text: draft.text.trim(),
     files: files.map((f) => f.path),
     images: imagesInPromptOrder(draft.text, draft.images),

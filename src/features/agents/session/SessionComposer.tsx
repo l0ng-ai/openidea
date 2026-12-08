@@ -52,7 +52,7 @@ import {
 import { canSend, emptyDraft, retryParts } from "../composerModel";
 import { formatDuration } from "../conversation";
 import { useEffortFocus } from "../effortFocus";
-import { age, interruptionBannerText, isBusy, isInterrupted, isWaitingForNetwork } from "../model";
+import { age, interruptionBannerText, isBusy, isInterrupted, isWaitingForNetwork, providerIcon } from "../model";
 import { asksInCard, type PermissionEntry } from "../permission";
 import {
   cancelQueuedEdit,
@@ -61,6 +61,7 @@ import {
   stopTask,
   editQueued,
   refreshTaskModels,
+  queuedReplyProvider,
   removeQueued,
   resumeTask,
   sendMessage,
@@ -521,7 +522,19 @@ export function SessionComposer({
   const { sendWith, whileRunning } = useAgentSettings();
   const project = useProject((s) => s.project);
   const composer = useAgents((s) => s.composers.get(task.id)) ?? emptyDraft();
-  const provider = useAgents((s) => s.providers.find((p) => p.id === task.provider));
+  const providers = useAgents((s) => s.providers);
+  const provider = providers.find((p) => p.id === task.provider);
+  const replyProvider = composer.targetProvider ?? queuedReplyProvider(task) ?? task.provider;
+  const changingAgent = replyProvider !== task.provider;
+  const agentOptions = providers
+    .filter((p) => p.installed || p.id === task.provider)
+    .map((p) => ({
+      value: p.id,
+      label: p.name,
+      icon: providerIcon(p.id, p.base),
+      verbatim: true,
+      disabled: !p.installed,
+    }));
   const catalog = useAgents((s) => s.modelCatalogs.get(task.provider));
   const requestingModels = useAgents((s) => s.modelRequests.has(task.provider));
   const model = task.config.find((o) => o.category === "model");
@@ -610,11 +623,12 @@ export function SessionComposer({
   // Only a running turn of an agent that takes messages mid-turn can be steered: otherwise
   // "now" would cancel the turn, so the message waits for it instead.
   const steers =
+    !changingAgent &&
     whileRunning === "steer" &&
     !!task.capabilities?.steer &&
     task.status === "running" &&
     (composer.images.length === 0 || !!task.capabilities.images);
-  const canAlternate = busy && (whileRunning === "queue" || steers);
+  const canAlternate = busy && !changingAgent && (whileRunning === "queue" || steers);
   const altHeld = useAlternateModifier(canAlternate && hasDraft, sendWith);
   const defaultNow = steers;
   const effectiveNow = busy && canAlternate ? defaultNow !== altHeld : false;
@@ -687,7 +701,7 @@ export function SessionComposer({
       return;
     }
     setSending(true);
-    sendMessage(task.id, now && (whileRunning !== "steer" || steers))
+    sendMessage(task.id, !changingAgent && now && (whileRunning !== "steer" || steers))
       .catch((e: unknown) =>
         notifications().notify({
           level: "error",
@@ -804,24 +818,45 @@ export function SessionComposer({
         ]}
         toolbar={
           <>
-            <HermesProfilePicker provider={task.provider} />
-            <ConfigPickers
-              config={pickerConfig}
-              provider={task.provider}
-              onChange={setOption}
-              modelRefresh={
-                canRefreshModels
-                  ? {
-                      refreshing: requestingModels || (catalog?.refreshing ?? false),
-                      loadingSettings: configuring?.loadingModel,
-                      retryAtMs: catalog?.retryAtMs ?? null,
-                      error: requestingModels ? null : (catalog?.error ?? null),
-                      onOpen: () => void refreshTaskModels(task.id, false),
-                      onRefresh: () => void executeAction("agents.refreshModels", task.id),
-                    }
-                  : undefined
-              }
-            />
+            {agentOptions.length > 1 && (
+              <Select
+                variant="ghost"
+                aria-label="Choose Agent for Next Message"
+                title="Choose Agent for Next Message"
+                value={replyProvider}
+                options={agentOptions}
+                disabled={task.status === "archived" || sending}
+                renderValue={(option) =>
+                  option?.icon && (
+                    <>
+                      <Icon name={option.icon} size={14} />
+                      {changingAgent && option.label}
+                    </>
+                  )
+                }
+                onChange={(id) => void executeAction("agents.chooseReplyAgent", { task: task.id, provider: id })}
+              />
+            )}
+            {!changingAgent && <HermesProfilePicker provider={task.provider} />}
+            {!changingAgent && (
+              <ConfigPickers
+                config={pickerConfig}
+                provider={task.provider}
+                onChange={setOption}
+                modelRefresh={
+                  canRefreshModels
+                    ? {
+                        refreshing: requestingModels || (catalog?.refreshing ?? false),
+                        loadingSettings: configuring?.loadingModel,
+                        retryAtMs: catalog?.retryAtMs ?? null,
+                        error: requestingModels ? null : (catalog?.error ?? null),
+                        onOpen: () => void refreshTaskModels(task.id, false),
+                        onRefresh: () => void executeAction("agents.refreshModels", task.id),
+                      }
+                    : undefined
+                }
+              />
+            )}
             <McpPicker
               provider={task.provider}
               overrides={task.mcpOverrides}
@@ -1001,6 +1036,9 @@ function QueuedEditBanner({ taskId, hasStashed }: { taskId: string; hasStashed: 
 function QueueRow({ task, item }: { task: string; item: AgentQueued }) {
   const tx = useTx();
   const [pending, setPending] = useState(false);
+  const target = useAgents(
+    (s) => s.providers.find((p) => p.id === item.prompt.targetProvider)?.name ?? item.prompt.targetProvider,
+  );
   const fileCount = item.prompt.files.length;
   const imageCount = item.prompt.images.length;
   const attachmentCount = fileCount + imageCount;
@@ -1022,6 +1060,7 @@ function QueueRow({ task, item }: { task: string; item: AgentQueued }) {
       <Icon name="pause" size={12} className={clsx(styles.muted, styles.queuedIcon)} />
       <span className={styles.queuedBody}>
         <span className={styles.queuedText} title={item.prompt.text}>
+          {target && <strong>{target} · </strong>}
           {item.prompt.text || <T>Image</T>}
         </span>
         {attachmentCount > 0 && (

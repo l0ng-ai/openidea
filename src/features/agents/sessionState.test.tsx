@@ -3,10 +3,11 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { registerActions } from "@/platform/actions";
 import { commands, emitLocalIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { setContext } from "@/platform/context";
 import { deferred } from "@/test/deferred";
 import { EditorShownProvider } from "@/workbench/contributions";
 import { hideContextMenu, useContextMenuStore } from "@/ui";
-import type { AgentChange, AgentCommit, AgentEntry, AgentTask } from "@/bindings";
+import type { AgentProvider, AgentChange, AgentCommit, AgentEntry, AgentTask } from "@/bindings";
 import { AgentsView } from "./AgentsView";
 import { SessionEditor } from "./SessionEditor";
 import { conversationRows } from "./session/conversationRows";
@@ -338,6 +339,35 @@ it("offers recovery for a Codex writer conflict and keeps the failed message in 
   fireEvent.click(screen.getByRole("button", { name: "Fork" }));
   await waitFor(() => expect(backend.forkTask).toHaveBeenCalledWith("A", null));
   await waitFor(() => expect(useAgents.getState().composers.get("forked")?.text).toBe("Please continue"));
+});
+
+it("queues the next message for the chosen agent and preserves earlier reply authors", async () => {
+  setContext("projectOpen", true);
+  try {
+    const active = { ...task("A"), status: "running" as const, previousAgents: [{ provider: "claude", endEntry: 1 }] };
+    const providers = ["claude", "codex"].map((id) => ({ id, name: id, installed: true }) as AgentProvider);
+    backend.entries.set("A", [{ type: "agent", text: "First agent's answer" }]);
+    useAgents.setState({ providers, tasks: new Map([["A", active]]), entries: new Map(backend.entries) });
+    render(<SessionEditor input={input("A")} />);
+    expect((await screen.findByText("First agent's answer")).closest("[data-author]")).toHaveTextContent("claude");
+    fireEvent.click(screen.getByRole("button", { name: "Choose Agent for Next Message" }));
+    fireEvent.click(screen.getByRole("option", { name: "claude" }));
+    const editor = screen.getByRole("textbox", { name: /message/i });
+    await act(async () => typeIn(editor, "Continue the fix"));
+    fireEvent.click(screen.getByRole("button", { name: "Queue" }));
+    await waitFor(() =>
+      expect(backend.retryPrompt).toHaveBeenCalledWith(
+        "A",
+        expect.objectContaining({
+          text: "Continue the fix",
+          targetProvider: "claude",
+        }),
+        false,
+      ),
+    );
+  } finally {
+    setContext("projectOpen", false);
+  }
 });
 
 describe("conversation rows", () => {
