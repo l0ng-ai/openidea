@@ -70,9 +70,19 @@ fn config_file(r: &Repo, value: &BStr) -> Option<PathBuf> {
         return None;
     }
     // `~user/` stays literal, as before: looking a user up (`getpwnam`) isn't thread-safe.
-    if let (Some(rest), Some(home)) = (value.strip_prefix("~/"), gix::path::env::home_dir()) {
-        // Git appends the rest to the home directory; a leading separator must not replace it.
-        return Some(home.join(rest.trim_start_matches(std::path::is_separator)));
+    if let Some(rest) = value.strip_prefix("~/") {
+        // The home of the git child, whose environment may come from the project (direnv).
+        let home = ide_core::process::host_var_os_in(r.root(), "HOME")
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from)
+            .or_else(gix::path::env::home_dir);
+        if let Some(home) = home {
+            // Git appends the rest as text: `join` would let `/x` or `D:/x` replace the home.
+            let mut path = home.into_os_string();
+            path.push("/");
+            path.push(rest);
+            return Some(path.into());
+        }
     }
     Some(r.root().join(value))
 }
