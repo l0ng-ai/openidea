@@ -1027,13 +1027,10 @@ impl PluginHost {
             .and_then(|_| self.ledger.lock().get(&Subject::Installed(m.id.clone())).cloned())
             .filter(|g| g.confirmed);
         let granted = |c: &Capability| grant.as_ref().is_some_and(|g| g.has(c));
-        let mut capabilities: Vec<CapabilityInfo> =
-            m.capabilities.all().map(|c| CapabilityInfo::new(c, m.capabilities.is_optional(c), granted(c))).collect();
-        for extra in &set.capabilities {
-            if !m.declares(extra) {
-                capabilities.push(CapabilityInfo::new(extra, true, granted(extra)));
-            }
-        }
+        let mut capabilities: Vec<_> = m
+            .capabilities_with_contributions(&set.capabilities)
+            .map(|(c, optional)| CapabilityInfo::new(c, optional, granted(c)))
+            .collect();
         annotate_java_agent_vm_options(&mut capabilities, m);
         explain_capabilities(&mut capabilities, &pkg);
         capabilities.sort_by(|a, b| b.risk.cmp(&a.risk).then(a.id.cmp(&b.id)));
@@ -3726,13 +3723,10 @@ impl PluginHost {
             )
         };
         let granted = |c: &Capability| grant.as_ref().is_some_and(|g| g.confirmed && g.has(c));
-        let mut capabilities: Vec<CapabilityInfo> =
-            m.capabilities.all().map(|c| CapabilityInfo::new(c, m.capabilities.is_optional(c), granted(c))).collect();
-        for extra in &declared_extra {
-            if !m.declares(extra) {
-                capabilities.push(CapabilityInfo::new(extra, true, granted(extra)));
-            }
-        }
+        let mut capabilities: Vec<_> = m
+            .capabilities_with_contributions(&declared_extra)
+            .map(|(c, optional)| CapabilityInfo::new(c, optional, granted(c)))
+            .collect();
         annotate_java_agent_vm_options(&mut capabilities, m);
         explain_capabilities(&mut capabilities, &p.pkg);
         // Hosts remembered through `net:ask` are grants of their own: listed
