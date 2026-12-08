@@ -89,7 +89,8 @@ export const commands = {
 	 *  file; refuses built-in and ACP Registry ids and taken ids.
 	 */
 	agentCustomSave: (input: CustomAgentInput) => typedError<null, IdeError>(__TAURI_INVOKE("agent_custom_save", { input })),
-	agentDelete: (task: string, removeWorktree: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("agent_delete", { task, removeWorktree })),
+	/**  `delete_session`: also move the agent CLI's own record of the session to the trash. */
+	agentDelete: (task: string, removeWorktree: boolean, deleteSession: boolean | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_delete", { task, removeWorktree, deleteSession })),
 	/**  Clears a task's interrupted state without sending a continuation prompt. */
 	agentDismissInterrupted: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_dismiss_interrupted", { task })),
 	/**

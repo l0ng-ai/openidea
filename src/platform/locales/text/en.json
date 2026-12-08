@@ -6154,5 +6154,7 @@
   "Could not open the user secrets": "Could not open the user secrets",
   "Restore Tools": "Restore Tools",
   "Markdown instructions the agent reads, for example: Use pnpm, not npm.": "Markdown instructions the agent reads, for example: Use pnpm, not npm.",
-  "Show Color Picker": "Show Color Picker"
+  "Show Color Picker": "Show Color Picker",
+  "Also move the agents' own session histories to the Trash": "Also move the agents' own session histories to the Trash",
+  "Also move the agent's own session history to the Trash": "Also move the agent's own session history to the Trash"
 }
