@@ -27,6 +27,7 @@ agent_commands                               always             project_host bin
 agent_context_usage                          trusted            project_host bindings async
 agent_copilot_auth_status                    outside_restricted project_host bindings async
 agent_create                                 trusted            project_host bindings async
+agent_create_batch                           trusted            project_host bindings async
 agent_custom_import                          trusted            project_host bindings async
 agent_custom_remove                          trusted            project_host bindings async
 agent_custom_save                            trusted            project_host bindings async
@@ -40,6 +41,7 @@ agent_gh_login_spawn                         outside_restricted project_host bin
 agent_grouped_changes                        trusted            project_host bindings async
 agent_hermes_profiles                        trusted            project_host bindings async
 agent_import_session                         trusted            project_host bindings async
+agent_judge_batch                            trusted            project_host bindings async
 agent_login_spawn                            outside_restricted project_host bindings async
 agent_mark_read                              always             project_host bindings async
 agent_mcp_discover_sources                   always             project_host bindings async
@@ -103,6 +105,7 @@ agent_skills_preview                         always             project_host bin
 agent_skills_set_mode                        always             project_host bindings sync
 agent_stop_background                        always             project_host bindings async
 agent_subscribe                              always             project_host bindings sync
+agent_swap_accepted_changes                  trusted            project_host bindings async
 agent_swarm_available                        always             project_host bindings sync
 agent_swarm_get                              always             project_host bindings sync
 agent_swarm_list                             always             project_host bindings sync
@@ -112,6 +115,7 @@ agent_swarm_move_member                      trusted            project_host bin
 agent_swarm_remove_member                    always             project_host bindings sync
 agent_swarm_resume                           trusted            project_host bindings sync
 agent_swarm_stop                             always             project_host bindings sync
+agent_unaccept_changes                       trusted            project_host bindings async
 agent_unarchive                              always             project_host bindings sync
 agent_unqueue                                always             project_host bindings sync
 agent_unsubscribe                            always             project_host bindings sync

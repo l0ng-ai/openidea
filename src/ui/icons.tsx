@@ -124,6 +124,7 @@ const ICONS = {
   "file-pdf": "openidea/fileTypes/pdf",
   "file-image": "fileTypes/image",
   paperclip: "openidea/general/paperclip",
+  scale: "openidea/general/scale",
   image: "openidea/general/image",
   speaker: "openidea/general/speaker",
   microphone: "openidea/general/microphone",

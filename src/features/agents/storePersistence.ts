@@ -8,6 +8,7 @@ import type {
   Isolation,
 } from "@/bindings";
 import { canSend, type ComposerDraft, type FileRef } from "./composerModel";
+import type { CompareAttemptTarget, CompareJudgeTarget } from "./compareModel";
 
 /** New Task page settings (its text lives in the `HOME` composer). */
 export interface Draft {
@@ -32,6 +33,12 @@ export interface Draft {
   memoryOverrides?: AgentMemoryOverrides;
   /** The next task coordinates a swarm. */
   swarm?: boolean;
+  /** Configured parallel model attempts (when length >= 2, Compare Models mode is active). */
+  compareTargets?: CompareAttemptTarget[];
+  /** Optional pre-configured Judge model for Compare Models mode. */
+  compareJudge?: CompareJudgeTarget | null;
+  /** True once the user explicitly chooses isolation while Compare Models mode is active. */
+  compareIsolationChosen?: boolean;
 }
 
 /** Composer key of the New Task page; sessions use their task id. */
