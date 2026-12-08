@@ -202,6 +202,18 @@ const canCycleTabs = () => {
   const tw = useToolWindowLayout.getState().focused;
   return tw ? canSelectAdjacentContent(tw) : true;
 };
+/** Titles of the "select the tab at position N" actions, spelled out for the text catalog. */
+const GO_TO_TAB_TITLES = [
+  "Select Tab 1",
+  "Select Tab 2",
+  "Select Tab 3",
+  "Select Tab 4",
+  "Select Tab 5",
+  "Select Tab 6",
+  "Select Tab 7",
+  "Select Tab 8",
+  "Select Tab 9",
+] as const;
 
 function activeSlot(): EditorSlot | null {
   const slot = editorController().activeSlot;
@@ -909,6 +921,19 @@ export function registerEditorActions(): () => void {
     const tw = useToolWindowLayout.getState().focused;
     if (tw) selectAdjacentContent(tw, delta);
     else ctrl.cycle(delta);
+  };
+  const tabAt = (position: number | "last") => {
+    const s = useTabs.getState();
+    const pane = s.panes[s.activePane];
+    if (!pane?.tabs.length) return null;
+    return pane.tabs[position === "last" ? pane.tabs.length - 1 : position] ?? null;
+  };
+  /** VS Code's Alt+1…9 / Alt+0: the tab at that position in the active group. */
+  const goToTab = (position: number | "last") => {
+    const s = useTabs.getState();
+    const pane = s.panes[s.activePane];
+    const tab = tabAt(position);
+    if (pane && tab) ctrl.activate(pane.id, tab.id);
   };
   const text = (
     id: string,
@@ -1808,6 +1833,18 @@ export function registerEditorActions(): () => void {
       run: () => ctrl.forward(),
     },
     {
+      id: "vim.jumpBack",
+      title: "Back",
+      hidden: true,
+      run: ({ arg }) => ctrl.walkVimJumps("back", arg),
+    },
+    {
+      id: "vim.jumpForward",
+      title: "Forward",
+      hidden: true,
+      run: ({ arg }) => ctrl.walkVimJumps("forward", arg),
+    },
+    {
       id: "navigate.navigationBar",
       title: "Jump to Navigation Bar",
       category: "Navigate",
@@ -1921,6 +1958,22 @@ export function registerEditorActions(): () => void {
       when: TAB_CYCLE_WHEN,
       enabled: canCycleTabs,
       run: () => cycleTabs(-1),
+    },
+    ...GO_TO_TAB_TITLES.map((title, i): Action => ({
+      id: `editor.goToTab${i + 1}`,
+      title,
+      category: "Window",
+      when: TABS_WHEN,
+      enabled: () => tabAt(i) !== null,
+      run: () => goToTab(i),
+    })),
+    {
+      id: "editor.goToLastTab",
+      title: "Select Last Tab",
+      category: "Window",
+      when: TABS_WHEN,
+      enabled: () => tabAt("last") !== null,
+      run: () => goToTab("last"),
     },
     {
       id: "editor.splitRight",
