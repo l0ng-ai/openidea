@@ -8738,11 +8738,12 @@ async fn a_swarm_starts_its_plan_and_wakes_whoever_a_post_calls_on() {
     // The swarm outlives a restart.
     let live = mgr.swarm(&seat.swarm_id).unwrap();
     let reloaded = crate::swarm::Swarms::load(crate::swarm::dir_for(&tmp.path().join("store")));
-    let runs = reloaded.runs.lock();
-    let run = runs.get(&seat.swarm_id).unwrap();
-    assert_eq!(run.posts, live.posts);
-    assert_eq!(run.swarm.state, SwarmState::Done);
-    drop(runs);
+    {
+        let runs = reloaded.runs.lock();
+        let run = runs.get(&seat.swarm_id).unwrap();
+        assert_eq!(run.posts, live.posts);
+        assert_eq!(run.swarm.state, SwarmState::Done);
+    }
 
     // Deleting the coordinator deletes the swarm.
     mgr.delete(&coordinator.id, false).await.unwrap();
