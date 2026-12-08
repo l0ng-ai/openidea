@@ -1,3 +1,21 @@
+.portWarning {
+  display: grid;
+  gap: var(--space-1);
+  font-size: var(--fs-small);
+}
+.portWarningRow {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+.portWarningRow > svg {
+  flex: none;
+  margin-top: var(--space-0-5);
+  color: var(--warning);
+}
+
 .composeValue:read-only {
   color: var(--fg-muted);
   background: transparent;

@@ -96,6 +96,9 @@ struct SbtCache {
     /// The build files as evaluated ([`hash_sbt_files`]); empty in caches written before it.
     #[serde(default)]
     hash: String,
+    /// The resolved dependencies of the projects; empty in caches from before they were read.
+    #[serde(default)]
+    deps: Vec<crate::sbt::ReportedSbtDependencies>,
 }
 
 /// Like [`hash_gradle_files`]: a comment or whitespace edit does not make the sync stale.
@@ -136,6 +139,21 @@ pub fn reported_sbt_projects(cache_dir: &Path) -> Arc<Vec<crate::sbt::ReportedSb
     let projects = Arc::new(read_cache::<SbtCache>(cache_dir, SBT_CACHE).map(|c| c.projects).unwrap_or_default());
     memo.insert(path, (stamp.0, stamp.1, projects.clone()));
     projects
+}
+
+/// Merges the external libraries the last sbt sync of each build resolved into the model's
+/// projects, so the tool window lists them without running sbt. Projects absent from the cache
+/// keep none.
+pub fn apply_sbt_dependencies(cache_dir: &Path, builds: &mut [crate::sbt::SbtBuild]) {
+    for build in builds.iter_mut() {
+        let dir = crate::sbt::cache_dir(cache_dir, &build.dir);
+        let Some(cache) = read_cache::<SbtCache>(&dir, SBT_CACHE) else { continue };
+        for deps in &cache.deps {
+            if let Some(p) = build.projects.iter_mut().find(|p| p.id == deps.id) {
+                p.dependencies = deps.dependencies.clone();
+            }
+        }
+    }
 }
 
 /// Init script printing every project, its source sets and Java version once configured.
@@ -662,8 +680,14 @@ pub fn sync_sbt(
         return Err(IdeError::cancelled());
     }
     let projects = if out.success { crate::sbt::parse_reported_projects(&out.text) } else { Vec::new() };
+    // The build's own modules are not libraries: a `dependsOn` sibling is filtered out here.
+    let deps = if out.success {
+        crate::sbt::external_dependencies(&crate::sbt::parse_reported_sbt_dependencies(&out.text), &projects)
+    } else {
+        Vec::new()
+    };
     let error = if !out.success { Some(error_summary(&out)) } else { truncation_note(&out) };
-    let cache = SbtCache { at_ms: now_ms(), error: error.clone(), projects, hash: input_hash };
+    let cache = SbtCache { at_ms: now_ms(), error: error.clone(), projects, hash: input_hash, deps };
     write_cache(&cache_dir, SBT_CACHE, &cache)?;
     Ok(error)
 }
@@ -1406,7 +1430,7 @@ mod tests {
             ("project/build.properties", "sbt.version=1.10.7\n"),
             (
                 "build.sbt",
-                "lazy val core = project\nlazy val bench = project\nlazy val root = (project in file(\".\")).aggregate(core)\n",
+                "lazy val core = project\nlazy val bench = project.dependsOn(core)\nlazy val root = (project in file(\".\")).aggregate(core)\n",
             ),
         ];
         for (rel, text) in files {
@@ -1426,6 +1450,23 @@ mod tests {
         assert_eq!(ids, ["bench", "core", "root"], "each project once, aggregated or not");
         let bench = projects.iter().find(|p| p.id == "bench").unwrap();
         assert_eq!(PathBuf::from(&bench.base), root.join("bench"));
+        // Every project resolved its classpath: sbt puts scala-library on all of them.
+        let cached: SbtCache = read_cache(&crate::sbt::cache_dir(&cache, ""), SBT_CACHE).unwrap();
+        for id in ["core", "bench", "root"] {
+            let deps = cached.deps.iter().find(|d| d.id == id).unwrap_or_else(|| panic!("{id} has no deps line"));
+            assert!(
+                deps.dependencies.iter().any(|x| x.group == "org.scala-lang" && x.name == "scala-library"),
+                "{id} resolved without scala-library: {:?}",
+                deps.dependencies
+            );
+        }
+        // `bench` depends on `core`: the sibling is a project of the build, not a library.
+        let bench_deps = cached.deps.iter().find(|d| d.id == "bench").unwrap();
+        assert!(
+            !bench_deps.dependencies.iter().any(|x| x.group == "core" && x.version == "0.1.0-SNAPSHOT"),
+            "the dependsOn sibling leaked into the libraries: {:?}",
+            bench_deps.dependencies
+        );
     }
 
     /// Needs `JAVA_HOME` and Gradle (`OPENIDEA_TEST_GRADLE`, else `gradle` on the search path).
@@ -1569,6 +1610,60 @@ mod tests {
             apply_sbt_cache(root, &cache, &mut build);
             assert_eq!(build.stale, stale, "evaluated {evaluated}");
         }
+    }
+
+    /// The dependency lines are cached without the build's own modules, and the next model load
+    /// merges them into the projects. A cache from before dependencies were read merges none.
+    #[cfg(unix)]
+    #[test]
+    fn sbt_sync_caches_dependencies_and_the_model_merges_them() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("build.sbt"), "lazy val core = project\nlazy val bench = project.dependsOn(core)\n")
+            .unwrap();
+        let model = serde_json::json!({
+            "id": "core", "org": "com.acme", "version": "1.0", "base": root.join("core"),
+            "mainSrc": [], "testSrc": [], "mainRes": [], "testRes": [], "target": root.join("core/target"),
+        });
+        let deps = serde_json::json!({
+            "id": "core",
+            "dependencies": [
+                {"group": "org.scala-lang", "name": "scala-library", "version": "2.13.16"},
+                {"group": "com.acme", "name": "core_2.13", "version": "1.0"},
+            ],
+        });
+        // The fake sbt prints the lines the real plugin prints.
+        let launcher = root.join("sbt");
+        std::fs::write(
+            &launcher,
+            format!("#!/bin/sh\nprintf '@openidea-model\\t{model}\\n@openidea-deps\\t{deps}\\n'"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cache = root.join("cache");
+        let mut build = crate::sbt::load(root).remove(0);
+        build.command = "./sbt".into();
+        let error =
+            sync_sbt(root, &cache, &build, &SyncOptions::default(), &CancellationToken::new(), &|_| {}).unwrap();
+        assert_eq!(error, None);
+        let cached: SbtCache = read_cache(&crate::sbt::cache_dir(&cache, ""), SBT_CACHE).unwrap();
+        let core = cached.deps.iter().find(|d| d.id == "core").unwrap();
+        let names: Vec<&str> = core.dependencies.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["scala-library"], "the dependsOn sibling is not a library");
+        // The next model load lists them under the project.
+        let mut builds = crate::sbt::load(root);
+        apply_sbt_dependencies(&cache, &mut builds);
+        let core = builds[0].projects.iter().find(|p| p.id == "core").unwrap();
+        let names: Vec<String> = core.dependencies.iter().map(|d| format!("{}:{}", d.group, d.name)).collect();
+        assert_eq!(names, ["org.scala-lang:scala-library"]);
+        assert!(builds[0].projects.iter().find(|p| p.id == "bench").unwrap().dependencies.is_empty());
+        // A cache from before dependencies were read merges none.
+        let dir = crate::sbt::cache_dir(&cache, "");
+        std::fs::write(dir.join(SBT_CACHE), r#"{"at_ms":0,"error":null,"projects":[]}"#).unwrap();
+        let mut builds = crate::sbt::load(root);
+        apply_sbt_dependencies(&cache, &mut builds);
+        assert!(builds[0].projects.iter().all(|p| p.dependencies.is_empty()));
     }
 
     #[test]
