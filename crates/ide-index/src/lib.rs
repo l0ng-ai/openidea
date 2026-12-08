@@ -95,6 +95,18 @@ pub struct ExtensionCount {
     pub files: u32,
 }
 
+/// Outcome of a cooperatively interruptible [`ProjectIndex::files_matching_until`] query.
+#[derive(Debug, PartialEq, Eq)]
+pub enum FilesMatch {
+    /// Matching files (up to `limit`).
+    Found(Vec<PathBuf>),
+    /// The index currently holds no files (`file_count == 0`, either before initial indexing or in
+    /// an empty project); callers may fall back to walking the disk.
+    Empty,
+    /// Cooperative `stopped` predicate tripped before completion.
+    Interrupted,
+}
+
 pub struct ProjectIndex {
     shared: Arc<Shared>,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -326,22 +338,70 @@ impl ProjectIndex {
     /// `dir` satisfies `matches`: a file list without walking the disk. `None` while nothing is
     /// indexed yet (first scan without a cache).
     pub fn files_matching(&self, dir: &Path, matches: impl Fn(&Path) -> bool, limit: usize) -> Option<Vec<PathBuf>> {
-        let d = self.shared.data.read();
-        if d.file_count == 0 {
-            return None;
+        match self.files_matching_until(dir, |_| true, matches, limit, &|| false) {
+            FilesMatch::Found(files) => Some(files),
+            FilesMatch::Empty | FilesMatch::Interrupted => None,
         }
+    }
+
+    /// Like [`Self::files_matching`], scanning contiguous [`HotFiles`] with an optional basename
+    /// pre-filter for UTF-8 names and cooperative interruption (`stopped`), including lock waits.
+    pub fn files_matching_until(
+        &self,
+        dir: &Path,
+        name_matches: impl Fn(&str) -> bool,
+        matches: impl Fn(&Path) -> bool,
+        limit: usize,
+        stopped: &impl Fn() -> bool,
+    ) -> FilesMatch {
+        let d = loop {
+            if stopped() {
+                return FilesMatch::Interrupted;
+            }
+            if let Some(data) = self.shared.data.try_read_for(Duration::from_millis(1)) {
+                break data;
+            }
+        };
+        if d.file_count == 0 {
+            return FilesMatch::Empty;
+        }
+        if limit == 0 {
+            return FilesMatch::Found(Vec::new());
+        }
+
+        let arena = d.hot.text();
         let mut out = Vec::new();
-        for file in d.files.iter().flatten().filter(|f| !f.ignored) {
-            if out.len() >= limit {
-                break;
+        for (slot, row) in d.hot.rows.iter().enumerate() {
+            if slot & 0xfff == 0 && stopped() {
+                return FilesMatch::Interrupted;
+            }
+            if !row.live || row.ignored {
+                continue;
+            }
+            let name = row.name(arena);
+            let name_matched = name_matches(name);
+            // A rejected display name might contain replacement characters for invalid UTF-8.
+            if !name_matched && (row.ascii || !name.contains('\u{fffd}')) {
+                continue;
+            }
+            let Some(file) = &d.files[slot] else { continue };
+            debug_assert_eq!(file.ignored, row.ignored);
+            if !name_matched && file.path.file_name().and_then(OsStr::to_str).is_some() {
+                continue;
             }
             if let Ok(rel) = file.path.strip_prefix(dir)
                 && matches(rel)
             {
                 out.push(file.path.clone());
+                if out.len() >= limit {
+                    break;
+                }
             }
         }
-        Some(out)
+        if stopped() {
+            return FilesMatch::Interrupted;
+        }
+        FilesMatch::Found(out)
     }
 
     /// Fuzzy search for folders that hold indexed files; `rel_path` ends in `/`.

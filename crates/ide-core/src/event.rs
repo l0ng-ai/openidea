@@ -230,6 +230,14 @@ pub enum IdeEvent {
         /// The UI may stop it with `cancel_task(id)` (see [`crate::task`]).
         cancellable: bool,
     },
+    /// A background clone/checkout finished after its dialog closed.
+    CloneFinished {
+        request: crate::RequestId,
+        dest: crate::IpcPath,
+        vcs: String,
+        error: Option<String>,
+        cancelled: bool,
+    },
     /// Project indexing state changed (dumb mode on/off).
     IndexState {
         indexing: bool,

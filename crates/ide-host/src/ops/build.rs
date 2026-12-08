@@ -1782,6 +1782,26 @@ pub async fn build_dotnet_publish(
     run_dotnet_plan(host, window, file, plan, request, clear, on_event).await
 }
 
+/// EF Core migrations: builds `startup`, then `dotnet ef <args>` on `file`, streaming like a build;
+/// cancellable with `cancel_request(request)`.
+#[allow(clippy::too_many_arguments)]
+#[command(trust = trusted)]
+pub async fn build_dotnet_ef(
+    host: &Host,
+    window: &str,
+    file: std::path::PathBuf,
+    startup: std::path::PathBuf,
+    framework: String,
+    args: Vec<String>,
+    request: RequestId,
+    clear: Vec<std::path::PathBuf>,
+    on_event: Channel<BuildEvent>,
+) -> IdeResult<BuildResult> {
+    let startup = ide_core::project_roots::resolve(&host.project(window)?.root, &startup);
+    let plan = move |file: &Path| compile::dotnet_ef_plan(file, &startup, &framework, &args);
+    run_dotnet_plan(host, window, file, plan, request, clear, on_event).await
+}
+
 /// `dotnet build` / `clean` / `restore` of a solution or project from the .NET tool window,
 /// streaming like a build; cancellable with `cancel_request(request)`.
 #[allow(clippy::too_many_arguments)]
@@ -2402,6 +2422,7 @@ ide_command::domain!(
     build:
     build_compile_file,
     build_dotnet_command,
+    build_dotnet_ef,
     build_dotnet_format,
     build_dotnet_publish,
     build_model,

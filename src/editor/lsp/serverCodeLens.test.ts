@@ -41,6 +41,32 @@ it("renders LSP and plugin lens commands in the shared facet and invokes their c
   expect(ipc.lspExecuteCommand).toHaveBeenCalledWith(1, command);
 });
 
+it("shows a lens whose command has no name as plain text instead of a dead button (#8778)", async () => {
+  vi.useFakeTimers();
+  ipc.lspCodeLens.mockResolvedValue({
+    status: "ok",
+    data: [
+      {
+        range: { start: { line: 0, col: 0 }, end: { line: 0, col: 1 } },
+        command: { title: "1 implementation(s)", command: "", arguments: null },
+      },
+    ],
+  });
+  const view = new EditorView({
+    state: EditorState.create({
+      doc: "x",
+      extensions: serverCodeLenses({ doc: 1, path: "/p/a", language: "java", uiMode: null, readOnly: false }),
+    }),
+    parent: document.body,
+  });
+  views.push(view);
+  await vi.advanceTimersByTimeAsync(400);
+  const lenses = view.state.facet(codeLenses);
+  expect(lenses.map((l) => l.title)).toEqual(["1 implementation(s)"]);
+  expect(lenses[0]!.run).toBeUndefined();
+  expect(ipc.lspExecuteCommand).not.toHaveBeenCalled();
+});
+
 it("asks nothing in library sources, where resolving a lens searches the whole project", async () => {
   vi.useFakeTimers();
   const off = setLibraryRoots("test", ["/venv/site-packages"]);

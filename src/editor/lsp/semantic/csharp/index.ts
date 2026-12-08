@@ -48,18 +48,56 @@ const predefinedAt = (doc: Text, from: number): boolean => {
   return !!word && word.length <= MAX_PREDEFINED && PREDEFINED_TYPES.has(word);
 };
 
+/**
+ * C#'s control-flow keywords, which Rider and Visual Studio colour apart from
+ * other keywords. csharp-ls sends them all as plain `keyword` tokens, so they
+ * are told apart by text, the way the predefined types above are.
+ */
+const CONTROL_FLOW_KEYWORDS = new Set([
+  "if",
+  "else",
+  "for",
+  "foreach",
+  "while",
+  "switch",
+  "case",
+  "return",
+  "break",
+  "continue",
+  "throw",
+  "try",
+  "catch",
+  "finally",
+  "yield",
+  "goto",
+]);
+
+/** Whether the word at `from` is one of the control-flow keywords. */
+const controlFlowAt = (doc: Text, from: number): boolean => {
+  const word = /^\w+/.exec(doc.sliceString(from, from + "continue".length))?.[0];
+  return !!word && CONTROL_FLOW_KEYWORDS.has(word);
+};
+
 const csharpSemantics: LanguageSemantics = {
   tokenClasses({ type, classes, from, doc }) {
     // The predefined types (`int`, `string`, …) colour as keywords, not as the
     // class or struct name they would otherwise take: the generic mapping gave
     // the token the type colour, Roslyn's `defaultLibrary` modifier the builtin
-    // one, and a `struct`/`interface`/… token its kind's — all go.
-    if (TYPE_TOKENS.has(type) && predefinedAt(doc, from)) {
+    // one, and a `struct`/`interface`/… token its kind's — all go. Since
+    // csharp-ls 0.28 the names also arrive as plain `keyword` tokens, which the
+    // generic mapping leaves unclassed; the text check recolours them the same.
+    if ((TYPE_TOKENS.has(type) || type === "keyword") && predefinedAt(doc, from)) {
       for (const cls of ["cm-sem-type", "cm-sem-builtin", ...Object.values(TYPE_KIND_CLASS)]) {
         const i = classes.indexOf(cls);
         if (i >= 0) classes.splice(i, 1);
       }
       classes.push("cm-sem-csharp-predefined-type");
+      return;
+    }
+    // The control-flow keywords take their own attribute; other keywords stay
+    // unclassed and keep the Keyword colour from the syntax highlighting.
+    if (type === "keyword" && controlFlowAt(doc, from)) {
+      classes.push("cm-sem-csharp-control-flow");
       return;
     }
     if (Object.hasOwn(TYPE_KIND_CLASS, type)) classes.push(TYPE_KIND_CLASS[type]!);

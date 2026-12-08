@@ -41,6 +41,8 @@ const build: SbtBuild = {
   command: "sbt",
   version: "1.10.7",
   projects: [{ id: "root", dir: "", root: true }],
+  syncedAt: null,
+  stale: false,
 };
 
 describe("sbt reload", () => {
@@ -74,6 +76,17 @@ describe("sbt reload", () => {
     });
     expect(mocks.sbtSync).toHaveBeenCalledTimes(1);
     expect(useBuild.getState().model).toBe(synced);
+  });
+
+  it("re-reads the model after a failed reload, so Load sbt Changes waits for the next edit", async () => {
+    mocks.sbtSync.mockRejectedValue(new Error("build.sbt:106: error: not found: value x"));
+    const failed: BuildModel = { maven: null, gradle: [], sbt: [{ ...build, syncedAt: 2, stale: false }] };
+    mocks.model.mockResolvedValue(failed);
+    useBuild.setState({ model: { maven: null, gradle: [], sbt: [{ ...build, syncedAt: 1, stale: true }] } });
+    await act(async () => {
+      await executeAction("sbt.reload");
+    });
+    await vi.waitFor(() => expect(useBuild.getState().model).toBe(failed));
   });
 
   it("does not run sbt in an untrusted project", async () => {

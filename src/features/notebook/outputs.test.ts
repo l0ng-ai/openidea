@@ -173,3 +173,21 @@ describe("notebook output transitions", () => {
     expect(reducer.reduce(result, display).snapshot).toBe(result);
   });
 });
+
+describe("notebook run times", () => {
+  it("adds each time to metadata.execution, keeping other metadata", () => {
+    const original = notebook();
+    original.cells[0]!.metadata = { tags: ["keep"] };
+    const reducer = new OutputReducer();
+    const started = reducer.reduce(original, event("execution_timing", 2, { key: "iopub.status.busy", date: "a" }));
+    const ended = reducer.reduce(
+      started.snapshot,
+      event("execution_timing", 3, { key: "shell.execute_reply", date: "b" }),
+    );
+    expect(ended.snapshot.cells[0]!.metadata).toEqual({
+      tags: ["keep"],
+      execution: { "iopub.status.busy": "a", "shell.execute_reply": "b" },
+    });
+    expect(ended.snapshot.cells[0]!.outputs).toEqual(original.cells[0]!.outputs);
+  });
+});

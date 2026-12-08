@@ -212,47 +212,6 @@ export function bindDividerWheel(divider: HTMLElement, view: EditorView, beforeS
 }
 
 /**
- * How long Next / Previous Difference animates a scroll of `distance` px, as IntelliJ's editor
- * navigation does (`ScrollingModelImpl`): no animation for a line or less, growing to 100 ms at
- * eleven lines and never longer, however far the next change is.
- */
-export function navigationScrollDuration(distance: number, lineHeight: number): number {
-  if (!(lineHeight > 0)) return 0;
-  return Math.round(Math.min(Math.max((distance / lineHeight - 1) / 10, 0), 1) * 100);
-}
-
-/**
- * Scrolls `el` to `top` over {@link navigationScrollDuration}, easing out, calling `step` after
- * each move (so a synchronized pane moves in the same frame). Returns a function that stops it.
- */
-export function animateScrollTop(el: HTMLElement, top: number, lineHeight: number, step = () => {}): () => void {
-  const from = el.scrollTop;
-  const duration = navigationScrollDuration(Math.abs(top - from), lineHeight);
-  if (!duration) {
-    el.scrollTop = top;
-    step();
-    return () => {};
-  }
-  const start = performance.now();
-  let frame = requestAnimationFrame(function tick(now) {
-    const t = Math.min(1, Math.max(0, now - start) / duration);
-    el.scrollTop = from + (top - from) * (1 - (1 - t) ** 3);
-    step();
-    if (t < 1) frame = requestAnimationFrame(tick);
-  });
-  return () => cancelAnimationFrame(frame);
-}
-
-/** Moves `view`'s pane: a "smooth" scroll is the short navigation scroll above, not the browser's. */
-function scrollPane(view: EditorView, options: ScrollToOptions, step: () => void): () => void {
-  if (options.behavior !== "smooth" || options.top === undefined) {
-    view.scrollDOM.scrollTo(options);
-    return () => {};
-  }
-  return animateScrollTop(view.scrollDOM, options.top, view.defaultLineHeight, step);
-}
-
-/**
  * The scroll machinery of a side-by-side diff's panes: added to both editors,
  * attached to their MergeView, and torn down with the diff.
  */
@@ -262,8 +221,11 @@ export interface DiffPanes {
   attach(mv: MergeView): void;
   /** Turns synchronized scrolling on (bringing the other pane along) or off. */
   setSync(on: boolean): void;
-  /** Scrolls one pane, the other following. */
-  scrollTo(side: Side, options: ScrollToOptions): void;
+  /**
+   * Makes `side` the source of a navigation scroll: `scroll` moves it, calling `step` after each
+   * move so the other pane follows in the same frame, and returns a function that stops it.
+   */
+  lead(side: Side, scroll: (step: () => void) => () => void): void;
   destroy(): void;
 }
 
@@ -336,12 +298,12 @@ export class PaddedPanes implements DiffPanes {
     this.resync();
   }
 
-  scrollTo(side: Side, options: ScrollToOptions) {
+  lead(side: Side, scroll: (step: () => void) => () => void) {
     this.interruptScroll();
     this.clearWheel();
     this.scrolling = this.sync ? side : null;
     this.releaseScroll();
-    this.stopJump = scrollPane(this.view(side), options, () => {
+    this.stopJump = scroll(() => {
       if (this.sync) this.follow(side);
     });
   }
@@ -627,12 +589,12 @@ export class UnalignedPanes implements DiffPanes {
     this.resync();
   }
 
-  scrollTo(side: Side, options: ScrollToOptions) {
+  lead(side: Side, scroll: (step: () => void) => () => void) {
     this.interruptScroll();
     this.clearWheel();
     this.scrolling = this.sync ? side : null;
     this.releaseScroll();
-    this.stopJump = scrollPane(this.view(side), options, () => {
+    this.stopJump = scroll(() => {
       if (this.sync) this.follow(side);
     });
   }
