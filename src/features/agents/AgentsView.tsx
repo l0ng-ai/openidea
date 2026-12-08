@@ -295,7 +295,9 @@ export function AgentsView() {
   }, [tasks, query]);
   const ageColumnWidth = useMemo(() => {
     let oldest = Infinity;
-    for (const task of tasks.values()) oldest = Math.min(oldest, task.updatedMs ?? 0);
+    for (const task of tasks.values()) {
+      if (task.updatedMs != null) oldest = Math.min(oldest, task.updatedMs);
+    }
     return `${Math.max(3, age(oldest).length) + 0.5}ch`;
   }, [tasks]);
   const latestAutomated = useMemo(() => latestAutomatedTaskIds(tasks.values()), [tasks]);
@@ -822,7 +824,7 @@ export function AgentsView() {
                       <TaskStatusIcon task={n.task} />
                     </span>
                     <span className={styles.rowEnd}>
-                      <span className={styles.age}>{age(n.task.updatedMs ?? 0)}</span>
+                      <span className={styles.age}>{n.task.updatedMs != null ? age(n.task.updatedMs) : null}</span>
                       <span className={styles.rowActions}>
                         {pinned.has(n.task.id)
                           ? rowButton("Unpin", "pin", () => pinTasks([n.task.id], false))
@@ -935,7 +937,7 @@ export function AgentsView() {
                               <T>In use</T>
                             </span>
                           )}
-                          <span className={styles.age}>{age(s.updatedMs ?? 0)}</span>
+                          <span className={styles.age}>{s.updatedMs != null ? age(s.updatedMs) : null}</span>
                           <button
                             type="button"
                             className={styles.link}

@@ -13,7 +13,7 @@ test("task status marks align across timestamps and stay in place on hover", asy
       interrupted: minutes === 20 ? { reason: "restart", atMs: now } : null,
       provider: "codex",
       isolation: "local",
-      updatedMs: now - minutes * 60_000,
+      updatedMs: minutes === 20 ? null : now - minutes * 60_000,
     }));
     useAgents.setState({
       loaded: true,
@@ -43,6 +43,7 @@ test("task status marks align across timestamps and stay in place on hover", asy
   await expect(row.getByRole("button", { name: "Pin", exact: true })).toBeVisible();
   await expect.poll(centers).toEqual(aligned);
   const paused = tree.getByRole("treeitem", { name: /Task last active 20 minutes ago/ });
+  await expect(paused.getByText(/^\d+d$/)).toHaveCount(0);
   await paused.hover();
   for (const name of ["Resume", "Archive", "Pin"]) {
     await expect(paused.getByRole("button", { name, exact: true })).toBeVisible();
