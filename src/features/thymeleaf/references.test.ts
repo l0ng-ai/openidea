@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  type ApplicationConfig,
   fragmentDefinition,
   inBundle,
   messageBasenames,
@@ -96,7 +97,12 @@ describe("unresolvedThymeleafReferences", () => {
     ["/p/app/src/main/resources/templates/fragments/nav.html"]: `<nav th:fragment="menu"></nav>`,
   };
   const read = async (path: string) => files[path] ?? null;
-  const check = async (text: string, application = "", path = `${ROOT}/index.html`, project = "/p") =>
+  const check = async (
+    text: string,
+    application: ApplicationConfig = { properties: "", yaml: [] },
+    path = `${ROOT}/index.html`,
+    project = "/p",
+  ) =>
     (await unresolvedThymeleafReferences(path, text, async () => application, project, read)).map((r) =>
       text.slice(r.from, r.to),
     );
@@ -119,7 +125,7 @@ describe("unresolvedThymeleafReferences", () => {
     const text = `<p th:fragment="local"></p><div th:insert="~{:: local}"></div><div th:insert="~{this :: gone}"></div>`;
     expect(await check(text)).toEqual(["gone"]);
     const self = `<p th:fragment="item"></p><div th:insert="~{fragments/nav :: item}"></div>`;
-    expect(await check(self, "", `${ROOT}/fragments/nav.html`)).toEqual([]);
+    expect(await check(self, undefined, `${ROOT}/fragments/nav.html`)).toEqual([]);
   });
 
   it("skips the no-op token, expressions, relative names and comments", async () => {
@@ -132,8 +138,23 @@ describe("unresolvedThymeleafReferences", () => {
     expect(await check(`<div th:insert="~{common :: salutation}?:~{x}"></div>`)).toEqual(["x"]);
   });
 
+  it("keeps a bare include diagnostic when a later expression has a fallback", async () => {
+    const text = '<div th:include="missing :: header"></div><div th:insert="~{optional} ?: _"></div>';
+    expect(await check(text)).toEqual(["missing"]);
+    expect(at(text, "optional")).toMatchObject({ kind: "template", template: "optional" });
+  });
+
+  it.each(["acme:\n  thymeleaf: # private settings\n    prefix: local", "acme:\n  spring.thymeleaf.prefix: local"])(
+    "keeps diagnostics for unrelated settings: %s",
+    async (config) => {
+      expect(await check('<div th:insert="~{missing}"></div>', { properties: "", yaml: [config] })).toEqual([
+        "missing",
+      ]);
+    },
+  );
+
   it("skips configuration reads for attributes without fragment references", async () => {
-    const config = vi.fn(async () => "");
+    const config = vi.fn(async () => ({ properties: "", yaml: [] }));
     const text = '<div th:abc="1" data-th-text="${name}"></div><script th:inline="javascript"></script>';
     expect(await unresolvedThymeleafReferences(`${ROOT}/index.html`, text, config, "/p", read)).toEqual([]);
     expect(config).not.toHaveBeenCalled();
@@ -150,19 +171,28 @@ describe("unresolvedThymeleafReferences", () => {
       "    view:",
       "      prefix: /WEB-INF/views/",
     ].join("\n");
-    expect(await check('<th:block th:include="include :: header" />', application)).toEqual(["include"]);
+    expect(await check('<th:block th:include="include :: header" />', { properties: "", yaml: [application] })).toEqual(
+      ["include"],
+    );
   });
 
   it("reports nothing outside Spring's default template location", async () => {
     const text = `<div th:replace="~{missing}"></div>`;
     expect(await check(text)).toEqual(["missing"]);
-    expect(await check(text, "", "/p/templates/index.html")).toEqual([]);
+    expect(await check(text, undefined, "/p/templates/index.html")).toEqual([]);
+    expect(await check(text, { properties: "# spring.thymeleaf.prefix=classpath:/views/", yaml: [] })).toEqual([
+      "missing",
+    ]);
     // A nested module may take templates from another module: only fragments of existing templates count.
     const nested = `/p/app/src/main/resources/templates/index.html`;
     const refs = `${text}<div th:insert="~{fragments/nav :: menux}"></div>`;
-    expect(await check(refs, "", nested)).toEqual(["menux"]);
-    expect(await check(text, "spring.thymeleaf.prefix=classpath:/views/\n")).toEqual([]);
-    expect(await check(text, "spring:\n  thymeleaf:\n    cache: false\n    suffix: .xhtml\n")).toEqual([]);
-    expect(await check(text, "spring.thymeleaf:\n  prefix: classpath:/views/\n")).toEqual([]);
+    expect(await check(refs, undefined, nested)).toEqual(["menux"]);
+    expect(await check(text, { properties: "spring.thymeleaf.prefix=classpath:/views/\n", yaml: [] })).toEqual([]);
+    expect(
+      await check(text, { properties: "", yaml: ["spring:\n  thymeleaf:\n    cache: false\n    suffix: .xhtml\n"] }),
+    ).toEqual([]);
+    expect(await check(text, { properties: "", yaml: ["spring.thymeleaf:\n  prefix: classpath:/views/\n"] })).toEqual(
+      [],
+    );
   });
 });
