@@ -409,18 +409,30 @@ fn match_java_debug_encoding(mut config: LaunchConfig, windows: bool) -> LaunchC
     else {
         return config;
     };
-    let vm_args = extra.get("vmArgs").and_then(|v| v.as_str()).unwrap_or_default();
-    let encoding = extra.get("encoding").and_then(|v| v.as_str());
-    if let Some(vm_args) = ide_core::output_encoding::java_debug_vm_args(
-        vm_args,
-        &config.env,
-        |key| std::env::var(key).ok(),
-        encoding,
-        windows,
-    ) {
-        extra.insert("vmArgs".into(), vm_args.into());
-        config.extra_json = Some(serde_json::Value::Object(extra).to_string());
+    let own_vm_args = extra.get("vmArgs").and_then(|v| v.as_str()).unwrap_or_default();
+    let encoding = extra.get("encoding").and_then(|v| v.as_str()).filter(|e| !e.trim().is_empty());
+    let inherited = |key: &str| std::env::var(key).ok();
+    let vm_args = ide_core::output_encoding::java_debug_vm_args(own_vm_args, &config.env, inherited, encoding, windows);
+    // Unset, java-debug decodes the output in the jdtls JVM's default charset, not the one
+    // the debuggee was just told to write (#8842).
+    let decode_as = match encoding {
+        None if windows => ide_core::output_encoding::java_debug_encoding(
+            vm_args.as_deref().unwrap_or(own_vm_args),
+            &config.env,
+            inherited,
+        ),
+        _ => None,
+    };
+    if vm_args.is_none() && decode_as.is_none() {
+        return config;
     }
+    if let Some(vm_args) = vm_args {
+        extra.insert("vmArgs".into(), vm_args.into());
+    }
+    if let Some(encoding) = decode_as {
+        extra.insert("encoding".into(), encoding.into());
+    }
+    config.extra_json = Some(serde_json::Value::Object(extra).to_string());
     config
 }
 
@@ -888,16 +900,50 @@ mod tests {
             vm_args(&fixed),
             "-Xmx1g -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 -Dfile.encoding=UTF-8"
         );
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(fixed.extra_json.as_deref().unwrap()).unwrap()["mainClass"],
-            "org.dromara.DromaraApplication"
-        );
+        let fixed = extra_of(&fixed);
+        assert_eq!(fixed["mainClass"], "org.dromara.DromaraApplication");
+        // java-debug decodes the output as the JVM writes it, not in the jdtls JVM's charset (#8842).
+        assert_eq!(fixed["encoding"], "UTF-8");
         // Attaching, other adapters and other platforms are left alone.
         for (adapter, request, windows) in
             [("java-debug", "attach", true), ("debugpy", "launch", true), ("java-debug", "launch", false)]
         {
-            assert_eq!(vm_args(&match_java_debug_encoding(launch(adapter, request, extra.clone()), windows)), "-Xmx1g");
+            let config = match_java_debug_encoding(launch(adapter, request, extra.clone()), windows);
+            assert_eq!(vm_args(&config), "-Xmx1g");
+            assert!(extra_of(&config).get("encoding").is_none());
         }
+    }
+
+    fn extra_of(config: &LaunchConfig) -> serde_json::Value {
+        serde_json::from_str(config.extra_json.as_deref().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn java_debug_launches_on_windows_decode_as_the_jvm_writes() {
+        let decoded_as = |vm: &str, encoding: Option<&str>| {
+            let mut extra = serde_json::json!({"mainClass": "a.Main", "vmArgs": vm});
+            if let Some(e) = encoding {
+                extra["encoding"] = e.into();
+            }
+            let fixed = extra_of(&match_java_debug_encoding(launch("java-debug", "launch", extra), true));
+            (
+                fixed["vmArgs"].as_str().unwrap().to_owned(),
+                fixed.get("encoding").and_then(|e| e.as_str()).map(str::to_owned),
+            )
+        };
+        let streams =
+            |e: &str| ["stdout", "stderr", "sun.stdout", "sun.stderr"].map(|p| format!("-D{p}.encoding={e}")).join(" ");
+        // The user's own UTF-8 options, as the issue's reporter added them: decoded as UTF-8.
+        let own = format!("{} -Dfile.encoding=UTF-8", streams("UTF-8"));
+        assert_eq!(decoded_as(&own, None), (own.clone(), Some("UTF-8".into())));
+        // All GBK by choice: decoded as GBK.
+        let gbk = format!("{} -Dfile.encoding=GBK", streams("GBK"));
+        assert_eq!(decoded_as(&gbk, None), (gbk.clone(), Some("GBK".into())));
+        // file.encoding differs from the streams: java-debug's appended file.encoding would change it.
+        let mixed = decoded_as("-Dfile.encoding=GBK", None);
+        assert_eq!(mixed, (format!("-Dfile.encoding=GBK {}", streams("UTF-8")), None));
+        // A configuration's own `encoding` is kept as it is.
+        assert_eq!(decoded_as("", Some("GBK")), (streams("GBK"), Some("GBK".into())));
     }
 
     /// The flag as added for a JVM on macOS or Linux.
