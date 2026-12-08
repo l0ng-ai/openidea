@@ -24,6 +24,9 @@ async fn a_mailmap_written_outside_the_ide_reaches_the_kept_blame() {
     std::fs::write(&path, "one\n").unwrap();
     git(&root, &["add", "a.txt"]);
     git(&root, &["commit", "-m", "first"]);
+    let mailmap = root.join(".mailmap");
+    std::fs::write(&mailmap, "First Name <test@example.com>\n").unwrap();
+    let mtime = std::fs::metadata(&mailmap).unwrap().modified().unwrap();
     let host = Host::new(common::host_config(&base));
     host.trust.decide(&root, true, false).unwrap();
     let project = host.open_project("main", &root).unwrap();
@@ -36,10 +39,12 @@ async fn a_mailmap_written_outside_the_ide_reaches_the_kept_blame() {
     let author = || async {
         vcs::vcs_blame(&host, "main", path.clone(), Some("one\ntwo\n".into()), None).await.unwrap()[0].author.clone()
     };
-    assert_eq!(author().await, "Test");
-    std::fs::write(root.join(".mailmap"), "Mapped Name <test@example.com>\n").unwrap();
+    assert_eq!(author().await, "First Name");
+    // Preserve both metadata stamps so the watcher itself must invalidate the cached author.
+    std::fs::write(&mailmap, "Other Name <test@example.com>\n").unwrap();
+    std::fs::OpenOptions::new().write(true).open(&mailmap).unwrap().set_modified(mtime).unwrap();
     for _ in 0..200 {
-        if author().await == "Mapped Name" {
+        if author().await == "Other Name" {
             return;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
