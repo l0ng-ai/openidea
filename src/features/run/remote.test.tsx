@@ -190,13 +190,13 @@ describe("run targets", () => {
       />
     );
     const view = render(form());
-    const button = () => screen.queryByRole("button", { name: "Overlapping host ports" });
-    expect(button()).toHaveAccessibleDescription(/Default/);
-    expect(button()).not.toHaveAccessibleDescription(/Blue|Remote|Local|template|Group|Empty/);
+    const warning = () => screen.queryByRole("status");
+    expect(warning()).toHaveTextContent(/Default/);
+    expect(warning()).not.toHaveTextContent(/Blue|Remote|Local|template|Group|Empty/);
     view.rerender(form(true));
-    expect(button()).not.toBeInTheDocument();
+    expect(warning()).not.toBeInTheDocument();
     view.rerender(form(false, [blue]));
-    expect(button()).not.toBeInTheDocument();
+    expect(warning()).not.toBeInTheDocument();
   });
 
   it("inherits the effective Compose pair live and detaches both values together", () => {

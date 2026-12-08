@@ -1,7 +1,4 @@
 {
-  "Overlapping host ports": "主机端口重叠",
-  "Also configured in {names}.": "以下配置也使用此端口：{names}。",
-  "This compares configurations only, not ports in use.": "仅比较配置，不检查端口是否正在使用。",
   "Inherit ports and run options from target": "从运行目标继承端口和运行选项",
   "Show bottom arrows": "显示底部箭头",
   "Finish or stop the agent’s background work before switching agents.": "请等待智能体的后台任务完成，或停止后台任务后再切换智能体。",
@@ -13039,5 +13036,6 @@
   "Markdown instructions the agent reads, for example: Use pnpm, not npm.": "智能体读取的 Markdown 指令，例如：使用 pnpm，不要用 npm。",
   "Show Color Picker": "显示颜色选择器",
   "Also move the agents' own session histories to the Trash": "同时将这些智能体自己的会话记录移到回收站",
-  "Also move the agent's own session history to the Trash": "同时将智能体自己的会话记录移到回收站"
+  "Also move the agent's own session history to the Trash": "同时将智能体自己的会话记录移到回收站",
+  "Host port {port} is also published by {names}.": "主机端口 {port} 也由以下配置发布：{names}。"
 }

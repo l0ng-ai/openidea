@@ -1,7 +1,4 @@
 {
-  "Overlapping host ports": "Overlapping host ports",
-  "Also configured in {names}.": "Also configured in {names}.",
-  "This compares configurations only, not ports in use.": "This compares configurations only, not ports in use.",
   "Inherit ports and run options from target": "Inherit ports and run options from target",
   "Show bottom arrows": "Show bottom arrows",
   "Finish or stop the agent’s background work before switching agents.": "Finish or stop the agent’s background work before switching agents.",
@@ -6161,5 +6158,6 @@
   "Markdown instructions the agent reads, for example: Use pnpm, not npm.": "Markdown instructions the agent reads, for example: Use pnpm, not npm.",
   "Show Color Picker": "Show Color Picker",
   "Also move the agents' own session histories to the Trash": "Also move the agents' own session histories to the Trash",
-  "Also move the agent's own session history to the Trash": "Also move the agent's own session history to the Trash"
+  "Also move the agent's own session history to the Trash": "Also move the agent's own session history to the Trash",
+  "Host port {port} is also published by {names}.": "Host port {port} is also published by {names}."
 }

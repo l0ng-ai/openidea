@@ -1214,22 +1214,20 @@ function ComposeRunFields({
         />
       </Field>
       <Field label="Published ports">
-        <div className={styles.inputWithButton}>
-          <Input
-            mono
-            className={styles.composeValue}
-            aria-label={tx("Published ports")}
-            readOnly={!override}
-            value={(override && draft) ?? values.ports.join(", ")}
-            onBlur={() => setDraft(null)}
-            onChange={(e) => {
-              const text = e.target.value;
-              setDraft(text);
-              onChange({ ...config, composeOverride: { ...values, ports: text.split(/[\s,;]+/).filter(Boolean) } });
-            }}
-          />
-          <ComposePortWarning config={config} all={all} target={target} />
-        </div>
+        <Input
+          mono
+          className={styles.composeValue}
+          aria-label={tx("Published ports")}
+          readOnly={!override}
+          value={(override && draft) ?? values.ports.join(", ")}
+          onBlur={() => setDraft(null)}
+          onChange={(e) => {
+            const text = e.target.value;
+            setDraft(text);
+            onChange({ ...config, composeOverride: { ...values, ports: text.split(/[\s,;]+/).filter(Boolean) } });
+          }}
+        />
+        <ComposePortWarning config={config} all={all} target={target} />
       </Field>
       <Field label="Run options">
         <Input
