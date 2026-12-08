@@ -308,8 +308,12 @@ fn choose<'a>(entry: &'a Entry, platform: Platform, on_path: &dyn Fn(&str) -> bo
 }
 
 /// Registry ids that map to a shorter built-in provider id (`<config>/agents/<id>.toml`).
-const BUILTIN_ALIASES: &[(&str, &str)] =
-    &[("github-copilot-cli", "copilot"), ("qwen-code", "qwen"), ("mistral-vibe", "vibe")];
+const BUILTIN_ALIASES: &[(&str, &str)] = &[
+    ("github-copilot-cli", "copilot"),
+    ("qwen-code", "qwen"),
+    ("mistral-vibe", "vibe"),
+    ("codebuddy-code", "codebuddy"),
+];
 
 fn canonical_id(id: &str) -> &str {
     BUILTIN_ALIASES.iter().find_map(|&(alias, canonical)| (alias == id).then_some(canonical)).unwrap_or(id)
