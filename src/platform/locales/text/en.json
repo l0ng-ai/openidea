@@ -2086,6 +2086,7 @@
   "Resolve Conflicts in Import Statements": "Resolve Conflicts in Import Statements",
   "Remote project files cannot be shown in {fileManager}": "Remote project files cannot be shown in {fileManager}",
   "Reformat": "Reformat",
+  "Reformat Commit Message": "Reformat Commit Message",
   "Open in Window": "Open in Window",
   "JSON validation failed": "JSON validation failed",
   "Download Sources": "Download Sources",
