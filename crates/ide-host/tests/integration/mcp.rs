@@ -3083,7 +3083,7 @@ async fn automation_tools_enforce_trust_mandatory_confirm_even_in_brave_mode_and
             id: None,
             name: "Global ChatOnly".into(),
             enabled: true,
-            prompt: ide_agent::AgentPrompt { text: "chat".into(), files: vec![], images: vec![] },
+            prompt: ide_agent::AgentPrompt { text: "chat".into(), ..Default::default() },
             workspace: ide_agent::AutomationWorkspace::ChatOnly,
             continuity: ide_agent::AutomationContinuity::NewTask,
             provider: "claude".into(),
@@ -3109,7 +3109,7 @@ async fn automation_tools_enforce_trust_mandatory_confirm_even_in_brave_mode_and
             id: None,
             name: "Second Project Cron".into(),
             enabled: true,
-            prompt: ide_agent::AgentPrompt { text: "second".into(), files: vec![], images: vec![] },
+            prompt: ide_agent::AgentPrompt { text: "second".into(), ..Default::default() },
             workspace: ide_agent::AutomationWorkspace::Project {
                 root: ide_core::IpcPath(second.clone()),
                 isolation: ide_agent::Isolation::Local,

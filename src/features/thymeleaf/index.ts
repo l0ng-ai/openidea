@@ -18,6 +18,7 @@ import { tx } from "@/platform/i18n";
 import { call, commands, isTauri, onIdeEvent, type Location } from "@/platform/ipc";
 import { projectFolder, useProject } from "@/platform/project";
 import {
+  type ApplicationConfig,
   fragmentDefinition,
   inBundle,
   messageBasenames,
@@ -43,17 +44,18 @@ function location(path: string, text: string, from: number, to: number, name?: s
 }
 
 /** The Spring Boot `application.properties` / `.yml` text in the `resources` folder. */
-async function applicationConfig(resources: string): Promise<string> {
-  const configs = await Promise.all(
+async function applicationConfig(resources: string): Promise<ApplicationConfig> {
+  const [properties, ...yaml] = await Promise.all(
     ["application.properties", "application.yml", "application.yaml"].map((name) => read(`${resources}/${name}`)),
   );
-  return configs.map((text) => `${text ?? ""}\n`).join("");
+  return { properties: properties ?? "", yaml: yaml.map((text) => text ?? "") };
 }
 
 /** The definitions of `key` in the message bundles next to the templates `root`. */
 async function messageTargets(root: string, key: string): Promise<Array<Location & { name?: string }>> {
   const resources = root.slice(0, root.lastIndexOf("/"));
-  const bases = messageBasenames(await applicationConfig(resources));
+  const { properties, yaml } = await applicationConfig(resources);
+  const bases = messageBasenames([properties, ...yaml].join("\n"));
   const listings = await Promise.all(
     bases.map((base) =>
       call(
@@ -100,7 +102,7 @@ function unresolvedReferences(ctx: EditorDocContext): Extension {
           ? await unresolvedThymeleafReferences(
               path,
               text,
-              await applicationConfig(resources),
+              () => applicationConfig(resources),
               projectFolder(useProject.getState().project, path)?.root ?? null,
               read,
             )

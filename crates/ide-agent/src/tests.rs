@@ -419,7 +419,12 @@ impl Handler for FakeAgent {
                 }
                 // `!` commands run since the last message come first; the message follows.
                 let first = match params.pointer("/prompt/0/text").and_then(Value::as_str) {
-                    Some(t) if t.starts_with("<bash-input>") => 1,
+                    Some(t)
+                        if t.starts_with("<bash-input>")
+                            || t.starts_with("Previous conversation in this OpenIDEA task") =>
+                    {
+                        1
+                    }
                     _ => 0,
                 };
                 let text = params
@@ -2861,6 +2866,7 @@ async fn messages_sent_while_busy_are_queued_and_send_now_interrupts() {
     mgr.prompt(&task.id, text("again"), false).await.unwrap();
     let queue = mgr.task(&task.id).unwrap().state.lock().task.queue.clone();
     assert_eq!(queue.iter().map(|q| q.prompt.text.as_str()).collect::<Vec<_>>(), ["again"]);
+    assert_eq!(queue[0].prompt.target_provider.as_deref(), Some("claude"));
     assert!(mgr.prompt(&task.id, text("  "), false).await.is_err());
 
     // Sending it now joins the running turn when the agent takes messages mid-turn.
@@ -3254,7 +3260,7 @@ fn image_blocks_declare_the_type_of_their_bytes() {
         (image("image/png", "AAA"), "image/png"),
     ];
     for (image, expected) in cases {
-        let p = AgentPrompt { text: String::new(), files: vec![], images: vec![image] };
+        let p = AgentPrompt { text: String::new(), files: vec![], images: vec![image], ..Default::default() };
         assert_eq!(blocks(&p, &[])[0]["mimeType"], expected, "{:?}", p.images[0].data);
     }
 }
@@ -3265,6 +3271,7 @@ fn prompts_become_acp_content_blocks() {
         text: "look".into(),
         files: vec![IpcPath(PathBuf::from("/p/my file.rs"))],
         images: vec![AgentImage { mime_type: "image/png".into(), data: "AAA".into(), name: None, inline_number: None }],
+        ..Default::default()
     };
     assert_eq!(
         blocks(&p, &[]),
@@ -5482,6 +5489,74 @@ async fn deleting_a_task_waits_for_its_agent_to_exit_before_removing_the_worktre
     for no_load in [false, true] {
         delete_running_agent(no_load).await;
     }
+}
+
+#[tokio::test]
+async fn deleting_rejects_invalid_task_ids() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::default());
+    let id = uuid::Uuid::new_v4();
+    let absolute = tmp.path().join(id.simple().to_string());
+    for invalid in [format!("../{}", id.simple()), absolute.display().to_string(), id.to_string(), String::new()] {
+        assert!(mgr.delete(&invalid, false).await.is_err(), "accepted invalid task id {invalid:?}");
+    }
+    mgr.shutdown();
+}
+
+/// A store file `restore` could not read is skipped, so the id stays in the views with no task
+/// behind it: deleting it is the only way out, and it must clear the record and tell the views.
+#[tokio::test]
+async fn deleting_a_task_the_store_skipped_clears_its_record_and_notifies() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = tmp.path().join("store");
+    std::fs::create_dir_all(&store).unwrap();
+    let id = "b3e27d53bf4546ccb81f8609ceeb9456";
+    let file = store.join(format!("{id}.json"));
+    std::fs::write(&file, b"{\"task\": {\"id\": ").unwrap();
+    let turn = store.join(format!("{id}.turn"));
+    std::fs::create_dir(&turn).unwrap();
+    let farm = skills::farm_dir(&store, id);
+    std::fs::create_dir_all(&farm).unwrap();
+    let mgr = manager(tmp.path(), Arc::default());
+    assert!(mgr.entries(id, None).is_err(), "the unreadable file leaves no task holding the id");
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = {
+        let events = events.clone();
+        Arc::new(move |event| events.lock().push(event))
+    };
+    mgr.subscribe_as("main", sink);
+
+    mgr.delete(id, false).await.unwrap();
+    assert!(!file.exists(), "the record of the task that cannot be loaded is gone");
+    assert!(!turn.exists());
+    assert!(!farm.exists());
+    assert!(
+        events.lock().iter().any(|e| matches!(e, AgentEvent::Removed { id: removed } if removed == id)),
+        "the views are told, or the conversation stays in the dock"
+    );
+
+    // Still a no-op: the docked conversation may ask twice.
+    mgr.delete(id, false).await.unwrap();
+    mgr.shutdown();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn deleting_a_skipped_task_leaves_files_outside_the_store() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = tmp.path().join("store");
+    std::fs::create_dir(&store).unwrap();
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let other_store = tmp.path().join("store-backup");
+    let other_farm = other_store.join(&id);
+    std::fs::create_dir_all(&other_farm).unwrap();
+    std::os::unix::fs::symlink(&other_store, store.join("session-skills")).unwrap();
+
+    let mgr = manager(tmp.path(), Arc::default());
+    mgr.delete(&id, false).await.unwrap();
+    assert!(other_farm.is_dir());
+    mgr.shutdown();
 }
 
 async fn delete_running_agent(no_load: bool) {
@@ -8338,4 +8413,97 @@ async fn rollback_clears_prompt_suggestions() {
 
     mgr.rollback(&task.id, 0, false).await.unwrap();
     assert!(mgr.task_snapshot(&task.id).unwrap().prompt_suggestions.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn provider_handoff_waits_for_the_turn_and_seeds_only_the_new_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    *agent.extra_options.lock() = effort_options(&["low", "high"], "low");
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask { prompt: text("first request"), provider: "claude".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+    let next = AgentPrompt {
+        target_provider: Some("codex".into()),
+        target_config: vec![
+            AgentConfigChoice { id: "model".into(), value: "small".into() },
+            AgentConfigChoice { id: "effort".into(), value: "high".into() },
+        ],
+        ..text("again")
+    };
+    mgr.prompt(&task.id, next, false).await.unwrap();
+    let state = mgr.task(&task.id).unwrap();
+    assert_eq!(state.state.lock().task.provider, "claude");
+    assert!(!agent.calls.lock().iter().any(|c| c == "session/set_config_option \"high\""));
+    let request = *state.permissions.lock().keys().next().unwrap();
+    mgr.respond(&task.id, request, Some("yes".into())).unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    {
+        let s = state.state.lock();
+        assert_eq!(s.task.cwd, task.cwd);
+        assert_eq!(s.task.provider, "codex");
+        assert_eq!(s.task.model.as_deref(), Some("small"));
+        assert!(agent.calls.lock().iter().any(|c| c == "session/set_config_option \"high\""));
+
+        assert_eq!(s.task.previous_agents[0].provider, "claude");
+        let sent = agent.prompts.lock();
+        let context = sent[1][0]["text"].as_str().unwrap();
+        assert!(context.contains("User: first request"));
+        assert!(context.contains("Assistant (claude): chose yes"));
+        assert!(context.contains("Edit a.rs"));
+        assert_eq!(sent[1][1]["text"], "again");
+        assert!(!context.contains("User: again"));
+    }
+    assert_eq!(agent.calls.lock().iter().filter(|s| *s == "session/new").count(), 2);
+    shut_down(&mgr, &agent).await;
+    let restored = manager(tmp.path(), agent.clone());
+    restored.prompt(&task.id, text("again"), false).await.unwrap();
+    wait_for(&restored, &task.id, AgentStatus::Ready).await;
+    assert_eq!(agent.prompts.lock().last().unwrap().as_array().unwrap().len(), 1);
+    let fork = restored.fork(&task.id, Some(1)).await.unwrap();
+    restored.prompt(&fork.id, text("again"), false).await.unwrap();
+    wait_for(&restored, &fork.id, AgentStatus::Ready).await;
+    let context = agent.prompts.lock().last().unwrap()[0]["text"].as_str().unwrap().to_owned();
+    assert!(context.contains("chose yes"));
+    assert!(!context.contains("second turn"));
+    restored.rollback(&task.id, 1, false).await.unwrap();
+    restored.prompt(&task.id, text("again"), false).await.unwrap();
+    wait_for(&restored, &task.id, AgentStatus::Ready).await;
+    assert_eq!(agent.prompts.lock().last().unwrap()[0]["text"], context);
+    let handle = restored.task(&task.id).unwrap();
+    handle.on_update(None, &asynchronous_question());
+    restored.prompt(&task.id, text("again"), false).await.unwrap();
+    wait_for(&restored, &task.id, AgentStatus::Ready).await;
+    let fork = restored.fork(&task.id, Some(2)).await.unwrap();
+    restored.rollback(&task.id, 2, false).await.unwrap();
+    for id in [&fork.id, &task.id] {
+        restored.task(id).unwrap().on_update(None, &asynchronous_question());
+        let entries = restored.entries(id, None).unwrap();
+        assert_eq!(entries.iter().filter(|e| matches!(e, AgentEntry::Question { .. })).count(), 2);
+    }
+    restored.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sending_a_handoff_first_preserves_the_recipient_of_the_earlier_queued_message() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask { provider: "claude".into(), prompt: text("wait"), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Running).await;
+    mgr.prompt(&task.id, text("again"), false).await.unwrap();
+    mgr.prompt(&task.id, AgentPrompt { target_provider: Some("codex".into()), ..text("again") }, false).await.unwrap();
+    let queued = mgr.task_snapshot(&task.id).unwrap().queue[1].id.clone();
+    mgr.send_queued_now(&task.id, &queued).await.unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let finished = mgr.task_snapshot(&task.id).unwrap();
+    assert_eq!(finished.provider, "claude");
+    assert_eq!(finished.previous_agents.iter().map(|s| s.provider.as_str()).collect::<Vec<_>>(), ["claude", "codex"]);
+    assert!(finished.queue.is_empty());
 }
