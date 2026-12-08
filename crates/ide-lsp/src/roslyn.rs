@@ -3,7 +3,8 @@
 //! projects below its root, not the projects they reference from elsewhere (a sibling folder
 //! without a solution file), which are opened for it with `project/open`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub(crate) const NAME: &str = "roslyn-language-server";
@@ -21,55 +22,172 @@ pub(crate) fn projects_under_new_editorconfigs(created: &[PathBuf]) -> Vec<PathB
 }
 
 fn is_project(path: &Path) -> bool {
-    path.extension().is_some_and(|x| x == "csproj" || x == "vbproj")
+    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+        ["csproj", "fsproj", "vbproj"].iter().any(|project_ext| ext.eq_ignore_ascii_case(project_ext))
+    })
 }
 
-/// The projects outside `root` that the projects below it reference, directly or through each
-/// other. A reference built from MSBuild properties (`$(…)`) is left to the server.
+fn canonical_project(path: &Path) -> Option<PathBuf> {
+    if !is_project(path) {
+        return None;
+    }
+    let real = dunce::canonicalize(path).ok()?;
+    (is_project(&real) && real.is_file()).then_some(real)
+}
+
+const MAX_ROOT_PROJECTS: usize = 1024;
+const MAX_REFERENCED_PROJECTS: usize = 256;
+const MAX_REFERENCE_DEPTH: usize = 16;
+const MAX_PROJECT_BYTES: u64 = 1024 * 1024;
+
+/// Discovers literal, unconditional references outside `root`, without evaluating MSBuild.
 pub(crate) fn referenced_projects_outside(root: &Path) -> Vec<PathBuf> {
-    let mut queue: Vec<PathBuf> = ignore::WalkBuilder::new(root)
-        .build()
-        .flatten()
-        .map(ignore::DirEntry::into_path)
-        .filter(|p| is_project(p))
-        .collect();
-    let mut seen: BTreeSet<PathBuf> = queue.iter().cloned().collect();
+    let Ok(root) = dunce::canonicalize(root) else { return Vec::new() };
+    let mut seen = BTreeSet::new();
+    let mut queue = VecDeque::new();
+    for entry in ignore::WalkBuilder::new(&root).build().flatten() {
+        if let Some(project) = canonical_project(entry.path()).filter(|path| path.starts_with(&root))
+            && seen.insert(project.clone())
+        {
+            queue.push_back((project, 0));
+            if queue.len() == MAX_ROOT_PROJECTS {
+                break;
+            }
+        }
+    }
+    let limit = seen.len() + MAX_REFERENCED_PROJECTS;
     let mut outside = Vec::new();
-    while let Some(project) = queue.pop() {
-        let (Ok(text), Some(dir)) = (std::fs::read_to_string(&project), project.parent()) else { continue };
-        for include in project_references(&text) {
-            let Ok(path) = dunce::canonicalize(dir.join(include.replace('\\', "/"))) else { continue };
-            if is_project(&path) && seen.insert(path.clone()) {
-                if !path.starts_with(root) {
+    while let Some((project, depth)) = queue.pop_front() {
+        if depth == MAX_REFERENCE_DEPTH {
+            break;
+        }
+        let Some(dir) = project.parent() else { continue };
+        let Ok(file) = std::fs::File::open(&project) else { continue };
+        let mut text = String::new();
+        if file.take(MAX_PROJECT_BYTES + 1).read_to_string(&mut text).is_err() || text.len() as u64 > MAX_PROJECT_BYTES
+        {
+            continue;
+        }
+        let Ok(doc) = roxmltree::Document::parse(&text) else { continue };
+        for include in project_references(&doc) {
+            let Some(path) = canonical_project(&dir.join(include.replace('\\', "/"))) else { continue };
+            if seen.insert(path.clone()) {
+                if !path.starts_with(&root) {
                     outside.push(path.clone());
                 }
-                queue.push(path);
+                if seen.len() == limit {
+                    return outside;
+                }
+                queue.push_back((path, depth + 1));
             }
         }
     }
     outside
 }
 
-/// The `Include` paths of a project file's `<ProjectReference>` items.
-fn project_references(text: &str) -> Vec<&str> {
-    text.split("<ProjectReference")
-        .skip(1)
-        .filter_map(|item| {
-            let item = &item[..item.find('>').unwrap_or(item.len())];
-            let (_, rest) = item.split_once("Include")?;
-            let rest = rest.trim_start().strip_prefix('=')?.trim_start();
-            let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
-            let value = &rest[1..];
-            let value = &value[..value.find(quote)?];
-            (!value.contains("$(")).then_some(value)
+fn project_references<'doc>(doc: &'doc roxmltree::Document<'_>) -> Vec<&'doc str> {
+    let project = doc.root_element();
+    let ns = project.tag_name().namespace();
+    if !project.has_tag_name("Project")
+        || !matches!(ns, None | Some("http://schemas.microsoft.com/developer/msbuild/2003"))
+        || project.has_attribute("Condition")
+    {
+        return Vec::new();
+    }
+    let is_tag = |node: &roxmltree::Node<'_, '_>, name| node.has_tag_name(name) && node.tag_name().namespace() == ns;
+    if project.descendants().any(|node| is_tag(&node, "ProjectReference") && node.has_attribute("Remove")) {
+        return Vec::new();
+    }
+    project
+        .children()
+        .filter(|group| is_tag(group, "ItemGroup") && !group.has_attribute("Condition"))
+        .flat_map(|group| group.children())
+        .filter(|item| {
+            is_tag(item, "ProjectReference") && !item.has_attribute("Condition") && !item.has_attribute("Exclude")
         })
-        .flat_map(|value| value.split(';').map(str::trim).filter(|v| !v.is_empty()))
+        .filter_map(|item| item.attribute("Include"))
+        .flat_map(|value| value.split(';').map(str::trim).filter(|path| !path.is_empty()))
+        .filter(|path| !path.contains(['*', '?', '%']) && !path.contains("$(") && !path.contains("@("))
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn follows_literal_sibling_items_but_not_comments_or_conditional_items() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let root = base.join("App");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(
+            root.join("App.csproj"),
+            r#"<Project><ItemGroup>
+                <!-- <ProjectReference Include="../Comment.csproj"/> -->
+                <ProjectReference Include="../Disabled.csproj" Condition="'$(Configuration)' == 'Never'"/>
+                <ProjectReference Include="../Lib &amp; Co.fsproj"/>
+                <ProjectReference Include="../Notes.txt"/>
+                </ItemGroup><ItemGroup Condition="'$(TargetFramework)' == 'unknown'">
+                <ProjectReference Include="../Conditional.vbproj"/>
+                </ItemGroup></Project>"#,
+        )
+        .unwrap();
+        for name in ["Comment.csproj", "Disabled.csproj", "Lib & Co.fsproj", "Conditional.vbproj"] {
+            std::fs::write(base.join(name), "<Project />").unwrap();
+        }
+        std::fs::write(
+            base.join("Notes.txt"),
+            r#"<Project><ItemGroup><ProjectReference Include="Surprise.csproj"/></ItemGroup></Project>"#,
+        )
+        .unwrap();
+        std::fs::write(base.join("Surprise.csproj"), "<Project />").unwrap();
+        assert_eq!(referenced_projects_outside(&root), [base.join("Lib & Co.fsproj")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn does_not_follow_a_non_project_include_even_if_it_points_to_a_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let root = base.join("App");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(
+            root.join("App.csproj"),
+            r#"<Project><ItemGroup><ProjectReference Include="../Alias.txt"/></ItemGroup></Project>"#,
+        )
+        .unwrap();
+        let real = base.join("Lib.csproj");
+        std::fs::write(&real, "<Project />").unwrap();
+        std::os::unix::fs::symlink(real, base.join("Alias.txt")).unwrap();
+        assert!(referenced_projects_outside(&root).is_empty());
+    }
+
+    #[test]
+    fn stops_at_the_reference_depth_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let root = base.join("App");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(
+            root.join("App.csproj"),
+            r#"<Project><ItemGroup><ProjectReference Include="../Level1.csproj"/></ItemGroup></Project>"#,
+        )
+        .unwrap();
+        for level in 1..=MAX_REFERENCE_DEPTH + 1 {
+            std::fs::write(
+                base.join(format!("Level{level}.csproj")),
+                format!(
+                    r#"<Project><ItemGroup><ProjectReference Include="Level{}.csproj"/></ItemGroup></Project>"#,
+                    level + 1,
+                ),
+            )
+            .unwrap();
+        }
+        let found = referenced_projects_outside(&root);
+        assert_eq!(found.len(), MAX_REFERENCE_DEPTH);
+        assert_eq!(found.last(), Some(&base.join(format!("Level{MAX_REFERENCE_DEPTH}.csproj"))));
+    }
 
     #[test]
     fn projects_referenced_from_outside_the_root_are_found_through_each_other() {
