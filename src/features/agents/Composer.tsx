@@ -1712,6 +1712,7 @@ export function Composer(props: ComposerProps) {
         fileOver && styles.fileOver,
         props.className,
       )}
+      data-agent-composer=""
       data-completing={open ? "" : undefined}
       data-expanded={expanded ? "" : undefined}
       data-escape-owner={props.onEscape ? "" : undefined}

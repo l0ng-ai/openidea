@@ -1,4 +1,5 @@
-import { act, render } from "@testing-library/react";
+import { act, fireEvent, render } from "@testing-library/react";
+import { useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentTask, ProjectInfo } from "@/bindings";
 import { getContext } from "@/platform/context";
@@ -7,6 +8,7 @@ import { EditorShownProvider } from "@/workbench/contributions";
 import { HomeEditor } from "./HomeEditor";
 import { SESSION_KIND, sessionKey } from "./model";
 import { SessionEditor } from "./SessionEditor";
+import { useForwardComposerFocus } from "./sessionFocus";
 import { disconnect, useAgents } from "./store";
 
 const ok = <T,>(data: T) => Promise.resolve({ status: "ok" as const, data });
@@ -135,5 +137,51 @@ describe("Agent editor focus forwarding (#8319)", () => {
     });
 
     expect(document.activeElement).toBe(composer);
+  });
+
+  /** A session view whose stream above the composer holds another CodeMirror view. */
+  function StreamAndComposer() {
+    const root = useRef<HTMLDivElement>(null);
+    useForwardComposerFocus(root, true);
+    return (
+      <div data-editor-focus="" tabIndex={-1}>
+        <div ref={root}>
+          <p data-testid="reply">Reply text with a code block</p>
+          <div className="cm-content" data-testid="stream-code" tabIndex={-1} />
+          <div data-agent-composer="">
+            <div className="cm-content" data-testid="composer" tabIndex={-1} />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  it("forwards to the composer, not to a code view in the stream above it", () => {
+    const { container, getByTestId } = render(<StreamAndComposer />);
+    act(() => {
+      container.querySelector<HTMLElement>("[data-editor-focus]")!.focus();
+    });
+    expect(document.activeElement).toBe(getByTestId("composer"));
+  });
+
+  it("leaves focus and the selection alone when a click in the stream focuses the wrapper", () => {
+    const { container, getByTestId } = render(<StreamAndComposer />);
+    const host = container.querySelector<HTMLElement>("[data-editor-focus]")!;
+    const reply = getByTestId("reply");
+    fireEvent.pointerDown(reply);
+    act(() => {
+      host.focus();
+      document.getSelection()!.selectAllChildren(reply);
+    });
+    fireEvent.pointerUp(reply);
+    expect(document.activeElement).toBe(host);
+    expect(document.getSelection()!.toString()).toBe("Reply text with a code block");
+
+    // A later programmatic focus is still forwarded.
+    act(() => {
+      getByTestId("stream-code").focus();
+      host.focus();
+    });
+    expect(document.activeElement).toBe(getByTestId("composer"));
   });
 });
