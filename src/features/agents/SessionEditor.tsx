@@ -33,7 +33,13 @@ import { QuestionCard, type QuestionAnswer } from "./session/QuestionForm";
 import { SessionComposer } from "./session/SessionComposer";
 import { SessionHeader } from "./session/SessionHeader";
 import { Stream } from "./session/Stream";
-import { focusedSession, registerReachableSession, setFocusedSession, type FocusedSession } from "./sessionFocus";
+import {
+  focusedSession,
+  registerReachableSession,
+  setFocusedSession,
+  useForwardComposerFocus,
+  type FocusedSession,
+} from "./sessionFocus";
 import { cancelTask, loadEntries, markVisible, useAgents } from "./store";
 
 export function SessionEditor({ input, docked = false }: { input: EditorInput; docked?: boolean }) {
@@ -125,6 +131,8 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   useLayoutEffect(() => {
     if (session.focusInput) return registerReachableSession(session);
   }, [session]);
+  const requestComposerFocus = useCallback(() => setInputFocus((n) => n + 1), []);
+  useForwardComposerFocus(sessionRoot, canFocusInput, requestComposerFocus);
   if (!task) return <EmptyState title="This agent task no longer exists" />;
   return (
     <div
