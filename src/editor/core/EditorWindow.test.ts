@@ -16,6 +16,7 @@ vi.mock("@tauri-apps/api/window", () => ({
     label: "editor-main-3",
     onCloseRequested: async () => () => {},
     setTitle: async () => {},
+    setFocus: async () => {},
   }),
 }));
 vi.mock("@/platform/ipc", () => ({
