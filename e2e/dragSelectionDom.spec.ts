@@ -106,9 +106,7 @@ const inputCases = [
 ];
 
 for (const c of inputCases) {
-  test(`text input while the mouse still selects ${c.name}`, async ({ workbench: page, browserName }) => {
-    // Chrome's DOM selection already follows the drag (see above), so the browser places the text itself.
-    test.skip(browserName !== "webkit", "the DOM selection is only deferred in WebKit");
+  test(`text input while the mouse still selects ${c.name}`, async ({ workbench: page }) => {
     await openFromTree(page, "build.gradle.kts");
     const points = await page.evaluate(async (readOnly) => {
       const controllerModule = "/src/editor/core/controller.ts";
@@ -139,7 +137,7 @@ for (const c of inputCases) {
     await page.mouse.move(points.end.x, points.end.y, { steps: 5 });
     await expect.poll(async () => (await state()).caret).toBe(16);
     // Text input without a key press, as dictation or the character viewer sends it. A synthetic event
-    // because the test browser inserts its own text at a stale range even without this change.
+    // because WebKit inserts its own text at a stale range even without this change.
     await page.evaluate((data) => {
       const event = new InputEvent("beforeinput", { inputType: "insertText", data, cancelable: true, bubbles: true });
       document.querySelector("[data-editor-host] .cm-content")!.dispatchEvent(event);
