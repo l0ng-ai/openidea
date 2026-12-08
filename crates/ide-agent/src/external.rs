@@ -831,15 +831,17 @@ mod tests {
         let project = tmp.path().join("work/app");
         std::fs::create_dir_all(&project).unwrap();
         // A session whose messages dwarf the header peek. `json!` sorts keys, so the raw
-        // shape (header fields before `messages`) is written by hand.
+        // shape (header fields before `messages`) is written by hand; the working dir is
+        // JSON-escaped because Windows paths carry backslashes.
         let filler = "x".repeat(200_000);
+        let working_dir = project.to_string_lossy().replace('\\', "\\\\");
         std::fs::write(
             sessions_dir.join("session_big.json"),
             format!(
                 "{{\"id\":\"session_big\",\"title\":null,\"custom_title\":null,\
                  \"working_dir\":\"{}\",\"messages\":[{{\"id\":\"m1\",\"role\":\"user\",\
                  \"content\":[{{\"type\":\"text\",\"text\":\"{filler}\"}}]}}}}",
-                project.to_string_lossy()
+                working_dir
             ),
         )
         .unwrap();
