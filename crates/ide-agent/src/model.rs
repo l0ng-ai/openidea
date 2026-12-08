@@ -138,6 +138,10 @@ pub struct AgentTask {
     pub title: String,
     /// [`AgentProvider::id`].
     pub provider: String,
+    /// Previous providers up to their exclusive end index in the IDE conversation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub previous_agents: Box<Vec<AgentSegment>>,
     /// Model the task runs on (its `model` setting), when known.
     pub model: Option<String>,
     pub status: AgentStatus,
@@ -462,10 +466,25 @@ impl AgentImage {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSegment {
+    pub provider: String,
+    pub end_entry: u32,
+}
+
 /// A message to the agent: text, plus files to look at and images.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentPrompt {
+    /// Continue this task with the selected provider when the message is dispatched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub target_provider: Option<String>,
+    /// Settings to apply to the recipient before dispatching this message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub target_config: Vec<AgentConfigChoice>,
     pub text: String,
     pub files: Vec<IpcPath>,
     pub images: Vec<AgentImage>,

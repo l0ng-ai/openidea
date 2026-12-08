@@ -632,6 +632,7 @@ export function registerVcsActions(): () => void {
       id: "vcs.merge",
       title: "Merge…",
       category: "Git",
+      icon: "git-merge",
       when: VCS,
       keywords: ["merge branch"],
       run: ({ arg }) => showMergeDialog(rootOfKind(operationRepo(arg))),

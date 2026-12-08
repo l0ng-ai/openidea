@@ -234,6 +234,29 @@ async fn postgres_read_only_is_checked_before_and_after_startup_sql() -> IdeResu
     Ok(())
 }
 
+/// sqlx's startup packet carries `TimeZone=UTC`, which the server applies after the `options`
+/// parameter: the configured time zone must hold anyway, read-only or not (#8792).
+#[tokio::test]
+async fn the_configured_time_zone_holds_on_every_connection() -> IdeResult<()> {
+    use ide_db::{DbProperty, Pool};
+    let Some((host, port, user, password)) = server() else { return Ok(()) };
+    let mut source = DataSource { driver: DbDriver::Postgres, host, port: Some(port), user, ..Default::default() };
+    source.options.time_zone = "Asia/Shanghai".into();
+    for read_only in [false, true] {
+        source.read_only = read_only;
+        let pool = Pool::connect(&source, Some(&password), None).await?;
+        assert_eq!(pool.rows("SHOW TimeZone", 1).await?, [[Some("Asia/Shanghai".into())]]);
+        let offset = pool.rows("SELECT to_char(TIMESTAMPTZ '2026-01-01 00:00:00+00', 'HH24 TZH')", 1).await?;
+        assert_eq!(offset, [[Some("08 +08".into())]]);
+        pool.close().await;
+    }
+    source.properties.push(DbProperty { name: "TimeZone".into(), value: "Europe/Paris".into() });
+    let pool = Pool::connect(&source, Some(&password), None).await?;
+    assert_eq!(pool.rows("SHOW TimeZone", 1).await?, [[Some("Europe/Paris".into())]]);
+    pool.close().await;
+    Ok(())
+}
+
 /// A data-changing statement hidden in a CTE is not a query: the read-only session refuses it
 /// in the database, whatever the statement text looks like, and the table keeps its rows.
 #[tokio::test]

@@ -483,6 +483,9 @@ impl Http {
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
+        if self.https_only && !url.to_ascii_lowercase().starts_with("https://") {
+            return Err(IdeError::invalid("download requires an HTTPS URL"));
+        }
         let github = url.starts_with("https://api.github.com/");
         let token = if github {
             match &self.explicit_github_token {
@@ -591,7 +594,7 @@ impl Http {
         if let Some(max) = max_bytes {
             cmd.arg("--max-filesize").arg(max.to_string());
         }
-        cmd.arg(url).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.arg("--").arg(url).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| IdeError::unavailable(format!("cannot run curl: {e}")))?;
         send_auth(&mut child, token.as_deref())?;
         let stdout = child.stdout.take().expect("piped");
@@ -709,7 +712,7 @@ impl Http {
         if resume {
             cmd.args(["-C", "-"]);
         }
-        cmd.args(["--write-out", "%{http_code}"]).arg("-o").arg(dest).arg(url);
+        cmd.args(["--write-out", "%{http_code}"]).arg("-o").arg(dest).arg("--").arg(url);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| IdeError::unavailable(format!("cannot run curl: {e}")))?;
         send_auth(&mut child, token.as_deref())?;
