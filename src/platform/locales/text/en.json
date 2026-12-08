@@ -7580,6 +7580,8 @@
   "Cached PNG renders keyed by resources, configuration, and preview engine version.": "Cached PNG renders keyed by resources, configuration, and preview engine version.",
   "Cached from {time} · Connecting…": "Cached from {time} · Connecting…",
   "Cached from {time} · Refreshing…": "Cached from {time} · Refreshing…",
+  "Cached · Connecting…": "Cached · Connecting…",
+  "Cached · Refreshing…": "Cached · Refreshing…",
   "Cancel Android Preview": "Cancel Android Preview",
   "Cancel Render": "Cancel Render",
   "Cannot create settings.xml": "Cannot create settings.xml",
