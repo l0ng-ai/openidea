@@ -6153,5 +6153,6 @@
   "{name} has no UserSecretsId. dotnet user-secrets init adds one to the project file.": "{name} has no UserSecretsId. dotnet user-secrets init adds one to the project file.",
   "Could not open the user secrets": "Could not open the user secrets",
   "Restore Tools": "Restore Tools",
-  "Markdown instructions the agent reads, for example: Use pnpm, not npm.": "Markdown instructions the agent reads, for example: Use pnpm, not npm."
+  "Markdown instructions the agent reads, for example: Use pnpm, not npm.": "Markdown instructions the agent reads, for example: Use pnpm, not npm.",
+  "Show Color Picker": "Show Color Picker"
 }

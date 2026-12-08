@@ -76,6 +76,8 @@ export const vscodeWindows: Record<string, string[]> = {
   "image.actualSize": [],
   "image.fitToWindow": [],
   "image.toggleChessboard": [],
+  "image.copyImage": [],
+  "image.showColorPicker": [],
   "markdown.editorOnly": [],
   "markdown.editorAndPreview": ["Ctrl+K V"],
   "markdown.previewOnly": ["Ctrl+Shift+V"],
