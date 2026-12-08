@@ -1,4 +1,9 @@
 {
+  "Video": "Video",
+  "Audio": "Audio",
+  "Media player": "Media player",
+  "This format can't be played here": "This format can't be played here",
+  "Open as Hex": "Open as Hex",
   "No implementations found": "No implementations found",
   "Conversation turns": "Conversation turns",
   "Turn {turnNumber}": "Turn {turnNumber}",
