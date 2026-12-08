@@ -73,6 +73,13 @@ fn paths_under_the_home_directory_are_read_from_it() {
     assert_eq!(std::fs::read_to_string(home.join("ignore-revs.txt")).unwrap(), format!("{second}\n{first}\n"));
     assert!(!dir.join("~").exists());
 
+    // Git keeps the home directory for `~//`, too.
+    let (dir, first, second) = reformatted(&home, "double-slash");
+    std::fs::write(home.join("double-slash.txt"), format!("{second}\n")).unwrap();
+    git(&dir, &["config", "blame.ignoreRevsFile", "~//double-slash.txt"]);
+    assert_eq!(git_blamed(&dir).0, first);
+    assert_eq!(blamed(&repo(&dir, true), &dir).0, first);
+
     // `mailmap.file`: an edit shows on the next blame of the unchanged revision.
     let (dir, ..) = reformatted(&home, "mailmap");
     git(&dir, &["config", "mailmap.file", "~/authors.map"]);

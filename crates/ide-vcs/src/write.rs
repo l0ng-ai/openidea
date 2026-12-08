@@ -78,8 +78,13 @@ fn config_file(r: &Repo, value: &BStr) -> Option<PathBuf> {
         home_dir: home.as_deref(),
         home_for_user: Some(interpolate::home_for_user),
     };
-    // With no such home, Git itself fails; the literal path is then a missing file that annotate skips.
-    let path = gix::config::Path::from(value)
+    // `PathBuf::push` would let the rest of `~//x` replace the home directory; Git keeps it.
+    let value: gix::bstr::BString = match value.find_byte(b'/') {
+        Some(slash) => [&value[..=slash], value[slash..].trim_start_with(|c| c == '/')].concat().into(),
+        None => value.to_owned(),
+    };
+    // A home Git can't find either makes Git fail too; the literal path keeps main's behaviour.
+    let path = gix::config::Path::from(value.as_bstr())
         .interpolate(context)
         .unwrap_or_else(|_| PathBuf::from(value.to_str_lossy().as_ref()));
     Some(r.root().join(path))
