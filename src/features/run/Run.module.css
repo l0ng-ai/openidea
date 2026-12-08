@@ -601,6 +601,21 @@
   margin-left: 6px;
   color: var(--fg-faint);
 }
+/* A collapsible group header (chevron + label + count) in the chooser; a real button for the keyboard. */
+.chooserGroup {
+  appearance: none;
+  border: none;
+  padding: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+  user-select: none;
+}
+.chooserGroup:hover {
+  color: var(--fg-secondary);
+}
 .badge {
   flex: none;
   padding: 0 5px;
