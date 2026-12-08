@@ -63,7 +63,12 @@ export async function stubDesktop(page: Page) {
     let nextCallback = 1;
     const ipc: IpcStub = {
       // This window is the only one.
-      handlers: { "plugin:window|get_all_windows": () => [] },
+      handlers: {
+        "plugin:window|get_all_windows": () => [],
+        // The sample project is the page's own: answer the start-up trust question so the splash
+        // uncovers instead of waiting for a dialog nobody opens (specs that test trust override it).
+        project_trust_status: ({ path }) => ({ root: path, trusted: true, decided: true }),
+      },
       calls: [],
       send(channel, message) {
         const id = (channel as { id: number }).id;
