@@ -196,6 +196,7 @@ import { shortcutLabel } from "@/platform/keymap";
 export const TEXT_WHEN =
   "editorTextFocus || textEditorActive && popupOpen && !toolWindowFocus && !suspendEditorKeys && !embeddedEditorFocus";
 const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus)";
+const SOURCE_SEARCH_WHEN = `${EDITOR_WHEN} && !markdownPreviewOnly`;
 const TABS_WHEN = "editorTabsOpen && !toolWindowFocus";
 /** IDEA's Next / Previous Tab: the editor tabs, or in a focused tool window its content tabs (terminal sessions, Run and Find tabs). */
 const TAB_CYCLE_WHEN = `(${TABS_WHEN}) || toolWindowFocus`;
@@ -1809,7 +1810,7 @@ export function registerEditorActions(): () => void {
       title: "Find",
       category: "Find",
       icon: "search",
-      when: EDITOR_WHEN,
+      when: SOURCE_SEARCH_WHEN,
       run: () => openFindBar(useTabs.getState().activePane, false),
     },
     {
@@ -1817,7 +1818,7 @@ export function registerEditorActions(): () => void {
       title: "Replace",
       category: "Find",
       icon: "replace",
-      when: EDITOR_WHEN,
+      when: SOURCE_SEARCH_WHEN,
       run: () => openFindBar(useTabs.getState().activePane, true),
     },
     {
@@ -1825,7 +1826,7 @@ export function registerEditorActions(): () => void {
       title: "Find Next Occurrence",
       category: "Find",
       icon: "arrow-down",
-      when: EDITOR_WHEN,
+      when: SOURCE_SEARCH_WHEN,
       run: () => findAgain(useTabs.getState().activePane, true),
     },
     {
@@ -1833,7 +1834,7 @@ export function registerEditorActions(): () => void {
       title: "Find Previous Occurrence",
       category: "Find",
       icon: "arrow-up",
-      when: EDITOR_WHEN,
+      when: SOURCE_SEARCH_WHEN,
       run: () => findAgain(useTabs.getState().activePane, false),
     },
     {
