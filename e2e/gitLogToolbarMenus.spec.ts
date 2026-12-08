@@ -607,19 +607,14 @@ test("the Paths filter replaces the repository filter and can be cleared from ov
       return log({ ...args, query: { ...(args.query as object), skip } });
     };
   });
-  await page.setViewportSize({ width: 600, height: 550 });
+  await page.setViewportSize({ width: 1600, height: 900 });
   const toolbar = page.getByRole("toolbar", { name: "Log filters" });
   const overflow = toolbar.getByRole("button", { name: "More Filters" });
-  const repositoryFilter = toolbar.getByRole("button", { name: "Repository", exact: true });
-  if (await repositoryFilter.isVisible()) {
-    await repositoryFilter.click();
-  } else {
-    await overflow.click();
-    await page.getByRole("menuitem", { name: "Repository", exact: true }).click();
-  }
+  await toolbar.getByRole("button", { name: "Repository", exact: true }).click();
   await page.getByRole("menuitemcheckbox", { name: "tools", exact: true }).click();
   const firstCommit = page.getByRole("listbox", { name: "Commits" }).getByRole("option").first();
   await expect(firstCommit.getByText("Commit 2", { exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 600, height: 550 });
   const acme = page.getByRole("menuitemcheckbox", { name: "acme-api" });
   await overflow.click();
   await page.getByRole("menuitem", { name: "Paths: tools", exact: true }).click();
