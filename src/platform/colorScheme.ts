@@ -382,6 +382,8 @@ const BASE_ATTRIBUTES: readonly AttributeDef[] = [
   syn("docCommentTag", "Comments › Doc comment › Tag", [LD], "doc-comment-tag"),
   syn("docCommentTagValue", "Comments › Doc comment › Tag value", [LD], "doc-comment-tag-value"),
   { ...syn("docCommentMarkup", "Comments › Doc comment › Markup", [LD], "doc-markup"), bg: "--syn-doc-markup-bg" },
+  // The line beside a rendered doc comment (IDEA's DOC_COMMENT_GUIDE).
+  { id: "docCommentGuide", name: "Comments › Doc comment › Guide", path: [LD], fg: "--border-doc-comment-guide" },
   syn("metadata", "Metadata", [LD], "decorator"),
   syn("operator", "Braces and Operators", [LD], "punct"),
   syn("markupTag", "Markup › Tag", [LD], "tag"),
@@ -547,6 +549,23 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
     }),
     language: "C#",
   },
+  // Rider colours the control-flow keywords (`if`, `return`, `throw`, …) apart from other keywords.
+  {
+    ...syn("csharp.controlFlowKeyword", "Keyword › Control flow keyword", ["C#"], "csharp-control-flow", {
+      inherit: "keyword",
+    }),
+    language: "C#",
+  },
+  // IntelliJ's Java › Reassigned local variable / parameter: underlined, otherwise the variable's own style.
+  ...(
+    [
+      ["reassignedLocal", "Variables › Reassigned local variable", "java-reassigned-local", "variable"],
+      ["reassignedParameter", "Parameters › Reassigned parameter", "java-reassigned-parameter", "param"],
+    ] as const
+  ).map(([id, name, token, inherit]) => ({
+    ...syn(`java.${id}`, name, ["Java"], token, { inherit, defaultEffect: "underline" }),
+    language: "Java",
+  })),
   // IntelliJ's Java › Class Fields: unset, each keeps the Language Defaults instance / static field style.
   ...(
     [
@@ -603,6 +622,8 @@ const SCHEME_VARS = new Set<string>([
   "--bg-editor-inline",
   "--fg-completion-match",
   "--fg-search-match",
+  // The Find in Files preview's match colour (IntelliJ's SEARCH_RESULT_ATTRIBUTES), on the scheme's text.
+  "--bg-search-result",
   "--matched-brace-weight",
   "--bg-matched-tag",
 ]);

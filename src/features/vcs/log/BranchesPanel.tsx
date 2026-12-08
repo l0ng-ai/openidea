@@ -9,10 +9,7 @@ import { useCallback, useContext, useEffect, useMemo, useState, type KeyboardEve
 import {
   branchFolderKeys,
   branchGroupKeys,
-  buildBranchTree,
-  buildMergedBranchTree,
   buildLineTree,
-  buildRepositoryBranchTree,
   filterBranchTree,
   favoritesInAny,
   isFavoriteBranch,
@@ -28,13 +25,15 @@ import { BranchSync } from "../BranchSync";
 import { summarizeBranchSync, type BranchSyncSummary } from "../branchSyncState";
 import { FetchButton } from "../FetchButton";
 import styles from "../GitLog.module.css";
+import { useLogTree } from "./useLogTree";
+import { invalidateLogRefs } from "../logRefresh";
 import { LogIdContext } from "../logContext";
 import { useLogOptions } from "../logOptions";
 import { canUpdateBranch, useBranchesPane, type BranchTarget } from "../logPaneActions";
 import { reloadLog, scopedLogRepositories, setLogBranches, setLogFilters, useGitLog } from "../logStore";
 import { branchesByRepo } from "../multiRoot";
 import { branchRepositoryRoots, commonBranches } from "../repoBranches";
-import { currentRepo, loadBranches, repoName, useVcs, useVcsKind } from "../store";
+import { currentRepo, loadBranches, repoName, sameBranches, useVcs, useVcsKind } from "../store";
 import { useBranchWorktrees } from "../worktrees";
 import { useLogRepositories, useReadOnlyLog } from "./logHooks";
 
@@ -65,6 +64,9 @@ function branchDetail(n: BranchTreeNode, total: number, sync: BranchSyncSummary 
   );
 }
 
+const EMPTY_BRANCHES: Branch[] = [];
+const EMPTY_TAGS: string[] = [];
+
 const GROUP_KEY = "openidea.vcs.branchesPane.groupByRepository";
 
 /** A merged ref acts in each repository that has it, with that repository's own branch. */
@@ -86,6 +88,16 @@ function sharedHead(roots: readonly string[]): string | null {
   const heads = useVcs.getState().heads;
   const first = heads[roots[0]!]?.head ?? null;
   return first && roots.every((r) => heads[r]?.head === first) ? first : null;
+}
+
+function mergeBranchLists(old: Record<string, Branch[]>, incoming: Record<string, Branch[]>): Record<string, Branch[]> {
+  let next = old;
+  for (const [repo, branches] of Object.entries(incoming)) {
+    if (sameBranches(old[repo], branches)) continue;
+    if (next === old) next = { ...old };
+    next[repo] = branches;
+  }
+  return next;
 }
 
 export function BranchesPanel() {
@@ -112,13 +124,9 @@ export function BranchesPanel() {
       ),
     [logRepositories, path, paths, repositoryFilter, branchRoots],
   );
-  const queriedRepositories = useMemo(
-    () => [...new Set([...availableRepositories, ...repositories])],
-    [availableRepositories, repositories],
-  );
   const readOnly = useReadOnlyLog();
   const worktreeFor = useBranchWorktrees(active && !readOnly);
-  const version = useVcs((s) => s.version);
+  const refsVersion = useVcs((s) => s.refsVersion);
   const [allBranches, setAllBranches] = useState<Record<string, Branch[]>>({});
   const [allTags, setAllTags] = useState<Record<string, string[]>>({});
   const [grouped, setGrouped] = useState(loadGrouped);
@@ -149,45 +157,55 @@ export function BranchesPanel() {
   const favoritesOf = useFavoriteBranchesOf();
   const { branches: filterBranches, branchTargets } = filters;
   const [query, setQuery] = useState("");
-  const [tags, setTags] = useState<string[]>([]);
+
   const kinds = useVcs((s) => s.kinds);
   // Tags are Git's (a working copy's tags/ folder is one of its lines); its lines are read from the
   // server (`svn list`), not on every refresh that moves Git's refs.
   const isGit = useCallback((repo: string | null) => (repo ? (kinds[repo] ?? "git") : "git") === "git", [kinds]);
+  const queriedRepositories = useMemo(() => {
+    if (!availableRepositories.length && !repositories.length && !allUnavailable && currentRepository)
+      return [currentRepository];
+    return [...new Set([...availableRepositories, ...repositories])];
+  }, [availableRepositories, repositories, allUnavailable, currentRepository]);
   const queriedGit = useMemo(() => queriedRepositories.filter(isGit), [queriedRepositories, isGit]);
   const queriedOther = useMemo(() => queriedRepositories.filter((repo) => !isGit(repo)), [queriedRepositories, isGit]);
-  // Branches reload when refs move (fetch, new tag…): the tags are re-read with them.
-  useEffect(() => {
-    const repo = availableRepositories[0] ?? currentRepo();
-    if (allUnavailable || !isGit(repo)) return;
-    let live = true;
-    call(commands.vcsTags(repo)).then(
-      (t) => live && setTags(t),
-      () => live && setTags([]),
-    );
-    return () => {
-      live = false;
-    };
-  }, [root, selectedBranches, availableRepositories, allUnavailable, isGit]);
+  // External read-only logs poll for moved refs instead of receiving the project's watcher events.
+  const externalGeneration = readOnly ? logGeneration : 0;
   useEffect(() => {
     let live = true;
     void branchesByRepo(queriedGit)
-      .then((value) => live && setAllBranches((all) => ({ ...all, ...value })))
+      .then((value) => {
+        if (live) setAllBranches((old) => mergeBranchLists(old, value));
+      })
       .catch(() => undefined);
-    // One repository's failure leaves the others' tags.
     void Promise.all(
       queriedGit.map(async (r) => [r, await call(commands.vcsTags(r)).catch(() => [] as string[])] as const),
-    )
-      .then((value) => live && setAllTags(Object.fromEntries(value)))
-      .catch(() => undefined);
+    ).then((entries) => {
+      if (!live) return;
+      setAllTags((old) => {
+        const next = Object.fromEntries(
+          entries.map(([repo, tags]) => {
+            const prev = old[repo];
+            return [
+              repo,
+              prev && prev.length === tags.length && prev.every((name, i) => name === tags[i]) ? prev : tags,
+            ];
+          }),
+        );
+        return entries.length === Object.keys(old).length && entries.every(([repo]) => old[repo] === next[repo])
+          ? old
+          : next;
+      });
+    });
     return () => {
       live = false;
     };
-  }, [queriedGit, version, logGeneration]);
+  }, [root, queriedGit, refsVersion, externalGeneration]);
   useEffect(() => {
     let live = true;
+    if (!queriedOther.length) return;
     void branchesByRepo(queriedOther)
-      .then((value) => live && setAllBranches((all) => ({ ...all, ...value })))
+      .then((value) => live && setAllBranches((all) => mergeBranchLists(all, value)))
       .catch(() => undefined);
     return () => {
       live = false;
@@ -196,48 +214,55 @@ export function BranchesPanel() {
   const merged = repositories.length > 1 && !grouped;
   // A Subversion root lists its lines of development (trunk, branches, tags), not Git's groups.
   const lines = useVcsKind(listedRepo ?? scopedRepo ?? currentRepository) === "subversion" && repositories.length < 2;
-  const allRoots = useMemo(() => {
-    if (allUnavailable || (!repositories.length && availableRepositories.length)) return [];
-    // Tags wait for their repository's branches, so a name shared by both is never picked half-known.
-    const shownTags = (listedRepo ? !allBranches[listedRepo] : !branchesLoaded)
-      ? []
-      : scopedRepo
-        ? (allTags[scopedRepo] ?? [])
-        : tags;
-    if (repositories.length < 2)
-      return lines
-        ? buildLineTree(branches, favoritesOf(listedRepo))
-        : buildBranchTree(branches, favoritesOf(listedRepo), shownTags);
-    const list = repositories.map((repo) => ({
-      root: repo,
-      name: repoName(branchRoots[repo] ?? repo),
-      branches: allBranches[repo] ?? [],
-      tags: allBranches[repo] ? (allTags[repo] ?? []) : [],
-    }));
-    return grouped
-      ? buildRepositoryBranchTree(list, favoritesOf)
-      : buildMergedBranchTree(
-          list,
-          list.flatMap((r) => favoritesInAny(r.branches, [favoritesOf(r.root)])),
-          currentRepository,
-        );
+  const singleBranches = repositories.length <= 1 ? branches : EMPTY_BRANCHES;
+  const treeInput = useMemo(() => {
+    const repo = repositories[0] ?? currentRepository ?? root ?? "";
+    const list =
+      repositories.length <= 1
+        ? [
+            {
+              root: repo,
+              name: repoName(repo),
+              branches: singleBranches,
+              favorites: favoritesOf(listedRepo),
+              tags: (listedRepo ? allBranches[listedRepo] : branchesLoaded)
+                ? (allTags[repo] ?? EMPTY_TAGS)
+                : EMPTY_TAGS,
+            },
+          ]
+        : repositories.map((repo) => ({
+            root: repo,
+            name: repoName(branchRoots[repo] ?? repo),
+            branches: allBranches[repo] ?? EMPTY_BRANCHES,
+            favorites: favoritesOf(repo),
+            tags: allBranches[repo] ? (allTags[repo] ?? EMPTY_TAGS) : EMPTY_TAGS,
+          }));
+    return {
+      repositories: lines || allUnavailable || (!repositories.length && availableRepositories.length) ? [] : list,
+      grouped,
+      current: currentRepository,
+    };
   }, [
+    root,
+    currentRepository,
+    lines,
     allUnavailable,
-    repositories,
     availableRepositories,
+    repositories,
     branchRoots,
     allBranches,
     allTags,
-    branches,
+    singleBranches,
     favoritesOf,
     listedRepo,
-    tags,
-    grouped,
-    currentRepository,
-    scopedRepo,
-    lines,
     branchesLoaded,
+    grouped,
   ]);
+  const gitTree = useLogTree(treeInput);
+  const allRoots = useMemo(
+    () => (lines && !allUnavailable ? buildLineTree(branches, favoritesOf(listedRepo)) : gitTree),
+    [lines, allUnavailable, branches, favoritesOf, listedRepo, gitTree],
+  );
   const roots = useMemo(() => filterBranchTree(allRoots, query), [allRoots, query]);
   // A new search shows every match expanded; within that search the user can still collapse and
   // expand (IDEA), and clearing it brings back the expansion from before the search.
@@ -481,7 +506,13 @@ export function BranchesPanel() {
           icon="refresh"
           title="Refresh"
           size="small"
-          onClick={() => (readOnly ? void reloadLog({ preserve: true }) : void loadBranches())}
+          onClick={() => {
+            if (readOnly) void reloadLog({ preserve: true });
+            else {
+              invalidateLogRefs();
+              void loadBranches();
+            }
+          }}
         />
         <IconButton icon="expand-all" title="Expand All" size="small" onClick={expandAll} />
         <IconButton icon="collapse-all" title="Collapse All" size="small" onClick={collapseAll} />

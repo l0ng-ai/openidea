@@ -26,12 +26,12 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
-  background: var(--bg-app);
+  background: var(--bg-editor, var(--bg-app));
   font-family: var(--openidea-editor-font, var(--font-mono));
   font-weight: var(--fw-code);
   font-size: var(--openidea-editor-font-size, var(--fs-code));
   line-height: var(--openidea-editor-line-height, var(--lh-code));
-  color: var(--fg);
+  color: var(--fg-editor, var(--fg));
 }
 .previewEditor {
   position: absolute;
@@ -46,6 +46,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  /* A message, not code: the UI's colours, as before. */
+  background: var(--bg-app);
   color: var(--fg-faint);
   font-family: var(--font-ui);
   font-size: var(--fs-ui);
@@ -67,9 +69,9 @@
   width: 48px;
   padding-right: 12px;
   text-align: right;
-  color: var(--fg-gutter);
+  color: var(--fg-line-number, var(--fg-gutter));
   background: inherit;
-  background-color: var(--bg-app);
+  background-color: var(--bg-editor-gutter, var(--bg-editor, var(--bg-app)));
 }
 .code {
   padding-right: 16px;
@@ -80,9 +82,11 @@
 .lineAdded {
   background: color-mix(in srgb, var(--success) 16%, transparent);
 }
-.lineDeleted .gutter,
+.lineDeleted .gutter {
+  background-color: color-mix(in srgb, var(--danger) 14%, var(--bg-editor-gutter, var(--bg-editor, var(--bg-app))));
+}
 .lineAdded .gutter {
-  background-color: transparent;
+  background-color: color-mix(in srgb, var(--success) 16%, var(--bg-editor-gutter, var(--bg-editor, var(--bg-app))));
 }
 .sign {
   flex: none;

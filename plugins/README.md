@@ -36,7 +36,7 @@ sdk/rust/openidea-plugin/     # the Rust SDK (host API, Plugin trait, mock host)
 crates/ide-plugin/tests/fixtures/  # test plugins: hello, jobs, language-toy, misbehave, semantic-tokens, hover, commit, inlay-hints, decorations, syntax-decorations
 ```
 
-The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.21.0`, world
+The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.22.0`, world
 `plugin`).
 
 ## 1. Quick start
@@ -443,9 +443,21 @@ are always available. Calling a gated function without its capability returns
 
 ## 3. Writing code (Rust SDK)
 
+### API 1.22
+
+API 1.22.0 is in development on `main`. Use `engines.openidea = "^1.22"` and the
+matching SDK. Plugins for 1.21 and earlier keep working. New in 1.22:
+
+- **Hidden commands.** `hidden = true` on a `[[contributes.commands]]` entry keeps
+  the command out of Search Everywhere, the Keymap, the Keymap Reference and the
+  toolbar picker. It stays runnable from everything that names it: gutter, hover
+  and code-lens actions, console links, notification actions, status bar items,
+  `[[contributes.menus]]`, `[[contributes.keymaps]]`, `prepareCommand` and
+  `host::execute_command`. Use it for plumbing commands that need an argument.
+
 ### API 1.21
 
-API 1.21.0 is in development on `main`. Use `engines.openidea = "^1.21"` and the
+API 1.21.0 shipped with OpenIDEA 0.1.58. Use `engines.openidea = "^1.21"` and the
 matching SDK. Plugins for 1.20 and earlier keep working. New in 1.21:
 
 - **Clone sources (`[[contributes.cloneSources]]`).** An entry in the Clone
@@ -1043,7 +1055,7 @@ then run `openidea-plugin check`.
 | `host::confirm(title, body)`                                                                                   | `ui.confirm`                                 | OK / Cancel; `true` on OK. Same rules as `pick`.                                                                                                                                                                                                                                                                                                                                                                                            |
 | `host::locale()`                                                                                               | `ui.locale`                                  | The IDE's UI language as a BCP 47 tag (`en`, `fr`, `zh-CN`); no capability. See _Translations_.                                                                                                                                                                                                                                                                                                                                             |
 | `host::log(level, msg)`                                                                                        | `log`                                        | IDE log, tagged with the plugin id. `eprintln!` output is logged too and shown when the plugin crashes.                                                                                                                                                                                                                                                                                                                                     |
-| `Project::find_files(glob, limit)`                                                                             | `workspace.project.find-files`               | Project-relative glob (`**/*Mapper.xml`); honours `.gitignore`; at most `limit` paths.                                                                                                                                                                                                                                                                                                                                                      |
+| `Project::find_files(glob, limit)`                                                                             | `workspace.project.find-files`               | Project-relative glob (`**/*Mapper.xml`); honours `.gitignore`; at most `limit` paths. Stops before the call deadline and returns an error instead of trapping when cancelled or timed out.                                                                                                                                                                                                                                                 |
 | `Project::symbols(query, limit)`                                                                               | `workspace.symbols`                          | New in 1.3; `project.read`. Fuzzy in-memory search (no LSP): name, camelCase kind, container and UTF-16 location. Queries ≤ 256 UTF-8 bytes; limits capped at 1000. Snapshot notes below.                                                                                                                                                                                                                                                   |
 | `host::publish_diagnostics(path, items)`                                                                       | `diagnostics.publish`                        | Replaces this plugin's problems for the file (editor squiggles and the Problems view); an empty list clears them.                                                                                                                                                                                                                                                                                                                           |
 | `host::fetch(request)` → `{status, headers, body}`                                                             | `net.fetch`                                  | See _Network_.                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -2393,6 +2405,10 @@ Only a grant's last path segment may contain `*`, for example
 `ipc:$TMPDIR/discord-ipc-*`. It never grants TCP. A remote project's connection
 runs on the server. Reads and writes honor cancellation and the call budget;
 reads return empty bytes on timeout or EOF, and each operation is capped at 1 MiB.
+Like `process` and `net`, connect, write and read stop shortly before the call's
+deadline, so a peer that stalls comes back as an error (or an empty read) the
+plugin can handle, not a timeout of the whole call. A write that fails may have
+sent part of its bytes; drop a framed connection after one.
 
 Secrets declared under `[[contributes.secrets]]` are entered by the user in
 Settings › Plugins and kept in the system keychain. The plugin never reads

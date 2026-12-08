@@ -7,8 +7,6 @@
 #![recursion_limit = "1024"]
 
 mod application_focus;
-#[cfg(target_os = "macos")]
-mod background_tab;
 mod built_in_server;
 mod cli;
 mod commands;
@@ -294,12 +292,6 @@ pub fn run() {
             }
             #[cfg(target_os = "linux")]
             linux_window_state::save_before_close(window.app_handle());
-            // A background tab's detached page is suspended: it would never answer the close, and a
-            // prompt it shows would stay off screen while the rest of the group closes around it.
-            #[cfg(target_os = "macos")]
-            if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
-                macos::attach(&webview);
-            }
             if let Some(w) = window.try_state::<WindowsState>() {
                 w.close_requested(window.label());
             }
@@ -336,7 +328,6 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             {
                 page_swipe::forget(window.label());
-                macos::forget_background(window.label());
                 titlebar::forget(window);
             }
             if windows::auxiliary_parent(window.label()).is_none() {

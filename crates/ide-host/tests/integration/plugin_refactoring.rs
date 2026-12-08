@@ -12,6 +12,7 @@ use std::{path::Path, sync::Arc};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn indexed_usages_rename_preview_staleness_and_grouped_undo() {
+    let _providers = crate::common::editor_providers_guard();
     let tmp = tempfile::tempdir().unwrap();
     let root = dunce::canonicalize(tmp.path()).unwrap();
     let first = root.join("definition.idx");

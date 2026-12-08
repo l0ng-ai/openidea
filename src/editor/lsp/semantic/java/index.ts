@@ -4,7 +4,7 @@ import { registerLanguageSemantics, type LanguageSemantics, type SemanticRange }
 import { javaCopyStringIntentions } from "./copyString";
 import { javaDeclarationRanges, javaFieldClass } from "./declarations";
 import { javaEscapeRanges } from "./escapes";
-import { isReassignedAt } from "./reassigned";
+import { reassignedAt } from "./reassigned";
 import { javaUnterminatedLiteralRanges } from "./unterminated";
 
 const TYPE_TOKENS = new Set(["class", "interface", "enum", "record", "annotation", "type", "typeParameter"]);
@@ -51,12 +51,18 @@ export function javaKeywordRanges(tree: Tree, doc: Text): SemanticRange[] {
       } else if (NAME_NODES.has(node.name) && !seen.has(node.from)) {
         seen.add(node.from);
         const at = node.from;
+        // One slice rules out both words for almost every name; `wordAt` then checks the rare match.
+        const head = doc.sliceString(at, at + 5);
         // Text heuristics: a `yield` after a comment is missed. A grammar that parses Java 21 would replace them.
-        if (wordAt(doc, at, "yield")) {
+        if (head === "yield" && wordAt(doc, at, "yield")) {
           const before = doc.sliceString(Math.max(0, at - 200), at).trimEnd();
           if (/[;{}:]$|^$/.test(before) && !NOT_YIELD_STATEMENT.test(doc.sliceString(at + 5, at + 9)))
             out.push(keyword(at, at + 5));
-        } else if (wordAt(doc, at, "when") && PATTERN_LABEL.test(doc.sliceString(Math.max(0, at - 300), at))) {
+        } else if (
+          head.startsWith("when") &&
+          wordAt(doc, at, "when") &&
+          PATTERN_LABEL.test(doc.sliceString(Math.max(0, at - 300), at))
+        ) {
           out.push(keyword(at, at + 4));
         }
       }
@@ -86,7 +92,8 @@ const javaSemantics: LanguageSemantics = {
     if (type === "property") classes.push(javaFieldClass(modifiers.includes("static"), modifiers.includes("readonly")));
     if (Object.hasOwn(TYPE_KIND_CLASS, type)) classes.push(TYPE_KIND_CLASS[type]!);
     else if (type === "class" && modifiers.includes("abstract")) classes.push("cm-sem-java-abstract-class");
-    if (tree && isReassignedAt(tree, doc, from)) classes.push("cm-sem-mutable");
+    const reassigned = tree && reassignedAt(tree, doc, from);
+    if (reassigned) classes.push(`cm-sem-java-reassigned-${reassigned}`);
   },
   intentions: javaCopyStringIntentions,
 };

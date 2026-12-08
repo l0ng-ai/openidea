@@ -77,6 +77,7 @@ fn every_new_kind_requires_api4_at_install() {
 }
 #[tokio::test(flavor = "multi_thread")]
 async fn editor_ops_merge_the_fixture_format_selection_and_execute_owned_commands() {
+    let _providers = crate::common::editor_providers_guard();
     let tmp = tempfile::tempdir().unwrap();
     let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir(&root).unwrap();
@@ -214,6 +215,9 @@ async fn editor_ops_merge_the_fixture_format_selection_and_execute_owned_command
     assert_eq!(listed[0]["id"], ID);
     let visual = invoke(&peer, "plugin_language_visuals", serde_json::json!({"doc":doc.id})).await;
     assert_eq!(visual["gutterActions"].as_array().unwrap().len(), 1);
+    // A server that turns out missing (here `taplo`, `sqls`) re-attaches the open documents to the
+    // servers the hook returns by then: a still-open `q.sql` could reach the fake SQL server.
+    ops::doc::doc_close(&host, "main", sql_doc.id).await.unwrap();
     set_editor_providers(Some(&p));
     injected_lsp(&host, &p, &root, &peer).await;
     p.set_enabled(ID, false).unwrap();
@@ -295,6 +299,10 @@ async fn injected_lsp(host: &Host, plugins: &PluginHost, root: &Path, remote: &i
             })
         }
     }
+    // A stalled step fails with its name instead of hanging the test (and the CI job).
+    async fn step<T>(name: &str, f: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(30), f).await.unwrap_or_else(|_| panic!("{name} timed out"))
+    }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let fake = Arc::new(Fake::default());
@@ -315,11 +323,17 @@ async fn injected_lsp(host: &Host, plugins: &PluginHost, root: &Path, remote: &i
     ));
     let path = root.join("injection.txt");
     std::fs::write(&path, "😀[[sql]] tail").unwrap();
-    let doc = ops::doc::doc_open(host, "main", path.clone()).await.unwrap();
-    let items = ops::lsp::lsp_completion(host, "main", RequestId(91), doc.id, Pos::new(0, 5), None).await.unwrap();
+    let doc = step("open", ops::doc::doc_open(host, "main", path.clone())).await.unwrap();
+    let items = step("completion", ops::lsp::lsp_completion(host, "main", RequestId(91), doc.id, Pos::new(0, 5), None))
+        .await
+        .unwrap();
     let item = items.items.into_iter().find(|i| i.label == "embedded-server").unwrap();
     assert_eq!(
-        ops::lsp::lsp_resolve_completion(host, "main", doc.id, item).await.unwrap().detail.as_deref(),
+        step("completion resolve", ops::lsp::lsp_resolve_completion(host, "main", doc.id, item))
+            .await
+            .unwrap()
+            .detail
+            .as_deref(),
         Some("resolved")
     );
     let opened = fake.docs.lock().clone();
@@ -328,34 +342,57 @@ async fn injected_lsp(host: &Host, plugins: &PluginHost, root: &Path, remote: &i
     let virtual_uri = opened.keys().next().unwrap().clone();
     assert!(!ide_lsp::uri_to_path(&virtual_uri).unwrap().exists());
     let before = fake.requests.lock().iter().filter(|(m, _)| m == "textDocument/completion").count();
-    ops::lsp::lsp_completion(host, "main", RequestId(92), doc.id, Pos::new(0, 2), None).await.unwrap();
-    assert_eq!(fake.requests.lock().iter().filter(|(m, _)| m == "textDocument/completion").count(), before);
-    let defs = ops::lsp::lsp_goto(host, "main", doc.id, Pos::new(0, 5), ide_lsp::types::GotoKind::Declaration).await;
-    // Declaration isn't advertised; definition exercises mapping without a plugin definition provider.
-    assert!(defs.is_err());
-    let defs =
-        ops::lsp::lsp_goto(host, "main", doc.id, Pos::new(0, 5), ide_lsp::types::GotoKind::Definition).await.unwrap();
-    assert_eq!(defs[0].path.0, path);
-    assert_eq!(defs[0].range, Range::new(Pos::new(0, 4), Pos::new(0, 7)));
-    let hover: Value = remote
-        .request(
-            "invoke",
-            json!({"window":"main","cmd":"lsp_hover","args":{"request":93,"doc":doc.id,"pos":{"line":0,"col":5}}}),
-            None,
-        )
-        .await
-        .unwrap();
-    assert!(hover.to_string().contains("embedded hover"), "{hover}");
-    ops::doc::doc_edit(
-        host,
-        "main",
-        doc.id,
-        doc.version,
-        ide_core::ChangeSet { changes: vec![ide_core::TextChange { from: 4, to: 7, insert: "SQL".into() }] },
+    step(
+        "completion outside the injection",
+        ops::lsp::lsp_completion(host, "main", RequestId(92), doc.id, Pos::new(0, 2), None),
     )
     .await
     .unwrap();
-    ops::lsp::lsp_completion(host, "main", RequestId(94), doc.id, Pos::new(0, 5), None).await.unwrap();
+    assert_eq!(fake.requests.lock().iter().filter(|(m, _)| m == "textDocument/completion").count(), before);
+    let defs = step(
+        "declaration",
+        ops::lsp::lsp_goto(host, "main", doc.id, Pos::new(0, 5), ide_lsp::types::GotoKind::Declaration),
+    )
+    .await;
+    // Declaration isn't advertised; definition exercises mapping without a plugin definition provider.
+    assert!(defs.is_err());
+    let defs = step(
+        "definition",
+        ops::lsp::lsp_goto(host, "main", doc.id, Pos::new(0, 5), ide_lsp::types::GotoKind::Definition),
+    )
+    .await
+    .unwrap();
+    assert_eq!(defs[0].path.0, path);
+    assert_eq!(defs[0].range, Range::new(Pos::new(0, 4), Pos::new(0, 7)));
+    let hover: Value = step(
+        "remote hover",
+        remote.request(
+            "invoke",
+            json!({"window":"main","cmd":"lsp_hover","args":{"request":93,"doc":doc.id,"pos":{"line":0,"col":5}}}),
+            None,
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(hover.to_string().contains("embedded hover"), "{hover}");
+    step(
+        "edit",
+        ops::doc::doc_edit(
+            host,
+            "main",
+            doc.id,
+            doc.version,
+            ide_core::ChangeSet { changes: vec![ide_core::TextChange { from: 4, to: 7, insert: "SQL".into() }] },
+        ),
+    )
+    .await
+    .unwrap();
+    step(
+        "completion after the edit",
+        ops::lsp::lsp_completion(host, "main", RequestId(94), doc.id, Pos::new(0, 5), None),
+    )
+    .await
+    .unwrap();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while fake.docs.lock().get(&virtual_uri).is_none_or(|s| s != "    SQL       ") {
         assert!(tokio::time::Instant::now() < deadline);
@@ -367,8 +404,8 @@ async fn injected_lsp(host: &Host, plugins: &PluginHost, root: &Path, remote: &i
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(project.lsp.injected_document(doc.id, Pos::new(0, 5)), doc.id);
-    ops::doc::doc_close(host, "main", doc.id).await.unwrap();
-    project.lsp.shutdown_all().await;
+    step("close", ops::doc::doc_close(host, "main", doc.id)).await.unwrap();
+    step("shutdown", project.lsp.shutdown_all()).await;
     project.lsp.set_servers_hook(Box::new(|_, _| Vec::new()));
     task.abort();
     let _ = task.await;
@@ -425,7 +462,7 @@ fn gutter_actions_see_the_editors_window_project() {
         text: "build\n".into(),
     };
     let argument = |project: Option<&Path>| {
-        let actions = p.language_gutter_actions(&doc, project);
+        let actions = p.language_gutter_actions(&doc, project).0;
         assert_eq!(actions.len(), 1);
         actions[0].1.argument.clone().unwrap()
     };
@@ -436,4 +473,31 @@ fn gutter_actions_see_the_editors_window_project() {
     // No window, or a root that is no open project: no invoking project.
     assert_eq!(argument(None), "gutter");
     assert_eq!(argument(Some(&tmp.path().join("elsewhere"))), "gutter");
+}
+
+/// A gutter-actions call dropped by the edit-path budget is reported by plugin, not answered as
+/// "no actions": the editor asks again instead of showing none.
+#[test]
+fn gutter_actions_report_the_plugins_too_late_to_answer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = PluginHost::new(
+        tmp.path().join("plugins"),
+        Arc::new(|_: Option<&str>, _| {}),
+        Limits { edit_soft: Duration::ZERO, ..Default::default() },
+    )
+    .unwrap();
+    p.install_from_dir(&fixture(), &Consent::all()).unwrap();
+    let doc = ProviderDocument {
+        path: tmp.path().join("a.txt"),
+        language: "text".into(),
+        version: 1,
+        text: "build\n".into(),
+    };
+    let (actions, late) = p.language_gutter_actions(&doc, None);
+    assert!(actions.is_empty());
+    assert_eq!(late, [ID]);
+    // In time: answered, nothing late.
+    let on_time = tempfile::tempdir().unwrap();
+    let (actions, late) = plugins(on_time.path()).language_gutter_actions(&doc, None);
+    assert_eq!((actions.len(), late.len()), (1, 0));
 }

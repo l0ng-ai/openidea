@@ -34,7 +34,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub const MANIFEST_FILE: &str = "plugin.toml";
 /// The plugin API (engine) version this host implements.
-pub const ENGINE_VERSION: &str = "1.21.0";
+pub const ENGINE_VERSION: &str = "1.22.0";
 /// The longest `[capabilities.reasons]` entry, in characters: a sentence or two.
 pub const MAX_CAPABILITY_REASON: usize = 500;
 /// The 0.1 API, still accepted for contribution-only packages and 0.1 components.
@@ -550,6 +550,19 @@ impl Manifest {
             .filter(|(point, _)| self.contributes.contains_key(*point))
             .map(|(_, cap)| cap)
             .collect()
+    }
+
+    /// Declared capabilities and any additional ones from validated contributions,
+    /// with their optional status. Refusing a contribution's capability leaves
+    /// the rest of the plugin working.
+    pub fn capabilities_with_contributions<'a>(
+        &'a self,
+        derived: &'a [Capability],
+    ) -> impl Iterator<Item = (&'a Capability, bool)> {
+        self.capabilities
+            .all()
+            .map(|cap| (cap, self.capabilities.is_optional(cap)))
+            .chain(derived.iter().filter(|cap| !self.declares(cap)).map(|cap| (cap, true)))
     }
 
     /// The declarations of one extension point: `[[contributes.x]]` gives

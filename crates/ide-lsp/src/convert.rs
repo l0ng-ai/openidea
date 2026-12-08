@@ -49,13 +49,16 @@ impl<'a> Conv<'a> {
     }
 
     fn text(&self, path: &Path) -> Option<Arc<DocText>> {
-        let mut cache = self.cache.lock();
-        cache
-            .entry(path.to_owned())
-            .or_insert_with(|| {
-                (self.lookup)(path).or_else(|| std::fs::read_to_string(path).ok().map(|t| Arc::new(DocText::new(&t))))
-            })
-            .clone()
+        // A hit is the common case (`pos` runs for every token, diagnostic and edit), so look
+        // it up by borrowed key rather than allocating one. The lookup and file read of a miss
+        // run outside the lock: they can be slow and lookup takes locks of its own.
+        let cached = self.cache.lock().get(path).cloned();
+        if let Some(cached) = cached {
+            return cached;
+        }
+        let text =
+            (self.lookup)(path).or_else(|| std::fs::read_to_string(path).ok().map(|t| Arc::new(DocText::new(&t))));
+        self.cache.lock().entry(path.to_owned()).or_insert(text).clone()
     }
 
     pub fn pos(&self, path: &Path, p: lsp::Position) -> Pos {
@@ -1713,6 +1716,40 @@ mod tests {
         let lookup = |_: &Path| Some(Arc::new(DocText::new("é = 1")));
         let conv = Conv::new(Encoding::Utf8, lookup);
         assert_eq!(conv.pos(Path::new("/a"), lsp::Position::new(0, 2)), p(0, 1));
+    }
+
+    /// A miss runs the lookup outside the cache lock: converting another path from a second
+    /// thread must not wait for it.
+    #[test]
+    fn lookup_runs_without_holding_the_cache_lock() {
+        let state = Arc::new((std::sync::Mutex::new((false, false)), std::sync::Condvar::new()));
+        let lookup_state = state.clone();
+        let conv = Arc::new(Conv::new(Encoding::Utf8, move |path: &Path| {
+            if path == Path::new("/slow") {
+                let (lock, condvar) = &*lookup_state;
+                let mut flags = lock.lock().unwrap();
+                flags.0 = true;
+                condvar.notify_all();
+                let (_guard, timeout) =
+                    condvar.wait_timeout_while(flags, std::time::Duration::from_secs(5), |f| !f.1).unwrap();
+                assert!(!timeout.timed_out(), "the cache lock was held across the lookup");
+            }
+            Some(Arc::new(DocText::new("ab")))
+        }));
+        let slow = {
+            let conv = conv.clone();
+            std::thread::spawn(move || conv.pos(Path::new("/slow"), lsp::Position::new(0, 1)))
+        };
+        let (lock, condvar) = &*state;
+        let mut flags = lock.lock().unwrap();
+        while !flags.0 {
+            flags = condvar.wait(flags).unwrap();
+        }
+        drop(flags);
+        assert_eq!(conv.pos(Path::new("/fast"), lsp::Position::new(0, 1)), p(0, 1));
+        lock.lock().unwrap().1 = true;
+        condvar.notify_all();
+        assert_eq!(slow.join().unwrap(), p(0, 1));
     }
 
     #[test]

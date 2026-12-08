@@ -49,7 +49,7 @@ import {
   useTextEditorWrappers,
   type EditorInput,
   type EditorKindContribution,
-  useEditorShown,
+  usePaneShown,
   type TextEditorWrapperContribution,
 } from "@/workbench/contributions";
 import { useDistractionFree } from "@/workbench/distractionFree";
@@ -578,7 +578,7 @@ function PaneBreadcrumbs({
 }
 
 function PaneContent({ paneId, tab, tabsVisible }: { paneId: string; tab: Tab; tabsVisible: boolean }) {
-  const shown = useEditorShown();
+  const shown = usePaneShown();
   const crumbs = !useDistractionFree((s) => s.active) && shown;
   const wrappers = useTextEditorWrappers((s) => s.wrappers);
   if (isTextInput(tab.input)) {

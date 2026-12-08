@@ -81,11 +81,20 @@
 }
 .row {
   display: grid;
-  /* Short filenames fit their content; longer names use at most a quarter of the row. */
+  /* calcMaxWidth measured this for the code column. Reserve it on a crop, but
+     keep ShowUsagesTable.MIN_COLUMN_WIDTH (200) for the filename column. */
+  --usages-code-reserve: max(
+    8em,
+    min(var(--usages-code-width, 8em), calc(100% - var(--usages-line-width, 5ch) - 200px - 2 * var(--space-2)))
+  );
+  /* Measured columns keep their width; code fills the remaining space. */
   grid-template-columns: minmax(
       0,
-      min(var(--usages-file-width, 176px), 25%, max(0px, calc(100% - 5ch - 8em - 2 * var(--space-2))))
-    ) 5ch minmax(8em, 1fr);
+      min(
+        var(--usages-file-width, 176px),
+        max(0px, calc(100% - var(--usages-line-width, 5ch) - var(--usages-code-reserve) - 2 * var(--space-2)))
+      )
+    ) var(--usages-line-width, 5ch) minmax(8em, 1fr);
   align-items: center;
   gap: var(--space-2);
   min-width: 0;

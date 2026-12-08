@@ -8,6 +8,7 @@ import styles from "./Session.module.css";
 
 export function AgentReply({
   text,
+  streaming,
   cwd,
   task,
   reply,
@@ -16,6 +17,7 @@ export function AgentReply({
   actions = true,
 }: {
   text: string;
+  streaming?: boolean;
   cwd: string;
   task?: RowTask;
   reply?: ReplyTurn;
@@ -26,7 +28,7 @@ export function AgentReply({
 }) {
   return (
     <div className={styles.reply}>
-      <Markdown text={text} cwd={cwd} onDiagramDrawn={onDiagramDrawn} />
+      <Markdown text={text} streaming={streaming} cwd={cwd} onDiagramDrawn={onDiagramDrawn} />
       {actions && text.trim() && (
         <div className={styles.replyFooter}>
           <ReplyActions text={text} task={task} reply={reply} turnCount={turnCount} />

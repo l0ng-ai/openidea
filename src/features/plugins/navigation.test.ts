@@ -1,4 +1,4 @@
-import { beforeEach, afterEach, expect, it, vi } from "vitest";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { useProject } from "@/platform/project";
@@ -271,4 +271,108 @@ it("dispatches large queues in 128-file batches without per-batch invalidation a
   expect(mocks.index.mock.calls[0]?.[0][0]).toBe("/project/Active.java");
   expect(mocks.index.mock.calls[0]?.[0]).toHaveLength(128);
   expect(mocks.index.mock.calls[1]?.[0]).toHaveLength(73);
+});
+
+describe("a plugin that crashes on a batch", () => {
+  const bulk = Array.from({ length: 300 }, (_, i) => `/project/Bulk${i}.java`);
+  const heavy = bulk[200]!;
+  const trap = { status: "error", error: { kind: "unavailable", message: "exceeded its CPU budget" } };
+  const notify = vi.fn();
+  let previous: ReturnType<typeof notifications>;
+  beforeEach(() => {
+    mocks.files.mockResolvedValue({
+      status: "ok",
+      data: { paths: bulk, indexing: false, extensions: ["java"], total: 300, truncated: false },
+    });
+    // The host clears the plugin's indexes while the call that trapped is still in flight.
+    mocks.index.mockImplementation(async (paths: string[]) => {
+      if (!paths.includes(heavy)) return { status: "ok", data: null };
+      mocks.pluginEvent?.({ type: "documentIndexesChanged" });
+      return trap;
+    });
+    previous = notifications();
+    provideNotificationService({ notify } as never);
+  });
+  afterEach(() => provideNotificationService(previous));
+  const crashed = () => mocks.index.mock.calls.filter(([paths]) => paths.includes(heavy)).length;
+
+  it("backs off, stops background indexing after the third crash and notifies once", async () => {
+    off = startPluginNavigation();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(crashed()).toBe(1);
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(crashed()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1_250);
+    expect(crashed()).toBe(2);
+    await vi.advanceTimersByTimeAsync(60_250);
+    expect(crashed()).toBe(3);
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(crashed()).toBe(3);
+    expect(mocks.files).toHaveBeenCalledTimes(3);
+    expect(notify).toHaveBeenCalledOnce();
+    expect(notify.mock.calls[0]![0].title).toBe("Plugin navigation indexing incomplete");
+  });
+
+  it("keeps the streak when the failed reply arrives before the indexes are cleared", async () => {
+    mocks.index.mockImplementation(async (paths: string[]) =>
+      paths.includes(heavy) ? trap : { status: "ok", data: null },
+    );
+    off = startPluginNavigation();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(notify).toHaveBeenCalledOnce();
+    mocks.pluginEvent?.({ type: "documentIndexesChanged" });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(mocks.files).toHaveBeenCalledTimes(1);
+    expect(crashed()).toBe(1);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(crashed()).toBe(2);
+    expect(notify).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [
+      "the plugin is updated",
+      () => usePlugins.setState({ plugins: usePlugins.getState().plugins.map((p) => ({ ...p, version: "2" })) }),
+    ],
+    ["the project changes", () => useProject.setState({ project: { root: "/other", trusted: true } as never })],
+  ])("indexes again at once when %s", async (_, change) => {
+    off = startPluginNavigation();
+    await vi.advanceTimersByTimeAsync(15_250 + 60_250);
+    expect(crashed()).toBe(3);
+    mocks.index.mockResolvedValue({ status: "ok", data: null });
+    mocks.index.mockClear();
+    change();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(mocks.index).toHaveBeenCalledTimes(3);
+  });
+
+  it("lets refactoring retry once after background indexing stopped", async () => {
+    off = startPluginNavigation();
+    await vi.advanceTimersByTimeAsync(15_250 + 60_250);
+    expect(crashed()).toBe(3);
+    await expect(synchronizeDocumentIndexes("/project/Bulk0.java", "refactor")).rejects.toThrow(
+      "Plugin indexes could not be updated",
+    );
+    expect(crashed()).toBe(4);
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(crashed()).toBe(4);
+    expect(notify).toHaveBeenCalledOnce();
+  });
+
+  it("forgets the streak after a full pass succeeds", async () => {
+    off = startPluginNavigation();
+    await vi.advanceTimersByTimeAsync(15_250);
+    expect(crashed()).toBe(2);
+    mocks.index.mockResolvedValue({ status: "ok", data: null });
+    await vi.advanceTimersByTimeAsync(60_250);
+    mocks.index.mockClear();
+    // A later crash waits the first delay again, not the stop that a third crash in a row would mean.
+    mocks.index.mockImplementationOnce(async () => {
+      mocks.pluginEvent?.({ type: "documentIndexesChanged" });
+      return trap;
+    });
+    mocks.events.get("fsChanged")?.({ created: [], modified: ["/project/Bulk0.java"], removed: [] });
+    await vi.advanceTimersByTimeAsync(15_250);
+    expect(mocks.index).toHaveBeenCalledTimes(4);
+  });
 });

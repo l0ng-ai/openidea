@@ -714,6 +714,45 @@ fn a_staged_rename_keeps_the_history_of_its_committed_name() {
     assert!(repo.blame(&added, None, None, utf8).unwrap().iter().all(|l| l.author == "Not Committed Yet"));
 }
 
+/// On a case-insensitive worktree the IDE may name a file otherwise than the index does. The
+/// lines' origin then gives Git's spelling, which the file's commits know it by: history may hold
+/// another file under the IDE's spelling.
+#[test]
+fn blame_gives_the_origin_in_gits_spelling_when_the_path_is_spelt_otherwise() {
+    let fx = Fixture::new();
+    fx.write("Name.txt", "one\ntwo\n");
+    let first = fx.commit_all("first");
+    fx.git(&["config", "core.ignorecase", "true"]);
+    let repo = fx.repo();
+    let utf8 = encoding_rs::UTF_8;
+    let blamed: Vec<_> = repo
+        .blame(&fx.path("name.txt"), None, None, utf8)
+        .unwrap()
+        .into_iter()
+        .map(|l| (l.commit, l.origin_path))
+        .collect();
+    let named = Some(ide_core::IpcPath(fx.path("Name.txt")));
+    assert_eq!(blamed, [(first.clone(), named.clone()), (first, named.clone())]);
+    let relative = repo.blame(Path::new("name.txt"), None, None, utf8).unwrap();
+    assert_eq!(relative.into_iter().map(|l| l.origin_path).collect::<Vec<_>>(), [named.clone(), named]);
+    let blamed: Vec<_> =
+        repo.blame(&fx.path("Name.txt"), None, None, utf8).unwrap().into_iter().map(|l| l.origin_path).collect();
+    assert_eq!(blamed, [None, None], "no origin when the path is spelt as Git spells it");
+}
+
+/// A backslash is part of a POSIX file name, not a separator: `a\b.txt` is not `a/b.txt`.
+#[cfg(not(windows))]
+#[test]
+fn blame_reads_a_backslash_in_a_file_name_as_part_of_it() {
+    let fx = Fixture::new();
+    fx.write("a/b.txt", "other\n");
+    fx.write("a\\b.txt", "one\n");
+    fx.commit_all("first");
+    let repo = fx.repo();
+    let blamed = repo.blame(&fx.path("a\\b.txt"), None, None, encoding_rs::UTF_8).unwrap();
+    assert_eq!(blamed.into_iter().map(|l| l.origin_path).collect::<Vec<_>>(), [None]);
+}
+
 #[test]
 fn log_filters_pagination_and_refs() {
     let fx = Fixture::new();
