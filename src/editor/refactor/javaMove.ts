@@ -6,8 +6,17 @@
  * as one change after its problems are confirmed.
  */
 import type { EditorView } from "@codemirror/view";
-import type { MoveDestination, MoveInfo, RefactoringProblem, ServerRefactored } from "@/bindings";
+import type {
+  MoveDestination,
+  MoveInfo,
+  MoveKind,
+  Pos,
+  RefactoringProblem,
+  ServerRefactored,
+  WorkspaceSymbol,
+} from "@/bindings";
 import { whenSynced } from "@/editor/api";
+import { inFileSet } from "@/platform/projectRoots";
 import { docOf, isUnavailable, lspRequest } from "@/editor/lsp/lsp";
 import { offsetToPos } from "@/editor/lsp/positions";
 import { showHint } from "@/editor/lsp/hint";
@@ -54,6 +63,69 @@ export function targetTypes(types: readonly unknown[], exclude: ReadonlySet<stri
       return name && !exclude.has(container ? `${container}.${name}` : name);
     })
     .sort((a, b) => text(a.name).localeCompare(text(b.name)));
+}
+
+/** The server identifies the primary top-level type even when Move starts on a reference. */
+export function currentPackage(qualifiedType: string): string {
+  return qualifiedType.substring(0, qualifiedType.lastIndexOf("."));
+}
+
+interface ClassDestination {
+  name: string;
+  qualifiedName: string;
+  container: string;
+}
+
+const TYPE_KINDS = new Set(["class", "interface", "struct"]);
+/** A static member can move into an enum; a type cannot (the server rejects that). */
+const STATIC_MEMBER_KINDS = new Set([...TYPE_KINDS, "enum"]);
+
+/** The declaring class of a static member label (`app.Dog.bark()` → `app.Dog`). */
+function declaringClass(label: string): string {
+  const withoutParams = label.replace(/\([^)]*\)\s*$/, "");
+  const dot = withoutParams.lastIndexOf(".");
+  return dot < 0 ? withoutParams : withoutParams.slice(0, dot);
+}
+
+/**
+ * Source classes from `workspace/symbol` that can receive a move. Library and JDK targets
+ * (non-file URIs) and other languages' files are not valid destinations, and neither is the
+ * moved type, its nested types, or the declaring class of a moved static member.
+ */
+export function classDestinations(
+  symbols: readonly WorkspaceSymbol[],
+  info: MoveInfo,
+  inProject: (path: string) => boolean = () => true,
+): ClassDestination[] {
+  const parent = declaringClass(info.label);
+  const excluded =
+    info.kind === "type"
+      ? (name: string) => name === info.label || name === parent || name.startsWith(`${info.label}.`)
+      : info.kind === "staticMember"
+        ? (name: string) => name === parent
+        : () => false;
+  const seen = new Set<string>();
+  const kinds = info.kind === "staticMember" ? STATIC_MEMBER_KINDS : TYPE_KINDS;
+  const candidates: ClassDestination[] = [];
+  for (const symbol of symbols) {
+    if (
+      !kinds.has(symbol.kind) ||
+      symbol.location.uri ||
+      !symbol.location.path.endsWith(".java") ||
+      !inProject(symbol.location.path)
+    )
+      continue;
+    const container = symbol.container ?? "";
+    const candidate = {
+      name: symbol.name,
+      qualifiedName: container ? `${container}.${symbol.name}` : symbol.name,
+      container,
+    };
+    if (excluded(candidate.qualifiedName) || seen.has(candidate.qualifiedName)) continue;
+    seen.add(candidate.qualifiedName);
+    candidates.push(candidate);
+  }
+  return candidates.sort((a, b) => a.qualifiedName.localeCompare(b.qualifiedName));
 }
 
 /** The problem that stops a move: a fatal one. Errors and warnings are conflicts the user may accept. */
@@ -260,33 +332,108 @@ export interface MoveDestinationRow {
 }
 
 export function moveDestinationRows(info: MoveInfo): MoveDestinationRow[] {
-  return info.destinations.map((destination) => {
-    if (destination.kind === "package") {
-      return {
-        destination,
-        label: destination.name,
-        detail: destination.current ? tx("Current package") : destination.detail || undefined,
-        disabled: destination.current ? tx("Current package") : undefined,
-      };
-    }
+  const rows: MoveDestinationRow[] = [];
+  for (const destination of info.destinations) {
     if (destination.kind === "newFile") {
-      return { destination, label: tx`Move ${destination.name} to a new file` };
-    }
-    if (destination.kind === "field" || destination.kind === "parameter") {
-      return {
+      rows.push({ destination, label: tx("Move to a New File…") });
+    } else if (destination.kind === "field" || destination.kind === "parameter") {
+      rows.push({
         destination,
         label: `${destination.targetType} ${destination.name}`,
         detail: destination.isField ? tx("Field") : tx("Parameter"),
-      };
+      });
     }
-    return { destination, label: destination.name, detail: destination.qualifiedName || undefined };
+  }
+  return rows;
+}
+
+/** The package the file is in, as the default value of the package prompt. */
+function promptPackage(view: EditorView, doc: number, pos: Pos, head: number, info: MoveInfo) {
+  const name = info.label;
+  openPopup({
+    kind: "rename",
+    anchor: caretAnchor(view, head),
+    title: tx`Move ${name} to Package`,
+    initial: currentPackage(info.label),
+    allowEmpty: true,
+    hint: tx("Package name"),
+    onSubmit: (pkg) => {
+      // An empty name is the default package; only a cancelled prompt is ignored.
+      void runJavaMove(view, doc, pos, info.kind, { kind: "package", id: pkg, name: "" });
+    },
+  });
+}
+
+/** Finds the class by name, then runs the move directly or lets the user pick among matches. */
+function promptClass(view: EditorView, doc: number, pos: Pos, head: number, info: MoveInfo) {
+  const name = info.label;
+  openPopup({
+    kind: "rename",
+    anchor: caretAnchor(view, head),
+    title: tx`Move ${name} to Class`,
+    initial: "",
+    hint: tx("Class name"),
+    onSubmit: (query) => {
+      if (!query) return;
+      void (async () => {
+        const state = view.state;
+        let symbols: WorkspaceSymbol[];
+        try {
+          symbols = await lspRequest(() => commands.lspWorkspaceSymbols(nextRequestId(), query));
+        } catch (e) {
+          if (!isCancelled(e)) showHint(view, cannotPerform(errorText(e)));
+          return;
+        }
+        if (view.state.doc !== state.doc || view.state.selection.main.head !== head) return;
+        const candidates = classDestinations(symbols, info, (path) => inFileSet("all", path));
+        if (!candidates.length) {
+          showHint(view, cannotPerform(tx("No classes found")));
+          return;
+        }
+        const run = (candidate: ClassDestination) =>
+          void runJavaMove(view, doc, pos, info.kind, {
+            kind: "class",
+            id: candidate.qualifiedName,
+            name: "",
+          });
+        if (candidates.length === 1) return run(candidates[0]!);
+        choose(
+          view,
+          tx`Move ${name} to Class`,
+          candidates.map((candidate, i) => ({
+            id: `${i}`,
+            label: candidate.name,
+            detail: candidate.container,
+            icon: "class",
+            run: () => run(candidate),
+          })),
+        );
+      })();
+    },
+  });
+}
+
+/** Asks for the file name behind the server's suggested `newFile` destination. */
+function promptNewFile(view: EditorView, doc: number, pos: Pos, head: number, info: MoveInfo, initial: string) {
+  const name = info.label;
+  openPopup({
+    kind: "rename",
+    anchor: caretAnchor(view, head),
+    title: tx`Move ${name} to a new file`,
+    initial,
+    hint: tx("New file name"),
+    onSubmit: (fileName) => {
+      const base = fileName.replace(/\.java$/, "");
+      if (base) void runJavaMove(view, doc, pos, info.kind, { kind: "newFile", id: "newFile", name: base });
+    },
   });
 }
 
 async function runJavaMove(
   view: EditorView,
   doc: number,
-  pos: { line: number; col: number },
+  pos: Pos,
+  kind: MoveKind,
   destination: MoveDestination,
 ): Promise<void> {
   // The caret may have moved while the chooser was open; the position the
@@ -297,7 +444,11 @@ async function runJavaMove(
   try {
     await whenSynced(view);
     moved = await lspRequest(() =>
-      commands.lspMoveEdit(nextRequestId(), doc, pos, { kind: destination.kind, id: destination.id }),
+      commands.lspMoveEdit(nextRequestId(), doc, pos, kind, {
+        kind: destination.kind,
+        id: destination.id,
+        name: destination.name ?? "",
+      }),
     );
   } catch (e) {
     if (!isCancelled(e)) showHint(view, cannotPerform(errorText(e)));
@@ -339,22 +490,40 @@ export async function startJavaMove(view: EditorView): Promise<boolean> {
       return true;
     }
     if (view.state.doc !== state.doc || view.state.selection.main.head !== head) return true;
-    const rows = moveDestinationRows(info);
-    if (!rows.length) {
-      showHint(view, cannotPerform(tx("Nothing to move here")));
-      return true;
+    const items: ListPopupItem[] = [];
+    if (info.kind === "type" && info.topLevel) {
+      items.push({
+        id: "package",
+        label: tx("Move to Package…"),
+        icon: "package",
+        run: () => promptPackage(view, ctx.doc, pos, head, info),
+      });
     }
-    choose(
-      view,
-      tx`Move ${info.label}`,
-      rows.map((row) => ({
+    for (const row of moveDestinationRows(info)) {
+      items.push({
         id: `${row.destination.kind}:${row.destination.id}`,
         label: row.label,
         detail: row.detail,
         disabled: row.disabled ?? null,
-        run: () => void runJavaMove(view, ctx.doc, pos, row.destination),
-      })),
-    );
+        run: () =>
+          row.destination.kind === "newFile"
+            ? promptNewFile(view, ctx.doc, pos, head, info, row.destination.name)
+            : void runJavaMove(view, ctx.doc, pos, info.kind, row.destination),
+      });
+    }
+    if (info.kind === "type" || info.kind === "staticMember") {
+      items.push({
+        id: "class",
+        label: tx("Move to Class…"),
+        icon: "class",
+        run: () => promptClass(view, ctx.doc, pos, head, info),
+      });
+    }
+    if (!items.length) {
+      showHint(view, cannotPerform(tx("Nothing to move here")));
+      return true;
+    }
+    choose(view, tx`Move ${info.label}`, items);
     return true;
   } finally {
     moveBusy = false;

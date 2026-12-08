@@ -152,24 +152,43 @@
 .rowActions:focus-within {
   display: flex;
 }
-/* The actions take the age's place, as in IDEA's hover toolbars, so the title keeps its room. */
-.row:hover .age,
-.row:has(.rowActions:focus-within) .age {
-  display: none;
-}
-/* The status mark sits in a fixed slot just before the age, so marks form a column. */
-.status {
-  flex: none;
+.rowTail {
   display: flex;
   align-items: center;
-  justify-content: center;
-  width: 16px;
+  gap: var(--space-1);
+  flex: none;
   margin-left: auto;
+  margin-right: var(--space-2);
 }
-.row:has(.status) .age,
-.row:hover .status,
-.row:has(.rowActions:focus-within) .status {
-  margin-left: 0;
+.rowTail .rowActions {
+  margin: 0;
+}
+.rowTail .rowActions:empty,
+.status:empty {
+  display: none;
+}
+.status {
+  width: 16px;
+  display: grid;
+  place-items: center;
+}
+/* Only the timestamp and pin share this slot. Other actions appear on the title side. */
+.rowEnd {
+  width: max(var(--task-age-width), var(--h-control-small));
+  font-size: var(--fs-small);
+  display: flex;
+  justify-content: flex-end;
+}
+.rowEnd .age {
+  margin: 0;
+  padding: 0;
+}
+.row:hover .rowEnd .age,
+.rowTail:focus-within .age {
+  display: none;
+}
+.rowTail:focus-within .rowActions:not(:empty) {
+  display: flex;
 }
 .rowAction {
   display: flex;
@@ -198,17 +217,11 @@
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
-.ready {
-  color: var(--success);
-}
 .interrupted {
   color: var(--warning);
 }
 .failed {
   color: var(--danger);
-}
-.archived {
-  color: var(--fg-subtle);
 }
 
 .empty {

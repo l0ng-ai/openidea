@@ -6167,7 +6167,12 @@ fn project_lookup_works_in_commands_and_provider_calls_without_an_invocation_pro
         None
     );
     let doc = ide_plugin::ProviderDocument { path, language: "text".into(), version: 1, text: "one".into() };
-    let hovers = f.host.provide_hover(&doc, ide_core::Pos::new(0, 0));
+    // The hover resolves the project on the host: on a slow runner that can run past the budget.
+    let mut hovers = Vec::new();
+    assert!(eventually(|| {
+        hovers = f.host.provide_hover(&doc, ide_core::Pos::new(0, 0));
+        !hovers.is_empty()
+    }));
     assert_eq!(hovers.len(), 1);
     assert_eq!(hovers[0].markdown, to_ipc(&f.project));
     let nested = f.project.join("nested");

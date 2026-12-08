@@ -60,7 +60,11 @@ export class OutputReducer {
       if (cell.id !== event.cell) return cell;
       let outputs: unknown[] = cell.outputs;
       let executionCount = cell.executionCount;
-      if (event.kind === "clear_output") {
+      let metadata = cell.metadata;
+      if (event.kind === "execution_timing") {
+        const execution = { ...object(own(metadata, "execution")), [String(content.key)]: content.date };
+        metadata = { ...object(metadata), execution } as typeof metadata;
+      } else if (event.kind === "clear_output") {
         if (content.wait === true) this.waiting.add(cell.id);
         else {
           this.waiting.delete(cell.id);
@@ -78,7 +82,7 @@ export class OutputReducer {
           outputs = [...outputs, { ...body, output_type: event.kind }];
         }
       }
-      return { ...cell, outputs: outputs as typeof cell.outputs, executionCount };
+      return { ...cell, outputs: outputs as typeof cell.outputs, executionCount, metadata };
     });
     return { snapshot: { ...snapshot, cells, version: event.version, dirty: event.dirty }, refresh: false };
   }

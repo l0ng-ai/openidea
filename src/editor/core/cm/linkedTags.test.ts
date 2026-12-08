@@ -390,7 +390,6 @@ describe("linked html tags", () => {
           prefsExtension({
             prefs: validateEditorExtras({ smartKeys }),
             path: "",
-            softWrap: false,
             showWhitespace: false,
             hardWrapAt: 120,
             readOnly: false,
@@ -422,7 +421,6 @@ describe("linked html tags", () => {
             prefsExtension({
               prefs: validateEditorExtras({ smartKeys: {} }),
               path: "",
-              softWrap: false,
               showWhitespace: false,
               hardWrapAt: 120,
               readOnly: false,

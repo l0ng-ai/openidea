@@ -99,6 +99,7 @@ stdio 配置大致如下（路径以你机器上的为准）：
 | HTTP 客户端 | `http_list_requests`、`http_run_request`                                                                                                                                                                                                                                                                                                            |
 | 数据库      | `list_database_connections`、`list_database_schemas`、`list_schema_objects`、`get_database_object_description`、`execute_sql_query`                                                                                                                                                                                                                 |
 | 自动化      | `list_automations`、`preview_automation_schedule`、`save_automation`、`control_automation`、`schedule_next_run`                                                                                                                                                                                                                                     |
+| 插件视图    | `list_plugin_views`、`reveal_plugin_view`                                                                                                                                                                                                                                                                                                           |
 
 几点说明：
 
@@ -121,6 +122,8 @@ stdio 配置大致如下（路径以你机器上的为准）：
 - `list_automations` 列出项目的智能体自动化、近期运行记录、活动会话计划（`Send Later` 与 `/loop`）以及调度器状态（`includeMarkdown: true` 可附带便携 `.automation.md` 文本）；`preview_automation_schedule` 校验触发器并预览后续带时区的触发时间。`save_automation` 创建或更新项目自动化（支持导入 `.automation.md`；非计划项更新默认保留有效的未来智能体覆盖，传入 `clearOverride: true` 可显式清除），`control_automation` 用于启用、暂停（`pause` / `pause_all`）、立即运行或删除自动化。这两个项目级写入工具即使开启勇敢模式也始终在已打开的受信任项目窗口中请求确认，绝不修改开机自启服务或审批上限设置，并拒绝来自无人值守计划运行的调用。当自动化开启 **允许智能体自行安排下一次运行（无人值守）**（`allowAgentSchedule`）时，其正在执行的计划运行（通过每会话不可猜测的能力随机数认证，包括纯对话 `ChatOnly`、无头后台及 `oneShot` 一次性起链运行）可调用 `schedule_next_run`，无需确认即可写入一次性 `nextRunOverrideMs` 与可选 `nextPromptOverride`（`done: true` 会清除覆盖并恢复常规计划，`manual` 自动化保持空闲，`oneShot` 自动化在运行结束且未续排下一次时自动停用），同时强制执行最短 60 秒延迟并遵循 `maxRuns` 与 `disableAfter` 限制。
 - `xdebug_*` 工具把 IDE 的调试器开放给智能体（对应 JetBrains 的 Debugger MCP 工具集）。`xdebug_get_debugger_status` 列出当前会话；把返回的 `id`（会话名，重名时为 `名称#编号`）作为其他工具的 `sessionId`。`xdebug_start_debugger_session` 与 `execute_run_configuration` 使用相同的运行配置和代码运行点，询问后由 IDE 自己的 Debug 操作构建启动配置并在调试工具窗口中打开会话；程序输出在那里，而不在工具结果中。此工具需要项目窗口。
 - `xdebug_set_breakpoint` 设置的是编辑器的断点：它们显示在边栏和“查看断点”中，随项目一起持久化，并同步到后端供调试会话使用。`xdebug_list_breakpoints` 读取同一份列表，返回可用于更新和删除的规范 `id`。为兼容而接受 `temporary`、`isLogStack` 和 `suspendPolicy`，但未实现。`RESUME` 之后调用 `xdebug_control_session(action=WAIT_FOR_PAUSE)`，再用 `xdebug_get_stack` / `xdebug_get_frame_values`；上一次暂停得到的帧索引和值路径不能复用。
+
+**设置 › 智能体 › MCP › IDE 服务器 › 暴露的 IDE 工具** 在打开页面时按类别列出全部工具。取消勾选某个工具（或某个类别，作用于其中全部工具）并应用后，就不再提供该工具：客户端的 `tools/list` 里不再出现它，调用它也会被拒绝。该选择保存在全局 `settings.toml` 的 `[mcpServer]` 下的 `disabledTools` 中。
 
 ## 在运行工具窗口中执行命令
 

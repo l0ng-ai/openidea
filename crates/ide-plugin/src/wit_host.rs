@@ -615,6 +615,21 @@ impl StoreData {
         Ok(())
     }
 
+    /// Non-modal UI presentation (revealing tool windows, opening content/log/diff tabs,
+    /// locations, or terminals): allowed from commands/events and from MCP tool calls
+    /// targeting an open project window.
+    fn require_presentation_window(&self) -> Result<(), wit::Error> {
+        if !self.interactive && !self.can_present {
+            return Err(wit::Error::Invalid(
+                "can only present UI from a command, event, or an MCP tool call in an open window".into(),
+            ));
+        }
+        if self.invocation.client.is_none() {
+            return Err(wit::Error::Invalid("requires an open project window".into()));
+        }
+        Ok(())
+    }
+
     /// APIs reserved for commands and events exclude code-action resolution.
     fn require_interactive(&self) -> Result<(), wit::Error> {
         if self.interactive {
@@ -1184,7 +1199,12 @@ impl workspace::HostProject for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
-        Ok(self.host.find_files(&root, &glob, limit.min(MAX_FIND) as usize).map_err(to_wit))
+        let deadline = Instant::now() + self.io_timeout();
+        let result = self.host.find_files(&root, &glob, limit.min(MAX_FIND) as usize, &self.cancel.token(), deadline);
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result.map_err(to_wit))
     }
 
     fn symbols(
@@ -2341,6 +2361,9 @@ impl StoreData {
             if name.is_empty() || name.len() > MAX_ENV_NAME || name.contains(['=', '\0']) {
                 return Err(wit::Error::Invalid(format!("{name:?} is not an environment variable name")));
             }
+            if ide_extension::is_code_injection_env(name) {
+                return Err(wit::Error::Invalid(format!("{name:?} cannot be set by a plugin")));
+            }
             if value.len() > MAX_ENV_VALUE || value.contains('\0') {
                 return Err(wit::Error::Invalid(format!("the value of {name:?} is too long or holds a NUL")));
             }
@@ -2625,7 +2648,7 @@ impl views::Host for StoreData {
             .map_err(to_wit))
     }
     fn open_content_tab(&mut self, tab: views::ContentTab) -> Fallible<()> {
-        if let Err(e) = self.require_window() {
+        if let Err(e) = self.require_presentation_window() {
             return Ok(Err(e));
         }
         Ok(self
@@ -2639,14 +2662,14 @@ impl views::Host for StoreData {
             .map_err(to_wit))
     }
     fn open_diff(&mut self, diff: views::ContentDiff, file_name: Option<String>) -> Fallible<()> {
-        if let Err(e) = self.require_window() {
+        if let Err(e) = self.require_presentation_window() {
             return Ok(Err(e));
         }
         let diff = crate::FileDiff::from(crate::ContentDiff::from(diff));
         Ok(self.host.open_diff(self.invocation.client.as_deref().unwrap(), diff, file_name).map_err(to_wit))
     }
     fn open_file_diff(&mut self, diff: views::FileDiff, file_name: Option<String>) -> Fallible<()> {
-        if let Err(e) = self.require_window() {
+        if let Err(e) = self.require_presentation_window() {
             return Ok(Err(e));
         }
         Ok(self.host.open_diff(self.invocation.client.as_deref().unwrap(), diff.into(), file_name).map_err(to_wit))
@@ -2670,11 +2693,11 @@ impl views::Host for StoreData {
     }
 
     fn reveal(&mut self, view: String) -> Fallible<()> {
-        if let Err(e) = self.require_interactive() {
+        if let Err(e) = self.require_presentation_window() {
             return Ok(Err(e));
         }
         let client = self.invocation.client.clone();
-        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64)).map_err(to_wit))
+        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64), self.interactive).map_err(to_wit))
     }
 
     fn set_badge(&mut self, view: String, badge: Option<String>) -> Fallible<()> {
@@ -2693,11 +2716,19 @@ impl views::Host for StoreData {
         if message.len() > MAX_VIEW_MESSAGE {
             return Ok(Err(wit::Error::Invalid(format!("messages are limited to {MAX_VIEW_MESSAGE} bytes"))));
         }
+        if self.in_mcp_call && self.invocation.client.is_none() {
+            return Ok(Err(wit::Error::Invalid("requires an open project window".into())));
+        }
         let client = self.invocation.client.clone();
         Ok(self.host.post_view_message(client.as_deref(), &clip(view, 64), message).map_err(to_wit))
     }
 
     fn open_terminal(&mut self, title: String, program: String, args: Vec<String>) -> Fallible<()> {
+        if !self.interactive
+            && let Err(e) = self.require_presentation_window()
+        {
+            return Ok(Err(e));
+        }
         if let Err(e) = self.require(Capability::Process(program.clone())) {
             return Ok(Err(e));
         }
@@ -2711,7 +2742,8 @@ impl views::Host for StoreData {
     }
 
     fn open_log_tab(&mut self, key: String, title: String, log: views::ProcessLog) -> Fallible<()> {
-        if let Err(e) = self.require_interactive().and_then(|()| self.require(Capability::Process(log.program.clone())))
+        if let Err(e) =
+            self.require_presentation_window().and_then(|()| self.require(Capability::Process(log.program.clone())))
         {
             return Ok(Err(e));
         }
@@ -2735,10 +2767,17 @@ impl views::Host for StoreData {
 
     fn open_location(&mut self, path: String, line: u32, column: u32) -> Fallible<()> {
         if let Ok(real) = sandbox::resolve_granted(&self.builtin_read_roots(), &path) {
-            if let Err(e) = self.require_interactive() {
+            if !self.interactive
+                && let Err(e) = self.require_presentation_window()
+            {
                 return Ok(Err(e));
             }
             return Ok(self.host.open_location(self.client(), &real, line, column).map_err(to_wit));
+        }
+        if !self.interactive
+            && let Err(e) = self.require_presentation_window()
+        {
+            return Ok(Err(e));
         }
         if let Err(e) = self.require(Capability::ProjectRead) {
             return Ok(Err(e));
@@ -3524,7 +3563,7 @@ impl bindings::openidea::plugin::output::Host for StoreData {
         Ok(self.host.output_write(&channel, None).map_err(to_wit))
     }
     fn reveal(&mut self, channel: String) -> Fallible<()> {
-        if let Err(e) = self.require_window() {
+        if let Err(e) = self.require_presentation_window() {
             return Ok(Err(e));
         }
         Ok(self.host.output_reveal(self.invocation.client.as_deref().expect("checked"), &channel).map_err(to_wit))

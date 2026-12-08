@@ -72,7 +72,9 @@ test("keeps local and remote projects flat in all recent-project lists without r
   });
 
   // 1. The project widget uses the same row layout for local and remote projects.
-  await page.getByRole("button", { name: "openidea_all" }).click();
+  const projectWidget = page.getByRole("button", { name: "openidea_all" });
+  await expect(projectWidget.locator("[data-project-widget-icon][data-remote-badge]")).toHaveCount(0);
+  await projectWidget.click();
   const projectPopup = page.getByRole("dialog", { name: "Projects" });
   await expect(projectPopup).toBeVisible();
   await expect(projectPopup).toContainText("Open Projects");
@@ -110,6 +112,49 @@ test("keeps local and remote projects flat in all recent-project lists without r
   await expect(projectPopup.getByRole("separator")).toHaveCount(2);
   await page.keyboard.press("Escape");
   await expect(projectPopup).toBeHidden();
+
+  // Remote project windows show the matching remote badge on the title bar project widget icon.
+  await page.evaluate(async () => {
+    const projectMod = "/src/platform/project.ts";
+    const remoteMod = "/src/platform/remote.ts";
+    const { useProject } = await import(/* @vite-ignore */ projectMod);
+    const { useRemote } = await import(/* @vite-ignore */ remoteMod);
+    useRemote.setState({
+      session: {
+        target: { kind: "ssh", config: "devbox" },
+        root: "/home/coder/git/openidea_all",
+        host: "dev@devbox.coder:22",
+        os: "linux",
+        commands: [],
+        idlePolicy: null,
+      },
+      lost: null,
+      takenOver: false,
+      reconnecting: false,
+    });
+    const prev = useProject.getState().project;
+    if (prev) {
+      useProject.setState({
+        project: { ...prev, name: "openidea_all", displayName: "openidea_all", root: "/home/coder/git/openidea_all" },
+      });
+    }
+  });
+  await expect(projectWidget.locator("[data-project-widget-icon][data-remote-badge]")).toHaveCount(1);
+  await expect(projectWidget.locator("[data-project-widget-icon] svg")).toBeVisible();
+  await page.evaluate(async () => {
+    const projectMod = "/src/platform/project.ts";
+    const remoteMod = "/src/platform/remote.ts";
+    const { useProject } = await import(/* @vite-ignore */ projectMod);
+    const { useRemote } = await import(/* @vite-ignore */ remoteMod);
+    useRemote.setState({ session: null, lost: null, takenOver: false, reconnecting: false });
+    const prev = useProject.getState().project;
+    if (prev) {
+      useProject.setState({
+        project: { ...prev, name: "openidea_all", displayName: "openidea_all", root: "/Users/dev/git/openidea_all" },
+      });
+    }
+  });
+  await expect(projectWidget.locator("[data-project-widget-icon][data-remote-badge]")).toHaveCount(0);
 
   // 2. Recent Projects popup is flat and never overlaps rows, including search results.
   await page.evaluate(async () => {

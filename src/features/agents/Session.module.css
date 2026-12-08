@@ -554,10 +554,10 @@
   white-space: nowrap;
 }
 
-::highlight(agent-find) {
+.stream ::highlight(agent-find) {
   background-color: var(--bg-text-search-result);
 }
-::highlight(agent-find-current) {
+.stream ::highlight(agent-find-current) {
   background-color: var(--bg-text-search-result-current);
 }
 
@@ -776,14 +776,6 @@
   text-align: left;
   white-space: pre-wrap;
 }
-.fileLink {
-  color: var(--link);
-  cursor: pointer;
-}
-.fileLink:hover {
-  text-decoration: underline;
-}
-
 .markdown :global(ul),
 .markdown :global(ol) {
   --md-list-indent: 1.55em;
@@ -2946,59 +2938,56 @@
   color: var(--fg-secondary);
 }
 
-/* Inline semantic entities inside Markdown replies: file/folder icons, PR/Issue status pills, Commit SHA chips. */
+/* Inline references are links, including those written as code spans in a reply. */
+.iconReference {
+  /* Reserve the icon’s space on the first line so long labels still flow with the paragraph. */
+  position: relative;
+  padding-inline-start: calc(var(--reference-icon-size) + var(--space-1));
+}
+.shortReference {
+  white-space: nowrap;
+}
 .inlineEntityIcon {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0;
   display: inline-flex;
+  height: 1em;
   align-items: center;
-  vertical-align: -2px;
-  margin-right: 4px;
   -webkit-user-select: none;
   user-select: none;
 }
-.entityPill {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 6px 0 5px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--bg-elev);
-  color: var(--fg-strong);
-  font-size: var(--agent-fs-small, var(--fs-small));
-  line-height: 1.45;
+.markdown :is(.fileLink, .entityLink, .commitChip) {
+  border-radius: var(--radius-small);
+  background: transparent;
+  box-shadow: none;
+  color: var(--link);
+  cursor: pointer;
   text-decoration: none;
-  vertical-align: baseline;
-  transition:
-    background var(--dur-fast) var(--ease),
-    border-color var(--dur-fast) var(--ease);
+  transition: background var(--dur-fast) var(--ease);
 }
-.entityPill:hover {
+.markdown :is(.fileLink, .entityLink, .commitChip):hover {
   background: var(--bg-toolbar-hover);
-  border-color: var(--border-strong);
-  text-decoration: none;
+  text-decoration: underline;
 }
-.entityPill[data-gh-state="open"] .inlineEntityIcon {
+.entityLink {
+  padding-inline-end: var(--space-0-5);
+}
+.entityLink[data-gh-state="open"] .inlineEntityIcon {
   color: var(--success);
 }
-.entityPill[data-gh-state="merged"] .inlineEntityIcon {
+.entityLink[data-gh-state="merged"] .inlineEntityIcon {
   color: var(--accent);
 }
-.entityPill[data-gh-state="closed"] .inlineEntityIcon {
+.entityLink[data-gh-state="closed"] .inlineEntityIcon {
   color: var(--danger);
 }
-.entityPill[data-gh-state="draft"] .inlineEntityIcon {
+.entityLink[data-gh-state="draft"] .inlineEntityIcon {
   color: var(--fg-muted);
 }
 
-.commitChip {
-  cursor: pointer;
-  color: var(--link);
-}
-.commitChip:hover {
-  text-decoration: underline;
-}
-
-.toolDirIcon {
-  flex: none;
+.toolDir .toolDirIcon {
+  display: inline-block;
   margin-right: 3px;
   vertical-align: -1px;
   color: var(--fg-muted);
