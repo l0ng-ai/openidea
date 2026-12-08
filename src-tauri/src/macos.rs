@@ -204,7 +204,7 @@ pub fn focus_webview(window: &WebviewWindow) {
     let target = window.clone();
     let _ = window.run_on_main_thread(move || {
         let Some(native) = native(&target) else { return };
-        if let Some(view) = crate::background_tab::web_view(native) {
+        if let Some(view) = web_view(native) {
             native.makeFirstResponder(Some(&view));
         }
     });
@@ -244,7 +244,7 @@ fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, targe
         if !shown.isKeyWindow() {
             shown.makeKeyAndOrderFront(None);
         }
-        if let Some(view) = crate::background_tab::web_view(shown) {
+        if let Some(view) = web_view(shown) {
             shown.makeFirstResponder(Some(&view));
         }
         for member in members {
