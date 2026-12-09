@@ -25,7 +25,7 @@ import { bindDividerWheel } from "./diffScroll";
 import { mergeDividers } from "./mergeDividers";
 import { syncMergeScroll } from "./mergeScroll";
 import { mergeTitles } from "./conflicts";
-import { acceptConflictSide } from "./conflictsUi";
+import { acceptConflictSide, showRemainingConflicts } from "./conflictsUi";
 import {
   mergeChanged,
   mergeStripe,
@@ -349,6 +349,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     setResolved(true);
     await refreshNow();
     await editorService().closeInput?.(input.key);
+    showRemainingConflicts(path);
   };
 
   /** Saves the edited merge result as text and marks the conflict resolved (`git add`, `svn resolve`). */
