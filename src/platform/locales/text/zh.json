@@ -13215,5 +13215,8 @@
   "Push as:": "推送为：",
   "e.g. registry.example.com/team/app:1.0": "例如 registry.example.com/team/app:1.0",
   "Pushing {target}…": "正在推送 {target}…",
-  "Could not push {target}": "无法推送 {target}"
+  "Could not push {target}": "无法推送 {target}",
+  "Go to Related Rows": "转到相关行",
+  "Referenced Rows": "被引用的行",
+  "Referencing Rows": "引用此行的行"
 }
