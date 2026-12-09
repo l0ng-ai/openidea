@@ -301,12 +301,15 @@ export function TableEditor({ input }: { input: EditorInput }) {
     });
     return () => void filterRequests.delete(input.key);
   }, [input.key]);
+  // Referencing rows come from the source's schema model (cached per source).
+  const hasPage = !!page;
+  useEffect(() => {
+    if (hasPage && ref.catalog === undefined) void loadCompletion(ref.id);
+  }, [hasPage, ref.id, ref.catalog]);
   const relatedMenu = (rows: number[]): MenuItem[] => {
     const row = rows.length === 1 ? rows[0]! : -1;
     if (!page || row < 0 || row >= loaded) return [];
-    // Referencing rows come from the source's schema model; the first menu loads it.
     const model = ref.catalog === undefined ? useDatabase.getState().completion[ref.id] : undefined;
-    if (ref.catalog === undefined && !model) void loadCompletion(ref.id);
     const incoming = (model?.foreignKeys ?? []).filter((k) => k.refSchema === ref.schema && k.refTable === ref.table);
     const keys = [...page.details.foreignKeys, ...incoming.filter((k) => !page.details.foreignKeys.includes(k))];
     const found = relatedRows(
