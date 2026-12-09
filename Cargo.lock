@@ -7532,6 +7532,7 @@ dependencies = [
 name = "openidea-mobile"
 version = "0.1.58"
 dependencies = [
+ "futures",
  "ide-jsonrpc",
  "ide-pair",
  "iroh",

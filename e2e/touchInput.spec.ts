@@ -59,4 +59,17 @@ test.describe("phone", () => {
     await expect(bar.getByRole("button", { name: "Project", exact: true })).toBeVisible();
     await expect(bar.getByRole("button", { name: "Database", exact: true })).toHaveCount(0);
   });
+
+  test("Android Back returns from a tool window to More", async ({ page }) => {
+    await page.goto("/");
+    const bar = page.getByRole("navigation", { name: "Tool Windows" });
+    await bar.getByRole("button", { name: "More" }).tap();
+    await page.getByRole("button", { name: "Project", exact: true }).tap();
+    await expect(page.getByRole("region", { name: "Project", exact: true })).toBeVisible();
+    const back = () =>
+      page.evaluate(() => window.dispatchEvent(new Event("openidea:android-back", { cancelable: true })));
+    expect(await back()).toBe(false);
+    await expect(page.getByRole("button", { name: "Edit Tab Bar", exact: true })).toBeVisible();
+    expect(await back()).toBe(true);
+  });
 });

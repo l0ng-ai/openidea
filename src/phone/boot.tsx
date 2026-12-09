@@ -6,10 +6,12 @@ import { hideSplash } from "@/platform/splash";
 import type { ProjectInfo } from "@/platform/ipc";
 import { PhoneGate } from "./PhoneGate";
 import { installPhoneViewport } from "./viewport";
+import { installAndroidSystemBars } from "./systemBars";
 import { setCommandsRunElsewhere } from "@/platform/choosePath";
 
 export function bootPhone(): void {
   installPhoneViewport();
+  installAndroidSystemBars();
   // File choosers browse the desktop's files, where every command runs.
   setCommandsRunElsewhere(true);
   if (import.meta.env.DEV) void import("./devEval").then((m) => m.installPhoneEval());

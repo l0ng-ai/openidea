@@ -6,6 +6,7 @@
 //! `mobile-<device>-<label>`. Events and streamed values for that window come back as
 //! notifications and go to the webview the way the desktop's own reach its windows.
 
+use futures::StreamExt;
 use ide_jsonrpc::{Handler, Peer};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
@@ -168,12 +170,39 @@ impl Handler for FromDesktop {
     }
 }
 
+/// The desktop may have moved to a different relay or port since the pairing ticket was issued.
+async fn refresh_desktop_addr(endpoint: &iroh::Endpoint, saved: &iroh::EndpointAddr) -> iroh::EndpointAddr {
+    let Ok(lookup) = endpoint.address_lookup() else { return saved.clone() };
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let mut results = std::pin::pin!(lookup.resolve(saved.id));
+        while let Some(result) = results.next().await {
+            if let Ok(Ok(item)) = result {
+                let fresh = item.into_endpoint_addr();
+                if !fresh.is_empty() {
+                    let has_relay = fresh.relay_urls().next().is_some();
+                    return fresh.with_addrs(
+                        saved
+                            .addrs
+                            .iter()
+                            .filter(|addr| !has_relay || !matches!(addr, iroh::TransportAddr::Relay(_)))
+                            .cloned(),
+                    );
+                }
+            }
+        }
+        saved.clone()
+    })
+    .await
+    .unwrap_or_else(|_| saved.clone())
+}
+
 /// Connects to `desktop`, pairing with `code` the first time, and makes it the current connection.
 async fn connect(app: &AppHandle, phone: &Phone, desktop: &PairedDesktop, code: Option<&str>) -> Reply<PhoneSession> {
     let _one = phone.connecting.lock().await;
     let endpoint = phone.endpoint().await?;
+    let addr = if code.is_none() { refresh_desktop_addr(endpoint, &desktop.addr).await } else { desktop.addr.clone() };
     let (connection, welcome, send, recv) =
-        ide_pair::connect(endpoint, desktop.addr.clone(), &device_name(), code).await.map_err(|e| match e {
+        ide_pair::connect(endpoint, addr.clone(), &device_name(), code).await.map_err(|e| match e {
             ide_pair::PairError::Refused(m) => failure("permissionDenied", m),
             e => failure("unavailable", e),
         })?;
@@ -213,6 +242,12 @@ async fn connect(app: &AppHandle, phone: &Phone, desktop: &PairedDesktop, code: 
             let _ = watching.emit(DISCONNECTED_EVENT, ());
         }
     });
+    if code.is_none() && addr != desktop.addr {
+        let refreshed = PairedDesktop { name: session.desktop.clone(), addr };
+        if let Ok(bytes) = serde_json::to_vec(&refreshed) {
+            let _ = std::fs::write(&phone.desktop_file, bytes);
+        }
+    }
     Ok(session)
 }
 
@@ -307,6 +342,34 @@ async fn remote_invoke(
     }
 }
 
+/// Matches Android's native system bars to the workbench theme.
+#[tauri::command]
+async fn phone_system_bars(app: AppHandle, color: [u8; 3]) -> Reply<()> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri::plugin::PluginHandle;
+        app.state::<PluginHandle<tauri::Wry>>()
+            .run_mobile_plugin_async("setColor", json!({ "color": color }))
+            .await
+            .map_err(|e| failure("unavailable", e))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, color);
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "android")]
+fn system_bars_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("system-bars")
+        .setup(|app, api| {
+            app.manage(api.register_android_plugin("ai.l0ng.openidea.mobile", "SystemBarsPlugin")?);
+            Ok(())
+        })
+        .build()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // iOS keeps no stderr: a panic's message goes to a file in the app's temporary directory.
@@ -322,7 +385,10 @@ pub fn run() {
     }));
     // HTTPS clients (iroh's relays) need a process-wide crypto provider.
     let _ = rustls::crypto::ring::default_provider().install_default();
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(system_bars_plugin());
+    builder
         .setup(|app| {
             let data = app.path().app_data_dir()?;
             app.manage(Phone {
@@ -334,7 +400,42 @@ pub fn run() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![phone_status, phone_pair, phone_connect, phone_forget, remote_invoke])
+        .invoke_handler(tauri::generate_handler![
+            phone_status,
+            phone_pair,
+            phone_connect,
+            phone_forget,
+            remote_invoke,
+            phone_system_bars
+        ])
         .run(tauri::generate_context!())
         .expect("error while running the OpenIDEA phone app");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iroh::address_lookup::memory::MemoryLookup;
+
+    #[tokio::test]
+    async fn reconnect_prefers_the_discovered_relay_and_preserves_direct_hints() {
+        let id = iroh::SecretKey::generate().public();
+        let direct = "127.0.0.1:12345".parse().unwrap();
+        let old = "https://old.example.com".parse().unwrap();
+        let new: iroh::RelayUrl = "https://new.example.com".parse().unwrap();
+        let saved = iroh::EndpointAddr::new(id).with_ip_addr(direct).with_relay_url(old);
+        let lookup = MemoryLookup::from_endpoint_info([iroh::EndpointAddr::new(id).with_relay_url(new.clone())]);
+        let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .relay_mode(iroh::RelayMode::Disabled)
+            .address_lookup(lookup)
+            .bind()
+            .await
+            .unwrap();
+
+        let refreshed = refresh_desktop_addr(&endpoint, &saved).await;
+        assert_eq!(refreshed.id, id);
+        assert_eq!(refreshed.ip_addrs().copied().collect::<Vec<_>>(), vec![direct]);
+        assert_eq!(refreshed.relay_urls().collect::<Vec<_>>(), vec![&new]);
+        endpoint.close().await;
+    }
 }

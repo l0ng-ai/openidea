@@ -4,10 +4,11 @@
  * registered tool windows themselves (`ToolWindowView`, header and all) and the
  * editor area; More lists the tool windows without a place in the bar.
  */
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import clsx from "clsx";
 import { T } from "@/ui/T";
 import { Icon } from "@/ui";
+import { backFromPopup } from "@/ui/popupState";
 import { tx } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
 import { EditorArea } from "../EditorArea";
@@ -304,6 +305,23 @@ export function MobileShell() {
   // A page off the bar is reached from More, and leads back there.
   const offBar = isTabSlot(page) && !pinned.includes(page);
   const editing = useMobileTabs((s) => s.editing);
+  const goToMore = useCallback(() => setMobilePage("more"), []);
+  const back = nav?.back ?? (returnTo ? popEditor : offBar ? goToMore : undefined);
+  useEffect(() => {
+    const onAndroidBack = (event: Event) => {
+      if (backFromPopup()) {
+        event.preventDefault();
+      } else if (editing) {
+        setEditingTabs(false);
+        event.preventDefault();
+      } else if (back) {
+        back();
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("openidea:android-back", onAndroidBack);
+    return () => window.removeEventListener("openidea:android-back", onAndroidBack);
+  }, [back, editing]);
   // An editor shown over a page keeps that page's tab lit.
   const shownPage = returnTo ?? page;
   const tabPage = isTabSlot(shownPage) && !pinned.includes(shownPage) ? "more" : shownPage;
@@ -325,12 +343,7 @@ export function MobileShell() {
       ) : (
         <header className={styles.appBar}>
           {offBar || returnTo ? (
-            <button
-              type="button"
-              className={styles.iconButton}
-              aria-label={tx("Back")}
-              onClick={() => (returnTo ? popEditor() : setMobilePage("more"))}
-            >
+            <button type="button" className={styles.iconButton} aria-label={tx("Back")} onClick={back}>
               <Icon name="chevron-left" size={22} />
             </button>
           ) : null}

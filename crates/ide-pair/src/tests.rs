@@ -63,6 +63,44 @@ fn the_endpoint_key_survives_a_restart() {
 }
 
 #[tokio::test]
+async fn a_direct_connection_survives_desktop_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let key_file = dir.path().join("endpoint.key");
+    let store_file = dir.path().join("devices.json");
+    let start = |endpoint| {
+        Listener::start(
+            endpoint,
+            DeviceStore::load(store_file.clone()),
+            "Workstation".into(),
+            Arc::new(|mut s: Session| {
+                Box::pin(async move {
+                    let _ = tokio::io::copy(&mut s.recv, &mut s.send).await;
+                })
+            }),
+            Arc::new(|| {}),
+        )
+    };
+    let first = bind_desktop(&key_file).await.unwrap();
+    let port = first.bound_sockets().into_iter().find(SocketAddr::is_ipv4).unwrap().port();
+    let addr = EndpointAddr::new(first.id()).with_ip_addr(SocketAddr::from(([127, 0, 0, 1], port)));
+    let first = start(first);
+    let ticket = first.ticket(Duration::from_secs(60)).await.0;
+    let phone = endpoint(vec![]).await;
+    let (conn, _, mut send, mut recv) = connect(&phone, addr.clone(), "Pixel", Some(&ticket.code)).await.unwrap();
+    assert_eq!(echo(&mut send, &mut recv).await, b"ping");
+    conn.close(0u32.into(), b"bye");
+    first.endpoint.close().await;
+    drop(first);
+
+    let second = start(bind_desktop(&key_file).await.unwrap());
+    assert_eq!(second.endpoint.id(), addr.id);
+    assert!(second.endpoint.bound_sockets().iter().any(|socket| socket.is_ipv4() && socket.port() == port));
+    let (_conn, _, mut send, mut recv) = connect(&phone, addr, "Pixel", None).await.unwrap();
+    assert_eq!(echo(&mut send, &mut recv).await, b"ping");
+    second.endpoint.close().await;
+}
+
+#[tokio::test]
 async fn a_phone_pairs_with_the_code_once_and_then_reconnects_without_it() {
     let desktop = desktop().await;
     let ticket = desktop.listener.ticket(Duration::from_secs(60)).await.0;

@@ -341,10 +341,12 @@ function DialogInner({
   const buttons =
     platform === "mac" && !popup && !icon && !givenButtons?.length && !footer ? MAC_CLOSE_BUTTONS : givenButtons;
   const onCloseRef = useRef(onClose);
+  const sheetNavRef = useRef(sheetNav);
   const buttonsRef = useRef(buttons);
   const restoreFocusRef = useRef(restoreFocus);
   useLayoutEffect(() => {
     onCloseRef.current = onClose;
+    sheetNavRef.current = sheetNav;
     buttonsRef.current = buttons;
     restoreFocusRef.current = restoreFocus;
   });
@@ -415,7 +417,15 @@ function DialogInner({
     let layer: LayerHandle | null = null;
     const engage = () => {
       dismissPopups(new Set(ancestry.current.flatMap((r) => (r.current === null ? [] : [r.current]))));
-      layer = openLayer(() => ref.current);
+      layer = openLayer(
+        () => ref.current,
+        undefined,
+        () => {
+          const back = sheetNavRef.current?.back;
+          if (back) back();
+          else (buttonsRef.current?.find((b) => b.role === "cancel")?.onClick ?? onCloseRef.current)();
+        },
+      );
     };
     let previous = document.activeElement as HTMLElement | null;
     const el = ref.current;
@@ -633,6 +643,7 @@ function DialogInner({
         aria-label={label}
         tabIndex={-1}
         data-platform={platform}
+        data-phone-bar-surface={sheet ? "" : undefined}
         data-alert={icon ? "" : undefined}
         data-inactive={active ? undefined : ""}
         data-resized={size ? "" : undefined}

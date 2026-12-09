@@ -57,7 +57,7 @@ export function PhoneGate({ onOpened }: { onOpened: (project: ProjectInfo) => vo
   const forget = () => void phoneForget().then(() => setScreen({ kind: "pair" }));
 
   return (
-    <div className={styles.gate}>
+    <div className={styles.gate} data-phone-bar-surface="">
       {screen.kind === "loading" && <Waiting />}
       {screen.kind === "pair" && (
         <PairScreen

@@ -21,6 +21,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::future::Future;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -161,12 +162,32 @@ pub fn load_or_create_key(file: &Path) -> std::io::Result<SecretKey> {
 /// The desktop's endpoint: its key from `key_file`, n0's relays and address lookup, accepting phones.
 pub async fn bind_desktop(key_file: &Path) -> Result<Endpoint, PairError> {
     let key = load_or_create_key(key_file)?;
-    Endpoint::builder(iroh::endpoint::presets::N0)
-        .secret_key(key)
-        .alpns(vec![ALPN.to_vec()])
-        .bind()
-        .await
-        .map_err(|e| PairError::Connect(e.to_string()))
+    let builder = || Endpoint::builder(iroh::endpoint::presets::N0).secret_key(key.clone()).alpns(vec![ALPN.to_vec()]);
+    // Keep direct LAN addresses usable across desktop restarts, even when the relay is offline.
+    let port_file = key_file.with_extension("ports.json");
+    let saved: Vec<SocketAddr> =
+        std::fs::read(&port_file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let mut preferred = builder();
+    for addr in saved.iter().filter(|addr| addr.ip().is_unspecified() && addr.port() != 0) {
+        match preferred.bind_addr(*addr) {
+            Ok(next) => preferred = next,
+            Err(_) => {
+                preferred = builder();
+                break;
+            }
+        }
+    }
+    let endpoint = match preferred.bind().await {
+        Ok(endpoint) => endpoint,
+        Err(_) if !saved.is_empty() => builder().bind().await.map_err(|e| PairError::Connect(e.to_string()))?,
+        Err(e) => return Err(PairError::Connect(e.to_string())),
+    };
+    if let Ok(bytes) = serde_json::to_vec(&endpoint.bound_sockets())
+        && let Err(e) = write_private(&port_file, &bytes)
+    {
+        tracing::warn!("could not remember mobile pairing ports: {e}");
+    }
+    Ok(endpoint)
 }
 
 /// An endpoint on the loopback interface without relays or address lookup; `accept` makes it

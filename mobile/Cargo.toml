@@ -15,6 +15,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+futures.workspace = true
 ide-jsonrpc.workspace = true
 ide-pair.workspace = true
 iroh = "1.3"

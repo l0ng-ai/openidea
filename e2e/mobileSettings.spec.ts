@@ -22,3 +22,18 @@ test("phone Settings gives the Font options and preview a usable height", async 
   await dialog.getByRole("button", { name: "Settings", exact: true }).tap();
   await expect(fontItem).toBeVisible();
 });
+
+test("Android Back closes a settings sub-page before closing the sheet", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Settings", exact: true }).tap();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("treeitem", { name: "Editor", exact: true }).tap();
+  await dialog.getByRole("treeitem", { name: "Font", exact: true }).tap();
+  await expect(dialog.getByRole("region", { name: "Font options" })).toBeVisible();
+  const back = () =>
+    page.evaluate(() => window.dispatchEvent(new Event("openidea:android-back", { cancelable: true })));
+  expect(await back()).toBe(false);
+  await expect(dialog.getByRole("treeitem", { name: "Font", exact: true })).toBeVisible();
+  expect(await back()).toBe(false);
+  await expect(dialog).toHaveCount(0);
+});
