@@ -438,3 +438,87 @@ describe("the aspnet-app fixture", () => {
     ]);
   });
 });
+
+describe("review cases", () => {
+  it("takes a conventional pattern only for the actions it reaches", () => {
+    const list = routes({
+      "Program.cs": `
+app.MapControllerRoute("blog", "blog/{*article}", defaults: new { controller = "Blog", action = "Article" });
+app.MapControllerRoute("default", "{controller=Home}/{action=Index}/{id?}");`,
+      "HomeController.cs": `public class HomeController : Controller { public IActionResult Index() => View(); }`,
+      "BlogController.cs": `public class BlogController : Controller { public IActionResult Article() => View(); public IActionResult List() => View(); }`,
+    });
+    expect(shown(list)).toEqual([
+      "* /Home/Index HomeController.Index",
+      "* /blog BlogController.Article",
+      "* /Blog/List BlogController.List",
+    ]);
+  });
+
+  it("merges the parts of a partial controller", () => {
+    const list = routes({
+      "A.cs": `[ApiController, Route("api/orders")] public partial class OrdersController : ControllerBase { }`,
+      "B.cs": `public partial class OrdersController { [HttpGet("{id}")] public IActionResult Get(int id) => Ok(); }`,
+    });
+    expect(shown(list)).toEqual(["GET /api/orders/{id} OrdersController.Get"]);
+    expect(list[0]).toMatchObject({ rel: "B.cs" });
+  });
+
+  it("applies a project's conventional patterns to its own controllers only", () => {
+    const list = routes({
+      "A/A.csproj": `<Project Sdk="Microsoft.NET.Sdk.Web"></Project>`,
+      "A/Program.cs": `app.MapControllerRoute("api", "api/{controller}/{action}");`,
+      "A/Controllers/FooController.cs": `public class FooController : Controller { public IActionResult Bar() => Ok(); }`,
+      "B/B.csproj": `<Project Sdk="Microsoft.NET.Sdk.Web"></Project>`,
+      "B/Program.cs": `app.MapDefaultControllerRoute();`,
+      "B/Controllers/HomeController.cs": `public class HomeController : Controller { public IActionResult Index() => View(); }`,
+    });
+    expect(shown(list)).toEqual(["* /api/Foo/Bar FooController.Bar", "* /Home/Index HomeController.Index"]);
+  });
+
+  it("follows a group passed to a plain method, and leaves out an unknown one", () => {
+    const list = routes({
+      "Program.cs": `
+Register(app.MapGroup("/api"));
+static void Register(IEndpointRouteBuilder r) { r.MapGet("/x", () => 1); }
+static void Orphan(RouteGroupBuilder g) { g.MapGet("/orphan", () => 1); }
+static void Configure(WebApplication web) { web.MapGet("/y", () => 1); }`,
+    });
+    expect(shown(list)).toEqual(["GET /api/x Program", "GET /y Program"]);
+  });
+
+  it("follows a group variable assigned from itself", () => {
+    expect(one(`var g = app.MapGroup("/api"); g = g.MapGroup("/v1"); g.MapGet("/x", () => 1);`, "Program.cs")).toEqual([
+      "GET /api/v1/x Program",
+    ]);
+  });
+
+  it("takes a class route from the root with ~/", () => {
+    expect(
+      one(
+        `[Route("~/api/d")] public class DController : ControllerBase { [HttpGet("{id}")] public int Get(int id) => id; }`,
+      ),
+    ).toEqual(["GET /api/d/{id} DController.Get"]);
+  });
+
+  it("routes a template-less verb next to a templated one under the class route", () => {
+    expect(
+      one(
+        `[Route("api/c")] public class CController : ControllerBase { [HttpGet("a")] [HttpPost] public int A() => 1; }`,
+      ),
+    ).toEqual(["GET /api/c/a CController.A", "POST /api/c CController.A"]);
+  });
+
+  it("reads a tuple return type, a regex constraint, inherited [NonController] and an override's base attributes", () => {
+    const list = routes({
+      "X.cs": `[Route("x")] public class XController : ControllerBase { public (int, string) Pair() => (1, "a"); [HttpGet("{code:regex(^\\\\d{{3}}$)}")] public int Code(string code) => 1; }`,
+      "Base.cs": `[NonController] public abstract class HiddenBase : ControllerBase { } public class HiddenController : HiddenBase { [HttpGet("h")] public int H() => 1; }`,
+      "Crud.cs": `[Route("crud")] public abstract class CrudBase : ControllerBase { [HttpGet("{id}")] public virtual int Get(int id) => id; } public class ItemsController : CrudBase { public override int Get(int id) => 2; }`,
+    });
+    expect(shown(list)).toEqual([
+      "* /x XController.Pair",
+      "GET /x/{code} XController.Code",
+      "GET /crud/{id} ItemsController.Get",
+    ]);
+  });
+});

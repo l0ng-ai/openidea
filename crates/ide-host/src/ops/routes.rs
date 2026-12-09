@@ -70,11 +70,11 @@ pub(crate) const PHP: RouteFiles = RouteFiles {
 };
 
 /// ASP.NET Core routes: C# sources that name a controller (conventionally routed ones carry no
-/// route attribute), a route attribute or a Minimal API `Map…` call, and Razor Pages that
-/// declare `@page`. Not the
-/// build output (`bin`, `obj`).
+/// route attribute), a route attribute or a Minimal API `Map…` call, Razor Pages that declare
+/// `@page`, and the project files (a project's conventional routes apply to its own
+/// controllers). Not the build output (`bin`, `obj`).
 pub(crate) const ASPNET: RouteFiles = RouteFiles {
-    extensions: &["cs", "cshtml"],
+    extensions: &["cs", "cshtml", "csproj"],
     words: &[
         "Controller",
         "Route",
@@ -93,8 +93,8 @@ pub(crate) const ASPNET: RouteFiles = RouteFiles {
         "MapPatch",
         "MapMethods",
         "MapGroup",
-        ".Map(",
         "@page",
+        "<Project",
     ],
     owners: &[],
     skipped: &["bin", "obj", "node_modules"],
@@ -357,6 +357,7 @@ mod tests {
         write("Pages/Index.cshtml", "@page\n<h1>Home</h1>");
         write("Pages/Shared/_Layout.cshtml", "<html></html>");
         write("Controllers/HomeController.cs", "public class HomeController : Controller { }");
+        write("Web.csproj", "<Project Sdk=\"Microsoft.NET.Sdk.Web\"></Project>");
         write("Models/Todo.cs", "record Todo(int Id);");
         write("obj/Debug/net10.0/Generated.cs", "app.MapGet(\"/x\", () => 1);");
         write("bin/Debug/Copy.cs", "[HttpGet] void X() {}");
@@ -367,7 +368,13 @@ mod tests {
             .collect();
         assert_eq!(
             found,
-            ["Controllers/HomeController.cs", "Controllers/TodoController.cs", "Pages/Index.cshtml", "Program.cs"]
+            [
+                "Controllers/HomeController.cs",
+                "Controllers/TodoController.cs",
+                "Pages/Index.cshtml",
+                "Program.cs",
+                "Web.csproj"
+            ]
         );
     }
 

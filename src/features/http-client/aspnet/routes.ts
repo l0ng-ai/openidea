@@ -54,8 +54,9 @@ const WORDS = [
   "MapPatch",
   "MapMethods",
   "MapGroup",
-  ".Map(",
   "@page",
+  // A project file: the conventional routes of a project apply to its own controllers.
+  "<Project",
 ];
 export const mentionsRoutes = (text: string) => WORDS.some((w) => text.includes(w));
 
@@ -98,6 +99,8 @@ export interface AspnetFile {
   constants: Array<{ cls: string; name: string; value: Span }>;
   /** `@page` of a Razor Page: the template (`""` without one) and the offset. */
   page: { template: string; offset: number; model: string } | null;
+  /** A `.csproj`: its folder is a project's. */
+  csproj: boolean;
 }
 
 // ------------------------------------------------------------------ the text
@@ -335,9 +338,21 @@ function methodsOf(code: string, body: Span): Method[] {
   const member = (to: number) => {
     const { attributes, end } = attributesAt(code, from);
     const text = code.slice(end, to);
-    const head = /^[^({=;]*/.exec(text)![0];
-    if (text[head.length] !== "(" || /\b(?:class|struct|interface|record|enum|delegate|event|operator)\b/.test(head))
-      return;
+    let h = 0;
+    for (;;) {
+      const stop = text.slice(h).search(/[({=;]/);
+      if (stop < 0) return;
+      h += stop;
+      // A tuple return type: `(int, string) Pair(`.
+      const before = text.slice(0, h).trim();
+      if (text[h] === "(" && before.split(/\s+/).every((w) => !w || MODIFIERS.has(w)) && h + 1 < text.length) {
+        h = closing(text, h) + 1;
+        continue;
+      }
+      break;
+    }
+    const head = text.slice(0, h);
+    if (text[h] !== "(" || /\b(?:class|struct|interface|record|enum|delegate|event|operator)\b/.test(head)) return;
     const m = /([\w.]+)\s*(<[^<>]*(?:<[^<>]*>[^<>]*)*>)?\s*$/.exec(head);
     if (!m) return;
     const words = head.slice(0, m.index).trim().split(/\s+/).filter(Boolean);
@@ -391,15 +406,13 @@ function parseClasses(code: string): ClassDecl[] {
 
 /** Parses one source for `aspnetRoutes`. */
 export function parseAspnet(source: AspnetSource): AspnetFile {
+  const empty = { source, code: "", strings: new Map(), classes: [], constants: [], page: null, csproj: false };
+  if (/\.csproj$/i.test(source.rel)) return { ...empty, csproj: true };
   if (/\.cshtml$/i.test(source.rel)) {
     const page = /^[ \t]*@page\b[ \t]*(?:"([^"\n]*)")?[ \t]*\r?$/m.exec(source.text);
     const model = /^[ \t]*@model[ \t]+([\w.]+)/m.exec(source.text)?.[1]?.split(".").pop();
     return {
-      source,
-      code: "",
-      strings: new Map(),
-      classes: [],
-      constants: [],
+      ...empty,
       page: page ? { template: page[1] ?? "", offset: page.index + page[0].indexOf("@"), model: model ?? "" } : null,
     };
   }
@@ -410,7 +423,7 @@ export function parseAspnet(source: AspnetSource): AspnetFile {
     const at = m.index + m[0].length - 1 - m[2]!.length;
     constants.push({ cls: enclosing(classes, m.index)?.name ?? "", name: m[1]!, value: [at, at + m[2]!.length] });
   }
-  return { source, code, strings, classes, constants, page: null };
+  return { source, code, strings, classes, constants, page: null, csproj: false };
 }
 
 /** The innermost class whose body holds `offset`. */
@@ -421,9 +434,70 @@ function enclosing(classes: readonly ClassDecl[], offset: number): ClassDecl | u
 // ------------------------------------------------------------------ values
 
 class Project {
-  readonly classes = new Map<string, { file: AspnetFile; decl: ClassDecl }>();
+  /** Each class by name, the parts of a partial class merged. */
+  readonly classes = new Map<string, ClassDecl>();
+  /** Every class once (a partial class merged), with the project folder it belongs to. */
+  readonly declared: Array<{ scope: string; decl: ClassDecl }> = [];
+  /** The file each attribute and method was read from. */
+  readonly fileOf = new Map<Attribute | Method, AspnetFile>();
+  /** Memo of `prefixesOf`, and of the calls to each method name. */
+  readonly prefixMemo = new Map<string, Array<string | null>>();
+  readonly callMemo = new Map<string, Array<{ file: AspnetFile; index: number; length: number }>>();
+  private readonly scopes: string[];
+
   constructor(readonly files: readonly AspnetFile[]) {
-    for (const file of files) for (const decl of file.classes) this.classes.set(decl.name, { file, decl });
+    this.scopes = files
+      .filter((f) => f.csproj)
+      .map((f) => f.source.path.replace(/\/[^/]*$/, ""))
+      .sort((a, b) => b.length - a.length);
+    const partials = new Map<string, ClassDecl>();
+    for (const file of files) {
+      const scope = this.scope(file);
+      for (const decl of file.classes) {
+        for (const a of decl.attributes) this.fileOf.set(a, file);
+        for (const m of decl.methods) {
+          this.fileOf.set(m, file);
+          for (const a of m.attributes) this.fileOf.set(a, file);
+        }
+        const key = `${scope}\0${decl.name}`;
+        const merged = decl.modifiers.has("partial") ? partials.get(key) : undefined;
+        if (merged) {
+          for (const m of decl.modifiers) merged.modifiers.add(m);
+          merged.attributes.push(...decl.attributes);
+          merged.methods.push(...decl.methods);
+          merged.base ??= decl.base;
+          merged.generic ||= decl.generic;
+          continue;
+        }
+        const copy = {
+          ...decl,
+          modifiers: new Set(decl.modifiers),
+          attributes: [...decl.attributes],
+          methods: [...decl.methods],
+        };
+        if (decl.modifiers.has("partial")) partials.set(key, copy);
+        this.declared.push({ scope, decl: copy });
+        this.classes.set(decl.name, copy);
+      }
+    }
+  }
+
+  /** The folder of the `.csproj` a file belongs to; `""` when the sources name none. */
+  scope(file: AspnetFile): string {
+    return this.scopes.find((dir) => file.source.path.startsWith(`${dir}/`)) ?? "";
+  }
+
+  /** The calls `name(` (and `.name(`) in the project's sources: the offset of the name. */
+  calls(name: string): Array<{ file: AspnetFile; index: number; length: number }> {
+    let found = this.callMemo.get(name);
+    if (!found) {
+      found = [];
+      const call = new RegExp(`\\b${name}\\s*(?:<[^<>()]*>)?\\s*\\(`, "g");
+      for (const file of this.files)
+        for (const m of file.code.matchAll(call)) found.push({ file, index: m.index, length: m[0].length });
+      this.callMemo.set(name, found);
+    }
+    return found;
   }
 
   /** The string an expression is: a literal, a constant, or a `+` of them; null when only known at runtime. */
@@ -471,13 +545,13 @@ class Project {
   }
 
   /** The class `decl` and its bases among the project's sources, nearest first. */
-  lineage(decl: ClassDecl, file: AspnetFile): Array<{ file: AspnetFile; decl: ClassDecl }> {
-    const out = [{ file, decl }];
+  lineage(decl: ClassDecl): ClassDecl[] {
+    const out = [decl];
     for (let base = decl.base; base && out.length < 16;) {
       const next = this.classes.get(base);
-      if (!next || out.some((o) => o.decl === next.decl)) break;
+      if (!next || out.includes(next)) break;
       out.push(next);
-      base = next.decl.base;
+      base = next.base;
     }
     return out;
   }
@@ -485,8 +559,9 @@ class Project {
 
 /** Route parameters as `{name}`: `{id:int}`, `{id?}`, `{id=5}`, `{*path}` and `{**path}` become `{id}` / `{path}`. */
 export function normalizeTemplate(path: string): string {
+  // A parameter's constraint may hold escaped braces: `{code:regex(^\\d{{3}}$)}`.
   const out = `/${path}`
-    .replace(/\{\*{0,2}(\w+)[^/}]*\}/g, "{$1}")
+    .replace(/\{(?!\{)\*{0,2}(\w+)(?:[^{}]|\{\{|\}\})*\}/g, "{$1}")
     .replace(/\/{2,}/g, "/")
     .replace(/(.)\/$/, "$1");
   return out;
@@ -495,6 +570,7 @@ export function normalizeTemplate(path: string): string {
 /** A template under a prefix; one starting with `/` or `~/` replaces it. */
 function combine(prefix: string, template: string): string {
   if (template.startsWith("/") || template.startsWith("~/")) return template.replace(/^~/, "");
+  prefix = prefix.replace(/^~/, "");
   if (!template) return prefix;
   return `${prefix.replace(/\/+$/, "")}/${template}`;
 }
@@ -541,16 +617,36 @@ export function aspnetRoutes(files: readonly AspnetFile[]): AspnetRoute[] {
   ];
 }
 
+interface Conventional {
+  pattern: string;
+  area: string | null;
+  /** The project folder whose controllers it routes. */
+  scope: string;
+  /** Route values the pattern doesn't name, from its `defaults` (`controller`, `action`, `area`). */
+  defaults: Record<string, string>;
+}
+
+/** The string properties of an anonymous object: `new { controller = "Blog", action = "Article" }`. */
+function anonymousValues(file: AspnetFile, [a, b]: Span): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const m of file.code.slice(a, b).matchAll(/\b(\w+)\s*=\s*/g)) {
+    const value = file.strings.get(a + m.index + m[0].length)?.value;
+    if (value) out[m[1]!.toLowerCase()] = value;
+  }
+  return out;
+}
+
 /** The app's conventional routes: `MapControllerRoute`, `MapAreaControllerRoute`, `MapDefaultControllerRoute`. */
-function conventionalRoutes(project: Project): Array<{ pattern: string; area: string | null }> {
-  const out: Array<{ pattern: string; area: string | null }> = [];
+function conventionalRoutes(project: Project): Conventional[] {
+  const out: Conventional[] = [];
   for (const file of project.files) {
+    const scope = project.scope(file);
     for (const m of file.code.matchAll(
       /\.(MapControllerRoute|MapAreaControllerRoute|MapDefaultControllerRoute)\s*\(/g,
     )) {
       const { positional, named } = args(file.code, m.index + m[0].length - 1);
       if (m[1] === "MapDefaultControllerRoute") {
-        out.push({ pattern: "{controller=Home}/{action=Index}/{id?}", area: null });
+        out.push({ pattern: "{controller=Home}/{action=Index}/{id?}", area: null, scope, defaults: {} });
         continue;
       }
       const area = m[1] === "MapAreaControllerRoute";
@@ -558,10 +654,28 @@ function conventionalRoutes(project: Project): Array<{ pattern: string; area: st
       const pattern = patternArg ? project.value(file, patternArg) : null;
       const areaArg = area ? (named.get("areaName") ?? positional[1]) : undefined;
       const areaName = areaArg ? project.value(file, areaArg) : null;
-      if (pattern !== null && (!area || areaName !== null)) out.push({ pattern, area: areaName });
+      const defaultsArg = named.get("defaults") ?? positional[area ? 3 : 2];
+      const defaults = defaultsArg ? anonymousValues(file, defaultsArg) : {};
+      if (pattern !== null && (!area || areaName !== null)) out.push({ pattern, area: areaName, scope, defaults });
     }
   }
   return out;
+}
+
+/** Whether a conventional route reaches an action: its project, its area, its controller and action named or defaulted. */
+function reaches(c: Conventional, scope: string, area: string | null, controller: string, action: string): boolean {
+  if (c.scope !== scope) return false;
+  const names = (key: string) => new RegExp(`\\{\\*{0,2}${key}\\b`, "i").test(c.pattern);
+  const same = (a: string | undefined, b: string) => a?.toLowerCase() === b.toLowerCase();
+  const areaOk =
+    area === null
+      ? c.area === null && !names("area") && !c.defaults.area
+      : c.area === area || (c.area === null && (names("area") || same(c.defaults.area, area)));
+  return (
+    areaOk &&
+    (names("controller") || same(c.defaults.controller, controller)) &&
+    (names("action") || same(c.defaults.action, action))
+  );
 }
 
 /** A conventional pattern filled in for one action; null when the pattern doesn't reach it. */
@@ -581,136 +695,142 @@ function fillPattern(pattern: string, values: Record<string, string>): string | 
 function controllerRoutes(project: Project): AspnetRoute[] {
   const conventional = conventionalRoutes(project);
   const out: AspnetRoute[] = [];
-  for (const file of project.files) {
-    for (const decl of file.classes) {
-      const lineage = project.lineage(decl, file);
-      const attrs = (name: string) =>
-        lineage.map((l) => l.decl.attributes.filter((a) => a.name === name)).find((a) => a.length) ?? [];
-      const isController =
-        decl.modifiers.has("public") &&
-        !decl.modifiers.has("abstract") &&
-        !decl.modifiers.has("static") &&
-        !decl.generic &&
-        !decl.attributes.some((a) => a.name === "NonController") &&
-        (decl.name.endsWith("Controller") ||
-          lineage.some(
-            (l) =>
-              /^Controller(?:Base)?$/.test(l.decl.base ?? "") ||
-              l.decl.attributes.some((a) => a.name === "ApiController" || a.name === "Controller"),
-          ));
-      if (!isController) continue;
-      const controller = decl.name.replace(/(.)Controller$/, "$1");
-      const areaArg = attrs("Area")[0];
-      const area = areaArg?.positional[0] ? project.value(lineageFile(lineage, areaArg), areaArg.positional[0]) : null;
-      const prefixes = attrs("Route").map((route) => {
-        const arg = route.positional[0] ?? route.named.get("template");
-        return arg ? project.value(lineageFile(lineage, route), arg) : "";
-      });
-      if (prefixes.includes(null)) continue;
-      // Actions: the public methods of the class and of its bases, an override once.
-      const own = new Set(decl.methods.map((m) => m.name));
-      for (const { file: owner, decl: cls } of lineage) {
-        for (const method of cls.methods) {
-          if (
-            !method.modifiers.has("public") ||
-            method.modifiers.has("static") ||
-            method.modifiers.has("abstract") ||
-            method.generic ||
-            method.name === "Dispose" ||
-            method.attributes.some((a) => a.name === "NonAction")
-          )
-            continue;
-          if (cls !== decl && own.has(method.name)) continue;
-          const actionNameArg = method.attributes.find((a) => a.name === "ActionName")?.positional[0];
-          const action =
-            (actionNameArg && project.value(owner, actionNameArg)) || method.name.replace(/(.)Async$/, "$1");
-          const tokens = (t: string) =>
-            t
-              .replace(/\[controller\]/gi, controller)
-              .replace(/\[action\]/gi, action)
-              .replace(/\[area\]/gi, area ?? "")
-              .replace(/\[\[/g, "[")
-              .replace(/\]\]/g, "]");
-          // Templates of the action, each with its verbs; verbs of template-less attributes apply to the rest.
-          const templated: Array<{ template: string; verbs: string[] | null }> = [];
-          const bare: string[] = [];
-          let unknown = false;
-          for (const a of method.attributes) {
-            const verb = VERBS[a.name];
-            const templateArg =
-              a.name === "AcceptVerbs"
-                ? a.named.get("Route")
-                : verb || a.name === "Route"
-                  ? (a.positional[0] ?? a.named.get("template"))
+  for (const { scope, decl } of project.declared) {
+    const lineage = project.lineage(decl);
+    const attrs = (name: string) =>
+      lineage.map((l) => l.attributes.filter((a) => a.name === name)).find((a) => a.length) ?? [];
+    const valueOf = (a: Attribute | Method, span: Span) => project.value(project.fileOf.get(a)!, span);
+    const isController =
+      decl.modifiers.has("public") &&
+      !decl.modifiers.has("abstract") &&
+      !decl.modifiers.has("static") &&
+      !decl.generic &&
+      // `[NonController]` is inherited.
+      !lineage.some((l) => l.attributes.some((a) => a.name === "NonController")) &&
+      (decl.name.endsWith("Controller") ||
+        lineage.some(
+          (l) =>
+            /^Controller(?:Base)?$/.test(l.base ?? "") ||
+            l.attributes.some((a) => a.name === "ApiController" || a.name === "Controller"),
+        ));
+    if (!isController) continue;
+    const controller = decl.name.replace(/(.)Controller$/, "$1");
+    const areaArg = attrs("Area")[0];
+    const area = areaArg?.positional[0] ? valueOf(areaArg, areaArg.positional[0]) : null;
+    const prefixes = attrs("Route").map((route) => {
+      const arg = route.positional[0] ?? route.named.get("template");
+      return arg ? valueOf(route, arg) : "";
+    });
+    if (prefixes.includes(null)) continue;
+    // Actions: the public methods of the class and of its bases, an override once.
+    const own = new Set(decl.methods.map((m) => m.name));
+    for (const cls of lineage) {
+      for (const method of cls.methods) {
+        const owner = project.fileOf.get(method)!;
+        if (
+          !method.modifiers.has("public") ||
+          method.modifiers.has("static") ||
+          method.modifiers.has("abstract") ||
+          method.generic ||
+          method.name === "Dispose" ||
+          method.attributes.some((a) => a.name === "NonAction")
+        )
+          continue;
+        if (cls !== decl && own.has(method.name)) continue;
+        // An override without route attributes keeps those of the method it overrides.
+        const routed = (m: Method) =>
+          m.attributes.some((a) => a.name in VERBS || a.name === "Route" || a.name === "AcceptVerbs");
+        const attributes =
+          method.modifiers.has("override") && !routed(method)
+            ? (lineage
+                .slice(lineage.indexOf(cls) + 1)
+                .flatMap((l) => l.methods)
+                .find((m) => m.name === method.name && routed(m))?.attributes ?? method.attributes)
+            : method.attributes;
+        const actionNameArg = attributes.find((a) => a.name === "ActionName");
+        const action =
+          (actionNameArg?.positional[0] && valueOf(actionNameArg, actionNameArg.positional[0])) ||
+          method.name.replace(/(.)Async$/, "$1");
+        const tokens = (t: string) =>
+          t
+            .replace(/\[controller\]/gi, controller)
+            .replace(/\[action\]/gi, action)
+            .replace(/\[area\]/gi, area ?? "")
+            .replace(/\[\[/g, "[")
+            .replace(/\]\]/g, "]");
+        // Templates of the action, each with its verbs; verbs of template-less attributes apply to the rest.
+        const templated: Array<{ template: string; verbs: string[] | null }> = [];
+        const bare: string[] = [];
+        let unknown = false;
+        for (const a of attributes) {
+          const verb = VERBS[a.name];
+          const templateArg =
+            a.name === "AcceptVerbs"
+              ? a.named.get("Route")
+              : verb || a.name === "Route"
+                ? (a.positional[0] ?? a.named.get("template"))
+                : undefined;
+          const verbs =
+            a.name === "AcceptVerbs"
+              ? a.positional.flatMap((s) => verbsIn(project.fileOf.get(a)!, s))
+              : verb
+                ? [verb]
+                : a.name === "Route"
+                  ? null
                   : undefined;
-            const verbs =
-              a.name === "AcceptVerbs"
-                ? a.positional.flatMap((s) => verbsIn(owner, s))
-                : verb
-                  ? [verb]
-                  : a.name === "Route"
-                    ? null
-                    : undefined;
-            if (verbs === undefined) continue;
-            if (!templateArg) {
-              bare.push(...(verbs ?? []));
-              continue;
-            }
-            const template = project.value(owner, templateArg);
-            if (template === null) unknown = true;
-            else templated.push({ template, verbs });
+          if (verbs === undefined) continue;
+          if (!templateArg) {
+            bare.push(...(verbs ?? []));
+            continue;
           }
-          const methods = (verbs: string[] | null) => (verbs?.length ? verbs : bare.length ? bare : ["*"]);
-          if (unknown) continue;
-          const urls: Array<{ url: string; methods: string[] }> = [];
-          if (templated.length || prefixes.length) {
-            const entries = templated.length ? templated : [{ template: "", verbs: null }];
-            for (const { template, verbs } of entries) {
-              for (const prefix of prefixes.length ? (prefixes as string[]) : [""]) {
-                urls.push({ url: tokens(combine(prefix, template)), methods: methods(verbs) });
-              }
+          const template = valueOf(a, templateArg);
+          if (template === null) unknown = true;
+          else templated.push({ template, verbs });
+        }
+        // `[HttpGet("a")] [HttpPost]`: the template-less verb routes the class's template.
+        if (templated.length && bare.length && prefixes.length && !templated.some((t) => t.verbs === null))
+          templated.push({ template: "", verbs: [...bare] });
+        const methods = (verbs: string[] | null) => (verbs?.length ? verbs : bare.length ? bare : ["*"]);
+        if (unknown) continue;
+        const urls: Array<{ url: string; methods: string[] }> = [];
+        if (templated.length || prefixes.length) {
+          const entries = templated.length ? templated : [{ template: "", verbs: null }];
+          for (const { template, verbs } of entries) {
+            for (const prefix of prefixes.length ? (prefixes as string[]) : [""]) {
+              urls.push({ url: tokens(combine(prefix, template)), methods: methods(verbs) });
             }
-          } else {
-            // An area's controller takes the first pattern for its area (or one with `{area}`), others the first without.
-            const route = conventional.find((c) =>
-              area === null
-                ? c.area === null && !/\{area\b/i.test(c.pattern)
-                : c.area === area || (c.area === null && /\{area\b/i.test(c.pattern)),
-            );
-            const filled =
-              route &&
-              fillPattern(route.pattern, {
-                controller,
-                action,
-                ...(area !== null ? { area } : {}),
-              });
-            if (filled) urls.push({ url: filled, methods: methods(null) });
           }
-          const at = position(owner.source.text, method.offset);
-          for (const { url, methods: verbs } of urls) {
-            for (const method_ of verbs) {
-              out.push({
-                framework: "ASP.NET Core",
-                method: method_,
-                url: normalizeTemplate(url),
-                controller: decl.name,
-                handler: method.name,
-                path: owner.source.path,
-                rel: owner.source.rel,
-                ...at,
-              });
-            }
+        } else {
+          // The first of the project's patterns that reaches the action.
+          const route = conventional.find((c) => reaches(c, scope, area, controller, action));
+          const filled =
+            route &&
+            fillPattern(route.pattern, {
+              controller,
+              action,
+              ...(area !== null ? { area } : {}),
+            });
+          if (filled) urls.push({ url: filled, methods: methods(null) });
+        }
+        const at = position(owner.source.text, method.offset);
+        for (const { url, methods: verbs } of urls) {
+          for (const method_ of verbs) {
+            out.push({
+              framework: "ASP.NET Core",
+              method: method_,
+              url: normalizeTemplate(url),
+              controller: decl.name,
+              handler: method.name,
+              path: owner.source.path,
+              rel: owner.source.rel,
+              ...at,
+            });
           }
         }
       }
     }
   }
   return out;
-}
-
-/** The file an attribute of a class in `lineage` was read from. */
-function lineageFile(lineage: Array<{ file: AspnetFile; decl: ClassDecl }>, attribute: Attribute): AspnetFile {
-  return lineage.find((l) => l.decl.attributes.includes(attribute))?.file ?? lineage[0]!.file;
 }
 
 const MAP_VERBS: Record<string, string> = {
@@ -786,36 +906,58 @@ function chain(code: string, [a, b]: Span): { root: string; calls: Array<{ name:
 
 /**
  * The route prefixes of a builder expression: its root's (a local assigned earlier, or the
- * receiver of an extension method it is the `this` parameter of) plus each `MapGroup` of the
- * chain. Null entries are prefixes only known at runtime.
+ * argument a method's callers pass for the parameter it is) plus each `MapGroup` of the chain.
+ * Null entries are prefixes only known at runtime. `before`: where the root's assignment is
+ * looked up from (the expression's own offset, or that of the assignment it is the value of).
  */
-function prefixesOf(project: Project, file: AspnetFile, span: Span, depth = 0): Array<string | null> {
+function prefixesOf(project: Project, file: AspnetFile, span: Span, depth = 0, before = span[0]): Array<string | null> {
+  const key = `${file.source.path}\0${span[0]}\0${span[1]}\0${before}`;
+  const memo = project.prefixMemo.get(key);
+  if (memo) return memo;
   const parsed = chain(file.code, span);
-  if (!parsed || depth > 8) return [null];
-  let prefixes = rootPrefixes(project, file, parsed.root, span[0], depth);
-  for (const call of parsed.calls) {
-    if (call.name !== "MapGroup") continue;
-    const arg = args(file.code, call.open).positional[0];
-    const value = arg ? project.value(file, arg) : null;
-    prefixes = prefixes.map((p) => (p === null || value === null ? null : join(p, value)));
+  let prefixes: Array<string | null> = [null];
+  if (parsed && depth <= 8) {
+    prefixes = rootPrefixes(project, file, parsed.root, before, depth);
+    for (const call of parsed.calls) {
+      if (call.name !== "MapGroup") continue;
+      const arg = args(file.code, call.open).positional[0];
+      const value = arg ? project.value(file, arg) : null;
+      prefixes = prefixes.map((p) => (p === null || value === null ? null : join(p, value)));
+    }
   }
+  project.prefixMemo.set(key, prefixes);
   return prefixes;
 }
+
+const STATEMENTS = new Set([
+  "if",
+  "while",
+  "for",
+  "foreach",
+  "switch",
+  "using",
+  "lock",
+  "catch",
+  "fixed",
+  "return",
+  "when",
+]);
 
 function rootPrefixes(
   project: Project,
   file: AspnetFile,
   root: string,
-  at: number,
+  before: number,
   depth: number,
 ): Array<string | null> {
   const { code } = file;
-  // The latest assignment before `at`.
-  let assigned: number | null = null;
-  for (const m of code.slice(0, at).matchAll(new RegExp(`\\b${root}\\s*=(?![=>])\\s*`, "g")))
-    assigned = m.index + m[0].length;
-  if (assigned !== null) {
-    let end = assigned;
+  // The latest assignment before `before`.
+  let assignment: RegExpExecArray | null = null;
+  const assign = new RegExp(`\\b${root}\\s*=(?![=>])\\s*`, "g");
+  for (let m = assign.exec(code); m && m.index < before; m = assign.exec(code)) assignment = m;
+  if (assignment) {
+    const from = assignment.index + assignment[0].length;
+    let end = from;
     let nest = 0;
     for (; end < code.length; end++) {
       const c = code[end];
@@ -824,25 +966,39 @@ function rootPrefixes(
       else if (c === ";" && nest === 0) break;
       if (nest < 0) break;
     }
-    return prefixesOf(project, file, [assigned, end], depth + 1);
+    return prefixesOf(project, file, [from, end], depth + 1, assignment.index);
   }
-  // The `this` parameter of an extension method: the prefixes of its callers' receivers.
-  let method: string | null = null;
-  const extension = new RegExp(
-    `\\bstatic\\b[^;{}()]*?\\b(\\w+)\\s*(?:<[^<>()]*>)?\\s*\\(\\s*this\\s+[\\w.<>?]+\\s+${root}\\b`,
-    "g",
-  );
-  for (const m of code.slice(0, at).matchAll(extension)) method = m[1]!;
-  if (method === null) return [""];
+  // A parameter of the latest method declared before: what its callers pass for it.
+  let declared: { name: string; index: number; at: number; param: string; extension: boolean } | null = null;
+  const declaration = /\b(\w+)\s*(?:<[^<>()]*>)?\s*\(([^()]*)\)\s*(?:\{|=>|where\b)/g;
+  for (let m = declaration.exec(code); m && m.index < before; m = declaration.exec(code)) {
+    if (STATEMENTS.has(m[1]!)) continue;
+    const params = m[2]!.split(",").map((p) => p.replace(/=.*$/, "").trim());
+    const index = params.findIndex((p) => new RegExp(`\\s${root}$`).test(p));
+    if (index < 0) continue;
+    declared = { name: m[1]!, index, at: m.index, param: params[index]!, extension: /^this\s/.test(params[index]!) };
+  }
+  if (!declared) return [""];
   const out: Array<string | null> = [];
-  for (const caller of project.files) {
-    for (const m of caller.code.matchAll(new RegExp(`\\.\\s*${method}\\s*(?:<[^<>()]*>)?\\s*\\(`, "g"))) {
-      const dot = m.index + m[0].indexOf(".");
-      const start = receiverStart(caller.code, dot);
-      if (start >= 0) out.push(...prefixesOf(project, caller, [start, dot], depth + 1));
+  for (const call of project.calls(declared.name)) {
+    if (call.file === file && call.index === declared.at) continue;
+    const { code: callerCode } = call.file;
+    const open = call.index + call.length - 1;
+    if (declared.extension) {
+      // `receiver.Name(…)`: the receiver is the `this` argument.
+      let dot = call.index - 1;
+      while (dot >= 0 && /\s/.test(callerCode[dot]!)) dot--;
+      if (callerCode[dot] !== ".") continue;
+      const start = receiverStart(callerCode, dot);
+      if (start >= 0) out.push(...prefixesOf(project, call.file, [start, dot], depth + 1));
+    } else {
+      const arg = args(callerCode, open).positional[declared.index];
+      if (arg) out.push(...prefixesOf(project, call.file, arg, depth + 1));
     }
   }
-  return out.length ? [...new Set(out)] : [""];
+  if (out.length) return [...new Set(out)];
+  // Not called from the sources: the framework passes the app (`Configure(WebApplication app)`), not a group.
+  return [/\bRouteGroupBuilder\b/.test(declared.param) ? null : ""];
 }
 
 function minimalApiRoutes(project: Project, file: AspnetFile): AspnetRoute[] {

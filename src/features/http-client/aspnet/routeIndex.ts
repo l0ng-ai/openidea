@@ -23,9 +23,13 @@ interface Index {
   /** Files awaiting a read, and the latest read in flight for each file. */
   pending: Set<string>;
   reading: Map<string, Promise<void>>;
+  /** Bumped when a file is read again: the gutter's memo is for one version of the files. */
+  version: number;
 }
 
 let cached: Index | null = null;
+/** The gutter's last answer: its routes are recomputed only when the text or the other files change. */
+let gutterMemo: { index: Index; version: number; path: string; text: string; routes: EndpointEntry[] } | null = null;
 
 export function registerAspnetEndpointProvider(): () => void {
   cached = null;
@@ -63,11 +67,17 @@ export async function aspnetRouteIndex(root: string): Promise<EndpointEntry[]> {
 export async function aspnetEndpointsOf(root: string, path: string, text: string): Promise<EndpointEntry[]> {
   const rel = sourcePath(root, ipcPath(path));
   if (rel === null) return [];
-  const files = new Map(await settled(current(root)));
+  const index = current(root);
+  const files = new Map(await settled(index));
+  const memo = gutterMemo;
+  if (memo && memo.index === index && memo.version === index.version && memo.path === path && memo.text === text)
+    return memo.routes;
   files.set(ipcPath(path), parseAspnet({ path, rel, text }));
-  return aspnetRoutes([...files.values()])
+  const routes = aspnetRoutes([...files.values()])
     .filter((r) => r.path === path)
     .map(entry);
+  gutterMemo = { index, version: index.version, path, text, routes };
+  return routes;
 }
 
 /** The index's files, with the changed ones read again. */
@@ -91,7 +101,7 @@ function current(root: string): Index {
       if (cached?.files === files) cached = null;
       throw error;
     });
-    cached = { key, root, files, routes: null, pending: new Set(), reading: new Map() };
+    cached = { key, root, files, routes: null, pending: new Set(), reading: new Map(), version: 0 };
   }
   return cached;
 }
@@ -108,6 +118,7 @@ function readChangedSource(index: Index, files: Map<string, AspnetFile>, path: s
     .then((text) => {
       if (index.reading.get(path) !== read) return;
       index.reading.delete(path);
+      index.version++;
       const rel = text !== null && mentionsRoutes(text) ? sourcePath(index.root, path) : null;
       if (text !== null && rel !== null) files.set(path, parseAspnet({ path, rel, text }));
       else files.delete(path);
@@ -117,7 +128,7 @@ function readChangedSource(index: Index, files: Map<string, AspnetFile>, path: s
 
 /** The source's path relative to the project folder that owns it; null for other files and the build output. */
 function sourcePath(root: string, path: string): string | null {
-  if (!/\.(cs|cshtml)$/i.test(path)) return null;
+  if (!/\.(cs|cshtml|csproj)$/i.test(path)) return null;
   const project = projectOf(root);
   const folder = project ? projectFolder(project, path)?.root : root;
   if (!folder) return null;

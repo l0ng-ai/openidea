@@ -87,6 +87,14 @@ describe("the ASP.NET Core endpoint provider", () => {
     const routes = await aspnetEndpointsOf("/p", ipcPath("/p/Endpoints/T.cs"), `\n${TODOS}`);
     expect(routes.map((e) => `${e.method} ${e.url} ${e.line}`)).toEqual(["GET /api/todos 1"]);
     expect(await aspnetEndpointsOf("/p", ipcPath("/p/obj/X.cs"), TODOS)).toEqual([]);
+    // The same text again: the memo answers until a file changes.
+    const again = await aspnetEndpointsOf("/p", ipcPath("/p/Endpoints/T.cs"), `\n${TODOS}`);
+    expect(again).toBe(await aspnetEndpointsOf("/p", ipcPath("/p/Endpoints/T.cs"), `\n${TODOS}`));
+    readText.mockResolvedValue(text(PROGRAM.replace("/api", "/v2")));
+    changed("modified", "/p/Program.cs");
+    expect((await aspnetEndpointsOf("/p", ipcPath("/p/Endpoints/T.cs"), `\n${TODOS}`)).map((e) => e.url)).toEqual([
+      "/v2/todos",
+    ]);
   });
 });
 
