@@ -6,6 +6,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useCallback,
   useState,
   type CSSProperties,
   type KeyboardEvent,
@@ -16,7 +17,7 @@ import { basename, relativePath, useProject } from "@/platform/project";
 import { executeAction, getAction } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
 import { monoFontFamily } from "@/platform/fonts";
-import type { AttachableProcess, RunConfig, Variable } from "@/platform/ipc";
+import type { AttachableProcess, ExceptionFilter, RunConfig, Variable } from "@/platform/ipc";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import {
   Button,
@@ -61,7 +62,10 @@ import {
   ANY_EXCEPTION_ADAPTER,
   anyException,
   exceptionGroups,
+  choiceKey,
+  conditionField,
   filterHint,
+  setExceptionCondition,
   refreshExceptionFilters,
   setAnyException,
   setExceptionFilter,
@@ -792,12 +796,47 @@ function ExceptionBreakpoints({ open }: { open: boolean }) {
                 {filterHint(g.adapter, f.filter) && (
                   <div className={styles.exceptionHint}>{tx(filterHint(g.adapter, f.filter)!)}</div>
                 )}
+                {f.supportsCondition && conditionField(g.adapter) && (
+                  <ExceptionCondition adapter={g.adapter} filter={f} />
+                )}
               </Fragment>
             ))}
           </div>
         ))
       )}
     </section>
+  );
+}
+
+/** The condition of one exception filter, saved on blur and when the dialog closes. */
+function ExceptionCondition({ adapter, filter }: { adapter: string; filter: ExceptionFilter & { enabled: boolean } }) {
+  const saved = useExceptionBreakpoints((s) => s.conditions[choiceKey(adapter, filter.filter)] ?? "");
+  const [draft, setDraft] = useState(saved);
+  const latest = useRef(saved);
+  const commit = useCallback(
+    () => setExceptionCondition(adapter, filter.filter, latest.current),
+    [adapter, filter.filter],
+  );
+  useEffect(() => commit, [commit]);
+  const field = conditionField(adapter)!;
+  return (
+    <div className={styles.exceptionCondition}>
+      <Input
+        mono
+        value={draft}
+        disabled={!filter.enabled}
+        placeholder={field.placeholder}
+        aria-label={`${tx(field.label)}: ${filter.label}`}
+        title={tx(
+          "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these.",
+        )}
+        onChange={(e) => {
+          latest.current = e.target.value;
+          setDraft(e.target.value);
+        }}
+        onBlur={commit}
+      />
+    </div>
   );
 }
 

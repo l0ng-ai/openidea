@@ -1,0 +1,80 @@
+.machines {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.machine {
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+}
+
+.machineHead {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.machineName {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-1-5);
+  min-width: 0;
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.handle {
+  font-weight: 400;
+  color: var(--fg-muted);
+}
+
+.spacer {
+  flex: 1;
+}
+
+.status {
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+
+.machineBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: var(--space-1-5) 0 0 var(--space-4);
+}
+
+.agents {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+}
+
+.agentsLabel {
+  flex-basis: 100%;
+  color: var(--fg-secondary);
+}
+
+.agentName {
+  color: var(--fg);
+}
+
+.error {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--fs-small);
+  overflow-wrap: anywhere;
+}
+
+.hint {
+  margin: var(--space-2) 0 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}

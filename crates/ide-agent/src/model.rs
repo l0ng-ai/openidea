@@ -212,6 +212,27 @@ pub struct AgentTask {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[specta(optional)]
     pub prompt_suggestions: Box<Vec<String>>,
+    /// The swarm this task coordinates or works in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub swarm: Option<Box<crate::swarm::AgentTaskSwarm>>,
+    /// The machine the agent runs on when it isn't this computer. `cwd` stays this computer's
+    /// copy, which follows the remote one's commits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub remote: Option<Box<TaskRemote>>,
+}
+
+/// Where a task's agent runs on another machine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskRemote {
+    /// The SSH configuration's id.
+    pub machine: String,
+    /// The machine's name, as the user knows it.
+    pub label: String,
+    /// The agent's folder there.
+    pub cwd: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -712,6 +733,9 @@ pub enum AgentEntry {
         /// The command an `execute` call runs, from its structured input; `None` when the agent gave none.
         #[serde(default)]
         command: Option<String>,
+        /// The purpose the agent supplied for this command.
+        #[serde(default)]
+        description: Option<String>,
     },
     Plan {
         items: Vec<AgentPlanItem>,
@@ -920,6 +944,10 @@ pub struct NewAgentTask {
     /// restart, and the agent keeps no session history of its own for it.
     #[serde(default)]
     pub ephemeral: bool,
+    /// Starts a swarm: the task becomes its coordinator.
+    #[serde(default)]
+    #[specta(optional)]
+    pub swarm: bool,
 }
 
 /// A file the task changed: against [`AgentTask::base_commit`], or against `HEAD` in the
@@ -1042,6 +1070,19 @@ pub enum AgentEvent {
     },
     /// The installed or configured agent providers changed.
     Providers,
+    /// A swarm was created or its roster, plan or state changed.
+    Swarm {
+        swarm: Box<crate::swarm::AgentSwarm>,
+    },
+    /// A post was added to swarm `swarm`'s board.
+    SwarmPost {
+        swarm: String,
+        post: crate::swarm::SwarmPost,
+    },
+    /// Swarm `swarm` was deleted with its coordinator.
+    SwarmRemoved {
+        swarm: String,
+    },
     /// The task needs attention once (finished turn, explicit input, or failure).
     Attention {
         task: String,

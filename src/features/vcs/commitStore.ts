@@ -38,7 +38,7 @@ interface CommitAuthorDetails {
 
 const DEFAULT_COMMIT_AUTHOR: CommitAuthorDetails = { author: "", authorDate: null };
 
-interface CommitState extends CommitAuthorDetails {
+export interface CommitState extends CommitAuthorDetails {
   message: string;
   messageChangelist: string;
   amend: boolean;

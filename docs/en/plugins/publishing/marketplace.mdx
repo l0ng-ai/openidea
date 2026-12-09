@@ -1,19 +1,16 @@
 ---
 title: "Publish to the marketplace"
-description: "How the default marketplace is built, official versus community plugins, and how to list your plugin through the community registry."
+description: "How the default marketplace is built and how to list your plugin through the community registry."
 ---
 
-The IDE's default marketplace is the `plugins-index.json` attached to the latest OpenIDEA release. Users browse it in **Settings › Plugins › Marketplace**, filter by category, and install with one click. It lists two kinds of plugins.
+The IDE's default marketplace is the `plugins-index.json` attached to the latest OpenIDEA release. Users browse it in **Settings › Plugins › Marketplace**, filter by category, and install with one click. It lists the plugins of the community registry, [l0ng-ai/openidea-plugins](https://github.com/l0ng-ai/openidea-plugins):
 
-|                     | Official                                                                                                         | Community                                                                             |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| Ids                 | `openidea.*`                                                                                                     | The author's publisher prefix, for example `alice.*`                                  |
-| Source              | [`plugins/official/`](https://github.com/l0ng-ai/openidea/tree/main/plugins/official) in the OpenIDEA repository | The author's own repository                                                           |
-| Built and signed by | The OpenIDEA release workflow, with the official key                                                             | The author, with their own key                                                        |
-| Listed through      | Each release                                                                                                     | The registry, [l0ng-ai/openidea-plugins](https://github.com/l0ng-ai/openidea-plugins) |
-| Purpose             | Examples of the plugin API, kept working as it changes                                                           | Plugins for real use                                                                  |
+- **Ids:** The author's publisher prefix, for example `alice.*`.
+- **Source:** The author's own repository.
+- **Built and signed by:** The author, with their own key.
+- **Listed through:** A pull request to the registry.
 
-New official plugins are proposed in an issue first; they cover general needs or show how to use part of the API. A plugin that needs a new extension point brings the extension point to the OpenIDEA repository as its own pull request, and the plugin itself to the registry.
+A plugin that needs a new extension point brings the extension point to the OpenIDEA repository as its own pull request, and the plugin itself to the registry.
 
 ## How the community index reaches users
 

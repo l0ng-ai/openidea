@@ -839,7 +839,6 @@ export function workspaceTarArgs(): string[] {
     "--exclude=plugins/target",
     "--exclude=sdk/target",
     "--exclude=src-tauri/target",
-    "--exclude=plugins/official/*/web-src/node_modules",
     "--exclude=.DS_Store",
     "--exclude=*.tsbuildinfo",
     "-czf",

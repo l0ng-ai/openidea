@@ -457,6 +457,23 @@ impl Host {
                     ide_sdk::apply::configure_maven_sources(cfg, &effective);
                     ide_sdk::jdtls::launch_directly(cfg);
                 }
+                if cfg.name == "groovy-language-server" {
+                    // Before the overrides: a classpath set in Settings › Language Servers wins.
+                    let cache = match &member {
+                        Some(member) if member != window_root => build_cache.join(crate::project::project_key(member)),
+                        _ => build_cache.clone(),
+                    };
+                    let classpath = crate::ops::java::groovy_classpath(root, &cache, &effective);
+                    if !classpath.is_empty() {
+                        let mut settings =
+                            cfg.settings.take().filter(|v| v.is_object()).unwrap_or_else(|| serde_json::json!({}));
+                        ide_sdk::apply::merge(
+                            &mut settings,
+                            serde_json::json!({ "groovy": { "classpath": classpath } }),
+                        );
+                        cfg.settings = Some(settings);
+                    }
+                }
                 ide_sdk::apply::server_protocol_overrides(cfg, &effective);
                 // After the overrides: the PHP version they may set decides the storage.
                 ide_sdk::php::configure_intelephense_storage(cfg, &data_dir);
@@ -1195,6 +1212,7 @@ impl Host {
             self.runtime.clone(),
             &live_external,
         ));
+        agents.start_swarms();
         let settings = settings.clone();
         {
             let settings = settings.clone();
@@ -1292,6 +1310,16 @@ impl Host {
                 approved_capabilities: plug_approvals.snapshot(),
             }
         }));
+        {
+            let settings = settings.clone();
+            agents.set_machines(Arc::new(crate::swarm_machines::SshMachines::new(
+                self.ssh.clone(),
+                Box::new(move || {
+                    let s = settings.effective();
+                    (s.ssh.configs, s.agents.swarm)
+                }),
+            )));
+        }
         agents.set_mcp_servers_hook(Box::new(move || {
             crate::ops::agent::session_mcp_servers(&settings, &approvals, &secrets, &root)
         }));
@@ -3140,6 +3168,32 @@ fn exclude_globs(
     globs.extend(linked_roots(root, settings, detected).excluded_globs());
     globs.extend(nested_member_globs(root, members));
     globs
+}
+
+/// Glob matcher for directories excluded below `root` (user `files.exclude`, Project Structure
+/// excludes, agent worktree directories, and auto-detected excluded roots/worktrees).
+pub(crate) fn excluded_dir_matcher(root: &Path, settings: &ide_core::settings::Settings) -> globset::GlobSet {
+    let detected = ide_workspace::roots::detect(root);
+    let globs = exclude_globs(root, settings, &detected, &BTreeMap::new());
+    let mut set = globset::GlobSetBuilder::new();
+    for raw in &globs {
+        let p = raw.trim().trim_end_matches('/');
+        let anchored = p.starts_with('/');
+        let p = p.trim_start_matches("./").trim_start_matches('/');
+        if p.is_empty() {
+            continue;
+        }
+        let mut patterns = vec![p.to_owned()];
+        if !anchored && !p.contains('/') {
+            patterns.push(format!("**/{p}"));
+        }
+        for pat in patterns {
+            if let Ok(g) = globset::GlobBuilder::new(&pat).literal_separator(true).build() {
+                set.add(g);
+            }
+        }
+    }
+    set.build().unwrap_or_else(|_| globset::GlobSet::empty())
 }
 
 fn scope_java_workspace(cfg: &mut ide_language::LanguageServerConfig, window_root: &Path) {

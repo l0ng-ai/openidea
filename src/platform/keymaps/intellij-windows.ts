@@ -325,6 +325,7 @@ export const intellijWindows: Record<string, string[]> = {
   "toolwindow.terminal": ["Alt+F12"],
   "toolwindow.hideAll": ["Ctrl+Shift+F12"],
   "toolwindow.maximize": ["Ctrl+Shift+'"],
+  "window.maximizeActiveView": [],
   "layout.restoreCurrent": ["Shift+F12"],
   "layout.restoreDefault": [],
   "toolwindow.jumpToLast": ["F12"],

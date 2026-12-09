@@ -3,6 +3,7 @@
  * status, navigation history, autosave. The React views and actions talk to
  * this singleton; other features use the EditorService and editor/api.
  */
+import { useFormFactor } from "@/platform/formFactor";
 import { writeClipboardText } from "@/platform/clipboard";
 import { pasteEditorClipboard } from "./cm/clipboard";
 import { saveOnBlur } from "./saveOnBlur";
@@ -70,6 +71,7 @@ import { FILE_COLOR_NAMES, ownFileColor } from "@/platform/fileColors";
 import { canOpenWithSystemApp, canRevealInFileManager, fileManagerName } from "@/platform/fileManager";
 import {
   activateTab,
+  adjacentPane,
   changeSplitOrientation,
   closeAll,
   closeKey,
@@ -83,6 +85,7 @@ import {
   findTab,
   initialTabsState,
   mergeSessionTabs,
+  movePaneToEdge,
   moveTab,
   moveTabToNewSplit,
   neighbourPane,
@@ -93,10 +96,12 @@ import {
   promoteTab,
   removePane,
   reopenClosed,
+  rotateSplit,
   setActivePane,
   splitAtEdge,
   sortTabs,
   splitPane,
+  swapPane,
   tabOptions,
   togglePin,
   unsplitAll,
@@ -132,11 +137,17 @@ import {
 import { docBackend, type DocBackend } from "./backend";
 import { isClassFile } from "@/platform/classFiles";
 import { isVirtualUri, virtualDocument } from "@/platform/virtualDocs";
-import type { VirtualDocument } from "@/platform/ipc";
+import type { DocId, VirtualDocument } from "@/platform/ipc";
 import type { Scheduler } from "./sync/DocSync";
 import { selectedLineContext, selectedLines } from "./selectedLines";
 import { clearBreadcrumbOverrides, pruneBreadcrumbOverrides } from "./breadcrumbs";
-import { isMaximizedInSplit, toggleMaximizedInSplit } from "./splitSizes";
+import {
+  equalizeSplits,
+  isMaximizedInSplit,
+  maximizeSplitAxis,
+  resizeSplit,
+  toggleMaximizedInSplit,
+} from "./splitSizes";
 
 export const fileKey = (path: string) => `file:${path}`;
 export const fileInput = (path: string): EditorInput => ({ kind: "file", key: fileKey(path), path });
@@ -265,6 +276,15 @@ interface OpenRequest {
   pane: string;
 }
 
+/** A tab asked to rename itself in place. `nonce` restarts an edit that is already open. */
+export const useTabRename = create<{ target: { paneId: string; tabId: string; nonce: number } | null }>(() => ({
+  target: null,
+}));
+
+export function requestTabRename(paneId: string, tabId: string) {
+  useTabRename.setState((s) => ({ target: { paneId, tabId, nonce: (s.target?.nonce ?? 0) + 1 } }));
+}
+
 /** Tab title of an editor input: the file name, or what its editor kind calls it. */
 export function tabTitle(input: EditorInput, kinds: EditorKinds): string {
   if (input.kind === "file") return basename(input.path ?? input.key);
@@ -335,6 +355,7 @@ export class EditorController implements SlotHost {
   /** Caret explicitly placed by a user click/navigation, protected from passive `shownLine` scroll overwrites. */
   private pinnedNavCaret: { slot: EditorSlot; line: number } | null = null;
   activeSlot: EditorSlot | null = null;
+  private previousPane: string | null = null;
   private statusScheduled = false;
   private disposers: Array<() => void> = [];
   /** Project root (or {@link LIGHT_EDIT_SESSION}) whose editor session is being tracked (null while switching). */
@@ -364,6 +385,8 @@ export class EditorController implements SlotHost {
   private selectionRequests = new Map<string, number>();
   private activationGeneration = 0;
   private navGeneration = 0;
+  /** The disk conflict each path's notification reports, until its document is clean again. */
+  private diskConflicts = new Map<string, { doc: DocId }>();
   private admitting = false;
   /** Tabs restored from a saved session: not a user's activation, so a pending open still activates its tab. */
   private restoring = false;
@@ -406,6 +429,7 @@ export class EditorController implements SlotHost {
         }
         const prev = prevTabs;
         prevTabs = s;
+        if (s.activePane !== prev.activePane && s.panes[prev.activePane]) this.previousPane = prev.activePane;
         if (
           !this.admitting &&
           !this.restoring &&
@@ -530,7 +554,18 @@ export class EditorController implements SlotHost {
     if (this.manager.backend.onFsChanged)
       this.disposers.push(this.manager.backend.onFsChanged((e) => this.onFilesRemoved(e.removed)));
     if (this.manager.backend.onDiskConflict)
-      this.disposers.push(this.manager.backend.onDiskConflict((e) => this.onDiskConflict(e.path, e.deleted)));
+      this.disposers.push(this.manager.backend.onDiskConflict((e) => this.onDiskConflict(e.doc, e.path, e.deleted)));
+    // A save (from any window), a reload or closing the document ends the conflict.
+    this.disposers.push(
+      this.manager.backend.onDirty((e) => {
+        if (e.dirty) return;
+        for (const [path, conflict] of this.diskConflicts)
+          if (conflict.doc === e.doc) {
+            this.diskConflicts.delete(path);
+            notifications().expire?.(`disk-conflict:${path}`);
+          }
+      }),
+    );
     const onWindowBlur = () => {
       if (this.autoSave() && !this.closeSession) {
         void this.manager.saveAll("auto");
@@ -1168,7 +1203,8 @@ export class EditorController implements SlotHost {
             },
           ] as MenuItem[])),
     ];
-    showContextMenu(e, items);
+    const phone = useFormFactor.getState().formFactor === "phone";
+    showContextMenu(e, phone ? phoneEditorMenu(slot, view, hoverItems, caretLine) : items);
   }
 
   // --- status / context ------------------------------------------------------------
@@ -1863,12 +1899,50 @@ export class EditorController implements SlotHost {
   }
 
   /** Window › Editor Tabs › Goto Next / Previous Splitter: the active tab of the next split pane, wrapping. */
-  focusSplitter(dir: 1 | -1) {
+  focusSplitter(dir: 1 | -1, count = 1) {
     const s = useTabs.getState();
     const ids = paneIds(s).filter((id) => s.panes[id]?.active);
     if (ids.length < 2) return;
-    const next = ids[(ids.indexOf(s.activePane) + dir + ids.length) % ids.length]!;
+    const step = dir * Math.max(1, count);
+    const idx = ids.indexOf(s.activePane);
+    const next = ids[(((idx + step) % ids.length) + ids.length) % ids.length]!;
+    if (next === s.activePane) return;
+    this.previousPane = s.activePane;
     this.activate(next, s.panes[next]!.active!);
+  }
+
+  /** Moves focus `count` times to the adjacent split pane in `dir` (`<C-w>h/j/k/l`). */
+  focusAdjacentSplitter(dir: SplitEdge, count = 1) {
+    const s = useTabs.getState();
+    let cur = s.activePane;
+    for (let i = 0; i < Math.max(1, count); i++) {
+      const next = adjacentPane(s.layout, cur, dir);
+      if (!next) break;
+      cur = next;
+    }
+    if (cur === s.activePane || !s.panes[cur]?.active) return;
+    this.previousPane = s.activePane;
+    this.activate(cur, s.panes[cur]!.active!);
+  }
+
+  /** Returns focus to the previously active split pane (`<C-w>p`). */
+  focusPreviousSplitter() {
+    const s = useTabs.getState();
+    const target = this.previousPane;
+    if (!target || target === s.activePane || !s.panes[target]?.active) return;
+    this.previousPane = s.activePane;
+    this.activate(target, s.panes[target]!.active!);
+  }
+
+  /** Moves focus to the first (top-left) or last (bottom-right) split pane (`<C-w>t` / `<C-w>b`). */
+  focusEdgeSplitter(which: "first" | "last") {
+    const s = useTabs.getState();
+    const ids = paneIds(s).filter((id) => s.panes[id]?.active);
+    if (ids.length < 2) return;
+    const target = which === "first" ? ids[0]! : ids[ids.length - 1]!;
+    if (target === s.activePane) return;
+    this.previousPane = s.activePane;
+    this.activate(target, s.panes[target]!.active!);
   }
 
   // --- tab commands -----------------------------------------------------------------------------
@@ -2145,8 +2219,10 @@ export class EditorController implements SlotHost {
    * one: the buffer keeps its text (autosave leaves the file alone) until the user loads the disk
    * version or saves over it. A deleted file has nothing to load: saving recreates it.
    */
-  private onDiskConflict(path: string, deleted: boolean) {
+  private onDiskConflict(doc: DocId, path: string, deleted: boolean) {
     const key = `disk-conflict:${path}`;
+    const conflict = { doc };
+    this.diskConflicts.set(path, conflict);
     if (deleted) {
       // Nothing on disk to load: saving recreates the file.
       notifications().notify({
@@ -2177,6 +2253,8 @@ export class EditorController implements SlotHost {
         {
           label: tx("Load Changes from Disk"),
           run: () => {
+            // From the Notifications tool window after a save: the edits since are not the conflict's.
+            if (this.diskConflicts.get(path) !== conflict) return;
             const doc = this.manager.get(path)?.getMeta().doc;
             if (doc === undefined || !this.manager.backend.reloadDiscarding) return;
             this.manager.backend.reloadDiscarding(doc).catch((e: unknown) =>
@@ -2337,6 +2415,38 @@ export class EditorController implements SlotHost {
   /** IDEA's Maximize Editor / Normalize Splits. */
   maximizeInSplit(paneId: string) {
     toggleMaximizedInSplit(useTabs.getState().layout, paneId);
+  }
+  equalizeSplits() {
+    equalizeSplits(useTabs.getState().layout);
+  }
+  resizeSplit(axis: "row" | "column", deltaPercent: number) {
+    const s = useTabs.getState();
+    resizeSplit(s.layout, s.activePane, axis, deltaPercent);
+  }
+  maximizeSplitAxis(axis: "row" | "column") {
+    const s = useTabs.getState();
+    maximizeSplitAxis(s.layout, s.activePane, axis);
+  }
+  private refocusPane(paneId: string) {
+    const tabId = useTabs.getState().panes[paneId]?.active;
+    const slot = tabId ? this.slots.get(tabId) : undefined;
+    if (slot) slot.wantsFocus = true;
+    this.focus();
+    requestAnimationFrame(() => {
+      if (useTabs.getState().activePane === paneId) this.focus();
+    });
+  }
+  swapSplit(paneId: string) {
+    this.apply((s) => swapPane(s, paneId));
+    this.refocusPane(paneId);
+  }
+  rotateSplit(paneId: string, dir: 1 | -1) {
+    this.apply((s) => rotateSplit(s, paneId, dir));
+    this.refocusPane(paneId);
+  }
+  movePaneToEdge(paneId: string, edge: SplitEdge) {
+    this.apply((s) => movePaneToEdge(s, paneId, edge));
+    this.refocusPane(paneId);
   }
   /** Open a lightweight aux editor (or a full window outside the project), then remove the original tab. */
   async detachTab(paneId: string, tabId: string): Promise<boolean> {
@@ -2770,6 +2880,20 @@ export class EditorController implements SlotHost {
             { kind: "separator" },
           ] as MenuItem[])
         : []),
+      ...(useContributions.getState().editorKinds.get(tab.input.kind)?.rename
+        ? ([
+            {
+              label: "Rename…",
+              icon: "edit",
+              run: () => {
+                // Show the session without moving focus into it: the name field takes the keyboard.
+                this.activate(paneId, tab.id, false);
+                requestTabRename(paneId, tab.id);
+              },
+            },
+            { kind: "separator" },
+          ] as MenuItem[])
+        : []),
       {
         label: "Split Right",
         icon: "split",
@@ -2940,4 +3064,53 @@ let controller: EditorController | null = null;
 
 export function editorController(): EditorController {
   return (controller ??= new EditorController());
+}
+
+/**
+ * The editor's long-press menu on a phone: reading and finding your way (navigation, usages,
+ * documentation, context actions, running, Git), plus Cut / Paste while editing. What needs a
+ * keyboard, a mouse or a wide window (column selection, folding, splits, refactorings beyond
+ * Rename, comparing, opening elsewhere) is left to the desktop.
+ */
+function phoneEditorMenu(
+  slot: EditorSlot,
+  view: NonNullable<EditorSlot["view"]>,
+  hoverItems: MenuItem[],
+  caretLine: number,
+): MenuItem[] {
+  const hasSel = !view.state.selection.main.empty;
+  const editing = !view.state.readOnly;
+  return [
+    { kind: "action", action: "code.showIntentions", label: "Show Context Actions", icon: "bulb" },
+    { kind: "action", action: "code.quickDocumentation" },
+    ...(hoverItems.length ? ([{ kind: "separator" }, ...hoverItems] as MenuItem[]) : []),
+    { kind: "separator" },
+    { kind: "action", action: "navigate.declaration", label: "Go to Declaration or Usages" },
+    { kind: "action", action: "navigate.implementation", label: "Go to Implementation(s)" },
+    { kind: "action", action: "navigate.typeDeclaration", label: "Go to Type Declaration" },
+    { kind: "action", action: "find.usages", label: "Find Usages" },
+    { kind: "separator" },
+    ...((hasSel
+      ? [
+          ...(editing ? [{ label: "Cut", icon: "cut", run: () => (view.focus(), document.execCommand("cut")) }] : []),
+          { label: "Copy", icon: "copy", run: () => (view.focus(), document.execCommand("copy")) },
+        ]
+      : []) as MenuItem[]),
+    ...(editing ? ([{ label: "Paste", icon: "paste", run: () => void pasteEditorClipboard(view) }] as MenuItem[]) : []),
+    slot.model.virtual
+      ? { label: "Copy Reference", run: () => void writeClipboardText(slot.model.path) }
+      : { kind: "action", action: "editor.copyReference" },
+    { kind: "separator" },
+    { kind: "action", action: "refactor.rename", label: "Rename…" },
+    ...menuGroupItems("editor", { paths: [slot.model.path], text: view.state.doc.toString(), line: caretLine }),
+    ...(slot.model.virtual
+      ? []
+      : ([
+          { kind: "separator" },
+          {
+            label: vcsMenuLabel([slot.model.path]),
+            submenu: gitMenuItems({ paths: [slot.model.path], file: true, ignore: true, editorSelection: true }),
+          },
+        ] as MenuItem[])),
+  ];
 }

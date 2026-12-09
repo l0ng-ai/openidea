@@ -420,6 +420,24 @@ export function memberNodes(file: string, items: readonly OutlineItem[]): Projec
   });
 }
 
+const JVM_SOURCE = /\.(java|kt)$/;
+const TYPE_KINDS: ReadonlySet<OutlineItem["kind"]> = new Set(["class", "interface", "enum", "struct"]);
+
+/**
+ * The member rows under a file with Show Members. A Java or Kotlin file whose only top-level
+ * declaration is a type named after the file is shown as that type, so its rows are the
+ * type's members, as in IntelliJ IDEA, not the type again.
+ */
+export function fileMemberNodes(file: string, items: readonly OutlineItem[]): ProjectNode[] {
+  if (JVM_SOURCE.test(file)) {
+    const stem = file.slice(file.lastIndexOf("/") + 1).replace(JVM_SOURCE, "");
+    const declared = items.filter((i) => i.kind !== "package" && i.kind !== "module");
+    const sole = declared.length === 1 ? declared[0]! : null;
+    if (sole && sole.name === stem && TYPE_KINDS.has(sole.kind)) return memberNodes(file, sole.children);
+  }
+  return memberNodes(file, items);
+}
+
 /**
  * Adds contributed roots (folders outside the project, e.g. scratches, and
  * groups of them like External Libraries) after the project root. Each folder
