@@ -86,6 +86,12 @@ async fn a_member_branch_goes_to_another_machine_and_its_commits_come_back() {
     assert_eq!(std::fs::read_to_string(there.join("base.txt")).unwrap(), "base\n");
     assert_eq!(git(there, &["rev-parse", "--abbrev-ref", "HEAD"]), "agent/api");
     assert_eq!(git(there, &["config", "user.email"]), "swarm@example.com", "commits there are the user's");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let base = there.parent().and_then(Path::parent).unwrap();
+        let mode = std::fs::metadata(base).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "only the account there reads the copies: {mode:o}");
+    }
 
     // The agent there commits; the commit comes to the worktree here, once.
     let made = commit(there, "api.txt", "api\n");
@@ -121,14 +127,21 @@ async fn a_member_branch_goes_to_another_machine_and_its_commits_come_back() {
     assert!(machines.has_program("box", "git").await.unwrap());
     assert!(!machines.has_program("box", "no-such-agent-cli").await.unwrap());
     let greeting = r"it's $HOME and two backslashes: \\";
+    let secret = r#"{"mcpServers":{"Swarm":{"headers":{"Authorization":"Bearer it's secret"}}}}"#;
     let launched = machines
         .launch(
             "box",
             RemoteLaunch {
                 program: "sh".into(),
-                args: vec!["-c".into(), r#"pwd; printf '%s\n' "$GREETING"; cat"#.into()],
-                env: vec![("GREETING".into(), greeting.into())],
+                args: vec![
+                    "-c".into(),
+                    r#"pwd; printf '%s\n' "$GREETING" "$1"; cat "$1"; echo; cat"#.into(),
+                    "agent".into(),
+                    RemoteLaunch::file_arg("mcp.json"),
+                ],
+                env: vec![("GREETING".into(), greeting.into()), ("NOT A NAME".into(), "x".into())],
                 cwd: there.to_string_lossy().into_owned(),
+                files: vec![("mcp.json".into(), secret.into())],
             },
         )
         .await
@@ -139,5 +152,59 @@ async fn a_member_branch_goes_to_another_machine_and_its_commits_come_back() {
     drop(stdin);
     let mut out = String::new();
     tokio::time::timeout(std::time::Duration::from_secs(10), stdout.read_to_string(&mut out)).await.unwrap().unwrap();
-    assert_eq!(out, format!("{}\n{greeting}\nechoed\n", there.display()));
+    // Credentials reach it in a private file there, which goes when it ends.
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], there.display().to_string());
+    assert_eq!(lines[1], greeting);
+    let file = Path::new(lines[2]);
+    assert!(file.starts_with(home.join(".openidea/swarm/run")), "{}", file.display());
+    assert_eq!(&lines[3..], [secret, "echoed"]);
+    assert!(!file.parent().unwrap().exists(), "its folder is removed when it ends");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_machine_that_cannot_be_reached_answers_at_once_until_asked_again() {
+    // A host that takes connections and drops them: every SSH handshake fails there.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    {
+        let attempts = attempts.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let ssh = Arc::new(SshManager::with_files(
+        tmp.path().join("secrets.json"),
+        SshFiles { known_hosts: tmp.path().join("known_hosts"), config: None },
+    ));
+    let config = SshConfiguration {
+        id: "box".into(),
+        name: "Build box".into(),
+        host: "127.0.0.1".into(),
+        port: Some(port),
+        user: "dev".into(),
+        auth: SshAuth::Password,
+        ..Default::default()
+    };
+    ssh.set_configs(vec![config.clone()]);
+    let machines = SshMachines::new(ssh, Box::new(move || (vec![config.clone()], Default::default())));
+    let tried = || attempts.load(std::sync::atomic::Ordering::SeqCst);
+
+    let first = machines.has_program("box", "claude").await.unwrap_err();
+    assert!(first.message.starts_with("Build box can't be reached"), "{first:?}");
+    let after_first = tried();
+    assert!(after_first >= 1);
+    // The scheduler asks again on its next pass: the answer comes without a new connection.
+    let again = machines.pull("box", "/srv/work", "agent/api", tmp.path()).await.unwrap_err();
+    assert_eq!(again.message, first.message);
+    assert_eq!(tried(), after_first);
+    // The user asks (Check Agents, a move): it connects again.
+    machines.retry("box");
+    assert!(machines.has_program("box", "claude").await.is_err());
+    assert!(tried() > after_first);
 }

@@ -8864,6 +8864,8 @@ struct FakeMachines {
     fail_checkout: AtomicBool,
     pushes: Mutex<Vec<Vec<String>>>,
     pulls: Mutex<Vec<String>>,
+    /// Per pull: whether a turn had been cancelled by then.
+    pulled_after_cancel: Mutex<Vec<bool>>,
     launches: Mutex<Vec<(String, String)>>,
 }
 
@@ -8909,6 +8911,7 @@ impl crate::machines::Machines for FakeMachines {
         _: &'a Path,
     ) -> crate::machines::BoxFuture<'a, IdeResult<bool>> {
         self.pulls.lock().push(remote_cwd.into());
+        self.pulled_after_cancel.lock().push(self.agent.calls.lock().iter().any(|c| c == "session/cancel"));
         Box::pin(async { Ok(false) })
     }
     fn launch<'a>(
@@ -8954,6 +8957,7 @@ fn swarm_with_machine(root: &Path) -> (Arc<AgentManager>, Arc<FakeMachines>) {
         fail_checkout: AtomicBool::new(true),
         pushes: Mutex::default(),
         pulls: Mutex::default(),
+        pulled_after_cancel: Mutex::default(),
         launches: Mutex::default(),
     });
     mgr.set_machines(machines.clone());
@@ -9142,4 +9146,51 @@ async fn change_reads_of_a_task_coalesce_and_never_answer_with_an_older_read() {
     assert!(flights.flights.lock().is_empty());
     // A later request reads again.
     assert_eq!(read(flights.clone(), reads.clone(), gate.clone()).await, 3);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn moving_a_working_member_ends_its_turn_before_its_commits_come_here() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(root).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "start"]);
+    let (mgr, machines) = swarm_with_machine(root);
+    machines.fail_checkout.store(false, Ordering::Release);
+    let coordinator = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), swarm: true, ..Default::default() })
+        .await
+        .unwrap();
+    let swarm = coordinator.swarm.clone().unwrap().swarm_id;
+    wait_for(&mgr, &coordinator.id, AgentStatus::Ready).await;
+    let add = json!({ "action": "add", "members": [
+        { "name": "api", "brief": "wait", "agent": "gemini", "machine": "build-01" }
+    ]});
+    mgr.swarm_tool(&coordinator.id, "swarm", add).await.unwrap();
+    let api = mgr.swarm(&swarm).unwrap().swarm.members[1].task.clone().unwrap();
+    wait_for(&mgr, &api, AgentStatus::Running).await;
+
+    mgr.swarm_move_member(&swarm, "api", Some("this-computer")).await.unwrap();
+    assert!(mgr.task_snapshot(&api).unwrap().remote.is_none());
+    let pulls = machines.pulled_after_cancel.lock().clone();
+    assert!(!pulls.is_empty() && pulls.iter().all(|after| *after), "commits come once its turn ended: {pulls:?}");
+    // The move wakes it here. Its boss hears about the woken turn that ended without a post, not
+    // about the turn the move stopped.
+    let silent = |mgr: &AgentManager| {
+        mgr.swarm(&swarm).unwrap().posts.iter().filter(|p| p.text.contains("[silent] api")).count()
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while silent(&mgr) == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the woken turn ends");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let posts = mgr.swarm(&swarm).unwrap().posts;
+    assert!(posts.iter().any(|p| p.text.starts_with("@api You now run on this computer")));
+    assert_eq!(silent(&mgr), 1, "{posts:?}");
 }

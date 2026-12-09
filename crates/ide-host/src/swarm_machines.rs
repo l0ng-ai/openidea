@@ -4,7 +4,7 @@
 //! Each machine keeps one repository per project under `~/.openidea/swarm/<key>/`: `repo` holds
 //! the branches copied there (as `refs/swarm/heads/*`, from Git bundles), and `work/<branch>`
 //! the checkouts the agents work in. Commits come back the same way, as a bundle fetched into
-//! the member's worktree here.
+//! the member's worktree here. Only the account there can read these folders.
 
 use ide_agent::machines::{BoxFuture, Machine, Machines, RemoteIo, RemoteLaunch, SwarmForward};
 use ide_core::remote_settings::SshConfiguration;
@@ -12,7 +12,7 @@ use ide_core::settings::AgentSwarmSettings;
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use ide_ssh::{
     Session, SshManager,
-    shell::{posix_command, quote},
+    shell::{posix_command, quote, tilde_quote},
 };
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -22,6 +22,14 @@ use std::time::{Duration, Instant};
 
 /// How long a found (or missing) program stays known.
 const PROGRAM_TTL: Duration = Duration::from_secs(60);
+
+/// How long a machine that couldn't be reached is answered with that error at once, without
+/// another connection attempt: the swarm scheduler asks it on every pass.
+const UNREACHABLE_TTL: Duration = Duration::from_secs(60);
+
+/// How long a connection may take before the machine counts as unreachable. The scheduler waits
+/// for it, so this is shorter than the SSH client's own limit.
+const CONNECT_WAIT: Duration = Duration::from_secs(20);
 
 /// The SSH configurations and Settings › Agents › Swarm, as they are now.
 pub type MachineSettingsFn = dyn Fn() -> (Vec<SshConfiguration>, AgentSwarmSettings) + Send + Sync;
@@ -33,6 +41,8 @@ pub struct SshMachines {
     programs: Mutex<HashMap<(String, String), Found>>,
     /// Serialize repository initialization and shallow-boundary updates on each machine.
     sync_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Machines whose last connection failed, why, and when.
+    unreachable: Mutex<HashMap<String, (IdeError, Instant)>>,
 }
 
 /// How to start a program there (`None`: it isn't there), and when that was found.
@@ -59,7 +69,7 @@ impl ShellMode {
 
 impl SshMachines {
     pub fn new(ssh: Arc<SshManager>, settings: Box<MachineSettingsFn>) -> Self {
-        Self { ssh, settings, programs: Mutex::default(), sync_locks: Mutex::default() }
+        Self { ssh, settings, programs: Mutex::default(), sync_locks: Mutex::default(), unreachable: Mutex::default() }
     }
 
     async fn sync_lock(&self, machine: &str) -> tokio::sync::OwnedMutexGuard<()> {
@@ -68,10 +78,26 @@ impl SshMachines {
     }
 
     async fn session(&self, machine: &str) -> IdeResult<Arc<Session>> {
-        self.ssh.session(machine).await.map_err(|e| {
-            let label = self.label(machine);
-            IdeError::new(e.kind, format!("{label} can't be reached: {}", e.message))
-        })
+        if let Some((error, at)) = self.unreachable.lock().get(machine)
+            && at.elapsed() < UNREACHABLE_TTL
+        {
+            return Err(error.clone());
+        }
+        let connected = tokio::time::timeout(CONNECT_WAIT, self.ssh.session(machine))
+            .await
+            .unwrap_or_else(|_| Err(IdeError::unavailable(format!("no answer in {} s", CONNECT_WAIT.as_secs()))));
+        match connected {
+            Ok(session) => {
+                self.unreachable.lock().remove(machine);
+                Ok(session)
+            }
+            Err(e) => {
+                let label = self.label(machine);
+                let error = IdeError::new(e.kind, format!("{label} can't be reached: {}", e.message));
+                self.unreachable.lock().insert(machine.to_owned(), (error.clone(), Instant::now()));
+                Err(error)
+            }
+        }
     }
 
     fn label(&self, machine: &str) -> String {
@@ -141,11 +167,64 @@ impl SshMachines {
             }
         }
         let script = format!(
-            "base=\"$HOME/.openidea/swarm/{key}\" && mkdir -p \"$base/tmp\" \"$base/work\" && \
+            "umask 077 && base=\"$HOME/.openidea/swarm/{key}\" && mkdir -p \"$base/tmp\" \"$base/work\" && \
+             chmod 700 \"$base\" && \
              {{ [ -d \"$base/repo/.git\" ] || git init -q \"$base/repo\"; }}{config} && printf %s \"$base\""
         );
         let out = self.run(session, &ShellMode::Login.wrap(&script)).await?;
         Ok(String::from_utf8_lossy(&out).trim().to_owned())
+    }
+
+    /// Writes `launch`'s environment and files to a private folder there and returns the script
+    /// that starts it with them, then removes the folder when it ends.
+    async fn launch_script(&self, session: &Session, launch: &RemoteLaunch) -> IdeResult<String> {
+        let id = uuid::Uuid::new_v4().simple();
+        let made = self
+            .run(
+                session,
+                &format!(
+                    "umask 077 && runs=\"$HOME/.openidea/swarm/run\" && mkdir -p \"$runs/{id}\" && \
+                     {{ find \"$runs\" -mindepth 1 -maxdepth 1 -mmin +1440 -exec rm -rf {{}} + 2>/dev/null; \
+                     cd \"$runs/{id}\" && pwd; }}"
+                ),
+            )
+            .await?;
+        let dir = String::from_utf8_lossy(&made).trim().to_owned();
+        let mut env = String::new();
+        for (key, value) in &launch.env {
+            if is_env_name(key) {
+                env.push_str(&format!("export {key}={}\n", quote(value)));
+            } else {
+                tracing::warn!("swarm: leaving out the environment variable {key:?}, which a shell can't set");
+            }
+        }
+        let mut files = vec![("env".to_owned(), env)];
+        let mut args = launch.args.clone();
+        for (name, contents) in &launch.files {
+            if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) || name == "env" {
+                return Err(IdeError::invalid(format!("invalid launch file name {name:?}")));
+            }
+            let placeholder = RemoteLaunch::file_arg(name);
+            for arg in args.iter_mut().filter(|a| **a == placeholder) {
+                *arg = format!("{dir}/{name}");
+            }
+            files.push((name.clone(), contents.clone()));
+        }
+        for (name, contents) in &files {
+            let path = quote(&format!("{dir}/{name}"));
+            self.run_with_input(session, &format!("umask 077 && cat > {path}"), Some(contents.as_bytes())).await?;
+        }
+        let mut line = format!(
+            "dir={}; trap 'rm -rf \"$dir\"' EXIT; cd {} && . \"$dir/env\" && {}",
+            quote(&dir),
+            tilde_quote(&launch.cwd),
+            tilde_quote(&launch.program)
+        );
+        for arg in &args {
+            line.push(' ');
+            line.push_str(&quote(arg));
+        }
+        Ok(line)
     }
 
     async fn push_branches(&self, session: &Session, base: &str, repo: &Path, branches: &[String]) -> IdeResult<()> {
@@ -260,6 +339,10 @@ impl Machines for SshMachines {
         (self.settings)().1
     }
 
+    fn retry(&self, machine: &str) {
+        self.unreachable.lock().remove(machine);
+    }
+
     fn has_program<'a>(&'a self, machine: &'a str, program: &'a str) -> BoxFuture<'a, IdeResult<bool>> {
         Box::pin(async move { Ok(self.program_mode(machine, program).await?.is_some()) })
     }
@@ -355,8 +438,7 @@ impl Machines for SshMachines {
                 IdeError::not_found(format!("`{}` is not installed on {}", launch.program, self.label(machine)))
             })?;
             let session = self.session(machine).await?;
-            let env = launch.env.iter().cloned().collect();
-            let line = ide_ssh::shell::command_line(Some(&launch.cwd), &env, &launch.program, &launch.args);
+            let line = self.launch_script(&session, &launch).await?;
             let stream = session
                 .exec_stream(&mode.wrap(&line))
                 .await
@@ -396,6 +478,11 @@ async fn git(dir: &Path, args: &[&str]) -> IdeResult<Vec<u8>> {
             String::from_utf8_lossy(&out.stderr).trim()
         )))
     }
+}
+
+fn is_env_name(name: &str) -> bool {
+    name.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 fn fnv(bytes: &[u8]) -> u64 {

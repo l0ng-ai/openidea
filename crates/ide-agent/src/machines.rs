@@ -42,13 +42,24 @@ pub fn handle_of(label: &str) -> String {
     out.trim_matches('-').to_owned()
 }
 
-/// A program to start on a machine, in `cwd` there.
+/// A program to start on a machine, in `cwd` there. Its environment and `files` reach it through
+/// a private folder there, never its command line, which other users of the machine can see.
 #[derive(Clone, Debug)]
 pub struct RemoteLaunch {
     pub program: String,
+    /// An argument [`RemoteLaunch::file_arg`] becomes that file's path there.
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub cwd: String,
+    /// `(name, contents)`: files written there for the program, removed when it ends.
+    pub files: Vec<(String, String)>,
+}
+
+impl RemoteLaunch {
+    /// The argument that stands for file `name` of [`RemoteLaunch::files`].
+    pub fn file_arg(name: &str) -> String {
+        format!("\u{1}file:{name}\u{1}")
+    }
 }
 
 /// A program running on another machine: its stdin and stdout (stdout ending means it is gone),
@@ -65,6 +76,9 @@ pub trait Machines: Send + Sync {
     fn list(&self) -> Vec<Machine>;
     /// Settings › Agents › Swarm.
     fn settings(&self) -> AgentSwarmSettings;
+    /// Connects to `machine` again on the next call, even if it couldn't be reached a moment ago
+    /// (the user asked, after fixing it perhaps).
+    fn retry(&self, _machine: &str) {}
     /// Whether `program` is on the machine's `PATH` (its login shell's).
     fn has_program<'a>(&'a self, machine: &'a str, program: &'a str) -> BoxFuture<'a, IdeResult<bool>>;
     /// A stable, private working folder for a task that does not use project files.
@@ -175,6 +189,7 @@ impl crate::Task {
             args: spec.args.clone(),
             env: spec.env.clone(),
             cwd: remote.cwd.clone(),
+            files: Vec::new(),
         };
         match spec.driver {
             Driver::Acp => Ok(peer_over(start(launch), client, ide_jsonrpc::Framing::Lines)),

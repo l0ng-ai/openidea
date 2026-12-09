@@ -44,6 +44,8 @@ pub const COORDINATOR: &str = "coordinator";
 const RESERVED: [&str; 5] = [COORDINATOR, "all", SYSTEM_AUTHOR, "you", "user"];
 /// The scheduler's polling interval while a swarm is active.
 const TICK: Duration = Duration::from_millis(800);
+/// How long a move waits for the member's stopped turn to end.
+const MOVE_STOP_WAIT: Duration = Duration::from_secs(15);
 
 /// Which seat a task holds in a swarm.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1639,6 +1641,7 @@ impl AgentManager {
         }
         let machines =
             self.machines().ok_or_else(|| IdeError::unavailable("other machines can't be reached from here"))?;
+        machines.retry(machine);
         let mut found: HashMap<String, bool> = HashMap::new();
         let mut out = Vec::new();
         for p in providers {
@@ -1673,6 +1676,9 @@ impl AgentManager {
         .ok_or_else(|| IdeError::not_found(format!("no member {name}")))?;
         let task_id = member.task.clone().ok_or_else(|| IdeError::invalid(format!("{name} has not started yet")))?;
         let want = self.resolve_machine(machine)?;
+        if let (Some(machines), Some(want)) = (self.machines(), want.as_deref()) {
+            machines.retry(want);
+        }
         let mut slots = self.slots(&member.provider, want.as_deref()).await;
         // Its own place is freed by the move.
         if let Some(slot) = slots.iter_mut().find(|s| s.machine.as_ref().map(|m| m.id.clone()) == member.machine) {
@@ -1686,6 +1692,9 @@ impl AgentManager {
             return Ok(());
         }
         let handle = self.task(&task_id)?;
+        // Its turn ends first: a commit made after the pull below would stay behind there, or,
+        // made on this computer, be dropped when its commits from the new machine come here.
+        self.stop_turn_for_move(id, name, &task_id).await?;
         if let Some(machines) = self.machines() {
             self.pull_member(&machines, &task_id).await;
         }
@@ -1734,6 +1743,25 @@ impl AgentManager {
             &format!("@{name} You now run on {label}, {location}.{brief} Go on with your piece."),
         );
         Ok(())
+    }
+
+    /// Stops member `name`'s turn and waits until its agent is idle.
+    async fn stop_turn_for_move(&self, id: &str, name: &str, task_id: &str) -> IdeResult<()> {
+        if !self.task_view(task_id).is_some_and(|v| v.busy) {
+            return Ok(());
+        }
+        if let Some(seen) = self.swarms.runs.lock().get_mut(id).and_then(|r| r.seen.get_mut(name)) {
+            // Stopped by the move, not silent: its boss isn't told it ended without posting.
+            seen.broadcast = true;
+        }
+        self.cancel(task_id, None)?;
+        tokio::time::timeout(MOVE_STOP_WAIT, async {
+            while self.task_view(task_id).is_some_and(|v| v.busy) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .map_err(|_| IdeError::unavailable(format!("{name} is still finishing its turn: move it once it stops")))
     }
 
     // -----------------------------------------------------------------------------------------
