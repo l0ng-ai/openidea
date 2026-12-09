@@ -4,7 +4,7 @@
 use ide_core::error::ErrorKind;
 use ide_core::remote_settings::SshAuth;
 use ide_ssh::session::{KeyPassphrases, PromptAnswer};
-use ide_ssh::{ConnectError, Output, Session, SshFiles, SshTarget, Tunnel};
+use ide_ssh::{ConnectError, Output, Session, SshFiles, SshManager, SshTarget, Tunnel};
 use parking_lot::Mutex;
 use russh::keys::{PrivateKey, PublicKey, decode_secret_key};
 use russh::server::{self, Auth, ChannelOpenHandle, Msg, Server as _, Session as ServerSession};
@@ -25,6 +25,8 @@ fn key(name: &str, passphrase: Option<&str>) -> PrivateKey {
 #[derive(Clone)]
 struct Sshd {
     client_key: PublicKey,
+    locked_key: PublicKey,
+    key_accepted: bool,
     forwards: std::collections::HashMap<u32, tokio::task::AbortHandle>,
 }
 
@@ -43,10 +45,24 @@ impl server::Handler for Sshd {
     }
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
-        Ok(if user == "dev" && password == "secret" { Auth::Accept } else { Auth::reject() })
+        Ok(if (user == "dev" || (user == "two-factor" && self.key_accepted)) && password == "secret" {
+            Auth::Accept
+        } else {
+            Auth::reject()
+        })
     }
 
     async fn auth_publickey(&mut self, user: &str, key: server::VerifiedPublicKey<'_>) -> Result<Auth, Self::Error> {
+        if user == "two-factor"
+            && (key.public_key.key_data() == self.client_key.key_data()
+                || key.public_key.key_data() == self.locked_key.key_data())
+        {
+            self.key_accepted = true;
+            return Ok(Auth::Reject {
+                proceed_with_methods: Some([russh::MethodKind::Password].as_slice().into()),
+                partial_success: true,
+            });
+        }
         let accept = user == "dev" && key.public_key.key_data() == self.client_key.key_data();
         Ok(if accept { Auth::Accept } else { Auth::reject() })
     }
@@ -160,7 +176,12 @@ async fn sshd() -> u16 {
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let mut server = Sshd { client_key: key("client", None).public_key().clone(), forwards: Default::default() };
+    let mut server = Sshd {
+        client_key: key("client", None).public_key().clone(),
+        locked_key: key("locked", Some("pw")).public_key().clone(),
+        key_accepted: false,
+        forwards: Default::default(),
+    };
     tokio::spawn(async move {
         let _ = server.run_on_socket(config, &listener).await;
     });
@@ -447,6 +468,152 @@ async fn known_passphrases_open_keys_without_asking() {
 }
 
 #[tokio::test]
+async fn accepted_key_reports_the_required_password() {
+    let env = env().await;
+    let target = SshTarget {
+        user: "two-factor".into(),
+        key_file: fixture("client").to_string_lossy().into(),
+        ..env.target(SshAuth::KeyPair)
+    };
+    let message = denied(env.connect_trusted(&target, None).await);
+    assert!(message.starts_with("SSH password required after public key authentication"), "{message}");
+}
+
+#[tokio::test]
+async fn key_then_password_authentication_and_forwarding() {
+    let env = env().await;
+    for (file, passphrase) in [("client", None), ("locked", Some("pw"))] {
+        let target = SshTarget {
+            user: "two-factor".into(),
+            key_file: fixture(file).to_string_lossy().into(),
+            ..env.target(SshAuth::KeyPair)
+        };
+        assert!(denied(env.connect_trusted(&target, passphrase).await).starts_with("SSH password required"));
+        let manager = SshManager::with_files(env._tmp.path().join("passwords.json"), env.files.clone());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let server = ide_ssh::askpass::AskpassServer::start(
+            "helper".into(),
+            Arc::new(move |p| {
+                tx.send(p).unwrap();
+            }),
+        )
+        .unwrap();
+        manager.set_auth_prompt(server.prompter());
+        let connecting = tokio::spawn(async move { manager.connect("test", &target, passphrase).await });
+        let prompt = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
+        assert_eq!(prompt.prompt, "two-factor@127.0.0.1's password:");
+        assert_eq!(prompt.kind, ide_ssh::askpass::AskpassKind::Secret);
+        assert!(!prompt.remember);
+        server.answer(prompt.id, Some("secret".into()), false);
+        let session = Arc::new(connecting.await.unwrap().unwrap());
+        let tunnel = Tunnel::open(session, "127.0.0.1", env.echo_port).await.unwrap();
+        round_trip(&tunnel).await;
+    }
+}
+
+#[tokio::test]
+async fn second_factor_rejects_a_wrong_password_or_cancellation() {
+    let env = env().await;
+    let target = SshTarget {
+        user: "two-factor".into(),
+        key_file: fixture("client").to_string_lossy().into(),
+        ..env.target(SshAuth::KeyPair)
+    };
+    let _ = env.connect_trusted(&target, None).await;
+    for (answer, kind) in [(Some("wrong"), ErrorKind::PermissionDenied), (None, ErrorKind::Cancelled)] {
+        let manager = SshManager::with_files(env._tmp.path().join("passwords.json"), env.files.clone());
+        manager.set_auth_prompt(Arc::new(move |_, remember| {
+            assert!(!remember);
+            Box::pin(async move { answer.map(|s| (s.to_owned(), false)) })
+        }));
+        let Err(error) = manager.connect("test", &target, None).await else { panic!("must not authenticate") };
+        assert_eq!(error.kind, kind);
+    }
+}
+
+#[tokio::test]
+async fn neither_a_password_alone_nor_a_rejected_key_bypasses_two_factors() {
+    let env = env().await;
+    let target = SshTarget { user: "two-factor".into(), ..env.target(SshAuth::Password) };
+    assert!(denied(env.connect_trusted(&target, Some("secret")).await).starts_with("SSH authentication failed"));
+    let manager = SshManager::with_files(env._tmp.path().join("passwords.json"), env.files.clone());
+    manager.set_auth_prompt(Arc::new(|_, _| panic!("must not prompt for a rejected key")));
+    let target = SshTarget { auth: SshAuth::KeyPair, key_file: fixture("host").to_string_lossy().into(), ..target };
+    let Err(error) = manager.connect("test", &target, None).await else { panic!("must not authenticate") };
+    assert_eq!(error.kind, ErrorKind::PermissionDenied);
+
+    let target = SshTarget { user: "dev".into(), key_file: fixture("client").to_string_lossy().into(), ..target };
+    assert!(manager.connect("single-factor", &target, None).await.is_ok());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn openssh_agent_stops_at_partial_success_and_requests_the_password() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+
+    let mut env = env().await;
+    let socket = env._tmp.path().join("agent.sock");
+    let mut agent = tokio::process::Command::new("ssh-agent")
+        .args(["-D", "-a"])
+        .arg(&socket)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !socket.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let identity = env._tmp.path().join("identity");
+    std::fs::copy(fixture("client"), &identity).unwrap();
+    std::fs::set_permissions(&identity, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let added =
+        tokio::process::Command::new("ssh-add").env("SSH_AUTH_SOCK", &socket).arg(&identity).output().await.unwrap();
+    assert!(added.status.success(), "{}", String::from_utf8_lossy(&added.stderr));
+    let config = env._tmp.path().join("ssh_config");
+    std::fs::write(&config, format!(
+        "Host mfa\n HostName 127.0.0.1\n Port {}\n User two-factor\n IdentityAgent {}\n IdentityFile {}/missing\n StrictHostKeyChecking accept-new\n",
+        env.ssh_port, socket.display(), env._tmp.path().display()
+    )).unwrap();
+    env.files.config = Some(config);
+    let manager = SshManager::with_files(env._tmp.path().join("passwords.json"), env.files.clone());
+    manager.set_auth_prompt(Arc::new(|_, remember| {
+        assert!(!remember);
+        Box::pin(async { Some(("secret".into(), false)) })
+    }));
+    let target = SshTarget { host: "mfa".into(), auth: SshAuth::OpenSsh, ..Default::default() };
+    let session = Arc::new(manager.connect("test", &target, None).await.unwrap());
+    agent.kill().await.unwrap();
+    let tunnel = Tunnel::open(session, "127.0.0.1", env.echo_port).await.unwrap();
+    round_trip(&tunnel).await;
+}
+
+#[tokio::test]
+async fn openssh_identity_continues_with_the_required_password() {
+    let mut env = env().await;
+    let config = env._tmp.path().join("ssh_config");
+    std::fs::write(&config, format!(
+        "Host mfa\n HostName 127.0.0.1\n Port {}\n User two-factor\n IdentityAgent none\n IdentityFile {}\n StrictHostKeyChecking accept-new\n",
+        env.ssh_port, fixture("client").display()
+    )).unwrap();
+    env.files.config = Some(config);
+    let manager = SshManager::with_files(env._tmp.path().join("passwords.json"), env.files.clone());
+    manager.set_auth_prompt(Arc::new(|_, remember| {
+        assert!(!remember);
+        Box::pin(async { Some(("secret".into(), false)) })
+    }));
+    let target = SshTarget { host: "mfa".into(), auth: SshAuth::OpenSsh, ..Default::default() };
+    let session = Arc::new(manager.connect("test", &target, None).await.unwrap());
+    let tunnel = Tunnel::open(session, "127.0.0.1", env.echo_port).await.unwrap();
+    round_trip(&tunnel).await;
+}
+
+#[tokio::test]
 async fn runs_commands_and_streams_processes() {
     let env = env().await;
     let session = env.connect_trusted(&env.target(SshAuth::Password), Some("secret")).await.ok().unwrap();
@@ -660,7 +827,12 @@ async fn legacy_sshd() -> u16 {
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let mut server = Sshd { client_key: key("client", None).public_key().clone(), forwards: Default::default() };
+    let mut server = Sshd {
+        client_key: key("client", None).public_key().clone(),
+        locked_key: key("locked", Some("pw")).public_key().clone(),
+        key_accepted: false,
+        forwards: Default::default(),
+    };
     tokio::spawn(async move {
         let _ = server.run_on_socket(config, &listener).await;
     });

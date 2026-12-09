@@ -19,7 +19,7 @@ pub struct SshManager {
     /// Secrets entered this session (not saved, or not yet), by configuration id, and identity
     /// files' passphrases by [`key_passphrase_id`].
     entered: Mutex<HashMap<String, String>>,
-    /// Asks for an identity file's passphrase while connecting (the desktop app's dialog).
+    /// Asks for credentials while connecting (the desktop app's dialog).
     prompt: RwLock<Option<AuthPrompt>>,
     configs: RwLock<Vec<SshConfiguration>>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
@@ -127,7 +127,8 @@ impl SshManager {
     }
 
     /// Lets connections ask for the passphrase of each encrypted identity file in turn (OpenSSH
-    /// mode); without it, the first one fails the connection with "passphrase required".
+    /// mode), or an additional server password after public-key authentication.
+    /// Without it, the connection fails with an explicit credential-required error.
     pub fn set_auth_prompt(&self, prompt: AuthPrompt) {
         *self.prompt.write() = Some(prompt);
     }
@@ -262,6 +263,11 @@ impl KeyPassphrases for SshManager {
             format!("Enter passphrase for key '{}':", key.display())
         };
         Some(prompt(text, true))
+    }
+
+    fn ask_password(&self, user: &str, host: &str) -> Option<PromptAnswer> {
+        let prompt = self.prompt.read().clone()?;
+        Some(prompt(format!("{user}@{host}'s password:"), false))
     }
 
     fn unlocked(&self, key: &Path, passphrase: &str, save: bool) {
