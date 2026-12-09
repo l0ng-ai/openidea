@@ -26,12 +26,15 @@ describe("commandProgram", () => {
 
 describe("commandPreview", () => {
   it.each([
-    ['ls; ls crates; for f in docs/*.md; do cat "$f"; done', "ls …"],
-    ['for f in docs/{ROADMAP,TESTING}.md; do cat "$f"; done', "for f in …"],
-    ["git status --short", "git status --short"],
-    ["git log --format='%h|%s' | head", "git log --format='%h|%s' …"],
-    ["rg 'a;b' src", "rg 'a;b' src"],
-    ["python3 -c 'print(1)'\ngit status", "python3 -c 'print(1)' …"],
-    ["sed -n '/## first phase/,$p' docs/ROADMAP.md; cat Cargo.toml", "sed …"],
-  ])("previews %s", (script, expected) => expect(commandPreview(script)).toBe(expected));
+    'ls; ls crates; for f in docs/*.md; do cat "$f"; done',
+    'for f in docs/{ROADMAP,TESTING}.md; do cat "$f"; done',
+    "git log --format='%h|%s' | head",
+    "sed -n '/## first phase/,$p' docs/ROADMAP.md; cat Cargo.toml",
+    "python3 -c 'print(1)'\ngit status",
+  ])("keeps the arguments and later commands in %s", (script) => expect(commandPreview(script)).toBe(script));
+
+  it("starts at the script after standalone setup lines", () => {
+    expect(commandPreview("cd /tmp\nMODE='cache'\npython3 check.py")).toBe("python3 check.py");
+    expect(commandPreview("MODE=test python3 check.py")).toBe("MODE=test python3 check.py");
+  });
 });

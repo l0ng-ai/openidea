@@ -23,9 +23,9 @@ describe("commandTitle", () => {
     expect(commandTitle(task, null, label)).toEqual({ title: label, dir: null });
   });
 
-  it("previews the first action of a chain and keeps short commands intact", () => {
+  it("keeps all actions in a chain", () => {
     expect(commandTitle(task, "git status && cd x && ls")).toEqual({
-      title: "git status …",
+      title: "git status && cd x && ls",
       dir: null,
     });
     expect(commandTitle(task, "cd /tmp")).toEqual({ title: "cd /tmp", dir: null });

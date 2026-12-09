@@ -692,7 +692,7 @@ describe("working status", () => {
     running([tool("Bash", entry)]);
     render(<SessionEditor input={input("A")} />);
     const summary = (await screen.findByRole("button", { name: "Copy Command" })).closest("summary")!;
-    expect(summary).toHaveTextContent("python3 …");
+    expect(summary).toHaveTextContent("python3 check.py");
     expect(stream().querySelector(`.${styles.working}`)).toHaveTextContent("Running python3");
     act(() => running([tool("Bash", { ...entry, description: "Check cache fields" })]));
     expect(summary).toHaveTextContent("Check cache fields");
@@ -1408,12 +1408,12 @@ describe("scrolling", () => {
 });
 
 describe("tool calls", () => {
-  it("keeps a finished Codex script behind a short preview", () => {
+  it("shows every stage of a finished Codex command in the collapsed header", () => {
     const command = "cat docs/ARCHITECTURE.md; cat Cargo.toml; git status --short";
     const entry = tool("command", { kind: "execute", command, output: "done" });
     useAgents.setState({ entries: new Map([["A", [entry]]]) });
     render(<SessionEditor input={input("A")} />);
-    const summary = screen.getByText("cat docs/ARCHITECTURE.md …").closest("summary")!;
+    const summary = screen.getByText(command).closest("summary")!;
     expect(summary.closest("details")!.open).toBe(false);
     fireEvent.click(summary);
     expect(stream().querySelector(`.${styles.terminalCommand}`)).toHaveTextContent(command);

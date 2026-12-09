@@ -34,18 +34,14 @@ export function commandProgram(command: string): string | null {
   return program && /^[\w][\w.+-]*$/.test(program) ? program : null;
 }
 
-/** A short shell fragment for the collapsed row. The detail view keeps the original script. */
+const setupLine = new RegExp(String.raw`^(?:cd[ \t]+${literalWord}|[A-Za-z_]\w*=(?:${literalWord})?)[ \t]*\r?\n\s*`);
+
+/** Skip standalone setup lines before a script. The row ellipsizes to its available width. */
 export function commandPreview(command: string): string {
   const script = command.trim();
-  if (!script) return "";
-  const limit = 32;
-  // Quotes and escapes keep separators inside an argument (e.g. git log --format='%h|%s').
-  const first = /^(?:'[^'\r\n]*'|"(?:\\[^\r\n]|[^"\\\r\n])*"|\\[^\r\n]|[^"'\\;&|\r\n])+/.exec(script)?.[0].trimEnd();
-  if (first === script && first.length <= limit) return first;
-
-  const loop = /^(for\s+[A-Za-z_][\w]*\s+in)\s/.exec(script);
-  if (loop) return `${loop[1]} …`;
-  if (first && first.length <= limit && !/^(?:cd\s|[A-Za-z_][\w]*=)/.test(first)) return `${first} …`;
-  const prefix = commandProgram(script) || script.split(/[\r\n]/, 1)[0]!;
-  return `${Array.from(prefix).slice(0, limit).join("").trimEnd()} …`;
+  let rest = script;
+  for (let setup = setupLine.exec(rest); setup; setup = setupLine.exec(rest)) {
+    rest = rest.slice(setup[0].length);
+  }
+  return rest || script;
 }

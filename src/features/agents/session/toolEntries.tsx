@@ -420,7 +420,13 @@ export const ToolEntry = memo(function ToolEntry({
         </span>
       </>
     );
-    const cardClass = clsx(styles.process, styles.toolEntry, styles.toolCard, isFailed && styles.toolCardFailed);
+    const cardClass = clsx(
+      styles.process,
+      styles.toolEntry,
+      styles.toolCard,
+      styles.commandCard,
+      isFailed && styles.toolCardFailed,
+    );
     if (!commandText && !entry.output) {
       return (
         <div className={cardClass}>
