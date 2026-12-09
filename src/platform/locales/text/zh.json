@@ -12868,6 +12868,7 @@
   "No symbols loaded for {module}. Turn off \"Do not step into library scripts\" to download them from the symbol servers.": "未加载 {module} 的符号。关闭“不要步入库脚本”即可从符号服务器下载。",
   "No symbols loaded for {module}. The Console shows what the symbol download found.": "未加载 {module} 的符号。控制台中有符号下载的结果。",
   "No source for {0}: its symbols don't say where to download it.": "{0} 没有源代码：其符号未说明下载地址。",
+  "Decompiled from {0} by ILSpy: it has no symbols or source.": "由 ILSpy 反编译自 {0}：它没有符号和源代码。",
   "Plugin actions are updating for the edited text": "插件操作正在根据编辑后的文本更新",
   "'{title}' failed: {reason}": "“{title}”失败：{reason}",
   "Hidden": "已隐藏",

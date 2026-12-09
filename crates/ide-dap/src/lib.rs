@@ -26,12 +26,13 @@ pub mod kotlin_lsp;
 mod lldb_server;
 mod memory;
 pub mod native;
+mod portable_pdb;
 mod session;
 mod stream_trace;
 mod swiftpm;
 pub mod unity;
 
-pub use dotnet_symbols::{fetch_source, set_cache_root};
+pub use dotnet_symbols::{fetch_source, set_cache_root, set_decompiler};
 
 use adapter::{AdapterIo, AdapterLauncher, AdapterSpec, ProcessLauncher};
 use connection::{Connection, DapError};
@@ -276,10 +277,14 @@ pub struct StackFrame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub missing_source: Option<String>,
-    /// The module (DLL file name) of a frame missing its symbols.
+    /// The module (DLL file name) of a frame missing its symbols or shown decompiled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub module: Option<String>,
+    /// `path` is C# ILSpy decompiled from `module` (a read-only cache file).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub decompiled: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -697,6 +702,7 @@ pub(crate) fn frame_from(f: &Value) -> StackFrame {
             .map(str::to_owned),
         source_url: None,
         missing_source: None,
+        decompiled: false,
         module: None,
     }
 }

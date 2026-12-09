@@ -157,6 +157,8 @@ xUnit、NUnit 和 MSTest 模板默认已引用 `coverlet.collector`。如果配�
 
 栈帧的源文件不在磁盘上时，按其 PDB 中的 Source Link 得到下载地址：文件下载后缓存（切换到其他栈帧时取消下载），以只读方式在该帧所在行打开。暂不支持需要登录的源（例如私有仓库）；帧面板会说明栈帧没有源代码的原因。
 
+输出目录中哪里都没有符号的程序集（服务器上没有它的 PDB，或无法连接服务器）会用 ILSpy 的 `ilspycmd` 反编译（见[程序集](#程序集)；未安装时控制台会提示安装）：`ilspycmd -genpdb` 生成一个行号指向反编译 C# 的 PDB，按程序集版本缓存，并像下载的 PDB 一样放到 DLL 旁边。之后单步步入会进入该程序集，其栈帧在对应行以只读方式打开反编译的 C#（帧面板会注明来自哪个程序集），在该文件中设置的断点也会命中。大型程序集的生成需要几秒，每个版本只生成一次。框架程序集不反编译：它们的 PDB 来自 Microsoft 符号服务器。
+
 详见[调试](/zh/guide/debugging)。
 
 ## 已知限制
@@ -167,5 +169,5 @@ xUnit、NUnit 和 MSTest 模板默认已引用 `coverlet.collector`。如果配�
 - 没有 Visual Basic 语言服务器。
 - 使用 csharp-ls 时，输入最后一个实参的过程中它不返回当前参数，参数信息会加粗第一个参数。Roslyn 没有这个问题。
 - netcoredbg 没有 Intel Mac 和 Windows ARM64 的预编译包，这两个平台不提供**安装**。请[从源码编译](https://github.com/Samsung/netcoredbg#building-from-source-code)，然后把 `netcoredbg` 放到 `PATH` 上，或在 **Settings › Languages & Frameworks › Language Servers** 里设置它的可执行文件路径。
-- 没有符号的程序集不会反编译，也还不能在下载的源代码或反编译代码中设置断点。附加到运行中的进程时不会下载符号。
+- 还不能在通过 Source Link 下载的源代码中设置断点（反编译代码中可以）。附加到运行中的进程时不会下载符号，也不会反编译。PDB 为 Windows（非可移植）格式、或没有调试目录的程序集，调试时不会反编译。
 - 没有 WinForms、WPF 或 XAML 设计器。
