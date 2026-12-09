@@ -1301,7 +1301,7 @@ const EXT_ICONS = table({
   "file-sass": "sass",
   "file-scss": "scss",
   "file-xml":
-    "xml xsl xslt plist entitlements xcprivacy csproj fsproj vbproj props targets nuspec xaml axaml resx wsdl fxml iml jnlp rss atom " +
+    "xml xsl xslt plist entitlements xcprivacy csproj fsproj vbproj esproj sqlproj vcxproj dcproj shproj proj slnx props targets nuspec xaml axaml resx wsdl fxml iml jnlp rss atom " +
     "xliff xlf storyboard xib tld pom",
   "file-xsd": "xsd",
   "file-shell": "sh bash zsh ksh ash dash bats fish command",

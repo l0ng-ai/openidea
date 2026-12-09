@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { solutionPaths, jsonOutput, dotnetTestArgs, globalRunner, type DotnetProject } from "./dotnet";
+import { solutionFolders, solutionPaths, jsonOutput, dotnetTestArgs, globalRunner, type DotnetProject } from "./dotnet";
 import { dotnetTestType } from "@/features/run/dotnetTypes";
 import { DotnetReports } from "@/features/run/testing/dotnet";
 
@@ -55,6 +55,29 @@ describe(".NET workspace formats and runners", () => {
         "/repo",
       ),
     ).toEqual(["/repo/A&B/App.csproj"]);
+  });
+  it("lists every MSBuild project a solution names, not only C#, F# and VB ones (#9255)", () => {
+    expect(
+      solutionPaths(
+        '<Solution><Project Path="client/client.esproj" /><Project Path="server/server.csproj" /></Solution>',
+        true,
+        "/repo",
+      ),
+    ).toEqual(["/repo/client/client.esproj", "/repo/server/server.csproj"]);
+    expect(
+      solutionPaths(
+        'Project("id") = "Db", "Db\\Db.sqlproj", "id"\nProject("id") = "Native", "Native\\Native.vcxproj", "id"\nProject("id") = "Folder", "Folder", "id"',
+        false,
+        "/repo",
+      ),
+    ).toEqual(["/repo/Db/Db.sqlproj", "/repo/Native/Native.vcxproj"]);
+    expect(
+      solutionFolders(
+        '<Solution><Folder Name="/web/"><Project Path="client/client.esproj" /></Folder></Solution>',
+        true,
+        "/repo",
+      ),
+    ).toEqual([{ path: ["web"], files: [], projects: ["/repo/client/client.esproj"] }]);
   });
   it("reads JSON despite SDK banners", () =>
     expect(jsonOutput('Welcome\n{"Properties":{"TargetFramework":"net9.0"}}\n')).toEqual({

@@ -507,6 +507,13 @@ export const ATTRIBUTES: readonly AttributeDef[] = [
     }),
     language: JS,
   },
+  // WebStorm's Exported variable: a module variable that is imported or exported.
+  {
+    ...syn("javascript.exportedVariable", "Identifiers › Exported variable", [JS], "javascript-exported-variable", {
+      inherit: "identifier",
+    }),
+    language: JS,
+  },
   // WebStorm's Instance / Static member function: a method's declaration and its calls.
   ...(
     [

@@ -2940,7 +2940,6 @@
   "Filter sessions": "篩選工作階段",
   "Import {count}": "匯入 {count} 個",
   "Importing {done} of {total}…": "正在匯入 {done}/{total}…",
-  "Only the 50 most recent sessions are shown.": "僅顯示最近的 50 個工作階段。",
   "Some sessions could not be imported": "部分工作階段無法匯入",
   "A session could not be imported": "有一個工作階段無法匯入",
   "No matching sessions": "沒有符合的工作階段",

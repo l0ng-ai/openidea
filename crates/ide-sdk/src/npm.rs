@@ -45,11 +45,19 @@ pub(crate) fn native_typescript(dir: &Path) -> Option<PathBuf> {
         arch => arch,
     };
     let platform = format!("{base}-{os}-{arch}");
-    // Next to the package (`node_modules/@typescript/…`) or nested in it.
-    package
-        .ancestors()
-        .map(|a| a.join("node_modules/@typescript").join(&platform).join("lib").join(crate::exe(bin)))
-        .find(|exe| exe.is_file())
+    // pnpm's global virtual store can put the platform binary next to the symlink's target.
+    let find_executable = |package: &Path| {
+        package
+            .ancestors()
+            .map(|a| a.join("node_modules/@typescript").join(&platform).join("lib").join(crate::exe(bin)))
+            .find(|exe| exe.is_file())
+    };
+    find_executable(package).or_else(|| {
+        dunce::canonicalize(package)
+            .ok()
+            .filter(|resolved| resolved != package)
+            .and_then(|resolved| find_executable(&resolved))
+    })
 }
 
 /// The usable TypeScript library Node resolves from an installed server package.

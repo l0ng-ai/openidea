@@ -77,6 +77,8 @@ struct FakeAgent {
     prompt_errors: Mutex<VecDeque<(i64, String)>>,
     /// Number of prompts that stream Cursor's capacity diagnostic before returning end_turn.
     capacity_errors: Mutex<u32>,
+    /// What those prompts stream after `Error: RetriableError: ` (default: the capacity error).
+    capacity_detail: Mutex<Option<String>>,
     /// Queued errors returned on the next session-open calls before succeeding.
     open_errors: Mutex<VecDeque<(i64, String, Option<Value>)>>,
     /// Recorded `(method, _meta.openidea.memory)` payloads across `session/new`, `session/load`, and `session/fork`.
@@ -453,7 +455,8 @@ impl Handler for FakeAgent {
                             );
                         }
                         self.say(&session, "\n\nError: RetriableError: ");
-                        self.say(&session, "[resource_exhausted] Error");
+                        let detail = self.capacity_detail.lock().clone();
+                        self.say(&session, detail.as_deref().unwrap_or("[resource_exhausted] Error"));
                         return Ok(json!({"stopReason": "end_turn"}));
                     }
                 }
@@ -8267,7 +8270,7 @@ async fn transient_network_outage_probes_with_zero_prompts_and_auto_resumes_when
     });
 
     let task = mgr
-        .create(NewAgentTask { prompt: text("hello"), provider: "claude".into(), ..Default::default() })
+        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), ..Default::default() })
         .await
         .unwrap();
 
@@ -8304,7 +8307,9 @@ async fn transient_network_outage_probes_with_zero_prompts_and_auto_resumes_when
         e,
         AgentEntry::User { steered: false, recovery: Some(InterruptionReason::NetworkTimeout), .. }
     )));
-    assert!(entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text == "resumed cleanly")));
+    // The failed turn produced nothing, so the agent may never have seen it: the prompt is sent again.
+    assert_eq!(agent.prompts.lock()[1][0]["text"], "again");
+    assert!(entries.iter().any(|e| matches!(e, AgentEntry::Agent { text } if text == "second turn")));
     mgr.shutdown();
 }
 
@@ -8350,6 +8355,43 @@ async fn cursor_capacity_retry_pauses_after_three_continuations_and_resumes_on_r
     assert!(
         matches!(mgr.entries(&task.id, None).unwrap().last(), Some(AgentEntry::Agent { text }) if text == "resumed cleanly")
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cursor_failure_before_any_output_retries_and_resumes_with_the_original_prompt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    *agent.capacity_errors.lock() = 4;
+    *agent.capacity_detail.lock() = Some("Connection stalled".into());
+    let mgr = manager(tmp.path(), agent.clone());
+    let _down = ShutDown(&mgr);
+    let task = mgr
+        .create(NewAgentTask { provider: "cursor".into(), prompt: text("again"), ..Default::default() })
+        .await
+        .unwrap();
+    let handle = mgr.task(&task.id).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while handle.state.lock().task.retry.is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let retry = handle.state.lock().task.retry.clone().unwrap();
+    assert_eq!(retry.error.as_deref(), Some("Error: RetriableError: Connection stalled"));
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert_eq!(handle.state.lock().task.interrupted.as_ref().unwrap().reason, InterruptionReason::CursorCapacity);
+    mgr.resume(&task.id).unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    // Nothing came back before each failure, so Cursor may never have recorded the prompt:
+    // the retries and Resume send it again rather than asking to continue.
+    let prompts = agent.prompts.lock();
+    assert_eq!(prompts.len(), 5);
+    assert!(prompts.iter().all(|p| p[0]["text"] == "again"), "{prompts:?}");
+    drop(prompts);
+    let entries = mgr.entries(&task.id, None).unwrap();
+    assert!(matches!(entries.last(), Some(AgentEntry::Agent { text }) if text == "second turn"));
+    assert_eq!(entries.iter().filter(|e| matches!(e, AgentEntry::User { recovery: None, .. })).count(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -9078,7 +9120,12 @@ fn swarm_with_machine(root: &Path) -> (Arc<AgentManager>, Arc<FakeMachines>) {
     for (machine, parallel) in [("local", 1), ("b1", 1)] {
         settings.machines.insert(
             machine.into(),
-            ide_core::settings::SwarmMachineSettings { enabled: true, parallel, excluded_agents: Vec::new() },
+            ide_core::settings::SwarmMachineSettings {
+                enabled: true,
+                parallel,
+                excluded_agents: Vec::new(),
+                remote_repo_path: None,
+            },
         );
     }
     let machines = Arc::new(FakeMachines {
