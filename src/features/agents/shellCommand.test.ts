@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { commandPreview, commandProgram, splitLeadingCd } from "./shellCommand";
+import { shellSummary } from "./shellSummary";
 
 describe("splitLeadingCd", () => {
   it("takes the folder off the front", () => {
@@ -37,4 +38,25 @@ describe("commandPreview", () => {
     expect(commandPreview("cd /tmp\nMODE='cache'\npython3 check.py")).toBe("python3 check.py");
     expect(commandPreview("MODE=test python3 check.py")).toBe("MODE=test python3 check.py");
   });
+});
+
+describe("shellSummary", () => {
+  it.each([
+    [
+      'ls; ls crates; for f in docs/{A,B}.md; do echo ==== $f; wc -l "$f"; done',
+      "List current folder, crates · Count lines in docs/A.md +1 · …",
+    ],
+    ["for f in docs/{A,B}.md; do grep -E '^#' \"$f\" | head -85; done", "Search docs/A.md +1 · …"],
+    [
+      "sed -n '/## later/,$p' docs/ROADMAP.md; sed -n '1,8p' docs/COMPAT.md | head",
+      "Read docs/ROADMAP.md, docs/COMPAT.md · …",
+    ],
+    ["ls\ncat 'file name.md'", "List current folder · Read file name.md"],
+    ["sed -i 's/a/b/' file; ls", undefined],
+    ["cat input > output; ls", undefined],
+    ["cat notes.md; rm copy.md", undefined],
+    ["cat notes.md | tee copy.md", undefined],
+    ['for f in docs/{A,B}.md; do rm "$f"; done', undefined],
+    ["python3 check.py", undefined],
+  ])("describes %s", (script, expected) => expect(shellSummary(script!)).toBe(expected));
 });

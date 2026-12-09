@@ -1,6 +1,7 @@
 import type { AgentCapabilities, AgentEntry, AgentTask } from "@/bindings";
 import { useEffect, useMemo, useState } from "react";
 import { commandPreview, splitLeadingCd } from "../shellCommand";
+import { shellSummary } from "../shellSummary";
 import { useAgents } from "../store";
 
 export function providerName(id: string) {
@@ -73,8 +74,9 @@ export function commandTitle(
 ): { title: string; dir: string | null } {
   if (!title) return { title: shortTitle(task, fallbackTitle), dir: null };
   const { command, dir } = splitLeadingCd(title);
+  const preview = commandPreview(shortTitle(task, command));
   return {
-    title: commandPreview(shortTitle(task, command)),
+    title: shellSummary(preview) ?? preview,
     dir: dir === "." || (dir !== null && sameFolder(dir, task.cwd)) ? null : dir,
   };
 }

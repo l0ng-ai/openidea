@@ -23,7 +23,7 @@ describe("commandTitle", () => {
     expect(commandTitle(task, null, label)).toEqual({ title: label, dir: null });
   });
 
-  it("keeps all actions in a chain", () => {
+  it("preserves a chain with unrecognised steps", () => {
     expect(commandTitle(task, "git status && cd x && ls")).toEqual({
       title: "git status && cd x && ls",
       dir: null,

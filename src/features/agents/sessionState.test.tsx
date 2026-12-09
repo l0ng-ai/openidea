@@ -1408,12 +1408,12 @@ describe("scrolling", () => {
 });
 
 describe("tool calls", () => {
-  it("shows every stage of a finished Codex command in the collapsed header", () => {
+  it("summarizes a finished Codex command and expands to the exact script", () => {
     const command = "cat docs/ARCHITECTURE.md; cat Cargo.toml; git status --short";
     const entry = tool("command", { kind: "execute", command, output: "done" });
     useAgents.setState({ entries: new Map([["A", [entry]]]) });
     render(<SessionEditor input={input("A")} />);
-    const summary = screen.getByText(command).closest("summary")!;
+    const summary = screen.getByText("Read docs/ARCHITECTURE.md, Cargo.toml · Check Git status").closest("summary")!;
     expect(summary.closest("details")!.open).toBe(false);
     fireEvent.click(summary);
     expect(stream().querySelector(`.${styles.terminalCommand}`)).toHaveTextContent(command);
