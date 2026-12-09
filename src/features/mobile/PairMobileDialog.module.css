@@ -1,0 +1,184 @@
+.container {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.intro {
+  margin: 0;
+  color: var(--fg-secondary);
+  font-size: var(--fs-ui);
+  line-height: 1.45;
+}
+
+.modeBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.segmented {
+  display: inline-flex;
+  padding: var(--space-0-5);
+  border-radius: var(--radius-tab);
+  background: var(--bg-frame);
+  box-shadow: inset 0 0 0 1px var(--border);
+  gap: var(--space-0-5);
+}
+
+.segButton {
+  height: 24px;
+  padding: 0 var(--space-2);
+  border: none;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--fg-secondary);
+  font-size: var(--fs-label);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.segButton[aria-pressed="true"] {
+  background: var(--bg-island);
+  color: var(--fg-strong);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+.qrLayout {
+  display: grid;
+  grid-template-columns: 196px 1fr;
+  gap: var(--space-3);
+  align-items: start;
+}
+
+.qrFrame {
+  width: 196px;
+  height: 196px;
+  padding: var(--space-2);
+  border-radius: var(--radius-popup);
+  /* Phone camera QR scanners require dark modules on a light quiet zone in every theme. */
+  background: var(--fg-on-accent);
+  color: var(--flutter-widget-fg);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.qrSvg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.metaPanel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.metaRow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+
+.metaLabel {
+  font-size: var(--fs-label);
+  color: var(--fg-muted);
+}
+
+.metaValue {
+  font-family: var(--font-code);
+  font-size: var(--fs-label);
+  color: var(--fg-strong);
+  word-break: break-all;
+}
+
+.statusBanner {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-tab);
+  font-size: var(--fs-label);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  background: var(--bg-feedback-info);
+  box-shadow: inset 0 0 0 1px var(--border-feedback-info);
+  color: var(--fg-strong);
+}
+
+.statusSuccess {
+  background: var(--bg-feedback-success);
+  box-shadow: inset 0 0 0 1px var(--border-feedback-success);
+}
+
+.statusError {
+  background: var(--bg-feedback-error);
+  box-shadow: inset 0 0 0 1px var(--border-feedback-error);
+}
+
+.uriActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.devicesSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-3);
+}
+
+.devicesHeader {
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.emptyDevices {
+  font-size: var(--fs-label);
+  color: var(--fg-muted);
+}
+
+.deviceList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.deviceRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1-5) var(--space-2);
+  border-radius: var(--radius-row);
+  background: var(--bg-island);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.deviceInfo {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.deviceName {
+  font-size: var(--fs-ui);
+  font-weight: 500;
+  color: var(--fg-strong);
+}
+
+.deviceFp {
+  font-family: var(--font-code);
+  font-size: var(--fs-label-tiny);
+  color: var(--fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

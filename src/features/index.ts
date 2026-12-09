@@ -59,6 +59,7 @@ import { activate as deployment } from "./deployment";
 import { activate as agents } from "./agents";
 import { activate as vim } from "./vim";
 import { activate as ssh } from "./ssh";
+import { activate as mobile } from "./mobile";
 import { activate as lspMessages } from "./lsp-messages";
 import { activate as mobilePairing } from "./mobile-pairing";
 import { activate as remoteDev } from "./remote-dev";
@@ -123,6 +124,7 @@ const features: Array<[string, Activate]> = [
   ["agents", agents],
   ["vim", vim],
   ["ssh", ssh],
+  ["mobile", mobile],
   ["lsp-messages", lspMessages],
   ["remote-dev", remoteDev],
   ["mobile-pairing", mobilePairing],

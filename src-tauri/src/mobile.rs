@@ -18,9 +18,9 @@ use ide_jsonrpc::Peer;
 use ide_language::LanguageInfo;
 use ide_pair::{DeviceStore, Listener, Session, SessionHandler, scope_for, scope_of};
 use parking_lot::Mutex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -30,6 +30,8 @@ use tauri::{AppHandle, Manager, State};
 const TICKET_TTL: Duration = Duration::from_secs(300);
 /// The desktop's recent projects, which the phone lists as its own.
 const PROJECTS_COMMAND: &str = "recent_projects";
+/// Phone-invoked RPC to auto-provision Desktop's configured SSH remotes with the phone's public key.
+const PROVISION_REMOTES_COMMAND: &str = "mobile_provision_remotes";
 /// Commands after which a phone's project is recorded in the recent projects.
 const RECORDED_COMMANDS: [&str; 1] = ["open_project"];
 
@@ -38,6 +40,8 @@ pub struct Mobile {
     devices_file: PathBuf,
     /// The connection of each connected device, by scope.
     peers: Mutex<HashMap<String, Arc<OnceLock<Peer>>>>,
+    /// Configured SSH remote IDs checked in Pair Mobile Device… (`None` = all selected).
+    selected_remotes: Mutex<Option<HashSet<String>>>,
     listener: tokio::sync::OnceCell<Listener>,
 }
 
@@ -47,6 +51,7 @@ impl Mobile {
             key_file: data_dir.join("mobile").join("endpoint.key"),
             devices_file: config_dir.join("mobile-devices.json"),
             peers: Mutex::default(),
+            selected_remotes: Mutex::new(None),
             listener: tokio::sync::OnceCell::new(),
         }
     }
@@ -119,6 +124,30 @@ async fn serve(app: AppHandle, session: Session) {
             Ok(projects)
         }
     });
+    let provisioning = app.clone();
+    let device_label = session.device.name.clone();
+    dispatcher.add(PROVISION_REMOTES_COMMAND, TrustClass::OutsideRestricted, move |ctx| {
+        let app = provisioning.clone();
+        let fallback_name = device_label.clone();
+        async move {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct ProvisionArgs {
+                ssh_public_key: String,
+                #[serde(default)]
+                iroh_endpoint_id: Option<String>,
+                #[serde(default)]
+                device_name: Option<String>,
+            }
+            let args: ProvisionArgs = serde_json::from_value(ctx.args)
+                .map_err(|e| IdeError::invalid(format!("invalid provision args: {e}")))?;
+            let dev_name = args.device_name.filter(|s| !s.trim().is_empty()).unwrap_or(fallback_name);
+            let catalog =
+                provision_selected_remotes(&app, &args.ssh_public_key, args.iroh_endpoint_id.as_deref(), &dev_name)
+                    .await?;
+            serde_json::to_value(catalog).map_err(|e| IdeError::internal(e.to_string()))
+        }
+    });
     // Projects a phone opens are recent projects of this desktop too, as the desktop's own windows record them.
     for command in RECORDED_COMMANDS {
         let recording = app.clone();
@@ -169,6 +198,263 @@ pub struct MobileDevice {
     /// Milliseconds since the Unix epoch.
     pub paired_at_ms: f64,
     pub online: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProvisionableRemote {
+    pub id: String,
+    pub label: String,
+    pub host: String,
+    pub ssh_port: u16,
+    pub user: String,
+    pub project_count: u32,
+    pub selected: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProvisionedProject {
+    pub path: String,
+    pub name: String,
+    pub opened_at_ms: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProvisionedRemote {
+    pub id: String,
+    pub label: String,
+    pub host: String,
+    pub ssh_port: u16,
+    pub user: String,
+    pub host_fingerprint: String,
+    pub iroh_addr: Option<serde_json::Value>,
+    pub transport: String,
+    pub projects: Vec<ProvisionedProject>,
+    pub provisioned_key: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProvisionedRemoteCatalog {
+    pub desktop_name: String,
+    pub remotes: Vec<ProvisionedRemote>,
+}
+
+fn resolve_ssh_endpoint(cfg: &ide_core::remote_settings::SshConfiguration) -> (String, u16, String) {
+    let mut host = cfg.host.trim().to_owned();
+    let mut port = cfg.port.unwrap_or(22);
+    let mut user = cfg.user.trim().to_owned();
+    if let Some(home) = dirs::home_dir()
+        && let Ok(text) = std::fs::read_to_string(home.join(".ssh").join("config"))
+    {
+        for entry in ide_host::mobile_hub::parse_ssh_config_hosts(&text) {
+            if entry.alias == host {
+                host = entry.host;
+                if cfg.port.is_none() {
+                    port = entry.port;
+                }
+                if user.is_empty()
+                    && let Some(u) = entry.user
+                {
+                    user = u;
+                }
+                break;
+            }
+        }
+    }
+    if user.is_empty() {
+        user = whoami::username().unwrap_or_else(|_| "root".into());
+    }
+    (host, port, user)
+}
+
+fn projects_for_remote(app: &AppHandle, cfg_id: &str, host: &str) -> Vec<ProvisionedProject> {
+    let prefix_id = format!("ssh://{cfg_id}/");
+    let prefix_host = format!("ssh://{host}/");
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(menu_state) = app.try_state::<crate::menu::MenuState>() {
+        for r in menu_state.remote_recent.lock().iter() {
+            let path = r
+                .location
+                .strip_prefix(&prefix_id)
+                .or_else(|| r.location.strip_prefix(&prefix_host))
+                .map(|p| format!("/{}", p.trim_start_matches('/')));
+            if let Some(path) = path
+                && seen.insert(path.clone())
+            {
+                out.push(ProvisionedProject { path, name: r.name.clone(), opened_at_ms: r.opened_at_ms });
+            }
+        }
+    }
+    out
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+async fn provision_selected_remotes(
+    app: &AppHandle,
+    ssh_public_key: &str,
+    iroh_endpoint_id: Option<&str>,
+    device_name: &str,
+) -> IdeResult<ProvisionedRemoteCatalog> {
+    let (key_type, key_blob, _) = ide_host::mobile_pair::validate_ssh_public_key(ssh_public_key)?;
+    let sanitized_key = format!("{key_type} {key_blob}");
+    let clean_device: String =
+        device_name.chars().filter(|c| !c.is_control() && *c != '\n' && *c != '\r').take(64).collect();
+    let device = if clean_device.trim().is_empty() { "OpenIDEA Mobile" } else { clean_device.trim() };
+
+    let state = app.state::<AppState>();
+    let selected = state.mobile.selected_remotes.lock().clone();
+    let configs: Vec<_> = state
+        .host
+        .ssh
+        .configs()
+        .into_iter()
+        .filter(|c| !c.host.trim().is_empty())
+        .filter(|c| selected.as_ref().is_none_or(|set| set.contains(&c.id)))
+        .collect();
+
+    let mut remotes = Vec::with_capacity(configs.len());
+    for cfg in configs {
+        let (host, ssh_port, user) = resolve_ssh_endpoint(&cfg);
+        let label = if cfg.name.trim().is_empty() { host.clone() } else { cfg.name.trim().to_owned() };
+        let mut projects = projects_for_remote(app, &cfg.id, &host);
+
+        let mut host_fingerprint = String::new();
+        let mut iroh_addr = None;
+        let mut provisioned_key = false;
+        let mut error = None;
+
+        match state.host.ssh.session(&cfg.id).await {
+            Ok(session) => {
+                let marker = format!("# openidea-mobile: {device}");
+                let auth_line = format!("{sanitized_key} openidea-mobile:{device}");
+                let cmd = format!(
+                    "set -e; mkdir -p \"$HOME/.ssh\" && chmod 700 \"$HOME/.ssh\"; \
+                     AK=\"$HOME/.ssh/authorized_keys\"; touch \"$AK\" && chmod 600 \"$AK\"; \
+                     if ! grep -Fq {blob} \"$AK\" 2>/dev/null; then printf '%s\\n%s\\n' {marker} {line} >> \"$AK\"; fi; \
+                     FP=$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null | awk '{{print $2}}'); \
+                     printf 'FP=%s\\n' \"$FP\"; \
+                     if [ -f \"$HOME/.openidea/config/recent.json\" ]; then printf 'RECENT='; tr -d '\\n' < \"$HOME/.openidea/config/recent.json\"; printf '\\n'; fi",
+                    blob = shell_quote(&key_blob),
+                    marker = shell_quote(&marker),
+                    line = shell_quote(&auth_line),
+                );
+                match session.exec(&cmd, None).await {
+                    Ok(out) if out.code == Some(0) => {
+                        provisioned_key = true;
+                        let stdout = String::from_utf8_lossy(&out.stdout);
+                        for line in stdout.lines() {
+                            if let Some(fp) = line.strip_prefix("FP=")
+                                && !fp.trim().is_empty()
+                            {
+                                host_fingerprint = fp.trim().to_owned();
+                            } else if let Some(recent_json) = line.strip_prefix("RECENT=")
+                                && let Ok(items) = serde_json::from_str::<Vec<serde_json::Value>>(recent_json)
+                            {
+                                for item in items {
+                                    if let Some(path) = item.get("path").and_then(|v| v.as_str())
+                                        && !projects.iter().any(|p| p.path == path)
+                                    {
+                                        let name = item
+                                            .get("name")
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path))
+                                            .to_owned();
+                                        let opened_at_ms =
+                                            item.get("openedAtMs").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                        projects.push(ProvisionedProject { path: path.to_owned(), name, opened_at_ms });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Ok(out) => {
+                        error = Some(format!(
+                            "key install exited {:?}: {}",
+                            out.code,
+                            String::from_utf8_lossy(&out.stderr).trim()
+                        ));
+                    }
+                    Err(e) => error = Some(e.message),
+                }
+
+                // Optionally authorize the phone's iroh Endpoint ID on the remote VM for NAT/firewall fallback.
+                if let Some(ep_id) = iroh_endpoint_id.map(str::trim).filter(|s| !s.is_empty()) {
+                    let iroh_cmd = format!(
+                        "BIN=$(command -v openidea-server 2>/dev/null || echo \"$HOME/.openidea/bin/openidea-server\"); \
+                         if [ -x \"$BIN\" ]; then \"$BIN\" --trust-mobile-iroh {ep} --device {dev} 2>/dev/null || true; fi",
+                        ep = shell_quote(ep_id),
+                        dev = shell_quote(device),
+                    );
+                    if let Ok(out) = session.exec(&iroh_cmd, None).await
+                        && out.code == Some(0)
+                        && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout)
+                    {
+                        iroh_addr = v.get("hub").and_then(|h| h.get("addr")).cloned();
+                    }
+                }
+            }
+            Err(e) => {
+                error = Some(e.message);
+            }
+        }
+
+        let transport = if iroh_addr.is_some() && !provisioned_key { "directIroh".into() } else { "directSsh".into() };
+        remotes.push(ProvisionedRemote {
+            id: cfg.id,
+            label,
+            host,
+            ssh_port,
+            user,
+            host_fingerprint,
+            iroh_addr,
+            transport,
+            projects,
+            provisioned_key,
+            error,
+        });
+    }
+
+    Ok(ProvisionedRemoteCatalog { desktop_name: desktop_name(), remotes })
+}
+
+/// Lists Desktop's configured SSH remotes available for 1-scan mobile auto-provisioning.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn mobile_provisionable_remotes(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> IdeResult<Vec<ProvisionableRemote>> {
+    let selected = state.mobile.selected_remotes.lock().clone();
+    let mut out = Vec::new();
+    for cfg in state.host.ssh.configs() {
+        if cfg.host.trim().is_empty() {
+            continue;
+        }
+        let (host, ssh_port, user) = resolve_ssh_endpoint(&cfg);
+        let label = if cfg.name.trim().is_empty() { host.clone() } else { cfg.name.trim().to_owned() };
+        let project_count = projects_for_remote(&app, &cfg.id, &host).len() as u32;
+        let is_selected = selected.as_ref().is_none_or(|set| set.contains(&cfg.id));
+        out.push(ProvisionableRemote { id: cfg.id, label, host, ssh_port, user, project_count, selected: is_selected });
+    }
+    Ok(out)
+}
+
+/// Saves which SSH remotes should be auto-provisioned when a phone scans Desktop's pairing QR.
+#[desktop_command(trust = outside_restricted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn mobile_set_provision_remotes(state: State<'_, AppState>, ids: Vec<String>) -> IdeResult<()> {
+    *state.mobile.selected_remotes.lock() = Some(ids.into_iter().collect());
+    Ok(())
 }
 
 /// Starts accepting phones and gives the pairing code: the current one while it works, else a new one.
@@ -226,4 +512,11 @@ pub async fn mobile_device_remove(app: AppHandle, state: State<'_, AppState>, id
     Ok(())
 }
 
-ide_command::desktop_domain!(mobile_cancel_pairing, mobile_device_remove, mobile_devices, mobile_pair);
+ide_command::desktop_domain!(
+    mobile_cancel_pairing,
+    mobile_device_remove,
+    mobile_devices,
+    mobile_pair,
+    mobile_provisionable_remotes,
+    mobile_set_provision_remotes
+);

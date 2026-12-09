@@ -562,6 +562,13 @@ mobile_cancel_pairing                        always             desktop      bin
 mobile_device_remove                         outside_restricted desktop      bindings async
 mobile_devices                               always             desktop      bindings async
 mobile_pair                                  outside_restricted desktop      bindings async
+mobile_pair_cancel                           always             project_host bindings sync
+mobile_pair_start                            always             project_host bindings async
+mobile_pair_status                           always             project_host bindings sync
+mobile_paired_devices                        always             project_host bindings async
+mobile_provisionable_remotes                 always             desktop      bindings async
+mobile_revoke_device                         always             project_host bindings async
+mobile_set_provision_remotes                 outside_restricted desktop      bindings async
 nav_document_file                            always             project_host bindings async
 nav_index_definitions                        always             project_host bindings async
 nav_inheritance                              always             project_host bindings async
