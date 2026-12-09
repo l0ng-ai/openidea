@@ -422,7 +422,7 @@ export async function loadChildren(node: HierarchyNode, ahead = false) {
       if (ahead) await background();
       const now = useHierarchy.getState();
       if (ahead && (now.generation !== generation || now.children.has(node.id)))
-        throw new IpcError({ kind: "cancelled", message: "replaced or loaded" });
+        throw new IpcError({ kind: "cancelled", message: "cancelled" });
       return request(mode, doc, node.item.path, at.line, at.col, direction);
     });
     setChildren(
