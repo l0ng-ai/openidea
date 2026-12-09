@@ -1200,4 +1200,17 @@ mod tests {
         assert_eq!(answered, ());
         assert!(waited.deadline(start).unwrap() >= start + CONNECT_TIMEOUT + Duration::from_millis(30));
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn user_wait_preserves_the_remaining_connection_budget() {
+        let waited = UserWait::default();
+        let start = Instant::now();
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        waited.answer(tokio::time::sleep(Duration::from_secs(120))).await;
+        let deadline = waited.deadline(start).unwrap();
+        assert!(deadline > Instant::now() + Duration::from_secs(24));
+        assert!(deadline <= Instant::now() + Duration::from_secs(25));
+        tokio::time::sleep(Duration::from_secs(26)).await;
+        assert!(deadline <= Instant::now());
+    }
 }

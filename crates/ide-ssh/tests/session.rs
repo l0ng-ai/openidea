@@ -2,7 +2,7 @@
 //! reply) and forwards `direct-tcpip` channels to a local echo server.
 
 use ide_core::error::ErrorKind;
-use ide_core::remote_settings::SshAuth;
+use ide_core::remote_settings::{SshAuth, SshConfiguration};
 use ide_ssh::session::{KeyPassphrases, PromptAnswer};
 use ide_ssh::{ConnectError, Output, Session, SshFiles, SshManager, SshTarget, Tunnel};
 use parking_lot::Mutex;
@@ -509,6 +509,61 @@ async fn key_then_password_authentication_and_forwarding() {
         let tunnel = Tunnel::open(session, "127.0.0.1", env.echo_port).await.unwrap();
         round_trip(&tunnel).await;
     }
+}
+
+#[tokio::test]
+async fn retrying_second_factor_keeps_the_key_passphrase() {
+    let env = env().await;
+    let config = SshConfiguration {
+        id: "retry".into(),
+        host: "127.0.0.1".into(),
+        port: Some(env.ssh_port),
+        user: "two-factor".into(),
+        auth: SshAuth::KeyPair,
+        key_file: fixture("locked").to_string_lossy().into(),
+        ..Default::default()
+    };
+    assert!(
+        denied(env.connect_trusted(&SshTarget::from(&config), Some("pw")).await)
+            .starts_with("SSH server requires a password")
+    );
+    let manager = Arc::new(SshManager::with_files(env._tmp.path().join("passwords.json"), env.files.clone()));
+    manager.set_configs(vec![config.clone()]);
+    manager.set_secret(&config.id, Some("pw".into()), false).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let server = ide_ssh::askpass::AskpassServer::start(
+        "helper".into(),
+        Arc::new(move |p| {
+            tx.send(p).unwrap();
+        }),
+    )
+    .unwrap();
+    manager.set_auth_prompt(server.prompter());
+    let mut previous_prompt = None;
+    for password in ["wrong", "secret"] {
+        let connecting = {
+            let manager = manager.clone();
+            tokio::spawn(async move { manager.session("retry").await })
+        };
+        let prompt = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
+        assert_eq!(prompt.prompt, "two-factor@127.0.0.1's password:");
+        assert!(!prompt.remember);
+        assert_ne!(previous_prompt.as_ref(), Some(&prompt.id));
+        previous_prompt = Some(prompt.id);
+        server.answer(prompt.id, Some(password.into()), false);
+        let result = connecting.await.unwrap();
+        if password == "wrong" {
+            let Err(error) = result else { panic!("must reject a wrong password") };
+            assert_eq!(error.kind, ErrorKind::PermissionDenied);
+            assert!(error.message.starts_with("SSH server password rejected"));
+        } else {
+            let tunnel = Tunnel::open(result.unwrap(), "127.0.0.1", env.echo_port).await.unwrap();
+            round_trip(&tunnel).await;
+        }
+        assert_eq!(manager.secret(&config).as_deref(), Some("pw"));
+    }
+    assert!(rx.try_recv().is_err());
+    assert!(!manager.password_saved(&config.id));
 }
 
 #[tokio::test]
