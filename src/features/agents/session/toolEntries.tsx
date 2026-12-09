@@ -240,7 +240,7 @@ export const ToolEntry = memo(function ToolEntry({
   const took = toolDuration(entry);
   const run = entry.kind === "execute" ? toolRun(entry) : null;
   // Commands lose the `cd <dir> &&` agents start them with; another folder shows as a tag.
-  const commandText = entry.command?.trim() ? entry.command : (run?.command ?? null);
+  const commandText = entry.command?.trim() || run?.command || null;
   const fullTitle = (entry.kind === "execute" && commandText) || entry.title || entry.kind;
   const { title, dir } =
     entry.kind === "execute"

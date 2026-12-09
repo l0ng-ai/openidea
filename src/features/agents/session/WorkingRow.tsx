@@ -84,7 +84,7 @@ function WorkingLabel({ turn }: { turn: AgentEntry[] }) {
   if (activity === "running" && entry?.type === "tool") {
     const command = entry.command || toolRun(entry).command;
     const program = command && commandProgram(command);
-    if (program) return tx("Running {program}").replace("{program}", program);
+    if (program) return tx("Running {program}…").replace("{program}", program);
   }
   return tx(ACTIVITY_STATUS[activity]);
 }
