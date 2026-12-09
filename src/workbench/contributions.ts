@@ -10,7 +10,6 @@
  */
 import {
   createContext,
-  createElement,
   useContext,
   useEffect,
   useRef,
@@ -18,6 +17,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { PaneShownProvider, usePaneShown } from "@/ui/paneShown";
 import type {
   BuildKind,
   CommitSelection,
@@ -522,15 +522,9 @@ export function registerWorktreeReviewProvider(lookup: WorktreeReviewProvider): 
   };
 }
 
-const PaneShown = createContext(true);
-/** Kept-alive contents can move between editor tabs and tool windows, or nest inside either. */
-function PaneShownProvider({ value, children }: { value: boolean; children?: ReactNode }) {
-  const parentShown = useContext(PaneShown);
-  return createElement(PaneShown.Provider, { value: parentShown && value }, children);
-}
 export const EditorShownProvider = PaneShownProvider;
 export const ToolWindowShownProvider = PaneShownProvider;
-export const usePaneShown = () => useContext(PaneShown);
+export { usePaneShown };
 
 const EditorTabId = createContext<string | null>(null);
 export const EditorTabIdProvider = EditorTabId.Provider;
