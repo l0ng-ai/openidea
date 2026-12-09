@@ -4286,6 +4286,7 @@
   "Staged: {name}": "Staged: {name}",
   "JavaScript and TypeScript": "JavaScript and TypeScript",
   "Global function": "Global function",
+  "Exported variable": "Exported variable",
   "Decorator": "Decorator",
   "Literal keyword": "Literal keyword",
   "Predefined type": "Predefined type",

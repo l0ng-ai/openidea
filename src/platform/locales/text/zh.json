@@ -10924,6 +10924,7 @@
   "Staged: {name}": "已暂存：{name}",
   "JavaScript and TypeScript": "JavaScript 和 TypeScript",
   "Global function": "全局函数",
+  "Exported variable": "导出变量",
   "Literal keyword": "字面量关键字",
   "Predefined type": "预定义类型",
   "Control flow keyword": "控制流关键字",
