@@ -87,23 +87,31 @@ describe("JavaScript and TypeScript semantic tokens (#4059)", () => {
     expect(at(1, "parseInt")).toBe("cm-sem-function cm-sem-builtin");
   });
 
-  it("colours a module's top-level bindings as variables, not globals", () => {
-    const lines = [
-      "import { FETCH_ITEMS } from './actions';",
-      "const initialState = { items: [] };",
-      "export function itemsReducer(state = initialState, action: any) {",
-      "  return action.type === FETCH_ITEMS ? state : state;",
-      "}",
-    ];
-    const at = classes("typescript", lines, [
-      [0, "FETCH_ITEMS", "variable", ["readonly"]],
-      [1, "initialState", "variable", ["declaration", "readonly"]],
-      [2, "itemsReducer", "function", ["declaration"]],
-    ]);
-    expect(at(0, "FETCH_ITEMS")).toBeUndefined();
-    expect(at(1, "initialState")).toBe("cm-sem-declaration");
-    expect(at(2, "itemsReducer")).toBe("cm-sem-function cm-sem-declaration");
-  });
+  it.each(["typescript", "javascript"])(
+    "keeps module variables on their ordinary style and styles non-local functions in %s",
+    (language) => {
+      const lines = [
+        "import { ITEM_LIMIT, makeItem } from './helpers.js';",
+        "const extra = 1;",
+        "export const item = makeItem(ITEM_LIMIT + extra);",
+        "export function currentItem() { return item; }",
+      ];
+      const at = classes(language, lines, [
+        [0, "ITEM_LIMIT", "variable", ["readonly"]],
+        [1, "extra", "variable", ["declaration", "readonly"]],
+        [2, "item", "variable", ["declaration", "readonly"]],
+        [2, "makeItem", "function", []],
+        [2, "ITEM_LIMIT", "variable", ["readonly"]],
+        [3, "currentItem", "function", ["declaration"]],
+      ]);
+      expect(at(0, "ITEM_LIMIT")).toBeUndefined();
+      expect(at(1, "extra")).toBe("cm-sem-declaration");
+      expect(at(2, "item")).toBe("cm-sem-declaration");
+      expect(at(2, "ITEM_LIMIT")).toBeUndefined();
+      expect(at(2, "makeItem")).toBe("cm-sem-function cm-sem-global-function");
+      expect(at(3, "currentItem")).toBe("cm-sem-function cm-sem-declaration cm-sem-global-function");
+    },
+  );
 });
 
 describe("decorator names after an edit", () => {
