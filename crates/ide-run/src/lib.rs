@@ -341,8 +341,21 @@ pub fn detect_cmake(
     root: &Path,
     cmake: &ide_core::settings::CMakeSettings,
     toolchains: &[ide_core::settings::Toolchain],
+    skip_dir: &dyn Fn(&Path) -> bool,
 ) -> Vec<RunConfig> {
-    detect::detect_cmake_only(root, cmake, toolchains)
+    detect::detect_cmake_only(root, cmake, toolchains, skip_dir)
+}
+
+/// Like [`detect_with_cmake`], skipping subdirectories for which `skip_dir` returns `true`
+/// (user-excluded folders, Project Structure excludes, and detected linked worktrees).
+pub fn detect_with_cmake_skipping(
+    root: &Path,
+    excluded_poms: &[PathBuf],
+    cmake: &ide_core::settings::CMakeSettings,
+    toolchains: &[ide_core::settings::Toolchain],
+    skip_dir: &dyn Fn(&Path) -> bool,
+) -> Vec<RunConfig> {
+    detect::detect_with_cmake_skipping(root, excluded_poms, cmake, toolchains, skip_dir)
 }
 
 /// Saved configurations (and removed ids) of the active CMake profile that still carry the ids

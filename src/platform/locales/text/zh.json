@@ -13070,5 +13070,7 @@
   "Select Compose File": "选择 Compose 文件",
   "Choose a service": "选择服务",
   "Aspire Dashboard is ready": "Aspire Dashboard 已就绪",
-  "Open Dashboard": "打开 Dashboard"
+  "Open Dashboard": "打开 Dashboard",
+  "Maximize Active View": "最大化当前视图",
+  "Maximizes or restores the focused tool window, or hides all tool windows and squeezes other split editors to maximize the active editor tab.": "最大化或还原当前获得焦点的工具窗口，或在编辑器标签页中隐藏所有工具窗口并将其他拆分编辑器压缩至最小。"
 }
