@@ -18176,8 +18176,10 @@ export type StackFrame_Deserialize = {
 	 *  `source` (its symbols name a file that isn't on disk and can't be downloaded).
 	 */
 	missingSource?: string | null,
-	/**  The module (DLL file name) of a frame missing its symbols. */
+	/**  The module (DLL file name) of a frame missing its symbols or shown decompiled. */
 	module?: string | null,
+	/**  `path` is C# ILSpy decompiled from `module` (a read-only cache file). */
+	decompiled?: boolean,
 };
 
 export type StackFrame_Serialize = {
@@ -18197,8 +18199,10 @@ export type StackFrame_Serialize = {
 	 *  `source` (its symbols name a file that isn't on disk and can't be downloaded).
 	 */
 	missingSource?: string | null,
-	/**  The module (DLL file name) of a frame missing its symbols. */
+	/**  The module (DLL file name) of a frame missing its symbols or shown decompiled. */
 	module?: string | null,
+	/**  `path` is C# ILSpy decompiled from `module` (a read-only cache file). */
+	decompiled?: boolean,
 };
 
 export type StagedText = {

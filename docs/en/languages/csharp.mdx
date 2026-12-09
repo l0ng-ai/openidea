@@ -187,6 +187,8 @@ Turn it off to debug into them. Before launch, the IDE downloads the PDBs of the
 
 When a frame's source isn't on disk, its PDB's Source Link gives the URL: the file is downloaded (cached, cancelled when you move to another frame) and opens read-only at the frame's line. Sources that need signing in, such as private repositories, aren't supported yet; the Frames pane says why a frame has no source.
 
+An assembly in the output folder that has no symbols anywhere (the servers don't have its PDB, or they can't be reached) is decompiled with ILSpy's `ilspycmd` (see [Assemblies](#assemblies); the Console says to install it when it's missing): `ilspycmd -genpdb` writes a PDB whose lines point into decompiled C#, cached per assembly version and put beside the DLL like the downloaded ones. Step Into then enters the assembly, its frames open the decompiled C# read-only at their line (the Frames pane names the assembly it came from), and breakpoints set in that file are hit. Generating takes a few seconds for a large assembly, once per version. Framework assemblies are not decompiled: their PDBs come from Microsoft's symbol server.
+
 See [Debugging](/en/guide/debugging).
 
 ## Limitations
@@ -197,7 +199,7 @@ See [Debugging](/en/guide/debugging).
 - There is no Visual Basic language server.
 - csharp-ls doesn't report the current parameter while you type the last argument, so parameter info bolds the first one. Roslyn does.
 - netcoredbg has no prebuilt download for Intel Macs or Windows on ARM64, so **Install** isn't offered there. [Build it from source](https://github.com/Samsung/netcoredbg#building-from-source-code), then put `netcoredbg` on `PATH` or set its executable path in **Settings › Languages & Frameworks › Language Servers**.
-- Assemblies without symbols are not decompiled, and breakpoints can't be set in downloaded or decompiled sources yet. Attaching to a running process doesn't download symbols.
+- Breakpoints can't be set in sources downloaded through Source Link yet (they can in decompiled ones). Attaching to a running process doesn't download symbols or decompile. An assembly whose PDB is a Windows (not portable) PDB, or that has no debug directory, isn't decompiled for debugging.
 - netcoredbg has no async call stacks: in a method resumed after an `await`, the frames below it are the runtime's, not the methods that awaited it.
 - netcoredbg has no object IDs (Rider's **Mark Object**): a value can only be reached through the variables and expressions of the current frame.
 - Exception breakpoints can't have a condition other than the list of types, such as an expression on the exception, and can't be limited to the place that throws.

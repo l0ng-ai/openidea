@@ -5986,6 +5986,7 @@
   "No symbols loaded for {module}. Turn off \"Do not step into library scripts\" to download them from the symbol servers.": "No symbols loaded for {module}. Turn off \"Do not step into library scripts\" to download them from the symbol servers.",
   "No symbols loaded for {module}. The Console shows what the symbol download found.": "No symbols loaded for {module}. The Console shows what the symbol download found.",
   "No source for {0}: its symbols don't say where to download it.": "No source for {0}: its symbols don't say where to download it.",
+  "Decompiled from {0} by ILSpy: it has no symbols or source.": "Decompiled from {0} by ILSpy: it has no symbols or source.",
   "Plugin actions are updating for the edited text": "Plugin actions are updating for the edited text",
   "'{title}' failed: {reason}": "'{title}' failed: {reason}",
   "Hidden": "Hidden",
