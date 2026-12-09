@@ -20,3 +20,13 @@ adb shell am start -n ai.l0ng.openidea.mobile/.MainActivity
 For a live development session, run `pnpm exec tauri android dev` from `mobile/`. Use `pnpm exec tauri` here rather than the repository's desktop-only `pnpm tauri` wrapper.
 
 On the desktop, run **Pair Mobile Device…**, select **Copy Pairing Code**, and paste the code into the phone's pairing screen.
+
+## Releasing
+
+`.github/workflows/mobile.yml` builds both platforms at the workspace version. Push a `mobile-v<version>` tag on a commit with that version: the iOS build goes to TestFlight and a signed arm64 APK goes to a draft `mobile-v<version>` release. A manual run of the workflow builds and signs both without uploading. Pull requests that touch the phone app build both unsigned.
+
+Android installs an APK over an older one only when its version is higher, so each Android release needs a new version; TestFlight builds only need a higher build number, which defaults to the time.
+
+To upload from a Mac signed in to the team in Xcode: `mobile/scripts/testflight.sh` (`--no-upload` exports a signed `.ipa`, `--unsigned` only archives).
+
+The workflow reads the repository secrets `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8` (an App Store Connect API key with the App Manager role) and `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and the variable `ANDROID_CERT_SHA256` (the release key certificate's SHA-256, lowercase hex without colons).
