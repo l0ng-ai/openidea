@@ -1,11 +1,12 @@
 import { StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
-import { EditorView, ViewPlugin, showTooltip, type Tooltip } from "@codemirror/view";
+import { Decoration, EditorView, ViewPlugin, showTooltip, type Tooltip } from "@codemirror/view";
 import { offsetToPos } from "@/editor/api";
 import { inlayDecorations } from "@/editor/lsp/inlay";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
 import type { DbCompletion, InlayHint } from "@/platform/ipc";
-import { insertValueLists, valuesSlot, type InsertValues } from "./sql/analyze";
+import { analyzeInserts, valuesSlot, type ColumnSpan, type InsertSelect, type InsertValues } from "./sql/analyze";
+import { identName } from "./sql/lexer";
 import { nameMatcher, type SqlDriver } from "./sql/dialect";
 import { sourceOf } from "./sqlSupport";
 import { useDatabase } from "./store";
@@ -19,11 +20,20 @@ function targetTable(target: InsertValues["target"], model: DbCompletion | null,
 }
 
 const refresh = StateEffect.define<null>();
+const pairMark = Decoration.mark({ class: "cm-openidea-db-insert-peer" });
+const targetMark = Decoration.mark({ class: "cm-openidea-db-insert-peer cm-openidea-db-insert-target" });
+
+function selectNames(list: InsertSelect, model: DbCompletion | null, driver: SqlDriver) {
+  const names = list.fields.length
+    ? list.fields.map(identName)
+    : targetTable(list.target, model, driver)?.columns.map((c) => c.name);
+  return names?.length && list.branches.every((b) => b.length === names.length) ? names : null;
+}
 
 export function valuesInfo(path: string): Extension {
   const parse = (state: EditorState, driver: SqlDriver) => ({
     driver,
-    lists: insertValueLists(state.doc.toString(), driver),
+    ...analyzeInserts(state.doc.toString(), driver),
   });
   const parsed = StateField.define<ReturnType<typeof parse>>({
     create: (state) => parse(state, sourceOf(path).driver),
@@ -37,7 +47,7 @@ export function valuesInfo(path: string): Extension {
   function tooltip(state: EditorState): Tooltip | null {
     const sel = state.selection.main;
     if (!sel.empty) return null;
-    const slot = valuesSlot(state.field(parsed).lists, sel.head);
+    const slot = valuesSlot(state.field(parsed).values, sel.head);
     if (!slot) return null;
     const { driver, model } = sourceOf(path);
     const table = targetTable(slot.target, model, driver);
@@ -63,6 +73,44 @@ export function valuesInfo(path: string): Extension {
     };
   }
 
+  function selectPair(state: EditorState) {
+    if (!editorPrefs().codeEditing.highlightUsages) return Decoration.none;
+    const sel = state.selection.main;
+    const hit = (s: ColumnSpan) => s.from <= sel.from && sel.to <= s.to;
+    for (const list of state.field(parsed).selects) {
+      const { fields, branches } = list;
+      if (sel.to < (fields[0] ?? branches[0]![0]!).from) break;
+      if (sel.from > branches.at(-1)!.at(-1)!.to) continue;
+      let index = fields.findIndex(hit);
+      let current: ColumnSpan | undefined;
+      if (index < 0) {
+        for (const branch of branches) {
+          index = branch.findIndex(hit);
+          if (index >= 0) {
+            current = branch[index];
+            break;
+          }
+        }
+      }
+      if (index < 0) continue;
+      const { model, driver } = sourceOf(path);
+      if (!selectNames(list, model, driver)) continue;
+      const marks = [];
+      const field = fields[index];
+      if (field) marks.push(targetMark.range(field.from, field.to));
+      for (const branch of branches) {
+        const output = branch[index]!;
+        if (output !== current) marks.push(pairMark.range(output.from, output.to));
+        else {
+          const word = state.wordAt(sel.head);
+          if (word && word.from >= output.from && word.to <= output.to) marks.push(pairMark.range(word.from, word.to));
+        }
+      }
+      return Decoration.set(marks, true);
+    }
+    return Decoration.none;
+  }
+
   function decorations(view: EditorView) {
     const prefs = editorPrefs().inlay;
     const hints: InlayHint[] = [];
@@ -73,7 +121,18 @@ export function valuesInfo(path: string): Extension {
     ) {
       const { driver, model } = sourceOf(path);
       const { from, to } = view.viewport;
-      for (const list of view.state.field(parsed).lists) {
+      const add = (at: number, label: string) =>
+        hints.push({
+          position: offsetToPos(view.state.doc, at),
+          label,
+          kind: "parameter",
+          paddingLeft: false,
+          paddingRight: true,
+          tooltip: null,
+          parts: [],
+          textEdits: [],
+        });
+      for (const list of view.state.field(parsed).values) {
         if (list.slots[0]!.from > to) break;
         if (list.slots.at(-1)!.to < from) continue;
         const names = list.columns ?? targetTable(list.target, model, driver)?.columns.map((c) => c.name);
@@ -83,15 +142,20 @@ export function valuesInfo(path: string): Extension {
           if (slot.value === null || slot.value < from || slot.value > to) continue;
           const name = names[slot.index];
           if (!name) continue;
-          hints.push({
-            position: offsetToPos(view.state.doc, slot.value),
-            label: name + ":",
-            kind: "parameter",
-            paddingLeft: false,
-            paddingRight: true,
-            tooltip: null,
-            parts: [],
-            textEdits: [],
+          add(slot.value, name + ":");
+        }
+      }
+      const equal = nameMatcher(driver);
+      for (const list of view.state.field(parsed).selects) {
+        if (list.branches[0]![0]!.from > to) break;
+        if (list.branches.at(-1)!.at(-1)!.to < from) continue;
+        const names = selectNames(list, model, driver);
+        if (!names) continue;
+        for (const branch of list.branches) {
+          branch.forEach((output, index) => {
+            const name = names[index]!;
+            if (output.from >= from && output.from <= to && !output.aliased && !equal(output.sourceName, name))
+              add(output.from, name);
           });
         }
       }
@@ -101,6 +165,12 @@ export function valuesInfo(path: string): Extension {
 
   return [
     parsed,
+    StateField.define<ReturnType<typeof selectPair>>({
+      create: selectPair,
+      update: (old, tr) =>
+        tr.docChanged || tr.selection || tr.effects.some((e) => e.is(refresh)) ? selectPair(tr.state) : old,
+      provide: (f) => EditorView.decorations.from(f),
+    }),
     StateField.define<Tooltip | null>({
       create: tooltip,
       update: (value, tr) =>

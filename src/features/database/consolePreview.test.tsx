@@ -139,6 +139,58 @@ it("labels every INSERT expression without changing the SQL or the caret tooltip
   }
 });
 
+it("keeps SELECT labels visible away from the caret and suppresses aliases and same-name columns", () => {
+  const sql = "INSERT INTO t(id,title,total,flag) SELECT s.id, s.nick AS title, s.price + 1 custom_name, 1 FROM s";
+  const view = makeView(sql, 0);
+  try {
+    const labels = () => [...view.dom.querySelectorAll(".cm-lsp-inlay-parameter")].map((el) => el.textContent);
+    expect(labels()).toEqual(["flag"]);
+    view.dispatch({ selection: { anchor: sql.indexOf("total") + 2 } });
+    const peer = [...view.dom.querySelectorAll(".cm-openidea-db-insert-peer")].map((el) => el.textContent).join("");
+    expect(peer).toContain("s.price + 1 custom_name");
+    expect(labels()).toEqual(["flag"]);
+    expect(view.dom.querySelector(".cm-openidea-db-pair-tip")).toBeNull();
+  } finally {
+    view.destroy();
+  }
+});
+
+it("resolves implicit INSERT SELECT targets after metadata arrives and clears ambiguous or stale matches", async () => {
+  const sql = "INSERT INTO users SELECT s.uuid, s.title FROM source s";
+  const view = makeView(sql, sql.indexOf("title") + 1);
+  const labels = () => [...view.dom.querySelectorAll(".cm-lsp-inlay-parameter")].map((el) => el.textContent);
+  const table = (schema: string, names: string[]) => ({
+    schema,
+    name: "users",
+    kind: "table" as const,
+    columns: names.map((name) => ({
+      name,
+      dataType: "text",
+      nullable: false,
+      primaryKey: false,
+      hasDefault: false,
+    })),
+  });
+  try {
+    expect(labels()).toEqual([]);
+    const tables = [table("public", ["id", "name"]), table("archive", ["user_id", "title"])];
+    useDatabase.setState({ completion: { pg: { defaultSchema: "public", tables, foreignKeys: [] } } });
+    await vi.waitFor(() => expect(labels()).toEqual(["id", "name"]));
+    useDatabase.setState({ consoleSchemas: { [PATH]: "archive" } });
+    await vi.waitFor(() => expect(labels()).toEqual(["user_id"]));
+    useDatabase.setState({ consoleSchemas: { [PATH]: "missing" } });
+    await vi.waitFor(() => expect(labels()).toEqual([]));
+    view.dispatch({
+      changes: { from: 0, to: sql.length, insert: "INSERT INTO t(a,b) SELECT x FROM s" },
+      selection: { anchor: 14 },
+    });
+    expect(labels()).toEqual([]);
+    expect(view.dom.querySelector(".cm-openidea-db-insert-peer")).toBeNull();
+  } finally {
+    view.destroy();
+  }
+});
+
 it("labels implicit columns when metadata arrives and follows the console schema", async () => {
   const view = makeView("INSERT INTO users VALUES (1); INSERT INTO other.users VALUES (2);", 0);
   const labels = () => [...view.dom.querySelectorAll(".cm-lsp-inlay-parameter")].map((el) => el.textContent);

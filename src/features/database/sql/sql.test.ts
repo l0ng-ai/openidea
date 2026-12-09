@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { snippet } from "@codemirror/autocomplete";
 import type { DbCompletion } from "@/platform/ipc";
-import { analyze, insertValueLists, templateContexts, valuesSlot } from "./analyze";
+import { analyze, analyzeInserts, templateContexts, valuesSlot } from "./analyze";
 import { aliasFor, quoteIdent, sqlCandidates, type SqlCandidate } from "./complete";
 import { identName, inLiteral, lex } from "./lexer";
 import { DATA_TYPES, statementStarters, type SqlDriver } from "./dialect";
@@ -819,6 +819,57 @@ describe("live template contexts", () => {
   });
 });
 
+describe("INSERT SELECT column correspondence", () => {
+  const project = (sql: string, driver: SqlDriver = "postgres") =>
+    analyzeInserts(sql, driver).selects.map((s) => ({
+      target: s.fields.map((f) => f.text),
+      branches: s.branches.map((b) => b.map((f) => sql.slice(f.from, f.to))),
+    }));
+
+  it("uses expression boundaries, including aliases, commas in quoted strings, subqueries and DISTINCT ON", () => {
+    const sql = `WITH prep AS (SELECT 1) INSERT INTO dst ("Label", id, total, flags)
+      SELECT DISTINCT ON (x.id, x.kind) concat(x.name, ', ') AS display, (SELECT max(y) FROM nested), x.a*x.b, ARRAY[1,2]
+      FROM src x WHERE x.id > 0 RETURNING id`;
+    expect(project(sql)).toEqual([
+      {
+        target: ['"Label"', "id", "total", "flags"],
+        branches: [["concat(x.name, ', ') AS display", "(SELECT max(y) FROM nested)", "x.a*x.b", "ARRAY[1,2]"]],
+      },
+    ]);
+  });
+
+  it("pairs each positional set arm, and keeps statements and CTE definitions out of the mapping", () => {
+    const sql =
+      "INSERT INTO t(a,b) WITH z AS (SELECT p,q FROM x) SELECT q,p FROM z UNION ALL (SELECT n,m FROM y); SELECT a,b FROM t; INSERT INTO u(x) SELECT 12;";
+    expect(project(sql)).toEqual([
+      {
+        target: ["a", "b"],
+        branches: [
+          ["q", "p"],
+          ["n", "m"],
+        ],
+      },
+      { target: ["x"], branches: [["12"]] },
+    ]);
+    expect(
+      project("INSERT t(a,b) SELECT TOP (2) WITH TIES a IS DISTINCT FROM b, FORMAT(x, 'd') FROM s", "sqlServer")[0]
+        ?.branches,
+    ).toEqual([["a IS DISTINCT FROM b", "FORMAT(x, 'd')"]]);
+    expect(project("INSERT INTO t(a) (SELECT count(*) FROM s)")).toHaveLength(1);
+  });
+
+  it("avoids guessing wildcard expansion and name-based unions", () => {
+    for (const sql of [
+      "INSERT INTO t(a,b) SELECT s.*, 1 FROM s",
+      "INSERT INTO t(a,b) SELECT * FROM s",
+      "INSERT INTO t(a,b) SELECT x,y FROM s UNION ALL BY NAME SELECT y,x FROM r",
+      "INSERT INTO t(a) SELECT COLUMNS('x.*') FROM s",
+      "INSERT INTO t(a) VALUES(1)",
+    ])
+      expect(project(sql, "duckdb")).toEqual([]);
+  });
+});
+
 describe("VALUES parameter info", () => {
   it("anchors one label per expression and stops before trailing clauses", () => {
     const sql = `WITH src AS (SELECT 1) INSERT INTO s.t ("列", amount, active) VALUES
@@ -826,7 +877,7 @@ describe("VALUES parameter info", () => {
       ('emoji 😀', ARRAY[1,2], DEFAULT) ON CONFLICT (amount) DO UPDATE SET amount = f(5, 6);
       INSERT INTO t (c) SELECT * FROM (VALUES (9)) q;
       INSERT INTO t (d, e) VALUES (13, `;
-    const lists = insertValueLists(sql, "postgres");
+    const lists = analyzeInserts(sql, "postgres").values;
     expect(lists.map((l) => l.columns)).toEqual([
       ["列", "amount", "active"],
       ["d", "e"],
@@ -846,7 +897,7 @@ describe("VALUES parameter info", () => {
   });
   const slot = (sql: string) => {
     const pos = sql.indexOf("|");
-    return valuesSlot(insertValueLists(sql.replace("|", ""), "sqlite"), pos);
+    return valuesSlot(analyzeInserts(sql.replace("|", ""), "sqlite").values, pos);
   };
   it("finds the column of the value at the caret", () => {
     expect(slot("insert into users (email, name) values ('a', |)")).toMatchObject({

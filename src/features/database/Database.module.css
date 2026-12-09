@@ -919,6 +919,12 @@
   font-weight: 700;
   color: var(--fg-strong);
 }
+:global(.cm-openidea-db-insert-peer) {
+  background-color: var(--bg-identifier-under-caret, color-mix(in srgb, var(--accent) 18%, transparent));
+}
+:global(.cm-openidea-db-insert-target) {
+  background-color: var(--bg-identifier-under-caret-write, var(--bg-identifier-under-caret));
+}
 .dialogTabs {
   padding: 0 10px;
   border-bottom: 1px solid var(--border);

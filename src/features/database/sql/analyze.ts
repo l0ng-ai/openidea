@@ -579,7 +579,7 @@ export interface InsertValues {
   slots: { from: number; to: number; value: number | null; index: number }[];
 }
 
-function readInsertValues(st: Token[], end: number, driver: SqlDriver): InsertValues | null {
+function readInsertHeader(st: Token[], driver: SqlDriver) {
   let i = isW(st[0], "WITH") ? parseCtes(st, new Parens(st), driver).bodyStart : 0;
   if (!isW(st[i++], "INSERT", "REPLACE")) return null;
   if (isW(st[i], "OR") && isW(st[i + 1], "ABORT", "FAIL", "IGNORE", "REPLACE", "ROLLBACK")) i += 2;
@@ -593,20 +593,28 @@ function readInsertValues(st: Token[], end: number, driver: SqlDriver): InsertVa
   }
   const target = { name: parts.at(-1)!, schema: parts.at(-2) ?? null, database: parts.at(-3) };
   if (isW(st[i], "AS") && isIdent(st[i + 1])) i += 2;
-  let columns: string[] | null = null;
-  if (isP(st[i], "(")) {
-    columns = [];
+  const fields: Token[] = [];
+  if (isP(st[i], "(") && !isW(st[i + 1], "SELECT", "WITH") && !isP(st[i + 1], "(")) {
     i++;
     while (isIdent(st[i])) {
-      columns.push(identName(st[i++]!));
+      fields.push(st[i++]!);
       if (!isP(st[i], ",")) break;
       i++;
     }
-    if (!columns.length || !isP(st[i++], ")")) return null;
+    if (!fields.length || !isP(st[i++], ")")) return null;
   }
   if (isW(st[i], "OVERRIDING") && isW(st[i + 1], "SYSTEM", "USER") && isW(st[i + 2], "VALUE")) i += 3;
-  if (!isW(st[i++], "VALUES", "VALUE")) return null;
+  return { target, fields, source: i };
+}
 
+function readInsertValues(
+  st: Token[],
+  end: number,
+  header: NonNullable<ReturnType<typeof readInsertHeader>>,
+): InsertValues | null {
+  let i = header.source + 1;
+  const { target, fields } = header;
+  const columns = fields.length ? fields.map(identName) : null;
   const slots: InsertValues["slots"] = [];
   do {
     if (isW(st[i], "ROW")) i++;
@@ -635,20 +643,171 @@ function readInsertValues(st: Token[], end: number, driver: SqlDriver): InsertVa
   return slots.length ? { target, columns, slots } : null;
 }
 
+export interface ColumnSpan {
+  from: number;
+  to: number;
+}
+
+interface SelectOutput extends ColumnSpan {
+  sourceName: string | null;
+  aliased: boolean;
+}
+
+export interface InsertSelect {
+  target: InsertValues["target"];
+  fields: Token[];
+  branches: SelectOutput[][];
+}
+
+function selectOutput(st: Token[], first: number, end: number): SelectOutput {
+  const last = st[end - 1]!;
+  const prev = end - first > 1 ? st[end - 2] : undefined;
+  const aliased =
+    !!prev &&
+    isIdent(last) &&
+    (isW(prev, "AS") ||
+      (prev.to < last.from &&
+        (isP(prev, ")") ||
+          isP(prev, "]") ||
+          isW(prev, "END") ||
+          prev.kind === "number" ||
+          prev.kind === "string" ||
+          (isIdent(prev) && !isW(prev, "COLLATE", "AT", "ZONE", "INTERVAL")))));
+  let i = first;
+  while (i + 2 < end && isIdent(st[i]) && isP(st[i + 1], ".")) i += 2;
+  const sourceName = i === end - 1 && isIdent(last) ? identName(last) : null;
+  return { from: st[first]!.from, to: last.to, sourceName, aliased };
+}
+
+const projectionEnd = new Set([
+  "FROM",
+  "WHERE",
+  "HAVING",
+  "WINDOW",
+  "QUALIFY",
+  "LIMIT",
+  "OFFSET",
+  "FETCH",
+  "FOR",
+  "INTO",
+  "RETURNING",
+]);
+
+/** Only query outputs participate. A SELECT nested in an output expression stays part of that expression. */
+function insertSelectBranches(st: Token[], driver: SqlDriver): SelectOutput[][] {
+  if (!isW(st[0], "SELECT", "WITH") && !isP(st[0], "(")) return [];
+  const parens = new Parens(st);
+  function outputs(a: number, b: number): SelectOutput[] {
+    if (!isW(st[a++], "SELECT")) return [];
+    if (isW(st[a], "DISTINCT", "ALL", "UNIQUE", "DISTINCTROW")) {
+      a++;
+      if (isW(st[a], "ON") && isP(st[a + 1], "(")) a = parens.close.get(a + 1)! + 1;
+    }
+    if (isW(st[a], "TOP") && driver === "sqlServer") {
+      a = isP(st[a + 1], "(") ? parens.close.get(a + 1)! + 1 : a + 2;
+      if (isW(st[a], "PERCENT")) a++;
+      if (isW(st[a], "WITH") && isW(st[a + 1], "TIES")) a += 2;
+    }
+    const fields: SelectOutput[] = [];
+    let first = a;
+    let brackets = 0;
+    for (let i = a; i <= b; i++) {
+      const t = st[i];
+      const clause =
+        t?.kind === "word" &&
+        !isP(st[i - 1], ".") &&
+        ((projectionEnd.has(t.upper) && !(isW(t, "FROM") && isW(st[i - 1], "DISTINCT"))) ||
+          (isW(t, "GROUP", "ORDER", "CONNECT") && isW(st[i + 1], "BY")) ||
+          (isW(t, "START") && isW(st[i + 1], "WITH")) ||
+          (driver === "clickhouse" && i > first && isW(t, "FORMAT", "SETTINGS") && !isP(st[i + 1], "(")));
+      const stop = i === b || (brackets === 0 && clause);
+      if (stop || (!brackets && isP(t, ","))) {
+        if (first >= i) return [];
+        fields.push(selectOutput(st, first, i));
+        if (stop) break;
+        first = i + 1;
+      } else if (isP(t, "(")) {
+        const close = parens.close.get(i)!;
+        if (close >= b) return [];
+        i = close;
+      } else if (isP(t, "[") || isP(t, "{")) brackets++;
+      else if (isP(t, "]") || isP(t, "}")) brackets--;
+      else if (
+        !brackets &&
+        ((isP(t, "*") && (first === i || isP(st[i - 1], "."))) ||
+          (driver === "duckdb" && isW(t, "COLUMNS") && isP(st[i + 1], "(")))
+      )
+        return [];
+    }
+    return fields;
+  }
+
+  function query(a: number, b: number): SelectOutput[][] {
+    // A source can be parenthesized or start with a WITH clause after the target.
+    while (isP(st[a], "(") && parens.close.get(a) === b - 1) {
+      a++;
+      b--;
+    }
+    if (isW(st[a], "WITH")) {
+      const inner = st.slice(a, b);
+      const { bodyStart } = parseCtes(inner, new Parens(inner), driver);
+      if (!bodyStart) return [];
+      a += bodyStart;
+    }
+    const branches: SelectOutput[][] = [];
+    let start = a;
+    for (let i = a; i < b; i++) {
+      if (isP(st[i], "(")) {
+        i = parens.close.get(i)!;
+        continue;
+      }
+      if (isW(st[i], "RETURNING") || (isW(st[i], "ON") && isW(st[i + 1], "CONFLICT", "DUPLICATE"))) {
+        b = i;
+        break;
+      }
+      if (st[i]?.kind !== "word" || !SET_OPS.has(st[i]!.upper)) continue;
+      const left = query(start, i);
+      if (!left.length) return [];
+      branches.push(...left);
+      if (isW(st[i + 1], "ALL", "DISTINCT")) i++;
+      start = i + 1;
+    }
+    if (isP(st[start], "(")) {
+      const close = parens.close.get(start)!;
+      if (close >= b || (close + 1 < b && !isW(st[close + 1], "ORDER", "LIMIT", "OFFSET", "FETCH"))) return [];
+      const inner = query(start + 1, close);
+      return inner.length ? [...branches, ...inner] : [];
+    }
+    const last = outputs(start, b);
+    return last.length ? [...branches, last] : [];
+  }
+  return query(0, st.length);
+}
+
 /** Tokenize once per edit; semicolons in literals and comments are not statement boundaries. */
-export function insertValueLists(text: string, driver: SqlDriver): InsertValues[] {
+export function analyzeInserts(text: string, driver: SqlDriver) {
   const { tokens } = lex(text, driver);
-  const lists: InsertValues[] = [];
+  const values: InsertValues[] = [];
+  const selects: InsertSelect[] = [];
   let start = 0;
   for (let i = 0; i <= tokens.length; i++) {
     if (i !== tokens.length && !isP(tokens[i], ";")) continue;
     if (isW(tokens[start], "INSERT", "REPLACE", "WITH")) {
-      const list = readInsertValues(tokens.slice(start, i), tokens[i]?.from ?? text.length, driver);
-      if (list) lists.push(list);
+      const statement = tokens.slice(start, i);
+      const header = readInsertHeader(statement, driver);
+      if (header) {
+        if (isW(statement[header.source], "VALUES", "VALUE")) {
+          const list = readInsertValues(statement, tokens[i]?.from ?? text.length, header);
+          if (list) values.push(list);
+        } else {
+          const branches = insertSelectBranches(statement.slice(header.source), driver);
+          if (branches.length) selects.push({ target: header.target, fields: header.fields, branches });
+        }
+      }
     }
     start = i + 1;
   }
-  return lists;
+  return { values, selects };
 }
 
 export function valuesSlot(lists: readonly InsertValues[], pos: number) {
