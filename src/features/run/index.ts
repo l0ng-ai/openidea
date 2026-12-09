@@ -899,7 +899,7 @@ export function activate(): () => void {
         title: "Select Build Variant…",
         category: "Build",
         keywords: ["android", "build variant", "flavor", "build type", "debug", "release"],
-        when: "projectOpen",
+        when: "projectOpen && androidProject",
         run: () => toggleAndroidVariants(),
       },
       {
@@ -913,7 +913,7 @@ export function activate(): () => void {
           try {
             await selectAndroidVariant(module ?? null, variant);
           } catch (e) {
-            notifications().notify({ level: "error", title: "Cannot select the build variant", body: String(e) });
+            notifications().notify({ level: "error", title: tx("Cannot select the build variant"), body: String(e) });
           }
         },
       },

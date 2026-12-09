@@ -10,7 +10,7 @@ use ide_core::IdeEvent;
 use ide_core::event::NotifyLevel;
 use ide_core::project_env::AndroidSdk;
 use ide_core::settings::Settings;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -20,7 +20,7 @@ use std::sync::Mutex;
 /// configure the build at all.
 fn is_android(root: &Path, cache: &Path, settings: &Settings) -> bool {
     !settings.languages.android.sdk.trim().is_empty()
-        || root.join("local.properties").is_file()
+        || std::fs::read_to_string(root.join("local.properties")).is_ok_and(|t| ide_android::sdk_dir(&t).is_some())
         || !ide_build::android_modules(root, cache, settings).is_empty()
         || ide_build::gradle::BUILD_FILES
             .iter()
@@ -28,12 +28,40 @@ fn is_android(root: &Path, cache: &Path, settings: &Settings) -> bool {
             .any(|name| std::fs::read_to_string(root.join(name)).is_ok_and(|text| names_android_plugin(&text)))
 }
 
+/// An Android Gradle plugin id, the plugin's artifact, or a version catalog alias of the plugin.
+const ANDROID_PLUGIN_NAMES: &[&str] = &[
+    "com.android.application",
+    "com.android.library",
+    "com.android.test",
+    "com.android.dynamic-feature",
+    "com.android.kotlin.multiplatform.library",
+    "com.android.tools.build:gradle",
+    "plugins.android.application",
+    "plugins.android.library",
+    "plugins.android.test",
+    "plugins.android.dynamic.feature",
+    "plugins.android.kotlin.multiplatform.library",
+    "plugins.androidApplication",
+    "plugins.androidLibrary",
+    "plugins.androidTest",
+    "plugins.androidDynamicFeature",
+    "plugins.androidKotlinMultiplatformLibrary",
+];
+
 /// `id("com.android.application")`, `alias(libs.plugins.android.library)`,
-/// `alias(libs.plugins.androidApplication)`, `com.android.tools.build:gradle`.
+/// `alias(libs.plugins.androidApplication)`, `com.android.tools.build:gradle`: whole names only,
+/// so `com.android.volley` or `com.android.library.x` do not count.
 fn names_android_plugin(script: &str) -> bool {
-    ["com.android.", "android.application", "android.library", "androidApplication", "androidLibrary"]
-        .iter()
-        .any(|p| script.contains(p))
+    let part_of_name = |c: char| c.is_alphanumeric() || matches!(c, '.' | '_' | '-');
+    ANDROID_PLUGIN_NAMES.iter().any(|name| {
+        script.match_indices(name).any(|(i, _)| {
+            let before = script[..i].chars().next_back();
+            let after = script[i + name.len()..].chars().next();
+            // A catalog alias follows `libs.`; an id or artifact stands alone.
+            let starts = name.starts_with("plugins.") || !before.is_some_and(part_of_name);
+            starts && !after.is_some_and(part_of_name)
+        })
+    })
 }
 
 /// The SDK children of a trusted Android project get. Only a trusted project's: the setting and
@@ -66,6 +94,22 @@ pub async fn restart_servers(project: &Project) {
             tracing::warn!("restarting {} for the Android SDK / build variant: {e}", server.name);
         }
     }
+}
+
+/// Whether a change of setting `key` may change the Android SDK.
+pub fn is_sdk_key(key: &str) -> bool {
+    ["languages", "languages.android", "languages.android.sdk"].contains(&key)
+}
+
+/// Whether setting `key` changed the selected build variants from `before` to `after`.
+pub fn variants_changed(
+    key: &str,
+    before: Option<&BTreeMap<String, String>>,
+    after: &BTreeMap<String, String>,
+) -> bool {
+    let affects =
+        "languages.android.buildVariants".starts_with(key) || key.starts_with("languages.android.buildVariants.");
+    affects && before != Some(after)
 }
 
 /// [`apply`], then restarts the language servers when the SDK changed.
@@ -190,15 +234,48 @@ mod tests {
     }
 
     #[test]
+    fn a_variant_switch_restarts_the_language_servers_only_when_it_changes_them() {
+        let free = BTreeMap::from([(":app".to_owned(), "freeDebug".to_owned())]);
+        let paid = BTreeMap::from([(":app".to_owned(), "paidRelease".to_owned())]);
+        for key in [
+            "languages",
+            "languages.android",
+            "languages.android.buildVariants",
+            "languages.android.buildVariants.:app",
+        ] {
+            assert!(variants_changed(key, Some(&free), &paid), "{key}");
+            assert!(!variants_changed(key, Some(&free), &free), "{key}: unchanged");
+        }
+        assert!(variants_changed("languages.android.buildVariants", None, &paid), "no project before");
+        assert!(!variants_changed("languages.android.sdk", Some(&free), &paid), "another key");
+        assert!(!variants_changed("languages.java", Some(&free), &paid));
+        assert!(
+            is_sdk_key("languages.android.sdk")
+                && is_sdk_key("languages")
+                && !is_sdk_key("languages.android.buildVariants")
+        );
+    }
+
+    #[test]
     fn android_build_scripts_are_recognised_before_a_sync() {
         assert!(names_android_plugin(r#"plugins { id("com.android.application") version "9.5.3" apply false }"#));
         assert!(names_android_plugin("plugins { alias(libs.plugins.android.library) apply false }"));
         assert!(names_android_plugin("plugins { alias(libs.plugins.androidApplication) apply false }"));
+        assert!(names_android_plugin(r#"plugins { id 'com.android.dynamic-feature' }"#));
+        assert!(names_android_plugin("classpath 'com.android.tools.build:gradle:8.13.2'"));
         assert!(!names_android_plugin(r#"plugins { kotlin("jvm") version "2.3.0"; application }"#));
+        assert!(!names_android_plugin(r#"implementation("com.android.volley:volley:1.2.1")"#), "a library, not AGP");
+        assert!(!names_android_plugin("plugins { alias(libs.plugins.androidLibraryLint) }"));
+        assert!(!names_android_plugin("val androidLibrary = true // com.android.libraryx"));
         let dir = tempfile::tempdir().unwrap();
         let settings = Settings::default();
         std::fs::write(dir.path().join("build.gradle.kts"), r#"plugins { kotlin("jvm") }"#).unwrap();
         assert!(!is_android(dir.path(), dir.path(), &settings), "a plain JVM Gradle project");
+        std::fs::write(dir.path().join("local.properties"), "apiKey=secret\n").unwrap();
+        assert!(!is_android(dir.path(), dir.path(), &settings), "local.properties without sdk.dir");
+        std::fs::write(dir.path().join("local.properties"), "sdk.dir=/opt/android\n").unwrap();
+        assert!(is_android(dir.path(), dir.path(), &settings), "Android Studio's local.properties");
+        std::fs::remove_file(dir.path().join("local.properties")).unwrap();
         std::fs::write(dir.path().join("build.gradle.kts"), r#"plugins { id("com.android.library") }"#).unwrap();
         assert!(is_android(dir.path(), dir.path(), &settings));
     }

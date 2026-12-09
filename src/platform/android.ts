@@ -4,6 +4,7 @@
  * and test configurations. Reloaded when the project or its roots change (a sync, a variant switch).
  */
 import { create } from "zustand";
+import { setContext } from "./context";
 import { call, commands, isTauri, onIdeEvent, type AndroidModule } from "./ipc";
 import { useProject } from "./project";
 
@@ -18,6 +19,11 @@ let generation = 0;
 
 /** Keeps the old array when nothing changed, so subscribers only hear of real changes. */
 function update(modules: AndroidModule[]) {
+  // `androidProject`: the project has a module with build variants (the Build Variant actions' `when`).
+  setContext(
+    "androidProject",
+    modules.some((m) => m.variants.length > 0),
+  );
   const old = useAndroidModules.getState().modules;
   if (modules === old || JSON.stringify(modules) === JSON.stringify(old)) return;
   useAndroidModules.setState({ modules: modules.length ? modules : NONE });

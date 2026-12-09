@@ -16,8 +16,10 @@ import styles from "./Run.module.css";
 
 export const useAndroidVariantMenu = create<{ open: boolean }>(() => ({ open: false }));
 
+/** Opens (or closes) the menu; never opens without a module to choose for. */
 export function toggleAndroidVariants(): void {
-  useAndroidVariantMenu.setState((s) => ({ open: !s.open }));
+  const any = !!mainAndroidModule(useAndroidModules.getState().modules);
+  useAndroidVariantMenu.setState((s) => ({ open: any && !s.open }));
 }
 
 /** Uses `variant` for the module at Gradle path `module`, or for every module having it when `module` is null. */

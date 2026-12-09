@@ -93,6 +93,17 @@ describe("Build Variant chooser", () => {
     expect(useAndroidVariantMenu.getState().open).toBe(false);
   });
 
+  it("never opens the menu in a project without build variants", () => {
+    toggleAndroidVariants();
+    expect(useAndroidVariantMenu.getState().open).toBe(false);
+    useAndroidModules.setState({ modules: [module(":newkmp", "kmp-library", "", [])] });
+    toggleAndroidVariants();
+    expect(useAndroidVariantMenu.getState().open).toBe(false);
+    useAndroidModules.setState({ modules: [app] });
+    toggleAndroidVariants();
+    expect(useAndroidVariantMenu.getState().open).toBe(true);
+  });
+
   it("sets every module having the variant from All Modules", () => {
     expect(chooseVariant({ ":core": "release" }, [app, core], "freeRelease")).toEqual({
       ":core": "release",

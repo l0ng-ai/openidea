@@ -138,8 +138,16 @@ impl ReportedAndroid {
         // Flavors grouped by dimension, in dimension order; a single dimension may be left unnamed.
         let mut groups: Vec<Vec<&str>> = Vec::new();
         if !self.product_flavors.is_empty() {
+            // Without `flavorDimensions`, the dimensions the flavors name, in first-seen order.
             let dims: Vec<&str> = if self.flavor_dimensions.is_empty() {
-                vec![""]
+                let mut seen: Vec<&str> = Vec::new();
+                for f in &self.product_flavors {
+                    let dim = f.dimension.as_deref().unwrap_or("");
+                    if !seen.contains(&dim) {
+                        seen.push(dim);
+                    }
+                }
+                seen
             } else {
                 self.flavor_dimensions.iter().map(String::as_str).collect()
             };
@@ -218,9 +226,10 @@ impl ReportedAndroid {
         names.iter().filter_map(|n| self.source_sets.iter().find(|s| s.name == *n)).collect()
     }
 
-    /// The `applicationId` `variant` installs as (applications and dynamic features).
+    /// The `applicationId` `variant` installs as (applications only).
     pub fn application_id(&self, variant: &AndroidVariant) -> Option<String> {
-        if !matches!(self.kind.as_str(), "application" | "dynamic-feature") {
+        // A dynamic feature installs inside its base application: it has no applicationId of its own.
+        if self.kind != "application" {
             return None;
         }
         let flavor = |name: &str| self.product_flavors.iter().find(|f| f.name == name);
@@ -255,16 +264,26 @@ impl ReportedAndroid {
     }
 
     /// The launcher activity of `variant`'s manifests, the highest-priority one first.
+    /// Relative names resolve against the namespace, else the manifests' `package` (AGP before 7),
+    /// else the variant's `applicationId`.
     pub fn launcher_activity(&self, variant: &AndroidVariant) -> Option<String> {
         let names = Self::set_names(variant, "");
-        self.sets(&names).iter().rev().find_map(|s| {
-            let text = crate::xml::read_text(Path::new(s.manifest.as_deref()?))?;
-            let name = launcher_in_manifest(&text)?;
-            Some(match (name.strip_prefix('.'), &self.namespace) {
-                (Some(rest), Some(ns)) => format!("{ns}.{rest}"),
-                (None, Some(ns)) if !name.contains('.') => format!("{ns}.{name}"),
-                _ => name.clone(),
-            })
+        let manifests: Vec<String> = self
+            .sets(&names)
+            .iter()
+            .rev()
+            .filter_map(|s| crate::xml::read_text(Path::new(s.manifest.as_deref()?)))
+            .collect();
+        let name = manifests.iter().find_map(|m| launcher_in_manifest(m))?;
+        let package = self
+            .namespace
+            .clone()
+            .or_else(|| manifests.iter().find_map(|m| manifest_package(m)))
+            .or_else(|| self.application_id(variant));
+        Some(match (name.strip_prefix('.'), package) {
+            (Some(rest), Some(ns)) => format!("{ns}.{rest}"),
+            (None, Some(ns)) if !name.contains('.') => format!("{ns}.{name}"),
+            _ => name,
         })
     }
 
@@ -367,6 +386,14 @@ pub fn launcher_in_manifest(text: &str) -> Option<String> {
         rest = &tail[body_end.max(1)..];
     }
     None
+}
+
+/// The `package` attribute of a manifest's `<manifest>` element.
+fn manifest_package(text: &str) -> Option<String> {
+    let text = strip_comments(text);
+    let start = text.find("<manifest")?;
+    let open = &text[start..start + text[start..].find('>')?];
+    attribute(open, "package").filter(|p| !p.is_empty())
 }
 
 fn strip_comments(text: &str) -> String {
@@ -548,6 +575,13 @@ mod tests {
             ["test", "testDemo", "testMinApi24", "testMinApi24Demo", "testDebug", "testMinApi24DemoDebug"]
         );
         // A flavor without a dimension in a single-dimension build still counts.
+        // Flavors naming their dimensions without `flavorDimensions`: first-seen order.
+        let undeclared = ReportedAndroid {
+            build_types: vec![bt("debug", None)],
+            product_flavors: vec![flavor("free", "tier"), flavor("eu", "region"), flavor("paid", "tier")],
+            ..ReportedAndroid::default()
+        };
+        assert_eq!(names(&undeclared.variants()), ["freeEuDebug", "paidEuDebug"]);
         let single = ReportedAndroid {
             build_types: vec![bt("debug", None)],
             product_flavors: vec![Flavor { name: "a".into(), ..Flavor::default() }],
@@ -572,6 +606,8 @@ mod tests {
         );
         let lib = ReportedAndroid { kind: "library".into(), ..app() };
         assert_eq!(lib.application_id(&lib.select(None).unwrap()), None, "libraries have no applicationId");
+        let feature = ReportedAndroid { kind: "dynamic-feature".into(), application_id: None, ..app() };
+        assert_eq!(feature.application_id(&feature.select(None).unwrap()), None, "installed inside the base app");
     }
 
     #[test]
@@ -661,6 +697,29 @@ mod tests {
         assert_eq!(core.android_test_task.as_deref(), Some(":core:connectedDebugAndroidTest"));
         assert_eq!(core.launcher_activity, None);
         assert_eq!(core.application_id, None);
+    }
+
+    #[test]
+    fn launcher_activity_without_a_namespace_uses_the_manifest_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("src/main");
+        std::fs::create_dir_all(&main).unwrap();
+        let manifest = r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.old.app">
+            <application><activity android:name=".Home"><intent-filter>
+            <action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter></activity></application></manifest>"#;
+        std::fs::write(main.join("AndroidManifest.xml"), manifest).unwrap();
+        let a = ReportedAndroid {
+            kind: "application".into(),
+            build_types: vec![bt("debug", None)],
+            source_sets: vec![set(&dir.path().to_string_lossy(), "main")],
+            ..ReportedAndroid::default()
+        };
+        let debug = a.select(None).unwrap();
+        assert_eq!(a.launcher_activity(&debug).as_deref(), Some("org.old.app.Home"));
+        std::fs::write(main.join("AndroidManifest.xml"), manifest.replace(r#" package="org.old.app""#, "")).unwrap();
+        let with_id = ReportedAndroid { application_id: Some("org.id".into()), ..a };
+        assert_eq!(with_id.launcher_activity(&debug).as_deref(), Some("org.id.Home"), "the applicationId last");
     }
 
     #[test]

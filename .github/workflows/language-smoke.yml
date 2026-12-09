@@ -292,13 +292,13 @@ jobs:
         with:
           gradle-version: "${{ env.GRADLE }}"
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
-      # project_smoke android_gradle_sync syncs fixtures/android-app: AGP needs the SDK's android-36 platform.
+      # project_smoke android_gradle_sync syncs fixtures/android-app: AGP needs the SDK's android-36
+      # platform. The action installs the SDK where the runner has none (self-hosted runners).
       - if: contains(matrix.group.languages, 'kotlin')
-        shell: bash
-        run: |
-          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          test -d "$sdk" || { echo "::error::no Android SDK on this runner (ANDROID_HOME)"; exit 1; }
-          (yes || true) | "$sdk/cmdline-tools/latest/bin/sdkmanager" --install "platform-tools" "platforms;android-36" > /dev/null
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platform-tools platforms;android-36
+          log-accepted-android-sdk-licenses: false
       - if: contains(matrix.group.languages, 'kotlin')
         run: |
           mkdir -p "$RUNNER_TEMP/kotlin-lsp" "$RUNNER_TEMP/bin"

@@ -41,12 +41,9 @@ describe("project types", () => {
   it("matches file markers against files only", () => {
     expect(detectProjectType(new Set(["Makefile/", "Package.swift/"]))).toBeNull();
   });
-  it("recognizes an Android Gradle project from Android Studio's local.properties", () => {
-    for (const marker of ["build.gradle.kts", "build.gradle", "settings.gradle.kts", "settings.gradle"])
-      expect(detectProjectType(new Set([marker, "local.properties"]))).toBe("android");
-    expect(isProjectMarker("local.properties")).toBe(true);
-    expect(detectProjectType(new Set(["local.properties"]))).toBeNull();
-    expect(detectProjectType(new Set(["build.gradle.kts", "local.properties/"]))).toBe("gradle");
+  it("does not take local.properties for an Android project: it can hold anything", () => {
+    expect(detectProjectType(new Set(["build.gradle.kts", "local.properties"]))).toBe("gradle");
+    expect(isProjectMarker("local.properties")).toBe(false);
   });
   it("distinguishes Flutter SDK projects from Dart packages", () => {
     expect(detectProjectType(new Set(["pubspec.yaml", ".metadata"]))).toBe("flutter");

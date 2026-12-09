@@ -427,6 +427,7 @@ pub fn set_settings(
             value = serde_json::json!(ide_build::maven::normalize_linked_poms(&project.root, &poms));
         }
     }
+    let variants_before = current.as_ref().map(|p| p.settings.effective().languages.android.build_variants);
     let settings = match &current {
         Some(p) if project_scope => p.settings.set(scope, key, value)?,
         Some(p) => {
@@ -508,10 +509,17 @@ pub fn set_settings(
             host.runtime.spawn(async move { crate::xcode_env::apply_and_restart(&project).await });
         }
     }
-    // A trusted project's Android SDK reaches its children through the project environment.
-    if ["languages", "languages.android", "languages.android.sdk"].contains(&key) {
+    // A trusted project's Android SDK reaches its children through the project environment; a new
+    // build variant changes the source sets kotlin-lsp / jdtls import.
+    let variants_changed =
+        crate::android_env::variants_changed(key, variants_before.as_ref(), &settings.languages.android.build_variants);
+    if crate::android_env::is_sdk_key(key) || variants_changed {
         for project in affected() {
-            host.runtime.spawn(async move { crate::android_env::apply_and_restart(&project).await });
+            host.runtime.spawn(async move {
+                if crate::android_env::apply(&project) || variants_changed {
+                    crate::android_env::restart_servers(&project).await;
+                }
+            });
         }
     }
     // `flutter daemon` and DevTools run on the Flutter SDK; the next request starts DevTools again.
