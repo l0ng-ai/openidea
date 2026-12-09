@@ -262,20 +262,13 @@ export function csvDeleteColumns(text: string, delimiter: string, cols: readonly
 }
 
 /**
- * Columns `order` (old column indexes in their new sequence) written back as one reordered
- * document: every record's fields are replaced with them in the new order, quoted fields kept
- * intact, on the file's line breaks — one undo step of the editor.
+ * Columns `order` (old column indexes in their new sequence): each record's fields rewritten in
+ * the new order, quoted fields kept intact; blank lines, line breaks and a byte-order mark stay.
  */
-export function csvMoveColumns(text: string, delimiter: string, order: readonly number[]): Change {
-  const records = csvRecords(text, delimiter);
-  const eol = lineBreak(text);
-  const lines = records.map((record) =>
-    order
-      .map((c) => {
-        const field = record.fields[c];
-        return field ? text.slice(field.from, field.to) : "";
-      })
-      .join(delimiter),
-  );
-  return { from: 0, to: text.length, insert: lines.join(eol) + (lines.length ? eol : "") };
+export function csvMoveColumns(text: string, delimiter: string, order: readonly number[]): Change[] {
+  return csvRecords(text, delimiter).map(({ fields }) => ({
+    from: fields[0]!.from,
+    to: fields.at(-1)!.to,
+    insert: order.map((c) => (fields[c] ? text.slice(fields[c].from, fields[c].to) : "")).join(delimiter),
+  }));
 }

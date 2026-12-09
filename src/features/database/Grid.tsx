@@ -859,7 +859,11 @@ export function Grid(props: GridProps) {
                 data-col-index={ci}
                 data-movable={movable ? "" : undefined}
                 onMouseDown={(e) => startHeaderDrag(e, ci)}
-                onClick={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  // A movable header sorts when it is released where it was pressed.
+                  if (!movable) onSort?.(c.name, e.shiftKey);
+                }}
                 className={clsx(
                   styles.headerCell,
                   onSort && styles.sortable,

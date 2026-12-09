@@ -148,7 +148,9 @@ describe("row and column edits", () => {
     expect(apply(text, csvDeleteColumns(text, ",", [0, 2]))).toBe('b\n"x,y"\n\n5\n');
   });
   it("reorders columns into one record, quoting fields kept intact", () => {
-    expect(apply(text, csvMoveColumns(text, ",", [2, 0, 1]))).toBe('c,a,b\n3,1,"x,y"\n,4,5\n');
+    expect(apply(text, csvMoveColumns(text, ",", [2, 0, 1]))).toBe('c,a,b\n3,1,"x,y"\n\n,4,5\n');
+    // A byte-order mark and a missing final line break stay as they were.
+    expect(apply("\ufeffa,b\n1,2", csvMoveColumns("\ufeffa,b\n1,2", ",", [1, 0]))).toBe("\ufeffb,a\n2,1");
     expect(apply(text, csvMoveColumns(text, ",", [1, 2, 0])).split("\n")[0]).toBe("b,c,a");
     expect(apply("a,b\r\n1,2\r\n", csvMoveColumns("a,b\r\n1,2\r\n", ",", [1, 0]))).toBe("b,a\r\n2,1\r\n");
     expect(apply('"x,y"\t"q""z"\n', csvMoveColumns('"x,y"\t"q""z"\n', "\t", [1, 0]))).toBe('"q""z"\t"x,y"\n');
