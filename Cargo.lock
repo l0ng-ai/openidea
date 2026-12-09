@@ -4733,6 +4733,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "ide-mobile"
+version = "0.1.59"
+dependencies = [
+ "base64 0.22.1",
+ "blake3",
+ "getrandom 0.3.4",
+ "ide-agent",
+ "ide-core",
+ "ide-host",
+ "ide-jsonrpc",
+ "ide-ssh",
+ "ide-terminal",
+ "ide-workspace",
+ "parking_lot 0.12.5",
+ "russh",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "ide-notebook"
 version = "0.1.59"
 dependencies = [
