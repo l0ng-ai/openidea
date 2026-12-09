@@ -7,7 +7,7 @@ import clsx from "clsx";
 import { memo, useEffect, useLayoutEffect, useRef } from "react";
 import { AgentReply } from "../AgentReply";
 import styles from "../Session.module.css";
-import { useAgentSettings } from "../agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 import { formatDuration } from "../conversation";
 import { Markdown, openPathLink } from "../Markdown";
 import { subagentTitle, subagentWorking, type SubagentEntry } from "../model";
