@@ -10,7 +10,6 @@ test("the trust prompt keeps the folder scope and restricted preview visible in 
   await stubDesktop(page);
   await page.evaluate(() => {
     const h = window.__ipc.handlers;
-    h.project_trust_status = ({ path }) => ({ root: path, trusted: false, decided: false });
     h.project_trust_set = () => null;
     h.open_project = ({ path }) => ({ root: path, name: "settlement-api", trusted: false, isGit: false, settings: {} });
     h.fs_read_dir = () => [];

@@ -452,7 +452,7 @@ fn first_child_under(base: &Path, path: &Path) -> Option<PathBuf> {
     None
 }
 
-fn worktree_checkout_root(worktrees_dir: &Path, path: &Path) -> (PathBuf, PathBuf) {
+pub(crate) fn worktree_checkout_root(worktrees_dir: &Path, path: &Path) -> (PathBuf, PathBuf) {
     if let Some(child) = first_child_under(worktrees_dir, path) {
         return (child, worktrees_dir.to_path_buf());
     }
@@ -1774,8 +1774,8 @@ mod tests {
     fn repositories_in_folders_the_project_ignores_are_not_tracked() {
         let tmp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(tmp.path()).unwrap();
-        let kept = root.join("libs/kept");
-        let (excluded, ignored) = (root.join("research/clones/x"), root.join("scratch/y"));
+        let kept = root.join("libs").join("kept");
+        let (excluded, ignored) = (root.join("research").join("clones").join("x"), root.join("scratch").join("y"));
         for repo in [&root, &kept, &excluded, &ignored] {
             std::fs::create_dir_all(repo).unwrap();
             git(repo, &["init", "-q", "-b", "main"]);

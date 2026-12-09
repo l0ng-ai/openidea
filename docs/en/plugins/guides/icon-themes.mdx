@@ -6,9 +6,6 @@ description: "Write a file icon theme plugin that maps file names, extensions an
 A file icon theme replaces the icons of files and folders in the Project tool window,
 editor tabs, Search Everywhere and other lists, and can override built-in IDE icons. Like a
 colour theme it is **data only**: no code and no capabilities.
-[Material Icons](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/material-icons)
-is the complete example: 106 icons covering 189 extensions, 71 file names and 92 folder
-names.
 
 If a plugin only needs icons for the file types it adds, use `fileIcons` instead (see the
 end of this page): those show whatever icon theme is in use.
@@ -299,8 +296,7 @@ icon = "icons/graphviz.svg"
 iconDark = "icons/graphviz_dark.svg"  # optional
 ```
 
-[Graphviz](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/graphviz) uses it
-for `.dot` files. SVGs are sanitised like icon theme SVGs.
+SVGs are sanitised like icon theme SVGs.
 
 ## Older IDEs
 

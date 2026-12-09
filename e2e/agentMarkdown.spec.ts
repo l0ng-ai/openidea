@@ -220,6 +220,53 @@ for (const theme of ["light", "dark"] as const) {
   });
 }
 
+test("keeps icons with short references and wraps long labels in narrow tables", async ({ page }) => {
+  const labels = ["#1234567", "#8869", "README.md", "docs/", "a1b2c3d"];
+  const path = "src/features/agents/markdown/".repeat(3) + "renderer.ts";
+  const reply = await openReply(
+    page,
+    [
+      "Review results",
+      "",
+      "| Reference | Summary |",
+      "| --- | --- |",
+      ...[
+        "[#1234567](https://github.com/example/repo/issues/1234567)",
+        "[#8869](https://github.com/example/repo/pull/8869)",
+        "[README.md](README.md)",
+        "[docs/](docs/)",
+        "`a1b2c3d`",
+      ].map((ref, i) => `| ${ref} | ${i === 0 ? "已对照浏览器逐项检查合并结果。".repeat(8) : "已通过验证。"} |`),
+      "",
+      `[**Source** ${path}](src/main.ts)`,
+    ].join("\n"),
+  );
+  await reply.evaluate((el) => (el.style.width = "320px"));
+  const links = reply.locator("td a, td code, p a");
+  await expect(links).toHaveCount(labels.length + 1);
+  for (const [i, link] of (await links.all()).entries()) {
+    const layout = await link.evaluate((el) => {
+      const icon = el.querySelector("svg")!.getBoundingClientRect();
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      const rects: DOMRect[] = [];
+      while (walker.nextNode()) {
+        const range = document.createRange();
+        range.selectNodeContents(walker.currentNode);
+        rects.push(...range.getClientRects());
+      }
+      return {
+        iconBesideText: rects[0]!.top < icon.y + icon.height / 2 && rects[0]!.bottom > icon.y + icon.height / 2,
+        lines: new Set(rects.map((r) => Math.round(r.top))).size,
+      };
+    });
+    expect(layout.iconBesideText, labels[i] ?? path).toBe(true);
+    if (i < labels.length) expect(layout.lines, labels[i]).toBe(1);
+    else expect(layout.lines).toBeGreaterThan(1);
+  }
+  expect(await reply.evaluate((el) => el.scrollWidth)).toBeLessThanOrEqual(320);
+  expect(await reply.locator("table").evaluate((table) => table.scrollWidth)).toBeLessThanOrEqual(320);
+});
+
 test("aligns a GitHub link label with the surrounding reply text", async ({ page }) => {
   const reply = await openReply(page, "[PR #8759](https://github.com/example/repo/pull/8759) 已创建，PR 可审阅。");
   const link = reply.locator("a[data-gh-kind='pr']");
@@ -416,7 +463,8 @@ test("keeps latest reply actions visible and quotes into the draft without shift
   await reply.hover();
   await expect(actions).toHaveCSS("opacity", "1");
   expect(await reply.boundingBox()).toEqual(before);
-  await expect(actions.getByRole("button")).toHaveCount(4);
+  // Copy Markdown, Read Aloud, Quote Reply, Regenerate Response, Fork.
+  await expect(actions.getByRole("button")).toHaveCount(5);
   await page.mouse.move(0, 0);
   await expect(actions).toHaveCSS("opacity", "1");
   const userCopy = page.getByRole("button", { name: "Copy", exact: true });

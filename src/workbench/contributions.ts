@@ -94,6 +94,11 @@ export interface ToolWindowContribution {
    */
   stripe?: "shown" | "onUse";
   /**
+   * Whether the open project uses it (a .NET or Android one): when not, it stays out of the
+   * stripe's "…" and the phone's More (`toolwindows/availability`); actions still open it.
+   */
+  appliesToProject?: () => Promise<boolean>;
+  /**
    * Its content lasts only while the project is open (run and debug sessions, search results),
    * so it isn't reopened with the project.
    */
@@ -133,6 +138,8 @@ export interface TitleItemContribution {
   component: ComponentType;
   /** Name in Customize Main Toolbar (defaults to the id). */
   title?: string;
+  /** Icon beside the name in Customize Main Toolbar. */
+  icon?: string;
 }
 
 /** Popups / dialogs rendered above the workbench (Search Everywhere, Settings…). */
@@ -146,6 +153,11 @@ export interface EditorKindContribution {
   kind: string;
   component: ComponentType<{ input: EditorInput }>;
   title: (input: EditorInput) => string;
+  /**
+   * The tab's name can be edited in place (agent session tabs). `title` is already
+   * trimmed; an empty string restores the automatic title.
+   */
+  rename?(input: EditorInput, title: string): void | Promise<void>;
   icon?: (input: EditorInput) => string;
   /** Small marker rendered in the tab's trailing slot (a status dot for live state). */
   trailing?: (input: EditorInput) => ReactNode;
@@ -594,6 +606,8 @@ export interface FileEditorProvider {
   id: string;
   /** Lower asks first. Default 100. */
   order?: number;
+  /** Synchronous path filter before any probe or resource acquisition. */
+  matches?(path: string): boolean;
   resolve(path: string, context: FileEditorResolutionContext): EditorInput | null | Promise<EditorInput | null>;
 }
 
@@ -630,9 +644,25 @@ export function uriOpenerFor(uri: string): UriOpener | undefined {
   return scheme ? uriOpeners.get(scheme.toLowerCase()) : undefined;
 }
 
+function* fileEditorCandidates(path: string) {
+  const providers = [...fileEditorProviders.values()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+  for (const provider of providers) {
+    try {
+      if (!provider.matches || provider.matches(path)) yield provider;
+    } catch (error) {
+      console.warn(`file editor provider ${provider.id} failed`, error);
+    }
+  }
+}
+
+/** First provider that might claim a file, without opening it or probing its contents. */
+export function firstFileEditorCandidate(path: string): string | undefined {
+  return fileEditorCandidates(path).next().value?.id;
+}
+
 /** The non-text editor input for `path`, or null for the text editor. Provider failures fall through. */
 export async function resolveFileEditor(path: string): Promise<FileEditorResolution | null> {
-  const providers = [...fileEditorProviders.values()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+  const providers = fileEditorCandidates(path);
   for (const p of providers) {
     const acquisitions: Array<{ commit: () => void; rollback: () => Promise<void> }> = [];
     let admitted = false;
@@ -751,6 +781,7 @@ export interface TextEditorWrapperContribution {
   tabActions?: ComponentType<{ path: string; tabId: string }>;
   /** Hook: true while the wrapper hides the source editor of `tabId` (a preview-only layout), which drops its code breadcrumbs. */
   useSourceHidden?: (tabId: string) => boolean;
+  findBarInSource?: boolean;
 }
 
 export const useTextEditorWrappers = create<{ wrappers: Map<string, TextEditorWrapperContribution> }>(() => ({
@@ -932,6 +963,16 @@ export interface EditorService {
   documentHistory?(command: "undo" | "redo"): boolean;
   /** Go to Declaration's chooser ("Choose Declaration of `name`") over `targets`, below `anchor`. */
   chooseDeclaration?(targets: DeclarationChoice[], name: string, anchor: { x: number; y: number }): Promise<void>;
+  /** Captures current per-split panel percentages so they can be restored after maximizing an editor pane. */
+  snapshotSplitLayouts?(): Record<string, Record<string, number>>;
+  /** Whether the active editor pane sits in a split whose sibling panes can still be squeezed smaller. */
+  canMaximizeActiveSplit?(): boolean;
+  /** Whether the active editor pane is currently maximized inside its splits. */
+  isActiveSplitMaximized?(): boolean;
+  /** Squeezes sibling editor splits around the active pane to their minimum size. */
+  maximizeActiveSplit?(): boolean;
+  /** Restores saved editor split layouts, falling back to equal sizes when a split changed. */
+  restoreSplitLayouts?(saved?: Record<string, Record<string, number>> | null): boolean;
 }
 
 /** A target of {@link EditorService.chooseDeclaration}: an index symbol's place, name and container. */

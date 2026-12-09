@@ -168,6 +168,8 @@ interface ProjectTreeState {
   root: string | null;
   name: string;
   members: readonly string[] | null;
+  /** Workspace members renamed with File › Rename Project…, by root; others show their folder name. */
+  memberNames: Readonly<Record<string, string>>;
   projectTypes: ReadonlyMap<string, ProjectType>;
   listings: ReadonlyMap<string, readonly FileEntry[]>;
   slowListings: ReadonlySet<string>;
@@ -237,6 +239,7 @@ export const useProjectTree = create<ProjectTreeState>(() => ({
   root: null,
   name: "",
   members: null,
+  memberNames: {},
   projectTypes: new Map(),
   listings: new Map(),
   slowListings: new Set(),
@@ -277,6 +280,7 @@ let memo: {
   root: string | null;
   name: string;
   members: readonly string[] | null;
+  memberNames: ProjectTreeState["memberNames"];
   projectTypes: ProjectTreeState["projectTypes"];
   listings: ProjectTreeState["listings"];
   options: ViewOptions;
@@ -318,6 +322,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     memo.root === s.root &&
     memo.name === s.name &&
     memo.members === s.members &&
+    memo.memberNames === s.memberNames &&
     memo.projectTypes === s.projectTypes &&
     memo.listings === s.listings &&
     memo.options === s.options &&
@@ -341,7 +346,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
   if (webRoots.length) options = { ...options, resourceRoots: new Set(webRoots) };
   const contributed = projectViewRoots(extras);
   const memberRoots = s.members
-    ?.map((path) => ({ path, label: nameOf(path), icon: "" }))
+    ?.map((path) => ({ path, label: s.memberNames[path] ?? nameOf(path), icon: "" }))
     .sort((a, b) => {
       if (s.options.sortBy === "type") {
         const aType = s.projectTypes.get(a.path);
@@ -412,6 +417,7 @@ function selectNativeModel(s: ProjectTreeState): TreeModel {
     root: s.root,
     name: s.name,
     members: s.members,
+    memberNames: s.memberNames,
     projectTypes: s.projectTypes,
     listings: s.listings,
     options: s.options,

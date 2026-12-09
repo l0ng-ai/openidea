@@ -154,13 +154,7 @@ fn library_paths(root: &Path, ps: &ProjectStructureSettings, test: bool) -> Vec<
 
 /// The web resource folder of a Web facet: its own, else the folder holding `WEB-INF/web.xml`.
 fn web_root(root: &Path, facet: &ide_core::settings::FacetConfig) -> PathBuf {
-    let dir = facet.web_root.trim();
-    let dir = if dir.is_empty() {
-        facet.descriptor.trim().replace('\\', "/").strip_suffix("/WEB-INF/web.xml").unwrap_or("").to_owned()
-    } else {
-        dir.to_owned()
-    };
-    root.join(dir)
+    root.join(facet.web_dir())
 }
 
 /// The folders under `dir` (itself included) that hold `.jar` files, in walk order.

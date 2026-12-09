@@ -143,8 +143,32 @@ test("finds rendered text in Markdown Preview Only", async ({ workbench: page })
     await editorService().openFile(path);
   });
 
+  const replace = page.getByRole("search", { name: "Replace in file" });
+  await page.getByRole("button", { name: "Editor Only", exact: true }).click();
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("Meta+R");
+  const sourceQuery = replace.getByRole("textbox", { name: "Find", exact: true });
+  const replacement = replace.getByRole("textbox", { name: "Replace", exact: true });
+  await sourceQuery.fill("Search");
+  await replacement.fill("New heading");
+  await page.getByRole("button", { name: "Editor and Preview", exact: true }).click();
+  await expect(replace).toBeVisible();
+  expect(await replace.evaluate((bar) => !!bar.closest("[data-panel]")?.querySelector(".cm-content"))).toBe(true);
+
   await page.getByRole("button", { name: "Preview Only", exact: true }).click();
   const preview = page.getByRole("document", { name: "Markdown preview" });
+  await expect(preview).toBeVisible();
+  await expect(replace).toBeHidden();
+  await preview.focus();
+  await page.keyboard.press("Meta+R");
+  await expect(replace).toBeHidden();
+  expect(
+    await page.evaluate(async () => {
+      const actions = "/src/platform/actions.ts";
+      return (await import(actions)).executeAction("find.replaceInFile");
+    }),
+  ).toBe(false);
+
   await page.keyboard.press("Meta+F");
   const find = page.getByRole("search", { name: "Find in Preview" });
   const field = find.getByRole("textbox", { name: "Find in Preview" });
@@ -177,14 +201,69 @@ test("finds rendered text in Markdown Preview Only", async ({ workbench: page })
   await expect(count).toHaveText("0 results");
   await field.press("Escape");
   await expect(find).toBeHidden();
+  await expect(replace).toBeHidden();
   await expect(preview).toBeFocused();
   await page.keyboard.press("Meta+F");
   await expect(field).toBeFocused();
 
   await page.getByRole("button", { name: "Editor Only", exact: true }).click();
-  await page.locator(".cm-content").click();
+  await expect(find).toBeHidden();
+  await expect(sourceQuery).toHaveValue("Search");
+  await expect(replacement).toHaveValue("New heading");
   await page.keyboard.press("Meta+F");
-  await expect(page.getByRole("search", { name: "Find in file" })).toBeVisible();
+  await expect(replace).toBeHidden();
+  const sourceFind = page.getByRole("search", { name: "Find in file" });
+  const sourceField = sourceFind.getByRole("textbox", { name: "Find", exact: true });
+  await sourceField.fill("second");
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  await expect(sourceFind).toBeHidden();
+  await expect(find).toBeHidden();
+  await page.getByRole("button", { name: "Editor Only", exact: true }).click();
+  await expect(sourceField).toHaveValue("second");
+  await sourceField.press("Escape");
+  await expect(sourceFind).toBeHidden();
+});
+
+test("finds in the focused pane of a Markdown split", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicePath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(servicePath);
+    const path = "/dev/acme-api/split-find.md";
+    docBackend().files.set(path, "# Search\n\nA **blue** foxglove.\n\nA second blue foxglove.");
+    await editorService().openFile(path);
+  });
+
+  await page.getByRole("button", { name: "Editor and Preview", exact: true }).click();
+  const editor = page.locator(".cm-content");
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  const sourceFind = page.getByRole("search", { name: "Find in file" });
+  const sourceField = sourceFind.getByRole("textbox", { name: "Find", exact: true });
+  const previewFind = page.getByRole("search", { name: "Find in Preview" });
+  const previewField = previewFind.getByRole("textbox", { name: "Find in Preview" });
+
+  await editor.click();
+  await page.keyboard.press("Meta+F");
+  await expect(sourceField).toBeFocused();
+  await sourceField.fill("Search");
+
+  await preview.getByText("A blue foxglove.", { exact: true }).click();
+  await page.keyboard.press("Meta+F");
+  await expect(previewField).toBeFocused();
+  await previewField.fill("blue foxglove");
+  await expect(previewFind.locator("[aria-live]")).toHaveText("1/2");
+  await previewField.press("Enter");
+  await expect(previewFind.locator("[aria-live]")).toHaveText("2/2");
+  await expect(sourceField).toHaveValue("Search");
+
+  await previewField.press("Escape");
+  await expect(previewFind).toBeHidden();
+  await expect(preview).toBeFocused();
+  await expect(sourceField).toHaveValue("Search");
+  await editor.focus();
+  await page.keyboard.press("Meta+F");
+  await expect(sourceField).toBeFocused();
 });
 
 test("keeps unchanged preview blocks mounted while their source lines move", async ({ workbench: page }) => {
@@ -375,6 +454,33 @@ test("copies fenced Markdown code with hover or keyboard in both preview layouts
   await expect.poll(readClipboard).toBe(mermaid);
   await page.getByRole("button", { name: "Editor and Preview", exact: true }).click();
   await expect(copies).toHaveCount(4);
+});
+
+test("keeps the preview block width while switching layouts", async ({ workbench: page }) => {
+  await openFromTree(page, "README.md");
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  const width = () =>
+    preview.evaluate((el) => Number.parseFloat((el as HTMLElement).style.getPropertyValue("--markdown-block-width")));
+  await expect.poll(width).toBeGreaterThan(0);
+  const splitWidth = await width();
+  const widthChanges = await preview.evaluateHandle((el) => {
+    const records: MutationRecord[] = [];
+    const observer = new MutationObserver((changes) => records.push(...changes));
+    observer.observe(el, { attributes: true, attributeFilter: ["style"], attributeOldValue: true });
+    return { observer, records };
+  });
+
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  await expect.poll(width).toBeGreaterThan(splitWidth);
+  await page.getByRole("button", { name: "Editor and Preview", exact: true }).click();
+  await expect.poll(width).toBeCloseTo(splitWidth, 0);
+
+  const lostWidth = await widthChanges.evaluate(({ observer, records }) => {
+    const changes = [...records, ...observer.takeRecords()];
+    observer.disconnect();
+    return changes.some((record) => !record.oldValue?.includes("--markdown-block-width:"));
+  });
+  expect(lostWidth).toBe(false);
 });
 
 test("Markdown settings can stack the preview and remember each direction's split", async ({ workbench: page }) => {

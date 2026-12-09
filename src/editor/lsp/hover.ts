@@ -3,10 +3,10 @@
  * plus the explicit actions code.quickDocumentation (F1, sticky popup with
  * history, `docs.ts`) and code.quickDefinition (⌥Space, definition source popup).
  */
-import { EditorSelection, type EditorState, type Text } from "@codemirror/state";
+import { EditorSelection, Text } from "@codemirror/state";
 import { javascriptLanguage } from "@codemirror/lang-javascript";
 import { syntaxTree } from "@codemirror/language";
-import type { SyntaxNode } from "@lezer/common";
+import type { SyntaxNode, Tree } from "@lezer/common";
 import {
   closeHoverTooltips,
   hasHoverTooltips,
@@ -128,20 +128,66 @@ function leadingCommentDoc(doc: Text, declaration: SyntaxNode): string | null {
   return blocks.reverse().join("\n").trim() || null;
 }
 
-function addCommentDocs(state: EditorState, language: string, pos: number, hover: Hover): Hover {
+/** The leading comment of the declaration whose name is at `at` in a JavaScript / TypeScript tree. */
+function declarationCommentAt(text: Text, tree: Tree, at: number, active = (_side: -1 | 1) => true): string | null {
+  const find = (side: -1 | 1) => (active(side) ? commentDeclaration(tree.resolveInner(at, side)) : null);
+  const declaration = find(1) ?? find(-1);
+  return declaration && leadingCommentDoc(text, declaration);
+}
+
+/** Files whose declarations the comment fallback reads, by extension: the parser dialect. */
+const COMMENT_DOC_FILES: ReadonlyArray<[RegExp, string]> = [
+  [/\.[mc]?tsx$/i, "ts jsx"],
+  [/\.[mc]?ts$/i, "ts"],
+  [/\.[mc]?jsx$/i, "jsx"],
+  [/\.[mc]?js$/i, ""],
+];
+
+/** Larger files aren't parsed for a hover. */
+const COMMENT_DOC_MAX_FILE = 1 << 20;
+
+/**
+ * A use of the name (another file, or further down this one): the comment above the declaration
+ * the server's definition names (#9066). The server's own JSDoc already came with the hover.
+ */
+async function definitionCommentDoc(view: EditorView, pos: number): Promise<string | null> {
+  const found = await requestNavigation(view, pos, "definition").catch(() => null);
+  if (!Array.isArray(found) || found.length !== 1) return null;
+  const [target] = found as Location[];
+  const own = docOf(view);
+  if (target!.path === own?.path) {
+    const state = view.state;
+    const at = rangeToOffsets(state.doc, target!.range).from;
+    return declarationCommentAt(state.doc, syntaxTree(state), at, (side) =>
+      javascriptLanguage.isActiveAt(state, at, side),
+    );
+  }
+  const dialect = COMMENT_DOC_FILES.find(([ext]) => ext.test(target!.path))?.[1];
+  if (dialect === undefined) return null;
+  const lines = await readFileLines(target!.path);
+  if (!lines || lines.reduce((n, l) => n + l.length + 1, 0) > COMMENT_DOC_MAX_FILE) return null;
+  const text = Text.of(lines);
+  const tree = javascriptLanguage.parser.configure({ dialect }).parse(text.toString());
+  return declarationCommentAt(text, tree, rangeToOffsets(text, target!.range).from);
+}
+
+async function addCommentDocs(view: EditorView, language: string, pos: number, hover: Hover): Promise<Hover> {
   if (!COMMENT_DOC_LANGUAGES.has(language) && !COMMENT_DOC_COMPONENTS.has(language)) return hover;
   if (hover.contents.kind !== "markdown") return hover;
   const markdown = hover.contents.value.trim();
   const signature = /^(`{3,}|~{3,})[\w+#.-]*[ \t]*\r?\n[\s\S]*?^\1[ \t]*$/m.exec(markdown);
   if (signature?.[0] !== markdown || signature.index !== 0) return hover;
-  const doc = state.doc;
-  const at = hover.range ? rangeToOffsets(doc, hover.range).from : pos;
-  const tree = syntaxTree(state);
-  const findDeclaration = (side: -1 | 1) =>
-    javascriptLanguage.isActiveAt(state, at, side) ? commentDeclaration(tree.resolveInner(at, side)) : null;
-  const declaration = findDeclaration(1) ?? findDeclaration(-1);
-  const docs = declaration && leadingCommentDoc(doc, declaration);
-  if (!docs || markdown.includes(docs)) return hover;
+  const state = view.state;
+  const at = hover.range ? rangeToOffsets(state.doc, hover.range).from : pos;
+  const local = (side: -1 | 1) =>
+    javascriptLanguage.isActiveAt(state, at, side) && !!commentDeclaration(syntaxTree(state).resolveInner(at, side));
+  const docs =
+    local(1) || local(-1)
+      ? declarationCommentAt(state.doc, syntaxTree(state), at, (side) => javascriptLanguage.isActiveAt(state, at, side))
+      : javascriptLanguage.isActiveAt(state, at, 1) || javascriptLanguage.isActiveAt(state, at, -1)
+        ? await definitionCommentDoc(view, at)
+        : null;
+  if (!docs || markdown.includes(docs) || view.state.doc !== state.doc) return hover;
   return { ...hover, contents: { kind: "markdown", value: `${hover.contents.value}\n\n---\n\n${docs}` } };
 }
 
@@ -178,7 +224,7 @@ export async function requestHover(view: EditorView, pos: number, includeComment
     );
     if (!h || isEmptyMarkup(h.contents)) return null;
     return includeCommentDocs && view.state.doc === state.doc && docOf(view) === doc
-      ? addCommentDocs(view.state, doc.language, pos, h)
+      ? await addCommentDocs(view, doc.language, pos, h)
       : h;
   } finally {
     if (hoverRequest === id) hoverRequest = null;

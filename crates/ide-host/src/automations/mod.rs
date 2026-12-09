@@ -1027,7 +1027,7 @@ impl AutomationService {
                 name: parsed.name,
                 // Imported templates are always disabled by default for safety.
                 enabled: false,
-                prompt: AgentPrompt { text: parsed.prompt, files: Vec::new(), images: Vec::new() },
+                prompt: AgentPrompt { text: parsed.prompt, ..Default::default() },
                 workspace,
                 continuity: AutomationContinuity::NewTask,
                 provider,
@@ -2005,6 +2005,7 @@ impl AutomationService {
                     memory_overrides: auto.memory_overrides.clone(),
                     idle: false,
                     ephemeral: false,
+                    swarm: false,
                 },
                 title,
                 task_meta,

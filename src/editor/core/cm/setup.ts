@@ -3,6 +3,7 @@
  * parts that change at runtime (language, settings, contributions).
  */
 import { Compartment, EditorState, Facet, Prec, type StateEffect, type Extension, type Range } from "@codemirror/state";
+import { touchReadMode } from "./touchReadMode";
 import {
   Decoration,
   EditorView,
@@ -288,8 +289,8 @@ export function distractionFreeExtension(
 }
 
 export function foldingFor(settings: EditorSettings | undefined): Extension {
-  const { showOutline, outlineVisibility } = prefsOf(settings).folding;
-  return foldingExtension(showOutline, outlineVisibility);
+  const { showOutline, outlineVisibility, showBottomArrows } = prefsOf(settings).folding;
+  return foldingExtension(showOutline, outlineVisibility, showBottomArrows);
 }
 
 export function caretFor(settings: EditorSettings | undefined): Extension {
@@ -463,6 +464,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     compartments.comments.of(commentTokens(o.info, o.ctx.language)),
     compartments.indent.of(indentExtension(o.indent ?? effectiveIndent(o.settings, o.info), o.formatIndent)),
     compartments.readOnly.of(readOnlyExtension(o.ctx.readOnly)),
+    touchReadMode,
     compartments.wrap.of(wrapExtension(o.settings, o.ctx.path, o.wrapOverride)),
     compartments.sticky.of(stickyExtension(o.settings, o.ctx.language)),
     compartments.heavy.of(heavyExtension(o.docLength, o.settings)),

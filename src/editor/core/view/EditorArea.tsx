@@ -1,4 +1,6 @@
 import { ContributedToolbar } from "@/workbench/ContributedToolbar";
+import { useFormFactor } from "@/platform/formFactor";
+import { setTouchEditing, useTouchEditing } from "../cm/touchReadMode";
 import { useFilePresentations } from "@/ui/filePresentation";
 /**
  * The editor area: split layout of panes, each with IDEA-style tabs (preview
@@ -8,6 +10,7 @@ import { useFilePresentations } from "@/ui/filePresentation";
  */
 import {
   Fragment,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -56,6 +59,7 @@ import { useDistractionFree } from "@/workbench/distractionFree";
 import { useFileColors } from "@/workbench/fileColors";
 import { EmptyEditor } from "@/workbench/EditorArea";
 import {
+  acquirePopup,
   EmptyState,
   fileIconName,
   IconButton,
@@ -78,6 +82,7 @@ import {
   tabTitle,
   tabTint,
   tabTrailing,
+  useTabRename,
   useTabs,
   type VirtualInputData,
 } from "../controller";
@@ -219,6 +224,64 @@ function useTitleHints(): Map<string, string> {
 
 const virtualData = (input: EditorInput) => input.data as VirtualInputData | undefined;
 
+/** In-place name of a renamable tab. Enter commits, Escape cancels, a blank name restores the automatic title. */
+function TabRenameField({
+  initial,
+  onCommit,
+  onCancel,
+}: {
+  initial: string;
+  onCommit: (title: string) => void;
+  onCancel: () => void;
+}) {
+  const [value, setValue] = useState(initial);
+  const ref = useRef<HTMLInputElement>(null);
+  const done = useRef(false);
+  useLayoutEffect(() => {
+    const input = ref.current;
+    if (!input) return;
+    input.focus();
+    input.select();
+  }, []);
+  // Global Escape (focus the editor) stands down while the field owns the keyboard.
+  useEffect(() => acquirePopup(), []);
+  const finish = (commit: boolean) => {
+    if (done.current) return;
+    done.current = true;
+    const next = value.trim();
+    // An unchanged name is a cancel, so opening the field and clicking away does not lock the automatic title.
+    if (commit && next !== initial.trim()) onCommit(next);
+    else onCancel();
+  };
+  return (
+    <input
+      ref={ref}
+      className={styles.tabRename}
+      aria-label="New name"
+      spellCheck={false}
+      autoComplete="off"
+      autoCorrect="off"
+      autoCapitalize="off"
+      value={value}
+      onChange={(e) => setValue(e.target.value)}
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") {
+          e.preventDefault();
+          finish(true);
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          finish(false);
+        }
+      }}
+      onBlur={() => finish(true)}
+    />
+  );
+}
+
 function PaneView({ paneId }: { paneId: string }) {
   const ctrl = editorController();
   const pane = useTabs((s) => s.panes[paneId]);
@@ -252,6 +315,30 @@ function PaneView({ paneId }: { paneId: string }) {
 
   const hints = useTitleHints();
   const [dropZone, setDropZone] = useState<DropZone | null>(null);
+  const renameTarget = useTabRename((s) => (s.target?.paneId === paneId ? s.target : null));
+  // The nonce of a rename the user already committed or cancelled. A later request has a new nonce.
+  const [closedNonce, setClosedNonce] = useState<number | null>(null);
+  const editing =
+    renameTarget && closedNonce !== renameTarget.nonce && tabs.some((t) => t.id === renameTarget.tabId)
+      ? renameTarget
+      : null;
+  const commitRename = useCallback(
+    (tabId: string, title: string) => {
+      const request = useTabRename.getState().target;
+      if (request?.paneId === paneId && request.tabId === tabId) setClosedNonce(request.nonce);
+      const tab = useTabs.getState().panes[paneId]?.tabs.find((t) => t.id === tabId);
+      const rename = tab && useContributions.getState().editorKinds.get(tab.input.kind)?.rename;
+      if (tab && rename) void Promise.resolve(rename(tab.input, title));
+    },
+    [paneId],
+  );
+  const cancelRename = useCallback(
+    (tabId: string) => {
+      const request = useTabRename.getState().target;
+      if (request?.paneId === paneId && request.tabId === tabId) setClosedNonce(request.nonce);
+    },
+    [paneId],
+  );
   const tabPrefs = useEditorPrefs().tabs;
   const distractionFree = useDistractionFree((s) => s.active);
   const { showExtension, markModified, showCloseButton, showFileIcon, showDirectoryForNonUnique, showFullPathOnHover } =
@@ -330,6 +417,15 @@ function PaneView({ paneId }: { paneId: string }) {
         tintStrength: tints[i] || kindTint ? undefined : "var(--file-tint-strength)",
         tooltip: originTooltip ?? virtualTooltip(t.input) ?? (showFullPathOnHover ? (t.input.path ?? name) : undefined),
         trailing: kindMark,
+        editor:
+          editing?.tabId === t.id ? (
+            <TabRenameField
+              key={editing.nonce}
+              initial={name}
+              onCommit={(title) => commitRename(t.id, title)}
+              onCancel={() => cancelRename(t.id)}
+            />
+          ) : undefined,
       };
     });
   }, [
@@ -353,6 +449,9 @@ function PaneView({ paneId }: { paneId: string }) {
     showFileIcon,
     showDirectoryForNonUnique,
     showFullPathOnHover,
+    editing,
+    commitRename,
+    cancelRename,
   ]);
 
   const pinnedCount = tabs.filter((t) => t.pinned).length;
@@ -585,6 +684,7 @@ function PaneContent({ paneId, tab, tabsVisible }: { paneId: string; tab: Tab; t
     const virtual = tab.input.kind === "virtual" ? virtualData(tab.input) : undefined;
     const wrapper = wrapperForInput(wrappers, tab.input);
     const host = shown && <TextEditorHost key={tab.id} tabId={tab.id} />;
+    const findBar = shown && <FindBar paneId={paneId} />;
     return (
       <>
         {shown &&
@@ -593,7 +693,7 @@ function PaneContent({ paneId, tab, tabsVisible }: { paneId: string; tab: Tab; t
           ) : (
             <EditorBanners path={tab.input.path} />
           ))}
-        {shown && <FindBar paneId={paneId} />}
+        {!wrapper?.findBarInSource && findBar}
         {crumbs && (
           <PaneBreadcrumbs
             key={`top:${wrapper?.id}`}
@@ -610,6 +710,7 @@ function PaneContent({ paneId, tab, tabsVisible }: { paneId: string; tab: Tab; t
             tabId={tab.id}
             actionsInTabs={tabsVisible && !!wrapper.tabActions}
           >
+            {wrapper.findBarInSource && findBar}
             {host}
           </wrapper.component>
         ) : (
@@ -715,19 +816,38 @@ function EditorTabActions({ paneId, tab }: { paneId: string; tab: Tab }) {
   const LayoutActions = wrapperForInput(wrappers, tab.input)?.tabActions;
   const [open, setOpen] = useState(false);
   const moreRef = useRef<HTMLButtonElement>(null);
+  const phone = useFormFactor((s) => s.formFactor === "phone");
+  const editing = useTouchEditing((s) => s.editing);
   return (
     <div className={styles.tabActions}>
       <ContributedToolbar slot="editor.title" />
       {LayoutActions && <LayoutActions path={tab.input.path!} tabId={tab.id} />}
-      <IconButton
-        icon="split"
-        title="Split Right"
-        size="small"
-        onClick={() => {
-          ctrl.activate(paneId, tab.id, false);
-          ctrl.split(paneId, "row");
-        }}
-      />
+      {phone ? (
+        // A phone has no room for splits; its editors open for reading (`touchReadMode`).
+        <IconButton
+          icon={editing ? "check" : "edit"}
+          title={editing ? "Done" : "Edit"}
+          size="small"
+          pressed={editing}
+          onClick={() => {
+            setTouchEditing(!editing);
+            const content = document.querySelector<HTMLElement>(`[data-pane-id="${CSS.escape(paneId)}"] .cm-content`);
+            // Focused in the tap itself, or iOS keeps the keyboard down.
+            if (!editing) content?.focus();
+            else content?.blur();
+          }}
+        />
+      ) : (
+        <IconButton
+          icon="split"
+          title="Split Right"
+          size="small"
+          onClick={() => {
+            ctrl.activate(paneId, tab.id, false);
+            ctrl.split(paneId, "row");
+          }}
+        />
+      )}
       <IconButton
         ref={moreRef}
         icon="more"

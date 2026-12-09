@@ -18,11 +18,13 @@ For C#, the IDE uses the Roslyn language server when it is installed and csharp-
 
 With Roslyn, the editor shows inlay hints: parameter names before literals, `new` objects and indexer arguments (not before variables or other expressions, and not where the method or argument name already says it), and the types of `var` and lambda parameters. Turn them off in **Settings › Editor › Inlay Hints** (types, parameter names, or C# altogether). The server's own options win over these defaults: set them in **Settings › Languages & Frameworks › Language Servers** › Roslyn (C#) › settings, for example `{"csharp|inlay_hints": {"dotnet_enable_inlay_hints_for_other_parameters": true}}`. csharp-ls sends its own inlay hints. Parameter info opens after `(` and `,` and with ⌘P / Ctrl+P, with the current parameter in bold.
 
-The server loads the solution or project it finds from these markers. FsAutoComplete starts with `AutomaticWorkspaceInit` on, so it loads the projects without waiting for the editor to ask.
+With Roslyn, typing `///` above a declaration inserts its XML documentation comment: `<summary>` with the caret inside, then `<typeparam>`, `<param>`, `<returns>` (or `<value>` for a property) as the declaration calls for, and `<exception>` for what its body throws. A declaration that is already documented gets nothing, and one undo removes the stub. Turn it off with **Insert documentation comment stub** in **Settings › Editor › General › Smart Keys**. With csharp-ls, Enter continues `///` lines but no stub is written.
+
+The server loads the solution or project it finds from these markers. Roslyn also opens the projects they reference from other folders, so a project that references a sibling project works without a solution file. FsAutoComplete starts with `AutomaticWorkspaceInit` on, so it loads the projects without waiting for the editor to ask.
 
 With Roslyn, `⌥↵` / `Alt+Enter` on a diagnostic offers **Suppress or configure issues**. Its entries are grouped: suppress the diagnostic, or set its severity (None, Silent, Suggestion, Warning, Error), that of its category or of all analyzers. A severity is written to the nearest `.editorconfig`; without one, the server creates it beside the solution (or the project, when there is none). The change is undoable and the diagnostics update without restarting the server.
 
-When you go to the definition of a library type, the server returns decompiled source. It opens as a read-only document, and so does source-generated code.
+When you go to the definition of a symbol from a NuGet package or the .NET framework (a type, method, extension method, property or event), the server returns decompiled source (for some framework types only their signatures and documentation comments). It opens as a read-only document headed by the assembly and its path, and so does source-generated code. Inside it, hover, Go to Definition and Find Usages work as in your own code; a symbol of another project in the solution opens that project's file. With Roslyn the source is decompiled with ICSharpCode.Decompiler, also when the package has a PDB with Source Link: the language server doesn't download Source Link sources. For signatures only, set `{"navigation": {"dotnet_navigate_to_decompiled_sources": false}}` in the Roslyn server's settings. To read the original sources, step into the library while debugging (see [External code](#external-code)), which downloads them through Source Link.
 
 `ProjectSettings/ProjectVersion.txt` is there so that Unity projects work too. See [Unity](/en/languages/unity) for using OpenIDEA as Unity's external editor.
 
@@ -66,6 +68,8 @@ Areas (`Areas/<Area>/Controllers`, `Areas/<Area>/Views`, `Areas/<Area>/Pages`) a
 
 **New ▸ Razor File** creates a view, partial view, layout, Razor Page or Razor component.
 
+The routes of controllers, Minimal APIs and Razor Pages are listed in the **Endpoints** tool window, with requests generated into a `.http` file: see [ASP.NET Core endpoints](/en/guide/http-client#aspnet-core).
+
 Breakpoints can be placed on the C# of views and pages: the views are compiled into the app with their line mappings, and a .NET debug configuration stops in them.
 
 ## Formatting
@@ -87,6 +91,12 @@ Right-click a solution (`.sln`, `.slnx`) or a project (`.csproj`, `.fsproj`, `.v
 
 Project evaluation uses MSBuild, so the target frameworks, output paths and packages come from what MSBuild computes, including imported properties. Builds use the `Debug` configuration.
 
+## Assemblies
+
+Opening a `.dll` or `.exe` that is a .NET assembly (from the Project view or **File › Open**) shows its types instead of the hex view: namespaces, then types with their nested types, then each type's fields, constructors, methods, properties and events. A framework facade such as `System.Runtime.dll` lists the types it forwards, with the assembly they live in; opening one opens that assembly when it is in the same folder. Native libraries still open in the hex view.
+
+`Enter` or a double click on a type or member opens it decompiled to read-only C#, like a library type reached with Go to Definition. **Show IL** in the context menu opens its IL instead. Both come from [ILSpy](https://github.com/icsharpcode/ILSpy)'s `ilspycmd`, a .NET tool (it needs the .NET 10 SDK): the first time, the view offers to install it, and it is listed under **Settings › Languages & Frameworks › Language Servers**. Decompiled files are kept per assembly version, and a decompile in progress can be cancelled from the status bar.
+
 ## NuGet packages
 
 The **NuGet Packages** tool window (bottom) manages the packages of one .NET project, chosen in its **.NET project** list. It stays under the tool window stripe's "…" menu until you first open it; **Refresh NuGet Packages** in **Find Action…** opens it and loads the packages.
@@ -107,6 +117,19 @@ The **.NET Project** configuration type has fields for the project, **Target fra
 
 Tick **Run with dotnet watch** in a .NET Project configuration to start it with `dotnet watch --non-interactive run`. Saved changes are applied with hot reload; a change that hot reload can't apply, and a project without hot reload support, restarts the app without asking. The run uses a terminal (as **Emulate terminal in output console** does), which `dotnet watch` needs to stop with the app. The output stays in the same Run tab, the run keeps watching after the app exits or the build fails, and **Stop** ends `dotnet watch` and the app. The launch profile applies as it does without the option. Debug starts the app without `dotnet watch`.
 
+## .NET Aspire
+
+An [Aspire](https://aspire.dev) AppHost is an ordinary .NET Project configuration: **Run** and **Debug** start it, and it starts the services. A project counts as an AppHost when it uses `Aspire.AppHost.Sdk`, sets `<IsAspireHost>true</IsAspireHost>` or references the `Aspire.Hosting.AppHost` package.
+
+When the AppHost prints the Aspire Dashboard's login URL, a notification offers **Open Dashboard**, which opens it in your browser, already signed in. The URL is also a link in the console. The notification goes away when the AppHost stops.
+
+With Aspire 17, `dotnet run` hands the AppHost to the Aspire CLI. It downloads the CLI from NuGet on first use and may ask to trust the HTTPS development certificate.
+
+- **Debug** debugs the AppHost only. Breakpoints in the services it starts are not hit: use **Attach to Process…** and pick the service's process.
+- The dashboard's resources, logs and traces stay in the browser; there is no Aspire tool window.
+- A single-file AppHost (`apphost.cs`, without a project file) gets no run configuration.
+- In a remote window the dashboard listens on the remote host: [forward its port](/en/guide/remote/ssh#forward-ports) before opening it.
+
 ## Publish
 
 Right-click a project file in the Project view and choose **Publish .NET Project…**, or run it from Find Action. It runs `dotnet publish`, with the output and compiler errors in the **Build** window, where it can be stopped and rerun.
@@ -121,6 +144,16 @@ You can also right-click a project file (`.csproj`, `.fsproj` or `.vbproj`) in t
 `Properties/launchSettings.json` and `global.json` get key completion and validation from their [SchemaStore](https://www.schemastore.org) schemas, through the JSON language server.
 
 See [Run configurations](/en/guide/run) for editing and creating configurations.
+
+## EF Core migrations
+
+Right-click a project file and choose **Entity Framework Core**, or run **Add EF Core Migration…**, **Remove Last EF Core Migration…**, **List EF Core Migrations** or **Update Database (EF Core)…** from Find Action. Run them on the project that holds the migrations. They use `dotnet ef`, installed as a global or a local tool; when it is missing, a notification offers `dotnet tool install --global dotnet-ef` (or `dotnet tool restore` when the project's tool manifest already lists it).
+
+The startup project, DbContext and target framework are asked for only when there are several. The startup project is built first, so compile errors show with their locations in the **Build** window. A new migration opens in the editor. **Update Database** offers the latest migration, an earlier one, or `0` to revert all.
+
+## User secrets
+
+**Manage User Secrets** on a project file (or from Find Action) opens its `secrets.json`, creating an empty one if needed: `%APPDATA%\Microsoft\UserSecrets\<id>\secrets.json` on Windows, `~/.microsoft/usersecrets/<id>/secrets.json` elsewhere. The id may come from `Directory.Build.props`. A project without a `UserSecretsId` is asked about first, because `dotnet user-secrets init` edits the project file.
 
 ## Tests
 
@@ -152,6 +185,15 @@ Running a .NET Project configuration, or a project file from the Project view, w
 
 **Debug** also works for `dotnet test` configurations, C# test gutter icons and items in the test tree: VSTest runs pause the test host with `VSTEST_HOST_DEBUG=1` (attaching netcoredbg to each test host process, including multi-target runs), while single-project Microsoft.Testing.Platform runs build the test assembly and start it with `--debug` before attaching. The test tree and console stay in the **Run** window. If netcoredbg is missing, a notification offers to install it.
 
+### Exceptions
+
+A .NET session always stops at an unhandled exception. The **Exception Breakpoints** section of the Breakpoints dialog (⌘⇧F8 / Ctrl+Shift+F8) adds two netcoredbg filters, both off by default:
+
+- **All Exceptions**: stops where any exception is thrown, caught or not.
+- **User-Unhandled Exceptions**: stops when an exception leaves your code and a library catches it, for example one thrown in a `Task.Run` delegate.
+
+The field under a filter limits it to some exception types: full names such as `System.ArgumentException`, separated by commas or spaces; a nested type is `Namespace.Outer.Inner`. Names are matched exactly, so a base type does not include the types derived from it. Start the list with `!` to stop at every type except the listed ones. Changes apply to running sessions. netcoredbg counts every assembly whose symbols are loaded as your code, so with **Do not step into library scripts** off, an exception caught inside such a library is not user-unhandled.
+
 ### External code
 
 **Do not step into library scripts** (Settings › Build, Execution, Deployment › Debugger › Stepping) is .NET's Just My Code, on by default: Step Into steps over NuGet packages and the framework, and their stack frames show **no symbols**.
@@ -159,6 +201,8 @@ Running a .NET Project configuration, or a project file from the Project view, w
 Turn it off to debug into them. Before launch, the IDE downloads the PDBs of the NuGet assemblies in the output folder and of the framework assemblies the app uses from the Microsoft and NuGet symbol servers, caches them and puts each beside its DLL, because netcoredbg reads symbols from nowhere else. The Console reports what was loaded, what the servers don't have, and when they can't be reached. Framework symbols need a writable .NET install (for example `~/.dotnet`); in a read-only one such as `/usr/share/dotnet` the framework is stepped over. A framework assembly first seen without symbols gets them from the next debug session on. Turning the setting back on removes the PDBs the IDE placed (they stay cached), since netcoredbg treats every assembly with symbols as your code.
 
 When a frame's source isn't on disk, its PDB's Source Link gives the URL: the file is downloaded (cached, cancelled when you move to another frame) and opens read-only at the frame's line. Sources that need signing in, such as private repositories, aren't supported yet; the Frames pane says why a frame has no source.
+
+An assembly in the output folder that has no symbols anywhere (the servers don't have its PDB, or they can't be reached) is decompiled with ILSpy's `ilspycmd` (see [Assemblies](#assemblies); the Console says to install it when it's missing): `ilspycmd -genpdb` writes a PDB whose lines point into decompiled C#, cached per assembly version and put beside the DLL like the downloaded ones. Step Into then enters the assembly, its frames open the decompiled C# read-only at their line (the Frames pane names the assembly it came from), and breakpoints set in that file are hit. Generating takes a few seconds for a large assembly, once per version. Framework assemblies are not decompiled: their PDBs come from Microsoft's symbol server.
 
 See [Debugging](/en/guide/debugging).
 
@@ -170,7 +214,10 @@ See [Debugging](/en/guide/debugging).
 - There is no Visual Basic language server.
 - csharp-ls doesn't report the current parameter while you type the last argument, so parameter info bolds the first one. Roslyn does.
 - netcoredbg has no prebuilt download for Intel Macs or Windows on ARM64, so **Install** isn't offered there. [Build it from source](https://github.com/Samsung/netcoredbg#building-from-source-code), then put `netcoredbg` on `PATH` or set its executable path in **Settings › Languages & Frameworks › Language Servers**.
-- Assemblies without symbols are not decompiled, and breakpoints can't be set in downloaded or decompiled sources yet. Attaching to a running process doesn't download symbols.
+- Breakpoints can't be set in sources downloaded through Source Link yet (they can in decompiled ones). Attaching to a running process doesn't download symbols or decompile. An assembly whose PDB is a Windows (not portable) PDB, or that has no debug directory, isn't decompiled for debugging.
+- netcoredbg has no async call stacks: in a method resumed after an `await`, the frames below it are the runtime's, not the methods that awaited it.
+- netcoredbg has no object IDs (Rider's **Mark Object**): a value can only be reached through the variables and expressions of the current frame.
+- Exception breakpoints can't have a condition other than the list of types, such as an expression on the exception, and can't be limited to the place that throws.
 - There is no designer for WinForms, WPF or XAML.
 - Razor needs roslyn-language-server (and so the .NET 10 SDK); with csharp-ls, `.cshtml` and `.razor` files have highlighting and the IDE's own features only.
 - Razor views of .NET Framework (ASP.NET MVC 5) projects get highlighting only: Roslyn's Razor support is for ASP.NET Core.

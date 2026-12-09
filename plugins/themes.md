@@ -17,9 +17,8 @@ my-theme/
    └─ my-theme.scheme.json        # editor colours, optional (IntelliJ: .icls)
 ```
 
-The quickest way to start is `openidea-plugin new --template theme`, or a copy of
-[`plugins/official/harbor-night`](official/harbor-night).
-It contains *Harbor Night*, a complete example dark theme that sets every
+The quickest way to start is `openidea-plugin new --template theme`.
+It writes *Harbor Night*, a complete dark theme that sets every
 themeable token. The rest of this page covers the file format, the token
 reference, porting themes from IntelliJ IDEA and VS Code, and testing.
 
@@ -100,6 +99,11 @@ Three things still layer on top of it:
 - an explicit scheme or attribute overrides in *Settings › Editor › Color Scheme*,
 - the appearance options that change only metrics (compact mode).
 
+A theme that paints the editor (it sets `--syn-*` or the editor's attribute tokens)
+also offers those colours as a color scheme in *Settings › Editor › Color Scheme*,
+named after the theme and grouped under the plugin's name. Choosing it keeps them
+under any UI theme; *Theme default* follows the selected theme.
+
 The selection is remembered. When the plugin is disabled or uninstalled the
 built-in theme returns.
 
@@ -111,8 +115,7 @@ these tokens inherits its corresponding base tooltip tokens, including in light 
 
 There is no build step. The package *is* the folder.
 
-1. Run `openidea-plugin new --template theme` (or copy
-   `plugins/official/harbor-night`) and rename `id`, `name` and the theme files.
+1. Run `openidea-plugin new --template theme` and rename `id`, `name` and the theme files.
 2. Edit the colours. Keep `kind` truthful (`light` for light backgrounds).
 3. **Install:** *Settings › Plugins › ⚙ › Install Plugin from Disk…* (or the
    *Install Plugin from Disk…* action) and pick the package folder, or

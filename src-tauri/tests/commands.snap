@@ -20,6 +20,7 @@ agent_cancel                                 always             project_host bin
 agent_changes                                trusted            project_host bindings async
 agent_checkout_branch                        trusted            project_host bindings async
 agent_cli_install                            trusted            project_host bindings async
+agent_cli_remove_managed                     trusted            project_host bindings async
 agent_cli_update                             trusted            project_host bindings async
 agent_cli_update_check                       trusted            project_host bindings async
 agent_commands                               always             project_host bindings async
@@ -102,6 +103,15 @@ agent_skills_preview                         always             project_host bin
 agent_skills_set_mode                        always             project_host bindings sync
 agent_stop_background                        always             project_host bindings async
 agent_subscribe                              always             project_host bindings sync
+agent_swarm_available                        always             project_host bindings sync
+agent_swarm_get                              always             project_host bindings sync
+agent_swarm_list                             always             project_host bindings sync
+agent_swarm_machine_agents                   trusted            project_host bindings async
+agent_swarm_machines                         always             project_host bindings sync
+agent_swarm_move_member                      trusted            project_host bindings async
+agent_swarm_remove_member                    always             project_host bindings sync
+agent_swarm_resume                           trusted            project_host bindings sync
+agent_swarm_stop                             always             project_host bindings sync
 agent_unarchive                              always             project_host bindings sync
 agent_unqueue                                always             project_host bindings sync
 agent_unsubscribe                            always             project_host bindings sync
@@ -124,8 +134,14 @@ app_update_announcement                      always             desktop      bin
 app_update_status                            always             desktop      bindings sync
 app_update_window_ready                      always             desktop      bindings sync
 apply_workspace_edit                         always             project_host bindings async
+aspnet_route_sources                         trusted            desktop      bindings async
+assembly_decompile                           always             project_host bindings async
+assembly_members                             always             project_host bindings async
+assembly_probe                               always             project_host bindings async
+assembly_types                               always             project_host bindings async
 build_compile_file                           trusted            project_host bindings async
 build_dotnet_command                         trusted            project_host bindings async
+build_dotnet_ef                              trusted            project_host bindings async
 build_dotnet_format                          trusted            project_host bindings async
 build_dotnet_publish                         trusted            project_host bindings async
 build_model                                  trusted            project_host bindings async
@@ -430,6 +446,7 @@ java_build_workspace                         trusted            project_host bin
 java_debug_adapter                           trusted            project_host bindings sync
 java_debug_server                            trusted            project_host bindings async
 java_junit_runner                            trusted            project_host bindings async
+java_library_constants                       trusted            project_host bindings async
 java_resolve_launch                          trusted            project_host bindings async
 jdk_download                                 always             project_host bindings async
 jdk_download_location                        always             project_host bindings sync
@@ -453,6 +470,7 @@ lsp_code_actions                             trusted            project_host bin
 lsp_code_lens                                trusted            project_host bindings async
 lsp_color_presentations                      trusted            project_host bindings async
 lsp_completion                               trusted            project_host bindings async
+lsp_doc_comment_stub                         trusted            project_host bindings async
 lsp_document_colors                          trusted            project_host bindings async
 lsp_document_highlights                      trusted            project_host bindings async
 lsp_document_links                           trusted            project_host bindings async
@@ -538,6 +556,11 @@ menu_model                                   always             desktop      bin
 menu_refresh                                 always             desktop      bindings sync
 menu_set_disabled                            always             desktop      bindings sync
 menu_set_remote_recent                       always             desktop      bindings sync
+mobile_cancel_pairing                        always             desktop      bindings async
+mobile_device_remove                         outside_restricted desktop      bindings async
+mobile_devices                               always             desktop      bindings async
+mobile_pair                                  outside_restricted desktop      bindings async
+nav_document_file                            always             project_host bindings async
 nav_index_definitions                        always             project_host bindings async
 nav_inheritance                              always             project_host bindings async
 nav_pytest_fixture_rename                    always             project_host bindings async
@@ -732,6 +755,7 @@ run_close_stdin                              trusted            project_host bin
 run_configs                                  trusted            project_host bindings async
 run_container_path                           trusted            project_host bindings async
 run_container_xdebug                         trusted            project_host bindings async
+run_dotnet_discover_tests                    trusted            project_host bindings async
 run_dotnet_resolve                           trusted            project_host bindings async
 run_env_files                                trusted            project_host bindings async
 run_gradle_init_script                       trusted            project_host bindings async
@@ -760,6 +784,7 @@ run_tomcat_sync                              trusted            project_host bin
 run_tomcat_update                            trusted            project_host bindings async
 run_without_derived                          trusted            project_host bindings async
 run_xcode_test_results                       trusted            project_host bindings async
+sbt_sync                                     trusted            project_host bindings async
 scaffold_catalog                             always             project_host bindings sync
 scaffold_create                              always             project_host bindings async
 scaffold_free_name                           always             project_host bindings async
@@ -773,6 +798,7 @@ sdk_container_python_refresh                 trusted            project_host bin
 sdk_detect                                   outside_restricted project_host bindings async
 sdk_dotnet_pin                               outside_restricted project_host bindings async
 sdk_dotnet_status                            outside_restricted project_host bindings async
+sdk_dotnet_user_secrets                      trusted            project_host bindings async
 sdk_flutter_at                               outside_restricted project_host bindings async
 sdk_jdk_at                                   outside_restricted project_host bindings async
 sdk_locate_tools                             outside_restricted project_host bindings async
@@ -853,10 +879,12 @@ svn_revert_revision                          trusted            project_host bin
 svn_revisions_between                        trusted            project_host bindings async
 svn_set_property                             trusted            project_host bindings async
 svn_set_property_options                     trusted            project_host bindings async
+svn_source_revisions                         trusted            project_host bindings async
 svn_switch_url                               trusted            project_host bindings async
 svn_unlock                                   trusted            project_host bindings async
 svn_update_options                           trusted            project_host bindings async
 svn_upgrade                                  trusted            project_host bindings async
+svn_url_repository_root                      outside_restricted project_host bindings async
 svn_version                                  always             project_host bindings async
 svn_working_copy_info                        trusted            project_host bindings async
 syntax_errors                                always             project_host bindings async
@@ -1085,6 +1113,7 @@ window_open_settings                         always             desktop      bin
 window_ready_to_close                        always             desktop      bindings async
 window_set_smooth_scrolling                  always             desktop      bindings sync
 window_set_titlebar_height                   always             desktop      bindings sync
+window_start_dictation                       always             desktop      bindings sync
 window_start_drag                            always             desktop      bindings sync
 window_take_launch                           always             desktop      bindings sync
 window_take_settings_init                    always             desktop      bindings sync

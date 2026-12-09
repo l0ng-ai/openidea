@@ -101,6 +101,17 @@ describe("Build and run using: Gradle", () => {
     expect(run.args.slice(-2)).toEqual(["--offline", ":app:openideaRun"]);
   });
 
+  it("launches the JavaExec task with the configuration's JRE when it names one", () => {
+    const app = applicationConfig({ className: "a.Tool" }, "app/src/main/java/a/Tool.java", []);
+    expect(delegatedGradleConfig(app, "app", ctx)!.args.some((a) => a.startsWith("-Dopenidea.run.java="))).toBe(false);
+    const jdk8 = delegatedGradleConfig({ ...app, command: "/jdks/jdk8/bin/java" }, "app", ctx)!;
+    expect(jdk8.args).toContain("-Dopenidea.run.java=/jdks/jdk8/bin/java");
+    // In place of the toolchain launcher: Gradle refuses a task with both.
+    expect(RUN_SCRIPT).toContain(
+      "if (javaExe) t.executable = javaExe\n            else if (t.hasProperty('javaLauncher'))",
+    );
+  });
+
   it("forwards the run configuration's environment to the JavaExec task", () => {
     const app: RunConfig = {
       ...applicationConfig(

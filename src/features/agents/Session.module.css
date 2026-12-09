@@ -225,7 +225,7 @@
 }
 .conversationRow {
   min-width: 0;
-  contain-intrinsic-size: auto 120px;
+  contain-intrinsic-size: auto var(--row-height, 120px);
 }
 /* Laid out once, a row away from the view skips rendering at its remembered size (`useOffscreenRows`). */
 .conversationRow[data-measured]:not([data-near]) {
@@ -431,6 +431,9 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+}
+.swarmReplyLink {
+  margin-top: var(--space-1);
 }
 .agentAuthor {
   display: flex;
@@ -1383,7 +1386,7 @@
 }
 .queued {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--space-1-5);
   min-height: var(--h-field);
   padding: 4px 4px 4px 8px;
@@ -1393,7 +1396,6 @@
 }
 .queuedIcon {
   flex: none;
-  margin-top: 4px;
 }
 .queuedBody {
   flex: 1;
@@ -2800,6 +2802,23 @@
 .toolCardHeader:hover {
   color: var(--fg);
 }
+.processBody > .commandCard {
+  margin-block: 0;
+}
+.processBody > .commandCard:not(:has(.toolDetails[open])) {
+  border-color: transparent;
+  border-radius: var(--radius-row);
+  background: transparent;
+}
+.processBody .commandCard .toolCardHeader {
+  min-height: var(--h-row);
+  padding: 0 var(--space-1);
+  background: transparent;
+}
+.processBody .commandCard .toolCardHeader:hover,
+.processBody .commandCard .toolCardHeader:focus-within {
+  background: var(--bg-tree-hover);
+}
 .toolCardFile {
   flex: none;
   padding: 0;
@@ -2939,11 +2958,21 @@
 }
 
 /* Inline references are links, including those written as code spans in a reply. */
+.iconReference {
+  /* Reserve the icon’s space on the first line so long labels still flow with the paragraph. */
+  position: relative;
+  padding-inline-start: calc(var(--reference-icon-size) + var(--space-1));
+}
+.shortReference {
+  white-space: nowrap;
+}
 .inlineEntityIcon {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0;
   display: inline-flex;
+  height: 1em;
   align-items: center;
-  vertical-align: -2px;
-  margin-right: 4px;
   -webkit-user-select: none;
   user-select: none;
 }
@@ -2961,8 +2990,7 @@
   text-decoration: underline;
 }
 .entityLink {
-  display: inline-block;
-  padding: 0 var(--space-0-5);
+  padding-inline-end: var(--space-0-5);
 }
 .entityLink[data-gh-state="open"] .inlineEntityIcon {
   color: var(--success);

@@ -182,6 +182,7 @@ mod tests {
             match arg {
                 ArgDef::Plain(a) => out.push(a),
                 ArgDef::When { args, .. } => out.extend(args.iter().map(String::as_str)),
+                ArgDef::Options { .. } => {}
             }
         }
         out.extend(step.env.values().map(String::as_str));

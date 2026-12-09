@@ -1,5 +1,4 @@
-@import "@fontsource-variable/inter";
-@import "@fontsource-variable/jetbrains-mono";
+@import "./fonts.css";
 @import "./tokens.css";
 
 /* Monochrome icons default to the theme icon grey; callers override for selected / disabled.
@@ -322,6 +321,11 @@ a:hover {
 }
 :root[data-aa-editor="none"] .cm-editor {
   -webkit-font-smoothing: none;
+}
+
+/* Hints for keys (↑ ↓ Navigate, ↵ Insert, Esc Close) mean nothing without a keyboard. */
+:root[data-touch] [data-keyboard-hints] {
+  display: none;
 }
 
 /* Plugin foreground pairs. The mark sets only these two variables; this rule

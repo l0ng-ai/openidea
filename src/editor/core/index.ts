@@ -17,6 +17,13 @@ import { formatDocument } from "@/editor/lsp/format";
 import { chooserTitle, locationItems, pinToFind } from "@/editor/lsp/navigation";
 import { openPopup } from "@/editor/lsp/popupStore";
 import { editorController, useTabs } from "./controller";
+import {
+  canMaximizeInSplit,
+  isMaximizedInSplit,
+  maximizeInSplit,
+  restoreSplitLayouts,
+  snapshotSplitLayouts,
+} from "./splitSizes";
 import { previewExtensions } from "./cm/preview";
 import { registerEditorActions } from "./actions";
 import { registerLibrarySourcesActions } from "./librarySources";
@@ -27,6 +34,7 @@ import { GotoLineDialog } from "./view/GotoLineDialog";
 import { PasteHistoryDialogHost, registerPasteHistoryActions } from "./view/PasteHistoryDialog";
 import { NavBarPopup } from "./view/NavBarPopup";
 import { installClipboardTracking } from "./clipboardHistory";
+import { installEmbeddedDocumentHost } from "./embeddedDocuments";
 import {
   CaretStatus,
   EncodingStatus,
@@ -82,6 +90,20 @@ export function activate(): void | (() => void) {
       const handle = editorsFor(path)[0];
       return !!handle && (await formatDocument(handle.view, { explicit: false, selectionOnly: false })).applied;
     },
+    snapshotSplitLayouts: () => snapshotSplitLayouts(useTabs.getState().layout),
+    canMaximizeActiveSplit: () => {
+      const { layout, activePane } = useTabs.getState();
+      return canMaximizeInSplit(layout, activePane);
+    },
+    isActiveSplitMaximized: () => {
+      const { layout, activePane } = useTabs.getState();
+      return isMaximizedInSplit(layout, activePane);
+    },
+    maximizeActiveSplit: () => {
+      const { layout, activePane } = useTabs.getState();
+      return maximizeInSplit(layout, activePane);
+    },
+    restoreSplitLayouts: (saved) => restoreSplitLayouts(useTabs.getState().layout, saved),
   });
   _provideDocumentAttacher((path, options) => ctrl.attachDocument(path, options));
   _provideCopyPathChooser(openCopyPathChooser);
@@ -99,6 +121,7 @@ export function activate(): void | (() => void) {
     registerOverlay({ id: "editor.pasteHistory", component: PasteHistoryDialogHost }),
     registerOverlay({ id: "editor.navigationBar", component: NavBarPopup }),
     installClipboardTracking(),
+    installEmbeddedDocumentHost((path, doc) => ctrl.adoptDocument(path, doc)),
     registerStatusItem({
       id: "editor.breadcrumbs",
       align: "left",

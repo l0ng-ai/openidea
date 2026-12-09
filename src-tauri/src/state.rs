@@ -23,6 +23,8 @@ pub struct AppState {
     pub askpass: Option<ide_ssh::askpass::AskpassServer>,
     /// Remote development connections, by window label.
     pub remote_dev: crate::remote_dev::Connections,
+    /// Phones paired with this desktop, and their connections.
+    pub mobile: Arc<crate::mobile::Mobile>,
     /// Built-in loopback HTTP `/api/file/<path>:<line>` server.
     pub built_in_server: crate::built_in_server::BuiltInServer,
     /// Broadcasts to every window.
@@ -97,6 +99,8 @@ impl AppState {
         let languages = Arc::new(LanguageRegistry::load(Some(&config_dir.join("languages")))?);
         let sink_app = app.clone();
         let sink_runtime = runtime.clone();
+        let mobile = Arc::new(crate::mobile::Mobile::new(&config_dir, &data_dir));
+        let sink_mobile = mobile.clone();
         let host = Arc::new(
             Host::new(ide_host::HostConfig {
                 config_dir: config_dir.clone(),
@@ -105,6 +109,9 @@ impl AppState {
                 languages: languages.clone(),
                 syntax,
                 sink_for: Box::new(move |window| {
+                    if let Some(sink) = sink_mobile.sink(window) {
+                        return sink;
+                    }
                     coalescing_sink(
                         Arc::new(TauriSink { app: sink_app.clone(), window: Some(window.to_owned()) }),
                         sink_runtime.clone(),
@@ -130,6 +137,7 @@ impl AppState {
             sink: global_sink,
             plugins: crate::commands::plugin::create_host(&app, &data_dir, &host)?,
             remote_dev: crate::remote_dev::Connections::default(),
+            mobile,
             built_in_server: crate::built_in_server::BuiltInServer::default(),
             host,
             startup: Startup {

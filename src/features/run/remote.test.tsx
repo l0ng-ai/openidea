@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 
 const ipc = vi.hoisted(() => ({
   runStart: vi.fn(),
@@ -42,6 +42,7 @@ import { executeAction, registerActions } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { IpcError, type RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { withRunTarget } from "@/platform/runTargetSelection";
 import { usePluginRunTargets } from "@/platform/pluginRunTargets";
 import { DEFAULT_RUN_TARGET, type RunTargetValid } from "@/platform/remoteSettings";
 import {
@@ -66,7 +67,7 @@ import {
   type RemedyDeps,
 } from "./remote";
 import { onRunExited, resetRuns, saveUserConfigs, startRun, useRun } from "./store";
-import { newConfigOfType } from "./types";
+import { blankTemplate, BUILTIN_TYPES, newConfigOfType } from "./types";
 
 const cfg = (id: string, extra: Partial<RunConfig> = {}): RunConfig => ({
   id,
@@ -146,6 +147,101 @@ describe("run targets", () => {
     await saveUserConfigs(userConfigs([remote, cfg("local")]));
     const saved = ipc.runSaveConfigs.mock.calls[0]![0] as RunConfig[];
     expect(saved.map((c) => c.target)).toEqual(["box", undefined]);
+  });
+
+  it.each([
+    { ports: ["8019:8069"], runOptions: "--no-deps" },
+    { ports: [], runOptions: "" },
+  ])("copies the template Compose override without sharing it: %j", (pair) => {
+    const type = BUILTIN_TYPES.find((t) => t.id === "shell")!;
+    const template = { ...blankTemplate(type), target: "stack", composeOverride: pair };
+    const first = newConfigOfType(type, [], template);
+    const second = newConfigOfType(type, [first], template);
+    expect(first.composeOverride).toEqual(pair);
+    first.composeOverride!.ports.push("8020:8069");
+    first.composeOverride!.runOptions = "--service-ports";
+    expect(template.composeOverride).not.toBe(first.composeOverride);
+    expect(second.composeOverride).toEqual(pair);
+    expect(pair.ports).not.toContain("8020:8069");
+  });
+
+  it("warns only about other process configurations publishing on the same effective Compose target", () => {
+    const stack = { ...box, id: "stack", kind: "compose", ports: ["8019:8069"] };
+    useProject.setState({ settings: { runTargets: [stack], run: { defaultTarget: stack.id } } as never });
+    const blue = cfg("Blue", { target: stack.id });
+    const all = [
+      blue,
+      cfg("Default"),
+      cfg("Remote", { target: "elsewhere" }),
+      cfg("Local", { target: "" }),
+      cfg("template:shell"),
+      cfg("Group", { kind: "compound" }),
+      cfg("Empty", { composeOverride: { ports: [], runOptions: "" } }),
+    ];
+    const form = (template = false, peers = all) => (
+      <ConfigForm
+        config={blue}
+        all={peers}
+        type={undefined}
+        errors={{}}
+        onChange={vi.fn()}
+        template={template}
+        modifyRequest={0}
+      />
+    );
+    const view = render(form());
+    const warning = () => screen.queryByRole("status");
+    expect(warning()).toHaveTextContent(/Default/);
+    expect(warning()).not.toHaveTextContent(/Blue|Remote|Local|template|Group|Empty/);
+    view.rerender(form(true));
+    expect(warning()).not.toBeInTheDocument();
+    view.rerender(form(false, [blue]));
+    expect(warning()).not.toBeInTheDocument();
+  });
+
+  it("inherits the effective Compose pair live and detaches both values together", () => {
+    const stack = { ...box, id: "stack", kind: "compose", ports: ["8019:8069"], runOptions: "--no-deps" };
+    const others = [box, { ...box, id: "image", kind: "docker" }, { ...box, id: "distro", kind: "wsl" }];
+    const settings = { runTargets: [...others, stack], run: { defaultTarget: "stack" } };
+    useProject.setState({ settings: settings as never });
+    const change = vi.fn();
+    const form = (config: RunConfig) => (
+      <ConfigForm config={config} all={[]} type={undefined} errors={{}} onChange={change} modifyRequest={0} />
+    );
+    const blue = cfg("Blue");
+    const view = render(form(blue));
+    const toggle = () => screen.getByRole("checkbox", { name: "Inherit ports and run options from target" });
+    const ports = () => screen.getByRole("textbox", { name: "Published ports" });
+    const options = () => screen.getByRole("textbox", { name: "Run options" });
+    expect(toggle()).toBeChecked();
+    expect(ports()).toHaveAttribute("readonly");
+    expect(options()).toHaveAttribute("readonly");
+    fireEvent.click(toggle());
+    const green = { ...change.mock.lastCall![0], id: "Green" };
+    expect(green.composeOverride).toEqual({ ports: stack.ports, runOptions: stack.runOptions });
+    act(() =>
+      useProject.setState({
+        settings: {
+          ...settings,
+          runTargets: [...others, { ...stack, ports: ["9000:8069"], runOptions: "--label live=yes" }],
+        } as never,
+      }),
+    );
+    expect(ports()).toHaveValue("9000:8069");
+    expect(options()).toHaveValue("--label live=yes");
+    view.rerender(form(green));
+    expect(ports()).toHaveValue("8019:8069");
+    expect(options()).not.toHaveAttribute("readonly");
+    fireEvent.change(ports(), { target: { value: "" } });
+    view.rerender(form(change.mock.lastCall![0]));
+    fireEvent.change(options(), { target: { value: "" } });
+    expect(change.mock.lastCall![0].composeOverride).toEqual({ ports: [], runOptions: "" });
+    fireEvent.click(toggle());
+    expect(change.mock.lastCall![0]).not.toHaveProperty("composeOverride");
+    for (const target of ["", "box", "image", "distro", "missing"]) {
+      view.rerender(form({ ...green, target }));
+      expect(screen.queryByRole("textbox", { name: "Published ports" })).not.toBeInTheDocument();
+    }
   });
 
   it("are chosen under “Run on” in the configuration form", () => {
@@ -699,6 +795,20 @@ describe("the container a run is in", () => {
     settings(".venv/bin/python");
     expect(containerTarget(cfg("a", { kind: "python" }), targets)).toBeNull();
     expect(containerTarget(cfg("a", { target: "web" }), targets)).toBe("web");
+  });
+
+  it("uses the Python interpreter before Default for the form, Run and Debug", () => {
+    useProject.setState({
+      settings: {
+        run: { defaultTarget: "box" },
+        languages: { python: { interpreter: "target:web" } },
+        runTargets: [box, web],
+      } as never,
+    });
+    const python = cfg("app", { kind: "fastapi" });
+    expect(withRunTarget(python).target).toBe("web");
+    expect(withRunTarget({ ...python, target: "" }).target).toBe("");
+    expect(containerTarget(python)).toBe("web");
   });
 
   it("is a WSL target too: its printed paths are looked up there", () => {

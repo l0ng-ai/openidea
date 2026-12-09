@@ -38,6 +38,8 @@ function presetOf(parent: string | null): string {
   if (/^netbeans/i.test(p)) return mac ? "netbeans-macos" : "netbeans-windows";
   if (/^visual studio/i.test(p)) return mac ? "visualstudio-macos" : "visualstudio-windows";
   if (/^resharper/i.test(p)) return mac ? "resharper-macos" : "resharper-windows";
+  // "Mac OS X" is the keymap IDEA shows as "IntelliJ IDEA Classic"; "Mac OS X 10.5+" is "macOS".
+  if (p === "Mac OS X") return "intellij-classic-macos";
   if (mac) return "intellij-macos";
   // IDEA's Emacs keymap (and copies of it) inherits $default.
   if (p === "$default" || /^default for/i.test(p) || /^emacs\b/i.test(p)) return "intellij-windows";

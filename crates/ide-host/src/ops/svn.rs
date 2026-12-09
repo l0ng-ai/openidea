@@ -456,6 +456,7 @@ pub async fn svn_checkout(
     revision: Option<String>,
     depth: Option<SvnDepth>,
     ignore_externals: Option<bool>,
+    force: Option<bool>,
 ) -> IdeResult<()> {
     let ctx = svn_context_for_window(host, window);
     let dest_for_work = dest.clone();
@@ -475,6 +476,7 @@ pub async fn svn_checkout(
                 &dest_for_work,
                 depth.map(Into::into).unwrap_or_default(),
                 ignore_externals.unwrap_or(false),
+                force.unwrap_or(false),
                 ctx,
                 &cancel,
                 report,
@@ -483,6 +485,22 @@ pub async fn svn_checkout(
         },
     )
     .await
+}
+
+/// The root URL of the repository a remote `url` is in: Get from VCS › Subversion checks a
+/// folder out under its path from there, as IntelliJ's checkout does.
+#[command(trust = outside_restricted)]
+pub async fn svn_url_repository_root(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    url: String,
+) -> IdeResult<String> {
+    let ctx = svn_context_for_window(host, window);
+    let cancel = host.begin_request(request);
+    let result = blocking(move || ide_svn::repository_root_url(&url, ctx, &cancel)).await;
+    host.end_request(request);
+    result
 }
 
 /// Lists direct child entries of a remote repository URL (`svn list --xml`).
@@ -921,6 +939,33 @@ pub async fn svn_revisions_between(
     result
 }
 
+/// Merge From…: the files of `revisions` of `source_url`, newest first, each also given as its
+/// place in the working copy at `repo` (what merging them changes there).
+#[command(trust = trusted)]
+pub async fn svn_source_revisions(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    repo: Option<PathBuf>,
+    source_url: String,
+    revisions: Vec<u32>,
+) -> IdeResult<Vec<SvnIncomingRevision>> {
+    let project = host.project(window)?;
+    project.require_trust()?;
+    let cancel = host.begin_project_request(window, request);
+    let result = blocking(move || {
+        with_working_copy(&project, repo.as_deref(), |wc| {
+            let root = wc.root().display().to_string();
+            let revisions: Vec<u64> = revisions.into_iter().map(u64::from).collect();
+            let found = wc.source_revisions(&source_url, &revisions, &cancel)?;
+            Ok(found.into_iter().map(|r| incoming_revision(&root, r)).collect())
+        })
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
 /// Incoming: for each Subversion working copy, the revisions the server has that it does not, as
 /// IntelliJ's Incoming tab lists them. The working copies are read side by side, so one whose
 /// server does not answer does not hold up the others. `quiet` (the tab reading by itself, not a
@@ -1340,6 +1385,7 @@ ide_command::domain!(
     svn_incoming,
     svn_incoming_revisions,
     svn_revisions_between,
+    svn_source_revisions,
     svn_list_url,
     svn_ignore_pattern,
     svn_item_url,
@@ -1361,6 +1407,7 @@ ide_command::domain!(
     svn_switch_url,
     svn_unlock,
     svn_upgrade,
+    svn_url_repository_root,
     svn_update_options,
     svn_version,
     svn_working_copy_info,

@@ -538,6 +538,28 @@ export function richTextCopyExtension(byDefault: boolean): Extension {
  * same value (#2480), so editors opened afterwards match the others.
  */
 let sharedFontZoom = 0;
+const sharedFontZoomListeners = new Set<(zoom: number, reset: boolean) => void>();
+
+export function getSharedFontZoom(): number {
+  return sharedFontZoom;
+}
+
+export function subscribeSharedFontZoom(listener: (zoom: number, reset: boolean) => void): () => void {
+  sharedFontZoomListeners.add(listener);
+  return () => void sharedFontZoomListeners.delete(listener);
+}
+
+/** Updates the shared font zoom (for `wheelZoomScope === "all"`) across all open editors and listeners. */
+export function setSharedFontZoom(value: number): void {
+  const next = Math.max(-6, Math.min(36, value));
+  const changed = next !== sharedFontZoom;
+  sharedFontZoom = next;
+  for (const ed of useEditorRegistry.getState().editors) {
+    if (ed.view.state.field(fontZoom, false) === undefined) continue;
+    if (ed.view.state.field(fontZoom) !== next) ed.view.dispatch({ effects: setFontZoom.of(next) });
+  }
+  if (changed) for (const listener of sharedFontZoomListeners) listener(next, false);
+}
 
 const fontZoomListeners = new WeakMap<EditorView, (zoom: number | null) => void>();
 let activeFontZoomListener: ((zoom: number | null) => void) | undefined;
@@ -585,16 +607,12 @@ export function stepAllEditorsFontZoom(origin: EditorView, delta: number): void 
   if (current === undefined) return;
   const next = Math.max(-6, Math.min(36, current + delta));
   if (next === current) return;
-  setEveryEditorFontZoom(next);
+  setSharedFontZoom(next);
 }
 
 /** Sets the font zoom of every open editor, and the value new editors start from. */
 function setEveryEditorFontZoom(zoom: number): void {
-  sharedFontZoom = zoom;
-  for (const ed of useEditorRegistry.getState().editors) {
-    if (ed.view.state.field(fontZoom, false) === undefined) continue;
-    if (ed.view.state.field(fontZoom) !== zoom) ed.view.dispatch({ effects: setFontZoom.of(zoom) });
-  }
+  setSharedFontZoom(zoom);
 }
 
 /** Resets one editor's font zoom to 0. */
@@ -611,6 +629,7 @@ export function resetEditorFontZoom(view: EditorView): void {
 export function resetAllEditorsFontZoom(): void {
   sharedFontZoom = 0;
   for (const ed of useEditorRegistry.getState().editors) resetEditorFontZoom(ed.view);
+  for (const listener of sharedFontZoomListeners) listener(0, true);
 }
 
 /** Steps font zoom according to `editor.general.wheelZoomScope` (`active` editor by default, or `all` editors). */
@@ -754,7 +773,7 @@ function caretOnScreen(view: EditorView, pos: number): boolean {
 }
 
 /** Movement in px that turns an editor press into a drag rather than a click. */
-const POINTER_DRAG_SLOP = 4;
+export const POINTER_DRAG_SLOP = 4;
 
 /** The caret position transitions the glide adds; nothing else on a caret is ours to cancel. */
 const CARET_MOVE_PROPERTIES = new Set(["left", "top", "width", "height"]);
@@ -995,8 +1014,9 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (!o.readOnly)
     keys.push(
       { key: "Enter", run: enterInBlockComment },
-      { key: "Enter", run: enterInLineComment },
+      // Before the plain line comment, which would continue a split C# `///` line as `//`.
       { key: "Enter", run: enterAfterDocLineComment(o.language ?? "") },
+      { key: "Enter", run: enterInLineComment },
       { key: "Enter", run: enterInStringLiteral(o.language ?? "") },
     );
   if (!k.smartIndent) keys.push({ key: "Enter", run: insertNewlineKeepIndent });
