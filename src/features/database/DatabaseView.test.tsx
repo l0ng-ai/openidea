@@ -67,6 +67,29 @@ describe("data source folders", () => {
     expect(tree.getByText("PostgreSQL").closest('[role="treeitem"]')).toHaveAttribute("aria-level", "2");
     expect(tree.getByText("SQLite").closest('[role="treeitem"]')).toHaveAttribute("aria-level", "1");
   });
+
+  it("lists sources alphabetically at the root and inside folders, like IntelliJ", () => {
+    useDatabase.setState({
+      sources: [
+        { id: "pg", name: "PostgreSQL", driver: "postgres" },
+        { id: "lite", name: "SQLite", driver: "sqlite" },
+        { id: "mysql", name: "MySQL", driver: "mysql" },
+        { id: "prod1", name: "zeta-prod", driver: "postgres" },
+        { id: "prod2", name: "alpha-prod", driver: "postgres" },
+      ],
+      folders: [{ id: "prod", name: "Production", order: 0, sources: ["prod1", "prod2"] }],
+      treeExpanded: new Set(["source-folder:prod"]),
+    });
+    render(<DatabaseView />);
+    const tree = within(screen.getByRole("tree", { name: "Data sources" }));
+    const namesOf = (level: number) =>
+      tree
+        .getAllByRole("treeitem")
+        .filter((item) => item.getAttribute("aria-level") === String(level))
+        .map((item) => item.textContent?.split("\n")[0] ?? "");
+    expect(namesOf(2).slice(0, 2)).toEqual(["alpha-prod", "zeta-prod"]);
+    expect(namesOf(1)).toEqual(["Production2", "MySQL", "PostgreSQL", "SQLite", "Query Workspace"]);
+  });
 });
 
 afterEach(async () => {
