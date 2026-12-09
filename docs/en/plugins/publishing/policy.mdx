@@ -7,7 +7,7 @@ OpenIDEA's plugin security rests on three layers. Each is described here togethe
 
 1. **The sandbox and capabilities.** Plugin code runs in a WebAssembly sandbox and can only reach files, the network, processes and secrets through capabilities the user approved. This is the main protection, and it applies to every plugin wherever it came from.
 2. **Signatures.** A publisher signs its packages. The marketplace index says which key belongs to which publisher, so the IDE can tell who published a package and whether it changed.
-3. **Review.** Official plugins are reviewed as part of the OpenIDEA repository. New community publishers and plugins are reviewed by a registry maintainer before they are listed.
+3. **Review.** New publishers and plugins are reviewed by a registry maintainer before they are listed.
 
 <Warning>
   A high-risk capability (`process:`, `fs.read:`, `fs.write:`, `ipc:`, `ide.commands`) is equivalent to running
@@ -50,10 +50,6 @@ The index can revoke plugin versions (or all versions of a plugin) and publisher
 Release builds of OpenIDEA carry the official publisher's public key, built in from the release's signing key. Plugins named `openidea.*` must be signed with it, or with a key it endorsed, whatever keys an index lists for `openidea`. Development builds from source have no built-in key and trust what the index says.
 
 ## What review exists
-
-### Official plugins
-
-The `openidea.*` plugins live in [`plugins/official/`](https://github.com/l0ng-ai/openidea/tree/main/plugins/official). Changes go through the repository's normal pull request review and CI. CI rebuilds every plugin and fails when a checked-in component is stale (`plugins/build.sh --check`). The release workflow builds and signs them with the official key.
 
 ### Community registry
 

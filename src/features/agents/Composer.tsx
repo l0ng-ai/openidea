@@ -132,7 +132,25 @@ const MAX_ITEMS = 12;
 const MAX_OPEN_EDITORS = 5;
 const NO_IMAGES: AgentImage[] = [];
 
-type Section = "command" | "skill" | "open" | "project" | "context" | "files" | "sessions" | "prs";
+type Section =
+  | "command"
+  | "skill"
+  | "open"
+  | "project"
+  | "context"
+  | "files"
+  | "sessions"
+  | "prs"
+  | ComposerMention["group"];
+
+/** Who or where `@` can name besides files (a swarm's members, agents, machines): inserted as `@name`. */
+export interface ComposerMention {
+  group: "members" | "agents" | "machines";
+  /** What follows `@`. */
+  name: string;
+  detail?: string;
+  icon?: string;
+}
 
 type Item =
   | {
@@ -148,6 +166,7 @@ type Item =
   | { kind: "symbol"; symbol: SymbolMatch; path: string; rel: string }
   | { kind: "pr"; pr: PullRequestSummary }
   | { kind: "session"; task: AgentTask }
+  | { kind: "mention"; mention: ComposerMention }
   /** A `!` command line's completion: an earlier command, or a path for the word at the caret. */
   | { kind: "shell"; text: string; dir?: boolean; history?: boolean }
   | { kind: "section"; source: Section };
@@ -175,6 +194,9 @@ const SECTION_TITLES: Record<Section, string> = {
   files: "Files",
   sessions: "Sessions",
   prs: "Pull Requests",
+  members: "Members",
+  agents: "Agents",
+  machines: "Machines",
 };
 
 const MAX_SESSION_ITEMS = 4;
@@ -235,6 +257,8 @@ export interface ComposerProps {
   readOnly?: boolean;
   /** Opens the per-session MCP servers picker when `/mcp` is run. */
   onOpenMcp?: () => void;
+  /** Names `@` offers above the files, by group. */
+  mentions?: readonly ComposerMention[];
   /** Opens the per-session skills picker when `/skills` is run. */
   onOpenSkills?: () => void;
   /** Opens the per-session memory picker when `/memory` or `/memories` is run. */
@@ -331,6 +355,7 @@ export function Composer(props: ComposerProps) {
   const draftFiles = draft?.files;
   const attached = useMemo(() => draftFiles?.filter((f) => f.attached) ?? [], [draftFiles]);
   const [preview, setPreview] = useState<AgentImage | null>(null);
+  const [previewAnchor, setPreviewAnchor] = useState<HTMLElement | null>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const pendingImages = useRef(new Map<symbol, number>());
@@ -732,8 +757,19 @@ export function Composer(props: ComposerProps) {
             .slice(0, MAX_SESSION_ITEMS)
             .map((task) => ({ kind: "session" as const, task }))
         : [];
-      if (!sources.length && !matchedSessions.length) return files;
-      const out: Item[] = [];
+      const mentioned: Item[] = [];
+      for (const group of ["members", "agents", "machines"] as const) {
+        const inGroup = (props.mentions ?? []).filter(
+          (m) => m.group === group && (!q || m.name.toLowerCase().includes(q)),
+        );
+        if (inGroup.length)
+          mentioned.push(
+            { kind: "section", source: group },
+            ...inGroup.map((mention) => ({ kind: "mention" as const, mention })),
+          );
+      }
+      if (!sources.length && !matchedSessions.length && !mentioned.length) return files;
+      const out: Item[] = [...mentioned];
       if (sources.length) {
         out.push(
           { kind: "section", source: "context" },
@@ -817,6 +853,7 @@ export function Composer(props: ComposerProps) {
     props.onOpenMcp,
     props.onOpenSkills,
     props.onOpenMemory,
+    props.mentions,
     tx,
   ]);
   const activeIndex = items[active] && !isSection(items[active]!) ? active : firstSelectable(items, isSection);
@@ -884,6 +921,12 @@ export function Composer(props: ComposerProps) {
         if (at.from > doc.length || at.to > doc.length || doc.sliceString(at.from, at.to) !== expectedToken) return;
         insertBlock(view, at.from, at.to, "text", summarizeSessionReference(item.task, entries));
       });
+      return;
+    }
+    if (item.kind === "mention") {
+      const next = applyCompletion(current, completion, `@${item.mention.name}`);
+      setText(next.text, next.caret);
+      setCompletion(null);
       return;
     }
     if (item.kind === "context") {
@@ -1770,15 +1813,17 @@ export function Composer(props: ComposerProps) {
                     ? `pr:${item.pr.number}`
                     : item.kind === "session"
                       ? `session:${item.task.id}`
-                      : item.kind === "shell"
-                        ? `shell:${item.history ? "history" : "path"}:${item.text}`
-                        : item.kind === "context"
-                          ? `context:${item.source.id}`
-                          : item.kind === "symbol"
-                            ? `symbol:${item.path}:${item.symbol.range.start.line}:${item.symbol.name}`
-                            : item.kind === "commandArg"
-                              ? `commandArg:${item.command}:${item.subcommand ?? ""}:${item.choice.name}`
-                              : `${item.command.source ?? "command"}:${item.command.name}`
+                      : item.kind === "mention"
+                        ? `mention:${item.mention.group}:${item.mention.name}`
+                        : item.kind === "shell"
+                          ? `shell:${item.history ? "history" : "path"}:${item.text}`
+                          : item.kind === "context"
+                            ? `context:${item.source.id}`
+                            : item.kind === "symbol"
+                              ? `symbol:${item.path}:${item.symbol.range.start.line}:${item.symbol.name}`
+                              : item.kind === "commandArg"
+                                ? `commandArg:${item.command}:${item.subcommand ?? ""}:${item.choice.name}`
+                                : `${item.command.source ?? "command"}:${item.command.name}`
             }
             isSection={isSection}
             renderSection={(item) => item.kind === "section" && tx(SECTION_TITLES[item.source])}
@@ -1811,6 +1856,14 @@ export function Composer(props: ComposerProps) {
                   </>
                 );
               }
+              if (item.kind === "mention")
+                return (
+                  <>
+                    <Icon name={item.mention.icon ?? "swarm"} size={16} />
+                    <span className={styles.itemName}>@{item.mention.name}</span>
+                    {item.mention.detail && <span className={styles.itemDetail}>{item.mention.detail}</span>}
+                  </>
+                );
               if (item.kind === "context")
                 return (
                   <>
@@ -1889,7 +1942,7 @@ export function Composer(props: ComposerProps) {
               );
             }}
           />
-          <div className={styles.popupFooter} aria-hidden="true">
+          <div className={styles.popupFooter} aria-hidden="true" data-keyboard-hints="">
             <span>
               <kbd>↑</kbd>
               <kbd>↓</kbd> {tx("Navigate")}
@@ -1952,7 +2005,14 @@ export function Composer(props: ComposerProps) {
               className={styles.image}
               title={img.name ?? undefined}
             >
-              <button type="button" className={styles.previewImage} onClick={() => setPreview(img)}>
+              <button
+                type="button"
+                className={styles.previewImage}
+                onClick={(event) => {
+                  setPreviewAnchor(event.currentTarget);
+                  setPreview(img);
+                }}
+              >
                 <img src={imageSrc(img)} alt={img.name ?? tx("Image")} />
               </button>
               <IconButton
@@ -1969,7 +2029,7 @@ export function Composer(props: ComposerProps) {
               />
             </span>
           ))}
-          <ImagePreview image={preview} onClose={() => setPreview(null)} />
+          <ImagePreview image={preview} anchor={previewAnchor} onClose={() => setPreview(null)} />
         </div>
       )}
       <div className={styles.fieldWrap}>

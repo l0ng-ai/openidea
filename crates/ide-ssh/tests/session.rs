@@ -24,6 +24,7 @@ fn key(name: &str, passphrase: Option<&str>) -> PrivateKey {
 #[derive(Clone)]
 struct Sshd {
     client_key: PublicKey,
+    forwards: std::collections::HashMap<u32, tokio::task::AbortHandle>,
 }
 
 impl server::Server for Sshd {
@@ -107,8 +108,9 @@ impl server::Handler for Sshd {
         session: &mut ServerSession,
     ) -> Result<bool, Self::Error> {
         let Ok(listener) = TcpListener::bind(("127.0.0.1", *port as u16)).await else { return Ok(false) };
+        *port = u32::from(listener.local_addr()?.port());
         let (handle, address, port) = (session.handle(), address.to_owned(), *port);
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             while let Ok((mut socket, peer)) = listener.accept().await {
                 let Ok(channel) = handle
                     .channel_open_forwarded_tcpip(address.clone(), port, "127.0.0.1", u32::from(peer.port()))
@@ -122,6 +124,13 @@ impl server::Handler for Sshd {
                 });
             }
         });
+        self.forwards.insert(port, task.abort_handle());
+        Ok(true)
+    }
+
+    async fn cancel_tcpip_forward(&mut self, _: &str, port: u32, _: &mut ServerSession) -> Result<bool, Self::Error> {
+        let Some(task) = self.forwards.remove(&port) else { return Ok(false) };
+        task.abort();
         Ok(true)
     }
 }
@@ -150,7 +159,7 @@ async fn sshd() -> u16 {
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let mut server = Sshd { client_key: key("client", None).public_key().clone() };
+    let mut server = Sshd { client_key: key("client", None).public_key().clone(), forwards: Default::default() };
     tokio::spawn(async move {
         let _ = server.run_on_socket(config, &listener).await;
     });
@@ -486,6 +495,24 @@ async fn echoes(port: u16) {
     assert_eq!(&buf, b"ping");
 }
 
+#[tokio::test]
+async fn swarm_forward_only_lives_as_long_as_its_member() {
+    let env = env().await;
+    let session = Arc::new(env.connect_trusted(&env.target(SshAuth::Password), Some("secret")).await.unwrap());
+    let forward = session.forward_remote(env.echo_port).await.unwrap();
+    let port = forward.port;
+    tokio::time::timeout(std::time::Duration::from_secs(3), echoes(port)).await.unwrap();
+    drop(forward);
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the SSH listener closes while the connection remains active");
+    assert!(!session.is_closed());
+}
+
 /// `RemoteForward` and `LocalForward` of `~/.ssh/config` are forwarded while the session lives (#6031).
 #[tokio::test]
 async fn config_port_forwards_follow_the_session() {
@@ -537,7 +564,7 @@ async fn legacy_sshd() -> u16 {
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let mut server = Sshd { client_key: key("client", None).public_key().clone() };
+    let mut server = Sshd { client_key: key("client", None).public_key().clone(), forwards: Default::default() };
     tokio::spawn(async move {
         let _ = server.run_on_socket(config, &listener).await;
     });

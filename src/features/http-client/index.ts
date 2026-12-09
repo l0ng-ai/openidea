@@ -43,6 +43,7 @@ import {
 } from "./endpointsWindow/EndpointsView";
 import { installEndpointsStore, refreshEndpoints } from "./endpointsWindow/store";
 import type { EndpointEntry } from "@/workbench/contributions";
+import { registerAspnetEndpointProvider } from "./aspnet/routeIndex";
 import { registerPhpEndpointProvider } from "./php/routeIndex";
 import { registerPythonEndpointProvider } from "./python/routeIndex";
 import { registerSpringEndpointProvider } from "./spring/routeIndex";
@@ -171,6 +172,7 @@ export function activate(): () => void {
     registerSpringEndpointProvider(),
     registerPythonEndpointProvider(),
     registerPhpEndpointProvider(),
+    registerAspnetEndpointProvider(),
     registerFeignNavigation(),
     registerVariableNavigation(),
     registerUrlNavigation(),

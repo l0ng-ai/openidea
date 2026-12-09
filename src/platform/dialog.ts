@@ -4,6 +4,7 @@
  * `zenity`, the plugin returns nothing and a picker looks cancelled, so those sessions get a GTK
  * chooser from the backend instead.
  */
+import { commandsRunElsewhere } from "./choosePath";
 import {
   open as pluginOpen,
   save as pluginSave,
@@ -21,7 +22,7 @@ import { isWebMode } from "@/platform/webBridge";
 let needsGtk: boolean | undefined;
 // Asked once when the module loads, so a picker only waits for the answer if it opens first.
 const probe = (async () => {
-  if (isWebMode()) {
+  if (isWebMode() || commandsRunElsewhere()) {
     needsGtk = false;
     return;
   }
@@ -64,7 +65,7 @@ async function gtkPick(options: {
 }
 
 export async function open<T extends OpenDialogOptions>(options: T = {} as T): Promise<OpenDialogReturn<T>> {
-  if (isWebMode()) {
+  if (isWebMode() || commandsRunElsewhere()) {
     const base = {
       directory: options.directory ?? false,
       title: options.title ?? (options.directory ? "Open Folder" : "Open File"),
@@ -83,7 +84,7 @@ export async function open<T extends OpenDialogOptions>(options: T = {} as T): P
 }
 
 export async function save(options: SaveDialogOptions = {}): Promise<string | null> {
-  if (isWebMode()) {
+  if (isWebMode() || commandsRunElsewhere()) {
     return chooseSavePath({
       ...options,
       title: options.title ?? "Save File",

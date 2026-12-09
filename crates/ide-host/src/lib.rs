@@ -35,6 +35,7 @@ pub mod rpc;
 pub mod shell_env;
 pub(crate) mod singleflight;
 pub mod svn;
+pub mod swarm_machines;
 mod swiftlint;
 pub mod trust;
 mod ts_code_style;
@@ -405,6 +406,11 @@ impl Host {
     }
 
     /// The project of `window` (or of the window owning it).
+    /// The windows that have a project open.
+    pub fn windows(&self) -> Vec<String> {
+        self.projects.read().keys().cloned().collect()
+    }
+
     pub fn project(&self, window: &str) -> IdeResult<Arc<Project>> {
         self.projects
             .read()

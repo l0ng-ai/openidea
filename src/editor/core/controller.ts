@@ -3,6 +3,7 @@
  * status, navigation history, autosave. The React views and actions talk to
  * this singleton; other features use the EditorService and editor/api.
  */
+import { useFormFactor } from "@/platform/formFactor";
 import { writeClipboardText } from "@/platform/clipboard";
 import { pasteEditorClipboard } from "./cm/clipboard";
 import { saveOnBlur } from "./saveOnBlur";
@@ -263,6 +264,15 @@ interface OpenRequest {
   sequence: number;
   activation: number;
   pane: string;
+}
+
+/** A tab asked to rename itself in place. `nonce` restarts an edit that is already open. */
+export const useTabRename = create<{ target: { paneId: string; tabId: string; nonce: number } | null }>(() => ({
+  target: null,
+}));
+
+export function requestTabRename(paneId: string, tabId: string) {
+  useTabRename.setState((s) => ({ target: { paneId, tabId, nonce: (s.target?.nonce ?? 0) + 1 } }));
 }
 
 /** Tab title of an editor input: the file name, or what its editor kind calls it. */
@@ -1168,7 +1178,8 @@ export class EditorController implements SlotHost {
             },
           ] as MenuItem[])),
     ];
-    showContextMenu(e, items);
+    const phone = useFormFactor.getState().formFactor === "phone";
+    showContextMenu(e, phone ? phoneEditorMenu(slot, view, hoverItems, caretLine) : items);
   }
 
   // --- status / context ------------------------------------------------------------
@@ -2770,6 +2781,20 @@ export class EditorController implements SlotHost {
             { kind: "separator" },
           ] as MenuItem[])
         : []),
+      ...(useContributions.getState().editorKinds.get(tab.input.kind)?.rename
+        ? ([
+            {
+              label: "Rename…",
+              icon: "edit",
+              run: () => {
+                // Show the session without moving focus into it: the name field takes the keyboard.
+                this.activate(paneId, tab.id, false);
+                requestTabRename(paneId, tab.id);
+              },
+            },
+            { kind: "separator" },
+          ] as MenuItem[])
+        : []),
       {
         label: "Split Right",
         icon: "split",
@@ -2940,4 +2965,53 @@ let controller: EditorController | null = null;
 
 export function editorController(): EditorController {
   return (controller ??= new EditorController());
+}
+
+/**
+ * The editor's long-press menu on a phone: reading and finding your way (navigation, usages,
+ * documentation, context actions, running, Git), plus Cut / Paste while editing. What needs a
+ * keyboard, a mouse or a wide window (column selection, folding, splits, refactorings beyond
+ * Rename, comparing, opening elsewhere) is left to the desktop.
+ */
+function phoneEditorMenu(
+  slot: EditorSlot,
+  view: NonNullable<EditorSlot["view"]>,
+  hoverItems: MenuItem[],
+  caretLine: number,
+): MenuItem[] {
+  const hasSel = !view.state.selection.main.empty;
+  const editing = !view.state.readOnly;
+  return [
+    { kind: "action", action: "code.showIntentions", label: "Show Context Actions", icon: "bulb" },
+    { kind: "action", action: "code.quickDocumentation" },
+    ...(hoverItems.length ? ([{ kind: "separator" }, ...hoverItems] as MenuItem[]) : []),
+    { kind: "separator" },
+    { kind: "action", action: "navigate.declaration", label: "Go to Declaration or Usages" },
+    { kind: "action", action: "navigate.implementation", label: "Go to Implementation(s)" },
+    { kind: "action", action: "navigate.typeDeclaration", label: "Go to Type Declaration" },
+    { kind: "action", action: "find.usages", label: "Find Usages" },
+    { kind: "separator" },
+    ...((hasSel
+      ? [
+          ...(editing ? [{ label: "Cut", icon: "cut", run: () => (view.focus(), document.execCommand("cut")) }] : []),
+          { label: "Copy", icon: "copy", run: () => (view.focus(), document.execCommand("copy")) },
+        ]
+      : []) as MenuItem[]),
+    ...(editing ? ([{ label: "Paste", icon: "paste", run: () => void pasteEditorClipboard(view) }] as MenuItem[]) : []),
+    slot.model.virtual
+      ? { label: "Copy Reference", run: () => void writeClipboardText(slot.model.path) }
+      : { kind: "action", action: "editor.copyReference" },
+    { kind: "separator" },
+    { kind: "action", action: "refactor.rename", label: "Rename…" },
+    ...menuGroupItems("editor", { paths: [slot.model.path], text: view.state.doc.toString(), line: caretLine }),
+    ...(slot.model.virtual
+      ? []
+      : ([
+          { kind: "separator" },
+          {
+            label: vcsMenuLabel([slot.model.path]),
+            submenu: gitMenuItems({ paths: [slot.model.path], file: true, ignore: true, editorSelection: true }),
+          },
+        ] as MenuItem[])),
+  ];
 }
