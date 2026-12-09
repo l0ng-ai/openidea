@@ -1629,6 +1629,28 @@ impl WorkingCopy {
         self.log_of(&repo.url, &repo.path, self.root(), from, to, limit, cancel)
     }
 
+    /// The files of `revisions` of `source_url` (`svn log -v`), newest first, each also given as
+    /// its place in this working copy: what a merge from `source_url` changes of it (IntelliJ's
+    /// To Be Merged details and its local changes intersection check).
+    pub fn source_revisions(
+        &self,
+        source_url: &str,
+        revisions: &[u64],
+        cancel: &CancellationToken,
+    ) -> IdeResult<Vec<IncomingRevision>> {
+        let source_url = validate_merge_source(source_url)?;
+        let (Some(&oldest), Some(&newest)) = (revisions.iter().min(), revisions.iter().max()) else {
+            return Ok(Vec::new());
+        };
+        let repository = self.current_repository();
+        let rest = source_url.strip_prefix(repository.root_url.trim_end_matches('/')).unwrap_or_default();
+        let repo_path = if rest.is_empty() { "/".to_owned() } else { unescape_url(rest) };
+        let mut found =
+            self.log_of(source_url, &repo_path, self.root(), oldest, newest, newest - oldest + 1, cancel)?;
+        found.retain(|r| revisions.contains(&r.revision));
+        Ok(found)
+    }
+
     /// The newest `limit` revisions `from` to `to` of `url` (at `repo_path` in the repository),
     /// with their files; a file under `repo_path` is also given as its place under `local_root`.
     #[allow(clippy::too_many_arguments)]

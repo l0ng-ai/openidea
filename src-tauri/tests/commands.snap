@@ -874,6 +874,7 @@ svn_revert_revision                          trusted            project_host bin
 svn_revisions_between                        trusted            project_host bindings async
 svn_set_property                             trusted            project_host bindings async
 svn_set_property_options                     trusted            project_host bindings async
+svn_source_revisions                         trusted            project_host bindings async
 svn_switch_url                               trusted            project_host bindings async
 svn_unlock                                   trusted            project_host bindings async
 svn_update_options                           trusted            project_host bindings async
