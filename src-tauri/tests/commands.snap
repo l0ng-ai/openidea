@@ -116,6 +116,7 @@ android_pair_wifi                            trusted            desktop      bin
 android_run_targets                          trusted            desktop      bindings async
 android_sdk_status                           always             project_host bindings async
 android_stop_emulator                        trusted            desktop      bindings async
+android_uninstall                            trusted            desktop      bindings async
 app_build_info                               always             desktop      bindings sync
 app_cancel_quit                              always             desktop      bindings sync
 app_check_update                             always             desktop      bindings async

@@ -94,6 +94,15 @@ pub async fn android_pair_wifi(pairing_address: String, code: String, address: S
     .await
 }
 
+/// Uninstalls `application_id` from `serial`: what an Android App run offers, after the user
+/// confirmed, when the installed app's signature or version blocks the install.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn android_uninstall(serial: String, application_id: String) -> IdeResult<()> {
+    blocking(move || ide_android::run::uninstall(&serial, &application_id)).await
+}
+
 /// Booted iOS Simulators; always empty off macOS.
 #[desktop_command(trust = trusted)]
 #[tauri::command]
@@ -131,6 +140,7 @@ ide_command::desktop_domain!(
     android_emulator_exit,
     android_stop_emulator,
     android_pair_wifi,
+    android_uninstall,
     ios_booted_simulators,
     ios_simulator_log
 );
