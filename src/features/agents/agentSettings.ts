@@ -53,6 +53,7 @@ export const AGENT_SETTINGS_DEFAULTS: ResolvedAgentSettings = {
     autoCleanWorktrees: true,
     maxDirtyWorktrees: 5,
   },
+  swarm: { machines: {}, memberModels: {} },
 };
 
 export function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgentSettings {

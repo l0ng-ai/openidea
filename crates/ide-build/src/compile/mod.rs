@@ -911,7 +911,11 @@ pub fn run(
     let mut last_error_line = String::new();
     for step in &plan.steps {
         let command = step.display();
-        on_event(BuildEvent::Step { command: command.clone(), cwd: step.cwd.clone().into() });
+        let step_command = match step.cwd.strip_prefix(root).ok().filter(|r| !r.as_os_str().is_empty()) {
+            Some(rel) => format!("{command}  (in {})", rel.to_string_lossy().replace('\\', "/")),
+            None => command.clone(),
+        };
+        on_event(BuildEvent::Step { command: step_command, cwd: step.cwd.clone().into() });
         on_event(BuildEvent::Progress { message: command.clone(), fraction: None });
         if let Some((action, _)) = &step.action {
             match action.run(cancel) {
@@ -2154,6 +2158,33 @@ mod tests {
         assert_eq!(m.range, Some(Range::new(Pos::new(1, 4), Pos::new(1, 5))), "the identifier at the column");
         let d = diagnostics(&[m]);
         assert_eq!(d[&root.join("src/a.ts")][0].source.as_deref(), Some("build"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nested_step_event_includes_relative_working_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("workspace");
+        let sub = root.join("nested/subproj");
+        std::fs::create_dir_all(&sub).unwrap();
+        let plan = BuildPlan {
+            system: BuildSystem::CMake,
+            title: "subproj: CMake Configure".into(),
+            steps: vec![BuildStep::cmake("true", Vec::new(), sub.clone(), BTreeMap::new())],
+        };
+        let events = std::sync::Mutex::new(Vec::new());
+        let res = run(&root, &plan, &CancellationToken::new(), &|e| events.lock().unwrap().push(e)).unwrap();
+        assert!(res.success);
+        let step_cmd = events
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|e| match e {
+                BuildEvent::Step { command, .. } => Some(command.clone()),
+                _ => None,
+            })
+            .expect("step event emitted");
+        assert_eq!(step_cmd, "true  (in nested/subproj)");
     }
 
     #[test]

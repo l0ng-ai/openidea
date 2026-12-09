@@ -432,6 +432,9 @@
   flex-direction: column;
   align-items: flex-start;
 }
+.swarmReplyLink {
+  margin-top: var(--space-1);
+}
 .agentAuthor {
   display: flex;
   align-items: center;
@@ -1383,7 +1386,7 @@
 }
 .queued {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--space-1-5);
   min-height: var(--h-field);
   padding: 4px 4px 4px 8px;
@@ -1393,7 +1396,6 @@
 }
 .queuedIcon {
   flex: none;
-  margin-top: 4px;
 }
 .queuedBody {
   flex: 1;

@@ -1451,3 +1451,41 @@ fn reconciling_a_root_change_lists_only_that_folder() {
     assert!(files(&idx, "main.rs").contains(&"src/main.rs".to_owned()), "other folders keep their files");
     assert!(files(&idx, "Unreported").is_empty(), "known subfolders are not re-walked");
 }
+
+#[test]
+fn narrowing_excludes_via_set_scope_prunes_without_full_rescan() {
+    let fx = sample();
+    fx.write("build/gen.rs", "pub fn generated_artifact() {}\n");
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink: SharedSink = {
+        let events = events.clone();
+        Arc::new(move |e: IdeEvent| events.lock().push(e))
+    };
+    let idx = fx.open_with(sink);
+    assert!(files(&idx, "gen.rs").contains(&"build/gen.rs".to_owned()));
+    assert!(symbols(&idx, "generated_artifact", SymbolFilter::All).contains(&"generated_artifact".to_owned()));
+
+    // Write a file behind the watcher's back: a full walk would discover it, pruning in place won't.
+    fx.write("src/order/Unreported.java", "class Unreported {}\n");
+    events.lock().clear();
+
+    assert!(idx.set_scope(Vec::new(), vec!["**/node_modules".into(), "**/target".into(), "/build".into()],));
+    assert!(idx.wait_idle(WAIT));
+
+    let indexing_events = events
+        .lock()
+        .iter()
+        .filter(|e| matches!(e, IdeEvent::IndexState { indexing: true, .. } | IdeEvent::Task { done: false, .. }))
+        .count();
+    assert_eq!(indexing_events, 0, "tightening excludes must not trigger a full Indexing scan");
+    assert!(files(&idx, "gen.rs").is_empty(), "newly excluded files must be pruned");
+    assert!(symbols(&idx, "generated_artifact", SymbolFilter::All).is_empty(), "pruned symbols must vanish");
+    assert!(files(&idx, "Unreported").is_empty(), "pruning must not walk the project");
+    assert!(files(&idx, "main.rs").contains(&"src/main.rs".to_owned()), "other files stay indexed");
+
+    // Widening excludes back still triggers a full rescan so previously excluded files return.
+    assert!(idx.set_scope(Vec::new(), vec!["**/node_modules".into(), "**/target".into()]));
+    assert!(idx.wait_idle(WAIT));
+    assert!(files(&idx, "gen.rs").contains(&"build/gen.rs".to_owned()));
+    assert!(symbols(&idx, "generated_artifact", SymbolFilter::All).contains(&"generated_artifact".to_owned()));
+}
