@@ -797,20 +797,32 @@ pub(crate) fn newest_local_plugin(
     versions.sort();
     versions.into_iter().rev().map(|(_, v)| v).find(|v| {
         maven.is_none_or(|maven| {
-            required_maven_version(&dir.join(v).join(format!("{artifact}-{v}.jar"))).is_none_or(|need| maven >= need)
+            required_maven_version(&dir.join(v).join(format!("{artifact}-{v}.jar")), artifact)
+                .is_none_or(|need| maven >= need)
         })
     })
 }
 
-/// The `requiredMavenVersion` a plugin jar's descriptor declares (plugins built since
-/// maven-plugin-plugin 3.x do; older ones run on any Maven 3).
-fn required_maven_version(jar: &Path) -> Option<MavenVersion> {
+/// Newer plugins record their Maven prerequisite in the descriptor. Older ones such as
+/// maven-help-plugin 3.4.0 only declare it in the POM embedded in the jar.
+fn required_maven_version(jar: &Path, artifact: &str) -> Option<MavenVersion> {
     let file = std::fs::File::open(jar).ok()?;
     let mut archive = zip::ZipArchive::new(file).ok()?;
-    let mut entry = archive.by_name("META-INF/maven/plugin.xml").ok()?;
-    let mut text = String::new();
-    entry.read_to_string(&mut text).ok()?;
-    parse_maven_version(&xml::parse(&text)?.text_of("requiredMavenVersion")?)
+    let mut read_xml = |path: &str| {
+        let mut text = String::new();
+        archive.by_name(path).ok()?.read_to_string(&mut text).ok()?;
+        xml::parse(&text)
+    };
+    if let Some(version) = read_xml("META-INF/maven/plugin.xml")
+        .and_then(|descriptor| descriptor.text_of("requiredMavenVersion"))
+        .and_then(|text| parse_maven_version(&text))
+    {
+        return Some(version);
+    }
+    let pom = read_xml(&format!("META-INF/maven/org.apache.maven.plugins/{artifact}/pom.xml"))?;
+    let required = pom.child("prerequisites")?.text_of("maven")?;
+    let properties = read_properties(pom.child("properties")).into_iter().collect();
+    parse_maven_version(&interpolate(&required, &properties))
 }
 
 impl Resolver {
@@ -2946,6 +2958,31 @@ mod tests {
             plugin_goal("help:effective-pom", Some(repo), None),
             "org.apache.maven.plugins:maven-help-plugin:3.6.0:effective-pom"
         );
+    }
+
+    #[test]
+    fn cached_help_plugin_respects_its_pom_prerequisite() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let dir = repo.join("org/apache/maven/plugins/maven-help-plugin/3.4.0");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = std::fs::File::create(dir.join("maven-help-plugin-3.4.0.jar")).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("META-INF/maven/plugin.xml", options).unwrap();
+        std::io::Write::write_all(&mut zip, b"<plugin><mojos/></plugin>").unwrap();
+        zip.start_file("META-INF/maven/org.apache.maven.plugins/maven-help-plugin/pom.xml", options).unwrap();
+        let pom = br#"<project><prerequisites><maven>${mavenVersion}</maven></prerequisites>
+            <properties><mavenVersion>3.6.3</mavenVersion></properties></project>"#;
+        std::io::Write::write_all(&mut zip, pom).unwrap();
+        zip.finish().unwrap();
+
+        for (maven, version) in [((3, 3, 9), "3.3.0"), ((3, 6, 3), "3.4.0")] {
+            assert_eq!(
+                plugin_goal("help:effective-pom", Some(repo), Some(maven)),
+                format!("org.apache.maven.plugins:maven-help-plugin:{version}:effective-pom")
+            );
+        }
     }
 
     #[test]
