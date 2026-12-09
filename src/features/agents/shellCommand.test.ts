@@ -44,12 +44,32 @@ describe("shellSummary", () => {
   it.each([
     [
       'ls; ls crates; for f in docs/{A,B}.md; do echo ==== $f; wc -l "$f"; done',
-      "List current folder, crates · Count lines in docs/A.md +1 · …",
+      "List current folder, crates · Count lines in docs/A.md +1",
     ],
-    ["for f in docs/{A,B}.md; do grep -E '^#' \"$f\" | head -85; done", "Search docs/A.md +1 · …"],
+    ["for f in docs/{A,B}.md; do grep -E '^#' \"$f\" | head -85; done", "Search docs/A.md +1"],
     [
       "sed -n '/## later/,$p' docs/ROADMAP.md; sed -n '1,8p' docs/COMPAT.md | head",
-      "Read docs/ROADMAP.md, docs/COMPAT.md · …",
+      "Read docs/ROADMAP.md, docs/COMPAT.md",
+    ],
+    [
+      'cat docs/ARCHITECTURE.md; for f in docs/{ROADMAP,TESTING,COMPAT,BENCHMARKS,AGENTS-GUIDE}.md; do echo ==== $f; head -65 "$f"; done; ls crates',
+      "Read docs/ARCHITECTURE.md \u00b7 Read first 65 lines of docs/ROADMAP.md +4 \u00b7 List crates",
+    ],
+    [
+      'for f in docs/{ROADMAP,TESTING,COMPAT,BENCHMARKS,AGENTS-GUIDE}.md; do printf \'\\n--- %s\\n\' "$f"; head -35 "$f"; done; ls crates; git status --short',
+      "Read first 35 lines of docs/ROADMAP.md +4 \u00b7 List crates \u00b7 Check Git status",
+    ],
+    [
+      'for file in "doc one.md" doc2.md; do\n printf "%s" "$file"\n head -n 2 "${file}"\ndone',
+      "Read first 2 lines of doc one.md +1",
+    ],
+    [
+      'for f in docs/{ROADMAP,TESTING,COMPAT,BENCHMARKS,AGENTS-GUIDE}.md; do printf "%s" "$f"; custom-reader "$f"; done',
+      "Run custom-reader",
+    ],
+    [
+      'for f in docs/{ROADMAP,TESTING,COMPAT,BENCHMARKS,AGENTS-GUIDE}.md; do head -35 "$f"; rm "$f"; done',
+      "Run head, rm",
     ],
     ["ls\ncat 'file name.md'", "List current folder · Read file name.md"],
     ["sed -i 's/a/b/' file; ls", undefined],

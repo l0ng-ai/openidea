@@ -2188,6 +2188,8 @@
   "Count lines in {paths}": "Count lines in {paths}",
   "Search {paths}": "Search {paths}",
   "Check Git status": "Check Git status",
+  "Read first {count} lines of {paths}": "Read first {count} lines of {paths}",
+  "Shell script": "Shell script",
   "Read 1 file": "Read 1 file",
   "Read {count} files": "Read {count} files",
   "Searched once": "Searched once",

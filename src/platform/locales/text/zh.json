@@ -9103,6 +9103,8 @@
   "Count lines in {paths}": "统计 {paths} 的行数",
   "Search {paths}": "搜索 {paths}",
   "Check Git status": "查看 Git 状态",
+  "Read first {count} lines of {paths}": "读取 {paths} 的前 {count} 行",
+  "Shell script": "Shell 脚本",
   "Read 1 file": "读取了 1 个文件",
   "Read {count} files": "读取了 {count} 个文件",
   "Searched once": "搜索了 1 次",
