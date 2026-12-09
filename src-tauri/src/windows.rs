@@ -1190,6 +1190,22 @@ pub fn frame_color(appearance: &AppearanceSettings, os_dark: bool) -> Color {
         .unwrap_or(Color(0xe9, 0xea, 0xee, 0xff))
 }
 
+/// Whether the OS is in dark mode, known before a window exists: Windows shows a project window
+/// as it is built, so with Sync with OS its first frame must already be the dark theme's. Elsewhere
+/// the window is shown after the build has applied the window's own theme.
+#[cfg(windows)]
+fn os_prefers_dark() -> bool {
+    windows_registry::CURRENT_USER
+        .open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        .and_then(|key| key.get_u32("AppsUseLightTheme"))
+        .is_ok_and(|light| light == 0)
+}
+
+#[cfg(not(windows))]
+fn os_prefers_dark() -> bool {
+    false
+}
+
 /// A `#rgb` / `#rrggbb` / `#rrggbbaa` colour sent by the UI (Tauri's own parser).
 fn hex_color(hex: &str) -> Option<Color> {
     serde_json::from_value(serde_json::Value::String(hex.to_owned())).ok()
@@ -1213,7 +1229,7 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
     if let Some(color) = plugin_frame {
         config.background_color = Some(color);
     } else if let Some(a) = &appearance {
-        config.background_color = Some(frame_color(a, false));
+        config.background_color = Some(frame_color(a, os_prefers_dark()));
     }
     #[cfg(target_os = "linux")]
     let show_after_build = crate::linux_window_state::prepare(app, &mut config);
