@@ -161,7 +161,8 @@ describe("maybeWarnSystemHotkeys", () => {
   it("only probes from applyRuntimeSettings when probeSystemHotkeys is enabled", async () => {
     systemProbeHotkeys.mockResolvedValue(ok(["Alt+Shift+R"]));
     applyRuntimeSettings({ keymap: "intellij-windows", keymapOverrides: { "t.probe": ["Alt+Shift+R"] } });
-    await vi.waitFor(() => expect(systemProbeHotkeys).not.toHaveBeenCalled());
+    await Promise.resolve();
+    expect(systemProbeHotkeys).not.toHaveBeenCalled();
 
     applyRuntimeSettings(
       { keymap: "intellij-windows", keymapOverrides: { "t.probe": ["Alt+Shift+R"] } },
