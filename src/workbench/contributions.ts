@@ -1131,6 +1131,12 @@ export const notifications = (): NotificationService =>
 export const maybeEditorService = (): EditorService | undefined => services.editor;
 /** Creates terminal widgets; provided by the terminal feature. */
 export const embeddedTerminal = (): EmbeddedTerminalFactory | undefined => services.embeddedTerminal;
+/** The Project view's context menu for a file or folder at `at`; provided by the project view. */
+export type ProjectItemMenu = (path: string, dir: boolean, at: { x: number; y: number }) => Promise<MenuItem[]>;
+let projectItemMenuImpl: ProjectItemMenu | undefined;
+export const provideProjectItemMenu = (f: ProjectItemMenu | undefined) => void (projectItemMenuImpl = f);
+/** The navigation bar's right-click: the same menu as the item in the Project view. */
+export const projectItemMenu = (): ProjectItemMenu | undefined => projectItemMenuImpl;
 /** Run output by process; provided by the run feature. */
 export const runOutput = (): RunOutputService | undefined => services.runOutput;
 
