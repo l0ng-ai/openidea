@@ -32,6 +32,7 @@ import {
   PickerRow,
   PickerSessionPill,
   SessionPicker,
+  type PickerAnchor,
 } from "./SessionPicker";
 import styles from "./MemoryPage.module.css";
 
@@ -42,7 +43,7 @@ export interface MemoryPickerProps {
   disabled?: boolean;
   busy?: boolean;
   openRequest?: number;
-  hideTrigger?: boolean;
+  externalAnchor?: PickerAnchor;
   backend?: MemoryBackend;
   onOpenFile?: (filePath: string) => void;
   testData?: {
@@ -57,13 +58,13 @@ export function MemoryPicker({
   disabled = false,
   busy = false,
   openRequest = 0,
-  hideTrigger = false,
+  externalAnchor,
   backend = defaultMemoryBackend,
   onOpenFile,
   testData,
 }: MemoryPickerProps) {
   const tx = useTx();
-  useMemoryCatalogSync(!hideTrigger, backend);
+  useMemoryCatalogSync(!externalAnchor, backend);
   const storeCatalog = useMemoryCatalog((s) => s.catalog);
   const catalog = testData?.catalog ?? storeCatalog;
 
@@ -94,7 +95,7 @@ export function MemoryPicker({
 
   return (
     <SessionPicker
-      icon="history"
+      icon="memory"
       brand="Memory"
       triggerTitles={{
         plain: tx("Memory ({total} files)"),
@@ -109,7 +110,7 @@ export function MemoryPicker({
       disabled={disabled}
       busy={busy}
       openRequest={openRequest}
-      hideTrigger={hideTrigger}
+      externalAnchor={externalAnchor}
       refresh={testData ? undefined : () => void refreshMemoryCatalog(backend)}
       onReset={() => onChange({ autoMemory: null })}
       footerLead={footerLead}

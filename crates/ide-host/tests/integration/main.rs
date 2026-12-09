@@ -25,6 +25,7 @@ mod docker_run_targets_real;
 mod external_log;
 mod gradle_linkage;
 mod ij_svn_roots;
+mod ilspy;
 mod java_build;
 mod jdtls_excluded_checkout;
 mod light_edit;
@@ -73,15 +74,23 @@ mod remote_daemon;
 #[cfg(unix)]
 mod remote_plugins;
 mod replace_all;
+mod roslyn_doc_comment;
 mod roslyn_editorconfig;
 mod roslyn_hints;
+mod roslyn_metadata_as_source;
+mod roslyn_project_references;
+mod roslyn_unity;
 mod rpc;
 mod run_configs;
 mod search_encoding;
 mod settings_sync;
+mod spell_check;
 mod spell_dictionary;
 mod ssh_terminal;
 mod svn;
+// Runs the machine's commands with `sh`.
+#[cfg(unix)]
+mod swarm_machines;
 #[cfg(any(unix, windows))]
 mod terminal_images;
 mod trust;
@@ -90,6 +99,7 @@ mod trust_git_binary;
 mod trust_vcs_sweep;
 mod unity;
 mod vcs_backends;
+mod vcs_blame_watch;
 mod vcs_delete_added;
 mod vcs_documents;
 mod vcs_encoding;
@@ -98,5 +108,6 @@ mod vcs_roots;
 mod vcs_shelf_roots;
 mod vcs_watcher_moved_repository;
 mod vcs_worktrees;
+mod web_content_refs;
 mod workspace_edits;
 mod workspaces;

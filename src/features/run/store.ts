@@ -42,6 +42,7 @@ import {
   toolWindowService,
   useDebugRunSessions,
 } from "@/workbench/contributions";
+import { expireAspireDashboard, watchAspireDashboard } from "@/workbench/aspireDashboard";
 import { applyBuildPolicyToCommand } from "./buildCommand";
 import { ConsoleModel } from "./console";
 import { jvmFrameTarget } from "./links";
@@ -206,6 +207,8 @@ interface RunState {
   recent: string[];
   /** The chooser's "All Configurations" group is expanded (kept per project). */
   allExpanded: boolean;
+  /** Chooser groups (kinds, plus "pinned" and "recent") listed collapsed (kept per project). */
+  collapsedGroups: string[];
   sessions: RunSession[];
   activeSession: string | null;
   /** Output version per session (re-render trigger for the console). */
@@ -234,6 +237,7 @@ export const useRun = create<RunState>(() => ({
   pinned: [],
   recent: [],
   allExpanded: false,
+  collapsedGroups: [],
   sessions: [],
   activeSession: null,
   versions: {},
@@ -332,6 +336,7 @@ export async function loadConfigs(): Promise<void> {
       pinned: history(PINNED_KEY),
       recent: history(RECENT_KEY),
       allExpanded: readAllExpanded(root, cmake),
+      collapsedGroups: readIds(COLLAPSED_GROUPS_KEY, root),
       loaded: true,
       loadError: null,
       selectedId,
@@ -424,6 +429,7 @@ export function selectConfig(id: string | null) {
 const PINNED_KEY = "openidea.run.pinned:";
 const RECENT_KEY = "openidea.run.recent:";
 const ALL_EXPANDED_KEY = "openidea.run.allExpanded:";
+const COLLAPSED_GROUPS_KEY = "openidea.run.collapsedGroups:";
 export const MAX_RECENT = 5;
 
 function readAllExpanded(root: string, defaultExpanded: boolean): boolean {
@@ -448,6 +454,16 @@ export function toggleAllConfigurations() {
   } catch {
     /* storage unavailable */
   }
+}
+
+/** Folds or unfolds one of the chooser's labelled groups ("npm", "Pinned", …). Kept per project. */
+export function toggleGroupCollapsed(group: string) {
+  const { collapsedGroups } = useRun.getState();
+  const next = collapsedGroups.includes(group)
+    ? collapsedGroups.filter((g) => g !== group)
+    : [...collapsedGroups, group];
+  useRun.setState({ collapsedGroups: next });
+  writeIds(COLLAPSED_GROUPS_KEY, next);
 }
 
 function readIds(key: string, root: string): string[] {
@@ -1050,7 +1066,7 @@ async function startRunIn(
   check?.signal.throwIfAborted();
   if (!options.launch && isCMakeBuild(config)) {
     const root = useProject.getState().project?.root;
-    const error = await buildCMake(config.id, options.show !== false);
+    const error = await buildCMake(config.id, options.show !== false, config.name);
     if (!error && isCMakeTargetBuild(config) && useProject.getState().project?.root === root) {
       const { configs } = useRun.getState();
       markRecent(cmakeCompanionBuilds(configs).get(config.id) ?? config.id);
@@ -1289,6 +1305,11 @@ async function startRunIn(
       launch = await onDevice(launch, "run");
       if (runtimes.get(sessionId)?.generation !== generation) return getSession(sessionId) ?? null;
     }
+    // Raw output, so the dashboard is found in terminal runs (dotnet watch) too.
+    if (launch.params?.aspireHost) {
+      const watch = watchAspireDashboard(`aspire:${sessionId}`, config.name);
+      rt.outputListeners.add((_, text) => watch(text));
+    }
     const machine = isFlutterMachineRun(launch);
     if (machine) rt.stdout = flutterMachineOutput(sessionId, config);
     // Debug launches read the agent's output lines, `flutter run --machine` speaks JSON: never through a terminal.
@@ -1448,6 +1469,7 @@ async function resolveJvmApplication(sessionId: string, config: RunConfig): Prom
 const pendingExits = new Map<RunId, number | null>();
 
 function finishSession(sessionId: string, code: number | null) {
+  expireAspireDashboard(`aspire:${sessionId}`);
   const rt = runtimes.get(sessionId);
   const session = getSession(sessionId);
   if (!session) return;
@@ -2157,6 +2179,7 @@ export function resetRuns(stopBackend = true) {
     pinned: [],
     recent: [],
     allExpanded: false,
+    collapsedGroups: [],
     sessions: [],
     activeSession: null,
     versions: {},

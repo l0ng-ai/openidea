@@ -3,9 +3,15 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useRemote } from "@/platform/remote";
 
 const cancelTaskCommand = vi.hoisted(() => vi.fn(async (_id: number) => true));
+const activeTasksCommand = vi.hoisted(() => vi.fn(async () => [] as unknown[]));
+const isTauriMock = vi.hoisted(() => vi.fn(() => false));
 vi.mock("@/platform/ipc", async (orig) => {
   const actual = await orig<typeof import("@/platform/ipc")>();
-  return { ...actual, commands: { ...actual.commands, cancelTask: cancelTaskCommand } };
+  return {
+    ...actual,
+    isTauri: isTauriMock,
+    commands: { ...actual.commands, cancelTask: cancelTaskCommand, activeTasks: activeTasksCommand },
+  };
 });
 
 const { emitLocalIdeEvent, isCancelled } = await import("@/platform/ipc");
@@ -23,6 +29,8 @@ function deferred() {
 afterEach(() => {
   useTasks.setState({ tasks: [], indexing: null });
   useRemote.setState({ session: null, lost: null });
+  isTauriMock.mockReturnValue(false);
+  activeTasksCommand.mockResolvedValue([]);
   vi.useRealTimers();
   vi.clearAllMocks();
 });
@@ -209,6 +217,62 @@ describe("cancelling", () => {
     expect(task("indexing")?.cancel).toBeUndefined();
   });
 
+  it("merges backend Indexing task events with indexState into a single Background Tasks row", () => {
+    vi.useFakeTimers();
+    const uninstall = installTaskEvents();
+    try {
+      emitLocalIdeEvent({ type: "indexState", indexing: true, files: 1000, symbols: 5000 });
+      emitLocalIdeEvent({
+        type: "task",
+        id: 77,
+        title: "Indexing",
+        message: "Scanning files…",
+        fraction: null,
+        done: false,
+        cancellable: false,
+      });
+      vi.advanceTimersByTime(600);
+      expect(useTasks.getState().tasks).toHaveLength(1);
+      expect(task("indexing")).toMatchObject({
+        title: "Indexing",
+        message: "Scanning files…",
+        uncancellable: "Code insight needs the index; it can't be stopped",
+      });
+
+      emitLocalIdeEvent({
+        type: "task",
+        id: 77,
+        title: "Indexing",
+        message: "50 / 100 files",
+        fraction: 0.5,
+        done: false,
+        cancellable: false,
+      });
+      emitLocalIdeEvent({ type: "indexState", indexing: true, files: 1050, symbols: 5200 });
+      expect(useTasks.getState().tasks).toHaveLength(1);
+      expect(task("indexing")).toMatchObject({
+        message: "50 / 100 files",
+        fraction: 0.5,
+      });
+
+      emitLocalIdeEvent({
+        type: "task",
+        id: 77,
+        title: "Indexing",
+        message: null,
+        fraction: 1,
+        done: true,
+        cancellable: false,
+      });
+      emitLocalIdeEvent({ type: "indexState", indexing: false, files: 1050, symbols: 5200 });
+      expect(useTasks.getState().indexing).toBeNull();
+      vi.advanceTimersByTime(600);
+      expect(useTasks.getState().tasks).toEqual([]);
+    } finally {
+      uninstall();
+    }
+  });
+
   it("backend tasks: cancellable ones cancel through cancel_task, the others say they can't", () => {
     vi.useFakeTimers();
     const uninstall = installTaskEvents();
@@ -224,6 +288,23 @@ describe("cancelling", () => {
       cancel: undefined,
       uncancellable: "This task can't be cancelled",
     });
+    uninstall();
+  });
+
+  it("loads active host tasks on mount so newly opened windows show running background clones", async () => {
+    isTauriMock.mockReturnValue(true);
+    activeTasksCommand.mockResolvedValueOnce([
+      { id: 99, title: "Checking out", message: "weather: A trunk", fraction: null, cancellable: true },
+    ]);
+    const uninstall = installTaskEvents();
+    await vi.waitFor(() =>
+      expect(useTasks.getState().tasks.find((t) => t.id === 99)).toMatchObject({
+        title: "Checking out",
+        message: "weather: A trunk",
+      }),
+    );
+    cancelTask(99);
+    expect(cancelTaskCommand).toHaveBeenCalledWith(99);
     uninstall();
   });
 });

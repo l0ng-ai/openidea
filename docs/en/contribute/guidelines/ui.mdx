@@ -49,6 +49,10 @@ On macOS and Linux the app runs in WebKit, and the supported floor is Safari 15.
 - import attributes;
 - newer runtime APIs in startup code, such as `Promise.withResolvers`, `Object.groupBy`, `Map.groupBy`, `Array.fromAsync`, `String.prototype.isWellFormed`.
 
+## Scrolling an editor
+
+To bring a position into view, dispatch CodeMirror's `EditorView.scrollIntoView`; to animate there, use `smoothScrollIntoView` from `src/editor/core/cm/smoothScroll.ts`. Don't work out a `scrollTop` from `lineBlockAt` or `coordsAtPos` once and scroll to it: CodeMirror estimates the height of lines it hasn't drawn, so wrapped lines and diff alignment spacers between here and a far position move it after the scroll has started.
+
 ## Verifying UI changes
 
 Run the app (`pnpm tauri dev`) and check the change in both the dark and light themes. PRs that change what users see need before/after screenshots, and multi-step interactions a recording; see [Contribution workflow](/en/contribute/workflow).

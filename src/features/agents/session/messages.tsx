@@ -1,12 +1,14 @@
 import type { AgentEntry, AgentImage } from "@/bindings";
+import { swarmNames, swarmNotice, useSwarm, useSwarms } from "../swarm";
+import { SwarmNotice } from "./SwarmNotice";
 import { useTx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { isMacHost } from "@/platform/keymap";
 import { basename, useProject } from "@/platform/project";
 import { Button, copyText, fileIconName, Icon, IconButton, T } from "@/ui";
-import { notifications } from "@/workbench/contributions";
+import { notifications, usePaneShown } from "@/workbench/contributions";
 import clsx from "clsx";
-import { memo, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { AgentReply, MessageActions, ReplyActions } from "../AgentReply";
 import { CliSignInDialog } from "@/workbench/CliSignInDialog";
 import { Composer } from "../Composer";
@@ -20,6 +22,7 @@ import { prependImagePrompt } from "../composerImages";
 import { formatDuration, formatSentAt, userMessageText } from "../conversation";
 import { isSignInErrorMessage, useAgentErrorText } from "../loginHint";
 import { canForkAt, isBusy, recoveryDividerLabel, type ReplyTimes, type ReplyTurn } from "../model";
+import { useReadAloudWhenFinished } from "../readAloud";
 import { useRevealedText } from "../reveal";
 import {
   NO_COMMANDS,
@@ -81,8 +84,15 @@ function AgentMessage({
   working: boolean;
   onDiagramDrawn: () => void;
 }) {
-  const { smoothText } = useAgentSettings();
+  const { smoothText, readRepliesAloud } = useAgentSettings();
   const shown = useRevealedText(text, working && smoothText);
+  const paneShown = usePaneShown();
+  // Settings › Agents › General › Read replies aloud: the turn this reply ends has finished.
+  useReadAloudWhenFinished(
+    !!reply && reply.turn === turnCount - 1 && task.status === "ready",
+    text,
+    readRepliesAloud && paneShown,
+  );
   // The revealed text grows the conversation between its renders: keep following the end.
   useLayoutEffect(() => {
     if (working) onDiagramDrawn();
@@ -92,6 +102,7 @@ function AgentMessage({
       <div className={styles.agentCard}>
         <AgentReply
           text={shown}
+          streaming={working}
           cwd={task.cwd}
           task={task}
           reply={reply}
@@ -338,21 +349,34 @@ function AgentErrorEntry({ task, message }: { task: RowTask; message: string }) 
   );
 }
 
-function UserMessage({
+export function UserMessage({
   task,
   entry,
   turn,
   turnCount,
+  pending = false,
 }: {
   task: RowTask;
   entry: UserEntry;
   turn: number | null;
   turnCount: number;
+  pending?: boolean;
 }) {
   const tx = useTx();
   const [editing, setEditing] = useState(false);
   const [editWidth, setEditWidth] = useState<number | null>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
+  const swarm = useSwarm(useAgents((s) => s.tasks.get(task.id)?.swarm?.swarmId));
+  const providers = useAgents((s) => s.providers);
+  const machines = useSwarms((s) => s.machines);
+  // In a swarm `@` also names agents and machines: they stay text too.
+  const names = useMemo(
+    () =>
+      swarm
+        ? new Set([...swarmNames(swarm), ...providers.map((p) => p.id), ...machines.map((m) => m.handle)])
+        : undefined,
+    [swarm, providers, machines],
+  );
   if (entry.recovery) {
     const attempt = entry.retryAttempt;
     return (
@@ -367,6 +391,8 @@ function UserMessage({
       </div>
     );
   }
+  const notice = swarmNotice(entry.text);
+  if (notice !== null) return <SwarmNotice text={notice} />;
   const failed = (title: string) => (e: unknown) => notifications().notify({ level: "error", title, body: String(e) });
   const fail = failed("Couldn't send the message");
   const archived = task.status === "archived";
@@ -394,7 +420,7 @@ function UserMessage({
     <div className={clsx(styles.message, styles.userMessage)}>
       {/* Actions and the time sit beside the author on hover: the reply under it has the turn's duration. */}
       <div className={styles.messageHead}>
-        {!(editing && turn !== null) && (
+        {!pending && !(editing && turn !== null) && (
           <MessageActions>
             <IconButton size="small" icon="copy" title="Copy" onClick={() => void copyText(text)} />
             {inPlace && entry.text && <IconButton size="small" icon="edit" title="Edit" onClick={startEditing} />}
@@ -456,7 +482,7 @@ function UserMessage({
         />
       ) : (
         <div ref={bubbleRef} className={styles.user}>
-          <ReferencedText text={text} cwd={task.cwd} />
+          <ReferencedText text={text} cwd={task.cwd} names={names} />
           <ImageStrip images={images} />
           {files.length > 0 && (
             <div className={styles.attachments}>
@@ -578,7 +604,6 @@ function MessageEditor({
           history={[]}
           config={[]}
           sendWithOverride="modEnter"
-          hideContextSuggestion
           hideStash
           readOnly={sending}
           disabled={!canSubmit || sending}

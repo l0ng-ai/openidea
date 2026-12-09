@@ -74,6 +74,8 @@ export interface DefinitionTarget {
 
 export interface ReformatOptions {
   selectionOnly: boolean;
+  /** Only the lines changed since the last commit (IDEA's "Only VCS changed text"); not with `selectionOnly`. */
+  changedTextOnly: boolean;
   optimizeImports: boolean;
   /** Rearrange entries: class members in arrangement order (whole file only). */
   rearrange: boolean;
@@ -134,6 +136,8 @@ export type LspPopup =
       kind: "reformat";
       title: string;
       hasSelection: boolean;
+      /** Whether the file has lines changed since the last commit. */
+      hasVcsChanges: boolean;
       /** Whether the server offers Optimize Imports for the file. */
       canOptimizeImports: boolean;
       /** Whether Rearrange Code supports the file's language. */
@@ -143,6 +147,7 @@ export type LspPopup =
     }
   | {
       kind: "rename";
+      allowEmpty?: boolean;
       anchor: PopupPoint;
       title: string;
       initial: string;

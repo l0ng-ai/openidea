@@ -10,6 +10,7 @@
  */
 import {
   createContext,
+  createElement,
   useContext,
   useEffect,
   useRef,
@@ -22,6 +23,7 @@ import type {
   CommitSelection,
   ConsoleLinkRule,
   ConsoleRule,
+  DataSource,
   FileMatches,
   Location,
   SearchQuery,
@@ -136,6 +138,8 @@ export interface TitleItemContribution {
   component: ComponentType;
   /** Name in Customize Main Toolbar (defaults to the id). */
   title?: string;
+  /** Icon beside the name in Customize Main Toolbar. */
+  icon?: string;
 }
 
 /** Popups / dialogs rendered above the workbench (Search Everywhere, Settings…). */
@@ -149,6 +153,11 @@ export interface EditorKindContribution {
   kind: string;
   component: ComponentType<{ input: EditorInput }>;
   title: (input: EditorInput) => string;
+  /**
+   * The tab's name can be edited in place (agent session tabs). `title` is already
+   * trimmed; an empty string restores the automatic title.
+   */
+  rename?(input: EditorInput, title: string): void | Promise<void>;
   icon?: (input: EditorInput) => string;
   /** Small marker rendered in the tab's trailing slot (a status dot for live state). */
   trailing?: (input: EditorInput) => ReactNode;
@@ -167,7 +176,7 @@ export interface EditorKindContribution {
   /**
    * Its recently used tabs stay mounted, hidden, while another tab is active: switching back
    * shows them as they were instead of building them again (long agent conversations). A hidden
-   * tab keeps running; `useEditorShown` tells it whether it is the one shown.
+   * tab keeps running; `usePaneShown` tells it whether it is the one shown.
    */
   keepAlive?: boolean;
   /**
@@ -513,20 +522,20 @@ export function registerWorktreeReviewProvider(lookup: WorktreeReviewProvider): 
   };
 }
 
-const EditorShown = createContext(true);
-export const EditorShownProvider = EditorShown.Provider;
-/** Whether this editor tab is the one its pane shows (a `keepAlive` tab stays mounted when it isn't). */
-export const useEditorShown = () => useContext(EditorShown);
+const PaneShown = createContext(true);
+/** Kept-alive contents can move between editor tabs and tool windows, or nest inside either. */
+function PaneShownProvider({ value, children }: { value: boolean; children?: ReactNode }) {
+  const parentShown = useContext(PaneShown);
+  return createElement(PaneShown.Provider, { value: parentShown && value }, children);
+}
+export const EditorShownProvider = PaneShownProvider;
+export const ToolWindowShownProvider = PaneShownProvider;
+export const usePaneShown = () => useContext(PaneShown);
 
 const EditorTabId = createContext<string | null>(null);
 export const EditorTabIdProvider = EditorTabId.Provider;
 /** Unique `Tab.id` of the enclosing custom editor tab, or `null` outside an editor pane. */
 export const useEditorTabId = () => useContext(EditorTabId);
-
-const ToolWindowShown = createContext(true);
-export const ToolWindowShownProvider = ToolWindowShown.Provider;
-/** Whether this tool window is showing (one shown once stays mounted while hidden). */
-export const useToolWindowShown = () => useContext(ToolWindowShown);
 
 export const registerEditorKind = (c: EditorKindContribution) => register("editorKinds", c.kind, c);
 export const registerTitleItem = (c: TitleItemContribution) => register("titleItems", c.id, c);
@@ -597,6 +606,8 @@ export interface FileEditorProvider {
   id: string;
   /** Lower asks first. Default 100. */
   order?: number;
+  /** Synchronous path filter before any probe or resource acquisition. */
+  matches?(path: string): boolean;
   resolve(path: string, context: FileEditorResolutionContext): EditorInput | null | Promise<EditorInput | null>;
 }
 
@@ -633,9 +644,25 @@ export function uriOpenerFor(uri: string): UriOpener | undefined {
   return scheme ? uriOpeners.get(scheme.toLowerCase()) : undefined;
 }
 
+function* fileEditorCandidates(path: string) {
+  const providers = [...fileEditorProviders.values()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+  for (const provider of providers) {
+    try {
+      if (!provider.matches || provider.matches(path)) yield provider;
+    } catch (error) {
+      console.warn(`file editor provider ${provider.id} failed`, error);
+    }
+  }
+}
+
+/** First provider that might claim a file, without opening it or probing its contents. */
+export function firstFileEditorCandidate(path: string): string | undefined {
+  return fileEditorCandidates(path).next().value?.id;
+}
+
 /** The non-text editor input for `path`, or null for the text editor. Provider failures fall through. */
 export async function resolveFileEditor(path: string): Promise<FileEditorResolution | null> {
-  const providers = [...fileEditorProviders.values()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+  const providers = fileEditorCandidates(path);
   for (const p of providers) {
     const acquisitions: Array<{ commit: () => void; rollback: () => Promise<void> }> = [];
     let admitted = false;
@@ -754,6 +781,7 @@ export interface TextEditorWrapperContribution {
   tabActions?: ComponentType<{ path: string; tabId: string }>;
   /** Hook: true while the wrapper hides the source editor of `tabId` (a preview-only layout), which drops its code breadcrumbs. */
   useSourceHidden?: (tabId: string) => boolean;
+  findBarInSource?: boolean;
 }
 
 export const useTextEditorWrappers = create<{ wrappers: Map<string, TextEditorWrapperContribution> }>(() => ({
@@ -935,6 +963,16 @@ export interface EditorService {
   documentHistory?(command: "undo" | "redo"): boolean;
   /** Go to Declaration's chooser ("Choose Declaration of `name`") over `targets`, below `anchor`. */
   chooseDeclaration?(targets: DeclarationChoice[], name: string, anchor: { x: number; y: number }): Promise<void>;
+  /** Captures current per-split panel percentages so they can be restored after maximizing an editor pane. */
+  snapshotSplitLayouts?(): Record<string, Record<string, number>>;
+  /** Whether the active editor pane sits in a split whose sibling panes can still be squeezed smaller. */
+  canMaximizeActiveSplit?(): boolean;
+  /** Whether the active editor pane is currently maximized inside its splits. */
+  isActiveSplitMaximized?(): boolean;
+  /** Squeezes sibling editor splits around the active pane to their minimum size. */
+  maximizeActiveSplit?(): boolean;
+  /** Restores saved editor split layouts, falling back to equal sizes when a split changed. */
+  restoreSplitLayouts?(saved?: Record<string, Record<string, number>> | null): boolean;
 }
 
 /** A target of {@link EditorService.chooseDeclaration}: an index symbol's place, name and container. */
@@ -1128,6 +1166,11 @@ export interface CommitChanges {
 
 /** Opening database views, provided by the Database feature (plugins' `database.open-*`). */
 export interface DatabaseService {
+  parseJetBrainsDataSources(
+    xml: string | undefined,
+    localXml?: string,
+    home?: string,
+  ): { sources: DataSource[]; skipped: number };
   openConsole(sourceId: string, schema?: string): Promise<void>;
   /** The console with `sql` filled in, not run. */
   openConsoleWith(sourceId: string, sql: string, schema?: string): Promise<void>;

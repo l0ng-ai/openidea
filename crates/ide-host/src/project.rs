@@ -457,6 +457,23 @@ impl Host {
                     ide_sdk::apply::configure_maven_sources(cfg, &effective);
                     ide_sdk::jdtls::launch_directly(cfg);
                 }
+                if cfg.name == "groovy-language-server" {
+                    // Before the overrides: a classpath set in Settings › Language Servers wins.
+                    let cache = match &member {
+                        Some(member) if member != window_root => build_cache.join(crate::project::project_key(member)),
+                        _ => build_cache.clone(),
+                    };
+                    let classpath = crate::ops::java::groovy_classpath(root, &cache, &effective);
+                    if !classpath.is_empty() {
+                        let mut settings =
+                            cfg.settings.take().filter(|v| v.is_object()).unwrap_or_else(|| serde_json::json!({}));
+                        ide_sdk::apply::merge(
+                            &mut settings,
+                            serde_json::json!({ "groovy": { "classpath": classpath } }),
+                        );
+                        cfg.settings = Some(settings);
+                    }
+                }
                 ide_sdk::apply::server_protocol_overrides(cfg, &effective);
                 // After the overrides: the PHP version they may set decides the storage.
                 ide_sdk::php::configure_intelephense_storage(cfg, &data_dir);
@@ -601,7 +618,7 @@ impl Host {
         for repo in repos.read().all() {
             repo.set_execution_allowed(trusted.load(Ordering::Acquire));
         }
-        let git_metadata = git_metadata_watch(&root, &sink);
+        let git_metadata = git_metadata_watch(&root, &sink, &repos);
         if let Some(watch) = &git_metadata {
             watch.set_repos(repos.read().all(), &root);
         }
@@ -818,8 +835,9 @@ impl Host {
                             trusted.load(Ordering::Acquire),
                         );
                     }
-                    let vcs_moved = batch.vcs.iter().any(|p| vcs_path_changed(p));
-                    if git_dirs || vcs_moved {
+                    let vcs: Vec<PathBuf> = batch.vcs.iter().filter(|p| vcs_path_changed(p)).cloned().collect();
+                    forget_blames(repos.read().all(), &[&changed[..], &batch.removed, &batch.ignored, &vcs].concat());
+                    if git_dirs || !vcs.is_empty() {
                         sink.emit(IdeEvent::VcsChanged { root: root.clone().into() });
                     }
                     // A working copy appeared below the project (a checkout made inside it, a
@@ -947,6 +965,7 @@ impl Host {
                     &lsp,
                     Some(&kotlin_bridge),
                     Some(&phpstan),
+                    &repos,
                 )?;
                 Some((r.clone(), w))
             })
@@ -1193,6 +1212,7 @@ impl Host {
             self.runtime.clone(),
             &live_external,
         ));
+        agents.start_swarms();
         let settings = settings.clone();
         {
             let settings = settings.clone();
@@ -1290,6 +1310,16 @@ impl Host {
                 approved_capabilities: plug_approvals.snapshot(),
             }
         }));
+        {
+            let settings = settings.clone();
+            agents.set_machines(Arc::new(crate::swarm_machines::SshMachines::new(
+                self.ssh.clone(),
+                Box::new(move || {
+                    let s = settings.effective();
+                    (s.ssh.configs, s.agents.swarm)
+                }),
+            )));
+        }
         agents.set_mcp_servers_hook(Box::new(move || {
             crate::ops::agent::session_mcp_servers(&settings, &approvals, &secrets, &root)
         }));
@@ -1686,19 +1716,28 @@ fn detect_repositories(
 ) -> IdeResult<Repos> {
     let mut roots = vec![root.to_path_buf()];
     roots.extend(content_roots(settings, root, build_cache, trusted));
-    Repos::discover_roots(&roots, &repository_scan_skips(settings))
+    Repos::discover_roots(&roots, &repository_scan_skips(root, settings))
 }
 
-/// Folders the search for nested repositories leaves out, besides hidden and dependency ones.
-fn repository_scan_skips(settings: &ide_core::settings::Settings) -> impl Fn(&Path) -> bool {
+/// Folders the search for nested repositories leaves out, besides hidden and dependency ones:
+/// the ignored names, Unity's generated folders and the folders marked Excluded in the project
+/// at `root` (like IDEA's `VcsRootScanner`, which doesn't visit excluded folders).
+fn repository_scan_skips(root: &Path, settings: &ide_core::settings::Settings) -> impl Fn(&Path) -> bool {
     let ignored = settings.ignored_names();
+    let excluded: Vec<PathBuf> = ProjectRoots::compute(Vec::new(), &settings.project_structure)
+        .roots
+        .into_iter()
+        .filter(|r| r.kind == ide_workspace::RootKind::Excluded && !r.path.is_empty())
+        .map(|r| root.join(r.path))
+        .collect();
     move |p: &Path| {
-        p.file_name().is_some_and(|n| {
-            let name = n.to_string_lossy();
-            ignored.is_ignored_name(&name)
-                || (ide_workspace::unity::GENERATED_DIRS.contains(&name.as_ref())
-                    && p.parent().is_some_and(ide_workspace::unity::is_project))
-        })
+        excluded.iter().any(|e| e == p)
+            || p.file_name().is_some_and(|n| {
+                let name = n.to_string_lossy();
+                ignored.is_ignored_name(&name)
+                    || (ide_workspace::unity::GENERATED_DIRS.contains(&name.as_ref())
+                        && p.parent().is_some_and(ide_workspace::unity::is_project))
+            })
     }
 }
 
@@ -1706,7 +1745,7 @@ fn repository_scan_skips(settings: &ide_core::settings::Settings) -> impl Fn(&Pa
 fn repository_searched(root: &Path, dir: &Path, settings: &ide_core::settings::Settings) -> bool {
     settings.vcs.git.enabled
         && !repository_excluded(root, dir, &settings.vcs.mappings)
-        && Repos::searched(root, dir, &repository_scan_skips(settings))
+        && Repos::searched(root, dir, &repository_scan_skips(root, settings))
 }
 
 fn repository_excluded(project_root: &Path, repo_root: &Path, mappings: &VcsMappings) -> bool {
@@ -1779,7 +1818,7 @@ impl BackendScan<'_> {
             let mut folders = vec![root.to_path_buf()];
             folders.extend(content_roots(&settings, root, build_cache, trusted));
             let markers: Vec<&str> = self.providers.iter().filter_map(|p| p.marker()).collect();
-            let skip = repository_scan_skips(&settings);
+            let skip = repository_scan_skips(root, &settings);
             for folder in &folders {
                 // The folder itself (its working copy may start above it): every provider.
                 if !found.iter().any(|b| folder.starts_with(b.root())) {
@@ -2228,12 +2267,12 @@ impl Project {
     /// Effective source / test / resource / excluded roots (detected + Project Structure marks).
     pub fn roots(&self) -> ProjectRoots {
         let settings = self.settings.effective();
-        let detected = with_gradle_roots(
+        let sbt = with_sbt_roots(
             &self.root,
             &self.build_cache_dir(),
-            &settings.languages.java.gradle,
             &with_external(&self.detected_roots.read(), &self.external_roots.read()),
         );
+        let detected = with_gradle_roots(&self.root, &self.build_cache_dir(), &settings.languages.java.gradle, &sbt);
         linked_roots(&self.root, &settings, &detected)
     }
 
@@ -2419,6 +2458,7 @@ impl Project {
                 &self.lsp,
                 self.kotlin_bridge.as_ref(),
                 self.phpstan.as_ref(),
+                &self.repos,
             ) {
                 watchers.push((r, w));
             }
@@ -2778,8 +2818,9 @@ fn content_root_watcher(
     lsp: &Arc<LspManager>,
     kotlin_bridge: Option<&Arc<crate::kotlin_bridge::KotlinBridge>>,
     phpstan: Option<&Arc<crate::phpstan::Phpstan>>,
+    repos: &Arc<RwLock<Repos>>,
 ) -> Option<Watcher> {
-    let (kotlin_bridge, phpstan) = (kotlin_bridge.cloned(), phpstan.cloned());
+    let (kotlin_bridge, phpstan, repos) = (kotlin_bridge.cloned(), phpstan.cloned(), Arc::downgrade(repos));
     let (index, documents, history, lsp) = (index.clone(), documents.clone(), history.clone(), lsp.clone());
     let (root, events) = (dir.to_path_buf(), sink.clone());
     Watcher::start(
@@ -2805,9 +2846,13 @@ fn content_root_watcher(
             }
             documents.on_disk_changed(&[&changed[..], &ignored].concat());
             record_external_changes(&history, &changed, &batch.removed);
+            let vcs: Vec<PathBuf> = batch.vcs.iter().filter(|p| vcs_path_changed(p)).cloned().collect();
+            if let Some(repos) = repos.upgrade() {
+                forget_blames(repos.read().all(), &[&changed[..], &batch.removed, &batch.ignored, &vcs].concat());
+            }
             // A member outside the project folder: its repository changes (commit, checkout,
             // fetch, pull) reach the UI only through this watcher.
-            if batch.vcs.iter().any(|p| vcs_path_changed(p)) {
+            if !vcs.is_empty() {
                 events.emit(IdeEvent::VcsChanged { root: root.clone().into() });
             }
         }),
@@ -2934,6 +2979,12 @@ fn independent_eclipse_projects(root: &Path) -> Vec<PathBuf> {
     projects
 }
 
+/// The detected roots with the last sbt sync's evaluated roots first, owned by
+/// `<folder>/sbt` the same way Gradle's are owned by `<folder>/Gradle`.
+fn with_sbt_roots(root: &Path, build_cache: &Path, detected: &[SourceFolder]) -> Vec<SourceFolder> {
+    overlay_reported_roots(root, "sbt", ide_build::sbt_source_roots(root, build_cache), detected)
+}
+
 /// The detected roots with the last Gradle sync's source sets first: Gradle evaluated what
 /// static detection guesses. Folders outside the project keep their absolute path, which
 /// `normalize` turns into the same form the UI compares (`Users/me/svc/src/main/java`);
@@ -2945,10 +2996,19 @@ fn with_gradle_roots(
     settings: &ide_core::settings::GradleSettings,
     detected: &[SourceFolder],
 ) -> Vec<SourceFolder> {
+    overlay_reported_roots(root, "Gradle", ide_build::gradle_source_roots(root, build_cache, settings), detected)
+}
+
+fn overlay_reported_roots(
+    root: &Path,
+    tag: &str,
+    reported: Vec<(PathBuf, ide_build::gradle::ReportedRoot, PathBuf)>,
+    detected: &[SourceFolder],
+) -> Vec<SourceFolder> {
     use ide_build::gradle::ReportedRoot;
     use ide_workspace::roots::RootKind;
     let mut out: Vec<SourceFolder> = Vec::new();
-    for (dir, kind, project) in ide_build::gradle_source_roots(root, build_cache, settings) {
+    for (dir, kind, project) in reported {
         if !dir.is_dir() {
             continue;
         }
@@ -2961,24 +3021,24 @@ fn with_gradle_roots(
             ReportedRoot::Excluded => RootKind::Excluded,
         };
         if !out.iter().any(|f| f.path == path) {
-            // `<module>/Gradle`, like the `<module>/build.gradle` static detection reports, so the
+            // `<module>/<tag>`, like the `<module>/build.gradle` static detection reports, so the
             // UI still finds the module after a sync. Projects outside the root keep their
             // absolute owner (without `normalize`, which strips a leading `/`), except an ancestor
             // of the root (opened from a subproject) or a filesystem/drive root, which stay
-            // `Gradle` so they cannot shadow in-project modules or collapse to a bare drive `D:`.
+            // `<tag>` so they cannot shadow in-project modules or collapse to a bare drive `D:`.
             let project = dunce::canonicalize(&project).unwrap_or(project);
             let detected_from = match project.strip_prefix(root) {
                 Ok(rel) if !rel.as_os_str().is_empty() => {
-                    format!("{}/Gradle", ide_workspace::roots::normalize(&rel.to_string_lossy()))
+                    format!("{}/{}", ide_workspace::roots::normalize(&rel.to_string_lossy()), tag)
                 }
                 Err(_) if !root.starts_with(&project) && project.parent().is_some() => {
                     let raw = project.to_string_lossy().replace('\\', "/");
                     let owner = raw.trim_end_matches('/');
                     let drive_root =
                         owner.len() == 2 && owner.as_bytes()[0].is_ascii_alphabetic() && owner.as_bytes()[1] == b':';
-                    if owner.is_empty() || drive_root { "Gradle".into() } else { format!("{owner}/Gradle") }
+                    if owner.is_empty() || drive_root { tag.into() } else { format!("{owner}/{tag}") }
                 }
-                _ => "Gradle".into(),
+                _ => tag.into(),
             };
             out.push(SourceFolder { path, kind, detected_from: Some(detected_from) });
         }
@@ -3110,6 +3170,32 @@ fn exclude_globs(
     globs
 }
 
+/// Glob matcher for directories excluded below `root` (user `files.exclude`, Project Structure
+/// excludes, agent worktree directories, and auto-detected excluded roots/worktrees).
+pub(crate) fn excluded_dir_matcher(root: &Path, settings: &ide_core::settings::Settings) -> globset::GlobSet {
+    let detected = ide_workspace::roots::detect(root);
+    let globs = exclude_globs(root, settings, &detected, &BTreeMap::new());
+    let mut set = globset::GlobSetBuilder::new();
+    for raw in &globs {
+        let p = raw.trim().trim_end_matches('/');
+        let anchored = p.starts_with('/');
+        let p = p.trim_start_matches("./").trim_start_matches('/');
+        if p.is_empty() {
+            continue;
+        }
+        let mut patterns = vec![p.to_owned()];
+        if !anchored && !p.contains('/') {
+            patterns.push(format!("**/{p}"));
+        }
+        for pat in patterns {
+            if let Ok(g) = globset::GlobBuilder::new(&pat).literal_separator(true).build() {
+                set.add(g);
+            }
+        }
+    }
+    set.build().unwrap_or_else(|_| globset::GlobSet::empty())
+}
+
 fn scope_java_workspace(cfg: &mut ide_language::LanguageServerConfig, window_root: &Path) {
     if let Some(index) = cfg.args.iter().position(|arg| arg == "-data")
         && let Some(data) = cfg.args.get_mut(index + 1)
@@ -3185,7 +3271,7 @@ impl DocumentObserver for LspObserver {
     ) {
         self.0.did_change(doc, version, changes, full_text);
     }
-    fn saved(&self, doc: ide_core::DocId, _path: &Path, text: &str) {
+    fn saved(&self, doc: ide_core::DocId, _path: &Path, text: &str, _bytes: &[u8]) {
         self.0.did_save(doc, text);
     }
     fn closed(&self, doc: ide_core::DocId, _path: &Path) {
@@ -3257,8 +3343,8 @@ impl DocumentObserver for HistoryObserver {
             tracing::warn!("local history: {e}");
         }
     }
-    fn saved(&self, _doc: ide_core::DocId, path: &Path, text: &str) {
-        if let Err(e) = self.history.record_saved(path, text, "Saved") {
+    fn saved(&self, _doc: ide_core::DocId, path: &Path, text: &str, bytes: &[u8]) {
+        if let Err(e) = self.history.record_saved(path, text, "Saved", bytes) {
             tracing::warn!("local history: {e}");
         }
     }
@@ -3278,7 +3364,7 @@ struct DeployObserver {
 }
 
 impl DocumentObserver for DeployObserver {
-    fn saved(&self, _doc: ide_core::DocId, path: &Path, _text: &str) {
+    fn saved(&self, _doc: ide_core::DocId, path: &Path, _text: &str, _bytes: &[u8]) {
         if !self.trusted.load(Ordering::Acquire) {
             return;
         }
@@ -3520,9 +3606,17 @@ mod maven_linkage_tests {
 
 /// Commits, checkouts and resets made outside the IDE in a git directory the project
 /// watcher doesn't see (the project is a subfolder of its repository, or a linked worktree).
-fn git_metadata_watch(root: &Path, sink: &SharedSink) -> Option<Arc<ide_vcs::MetadataWatch>> {
-    let (root, sink) = (root.to_path_buf(), sink.clone());
+fn git_metadata_watch(
+    root: &Path,
+    sink: &SharedSink,
+    repos: &Arc<RwLock<Repos>>,
+) -> Option<Arc<ide_vcs::MetadataWatch>> {
+    let (root, sink, repos) = (root.to_path_buf(), sink.clone(), Arc::downgrade(repos));
     ide_vcs::MetadataWatch::new(move |paths| {
+        if let Some(repos) = repos.upgrade() {
+            let paths: Vec<PathBuf> = paths.iter().filter(|p| vcs_path_changed(p)).cloned().collect();
+            forget_blames(repos.read().all(), &paths);
+        }
         if paths.iter().any(|p| vcs_path_changed(p)) {
             sink.emit(IdeEvent::VcsChanged { root: root.clone().into() });
         }
@@ -3530,6 +3624,17 @@ fn git_metadata_watch(root: &Path, sink: &SharedSink) -> Option<Arc<ide_vcs::Met
     .map(Arc::new)
     .map_err(|e| tracing::warn!("{}", e.message))
     .ok()
+}
+
+/// Drops the kept revision blames (Annotate, inline blame) that `changed` makes stale; the IDE's
+/// own index refreshes are left out, as for `VcsChanged`.
+fn forget_blames(repos: &[Arc<Repo>], changed: &[PathBuf]) {
+    if changed.is_empty() {
+        return;
+    }
+    for repo in repos {
+        repo.forget_blames_on_change(changed);
+    }
 }
 
 /// Whether a VCS metadata path changed for a reason other than our own status run
@@ -3543,6 +3648,51 @@ fn vcs_path_changed(path: &Path) -> bool {
 mod gradle_roots_tests {
     use super::*;
     use ide_workspace::RootKind;
+
+    #[test]
+    fn sbt_sync_roots_keep_the_project_they_belong_to() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let cache = root.join(".cache");
+        for d in [
+            root.join("core/src/main/scala"),
+            root.join("core/src/test/scala"),
+            root.join("core/target"),
+            cache.join("sbt"),
+        ] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(root.join("build.sbt"), "").unwrap();
+        let s = |p: PathBuf| p.to_string_lossy().into_owned();
+        let json = serde_json::json!({ "hash": "", "at_ms": 1.0, "error": null, "projects": [
+            { "id": "root", "base": s(root.clone()), "mainSrc": [], "testSrc": [], "mainRes": [], "testRes": [] },
+            { "id": "core", "base": s(root.join("core")),
+              "mainSrc": [s(root.join("core/src/main/scala"))],
+              "testSrc": [s(root.join("core/src/test/scala"))],
+              "mainRes": [], "testRes": [],
+              "target": s(root.join("core/target")) },
+        ]});
+        std::fs::write(cache.join("sbt/sbt.json"), json.to_string()).unwrap();
+        // What static detection reports for this layout before the first sync.
+        let detected = [SourceFolder {
+            path: "core/src/main/scala".into(),
+            kind: RootKind::Source,
+            detected_from: Some("build.sbt".into()),
+        }];
+        let out = with_sbt_roots(&root, &cache, &detected);
+        let got: Vec<_> = out.iter().map(|f| (f.path.as_str(), f.detected_from.as_deref())).collect();
+        assert_eq!(
+            got,
+            [
+                ("core/src/main/scala", Some("core/sbt")),
+                ("core/src/test/scala", Some("core/sbt")),
+                ("core/target", Some("core/sbt")),
+            ]
+        );
+        assert_eq!(out[0].kind, RootKind::Source);
+        assert_eq!(out[1].kind, RootKind::Test);
+        assert_eq!(out[2].kind, RootKind::Excluded);
+    }
 
     #[test]
     fn gradle_sync_roots_keep_the_module_they_belong_to() {
@@ -4128,5 +4278,50 @@ mod external_git_metadata_tests {
             assert!(*seen.lock() > 0, "no VcsChanged for a commit in {}", repo.display());
             host.close_project("main");
         }
+    }
+}
+
+#[cfg(test)]
+mod repository_scan_tests {
+    use super::{detect_repositories, repository_searched};
+    use ide_core::settings::Settings;
+    use std::path::Path;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git").current_dir(dir).args(args).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    fn init(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        git(dir, &["init", "-q", "-b", "main"]);
+        git(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
+    }
+
+    #[test]
+    fn folders_marked_excluded_are_not_searched_for_repositories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+        let (clone, sibling, lib) =
+            (root.join("research/clones/x"), root.join("research/notes"), root.join("research/clones/lib"));
+        init(&root);
+        init(&clone);
+        init(&sibling);
+        // A submodule the project declares stays a root inside an excluded folder.
+        init(&lib);
+        git(
+            &root,
+            &["-c", "protocol.file.allow=always", "submodule", "add", "-q", lib.to_str().unwrap(), "vendored/lib"],
+        );
+        let submodule = root.join("vendored/lib");
+        let mut settings = Settings::default();
+        settings.project_structure.excluded = vec!["research/clones/".into(), "vendored".into()];
+
+        let found = detect_repositories(&root, &settings, &tmp.path().join("cache"), true).unwrap().roots();
+        assert!(found.contains(&root) && found.contains(&sibling), "{found:?}");
+        assert!(found.contains(&submodule), "declared submodule: {found:?}");
+        assert!(!found.contains(&clone) && !found.contains(&lib), "repositories in an excluded folder: {found:?}");
+        assert!(!repository_searched(&root, &clone, &settings), "the watcher's rescan looks in excluded folders");
+        assert!(repository_searched(&root, &sibling, &settings));
     }
 }

@@ -12,6 +12,10 @@
 .withDiff {
   height: min(860px, 82vh);
 }
+/* Once resized (or reopened at a remembered size), the content fills the dialog. */
+:global([data-resized]) .body {
+  height: 100%;
+}
 .split {
   flex: 1;
   min-height: 0;

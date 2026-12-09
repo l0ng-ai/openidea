@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { EditorState } from "@codemirror/state";
+import { EditorState, StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { codeFolding, foldEffect, unfoldEffect } from "@codemirror/language";
 import type { Highlight, IdeError, Range } from "@/bindings";
 
 type R<T> = Promise<{ status: "ok"; data: T } | { status: "error"; error: IdeError }>;
@@ -91,6 +92,29 @@ describe("highlights of the element at the caret", () => {
       expect(lines(v)[3]!.querySelector(`span.cm-lsp-occurrence${suffix}`)?.textContent).toBe("        .c();");
     },
   );
+
+  it("colours a fold's placeholder when a usage is inside it, the write colour for a write", async () => {
+    cmd.lspDocumentHighlights.mockImplementation(() =>
+      ok([
+        { range: range(5, 13, 5, 14), kind: "write" },
+        { range: range(6, 11, 6, 12), kind: "read" },
+      ]),
+    );
+    const v = editor(at(5, 13));
+    v.dispatch({ effects: StateEffect.appendConfig.of(codeFolding()) });
+    const body = { from: at(5, 17), to: at(7, 0) - 1 };
+    v.dispatch({ effects: foldEffect.of(body) });
+    highlightUsages(v);
+    const placeholder = () => v.contentDOM.querySelector(".cm-foldPlaceholder");
+    await vi.waitFor(() => expect(placeholder()?.classList.contains("cm-lsp-fold-occurrence")).toBe(true));
+    // Only the read is inside the fold (the write is the parameter before it).
+    expect(placeholder()?.classList.contains("cm-lsp-fold-occurrence-write")).toBe(false);
+    v.dispatch({ effects: unfoldEffect.of(body) });
+    expect(placeholder()).toBeNull();
+    // A fold over the write too takes the write colour.
+    v.dispatch({ effects: foldEffect.of({ from: at(5, 6), to: at(7, 0) - 1 }) });
+    await vi.waitFor(() => expect(placeholder()?.classList.contains("cm-lsp-fold-occurrence-write")).toBe(true));
+  });
 
   it("keeps a single-line highlight on its text", async () => {
     cmd.lspDocumentHighlights.mockImplementation(() => ok([{ range: range(6, 11, 6, 12), kind: "read" }]));

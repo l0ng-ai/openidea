@@ -18,9 +18,11 @@ import {
   type RefObject,
 } from "react";
 import clsx from "clsx";
+import { getAction, isActionEnabled } from "@/platform/actions";
+import type { VirtualElement } from "@floating-ui/react-dom";
 import { history, historyKeymap, insertNewline, isolateHistory, standardKeymap } from "@codemirror/commands";
 import { Annotation, Compartment, EditorState, Prec, Transaction } from "@codemirror/state";
-import { EditorView, keymap, placeholder as placeholderText, type ViewUpdate } from "@codemirror/view";
+import { EditorView, drawSelection, keymap, placeholder as placeholderText, type ViewUpdate } from "@codemirror/view";
 import type {
   AgentCommand,
   AgentCommandChoice,
@@ -33,7 +35,7 @@ import type {
   SymbolMatch,
   WhileRunning,
 } from "@/bindings";
-import { useEditorRegistry, openEditorPaths } from "@/editor/api";
+import { openEditorPaths } from "@/editor/api";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { isDraggingOut } from "@/platform/dragOut";
 import { nativeDropPoint } from "@/platform/nativeDrop";
@@ -77,9 +79,7 @@ import {
   commandArgSuggestions,
   commandChoices,
   indentLineChange,
-  isMentioned,
   isPathQuery,
-  linesLabel,
   listContinuationAt,
   shellHistoryMatches,
   mergeMatches,
@@ -114,9 +114,7 @@ import { referenceHover } from "./ReferenceChip";
 import {
   composerDraft,
   deleteStashedPrompt,
-  provideIdeContext,
   restoreStashedPrompt,
-  setIdeContext,
   stashComposerDraft,
   updateComposer,
   useAgents,
@@ -134,7 +132,25 @@ const MAX_ITEMS = 12;
 const MAX_OPEN_EDITORS = 5;
 const NO_IMAGES: AgentImage[] = [];
 
-type Section = "command" | "skill" | "open" | "project" | "context" | "files" | "sessions" | "prs";
+type Section =
+  | "command"
+  | "skill"
+  | "open"
+  | "project"
+  | "context"
+  | "files"
+  | "sessions"
+  | "prs"
+  | ComposerMention["group"];
+
+/** Who or where `@` can name besides files (a swarm's members, agents, machines): inserted as `@name`. */
+export interface ComposerMention {
+  group: "members" | "agents" | "machines";
+  /** What follows `@`. */
+  name: string;
+  detail?: string;
+  icon?: string;
+}
 
 type Item =
   | {
@@ -150,6 +166,7 @@ type Item =
   | { kind: "symbol"; symbol: SymbolMatch; path: string; rel: string }
   | { kind: "pr"; pr: PullRequestSummary }
   | { kind: "session"; task: AgentTask }
+  | { kind: "mention"; mention: ComposerMention }
   /** A `!` command line's completion: an earlier command, or a path for the word at the caret. */
   | { kind: "shell"; text: string; dir?: boolean; history?: boolean }
   | { kind: "section"; source: Section };
@@ -177,6 +194,9 @@ const SECTION_TITLES: Record<Section, string> = {
   files: "Files",
   sessions: "Sessions",
   prs: "Pull Requests",
+  members: "Members",
+  agents: "Agents",
+  machines: "Machines",
 };
 
 const MAX_SESSION_ITEMS = 4;
@@ -231,14 +251,14 @@ export interface ComposerProps {
   onEscape?: () => void;
   /** Override the user's send-key preference (e.g. `"modEnter"` for inline message editing). */
   sendWithOverride?: SendKey;
-  /** Suppress the IDE Current File context chip (e.g. when editing an earlier sent message). */
-  hideContextSuggestion?: boolean;
   /** Hide Prompt Stash controls (e.g. in ephemeral inline message editors). */
   hideStash?: boolean;
   /** Prevent editing text while a submission is in flight. */
   readOnly?: boolean;
   /** Opens the per-session MCP servers picker when `/mcp` is run. */
   onOpenMcp?: () => void;
+  /** Names `@` offers above the files, by group. */
+  mentions?: readonly ComposerMention[];
   /** Opens the per-session skills picker when `/skills` is run. */
   onOpenSkills?: () => void;
   /** Opens the per-session memory picker when `/memory` or `/memories` is run. */
@@ -253,6 +273,7 @@ export interface ComposerProps {
   toolbar?: ReactNode;
   /** Right of the bottom row: send / stop buttons. */
   actions?: ReactNode;
+  addContextRef?: RefObject<HTMLButtonElement | null>;
   /** Extra items for the Add Context menu, after the file and image items. */
   addMenu?: MenuItem[];
   className?: string;
@@ -317,6 +338,8 @@ function Matched({ text, indices, offset = 0 }: { text: string; indices?: readon
   return <>{out}</>;
 }
 
+const DICTATION = "edit.startDictation";
+
 export function Composer(props: ComposerProps) {
   const { id, root, projectRoot } = props;
   const tx = useTx();
@@ -332,6 +355,7 @@ export function Composer(props: ComposerProps) {
   const draftFiles = draft?.files;
   const attached = useMemo(() => draftFiles?.filter((f) => f.attached) ?? [], [draftFiles]);
   const [preview, setPreview] = useState<AgentImage | null>(null);
+  const [previewAnchor, setPreviewAnchor] = useState<HTMLElement | null>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const pendingImages = useRef(new Map<symbol, number>());
@@ -396,6 +420,7 @@ export function Composer(props: ComposerProps) {
         doc: composerDraft(id).text,
         extensions: [
           history(),
+          drawSelection(),
           EditorView.lineWrapping,
           placeholderSlot.current.of([]),
           readOnlySlot.current.of([]),
@@ -732,8 +757,19 @@ export function Composer(props: ComposerProps) {
             .slice(0, MAX_SESSION_ITEMS)
             .map((task) => ({ kind: "session" as const, task }))
         : [];
-      if (!sources.length && !matchedSessions.length) return files;
-      const out: Item[] = [];
+      const mentioned: Item[] = [];
+      for (const group of ["members", "agents", "machines"] as const) {
+        const inGroup = (props.mentions ?? []).filter(
+          (m) => m.group === group && (!q || m.name.toLowerCase().includes(q)),
+        );
+        if (inGroup.length)
+          mentioned.push(
+            { kind: "section", source: group },
+            ...inGroup.map((mention) => ({ kind: "mention" as const, mention })),
+          );
+      }
+      if (!sources.length && !matchedSessions.length && !mentioned.length) return files;
+      const out: Item[] = [...mentioned];
       if (sources.length) {
         out.push(
           { kind: "section", source: "context" },
@@ -817,6 +853,7 @@ export function Composer(props: ComposerProps) {
     props.onOpenMcp,
     props.onOpenSkills,
     props.onOpenMemory,
+    props.mentions,
     tx,
   ]);
   const activeIndex = items[active] && !isSection(items[active]!) ? active : firstSelectable(items, isSection);
@@ -829,6 +866,25 @@ export function Composer(props: ComposerProps) {
       ((activeItem.command.name === "memory" || activeItem.command.name === "memories") && !!props.onOpenMemory)) &&
     commandChoices(activeItem.command).length > 0;
   const open = !!completion && items.some((item) => !isSection(item));
+  // Re-anchor as the caret moves, including wrapping and scrolling within the message.
+  const [completionAnchor, setCompletionAnchor] = useState<VirtualElement | null>(null);
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (!view || !completion) {
+      setCompletionAnchor(null);
+      return;
+    }
+    setCompletionAnchor({
+      contextElement: view.contentDOM,
+      getBoundingClientRect: () => {
+        const caret = view.state.selection.main;
+        const rect = view.coordsAtPos(caret.head, caret.assoc || -1);
+        return rect
+          ? new DOMRect(rect.left, rect.top, 0, rect.bottom - rect.top)
+          : view.contentDOM.getBoundingClientRect();
+      },
+    });
+  }, [completion]);
   const [popupWidth, setPopupWidth] = useState<number | null>(null);
   useLayoutEffect(() => {
     if (!open) return;
@@ -865,6 +921,12 @@ export function Composer(props: ComposerProps) {
         if (at.from > doc.length || at.to > doc.length || doc.sliceString(at.from, at.to) !== expectedToken) return;
         insertBlock(view, at.from, at.to, "text", summarizeSessionReference(item.task, entries));
       });
+      return;
+    }
+    if (item.kind === "mention") {
+      const next = applyCompletion(current, completion, `@${item.mention.name}`);
+      setText(next.text, next.caret);
+      setCompletion(null);
       return;
     }
     if (item.kind === "context") {
@@ -1672,59 +1734,12 @@ export function Composer(props: ComposerProps) {
     onKeyDownRef.current = onKeyDown;
   });
 
-  // The file in the focused editor, offered as a reference until the draft has it.
-  const activeEditor = useEditorRegistry((s) => s.active);
-  const activePath = props.hideContextSuggestion ? null : (activeEditor?.ctx.path ?? null);
-  const suggested = useMemo(() => {
-    if (!activePath || isVirtualUri(activePath)) return null;
-    const rel = refOf(activePath)?.rel;
-    if (!rel || rel === "." || isMentioned(text, rel)) return null;
-    return { path: activePath, rel };
-  }, [activePath, refOf, text]);
-
-  const ideContext = useAgents((s) => s.ideContext);
-  const readSelectionLines = useCallback((editor: typeof activeEditor): { from: number; to: number } | null => {
-    const state = editor?.view?.state;
-    if (!state) return null;
-    const { doc, selection } = state;
-    const { from, to } = selection.main;
-    if (from === to) return null;
-    const first = doc.lineAt(from).number;
-    const end = doc.lineAt(to);
-    // A selection ending at the start of a line does not take that line.
-    const last = end.from === to && end.number > first ? end.number - 1 : end.number;
-    return { from: first, to: last };
-  }, []);
-  const [, setSelectionTick] = useState(0);
-  useEffect(() => {
-    const dom = activeEditor?.view?.dom;
-    if (!suggested || !ideContext || !dom?.addEventListener) return;
-    const bump = () => setSelectionTick((n) => n + 1);
-    dom.addEventListener("mouseup", bump);
-    dom.addEventListener("keyup", bump);
-    return () => {
-      dom.removeEventListener("mouseup", bump);
-      dom.removeEventListener("keyup", bump);
-    };
-  }, [activeEditor, suggested, ideContext]);
-  const suggestedLines = suggested && ideContext ? readSelectionLines(activeEditor) : null;
-
-  useEffect(
-    () =>
-      provideIdeContext(id, () => {
-        const active = useEditorRegistry.getState().active;
-        const path = active?.ctx.path;
-        if (!active || !path || isVirtualUri(path)) return null;
-        const rel = refOf(path)?.rel;
-        if (!rel || rel === ".") return null;
-        const lines = readSelectionLines(active);
-        return lines ? { path, rel, lines } : { path, rel };
-      }),
-    [id, refOf, readSelectionLines],
-  );
-
   const [addOpen, setAddOpen] = useState(false);
-  const addAnchor = useRef<HTMLButtonElement>(null);
+  // Edit › Start Dictation, when this system has one (macOS Dictation, Windows voice typing).
+  const dictation = getAction(DICTATION);
+  const canDictate = settings.dictationButton && !!dictation && isActionEnabled(dictation);
+  const ownAddAnchor = useRef<HTMLButtonElement>(null);
+  const addAnchor = props.addContextRef ?? ownAddAnchor;
   const insertMention = () => {
     const view = viewRef.current;
     if (!view) return;
@@ -1735,7 +1750,7 @@ export function Composer(props: ComposerProps) {
     replace(from, to, before && !/\s/.test(before) ? " @" : "@");
     view.focus();
   };
-  const showContext = unplacedImages.length > 0 || attached.length > 0 || !!suggested;
+  const showContext = unplacedImages.length > 0 || attached.length > 0;
   const showExpand = expanded || text.includes("\n") || text.length >= 120;
 
   return (
@@ -1748,6 +1763,7 @@ export function Composer(props: ComposerProps) {
         fileOver && styles.fileOver,
         props.className,
       )}
+      data-agent-composer=""
       data-completing={open ? "" : undefined}
       data-expanded={expanded ? "" : undefined}
       data-escape-owner={props.onEscape ? "" : undefined}
@@ -1773,11 +1789,11 @@ export function Composer(props: ComposerProps) {
         }
       }}
     >
-      {open && (
+      {open && completionAnchor && (
         <Popup
           open
-          anchor={boxRef}
-          placement="top-start"
+          anchor={completionAnchor}
+          placement="bottom-start"
           autoFocus={false}
           restoreFocus={false}
           closeOnOutsideClick={false}
@@ -1797,15 +1813,17 @@ export function Composer(props: ComposerProps) {
                     ? `pr:${item.pr.number}`
                     : item.kind === "session"
                       ? `session:${item.task.id}`
-                      : item.kind === "shell"
-                        ? `shell:${item.history ? "history" : "path"}:${item.text}`
-                        : item.kind === "context"
-                          ? `context:${item.source.id}`
-                          : item.kind === "symbol"
-                            ? `symbol:${item.path}:${item.symbol.range.start.line}:${item.symbol.name}`
-                            : item.kind === "commandArg"
-                              ? `commandArg:${item.command}:${item.subcommand ?? ""}:${item.choice.name}`
-                              : `${item.command.source ?? "command"}:${item.command.name}`
+                      : item.kind === "mention"
+                        ? `mention:${item.mention.group}:${item.mention.name}`
+                        : item.kind === "shell"
+                          ? `shell:${item.history ? "history" : "path"}:${item.text}`
+                          : item.kind === "context"
+                            ? `context:${item.source.id}`
+                            : item.kind === "symbol"
+                              ? `symbol:${item.path}:${item.symbol.range.start.line}:${item.symbol.name}`
+                              : item.kind === "commandArg"
+                                ? `commandArg:${item.command}:${item.subcommand ?? ""}:${item.choice.name}`
+                                : `${item.command.source ?? "command"}:${item.command.name}`
             }
             isSection={isSection}
             renderSection={(item) => item.kind === "section" && tx(SECTION_TITLES[item.source])}
@@ -1838,6 +1856,14 @@ export function Composer(props: ComposerProps) {
                   </>
                 );
               }
+              if (item.kind === "mention")
+                return (
+                  <>
+                    <Icon name={item.mention.icon ?? "swarm"} size={16} />
+                    <span className={styles.itemName}>@{item.mention.name}</span>
+                    {item.mention.detail && <span className={styles.itemDetail}>{item.mention.detail}</span>}
+                  </>
+                );
               if (item.kind === "context")
                 return (
                   <>
@@ -1954,43 +1980,6 @@ export function Composer(props: ComposerProps) {
       )}
       {showContext && (
         <div className={styles.context} onMouseDown={(e) => e.stopPropagation()}>
-          {suggested && ideContext && (
-            <span
-              className={styles.attachment}
-              title={
-                suggestedLines
-                  ? tx`${suggested.rel}:${linesLabel(suggestedLines)} is added to your request`
-                  : tx`${suggested.rel} is added to your request`
-              }
-            >
-              <Icon name={fileIconName(basename(suggested.rel), suggested.rel)} size={14} />
-              <span className={styles.attachmentName}>{basename(suggested.rel)}</span>
-              {suggestedLines && <span className={styles.selectionLines}>{linesLabel(suggestedLines)}</span>}
-              <span className={styles.suggestionHint}>{tx("Current File")}</span>
-              {/* The chip is the IDE context switch: off here, back on from the dashed chip. */}
-              <IconButton
-                type="button"
-                className={styles.removeChip}
-                aria-label={tx("Don't Add the Current File")}
-                onClick={() => setIdeContext(false)}
-                icon="close"
-                size="small"
-              />
-            </span>
-          )}
-          {suggested && !ideContext && (
-            <button
-              type="button"
-              className={styles.suggestion}
-              title={tx`Add ${suggested.rel} and the selection to your requests`}
-              onClick={() => setIdeContext(true)}
-            >
-              <Icon name="plus" size={12} />
-              <Icon name={fileIconName(basename(suggested.rel), suggested.rel)} size={14} />
-              <span className={styles.attachmentName}>{basename(suggested.rel)}</span>
-              <span className={styles.suggestionHint}>{tx("Current File")}</span>
-            </button>
-          )}
           {attached.map((file) => (
             <span key={file.path} className={styles.attachment} title={file.path}>
               <Icon name={fileIconName(file.rel, file.path)} size={14} />
@@ -2016,7 +2005,14 @@ export function Composer(props: ComposerProps) {
               className={styles.image}
               title={img.name ?? undefined}
             >
-              <button type="button" className={styles.previewImage} onClick={() => setPreview(img)}>
+              <button
+                type="button"
+                className={styles.previewImage}
+                onClick={(event) => {
+                  setPreviewAnchor(event.currentTarget);
+                  setPreview(img);
+                }}
+              >
                 <img src={imageSrc(img)} alt={img.name ?? tx("Image")} />
               </button>
               <IconButton
@@ -2033,7 +2029,7 @@ export function Composer(props: ComposerProps) {
               />
             </span>
           ))}
-          <ImagePreview image={preview} onClose={() => setPreview(null)} />
+          <ImagePreview image={preview} anchor={previewAnchor} onClose={() => setPreview(null)} />
         </div>
       )}
       <div className={styles.fieldWrap}>
@@ -2066,6 +2062,17 @@ export function Composer(props: ComposerProps) {
             className={styles.composerButton}
             onClick={() => setAddOpen((v) => !v)}
           />
+          {canDictate && (
+            <IconButton
+              icon="microphone"
+              action={DICTATION}
+              className={styles.composerButton}
+              disabled={props.readOnly}
+              // The system types into the focused field: keep (or put) the caret in the prompt.
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => viewRef.current?.focus()}
+            />
+          )}
           <Menu
             open={addOpen}
             anchor={addAnchor}

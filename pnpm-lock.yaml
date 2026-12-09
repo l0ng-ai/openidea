@@ -11,7 +11,7 @@ patchedDependencies:
   '@codemirror/language@6.13.1': eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc
   '@codemirror/view': 788334c8af4b61bead122950be5848912235e0d5336de64b16c993f49fa61af1
   '@lezer/lr': 1561ac9e9bbbc302f48ea274ae33602e598a7833edaadd7031559c893c7853b8
-  '@replit/codemirror-vim-core@0.1.0': e5f0b0d3fd721504269ba2268124524f764f83a04ac4ffa6a0ff8fd121583e4f
+  '@replit/codemirror-vim-core@0.1.0': b042d3451a81388630ce8fa85089e7b398519c76ef5662c1a4ebd1bc3f4a0383
 
 importers:
 
@@ -125,6 +125,9 @@ importers:
       '@xterm/addon-fit':
         specifier: 0.12.0-beta.334
         version: 0.12.0-beta.334(@xterm/xterm@6.1.0-beta.338)
+      '@xterm/addon-image':
+        specifier: 0.10.0-beta.333
+        version: 0.10.0-beta.333(@xterm/xterm@6.1.0-beta.338)
       '@xterm/addon-search':
         specifier: 0.17.0-beta.332
         version: 0.17.0-beta.332(@xterm/xterm@6.1.0-beta.338)
@@ -1559,6 +1562,11 @@ packages:
 
   '@xterm/addon-fit@0.12.0-beta.334':
     resolution: {integrity: sha512-fIFQHJ15PER9KhAG24IhA5vF4ysHEKrJgImt/ZqRcahvNUGF1T3WnpJ6bLvlvnsft7bVT0ofBWySx6nxFNAXkA==}
+    peerDependencies:
+      '@xterm/xterm': ^6.1.0-beta.338
+
+  '@xterm/addon-image@0.10.0-beta.333':
+    resolution: {integrity: sha512-dpw6MoSOX6mPCgHnLnf+03gzNYgfY6gcU2KHjHIoKy2Y9MGzok9l8tFXqLbA0CijtEbnTL0BQ2TaaG/bEf/bcg==}
     peerDependencies:
       '@xterm/xterm': ^6.1.0-beta.338
 
@@ -3752,7 +3760,7 @@ snapshots:
       '@lezer/highlight': 1.2.5
       '@lezer/lr': 1.4.11(patch_hash=1561ac9e9bbbc302f48ea274ae33602e598a7833edaadd7031559c893c7853b8)
 
-  '@replit/codemirror-vim-core@0.1.0(patch_hash=e5f0b0d3fd721504269ba2268124524f764f83a04ac4ffa6a0ff8fd121583e4f)': {}
+  '@replit/codemirror-vim-core@0.1.0(patch_hash=b042d3451a81388630ce8fa85089e7b398519c76ef5662c1a4ebd1bc3f4a0383)': {}
 
   '@replit/codemirror-vim@6.4.0(@codemirror/commands@6.11.1)(@codemirror/language@6.13.1(patch_hash=eb0f811cd8918704234484dcb1f6740e5cd133ac639d82b968e5b87ae992b9dc))(@codemirror/search@6.7.2)(@codemirror/state@6.7.6)(@codemirror/view@6.44.2(patch_hash=788334c8af4b61bead122950be5848912235e0d5336de64b16c993f49fa61af1))':
     dependencies:
@@ -3761,7 +3769,7 @@ snapshots:
       '@codemirror/search': 6.7.2
       '@codemirror/state': 6.7.6
       '@codemirror/view': 6.44.2(patch_hash=788334c8af4b61bead122950be5848912235e0d5336de64b16c993f49fa61af1)
-      '@replit/codemirror-vim-core': 0.1.0(patch_hash=e5f0b0d3fd721504269ba2268124524f764f83a04ac4ffa6a0ff8fd121583e4f)
+      '@replit/codemirror-vim-core': 0.1.0(patch_hash=b042d3451a81388630ce8fa85089e7b398519c76ef5662c1a4ebd1bc3f4a0383)
 
   '@rolldown/binding-android-arm-eabi@1.2.14':
     optional: true
@@ -4133,6 +4141,10 @@ snapshots:
   '@xmldom/xmldom@0.9.12': {}
 
   '@xterm/addon-fit@0.12.0-beta.334(@xterm/xterm@6.1.0-beta.338)':
+    dependencies:
+      '@xterm/xterm': 6.1.0-beta.338
+
+  '@xterm/addon-image@0.10.0-beta.333(@xterm/xterm@6.1.0-beta.338)':
     dependencies:
       '@xterm/xterm': 6.1.0-beta.338
 

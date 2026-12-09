@@ -100,6 +100,11 @@ Three things still layer on top of it:
 - an explicit scheme or attribute overrides in *Settings › Editor › Color Scheme*,
 - the appearance options that change only metrics (compact mode).
 
+A theme that paints the editor (it sets `--syn-*` or the editor's attribute tokens)
+also offers those colours as a color scheme in *Settings › Editor › Color Scheme*,
+named after the theme and grouped under the plugin's name. Choosing it keeps them
+under any UI theme; *Theme default* follows the selected theme.
+
 The selection is remembered. When the plugin is disabled or uninstalled the
 built-in theme returns.
 
@@ -334,7 +339,7 @@ a token.
 
 <!-- BEGIN GENERATED TOKEN REFERENCE: pnpm gen:theme-docs -->
 
-280 themeable tokens: 130 in the UI theme file, 150 in the editor colour scheme file.
+281 themeable tokens: 130 in the UI theme file, 151 in the editor colour scheme file.
 
 ### Surfaces (UI theme)
 
@@ -519,6 +524,7 @@ a token.
 | `--border-indent-guide` | `#323438` | `#ebecf0` |
 | `--border-indent-guide-active` | `#4e5157` | `#aeb3c2` |
 | `--border-right-margin` | `#323438` | `#ebecf0` |
+| `--border-doc-comment-guide` | `#394d3f` | `#e8e8e8` |
 | `--bg-editor-selection` | `#214283` | `#a6d2ff` |
 | `--bg-editor-selection-inactive` | `#1d3460` | `#c9e3ff` |
 | `--fg-editor-selection` | `inherit` | `inherit` |

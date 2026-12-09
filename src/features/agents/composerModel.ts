@@ -26,6 +26,8 @@ export interface FileRef {
 }
 
 export interface ComposerDraft {
+  targetProvider?: string;
+  targetConfig?: AgentPrompt["targetConfig"];
   text: string;
   files: FileRef[];
   images: AgentImage[];
@@ -34,6 +36,8 @@ export interface ComposerDraft {
 }
 
 export const emptyDraft = (): ComposerDraft => ({
+  targetProvider: undefined,
+  targetConfig: undefined,
   text: "",
   files: [],
   images: [],
@@ -609,36 +613,6 @@ export const hasMention = (text: string, mention: string) =>
 export const isMentioned = (text: string, rel: string) =>
   new RegExp(`@${escapeRe(rel)}(?![\\w./-])|@${escapeRe(rel)}:`).test(text);
 
-/** The file in the focused editor and the lines selected in it, for IDE context. */
-export interface IdeContext {
-  path: string;
-  rel: string;
-  /** 1-based lines of a non-empty selection. */
-  lines?: { from: number; to: number };
-}
-
-/**
- * `draft` with the editor's current file added (as an attachment), or its selection as a
- * line-range mention after the text; unchanged when the draft already references the file.
- */
-export function withIdeContext(draft: ComposerDraft, context: IdeContext | null): ComposerDraft {
-  if (
-    !context ||
-    isMentioned(draft.text, context.rel) ||
-    draft.files.some((f) => f.path === context.path && f.attached)
-  )
-    return draft;
-  if (!context.lines)
-    return { ...draft, files: [...draft.files, { path: context.path, rel: context.rel, attached: true }] };
-  const mention = mentionOf(context.rel, context.lines);
-  const text = draft.text.trim();
-  return {
-    ...draft,
-    text: text ? `${text}\n\n${mention}` : mention,
-    files: [...draft.files, { path: context.path, rel: context.rel }],
-  };
-}
-
 /** The prompt to send: attached files, files still mentioned in the text (each once), and the images. */
 export function toPrompt(draft: ComposerDraft): AgentPrompt {
   const seen = new Set<string>();
@@ -648,6 +622,7 @@ export function toPrompt(draft: ComposerDraft): AgentPrompt {
     return true;
   });
   return {
+    ...(draft.targetProvider && { targetProvider: draft.targetProvider }),
     text: draft.text.trim(),
     files: files.map((f) => f.path),
     images: imagesInPromptOrder(draft.text, draft.images),
@@ -697,26 +672,27 @@ export const isPerModelOption = (o: AgentConfigOption) =>
   isContextOption(o.id) ||
   o.id === "service_tier";
 
-const matchesCategory = (o: AgentConfigOption, category: string) =>
-  o.category === category ||
-  (category === "model_config" &&
-    (o.category === "model_config" || o.category === "context_tier" || isFastOption(o.id) || isContextOption(o.id)));
+const isModelConfig = (o: AgentConfigOption) =>
+  o.category === "model_config" || o.category === "context_tier" || isFastOption(o.id) || isContextOption(o.id);
+
+const composerCategories = ["model", "mode", "collaboration_mode", "permissions", "approval", "thought_level"];
+
+export function isUncategorizedBooleanOption(o: AgentConfigOption): boolean {
+  return !!o.boolean && !isModelConfig(o) && !composerCategories.includes(o.category ?? "");
+}
 
 /** Cursor / ACP model parameters (`fast`, `context`, `contextTier`…), separate from the model id itself. */
 export function modelConfigOptions(config: readonly AgentConfigOption[]): AgentConfigOption[] {
-  return config.filter(
-    (o) =>
-      o.category === "model_config" || o.category === "context_tier" || isFastOption(o.id) || isContextOption(o.id),
-  );
+  return config.filter(isModelConfig);
 }
 
-/** The settings shown in the composer: model, mode, collaboration mode, permissions, approvals, effort, fast. */
+/** The settings shown in the composer, in toolbar order. */
 export function mainOptions(config: readonly AgentConfigOption[]): AgentConfigOption[] {
-  const order = ["model", "mode", "collaboration_mode", "permissions", "approval", "thought_level", "model_config"];
-  return order.flatMap((c) => {
-    const matched = config.filter((o) => matchesCategory(o, c));
-    return c === "model_config" ? matched : matched.slice(0, 1);
-  });
+  return [
+    ...composerCategories.flatMap((category) => config.filter((o) => o.category === category).slice(0, 1)),
+    ...modelConfigOptions(config),
+    ...config.filter(isUncategorizedBooleanOption),
+  ];
 }
 
 /** Cursor defaults to Fast; prefer standard speed unless the user chose otherwise. */
