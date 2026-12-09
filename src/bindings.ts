@@ -1595,6 +1595,12 @@ export const commands = {
 	 */
 	navInheritance: () => typedError<ClassInheritance[], IdeError>(__TAURI_INVOKE("nav_inheritance")),
 	/**
+	 *  The classes of `paths` only, as [`nav_inheritance`] reports them: an open buffer by its live
+	 *  text, any other file from the index. Lets a save of open files update their entries in a
+	 *  cached whole-project graph without fetching the whole project again.
+	 */
+	navInheritanceOf: (paths: string[]) => typedError<ClassInheritance[], IdeError>(__TAURI_INVOKE("nav_inheritance_of", { paths })),
+	/**
 	 *  Rename of the pytest fixture at `pos`: its definition, every place that gets it and the
 	 *  reads of those parameters in their functions; or the parameter or fixture the new name
 	 *  would clash with. Cancellable.
