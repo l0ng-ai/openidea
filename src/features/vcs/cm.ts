@@ -551,20 +551,25 @@ export const viewerTheme = EditorView.theme(
 
 const caretSlot = new Compartment();
 const fontSlot = new Compartment();
+const braceSlot = new Compartment();
+
+const braceExtension = (): Extension => (editorPrefs().codeEditing.highlightBraces ? braceMatching : []);
 
 const editorSettings = () => useProject.getState().settings?.editor;
 
 /**
- * The editor's caret (Settings › Editor › General › Appearance) and font
- * (Settings › Editor › Font), kept in step with the settings.
+ * The editor's caret (Settings › Editor › General › Appearance), font
+ * (Settings › Editor › Font) and brace highlight, kept in step with the settings.
  */
 function viewerEditorLook(): Extension {
   return [
     caretSlot.of(caretExtension(editorPrefs())),
     fontSlot.of(fontExtension(editorSettings())),
+    braceSlot.of(braceExtension()),
     ViewPlugin.define((view) => {
       let appearance = editorPrefs().appearance;
       let editor = editorSettings();
+      let braces = editorPrefs().codeEditing.highlightBraces;
       const unsubscribe = useProject.subscribe(() => {
         const effects: StateEffect<unknown>[] = [];
         const next = editorPrefs();
@@ -575,6 +580,10 @@ function viewerEditorLook(): Extension {
         if (editorSettings() !== editor) {
           editor = editorSettings();
           effects.push(fontSlot.reconfigure(fontExtension(editor)));
+        }
+        if (next.codeEditing.highlightBraces !== braces) {
+          braces = next.codeEditing.highlightBraces;
+          effects.push(braceSlot.reconfigure(braceExtension()));
         }
         if (effects.length) view.dispatch({ effects });
       });
@@ -646,7 +655,6 @@ export function viewerBase(opts: {
     opts.path === undefined ? [] : fileTabSizeExtension(opts.path),
     fontZoomField.init(() => opts.fontZoom ?? 0),
     highlightActiveLine(),
-    editorPrefs().codeEditing.highlightBraces ? braceMatching : [],
     opts.findBar
       ? [findExtension(), keymap.of(editorBaseKeymap)]
       : [search({ top: true }), keymap.of([...searchKeymap, ...editorBaseKeymap])],
