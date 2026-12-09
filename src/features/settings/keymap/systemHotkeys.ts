@@ -21,9 +21,11 @@ import {
 import { isPageSwipe } from "@/platform/pageSwipe";
 import { usePlatform } from "@/platform/platformInfo";
 import { notifications } from "@/workbench/contributions";
+import { notificationPrefs } from "@/workbench/notificationStore";
 
 export const SYSTEM_HOTKEY_KEY = "keymap.systemHotkeys";
-export const SYSTEM_HOTKEY_DISMISSED_KEY = "openidea.keymap.systemHotkeys.dismissed";
+/** Its own notification group: "Don't Show Again" turns off this warning only (Settings › Notifications). */
+export const SYSTEM_HOTKEY_GROUP = "systemHotkeys";
 
 /**
  * Windows system-reserved combinations that `RegisterHotKey` always rejects with
@@ -60,23 +62,6 @@ export function systemHotkeyCandidates(bindings: Array<[string, string]>): strin
   return [...out];
 }
 
-function isSystemHotkeyWarningDismissed(): boolean {
-  try {
-    return localStorage.getItem(SYSTEM_HOTKEY_DISMISSED_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function dismissSystemHotkeyWarning(): void {
-  try {
-    localStorage.setItem(SYSTEM_HOTKEY_DISMISSED_KEY, "1");
-  } catch {
-    /* storage unavailable */
-  }
-  notifications().remove?.(SYSTEM_HOTKEY_KEY);
-}
-
 let probed = false;
 
 /** Probes once per app session from the primary window (Windows desktop only) and warns about grabs. */
@@ -85,24 +70,21 @@ export async function maybeWarnSystemHotkeys(): Promise<void> {
   if (!isTauri() || usePlatform.getState().os !== "windows") return;
   const label = windowLabel();
   if (label && label !== "main") return;
-  if (isSystemHotkeyWarningDismissed()) return;
+  if (notificationPrefs(SYSTEM_HOTKEY_GROUP).display === "none") return;
   probed = true;
   try {
     const candidates = systemHotkeyCandidates(effectiveBindings());
     if (!candidates.length) return;
     const grabbed = await call(commands.systemProbeHotkeys(candidates));
-    if (!grabbed.length || isSystemHotkeyWarningDismissed()) return;
+    if (!grabbed.length) return;
     const shortcuts = grabbed.map((b) => formatBinding(b)).join(", ");
     notifications().notify({
       level: "warning",
       key: SYSTEM_HOTKEY_KEY,
-      suppressGroupAction: false,
+      group: SYSTEM_HOTKEY_GROUP,
       title: "Some shortcuts are already used by another app",
       body: tx`These shortcuts never reach the IDE: ${shortcuts}. Open Keymap to reassign them.`,
-      actions: [
-        { label: "Open Keymap", run: () => void executeAction("file.settings", "keymap") },
-        { label: "Don't Show Again", run: dismissSystemHotkeyWarning },
-      ],
+      actions: [{ label: "Open Keymap", run: () => void executeAction("file.settings", "keymap") }],
     });
   } catch (e) {
     console.warn("cannot probe system hotkeys", e);
