@@ -388,6 +388,9 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "android")]
     let builder = builder.plugin(system_bars_plugin());
+    // Pairing by QR code: the camera reads the code the desktop shows.
+    #[cfg(mobile)]
+    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
     builder
         .setup(|app| {
             let data = app.path().app_data_dir()?;

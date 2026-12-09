@@ -6314,5 +6314,8 @@
   "Aspire Dashboard is ready": "Aspire Dashboard is ready",
   "Open Dashboard": "Open Dashboard",
   "Maximize Active View": "Maximize Active View",
-  "Maximizes or restores the focused tool window, or hides all tool windows and squeezes other split editors to maximize the active editor tab.": "Maximizes or restores the focused tool window, or hides all tool windows and squeezes other split editors to maximize the active editor tab."
+  "Maximizes or restores the focused tool window, or hides all tool windows and squeezes other split editors to maximize the active editor tab.": "Maximizes or restores the focused tool window, or hides all tool windows and squeezes other split editors to maximize the active editor tab.",
+  "Scan QR Code": "Scan QR Code",
+  "Point the camera at the QR code on your computer.": "Point the camera at the QR code on your computer.",
+  "OpenIDEA can't use the camera. Allow it in Settings, or paste the pairing code.": "OpenIDEA can't use the camera. Allow it in Settings, or paste the pairing code."
 }

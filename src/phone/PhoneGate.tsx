@@ -9,6 +9,7 @@ import { tx, useTx } from "@/platform/i18n";
 import { Button, Icon, Input, T } from "@/ui";
 import { Spinner } from "@/ui/Spinner";
 import { phoneConnect, phoneForget, phonePair, phoneStatus, routeToDesktop, type PhoneSession } from "./route";
+import { CameraDenied, cancelScan, scanPairingCode } from "./scan";
 import styles from "./PhoneGate.module.css";
 
 const REOPEN_KEY = "openidea.phone.project";
@@ -95,14 +96,47 @@ function PairScreen({ error, onPaired }: { error?: string; onPaired: (s: PhoneSe
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(error);
-  const pair = () => {
+  const [scanning, setScanning] = useState(false);
+  const pair = (text = code) => {
     setBusy(true);
     setFailed(undefined);
-    phonePair(code)
+    phonePair(text)
       .then(onPaired)
       .catch((e: unknown) => setFailed(message(e)))
       .finally(() => setBusy(false));
   };
+  const scan = () => {
+    setFailed(undefined);
+    setScanning(true);
+    scanPairingCode()
+      .then((text) => {
+        setScanning(false);
+        if (!text?.trim()) return;
+        setCode(text.trim());
+        pair(text.trim());
+      })
+      .catch((e: unknown) => {
+        setScanning(false);
+        setFailed(
+          e instanceof CameraDenied
+            ? t("OpenIDEA can't use the camera. Allow it in Settings, or paste the pairing code.")
+            : message(e),
+        );
+      });
+  };
+  if (scanning) {
+    return (
+      <div className={styles.scanner}>
+        <div className={styles.viewfinder} />
+        <p className={styles.scannerHint}>
+          <T>Point the camera at the QR code on your computer.</T>
+        </p>
+        <Button onClick={cancelScan}>
+          <T>Cancel</T>
+        </Button>
+      </div>
+    );
+  }
   return (
     <div className={styles.center}>
       <Icon name="mobile" size={32} />
@@ -130,8 +164,11 @@ function PairScreen({ error, onPaired }: { error?: string; onPaired: (s: PhoneSe
           {failed}
         </p>
       )}
-      <Button variant="primary" disabled={busy || !code.trim()} onClick={pair}>
+      <Button variant="primary" disabled={busy || !code.trim()} onClick={() => pair()}>
         {busy ? <T>Pairing…</T> : <T>Pair</T>}
+      </Button>
+      <Button disabled={busy} onClick={scan}>
+        <T>Scan QR Code</T>
       </Button>
     </div>
   );

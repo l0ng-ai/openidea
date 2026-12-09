@@ -133,3 +133,33 @@
   color: var(--fg-muted);
   font-size: var(--fs-small);
 }
+/* Scanning: the camera runs behind the webview, so everything but the viewfinder, its hint
+   and Cancel goes transparent. */
+:global(html[data-phone-scanning]),
+:global(html[data-phone-scanning]) body,
+:global(html[data-phone-scanning]) .gate {
+  background: transparent;
+}
+.scanner {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+  padding: var(--space-4);
+}
+.viewfinder {
+  width: min(70vw, 280px);
+  aspect-ratio: 1;
+  border: 3px solid var(--fg-on-accent);
+  border-radius: var(--radius-dialog);
+}
+.scannerHint {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-popup);
+  background: var(--bg-popup);
+  color: var(--fg);
+  text-align: center;
+}
