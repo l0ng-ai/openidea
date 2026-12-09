@@ -7353,7 +7353,7 @@
   "Minimum level": "最低階別",
   "Filter log lines": "篩選記錄行",
   "Filter, e.g. tag:glide -message:bitmap level:error": "篩選，例如 tag:glide -message:bitmap level:error",
-  "tag: · message: · pid: · level: · -term · a|b · (a|b) -c · message~:regex · ↑ for history": "tag: · message: · pid: · level: · -term · a|b · (a|b) -c · message~:regex · ↑ 調出歷史",
+  "tag: · package: · package:mine · process: · message: · pid: · level: · -term · a|b · (a|b) -c · message~:regex · ↑ for history": "tag: · package: · package:mine · process: · message: · pid: · level: · -term · a|b · (a|b) -c · message~:regex · ↑ 調出歷史",
   "Filter history": "篩選歷史",
   "Resume": "繼續",
   "Following the end (click to stop)": "正在跟隨末尾（點選停止）",

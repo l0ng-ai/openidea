@@ -53,23 +53,31 @@ async function indexedNamedPaths(name: string, module?: string | null): Promise<
   return scopeToRunModule(found, build.root, module, build.model);
 }
 
-async function findByName(target: FileTarget, module?: string | null): Promise<string | null> {
+/**
+ * The project files a bare-name target can be, best first: those under the printed path (a JVM
+ * frame's package directory), else those declaring the frame's package, else every same-named file.
+ */
+export async function nameCandidates(target: FileTarget, module?: string | null): Promise<string[]> {
   const name = target.path.split("/").pop() ?? target.path;
   try {
     const hits = await indexedNamedPaths(name, module);
     const tail = target.path.replace(/^\.?\//, "");
-    const exact = hits.find((path) => path === tail || path.endsWith(`/${tail}`));
-    if (exact) return exact;
+    const exact = hits.filter((path) => path === tail || path.endsWith(`/${tail}`));
+    if (exact.length) return exact;
     // A stack frame names its class: a same-named file of another package is not it.
     if (target.className) {
       const pkg = packageOf(target.className);
-      for (const path of hits) if (await declaresPackage(path, pkg)) return path;
-      return null;
+      const declaring = await Promise.all(hits.map((path) => declaresPackage(path, pkg)));
+      return hits.filter((_, i) => declaring[i]);
     }
-    return hits[0] ?? null;
+    return hits;
   } catch {
-    return null;
+    return [];
   }
+}
+
+async function findByName(target: FileTarget, module?: string | null): Promise<string | null> {
+  return (await nameCandidates(target, module))[0] ?? null;
 }
 
 /** Resolve the full module in the run's import roots, never an arbitrary tests.py of another package. */

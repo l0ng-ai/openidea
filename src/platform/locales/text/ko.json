@@ -6225,7 +6225,7 @@
   "Minimum level": "최소 수준",
   "Filter log lines": "로그 줄 필터링",
   "Filter, e.g. tag:glide -message:bitmap level:error": "필터(예: tag:glide -message:bitmap level:error)",
-  "tag: · message: · pid: · level: · -term · a|b · (a|b) -c · message~:regex · ↑ for history": "tag: · message: · pid: · level: · -term · a|b · (a|b) -c · message~:regex · ↑ 키로 기록 보기",
+  "tag: · package: · package:mine · process: · message: · pid: · level: · -term · a|b · (a|b) -c · message~:regex · ↑ for history": "tag: · package: · package:mine · process: · message: · pid: · level: · -term · a|b · (a|b) -c · message~:regex · ↑ 키로 기록 보기",
   "Filter history": "필터 기록",
   "Resume": "재개",
   "Following the end (click to stop)": "자동 스크롤 중(클릭하여 중지)",

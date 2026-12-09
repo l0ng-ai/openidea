@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AndroidDevice, IdeError, BootedSimulator, LogcatLine, RequestId } from "@/platform/ipc";
 import { LogcatView } from "./LogcatView";
 import { resetLogcat, useLogcat } from "./store";
+import { useAndroidModules } from "@/platform/android";
+import type { AndroidModule } from "@/platform/ipc";
 
 const devices: AndroidDevice[] = ["A", "B"].map((serial) => ({
   serial,
@@ -24,7 +26,9 @@ interface Stream {
 }
 
 function append(stream: Stream, message: string) {
-  stream.onLines.onmessage([{ time: "11-04 12:52:39.123", pid: 1, tid: 1, level: "info", tag: "test", message }]);
+  stream.onLines.onmessage([
+    { time: "11-04 12:52:39.123", pid: 1, tid: 1, level: "info", tag: "test", message, processName: null },
+  ]);
 }
 
 const messages = () => useLogcat.getState().lines.map((line) => line.message);
@@ -125,5 +129,36 @@ describe("Logcat streams", () => {
     simulators = [];
     await act(async () => sim.finish());
     expect(useLogcat.getState().serial).toBe("A");
+  });
+});
+
+describe("package:mine", () => {
+  beforeEach(() => {
+    resetLogcat();
+    useLogcat.setState({ query: "" });
+    mockIPC((cmd) => (cmd === "android_devices" ? [] : cmd === "ios_booted_simulators" ? [] : null));
+  });
+  afterEach(() => {
+    cleanup();
+    clearMocks();
+    useAndroidModules.setState({ modules: [] });
+  });
+  const button = () => screen.getByRole("button", { name: "Show only the project's app (package:mine)" });
+
+  it("filters to the project's app, keeping the rest of the query", async () => {
+    useAndroidModules.setState({ modules: [{ applicationId: "com.example.app" } as AndroidModule] });
+    useLogcat.setState({ query: "level:error" });
+    await act(async () => void render(<LogcatView />));
+    fireEvent.click(button());
+    expect(useLogcat.getState().query).toBe("package:mine level:error");
+    fireEvent.click(button());
+    expect(useLogcat.getState().query).toBe("package:mine level:error");
+  });
+
+  it("says why package:mine shows nothing without an Android app module", async () => {
+    useLogcat.setState({ query: "package:mine" });
+    await act(async () => void render(<LogcatView />));
+    expect(button()).toBeDisabled();
+    expect(screen.getByText(/package:mine matches nothing/)).toBeVisible();
   });
 });

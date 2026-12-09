@@ -11,7 +11,9 @@ import type { LogcatLevel, LogcatLine } from "@/platform/ipc";
 import { useTx } from "@/platform/i18n";
 import { Input, IconButton, Select, T, EmptyState, showContextMenu, type MenuItem } from "@/ui";
 import { FILTER_LEVELS, LEVEL_CLASS, filterLines, shortTime } from "./model";
-import { compileQuery } from "./query";
+import { compileQuery, usesMine } from "./query";
+import { MessageText } from "./MessageText";
+import { useAndroidModules } from "@/platform/android";
 import { forgetFilters, rememberFilter } from "./history";
 import {
   IOS_PREFIX,
@@ -61,6 +63,13 @@ export function LogcatView() {
   const status = useLogcat((s) => s.status);
   const error = useLogcat((s) => s.error);
   const lines = useLogcat((s) => s.lines);
+  const modules = useAndroidModules((s) => s.modules);
+  /** `package:mine`: the applicationIds of the selected variants of the project's app modules
+   * (kept loaded by the project tree's project types). */
+  const mine = useMemo(
+    () => [...new Set(modules.flatMap((m) => (m.applicationId ? [m.applicationId] : [])))],
+    [modules],
+  );
 
   const refreshDevices = useCallback(() => {
     useLogcat.setState({ loadingDevices: true });
@@ -149,8 +158,11 @@ export function LogcatView() {
     };
   }, [serial, refreshDevices]);
 
-  const rows = useMemo(() => filterLines(lines, level, query), [lines, level, query]);
-  const filterError = useMemo(() => compileQuery(query).error, [query]);
+  const rows = useMemo(() => filterLines(lines, level, query, mine), [lines, level, query, mine]);
+  const filterError = useMemo(() => compileQuery(query, mine).error, [query, mine]);
+  const noMine = !mine.length && usesMine(query);
+  /** Android Studio's default filter: the project's own app, whatever its PID is now. */
+  const filterToApp = () => applyFilter(usesMine(query) ? query : `package:mine ${query}`.trim());
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
@@ -212,7 +224,9 @@ export function LogcatView() {
           className={styles.search}
           placeholder="Filter, e.g. tag:glide -message:bitmap level:error"
           aria-label={"Filter log lines"}
-          title={"tag: · message: · pid: · level: · -term · a|b · (a|b) -c · message~:regex · ↑ for history"}
+          title={
+            "tag: · package: · package:mine · process: · message: · pid: · level: · -term · a|b · (a|b) -c · message~:regex · ↑ for history"
+          }
           invalid={filterError !== null}
           value={query}
           onKeyDown={(e) => {
@@ -228,6 +242,14 @@ export function LogcatView() {
             browse.current = null;
             useLogcat.setState({ query: e.target.value });
           }}
+        />
+        <IconButton
+          icon="package"
+          title="Show only the project's app (package:mine)"
+          size="small"
+          pressed={usesMine(query)}
+          disabled={!mine.length}
+          onClick={filterToApp}
         />
         <IconButton
           icon="history"
@@ -300,7 +322,12 @@ export function LogcatView() {
                   <span className={styles.time}>{shortTime(line.time)}</span>
                   <span className={styles.pid}>{line.pid || ""}</span>
                   <span className={styles.tag}>{line.tag}</span>
-                  <span className={styles.message}>{line.message}</span>
+                  <span className={styles.package} title={line.processName ?? undefined}>
+                    {line.processName ?? ""}
+                  </span>
+                  <span className={styles.message}>
+                    <MessageText message={line.message} />
+                  </span>
                 </div>
               );
             })}
@@ -317,6 +344,11 @@ export function LogcatView() {
         <span>{status === "running" ? <T>Streaming</T> : status === "error" ? <T>Stopped</T> : <T>Idle</T>}</span>
         {paused && <span className={styles.warn}>Paused</span>}
         {filterError && <span className={styles.error}>Filter ignored: {filterError}</span>}
+        {noMine && (
+          <span className={styles.warn}>
+            <T>package:mine matches nothing: the project has no synced Android app module</T>
+          </span>
+        )}
         <span className={styles.count}>
           {rows.length === lines.length ? lines.length : `${rows.length} / ${lines.length}`}
         </span>

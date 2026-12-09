@@ -7741,7 +7741,7 @@
   "Minimum level": "Минимальный уровень",
   "Filter log lines": "Фильтровать строки журнала",
   "Filter, e.g. tag:glide -message:bitmap level:error": "Фильтр, например tag:glide -message:bitmap level:error",
-  "tag: · message: · pid: · level: · -term · a|b · (a|b) -c · message~:regex · ↑ for history": "tag: · message: · pid: · level: · -term · a|b · (a|b) -c · message~:regex · ↑ для истории",
+  "tag: · package: · package:mine · process: · message: · pid: · level: · -term · a|b · (a|b) -c · message~:regex · ↑ for history": "tag: · package: · package:mine · process: · message: · pid: · level: · -term · a|b · (a|b) -c · message~:regex · ↑ для истории",
   "Filter history": "История фильтров",
   "Resume": "Возобновить",
   "Following the end (click to stop)": "Слежение за концом (нажмите, чтобы остановить)",

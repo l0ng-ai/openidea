@@ -8412,7 +8412,7 @@
   "Minimum level": "最低级别",
   "Filter log lines": "过滤日志行",
   "Filter, e.g. tag:glide -message:bitmap level:error": "过滤，例如 tag:glide -message:bitmap level:error",
-  "tag: · message: · pid: · level: · -term · a|b · (a|b) -c · message~:regex · ↑ for history": "tag: · message: · pid: · level: · -term · a|b · (a|b) -c · message~:regex · ↑ 调出历史",
+  "tag: · package: · package:mine · process: · message: · pid: · level: · -term · a|b · (a|b) -c · message~:regex · ↑ for history": "tag: · package: · package:mine · process: · message: · pid: · level: · -term · a|b · (a|b) -c · message~:regex · ↑ 调出历史",
   "Filter history": "过滤历史",
   "Resume": "继续",
   "Following the end (click to stop)": "正在跟随末尾（点击停止）",
@@ -13068,5 +13068,8 @@
   "Android SDK components missing": "缺少 Android SDK 组件",
   "The Android SDK was not found. Set its location in Settings › Languages & Frameworks › Android, or install it with Android Studio or the Android command-line tools (sdkmanager).": "未找到 Android SDK。请在 设置 › 语言和框架 › Android 中设置其位置，或通过 Android Studio 或 Android 命令行工具（sdkmanager）安装。",
   "The Android SDK at {path} lacks {packages}. Install with: {command}": "位于 {path} 的 Android SDK 缺少 {packages}。安装命令：{command}",
-  "Android": "Android"
+  "Android": "Android",
+  "Show only the project's app (package:mine)": "只显示项目的应用（package:mine）",
+  "package:mine matches nothing: the project has no synced Android app module": "package:mine 没有匹配：项目中没有已同步的 Android 应用模块",
+  "Choose Target File": "选择目标文件"
 }

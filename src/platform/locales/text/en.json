@@ -6190,5 +6190,8 @@
   "Android SDK components missing": "Android SDK components missing",
   "The Android SDK was not found. Set its location in Settings › Languages & Frameworks › Android, or install it with Android Studio or the Android command-line tools (sdkmanager).": "The Android SDK was not found. Set its location in Settings › Languages & Frameworks › Android, or install it with Android Studio or the Android command-line tools (sdkmanager).",
   "The Android SDK at {path} lacks {packages}. Install with: {command}": "The Android SDK at {path} lacks {packages}. Install with: {command}",
-  "Android": "Android"
+  "Android": "Android",
+  "Show only the project's app (package:mine)": "Show only the project's app (package:mine)",
+  "package:mine matches nothing: the project has no synced Android app module": "package:mine matches nothing: the project has no synced Android app module",
+  "Choose Target File": "Choose Target File"
 }
