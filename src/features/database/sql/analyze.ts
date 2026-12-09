@@ -572,45 +572,91 @@ export function templateContexts(a: Analysis): string[] {
   return out;
 }
 
-/** The VALUES tuple slot at the caret of an INSERT: its target, explicit column list and value index. */
-export interface ValuesSlot {
-  target: TableRef;
-  /** The `(a, b)` list after the table; `null` when the INSERT lists none. */
+/** Source ranges include the whitespace around each expression so the caret tooltip also works while typing. */
+export interface InsertValues {
+  target: { name: string; schema: string | null; database?: string };
   columns: string[] | null;
-  index: number;
+  slots: { from: number; to: number; value: number | null; index: number }[];
 }
 
-export function valuesSlot(text: string, pos: number, driver: SqlDriver): ValuesSlot | null {
-  const a = analyze(text, pos, driver);
-  if (a.verb !== "INSERT" && a.verb !== "REPLACE") return null;
-  const target = a.refs.find((r) => r.depth === 0 && r.kind === "table");
-  if (!target) return null;
-  const toks = lex(a.statement.text, driver).tokens;
-  const caret = pos - a.statement.from;
-  let depth = 0;
-  let columns: string[] | null = null;
-  let afterValues = false;
-  let index = -1;
-  let inTuple = false;
-  for (const t of toks) {
-    if (t.from >= caret) break;
-    if (isP(t, "(")) {
-      depth++;
-      if (depth === 1 && afterValues) {
-        inTuple = true;
-        index = 0;
-      } else if (depth === 1 && !afterValues && columns === null && t.from > target.from) columns = [];
-      continue;
-    }
-    if (isP(t, ")")) {
-      depth--;
-      if (depth === 0) inTuple = false;
-      continue;
-    }
-    if (depth === 0 && isW(t, "VALUES")) afterValues = true;
-    else if (depth === 1 && !afterValues && columns && (t.kind === "word" || t.kind === "quoted"))
-      columns.push(identName(t));
-    else if (depth === 1 && inTuple && isP(t, ",")) index++;
+function readInsertValues(st: Token[], end: number, driver: SqlDriver): InsertValues | null {
+  let i = isW(st[0], "WITH") ? parseCtes(st, new Parens(st), driver).bodyStart : 0;
+  if (!isW(st[i++], "INSERT", "REPLACE")) return null;
+  if (isW(st[i], "OR") && isW(st[i + 1], "ABORT", "FAIL", "IGNORE", "REPLACE", "ROLLBACK")) i += 2;
+  while (isW(st[i], "LOW_PRIORITY", "HIGH_PRIORITY", "DELAYED", "IGNORE")) i++;
+  if (isW(st[i], "INTO")) i++;
+  if (!isIdent(st[i])) return null;
+  const parts = [identName(st[i++]!)];
+  while (isP(st[i], ".") && isIdent(st[i + 1])) {
+    parts.push(identName(st[i + 1]!));
+    i += 2;
   }
-  return inTuple ? { target, columns: columns?.length ? columns : null, index } : null;
+  const target = { name: parts.at(-1)!, schema: parts.at(-2) ?? null, database: parts.at(-3) };
+  if (isW(st[i], "AS") && isIdent(st[i + 1])) i += 2;
+  let columns: string[] | null = null;
+  if (isP(st[i], "(")) {
+    columns = [];
+    i++;
+    while (isIdent(st[i])) {
+      columns.push(identName(st[i++]!));
+      if (!isP(st[i], ",")) break;
+      i++;
+    }
+    if (!columns.length || !isP(st[i++], ")")) return null;
+  }
+  if (isW(st[i], "OVERRIDING") && isW(st[i + 1], "SYSTEM", "USER") && isW(st[i + 2], "VALUE")) i += 3;
+  if (!isW(st[i++], "VALUES", "VALUE")) return null;
+
+  const slots: InsertValues["slots"] = [];
+  do {
+    if (isW(st[i], "ROW")) i++;
+    if (!isP(st[i], "(")) break;
+    let from = st[i++]!.to;
+    let value: number | null = null;
+    let index = 0;
+    let depth = 0;
+    for (; ; i++) {
+      const t = st[i];
+      if (!t || (depth === 0 && (isP(t, ",") || isP(t, ")")))) {
+        slots.push({ from, to: t?.from ?? end, value, index });
+        if (!isP(t, ",")) break;
+        from = t!.to;
+        value = null;
+        index++;
+      } else {
+        value ??= t.from;
+        if (isP(t, "(") || isP(t, "[") || isP(t, "{")) depth++;
+        else if (isP(t, ")") || isP(t, "]") || isP(t, "}")) depth--;
+      }
+    }
+    if (!isP(st[i++], ")") || !isP(st[i], ",")) break;
+    i++;
+  } while (i < st.length);
+  return slots.length ? { target, columns, slots } : null;
+}
+
+/** Tokenize once per edit; semicolons in literals and comments are not statement boundaries. */
+export function insertValueLists(text: string, driver: SqlDriver): InsertValues[] {
+  const { tokens } = lex(text, driver);
+  const lists: InsertValues[] = [];
+  let start = 0;
+  for (let i = 0; i <= tokens.length; i++) {
+    if (i !== tokens.length && !isP(tokens[i], ";")) continue;
+    if (isW(tokens[start], "INSERT", "REPLACE", "WITH")) {
+      const list = readInsertValues(tokens.slice(start, i), tokens[i]?.from ?? text.length, driver);
+      if (list) lists.push(list);
+    }
+    start = i + 1;
+  }
+  return lists;
+}
+
+export function valuesSlot(lists: readonly InsertValues[], pos: number) {
+  for (const list of lists) {
+    if (pos < list.slots[0]!.from) break;
+    if (pos > list.slots.at(-1)!.to) continue;
+    const slot = list.slots.find((s) => s.from <= pos && pos <= s.to);
+    if (slot) return { target: list.target, columns: list.columns, index: slot.index };
+  }
+  return null;
 }

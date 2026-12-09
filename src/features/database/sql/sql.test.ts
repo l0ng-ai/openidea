@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { snippet } from "@codemirror/autocomplete";
 import type { DbCompletion } from "@/platform/ipc";
-import { analyze, templateContexts, valuesSlot } from "./analyze";
+import { analyze, insertValueLists, templateContexts, valuesSlot } from "./analyze";
 import { aliasFor, quoteIdent, sqlCandidates, type SqlCandidate } from "./complete";
 import { identName, inLiteral, lex } from "./lexer";
 import { DATA_TYPES, statementStarters, type SqlDriver } from "./dialect";
@@ -820,9 +820,33 @@ describe("live template contexts", () => {
 });
 
 describe("VALUES parameter info", () => {
+  it("anchors one label per expression and stops before trailing clauses", () => {
+    const sql = `WITH src AS (SELECT 1) INSERT INTO s.t ("列", amount, active) VALUES
+      (/* cue */ 'a,;b', round(f(1, 2), 1), TRUE),
+      ('emoji 😀', ARRAY[1,2], DEFAULT) ON CONFLICT (amount) DO UPDATE SET amount = f(5, 6);
+      INSERT INTO t (c) SELECT * FROM (VALUES (9)) q;
+      INSERT INTO t (d, e) VALUES (13, `;
+    const lists = insertValueLists(sql, "postgres");
+    expect(lists.map((l) => l.columns)).toEqual([
+      ["列", "amount", "active"],
+      ["d", "e"],
+    ]);
+    const points = lists.flatMap((l) => l.slots.map((s) => [s.index, s.value]));
+    expect(points).toEqual([
+      [0, sql.indexOf("'a,;b'")],
+      [1, sql.indexOf("round")],
+      [2, sql.indexOf("TRUE")],
+      [0, sql.indexOf("'emoji")],
+      [1, sql.indexOf("ARRAY")],
+      [2, sql.indexOf("DEFAULT")],
+      [0, sql.indexOf("13")],
+      [1, null],
+    ]);
+    expect(valuesSlot(lists, sql.length)?.index).toBe(1);
+  });
   const slot = (sql: string) => {
     const pos = sql.indexOf("|");
-    return valuesSlot(sql.slice(0, pos) + sql.slice(pos + 1), pos, "sqlite");
+    return valuesSlot(insertValueLists(sql.replace("|", ""), "sqlite"), pos);
   };
   it("finds the column of the value at the caret", () => {
     expect(slot("insert into users (email, name) values ('a', |)")).toMatchObject({

@@ -119,6 +119,48 @@ function makeView(doc: string, anchor: number, head = anchor) {
 /** The text each execution-range box surrounds (jsdom has no layout to draw the boxes in). */
 const bordered = (view: EditorView) => previewRanges(view.state).map((r) => view.state.sliceDoc(r.from, r.to));
 
+it("labels every INSERT expression without changing the SQL or the caret tooltip", async () => {
+  const doc = "INSERT INTO users (name, id) VALUES ('a,b', abs(2)), ('张三', 3) RETURNING coalesce(id, 0)";
+  const view = makeView(doc, doc.indexOf("abs(2)") + 2);
+  const labels = () => [...view.dom.querySelectorAll(".cm-lsp-inlay-parameter")].map((el) => el.textContent);
+  try {
+    expect(labels()).toEqual(["name:", "id:", "name:", "id:"]);
+    expect(view.state.doc.toString()).toBe(doc);
+    await vi.waitFor(() => expect(view.dom.querySelector(".cm-openidea-db-param-current")).toHaveTextContent("id"));
+    const order = doc.indexOf("name, id");
+    view.dispatch({ changes: { from: order, to: order + 8, insert: "id, name" } });
+    expect(labels()).toEqual(["id:", "name:", "id:", "name:"]);
+    useProject.setState({ settings: { editor: { inlay: { parameters: false } } } as never });
+    await vi.waitFor(() => expect(labels()).toEqual([]));
+    useProject.setState({ settings: {} as never });
+    await vi.waitFor(() => expect(labels()).toHaveLength(4));
+  } finally {
+    view.destroy();
+  }
+});
+
+it("labels implicit columns when metadata arrives and follows the console schema", async () => {
+  const view = makeView("INSERT INTO users VALUES (1); INSERT INTO other.users VALUES (2);", 0);
+  const labels = () => [...view.dom.querySelectorAll(".cm-lsp-inlay-parameter")].map((el) => el.textContent);
+  try {
+    expect(labels()).toEqual([]);
+    const tables = ["other", "public"].map((schema) => ({
+      schema,
+      name: "users",
+      kind: "table" as const,
+      columns: [{ name: schema + "_id", dataType: "int", nullable: false, primaryKey: true, hasDefault: false }],
+    }));
+    useDatabase.setState({ completion: { pg: { defaultSchema: "public", foreignKeys: [], tables } } });
+    await vi.waitFor(() => expect(labels()).toEqual(["public_id:", "other_id:"]));
+    useDatabase.setState({ consoleSchemas: { [PATH]: "other" } });
+    await vi.waitFor(() => expect(labels()).toEqual(["other_id:", "other_id:"]));
+    useDatabase.setState({ consoleSchemas: { [PATH]: "unresolved" } });
+    await vi.waitFor(() => expect(labels()).toEqual(["other_id:"]));
+  } finally {
+    view.destroy();
+  }
+});
+
 it("uses DuckDB completion and highlighting only for a bound DuckDB source", async () => {
   const doc = "FROM read_parquet('sample.parquet') SELECT * EXCLUDE (\"My Col\") QUALIFY row_number() OVER () = 1";
   const view = makeView(doc, 0);

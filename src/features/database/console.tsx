@@ -18,16 +18,7 @@ import {
   type CompletionSource,
 } from "@codemirror/autocomplete";
 import { Compartment, EditorState, Facet, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
-import {
-  Decoration,
-  EditorView,
-  ViewPlugin,
-  WidgetType,
-  showPanel,
-  showTooltip,
-  type Panel,
-  type Tooltip,
-} from "@codemirror/view";
+import { Decoration, EditorView, ViewPlugin, WidgetType, showPanel, type Panel } from "@codemirror/view";
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { createRoot } from "react-dom/client";
 import type { EditorDocContext } from "@/editor/api";
@@ -48,7 +39,8 @@ import {
   targetOf,
 } from "./model";
 import { loadSavedCatalog, offerIntrospection } from "./introspection";
-import { analyze, templateContexts, valuesSlot } from "./sql/analyze";
+import { analyze, templateContexts } from "./sql/analyze";
+import { valuesInfo } from "./valuesHints";
 import {
   shouldAutoCompleteSql,
   sqlCandidates,
@@ -1051,47 +1043,6 @@ const completeAfterTemplate = EditorView.updateListener.of((u) => {
     if (u.view.state.selection === u.state.selection) startCompletion(u.view);
   }, 0);
 });
-
-/** IDEA's parameter info inside `VALUES (…)`: the target columns, the current one in bold. */
-function valuesInfo(path: string) {
-  const compute = (state: EditorState): Tooltip | null => {
-    const sel = state.selection.main;
-    if (!sel.empty) return null;
-    const id = consoleSource(path);
-    const slot = valuesSlot(state.doc.toString(), sel.head, editorDriverOf(path));
-    if (!slot) return null;
-    const table = id
-      ? useDatabase
-          .getState()
-          .completion[id]?.tables.find((t) => t.name.toLowerCase() === slot.target.name.toLowerCase())
-      : undefined;
-    const names = slot.columns ?? table?.columns.map((c) => c.name) ?? [];
-    if (!names.length) return null;
-    const typeOf = (n: string) => table?.columns.find((c) => c.name.toLowerCase() === n.toLowerCase())?.dataType;
-    return {
-      pos: sel.head,
-      above: true,
-      create: () => {
-        const dom = document.createElement("div");
-        dom.className = "cm-openidea-db-params";
-        names.forEach((n, i) => {
-          if (i) dom.append(", ");
-          const span = document.createElement("span");
-          if (i === slot.index) span.className = "cm-openidea-db-param-current";
-          const type = typeOf(n);
-          span.textContent = type ? `${n}:${type}` : n;
-          dom.append(span);
-        });
-        return { dom };
-      },
-    };
-  };
-  return StateField.define<Tooltip | null>({
-    create: compute,
-    update: (value, tr) => (tr.docChanged || tr.selection ? compute(tr.state) : value),
-    provide: (f) => showTooltip.from(f),
-  });
-}
 
 export function consoleExtension(ctx: EditorDocContext): Extension {
   if (ctx.language !== SQL_LANGUAGE || ctx.virtual || ctx.readOnly) return [];

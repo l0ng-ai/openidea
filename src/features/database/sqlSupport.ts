@@ -29,7 +29,7 @@ import { consoleSchema, consoleSource, duckdbCatalogTree, revealInTree, sourceBy
 const INSPECTIONS = "sql-inspections";
 const INSPECT_DELAY = 400;
 
-function sourceOf(path: string): { id: string | null; driver: SqlDriver; model: DbCompletion | null } {
+export function sourceOf(path: string): { id: string | null; driver: SqlDriver; model: DbCompletion | null } {
   const id = consoleSource(path);
   const model = id ? (useDatabase.getState().completion[id] ?? null) : null;
   // Unqualified names resolve in the console's active schema (IDEA's schema dropdown).
