@@ -109,6 +109,7 @@
     "remark-frontmatter": "^5.0.0",
     "remark-gfm": "^4.0.1",
     "sucrase": "^3.35.0",
+    "unbash": "6.0.1",
     "zustand": "^5.0.15"
   },
   "devDependencies": {

@@ -188,6 +188,9 @@ importers:
       sucrase:
         specifier: ^3.35.0
         version: 3.35.1
+      unbash:
+        specifier: 6.0.1
+        version: 6.0.1
       zustand:
         specifier: ^5.0.15
         version: 5.0.15(@types/react@19.3.0)(immer@11.1.21)(react@19.3.1)
