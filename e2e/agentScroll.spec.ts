@@ -109,6 +109,51 @@ test("shows the submitted Claude prompt above the composer before the first repl
   await expect(bubble).toBeInViewport({ ratio: 1 });
 });
 
+test("keeps the completed reply above the composer after a send and a layout clamp", async ({ page }) => {
+  const stream = await openHistory(page);
+  await page.evaluate(async () => {
+    const ipcPath = "/src/platform/ipc.ts";
+    const storePath = "/src/features/agents/store.ts";
+    const { commands }: typeof Ipc = await import(ipcPath);
+    const { useAgents }: typeof AgentStore = await import(storePath);
+    commands.agentPrompt = async (id, prompt) => {
+      useAgents.setState((s) => ({
+        entries: new Map(s.entries).set(id, [
+          ...s.entries.get(id)!,
+          { type: "user", text: prompt.text, attachments: [], steered: false },
+          { type: "agent", text: "The latest reply." },
+        ]),
+      }));
+      return { status: "ok", data: null };
+    };
+  });
+  const box = page.getByRole("textbox", { name: "Message", exact: true });
+  await box.fill("Follow up");
+  await box.press("Enter");
+  const reply = stream.getByText("The latest reply.", { exact: true });
+  await expect(reply).toBeInViewport({ ratio: 1 });
+  await stream.evaluate(async (el) => {
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    // Layout can clamp the offset and regain its original height before the scroll event arrives.
+    const previous = el.querySelector<HTMLElement>(":scope > :nth-last-child(3)")!;
+    previous.style.display = "none";
+    void el.scrollHeight;
+    previous.style.removeProperty("display");
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+  });
+  const lastRow = stream.locator(":scope > :last-child");
+  await expect(lastRow).toBeInViewport({ ratio: 1 });
+  const row = (await lastRow.boundingBox())!;
+  const composer = (await page.locator("[class*='_composerArea_']:visible").boundingBox())!;
+  expect(row.y + row.height).toBeLessThanOrEqual(composer.y);
+  await expect(page.getByRole("button", { name: "Jump to Latest" })).toBeHidden();
+  await stream.hover();
+  await page.mouse.wheel(0, -240);
+  await expect(page.getByRole("button", { name: "Jump to Latest" })).toBeVisible();
+});
+
 // Selecting words in a long conversation must not move the reader away from the clicked text.
 test("keeps the conversation position on double-click", async ({ page }) => {
   const stream = await openHistory(page);
