@@ -26,10 +26,11 @@ import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import type { EditorConfigProps } from "@/bindings";
 import type { EditorSettings } from "@/platform/ipc";
 import { editorPrefs, lineCommentStyleFor, type EditorExtras } from "@/platform/editorSettings";
+import { usePlatform } from "@/platform/platformInfo";
 import { editorContributions, HEAVY_LIMIT, type EditorDocContext } from "@/editor/api";
 import { distractionFreeWidth, isDistractionFree } from "@/workbench/distractionFree";
 import { openideaHighlightStyle } from "./highlight";
-import { openideaTheme } from "./theme";
+import { openideaTheme, textCursorFor } from "./theme";
 import { caretRowHighlight } from "./caretRow";
 import { selectionMatches } from "./selectionMatches";
 import { changeLane, overviewLane } from "./lanes";
@@ -288,8 +289,8 @@ export function distractionFreeExtension(
 }
 
 export function foldingFor(settings: EditorSettings | undefined): Extension {
-  const { showOutline, outlineVisibility } = prefsOf(settings).folding;
-  return foldingExtension(showOutline, outlineVisibility);
+  const { showOutline, outlineVisibility, showBottomArrows } = prefsOf(settings).folding;
+  return foldingExtension(showOutline, outlineVisibility, showBottomArrows);
 }
 
 export function caretFor(settings: EditorSettings | undefined): Extension {
@@ -413,6 +414,8 @@ export function baseExtensions(o: SetupOptions): Extension {
     localAppearanceField,
     compartments.font.of(fontExtension(o.settings)),
     openideaTheme,
+    // Windows: WebView2 loses the system (inverted) I-beam after a scroll; the editor draws its own.
+    textCursorFor(usePlatform.getState().os),
     compartments.lineNumbers.of(lineNumbersExtension(o.settings)),
     // New UI order: numbers | contributed icon gutters | VCS bar | fold chevrons.
     Prec.lowest(changeLane),

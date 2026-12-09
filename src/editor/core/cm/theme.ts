@@ -6,6 +6,7 @@
  * ones are read through `--editor-*` locals with fallbacks to the base tokens.
  */
 import { EditorView } from "@codemirror/view";
+import type { Extension } from "@codemirror/state";
 import { BRACKET_COLORS } from "./rainbowBrackets";
 import { LINE_INSET, LINE_INSET_VAR } from "./lineInset";
 import { GUIDE_COLORS } from "./indentGuides";
@@ -19,6 +20,25 @@ const RAINBOW_FILL_STRENGTH = "15%";
 
 /** How much of its colour the filled caret / matched-brace step takes: still a highlight. */
 const RAINBOW_FILL_HIGHLIGHT_STRENGTH = "35%";
+
+/**
+ * The editor's own I-beam, for Windows: WebView2's GPU compositing drops the inverted (Aero)
+ * system pointer once the editor scrolls, leaving a bar that shows on dark text only. This one
+ * is drawn rather than inverted — a white bar inside a dark outline — so it reads on either
+ * background and does not depend on the compositor (#8458).
+ */
+const I_BEAM =
+  "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='32' viewBox='0 0 24 32'%3E%3Cpath d='M12 4v24M7 4h10M7 28h10' fill='none' stroke='%23000' stroke-width='5' stroke-linecap='round'/%3E%3Cpath d='M12 4v24M7 4h10M7 28h10' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E\") 12 16, text";
+
+/** The CSS `cursor` the editor uses on Windows ([`I_BEAM`] with `text` as its fallback). */
+export const WINDOWS_TEXT_CURSOR = I_BEAM;
+
+const windowsTextCursor = EditorView.theme({ ".cm-content": { cursor: I_BEAM } });
+
+/** On Windows the editor draws its I-beam ([`I_BEAM`]); elsewhere the system pointer is kept. */
+export function textCursorFor(os: string): Extension {
+  return os === "windows" ? windowsTextCursor : [];
+}
 
 /** The `--editor-*` locals of `findStyles`, for the `&` rule. */
 export const findLocals = {
@@ -334,6 +354,21 @@ export const openideaTheme = EditorView.theme({
   },
   ".cm-foldGutter .cm-openidea-foldOpen, .cm-foldGutter .cm-openidea-foldClosed": { display: "inline-flex" },
   ".cm-foldGutter .cm-openidea-foldOnHover": { opacity: "0" },
+  ".cm-foldGutter button": {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    height: "100%",
+    flex: "1",
+    minWidth: "0",
+    padding: "0",
+    border: "none",
+    background: "none",
+    color: "inherit",
+    cursor: "pointer",
+  },
+  ".cm-foldGutter button svg": { maxWidth: "100%" },
+  ".cm-openidea-foldBottom svg": { transform: "rotate(180deg)" },
   ".cm-gutters:hover .cm-foldGutter .cm-openidea-foldOnHover": { opacity: "1" },
   ".cm-foldGutter .cm-gutterElement:hover": { color: "var(--fg-secondary)" },
   ".cm-foldPlaceholder": {
