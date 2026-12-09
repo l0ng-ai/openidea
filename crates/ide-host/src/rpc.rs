@@ -22,9 +22,10 @@ use ide_jsonrpc::{Handler, Peer, codes};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 /// 3: binary arguments (`IpcBytes`) are base64 strings, not arrays of numbers.
@@ -65,10 +66,30 @@ pub struct Invoke {
     pub args: Value,
 }
 
+/// Maximum recent [`IdeEvent`]s retained in memory for reconnecting companion clients.
+pub const REPLAY_CAPACITY: usize = 512;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EventMessage {
     pub window: Option<String>,
     pub event: IdeEvent,
+}
+
+/// One sequence-numbered event stored in [`PeerSlot`]'s replay ring buffer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SequencedEvent {
+    pub seq: u64,
+    pub window: Option<String>,
+    pub event: IdeEvent,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayResponse {
+    pub latest_seq: u64,
+    pub gap: bool,
+    pub events: Vec<SequencedEvent>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,9 +124,13 @@ impl Drop for ChannelDropGuard {
 }
 
 /// Holds the active client [`Peer`]: once for `--stdio` ([`OnceLock<Peer>`]) or
-/// rebound across client reconnects for a persistent daemon ([`PeerSlot`]).
+/// rebound across client reconnects with optional concurrent companion peers ([`PeerSlot`]).
 pub trait PeerHandle: Send + Sync + 'static {
     fn current(&self) -> Option<Peer>;
+    fn all_peers(&self) -> Vec<Peer> {
+        self.current().into_iter().collect()
+    }
+    fn record_event(&self, _window: Option<&str>, _event: &IdeEvent) {}
     fn install(&self, peer: Peer) -> (u64, Option<Peer>);
     fn clear(&self, generation: u64) -> bool;
 }
@@ -125,17 +150,53 @@ impl PeerHandle for OnceLock<Peer> {
     }
 }
 
-/// Rebindable client connection slot for a persistent `openidea-server` daemon.
+/// Rebindable primary client slot plus concurrent companion peers and a bounded event
+/// replay buffer for a persistent `openidea-server` daemon.
 #[derive(Default)]
 pub struct PeerSlot {
     inner: parking_lot::RwLock<Option<(u64, Peer)>>,
-    seq: std::sync::atomic::AtomicU64,
+    companions: parking_lot::RwLock<HashMap<u64, Peer>>,
+    replay: parking_lot::Mutex<VecDeque<SequencedEvent>>,
+    seq: AtomicU64,
+    event_seq: AtomicU64,
 }
 
 impl PeerSlot {
     #[cfg(unix)]
     pub(crate) fn remove(&self) -> Option<Peer> {
         self.inner.write().take().map(|(_, p)| p)
+    }
+
+    /// Registers a concurrent companion client (e.g. mobile hub) without disturbing the primary peer.
+    pub fn add_companion(&self, peer: Peer) -> u64 {
+        let id = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        self.companions.write().insert(id, peer);
+        id
+    }
+
+    /// Removes a companion client when its transport closes.
+    pub fn remove_companion(&self, id: u64) -> Option<Peer> {
+        self.companions.write().remove(&id)
+    }
+
+    /// Number of currently live companion peers attached to this daemon.
+    pub fn companion_count(&self) -> usize {
+        self.companions.read().values().filter(|p| !p.is_closed()).count()
+    }
+
+    /// Drops closed companion handles and returns all remaining live companions (for shutdown).
+    pub fn drain_companions(&self) -> Vec<Peer> {
+        self.companions.write().drain().map(|(_, p)| p).collect()
+    }
+
+    /// Replays events strictly newer than `after_seq`, reporting whether a gap occurred.
+    pub fn replay_since(&self, after_seq: u64) -> ReplayResponse {
+        let latest_seq = self.event_seq.load(Ordering::Acquire);
+        let guard = self.replay.lock();
+        let oldest = guard.front().map(|e| e.seq);
+        let gap = oldest.is_some_and(|first| after_seq + 1 < first) && after_seq > 0;
+        let events = guard.iter().filter(|e| e.seq > after_seq).cloned().collect();
+        ReplayResponse { latest_seq, gap, events }
     }
 }
 
@@ -144,8 +205,32 @@ impl PeerHandle for PeerSlot {
         self.inner.read().as_ref().map(|(_, p)| p.clone())
     }
 
+    fn all_peers(&self) -> Vec<Peer> {
+        let mut peers = Vec::new();
+        if let Some((_, primary)) = self.inner.read().as_ref()
+            && !primary.is_closed()
+        {
+            peers.push(primary.clone());
+        }
+        for companion in self.companions.read().values() {
+            if !companion.is_closed() {
+                peers.push(companion.clone());
+            }
+        }
+        peers
+    }
+
+    fn record_event(&self, window: Option<&str>, event: &IdeEvent) {
+        let seq = self.event_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        let mut guard = self.replay.lock();
+        if guard.len() >= REPLAY_CAPACITY {
+            guard.pop_front();
+        }
+        guard.push_back(SequencedEvent { seq, window: window.map(str::to_owned), event: event.clone() });
+    }
+
     fn install(&self, peer: Peer) -> (u64, Option<Peer>) {
-        let id = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let id = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
         let previous = self.inner.write().replace((id, peer)).map(|(_, p)| p);
         (id, previous)
     }
@@ -304,7 +389,14 @@ where
     P: PeerHandle,
 {
     let slot: Arc<dyn PeerHandle> = peer;
-    let handler = Arc::new(ServerHandler { host: host.clone(), dispatcher, peer: slot.clone(), daemon: None });
+    let handler = Arc::new(ServerHandler {
+        host: host.clone(),
+        dispatcher,
+        peer: slot.clone(),
+        replay_source: None,
+        daemon: None,
+        companion: false,
+    });
     let p = Peer::connect(reader, writer, handler);
     let (generation, previous) = slot.install(p.clone());
     if let Some(old) = previous {
@@ -336,13 +428,50 @@ where
 {
     // Streaming ids belong to the calling connection, not the next window to attach.
     let connection = Arc::new(OnceLock::new());
-    let handler =
-        Arc::new(ServerHandler { host, dispatcher, peer: connection.clone(), daemon: Some((shutdown, idle_policy)) });
+    let handler = Arc::new(ServerHandler {
+        host,
+        dispatcher,
+        peer: connection.clone(),
+        replay_source: Some(peer.clone()),
+        daemon: Some((shutdown, idle_policy)),
+        companion: false,
+    });
     let p = Peer::connect(reader, writer, handler);
     let _ = connection.set(p.clone());
     let (_, previous) = peer.install(p.clone());
     debug_assert!(previous.is_none());
     p
+}
+
+/// Attaches a concurrent companion client (such as `--mobile-hub`) to a running daemon
+/// without displacing the primary desktop session or letting `shutdown` stop the daemon.
+#[cfg(unix)]
+pub(crate) fn connect_companion<R, W>(
+    host: Arc<Host>,
+    dispatcher: Dispatcher,
+    slot: Arc<PeerSlot>,
+    shutdown: ide_core::CancellationToken,
+    idle_policy: RemoteIdlePolicy,
+    reader: R,
+    writer: W,
+) -> (u64, Peer)
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let connection = Arc::new(OnceLock::new());
+    let handler = Arc::new(ServerHandler {
+        host,
+        dispatcher,
+        peer: connection.clone(),
+        replay_source: Some(slot.clone()),
+        daemon: Some((shutdown, idle_policy)),
+        companion: true,
+    });
+    let p = Peer::connect(reader, writer, handler);
+    let _ = connection.set(p.clone());
+    let id = slot.add_companion(p.clone());
+    (id, p)
 }
 
 /// Sends a window's events to the client as `event` notifications.
@@ -411,8 +540,9 @@ struct PeerSink {
 
 impl ide_core::EventSink for PeerSink {
     fn emit(&self, event: IdeEvent) {
-        if let Some(peer) = self.peer.current() {
-            let _ = peer.notify("event", EventMessage { window: self.window.clone(), event });
+        self.peer.record_event(self.window.as_deref(), &event);
+        for peer in self.peer.all_peers() {
+            let _ = peer.notify("event", EventMessage { window: self.window.clone(), event: event.clone() });
         }
     }
 }
@@ -421,7 +551,9 @@ struct ServerHandler {
     host: Arc<Host>,
     dispatcher: Dispatcher,
     peer: Arc<dyn PeerHandle>,
+    replay_source: Option<Arc<PeerSlot>>,
     daemon: Option<(ide_core::CancellationToken, RemoteIdlePolicy)>,
+    companion: bool,
 }
 
 pub(crate) fn server_info(idle_policy: Option<RemoteIdlePolicy>) -> ServerInfo {
@@ -453,6 +585,15 @@ impl Handler for ServerHandler {
                 serde_json::to_value(server_info(self.daemon.as_ref().map(|(_, policy)| *policy))).map_err(internal)
             }
             "commands" => serde_json::to_value(self.dispatcher.commands()).map_err(internal),
+            "replay" => {
+                let after_seq = params.get("afterSeq").and_then(Value::as_u64).unwrap_or(0);
+                let resp = self
+                    .replay_source
+                    .as_ref()
+                    .map(|slot| slot.replay_since(after_seq))
+                    .unwrap_or(ReplayResponse { latest_seq: 0, gap: false, events: Vec::new() });
+                serde_json::to_value(resp).map_err(internal)
+            }
             "shutdown" => Ok(Value::Null),
             "invoke" => {
                 let call: Invoke =
@@ -476,6 +617,7 @@ impl Handler for ServerHandler {
 
     fn after_response(&self, method: &str) {
         if method == "shutdown"
+            && !self.companion
             && let Some((shutdown, _)) = &self.daemon
         {
             shutdown.cancel();

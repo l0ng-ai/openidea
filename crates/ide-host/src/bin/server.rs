@@ -19,6 +19,7 @@ use std::sync::{Arc, OnceLock};
 enum Mode {
     Stdio,
     Scheduler,
+    MobileHub,
     #[cfg(unix)]
     Daemon(PathBuf, ide_host::daemon::BuildId),
 }
@@ -30,6 +31,7 @@ usage:
   openidea-server --web [options] [<project>]
   openidea-server --stdio
   openidea-server --attach <project-path>
+  openidea-server --mobile-hub
   openidea-server --scheduler
   openidea-server --mcp-stdio [--project <path>]
   openidea-server --connect <host> <port>
@@ -235,6 +237,7 @@ fn main() {
         }
         #[cfg(not(unix))]
         [flag, _] if flag == "--attach" => Mode::Stdio,
+        _ if args.iter().any(|a| a == "--mobile-hub") => Mode::MobileHub,
         _ if args.iter().any(|a| a == "--scheduler") => Mode::Scheduler,
         _ if args.iter().any(|a| a == "--stdio") => Mode::Stdio,
         _ => {
@@ -375,6 +378,12 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
                 }
             }
             shutdown_all(&host, None).await;
+            0
+        }
+        Mode::MobileHub => {
+            let home = dirs::home_dir().unwrap_or_default();
+            tracing::info!("openidea-server {} mobile hub ready", env!("CARGO_PKG_VERSION"));
+            ide_host::mobile_hub::serve(base, home, tokio::io::stdin(), tokio::io::stdout()).await;
             0
         }
         #[cfg(unix)]

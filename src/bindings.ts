@@ -789,6 +789,8 @@ export const commands = {
 	 *  for hashbang detection; without it the file's on disk counts.
 	 */
 	docLanguage: (path: string, firstLine: string | null) => typedError<DocumentLanguage, IdeError>(__TAURI_INVOKE("doc_language", { path, firstLine })),
+	/**  Summaries of all currently open editor documents for this project window. */
+	docList: () => typedError<OpenDocumentSummary[], IdeError>(__TAURI_INVOKE("doc_list")),
 	/**
 	 *  Opens a document. Async: reading and decoding a large file must not block
 	 *  the main thread (synchronous commands run on it).
@@ -2765,10 +2767,17 @@ export const commands = {
 	 *  and streaming subsequent chunks to `on_output`.
 	 */
 	termAttach: (id: TerminalId, cols: number, rows: number, onOutput: Channel<string>) => typedError<TerminalAttach, IdeError>(__TAURI_INVOKE("term_attach", { id, cols, rows, onOutput })),
+	/**
+	 *  Attaches a passive companion viewer to `id`: streams buffered scrollback and live
+	 *  output without displacing desktop's primary output stream or resizing the PTY.
+	 */
+	termAttachPassive: (id: TerminalId, onOutput: Channel<string>) => typedError<TerminalPassiveAttach, IdeError>(__TAURI_INVOKE("term_attach_passive", { id, onOutput })),
 	/**  Installed shells for the Terminal's "New Predefined Session" menu. */
 	termAvailableShells: () => __TAURI_INVOKE<string[]>("term_available_shells"),
 	/**  Shell used when Settings › Terminal › Shell path is empty. */
 	termDefaultShell: () => __TAURI_INVOKE<string>("term_default_shell"),
+	/**  Removes a passive companion viewer previously registered by [`term_attach_passive`]. */
+	termDetachPassive: (id: TerminalId, viewerId: number) => typedError<null, IdeError>(__TAURI_INVOKE("term_detach_passive", { id, viewerId })),
 	/**
 	 *  Whether the session is running a command (closing its tab asks first). A
 	 *  `tcgetpgrp` or one process snapshot: async only to stay off the main thread.
@@ -14568,6 +14577,18 @@ export type Omission =
 /**  The artifact depends on itself through this path. */
 "cycle";
 
+/**  Compact metadata for one open document tab, without copying buffer text. */
+export type OpenDocumentSummary = {
+	id: DocId,
+	path: IpcPath,
+	version: number,
+	language: LanguageId,
+	dirty: boolean,
+	readOnly: boolean,
+	untitled: boolean,
+	uri?: string | null,
+};
+
 /**  How `open_project_window` satisfied the request. */
 export type OpenOutcome = 
 /**  Already open in `label`; that window was focused. */
@@ -18947,6 +18968,18 @@ export type TerminalOptions = {
 	rows: number,
 	/**  Make zsh / bash / fish report their working directory (OSC 7) at every prompt. */
 	shellIntegration?: boolean,
+};
+
+/**
+ *  Snapshot and passive viewer registration returned when observing an existing session
+ *  without taking over primary output or resizing the underlying PTY.
+ */
+export type TerminalPassiveAttach = {
+	session: TerminalSessionInfo,
+	buffered: string,
+	cols: number,
+	rows: number,
+	viewerId: number,
 };
 
 /**  Live terminal session state for reattaching across window reconnects. */
