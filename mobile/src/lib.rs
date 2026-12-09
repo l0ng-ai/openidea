@@ -207,7 +207,7 @@ async fn connect(app: &AppHandle, phone: &Phone, desktop: &PairedDesktop, code: 
             e => failure("unavailable", e),
         })?;
     let id = endpoint.id().to_string();
-    let scope = format!("mobile-{}-", &id[..12]);
+    let scope = ide_pair::scope_for(&id);
     let channels = Channels::default();
     let handler = Arc::new(FromDesktop { app: app.clone(), scope: scope.clone(), channels: channels.clone() });
     let peer = Peer::connect(recv, send, handler);

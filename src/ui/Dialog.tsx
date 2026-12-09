@@ -183,6 +183,8 @@ export interface DialogProps {
   onClose: () => void;
   /** Keep workbench shortcuts out of blocking prompts; dialog-local keys still work. */
   blockWorkbenchShortcuts?: boolean;
+  /** Present compact phone controls in a content-sized bottom sheet. */
+  phoneBottomSheet?: boolean;
   title?: ReactNode;
   children: ReactNode;
   /** Footer buttons; ordered per platform (see `orderDialogButtons`). */
@@ -303,6 +305,7 @@ const ENTER_OWNERS =
 function DialogInner({
   onClose,
   blockWorkbenchShortcuts = false,
+  phoneBottomSheet = false,
   title,
   children,
   buttons: givenButtons,
@@ -631,6 +634,7 @@ function DialogInner({
         position === "top" && styles.top,
         overlayTitleBar && styles.belowTitleBar,
         sheet && styles.sheetBackdrop,
+        sheet && phoneBottomSheet && styles.bottomBackdrop,
       )}
       onPointerDown={(e) => {
         if ((dismissOnBackdrop ?? popup) && e.target === e.currentTarget) onClose();

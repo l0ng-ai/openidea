@@ -901,6 +901,14 @@
   white-space: nowrap;
   color: var(--fg-secondary);
 }
+.colRepository > .repositoryColor {
+  margin-left: 0;
+  vertical-align: -1px;
+}
+/* The Tree's 16px icon is followed by a 2px gap. */
+.branchTree .repositoryColor {
+  margin-right: 5px;
+}
 .shallowHistory {
   display: flex;
   align-items: center;

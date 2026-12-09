@@ -32,6 +32,21 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub const ALPN: &[u8] = b"openidea/mobile/1";
 /// What a pairing QR code holds before the encoded ticket.
 pub const TICKET_PREFIX: &str = "openidea-pair:";
+/// Every phone window's label starts with this, then the device's scope.
+pub const WINDOW_PREFIX: &str = "mobile-";
+
+/// The prefix of a device's windows: `mobile-<first 12 characters of its id>-`.
+pub fn scope_for(device_id: &str) -> String {
+    let short: String = device_id.chars().take(12).collect();
+    format!("{WINDOW_PREFIX}{short}-")
+}
+
+/// The device scope of a phone's window, `None` for the desktop's own windows.
+pub fn scope_of(window: &str) -> Option<&str> {
+    let rest = window.strip_prefix(WINDOW_PREFIX)?;
+    let end = rest.find('-')?;
+    Some(&window[..WINDOW_PREFIX.len() + end + 1])
+}
 const PROTOCOL: u32 = 1;
 /// Longest handshake line either side accepts.
 const LINE_MAX: usize = 4096;

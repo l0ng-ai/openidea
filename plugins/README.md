@@ -2650,7 +2650,9 @@ changes evaluate it again. Hidden views are not rendered or activated.
 
 Tool-window views (`left`, `right` or `bottom`) with the same `group`
 **within one plugin** share a tool window, with
-tabs in manifest declaration order. The first declaration supplies the window's
+tabs in manifest declaration order. The tabs replace the tool-window title in
+the native header, using the same insets as built-in tabbed windows such as
+Commit; no extra tab strip is added above the view content. The first declaration supplies the window's
 title, icon, default location and `secondary`, even when that view is hidden; the window
 is absent when all its tabs are hidden. Group ids follow the same rules as
 view ids and are scoped to the declaring plugin. Tabs load on first selection

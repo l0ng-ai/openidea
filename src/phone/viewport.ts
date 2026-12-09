@@ -13,12 +13,14 @@ export function installPhoneViewport(win: Window = window): () => void {
   const vv = win.visualViewport;
   if (!vv) return () => {};
   const fit = () => {
-    root.style.height = `${Math.round(vv.height)}px`;
-    // Fixed layers (dialogs) size to the layout viewport, which the keyboard does not shrink.
-    root.style.setProperty("--visible-height", `${Math.round(vv.height)}px`);
-    // The on-screen keyboard takes the bottom: bars there (the tab bar) step aside.
     const full = Math.max(win.innerHeight, win.screen?.height ?? 0);
-    root.toggleAttribute("data-keyboard", full - vv.height > 120);
+    const keyboard = full - vv.height > 120;
+    // On iOS the first visualViewport measurement can still exclude the safe areas.
+    // Pinning that height in pixels leaves the webview short even after viewport-fit takes effect.
+    const height = keyboard ? `${Math.round(vv.height)}px` : "100vh";
+    root.style.height = height;
+    root.style.setProperty("--visible-height", height);
+    root.toggleAttribute("data-keyboard", keyboard);
     if (win.scrollX || win.scrollY) win.scrollTo(0, 0);
   };
   fit();

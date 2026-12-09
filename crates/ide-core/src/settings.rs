@@ -172,7 +172,6 @@ pub struct AgentSettings {
     #[specta(type = BTreeMap<String, AgentMcpServer>)]
     pub mcp_servers: BTreeMap<String, AgentMcpServer>,
     /// Custom MCP Registry base URL (`agents.mcpRegistryUrl`); empty = GitHub MCP Registry.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mcp_registry_url: String,
     /// How agent skills may run, keyed by skill name (`[agents.skills.<name>]`); `SKILL.md`
     /// files on disk are never modified.
@@ -253,7 +252,6 @@ pub struct AgentSwarmSettings {
     pub machines: BTreeMap<String, SwarmMachineSettings>,
     /// The model members of an agent start with, by agent id; unset follows the coordinator
     /// when it is the same agent, else the agent's own default.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub member_models: BTreeMap<String, String>,
 }
 

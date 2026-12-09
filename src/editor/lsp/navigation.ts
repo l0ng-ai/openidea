@@ -57,6 +57,8 @@ import {
   type ContributedDefinition,
   type EditorDocContext,
   openCodeLocation,
+  scrollbarMarks,
+  type ScrollbarMark,
 } from "@/editor/api";
 import { structure } from "@/editor/structure";
 import { executeAction } from "@/platform/actions";
@@ -66,6 +68,8 @@ import { fileIconName } from "@/ui";
 import { NO_SERVER, debounce, docOf, isUnavailable, lspDoc, lspRequest, reportLspError } from "./lsp";
 import { offsetToPos, offsetsToRange, rangeContains, rangeToOffsets } from "./positions";
 import { componentRegistration, tagNameAt } from "./vueComponentRegistration";
+import { revealJavaPackage } from "./javaPackageNavigation";
+import { propertyKeyAt, propertyKeyTargets } from "./propertyKeyNavigation";
 import {
   SYNTAX_NOTE,
   declarationFallback,
@@ -911,6 +915,34 @@ async function gotoResolved(
     )
       return;
     if (superseded()) return;
+    // A package segment of a Java `package` / `import` line: IDEA selects the package in the Project view.
+    if (declaration && !fromSyntax && doc.language === "java" && (await revealJavaPackage(view, doc.path, offset)))
+      return;
+    if (superseded()) return;
+    // A property key in a string literal (`getProperty("a.b")`, Spring's `${a.b}`): IDEA resolves it
+    // to the key in the project's `.properties` (and for a placeholder `application.yml`).
+    const propertyKey =
+      declaration && !fromSyntax && (doc.language === "java" || doc.language === "kotlin")
+        ? propertyKeyAt(view.state.doc.lineAt(offset).text, offset - view.state.doc.lineAt(offset).from)
+        : null;
+    if (propertyKey) {
+      const keys = await propertyKeyTargets(propertyKey);
+      if (superseded()) return;
+      if (keys.length === 1) {
+        await navigateTo(keys[0]!);
+        return;
+      }
+      if (keys.length > 1) {
+        openPopup({
+          kind: "list",
+          anchor: caretAnchor(view, offset),
+          title: chooserTitle(kind, propertyKey.key, keys.length),
+          items: await locationItems(keys),
+          pin: pinToFind(propertyKey.key, keys),
+        });
+        return;
+      }
+    }
     // ⌘B on a declaration's own name shows its usages also when the server has no definition
     // there instead of answering the declaration itself (kotlin-language-server).
     if (kind === "definition" && !fromSyntax && (await onDeclarationName(view, offset))) {
@@ -1695,7 +1727,18 @@ const highlightField = StateField.define<HighlightState>({
       };
     return value;
   },
-  provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
+  provide: (f) => [
+    EditorView.decorations.from(f, (v) => v.deco),
+    // IDEA's error stripe marks every usage of the element at the caret, writes in their own colour.
+    scrollbarMarks.compute([f], (s): readonly ScrollbarMark[] =>
+      s.field(f).ranges.map((r) => ({
+        from: r.from,
+        to: r.to,
+        color:
+          r.kind === "write" ? "var(--identifier-under-caret-write-stripe)" : "var(--identifier-under-caret-stripe)",
+      })),
+    ),
+  ],
 });
 
 /**

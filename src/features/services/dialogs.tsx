@@ -35,13 +35,14 @@ export function ServicesDialogHost() {
   );
 }
 
-export function promptText(title: string, label: string, placeholder: string): Promise<string | null> {
+export function promptText(title: string, label: string, placeholder: string, value = ""): Promise<string | null> {
   return new Promise((resolve) =>
     open((close) => (
       <PromptDialog
         title={title}
         label={label}
         placeholder={placeholder}
+        value={value}
         onDone={(v) => {
           close();
           resolve(v);
@@ -55,9 +56,10 @@ function PromptDialog(props: {
   title: string;
   label: string;
   placeholder: string;
+  value?: string;
   onDone: (v: string | null) => void;
 }) {
-  const [value, setValue] = useState("");
+  const [value, setValue] = useState(props.value ?? "");
   const ok = value.trim().length > 0;
   return (
     <Dialog
