@@ -15,10 +15,8 @@ const FORBIDDEN: Record<Exclude<Layer, "features">, readonly Layer[]> = {
 };
 
 // Known exceptions:
-// - ui/paneHighlights.ts -> workbench: tracked in #9154 (moving usePaneShown to src/ui/paneShown.ts)
 // - workbench/perfProbe.ts -> features: dev/perf-harness-only dynamic import of run/store
 const ALLOWLIST: Record<string, true> = {
-  "ui/paneHighlights.ts -> workbench": true,
   "workbench/perfProbe.ts -> features": true,
 };
 
