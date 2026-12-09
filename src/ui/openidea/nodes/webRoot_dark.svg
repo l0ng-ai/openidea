@@ -1,0 +1,5 @@
+<!-- OpenIDEA: Web resource root -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M8.1 4.35L8.25 4.5H13C13.83 4.5 14.5 5.17 14.5 6V8H12C9.79 8 8 9.79 8 12V13.5H2.63C2.07 13.5 1.5 12.95 1.5 12.13V3.87C1.5 3.05 2.07 2.5 2.63 2.5H6.12C6.26 2.5 6.39 2.56 6.48 2.65L8.1 4.35Z" fill="#43454A" stroke="#CED0D6"/>
+<circle cx="12" cy="12" r="3.5" fill="#25324D" stroke="#548AF7"/><ellipse cx="12" cy="12" rx="1.5" ry="3.5" stroke="#548AF7"/><path d="M8.5 12H15.5" stroke="#548AF7"/>
+</svg>

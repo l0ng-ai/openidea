@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RootFolder } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
 import { useBuildPresentation } from "@/platform/projectPresentation";
@@ -59,14 +59,14 @@ describe("New › Package", () => {
 
   it("is offered inside a root marked by hand in a Maven or Gradle module", () => {
     const marked = [...MAVEN, root("src", "source", null), root("tools/gen", "test", null)];
-    expect(packageKindAt("src/com", marked)).toBeNull();
+    expect(packageKindAt("src/com", marked)).toBe("jvm");
     try {
       useBuildPresentation.setState({ modules: new Map([["", "maven"]]) });
       expect(packageKindAt("src", marked)).toBe("jvm");
       expect(packageKindAt("src/com/wyh", marked)).toBe("jvm");
       expect(packageKindAt("tools/gen", marked)).toBe("jvm");
       useBuildPresentation.setState({ modules: new Map([["app", "gradle"]]) });
-      expect(packageKindAt("src", marked)).toBeNull();
+      expect(packageKindAt("src", marked)).toBe("jvm");
       expect(packageKindAt("app/src", [root("app/src", "source", null)])).toBe("jvm");
       // Resources roots stay plain directories.
       expect(packageKindAt("app/res", [root("app/res", "resources", null)])).toBeNull();
@@ -89,6 +89,17 @@ describe("New › Package", () => {
     expect(packageKindAt("src/main/resources/com", synced)).toBeNull();
     expect(packageKindAt("src/test/resources/com", synced)).toBeNull();
     expect(packageKindAt("build/classes", synced)).toBeNull();
+  });
+
+  it("offers packages in the marked src of an empty project without claiming other languages", () => {
+    expect(packageKindAt("src", [root("src", "source", null)])).toBe("jvm");
+    expect(packageKindAt("src/com/example", [root("src", "source", null)])).toBe("jvm");
+    expect(packageKindAt("src", [root("src", "resources", null)])).toBeNull();
+    expect(packageKindAt("src", [root("src", "source", "Cargo.toml")])).toBeNull();
+    expect(packageKindAt("src", [root("src", "source", null)], [root("src", "source", "package.json")])).toBeNull();
+    expect(packageKindAt("src", [root("src", "source", null)], [root("src", "source", "pyproject.toml")])).toBe(
+      "python",
+    );
   });
 
   it("keeps a nested non-Python module out of a root-level Python project", () => {
@@ -151,6 +162,18 @@ describe("creating packages", () => {
     expect(checkEditingName("com.class").error).toMatch(/Not a valid package name/);
     expect(await commitEditing("com.acme")).toBe(true);
     expect(fs.nodes.get("/p/src/main/java/com/acme")?.kind).toBe("dir");
+  });
+
+  it("creates a dotted package from the New menu of an empty project's marked src", async () => {
+    useProjectRoots.setState({ detected: [] });
+    useProject.setState({ settings: { projectStructure: { sourceRoots: ["src"] } } as never });
+    await loadDir("/p/src");
+    const item = newMenuItems("/p/src").find((i) => "id" in i && i.id === "new.package");
+    expect(item).toBeDefined();
+    if (item && "run" in item) item.run?.();
+    await vi.waitFor(() => expect(useProjectTree.getState().editing?.kind).toBe("new"));
+    expect(await commitEditing("com.example")).toBe(true);
+    expect(fs.nodes.get("/p/src/com/example")?.kind).toBe("dir");
   });
 
   it("a Python package gets an __init__.py in every new folder", async () => {
