@@ -673,6 +673,8 @@ describe("Compare Previous / Next File buttons (#2492)", () => {
 
   it("switches the files popup's grouping from its View Options, apart from the Commit tree's", async () => {
     localStorage.removeItem("openidea.vcs.diffFilesGrouping");
+    // The Commit tree's own choice, set to the opposite of what the popup ends on.
+    useCommit.setState({ groupByDir: true, groupByRepo: false });
     const status: FileStatus[] = [
       { path: "/p/api/src/A.java", relPath: "src/A.java", staged: null, unstaged: "modified", renamedFrom: null },
       { path: "/p/web/docs/B.md", relPath: "docs/B.md", staged: null, unstaged: "modified", renamedFrom: null },
@@ -700,7 +702,7 @@ describe("Compare Previous / Next File buttons (#2492)", () => {
     await waitFor(() => expect(rows()).toEqual(["Changes2 files", "api1 file", "A.javasrc", "web1 file", "B.mddocs"]));
     await toggle("Repository");
     await waitFor(() => expect(rows()).toEqual(["Changes2 files", "A.javaapi/src", "B.mdweb/docs"]));
-    expect(useCommit.getState()).toMatchObject({ groupByDir: false, groupByRepo: true });
+    expect(useCommit.getState()).toMatchObject({ groupByDir: true, groupByRepo: false });
   });
 
   it("lists files outside the project from the folder they share, without repository rows", async () => {
