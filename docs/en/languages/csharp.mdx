@@ -126,6 +126,7 @@ With Aspire 17, `dotnet run` hands the AppHost to the Aspire CLI. It downloads t
 - **Debug** debugs the AppHost only. Breakpoints in the services it starts are not hit: use **Attach to Process…** and pick the service's process.
 - The dashboard's resources, logs and traces stay in the browser; there is no Aspire tool window.
 - A single-file AppHost (`apphost.cs`, without a project file) gets no run configuration.
+- In a remote window the dashboard listens on the remote host: [forward its port](/en/guide/remote/ssh#forward-ports) before opening it.
 
 ## Publish
 
