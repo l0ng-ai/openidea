@@ -13448,7 +13448,7 @@ export type LogcatLine = {
 	 *  The writing process's name (`com.example.app:remote`, `/system/bin/surfaceflinger`),
 	 *  when the device's process list or ActivityManager named its PID.
 	 */
-	processName: string | null,
+	processName?: string | null,
 };
 
 export type LspRefreshKind = "inlayHints" | "semanticTokens" | "codeLens" | 
