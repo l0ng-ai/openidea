@@ -746,14 +746,14 @@ fn parse_maven_version(v: &str) -> Option<MavenVersion> {
 }
 
 /// True when `command` launches mvnd (the Maven daemon) rather than plain mvn.
-/// Matches the launcher's file name: `mvnd`, `mvnd.cmd`, `mvnd.sh`, or a `mvnd`
+/// Matches the launcher's file name: `mvnd`, `mvnd.cmd`, `mvnd.sh`, `mvnd.exe`, or a `mvnd`
 /// wrapper script anywhere on the path. Unknown names count as plain Maven,
 /// which is the safe default: plain mvn is serial already, so a missed daemon
 /// only loses the `-T1` pin, while flagging mvn as mvnd would crash its
 /// multi-threaded builder (issue #9099).
 pub fn is_mvnd_command(command: &str) -> bool {
     let name = Path::new(command).file_name().and_then(|n| n.to_str()).unwrap_or(command).to_ascii_lowercase();
-    let stem = name.strip_suffix(".cmd").or_else(|| name.strip_suffix(".sh")).unwrap_or(&name);
+    let stem = [".cmd", ".sh", ".exe"].iter().find_map(|ext| name.strip_suffix(ext)).unwrap_or(&name);
     stem == "mvnd" || stem == "mvnd-debug"
 }
 
@@ -2891,6 +2891,16 @@ fn range_of(text: &str, e: &Element) -> Range {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mvnd_is_told_by_its_launcher_name() {
+        for mvnd in ["mvnd", "/opt/mvnd/bin/mvnd", "mvnd.cmd", "mvnd.exe", "mvnd.sh", "MVND.CMD"] {
+            assert!(is_mvnd_command(mvnd), "{mvnd}");
+        }
+        for mvn in ["mvn", "mvn.cmd", "/p/mvnw", "fake-mvnd", "mvnd-wrapper"] {
+            assert!(!is_mvnd_command(mvn), "{mvn}");
+        }
+    }
 
     /// `parent_chain` returns paths normalized by `dunce::canonicalize`, so the
     /// expected values compared against them must go through the same call: the
