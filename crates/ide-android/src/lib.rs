@@ -12,6 +12,7 @@ mod ios;
 mod model;
 mod process;
 mod processes;
+pub mod run;
 
 pub use avd::{Avd, avd_home, parse_avd_names, read_avd};
 pub use ios::{BootedSimulator, booted_simulators, parse_ndjson, parse_simulators, simulator_log};

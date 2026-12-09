@@ -1,0 +1,18 @@
+{
+  "version": 3,
+  "artifactType": { "type": "APK", "kind": "Directory" },
+  "applicationId": "com.example.notes",
+  "variantName": "paidRelease",
+  "elements": [
+    {
+      "type": "SINGLE",
+      "filters": [],
+      "attributes": [],
+      "versionCode": 1,
+      "versionName": "1.0",
+      "outputFile": "app-paid-release-unsigned.apk"
+    }
+  ],
+  "elementType": "File",
+  "minSdkVersionForDexing": 24
+}
