@@ -1010,6 +1010,26 @@ mod tests {
         assert_eq!(index.plugins[1].download, "openidea.night-0.1.0.oiplugin");
         assert!(Path::new(&index.plugins[0].download).is_absolute(), "{}", index.plugins[0].download);
 
+        // A release with no packages of its own drops the publisher's plugins, not its key or revocations.
+        let mut index = index;
+        index.revoked.push(package::Revocation {
+            id: "openidea.night".into(),
+            versions: vec!["0.0.1".into()],
+            reason: "broken".into(),
+        });
+        write_index(&index, &official_index).unwrap();
+        let empty = t.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let out = official_index.to_str().unwrap();
+        cmd_index(&strings(&[empty.to_str().unwrap(), "--publisher", "openidea", "--key", &keys[0].0, "--out", out]))
+            .unwrap();
+        let index = Index::parse(&std::fs::read_to_string(&official_index).unwrap()).unwrap();
+        let listed: Vec<_> = index.plugins.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(listed, ["alice.dawn"]);
+        let publisher = index.publishers.iter().find(|p| p.id == "openidea").unwrap();
+        assert!(publisher.keys.iter().any(|k| k.key == keys[0].1));
+        assert_eq!(index.revoked.len(), 1, "{:?}", index.revoked);
+
         // A package by a publisher the index doesn't know is refused.
         signed_theme(t, "carol.noon", "carol", &keys[2].0, &community);
         let err = cmd_index(&strings(&[community.to_str().unwrap()])).unwrap_err();
