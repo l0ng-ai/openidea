@@ -5106,7 +5106,6 @@
   "Show inline completion for:": "为以下语言显示内联补全：",
   "Automatically insert single suggestions": "自动插入单个建议",
   "When Basic Completion (⌃Space) finds only one suggestion.": "当基本补全 (⌃Space) 只找到一个建议时。",
-  "Also toggled by Sort by name in the completion popup.": "也可通过补全弹出窗口中的“按名称排序”切换。",
   "Insert parentheses automatically when applicable": "适用时自动插入圆括号",
   "Left": "左侧",
   "Right": "右侧",
@@ -13265,5 +13264,9 @@
   "Move Splitter to Far Left": "将分屏移至最左侧",
   "Move Splitter to Far Right": "将分屏移至最右侧",
   "Move Splitter to Top": "将分屏移至最顶部",
-  "Move Splitter to Bottom": "将分屏移至最底部"
+  "Move Splitter to Bottom": "将分屏移至最底部",
+  "Order suggestions by": "建议排序方式",
+  "Nearest declaration": "最近的声明",
+  "Relevance": "相关性",
+  "Nearest puts the declaration closest to the caret first; relevance keeps the language server's own order. Sort by name in the completion popup switches between relevance and name.": "最近：把离光标最近的声明排在前面；相关性：保持语言服务器自己的顺序。补全弹窗中的“按名称排序”可在相关性与名称之间切换。"
 }

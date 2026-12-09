@@ -26,7 +26,9 @@ import {
   completionValidFor,
   pruneItems,
   positionCompletionInfo,
+  compareNearest,
   sortAlphabetically,
+  sortByNearest,
 } from "./completion";
 import {
   acceptCompletion,
@@ -1033,6 +1035,101 @@ describe("sort suggestions alphabetically", () => {
     expect(sorted.filter).toBe(false);
     expect(sorted.options.map((o) => o.label)).toEqual(["Alpha", "alphabet", "beta", "gamma", "zeta"]);
     expect(sortAlphabetically(result(["zeta", "Alpha", "beta"]), "al").options.map((o) => o.label)).toEqual(["Alpha"]);
+  });
+
+  it("orders by the declaration's distance, nearest first", () => {
+    const opts = [
+      { label: "a_global", sortText: "12.9999.a_global", distance: 900 },
+      { label: "z_param", sortText: "12.9999.z_param", distance: 2 },
+      { label: "m_local", sortText: "12.9999.m_local", distance: 5 },
+      { label: "abs", sortText: "12.9999.abs" },
+      { label: "bar_arg", sortText: "12.9999.bar_arg", distance: 1 },
+    ];
+    const sorted = sortByNearest({ from: 0, options: opts, validFor: /^\w*$/ }, "");
+    // A candidate with no known declaration (a builtin) ranks after every measured one.
+    expect(sorted.options.map((o) => o.label)).toEqual(["bar_arg", "z_param", "m_local", "a_global", "abs"]);
+  });
+
+  it("keeps the server's own groups: a keyword argument beats an excluded library name", () => {
+    // What basedpyright sends: keyword arguments in 06., declared names in 12., excluded in 15.
+    const opts = [
+      { label: "PRIO_DARWIN_BG", sortText: "15.9999.PRIO_DARWIN_BG.02.os", distance: 1 },
+      { label: "print", sortText: "12.9999.print" },
+      { label: "end=", sortText: "06.9999.end" },
+      { label: "sep=", sortText: "06.9999.sep" },
+    ];
+    expect([...opts].sort(compareNearest).map((o) => o.label)).toEqual(["end=", "sep=", "print", "PRIO_DARWIN_BG"]);
+  });
+
+  it("does not let a nearer excluded name overtake the name the server ranks first", () => {
+    // `print` is what the user typed; a same-prefix library name measures "nearer" by line only.
+    const opts = [
+      { label: "print_call_graph", sortText: "15.9999.print_call_graph.07.asyncio", distance: 0 },
+      { label: "print", sortText: "12.9999.print" },
+    ];
+    expect([...opts].sort(compareNearest).map((o) => o.label)).toEqual(["print", "print_call_graph"]);
+  });
+
+  it("lists values before callables when they are equally near", () => {
+    // What basedpyright sends for `A.`: the method and the attribute share one bucket.
+    const opts = [
+      { label: "meth", type: "method", sortText: "10.9999.meth" },
+      { label: "attr", type: "variable", sortText: "10.9999.attr" },
+      { label: "Inner", type: "class", sortText: "10.9999.Inner" },
+    ];
+    expect([...opts].sort(compareNearest).map((o) => o.label)).toEqual(["attr", "meth", "Inner"]);
+  });
+
+  it("puts a nearer callable above a farther value", () => {
+    const opts = [
+      { label: "compute", type: "function", sortText: "12.9999.compute", distance: 1 },
+      { label: "total", type: "variable", sortText: "12.9999.total", distance: 40 },
+    ];
+    expect([...opts].sort(compareNearest).map((o) => o.label)).toEqual(["compute", "total"]);
+  });
+
+  it("keeps the order a function's keyword arguments come in, not their names'", () => {
+    // Same bucket and no distances: the server's own text decides, so `print(sep, end, file,
+    // flush)` keeps the signature's order instead of the alphabetical one.
+    const opts = [
+      { label: "flush=", sortText: "06.9999.flush" },
+      { label: "sep=", sortText: "06.9999.sep" },
+      { label: "file=", sortText: "06.9999.file" },
+      { label: "end=", sortText: "06.9999.end" },
+    ];
+    // basedpyright numbers them by position in the signature; keep exactly what it sent.
+    expect([...opts].sort(compareNearest).map((o) => o.label)).toEqual(["end=", "file=", "flush=", "sep="]);
+  });
+
+  it("does not reorder keyword arguments the server already placed", () => {
+    // With positions in sortText the order is the signature's, and nothing here changes it.
+    const opts = [
+      { label: "flush=", sortText: "06.0003.flush" },
+      { label: "sep=", sortText: "06.0000.sep" },
+      { label: "file=", sortText: "06.0002.file" },
+      { label: "end=", sortText: "06.0001.end" },
+    ];
+    expect([...opts].sort(compareNearest).map((o) => o.label)).toEqual(["sep=", "end=", "file=", "flush="]);
+  });
+
+  it("keeps the name order among candidates at the same distance", () => {
+    const opts = [
+      { label: "gamma", distance: 3 },
+      { label: "Alpha", distance: 3 },
+      { label: "beta", distance: 3 },
+    ];
+    const sorted = sortByNearest({ from: 0, options: opts, validFor: /^\w*$/ }, "");
+    expect(sorted.options.map((o) => o.label)).toEqual(["Alpha", "beta", "gamma"]);
+  });
+
+  it("filters as the server's list does while ordering", () => {
+    const opts = [
+      { label: "zeta", distance: 1 },
+      { label: "alpha", distance: 9 },
+    ];
+    expect(sortByNearest({ from: 0, options: opts, validFor: /^\w*$/ }, "al").options.map((o) => o.label)).toEqual([
+      "alpha",
+    ]);
   });
 
   it("matches substrings, then subsequences", () => {

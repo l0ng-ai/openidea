@@ -6374,5 +6374,9 @@
   "Move Splitter to Far Left": "Move Splitter to Far Left",
   "Move Splitter to Far Right": "Move Splitter to Far Right",
   "Move Splitter to Top": "Move Splitter to Top",
-  "Move Splitter to Bottom": "Move Splitter to Bottom"
+  "Move Splitter to Bottom": "Move Splitter to Bottom",
+  "Order suggestions by": "Order suggestions by",
+  "Nearest declaration": "Nearest declaration",
+  "Relevance": "Relevance",
+  "Nearest puts the declaration closest to the caret first; relevance keeps the language server's own order. Sort by name in the completion popup switches between relevance and name.": "Nearest puts the declaration closest to the caret first; relevance keeps the language server's own order. Sort by name in the completion popup switches between relevance and name."
 }

@@ -489,10 +489,16 @@ const COMPLETION = editorPage({
           hint: "When Basic Completion (⌃Space) finds only one suggestion.",
         },
         {
-          t: "check",
-          key: `${P}.completion.sortAlphabetically`,
-          label: "Sort suggestions alphabetically",
-          hint: "Also toggled by Sort by name in the completion popup.",
+          t: "radio",
+          key: `${P}.completion.order`,
+          label: "Order suggestions by",
+          hint: "Nearest puts the declaration closest to the caret first; relevance keeps the language server's own order. Sort by name in the completion popup switches between relevance and name.",
+          layout: "options-only",
+          options: [
+            { value: "nearest", label: "Nearest declaration" },
+            { value: "server", label: "Relevance" },
+            { value: "alphabetically", label: "Name" },
+          ],
         },
         {
           t: "check",
