@@ -21,6 +21,7 @@ vi.mock("@/platform/ipc", async (orig) => {
 
 const { navigationExtension, highlightUsages } = await import("./navigation");
 const { lspDoc } = await import("./lsp");
+const { scrollbarMarks } = await import("@/editor/api");
 
 const range = (line: number, col: number, endLine: number, endCol: number): Range => ({
   start: { line, col },
@@ -59,6 +60,22 @@ beforeEach(() => {
 afterEach(() => views.splice(0).forEach((v) => v.destroy()));
 
 describe("highlights of the element at the caret", () => {
+  it("marks every usage in the scrollbar's overview lane, writes in their own colour (#9090)", async () => {
+    cmd.lspDocumentHighlights.mockImplementation(() =>
+      ok([
+        { range: range(5, 13, 5, 14), kind: "write" },
+        { range: range(6, 11, 6, 12), kind: "read" },
+      ]),
+    );
+    const v = editor(at(6, 11));
+    highlightUsages(v);
+    await vi.waitFor(() => expect(v.state.facet(scrollbarMarks)).toHaveLength(2));
+    expect(v.state.facet(scrollbarMarks)).toEqual([
+      { from: at(5, 13), to: at(5, 14), color: "var(--identifier-under-caret-write-stripe)" },
+      { from: at(6, 11), to: at(6, 12), color: "var(--identifier-under-caret-stripe)" },
+    ]);
+  });
+
   it("paints a highlight over several lines as one block, as IDEA paints a text range", async () => {
     cmd.lspDocumentHighlights.mockImplementation(() => ok([{ range: range(1, 4, 3, 13), kind: "text" }]));
     const v = editor(at(1, 4));
