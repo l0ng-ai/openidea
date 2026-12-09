@@ -858,13 +858,12 @@ export function SessionComposer({
               <Select
                 variant="ghost"
                 aria-label="Choose Agent for Next Message"
-                title="Choose Agent for Next Message"
+                aria-description={provider?.name ?? replyProvider}
+                title={provider?.name ?? replyProvider}
                 value={replyProvider}
                 options={agentOptions}
                 disabled={task.status === "archived" || sending}
-                renderValue={
-                  changingAgent ? undefined : (option) => option?.icon && <Icon name={option.icon} size={14} />
-                }
+                renderValue={(option) => <Icon name={option?.icon ?? providerIcon(replyProvider)} size={14} />}
                 onChange={(id) => void executeAction("agents.chooseReplyAgent", { task: task.id, provider: id })}
               />
             )}

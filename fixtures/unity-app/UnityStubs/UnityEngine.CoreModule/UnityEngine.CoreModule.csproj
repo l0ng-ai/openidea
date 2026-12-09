@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <NoWarn>CS0649;CS0067</NoWarn>
+    <OutputPath>../Managed/UnityEngine/</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+  </PropertyGroup>
+  <!-- Unity ships netstandard.dll in NetStandard/ref/2.1.0; the generated projects reference it by path. -->
+  <Target Name="CopyNetStandard" AfterTargets="Build">
+    <Copy SourceFiles="@(ReferencePathWithRefAssemblies->WithMetadataValue('Filename', 'netstandard'))" DestinationFolder="../Managed/NetStandard" />
+  </Target>
+</Project>

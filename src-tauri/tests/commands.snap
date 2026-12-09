@@ -1107,6 +1107,7 @@ window_open_settings                         always             desktop      bin
 window_ready_to_close                        always             desktop      bindings async
 window_set_smooth_scrolling                  always             desktop      bindings sync
 window_set_titlebar_height                   always             desktop      bindings sync
+window_start_dictation                       always             desktop      bindings sync
 window_start_drag                            always             desktop      bindings sync
 window_take_launch                           always             desktop      bindings sync
 window_take_settings_init                    always             desktop      bindings sync

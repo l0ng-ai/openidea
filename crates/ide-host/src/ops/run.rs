@@ -100,7 +100,12 @@ fn detected_and_saved(
         .map(|_| ide_build::gradle::load_linked(root, &settings.languages.java.gradle));
     let (mut saved, mut suppressed) = (saved.to_vec(), suppressed.to_vec());
     ide_run::upgrade_cmake_profile_ids(root, &settings.cmake, &mut saved, &mut suppressed);
-    let mut detected = ide_run::detect_with_cmake(root, &excluded_poms, &settings.cmake, &settings.toolchains);
+    let excludes = crate::project::excluded_dir_matcher(root, settings);
+    let skip_dir = |dir: &Path| {
+        dir.strip_prefix(root).ok().filter(|rel| !rel.as_os_str().is_empty()).is_some_and(|rel| excludes.is_match(rel))
+    };
+    let mut detected =
+        ide_run::detect_with_cmake_skipping(root, &excluded_poms, &settings.cmake, &settings.toolchains, &skip_dir);
     ide_run::refresh_saved_cmake_profiles(&mut saved, &detected);
     detected.extend(ide_run::detect_builds(root, &linked_build_dirs(root, settings, gradle.as_deref(), &detected)));
     let mut all: Vec<RunConfig> = detected
@@ -1315,6 +1320,53 @@ mod ownership_tests {
         let package =
             configs.iter().find(|c| c.id == format!("maven:package:{}", external.to_string_lossy().replace('\\', "/")));
         assert_eq!(package.and_then(|c| c.cwd.as_deref()), Some(external.as_path()), "{configs:?}");
+    }
+
+    #[test]
+    fn detected_configs_skip_excluded_folders_and_nested_worktrees() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+
+        // Main nested repo with a CMake project.
+        let app = root.join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("CMakeLists.txt"), "cmake_minimum_required(VERSION 3.16)\nproject(app)\n").unwrap();
+        let run_git = |dir: &Path, args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run_git(&app, &["init", "-q", "-b", "main"]);
+        run_git(&app, &["add", "."]);
+        run_git(&app, &["commit", "-q", "-m", "init"]);
+
+        // Linked worktree inside a worktree container folder.
+        let wt = root.join("copilot-worktrees/app-wt");
+        run_git(&app, &["worktree", "add", "-qb", "app-wt", wt.to_str().unwrap()]);
+
+        // User-excluded folder with another CMake project.
+        let scratch = root.join("scratch/demo");
+        std::fs::create_dir_all(&scratch).unwrap();
+        std::fs::write(scratch.join("CMakeLists.txt"), "cmake_minimum_required(VERSION 3.16)\nproject(demo)\n")
+            .unwrap();
+
+        let mut settings = ide_core::settings::Settings::default();
+        settings.files.exclude = vec!["scratch".into()];
+        let configs = detected_and_saved(&root, &settings, &[], &[]);
+        let ids: Vec<&str> = configs.iter().map(|c| c.id.as_str()).collect();
+        assert!(ids.iter().any(|id| id.contains(":app")), "main repo CMake config should be detected: {ids:?}");
+        assert!(
+            !ids.iter().any(|id| id.contains("copilot-worktrees")),
+            "nested linked worktree must be skipped: {ids:?}"
+        );
+        assert!(!ids.iter().any(|id| id.contains("scratch")), "files.exclude folder must be skipped: {ids:?}");
     }
 }
 

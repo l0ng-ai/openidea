@@ -8871,5 +8871,7 @@
   "Not saved yet: until a toolchain is edited or added, the tools found on PATH are used.": "Henüz kaydedilmedi: bir araç zinciri düzenlenene veya eklenene kadar PATH içinde bulunan araçlar kullanılır.",
   "Compare Value with Clipboard": "Değeri Panoyla Karşılaştır",
   "Cannot compare the value": "Değer karşılaştırılamıyor",
-  "The clipboard could not be read": "Pano okunamadı"
+  "The clipboard could not be read": "Pano okunamadı",
+  "Aspire Dashboard is ready": "Aspire Panosu hazır",
+  "Open Dashboard": "Panoyu Aç"
 }

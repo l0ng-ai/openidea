@@ -6,7 +6,7 @@ import { call, commands, isTauri } from "@/platform/ipc";
 import { isMacHost } from "@/platform/keymap";
 import { basename, useProject } from "@/platform/project";
 import { Button, copyText, fileIconName, Icon, IconButton, T } from "@/ui";
-import { notifications } from "@/workbench/contributions";
+import { notifications, usePaneShown } from "@/workbench/contributions";
 import clsx from "clsx";
 import { memo, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { AgentReply, MessageActions, ReplyActions } from "../AgentReply";
@@ -22,6 +22,7 @@ import { prependImagePrompt } from "../composerImages";
 import { formatDuration, formatSentAt, userMessageText } from "../conversation";
 import { isSignInErrorMessage, useAgentErrorText } from "../loginHint";
 import { canForkAt, isBusy, recoveryDividerLabel, type ReplyTimes, type ReplyTurn } from "../model";
+import { useReadAloudWhenFinished } from "../readAloud";
 import { useRevealedText } from "../reveal";
 import {
   NO_COMMANDS,
@@ -83,8 +84,15 @@ function AgentMessage({
   working: boolean;
   onDiagramDrawn: () => void;
 }) {
-  const { smoothText } = useAgentSettings();
+  const { smoothText, readRepliesAloud } = useAgentSettings();
   const shown = useRevealedText(text, working && smoothText);
+  const paneShown = usePaneShown();
+  // Settings › Agents › General › Read replies aloud: the turn this reply ends has finished.
+  useReadAloudWhenFinished(
+    !!reply && reply.turn === turnCount - 1 && task.status === "ready",
+    text,
+    readRepliesAloud && paneShown,
+  );
   // The revealed text grows the conversation between its renders: keep following the end.
   useLayoutEffect(() => {
     if (working) onDiagramDrawn();

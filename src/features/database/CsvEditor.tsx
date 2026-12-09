@@ -211,6 +211,7 @@ function CsvData({ path }: { path: string }) {
           findRequest={findRequest}
           revealCell={revealCell}
           editable={editable}
+          plainText
           onEdit={onEdit}
           rowMenu={rowMenu}
           aria-label={tx("Table view of the file")}

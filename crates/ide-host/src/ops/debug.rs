@@ -767,8 +767,9 @@ pub fn debug_exception_filters(host: &Host, window: &str) -> IdeResult<Vec<Sessi
 pub async fn debug_set_exception_breakpoints(
     host: &Host,
     choices: std::collections::BTreeMap<String, bool>,
+    conditions: std::collections::BTreeMap<String, String>,
 ) -> IdeResult<()> {
-    host.debugger.set_exception_breakpoints(choices).await
+    host.debugger.set_exception_breakpoints(choices, conditions).await
 }
 
 /// Exception breakpoints on chosen classes (all sessions that take them, and later ones).

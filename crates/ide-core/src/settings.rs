@@ -105,6 +105,15 @@ pub struct AgentSettings {
     pub smooth_text: bool,
     /// Conversations and the composer expand to the full width of the pane instead of staying in a centred column.
     pub fit_window_width: bool,
+    /// The prompt shows a microphone that starts the system's dictation (Edit › Start Dictation).
+    pub dictation_button: bool,
+    /// Read Aloud voice by name, as the system lists it; empty picks one for each passage's language.
+    pub read_aloud_voice: String,
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = ReadAloudSpeed)]
+    pub read_aloud_speed: ReadAloudSpeed,
+    /// A reply is read aloud when its turn ends, in the task being looked at.
+    pub read_replies_aloud: bool,
     /// Chat text follows the interface font (Appearance › Use custom font).
     pub chat_use_ui_font: bool,
     /// Chat text family when it does not follow the interface font.
@@ -199,6 +208,10 @@ impl Default for AgentSettings {
             show_cost: false,
             smooth_text: true,
             fit_window_width: false,
+            dictation_button: true,
+            read_aloud_voice: String::new(),
+            read_aloud_speed: ReadAloudSpeed::Normal,
+            read_replies_aloud: false,
             chat_use_ui_font: true,
             chat_font_family: "Inter".into(),
             chat_font_fallback: String::new(),
@@ -594,6 +607,18 @@ pub enum NewTaskApprovals {
     Bypass,
     /// A mode in which the agent asks before edits and commands.
     Ask,
+}
+
+/// How fast Read Aloud speaks agent replies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ReadAloudSpeed {
+    Slow,
+    #[default]
+    Normal,
+    Fast,
+    Faster,
+    Fastest,
 }
 
 /// Default auto-retry window for transient network outages during an active agent turn.
@@ -2426,6 +2451,18 @@ pub struct FacetConfig {
     pub web_root: String,
 }
 
+impl FacetConfig {
+    /// The folder a Web facet serves at `/`: its web root, else the folder holding its descriptor.
+    pub fn web_dir(&self) -> String {
+        let dir = self.web_root.trim();
+        if !dir.is_empty() {
+            return dir.to_owned();
+        }
+        let descriptor = self.descriptor.trim().replace('\\', "/");
+        descriptor.strip_suffix("/WEB-INF/web.xml").unwrap_or_default().to_owned()
+    }
+}
+
 /// Packaging type of a Project Structure artifact.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -2999,6 +3036,23 @@ mod tests {
         assert_eq!(value["projectStructure"]["artifacts"][0]["kind"], "warExploded");
         let restored: Settings = serde_json::from_value(value).unwrap();
         assert_eq!(restored, settings);
+    }
+
+    #[test]
+    fn a_web_facet_serves_its_web_root_or_the_folder_of_its_descriptor() {
+        let mut facet = FacetConfig {
+            kind: "web".into(),
+            module: ".".into(),
+            descriptor: "src/main/webapp/WEB-INF/web.xml".into(),
+            web_root: String::new(),
+        };
+        assert_eq!(facet.web_dir(), "src/main/webapp");
+        facet.web_root = " WebRoot ".into();
+        assert_eq!(facet.web_dir(), "WebRoot");
+        // A descriptor that is not a `WEB-INF/web.xml` names no folder at all.
+        facet.web_root = String::new();
+        facet.descriptor = "src/main/resources/META-INF/persistence.xml".into();
+        assert_eq!(facet.web_dir(), "");
     }
 
     #[test]
