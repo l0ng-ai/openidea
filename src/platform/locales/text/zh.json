@@ -13118,5 +13118,6 @@
   "Show Logcat": "显示 Logcat",
   "Show Logcat for the App": "显示应用的 Logcat",
   "e.g. .MainActivity": "例如 .MainActivity",
-  "e.g. --activity-clear-top": "例如 --activity-clear-top"
+  "e.g. --activity-clear-top": "例如 --activity-clear-top",
+  "Android App configurations don't run in remote development yet: the device chooser lists this computer's devices, but the build and adb would run on the remote host": "Android 应用配置暂不支持远程开发：设备选择器列出的是本机的设备，而构建和 adb 会在远程主机上运行"
 }

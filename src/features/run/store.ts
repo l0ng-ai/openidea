@@ -320,9 +320,13 @@ export async function loadConfigs(): Promise<void> {
     const cmake = configs.some(isCMakeProjectConfig);
     const available = cmake ? cmakeChooserConfigs(configs) : configs;
     const companions = cmakeCompanionBuilds(configs);
-    // A selection the IDE made itself follows what detection finds later (an Android app after the Gradle sync).
-    const current = useRun.getState().selectedId;
-    const savedSelection = (current !== autoSelected ? current : null) ?? readSelected(root);
+    // A selection the IDE made itself moves to an Android app the first Gradle sync found.
+    const { selectedId: current, configs: before } = useRun.getState();
+    const appAppeared =
+      current === autoSelected &&
+      configs.some((c) => c.kind === ANDROID_KIND) &&
+      !before.some((c) => c.kind === ANDROID_KIND);
+    const savedSelection = (appAppeared ? null : current) ?? readSelected(root);
     const stored = savedSelection === null ? null : (companions.get(savedSelection) ?? savedSelection);
     const history = (key: string) => {
       const ids = readIds(key, root);
@@ -335,7 +339,9 @@ export async function loadConfigs(): Promise<void> {
       : (configs.find((config) => config.kind === UNITY_CONFIG_KIND)?.id ??
         defaultSelection(defaults)?.id ??
         CURRENT_FILE);
-    autoSelected = keep ? null : selectedId;
+    // Still the IDE's pick while it stays selected.
+    if (!keep) autoSelected = selectedId;
+    else if (stored !== autoSelected) autoSelected = null;
     useRun.setState({
       configs,
       temporary: temps.map((t) => t.id),

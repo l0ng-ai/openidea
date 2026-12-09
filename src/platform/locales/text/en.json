@@ -6240,5 +6240,6 @@
   "Show Logcat": "Show Logcat",
   "Show Logcat for the App": "Show Logcat for the App",
   "e.g. .MainActivity": "e.g. .MainActivity",
-  "e.g. --activity-clear-top": "e.g. --activity-clear-top"
+  "e.g. --activity-clear-top": "e.g. --activity-clear-top",
+  "Android App configurations don't run in remote development yet: the device chooser lists this computer's devices, but the build and adb would run on the remote host": "Android App configurations don't run in remote development yet: the device chooser lists this computer's devices, but the build and adb would run on the remote host"
 }
