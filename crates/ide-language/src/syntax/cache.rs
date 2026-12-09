@@ -49,6 +49,8 @@ struct Entry {
     tree: Option<Tree>,
     /// `tree` was edited since its last parse and must be re-parsed before use.
     stale: bool,
+    /// `tree` came from a parse from scratch, not an incremental re-parse.
+    scratch: bool,
     text_bytes: usize,
     last_used: Instant,
     memo: Memo,
@@ -126,6 +128,7 @@ impl SyntaxCache {
             version,
             tree: None,
             stale: false,
+            scratch: false,
             text_bytes: 0,
             last_used: Instant::now(),
             memo: Memo::default(),
@@ -306,7 +309,12 @@ impl SyntaxCache {
         text: &str,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<SpellingRegion>, TreeError> {
-        let (_, tree) = self.tree_for(doc, lang, version, text, cancelled)?;
+        let (g, mut tree, scratch) = self.tree_for(doc, lang, version, text, cancelled)?;
+        // An incremental re-parse can keep an error a parse from scratch no longer
+        // finds (a JavaScript template string closed after the fact), losing regions.
+        if !scratch && tree.root_node().has_error() {
+            tree = parse_cancellable(&g.language, text, None, cancelled)?;
+        }
         Ok(Syntax::spelling_regions_in(&tree, text))
     }
 
@@ -322,7 +330,7 @@ impl SyntaxCache {
         cancelled: &dyn Fn() -> bool,
         f: impl FnOnce(ParsedTree<'_>) -> R,
     ) -> Result<R, TreeError> {
-        let (g, tree) = self.tree_for(doc, lang, version, text, cancelled)?;
+        let (g, tree, _) = self.tree_for(doc, lang, version, text, cancelled)?;
         Ok(f(ParsedTree { grammar: g.spec.name, language: &g.language, tree: &tree, text }))
     }
 
@@ -335,11 +343,12 @@ impl SyntaxCache {
         text: &str,
         f: impl FnOnce(&Grammar, &Tree, &str) -> Option<R>,
     ) -> Option<R> {
-        let (g, tree) = self.tree_for(doc, lang, version, text, &|| false).ok()?;
+        let (g, tree, _) = self.tree_for(doc, lang, version, text, &|| false).ok()?;
         f(g, &tree, text)
     }
 
-    /// An up-to-date tree for `text` (the document at `version`).
+    /// An up-to-date tree for `text` (the document at `version`), and whether it
+    /// was parsed from scratch.
     ///
     /// The entry lock is never held while parsing, so edits (which arrive on
     /// the typing path) never wait for a parse. A tree parsed for a version
@@ -351,43 +360,51 @@ impl SyntaxCache {
         version: u32,
         text: &str,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<(&Grammar, Tree), TreeError> {
+    ) -> Result<(&Grammar, Tree, bool), TreeError> {
         let g = self.syntax.grammar(lang).ok_or(TreeError::Unsupported)?;
         if text.len() > MAX_PARSE_BYTES {
             return Err(TreeError::TooLarge);
         }
         let slot = self.entries.lock().get(&doc).cloned();
-        let (old, fresh) = match &slot {
+        let (old, fresh, scratch) = match &slot {
             Some(slot) => {
                 let mut e = slot.lock();
                 e.last_used = Instant::now();
-                if e.version == version && e.lang == *lang { (e.tree.clone(), !e.stale) } else { (None, false) }
+                if e.version == version && e.lang == *lang {
+                    (e.tree.clone(), !e.stale, e.scratch)
+                } else {
+                    (None, false, false)
+                }
             }
-            None => (None, false),
+            None => (None, false, false),
         };
         let tree = match old {
             Some(tree) if fresh => {
                 self.hits.fetch_add(1, Ordering::Relaxed);
-                tree
+                (tree, scratch)
             }
             old => {
                 let counter = if old.is_some() { &self.incremental } else { &self.full };
                 let tree = parse_cancellable(&g.language, text, old.as_ref(), cancelled)?;
                 counter.fetch_add(1, Ordering::Relaxed);
+                let scratch = old.is_none();
                 if let Some(slot) = &slot {
                     let mut e = slot.lock();
                     if e.version == version {
                         e.tree = Some(tree.clone());
                         e.stale = false;
+                        e.scratch = scratch;
                         e.lang = lang.clone();
                         e.text_bytes = text.len();
+                        drop(e);
+                        // Only a stored tree makes room: an untracked document keeps none.
+                        self.evict(doc);
                     }
                 }
-                self.evict(doc);
-                tree
+                (tree, scratch)
             }
         };
-        Ok((g, tree))
+        Ok((g, tree.0, tree.1))
     }
 
     /// Keeps at most [`MAX_CACHED_TREES`] trees, never evicting `keep`.
@@ -531,6 +548,36 @@ mod tests {
         assert_eq!(cached, cache.syntax().spelling_regions(&java, &text).unwrap());
         assert_eq!(cache.stats().full_parses, 2);
         assert_eq!(cache.spelling_regions(id, &java, 999, &text, &|| true), Err(TreeError::Cancelled));
+    }
+
+    #[test]
+    fn spelling_regions_after_closing_a_js_template_string() {
+        let js = LanguageId::new("javascript");
+        let cache = cache();
+        let id = DocId::next();
+        let mut doc = Document::new("const message = `mesage << world\ntext");
+        cache.open(id, &js, 0);
+        cache.spelling_regions(id, &js, 0, &doc.text(), &|| false).unwrap();
+        let end = doc.len_utf16();
+        let edits = edit(&mut doc, end, end, "`");
+        cache.edit(id, doc.version(), &edits);
+        let text = doc.text();
+        assert_eq!(
+            cache.spelling_regions(id, &js, doc.version(), &text, &|| false).unwrap(),
+            cache.syntax().spelling_regions(&js, &text).unwrap()
+        );
+    }
+
+    #[test]
+    fn untracked_documents_evict_nothing() {
+        let cache = cache();
+        let ids: Vec<DocId> = (0..MAX_CACHED_TREES).map(|_| DocId::next()).collect();
+        for id in &ids {
+            cache.open(*id, &rust(), 0);
+            cache.outline(*id, &rust(), 0, SRC);
+        }
+        cache.spelling_regions(DocId::next(), &rust(), 0, SRC, &|| false).unwrap();
+        assert_eq!(cache.stats().trees as usize, MAX_CACHED_TREES);
     }
 
     #[test]
