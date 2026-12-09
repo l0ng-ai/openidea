@@ -198,12 +198,10 @@
   color: var(--warning);
 }
 .message {
-  composes: framed from "../../ui/Input.module.css";
   --pad: var(--space-2);
   flex: 1;
   min-height: 40px;
-  /* Visible frame in NonModalCommitPanel's CommitInputBorder. */
-  margin: var(--space-1) var(--space-3);
+  border-block: 1px solid var(--border);
   color: var(--fg-editor);
   line-height: var(--lh-code);
   /* Right margin guide at the subject length limit; the editor's content
@@ -222,8 +220,8 @@
 .message > :global(.cm-editor.cm-focused) {
   outline: none;
 }
-:global(:root[data-compact]) .message {
-  margin: var(--space-0-5) var(--space-1-5);
+.message:focus-within {
+  border-block-color: var(--focus-ring);
 }
 .commitAuthor {
   display: flex;
@@ -339,8 +337,8 @@
 .activeList {
   font-weight: 600;
 }
-.messageError {
-  composes: invalid from "../../ui/Input.module.css";
+.message.messageError {
+  border-block-color: var(--danger);
 }
 .inspectionError {
   color: var(--danger);
