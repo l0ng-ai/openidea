@@ -46,7 +46,7 @@ import {
   useAgents,
 } from "./store";
 import { useGitEnabled } from "@/platform/gitEnabled";
-import { useAgentSettings } from "./agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 import { openAutomationDialog } from "./automationsModel";
 import styles from "./Home.module.css";
 import { useSwarmMentions } from "./swarmMentions";

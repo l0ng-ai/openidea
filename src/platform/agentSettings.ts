@@ -1,11 +1,11 @@
-/** Settings › Agents, with the defaults filled in. */
+/** Settings › Agents, with defaults filled in (mirrors `ide-core::settings` defaults). */
 import { useMemo } from "react";
 import type { AgentSettings } from "@/bindings";
-import { useProject } from "@/platform/project";
+import { useProject } from "./project";
 
-export type ResolvedAgentSettings = Required<AgentSettings>;
+type ResolvedAgentSettings = Required<AgentSettings>;
 
-export const AGENT_SETTINGS_DEFAULTS: ResolvedAgentSettings = {
+export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   showContextUsage: true,
   showWorkTime: true,
   showUsageLimits: true,
@@ -56,13 +56,13 @@ export const AGENT_SETTINGS_DEFAULTS: ResolvedAgentSettings = {
   swarm: { machines: {}, memberModels: {} },
 };
 
-export function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgentSettings {
+function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgentSettings {
   const set = Object.fromEntries(Object.entries(s ?? {}).filter(([, v]) => v !== undefined && v !== null));
   return {
-    ...AGENT_SETTINGS_DEFAULTS,
+    ...DEFAULT_AGENT_SETTINGS,
     ...set,
     automations: {
-      ...AGENT_SETTINGS_DEFAULTS.automations,
+      ...DEFAULT_AGENT_SETTINGS.automations,
       ...Object.fromEntries(Object.entries(s?.automations ?? {}).filter(([, v]) => v !== undefined && v !== null)),
     },
   };

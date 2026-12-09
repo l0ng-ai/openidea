@@ -328,6 +328,20 @@ describe("log controls", () => {
     expect(rows[0]!.querySelector<HTMLElement>('[class*="colRepository"]')!.style.width).toBe("130px");
   });
 
+  it("shows each commit's repository colour in the Repository column", async () => {
+    useVcs.setState({ roots: ["/repo", "/other"] });
+    const tip = { ...c("tip"), repo: "/other" };
+    api.commits = [tip];
+    useLogOptions.setState({ showRepository: true });
+    render(<LogView />);
+    const rows = await within(screen.getByRole("listbox", { name: "Commits" })).findAllByRole("option");
+    const cells = rows.map((row) => row.querySelector<HTMLElement>('[class*="colRepository"]')!);
+    expect(
+      cells.map((cell) => [cell.title, cell.querySelector<HTMLElement>("[data-repo-color]")?.style.background]),
+    ).toEqual(cells.map((cell) => [cell.title, `var(--project-color-${cell.title === "/repo" ? 1 : 2})`]));
+    expect(cells.map((cell) => cell.title)).toContain("/other");
+  });
+
   it("without headers, a row strip on a leading Commit cell resizes the Repository column", async () => {
     useVcs.setState({ roots: ["/repo", "/other"] });
     const tip = { ...c("tip"), repo: "/repo" };
