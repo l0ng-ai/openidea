@@ -3,17 +3,12 @@
  * status, navigation history, autosave. The React views and actions talk to
  * this singleton; other features use the EditorService and editor/api.
  */
-import { useFormFactor } from "@/platform/formFactor";
-import { writeClipboardText } from "@/platform/clipboard";
-import { pasteEditorClipboard } from "./cm/clipboard";
 import { saveOnBlur } from "./saveOnBlur";
 import type { ReactNode } from "react";
-import { EditorSelection } from "@codemirror/state";
 import { create } from "zustand";
 import { setContext } from "@/platform/context";
-import { formatBinding, hostBinding, shortcutLabel } from "@/platform/keymap";
 import { isSameOrInside } from "@/platform/paths";
-import { basename, dirname, relativePath, useProject } from "@/platform/project";
+import { basename, dirname, useProject } from "@/platform/project";
 import { editorPrefs } from "@/platform/editorSettings";
 import {
   _emitEditorEvent,
@@ -31,14 +26,11 @@ import {
 import {
   clearProjectViewLead,
   getFileDecoration,
-  gitMenuItems,
-  menuGroupItems,
   notifications,
   openFileExternally,
   opensExternally,
   resolveFileEditor,
   textEditorWrapperFor,
-  vcsMenuLabel,
   uriOpenerFor,
   useContributions,
   useEditorDocuments,
@@ -60,15 +52,12 @@ import { t, tx } from "@/platform/i18n";
 import { call, commands, isErrorKind, isTauri } from "@/platform/ipc";
 import { openLightweightEditor } from "./openLightweightEditor";
 import { windowBackgroundHex } from "@/workbench/theme";
-import { hoverActionsAt } from "@/platform/hoverActions";
 import { chooseSavePath } from "@/platform/choosePath";
 import type { DialogFilter as SaveDialogFilter } from "@/platform/dialog";
 import { isUntitledUri, untitledTitle } from "@/platform/virtualDocs";
 import { isRemoteWindow, projectLocation } from "@/platform/remote";
 import { auxiliaryWindow } from "@/platform/auxWindow";
-import { fileIconName, showContextMenu, type MenuItem } from "@/ui";
-import { FILE_COLOR_NAMES, ownFileColor } from "@/platform/fileColors";
-import { canOpenWithSystemApp, canRevealInFileManager, fileManagerName } from "@/platform/fileManager";
+import { fileIconName, type MenuItem } from "@/ui";
 import {
   activateTab,
   changeSplitOrientation,
@@ -135,9 +124,9 @@ import { isClassFile } from "@/platform/classFiles";
 import { isVirtualUri, virtualDocument } from "@/platform/virtualDocs";
 import type { DocId, VirtualDocument } from "@/platform/ipc";
 import type { Scheduler } from "./sync/DocSync";
-import { selectedLineContext, selectedLines } from "./selectedLines";
 import { clearBreadcrumbOverrides, pruneBreadcrumbOverrides } from "./breadcrumbs";
-import { isMaximizedInSplit, toggleMaximizedInSplit } from "./splitSizes";
+import { toggleMaximizedInSplit } from "./splitSizes";
+import { buildTabContextMenu, showEditorContextMenu } from "./contextMenus";
 
 export const fileKey = (path: string) => `file:${path}`;
 export const fileInput = (path: string): EditorInput => ({ kind: "file", key: fileKey(path), path });
@@ -1012,187 +1001,7 @@ export class EditorController implements SlotHost {
   }
 
   onContextMenu(slot: EditorSlot, e: MouseEvent) {
-    e.preventDefault();
-    const view = slot.view;
-    if (!view) return;
-    // Right-click outside the selection moves the caret, like IDEA.
-    const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
-    if (pos !== null && !view.state.selection.ranges.some((r) => r.from <= pos && pos <= r.to))
-      view.dispatch({ selection: EditorSelection.cursor(pos) });
-    const hasSel = !view.state.selection.main.empty;
-    const caretLine = view.state.doc.lineAt(view.state.selection.main.head).number - 1;
-    const { first, last } = selectedLines(view.state);
-    const hoverItems: MenuItem[] = hoverActionsAt(slot.model.doc, caretLine).map(({ plugin, action }) => ({
-      label: action.label,
-      verbatim: true,
-      icon: "run",
-      run: () =>
-        void call(
-          commands.lspExecuteCommand(slot.model.doc, {
-            title: action.tooltip ?? action.label,
-            command: `openidea.plugin-language:${plugin}:${action.command}`,
-            arguments: [JSON.stringify(action.argument)],
-          }),
-        ).catch(console.warn),
-    }));
-    const items: MenuItem[] = [
-      { kind: "action", action: "code.showIntentions", label: "Show Context Actions", icon: "bulb" },
-      ...(hoverItems.length ? ([{ kind: "separator" }, ...hoverItems] as MenuItem[]) : []),
-      { kind: "separator" },
-      // Like IDEA, Cut / Copy only with a selection.
-      ...((hasSel
-        ? [
-            {
-              label: "Cut",
-              icon: "cut",
-              shortcut: formatBinding(hostBinding("Meta+X")),
-              disabled: view.state.readOnly,
-              run: () => {
-                view.focus();
-                document.execCommand("cut");
-              },
-            },
-            {
-              label: "Copy",
-              icon: "copy",
-              shortcut: formatBinding(hostBinding("Meta+C")),
-              run: () => {
-                view.focus();
-                document.execCommand("copy");
-              },
-            },
-          ]
-        : []) as MenuItem[]),
-      {
-        label: "Paste",
-        icon: "paste",
-        shortcut: formatBinding(hostBinding("Meta+V")),
-        disabled: view.state.readOnly,
-        run: () => void pasteEditorClipboard(view),
-      },
-      {
-        label: "Copy / Paste Special",
-        submenu: [
-          { kind: "action", action: "editor.copyPathReference" },
-          { kind: "action", action: "editor.copyReference" },
-          // A virtual document's `path` is not a file to point an agent at.
-          ...(slot.model.virtual || isVirtualUri(slot.model.path)
-            ? []
-            : ([
-                {
-                  kind: "action",
-                  action: "agents.copyAgentReference",
-                  label: "Copy Agent Reference",
-                  arg: [{ path: slot.model.path, lines: { from: first, to: last } }],
-                },
-              ] as MenuItem[])),
-          // As in IDEA: only the format Rich-Text Copy doesn't already give; rich text takes one selection.
-          ...(!hasSel
-            ? []
-            : editorPrefs().general.richTextCopy
-              ? ([{ kind: "action", action: "code.copyAsPlainText" }] as MenuItem[])
-              : view.state.selection.ranges.length === 1
-                ? ([{ kind: "action", action: "code.copyAsRichText" }] as MenuItem[])
-                : []),
-          { kind: "action", action: "code.pasteAsPlainText" },
-          { kind: "action", action: "code.pasteFromHistory" },
-        ],
-      },
-      { kind: "action", action: "editor.toggleColumnSelection", label: "Column Selection Mode" },
-      { kind: "separator" },
-      ...(hasSel && useProject.getState().project ? [{ kind: "action" as const, action: "find.inPath" }] : []),
-      { kind: "action", action: "find.usages", label: "Find Usages" },
-      // IDEA's editor popup: secondary commands live in submenus.
-      {
-        label: "Go To",
-        submenu: [
-          { kind: "action", action: "navigate.declaration", label: "Declaration or Usages" },
-          { kind: "action", action: "navigate.implementation", label: "Implementation(s)" },
-          { kind: "action", action: "navigate.typeDeclaration", label: "Type Declaration" },
-          ...(/^(java|type)script(react)?$/.test(slot.model.getMeta()?.language ?? "")
-            ? [{ kind: "action" as const, action: "navigate.sourceDefinition", label: "Source Definition" }]
-            : []),
-          { kind: "action", action: "navigate.superMethod", label: "Super Method" },
-          { kind: "action", action: "navigate.relatedSymbol", label: "Related Symbol…" },
-          { kind: "action", action: "navigate.gotoTest", label: "Test" },
-          { kind: "separator" },
-          { kind: "action", action: "navigate.callHierarchy", label: "Call Hierarchy" },
-          { kind: "action", action: "navigate.typeHierarchy", label: "Type Hierarchy" },
-        ],
-      },
-      { kind: "separator" },
-      {
-        label: "Folding",
-        submenu: [
-          { kind: "action", action: "code.unfold", label: "Expand" },
-          { kind: "action", action: "code.fold", label: "Collapse" },
-          { kind: "action", action: "code.unfoldAll", label: "Expand All" },
-          { kind: "action", action: "code.foldAll", label: "Collapse All" },
-          { kind: "separator" },
-          { kind: "action", action: "code.foldSelection", label: "Fold Selection / Remove Region" },
-        ],
-      },
-      { kind: "separator" },
-      { kind: "action", action: "refactor.rename", label: "Rename…" },
-      {
-        label: "Refactor",
-        submenu: [
-          { kind: "action", action: "refactor.thisMenu", label: "Refactor This…" },
-          { kind: "separator" },
-          { kind: "action", action: "refactor.move" },
-          { kind: "action", action: "refactor.changeSignature" },
-          { kind: "action", action: "refactor.extractVariable" },
-          { kind: "action", action: "refactor.extractConstant" },
-          { kind: "action", action: "refactor.extractMethod" },
-          { kind: "action", action: "refactor.extractInterface" },
-          { kind: "action", action: "refactor.extractTypeAlias" },
-          { kind: "action", action: "refactor.inline" },
-          { kind: "action", action: "refactor.pullMembersUp" },
-          { kind: "action", action: "refactor.pushMembersDown" },
-          { kind: "separator" },
-          { kind: "action", action: "refactor.safeDelete" },
-        ],
-      },
-      { kind: "action", action: "code.generate", label: "Generate…" },
-      { kind: "separator" },
-      // Contributed groups (Run / Debug '…', More Run/Debug).
-      ...menuGroupItems("editor", {
-        paths: [slot.model.path],
-        text: view.state.doc.toString(),
-        line: caretLine,
-      }),
-      ...(slot.model.virtual
-        ? ([
-            { kind: "separator" },
-            { label: "Copy Reference", run: () => void writeClipboardText(slot.model.path) },
-          ] as MenuItem[])
-        : ([
-            { kind: "separator" },
-            { kind: "action", action: "editor.splitRight" },
-            openInMenu(slot.model.path, selectedLineContext(view.state)),
-            { kind: "separator" },
-            localHistoryMenu(slot.model.path),
-            {
-              label: vcsMenuLabel([slot.model.path]),
-              submenu: gitMenuItems({ paths: [slot.model.path], file: true, ignore: true, editorSelection: true }),
-            },
-            { kind: "separator" },
-            {
-              kind: "action",
-              action: "diff.compareWith",
-              arg: slot.model.path,
-              label: "Compare With…",
-            },
-            {
-              kind: "action",
-              action: "diff.compareWithClipboard",
-              arg: { path: slot.model.path },
-              label: "Compare with Clipboard",
-            },
-          ] as MenuItem[])),
-    ];
-    const phone = useFormFactor.getState().formFactor === "phone";
-    showContextMenu(e, phone ? phoneEditorMenu(slot, view, hoverItems, caretLine) : items);
+    showEditorContextMenu(slot, e);
   }
 
   // --- status / context ------------------------------------------------------------
@@ -2742,203 +2551,35 @@ export class EditorController implements SlotHost {
 
   /** Context menu of a tab (IDEA's EditorTabPopupMenu). */
   tabMenu(paneId: string, tab: Tab): MenuItem[] {
-    const path = tab.input.kind === "virtual" ? undefined : tab.input.path;
-    const tabs = useTabs.getState().panes[paneId]?.tabs ?? [];
-    const index = tabs.findIndex((t) => t.id === tab.id);
-    const split = paneIds(useTabs.getState()).length > 1;
-    const project = useProject.getState().project;
-    const inProject = !!path && !!project && (path === project.root || path.startsWith(`${project.root}/`));
-    const activateThen = (run: () => void) => () => {
-      this.activate(paneId, tab.id, false);
-      run();
-    };
-    return [
-      { label: "Close", shortcut: shortcutLabel("editor.closeTab"), run: () => void this.closeTab(paneId, tab.id) },
-      { label: "Close Other Tabs", disabled: tabs.length < 2, run: () => void this.closeOthers(paneId, tab.id) },
-      { label: "Close All Tabs", run: () => void this.closeAll(paneId) },
-      { label: "Close Unmodified Tabs", run: () => void this.closeUnmodified(paneId) },
-      ...(tabs.some((t) => t.pinned)
-        ? ([{ label: "Close All but Pinned", run: () => void this.closeAll(paneId, true) }] as MenuItem[])
-        : []),
-      { label: "Close Tabs to the Left", disabled: index <= 0, run: () => void this.closeToLeft(paneId, tab.id) },
+    return buildTabContextMenu(
       {
-        label: "Close Tabs to the Right",
-        disabled: index < 0 || index >= tabs.length - 1,
-        run: () => void this.closeToRight(paneId, tab.id),
+        tabsState: () => useTabs.getState(),
+        activate: (p, t, focus) => this.activate(p, t, focus),
+        closeTab: (p, t) => this.closeTab(p, t),
+        closeOthers: (p, t) => this.closeOthers(p, t),
+        closeAll: (p, keepPinned) => this.closeAll(p, keepPinned),
+        closeUnmodified: (p) => this.closeUnmodified(p),
+        closeToLeft: (p, t) => this.closeToLeft(p, t),
+        closeToRight: (p, t) => this.closeToRight(p, t),
+        closeReadOnly: (p) => this.closeReadOnly(p),
+        requestTabRename,
+        split: (p, dir) => this.split(p, dir),
+        moveTabToSplit: (fp, t, tp, edge) => this.moveTabToSplit(fp, t, tp, edge),
+        moveToOpposite: (p, t) => this.moveToOpposite(p, t),
+        openInOpposite: (p, t) => this.openInOpposite(p, t),
+        changeSplitOrientation: (p) => this.changeSplitOrientation(p),
+        maximizeInSplit: (p) => this.maximizeInSplit(p),
+        unsplit: (p) => this.unsplit(p),
+        unsplitAll: (p) => this.unsplitAll(p),
+        togglePin: (p, t) => this.togglePin(p, t),
+        keepTab: (p, t) => this.keepTab(p, t),
+        detachTab: (p, t) => this.detachTab(p, t),
+        tabText: (tabId) => this.slots.get(tabId)?.view?.state.doc.toString(),
       },
-      ...(tabs.some((t) => !t.pinned && !!t.input.path && useDocMeta.getState()[t.input.path]?.readOnly)
-        ? ([{ label: "Close All Read-Only Tabs", run: () => void this.closeReadOnly(paneId) }] as MenuItem[])
-        : []),
-      { kind: "separator" },
-      ...(path
-        ? ([
-            ...(inProject && path !== project!.root
-              ? ([{ label: "File Color", submenu: fileColorMenuItems(path) }, { kind: "separator" }] as MenuItem[])
-              : []),
-            {
-              label: "Copy Path/Reference…",
-              submenu: [
-                { kind: "action", action: "project.copyAbsolutePath", arg: path, label: "Absolute Path" },
-                { kind: "action", action: "project.copyFileName", arg: path, label: "File Name" },
-                ...(inProject
-                  ? ([
-                      {
-                        kind: "action",
-                        action: "project.copyRelativePath",
-                        arg: path,
-                        label: "Path From Content Root",
-                      },
-                    ] as MenuItem[])
-                  : []),
-                // The links the project view and the editor chooser offer (features/vcs: GitHub Link).
-                { kind: "separator" },
-                ...menuGroupItems("copyPath", { paths: [path] }),
-              ],
-            },
-            { kind: "separator" },
-          ] as MenuItem[])
-        : []),
-      ...(useContributions.getState().editorKinds.get(tab.input.kind)?.rename
-        ? ([
-            {
-              label: "Rename…",
-              icon: "edit",
-              run: () => {
-                // Show the session without moving focus into it: the name field takes the keyboard.
-                this.activate(paneId, tab.id, false);
-                requestTabRename(paneId, tab.id);
-              },
-            },
-            { kind: "separator" },
-          ] as MenuItem[])
-        : []),
-      {
-        label: "Split Right",
-        icon: "split",
-        shortcut: shortcutLabel("editor.splitRight"),
-        run: activateThen(() => this.split(paneId, "row")),
-      },
-      {
-        label: "Split and Move Right",
-        shortcut: shortcutLabel("editor.splitAndMoveRight"),
-        run: () => this.moveTabToSplit(paneId, tab.id, paneId, "right"),
-      },
-      {
-        label: "Split Down",
-        icon: "split-horizontal",
-        shortcut: shortcutLabel("editor.splitDown"),
-        run: activateThen(() => this.split(paneId, "column")),
-      },
-      {
-        label: "Split and Move Down",
-        shortcut: shortcutLabel("editor.splitAndMoveDown"),
-        run: () => this.moveTabToSplit(paneId, tab.id, paneId, "bottom"),
-      },
-      ...(split
-        ? ([
-            { label: "Move to Opposite Group", run: () => this.moveToOpposite(paneId, tab.id) },
-            { label: "Open in Opposite Group", run: () => this.openInOpposite(paneId, tab.id) },
-            { label: "Change Splitter Orientation", run: () => this.changeSplitOrientation(paneId) },
-            {
-              label: isMaximizedInSplit(useTabs.getState().layout, paneId) ? "Normalize Splits" : "Maximize Editor",
-              run: () => this.maximizeInSplit(paneId),
-            },
-            { label: "Unsplit", run: () => void this.unsplit(paneId) },
-            { label: "Unsplit All", run: () => void this.unsplitAll(paneId) },
-          ] as MenuItem[])
-        : []),
-      { kind: "separator" },
-      { label: tab.pinned ? "Unpin Tab" : "Pin Tab", icon: "pin", run: () => this.togglePin(paneId, tab.id) },
-      ...(tab.preview ? ([{ label: "Keep Tab Open", run: () => this.keepTab(paneId, tab.id) }] as MenuItem[]) : []),
-      ...(useContributions.getState().editorKinds.get(tab.input.kind)?.openInWindow ||
-      (tab.input.path &&
-        (tab.input.kind === "file" || documentLifecycle(tab.input, useContributions.getState().editorKinds)))
-        ? ([{ label: "Open in New Window", run: () => void this.detachTab(paneId, tab.id) }] as MenuItem[])
-        : []),
-      { kind: "action", action: "file.settings", arg: "editor.general.editorTabs", label: "Configure Editor Tabs…" },
-      { kind: "separator" },
-      { kind: "action", action: "editor.reopenClosedTab", disabled: !reopenClosed(useTabs.getState()) },
-      { kind: "separator" },
-      ...(path
-        ? ([
-            // Contributed groups (Run / Debug '…', More Run/Debug ›), each followed by a separator.
-            ...menuGroupItems("editorTab", { paths: [path], text: this.slots.get(tab.id)?.view?.state.doc.toString() }),
-            openInMenu(path),
-            { kind: "separator" },
-            localHistoryMenu(path),
-            ...(inProject
-              ? ([
-                  { label: vcsMenuLabel([path]), submenu: gitMenuItems({ paths: [path], file: true, ignore: true }) },
-                ] as MenuItem[])
-              : []),
-            { kind: "separator" },
-            { kind: "action", action: "diff.compareWith", arg: path, label: "Compare With…" },
-            { kind: "action", action: "diff.compareWithClipboard", arg: { path }, label: "Compare with Clipboard" },
-            { kind: "separator" },
-            { kind: "action", action: "project.rename", arg: path, label: "Rename File…" },
-          ] as MenuItem[])
-        : [
-            // Contributed groups for tabs without a file (e.g. "Open in Tool Window").
-            ...menuGroupItems("editorTab", { paths: [], input: tab.input }),
-          ]),
-    ];
+      paneId,
+      tab,
+    );
   }
-}
-
-/**
- * File Color submenu of a file tab: the project view's File Color rows as action items carrying
- * the path (features/project-tree owns the model and the titles), so both menus agree.
- */
-function fileColorMenuItems(path: string): MenuItem[] {
-  const { project, settings } = useProject.getState();
-  const current = project ? ownFileColor(relativePath(project.root, path), false, settings)?.toLowerCase() : null;
-  return [
-    ...FILE_COLOR_NAMES.map((name): MenuItem => ({
-      kind: "action",
-      action: `file.${name}`,
-      arg: path,
-      checked: current === name,
-    })),
-    { kind: "separator" },
-    ...(current ? [{ kind: "action" as const, action: "file.clearColor", arg: path }] : []),
-    { kind: "action", action: "file.editColors" },
-  ];
-}
-
-/** Open In › for a file: Project View, Finder / Explorer / Files, associated app, Terminal. */
-function openInMenu(path: string, lines?: { line: number; endLine?: number }): MenuItem {
-  return {
-    label: "Open In",
-    submenu: [
-      { kind: "action", action: "navigate.selectIn", arg: { path }, label: "Project View" },
-      ...(canRevealInFileManager()
-        ? [{ kind: "action" as const, action: "project.revealInFinder", arg: path, label: fileManagerName() }]
-        : []),
-      ...(canOpenWithSystemApp()
-        ? [
-            {
-              kind: "action" as const,
-              action: "project.openWithAssociatedApp",
-              arg: path,
-              label: "Associated Application",
-            },
-          ]
-        : []),
-      { kind: "action", action: "project.openInTerminal", arg: path, label: "Terminal" },
-      { kind: "separator" },
-      ...menuGroupItems("openIn", { paths: [path], ...lines }),
-    ],
-  };
-}
-
-function localHistoryMenu(path: string): MenuItem {
-  return {
-    label: "Local History",
-    submenu: [
-      { kind: "action", action: "vcs.localHistory", arg: { path }, label: "Show History" },
-      { kind: "action", action: "localHistory.putLabel", label: "Put Label…" },
-    ],
-  };
 }
 
 function sameStatus(a: EditorStatus, b: EditorStatus): boolean {
@@ -2982,53 +2623,4 @@ let controller: EditorController | null = null;
 
 export function editorController(): EditorController {
   return (controller ??= new EditorController());
-}
-
-/**
- * The editor's long-press menu on a phone: reading and finding your way (navigation, usages,
- * documentation, context actions, running, Git), plus Cut / Paste while editing. What needs a
- * keyboard, a mouse or a wide window (column selection, folding, splits, refactorings beyond
- * Rename, comparing, opening elsewhere) is left to the desktop.
- */
-function phoneEditorMenu(
-  slot: EditorSlot,
-  view: NonNullable<EditorSlot["view"]>,
-  hoverItems: MenuItem[],
-  caretLine: number,
-): MenuItem[] {
-  const hasSel = !view.state.selection.main.empty;
-  const editing = !view.state.readOnly;
-  return [
-    { kind: "action", action: "code.showIntentions", label: "Show Context Actions", icon: "bulb" },
-    { kind: "action", action: "code.quickDocumentation" },
-    ...(hoverItems.length ? ([{ kind: "separator" }, ...hoverItems] as MenuItem[]) : []),
-    { kind: "separator" },
-    { kind: "action", action: "navigate.declaration", label: "Go to Declaration or Usages" },
-    { kind: "action", action: "navigate.implementation", label: "Go to Implementation(s)" },
-    { kind: "action", action: "navigate.typeDeclaration", label: "Go to Type Declaration" },
-    { kind: "action", action: "find.usages", label: "Find Usages" },
-    { kind: "separator" },
-    ...((hasSel
-      ? [
-          ...(editing ? [{ label: "Cut", icon: "cut", run: () => (view.focus(), document.execCommand("cut")) }] : []),
-          { label: "Copy", icon: "copy", run: () => (view.focus(), document.execCommand("copy")) },
-        ]
-      : []) as MenuItem[]),
-    ...(editing ? ([{ label: "Paste", icon: "paste", run: () => void pasteEditorClipboard(view) }] as MenuItem[]) : []),
-    slot.model.virtual
-      ? { label: "Copy Reference", run: () => void writeClipboardText(slot.model.path) }
-      : { kind: "action", action: "editor.copyReference" },
-    { kind: "separator" },
-    { kind: "action", action: "refactor.rename", label: "Rename…" },
-    ...menuGroupItems("editor", { paths: [slot.model.path], text: view.state.doc.toString(), line: caretLine }),
-    ...(slot.model.virtual
-      ? []
-      : ([
-          { kind: "separator" },
-          {
-            label: vcsMenuLabel([slot.model.path]),
-            submenu: gitMenuItems({ paths: [slot.model.path], file: true, ignore: true, editorSelection: true }),
-          },
-        ] as MenuItem[])),
-  ];
 }
