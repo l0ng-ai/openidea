@@ -225,7 +225,7 @@
 }
 .conversationRow {
   min-width: 0;
-  contain-intrinsic-size: auto 120px;
+  contain-intrinsic-size: auto var(--row-height, 120px);
 }
 /* Laid out once, a row away from the view skips rendering at its remembered size (`useOffscreenRows`). */
 .conversationRow[data-measured]:not([data-near]) {
@@ -431,6 +431,9 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
+}
+.swarmReplyLink {
+  margin-top: var(--space-1);
 }
 .agentAuthor {
   display: flex;
@@ -1383,7 +1386,7 @@
 }
 .queued {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--space-1-5);
   min-height: var(--h-field);
   padding: 4px 4px 4px 8px;
@@ -1393,7 +1396,6 @@
 }
 .queuedIcon {
   flex: none;
-  margin-top: 4px;
 }
 .queuedBody {
   flex: 1;
@@ -2799,6 +2801,23 @@
 }
 .toolCardHeader:hover {
   color: var(--fg);
+}
+.processBody > .commandCard {
+  margin-block: 0;
+}
+.processBody > .commandCard:not(:has(.toolDetails[open])) {
+  border-color: transparent;
+  border-radius: var(--radius-row);
+  background: transparent;
+}
+.processBody .commandCard .toolCardHeader {
+  min-height: var(--h-row);
+  padding: 0 var(--space-1);
+  background: transparent;
+}
+.processBody .commandCard .toolCardHeader:hover,
+.processBody .commandCard .toolCardHeader:focus-within {
+  background: var(--bg-tree-hover);
 }
 .toolCardFile {
   flex: none;

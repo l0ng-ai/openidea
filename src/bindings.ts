@@ -64,6 +64,8 @@ export const commands = {
 	agentCheckoutBranch: (task: string, branch: string, create: boolean) => typedError<CheckoutOutcome, IdeError>(__TAURI_INVOKE("agent_checkout_branch", { task, branch, create })),
 	/**  Installs a missing built-in CLI on the project host using the command shown in Agent Setup. */
 	agentCliInstall: (provider: string, approvedCommand: string, request: RequestId) => typedError<AgentCliInstallResult, IdeError>(__TAURI_INVOKE("agent_cli_install", { provider, approvedCommand, request })),
+	/**  Removes the IDE-managed CLI prefix for a built-in agent so it falls back to PATH. */
+	agentCliRemoveManaged: (provider: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_cli_remove_managed", { provider })),
 	/**  Installs the exact version offered if the selected installation still matches. */
 	agentCliUpdate: (provider: string, offer: AgentCliOffer, request: RequestId) => typedError<AgentCliUpdateResult, IdeError>(__TAURI_INVOKE("agent_cli_update", { provider, offer, request })),
 	/**  Checks the selected installation without modifying it. */
@@ -87,7 +89,8 @@ export const commands = {
 	 *  file; refuses built-in and ACP Registry ids and taken ids.
 	 */
 	agentCustomSave: (input: CustomAgentInput) => typedError<null, IdeError>(__TAURI_INVOKE("agent_custom_save", { input })),
-	agentDelete: (task: string, removeWorktree: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("agent_delete", { task, removeWorktree })),
+	/**  `delete_session`: also move the agent CLI's own record of the session to the trash. */
+	agentDelete: (task: string, removeWorktree: boolean, deleteSession: boolean | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_delete", { task, removeWorktree, deleteSession })),
 	/**  Clears a task's interrupted state without sending a continuation prompt. */
 	agentDismissInterrupted: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_dismiss_interrupted", { task })),
 	/**
@@ -313,6 +316,23 @@ export const commands = {
 	 *  host sees them all as one `window`); returns every task.
 	 */
 	agentSubscribe: (onEvent: Channel<AgentEvent_Deserialize>, subscriber: string) => typedError<AgentTask_Serialize[], IdeError>(__TAURI_INVOKE("agent_subscribe", { onEvent, subscriber })),
+	/**  Whether the project can start a Swarm. */
+	agentSwarmAvailable: () => typedError<boolean, IdeError>(__TAURI_INVOKE("agent_swarm_available")),
+	/**  A swarm and its board. */
+	agentSwarmGet: (swarm: string) => typedError<AgentSwarmBoard_Serialize, IdeError>(__TAURI_INVOKE("agent_swarm_get", { swarm })),
+	/**  The project's swarms, newest first. */
+	agentSwarmList: () => typedError<AgentSwarm_Serialize[], IdeError>(__TAURI_INVOKE("agent_swarm_list")),
+	/**  The agents installed on a machine (connecting to it over SSH). */
+	agentSwarmMachineAgents: (machine: string) => typedError<string[], IdeError>(__TAURI_INVOKE("agent_swarm_machine_agents", { machine })),
+	/**  This computer and the SSH configurations swarm members may run on. */
+	agentSwarmMachines: () => typedError<SwarmMachineInfo[], IdeError>(__TAURI_INVOKE("agent_swarm_machines")),
+	/**  Moves a member to another machine (`machine`: its handle or id, or anywhere with room). */
+	agentSwarmMoveMember: (swarm: string, member: string, machine: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_swarm_move_member", { swarm, member, machine })),
+	/**  Takes a member off the swarm. Its task and branch stay. */
+	agentSwarmRemoveMember: (swarm: string, member: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_swarm_remove_member", { swarm, member })),
+	agentSwarmResume: (swarm: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_swarm_resume", { swarm })),
+	/**  Stops every member's turn; nobody is woken until the swarm is resumed. */
+	agentSwarmStop: (swarm: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_swarm_stop", { swarm })),
 	agentUnarchive: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_unarchive", { task })),
 	/**  Drops a queued message and returns it (to edit it). */
 	agentUnqueue: (task: string, queued: string) => typedError<AgentQueued_Serialize, IdeError>(__TAURI_INVOKE("agent_unqueue", { task, queued })),
@@ -368,6 +388,8 @@ export const commands = {
 	appUpdateWindowReady: (ready: boolean, systemLocale: string) => typedError<null, IdeError>(__TAURI_INVOKE("app_update_window_ready", { ready, systemLocale })),
 	/**  Applies a (previewed) workspace edit, e.g. after rename confirmation. */
 	applyWorkspaceEdit: (edit: WorkspaceEdit) => typedError<null, IdeError>(__TAURI_INVOKE("apply_workspace_edit", { edit })),
+	/**  ASP.NET Core route sources (controllers, Minimal APIs, Razor Pages) for the request-path index. */
+	aspnetRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("aspnet_route_sources")),
 	/**  `type_name` (at `member`, when given) decompiled to a read-only C# file, or IL with `il`. */
 	assemblyDecompile: (request: RequestId, path: string, typeName: string, member: string | null, il: boolean) => typedError<DecompiledType, IdeError>(__TAURI_INVOKE("assembly_decompile", { request, path, typeName, member, il })),
 	/**  The members `type_name` of the assembly at `path` declares. */
@@ -702,7 +724,7 @@ export const commands = {
 	debugSetBreakpoints: (path: string, breakpoints: Breakpoint[]) => typedError<BreakpointState[], IdeError>(__TAURI_INVOKE("debug_set_breakpoints", { path, breakpoints })),
 	/**  Field watchpoints; states aligned with `breakpoints`. */
 	debugSetDataBreakpoints: (breakpoints: DataBreakpoint[]) => typedError<BreakpointState[], IdeError>(__TAURI_INVOKE("debug_set_data_breakpoints", { breakpoints })),
-	debugSetExceptionBreakpoints: (choices: { [key in string]: boolean }) => typedError<null, IdeError>(__TAURI_INVOKE("debug_set_exception_breakpoints", { choices })),
+	debugSetExceptionBreakpoints: (choices: { [key in string]: boolean }, conditions: { [key in string]: string }) => typedError<null, IdeError>(__TAURI_INVOKE("debug_set_exception_breakpoints", { choices, conditions })),
 	/**  Exception breakpoints on chosen classes (all sessions that take them, and later ones). */
 	debugSetExceptionClassBreakpoints: (breakpoints: ExceptionClassBreakpoint[]) => typedError<null, IdeError>(__TAURI_INVOKE("debug_set_exception_class_breakpoints", { breakpoints })),
 	/**  Method breakpoints (all files); states aligned with `breakpoints`. */
@@ -875,6 +897,11 @@ export const commands = {
 	dockerPrune: (request: RequestId, endpoint: DockerEndpoint, target: PruneTarget, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_prune", { request, endpoint, target, onOutput })),
 	/**  `docker pull`, logging in first when a saved registry with a password serves the image. */
 	dockerPull: (request: RequestId, endpoint: DockerEndpoint, reference: string, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_pull", { request, endpoint, reference, onOutput })),
+	/**
+	 *  `docker push`, tagging the image as `target` first when it differs from `source`, and logging
+	 *  in first when a saved registry with a password serves `target`.
+	 */
+	dockerPush: (request: RequestId, endpoint: DockerEndpoint, source: string, target: string, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_push", { request, endpoint, source, target, onOutput })),
 	/**  Test login to `registry` (`password`, else the saved one) through `endpoint`'s daemon. */
 	dockerRegistryLogin: (endpoint: DockerEndpoint, registry: DockerRegistry, password: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("docker_registry_login", { endpoint, registry, password })),
 	dockerRemove: (endpoint: DockerEndpoint, object: DockerObject, ids: string[], force: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("docker_remove", { endpoint, object, ids, force })),
@@ -1542,6 +1569,14 @@ export const commands = {
 	menuSetDisabled: (ids: string[]) => __TAURI_INVOKE<void>("menu_set_disabled", { ids }),
 	/**  The Remote Development projects of the frontend's recent list, for Open Recent. */
 	menuSetRemoteRecent: (projects: RemoteRecent[]) => __TAURI_INVOKE<void>("menu_set_remote_recent", { projects }),
+	/**  Stops the current pairing code from pairing anything. */
+	mobileCancelPairing: () => typedError<null, IdeError>(__TAURI_INVOKE("mobile_cancel_pairing")),
+	/**  Forgets a paired phone and drops its connection; it has to pair again. */
+	mobileDeviceRemove: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("mobile_device_remove", { id })),
+	/**  The paired phones, each with whether it is connected now. */
+	mobileDevices: () => typedError<MobileDevice[], IdeError>(__TAURI_INVOKE("mobile_devices")),
+	/**  Starts accepting phones and gives the pairing code: the current one while it works, else a new one. */
+	mobilePair: () => typedError<MobilePairing, IdeError>(__TAURI_INVOKE("mobile_pair")),
 	/**
 	 *  The file whose folder a path typed in `doc` resolves against.
 	 * 
@@ -1690,7 +1725,7 @@ export const commands = {
 	pluginCancelTask: (taskId: string) => __TAURI_INVOKE<boolean>("plugin_cancel_task", { taskId }),
 	/**
 	 *  Plugin packages available locally for installation: `<resources>/plugins`
-	 *  when bundled, plus the repository's official plugins in debug builds.
+	 *  when bundled.
 	 */
 	pluginCatalog: () => typedError<CatalogPlugin[], IdeError>(__TAURI_INVOKE("plugin_catalog")),
 	/**  Re-approves a plugin's executable, globally or for this window's project. */
@@ -2160,6 +2195,9 @@ export const commands = {
 	/**
 	 *  Stops the persistent `openidea-server` daemon for this window's remote project,
 	 *  terminating its terminals, runs, language servers and agent sessions, then disconnects.
+	 * 
+	 *  Returns once the daemon accepts the request: from then on it refuses every command and
+	 *  finishes stopping its processes on its own, which can take longer than the window should wait.
 	 */
 	remoteStopBackend: () => typedError<null, IdeError>(__TAURI_INVOKE("remote_stop_backend")),
 	/**  Stops forwarding `remote_port` of `host` (`None`: the remote host itself). */
@@ -2291,6 +2329,13 @@ export const commands = {
 	runWithoutDerived: (configs: RunConfig_Deserialize[]) => typedError<RunConfig_Serialize[], IdeError>(__TAURI_INVOKE("run_without_derived", { configs })),
 	/**  The tests of an `xcodebuild test` result bundle, as `xcresulttool` reports them (JSON). */
 	runXcodeTestResults: (bundle: string) => typedError<string, IdeError>(__TAURI_INVOKE("run_xcode_test_results", { bundle })),
+	/**
+	 *  Runs the sbt report task of every sbt build of the window's project (the sbt tool
+	 *  window's Reload), reporting progress on `on_progress`; cancellable with
+	 *  `cancel_request(request)`. The evaluated projects and their roots are cached; they
+	 *  overlay the statically detected folders, and Project Structure marks still win.
+	 */
+	sbtSync: (request: RequestId, onProgress: Channel<SyncProgress>) => typedError<BuildModel, IdeError>(__TAURI_INVOKE("sbt_sync", { request, onProgress })),
 	/**  The project generators File › New Project offers, in list order. */
 	scaffoldCatalog: () => __TAURI_INVOKE<GeneratorInfo[]>("scaffold_catalog"),
 	/**
@@ -2676,6 +2721,11 @@ export const commands = {
 	svnSetProperty: (path: string, name: string, value: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("svn_set_property", { path, name, value })),
 	/**  Sets or deletes property `name` of `path`, optionally recursively (`-R`). */
 	svnSetPropertyOptions: (path: string, name: string, value: string | null, recursive: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("svn_set_property_options", { path, name, value, recursive })),
+	/**
+	 *  Merge From…: the files of `revisions` of `source_url`, newest first, each also given as its
+	 *  place in the working copy at `repo` (what merging them changes there).
+	 */
+	svnSourceRevisions: (request: RequestId, repo: string | null, sourceUrl: string, revisions: number[]) => typedError<SvnIncomingRevision[], IdeError>(__TAURI_INVOKE("svn_source_revisions", { request, repo, sourceUrl, revisions })),
 	/**
 	 *  Switches a Subversion working copy (or subtree target when `repo` points inside a checkout)
 	 *  to an arbitrary repository URL with optional revision/depth.
@@ -3277,6 +3327,11 @@ export const commands = {
 	/**  Height of the web title bar in native logical pixels (CSS height × IDE zoom). */
 	windowSetTitlebarHeight: (height: number | null) => typedError<null, IdeError>(__TAURI_INVOKE("window_set_titlebar_height", { height })),
 	/**
+	 *  Starts the system's dictation in this window's focused text field (macOS Dictation, Windows
+	 *  voice typing). Unavailable on other systems.
+	 */
+	windowStartDictation: () => typedError<null, IdeError>(__TAURI_INVOKE("window_start_dictation")),
+	/**
 	 *  Starts dragging `window` while the primary mouse button is still down; returns whether a drag began.
 	 * 
 	 *  macOS WebKit can deliver a tap's `mousedown` after the button is already up. AppKit would then run
@@ -3733,13 +3788,14 @@ export type AgentCliOffer = {
 	current: string,
 	latest: string,
 	prefix: string,
+	managedInstall?: boolean,
 };
 
 export type AgentCliUpdateResult = {
 	status: "available",
 } & AgentCliOffer | {
-	status: "permission",
-} & AgentCliOffer | ({ status: "current"; current: string }) & { code?: never } | ({ status: "channel"; current: string }) & { code?: never } | ({ status: "updated"; current: string }) & { code?: never } | ({ status: "unmanaged" }) & { code?: never; current?: never } | ({ status: "error"; code: string }) & { current?: never };
+	status: "installManaged",
+} & AgentCliOffer | ({ status: "permission"; current: string; latest: string; prefix: string; managedOffer: AgentCliOffer | null }) & { code?: never } | ({ status: "current"; current: string }) & { code?: never; latest?: never; managedOffer?: never; prefix?: never } | ({ status: "channel"; current: string }) & { code?: never; latest?: never; managedOffer?: never; prefix?: never } | ({ status: "updated"; current: string }) & { code?: never; latest?: never; managedOffer?: never; prefix?: never } | ({ status: "unmanaged"; current: string | null; latest: string | null }) & { code?: never; managedOffer?: never; prefix?: never } | ({ status: "error"; code: string }) & { current?: never; latest?: never; managedOffer?: never; prefix?: never };
 
 export type AgentCommand = {
 	/**  Without the leading `/`. */
@@ -3877,7 +3933,9 @@ output: string | null; diffs: AgentToolDiff[];
 /**  When the call started and ended (ms since the epoch); `None` in tasks saved before. */
 startedMs?: number | null; endedMs?: number | null; 
 /**  The command an `execute` call runs, from its structured input; `None` when the agent gave none. */
-command?: string | null } | { type: "plan"; items: AgentPlanItem[] } | 
+command?: string | null; 
+/**  The purpose the agent supplied for this command. */
+description?: string | null } | { type: "plan"; items: AgentPlanItem[] } | 
 /**  A subagent the agent started: its own session, whose entries are listed separately. */
 { type: "subagent"; 
 /**  The subagent's session id. */
@@ -3920,58 +3978,70 @@ export type AgentEvent = AgentEvent_Serialize | AgentEvent_Deserialize;
 /**  Streamed to the window that subscribed (`AgentManager::subscribe_as`). */
 export type AgentEvent_Deserialize = 
 /**  A task was created or its metadata changed. */
-({ type: "task"; task: AgentTask_Deserialize }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; provider?: never; reason?: never; subagent?: never; text?: never } | ({ type: "removed"; id: string }) & { catalog?: never; entry?: never; eventId?: never; from?: never; index?: never; length?: never; limits?: never; provider?: never; reason?: never; subagent?: never; task?: never; text?: never } | 
+({ type: "task"; task: AgentTask_Deserialize }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; post?: never; provider?: never; reason?: never; subagent?: never; swarm?: never; text?: never } | ({ type: "removed"; id: string }) & { catalog?: never; entry?: never; eventId?: never; from?: never; index?: never; length?: never; limits?: never; post?: never; provider?: never; reason?: never; subagent?: never; swarm?: never; task?: never; text?: never } | 
 /**  The task's conversation was cut to its first `length` entries (turns rolled back). */
-({ type: "truncated"; task: string; length: number }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; limits?: never; provider?: never; reason?: never; subagent?: never; text?: never } | 
+({ type: "truncated"; task: string; length: number }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; limits?: never; post?: never; provider?: never; reason?: never; subagent?: never; swarm?: never; text?: never } | 
 /**  Entry `index` of `task` (of its subagent `subagent`) was added or replaced. */
-({ type: "entry"; task: string; subagent: string | null; index: number; entry: AgentEntry }) & { catalog?: never; eventId?: never; from?: never; id?: never; length?: never; limits?: never; provider?: never; reason?: never; text?: never } | 
+({ type: "entry"; task: string; subagent: string | null; index: number; entry: AgentEntry }) & { catalog?: never; eventId?: never; from?: never; id?: never; length?: never; limits?: never; post?: never; provider?: never; reason?: never; swarm?: never; text?: never } | 
 /**
  *  Text was appended to entry `index` (an agent message or a thought): it read the first
  *  `from` UTF-16 units of its text when the previous event for it was sent.
  */
-({ type: "append"; task: string; subagent: string | null; index: number; from: number; text: string }) & { catalog?: never; entry?: never; eventId?: never; id?: never; length?: never; limits?: never; provider?: never; reason?: never } | 
+({ type: "append"; task: string; subagent: string | null; index: number; from: number; text: string }) & { catalog?: never; entry?: never; eventId?: never; id?: never; length?: never; limits?: never; post?: never; provider?: never; reason?: never; swarm?: never } | 
 /**
  *  Text was appended to the output of tool entry `index`: it read the first `from` UTF-16
  *  units of its output when the previous event for it was sent. Any other change of the
  *  tool (status, title, diffs…) arrives as an `Entry`.
  */
-({ type: "toolOutput"; task: string; subagent: string | null; index: number; from: number; text: string }) & { catalog?: never; entry?: never; eventId?: never; id?: never; length?: never; limits?: never; provider?: never; reason?: never } | 
+({ type: "toolOutput"; task: string; subagent: string | null; index: number; from: number; text: string }) & { catalog?: never; entry?: never; eventId?: never; id?: never; length?: never; limits?: never; post?: never; provider?: never; reason?: never; swarm?: never } | 
 /**  An agent reported the usage limits of its account (shared by every task of `provider`). */
-({ type: "limits"; provider: string; limits: AgentLimit[] }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; reason?: never; subagent?: never; task?: never; text?: never } | 
+({ type: "limits"; provider: string; limits: AgentLimit[] }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; post?: never; reason?: never; subagent?: never; swarm?: never; task?: never; text?: never } | 
 /**  A model lookup started or completed, including unsuccessful lookups. */
-({ type: "modelCatalog"; catalog: AgentModelCatalog }) & { entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; provider?: never; reason?: never; subagent?: never; task?: never; text?: never } | 
+({ type: "modelCatalog"; catalog: AgentModelCatalog }) & { entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; post?: never; provider?: never; reason?: never; subagent?: never; swarm?: never; task?: never; text?: never } | 
 /**  The installed or configured agent providers changed. */
-({ type: "providers" }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; provider?: never; reason?: never; subagent?: never; task?: never; text?: never } | 
+({ type: "providers" }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; post?: never; provider?: never; reason?: never; subagent?: never; swarm?: never; task?: never; text?: never } | 
+/**  A swarm was created or its roster, plan or state changed. */
+({ type: "swarm"; swarm: AgentSwarm_Deserialize }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; post?: never; provider?: never; reason?: never; subagent?: never; task?: never; text?: never } | 
+/**  A post was added to swarm `swarm`'s board. */
+({ type: "swarmPost"; swarm: string; post: SwarmPost_Deserialize }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; provider?: never; reason?: never; subagent?: never; task?: never; text?: never } | 
+/**  Swarm `swarm` was deleted with its coordinator. */
+({ type: "swarmRemoved"; swarm: string }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; post?: never; provider?: never; reason?: never; subagent?: never; task?: never; text?: never } | 
 /**  The task needs attention once (finished turn, explicit input, or failure). */
-({ type: "attention"; task: string; eventId: string; reason: AgentAttentionReason }) & { catalog?: never; entry?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; provider?: never; subagent?: never; text?: never };
+({ type: "attention"; task: string; eventId: string; reason: AgentAttentionReason }) & { catalog?: never; entry?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; post?: never; provider?: never; subagent?: never; swarm?: never; text?: never };
 
 /**  Streamed to the window that subscribed (`AgentManager::subscribe_as`). */
 export type AgentEvent_Serialize = 
 /**  A task was created or its metadata changed. */
-({ type: "task"; task: AgentTask_Serialize }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; provider?: never; reason?: never; subagent?: never; text?: never } | ({ type: "removed"; id: string }) & { catalog?: never; entry?: never; eventId?: never; from?: never; index?: never; length?: never; limits?: never; provider?: never; reason?: never; subagent?: never; task?: never; text?: never } | 
+({ type: "task"; task: AgentTask_Serialize }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; post?: never; provider?: never; reason?: never; subagent?: never; swarm?: never; text?: never } | ({ type: "removed"; id: string }) & { catalog?: never; entry?: never; eventId?: never; from?: never; index?: never; length?: never; limits?: never; post?: never; provider?: never; reason?: never; subagent?: never; swarm?: never; task?: never; text?: never } | 
 /**  The task's conversation was cut to its first `length` entries (turns rolled back). */
-({ type: "truncated"; task: string; length: number }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; limits?: never; provider?: never; reason?: never; subagent?: never; text?: never } | 
+({ type: "truncated"; task: string; length: number }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; limits?: never; post?: never; provider?: never; reason?: never; subagent?: never; swarm?: never; text?: never } | 
 /**  Entry `index` of `task` (of its subagent `subagent`) was added or replaced. */
-({ type: "entry"; task: string; subagent: string | null; index: number; entry: AgentEntry }) & { catalog?: never; eventId?: never; from?: never; id?: never; length?: never; limits?: never; provider?: never; reason?: never; text?: never } | 
+({ type: "entry"; task: string; subagent: string | null; index: number; entry: AgentEntry }) & { catalog?: never; eventId?: never; from?: never; id?: never; length?: never; limits?: never; post?: never; provider?: never; reason?: never; swarm?: never; text?: never } | 
 /**
  *  Text was appended to entry `index` (an agent message or a thought): it read the first
  *  `from` UTF-16 units of its text when the previous event for it was sent.
  */
-({ type: "append"; task: string; subagent: string | null; index: number; from: number; text: string }) & { catalog?: never; entry?: never; eventId?: never; id?: never; length?: never; limits?: never; provider?: never; reason?: never } | 
+({ type: "append"; task: string; subagent: string | null; index: number; from: number; text: string }) & { catalog?: never; entry?: never; eventId?: never; id?: never; length?: never; limits?: never; post?: never; provider?: never; reason?: never; swarm?: never } | 
 /**
  *  Text was appended to the output of tool entry `index`: it read the first `from` UTF-16
  *  units of its output when the previous event for it was sent. Any other change of the
  *  tool (status, title, diffs…) arrives as an `Entry`.
  */
-({ type: "toolOutput"; task: string; subagent: string | null; index: number; from: number; text: string }) & { catalog?: never; entry?: never; eventId?: never; id?: never; length?: never; limits?: never; provider?: never; reason?: never } | 
+({ type: "toolOutput"; task: string; subagent: string | null; index: number; from: number; text: string }) & { catalog?: never; entry?: never; eventId?: never; id?: never; length?: never; limits?: never; post?: never; provider?: never; reason?: never; swarm?: never } | 
 /**  An agent reported the usage limits of its account (shared by every task of `provider`). */
-({ type: "limits"; provider: string; limits: AgentLimit[] }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; reason?: never; subagent?: never; task?: never; text?: never } | 
+({ type: "limits"; provider: string; limits: AgentLimit[] }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; post?: never; reason?: never; subagent?: never; swarm?: never; task?: never; text?: never } | 
 /**  A model lookup started or completed, including unsuccessful lookups. */
-({ type: "modelCatalog"; catalog: AgentModelCatalog }) & { entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; provider?: never; reason?: never; subagent?: never; task?: never; text?: never } | 
+({ type: "modelCatalog"; catalog: AgentModelCatalog }) & { entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; post?: never; provider?: never; reason?: never; subagent?: never; swarm?: never; task?: never; text?: never } | 
 /**  The installed or configured agent providers changed. */
-({ type: "providers" }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; provider?: never; reason?: never; subagent?: never; task?: never; text?: never } | 
+({ type: "providers" }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; post?: never; provider?: never; reason?: never; subagent?: never; swarm?: never; task?: never; text?: never } | 
+/**  A swarm was created or its roster, plan or state changed. */
+({ type: "swarm"; swarm: AgentSwarm_Serialize }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; post?: never; provider?: never; reason?: never; subagent?: never; task?: never; text?: never } | 
+/**  A post was added to swarm `swarm`'s board. */
+({ type: "swarmPost"; swarm: string; post: SwarmPost_Serialize }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; provider?: never; reason?: never; subagent?: never; task?: never; text?: never } | 
+/**  Swarm `swarm` was deleted with its coordinator. */
+({ type: "swarmRemoved"; swarm: string }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; post?: never; provider?: never; reason?: never; subagent?: never; task?: never; text?: never } | 
 /**  The task needs attention once (finished turn, explicit input, or failure). */
-({ type: "attention"; task: string; eventId: string; reason: AgentAttentionReason }) & { catalog?: never; entry?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; provider?: never; subagent?: never; text?: never };
+({ type: "attention"; task: string; eventId: string; reason: AgentAttentionReason }) & { catalog?: never; entry?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; post?: never; provider?: never; subagent?: never; swarm?: never; text?: never };
 
 /**  A form the agent asks the user to fill in (ACP `elicitation/create`, form mode). */
 export type AgentForm = {
@@ -4970,6 +5040,13 @@ export type AgentSettings_Deserialize = {
 	smoothText?: boolean,
 	/**  Conversations and the composer expand to the full width of the pane instead of staying in a centred column. */
 	fitWindowWidth?: boolean,
+	/**  The prompt shows a microphone that starts the system's dictation (Edit › Start Dictation). */
+	dictationButton?: boolean,
+	/**  Read Aloud voice by name, as the system lists it; empty picks one for each passage's language. */
+	readAloudVoice?: string,
+	readAloudSpeed?: ReadAloudSpeed,
+	/**  A reply is read aloud when its turn ends, in the task being looked at. */
+	readRepliesAloud?: boolean,
 	/**  Chat text follows the interface font (Appearance › Use custom font). */
 	chatUseUiFont?: boolean,
 	/**  Chat text family when it does not follow the interface font. */
@@ -5040,6 +5117,8 @@ export type AgentSettings_Deserialize = {
 	plugins?: AgentPluginSettings_Deserialize,
 	/**  Scheduled agent automations and headless scheduler host policies (`[agents.automations]`). */
 	automations?: AgentAutomationSettings_Deserialize,
+	/**  Where swarm members may run and with which agents (`[agents.swarm]`). User settings only. */
+	swarm?: AgentSwarmSettings_Deserialize,
 };
 
 /**  Settings › Agents: what the conversation shows and how messages are sent. */
@@ -5056,6 +5135,13 @@ export type AgentSettings_Serialize = {
 	smoothText: boolean,
 	/**  Conversations and the composer expand to the full width of the pane instead of staying in a centred column. */
 	fitWindowWidth: boolean,
+	/**  The prompt shows a microphone that starts the system's dictation (Edit › Start Dictation). */
+	dictationButton: boolean,
+	/**  Read Aloud voice by name, as the system lists it; empty picks one for each passage's language. */
+	readAloudVoice: string,
+	readAloudSpeed: ReadAloudSpeed,
+	/**  A reply is read aloud when its turn ends, in the task being looked at. */
+	readRepliesAloud: boolean,
 	/**  Chat text follows the interface font (Appearance › Use custom font). */
 	chatUseUiFont: boolean,
 	/**  Chat text family when it does not follow the interface font. */
@@ -5126,6 +5212,8 @@ export type AgentSettings_Serialize = {
 	plugins: AgentPluginSettings_Serialize,
 	/**  Scheduled agent automations and headless scheduler host policies (`[agents.automations]`). */
 	automations: AgentAutomationSettings_Serialize,
+	/**  Where swarm members may run and with which agents (`[agents.swarm]`). User settings only. */
+	swarm: AgentSwarmSettings_Serialize,
 };
 
 /**  One discovered skill: a folder with a `SKILL.md`. */
@@ -5301,6 +5389,94 @@ export type AgentSubagentStatus = "running" |
 /**  One of its requests (a permission) waits for an answer. */
 "needsInput" | "done" | "cancelled" | "failed";
 
+/**  A swarm's roster and state, without its posts. */
+export type AgentSwarm = AgentSwarm_Serialize | AgentSwarm_Deserialize;
+
+/**  A swarm with its posts, for the Swarm view. */
+export type AgentSwarmBoard = AgentSwarmBoard_Serialize | AgentSwarmBoard_Deserialize;
+
+/**  A swarm with its posts, for the Swarm view. */
+export type AgentSwarmBoard_Deserialize = {
+	swarm: AgentSwarm_Deserialize,
+	posts: SwarmPost_Deserialize[],
+};
+
+/**  A swarm with its posts, for the Swarm view. */
+export type AgentSwarmBoard_Serialize = {
+	swarm: AgentSwarm_Serialize,
+	posts: SwarmPost_Serialize[],
+};
+
+/**
+ *  Settings › Agents › Swarm: the machines swarm members may run on and the agents they may be.
+ *  What a swarm does (how many members, who reviews) is up to its coordinator, not set here.
+ */
+export type AgentSwarmSettings = AgentSwarmSettings_Serialize | AgentSwarmSettings_Deserialize;
+
+/**
+ *  Settings › Agents › Swarm: the machines swarm members may run on and the agents they may be.
+ *  What a swarm does (how many members, who reviews) is up to its coordinator, not set here.
+ */
+export type AgentSwarmSettings_Deserialize = {
+	/**
+	 *  By machine: [`SWARM_LOCAL_MACHINE`] for this computer, else an SSH configuration's id.
+	 *  A machine not listed uses [`SwarmMachineSettings::default_for`].
+	 */
+	machines?: { [key in string]: SwarmMachineSettings_Deserialize },
+	/**
+	 *  The model members of an agent start with, by agent id; unset follows the coordinator
+	 *  when it is the same agent, else the agent's own default.
+	 */
+	memberModels?: { [key in string]: string },
+};
+
+/**
+ *  Settings › Agents › Swarm: the machines swarm members may run on and the agents they may be.
+ *  What a swarm does (how many members, who reviews) is up to its coordinator, not set here.
+ */
+export type AgentSwarmSettings_Serialize = {
+	/**
+	 *  By machine: [`SWARM_LOCAL_MACHINE`] for this computer, else an SSH configuration's id.
+	 *  A machine not listed uses [`SwarmMachineSettings::default_for`].
+	 */
+	machines: { [key in string]: SwarmMachineSettings_Serialize },
+	/**
+	 *  The model members of an agent start with, by agent id; unset follows the coordinator
+	 *  when it is the same agent, else the agent's own default.
+	 */
+	memberModels?: { [key in string]: string },
+};
+
+/**  A swarm's roster and state, without its posts. */
+export type AgentSwarm_Deserialize = {
+	id: string,
+	title: string,
+	/**  The coordinator's task. */
+	coordinator: string,
+	projectRoot: IpcPath | null,
+	state: SwarmState,
+	createdMs: number | null,
+	/**  The newest post's number. */
+	head: number,
+	/**  The coordinator first. */
+	members: SwarmMember_Deserialize[],
+};
+
+/**  A swarm's roster and state, without its posts. */
+export type AgentSwarm_Serialize = {
+	id: string,
+	title: string,
+	/**  The coordinator's task. */
+	coordinator: string,
+	projectRoot: IpcPath | null,
+	state: SwarmState,
+	createdMs: number | null,
+	/**  The newest post's number. */
+	head: number,
+	/**  The coordinator first. */
+	members: SwarmMember_Serialize[],
+};
+
 export type AgentTask = AgentTask_Serialize | AgentTask_Deserialize;
 
 /**  Metadata linking an [`crate::AgentTask`] to the scheduled or manual automation run that started it. */
@@ -5328,6 +5504,13 @@ export type AgentTaskAutomation_Serialize = {
 	permissions?: AutomationPermissionMode | null,
 	scheduledForMs?: number | null,
 	catchUp: boolean,
+};
+
+/**  Which seat a task holds in a swarm. */
+export type AgentTaskSwarm = {
+	swarmId: string,
+	/**  The member's name on the board (`coordinator` for the coordinator). */
+	member: string,
 };
 
 export type AgentTask_Deserialize = {
@@ -5397,6 +5580,13 @@ export type AgentTask_Deserialize = {
 	automation?: AgentTaskAutomation_Deserialize | null,
 	/**  Ephemeral next-prompt suggestions from ACP `prompt_suggestions_update`. */
 	promptSuggestions?: string[],
+	/**  The swarm this task coordinates or works in. */
+	swarm?: AgentTaskSwarm | null,
+	/**
+	 *  The machine the agent runs on when it isn't this computer. `cwd` stays this computer's
+	 *  copy, which follows the remote one's commits.
+	 */
+	remote?: TaskRemote | null,
 };
 
 export type AgentTask_Serialize = {
@@ -5466,6 +5656,13 @@ export type AgentTask_Serialize = {
 	automation?: AgentTaskAutomation_Serialize | null,
 	/**  Ephemeral next-prompt suggestions from ACP `prompt_suggestions_update`. */
 	promptSuggestions?: string[],
+	/**  The swarm this task coordinates or works in. */
+	swarm?: AgentTaskSwarm | null,
+	/**
+	 *  The machine the agent runs on when it isn't this computer. `cwd` stays this computer's
+	 *  copy, which follows the remote one's commits.
+	 */
+	remote?: TaskRemote | null,
 };
 
 /**  Token pricing (Credits per 1M tokens) and context window capacity for one tier. */
@@ -7282,6 +7479,12 @@ export type ComposeFileOverride = "kept" | "excluded";
 export type ComposeOp = "start" | "stop" | "restart" | 
 /**  Stops and removes the project's containers and networks. */
 "down";
+
+/**  Replaces both Compose launch fields; an absent pair inherits the target's current values. */
+export type ComposeOverride = {
+	ports: string[],
+	runOptions: string,
+};
 
 /**  Why `composer install` is due in a Composer project. */
 export type ComposerInstall = 
@@ -9978,6 +10181,7 @@ export type ExceptionFilter = {
 	description: string | null,
 	/**  Enabled unless the user chose otherwise. */
 	default: boolean,
+	/**  The filter takes a condition (`filterOptions`). */
 	supportsCondition: boolean,
 };
 
@@ -11497,6 +11701,8 @@ export type IdeEvent_Deserialize =
 ({ type: "windowGroupsChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  A project was loaded or unloaded for the MCP server without a window of its own. */
 ({ type: "mcpBackgroundProjectsChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
+/**  A phone paired with this desktop, connected, disconnected or was removed. */
+({ type: "mobileDevicesChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  Agent automations, run history, or session schedules changed on the host. */
 ({ type: "automationsChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  A window entered or left full screen, itself or as a member of a full-screen window group. */
@@ -11646,6 +11852,8 @@ export type IdeEvent_Serialize =
 ({ type: "windowGroupsChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  A project was loaded or unloaded for the MCP server without a window of its own. */
 ({ type: "mcpBackgroundProjectsChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
+/**  A phone paired with this desktop, connected, disconnected or was removed. */
+({ type: "mobileDevicesChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  Agent automations, run history, or session schedules changed on the host. */
 ({ type: "automationsChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  A window entered or left full screen, itself or as a member of a full-screen window group. */
@@ -13877,6 +14085,11 @@ export type McpServerSettings_Deserialize = {
 	backgroundIdleMinutes?: number,
 	/**  Background projects loaded at once, 1 to 32; the least recently used one makes room. */
 	backgroundProjectLimit?: number,
+	/**
+	 *  Exposed IDE Tools turned off: the server neither lists nor runs them. Read from the IDE's
+	 *  own settings only, never a project's.
+	 */
+	disabledTools?: string[],
 };
 
 /**  Agents › MCP Server: agents use the IDE's built-in tools. */
@@ -13926,6 +14139,11 @@ export type McpServerSettings_Serialize = {
 	backgroundIdleMinutes: number,
 	/**  Background projects loaded at once, 1 to 32; the least recently used one makes room. */
 	backgroundProjectLimit: number,
+	/**
+	 *  Exposed IDE Tools turned off: the server neither lists nor runs them. Read from the IDE's
+	 *  own settings only, never a project's.
+	 */
+	disabledTools: string[],
 };
 
 /**  What Settings › Agents › IDE MCP Server shows. */
@@ -14007,6 +14225,10 @@ export type McpServer_Serialize = {
 export type McpToolSummary = {
 	name: string,
 	description: string | null,
+	/**  The group the IDE's own server lists the tool under (Settings › Exposed IDE Tools). */
+	category?: string | null,
+	/**  Turned off in the IDE's own server's settings: not listed to clients. */
+	disabled?: boolean,
 };
 
 /**  Transport of an MCP server configured in Settings › Agents › MCP Servers. */
@@ -14210,6 +14432,25 @@ export type MethodStat = {
 	primitiveCalls: number | null,
 };
 
+export type MobileDevice = {
+	id: string,
+	name: string,
+	/**  Milliseconds since the Unix epoch. */
+	pairedAtMs: number | null,
+	online: boolean,
+};
+
+/**  A pairing code to show as a QR code. */
+export type MobilePairing = {
+	/**  What the QR code holds (`openidea-pair:…`). */
+	ticket: string,
+	/**  The QR code as an SVG document. */
+	qrSvg: string,
+	expiresInSecs: number,
+	/**  This desktop's name, as the phone shows it. */
+	desktop: string,
+};
+
 /**  Dependency entry of a module (Project Structure › Modules › Dependencies). */
 export type ModuleDependency = {
 	/**  `"library"` (references a `ProjectLibrary` by name or path) or `"module"` (references another module). */
@@ -14349,6 +14590,8 @@ export type NewAgentTask_Deserialize = {
 	 *  restart, and the agent keeps no session history of its own for it.
 	 */
 	ephemeral?: boolean,
+	/**  Starts a swarm: the task becomes its coordinator. */
+	swarm?: boolean,
 };
 
 export type NewAgentTask_Serialize = {
@@ -14379,6 +14622,8 @@ export type NewAgentTask_Serialize = {
 	 *  restart, and the agent keeps no session history of its own for it.
 	 */
 	ephemeral: boolean,
+	/**  Starts a swarm: the task becomes its coordinator. */
+	swarm?: boolean,
 };
 
 /**  The approvals new agent tasks start with. */
@@ -14762,7 +15007,13 @@ export type PhpXdebug = {
 	xdebug: string | null,
 };
 
-/**  An entry of a plugin's `pick` or `pick-many`. */
+/**  Where `ui.pick-at` shows its list: 0-based `line` of `path` in the call's window. */
+export type PickAnchor = {
+	path: string,
+	line: number,
+};
+
+/**  An entry of a plugin's `pick`, `pick-many` or `pick-at`. */
 export type PickItem = {
 	key: string,
 	label: string,
@@ -15820,7 +16071,7 @@ export type PromoteAgentMemoryInput = {
  *  What a plugin asks the user (`ui.pick`, `ui.pick-many`, `ui.input`,
  *  `ui.input-multiline`, `ui.confirm`).
  */
-export type Prompt = { kind: "quickPick"; title: string; items: PickItem[]; multiple: boolean } | { kind: "input"; prompt: string; value: string | null; multiline: boolean } | { kind: "confirm"; title: string; message: string } | { kind: "pickDirectory"; title: string; initial: string | null } | { kind: "pickFile"; title: string; save: boolean; name: string | null; filters: PluginFileFilter[] } | 
+export type Prompt = { kind: "quickPick"; title: string; items: PickItem[]; multiple: boolean; anchor: PickAnchor | null } | { kind: "input"; prompt: string; value: string | null; multiline: boolean } | { kind: "confirm"; title: string; message: string } | { kind: "pickDirectory"; title: string; initial: string | null } | { kind: "pickFile"; title: string; save: boolean; name: string | null; filters: PluginFileFilter[] } | 
 /**
  *  The host's own question under `net:ask` (never plugin-initiated): the
  *  plugin reached an HTTPS host its manifest does not list.
@@ -16210,6 +16461,9 @@ export type Range = {
 	start: Pos,
 	end: Pos,
 };
+
+/**  How fast Read Aloud speaks agent replies. */
+export type ReadAloudSpeed = "slow" | "normal" | "fast" | "faster" | "fastest";
 
 /**  What an interactive rebase does with one commit. */
 export type RebaseAction = "pick" | 
@@ -16944,6 +17198,7 @@ export type RunExtras_Deserialize = {
 	stopCommand?: string | null,
 	/**  Settings › Run Targets id the process runs on (over SSH); `None` = this machine. */
 	target?: string | null,
+	composeOverride?: ComposeOverride | null,
 	/**
 	 *  The test framework a test configuration runs when detection recognised one that the
 	 *  command line doesn't name (a `package.json` script running `playwright test`): picks the
@@ -17001,6 +17256,7 @@ export type RunExtras_Serialize = {
 	stopCommand?: string | null,
 	/**  Settings › Run Targets id the process runs on (over SSH); `None` = this machine. */
 	target?: string | null,
+	composeOverride?: ComposeOverride | null,
 	/**
 	 *  The test framework a test configuration runs when detection recognised one that the
 	 *  command line doesn't name (a `package.json` script running `playwright test`): picks the
@@ -17155,6 +17411,8 @@ export type RustSettings = {
 	stdlib?: string,
 	/**  Run the external linter on save (rust-analyzer `checkOnSave`). */
 	checkOnSave?: boolean,
+	/**  Also save Rust files shortly after typing stops, so the linter runs on the code being edited. */
+	checkOnTheFly?: boolean,
 	/**  `check` | `clippy` (rust-analyzer `check.command`). */
 	checkCommand?: string,
 	/**  Extra arguments for rustfmt (rust-analyzer `rustfmt.extraArgs`), space-separated. */
@@ -17225,6 +17483,20 @@ export type SbtBuild = {
 	version: string | null,
 	/**  The root project first, then the declared projects in source order. */
 	projects: SbtProject[],
+	/**  When sbt last evaluated this build (Unix ms); `None` before the first Reload. */
+	syncedAt?: number | null,
+	/**  A build file changed since that evaluation. */
+	stale?: boolean,
+};
+
+/**  A module of a project's compile or test classpath, as sbt resolved it. */
+export type SbtDependency = {
+	/**  The Maven group / Ivy organisation. */
+	group: string,
+	/**  The artifact name, with the Scala version suffix when cross-versioned (`core_2.13`). */
+	name: string,
+	/**  The resolved version. */
+	version: string,
 };
 
 export type SbtProject = {
@@ -17234,6 +17506,8 @@ export type SbtProject = {
 	dir: string,
 	/**  The build's root project: its tasks run unscoped (and aggregate when sbt does). */
 	root: boolean,
+	/**  The external libraries of the last sbt sync; empty until one ran with dependencies. */
+	dependencies?: SbtDependency[],
 };
 
 /**  Progress of `scaffold_create`. */
@@ -18096,8 +18370,10 @@ export type StackFrame_Deserialize = {
 	 *  `source` (its symbols name a file that isn't on disk and can't be downloaded).
 	 */
 	missingSource?: string | null,
-	/**  The module (DLL file name) of a frame missing its symbols. */
+	/**  The module (DLL file name) of a frame missing its symbols or shown decompiled. */
 	module?: string | null,
+	/**  `path` is C# ILSpy decompiled from `module` (a read-only cache file). */
+	decompiled?: boolean,
 };
 
 export type StackFrame_Serialize = {
@@ -18117,8 +18393,10 @@ export type StackFrame_Serialize = {
 	 *  `source` (its symbols name a file that isn't on disk and can't be downloaded).
 	 */
 	missingSource?: string | null,
-	/**  The module (DLL file name) of a frame missing its symbols. */
+	/**  The module (DLL file name) of a frame missing its symbols or shown decompiled. */
 	module?: string | null,
+	/**  `path` is C# ILSpy decompiled from `module` (a read-only cache file). */
+	decompiled?: boolean,
 };
 
 export type StagedText = {
@@ -18658,6 +18936,153 @@ export type SvnWorkingCopyInfo = {
 	formats: string[],
 };
 
+/**  A machine members may run on, as Settings and the composer show it. */
+export type SwarmMachineInfo = {
+	/**  [`SWARM_LOCAL_MACHINE`] for this computer, else the SSH configuration's id. */
+	id: string,
+	label: string,
+	/**  How the coordinator and `@` name it. */
+	handle: string,
+	enabled: boolean,
+	parallel: number,
+	/**  Members working there now. */
+	working: number,
+};
+
+/**  One machine of Settings › Agents › Swarm. */
+export type SwarmMachineSettings = SwarmMachineSettings_Serialize | SwarmMachineSettings_Deserialize;
+
+/**  One machine of Settings › Agents › Swarm. */
+export type SwarmMachineSettings_Deserialize = {
+	/**  Members may be placed here. */
+	enabled?: boolean,
+	/**  Members running here at once; more wait for a free place. */
+	parallel?: number,
+	/**  Agent ids that may not be members here. */
+	excludedAgents?: string[],
+};
+
+/**  One machine of Settings › Agents › Swarm. */
+export type SwarmMachineSettings_Serialize = {
+	/**  Members may be placed here. */
+	enabled: boolean,
+	/**  Members running here at once; more wait for a free place. */
+	parallel: number,
+	/**  Agent ids that may not be members here. */
+	excludedAgents?: string[],
+};
+
+export type SwarmMember = SwarmMember_Serialize | SwarmMember_Deserialize;
+
+export type SwarmMember_Deserialize = {
+	name: string,
+	/**  Its task; `None` only for the coordinator while its task is being created. */
+	task: string | null,
+	provider: string,
+	model?: string | null,
+	workspace?: SwarmWorkspace,
+	owns?: string,
+	/**  The post that carries its brief. */
+	briefSeq?: number | null,
+	/**  The newest post it has read. */
+	readSeq?: number,
+	/**  The board's head when it was last woken: a post wakes it once. */
+	wokenSeq?: number,
+	/**  Its newest post. */
+	postSeq?: number,
+	/**  Taken off the swarm; its task and branch stay. */
+	removed?: boolean,
+	/**  The member that added it as a helper; `None` for the coordinator's members. */
+	parent?: string | null,
+	/**  Where it was asked to run: [`LOCAL_HANDLE`], a machine's id, or anywhere (`None`). */
+	want?: string | null,
+	/**  The machine it runs on (its id); `None` for this computer. */
+	machine?: string | null,
+	/**  That machine's name. */
+	machineLabel?: string | null,
+	/**  Waiting for a free place on a machine; it has no task yet. */
+	queued?: boolean,
+};
+
+export type SwarmMember_Serialize = {
+	name: string,
+	/**  Its task; `None` only for the coordinator while its task is being created. */
+	task: string | null,
+	provider: string,
+	model: string | null,
+	workspace: SwarmWorkspace,
+	owns: string,
+	/**  The post that carries its brief. */
+	briefSeq: number | null,
+	/**  The newest post it has read. */
+	readSeq: number,
+	/**  The board's head when it was last woken: a post wakes it once. */
+	wokenSeq: number,
+	/**  Its newest post. */
+	postSeq: number,
+	/**  Taken off the swarm; its task and branch stay. */
+	removed: boolean,
+	/**  The member that added it as a helper; `None` for the coordinator's members. */
+	parent?: string | null,
+	/**  Where it was asked to run: [`LOCAL_HANDLE`], a machine's id, or anywhere (`None`). */
+	want?: string | null,
+	/**  The machine it runs on (its id); `None` for this computer. */
+	machine?: string | null,
+	/**  That machine's name. */
+	machineLabel?: string | null,
+	/**  Waiting for a free place on a machine; it has no task yet. */
+	queued?: boolean,
+};
+
+export type SwarmPost = SwarmPost_Serialize | SwarmPost_Deserialize;
+
+export type SwarmPost_Deserialize = {
+	seq: number,
+	author: string,
+	text: string,
+	timeMs: number | null,
+	/**  The members it addresses, as written (`all` for `@all`). */
+	mentions?: string[],
+	workItems?: SwarmWorkItem[],
+};
+
+export type SwarmPost_Serialize = {
+	seq: number,
+	author: string,
+	text: string,
+	timeMs: number | null,
+	/**  The members it addresses, as written (`all` for `@all`). */
+	mentions: string[],
+	workItems?: SwarmWorkItem[],
+};
+
+export type SwarmState = "running" | 
+/**  The user stopped every member; nobody is woken until it is resumed. */
+"stopped" | 
+/**  The coordinator posted `[done]`. */
+"done";
+
+export type SwarmWorkItem = {
+	id: string,
+	title: string,
+	thread: string,
+	owner: string,
+	state: SwarmWorkState,
+	summary?: string,
+	waitingOn: string | null,
+};
+
+export type SwarmWorkState = "planned" | "running" | "inReview" | "blocked" | "done";
+
+/**  Where a worker works. */
+export type SwarmWorkspace = 
+/**  A worktree on a branch of its own: for members who change files. */
+"own" | 
+/**  The coordinator's folder: for members who read and review. */
+"shared" | 
+/**  A per-task folder for research that does not need project files. */
+"scratch";
+
 export type SwiftSettings = {
 	/**
 	 *  The Xcode (`Xcode.app` or its `Contents/Developer`) whose tools the project's sourcekit-lsp,
@@ -18829,6 +19254,16 @@ export type TableSort = {
 
 /**  A long-running background task shown in the status bar. */
 export type TaskId = number;
+
+/**  Where a task's agent runs on another machine. */
+export type TaskRemote = {
+	/**  The SSH configuration's id. */
+	machine: string,
+	/**  The machine's name, as the user knows it. */
+	label: string,
+	/**  The agent's folder there. */
+	cwd: string,
+};
 
 /**  Snapshot and live binding returned when reattaching to an existing session. */
 export type TerminalAttach = {
@@ -19903,6 +20338,8 @@ export type WorkspaceMember = {
 	structure: ProjectStructureSettings,
 	/**  Roots detected from its build files. */
 	detected: SourceFolder[],
+	/**  The name File › Rename Project… gave it, if any (else its folder name is shown). */
+	name: string | null,
 };
 
 export type WorkspaceSymbol = {

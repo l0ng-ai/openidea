@@ -68,6 +68,9 @@ icon set, copied unmodified (some renamed) from JetBrains' open-source repositor
   `fileTypes/hashiCorp`, Apache-2.0); `Astro` (`icons/astro` → `fileTypes/astro`,
   Apache-2.0); `makefile` (`expui/makefile` →
   `fileTypes/makefile`, MIT, Copyright (c) 2016 Victor Kropp — full text below).
+- [dart-intellij-third-party](https://github.com/flutter/dart-intellij-third-party)
+  (commit `ca4064e312b2`), the JetBrains Dart plugin: `third_party/src/main/resources/icons/expui/dart{,_dark}.svg`
+  → `fileTypes/dart{,_dark}.svg`. Copyright 2000-2026 JetBrains s.r.o. and contributors. Apache License 2.0 (below).
 
 The read/write usage filter assets (`actions/showReadAccess{,_dark}.svg` and
 `actions/showWriteAccess{,_dark}.svg`) are copied unmodified from

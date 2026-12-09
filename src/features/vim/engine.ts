@@ -26,6 +26,7 @@ import {
 } from "./conflicts";
 import { useVimMode, type VimModeState } from "./mode";
 import { resolveActionId, type RcCommand, type SetOp } from "./rc";
+import { showVimActionList } from "./ActionList";
 import { useVimSettings } from "./settings";
 import { defineFunctionTextObjects } from "./textObjects";
 import { resetLineNumberOptions } from "./lineNumbers";
@@ -522,7 +523,7 @@ Vim.defineAction(INSERT_UNDO_BREAK, (cm) => {
 
 let exDefined = false;
 
-/** OpenIDEA's Ex commands: `:w`, `:wa`, `:q`, `:qa`, `:wq`, `:x`, `:action`. */
+/** OpenIDEA's Ex commands: `:w`, `:wa`, `:q`, `:qa`, `:wq`, `:x`, `:action`, `:actionlist`. */
 export function defineExCommands() {
   if (exDefined) return;
   exDefined = true;
@@ -538,6 +539,9 @@ export function defineExCommands() {
   Vim.defineEx("wq", "wq", saveThenClose);
   Vim.defineEx("xit", "x", saveThenClose);
   Vim.defineEx("action", "action", (_cm, params) => void runIdeAction(params.args?.[0]));
+  Vim.defineEx("actionlist", "actionl", (_cm, params) =>
+    later(() => showVimActionList(params.argString?.trim() ?? "")),
+  );
   defineFunctionTextObjects();
 }
 

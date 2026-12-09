@@ -7,6 +7,7 @@
  * native accelerator of every keymap binding, which the macOS menu shows as a key
  * equivalent while the JS keymap stays the only dispatcher (see src-tauri/src/menu.rs).
  */
+import { hasMachineRoute } from "@/platform/tauriCore";
 import { executeActionFrom, getAction, isActionEnabled, useActions } from "@/platform/actions";
 import { getContext, useContextKeys } from "@/platform/context";
 import { keysWithPrefix, t, tx, useI18n } from "@/platform/i18n";
@@ -206,7 +207,7 @@ export function disabledMenuActions(ids: Iterable<string>, unregistered = false)
 }
 
 export function installMenuBridge(): () => void {
-  if (!isTauri()) return () => {};
+  if (!isTauri() || hasMachineRoute()) return () => {};
   let disposed = false;
   let unlisten: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;

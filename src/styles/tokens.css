@@ -254,6 +254,8 @@ html[data-os="windows"] {
   --fg-deprecated: #8c8f95;
   --bg-identifier-under-caret: #373b39;
   --bg-identifier-under-caret-write: #402f33;
+  --identifier-under-caret-stripe: #5b786a;
+  --identifier-under-caret-write-stripe: #ba6387;
   --fg-identifier-under-caret: inherit;
   --fg-identifier-under-caret-write: inherit;
   --fg-inlay: #868a91;
@@ -776,6 +778,8 @@ html[data-os="windows"] {
   --fg-deprecated: #6c707e;
   --bg-identifier-under-caret: #edebfc;
   --bg-identifier-under-caret-write: #fce8f4;
+  --identifier-under-caret-stripe: #d0a1ff;
+  --identifier-under-caret-write-stripe: #f0a8d2;
   --fg-identifier-under-caret: inherit;
   --fg-identifier-under-caret-write: inherit;
   --fg-inlay: #73767c;
@@ -1084,6 +1088,8 @@ html[data-os="windows"] {
   --fg-deprecated: #b6b8be;
   --bg-identifier-under-caret: #3f4a44;
   --bg-identifier-under-caret-write: #553840;
+  --identifier-under-caret-stripe: #6f9a85;
+  --identifier-under-caret-write-stripe: #d0779a;
   --fg-inlay: #ccced3;
   --bg-inlay: #33353b;
   --wave-error: #ff6b78;
@@ -1651,6 +1657,33 @@ html[data-os="windows"] {
   --radius-control: 3px;
   /* MainToolbar.Button.arc 12 → 8 and Button.ToolWindow.arc 12 → 8 (stripe buttons). */
   --radius-toolbar-button: 4px;
+}
+/*
+ * Touch screens (platform/formFactor): rows, fields, buttons and tabs sized for a
+ * finger, overriding compact mode. Rows grow by the same 12px `ui/density` adds.
+ */
+:root[data-touch] {
+  --h-titlebar: 48px;
+  --titlebar-tool-button: 40px;
+  --h-toolbar-widget: 40px;
+  --stripe-icon-button: 40px;
+  --h-header: 48px;
+  --h-tabbar: 48px;
+  --h-tab: 40px;
+  --h-row: 36px;
+  --h-list-row: 36px;
+  --h-statusbar: 36px;
+  --h-field: 40px;
+  --h-button: 40px;
+  --h-floating-toolbar-button: 36px;
+  --fs-chrome: var(--fs-ui);
+  --island-gap: 6px;
+  --island-radius: 10px;
+  --tree-inset: 6px;
+  --radius-control: 4px;
+  --radius-toolbar-button: 6px;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
 /* Use contrast scrollbars. */
 :root[data-contrast-scrollbars] {

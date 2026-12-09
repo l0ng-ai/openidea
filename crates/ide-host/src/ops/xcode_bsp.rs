@@ -258,9 +258,9 @@ fn index_build(
             cancellable: !done,
         });
     };
-    progress(Some("Reading build settings…".into()), false);
+    progress(Some("Resolving package dependencies…".into()), false);
     let result =
-        xcode_index::build(root, build_root, &params, &|target| progress(Some(target.to_owned()), false), cancel);
+        xcode_index::build(root, build_root, &params, &|message| progress(Some(message.to_owned()), false), cancel);
     progress(None, true);
     result
 }

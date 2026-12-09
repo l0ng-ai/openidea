@@ -164,7 +164,7 @@ function BlamePopupView({ state }: { state: BlamePopupState }) {
               title={tx(showCommitInLogLabel(vcsKindOf(repo)))}
               onClick={() => {
                 closeBlamePopup();
-                void executeAction("vcs.showCommit", { id: line.commit, path });
+                void executeAction("vcs.showCommit", { id: line.commit, path, file: line.originPath ?? path });
               }}
             >
               {line.commit}

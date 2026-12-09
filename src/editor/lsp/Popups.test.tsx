@@ -658,20 +658,27 @@ describe("reformat dialog", () => {
       kind: "reformat",
       title: "Reformat File",
       hasSelection: false,
+      hasVcsChanges: false,
       canOptimizeImports: true,
       canRearrange: false,
-      initial: { selectionOnly: false, optimizeImports: false, rearrange: false },
+      initial: { selectionOnly: false, changedTextOnly: false, optimizeImports: false, rearrange: false },
       onRun,
     });
     render(<LspPopups />);
     const scope = within(screen.getByRole("group", { name: "Scope" }));
+    expect(scope.getByRole("radio", { name: "Only VCS changed text" })).toBeDisabled();
     expect(scope.getByRole("radio", { name: "Selected text" })).toBeDisabled();
     expect(scope.getByRole("radio", { name: "Whole file" })).toBeChecked();
     const options = within(screen.getByRole("group", { name: "Options" }));
     expect(options.getByRole("checkbox", { name: "Optimize imports" })).not.toBeChecked();
     expect(options.getByRole("checkbox", { name: "Rearrange entries" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Run" }));
-    expect(onRun).toHaveBeenCalledWith({ selectionOnly: false, optimizeImports: false, rearrange: false });
+    expect(onRun).toHaveBeenCalledWith({
+      selectionOnly: false,
+      changedTextOnly: false,
+      optimizeImports: false,
+      rearrange: false,
+    });
   });
 
   it("rearranges entries of a whole file only", () => {
@@ -680,9 +687,10 @@ describe("reformat dialog", () => {
       kind: "reformat",
       title: "Reformat File",
       hasSelection: true,
+      hasVcsChanges: true,
       canOptimizeImports: true,
       canRearrange: true,
-      initial: { selectionOnly: true, optimizeImports: false, rearrange: true },
+      initial: { selectionOnly: true, changedTextOnly: false, optimizeImports: false, rearrange: true },
       onRun,
     });
     render(<LspPopups />);
@@ -695,6 +703,35 @@ describe("reformat dialog", () => {
     expect(rearrange).toBeEnabled();
     expect(rearrange).toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "Run" }));
-    expect(onRun).toHaveBeenCalledWith({ selectionOnly: false, optimizeImports: false, rearrange: true });
+    expect(onRun).toHaveBeenCalledWith({
+      selectionOnly: false,
+      changedTextOnly: false,
+      optimizeImports: false,
+      rearrange: true,
+    });
+  });
+
+  it("reformats only the VCS changed text when the file has uncommitted changes, as last chosen", () => {
+    const onRun = vi.fn();
+    openPopup({
+      kind: "reformat",
+      title: "Reformat File",
+      hasSelection: false,
+      hasVcsChanges: true,
+      canOptimizeImports: true,
+      canRearrange: true,
+      initial: { selectionOnly: true, changedTextOnly: true, optimizeImports: false, rearrange: true },
+      onRun,
+    });
+    render(<LspPopups />);
+    expect(screen.getByRole("radio", { name: "Only VCS changed text" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Rearrange entries" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
+    expect(onRun).toHaveBeenCalledWith({
+      selectionOnly: false,
+      changedTextOnly: true,
+      optimizeImports: false,
+      rearrange: true,
+    });
   });
 });
