@@ -1,4 +1,5 @@
 /** Installed browsers, the built-in server's URLs, and per-file preview state. */
+import { hasMachineRoute } from "@/platform/tauriCore";
 import { create } from "zustand";
 import { executeAction } from "@/platform/actions";
 import { hasFileType } from "@/platform/fileTypes";
@@ -26,7 +27,7 @@ export const isWebPath = (path: string) => isWebPagePath(path) || /\.svg$/i.test
 export const useBrowsers = create<{ list: Browser[] }>(() => ({ list: [] }));
 
 export async function loadBrowsers(): Promise<void> {
-  if (!isTauri()) return;
+  if (!isTauri() || hasMachineRoute()) return;
   try {
     useBrowsers.setState({ list: await call(commands.webBrowsers()) });
   } catch (e) {

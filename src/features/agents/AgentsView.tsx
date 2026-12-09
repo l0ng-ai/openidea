@@ -81,6 +81,8 @@ import { setFocusedTaskList } from "./taskListFocus";
 import { matchTask } from "./taskSearch";
 import { SessionEditor } from "./SessionEditor";
 import { HomeEditor } from "./HomeEditor";
+import { AgentsPhone } from "./AgentsPhone";
+import { useFormFactor } from "@/platform/formFactor";
 import {
   automatedTaskVisible,
   formatShortTimestamp,
@@ -236,7 +238,13 @@ function TaskStatusIcon({ task }: { task: AgentTask }) {
   }
 }
 
+/** The tool window's content: on a phone a page layout of its own (`AgentsPhone`). */
 export function AgentsView() {
+  const phone = useFormFactor((s) => s.formFactor === "phone");
+  return phone ? <AgentsPhone /> : <AgentsDesktopView />;
+}
+
+function AgentsDesktopView() {
   useAutomationsSync();
   const project = useProject((s) => s.project);
   const tx = useTx();
