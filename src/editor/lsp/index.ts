@@ -31,6 +31,7 @@ import { inlayExtension } from "./inlay";
 import { inlineCompletionExtension, registerInlineCompletionActions } from "./inlineCompletion";
 import { semanticExtension } from "./semantic";
 import { usagesLensExtension } from "./codeLens";
+import { implementationsLens } from "./implementationLens";
 import { unimplementedFunctionsExtension } from "./semantic/cpp/unimplemented";
 import { autoImportExtension } from "./autoImport";
 import { jsxAttrValueExtension } from "./jsxAttrValue";
@@ -87,6 +88,7 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
     inlineCompletionExtension(),
     semanticExtension(ctx),
     usagesLensExtension(),
+    implementationsLens(),
     ...(C_FAMILY.has(ctx.language ?? "") ? [unimplementedFunctionsExtension()] : []),
     autoImportExtension(),
     jsxAttrValueExtension(ctx.language),

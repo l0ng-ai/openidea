@@ -1070,7 +1070,16 @@ const INLAY_HINTS = editorPage({
   id: "editor.inlayHints",
   title: "Inlay Hints",
   order: 33,
-  keywords: ["hints", "code vision", "code lens", "usages", "code author", "parameter hints", "type hints"],
+  keywords: [
+    "hints",
+    "code vision",
+    "code lens",
+    "usages",
+    "implementations",
+    "code author",
+    "parameter hints",
+    "type hints",
+  ],
   sections: [
     {
       items: [
@@ -1104,6 +1113,11 @@ const INLAY_HINTS = editorPage({
                 },
                 { t: "check", key: `${P}.inlay.codeVisionNoUsages`, label: "Show “no usages”" },
               ],
+            },
+            {
+              t: "check",
+              key: `${P}.inlay.codeVisionImplementations`,
+              label: "Implementations",
             },
             {
               t: "check",
