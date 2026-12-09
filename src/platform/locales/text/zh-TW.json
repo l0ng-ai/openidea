@@ -9693,5 +9693,7 @@
   "Run dotnet format": "執行 dotnet format",
   "Verify dotnet format (No Changes)": "驗證 dotnet format（不變更）",
   "dotnet format completed": "dotnet format 已完成",
-  "dotnet format failed": "dotnet format 失敗"
+  "dotnet format failed": "dotnet format 失敗",
+  "Aspire Dashboard is ready": "Aspire Dashboard 已就緒",
+  "Open Dashboard": "開啟 Dashboard"
 }

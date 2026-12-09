@@ -78,6 +78,11 @@ pub(crate) fn connect(
     })
 }
 
+/// [`connect`] to `codex app-server` running on another machine.
+pub(crate) fn connect_io(client: Arc<dyn Handler>, io: crate::machines::RemoteIo) -> std::io::Result<Peer> {
+    attach(client, |events| Ok(crate::machines::peer_over(io, events, Framing::Lines)))
+}
+
 /// A model lookup uses app-server directly: no thread, task, prompt or project MCP.
 pub(crate) async fn discover(
     spec: ProviderSpec,

@@ -304,6 +304,8 @@ describe("catalogs", () => {
   const OWN_SCRIPT = new Set(["zh", "ko"]);
   /** Product names intentionally kept as written in every locale. */
   const SAME_AS_ENGLISH = new Set([
+    // The feature name, as the agents call it.
+    "Swarm",
     "SCREAMING_SNAKE_CASE",
     "camelCase",
     // Microsoft's product name, the .NET project menu's EF Core submenu.
