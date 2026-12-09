@@ -484,6 +484,8 @@ fn npm_plugin_version(root: &Path, spec: &ToolSpec) -> Option<(String, bool)> {
     Some((version, pinned))
 }
 
+type BeforeReplace = std::sync::Arc<dyn Fn(&Path) + Send + Sync>;
+
 /// Installer and detector over one tools directory.
 #[derive(Clone)]
 pub struct Tools {
@@ -506,6 +508,8 @@ pub struct Tools {
     vue_version: Option<String>,
     /// Tools › Download sources: the mirror prefix and its fallback behaviour.
     downloads: ToolDownloadSettings,
+    /// Runs just before an install replaces a tool's folder (see [`Self::with_before_replace`]).
+    before_replace: Option<BeforeReplace>,
 }
 
 impl Tools {
@@ -532,6 +536,7 @@ impl Tools {
             work_dir: None,
             vue_version: None,
             downloads: ToolDownloadSettings::default(),
+            before_replace: None,
         }
     }
 
@@ -585,6 +590,20 @@ impl Tools {
     pub fn with_work_dir(mut self, dir: Option<PathBuf>) -> Self {
         self.work_dir = dir.filter(|d| d.is_dir());
         self
+    }
+
+    /// Called with a tool's folder just before an install changes it: after a release
+    /// download has finished, or before an installer that writes in place starts. The host
+    /// stops the language servers running from it there (Windows keeps their files locked).
+    pub fn with_before_replace(mut self, hook: impl Fn(&Path) + Send + Sync + 'static) -> Self {
+        self.before_replace = Some(std::sync::Arc::new(hook));
+        self
+    }
+
+    fn before_replace(&self, dir: &Path) {
+        if let Some(hook) = &self.before_replace {
+            hook(dir);
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -1096,6 +1115,10 @@ impl Tools {
             emit(InstallEvent::Line {
                 text: format!("Installing {} via {}…", spec.display, self.method_label(method)),
             });
+            // A release download replaces the folder only once it has the new version.
+            if !matches!(method, Method::Release { .. }) {
+                self.before_replace(&self.root.join(spec.name));
+            }
             match method {
                 Method::Bundled { .. } => {
                     bundled::install(&self.root, spec)?;
@@ -1748,6 +1771,7 @@ impl Tools {
         // tool takes a while, and there is nothing left to cancel by then.
         let previous = self.root.join(format!(".previous-{}", spec.name));
         let _ = std::fs::remove_dir_all(&previous);
+        self.before_replace(&final_dir);
         put_in_place(&pkg, &final_dir, &previous, cancel)?;
         std::thread::spawn(move || {
             let _ = std::fs::remove_dir_all(previous);
