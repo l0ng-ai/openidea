@@ -62,6 +62,8 @@ import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
 import { debugPluginJava, debugWithAgent, jdwpLaunch } from "./javaDebug";
 import { debugDotnetTest } from "./dotnetDebug";
 import { debugXcodeApp } from "./xcodeDebug";
+import { debugAndroidRun } from "./androidDebug";
+import { ANDROID_KIND } from "./androidType";
 import { attachesToChild, debugAttachingToChild } from "./pluginAttach";
 import { RunDialogsOverlay } from "./dialogs";
 import { registerExternalTools } from "./externalTools";
@@ -109,16 +111,8 @@ import {
 import { hotReload, hotReloadSession, hotRestart, syncFlutterRunApps } from "./flutterHotReload";
 import { registerFlutterBuildActions } from "./flutterBuild";
 import { selectAndroidVariant, toggleAndroidVariants } from "./AndroidVariantChooser";
-import {
-  avdOf,
-  chosenAndroidDevice,
-  chosenAndroidSerial,
-  launchAvd,
-  refreshAndroidDevices,
-  stopEmulator,
-} from "./androidDevices";
+import { avdOf, chosenAndroidDevice, launchAvd, refreshAndroidDevices, stopEmulator } from "./androidDevices";
 import { openAndroidPairDialog } from "./AndroidPairDialog";
-import { mainAndroidModule, useAndroidModules } from "@/platform/android";
 import { selectCMakeProfile, toggleCMakeProfiles } from "./CMakeProfileChooser";
 import { cmakeConfigureConfigs, cmakeDebugUnavailable, reloadCMakeProject, reloadCMakeProjects } from "./cmake";
 import { registerXcodeCleanActions } from "./xcodeClean";
@@ -302,6 +296,11 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
   // A plugin configuration whose debugger attaches to a process the run starts.
   if (attachesToChild(config) && getAction("debug.attach")) {
     await debugAttachingToChild(config, { show, prepared: true, typePrepared });
+    return;
+  }
+  // An Android App: started with `am start -D` on the chosen device, the JDWP debugger attaches to it.
+  if (config.kind === ANDROID_KIND && getAction("debug.androidApp")) {
+    await debugAndroidRun(config, show);
     return;
   }
   // An Xcode scheme: the app is launched suspended on the simulator and lldb-dap attaches to it.
@@ -966,33 +965,6 @@ export function activate(): () => void {
         keywords: ["android", "adb", "wireless", "wifi", "pair", "connect"],
         when: "projectOpen && androidProject",
         run: () => openAndroidPairDialog(() => void refreshAndroidDevices()),
-      },
-      {
-        // Until the Android run configuration's Debug button exists: debugs the installed app of the
-        // main module's selected variant on the chosen device.
-        id: "run.androidDebugApp",
-        title: "Debug Android App on Selected Device",
-        category: "Run",
-        hidden: true,
-        when: "projectOpen && androidProject",
-        run: async () => {
-          const modules = useAndroidModules.getState().modules;
-          const module = mainAndroidModule(modules);
-          const serial = await chosenAndroidSerial().catch(() => null);
-          if (!module?.applicationId || !serial) {
-            notifications().notify({ level: "warning", title: tx("Choose an Android device and app module first") });
-            return;
-          }
-          await executeAction("debug.androidApp", {
-            request: {
-              serial,
-              applicationId: module.applicationId,
-              activity: module.launcherActivity,
-              module,
-              sourceRoots: modules.flatMap((m) => m.sourceRoots),
-            },
-          });
-        },
       },
       {
         id: "run.androidSdkSettings",

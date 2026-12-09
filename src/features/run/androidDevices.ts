@@ -223,12 +223,6 @@ export function chosenAndroidDevice(): Device | undefined {
   return useDevices.getState().selected[`${BUILTIN}/${ANDROID_PROVIDER}`];
 }
 
-/** The chosen device's adb serial, starting its AVD first when it is not running; null with no device chosen. */
-export async function chosenAndroidSerial(signal?: AbortSignal): Promise<string | null> {
-  const device = chosenAndroidDevice();
-  return device ? prepare(device.id, signal) : null;
-}
-
 let users = 0;
 let unsubscribe: (() => void) | null = null;
 

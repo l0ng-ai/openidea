@@ -13125,5 +13125,8 @@
   "Attaching to {app} on {serial}…": "正在附加到 {serial} 上的 {app}…",
   "Connected to process {pid} through localhost:{port}": "已通过 localhost:{port} 连接到进程 {pid}",
   "Cannot debug {app}": "无法调试 {app}",
-  "Choose an Android device and app module first": "请先选择 Android 设备和应用模块"
+  "Choose an Android device and app module first": "请先选择 Android 设备和应用模块",
+  "Cannot debug '{name}'": "无法调试“{name}”",
+  "'{name}' started nothing to debug": "“{name}”没有启动可调试的应用",
+  "Its Launch option is Nothing: attach the debugger once the app runs.": "它的“启动”选项为“无”：请在应用运行后附加调试器。"
 }

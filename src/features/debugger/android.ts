@@ -29,6 +29,8 @@ export interface AndroidDebugRequest {
   activity: string | null;
   /** The process to attach to (Attach to Android Process); else the one named `applicationId`. */
   pid?: number | null;
+  /** Force-stop the app when the session ends, though this didn't start it (a run started it for debugging). */
+  stopApp?: boolean;
   /** The app's module, for its folder. */
   module: AndroidModule;
   /** Source folders the debugger shows: the selected variants' of the app and its libraries. */
@@ -117,7 +119,7 @@ export async function debugAndroidApp(r: AndroidDebugRequest, config: RunConfig 
             : tx`Attaching to ${r.applicationId} on ${r.serial}…` + "\n",
         );
         const t = await call(commands.androidDebugStart(request, r.serial, r.applicationId, r.activity, r.pid ?? null));
-        target = t;
+        target = r.stopApp ? { ...t, launched: true } : t;
         signal.throwIfAborted();
         report(tx`Connected to process ${t.pid} through localhost:${t.port}` + "\n");
         return androidLaunchConfig(config.name, r, t.port);

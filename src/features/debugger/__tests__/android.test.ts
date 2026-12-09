@@ -91,6 +91,13 @@ describe("debugAndroidApp", () => {
     expect(ipc.androidDebugStop).toHaveBeenCalledWith("R5GL72BXTLY", "com.example.notes.free.debug", target);
   });
 
+  it("force-stops an app a run started for debugging", async () => {
+    ipc.androidDebugStart.mockResolvedValue(ok({ ...target, launched: false }));
+    preparesThen(async () => null);
+    await debugAndroidApp({ ...request, activity: null, stopApp: true });
+    expect(ipc.androidDebugStop).toHaveBeenCalledWith("R5GL72BXTLY", "com.example.notes.free.debug", target);
+  });
+
   it("cleans up when the adapter fails to attach", async () => {
     preparesThen(async () => {
       throw new Error("attach failed");
