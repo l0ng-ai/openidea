@@ -17,6 +17,10 @@ const CALL: Duration = Duration::from_secs(15);
 pub const WAIT: Duration = Duration::from_secs(30);
 /// How often the process table is read while waiting.
 const POLL: Duration = Duration::from_millis(300);
+/// How long `adb jdwp` gets to print its list (an empty list prints nothing).
+const SNAPSHOT: Duration = Duration::from_millis(1500);
+/// The pause that ends the list once its first line is in.
+const LIST_PAUSE: Duration = Duration::from_millis(200);
 
 /// What the debug session is attached to.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
@@ -95,6 +99,44 @@ fn start_error(output: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The VMs `adb jdwp` lists right now. It keeps running and is meant to print each new VM, but
+/// piped (not a terminal) it does not print the later ones, so each call starts it afresh, reads
+/// the list it prints at once and stops it.
+fn jdwp_snapshot(exe: &Path, serial: &str, cancel: &CancellationToken) -> IdeResult<HashSet<u32>> {
+    let stream_cancel = cancel.child_token();
+    let tool = CliTool::new("adb", Decoding::ToolOutput);
+    let mut jdwp = tool.lines(adb(exe, serial, &["jdwp"]), &stream_cancel, CarriageReturn::Dropped)?;
+    let mut vms = HashSet::new();
+    let mut stderr = Vec::new();
+    let deadline = Instant::now() + SNAPSHOT;
+    let result = loop {
+        // Lines of the list arrive together: a pause after the first one ends it.
+        let wait = if vms.is_empty() { deadline.saturating_duration_since(Instant::now()) } else { LIST_PAUSE };
+        match jdwp.poll(&stream_cancel, wait) {
+            Ok(Poll::Line(Stream::Stdout, line)) => vms.extend(line.trim().parse::<u32>().ok()),
+            Ok(Poll::Line(Stream::Stderr, line)) if !line.trim().is_empty() => stderr.push(line),
+            Ok(Poll::Timeout) => break Ok(vms),
+            Ok(Poll::Finished) => {
+                // adb ends `jdwp` at once when the device is gone.
+                let said = stderr.join("\n");
+                break Err(IdeError::unavailable(if said.is_empty() {
+                    format!("adb jdwp on {serial} stopped: is the device still connected?")
+                } else {
+                    format!("adb jdwp on {serial} stopped: {said}")
+                }));
+            }
+            Ok(_) => {}
+            Err(e) => break Err(e),
+        }
+        if Instant::now() >= deadline {
+            break Ok(vms);
+        }
+    };
+    stream_cancel.cancel();
+    let _ = jdwp.poll(&stream_cancel, Duration::ZERO);
+    result
+}
+
 /// Waits until `app`'s process (or process `pid`, when given) is in `adb jdwp`: its VM accepts a debugger.
 fn wait_for_jdwp(
     exe: &Path,
@@ -104,24 +146,23 @@ fn wait_for_jdwp(
     wait: Duration,
     cancel: &CancellationToken,
 ) -> IdeResult<u32> {
-    // `adb jdwp` lists the debuggable VMs, then prints each new one until it is stopped.
-    let stream_cancel = cancel.child_token();
-    let tool = CliTool::new("adb", Decoding::ToolOutput);
-    let mut jdwp = tool.lines(adb(exe, serial, &["jdwp"]), &stream_cancel, CarriageReturn::Dropped)?;
-    let mut vms: HashSet<u32> = HashSet::new();
-    let mut stderr = Vec::new();
     let deadline = Instant::now() + wait;
-    let mut next_ps = Instant::now();
     let mut found = pid;
-    let result = loop {
+    loop {
         if cancel.is_cancelled() {
-            break Err(IdeError::cancelled());
+            return Err(IdeError::cancelled());
         }
-        if let Some(p) = found.filter(|p| vms.contains(p)) {
-            break Ok(p);
+        if pid.is_none() {
+            let ps = call(exe, serial, &["shell", "ps -A -o PID,NAME 2>/dev/null || ps"], cancel)?;
+            found = pid_of(&ps, app);
+        }
+        if let Some(p) = found
+            && jdwp_snapshot(exe, serial, cancel)?.contains(&p)
+        {
+            return Ok(p);
         }
         if Instant::now() >= deadline {
-            break Err(IdeError::new(
+            return Err(IdeError::new(
                 ide_core::error::ErrorKind::TimedOut,
                 match (pid, found) {
                     (Some(p), _) => {
@@ -137,30 +178,8 @@ fn wait_for_jdwp(
                 },
             ));
         }
-        if pid.is_none() && Instant::now() >= next_ps {
-            next_ps = Instant::now() + POLL;
-            let ps = call(exe, serial, &["shell", "ps -A -o PID,NAME 2>/dev/null || ps"], cancel)?;
-            found = pid_of(&ps, app);
-        }
-        match jdwp.poll(&stream_cancel, POLL) {
-            Ok(Poll::Line(Stream::Stdout, line)) => vms.extend(line.trim().parse::<u32>().ok()),
-            Ok(Poll::Line(Stream::Stderr, line)) if !line.trim().is_empty() => stderr.push(line),
-            Ok(Poll::Finished) => {
-                // adb ends `jdwp` when the device goes away.
-                let said = stderr.join("\n");
-                break Err(IdeError::unavailable(if said.is_empty() {
-                    format!("adb jdwp on {serial} stopped: is the device still connected?")
-                } else {
-                    format!("adb jdwp on {serial} stopped: {said}")
-                }));
-            }
-            Ok(_) => {}
-            Err(e) => break Err(e),
-        }
-    };
-    stream_cancel.cancel();
-    let _ = jdwp.poll(&stream_cancel, Duration::ZERO);
-    result
+        std::thread::sleep(POLL);
+    }
 }
 
 /// `adb forward tcp:0 jdwp:<pid>`, which prints the port adb picked. A bind failure (the port adb
@@ -311,13 +330,14 @@ mod tests {
             }
         }
 
-        /// A debuggable app that starts as pid 4242 after `am start` and is in `adb jdwp` at once.
+        /// A debuggable app that starts as pid 4242 after `am start`. Like the real one, `adb jdwp` prints
+        /// the VMs running when it starts and nothing later.
         const HAPPY: &str = r#"
 case "$cmd" in
   "shell dumpsys package "*) printf '  Package [%s] (1):\n    flags=[ DEBUGGABLE HAS_CODE ]\n' "$4";;
   "shell am start"*) touch "$STATE.started"; echo "Starting: Intent { cmp=$7 }";;
   "shell ps"*) echo "  PID NAME"; [ -f "$STATE.started" ] && echo " 4242 com.example.notes.free.debug";;
-  jdwp) echo 1000; [ -f "$STATE.started" ] || sleep 0.5; echo 4242; sleep 30;;
+  jdwp) echo 1000; [ -f "$STATE.started" ] && echo 4242; sleep 30;;
   "forward tcp:0 jdwp:4242") echo 38211;;
   "forward --remove"*|"shell am force-stop"*) ;;
   *) echo "unexpected $cmd" >&2; exit 3;;
@@ -347,11 +367,7 @@ esac"#;
 
         #[test]
         fn a_running_app_is_attached_to_without_starting_or_stopping_it() {
-            let f = fake(
-                &HAPPY
-                    .replace("[ -f \"$STATE.started\" ] && ", "")
-                    .replace("[ -f \"$STATE.started\" ] || sleep 0.5; ", ""),
-            );
+            let f = fake(&HAPPY.replace("[ -f \"$STATE.started\" ] && ", ""));
             let t = f.start(None, Some(4242), &CancellationToken::new()).unwrap();
             assert_eq!(t, AndroidDebugTarget { pid: 4242, port: 38211, launched: false });
             stop_with(&f.exe, SERIAL, APP, &t);
@@ -366,7 +382,7 @@ esac"#;
         #[test]
         fn an_app_that_never_shows_up_times_out_and_is_stopped() {
             let f = fake(&HAPPY.replace(
-                "jdwp) echo 1000; [ -f \"$STATE.started\" ] || sleep 0.5; echo 4242; sleep 30;;",
+                "jdwp) echo 1000; [ -f \"$STATE.started\" ] && echo 4242; sleep 30;;",
                 "jdwp) echo 1000; sleep 30;;",
             ));
             let started = Instant::now();
@@ -433,7 +449,7 @@ esac"#;
         fn an_unplugged_device_ends_the_wait_and_teardown_still_succeeds() {
             let gone = r#"echo "adb: device '$serial' not found" >&2; exit 1"#;
             let f = fake(&HAPPY.replace(
-                "jdwp) echo 1000; [ -f \"$STATE.started\" ] || sleep 0.5; echo 4242; sleep 30;;",
+                "jdwp) echo 1000; [ -f \"$STATE.started\" ] && echo 4242; sleep 30;;",
                 &format!("jdwp) {gone};;"),
             ));
             let e = f.start(Some(".MainActivity"), None, &CancellationToken::new()).unwrap_err();
@@ -451,10 +467,10 @@ esac"#;
 
         #[test]
         fn stop_while_waiting_cancels_and_stops_the_app() {
-            let f = fake(&HAPPY.replace(
-                "jdwp) echo 1000; [ -f \"$STATE.started\" ] || sleep 0.5; echo 4242; sleep 30;;",
-                "jdwp) sleep 30;;",
-            ));
+            let f = fake(
+                &HAPPY
+                    .replace("jdwp) echo 1000; [ -f \"$STATE.started\" ] && echo 4242; sleep 30;;", "jdwp) sleep 30;;"),
+            );
             let cancel = CancellationToken::new();
             let c = cancel.clone();
             std::thread::spawn(move || {
