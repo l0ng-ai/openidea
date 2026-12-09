@@ -3756,7 +3756,8 @@ impl LspManager {
                 // open/canonical filter as above keeps a restored or atomic-replace copy of
                 // an open document from reloading the project behind the editor's back.
                 let languages = s.languages();
-                projects = created
+                // Each directory once: a checkout creates many files under the same folders.
+                let dirs: std::collections::BTreeSet<&Path> = created
                     .iter()
                     .filter(|p| {
                         roots.iter().any(|root| p.starts_with(root))
@@ -3764,13 +3765,14 @@ impl LspManager {
                             && send(p, Change::Created)
                     })
                     .flat_map(|p| {
-                        p.ancestors()
-                            .skip(1)
-                            .take_while(|dir| roots.iter().any(|root| dir.starts_with(root)))
-                            .filter_map(|dir| std::fs::read_dir(dir).ok())
-                            .flatten()
-                            .filter_map(|entry| entry.ok().map(|e| e.path()))
+                        p.ancestors().skip(1).take_while(|dir| roots.iter().any(|root| dir.starts_with(root)))
                     })
+                    .collect();
+                projects = dirs
+                    .into_iter()
+                    .filter_map(|dir| std::fs::read_dir(dir).ok())
+                    .flatten()
+                    .filter_map(|entry| entry.ok().map(|e| e.path()))
                     .filter(|path| {
                         path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
                             ["csproj", "fsproj", "vbproj"]
