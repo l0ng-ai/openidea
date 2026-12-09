@@ -131,11 +131,12 @@ const javascriptSemantics: LanguageSemantics = {
     if (!modifiers.includes("defaultLibrary") && Object.hasOwn(TYPE_KIND_CLASS, type))
       classes.push(TYPE_KIND_CLASS[type]!);
     if (!marksLocals || modifiers.includes("local") || modifiers.includes("defaultLibrary")) return;
-    // A module's top-level bindings are exported variables (`JS.EXPORTED.VARIABLE`), which
-    // WebStorm colours as variables; only a script's top-level bindings are globals (#7047).
-    if (tree && isModule(tree)) return;
-    if (type === "variable" && !classes.includes("cm-sem-constant")) classes.push("cm-sem-global");
-    else if (type === "function") classes.push("cm-sem-global-function");
+    // Module variables keep their ordinary style. Only script variables receive Global variable (#7047).
+    if (type === "variable" && !classes.includes("cm-sem-constant") && !(tree && isModule(tree))) {
+      classes.push("cm-sem-global");
+    } else if (type === "function") {
+      classes.push("cm-sem-global-function");
+    }
   },
 };
 
