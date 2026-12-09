@@ -19,6 +19,7 @@ mod external;
 mod handoff;
 pub mod hermes;
 mod images;
+pub mod machines;
 pub mod mcp;
 pub mod mcp_registry;
 pub mod memory;
@@ -32,6 +33,8 @@ pub mod security;
 mod shell;
 pub mod skill_installer;
 pub mod skills;
+pub mod swarm;
+mod swarm_mcp;
 mod timeline;
 mod worktree;
 
@@ -168,7 +171,7 @@ const SAVE_DELAY: Duration = Duration::from_millis(250);
 /// Updates that arrive this late after `session/load` returns are still replayed history.
 const REPLAY_GRACE: Duration = Duration::from_millis(300);
 /// Agents whose recorded sessions can become tasks (import, fork).
-const RECORDED_SESSION_AGENTS: [&str; 3] = ["claude", "codex", "copilot"];
+const RECORDED_SESSION_AGENTS: [&str; 4] = ["claude", "codex", "copilot", "jcode"];
 /// Notifications are delivered on their own thread: the last `session/update`s of a turn
 /// can trail its `session/prompt` response by this much.
 const TURN_GRACE: Duration = Duration::from_millis(100);
@@ -218,6 +221,7 @@ const MAX_CHANGE_READS: usize = 4;
 pub struct AgentManager {
     shared: Arc<Shared>,
     tasks: RwLock<HashMap<String, Arc<Task>>>,
+    swarms: swarm::Swarms,
 }
 
 pub struct AgentPaths {
@@ -241,7 +245,7 @@ pub struct AgentPaths {
 }
 
 impl AgentPaths {
-    fn provider_specs(&self) -> Vec<provider::ProviderSpec> {
+    pub(crate) fn provider_specs(&self) -> Vec<provider::ProviderSpec> {
         let mut specs = provider::load(self.custom_agents_dir.as_deref(), self.env_secrets.as_deref());
         for spec in &mut specs {
             // An instance launching its base's command shares the base's managed install.
@@ -251,7 +255,6 @@ impl AgentPaths {
                 && let Some(builtin) = provider::builtin_spec(&base)
                 && spec.command == builtin.command
                 && let Some(link) = cli_update::managed_cli(&self.cli_dir.join(&base), pkg, &spec.command)
-                && !provider::installed_with_env(&spec.command, &spec.env)
             {
                 spec.managed_cli = link.to_str().map(str::to_owned);
             }
@@ -344,6 +347,7 @@ struct Shared {
     /// Per-session capability nonces (`nonce -> task_id`) minted for built-in MCP stdio entries;
     /// each entry is automatically dropped when its owning [`Live`] session closes.
     mcp_session_nonces: Arc<Mutex<HashMap<String, McpNonceOwner>>>,
+    swarm_mcp: swarm_mcp::SwarmMcp,
     recovery_settings: RwLock<Option<RecoverySettingsHook>>,
     network_probe_hook: RwLock<Option<Arc<NetworkProbeFn>>>,
     network_probe_initial_ms: AtomicU64,
@@ -354,6 +358,11 @@ struct Shared {
     git_executable: RwLock<Option<GitExecutableHook>>,
     git_enabled: RwLock<Option<GitEnabledHook>>,
     change_reads: Arc<tokio::sync::Semaphore>,
+    /// Change reads of the same task and view in progress: one runs at a time, and the
+    /// requests that wait for it share the next one (`ReadFlights`).
+    change_flights: ReadFlights<Vec<AgentChange>>,
+    grouped_flights: ReadFlights<AgentChanges>,
+    turn_flights: ReadFlights<Vec<AgentChange>>,
     known: Arc<Mutex<HashMap<String, Known>>>,
     providers: RwLock<Vec<provider::ProviderSpec>>,
     /// Last probe of each provider.
@@ -366,6 +375,8 @@ struct Shared {
     idle_release_ms: AtomicU64,
     mcp_servers_hook: RwLock<Option<Arc<McpServersFn>>>,
     mcp_executable_hook: RwLock<Option<Arc<McpExecutableFn>>>,
+    /// Other machines swarm members can run on.
+    machines: RwLock<Option<Arc<dyn machines::Machines>>>,
     skills_policy_hook: RwLock<Option<Arc<SkillsPolicyFn>>>,
     memory_policy_hook: RwLock<Option<Arc<MemoryPolicyFn>>>,
     plugins_policy_hook: RwLock<Option<Arc<PluginsPolicyFn>>>,
@@ -679,6 +690,9 @@ struct TaskFile {
     /// The user named the task: its agent's own title updates no longer replace it.
     #[serde(default, skip_serializing_if = "is_false")]
     title_renamed: bool,
+    /// Title showing before the user named the task, so a blank rename can restore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auto_title: Option<String>,
     /// [`NewAgentTask::ephemeral`]: the task file is never written, and new sessions ask the
     /// agent not to save their history.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -935,6 +949,8 @@ struct TaskState {
     pending_rollback: u32,
     /// The user named the task; see `TaskFile::title_renamed`.
     title_renamed: bool,
+    /// See `TaskFile::auto_title`.
+    auto_title: Option<String>,
     /// [`NewAgentTask::ephemeral`].
     ephemeral: bool,
     /// See `TaskFile::pending_native_fork`: cleared once a session is established.
@@ -1034,6 +1050,18 @@ struct McpSessionNonceGuard {
     nonce: String,
 }
 
+impl McpSessionNonceGuard {
+    fn issue(
+        nonces: &Arc<Mutex<HashMap<String, McpNonceOwner>>>,
+        task: &str,
+        peer: &Peer,
+    ) -> std::io::Result<Arc<Self>> {
+        let nonce = ide_mcp::mint_session_nonce()?;
+        nonces.lock().insert(nonce.clone(), McpNonceOwner { task_id: task.into(), peer: peer.clone() });
+        Ok(Arc::new(Self { nonces: nonces.clone(), nonce }))
+    }
+}
+
 impl Drop for McpSessionNonceGuard {
     fn drop(&mut self) {
         self.nonces.lock().remove(&self.nonce);
@@ -1055,6 +1083,7 @@ struct Live {
     resumable: bool,
     init: acp::Negotiated,
     mcp_nonce: Option<Arc<McpSessionNonceGuard>>,
+    _swarm_session: Option<Arc<swarm_mcp::SwarmSession>>,
 }
 
 struct Task {
@@ -1211,6 +1240,7 @@ impl AgentManager {
             scheduled_blocked: RwLock::new(None),
             externally_live_tasks: Mutex::new(externally_live.clone()),
             mcp_session_nonces: Arc::new(Mutex::new(HashMap::new())),
+            swarm_mcp: Default::default(),
             recovery_settings: RwLock::new(None),
             network_probe_hook: RwLock::new(None),
             network_probe_initial_ms: AtomicU64::new(NETWORK_PROBE_INITIAL_MS),
@@ -1221,6 +1251,9 @@ impl AgentManager {
             git_executable: RwLock::new(None),
             git_enabled: RwLock::new(None),
             change_reads: Arc::new(tokio::sync::Semaphore::new(MAX_CHANGE_READS)),
+            change_flights: ReadFlights::default(),
+            grouped_flights: ReadFlights::default(),
+            turn_flights: ReadFlights::default(),
             known,
             providers,
             probes: Mutex::new(HashMap::new()),
@@ -1229,6 +1262,7 @@ impl AgentManager {
             idle_release_ms: AtomicU64::new(IDLE_RELEASE.as_millis() as u64),
             mcp_servers_hook: RwLock::new(None),
             mcp_executable_hook: RwLock::new(None),
+            machines: RwLock::new(None),
             skills_policy_hook: RwLock::new(None),
             memory_policy_hook: RwLock::new(None),
             plugins_policy_hook: RwLock::new(None),
@@ -1281,7 +1315,8 @@ impl AgentManager {
                 Err(e) => tracing::warn!("skipping agent task {}: {e}", path.display()),
             }
         }
-        Self { shared, tasks: RwLock::new(tasks) }
+        let swarms = swarm::Swarms::load(swarm::dir_for(&shared.paths.store_dir));
+        Self { shared, tasks: RwLock::new(tasks), swarms }
     }
 
     /// Routes events to `sink`, replacing only the sink `subscriber` (a view of the project) had;
@@ -1505,6 +1540,11 @@ impl AgentManager {
         *self.shared.mcp_executable_hook.write() = Some(Arc::from(hook));
     }
 
+    /// Lets swarm members run on other machines.
+    pub fn set_machines(&self, machines: Arc<dyn machines::Machines>) {
+        *self.shared.machines.write() = Some(machines);
+    }
+
     /// Provides the user and workspace skill policies and the workspace's trust.
     pub fn set_skills_policy_hook(&self, hook: Box<SkillsPolicyFn>) {
         *self.shared.skills_policy_hook.write() = Some(Arc::from(hook));
@@ -1682,10 +1722,30 @@ impl AgentManager {
         {
             out.extend(external::copilot_sessions(&dir, home.as_deref(), &root));
         }
+        if let Some(home) = home.as_deref() {
+            out.extend(external::jcode_sessions(&home.join(".jcode"), &root));
+        }
         let known = self.imported_session_ids();
         out.retain(|s| !known.contains(&s.session_id));
         out.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
         out
+    }
+
+    /// The files the CLI of `provider` (or of the built-in agent it is an instance of) keeps of
+    /// `session`; none for agents whose sessions live elsewhere.
+    fn agent_session_files(&self, provider: &str, session: &str, cwd: &Path) -> Vec<PathBuf> {
+        let env = self.shared.spec(provider).map(|s| s.env).unwrap_or_default();
+        let home = self.shared.paths.home_dir.clone().or_else(home_dir);
+        match self.shared.base_id(provider).as_str() {
+            "claude" => native::claude::cli::config_dir(&env)
+                .map(|dir| external::claude_session_files(&dir, cwd, session))
+                .unwrap_or_default(),
+            "codex" => home.map(|h| external::codex_session_files(&h.join(".codex"), session)).unwrap_or_default(),
+            "copilot" => native::copilot::config_dir(&env, home.as_deref())
+                .map(|dir| external::copilot_session_files(&dir, session))
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
     }
 
     /// Imports an external session as a task, loading it in the background to show its history (#312).
@@ -1740,6 +1800,8 @@ impl AgentManager {
             recovery_window_mins: None,
             automation: None,
             prompt_suggestions: Box::default(),
+            swarm: None,
+            remote: None,
         };
         let file = TaskFile {
             task: task.clone(),
@@ -1756,6 +1818,7 @@ impl AgentManager {
             subagents: Vec::new(),
             pending_rollback: 0,
             title_renamed: true,
+            auto_title: None,
             ephemeral: false,
             pending_native_fork: None,
             needs_handoff: false,
@@ -1840,6 +1903,8 @@ impl AgentManager {
             recovery_window_mins: None,
             automation: None,
             prompt_suggestions: Box::default(),
+            swarm: None,
+            remote: None,
         };
         let file = TaskFile {
             task: task.clone(),
@@ -1856,6 +1921,7 @@ impl AgentManager {
             subagents: Vec::new(),
             pending_rollback: 0,
             title_renamed: true,
+            auto_title: None,
             ephemeral: false,
             pending_native_fork: Some(ForkStart { source: session_id.to_owned(), target, turns: None }),
             needs_handoff: false,
@@ -1876,7 +1942,10 @@ impl AgentManager {
     /// Creates the task (and its worktree) and sends `req.prompt` as its first message, unless
     /// `req.idle`.
     pub async fn create(&self, req: NewAgentTask) -> IdeResult<AgentTask> {
-        self.create_with_meta(req, None, None).await
+        if req.swarm {
+            return self.create_swarm_coordinator(req).await;
+        }
+        self.create_with_meta(req, None, None, None).await
     }
 
     /// Creates an automated task with an explicit display title and [`automation::AgentTaskAutomation`] provenance.
@@ -1886,7 +1955,7 @@ impl AgentManager {
         title: String,
         automation: automation::AgentTaskAutomation,
     ) -> IdeResult<AgentTask> {
-        self.create_with_meta(req, Some(title), Some(automation)).await
+        self.create_with_meta(req, Some(title), Some(automation), None).await
     }
 
     async fn create_with_meta(
@@ -1894,6 +1963,7 @@ impl AgentManager {
         req: NewAgentTask,
         explicit_title: Option<String>,
         automation_meta: Option<automation::AgentTaskAutomation>,
+        seat: Option<swarm::Seat>,
     ) -> IdeResult<AgentTask> {
         let spec = self
             .shared
@@ -1908,7 +1978,13 @@ impl AgentManager {
         let root = req.project_root.clone().map(|p| p.0).unwrap_or_else(|| self.shared.paths.project_root.clone());
         let project_root = Some(IpcPath(root.clone()));
         let id = uuid::Uuid::new_v4().simple().to_string();
+        let scratch = seat.as_ref().is_some_and(|s| s.workspace == swarm::SwarmWorkspace::Scratch);
         let (cwd, branch, base, base_commit, before) = match req.isolation {
+            Isolation::Local if scratch => {
+                let cwd = self.shared.paths.store_dir.join("scratch").join(&id);
+                tokio::fs::create_dir_all(&cwd).await?;
+                (cwd, None, None, None, BTreeMap::new())
+            }
             Isolation::Worktree => {
                 if !git_enabled(&self.shared) {
                     return Err(IdeError::invalid(
@@ -1960,6 +2036,54 @@ impl AgentManager {
                 let (base, commit) = head.unzip();
                 (root, None, base, commit, before)
             }
+        };
+        // A member on another machine works in a checkout of its branch there.
+        let remote = match seat.as_ref().and_then(|seat| seat.machine.clone()) {
+            Some(machine) => {
+                let machines = self
+                    .shared
+                    .machines
+                    .read()
+                    .clone()
+                    .ok_or_else(|| IdeError::unavailable("other machines can't be reached from here"))?;
+                let remote_cwd = if scratch {
+                    match machines.scratch_dir(&machine.id, &id).await {
+                        Ok(dir) => dir,
+                        Err(e) => {
+                            let _ = tokio::fs::remove_dir(&cwd).await;
+                            return Err(e);
+                        }
+                    }
+                } else {
+                    let branch = branch
+                        .clone()
+                        .ok_or_else(|| IdeError::invalid("an agent on another machine needs a branch of its own"))?;
+                    match machines.checkout(&machine.id, &cwd, &branch).await {
+                        Ok(dir) => dir,
+                        Err(e) => {
+                            // Nothing was done in the worktree made for it: it goes, with its branch.
+                            let root = project_root
+                                .as_ref()
+                                .map_or_else(|| self.shared.paths.project_root.clone(), |p| p.0.clone());
+                            let (dir, at) = (self.shared.paths.worktrees_dir.clone(), cwd.clone());
+                            let cleaned = vcs(&self.shared, move || {
+                                worktree::remove(&root, &dir, &at)?;
+                                match Repo::discover(&root)? {
+                                    Some(repo) => repo.delete_branch(&branch, true),
+                                    None => Ok(()),
+                                }
+                            })
+                            .await;
+                            if let Err(cleanup) = cleaned {
+                                tracing::warn!("removing the worktree of a member that didn't start: {cleanup}");
+                            }
+                            return Err(e);
+                        }
+                    }
+                };
+                Some(Box::new(TaskRemote { machine: machine.id, label: machine.label, cwd: remote_cwd }))
+            }
+            None => None,
         };
         // Until the session reports its own, show what the agent offered last time with the choices applied.
         let mut wanted = req.config;
@@ -2023,6 +2147,8 @@ impl AgentManager {
             recovery_window_mins: None,
             automation: automation_meta.clone().map(Box::new),
             prompt_suggestions: Box::default(),
+            swarm: seat.as_ref().map(|seat| Box::new(seat.meta.clone())),
+            remote,
         };
         let initial_scheduled = automation_meta.as_ref().map(|m| ScheduledTurnMeta {
             permissions: m.permissions,
@@ -2045,6 +2171,7 @@ impl AgentManager {
             subagents: Vec::new(),
             pending_rollback: 0,
             title_renamed,
+            auto_title: None,
             ephemeral: req.ephemeral,
             pending_native_fork: None,
             needs_handoff: false,
@@ -2056,6 +2183,9 @@ impl AgentManager {
             if !req.idle {
                 s.pending_prompt = Some(prompt.clone());
                 s.active_scheduled_turn = initial_scheduled.clone();
+            }
+            if let Some(seat) = seat {
+                s.shell_context.push(swarm::fill_branch(&seat.preface, task.branch.as_deref()));
             }
         }
         let epoch = {
@@ -2525,6 +2655,8 @@ impl AgentManager {
                 unread: false,
                 automation: None,
                 prompt_suggestions: Box::default(),
+                swarm: None,
+                remote: None,
                 ..s.task.clone()
             };
             let (session, cut) = match session {
@@ -2547,6 +2679,7 @@ impl AgentManager {
                 subagents: s.history.conversation.saved_subagents(),
                 pending_rollback: if cut || portable { 0 } else { total - keep },
                 title_renamed: s.title_renamed,
+                auto_title: s.auto_title.clone(),
                 ephemeral: s.ephemeral,
                 needs_handoff: portable,
                 pending_native_fork: codex_source.filter(|_| !portable).map(|source| ForkStart {
@@ -3237,18 +3370,41 @@ impl AgentManager {
         Ok(())
     }
 
-    /// Renames the task; the agent's own later title updates keep the user's choice.
+    /// Renames the task. A blank title clears the custom name: the title from before
+    /// the user named it comes back, and the agent's own later titles apply again.
     pub fn rename(&self, id: &str, title: &str) -> IdeResult<()> {
         let title = title.trim();
+        let task = self.task(id)?;
         if title.is_empty() {
-            return Err(IdeError::invalid("the title is empty"));
+            let changed = {
+                let mut s = task.state.lock();
+                if !s.title_renamed {
+                    false
+                } else if let Some(restored) = automatic_title(&s) {
+                    let changed = s.task.title != restored || s.title_renamed;
+                    s.task.title = restored;
+                    s.title_renamed = false;
+                    s.auto_title = None;
+                    changed
+                } else {
+                    false
+                }
+            };
+            if changed {
+                task.persist();
+                task.emit_task();
+            }
+            return Ok(());
         }
         let title: String = title.chars().take(200).collect();
-        let task = self.task(id)?;
         {
             let mut s = task.state.lock();
             if s.task.title == title && s.title_renamed {
                 return Ok(());
+            }
+            // The title on screen is the automatic one until the user names the task.
+            if !s.title_renamed {
+                s.auto_title = Some(s.task.title.clone());
             }
             s.task.title = title;
             s.title_renamed = true;
@@ -3582,7 +3738,9 @@ impl AgentManager {
     }
 
     /// Forgets the task; with `remove_worktree` also deletes its worktree (the branch stays).
-    pub async fn delete(&self, id: &str, remove_worktree: bool) -> IdeResult<()> {
+    /// `delete_session`: also moves what the agent's own CLI keeps of the session (Claude Code,
+    /// Codex and Copilot transcripts) to the trash, unless another task holds the same session.
+    pub async fn delete(&self, id: &str, remove_worktree: bool, delete_session: bool) -> IdeResult<()> {
         if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) {
             return Err(IdeError::invalid("invalid agent task id"));
         }
@@ -3595,12 +3753,14 @@ impl AgentManager {
             return Ok(());
         };
         let live = task.kill();
-        let (isolation, cwd, root) = {
+        let (isolation, cwd, root, provider, session) = {
             let s = task.state.lock();
             (
                 s.task.isolation,
                 s.task.cwd.0.clone(),
                 s.task.project_root.clone().map(|p| p.0).unwrap_or_else(|| self.shared.paths.project_root.clone()),
+                s.task.provider.clone(),
+                s.session_id.clone(),
             )
         };
         // A copy of the task (a fork) or a task reusing the worktree (even from a subdir) may
@@ -3613,6 +3773,8 @@ impl AgentManager {
         });
         self.tasks.write().remove(id);
         task.file.lock().deleted = true;
+        let snapshot = task.state.lock().task.clone();
+        self.forget_swarm_of(&snapshot);
         let saved = task.state.lock().saved.clone();
         if let Some(saved) = saved
             && !self.tasks.read().values().any(|t| t.state.lock().saved.as_ref() == Some(&saved))
@@ -3624,12 +3786,29 @@ impl AgentManager {
             }
         }
         self.forget(id);
-        if remove_worktree && !shared && isolation == Isolation::Worktree && cwd.exists() {
-            // On Windows the agent's processes lock the folder (their working directory,
-            // open files) until they have exited.
-            if let Some(peer) = live {
-                let _ = tokio::time::timeout(EXIT_WAIT, peer.exited()).await;
+        let session = session.filter(|s| delete_session && !self.imported_session_ids().contains(s));
+        let remove_worktree = remove_worktree && !shared && isolation == Isolation::Worktree && cwd.exists();
+        // On Windows the agent's processes lock the folder (their working directory, open
+        // files) until they have exited, and a CLI still running would write its transcript again.
+        if (remove_worktree || session.is_some())
+            && let Some(peer) = live
+        {
+            let _ = tokio::time::timeout(EXIT_WAIT, peer.exited()).await;
+        }
+        if let Some(session) = session {
+            let files = self.agent_session_files(&provider, &session, &cwd);
+            let trashed = tokio::task::spawn_blocking(move || {
+                // To the trash: the CLI's history can be brought back from there.
+                let remove = if cfg!(test) { ide_vfs::delete_permanently } else { ide_vfs::delete };
+                files.iter().try_for_each(|file| remove(file))
+            })
+            .await;
+            match trashed {
+                Ok(result) => result?,
+                Err(e) => return Err(IdeError::internal(format!("deleting the agent's session: {e}"))),
             }
+        }
+        if remove_worktree {
             let worktrees = self.shared.paths.worktrees_dir.clone();
             vcs(&self.shared, move || worktree::remove(&root, &worktrees, &cwd)).await?;
         }
@@ -3663,39 +3842,54 @@ impl AgentManager {
 
     /// Files the task changed since it started.
     pub async fn changes(&self, id: &str) -> IdeResult<Vec<AgentChange>> {
-        let task = self.task(id)?;
-        let at = task.base();
-        let (before, touched) = task.attribution();
-        read_changes(&self.shared, move || at.changes(&before, touched.as_deref())).await
+        self.shared
+            .change_flights
+            .read(id, async {
+                let task = self.task(id)?;
+                let at = task.base();
+                let (before, touched) = task.attribution();
+                read_changes(&self.shared, move || at.changes(&before, touched.as_deref())).await
+            })
+            .await
     }
 
     /// The task's uncommitted changes and, for a worktree task, the commits made since it
     /// started (newest first). Both are read against the same `HEAD`.
     pub async fn grouped_changes(&self, id: &str) -> IdeResult<AgentChanges> {
-        let task = self.task(id)?;
-        let at = task.base();
-        let (before, touched) = task.attribution();
-        read_changes(&self.shared, move || {
-            let mut grouped = at.grouped_changes(&before)?;
-            grouped.uncommitted = worktree::made_by_task(grouped.uncommitted, touched.as_deref());
-            Ok(grouped)
-        })
-        .await
+        self.shared
+            .grouped_flights
+            .read(id, async {
+                let task = self.task(id)?;
+                let at = task.base();
+                let (before, touched) = task.attribution();
+                read_changes(&self.shared, move || {
+                    let mut grouped = at.grouped_changes(&before)?;
+                    grouped.uncommitted = worktree::made_by_task(grouped.uncommitted, touched.as_deref());
+                    Ok(grouped)
+                })
+                .await
+            })
+            .await
     }
 
     /// The files the task's last turn changed, against the checkout as it started (while a
     /// turn runs: that turn's so far). None before the task's first turn.
     pub async fn turn_changes(&self, id: &str) -> IdeResult<Vec<AgentChange>> {
-        let (cwd, turn, dir) = self.task(id)?.last_turn();
-        let Some(turn) = turn else { return Ok(Vec::new()) };
-        read_changes(&self.shared, move || {
-            let changed = match &turn.changed {
-                Some(changed) => changed.clone(),
-                None => worktree::changed_in_turn(&cwd, &turn)?.1,
-            };
-            worktree::turn_changes(&cwd, &turn, &dir, &changed)
-        })
-        .await
+        self.shared
+            .turn_flights
+            .read(id, async {
+                let (cwd, turn, dir) = self.task(id)?.last_turn();
+                let Some(turn) = turn else { return Ok(Vec::new()) };
+                read_changes(&self.shared, move || {
+                    let changed = match &turn.changed {
+                        Some(changed) => changed.clone(),
+                        None => worktree::changed_in_turn(&cwd, &turn)?.1,
+                    };
+                    worktree::turn_changes(&cwd, &turn, &dir, &changed)
+                })
+                .await
+            })
+            .await
     }
 
     /// Content of `path` (in the task's directory) as `view` compares it: when the task
@@ -4098,12 +4292,23 @@ impl AgentManager {
             tasks.values().cloned().collect()
         };
         self.shared.mcp_session_nonces.lock().clear();
+        self.shared.swarm_mcp.clear();
         self.detach_sinks();
         for task in tasks {
             task.network_poke.notify_waiters();
             let was_live = task.kill().is_some();
             task.finish_shutdown(was_live, reason);
         }
+    }
+}
+
+impl AgentTask {
+    fn session_mcp_overrides(&self) -> BTreeMap<String, bool> {
+        let mut overrides = self.mcp_overrides.clone();
+        if self.swarm.is_some() {
+            overrides.entry(mcp::BUILTIN_MCP_NAME.to_owned()).or_insert(false);
+        }
+        overrides
     }
 }
 
@@ -4253,6 +4458,7 @@ impl Task {
                 touched: file.touched.map(Arc::new),
                 pending_rollback: file.pending_rollback,
                 title_renamed: file.title_renamed,
+                auto_title: file.auto_title,
                 ephemeral: file.ephemeral,
                 pending_native_fork: file.pending_native_fork,
                 needs_handoff: file.needs_handoff,
@@ -4631,6 +4837,7 @@ impl Task {
                 subagents: s.history.conversation.saved_subagents(),
                 pending_rollback: s.pending_rollback,
                 title_renamed: s.title_renamed,
+                auto_title: s.auto_title.clone(),
                 ephemeral: s.ephemeral,
                 pending_native_fork: s.pending_native_fork.clone(),
                 needs_handoff: s.needs_handoff,
@@ -5575,6 +5782,26 @@ impl Task {
     /// reloads its session: the next message starts it again with the conversation intact.
     /// A turn's background tasks outlive it: the release waits for the last one, and the
     /// delay runs again once the agent reports it done.
+    /// Runs the agent on another machine from now on (`None`: this computer). The session there
+    /// starts fresh with the conversation handed over.
+    pub(crate) fn move_to(self: &Arc<Self>, remote: Option<Box<TaskRemote>>) {
+        self.kill();
+        let dirty = {
+            let mut s = self.state.lock();
+            s.task.remote = remote;
+            s.session_id = None;
+            s.pending_model = None;
+            s.needs_handoff = !s.history.conversation.main.entries.is_empty();
+            s.task.usage = None;
+            s.task.updated_ms = now_ms();
+            s.history.conversation.archive_session()
+        };
+        self.streamed.lock().clear();
+        self.persist();
+        self.mark_dirty(dirty);
+        self.emit_task();
+    }
+
     fn release_when_idle(self: &Arc<Self>) {
         let turn = self.turns.load(Ordering::Acquire);
         let epoch = self.idle_epoch.load(Ordering::Acquire);
@@ -6043,20 +6270,27 @@ impl Task {
         let cwd = verified_cwd.as_path();
         let launch_cwd = cwd.to_path_buf();
         let base_id = spec.base_id().to_owned();
-        let (mut spec, login_spec) = tokio::task::spawn_blocking(move || {
-            let spec = spec.resolve_for_launch_with_copilot_env(&launch_cwd, provider::prefer_stored_copilot_auth())?;
-            let launch = spec.clone().prepare_node(&launch_cwd).map_err(|error| error.message)?;
-            Ok::<_, String>((launch, spec))
-        })
-        .await
-        .map_err(|e| SessionOpenError { message: e.to_string(), allow_acp_fallback: false })?
-        .map_err(|e| SessionOpenError { message: e, allow_acp_fallback: false })?;
+        // An agent on another machine is found on that machine's `PATH`, as configured.
+        let remote = self.state.lock().task.remote.as_deref().cloned();
+        let (mut spec, login_spec) = if remote.is_some() {
+            (spec.clone(), spec)
+        } else {
+            tokio::task::spawn_blocking(move || {
+                let spec =
+                    spec.resolve_for_launch_with_copilot_env(&launch_cwd, provider::prefer_stored_copilot_auth())?;
+                let launch = spec.clone().prepare_node(&launch_cwd).map_err(|error| error.message)?;
+                Ok::<_, String>((launch, spec))
+            })
+            .await
+            .map_err(|e| SessionOpenError { message: e.to_string(), allow_acp_fallback: false })?
+            .map_err(|e| SessionOpenError { message: e, allow_acp_fallback: false })?
+        };
         if self.shared.shut_down_since(epoch) {
             return Err(SessionOpenError { message: "The agent manager shut down.".into(), allow_acp_fallback: false });
         }
         let memory_delivery = self.memory_delivery(spec.driver, &base_id);
         if spec.driver == provider::Driver::Acp && provider::is_copilot_provider(&base_id) {
-            let mcp_overrides = self.state.lock().task.mcp_overrides.clone();
+            let mcp_overrides = self.state.lock().task.session_mcp_overrides();
             for name in self.shared.mcp_servers_off_for_session(&base_id, &mcp_overrides) {
                 spec.args.push("--disable-mcp-server".into());
                 spec.args.push(name);
@@ -6085,11 +6319,14 @@ impl Task {
         }
         let client = Client::new(self, epoch, saved.as_deref().filter(|_| pending_model.is_some()));
         let handler = acp::Dialect::wrap(client.clone());
-        let raw_peer =
-            (self.shared.connector)(&spec, cwd, handler.clone(), on_stderr).map_err(|e| SessionOpenError {
-                message: format!("Couldn't start {} (`{}`): {e}", spec.name, spec.command),
-                allow_acp_fallback: !native::copilot::is_missing_binary_error(&e),
-            })?;
+        let started = match &remote {
+            Some(remote) => self.connect_remote(&spec, remote, handler.clone(), on_stderr),
+            None => (self.shared.connector)(&spec, cwd, handler.clone(), on_stderr),
+        };
+        let raw_peer = started.map_err(|e| SessionOpenError {
+            message: format!("Couldn't start {} (`{}`): {e}", spec.name, spec.command),
+            allow_acp_fallback: remote.is_none() && !native::copilot::is_missing_binary_error(&e),
+        })?;
         let mut stop_on_err = OpeningPeer::register(self, raw_peer.clone(), epoch).ok_or_else(|| SessionOpenError {
             message: "The agent manager shut down.".into(),
             allow_acp_fallback: false,
@@ -6113,29 +6350,44 @@ impl Task {
         let (capabilities, embedded) = capabilities_of(&init);
         let (mcp_overrides, project_root) = {
             let s = self.state.lock();
-            (s.task.mcp_overrides.clone(), s.task.project_root.clone().map(|p| p.0))
+            (s.task.session_mcp_overrides(), s.task.project_root.clone().map(|p| p.0))
         };
-        let mcp_nonce = if mcp_overrides.get(mcp::BUILTIN_MCP_NAME) == Some(&false) {
+        let mcp_nonce = if remote.is_some() || mcp_overrides.get(mcp::BUILTIN_MCP_NAME) == Some(&false) {
             None
         } else {
-            ide_mcp::mint_session_nonce().ok().map(|nonce| {
-                self.shared
-                    .mcp_session_nonces
-                    .lock()
-                    .insert(nonce.clone(), McpNonceOwner { task_id: self.id.clone(), peer: raw_peer });
-                Arc::new(McpSessionNonceGuard { nonces: self.shared.mcp_session_nonces.clone(), nonce })
-            })
+            McpSessionNonceGuard::issue(&self.shared.mcp_session_nonces, &self.id, &raw_peer).ok()
         };
-        let mcp_servers = self.shared.mcp_servers_for_session(
-            &base_id,
-            &init,
-            &mcp_overrides,
-            mcp_nonce.as_ref().map(|g| g.nonce.as_str()),
-        );
-        let roots = self.shared.additional_directories(&init, cwd, project_root.as_deref());
-        let skills_delivery = self.stage_skills(stage_key(spec.driver), cwd).await;
-        // Agents that compare canonical paths fail in a symlinked directory (macOS `/tmp`).
-        let cwd_s = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).to_string_lossy().into_owned();
+        let (mut mcp_servers, roots, skills_delivery, memory_delivery, cwd_s) = match &remote {
+            Some(remote) => {
+                (McpForSession { servers: Vec::new(), off: Vec::new() }, Vec::new(), None, None, remote.cwd.clone())
+            }
+            None => {
+                let mcp_servers = self.shared.mcp_servers_for_session(
+                    &base_id,
+                    &init,
+                    &mcp_overrides,
+                    mcp_nonce.as_ref().map(|g| g.nonce.as_str()),
+                );
+                let roots = self.shared.additional_directories(&init, cwd, project_root.as_deref());
+                let skills_delivery = self.stage_skills(stage_key(spec.driver), cwd).await;
+                // Agents that compare canonical paths fail in a symlinked directory (macOS `/tmp`).
+                let cwd_s =
+                    dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).to_string_lossy().into_owned();
+                (mcp_servers, roots, skills_delivery, memory_delivery, cwd_s)
+            }
+        };
+        let swarm_session = if self.state.lock().task.swarm.is_some() {
+            let (entry, session) = self
+                .open_swarm_mcp(&raw_peer, remote.as_ref(), &init, spec.driver)
+                .await
+                .map_err(|e| SessionOpenError { message: e.message, allow_acp_fallback: false })?;
+            mcp_servers.servers.retain(|s| s["name"] != swarm_mcp::NAME);
+            mcp_servers.off.retain(|s| s != swarm_mcp::NAME);
+            mcp_servers.servers.push(entry);
+            Some(Arc::new(session))
+        } else {
+            None
+        };
         let pending_native_fork = self.state.lock().pending_native_fork.clone();
 
         let mut opening_params =
@@ -6523,6 +6775,7 @@ impl Task {
             resumable: can_load,
             init,
             mcp_nonce,
+            _swarm_session: swarm_session,
         })
     }
 
@@ -6685,6 +6938,10 @@ impl Task {
                 let mut s = self.state.lock();
                 let user_named = update.get("userNamed").and_then(Value::as_bool) == Some(true);
                 let flag_changed = user_named && !s.title_renamed;
+                // `/rename` names the task the same way the tab does: keep what was showing.
+                if user_named && !s.title_renamed && s.auto_title.is_none() {
+                    s.auto_title = Some(s.task.title.clone());
+                }
                 if user_named {
                     s.title_renamed = true;
                 }
@@ -7873,6 +8130,29 @@ fn file_uri(path: &Path) -> String {
     out
 }
 
+/// Title to show once a custom name is cleared: the one captured when the user named the
+/// task, else the first question.
+fn automatic_title(s: &TaskState) -> Option<String> {
+    if let Some(title) = s.auto_title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        return Some(title.to_owned());
+    }
+    let text = s.history.conversation.main.entries.iter().find_map(|entry| match entry {
+        AgentEntry::User { text, steered: false, .. } if !text.trim().is_empty() => Some(text.as_str()),
+        _ => None,
+    })?;
+    Some(title_of_text(text))
+}
+
+fn title_of_text(text: &str) -> String {
+    title_of(&AgentPrompt {
+        target_provider: None,
+        target_config: Vec::new(),
+        text: text.to_owned(),
+        files: Vec::new(),
+        images: Vec::new(),
+    })
+}
+
 /// The title of a task: the first line of the prompt that says something. Text inside a code
 /// fence (```` ```text ````) is pasted material, so a line outside the fences wins; a prompt
 /// that is all one pasted block still names its task from inside it.
@@ -7943,6 +8223,49 @@ async fn vcs<T: Send + 'static>(shared: &Shared, f: impl FnOnce() -> IdeResult<T
     }
     let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
     blocking(move || ide_vcs::with_git_executable(git.as_deref(), f)).await
+}
+
+/// Reads of one kind (a task's changes, say) keyed by task. Reading a large project's
+/// repositories takes a while, and the panels showing a task's changes ask again as events
+/// arrive: the reads of one task run one at a time, and a request that waited for one to
+/// finish takes the result of a read that started after it was made rather than reading again.
+/// So a burst of requests costs at most two reads, and none gets a result older than itself.
+struct ReadFlights<T> {
+    started: AtomicU64,
+    flights: Mutex<HashMap<String, Arc<Flight<T>>>>,
+}
+
+/// The last read of one key, with the number it started as.
+type Flight<T> = tokio::sync::Mutex<Option<(u64, IdeResult<T>)>>;
+
+impl<T> Default for ReadFlights<T> {
+    fn default() -> Self {
+        Self { started: AtomicU64::new(0), flights: Mutex::new(HashMap::new()) }
+    }
+}
+
+impl<T: Clone> ReadFlights<T> {
+    async fn read(&self, key: &str, read: impl std::future::Future<Output = IdeResult<T>>) -> IdeResult<T> {
+        let asked = self.started.load(Ordering::SeqCst);
+        let flight = self.flights.lock().entry(key.to_owned()).or_default().clone();
+        let mut last = flight.lock().await;
+        let out = match &*last {
+            Some((started, result)) if *started > asked => result.clone(),
+            _ => {
+                let started = self.started.fetch_add(1, Ordering::SeqCst) + 1;
+                let result = read.await;
+                *last = Some((started, result.clone()));
+                result
+            }
+        };
+        drop(last);
+        // Nobody else waits on it: drop the kept result with the entry.
+        let mut flights = self.flights.lock();
+        if flights.get(key).is_some_and(|f| Arc::ptr_eq(f, &flight) && Arc::strong_count(f) == 2) {
+            flights.remove(key);
+        }
+        out
+    }
 }
 
 async fn read_changes<T: Send + 'static>(
@@ -8098,8 +8421,20 @@ fn tool_event(
     i: usize,
     entry: &AgentEntry,
 ) -> Option<AgentEvent> {
-    let AgentEntry::Tool { id, title, kind, status, locations, images, output, diffs, started_ms, ended_ms, command } =
-        entry
+    let AgentEntry::Tool {
+        id,
+        title,
+        kind,
+        status,
+        locations,
+        images,
+        output,
+        diffs,
+        started_ms,
+        ended_ms,
+        command,
+        description,
+    } = entry
     else {
         return None;
     };
@@ -8115,6 +8450,7 @@ fn tool_event(
         started_ms: *started_ms,
         ended_ms: *ended_ms,
         command: command.clone(),
+        description: description.clone(),
     };
     let text = output.as_deref().unwrap_or_default();
     let key = (subagent, i);

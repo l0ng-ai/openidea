@@ -1,3 +1,26 @@
+.portWarning {
+  display: grid;
+  gap: var(--space-1);
+  font-size: var(--fs-small);
+}
+.portWarningRow {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+.portWarningRow > svg {
+  flex: none;
+  margin-top: var(--space-0-5);
+  color: var(--warning);
+}
+
+.composeValue:read-only {
+  color: var(--fg-muted);
+  background: transparent;
+}
+
 .root {
   flex: 1;
   display: flex;
@@ -410,6 +433,20 @@
 .widgetFilledStop,
 .widgetFilledStop:hover:not(:disabled) {
   background: var(--danger);
+}
+.stopButton {
+  position: relative;
+  display: inline-flex;
+}
+.stopCount {
+  position: absolute;
+  right: 6px;
+  bottom: 3px;
+  font-size: var(--fs-tiny);
+  font-weight: 600;
+  line-height: 1;
+  color: var(--fg-on-accent, white);
+  pointer-events: none;
 }
 .widgetStopping {
   display: inline-flex;

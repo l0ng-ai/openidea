@@ -482,7 +482,7 @@ function ensureSubscribed() {
 // ---------------------------------------------------------------------------
 // Browser simulation: the bundled sample plugins, with `hello` implemented in JS.
 
-// plugins/official/harbor-night, abridged.
+// The theme template (crates/ide-host/src/bin/openidea-plugin/theme-template), abridged.
 const SAMPLE_THEMES: ActiveTheme["theme"][] = [
   {
     id: "harbor-night",

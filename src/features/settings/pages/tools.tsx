@@ -21,7 +21,8 @@ import { FormGroup, NumberInput, Row, SearchLabel, Section, Select, SettingSelec
 import { useLabelMatch, useSetting } from "../components/context";
 import { selectPage, setQuery } from "../model/staging";
 import { MirrorPrefixRow } from "./DownloadSources";
-import type { PageSpec } from "./spec";
+import { ReadAloudVoice } from "./ReadAloudVoice";
+import type { OptionSpec, PageSpec } from "./spec";
 import { BoundToggle, Grid, PageLink, TableEditor } from "./workflowControls";
 import styles from "./Workflow.module.css";
 import terminalStyles from "./TerminalSettings.module.css";
@@ -43,6 +44,13 @@ const APP_TITLE_OPTIONS = [
 const WHILE_RUNNING_OPTIONS = [
   { value: "queue", label: "Queues the message for after the turn" },
   { value: "steer", label: "Sends it into the turn" },
+];
+const READ_ALOUD_SPEED_OPTIONS = [
+  { value: "slow", label: "Slow (0.8×)" },
+  { value: "normal", label: "Normal" },
+  { value: "fast", label: "Fast (1.25×)" },
+  { value: "faster", label: "Faster (1.5×)" },
+  { value: "fastest", label: "Fastest (2×)" },
 ];
 const NETWORK_RETRY_WINDOW_OPTIONS = [
   { value: "off", label: "Off (ask to resume)" },
@@ -818,6 +826,17 @@ function ExternalToolsEditor() {
   );
 }
 
+const dictationOptions: OptionSpec[] = import.meta.env.VITE_OPENIDEA_PHONE
+  ? []
+  : [
+      {
+        kind: "toggle",
+        key: "agents.dictationButton",
+        label: "Show the dictation button in the prompt",
+        hint: "Starts the system's dictation on macOS and Windows. Its language and shortcut are set in the system's keyboard settings.",
+      },
+    ];
+
 export const TOOLS_PAGES: PageSpec[] = [
   {
     id: "tools.database",
@@ -981,6 +1000,12 @@ export const TOOLS_PAGES: PageSpec[] = [
       "offline",
       "width",
       "font",
+      "voice",
+      ...(import.meta.env.VITE_OPENIDEA_PHONE ? [] : ["dictation", "microphone"]),
+      "read aloud",
+      "speech",
+      "text to speech",
+      "tts",
     ],
     sections: [
       {
@@ -1017,6 +1042,30 @@ export const TOOLS_PAGES: PageSpec[] = [
             label: "While the agent works, sending",
             options: WHILE_RUNNING_OPTIONS,
             hint: "For the other choice, press ⌘↵ (or ⌘⇧↵ when sending with ⌘↵).",
+          },
+        ],
+      },
+      {
+        title: "Voice",
+        options: [
+          ...dictationOptions,
+          {
+            kind: "custom",
+            label: "Read Aloud voice",
+            keywords: ["voice", "speech", "text to speech", "tts", "Automatic", "Preview"],
+            component: ReadAloudVoice,
+          },
+          {
+            kind: "select",
+            key: "agents.readAloudSpeed",
+            label: "Reading speed",
+            options: READ_ALOUD_SPEED_OPTIONS,
+          },
+          {
+            kind: "toggle",
+            key: "agents.readRepliesAloud",
+            label: "Read replies aloud when they finish",
+            hint: "In the task you're looking at.",
           },
         ],
       },

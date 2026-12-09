@@ -6075,5 +6075,7 @@
   "Not saved yet: until a toolchain is edited or added, the tools found on PATH are used.": "Jeszcze nie zapisano: dopóki toolchain nie zostanie edytowany lub dodany, używane są narzędzia znalezione w PATH.",
   "Compare Value with Clipboard": "Porównaj wartość ze schowkiem",
   "Cannot compare the value": "Nie można porównać wartości",
-  "The clipboard could not be read": "Nie można odczytać schowka"
+  "The clipboard could not be read": "Nie można odczytać schowka",
+  "Aspire Dashboard is ready": "Pulpit Aspire jest gotowy",
+  "Open Dashboard": "Otwórz pulpit"
 }

@@ -33,7 +33,14 @@ import type { GenerateEntry } from "./semantic/languages";
 import { caretAnchor, openPopup } from "./popupStore";
 import { workflowSettings, type ActionsOnSaveValid } from "@/platform/workflowSettings";
 import { startRename } from "./rename";
-import { fixRuffDocument, formatAttachedDocument, formatDocument, reformatDialog, type FormatResult } from "./format";
+import {
+  fixRuffDocument,
+  formatAttachedDocument,
+  formatDocument,
+  reformatDialog,
+  vcsChangedRanges,
+  type FormatResult,
+} from "./format";
 import { showHint } from "./hint";
 import {
   refactorThis,
@@ -209,25 +216,6 @@ export interface CleanupOptions {
   reformat?: boolean;
   /** Reformats only the lines changed since the last commit (IDEA's "Only VCS changed text"). */
   changedTextOnly?: boolean;
-}
-
-/** The lines changed since the last commit, as document ranges; none outside version control. */
-async function vcsChangedRanges(target: EditorView | DocumentAttachment): Promise<Array<{ from: number; to: number }>> {
-  const path = "context" in target ? target.path : docOf(target)?.path;
-  if (!path) return [];
-  // The hunks are computed against the backend's copy of the text.
-  if ("context" in target) await target.synced();
-  else await whenSynced(target);
-  let hunks;
-  try {
-    hunks = await call(commands.vcsLineHunks(path));
-  } catch {
-    return [];
-  }
-  const doc = "context" in target ? target.contents() : target.state.doc;
-  return hunks
-    .filter((h) => h.lines > 0 && h.start < doc.lines)
-    .map((h) => ({ from: doc.line(h.start + 1).from, to: doc.line(Math.min(h.start + h.lines, doc.lines)).to }));
 }
 
 /** Code Cleanup of one document: the server's fix-all, organize imports, then reformat (whose result it returns). */

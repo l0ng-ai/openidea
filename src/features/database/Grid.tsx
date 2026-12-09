@@ -83,6 +83,8 @@ export interface GridProps {
   isModified?: (row: number, col: number) => boolean;
   editable?: boolean;
   onEdit?: (row: number, col: number, value: Cell) => void;
+  /** Cells are plain text (a CSV file): the menu leaves out Set NULL and Set DEFAULT. */
+  plainText?: boolean;
   /** The data source's driver: which literals boolean editors write (`t`/`f`, `1`/`0`…). */
   driver?: DbDriver;
   /** Omit an inserted cell from the INSERT, so its database default applies. */
@@ -90,7 +92,8 @@ export interface GridProps {
   sort?: ReadonlyArray<{ column: string; descending: boolean }>;
   onSort?: (column: string, add: boolean) => void;
   /** Extra context menu items for the selected rows. */
-  rowMenu?: (rows: number[]) => MenuItem[];
+  /** Extra context-menu items for the selected rows (and columns). */
+  rowMenu?: (rows: number[], cols: number[]) => MenuItem[];
   /** More Copy as entries for the selected rows (SQL statements of the whole rows). */
   copyAs?: (rows: number[]) => MenuItem[];
   /** Row number shown for row 0 (paging). */
@@ -701,14 +704,18 @@ export function Grid(props: GridProps) {
       items.push(
         { kind: "separator" },
         { kind: "action", action: "db.editCell", arg: cellActions.current },
-        { kind: "action", action: "db.setCellNull", arg: cellActions.current },
-        { kind: "action", action: "db.setCellDefault", arg: cellActions.current },
+        ...(props.plainText
+          ? []
+          : ([
+              { kind: "action", action: "db.setCellNull", arg: cellActions.current },
+              { kind: "action", action: "db.setCellDefault", arg: cellActions.current },
+            ] as const)),
       );
     }
     if (props.onFilter) {
       items.push({ kind: "separator" }, { kind: "action", action: "db.localFilter", arg: cellActions.current });
     }
-    const extra = rowMenu?.(selectedRows()) ?? [];
+    const extra = rowMenu?.(selectedRows(), selectedCols()) ?? [];
     if (extra.length) items.push({ kind: "separator" }, ...extra);
     showContextMenu(e, items);
   };

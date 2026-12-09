@@ -48,6 +48,8 @@ struct FakeAgent {
     auth_methods: Vec<Value>,
     /// Hold the late mode reply until the prompt's permission request is already waiting.
     hold_late_mode: bool,
+    mcp_http: bool,
+    swarm_entries: Mutex<Vec<Value>>,
     empty_config: AtomicBool,
     /// Text sent as an agent message when a session opens, before any prompt (pi-acp's startup info).
     startup_notice: Mutex<Option<String>>,
@@ -309,6 +311,12 @@ impl Handler for FakeAgent {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
+            if let Some(entry) = params["mcpServers"]
+                .as_array()
+                .and_then(|servers| servers.iter().find(|s| s["name"] == swarm_mcp::NAME))
+            {
+                self.swarm_entries.lock().push(entry.clone());
+            }
             self.mcp_calls.lock().push((method.to_owned(), names));
             self.memory_calls.lock().push((method.to_owned(), params.pointer("/_meta/openidea/memory").cloned()));
             if params.pointer("/_meta/openidea/ephemeral") == Some(&json!(true)) {
@@ -326,7 +334,7 @@ impl Handler for FakeAgent {
                         "_meta": {"steering": {"supported": true}}}));
                 }
                 Ok(
-                    json!({"protocolVersion": 1, "authMethods": self.auth_methods, "agentCapabilities": {"loadSession": !self.no_load,
+                    json!({"protocolVersion": 1, "authMethods": self.auth_methods, "agentCapabilities": {"loadSession": !self.no_load, "mcpCapabilities": { "http": self.mcp_http },
                     "sessionCapabilities": {"fork": {}}, "_meta": {"openidea": {"rollback": true, "steer": true, "backgroundTasks": true}}}}),
                 )
             }
@@ -421,7 +429,8 @@ impl Handler for FakeAgent {
                 let first = match params.pointer("/prompt/0/text").and_then(Value::as_str) {
                     Some(t)
                         if t.starts_with("<bash-input>")
-                            || t.starts_with("Previous conversation in this OpenIDEA task") =>
+                            || t.starts_with("Previous conversation in this OpenIDEA task")
+                            || t.starts_with("[OpenIDEA swarm]") =>
                     {
                         1
                     }
@@ -456,7 +465,11 @@ impl Handler for FakeAgent {
                     self.say(&session, "answer received");
                     return Ok(json!({"stopReason": "end_turn"}));
                 }
-                if text == "again" {
+                if text.starts_with(crate::swarm::NOTICE_PREFIX) {
+                    self.say(&session, "noted");
+                    return Ok(json!({"stopReason": "end_turn"}));
+                }
+                if text == "again" || text == "@build-01 again" {
                     self.say(&session, "second turn");
                     return Ok(json!({"stopReason": "end_turn"}));
                 }
@@ -2110,7 +2123,7 @@ async fn shutdown_writes_the_saves_still_waiting_and_a_delete_drops_them() {
     }
     // This runtime runs one thing at a time and nothing has yielded to it: the saves wait.
     assert_eq!(saved_title(&kept_path).as_deref(), Some("kept"));
-    mgr.delete(&gone.id, false).await.unwrap();
+    mgr.delete(&gone.id, false, false).await.unwrap();
     mgr.shutdown();
     assert_eq!(saved_title(&kept_path).as_deref(), Some("renamed"), "shutdown left the task unsaved");
 
@@ -3513,7 +3526,7 @@ async fn cancelling_resolves_the_open_permission_and_delete_forgets_the_task() {
     assert_eq!(entries.last(), Some(&AgentEntry::Agent { text: "chose none".into() }));
     assert_eq!(mgr.task(&task.id).unwrap().state.lock().task.model.as_deref(), Some("big"), "the agent's default");
 
-    mgr.delete(&task.id, false).await.unwrap();
+    mgr.delete(&task.id, false, false).await.unwrap();
     assert!(mgr.entries(&task.id, None).is_err());
     assert!(!tmp.path().join("store").join(format!("{}.json", task.id)).exists());
     assert!(
@@ -3663,7 +3676,6 @@ async fn renamed_titles_survive_updates_forks_and_restart() {
         .on_update(None, &json!({"sessionUpdate": "session_info_update", "title": "Command title", "userNamed": true}));
     handle.on_update(None, &json!({"sessionUpdate": "session_info_update", "title": "Automatic title"}));
     assert_eq!(handle.state.lock().task.title, "Command title");
-    assert!(mgr.rename(&task.id, "  ").is_err());
     let initial = handle.state.lock().task.title.clone();
     for title in [initial, "My task".to_owned(), "名".repeat(205)] {
         mgr.rename(&task.id, &title).unwrap();
@@ -3680,6 +3692,54 @@ async fn renamed_titles_survive_updates_forks_and_restart() {
     let handle = restored.task(&task.id).unwrap();
     handle.on_update(None, &json!({"sessionUpdate": "session_info_update", "title": "Resumed title"}));
     assert_eq!(handle.state.lock().task.title, "My task");
+    restored.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clearing_a_custom_title_restores_the_automatic_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask { provider: "claude".into(), prompt: text("again"), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let handle = mgr.task(&task.id).unwrap();
+    assert_eq!(handle.state.lock().task.title, "again");
+    // Blank while the title is still automatic changes nothing.
+    mgr.rename(&task.id, "  ").unwrap();
+    handle.on_update(None, &json!({"sessionUpdate": "session_info_update", "title": "List files"}));
+    assert_eq!(handle.state.lock().task.title, "List files");
+    mgr.rename(&task.id, "  ").unwrap();
+    assert_eq!(handle.state.lock().task.title, "List files");
+
+    mgr.rename(&task.id, "  My task  ").unwrap();
+    handle.on_update(None, &json!({"sessionUpdate": "session_info_update", "title": "Ignored"}));
+    assert_eq!(handle.state.lock().task.title, "My task");
+    mgr.rename(&task.id, "").unwrap();
+    assert_eq!(handle.state.lock().task.title, "List files");
+    handle.on_update(None, &json!({"sessionUpdate": "session_info_update", "title": "After clear"}));
+    assert_eq!(handle.state.lock().task.title, "After clear");
+
+    mgr.rename(&task.id, "Kept").unwrap();
+    mgr.shutdown();
+    let restored = manager(tmp.path(), agent);
+    let handle = restored.task(&task.id).unwrap();
+    handle.on_update(None, &json!({"sessionUpdate": "session_info_update", "title": "Resumed title"}));
+    assert_eq!(handle.state.lock().task.title, "Kept");
+    restored.rename(&task.id, " ").unwrap();
+    assert_eq!(handle.state.lock().task.title, "After clear");
+    handle.on_update(None, &json!({"sessionUpdate": "session_info_update", "title": "Live again"}));
+    assert_eq!(handle.state.lock().task.title, "Live again");
+
+    // `/rename` keeps the title it replaced, so clearing the tab name can bring it back.
+    handle
+        .on_update(None, &json!({"sessionUpdate": "session_info_update", "title": "Command title", "userNamed": true}));
+    handle.on_update(None, &json!({"sessionUpdate": "session_info_update", "title": "Ignored command"}));
+    assert_eq!(handle.state.lock().task.title, "Command title");
+    restored.rename(&task.id, " ").unwrap();
+    assert_eq!(handle.state.lock().task.title, "Live again");
     restored.shutdown();
 }
 
@@ -4002,6 +4062,39 @@ fn plant_codex_session(root: &Path, session_id: &str) {
     .unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_task_can_also_delete_the_agents_own_session() {
+    const OTHER: &str = "22222222-2222-4222-8222-222222222222";
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+    plant_claude_session(&mgr, tmp.path(), NATIVE_SOURCE);
+    plant_claude_session(&mgr, tmp.path(), OTHER);
+    plant_codex_session(tmp.path(), NATIVE_SOURCE);
+    plant_copilot_session(tmp.path(), NATIVE_SOURCE);
+    let escaped: String =
+        tmp.path().to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let claude = tmp.path().join("claude-config/projects").join(escaped);
+    std::fs::create_dir_all(claude.join(NATIVE_SOURCE).join("subagents")).unwrap();
+    let codex = tmp.path().join(".codex/sessions/2026/11/23").join(format!("rollout-{NATIVE_SOURCE}.jsonl"));
+    let copilot = tmp.path().join(".copilot/session-state").join(NATIVE_SOURCE);
+
+    // Without the option, the CLI's history stays.
+    let kept = mgr.import_session("claude", OTHER).unwrap().id;
+    mgr.delete(&kept, false, false).await.unwrap();
+    assert!(claude.join(format!("{OTHER}.jsonl")).is_file());
+
+    for provider in ["claude", "codex", "copilot"] {
+        let id = mgr.import_session(provider, NATIVE_SOURCE).unwrap().id;
+        mgr.delete(&id, false, true).await.unwrap();
+    }
+    assert!(!claude.join(format!("{NATIVE_SOURCE}.jsonl")).exists());
+    assert!(!claude.join(NATIVE_SOURCE).exists(), "the transcript's folder goes with it");
+    assert!(claude.join(format!("{OTHER}.jsonl")).is_file(), "other sessions stay");
+    assert!(!codex.exists());
+    assert!(!copilot.exists());
+}
+
 /// Plants a recorded Copilot session below the test home.
 fn plant_copilot_session(root: &Path, session_id: &str) {
     let dir = root.join(".copilot").join("session-state").join(session_id);
@@ -4022,6 +4115,58 @@ fn plant_copilot_session(root: &Path, session_id: &str) {
         ),
     )
     .unwrap();
+}
+
+/// Plants a recorded jcode session below the test home.
+fn plant_jcode_session(root: &Path, session_id: &str) {
+    let dir = root.join(".jcode").join("sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join(format!("session_{session_id}.json")),
+        json!({
+            "id": session_id,
+            "title": "Fix the parser",
+            "working_dir": root.to_string_lossy(),
+            "messages": [{"id": "m1", "role": "user",
+                "content": [{"type": "text", "text": "fix the parser"}]}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn imports_jcode_sessions_and_loads_their_history() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    plant_jcode_session(tmp.path(), NATIVE_SOURCE);
+
+    let sessions = mgr.external_sessions();
+    assert!(
+        sessions.iter().any(|session| session.provider == "jcode" && session.session_id == NATIVE_SOURCE),
+        "{sessions:?}"
+    );
+    let task = mgr.import_session("jcode", NATIVE_SOURCE).unwrap();
+    assert_eq!(task.provider, "jcode");
+    assert_eq!(task.title, "Fix the parser");
+
+    for _ in 0..200 {
+        if agent.calls.lock().iter().any(|call| call == "session/load")
+            && mgr.entries(&task.id, None).unwrap().len() >= 2
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(agent.calls.lock().iter().any(|call| call == "session/load"));
+    assert!(
+        mgr.entries(&task.id, None)
+            .unwrap()
+            .iter()
+            .any(|entry| matches!(entry, AgentEntry::User { text, .. } if text == "earlier question"))
+    );
+    mgr.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -5135,7 +5280,7 @@ async fn task_project_root_controls_local_and_worktree_repositories() {
         let mut old = serde_json::to_value(&task).unwrap();
         old.as_object_mut().unwrap().remove("projectRoot");
         assert!(serde_json::from_value::<AgentTask>(old).unwrap().project_root.is_none());
-        mgr.delete(&task.id, true).await.unwrap();
+        mgr.delete(&task.id, true, false).await.unwrap();
         if isolation == Isolation::Worktree {
             assert!(!task.cwd.0.exists());
         }
@@ -5498,7 +5643,7 @@ async fn deleting_rejects_invalid_task_ids() {
     let id = uuid::Uuid::new_v4();
     let absolute = tmp.path().join(id.simple().to_string());
     for invalid in [format!("../{}", id.simple()), absolute.display().to_string(), id.to_string(), String::new()] {
-        assert!(mgr.delete(&invalid, false).await.is_err(), "accepted invalid task id {invalid:?}");
+        assert!(mgr.delete(&invalid, false, false).await.is_err(), "accepted invalid task id {invalid:?}");
     }
     mgr.shutdown();
 }
@@ -5527,7 +5672,7 @@ async fn deleting_a_task_the_store_skipped_clears_its_record_and_notifies() {
     };
     mgr.subscribe_as("main", sink);
 
-    mgr.delete(id, false).await.unwrap();
+    mgr.delete(id, false, false).await.unwrap();
     assert!(!file.exists(), "the record of the task that cannot be loaded is gone");
     assert!(!turn.exists());
     assert!(!farm.exists());
@@ -5537,7 +5682,7 @@ async fn deleting_a_task_the_store_skipped_clears_its_record_and_notifies() {
     );
 
     // Still a no-op: the docked conversation may ask twice.
-    mgr.delete(id, false).await.unwrap();
+    mgr.delete(id, false, false).await.unwrap();
     mgr.shutdown();
 }
 
@@ -5554,7 +5699,7 @@ async fn deleting_a_skipped_task_leaves_files_outside_the_store() {
     std::os::unix::fs::symlink(&other_store, store.join("session-skills")).unwrap();
 
     let mgr = manager(tmp.path(), Arc::default());
-    mgr.delete(&id, false).await.unwrap();
+    mgr.delete(&id, false, false).await.unwrap();
     assert!(other_farm.is_dir());
     mgr.shutdown();
 }
@@ -5652,7 +5797,7 @@ async fn delete_running_agent(no_load: bool) {
         );
     }
 
-    mgr.delete(&task.id, true).await.unwrap();
+    mgr.delete(&task.id, true, false).await.unwrap();
     assert!(!task.cwd.0.exists());
     // Killed and reaped: not even a zombie is left.
     #[cfg(unix)]
@@ -5903,6 +6048,7 @@ fn a_running_tools_output_is_sent_as_appends() {
         started_ms: Some(1.0),
         ended_ms: None,
         command: None,
+        description: None,
     };
     let running = |output| call(AgentToolStatus::Running, output);
     let event = |streamed: &mut Streamed, session: Session, i, entry: &AgentEntry| {
@@ -6105,7 +6251,7 @@ async fn rolling_back_restores_the_start_of_the_task_and_keeps_the_users_own_edi
     assert_eq!(read("later.txt"), "mine\n", "not the task's to roll back");
     assert!(changed(&mgr, &task.id).await.is_empty());
 
-    mgr.delete(&task.id, false).await.unwrap();
+    mgr.delete(&task.id, false, false).await.unwrap();
     assert!(!dir.join("store").join(format!("{}.before", task.id)).exists());
 }
 
@@ -6427,7 +6573,7 @@ async fn the_last_turn_lists_and_rolls_back_only_its_own_changes() {
             let whole: Vec<String> = changed(&mgr, &task.id).await;
             assert!(["a.txt", "one.txt"].iter().all(|f| whole.iter().any(|w| w == f)), "{case}: {whole:?}");
 
-            mgr.delete(&task.id, true).await.unwrap();
+            mgr.delete(&task.id, true, false).await.unwrap();
             assert!(!repo.dir.join("store").join(format!("{}.turn", task.id)).exists(), "{case}");
         }
     }
@@ -6495,7 +6641,7 @@ async fn rolling_back_to_a_message_puts_back_the_files_as_it_was_sent() {
         assert!(mgr.task(&task.id).unwrap().state.lock().history.turns.is_empty(), "{case}");
         let left = std::fs::read_dir(repo.dir.join("store").join(format!("{}.turn", task.id)));
         assert!(left.map_or(true, |mut d| d.next().is_none()), "{case}: no copies left");
-        mgr.delete(&task.id, true).await.unwrap();
+        mgr.delete(&task.id, true, false).await.unwrap();
     }
 }
 
@@ -6640,7 +6786,7 @@ async fn a_commit_made_in_the_last_turn_is_among_its_changes() {
     mgr.rollback_changes(&task.id, None, AgentChangesView::LastTurn).await.unwrap();
     assert_eq!(std::fs::read_to_string(cwd.join("a.txt")).unwrap(), "base\n");
     assert!(!cwd.join("new.txt").exists());
-    mgr.delete(&task.id, true).await.unwrap();
+    mgr.delete(&task.id, true, false).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -7163,6 +7309,7 @@ async fn per_session_mcp_overrides_filter_session_and_reload_when_idle() {
             skill_overrides: BTreeMap::new(),
             memory_overrides: None,
             ephemeral: false,
+            swarm: false,
         })
         .await
         .unwrap();
@@ -7227,6 +7374,7 @@ async fn per_session_memory_overrides_deliver_only_for_native_claude_and_codex()
             memory_overrides: Some(AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off) }),
             idle: false,
             ephemeral: false,
+            swarm: false,
         })
         .await
         .unwrap();
@@ -7278,6 +7426,7 @@ async fn per_session_memory_overrides_deliver_only_for_native_claude_and_codex()
             memory_overrides: Some(AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::ReadOnly) }),
             idle: false,
             ephemeral: false,
+            swarm: false,
         })
         .await
         .unwrap();
@@ -7307,6 +7456,7 @@ async fn per_session_memory_overrides_deliver_only_for_native_claude_and_codex()
                 memory_overrides: Some(AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off) }),
                 idle: false,
                 ephemeral: false,
+                swarm: false,
             })
             .await
             .unwrap();
@@ -7357,6 +7507,7 @@ async fn per_session_skill_overrides_filter_commands_persist_and_reload_when_idl
             ]),
             memory_overrides: None,
             ephemeral: false,
+            swarm: false,
         })
         .await
         .unwrap();
@@ -7504,6 +7655,7 @@ async fn copilot_falls_back_to_acp_when_headless_probe_session_or_prompt_fails()
             skill_overrides: BTreeMap::new(),
             memory_overrides: None,
             ephemeral: false,
+            swarm: false,
         })
         .await
         .unwrap();
@@ -7533,6 +7685,7 @@ async fn copilot_falls_back_to_acp_when_headless_probe_session_or_prompt_fails()
             skill_overrides: BTreeMap::new(),
             memory_overrides: None,
             ephemeral: false,
+            swarm: false,
         })
         .await
         .unwrap();
@@ -8295,11 +8448,11 @@ async fn shared_worktree_delete_preserves_checkout_across_subdirs() {
     assert!(sub_task.cwd.0.starts_with(&root_task.cwd.0));
 
     // Deleting the root task with `remove_worktree = true` MUST keep the shared worktree intact.
-    mgr.delete(&root_task.id, true).await.unwrap();
+    mgr.delete(&root_task.id, true, false).await.unwrap();
     assert!(sub_task.cwd.0.exists(), "shared worktree was deleted while subdir sibling still exists");
 
     // Deleting the final surviving task removes the worktree.
-    mgr.delete(&sub_task.id, true).await.unwrap();
+    mgr.delete(&sub_task.id, true, false).await.unwrap();
     assert!(!root_task.cwd.0.exists(), "worktree should be removed once no tasks share it");
 }
 
@@ -8506,4 +8659,586 @@ async fn sending_a_handoff_first_preserves_the_recipient_of_the_earlier_queued_m
     assert_eq!(finished.provider, "claude");
     assert_eq!(finished.previous_agents.iter().map(|s| s.provider.as_str()).collect::<Vec<_>>(), ["claude", "codex"]);
     assert!(finished.queue.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn swarm_sessions_only_expose_board_tools_and_expire_with_the_member() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    async fn rpc(entry: &Value, method: &str, params: Value, auth: &str) -> (u16, Value) {
+        let addr = entry["url"].as_str().unwrap().strip_prefix("http://").unwrap().strip_suffix("/mcp").unwrap();
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string();
+        let request = format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: {auth}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).await.unwrap();
+        let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+        (head.split_whitespace().nth(1).unwrap().parse().unwrap(), serde_json::from_str(body).unwrap_or(Value::Null))
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { mcp_http: true, ..Default::default() });
+    let mgr = Arc::new(manager(tmp.path(), agent.clone()));
+    mgr.start_swarms();
+    let mut entries = Vec::new();
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let task = mgr
+            .create(NewAgentTask { swarm: true, provider: "claude".into(), prompt: text("wait"), ..Default::default() })
+            .await
+            .unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Running).await;
+        entries.push(agent.swarm_entries.lock().last().unwrap().clone());
+        ids.push(task.id);
+    }
+    let first = &entries[0];
+    let auth = first["headers"][0]["value"].as_str().unwrap();
+    assert_ne!(first["headers"], entries[1]["headers"]);
+    assert_eq!(rpc(first, "tools/list", json!({}), "Bearer invalid").await.0, 401);
+    let list = rpc(first, "tools/list", json!({}), auth).await.1;
+    let names: Vec<_> =
+        list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["swarm", "post_message", "read_board"]);
+    let unknown = rpc(
+        first,
+        "tools/call",
+        json!({ "name": "get_workspace_roots", "arguments": { "projectPath": "/tmp" } }),
+        auth,
+    )
+    .await
+    .1;
+    assert_eq!(unknown["error"]["code"], -32602);
+    let post =
+        rpc(first, "tools/call", json!({ "name": "post_message", "arguments": { "text": "board-one-only" } }), auth)
+            .await
+            .1;
+    assert_eq!(post["result"]["isError"], false);
+    let read = json!({ "name": "read_board", "arguments": { "since": 0 } });
+    assert!(rpc(first, "tools/call", read.clone(), auth).await.1.to_string().contains("board-one-only"));
+    let other_auth = entries[1]["headers"][0]["value"].as_str().unwrap();
+    let other = rpc(&entries[1], "tools/call", read, other_auth).await.1;
+    assert_eq!(other["result"]["isError"], false);
+    assert!(!other.to_string().contains("board-one-only"));
+    mgr.task(&ids[0]).unwrap().kill();
+    assert_eq!(rpc(first, "tools/list", json!({}), auth).await.0, 401);
+    assert_eq!(rpc(&entries[1], "tools/list", json!({}), other_auth).await.0, 200);
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_swarm_starts_its_plan_and_wakes_whoever_a_post_calls_on() {
+    use crate::swarm::{COORDINATOR_GUIDE, SwarmState, SwarmWorkspace};
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = Arc::new(manager(tmp.path(), agent.clone()));
+    mgr.start_swarms();
+    let swarm_task =
+        || NewAgentTask { prompt: text("again"), provider: "claude".into(), swarm: true, ..Default::default() };
+    let events = Arc::new(Mutex::new(Vec::<AgentEvent>::new()));
+    let sink = events.clone();
+    mgr.subscribe_as("", Arc::new(move |e| sink.lock().push(e)));
+
+    let coordinator = mgr.create(swarm_task()).await.unwrap();
+    let seat = coordinator.swarm.clone().expect("the task coordinates a swarm");
+    assert!(seat.is_coordinator());
+    wait_for(&mgr, &coordinator.id, AgentStatus::Ready).await;
+    let entry = agent.swarm_entries.lock()[0].clone();
+    assert_eq!(entry["args"], json!([ide_mcp::SWARM_STDIO_FLAG]), "stdio-only agents use the private bridge");
+    let first = agent.prompts.lock()[0].clone();
+    assert_eq!(first[0]["text"], COORDINATOR_GUIDE, "the guide goes ahead of the first message");
+    assert_eq!(first[1]["text"], "again");
+    assert!(
+        !mgr.entries(&coordinator.id, None)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, AgentEntry::User { text, .. } if text.contains("coordinates a swarm"))),
+        "the guide is not part of the conversation"
+    );
+
+    // The coordinator adds members; they start at once with their briefs.
+    let add = json!({ "action": "add", "title": "Lexer", "members": [
+        { "name": "api", "owns": "src/api", "brief": "again" },
+        { "name": "checker", "brief": "again", "workspace": "shared" }
+    ]});
+    let reply = mgr.swarm_tool(&coordinator.id, "swarm", add).await.unwrap();
+    assert!(reply.contains("Added api, checker"), "{reply}");
+    let board = mgr.swarm(&seat.swarm_id).unwrap();
+    assert_eq!(board.swarm.title, "Lexer");
+    assert_eq!(board.swarm.state, SwarmState::Running);
+    assert_eq!(board.swarm.members[2].workspace, SwarmWorkspace::Shared);
+    let names: Vec<_> = board.swarm.members.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["coordinator", "api", "checker"]);
+    let briefs: Vec<_> = board.posts.iter().filter(|p| p.author == "coordinator").map(|p| p.text.as_str()).collect();
+    assert_eq!(briefs, ["@api again", "@checker again"]);
+    let odd = json!({ "action": "add", "members": [{ "name": "odd", "brief": "again", "model": "gpt-9" }] });
+    let odd = mgr.swarm_tool(&coordinator.id, "swarm", odd).await.unwrap_err();
+    assert!(odd.message.contains("has no model gpt-9; use one of big, small"), "{odd:?}");
+    let dupe = json!({ "action": "add", "members": [{ "name": "api", "brief": "again" }] });
+    assert!(mgr.swarm_tool(&coordinator.id, "swarm", dupe).await.is_err(), "names stay unique");
+    let api = board.swarm.members[1].task.clone().unwrap();
+    let checker = board.swarm.members[2].task.clone().unwrap();
+    wait_for(&mgr, &api, AgentStatus::Ready).await;
+    wait_for(&mgr, &checker, AgentStatus::Ready).await;
+    assert_eq!(mgr.task_snapshot(&api).unwrap().swarm.unwrap().member, "api");
+    // Members approve what the user let the coordinator approve.
+    let mode_of = |task: &str| {
+        let t = mgr.task_snapshot(task).unwrap();
+        t.config.iter().find(|o| o.id == "mode").and_then(|o| o.current.clone())
+    };
+    mgr.set_config(&coordinator.id, "mode", "code".into()).await.unwrap();
+    let late = json!({ "action": "add", "members": [{ "name": "late", "brief": "again" }] });
+    mgr.swarm_tool(&coordinator.id, "swarm", late).await.unwrap();
+    let late = mgr.swarm(&seat.swarm_id).unwrap().swarm.members.last().unwrap().task.clone().unwrap();
+    wait_for(&mgr, &late, AgentStatus::Ready).await;
+    assert_eq!(mode_of(&late).as_deref(), Some("code"));
+    assert_eq!(mode_of(&coordinator.id).as_deref(), Some("code"));
+    mgr.swarm_remove_member(&seat.swarm_id, "late").unwrap();
+    let api_first = agent
+        .prompts
+        .lock()
+        .iter()
+        .find(|p| p[1]["text"] == "again" && p[0]["text"].as_str().is_some_and(|t| t.contains("You are \"api\"")))
+        .cloned();
+    assert!(api_first.is_some(), "the member's rules go ahead of its brief");
+    // A member adds a helper that reports to it, and removes it again; only its own.
+    let helper = json!({ "action": "add", "members": [{ "name": "api-tests", "brief": "again" }] });
+    let reply = mgr.swarm_tool(&api, "swarm", helper).await.unwrap();
+    assert!(reply.contains("as your helpers"), "{reply}");
+    let board = mgr.swarm(&seat.swarm_id).unwrap();
+    let helper = board.swarm.members.iter().find(|m| m.name == "api-tests").unwrap();
+    assert_eq!(helper.parent.as_deref(), Some("api"));
+    assert!(board.posts.iter().any(|p| p.author == "api" && p.text == "@api-tests again"));
+    let helper_task = helper.task.clone().unwrap();
+    wait_for(&mgr, &helper_task, AgentStatus::Ready).await;
+    let first = agent
+        .prompts
+        .lock()
+        .iter()
+        .find_map(|p| p[0]["text"].as_str().filter(|t| t.contains("You are \"api-tests\"")).map(str::to_owned));
+    assert!(first.unwrap().contains("You report to api."));
+    let guide = mgr.swarm_tool(&helper_task, "swarm", json!({"action":"guide"})).await.unwrap();
+    assert!(guide.contains("You report to api.") && guide.contains("@api-tests again"));
+    let not_mine = json!({ "action": "remove", "name": "api-tests" });
+    assert!(mgr.swarm_tool(&checker, "swarm", not_mine.clone()).await.is_err(), "only its own helpers");
+    mgr.swarm_tool(&api, "swarm", not_mine).await.unwrap();
+    assert!(mgr.swarm(&seat.swarm_id).unwrap().swarm.members.iter().any(|m| m.name == "api-tests" && m.removed));
+
+    // A post that mentions the checker wakes it with the post in the message.
+    let reply =
+        mgr.swarm_tool(&api, "post_message", json!({ "text": "@checker please review, and @nobody" })).await.unwrap();
+    assert!(reply.contains("No member is called @nobody"), "{reply}");
+    let woke = |task: &str, needle: &str| {
+        mgr.entries(task, None)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, AgentEntry::User { text, .. } if text.contains(needle)))
+    };
+    for _ in 0..500 {
+        if woke(&checker, "please review") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(woke(&checker, "api: @checker please review"), "the checker was woken with the post");
+    assert!(!woke(&api, "please review"), "its author is not woken");
+
+    // The checker ends its turn without posting: the coordinator hears of it.
+    for _ in 0..800 {
+        if woke(&coordinator.id, "[silent] checker ended its turn without posting") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(woke(&coordinator.id, "[silent] checker ended its turn without posting"));
+    let posts = mgr.swarm(&seat.swarm_id).unwrap().posts;
+    assert!(posts.iter().any(|p| p.author == "openidea" && p.text.starts_with("@coordinator [silent] checker")));
+    let _ = posts;
+
+    let item = json!({"id":"lexer","title":"Review lexer","thread":"Parser","owner":"api",
+        "state":"inReview","summary":"Waiting for @checker","waitingOn":"checker"});
+    let track = json!({"action":"track","items":[item]});
+    assert!(mgr.swarm_tool(&checker, "swarm", track.clone()).await.is_err());
+    let invalid = json!({"action":"track","items":[item,{"id":"oops","title":"Unassigned","thread":"Parser","owner":"missing","state":"planned"}]});
+    assert!(mgr.swarm_tool(&coordinator.id, "swarm", invalid).await.is_err());
+    assert!(mgr.swarm(&seat.swarm_id).unwrap().posts.iter().all(|p| p.work_items.is_empty()));
+    mgr.swarm_tool(&coordinator.id, "swarm", track.clone()).await.unwrap();
+    mgr.swarm_tool(&coordinator.id, "swarm", track).await.unwrap();
+    let tracked =
+        mgr.swarm(&seat.swarm_id).unwrap().posts.into_iter().filter(|p| !p.work_items.is_empty()).collect::<Vec<_>>();
+    assert_eq!(tracked.len(), 1);
+    assert!(tracked[0].mentions.is_empty());
+    assert!(mgr.swarm_tool(&coordinator.id, "swarm", json!({"action":"status"})).await.unwrap().contains("inReview"));
+
+    mgr.swarm_tool(&coordinator.id, "read_board", json!({})).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !woke(&coordinator.id, "[stall]") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("outstanding work wakes the idle coordinator even with a fully read board");
+    wait_for(&mgr, &coordinator.id, AgentStatus::Ready).await;
+
+    // The coordinator's [done] ends the swarm.
+    mgr.swarm_tool(&coordinator.id, "post_message", json!({ "text": "[done] lexer built" })).await.unwrap();
+    assert_eq!(mgr.swarm(&seat.swarm_id).unwrap().swarm.state, SwarmState::Done);
+    assert!(events.lock().iter().any(|e| matches!(e, AgentEvent::SwarmPost { .. })));
+
+    // The swarm outlives a restart.
+    let live = mgr.swarm(&seat.swarm_id).unwrap();
+    let reloaded = crate::swarm::Swarms::load(crate::swarm::dir_for(&tmp.path().join("store")));
+    {
+        let runs = reloaded.runs.lock();
+        let run = runs.get(&seat.swarm_id).unwrap();
+        assert_eq!(run.posts, live.posts);
+        assert_eq!(run.swarm.state, SwarmState::Done);
+    }
+
+    // Deleting the coordinator deletes the swarm.
+    mgr.delete(&coordinator.id, false, false).await.unwrap();
+    assert!(mgr.swarm(&seat.swarm_id).is_err());
+    shut_down(&mgr, &agent).await;
+}
+
+/// Other machines for swarm tests: one, `b1` ("Build 01"), whose agents are `agent`.
+struct FakeMachines {
+    agent: Arc<FakeAgent>,
+    settings: ide_core::settings::AgentSwarmSettings,
+    checkouts: Mutex<Vec<(String, String)>>,
+    /// The next checkout fails, as on a machine that can't be reached.
+    fail_checkout: AtomicBool,
+    pushes: Mutex<Vec<Vec<String>>>,
+    pulls: Mutex<Vec<String>>,
+    /// Per pull: whether a turn had been cancelled by then.
+    pulled_after_cancel: Mutex<Vec<bool>>,
+    launches: Mutex<Vec<(String, String)>>,
+}
+
+impl crate::machines::Machines for FakeMachines {
+    fn list(&self) -> Vec<crate::machines::Machine> {
+        vec![crate::machines::Machine { id: "b1".into(), label: "Build 01".into() }]
+    }
+    fn settings(&self) -> ide_core::settings::AgentSwarmSettings {
+        self.settings.clone()
+    }
+    fn has_program<'a>(&'a self, _: &'a str, program: &'a str) -> crate::machines::BoxFuture<'a, IdeResult<bool>> {
+        Box::pin(async move { Ok(program == "gemini") })
+    }
+    fn scratch_dir<'a>(&'a self, machine: &'a str, task: &'a str) -> crate::machines::BoxFuture<'a, IdeResult<String>> {
+        Box::pin(async move { Ok(format!("/srv/{machine}/scratch/{task}")) })
+    }
+    fn checkout<'a>(
+        &'a self,
+        machine: &'a str,
+        _: &'a Path,
+        branch: &'a str,
+    ) -> crate::machines::BoxFuture<'a, IdeResult<String>> {
+        if self.fail_checkout.swap(false, Ordering::AcqRel) {
+            return Box::pin(async { Err(IdeError::internal("Build 01 can't be reached")) });
+        }
+        self.checkouts.lock().push((machine.into(), branch.into()));
+        Box::pin(async move { Ok(format!("/srv/{machine}/{branch}")) })
+    }
+    fn push<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a Path,
+        branches: Vec<String>,
+    ) -> crate::machines::BoxFuture<'a, IdeResult<()>> {
+        self.pushes.lock().push(branches);
+        Box::pin(async { Ok(()) })
+    }
+    fn pull<'a>(
+        &'a self,
+        _: &'a str,
+        remote_cwd: &'a str,
+        _: &'a str,
+        _: &'a Path,
+    ) -> crate::machines::BoxFuture<'a, IdeResult<bool>> {
+        self.pulls.lock().push(remote_cwd.into());
+        self.pulled_after_cancel.lock().push(self.agent.calls.lock().iter().any(|c| c == "session/cancel"));
+        Box::pin(async { Ok(false) })
+    }
+    fn launch<'a>(
+        &'a self,
+        machine: &'a str,
+        launch: crate::machines::RemoteLaunch,
+    ) -> crate::machines::BoxFuture<'a, IdeResult<crate::machines::RemoteIo>> {
+        self.launches.lock().push((machine.into(), launch.cwd.clone()));
+        let (ours, theirs) = duplex(1 << 20);
+        let (tr, tw) = tokio::io::split(theirs);
+        let server = Peer::connect_framed(tr, tw, self.agent.clone(), Framing::Lines);
+        self.agent.servers.lock().push(server);
+        let (or, ow) = tokio::io::split(ours);
+        Box::pin(async move {
+            Ok(crate::machines::RemoteIo { stdin: Box::pin(ow), stdout: Box::pin(or), kill: Default::default() })
+        })
+    }
+    fn forward_swarm<'a>(
+        &'a self,
+        _: &'a str,
+        port: u16,
+    ) -> crate::machines::BoxFuture<'a, IdeResult<crate::machines::SwarmForward>> {
+        Box::pin(async move { Ok(crate::machines::SwarmForward { port, lease: Box::new(()) }) })
+    }
+}
+
+fn swarm_with_machine(root: &Path) -> (Arc<AgentManager>, Arc<FakeMachines>) {
+    let agent = Arc::new(FakeAgent { mcp_http: true, ..Default::default() });
+    let mgr = Arc::new(manager(root, agent.clone()));
+    mgr.start_swarms();
+    mgr.set_mcp_executable_hook(Box::new(|| Some(PathBuf::from("/opt/openidea/openidea-server"))));
+    let mut settings = ide_core::settings::AgentSwarmSettings::default();
+    for (machine, parallel) in [("local", 1), ("b1", 1)] {
+        settings.machines.insert(
+            machine.into(),
+            ide_core::settings::SwarmMachineSettings { enabled: true, parallel, excluded_agents: Vec::new() },
+        );
+    }
+    let machines = Arc::new(FakeMachines {
+        agent: agent.clone(),
+        settings,
+        checkouts: Mutex::default(),
+        fail_checkout: AtomicBool::new(true),
+        pushes: Mutex::default(),
+        pulls: Mutex::default(),
+        pulled_after_cancel: Mutex::default(),
+        launches: Mutex::default(),
+    });
+    mgr.set_machines(machines.clone());
+    (mgr, machines)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn swarm_members_run_where_there_is_room_and_wait_for_a_place_when_full() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(root).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "start"]);
+    let (mgr, machines) = swarm_with_machine(root);
+    let coordinator = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), swarm: true, ..Default::default() })
+        .await
+        .unwrap();
+    let swarm = coordinator.swarm.clone().unwrap().swarm_id;
+    wait_for(&mgr, &coordinator.id, AgentStatus::Ready).await;
+    let listed = mgr.swarm_tool(&coordinator.id, "swarm", json!({ "action": "agents" })).await.unwrap();
+    assert!(
+        listed.contains("- this-computer: 1 of 1 places free") && listed.contains("- build-01 (Build 01)"),
+        "{listed}"
+    );
+
+    // A member that can't start leaves the roster: the coordinator can add it again.
+    let unreachable = json!({ "action": "add", "members": [
+        { "name": "api", "brief": "again", "agent": "gemini", "machine": "build-01" }
+    ]});
+    let failed = mgr.swarm_tool(&coordinator.id, "swarm", unreachable).await.unwrap_err();
+    assert!(failed.message.contains("can't be reached"), "{failed:?}");
+    let board = mgr.swarm(&swarm).unwrap();
+    assert_eq!(board.swarm.members.len(), 1, "only the coordinator");
+    assert!(board.posts.iter().any(|p| p.text.contains("[error] api could not start on Build 01")));
+    let branches =
+        std::process::Command::new("git").arg("-C").arg(root).args(["branch", "--list", "agent/*"]).output().unwrap();
+    assert!(
+        branches.stdout.is_empty(),
+        "its worktree and branch are gone: {}",
+        String::from_utf8_lossy(&branches.stdout)
+    );
+
+    // One member asks for Build 01; the next fits here; the third finds both full and waits.
+    let add = json!({ "action": "add", "members": [
+        { "name": "api", "brief": "again", "agent": "gemini", "machine": "@build-01" },
+        { "name": "web", "brief": "again" },
+        { "name": "docs", "brief": "again" }
+    ]});
+    let reply = mgr.swarm_tool(&coordinator.id, "swarm", add).await.unwrap();
+    assert!(reply.contains("api (on build-01), web, docs (waiting for a free place)"), "{reply}");
+    let roster = mgr.swarm(&swarm).unwrap().swarm.members;
+    assert_eq!(roster[1].machine.as_deref(), Some("b1"));
+    assert_eq!(roster[1].machine_label.as_deref(), Some("Build 01"));
+    assert!(roster[3].queued && roster[3].task.is_none());
+    let api = roster[1].task.clone().unwrap();
+    let remote = mgr.task_snapshot(&api).unwrap().remote.expect("api runs on Build 01");
+    let branch = mgr.task_snapshot(&api).unwrap().branch.unwrap();
+    assert_eq!(remote.cwd, format!("/srv/b1/{branch}"));
+    assert_eq!(*machines.checkouts.lock(), [("b1".to_owned(), branch.clone())]);
+    wait_for(&mgr, &api, AgentStatus::Ready).await;
+    assert_eq!(
+        machines.launches.lock()[0],
+        ("b1".to_owned(), remote.cwd.clone()),
+        "the agent starts in the checkout there"
+    );
+    assert!(
+        machines.agent.mcp_calls.lock().iter().any(|(_, names)| names == &["OpenIDEASwarm".to_owned()]),
+        "only the private Swarm server reaches the remote member: {:?}",
+        machines.agent.mcp_calls.lock()
+    );
+    // It ended its turn: its commits come here.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !machines.pulls.lock().contains(&remote.cwd) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the member's commits are fetched when its turn ends");
+
+    // A place frees up: docs starts by itself.
+    let docs = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let m = mgr.swarm(&swarm).unwrap().swarm.members[3].clone();
+            if let Some(task) = m.task.filter(|_| !m.queued) {
+                return task;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the waiting member starts when there is room");
+    wait_for(&mgr, &docs, AgentStatus::Ready).await;
+
+    // Moving api back here: its task goes on on this computer.
+    mgr.swarm_move_member(&swarm, "api", Some("this-computer")).await.unwrap();
+    assert!(mgr.task_snapshot(&api).unwrap().remote.is_none());
+    let board = mgr.swarm(&swarm).unwrap();
+    assert_eq!(board.swarm.members[1].machine, None);
+    assert!(board.posts.iter().any(|p| p.text.starts_with("@api You now run on this computer")));
+    let unknown = mgr.swarm_move_member(&swarm, "api", Some("gpu-box")).await.unwrap_err();
+    assert!(unknown.message.contains("no machine gpu-box"), "{unknown:?}");
+
+    let partial = json!({ "action":"add", "members":[
+        {"name":"notes","brief":"again","workspace":"scratch","machine":"this-computer"},
+        {"name":"audit","brief":"again","machine":"gpu-box"}
+    ]});
+    let error = mgr.swarm_tool(&coordinator.id, "swarm", partial).await.unwrap_err();
+    assert!(error.message.contains("Already added (starting or queued): notes. Failed: audit:"), "{error:?}");
+    let board = mgr.swarm(&swarm).unwrap();
+    assert_eq!(board.swarm.members.iter().filter(|m| m.name == "notes").count(), 1);
+    assert!(!board.swarm.members.iter().any(|m| m.name == "audit"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scratch_swarm_uses_the_requested_machine_without_a_git_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (mgr, machines) = swarm_with_machine(root);
+    let research = mgr
+        .create(NewAgentTask {
+            prompt: text("@build-01 again"),
+            provider: "claude".into(),
+            swarm: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &research.id, AgentStatus::Ready).await;
+    let request = |machine: Option<&str>| json!({"action":"add","members":[{"name":"market","agent":"gemini","brief":"again","workspace":"scratch","machine":machine}]});
+    let denied = mgr.swarm_tool(&research.id, "swarm", request(Some("this-computer"))).await.unwrap_err();
+    assert!(denied.message.contains("user requested @build-01"), "{denied:?}");
+    mgr.swarm_tool(&research.id, "swarm", request(None)).await.unwrap();
+    let id = &research.swarm.unwrap().swarm_id;
+    let research_board = mgr.swarm(id).unwrap();
+    let member = &research_board.swarm.members[1];
+    let task_id = member.task.as_ref().unwrap();
+    wait_for(&mgr, task_id, AgentStatus::Ready).await;
+    let snapshot = mgr.task_snapshot(task_id).unwrap();
+    let expected = format!("/srv/b1/scratch/{task_id}");
+    assert_eq!(snapshot.remote.unwrap().cwd, expected);
+    assert!(snapshot.branch.is_none() && snapshot.base_commit.is_none());
+    assert!(snapshot.cwd.0.is_dir() && snapshot.cwd.0 != root);
+    assert!(machines.checkouts.lock().is_empty());
+    assert!(machines.launches.lock().iter().any(|(m, c)| m == "b1" && c == &expected));
+    mgr.swarm_move_member(id, "market", Some("this-computer")).await.unwrap();
+    mgr.swarm_move_member(id, "market", Some("build-01")).await.unwrap();
+    assert_eq!(mgr.task_snapshot(task_id).unwrap().remote.unwrap().cwd, expected);
+    assert!(machines.pulls.lock().is_empty());
+    assert!(machines.pushes.lock().is_empty());
+}
+
+#[tokio::test]
+async fn change_reads_of_a_task_coalesce_and_never_answer_with_an_older_read() {
+    let flights = Arc::new(ReadFlights::<u32>::default());
+    let reads = Arc::new(AtomicU32::new(0));
+    let (release, gate) = tokio::sync::watch::channel(false);
+    let read = |flights: Arc<ReadFlights<u32>>, reads: Arc<AtomicU32>, mut gate: tokio::sync::watch::Receiver<bool>| async move {
+        flights
+            .read("task", async move {
+                let n = reads.fetch_add(1, Ordering::SeqCst) + 1;
+                gate.wait_for(|open| *open).await.unwrap();
+                Ok(n)
+            })
+            .await
+            .unwrap()
+    };
+    // The first read starts; ten requests arrive while it runs.
+    let first = tokio::spawn(read(flights.clone(), reads.clone(), gate.clone()));
+    while reads.load(Ordering::SeqCst) == 0 {
+        tokio::task::yield_now().await;
+    }
+    let waiting: Vec<_> = (0..10).map(|_| tokio::spawn(read(flights.clone(), reads.clone(), gate.clone()))).collect();
+    tokio::task::yield_now().await;
+    release.send(true).unwrap();
+    assert_eq!(first.await.unwrap(), 1);
+    // They were made after the first read started: all of them share one later read.
+    for request in waiting {
+        assert_eq!(request.await.unwrap(), 2);
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    // Nothing is kept once the reads are done.
+    assert!(flights.flights.lock().is_empty());
+    // A later request reads again.
+    assert_eq!(read(flights.clone(), reads.clone(), gate.clone()).await, 3);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn moving_a_working_member_ends_its_turn_before_its_commits_come_here() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(root).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "start"]);
+    let (mgr, machines) = swarm_with_machine(root);
+    machines.fail_checkout.store(false, Ordering::Release);
+    let coordinator = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), swarm: true, ..Default::default() })
+        .await
+        .unwrap();
+    let swarm = coordinator.swarm.clone().unwrap().swarm_id;
+    wait_for(&mgr, &coordinator.id, AgentStatus::Ready).await;
+    let add = json!({ "action": "add", "members": [
+        { "name": "api", "brief": "wait", "agent": "gemini", "machine": "build-01" }
+    ]});
+    mgr.swarm_tool(&coordinator.id, "swarm", add).await.unwrap();
+    let api = mgr.swarm(&swarm).unwrap().swarm.members[1].task.clone().unwrap();
+    wait_for(&mgr, &api, AgentStatus::Running).await;
+
+    mgr.swarm_move_member(&swarm, "api", Some("this-computer")).await.unwrap();
+    assert!(mgr.task_snapshot(&api).unwrap().remote.is_none());
+    let pulls = machines.pulled_after_cancel.lock().clone();
+    assert!(!pulls.is_empty() && pulls.iter().all(|after| *after), "commits come once its turn ended: {pulls:?}");
+    // The move wakes it here. Its boss hears about the woken turn that ended without a post, not
+    // about the turn the move stopped.
+    let silent = |mgr: &AgentManager| {
+        mgr.swarm(&swarm).unwrap().posts.iter().filter(|p| p.text.contains("[silent] api")).count()
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while silent(&mgr) == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the woken turn ends");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let posts = mgr.swarm(&swarm).unwrap().posts;
+    assert!(posts.iter().any(|p| p.text.starts_with("@api You now run on this computer")));
+    assert_eq!(silent(&mgr), 1, "{posts:?}");
 }

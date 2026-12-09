@@ -919,6 +919,7 @@ describe("plugin prompts", () => {
           kind: "quickPick",
           title: "Pick targets",
           multiple: true,
+          anchor: null,
           items: [
             { key: "a", label: "Alpha", description: null },
             { key: "b", label: "Beta", description: "second" },
@@ -1542,7 +1543,7 @@ describe("marketplace", () => {
     expect(asked[0]).toMatchObject({ pluginId: "hello", kind: "install" });
   });
 
-  it("lists community plugins before the examples, selects the first and installs from a row", async () => {
+  it("lists featured and all plugins, selects the first and installs from a row", async () => {
     setConsentPrompt(async () => ({ optional: [] }));
     const entry = (id: string, name: string, more: object = {}) => ({
       id,
@@ -1564,7 +1565,6 @@ describe("marketplace", () => {
       ...createMemoryPluginsBackend([], sampleCatalog()),
       marketUrl: async () => "https://plugins.example/index.json",
       market: async () => [
-        entry("openidea.sample", "Sample"),
         entry("acme.rare", "Rare", { downloads: 2 }),
         entry("acme.popular", "Popular", { downloads: 1500, featured: true, publisherName: "Acme Inc." }),
       ],
@@ -1576,16 +1576,14 @@ describe("marketplace", () => {
     const user = userEvent.setup();
     render(<PluginsPage />);
     const list = await screen.findByRole("list", { name: "Available plugins" });
-    await waitFor(() => expect(within(list).getByText("Examples")).toBeInTheDocument());
+    await waitFor(() => expect(within(list).getByText("All Plugins")).toBeInTheDocument());
     const headers = within(list)
-      .getAllByText(/^(Featured|All Plugins|Examples|Local)$/)
+      .getAllByText(/^(Featured|All Plugins|Local)$/)
       .map((h) => h.textContent);
-    expect(headers).toEqual(["Featured", "All Plugins", "Examples", "Local"]);
+    expect(headers).toEqual(["Featured", "All Plugins", "Local"]);
     // The first listed plugin is shown without a click.
     expect(screen.getByRole("heading", { name: "Popular" })).toBeInTheDocument();
     expect(screen.getByText("Signed by:").nextElementSibling).toHaveTextContent("Acme Inc.");
-    await user.click(within(list).getByText("Sample"));
-    expect(screen.getByRole("note")).toHaveTextContent("not maintained as a product");
     await user.click(within(list).getByRole("button", { name: "Install Rare" }));
     await waitFor(() => expect(downloads).toEqual(["acme.rare"]));
   });

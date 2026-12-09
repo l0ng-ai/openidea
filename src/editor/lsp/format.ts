@@ -12,7 +12,7 @@ import { isolateHistory } from "@codemirror/commands";
 import type { EditorState, Text, TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { ExternalFormatter } from "@/bindings";
-import { commands, IpcError } from "@/platform/ipc";
+import { call, commands, IpcError } from "@/platform/ipc";
 import { notifications } from "@/workbench/contributions";
 import { shortcutLabel } from "@/platform/keymap";
 import { executeAction } from "@/platform/actions";
@@ -362,8 +362,34 @@ function contributedFormatChanges(
   );
 }
 
+/** The lines changed since the last commit, as document ranges; none outside version control. */
+export async function vcsChangedRanges(
+  target: EditorView | DocumentAttachment,
+): Promise<Array<{ from: number; to: number }>> {
+  const path = "context" in target ? target.path : docOf(target)?.path;
+  if (!path) return [];
+  // The hunks are computed against the backend's copy of the text.
+  if ("context" in target) await target.synced();
+  else await whenSynced(target);
+  let hunks;
+  try {
+    hunks = await call(commands.vcsLineHunks(path));
+  } catch {
+    return [];
+  }
+  const doc = "context" in target ? target.contents() : target.state.doc;
+  return hunks
+    .filter((h) => h.lines > 0 && h.start < doc.lines)
+    .map((h) => ({ from: doc.line(h.start + 1).from, to: doc.line(Math.min(h.start + h.lines, doc.lines)).to }));
+}
+
 /** The dialog's last choices, as IDEA remembers them. */
-let lastOptions: ReformatOptions = { selectionOnly: true, optimizeImports: false, rearrange: false };
+let lastOptions: ReformatOptions = {
+  selectionOnly: true,
+  changedTextOnly: false,
+  optimizeImports: false,
+  rearrange: false,
+};
 
 /** What Reformat File can do besides reformatting; `rearrange` only for languages that have it. */
 export interface ReformatSteps {
@@ -386,10 +412,12 @@ export async function reformatDialog(
   }
   const sel = view.state.selection.main;
   const name = ctx.path.slice(ctx.path.lastIndexOf("/") + 1);
+  const changed = await vcsChangedRanges(view);
   openPopup({
     kind: "reformat",
     title: tx`Reformat File: ${name}`,
     hasSelection: !sel.empty,
+    hasVcsChanges: changed.length > 0,
     canOptimizeImports: !contributedAt(view.state, CONTRIBUTED_FORMAT, 0),
     canRearrange: !!steps.rearrange,
     initial: lastOptions,
@@ -399,12 +427,18 @@ export async function reformatDialog(
           ...lastOptions,
           ...options,
           selectionOnly: sel.empty ? lastOptions.selectionOnly : options.selectionOnly,
+          // As IDEA: remembered only when the choice was offered and Selected text wasn't taken.
+          changedTextOnly:
+            options.selectionOnly || !changed.length ? lastOptions.changedTextOnly : options.changedTextOnly,
         };
         view.focus();
         if (options.optimizeImports) await steps.optimizeImports(view);
+        const wholeFile = !options.selectionOnly && !options.changedTextOnly;
         // Members move as a whole, so only a whole-file run rearranges them.
-        if (options.rearrange && !options.selectionOnly) await steps.rearrange?.(view);
-        await formatDocument(view, { explicit: true, selectionOnly: options.selectionOnly });
+        if (options.rearrange && wholeFile) await steps.rearrange?.(view);
+        // The changed lines again: optimizing imports may have moved them.
+        const ranges = options.changedTextOnly && !options.selectionOnly ? await vcsChangedRanges(view) : undefined;
+        await formatDocument(view, { explicit: true, selectionOnly: options.selectionOnly, ranges });
       })(),
   });
 }

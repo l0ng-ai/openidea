@@ -8682,10 +8682,7 @@
   "{program} is not installed.": "{program} не установлен.",
   "Create a project, open a folder from disk or clone a repository from version control.": "Создайте проект, откройте папку с диска или клонируйте репозиторий из системы контроля версий.",
   "{path} already exists and is not empty": "{path} уже существует и не пуст",
-  "Example": "Пример",
-  "Shows how to use the plugin API; not maintained as a product.": "Демонстрирует использование API плагинов; не поддерживается как продукт.",
   "{count} downloads": "Загрузок: {count}",
-  "This plugin shows how to use the plugin API and is not maintained as a product. Build on it in your own repository.": "Этот плагин демонстрирует использование API плагинов и не поддерживается как продукт. Развивайте его в собственном репозитории.",
   "Suggested because this project has {path}.": "Предложено, так как в этом проекте есть {path}.",
   "Suggested for This Project": "Рекомендовано для этого проекта",
   "Featured": "Рекомендуемые",
@@ -9196,7 +9193,6 @@
   "sbt projects": "Проекты sbt",
   "No sbt projects": "Нет проектов sbt",
   "Reload sbt Projects": "Перезагрузить проекты sbt",
-  "Re-reads the projects of build.sbt": "Повторно считывает проекты из build.sbt",
   "Run sbt Task": "Запустить задачу sbt",
   "sbt Task": "Задача sbt",
   "Open build.sbt": "Открыть build.sbt",
@@ -10275,5 +10271,7 @@
   "from plugin {id}": "из плагина {id}",
   "unsupported manifest": "неподдерживаемый манифест",
   "Replace the existing plugin directory": "Заменить существующую папку плагина",
-  "Copilot enables plugins for one repository only when they come from a marketplace.": "Copilot включает плагины для отдельного репозитория, только если они получены из маркетплейса."
+  "Copilot enables plugins for one repository only when they come from a marketplace.": "Copilot включает плагины для отдельного репозитория, только если они получены из маркетплейса.",
+  "Aspire Dashboard is ready": "Панель мониторинга Aspire готова",
+  "Open Dashboard": "Открыть панель мониторинга"
 }

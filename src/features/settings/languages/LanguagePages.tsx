@@ -336,6 +336,7 @@ export function RubyPage() {
 export function RustPage() {
   const [toolchain] = useSetting<string>("languages.rust.toolchain");
   const [checkOnSave, setCheckOnSave] = useSetting<boolean>("languages.rust.checkOnSave");
+  const [checkOnTheFly, setCheckOnTheFly] = useSetting<boolean>("languages.rust.checkOnTheFly");
   const [checkCommand, setCheckCommand] = useSetting<string>("languages.rust.checkCommand");
   const [rustfmtArgs, setRustfmtArgs] = useSetting<string>("languages.rust.rustfmtArgs");
   const { list } = useDetected("rust");
@@ -380,6 +381,13 @@ export function RustPage() {
           checked={checkOnSave}
           onChange={setCheckOnSave}
           hint="rust-analyzer runs the tool after each save and reports its diagnostics."
+        />
+        <Toggle
+          label="Run external linter on the fly"
+          checked={checkOnSave && checkOnTheFly}
+          disabled={!checkOnSave}
+          onChange={setCheckOnTheFly}
+          hint="Saves the files a moment after you stop typing in a Rust file, so the tool checks the code as you edit it."
         />
       </Section>
       <Section title="Rustfmt" stackFields>
