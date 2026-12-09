@@ -411,7 +411,7 @@ describe("inline Interrupted banner, Waiting for network banner, and RecoveryTur
     await vi.waitFor(() => expect(backend.cancel).toHaveBeenCalledWith("n1"));
   });
 
-  it("shows the retry number during backoff and offers Retry once Cursor is still at capacity", async () => {
+  it("shows the retry number during backoff and offers Retry once Cursor keeps failing", async () => {
     const task = makeTask("cursor-retry", {
       provider: "cursor",
       status: "running",
@@ -438,7 +438,7 @@ describe("inline Interrupted banner, Waiting for network banner, and RecoveryTur
         onOpenSubagent={() => {}}
       />,
     );
-    expect(screen.getByText("Cursor is still at capacity. Automatic retries have stopped.")).toBeVisible();
+    expect(screen.getByText("Cursor requests kept failing. Automatic retries have stopped.")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await vi.waitFor(() => expect(backend.resumeTask).toHaveBeenCalledWith(paused.id));
   });

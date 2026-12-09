@@ -1122,10 +1122,10 @@ window_take_launch                           always             desktop      bin
 window_take_settings_init                    always             desktop      bindings sync
 window_toggle_fullscreen                     always             desktop      bindings sync
 window_toggle_zoom                           always             desktop      bindings sync
-workspace_attach                             always             desktop      bindings async
-workspace_create                             always             desktop      bindings async
-workspace_discover_projects                  always             desktop      bindings async
-workspace_update                             always             desktop      bindings async
+workspace_attach                             always             project_host bindings async
+workspace_create                             always             project_host bindings async
+workspace_discover_projects                  always             project_host bindings async
+workspace_update                             always             project_host bindings async
 wsl_distros                                  always             desktop      bindings async
 wsl_resolve                                  always             desktop      bindings sync
 xcode_app_icon                               always             desktop      bindings async

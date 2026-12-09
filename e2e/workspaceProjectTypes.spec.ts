@@ -81,7 +81,7 @@ test("sorts collapsed workspace roots by project type, shows their icons and ref
     ["mobile", "project-flutter"],
     ["dart", "file-dart"],
     ["library", "gradle-project"],
-    ["server", "maven-project"],
+    ["server", "maven-module"],
     ["rust", "file-cargo"],
     ["py", "file-python"],
     ["site", "project-vite"],

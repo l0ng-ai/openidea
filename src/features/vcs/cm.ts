@@ -47,8 +47,16 @@ import { overviewLane } from "@/editor/core/cm/lanes";
 import { LINE_INSET, LINE_INSET_VAR } from "@/editor/core/cm/lineInset";
 import { growToLineBoxes, rowBoxes } from "@/editor/core/cm/selectionLayer";
 import { caretExtension, fontZoom as fontZoomField, richTextCopyExtension } from "@/editor/core/cm/prefs";
-import { fontExtension, tooltipBounds } from "@/editor/core/cm/setup";
-import { caretStyles, findLocals, findStyles, markWidgetStyles, overviewStyles } from "@/editor/core/cm/theme";
+import { braceMatching, fontExtension, tooltipBounds } from "@/editor/core/cm/setup";
+import {
+  bracketStyles,
+  caretStyles,
+  EDITOR_BRACE,
+  findLocals,
+  findStyles,
+  markWidgetStyles,
+  overviewStyles,
+} from "@/editor/core/cm/theme";
 import { fileTabSizeExtension } from "@/editor/core/fileTabSize";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
@@ -370,6 +378,7 @@ export const diffWords: Extension = [
 export const viewerTheme = EditorView.theme(
   {
     ...overviewStyles,
+    ...bracketStyles,
     "&.cm-editor": { height: "100%" },
     "&": {
       // The editor colour scheme's surface and text, as the regular editor (a scheme other than
@@ -378,6 +387,7 @@ export const viewerTheme = EditorView.theme(
       color: "var(--fg-editor, var(--fg))",
       fontSize: "var(--openidea-editor-font-size, var(--fs-code))",
       ...findLocals,
+      "--editor-brace": EDITOR_BRACE,
     },
     ".cm-scroller": {
       backgroundColor: "inherit",
@@ -543,20 +553,25 @@ export const viewerTheme = EditorView.theme(
 
 const caretSlot = new Compartment();
 const fontSlot = new Compartment();
+const braceSlot = new Compartment();
+
+const braceExtension = (): Extension => (editorPrefs().codeEditing.highlightBraces ? braceMatching : []);
 
 const editorSettings = () => useProject.getState().settings?.editor;
 
 /**
- * The editor's caret (Settings › Editor › General › Appearance) and font
- * (Settings › Editor › Font), kept in step with the settings.
+ * The editor's caret (Settings › Editor › General › Appearance), font
+ * (Settings › Editor › Font) and brace highlight, kept in step with the settings.
  */
 function viewerEditorLook(): Extension {
   return [
     caretSlot.of(caretExtension(editorPrefs())),
     fontSlot.of(fontExtension(editorSettings())),
+    braceSlot.of(braceExtension()),
     ViewPlugin.define((view) => {
       let appearance = editorPrefs().appearance;
       let editor = editorSettings();
+      let braces = editorPrefs().codeEditing.highlightBraces;
       const unsubscribe = useProject.subscribe(() => {
         const effects: StateEffect<unknown>[] = [];
         const next = editorPrefs();
@@ -567,6 +582,10 @@ function viewerEditorLook(): Extension {
         if (editorSettings() !== editor) {
           editor = editorSettings();
           effects.push(fontSlot.reconfigure(fontExtension(editor)));
+        }
+        if (next.codeEditing.highlightBraces !== braces) {
+          braces = next.codeEditing.highlightBraces;
+          effects.push(braceSlot.reconfigure(braceExtension()));
         }
         if (effects.length) view.dispatch({ effects });
       });

@@ -69,8 +69,18 @@ type Pending = Arc<Mutex<HashMap<u64, PendingPrompt>>>;
 struct PendingPrompt {
     command_id: Option<u64>,
     prompt: String,
-    tx: mpsc::Sender<Option<String>>,
+    reply: Reply,
 }
+
+/// Where an answer goes: a helper process's connection, or this process's own SSH connection.
+enum Reply {
+    Helper(mpsc::Sender<Option<String>>),
+    InProcess(tokio::sync::oneshot::Sender<(Option<String>, bool)>),
+}
+
+/// Asks the user `prompt` (offering "Remember" with the flag) for this process's own SSH
+/// connections: the answer and whether to remember it, `None` when cancelled.
+pub type AuthPrompt = Arc<dyn Fn(String, bool) -> crate::session::PromptAnswer + Send + Sync>;
 
 /// Serves prompts to `on_prompt`; answers come back through [`AskpassServer::answer`].
 pub struct AskpassServer {
@@ -79,6 +89,8 @@ pub struct AskpassServer {
     exe: std::path::PathBuf,
     helpers: tempfile::TempDir,
     pending: Pending,
+    next: Arc<AtomicU64>,
+    on_prompt: Arc<dyn Fn(AskpassPrompt) + Send + Sync>,
 }
 
 impl AskpassServer {
@@ -103,11 +115,13 @@ impl AskpassServer {
         let port = listener.local_addr()?.port();
         let token = random_token();
         let pending: Pending = Arc::default();
-        let (t, p) = (token.clone(), pending.clone());
+        let next = Arc::new(AtomicU64::new(1));
+        let (t, p, n) = (token.clone(), pending.clone(), next.clone());
+        let prompts = on_prompt.clone();
         std::thread::Builder::new()
             .name("askpass".into())
             .spawn(move || {
-                let next = AtomicU64::new(1);
+                let next = n;
                 for stream in listener.incoming().flatten() {
                     let id = next.fetch_add(1, Ordering::Relaxed);
                     let (t, p, on_prompt) = (t.clone(), p.clone(), on_prompt.clone());
@@ -117,7 +131,27 @@ impl AskpassServer {
                 }
             })
             .map_err(|e| IdeError::internal(format!("askpass: {e}")))?;
-        Ok(Self { port, token, exe, helpers, pending })
+        Ok(Self { port, token, exe, helpers, pending, next, on_prompt: prompts })
+    }
+
+    /// Prompts of this process's own SSH connections (an encrypted key's passphrase), shown and
+    /// answered like a helper's.
+    pub fn prompter(&self) -> AuthPrompt {
+        let (pending, next, on_prompt) = (self.pending.clone(), self.next.clone(), self.on_prompt.clone());
+        Arc::new(move |prompt: String, remember: bool| {
+            let id = next.fetch_add(1, Ordering::Relaxed);
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            pending
+                .lock()
+                .insert(id, PendingPrompt { command_id: None, prompt: prompt.clone(), reply: Reply::InProcess(tx) });
+            on_prompt(AskpassPrompt { id, kind: classify(&prompt), remember, prompt });
+            let pending = pending.clone();
+            Box::pin(async move {
+                let answer = tokio::time::timeout(ANSWER_TIMEOUT, rx).await.ok().and_then(Result::ok);
+                pending.lock().remove(&id);
+                answer.and_then(|(text, remember)| text.map(|t| (t, remember)))
+            })
+        })
     }
 
     /// Answers prompt `id` (`None`: cancelled). `remember` asks the git
@@ -130,7 +164,14 @@ impl AskpassServer {
             {
                 store.answered(command_id, &p.prompt, a, remember);
             }
-            let _ = p.tx.send(answer);
+            match p.reply {
+                Reply::Helper(tx) => {
+                    let _ = tx.send(answer);
+                }
+                Reply::InProcess(tx) => {
+                    let _ = tx.send((answer, remember));
+                }
+            }
         }
     }
 
@@ -183,7 +224,10 @@ fn serve(
             None
         } else {
             let (tx, rx) = mpsc::channel();
-            pending.lock().insert(id, PendingPrompt { command_id: req.command_id, prompt: prompt.clone(), tx });
+            pending.lock().insert(
+                id,
+                PendingPrompt { command_id: req.command_id, prompt: prompt.clone(), reply: Reply::Helper(tx) },
+            );
             on_prompt(AskpassPrompt {
                 id,
                 kind: classify(&prompt),
@@ -262,6 +306,29 @@ mod tests {
             classify("Are you sure you want to continue connecting (yes/no/[fingerprint])? "),
             AskpassKind::Confirm
         );
+    }
+
+    #[tokio::test]
+    async fn prompts_of_this_process_are_answered_with_remember_or_cancelled() {
+        let seen: Arc<Mutex<Vec<AskpassPrompt>>> = Arc::default();
+        let s = seen.clone();
+        let server = AskpassServer::start("helper".into(), Arc::new(move |p| s.lock().push(p))).unwrap();
+        let prompt = server.prompter();
+        let answer = prompt("Enter passphrase for key '/k':".into(), true);
+        let p = seen.lock()[0].clone();
+        assert_eq!(
+            (p.prompt.as_str(), p.kind, p.remember),
+            ("Enter passphrase for key '/k':", AskpassKind::Secret, true)
+        );
+        server.answer(p.id, Some("pw".into()), true);
+        assert_eq!(answer.await, Some(("pw".to_owned(), true)));
+
+        let cancelled = prompt("Bad passphrase, try again for /k:".into(), true);
+        let id = seen.lock()[1].id;
+        assert_ne!(id, p.id);
+        server.answer(id, None, false);
+        assert_eq!(cancelled.await, None);
+        assert!(server.pending.lock().is_empty());
     }
 
     #[test]

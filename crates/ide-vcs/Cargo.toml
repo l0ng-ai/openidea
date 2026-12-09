@@ -24,6 +24,7 @@ regex-lite = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+tokio = { version = "1", default-features = false, features = ["sync"] }
 
 [dev-dependencies]
 tempfile.workspace = true
