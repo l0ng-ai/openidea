@@ -103,6 +103,15 @@ agent_skills_preview                         always             project_host bin
 agent_skills_set_mode                        always             project_host bindings sync
 agent_stop_background                        always             project_host bindings async
 agent_subscribe                              always             project_host bindings sync
+agent_swarm_available                        always             project_host bindings sync
+agent_swarm_get                              always             project_host bindings sync
+agent_swarm_list                             always             project_host bindings sync
+agent_swarm_machine_agents                   trusted            project_host bindings async
+agent_swarm_machines                         always             project_host bindings sync
+agent_swarm_move_member                      trusted            project_host bindings async
+agent_swarm_remove_member                    always             project_host bindings sync
+agent_swarm_resume                           trusted            project_host bindings sync
+agent_swarm_stop                             always             project_host bindings sync
 agent_unarchive                              always             project_host bindings sync
 agent_unqueue                                always             project_host bindings sync
 agent_unsubscribe                            always             project_host bindings sync
@@ -135,6 +144,7 @@ app_update_announcement                      always             desktop      bin
 app_update_status                            always             desktop      bindings sync
 app_update_window_ready                      always             desktop      bindings sync
 apply_workspace_edit                         always             project_host bindings async
+aspnet_route_sources                         trusted            desktop      bindings async
 assembly_decompile                           always             project_host bindings async
 assembly_members                             always             project_host bindings async
 assembly_probe                               always             project_host bindings async

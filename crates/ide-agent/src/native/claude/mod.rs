@@ -69,6 +69,27 @@ pub(crate) fn connect(
     Ok(super::serve(shim, client))
 }
 
+/// [`connect`] to `claude` on another machine, started in `cwd` there by `start`.
+pub(crate) fn connect_remote(
+    spec: &ProviderSpec,
+    cwd: &str,
+    client: Arc<dyn Handler>,
+    on_stderr: Box<dyn Fn(String) + Send + Sync>,
+    start: cli::StartRemote,
+) -> std::io::Result<Peer> {
+    let config = Config {
+        program: spec.executable().to_owned(),
+        args: spec.args.clone(),
+        env: spec.env.clone(),
+        // Its transcripts are on that machine.
+        config_dir: None,
+        pending_dir: ide_core::private_temp::dir("claude")?,
+        cwd: PathBuf::from(cwd),
+    };
+    let shim = Shim::new(config, Arc::new(cli::Remote(start)), Arc::from(on_stderr));
+    Ok(super::serve(shim, client))
+}
+
 /// What discovery found: ACP `availableCommands`, `configOptions` for the configured model,
 /// and each model's effort option by model value (`None`: none).
 pub(crate) struct Discovered {
