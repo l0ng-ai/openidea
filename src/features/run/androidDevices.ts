@@ -40,7 +40,9 @@ function stateLabel(state: string): string {
   }
 }
 
-const api = (level: number | null) => (level === null ? null : tx`API ${level}`);
+/** `API 35`, unless the AVD's name already says it (`Pixel 9 API 35`). */
+const api = (level: number | null, name = "") =>
+  level === null || name.includes(`API ${level}`) ? null : tx`API ${level}`;
 const join = (...parts: (string | null | undefined)[]) => parts.filter(Boolean).join(" · ") || null;
 
 /** The chooser's devices: physical devices, then running emulators, then the AVDs that are not running. */
@@ -55,7 +57,7 @@ export function androidDeviceList(targets: AndroidRunTargets): Device[] {
       emulators.push({
         id: avd ? AVD + avd.name : d.serial,
         name: avd?.displayName ?? d.model?.replaceAll("_", " ") ?? d.serial,
-        detail: join(avd ? api(avd.apiLevel) : null, d.serial, state),
+        detail: join(avd ? api(avd.apiLevel, avd.displayName) : null, d.serial, state),
         group: tx("Running Emulators"),
         running: online,
       });
@@ -74,7 +76,7 @@ export function androidDeviceList(targets: AndroidRunTargets): Device[] {
     .map((a) => ({
       id: AVD + a.name,
       name: a.displayName,
-      detail: api(a.apiLevel),
+      detail: api(a.apiLevel, a.displayName),
       group: tx("Virtual Devices"),
       running: false,
     }));

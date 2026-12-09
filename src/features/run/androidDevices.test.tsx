@@ -90,6 +90,7 @@ describe("Android device list", () => {
         avd("Pixel_9", "Pixel 9", 35, "emulator-5554"),
         avd("Tablet", "Tablet", 34, "emulator-5556"),
         avd("Small", "Small", null),
+        avd("P8", "Pixel 8 API 36", 36),
       ],
       avdError: null,
     });
@@ -100,6 +101,7 @@ describe("Android device list", () => {
       ["Running Emulators", "avd:Pixel_9", "Pixel 9", "API 35 · emulator-5554", true],
       ["Running Emulators", "avd:Tablet", "Tablet", "API 34 · emulator-5556", true],
       ["Virtual Devices", "avd:Small", "Small", null, false],
+      ["Virtual Devices", "avd:P8", "Pixel 8 API 36", null, false],
     ]);
   });
 
