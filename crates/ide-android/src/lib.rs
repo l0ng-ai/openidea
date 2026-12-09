@@ -246,7 +246,8 @@ pub fn run_targets() -> IdeResult<AndroidRunTargets> {
     let devices = devices()?;
     let running: Vec<(String, String)> = devices
         .iter()
-        .filter(|d| d.serial.starts_with("emulator-") && d.is_online())
+        // The console answers while the device is still booting (offline to adb).
+        .filter(|d| d.serial.starts_with("emulator-"))
         .filter_map(|d| avd::emulator_avd_name(&adb, &d.serial).map(|name| (d.serial.clone(), name)))
         .collect();
     let home = avd_home(|k| std::env::var_os(k));
