@@ -2806,7 +2806,7 @@
   margin-block: 0;
 }
 .processBody > .commandCard:not(:has(.toolDetails[open])) {
-  border: 0;
+  border-color: transparent;
   border-radius: var(--radius-row);
   background: transparent;
 }
