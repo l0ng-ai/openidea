@@ -15,7 +15,6 @@ import { useTx } from "@/platform/i18n";
 import { call, commands, isTauri, type RunImportSource } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
-import { closeDialogWindow } from "@/workbench/dialogWindow";
 import { OverlayHost } from "@/workbench/OverlayHost";
 import { useApplyTheme, windowBackgroundHex } from "@/workbench/theme";
 import { WindowResizeHandles } from "@/workbench/WindowResizeHandles";
@@ -134,6 +133,7 @@ export function RunConfigsWindow() {
   const { parent, ready, launch, launchKey } = useRunConfigsWindow();
   const savedAnyRef = useRef(false);
   const closedSentRef = useRef(false);
+  const closingRef = useRef(false);
   const windowTitle = tx("Run/Debug Configurations");
 
   useEffect(() => {
@@ -147,20 +147,34 @@ export function RunConfigsWindow() {
     if (launch?.dirty) savedAnyRef.current = false;
   }, [launchKey, launch?.dirty]);
 
-  const emitClosed = () => {
-    if (!parent || closedSentRef.current || !isTauri()) return;
-    closedSentRef.current = true;
-    void emitTo<RunConfigsClosedPayload>(parent, RUN_CONFIGS_CLOSED, { saved: savedAnyRef.current }).catch(() => {});
+  const closeWindow = async () => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    const win = isTauri() ? getCurrentWebviewWindow() : null;
+    try {
+      if (parent && !closedSentRef.current && win) {
+        closedSentRef.current = true;
+        await emitTo<RunConfigsClosedPayload>(parent, RUN_CONFIGS_CLOSED, {
+          saved: savedAnyRef.current,
+        }).catch(() => {});
+      }
+      if (win) await win.destroy();
+    } catch (e) {
+      logError("cannot close Run/Debug Configurations window", e);
+      closingRef.current = false;
+    }
   };
 
   useEffect(() => {
     closedSentRef.current = false;
+    closingRef.current = false;
     if (!parent || !isTauri()) return;
     let disposed = false;
     let off: (() => void) | undefined;
     void getCurrentWebviewWindow()
-      .onCloseRequested(() => {
-        emitClosed();
+      .onCloseRequested((event) => {
+        event.preventDefault();
+        void closeWindow();
       })
       .then((u) => (disposed ? u() : (off = u)));
     return () => {
@@ -181,8 +195,7 @@ export function RunConfigsWindow() {
   };
 
   const handleRequestClose = () => {
-    emitClosed();
-    closeDialogWindow();
+    void closeWindow();
   };
 
   const requestedImport =
