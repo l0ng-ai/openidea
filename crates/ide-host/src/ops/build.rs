@@ -387,6 +387,23 @@ pub struct CMakeProfileList {
     pub presets_error: Option<String>,
 }
 
+/// The Android modules of the last Gradle sync with their build variants, for the Build Variant
+/// chooser and the Android run / test configurations. Reading the sync's cache runs nothing.
+#[command(trust = always)]
+pub async fn android_modules(host: &Host, window: &str) -> IdeResult<Vec<ide_build::android::AndroidModule>> {
+    let project = host.project(window)?;
+    let (root, cache, settings) = (project.root.clone(), project.build_cache_dir(), project.settings.effective());
+    blocking(move || Ok(ide_build::android_modules(&root, &cache, &settings))).await
+}
+
+/// The project's Android SDK and what it lacks (Settings › Languages & Frameworks › Android).
+/// Only reads files.
+#[command(trust = always)]
+pub async fn android_sdk_status(host: &Host, window: &str) -> IdeResult<crate::android_env::AndroidSdkStatus> {
+    let project = host.project(window)?;
+    blocking(move || Ok(crate::android_env::status(&project))).await
+}
+
 /// Reading the profiles runs nothing, so an untrusted project lists them too.
 #[command(trust = always)]
 pub async fn cmake_profiles(host: &Host, window: &str) -> IdeResult<CMakeProfileList> {
@@ -770,6 +787,10 @@ pub async fn build_sync(
         let p = project.clone();
         tokio::task::spawn_blocking(move || p.refresh_repositories());
         project.sink.emit(IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
+        if tool == BuildTool::Gradle {
+            let p = project.clone();
+            tokio::spawn(async move { crate::android_env::after_gradle_sync(&p).await });
+        }
         if tool == BuildTool::Maven
             && model.maven.is_some()
             && let Some(bridge) = &project.kotlin_bridge
@@ -2420,6 +2441,8 @@ mod maven_completion_tests {
 
 ide_command::domain!(
     build:
+    android_modules,
+    android_sdk_status,
     build_compile_file,
     build_dotnet_command,
     build_dotnet_ef,

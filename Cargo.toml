@@ -30,6 +30,7 @@ ide-terminal = { path = "crates/ide-terminal" }
 ide-run = { path = "crates/ide-run" }
 ide-workspace = { path = "crates/ide-workspace" }
 ide-sdk = { path = "crates/ide-sdk" }
+ide-android = { path = "crates/ide-android" }
 ide-build = { path = "crates/ide-build" }
 ide-analysis = { path = "crates/ide-analysis" }
 ide-coverage = { path = "crates/ide-coverage" }

@@ -16,6 +16,14 @@ export const PROJECT_TYPES = {
   flutter: { name: "Flutter", icon: "project-flutter", markers: ["pubspec.yaml"], requires: [".metadata"] },
   dart: { name: "Dart", icon: "file-dart", markers: ["pubspec.yaml"] },
   vite: { name: "Vite", icon: "project-vite", markers: [/^vite\.config\.[cm]?[jt]s$/], requires: ["package.json"] },
+  // Android Studio writes `local.properties` (`sdk.dir`) into every Android project it opens; a
+  // project without one is recognised from its Gradle sync instead (`features/project-tree/projectTypes`).
+  android: {
+    name: "Android",
+    icon: "project-android",
+    markers: ["build.gradle.kts", "build.gradle", "settings.gradle.kts", "settings.gradle"],
+    requires: ["local.properties"],
+  },
   gradle: {
     name: "Gradle",
     icon: "gradle-project",

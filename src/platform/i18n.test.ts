@@ -314,6 +314,8 @@ describe("catalogs", () => {
     "App.xcodeproj",
     // The Swift settings field naming the Xcode a project uses.
     "Xcode",
+    // The Android settings page, named after the platform as in Android Studio.
+    "Android",
     // Apple platforms, the sections of the Xcode project wizard.
     "iOS",
     "macOS",

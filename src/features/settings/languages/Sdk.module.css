@@ -262,6 +262,14 @@
   color: var(--danger);
   white-space: pre-wrap;
 }
+/* A command to copy (the Android page's `sdkmanager` line): wraps instead of being cut off. */
+.command {
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
 .installBar {
   display: flex;
   align-items: center;

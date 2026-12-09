@@ -1662,6 +1662,7 @@ pub struct LanguagesSettings {
     pub zig: ZigSettings,
     pub flutter: FlutterSettings,
     pub swift: SwiftSettings,
+    pub android: AndroidSettings,
 }
 
 impl Default for LanguagesSettings {
@@ -1696,6 +1697,7 @@ impl Default for LanguagesSettings {
             zig: ZigSettings::default(),
             flutter: FlutterSettings::default(),
             swift: SwiftSettings::default(),
+            android: AndroidSettings::default(),
         }
     }
 }
@@ -2028,6 +2030,19 @@ impl SwiftSettings {
         let path = std::path::Path::new(xcode);
         Some(if path.extension().is_some_and(|e| e == "app") { path.join("Contents/Developer") } else { path.into() })
     }
+}
+
+/// Android Studio's "Android SDK Location" and build variants.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AndroidSettings {
+    /// Android SDK folder given to the project's children as `ANDROID_HOME`. Empty = `sdk.dir`
+    /// of the project's `local.properties`, then `ANDROID_HOME` / `ANDROID_SDK_ROOT`, then the
+    /// default folder.
+    pub sdk: String,
+    /// The build variant of each Android module, by Gradle path (`":app": "freeDebug"`); a
+    /// module missing here uses its first `debug` variant.
+    pub build_variants: BTreeMap<String, String>,
 }
 
 /// The Flutter plugin's "Flutter SDK path".

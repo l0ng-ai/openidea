@@ -508,6 +508,12 @@ pub fn set_settings(
             host.runtime.spawn(async move { crate::xcode_env::apply_and_restart(&project).await });
         }
     }
+    // A trusted project's Android SDK reaches its children through the project environment.
+    if ["languages", "languages.android", "languages.android.sdk"].contains(&key) {
+        for project in affected() {
+            host.runtime.spawn(async move { crate::android_env::apply_and_restart(&project).await });
+        }
+    }
     // `flutter daemon` and DevTools run on the Flutter SDK; the next request starts DevTools again.
     if ["languages", "languages.flutter", "languages.flutter.sdk"].contains(&key) {
         for project in affected() {
@@ -578,7 +584,10 @@ pub fn set_settings(
         || key.starts_with("projectStructure.")
         || "languages.java.maven.unlinkedProjects".starts_with(key)
         || "languages.java.maven.linkedProjects".starts_with(key)
-        || "languages.java.gradle.linkedProjects".starts_with(key);
+        || "languages.java.gradle.linkedProjects".starts_with(key)
+        // The selected Android build variants decide which source sets are roots.
+        || "languages.android.buildVariants".starts_with(key)
+        || key.starts_with("languages.android.buildVariants.");
     // Content roots and excludes (files.exclude, ignored names, excluded folders) reach the
     // index and the watchers without reopening the project (the rescan runs in the background).
     if roots_changed || key == "files" || key.starts_with("files.") {

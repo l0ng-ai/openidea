@@ -27,6 +27,58 @@ def processedResources = { Project p, s ->
     } catch (ignored) { null }
 }
 
+// The Android Gradle plugin's DSL as written (AGP 4 to 9): build types, flavors and the folders of
+// every source set. Variants, their source sets and tasks are derived from it on the IDE side:
+// the variant API is not reachable once projects are evaluated, and changed in every AGP major.
+def androidPlugins = [
+    'com.android.application': 'application', 'com.android.library': 'library',
+    'com.android.test': 'test', 'com.android.dynamic-feature': 'dynamic-feature',
+    'com.android.kotlin.multiplatform.library': 'kmp-library',
+]
+def androidModel = { Project p ->
+    def type = androidPlugins.find { p.plugins.hasPlugin(it.key) }?.value
+    if (type == null) return null
+    def m = [type: type]
+    def get = { Closure c -> try { c() } catch (ignored) { null } }
+    def files = { set -> get { set.srcDirs.collect(canon) } ?: [] }
+    def a = p.extensions.findByName('android')
+    if (a == null && type == 'kmp-library') {
+        // AGP 8.2+ `kotlin { androidLibrary { … } }` (`android { … }` in AGP 9): one variant, no DSL source sets.
+        def kotlin = p.extensions.findByName('kotlin')
+        a = get { kotlin.extensions.findByName('androidLibrary') } ?: get { kotlin.extensions.findByName('android') }
+        if (a != null) {
+            m.namespace = get { a.namespace }
+            m.compileSdk = get { a.compileSdk }?.toString()
+            m.minSdk = get { a.minSdk }
+        }
+        return m
+    }
+    if (a == null) return m
+    m.namespace = get { a.namespace }
+    // `compileSdkVersion` names the platform folder (`android-36`, `android-36.1`, `android-TiramisuPrivacySandbox`).
+    m.compileSdk = get { a.compileSdkVersion } ?: get { a.compileSdk }?.toString()
+    def dc = a.defaultConfig
+    m.minSdk = get { dc.minSdk } ?: get { dc.minSdkVersion?.apiLevel }
+    m.targetSdk = get { dc.targetSdk } ?: get { dc.targetSdkVersion?.apiLevel }
+    m.applicationId = get { dc.applicationId }
+    m.applicationIdSuffix = get { dc.applicationIdSuffix }
+    m.testBuildType = get { a.testBuildType }
+    m.buildTypes = a.buildTypes.collect { t -> [name: t.name, applicationIdSuffix: get { t.applicationIdSuffix }] }
+    m.flavorDimensions = (get { a.flavorDimensions } ?: get { a.flavorDimensionList } ?: []).collect { it.toString() }
+    m.productFlavors = a.productFlavors.collect { f ->
+        [name: f.name, dimension: get { f.dimension }, applicationId: get { f.applicationId },
+         applicationIdSuffix: get { f.applicationIdSuffix }]
+    }
+    m.sourceSets = a.sourceSets.collect { s ->
+        def set = [name: s.name, src: (files(s.java) + files(get { s.kotlin })).unique(), res: files(s.res),
+                   resources: files(s.resources), assets: files(s.assets), aidl: files(get { s.aidl })]
+        def manifest = get { s.manifest.srcFile }
+        if (manifest != null) set.manifest = canon(manifest)
+        set
+    }
+    m
+}
+
 def describe = { Project p ->
     def m = [path: identity(p), dir: canon(p.projectDir), buildDir: canon(p.layout.buildDirectory.get().asFile)]
     if (p.gradle.parent != null) m.build = identity(p.rootProject)
@@ -73,6 +125,10 @@ def describe = { Project p ->
         try { lv = java?.toolchain?.languageVersion?.getOrNull() } catch (ignored) {}
         def target = java != null ? java.targetCompatibility : p.findProperty('targetCompatibility')
         m.java = lv != null ? lv.asInt() : (target?.majorVersion as Integer)
+    } catch (ignored) {}
+    try {
+        def model = androidModel(p)
+        if (model != null) m.android = model
     } catch (ignored) {}
     println '@openidea-model\t' + JsonOutput.toJson(m)
 }

@@ -844,7 +844,7 @@ mod tests {
         assert_eq!(std::fs::read(gradle::cache_dir(&cache, "a").join(GRADLE_CACHE)).unwrap(), before);
         let unlinked = ide_core::settings::GradleSettings { linked_projects: Some(vec![]), ..Default::default() };
         assert!(crate::load_linked(root, &cache, None, &Default::default(), &unlinked).gradle.is_empty());
-        assert!(crate::gradle_source_roots(root, &cache, &unlinked).is_empty());
+        assert!(crate::gradle_source_roots(root, &cache, &unlinked, &Default::default()).is_empty());
     }
 
     #[cfg(unix)]
@@ -1014,7 +1014,7 @@ mod tests {
         let src = |p: &str| PathBuf::from(core_src(p));
         let core = PathBuf::from(format!("{b}/modules/core"));
         assert_eq!(
-            gradle::reported_source_roots(&projects),
+            gradle::reported_source_roots(&projects, &Default::default()),
             [
                 (src("main/java"), gradle::ReportedRoot::Source, core.clone()),
                 (src("main/resources"), gradle::ReportedRoot::Resources, core.clone()),

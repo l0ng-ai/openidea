@@ -330,6 +330,16 @@ export const commands = {
 	 *  `clear` empties the device's buffers first.
 	 */
 	androidLogcat: (request: RequestId, serial: string, clear: boolean, onLines: Channel<LogcatLine[]>) => typedError<null, IdeError>(__TAURI_INVOKE("android_logcat", { request, serial, clear, onLines })),
+	/**
+	 *  The Android modules of the last Gradle sync with their build variants, for the Build Variant
+	 *  chooser and the Android run / test configurations. Reading the sync's cache runs nothing.
+	 */
+	androidModules: () => typedError<AndroidModule[], IdeError>(__TAURI_INVOKE("android_modules")),
+	/**
+	 *  The project's Android SDK and what it lacks (Settings › Languages & Frameworks › Android).
+	 *  Only reads files.
+	 */
+	androidSdkStatus: () => typedError<AndroidSdkStatus, IdeError>(__TAURI_INVOKE("android_sdk_status")),
 	appBuildInfo: () => __TAURI_INVOKE<BuildInfo>("app_build_info"),
 	/**  A window vetoed the quit (user cancelled its unsaved-changes prompt). */
 	appCancelQuit: () => __TAURI_INVOKE<void>("app_cancel_quit"),
@@ -5529,6 +5539,67 @@ export type AndroidDevice = {
 	/**  The device's own name from the build (`ro.product.device`). */
 	device: string | null,
 	transportId: string | null,
+};
+
+/**  An Android module of the last Gradle sync, with its selected variant. */
+export type AndroidModule = {
+	/**  Gradle path (`:app`); the key of `languages.android.buildVariants`. */
+	path: string,
+	/**  Absolute module folder. */
+	dir: string,
+	kind: string,
+	namespace: string | null,
+	compileSdk: string | null,
+	minSdk: number | null,
+	targetSdk: number | null,
+	variants: AndroidVariant[],
+	/**  The chosen variant, else the first `debug` one; empty when the module has no variants. */
+	selected: string,
+	/**  `applicationId` of the selected variant (applications and dynamic features). */
+	applicationId: string | null,
+	/**  `:app:assembleFreeDebug`. */
+	assembleTask: string | null,
+	/**  `:app:testFreeDebugUnitTest`. */
+	unitTestTask: string | null,
+	/**  `:app:connectedFreeDebugAndroidTest`, for the test build type only. */
+	androidTestTask: string | null,
+	/**  The activity with a `MAIN` / `LAUNCHER` intent filter, fully qualified. */
+	launcherActivity: string | null,
+};
+
+/**  Settings › Languages & Frameworks › Android: the SDK the project resolves to and what it lacks. */
+export type AndroidSdkStatus = {
+	/**  The SDK folder, `None` when none was found. */
+	path: string | null,
+	/**  `setting`, `localProperties`, `environment` or `default`. */
+	source: string | null,
+	/**  `sdkmanager` packages the SDK lacks for the synced modules (`platform-tools`, `platforms;android-36`). */
+	missing: string[],
+	/**  The command installing `missing`. */
+	installCommand: string | null,
+};
+
+/**  Android Studio's "Android SDK Location" and build variants. */
+export type AndroidSettings = {
+	/**
+	 *  Android SDK folder given to the project's children as `ANDROID_HOME`. Empty = `sdk.dir`
+	 *  of the project's `local.properties`, then `ANDROID_HOME` / `ANDROID_SDK_ROOT`, then the
+	 *  default folder.
+	 */
+	sdk?: string,
+	/**
+	 *  The build variant of each Android module, by Gradle path (`":app": "freeDebug"`); a
+	 *  module missing here uses its first `debug` variant.
+	 */
+	buildVariants?: { [key in string]: string },
+};
+
+/**  A build variant: `freeDebug` is the `free` flavor built with the `debug` build type. */
+export type AndroidVariant = {
+	name: string,
+	buildType: string,
+	/**  One flavor per dimension, in dimension order. */
+	flavors: string[],
 };
 
 export type AppInfo = {
@@ -12951,6 +13022,7 @@ export type LanguagesSettings_Deserialize = {
 	zig?: ZigSettings,
 	flutter?: FlutterSettings,
 	swift?: SwiftSettings,
+	android?: AndroidSettings,
 };
 
 export type LanguagesSettings_Serialize = {
@@ -12976,6 +13048,7 @@ export type LanguagesSettings_Serialize = {
 	zig: ZigSettings,
 	flutter: FlutterSettings,
 	swift: SwiftSettings,
+	android: AndroidSettings,
 };
 
 export type LargeCommitFile = {

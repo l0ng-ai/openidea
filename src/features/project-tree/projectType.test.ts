@@ -41,6 +41,13 @@ describe("project types", () => {
   it("matches file markers against files only", () => {
     expect(detectProjectType(new Set(["Makefile/", "Package.swift/"]))).toBeNull();
   });
+  it("recognizes an Android Gradle project from Android Studio's local.properties", () => {
+    for (const marker of ["build.gradle.kts", "build.gradle", "settings.gradle.kts", "settings.gradle"])
+      expect(detectProjectType(new Set([marker, "local.properties"]))).toBe("android");
+    expect(isProjectMarker("local.properties")).toBe(true);
+    expect(detectProjectType(new Set(["local.properties"]))).toBeNull();
+    expect(detectProjectType(new Set(["build.gradle.kts", "local.properties/"]))).toBe("gradle");
+  });
   it("distinguishes Flutter SDK projects from Dart packages", () => {
     expect(detectProjectType(new Set(["pubspec.yaml", ".metadata"]))).toBe("flutter");
     expect(detectProjectType(new Set(["pubspec.yaml"]))).toBe("dart");
@@ -74,7 +81,7 @@ describe("project types", () => {
     const replacements = (Object.keys(PROJECT_TYPES) as (keyof typeof PROJECT_TYPES)[]).filter(
       (id) => !projectTypeFolderBadge(id),
     );
-    expect(replacements).toEqual(["flutter", "vite", "gradle", "maven"]);
+    expect(replacements).toEqual(["flutter", "vite", "android", "gradle", "maven"]);
     expect(badges).toContain("python");
     for (const id of badges) expect(PROJECT_TYPES[id].icon.startsWith("file-")).toBe(true);
     for (const id of replacements) expect(PROJECT_TYPES[id].icon.startsWith("file-")).toBe(false);

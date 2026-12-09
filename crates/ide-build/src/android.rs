@@ -1,0 +1,751 @@
+//! Android Gradle plugin modules as the Gradle sync reported them (`gradle-model.gradle`):
+//! their build variants (build type × product flavors), the source sets each variant merges,
+//! its generated source folders, `applicationId`, Gradle tasks and launcher activity.
+//! The variants are derived here from the DSL, as AGP derives them (`variantFilter` aside).
+
+use crate::gradle::{ReportedProject, ReportedRoot};
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// `android { … }` of a module, as written.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportedAndroid {
+    /// `application`, `library`, `test`, `dynamic-feature` or `kmp-library`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub namespace: Option<String>,
+    /// The platform folder name (`android-36`), or a bare API level from older reports.
+    #[serde(default)]
+    pub compile_sdk: Option<String>,
+    #[serde(default)]
+    pub min_sdk: Option<u32>,
+    #[serde(default)]
+    pub target_sdk: Option<u32>,
+    #[serde(default)]
+    pub application_id: Option<String>,
+    #[serde(default)]
+    pub application_id_suffix: Option<String>,
+    #[serde(default)]
+    pub test_build_type: Option<String>,
+    #[serde(default)]
+    pub build_types: Vec<BuildType>,
+    #[serde(default)]
+    pub flavor_dimensions: Vec<String>,
+    #[serde(default)]
+    pub product_flavors: Vec<Flavor>,
+    #[serde(default)]
+    pub source_sets: Vec<AndroidSourceSet>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildType {
+    pub name: String,
+    #[serde(default)]
+    pub application_id_suffix: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Flavor {
+    pub name: String,
+    #[serde(default)]
+    pub dimension: Option<String>,
+    #[serde(default)]
+    pub application_id: Option<String>,
+    #[serde(default)]
+    pub application_id_suffix: Option<String>,
+}
+
+/// A DSL source set (`main`, `debug`, `free`, `freeDebug`, `test`, `androidTestFree`, …); absolute folders.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AndroidSourceSet {
+    pub name: String,
+    /// Java and Kotlin folders.
+    #[serde(default)]
+    pub src: Vec<String>,
+    #[serde(default)]
+    pub res: Vec<String>,
+    #[serde(default)]
+    pub resources: Vec<String>,
+    #[serde(default)]
+    pub assets: Vec<String>,
+    #[serde(default)]
+    pub aidl: Vec<String>,
+    #[serde(default)]
+    pub manifest: Option<String>,
+}
+
+/// A build variant: `freeDebug` is the `free` flavor built with the `debug` build type.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidVariant {
+    pub name: String,
+    pub build_type: String,
+    /// One flavor per dimension, in dimension order.
+    pub flavors: Vec<String>,
+}
+
+/// An Android module of the last Gradle sync, with its selected variant.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidModule {
+    /// Gradle path (`:app`); the key of `languages.android.buildVariants`.
+    pub path: String,
+    /// Absolute module folder.
+    pub dir: String,
+    pub kind: String,
+    pub namespace: Option<String>,
+    pub compile_sdk: Option<String>,
+    pub min_sdk: Option<u32>,
+    pub target_sdk: Option<u32>,
+    pub variants: Vec<AndroidVariant>,
+    /// The chosen variant, else the first `debug` one; empty when the module has no variants.
+    pub selected: String,
+    /// `applicationId` of the selected variant (applications and dynamic features).
+    pub application_id: Option<String>,
+    /// `:app:assembleFreeDebug`.
+    pub assemble_task: Option<String>,
+    /// `:app:testFreeDebugUnitTest`.
+    pub unit_test_task: Option<String>,
+    /// `:app:connectedFreeDebugAndroidTest`, for the test build type only.
+    pub android_test_task: Option<String>,
+    /// The activity with a `MAIN` / `LAUNCHER` intent filter, fully qualified.
+    pub launcher_activity: Option<String>,
+}
+
+fn cap(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// `free` + `demo` → `freeDemo`.
+fn camel(parts: &[&str]) -> String {
+    let mut out = String::new();
+    for (i, p) in parts.iter().enumerate() {
+        out.push_str(&if i == 0 { (*p).to_owned() } else { cap(p) });
+    }
+    out
+}
+
+impl ReportedAndroid {
+    /// Flavor combinations × build types, in AGP's order.
+    pub fn variants(&self) -> Vec<AndroidVariant> {
+        // Flavors grouped by dimension, in dimension order; a single dimension may be left unnamed.
+        let mut groups: Vec<Vec<&str>> = Vec::new();
+        if !self.product_flavors.is_empty() {
+            let dims: Vec<&str> = if self.flavor_dimensions.is_empty() {
+                vec![""]
+            } else {
+                self.flavor_dimensions.iter().map(String::as_str).collect()
+            };
+            let single = dims.len() == 1;
+            for dim in dims.iter().copied() {
+                let flavors = self
+                    .product_flavors
+                    .iter()
+                    .filter(|f| f.dimension.as_deref().unwrap_or(if single { dim } else { "" }) == dim)
+                    .map(|f| f.name.as_str())
+                    .collect::<Vec<_>>();
+                if !flavors.is_empty() {
+                    groups.push(flavors);
+                }
+            }
+        }
+        let mut combos: Vec<Vec<&str>> = vec![Vec::new()];
+        for group in &groups {
+            combos =
+                combos.iter().flat_map(|c| group.iter().map(move |f| [c.as_slice(), &[*f][..]].concat())).collect();
+        }
+        let mut out = Vec::new();
+        for combo in &combos {
+            for bt in &self.build_types {
+                let name = if combo.is_empty() { bt.name.clone() } else { camel(combo) + &cap(&bt.name) };
+                out.push(AndroidVariant {
+                    name,
+                    build_type: bt.name.clone(),
+                    flavors: combo.iter().map(|f| (*f).to_owned()).collect(),
+                });
+            }
+        }
+        out
+    }
+
+    /// The chosen variant when the module has it, else the first `debug` one, else the first.
+    pub fn select(&self, chosen: Option<&str>) -> Option<AndroidVariant> {
+        let variants = self.variants();
+        variants
+            .iter()
+            .find(|v| Some(v.name.as_str()) == chosen)
+            .or_else(|| variants.iter().find(|v| v.build_type == "debug"))
+            .or(variants.first())
+            .cloned()
+    }
+
+    fn test_build_type(&self) -> &str {
+        self.test_build_type.as_deref().unwrap_or("debug")
+    }
+
+    /// Source set names `variant` merges, lowest priority first: `main`, the flavors, the flavor
+    /// combination, the build type, the variant. `prefix` is `""`, `test`, `androidTest` or `testFixtures`.
+    fn set_names(variant: &AndroidVariant, prefix: &str) -> Vec<String> {
+        let mut names = vec!["main".to_owned()];
+        // AGP gives the first dimension the highest priority: it is merged last among the flavors.
+        names.extend(variant.flavors.iter().rev().cloned());
+        if variant.flavors.len() > 1 {
+            names.push(camel(&variant.flavors.iter().map(String::as_str).collect::<Vec<_>>()));
+        }
+        if !variant.flavors.is_empty() {
+            names.push(variant.build_type.clone());
+        }
+        names.push(variant.name.clone());
+        names.dedup();
+        names
+            .into_iter()
+            .map(|n| match (prefix, n.as_str()) {
+                ("", _) => n,
+                (p, "main") => p.to_owned(),
+                (p, _) => format!("{p}{}", cap(&n)),
+            })
+            .collect()
+    }
+
+    fn sets<'a>(&'a self, names: &[String]) -> Vec<&'a AndroidSourceSet> {
+        names.iter().filter_map(|n| self.source_sets.iter().find(|s| s.name == *n)).collect()
+    }
+
+    /// The `applicationId` `variant` installs as (applications and dynamic features).
+    pub fn application_id(&self, variant: &AndroidVariant) -> Option<String> {
+        if !matches!(self.kind.as_str(), "application" | "dynamic-feature") {
+            return None;
+        }
+        let flavor = |name: &str| self.product_flavors.iter().find(|f| f.name == name);
+        let base = variant
+            .flavors
+            .iter()
+            .find_map(|f| flavor(f.as_str())?.application_id.clone())
+            .or_else(|| self.application_id.clone())
+            .or_else(|| self.namespace.clone())?;
+        let mut id = base;
+        let suffixes = std::iter::once(self.application_id_suffix.as_deref())
+            .chain(
+                variant
+                    .flavors
+                    .iter()
+                    .rev()
+                    .map(|f| flavor(f.as_str()).and_then(|f| f.application_id_suffix.as_deref())),
+            )
+            .chain(std::iter::once(
+                self.build_types
+                    .iter()
+                    .find(|b| b.name == variant.build_type)
+                    .and_then(|b| b.application_id_suffix.as_deref()),
+            ));
+        for s in suffixes.flatten().filter(|s| !s.is_empty()) {
+            if !s.starts_with('.') {
+                id.push('.');
+            }
+            id.push_str(s);
+        }
+        Some(id)
+    }
+
+    /// The launcher activity of `variant`'s manifests, the highest-priority one first.
+    pub fn launcher_activity(&self, variant: &AndroidVariant) -> Option<String> {
+        let names = Self::set_names(variant, "");
+        self.sets(&names).iter().rev().find_map(|s| {
+            let text = crate::xml::read_text(Path::new(s.manifest.as_deref()?))?;
+            let name = launcher_in_manifest(&text)?;
+            Some(match (name.strip_prefix('.'), &self.namespace) {
+                (Some(rest), Some(ns)) => format!("{ns}.{rest}"),
+                (None, Some(ns)) if !name.contains('.') => format!("{ns}.{name}"),
+                _ => name.clone(),
+            })
+        })
+    }
+
+    /// Folders of `variant`: its source sets', its generated sources', and every other variant's
+    /// source set folders as [`ReportedRoot::Hidden`] (left unmarked, as in Android Studio).
+    pub fn roots(&self, variant: &AndroidVariant, build_dir: Option<&Path>) -> Vec<(PathBuf, ReportedRoot)> {
+        let mut out: Vec<(PathBuf, ReportedRoot)> = Vec::new();
+        let mut push = |dir: PathBuf, kind: ReportedRoot| {
+            if !out.iter().any(|(d, _)| *d == dir) {
+                out.push((dir, kind));
+            }
+        };
+        let test_build = variant.build_type == self.test_build_type();
+        let groups: [(&str, bool); 4] = [("", false), ("test", true), ("testFixtures", true), ("androidTest", true)];
+        for (prefix, test) in groups {
+            if prefix == "androidTest" && !test_build {
+                continue;
+            }
+            let (src, res) = if test {
+                (ReportedRoot::Test, ReportedRoot::TestResources)
+            } else {
+                (ReportedRoot::Source, ReportedRoot::Resources)
+            };
+            // Highest priority first, so a folder two sets share takes the variant's role.
+            for set in self.sets(&Self::set_names(variant, prefix)).into_iter().rev() {
+                for d in set.src.iter().chain(&set.aidl) {
+                    push(PathBuf::from(d), src);
+                }
+                for d in set.res.iter().chain(&set.resources).chain(&set.assets) {
+                    push(PathBuf::from(d), res);
+                }
+            }
+        }
+        if let Some(build) = build_dir {
+            let generated = build.join("generated");
+            let v = &variant.name;
+            let dir_name = if variant.flavors.is_empty() {
+                variant.build_type.clone()
+            } else {
+                format!(
+                    "{}/{}",
+                    camel(&variant.flavors.iter().map(String::as_str).collect::<Vec<_>>()),
+                    variant.build_type
+                )
+            };
+            let for_variant = |v: &str| {
+                [
+                    format!("aidl_source_output_dir/{v}/out"),
+                    format!("ap_generated_sources/{v}/out"),
+                    format!("data_binding_base_class_source_out/{v}/out"),
+                    format!("ksp/{v}/kotlin"),
+                    format!("ksp/{v}/java"),
+                    format!("source/kapt/{v}"),
+                    format!("source/kaptKotlin/{v}"),
+                ]
+            };
+            push(generated.join(format!("source/buildConfig/{dir_name}")), ReportedRoot::Source);
+            for d in for_variant(v) {
+                push(generated.join(d), ReportedRoot::Source);
+            }
+            for d in for_variant(&format!("{v}UnitTest")) {
+                push(generated.join(d), ReportedRoot::Test);
+            }
+            if test_build {
+                push(generated.join(format!("source/buildConfig/androidTest/{dir_name}")), ReportedRoot::Test);
+                for d in for_variant(&format!("{v}AndroidTest")) {
+                    push(generated.join(d), ReportedRoot::Test);
+                }
+            }
+        }
+        for set in &self.source_sets {
+            for d in set.src.iter().chain(&set.aidl).chain(&set.res).chain(&set.resources).chain(&set.assets) {
+                push(PathBuf::from(d), ReportedRoot::Hidden);
+            }
+        }
+        out
+    }
+}
+
+/// The `android:name` of the first `<activity>` / `<activity-alias>` with both the `MAIN` action
+/// and the `LAUNCHER` category.
+pub fn launcher_in_manifest(text: &str) -> Option<String> {
+    let text = strip_comments(text);
+    let mut rest = text.as_str();
+    while let Some(start) = rest.find("<activity") {
+        let tail = &rest[start..];
+        let tag_end = tail.find('>')?;
+        let open = &tail[..tag_end];
+        let alias = open.starts_with("<activity-alias");
+        let body_end = if open.ends_with('/') {
+            tag_end
+        } else {
+            let close = if alias { "</activity-alias>" } else { "</activity>" };
+            tail.find(close).unwrap_or(tail.len())
+        };
+        let body = &tail[..body_end];
+        if body.contains("android.intent.action.MAIN") && body.contains("android.intent.category.LAUNCHER") {
+            return attribute(open, "android:name");
+        }
+        rest = &tail[body_end.max(1)..];
+    }
+    None
+}
+
+fn strip_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("<!--") {
+        out.push_str(&rest[..i]);
+        rest = rest[i..].find("-->").map_or("", |j| &rest[i + j + 3..]);
+    }
+    out.push_str(rest);
+    out
+}
+
+fn attribute(tag: &str, name: &str) -> Option<String> {
+    let mut rest = tag;
+    while let Some(i) = rest.find(name) {
+        let before = rest[..i].chars().last();
+        let after = rest[i + name.len()..].trim_start();
+        rest = &rest[i + name.len()..];
+        if !before.is_some_and(char::is_whitespace) {
+            continue;
+        }
+        let Some(value) = after.strip_prefix('=') else { continue };
+        let value = value.trim_start();
+        let quote = value.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+        let value = &value[1..];
+        return Some(value[..value.find(quote)?].trim().to_owned());
+    }
+    None
+}
+
+/// The Android modules of `reported`, with the variant `chosen` maps their Gradle path to.
+pub fn modules(reported: &[ReportedProject], chosen: &BTreeMap<String, String>) -> Vec<AndroidModule> {
+    reported
+        .iter()
+        .filter_map(|p| {
+            let a = p.android.as_ref()?;
+            let variants = a.variants();
+            let selected = a.select(chosen.get(&p.path).map(String::as_str));
+            let task = |name: String| {
+                if p.path == ":" { format!(":{name}") } else { format!("{}:{name}", p.path) }
+            };
+            let v = selected.as_ref();
+            Some(AndroidModule {
+                path: p.path.clone(),
+                dir: p.dir.clone(),
+                kind: a.kind.clone(),
+                namespace: a.namespace.clone(),
+                compile_sdk: a.compile_sdk.clone(),
+                min_sdk: a.min_sdk,
+                target_sdk: a.target_sdk,
+                selected: v.map(|v| v.name.clone()).unwrap_or_default(),
+                application_id: v.and_then(|v| a.application_id(v)),
+                assemble_task: v.map(|v| task(format!("assemble{}", cap(&v.name)))),
+                unit_test_task: v.filter(|_| a.kind != "test").map(|v| task(format!("test{}UnitTest", cap(&v.name)))),
+                android_test_task: v
+                    .filter(|v| v.build_type == a.test_build_type() && a.kind != "test")
+                    .map(|v| task(format!("connected{}AndroidTest", cap(&v.name)))),
+                launcher_activity: v
+                    .filter(|_| matches!(a.kind.as_str(), "application" | "dynamic-feature"))
+                    .and_then(|v| a.launcher_activity(v)),
+                variants,
+            })
+        })
+        .collect()
+}
+
+/// The `android-<level>` folder name the compile SDK installs as.
+pub fn platform_dir(compile_sdk: &str) -> String {
+    if compile_sdk.starts_with("android-") { compile_sdk.to_owned() } else { format!("android-{compile_sdk}") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(dir: &str, name: &str) -> AndroidSourceSet {
+        AndroidSourceSet {
+            name: name.into(),
+            src: vec![format!("{dir}/src/{name}/java"), format!("{dir}/src/{name}/kotlin")],
+            res: vec![format!("{dir}/src/{name}/res")],
+            resources: vec![format!("{dir}/src/{name}/resources")],
+            assets: vec![],
+            aidl: vec![format!("{dir}/src/{name}/aidl")],
+            manifest: Some(format!("{dir}/src/{name}/AndroidManifest.xml")),
+        }
+    }
+
+    fn bt(name: &str, suffix: Option<&str>) -> BuildType {
+        BuildType { name: name.into(), application_id_suffix: suffix.map(Into::into) }
+    }
+
+    fn flavor(name: &str, dim: &str) -> Flavor {
+        Flavor { name: name.into(), dimension: Some(dim.into()), ..Flavor::default() }
+    }
+
+    /// The fixture's `:app`: 2 build types × 2 flavors in one dimension.
+    fn app() -> ReportedAndroid {
+        let names = [
+            "main",
+            "debug",
+            "release",
+            "free",
+            "paid",
+            "freeDebug",
+            "freeRelease",
+            "paidDebug",
+            "paidRelease",
+            "test",
+            "testDebug",
+            "testFree",
+            "testFreeDebug",
+            "testPaid",
+            "androidTest",
+            "androidTestFree",
+            "androidTestFreeDebug",
+            "androidTestDebug",
+        ];
+        ReportedAndroid {
+            kind: "application".into(),
+            namespace: Some("com.example.notes".into()),
+            compile_sdk: Some("android-36".into()),
+            application_id: Some("com.example.notes".into()),
+            test_build_type: Some("debug".into()),
+            build_types: vec![bt("debug", Some(".debug")), bt("release", None)],
+            flavor_dimensions: vec!["tier".into()],
+            product_flavors: vec![
+                Flavor { application_id_suffix: Some(".free".into()), ..flavor("free", "tier") },
+                flavor("paid", "tier"),
+            ],
+            source_sets: names.iter().map(|n| set("/p/app", n)).collect(),
+            ..ReportedAndroid::default()
+        }
+    }
+
+    fn names(v: &[AndroidVariant]) -> Vec<&str> {
+        v.iter().map(|v| v.name.as_str()).collect()
+    }
+
+    #[test]
+    fn variants_cross_flavors_and_build_types() {
+        let a = app();
+        assert_eq!(names(&a.variants()), ["freeDebug", "freeRelease", "paidDebug", "paidRelease"]);
+        assert_eq!(a.select(None).unwrap().name, "freeDebug", "first debug variant by default");
+        assert_eq!(a.select(Some("paidRelease")).unwrap().name, "paidRelease");
+        assert_eq!(a.select(Some("gone")).unwrap().name, "freeDebug", "a stale choice falls back");
+    }
+
+    #[test]
+    fn flavorless_and_multi_dimension_variants() {
+        let lib = ReportedAndroid {
+            kind: "library".into(),
+            build_types: vec![bt("debug", None), bt("release", None), bt("staging", None)],
+            ..ReportedAndroid::default()
+        };
+        assert_eq!(names(&lib.variants()), ["debug", "release", "staging"]);
+        let multi = ReportedAndroid {
+            build_types: vec![bt("debug", None)],
+            flavor_dimensions: vec!["api".into(), "mode".into()],
+            product_flavors: vec![
+                flavor("demo", "mode"),
+                flavor("full", "mode"),
+                flavor("minApi24", "api"),
+                flavor("minApi21", "api"),
+            ],
+            ..ReportedAndroid::default()
+        };
+        let variants = multi.variants();
+        assert_eq!(
+            names(&variants),
+            ["minApi24DemoDebug", "minApi24FullDebug", "minApi21DemoDebug", "minApi21FullDebug"]
+        );
+        assert_eq!(
+            ReportedAndroid::set_names(&variants[0], ""),
+            ["main", "demo", "minApi24", "minApi24Demo", "debug", "minApi24DemoDebug"]
+        );
+        assert_eq!(
+            ReportedAndroid::set_names(&variants[0], "test"),
+            ["test", "testDemo", "testMinApi24", "testMinApi24Demo", "testDebug", "testMinApi24DemoDebug"]
+        );
+        // A flavor without a dimension in a single-dimension build still counts.
+        let single = ReportedAndroid {
+            build_types: vec![bt("debug", None)],
+            product_flavors: vec![Flavor { name: "a".into(), ..Flavor::default() }],
+            ..ReportedAndroid::default()
+        };
+        assert_eq!(names(&single.variants()), ["aDebug"]);
+        assert!(ReportedAndroid::default().select(None).is_none(), "no build types: no variant");
+    }
+
+    #[test]
+    fn application_ids_take_flavor_and_build_type_suffixes() {
+        let a = app();
+        let id = |name: &str| a.application_id(&a.select(Some(name)).unwrap());
+        assert_eq!(id("freeDebug").as_deref(), Some("com.example.notes.free.debug"));
+        assert_eq!(id("paidRelease").as_deref(), Some("com.example.notes"));
+        let mut b = app();
+        b.product_flavors[1].application_id = Some("com.example.pro".into());
+        b.application_id_suffix = Some("beta".into());
+        assert_eq!(
+            b.application_id(&b.select(Some("paidDebug")).unwrap()).as_deref(),
+            Some("com.example.pro.beta.debug")
+        );
+        let lib = ReportedAndroid { kind: "library".into(), ..app() };
+        assert_eq!(lib.application_id(&lib.select(None).unwrap()), None, "libraries have no applicationId");
+    }
+
+    #[test]
+    fn roots_mark_the_selected_variant_and_hide_the_others() {
+        let a = app();
+        let roots = a.roots(&a.select(Some("freeDebug")).unwrap(), Some(Path::new("/p/app/build")));
+        let kind = |p: &str| roots.iter().find(|(d, _)| d == Path::new(p)).map(|(_, k)| *k);
+        assert_eq!(kind("/p/app/src/main/kotlin"), Some(ReportedRoot::Source));
+        assert_eq!(kind("/p/app/src/free/kotlin"), Some(ReportedRoot::Source));
+        assert_eq!(kind("/p/app/src/debug/java"), Some(ReportedRoot::Source));
+        assert_eq!(kind("/p/app/src/freeDebug/kotlin"), Some(ReportedRoot::Source));
+        assert_eq!(kind("/p/app/src/main/aidl"), Some(ReportedRoot::Source));
+        assert_eq!(kind("/p/app/src/main/res"), Some(ReportedRoot::Resources));
+        assert_eq!(kind("/p/app/src/test/kotlin"), Some(ReportedRoot::Test));
+        assert_eq!(kind("/p/app/src/testFree/kotlin"), Some(ReportedRoot::Test));
+        assert_eq!(kind("/p/app/src/test/resources"), Some(ReportedRoot::TestResources));
+        assert_eq!(kind("/p/app/src/androidTest/kotlin"), Some(ReportedRoot::Test));
+        assert_eq!(kind("/p/app/src/androidTestFreeDebug/kotlin"), Some(ReportedRoot::Test));
+        assert_eq!(kind("/p/app/src/paid/kotlin"), Some(ReportedRoot::Hidden));
+        assert_eq!(kind("/p/app/src/release/res"), Some(ReportedRoot::Hidden));
+        assert_eq!(kind("/p/app/src/testPaid/kotlin"), Some(ReportedRoot::Hidden));
+        assert_eq!(kind("/p/app/build/generated/source/buildConfig/free/debug"), Some(ReportedRoot::Source));
+        assert_eq!(
+            kind("/p/app/build/generated/data_binding_base_class_source_out/freeDebug/out"),
+            Some(ReportedRoot::Source)
+        );
+        assert_eq!(kind("/p/app/build/generated/aidl_source_output_dir/freeDebug/out"), Some(ReportedRoot::Source));
+        assert_eq!(kind("/p/app/build/generated/ksp/freeDebug/kotlin"), Some(ReportedRoot::Source));
+        assert_eq!(kind("/p/app/build/generated/ksp/freeDebugUnitTest/kotlin"), Some(ReportedRoot::Test));
+        assert_eq!(kind("/p/app/build/generated/source/kapt/freeDebugAndroidTest"), Some(ReportedRoot::Test));
+        assert_eq!(kind("/p/app/build/generated/source/buildConfig/paid/debug"), None);
+
+        // Release is not the test build type: its androidTest folders stay unmarked.
+        let release = a.roots(&a.select(Some("paidRelease")).unwrap(), None);
+        let kind = |p: &str| release.iter().find(|(d, _)| d == Path::new(p)).map(|(_, k)| *k);
+        assert_eq!(kind("/p/app/src/paid/kotlin"), Some(ReportedRoot::Source));
+        assert_eq!(kind("/p/app/src/release/res"), Some(ReportedRoot::Resources));
+        assert_eq!(kind("/p/app/src/free/kotlin"), Some(ReportedRoot::Hidden));
+        assert_eq!(kind("/p/app/src/androidTest/kotlin"), Some(ReportedRoot::Hidden));
+    }
+
+    #[test]
+    fn modules_name_tasks_and_launcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_dir = dir.path().join("app");
+        let main = app_dir.join("src/main");
+        std::fs::create_dir_all(&main).unwrap();
+        std::fs::write(
+            main.join("AndroidManifest.xml"),
+            r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application>
+                <!-- <activity android:name=".Old"><intent-filter><action android:name="android.intent.action.MAIN"/>
+                     <category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity> -->
+                <activity android:name=".Settings" />
+                <activity android:exported="true" android:name=".MainActivity">
+                  <intent-filter><action android:name="android.intent.action.MAIN" />
+                  <category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+                </activity></application></manifest>"#,
+        )
+        .unwrap();
+        let mut a = app();
+        a.source_sets = vec![set(&app_dir.to_string_lossy(), "main")];
+        let lib = ReportedAndroid {
+            kind: "library".into(),
+            build_types: vec![bt("debug", None), bt("release", None)],
+            ..ReportedAndroid::default()
+        };
+        let reported = vec![
+            ReportedProject {
+                path: ":".into(),
+                dir: dir.path().to_string_lossy().into(),
+                ..ReportedProject::default()
+            },
+            ReportedProject { path: ":app".into(), android: Some(a), ..ReportedProject::default() },
+            ReportedProject { path: ":core".into(), android: Some(lib), ..ReportedProject::default() },
+        ];
+        let chosen = BTreeMap::from([(":app".to_owned(), "paidRelease".to_owned())]);
+        let modules = modules(&reported, &chosen);
+        assert_eq!(modules.len(), 2, "plain Gradle projects are not Android modules");
+        let app = &modules[0];
+        assert_eq!(app.selected, "paidRelease");
+        assert_eq!(app.assemble_task.as_deref(), Some(":app:assemblePaidRelease"));
+        assert_eq!(app.unit_test_task.as_deref(), Some(":app:testPaidReleaseUnitTest"));
+        assert_eq!(app.android_test_task, None, "release is not the test build type");
+        assert_eq!(app.launcher_activity.as_deref(), Some("com.example.notes.MainActivity"));
+        let core = &modules[1];
+        assert_eq!(core.selected, "debug");
+        assert_eq!(core.android_test_task.as_deref(), Some(":core:connectedDebugAndroidTest"));
+        assert_eq!(core.launcher_activity, None);
+        assert_eq!(core.application_id, None);
+    }
+
+    #[test]
+    fn launcher_activity_forms() {
+        let alias = r#"<activity android:name="a.b.Real"/><activity-alias android:targetActivity="a.b.Real"
+            android:name="a.b.Alias"><intent-filter><action android:name="android.intent.action.MAIN"/>
+            <category android:name='android.intent.category.LAUNCHER'/></intent-filter></activity-alias>"#;
+        assert_eq!(launcher_in_manifest(alias).as_deref(), Some("a.b.Alias"));
+        let main_only = r#"<activity android:name=".A"><intent-filter><action android:name="android.intent.action.MAIN"/>
+            </intent-filter></activity><activity android:name=".B"/>"#;
+        assert_eq!(launcher_in_manifest(main_only), None);
+        assert_eq!(launcher_in_manifest(""), None);
+    }
+
+    fn recorded(name: &str) -> Vec<ReportedProject> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/android").join(name);
+        crate::gradle::parse_reported_projects(&std::fs::read_to_string(path).unwrap())
+    }
+
+    /// `gradle-model.gradle` output of `fixtures/android-app` with AGP 8.13 (Gradle 8.14) and
+    /// AGP 9.5 (Gradle 9.9), paths rewritten to `/p`.
+    #[test]
+    fn real_agp_reports_give_the_same_modules() {
+        for file in ["agp-8.13.txt", "agp-9.5.txt"] {
+            let reported = recorded(file);
+            let modules = modules(&reported, &BTreeMap::new());
+            assert_eq!(modules.iter().map(|m| m.path.as_str()).collect::<Vec<_>>(), [":app", ":core"], "{file}");
+            let (app, core) = (&modules[0], &modules[1]);
+            assert_eq!(names(&app.variants), ["freeDebug", "freeRelease", "paidDebug", "paidRelease"], "{file}");
+            assert_eq!(app.selected, "freeDebug");
+            assert_eq!(app.application_id.as_deref(), Some("com.example.notes.free.debug"));
+            assert_eq!(
+                (app.compile_sdk.as_deref(), app.min_sdk, app.target_sdk),
+                (Some("android-36"), Some(24), Some(36))
+            );
+            assert_eq!(app.unit_test_task.as_deref(), Some(":app:testFreeDebugUnitTest"));
+            assert_eq!((core.kind.as_str(), core.selected.as_str()), ("library", "debug"));
+            assert_eq!(names(&core.variants), ["debug", "release"]);
+
+            let chosen = BTreeMap::from([(":app".to_owned(), "paidRelease".to_owned())]);
+            let roots = crate::gradle::reported_source_roots(&reported, &chosen);
+            let kind = |p: &str| roots.iter().find(|(d, _, _)| d == Path::new(p)).map(|(_, k, _)| *k);
+            assert_eq!(kind("/p/app/src/main/kotlin"), Some(ReportedRoot::Source), "{file}");
+            assert_eq!(kind("/p/app/src/paid/kotlin"), Some(ReportedRoot::Source));
+            assert_eq!(kind("/p/app/src/release/res"), Some(ReportedRoot::Resources));
+            assert_eq!(kind("/p/app/src/main/aidl"), Some(ReportedRoot::Source));
+            assert_eq!(kind("/p/app/src/test/kotlin"), Some(ReportedRoot::Test));
+            assert_eq!(kind("/p/app/src/free/kotlin"), Some(ReportedRoot::Hidden));
+            assert_eq!(kind("/p/app/src/debug/kotlin"), Some(ReportedRoot::Hidden));
+            assert_eq!(
+                kind("/p/app/src/androidTest/kotlin"),
+                Some(ReportedRoot::Hidden),
+                "release is not tested on devices"
+            );
+            assert_eq!(kind("/p/core/src/main/kotlin"), Some(ReportedRoot::Source), "the library keeps its default");
+            assert_eq!(kind("/p/core/src/androidTest/kotlin"), Some(ReportedRoot::Test));
+            assert_eq!(kind("/p/app/build"), Some(ReportedRoot::Excluded));
+        }
+    }
+
+    /// A Kotlin Multiplatform module with `androidTarget()` and `com.android.library`, and one with
+    /// AGP's `com.android.kotlin.multiplatform.library` (AGP 8.13, Kotlin 2.3).
+    #[test]
+    fn real_kotlin_multiplatform_reports() {
+        let reported = recorded("kmp.txt");
+        let modules = modules(&reported, &BTreeMap::new());
+        let shared = modules.iter().find(|m| m.path == ":shared").unwrap();
+        assert_eq!((shared.kind.as_str(), shared.selected.as_str()), ("library", "debug"));
+        assert_eq!(shared.compile_sdk.as_deref(), Some("android-35"));
+        let single = modules.iter().find(|m| m.path == ":newkmp").unwrap();
+        assert_eq!(single.kind, "kmp-library");
+        assert_eq!((single.compile_sdk.as_deref(), single.min_sdk), (Some("36"), Some(26)));
+        assert!(single.variants.is_empty() && single.selected.is_empty() && single.assemble_task.is_none());
+
+        let roots = crate::gradle::reported_source_roots(&reported, &BTreeMap::new());
+        let kind = |p: &str| roots.iter().find(|(d, _, _)| d == Path::new(p)).map(|(_, k, _)| *k);
+        assert_eq!(kind("/p/shared/src/androidMain/kotlin"), Some(ReportedRoot::Source));
+        assert_eq!(kind("/p/shared/src/androidUnitTest/kotlin"), Some(ReportedRoot::Test));
+        assert_eq!(kind("/p/shared/src/androidInstrumentedTest/kotlin"), Some(ReportedRoot::Test));
+    }
+
+    #[test]
+    fn platform_folder_names() {
+        assert_eq!(platform_dir("android-36"), "android-36");
+        assert_eq!(platform_dir("35"), "android-35");
+        assert_eq!(platform_dir("android-36.1"), "android-36.1");
+    }
+}

@@ -109,6 +109,8 @@ agent_unsubscribe                            always             project_host bin
 analysis_locate_duplicates                   always             project_host bindings async
 android_devices                              trusted            desktop      bindings async
 android_logcat                               trusted            desktop      bindings async
+android_modules                              always             project_host bindings async
+android_sdk_status                           always             project_host bindings async
 app_build_info                               always             desktop      bindings sync
 app_cancel_quit                              always             desktop      bindings sync
 app_check_update                             always             desktop      bindings async
