@@ -244,7 +244,7 @@ export const ToolEntry = memo(function ToolEntry({
   const fullTitle = (entry.kind === "execute" && commandText) || entry.title || entry.kind;
   const { title, dir } =
     entry.kind === "execute"
-      ? commandTitle(task, fullTitle)
+      ? commandTitle(task, commandText, fullTitle)
       : { title: shortTitle(task, entry.title || entry.kind), dir: null };
   const isExecuteCard = entry.kind === "execute";
   const isEditCard = entry.diffs.length > 0;

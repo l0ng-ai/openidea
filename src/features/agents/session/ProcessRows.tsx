@@ -76,7 +76,7 @@ export const ProcessRun = memo(function ProcessRun({
   const last = row.entries.at(-1)!.entry;
   const current = live
     ? live.kind === "execute"
-      ? live.description || commandTitle(task, live.command || live.title || live.kind).title
+      ? live.description || commandTitle(task, live.command, live.title || live.kind).title
       : shortTitle(task, live.title || live.kind)
     : working && last.type === "thought"
       ? tx("Thinking")
