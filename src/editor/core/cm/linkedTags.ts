@@ -221,10 +221,7 @@ const JSX_NAME_PART = /^[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}-]*$/u;
 function isJsxName(text: string): boolean {
   const namespaced = text.includes(":");
   const parts = text.split(namespaced ? ":" : ".");
-  return (
-    (!namespaced || parts.length === 2) &&
-    parts.every((part, i) => JSX_NAME_PART.test(part) && (namespaced || i === 0 || !part.includes("-")))
-  );
+  return (!namespaced || parts.length === 2) && parts.every((part) => JSX_NAME_PART.test(part));
 }
 
 /** Insertions at a name's edge must extend the name; structural characters end it. */
@@ -294,10 +291,6 @@ export const linkedTags: Extension = [
       }
       const name = tagNameAround(tree, edit.from, edit.to);
       if (!name || NOT_NAME_CHARS.test(edit.insert)) continue;
-      if (name.parent && JSX_TAGS.has(name.parent.name) && /[.-]/.test(edit.insert)) {
-        const updated = state.sliceDoc(name.from, edit.from) + edit.insert + state.sliceDoc(edit.to, name.to);
-        if (/\.[^.]*-/.test(updated)) continue;
-      }
       const other = counterpartName(name);
       // Names that already differ mean malformed markup: leave the tags alone.
       if (!other || state.sliceDoc(name.from, name.to) !== state.sliceDoc(other.from, other.to)) continue;

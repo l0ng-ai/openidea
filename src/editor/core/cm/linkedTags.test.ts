@@ -460,8 +460,8 @@ describe("JSX fragment to element", () => {
     expect(run(doc, "X")).toBe("<div><X></X></div>");
   });
 
-  it("keeps a dot local when it would put a hyphen in a member suffix", () => {
-    expect(run("<Fo|omy-comp></Foomy-comp>", ".")).toBe("<Fo.omy-comp></Foomy-comp>");
+  it("links a dot inserted before a hyphenated member suffix", () => {
+    expect(run("<Fo|omy-comp></Foomy-comp>", ".")).toBe("<Fo.omy-comp></Fo.omy-comp>");
   });
 
   it.each(["<|></>", "<></|>"])("names %s on the first edit in a large TSX document", (fragment) => {
@@ -478,9 +478,9 @@ describe("JSX fragment to element", () => {
     expect(run(start + "<|></>" + rest, "X")).toBe(start + pair + rest);
   });
 
-  it.each(["<|></>", "<></|>"])("keeps an invalid member suffix local in %s", (doc) => {
-    expect(run(doc, ["Foo.my-comp"])).toBe(doc.replace("|", "Foo.my-comp"));
-    expect(run(doc, "Foo.my-comp")).toBe(doc === "<|></>" ? "<Foo.my-comp></Foo.my>" : "<Foo.my></Foo.my-comp>");
+  it.each(["<|></>", "<></|>"])("links a hyphenated member name typed or pasted in %s", (doc) => {
+    expect(run(doc, ["Foo.my-comp"])).toBe("<Foo.my-comp></Foo.my-comp>");
+    expect(run(doc, "Foo.my-comp")).toBe("<Foo.my-comp></Foo.my-comp>");
     expect(run(doc, ["my-comp.Sub"])).toBe("<my-comp.Sub></my-comp.Sub>");
   });
 
