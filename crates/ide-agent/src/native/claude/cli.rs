@@ -134,6 +134,48 @@ impl Cli for Process {
     }
 }
 
+/// Starts a program on another machine.
+pub(crate) type StartRemote = Arc<dyn Fn(crate::machines::RemoteLaunch) -> crate::machines::RemoteIo + Send + Sync>;
+
+/// `claude` on another machine. Files this side wrote for it go along (`--mcp-config`, which holds
+/// MCP credentials) or are left out (`--add-dir` folders that are only here).
+pub(super) struct Remote(pub StartRemote);
+
+impl Cli for Remote {
+    fn launch(&self, l: &Launch, _on_stderr: OnStderr) -> std::io::Result<CliIo> {
+        let mut args = Vec::with_capacity(l.args.len());
+        let mut files = Vec::new();
+        let mut it = l.args.iter();
+        while let Some(arg) = it.next() {
+            match arg.as_str() {
+                "--add-dir" => {
+                    it.next();
+                }
+                "--mcp-config" => {
+                    let Some(value) = it.next() else { continue };
+                    let value = if Path::new(value).is_file() {
+                        let name = format!("mcp-{}.json", files.len());
+                        files.push((name.clone(), std::fs::read_to_string(value)?));
+                        crate::machines::RemoteLaunch::file_arg(&name)
+                    } else {
+                        value.clone()
+                    };
+                    args.extend(["--mcp-config".to_owned(), value]);
+                }
+                _ => args.push(arg.clone()),
+            }
+        }
+        let io = (self.0)(crate::machines::RemoteLaunch {
+            program: l.program.clone(),
+            args,
+            env: l.env.clone(),
+            cwd: l.cwd.to_string_lossy().into_owned(),
+            files,
+        });
+        Ok(CliIo { stdin: io.stdin, stdout: io.stdout, kill: io.kill })
+    }
+}
+
 /// Claude Code's configuration directory (`CLAUDE_CONFIG_DIR`, else `~/.claude`); an empty value counts as
 /// unset, and a leading `~` is the user's home.
 pub(crate) fn config_dir(env: &[(String, String)]) -> Option<PathBuf> {

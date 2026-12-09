@@ -20,6 +20,7 @@ agent_cancel                                 always             project_host bin
 agent_changes                                trusted            project_host bindings async
 agent_checkout_branch                        trusted            project_host bindings async
 agent_cli_install                            trusted            project_host bindings async
+agent_cli_remove_managed                     trusted            project_host bindings async
 agent_cli_update                             trusted            project_host bindings async
 agent_cli_update_check                       trusted            project_host bindings async
 agent_commands                               always             project_host bindings async
@@ -102,6 +103,15 @@ agent_skills_preview                         always             project_host bin
 agent_skills_set_mode                        always             project_host bindings sync
 agent_stop_background                        always             project_host bindings async
 agent_subscribe                              always             project_host bindings sync
+agent_swarm_available                        always             project_host bindings sync
+agent_swarm_get                              always             project_host bindings sync
+agent_swarm_list                             always             project_host bindings sync
+agent_swarm_machine_agents                   trusted            project_host bindings async
+agent_swarm_machines                         always             project_host bindings sync
+agent_swarm_move_member                      trusted            project_host bindings async
+agent_swarm_remove_member                    always             project_host bindings sync
+agent_swarm_resume                           trusted            project_host bindings sync
+agent_swarm_stop                             always             project_host bindings sync
 agent_unarchive                              always             project_host bindings sync
 agent_unqueue                                always             project_host bindings sync
 agent_unsubscribe                            always             project_host bindings sync
@@ -124,6 +134,7 @@ app_update_announcement                      always             desktop      bin
 app_update_status                            always             desktop      bindings sync
 app_update_window_ready                      always             desktop      bindings sync
 apply_workspace_edit                         always             project_host bindings async
+aspnet_route_sources                         trusted            desktop      bindings async
 assembly_decompile                           always             project_host bindings async
 assembly_members                             always             project_host bindings async
 assembly_probe                               always             project_host bindings async
@@ -769,6 +780,7 @@ run_tomcat_sync                              trusted            project_host bin
 run_tomcat_update                            trusted            project_host bindings async
 run_without_derived                          trusted            project_host bindings async
 run_xcode_test_results                       trusted            project_host bindings async
+sbt_sync                                     trusted            project_host bindings async
 scaffold_catalog                             always             project_host bindings sync
 scaffold_create                              always             project_host bindings async
 scaffold_free_name                           always             project_host bindings async
@@ -1096,6 +1108,7 @@ window_open_settings                         always             desktop      bin
 window_ready_to_close                        always             desktop      bindings async
 window_set_smooth_scrolling                  always             desktop      bindings sync
 window_set_titlebar_height                   always             desktop      bindings sync
+window_start_dictation                       always             desktop      bindings sync
 window_start_drag                            always             desktop      bindings sync
 window_take_launch                           always             desktop      bindings sync
 window_take_settings_init                    always             desktop      bindings sync

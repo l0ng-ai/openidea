@@ -55,6 +55,7 @@ import {
 } from "./composerModel";
 import { highestImageNumber, prependImagePrompt, retainedImages } from "./composerImages";
 import { withQuote } from "./conversation";
+import { loadSwarms, onSwarmEvent, resetSwarms, stripSwarmCommand, swarmListTasks, useSwarms } from "./swarm";
 import {
   EMPTY_ORGANIZE,
   PINNED_SECTION,
@@ -72,6 +73,8 @@ import {
 } from "./organize";
 import {
   CHANGES_KIND,
+  SWARM_KIND,
+  swarmKey,
   HOME_KEY,
   HOME_KIND,
   SESSION_KIND,
@@ -109,6 +112,8 @@ export interface Draft {
   skillOverrides?: Record<string, AgentSkillMode>;
   /** Per-session memory overrides for the next task. */
   memoryOverrides?: AgentMemoryOverrides;
+  /** The next task coordinates a swarm. */
+  swarm?: boolean;
 }
 
 /** Composer key of the New Task page; sessions use their task id. */
@@ -364,7 +369,7 @@ const fallbackDraft: Draft = {
  */
 export function savedDraft(saved: Partial<Draft>): Draft {
   const { worktreePath: _ignored, ...rest } = saved;
-  const draft = { ...fallbackDraft, ...rest, worktreePath: null };
+  const draft = { ...fallbackDraft, ...rest, worktreePath: null, swarm: false };
   return draft.isolationChosen ? draft : { ...draft, isolation: "local" };
 }
 
@@ -906,6 +911,7 @@ export async function connect(): Promise<void> {
     organize: pruneOrganize(loadOrganize(organizeRoot), tasks),
   });
   notifyTabTitlesChanged();
+  void loadSwarms();
   if (
     !auxiliaryWindow() &&
     useProject.getState().project?.trusted !== false &&
@@ -918,7 +924,7 @@ export async function connect(): Promise<void> {
   for (const t of editors.openTabs?.() ?? []) {
     const task = (t.input.data as { task?: string } | undefined)?.task;
     if (
-      (t.input.kind === SESSION_KIND || t.input.kind === CHANGES_KIND) &&
+      (t.input.kind === SESSION_KIND || t.input.kind === CHANGES_KIND || t.input.kind === SWARM_KIND) &&
       task &&
       !useAgents.getState().tasks.has(task)
     )
@@ -1100,6 +1106,7 @@ export function disconnect() {
   closedTaskMru.length = 0;
   clearChangeRefreshes();
   resetAllAgentFontZoom();
+  resetSwarms();
   useAgents.setState({
     loaded: false,
     error: null,
@@ -1234,6 +1241,12 @@ function onEvent(e: AgentEvent) {
       onEntryEvent(s, e);
       break;
     }
+    case "swarm":
+    case "swarmPost":
+    case "swarmRemoved":
+      onSwarmEvent(e);
+      if (e.type === "swarmRemoved") void editorService().closeInput?.(swarmKey(e.swarm));
+      break;
   }
 }
 
@@ -1676,11 +1689,14 @@ export async function startTask(
   );
   const reusedWorktree =
     isolation === "worktree" ? (worktreePath !== undefined ? worktreePath : (draft.worktreePath ?? null)) : null;
+  const typedSwarm = command === null ? stripSwarmCommand(composer.text) : null;
+  const swarm = command === null && ((draft.swarm ?? false) || typedSwarm !== null);
+  const sent = typedSwarm !== null ? { ...composer, text: typedSwarm } : composer;
   try {
     const task = await call(
       commands.agentCreate({
         projectRoot,
-        prompt: promptOf(HOME, composer),
+        prompt: promptOf(HOME, sent),
         provider: providerId,
         config,
         isolation,
@@ -1691,6 +1707,7 @@ export async function startTask(
         memoryOverrides: draft.memoryOverrides ?? null,
         // A `!` command runs in the new task before the agent hears anything.
         idle: command !== null,
+        swarm,
       }),
     );
     if (generation !== started) return;
@@ -1698,7 +1715,8 @@ export async function startTask(
     useAgents.setState((s) => ({
       tasks: s.tasks.has(task.id) ? s.tasks : new Map(s.tasks).set(task.id, task),
     }));
-    updateDraft({ projectRoot, worktreePath: null });
+    // Each swarm is chosen on purpose: it costs several agents' usage.
+    updateDraft({ projectRoot, worktreePath: null, swarm: false });
     remember(composer.text.trim());
     clearSubmittedComposer(HOME, composer, started);
     const closed = await editorService().closeInput?.(HOME_KEY);
@@ -2520,7 +2538,8 @@ export const answerQuestion = (task: string, question: string, answer: string | 
 export const unarchiveTask = (task: string) => call(commands.agentUnarchive(task));
 export const renameTask = (task: string, title: string) => call(commands.agentRename(task, title));
 export const archiveTask = (task: string) => call(commands.agentArchive(task));
-export const deleteTask = (task: string, removeWorktree: boolean) => call(commands.agentDelete(task, removeWorktree));
+export const deleteTask = (task: string, removeWorktree: boolean, deleteSession = false) =>
+  call(commands.agentDelete(task, removeWorktree, deleteSession));
 
 function withOrder(base: Omit<TaskOrganize, "order">, order: Record<string, string[]> | undefined): TaskOrganize {
   return order ? { ...base, order } : base;
@@ -2648,7 +2667,7 @@ export function moveTasksToStatusGroup(tasks: readonly string[]) {
  * Tasks that can't go beside the target (another status than its status group) stay where they are.
  */
 export function reorderTasks(sourceIds: readonly string[], targetId: string, position: "before" | "after") {
-  const tasks = [...useAgents.getState().tasks.values()];
+  const tasks = [...swarmListTasks(useAgents.getState().tasks, useSwarms.getState().swarms).values()];
   changeOrganize((organize) => {
     let next = organize;
     // Before: each goes right before the target. After: each goes after the one placed last.

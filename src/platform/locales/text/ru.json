@@ -9196,7 +9196,6 @@
   "sbt projects": "Проекты sbt",
   "No sbt projects": "Нет проектов sbt",
   "Reload sbt Projects": "Перезагрузить проекты sbt",
-  "Re-reads the projects of build.sbt": "Повторно считывает проекты из build.sbt",
   "Run sbt Task": "Запустить задачу sbt",
   "sbt Task": "Задача sbt",
   "Open build.sbt": "Открыть build.sbt",
@@ -10275,5 +10274,7 @@
   "from plugin {id}": "из плагина {id}",
   "unsupported manifest": "неподдерживаемый манифест",
   "Replace the existing plugin directory": "Заменить существующую папку плагина",
-  "Copilot enables plugins for one repository only when they come from a marketplace.": "Copilot включает плагины для отдельного репозитория, только если они получены из маркетплейса."
+  "Copilot enables plugins for one repository only when they come from a marketplace.": "Copilot включает плагины для отдельного репозитория, только если они получены из маркетплейса.",
+  "Aspire Dashboard is ready": "Панель мониторинга Aspire готова",
+  "Open Dashboard": "Открыть панель мониторинга"
 }

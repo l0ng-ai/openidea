@@ -9,9 +9,10 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { registerActions } from "@/platform/actions";
 import { setContext } from "@/platform/context";
-import { commands, type Settings } from "@/platform/ipc";
+import { commands, type ProjectInfo, type RemoteTarget, type Settings } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { usePlatform } from "@/platform/platformInfo";
+import { useRemote } from "@/platform/remote";
 import { useThemeOverride } from "./theme";
 import { customizeToolbarItems, gearMenuItems, TitleBar } from "./TitleBar";
 
@@ -102,9 +103,112 @@ describe("project widget while a project opens", () => {
     useProject.setState({ project: null, openingPath: "/work/new-project" });
     try {
       render(<TitleBar />);
-      expect(screen.getByRole("button", { name: "new-project" })).toBeInTheDocument();
+      const button = screen.getByRole("button", { name: "new-project" });
+      expect(button).toBeInTheDocument();
+      expect(button.querySelector("[data-project-widget-icon]")?.hasAttribute("data-remote-badge")).toBe(false);
     } finally {
       useProject.setState(saved);
+    }
+  });
+
+  it("shows the remote corner badge while opening a remote project", () => {
+    const savedProject = useProject.getState();
+    const savedRemote = useRemote.getState();
+    useProject.setState({ project: null, openingPath: "ssh://devbox/home/coder/git/openidea_all" });
+    useRemote.setState({ session: null });
+    try {
+      render(<TitleBar />);
+      const button = screen.getByRole("button", { name: "openidea_all" });
+      const icon = button.querySelector("[data-project-widget-icon]")!;
+      expect(icon).toHaveAttribute("data-remote-badge", "");
+      expect(icon.querySelector("svg")).not.toBeNull();
+      expect(button).toHaveAttribute("data-tooltip", "SSH: devbox — /home/coder/git/openidea_all");
+    } finally {
+      useProject.setState(savedProject);
+      useRemote.setState(savedRemote);
+    }
+  });
+});
+
+describe("project widget remote badge", () => {
+  const remoteProject = {
+    root: "/home/coder/git/openidea_all",
+    name: "openidea_all",
+    displayName: "openidea_all",
+    settings: {} as Settings,
+  } as ProjectInfo;
+
+  it.each<{ target: RemoteTarget; expectedTooltip: string }>([
+    { target: { kind: "ssh", config: "devbox" }, expectedTooltip: "SSH: devbox — /home/coder/git/openidea_all" },
+    {
+      target: { kind: "wsl", distro: "Ubuntu-24.04" },
+      expectedTooltip: "WSL: Ubuntu-24.04 — /home/coder/git/openidea_all",
+    },
+    {
+      target: { kind: "devContainer", folder: "/work/app", config: "" },
+      expectedTooltip: "Dev Container: /work/app — /home/coder/git/openidea_all",
+    },
+  ])("shows the remote badge and tooltip for an open $target.kind project", ({ target, expectedTooltip }) => {
+    const savedProject = useProject.getState();
+    const savedRemote = useRemote.getState();
+    useProject.setState({ project: remoteProject, openingPath: null });
+    useRemote.setState({
+      session: {
+        target,
+        root: remoteProject.root,
+        host: "dev@devbox:22",
+        os: "linux",
+        commands: [],
+        idlePolicy: null,
+      },
+    });
+    try {
+      render(<TitleBar />);
+      const button = screen.getByRole("button", { name: "openidea_all" });
+      const icon = button.querySelector("[data-project-widget-icon]")!;
+      expect(icon).toHaveAttribute("data-remote-badge", "");
+      expect(icon.querySelector("svg")).not.toBeNull();
+      expect(button).toHaveAttribute("data-tooltip", expectedTooltip);
+    } finally {
+      useProject.setState(savedProject);
+      useRemote.setState(savedRemote);
+    }
+  });
+
+  it("omits the remote badge for a local project and when switching from remote to a local project", () => {
+    const savedProject = useProject.getState();
+    const savedRemote = useRemote.getState();
+    useProject.setState({
+      project: { ...remoteProject, root: "/Users/me/git/openidea_all" },
+      openingPath: null,
+    });
+    useRemote.setState({ session: null });
+    try {
+      const { rerender } = render(<TitleBar />);
+      let button = screen.getByRole("button", { name: "openidea_all" });
+      expect(button.querySelector("[data-project-widget-icon]")?.hasAttribute("data-remote-badge")).toBe(false);
+      expect(button.querySelector("[data-project-widget-icon] svg")).toBeNull();
+
+      // While opening a local folder from a remote window, the local openingPath takes precedence.
+      act(() => {
+        useRemote.setState({
+          session: {
+            target: { kind: "ssh", config: "devbox" },
+            root: remoteProject.root,
+            host: "dev@devbox:22",
+            os: "linux",
+            commands: [],
+            idlePolicy: null,
+          },
+        });
+        useProject.setState({ project: remoteProject, openingPath: "/Users/me/git/local-repo" });
+      });
+      rerender(<TitleBar />);
+      button = screen.getByRole("button", { name: "local-repo" });
+      expect(button.querySelector("[data-project-widget-icon]")?.hasAttribute("data-remote-badge")).toBe(false);
+    } finally {
+      useProject.setState(savedProject);
+      useRemote.setState(savedRemote);
     }
   });
 });

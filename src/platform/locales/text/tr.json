@@ -2132,7 +2132,6 @@
   "sbt projects": "sbt projeleri",
   "No sbt projects": "sbt projesi bulunmuyor",
   "Reload sbt Projects": "sbt Projelerini Yeniden Yükle",
-  "Re-reads the projects of build.sbt": "build.sbt projelerini yeniden okur",
   "Run sbt Task": "sbt Görevini Çalıştır",
   "sbt Task": "sbt Görevi",
   "Open build.sbt": "build.sbt Dosyasını Aç",
@@ -8872,5 +8871,7 @@
   "Not saved yet: until a toolchain is edited or added, the tools found on PATH are used.": "Henüz kaydedilmedi: bir araç zinciri düzenlenene veya eklenene kadar PATH içinde bulunan araçlar kullanılır.",
   "Compare Value with Clipboard": "Değeri Panoyla Karşılaştır",
   "Cannot compare the value": "Değer karşılaştırılamıyor",
-  "The clipboard could not be read": "Pano okunamadı"
+  "The clipboard could not be read": "Pano okunamadı",
+  "Aspire Dashboard is ready": "Aspire Panosu hazır",
+  "Open Dashboard": "Panoyu Aç"
 }
