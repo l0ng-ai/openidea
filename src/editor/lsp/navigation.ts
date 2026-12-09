@@ -57,6 +57,8 @@ import {
   type ContributedDefinition,
   type EditorDocContext,
   openCodeLocation,
+  scrollbarMarks,
+  type ScrollbarMark,
 } from "@/editor/api";
 import { structure } from "@/editor/structure";
 import { executeAction } from "@/platform/actions";
@@ -1695,7 +1697,18 @@ const highlightField = StateField.define<HighlightState>({
       };
     return value;
   },
-  provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
+  provide: (f) => [
+    EditorView.decorations.from(f, (v) => v.deco),
+    // IDEA's error stripe marks every usage of the element at the caret, writes in their own colour.
+    scrollbarMarks.compute([f], (s): readonly ScrollbarMark[] =>
+      s.field(f).ranges.map((r) => ({
+        from: r.from,
+        to: r.to,
+        color:
+          r.kind === "write" ? "var(--identifier-under-caret-write-stripe)" : "var(--identifier-under-caret-stripe)",
+      })),
+    ),
+  ],
 });
 
 /**

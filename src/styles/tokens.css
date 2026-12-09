@@ -254,6 +254,8 @@ html[data-os="windows"] {
   --fg-deprecated: #8c8f95;
   --bg-identifier-under-caret: #373b39;
   --bg-identifier-under-caret-write: #402f33;
+  --identifier-under-caret-stripe: #5b786a;
+  --identifier-under-caret-write-stripe: #ba6387;
   --fg-identifier-under-caret: inherit;
   --fg-identifier-under-caret-write: inherit;
   --fg-inlay: #868a91;
@@ -776,6 +778,8 @@ html[data-os="windows"] {
   --fg-deprecated: #6c707e;
   --bg-identifier-under-caret: #edebfc;
   --bg-identifier-under-caret-write: #fce8f4;
+  --identifier-under-caret-stripe: #d0a1ff;
+  --identifier-under-caret-write-stripe: #f0a8d2;
   --fg-identifier-under-caret: inherit;
   --fg-identifier-under-caret-write: inherit;
   --fg-inlay: #73767c;
@@ -1084,6 +1088,8 @@ html[data-os="windows"] {
   --fg-deprecated: #b6b8be;
   --bg-identifier-under-caret: #3f4a44;
   --bg-identifier-under-caret-write: #553840;
+  --identifier-under-caret-stripe: #6f9a85;
+  --identifier-under-caret-write-stripe: #d0779a;
   --fg-inlay: #ccced3;
   --bg-inlay: #33353b;
   --wave-error: #ff6b78;
