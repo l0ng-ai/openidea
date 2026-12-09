@@ -196,6 +196,8 @@ export interface LanguagesValid {
   flutter: { sdk: string };
   /** `Xcode.app` (or its `Contents/Developer`) the project's Apple tools use; empty = `xcode-select`'s. */
   swift: { xcode: string };
+  /** sbt: `linkedProjects` null = automatic discovery; `home` empty = the build's `sbt` script, else `sbt` on PATH. */
+  sbt: { linkedProjects: string[] | null; home: string };
   node: {
     runTarget: string;
     interpreter: string;
@@ -348,6 +350,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
   zig: { zig: "" },
   flutter: { sdk: "" },
   swift: { xcode: "" },
+  sbt: { linkedProjects: null, home: "" },
   node: { runTarget: "", interpreter: "", packageManager: "", runtime: "" },
   php: { runTarget: "", interpreter: "", languageLevel: "", includePaths: [], stubs: [], phpstanConfig: "" },
   rust: { toolchain: "", stdlib: "", checkOnSave: true, checkCommand: "check", rustfmtArgs: "" },
@@ -515,6 +518,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
   const zig = obj(l.zig);
   const flutter = obj(l.flutter);
   const swift = obj(l.swift);
+  const sbt = obj(l.sbt);
   const node = obj(l.node);
   const php = obj(l.php);
   const rust = obj(l.rust);
@@ -550,6 +554,12 @@ export function validateLanguages(raw: unknown): LanguagesValid {
     zig: { zig: text(zig.zig, d.zig.zig) },
     flutter: { sdk: text(flutter.sdk, d.flutter.sdk) },
     swift: { xcode: text(swift.xcode, d.swift.xcode) },
+    sbt: {
+      linkedProjects: Array.isArray(sbt.linkedProjects)
+        ? sbt.linkedProjects.filter((p): p is string => typeof p === "string")
+        : null,
+      home: text(sbt.home, d.sbt.home),
+    },
     node: {
       runTarget: text(node.runTarget, ""),
       interpreter: text(node.interpreter, d.node.interpreter),

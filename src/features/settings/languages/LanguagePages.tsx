@@ -535,6 +535,22 @@ export function JavaPage() {
 // ---------------------------------------------------------------------------
 // Build Tools › Gradle / Maven
 
+export function SbtPage() {
+  return (
+    <FormGroup className={styles.toolchainSettings}>
+      <Section stackFields>
+        <PathInput
+          k="languages.sbt.home"
+          label="sbt home"
+          placeholder="Auto (sbt script of the build, else sbt on PATH)"
+          title="Select sbt Home Directory"
+          hint="The sbt installation, or its sbt script, used for Reload, builds and run configurations. Empty uses the build's own sbt script, else sbt on PATH."
+        />
+      </Section>
+    </FormGroup>
+  );
+}
+
 export function GradlePage() {
   const [distribution, setDistribution] = useSetting<string>("languages.java.gradle.distribution");
   const [runUsing, setRunUsing] = useSetting<string>("languages.java.gradle.runUsing");

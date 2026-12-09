@@ -17285,6 +17285,8 @@ export type SbtSettings = {
 	 *  the canonical absolute path.
 	 */
 	linkedProjects?: string[] | null,
+	/**  sbt home (or its `sbt` executable); empty = the build's `sbt` script, else `sbt` on `PATH`. */
+	home?: string,
 };
 
 /**  Progress of `scaffold_create`. */

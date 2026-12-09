@@ -2143,6 +2143,8 @@ pub struct SbtSettings {
     /// Inside the opened project a folder is project-relative with forward slashes; outside it,
     /// the canonical absolute path.
     pub linked_projects: Option<Vec<String>>,
+    /// sbt home (or its `sbt` executable); empty = the build's `sbt` script, else `sbt` on `PATH`.
+    pub home: String,
 }
 
 /// Build Tools › Maven.
@@ -3173,6 +3175,8 @@ mod sbt_settings_tests {
         let restored: Settings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
         assert_eq!(restored.languages.sbt.linked_projects, Some(vec!["backend".into(), "../shared".into()]));
         assert!(serde_json::to_string(&Settings::default()).unwrap().contains("\"sbt\""));
+        let home: SbtSettings = serde_json::from_str(r#"{"home":"/opt/sbt"}"#).unwrap();
+        assert_eq!(home.home, "/opt/sbt");
     }
 }
 

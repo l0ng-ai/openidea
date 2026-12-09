@@ -354,6 +354,18 @@ pub fn maven_command(root: &Path, s: &Settings) -> Option<PathBuf> {
     found
 }
 
+/// The sbt launcher of Settings › sbt: `home` itself, `<home>/bin/sbt` or `<home>/sbt`.
+/// `None` = no home set (or none of those exists): the build's own launcher stays.
+pub fn sbt_command(root: &Path, s: &Settings) -> Option<PathBuf> {
+    let name = if cfg!(windows) { "sbt.bat" } else { "sbt" };
+    let p = setting_path(root, &s.languages.sbt.home)?;
+    let found = [p.clone(), p.join("bin").join(name), p.join(name)].into_iter().find(|c| c.is_file());
+    if found.is_none() {
+        tracing::warn!("sbt home {} has no {name}", p.display());
+    }
+    found
+}
+
 /// The `mvnd` executable when the Maven Daemon is enabled: the configured home
 /// (`languages.java.maven.mvndHome`, the executable itself or `<home>/bin/mvnd`),
 /// else `$MVND_HOME`, else `mvnd` on `PATH`, else the common Homebrew / sdkman
@@ -3358,5 +3370,25 @@ mod biome_tests {
         s.tools
             .insert("biome".into(), ide_core::settings::ToolSettings { path: custom.to_string_lossy().into_owned() });
         assert_eq!(configured(&s, &web), custom);
+    }
+}
+
+#[cfg(test)]
+mod sbt_command_tests {
+    use super::*;
+
+    #[test]
+    fn the_sbt_home_resolves_to_its_launcher_and_empty_keeps_the_builds_own() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let name = if cfg!(windows) { "sbt.bat" } else { "sbt" };
+        std::fs::create_dir_all(root.join("tool/bin")).unwrap();
+        std::fs::write(root.join("tool/bin").join(name), "").unwrap();
+        let mut settings = Settings::default();
+        assert_eq!(sbt_command(root, &settings), None);
+        settings.languages.sbt.home = "tool".into();
+        assert_eq!(sbt_command(root, &settings), Some(root.join("tool/bin").join(name)));
+        settings.languages.sbt.home = "missing".into();
+        assert_eq!(sbt_command(root, &settings), None);
     }
 }

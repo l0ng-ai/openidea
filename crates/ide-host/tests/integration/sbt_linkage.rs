@@ -25,8 +25,7 @@ async fn sbt_links_are_validated_persisted_and_unlinked_without_removing_files()
     let outside = base.join("external").to_string_lossy().into_owned();
     let model = ops::build::sbt_link_projects(&host, "main", vec![outside.clone()]).await.unwrap();
     assert_eq!(model.sbt.len(), 3);
-    let model =
-        ops::build::sbt_unlink_projects(&host, "main", vec!["a".into(), "b".into(), outside]).await.unwrap();
+    let model = ops::build::sbt_unlink_projects(&host, "main", vec!["a".into(), "b".into(), outside]).await.unwrap();
     assert!(model.sbt.is_empty());
     assert_eq!(saved(), Some(vec![]));
     for dir in [root.join("a"), root.join("b"), base.join("external")] {

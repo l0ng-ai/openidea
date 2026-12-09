@@ -93,6 +93,11 @@ pub fn load(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
         g.command = ide_sdk::apply::gradle_command(root, &root.join(&g.dir), settings).to_string_lossy().into_owned();
         g.env = ide_sdk::apply::gradle_build_env(root, &root.join(&g.dir), &g.command, settings, g.java_version);
     }
+    if let Some(sbt) = ide_sdk::apply::sbt_command(root, settings) {
+        for b in &mut model.sbt {
+            b.command = sbt.to_string_lossy().into_owned();
+        }
+    }
     // A failed sync of a project no installed JDK can build says so first (with a Download JDK action).
     let missing = |release: Option<u32>| match jdk {
         Some(_) => None,
@@ -693,8 +698,7 @@ async fn set_sbt_projects(host: &Host, window: &str, paths: Vec<String>, link: b
         if ide_workspace::workspace::Workspace::load(&project.root)?.is_some() {
             return Err(IdeError::invalid("Open a workspace member as a project to link sbt builds"));
         }
-        let linked =
-            linked_sbt_paths(&project.root, &project.settings.effective().languages.sbt, &paths, link)?;
+        let linked = linked_sbt_paths(&project.root, &project.settings.effective().languages.sbt, &paths, link)?;
         let key = "languages.sbt.linkedProjects";
         let settings =
             project.settings.set(ide_workspace::settings::SettingsScope::Project, key, serde_json::json!(linked))?;
