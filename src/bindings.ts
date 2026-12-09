@@ -345,13 +345,15 @@ export const commands = {
 	 *  (`am start -D`); else attaches to its running process (`pid`, or the one named after it).
 	 *  Waits for the app's VM in `adb jdwp` and forwards a local port to it, which the JDWP debug
 	 *  adapter attaches to. Cancelling the request (Stop while waiting) stops an app it started.
+	 *  `stop_app`: the session's end force-stops the app though this didn't start it (a run did).
 	 */
-	androidDebugStart: (request: RequestId, serial: string, applicationId: string, activity: string | null, pid: number | null) => typedError<AndroidDebugTarget, IdeError>(__TAURI_INVOKE("android_debug_start", { request, serial, applicationId, activity, pid })),
+	androidDebugStart: (request: RequestId, serial: string, applicationId: string, activity: string | null, pid: number | null, stopApp: boolean) => typedError<AndroidDebugTarget, IdeError>(__TAURI_INVOKE("android_debug_start", { request, serial, applicationId, activity, pid, stopApp })),
 	/**
-	 *  Ends a debug session [`android_debug_start`] set up: removes its port forward and force-stops
-	 *  the app when the IDE started it. Succeeds when the device is gone.
+	 *  Ends the debug session [`android_debug_start`] set up for `application_id` on `serial` at
+	 *  `port`: removes its forward and force-stops the app when it was started for the session. Only
+	 *  what the backend recorded is undone. Succeeds when the device is gone.
 	 */
-	androidDebugStop: (serial: string, applicationId: string, target: AndroidDebugTarget) => typedError<null, IdeError>(__TAURI_INVOKE("android_debug_stop", { serial, applicationId, target })),
+	androidDebugStop: (serial: string, applicationId: string, port: number) => typedError<null, IdeError>(__TAURI_INVOKE("android_debug_stop", { serial, applicationId, port })),
 	/**  Devices `adb` knows about, online ones first. */
 	androidDevices: () => typedError<AndroidDevice[], IdeError>(__TAURI_INVOKE("android_devices")),
 	/**  Why the emulator this IDE last started for `avd` has ended (its last output); `None` while it runs. */

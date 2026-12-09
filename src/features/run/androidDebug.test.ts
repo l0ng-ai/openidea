@@ -2,7 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { useAndroidModules } from "@/platform/android";
 import type { AndroidModule, RunConfig } from "@/platform/ipc";
 import { provideNotificationService } from "@/workbench/contributions";
-import { androidDebugRefused, debugAndroidRun, installedApplicationId } from "./androidDebug";
+import { androidDebugRefused, debugAndroidRun, debugSourceRoots, installedApplicationId } from "./androidDebug";
 
 const mocks = vi.hoisted(() => ({ startRun: vi.fn(), executeAction: vi.fn() }));
 vi.mock("./store", () => ({ startRun: mocks.startRun }));
@@ -18,15 +18,25 @@ vi.mock("@/platform/remote", async (original) => ({
 
 const app = {
   path: ":app",
+  kind: "application",
   dir: "/p/app",
   applicationId: "com.example.notes.free.debug",
   sourceRoots: ["/p/app/src/main/kotlin", "/p/app/src/free/kotlin"],
 } as AndroidModule;
 const core = {
   path: ":core",
+  kind: "library",
   dir: "/p/core",
   applicationId: null,
   sourceRoots: ["/p/core/src/main/kotlin"],
+} as AndroidModule;
+/** Another application of the project: its sources aren't the debugged app's. */
+const wear = {
+  path: ":wear",
+  kind: "application",
+  dir: "/p/wear",
+  applicationId: "com.example.notes.wear",
+  sourceRoots: ["/p/wear/src/main/kotlin"],
 } as AndroidModule;
 const config = {
   id: "android:app::app",
@@ -37,10 +47,16 @@ const config = {
 } as unknown as RunConfig;
 const notify = vi.fn();
 
-/** startRun that prints `lines` as the run's system lines, then starts its process. */
-function runPrints(lines: string[], runId: number | null = 7) {
+/**
+ * startRun whose process starts (it resolves) before the console hands over its lines, as the
+ * run console does: `lines` arrive afterwards, in a later task. `exit` ends the run after them.
+ */
+function runPrints(lines: string[], runId: number | null = 7, exit = false) {
   mocks.startRun.mockImplementation(async (_c, _r, _b, options) => {
-    for (const l of lines) options.onSystemLine?.(l + "\n");
+    setTimeout(() => {
+      for (const l of lines) options.onSystemLine?.(l + "\n");
+      if (exit) options.onExit?.(1, false);
+    }, 20);
     return runId === null ? null : { runId };
   });
 }
@@ -48,7 +64,7 @@ function runPrints(lines: string[], runId: number | null = 7) {
 beforeEach(() => {
   vi.clearAllMocks();
   provideNotificationService({ notify });
-  useAndroidModules.setState({ modules: [app, core] });
+  useAndroidModules.setState({ modules: [app, core, wear] });
 });
 
 it("reads the installed applicationId", () => {
@@ -79,6 +95,28 @@ it("starts the run waiting for the debugger, then attaches to the installed app 
     },
     config,
   });
+});
+
+it("only takes the app's and the library modules' sources", () => {
+  expect(debugSourceRoots(app, [app, core, wear])).toEqual([...app.sourceRoots, ...core.sourceRoots]);
+  expect(debugSourceRoots(wear, [app, core, wear])).toEqual([...wear.sourceRoots, ...core.sourceRoots]);
+});
+
+it("attaches nothing when the run ends before launching, and gives up on a launch line that never comes", async () => {
+  runPrints(["Installing com.example.notes.free.debug on R5GL72BXTLY: adb install /a.apk"], 7, true);
+  await debugAndroidRun(config);
+  vi.useFakeTimers();
+  try {
+    runPrints([]);
+    const pending = debugAndroidRun(config);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await pending;
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(mocks.executeAction).not.toHaveBeenCalled();
+  expect(notify).toHaveBeenCalledTimes(2);
+  expect(notify.mock.calls[0]![0].body).toContain("didn't start the app");
 });
 
 it("attaches nothing when the run failed or launched nothing", async () => {

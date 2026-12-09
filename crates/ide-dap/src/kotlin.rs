@@ -37,9 +37,14 @@ impl SourceMirror {
     }
 
     /// Mirrors only `dirs`, each one a source root: an Android variant's source folders, so the
-    /// other flavors' copies of a class stay out and library modules' sources come in.
+    /// other flavors' copies of a class stay out and library modules' sources come in. With none of
+    /// them on disk, mirrors the project as [`Self::create`] does rather than nothing.
     pub fn for_source_roots(project: &Path, dirs: &[PathBuf]) -> IdeResult<Self> {
-        Self::with_dirs(project, dirs.iter().filter(|d| d.is_dir()).map(|d| (d.clone(), false)).collect())
+        let dirs: Vec<(PathBuf, bool)> = dirs.iter().filter(|d| d.is_dir()).map(|d| (d.clone(), false)).collect();
+        if dirs.is_empty() {
+            return Self::create(project);
+        }
+        Self::with_dirs(project, dirs)
     }
 
     fn with_dirs(project: &Path, source_dirs: Vec<(PathBuf, bool)>) -> IdeResult<Self> {
@@ -275,6 +280,10 @@ mod tests {
         }
         assert!(mirror.adapter_path(&free).unwrap().ends_with("src/main/kotlin/com/x/Tier.kt"));
         assert_eq!(mirror.adapter_path(&paid), None, "another flavor's copy stays out");
+        // No folder of the variant on disk: the project's sources rather than an empty mirror.
+        let fallback =
+            SourceMirror::for_source_roots(&project.path().join("app"), &[project.path().join("gone")]).unwrap();
+        assert!(fallback.adapter_path(&main).is_some());
         // Each folder is its own root, so main's Kotlin and Java don't share one.
         assert_ne!(
             mirror.adapter_path(&main).unwrap().components().nth(mirror.root().components().count()),

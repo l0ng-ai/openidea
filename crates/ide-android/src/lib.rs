@@ -273,14 +273,16 @@ pub fn debug_start(
     app: &str,
     activity: Option<&str>,
     pid: Option<u32>,
+    stop_app: bool,
     cancel: &CancellationToken,
 ) -> IdeResult<AndroidDebugTarget> {
-    debug::start_with(&executable()?, serial, app, activity, pid, debug::WAIT, cancel)
+    debug::start_with(&executable()?, serial, app, activity, pid, stop_app, debug::WAIT, cancel)
 }
 
-/// Ends what [`debug_start`] set up: the port forward, and the app when the IDE started it.
-pub fn debug_stop(serial: &str, app: &str, target: &AndroidDebugTarget) -> IdeResult<()> {
-    debug::stop_with(&executable()?, serial, app, target);
+/// Ends what [`debug_start`] set up for `app` on `serial` at `port`: the port forward, and the app
+/// when it was started for the session. Does nothing for a session it didn't set up.
+pub fn debug_stop(serial: &str, app: &str, port: u16) -> IdeResult<()> {
+    debug::stop_with(&executable()?, serial, app, port);
     Ok(())
 }
 

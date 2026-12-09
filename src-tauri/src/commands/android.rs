@@ -107,6 +107,7 @@ pub async fn android_uninstall(serial: String, application_id: String) -> IdeRes
 /// (`am start -D`); else attaches to its running process (`pid`, or the one named after it).
 /// Waits for the app's VM in `adb jdwp` and forwards a local port to it, which the JDWP debug
 /// adapter attaches to. Cancelling the request (Stop while waiting) stops an app it started.
+/// `stop_app`: the session's end force-stops the app though this didn't start it (a run did).
 #[desktop_command(trust = trusted)]
 #[tauri::command]
 #[specta::specta]
@@ -117,21 +118,25 @@ pub async fn android_debug_start(
     application_id: String,
     activity: Option<String>,
     pid: Option<u32>,
+    stop_app: bool,
 ) -> IdeResult<AndroidDebugTarget> {
     let cancel = state.begin_request(request);
-    let result =
-        blocking(move || ide_android::debug_start(&serial, &application_id, activity.as_deref(), pid, &cancel)).await;
+    let result = blocking(move || {
+        ide_android::debug_start(&serial, &application_id, activity.as_deref(), pid, stop_app, &cancel)
+    })
+    .await;
     state.end_request(request);
     result
 }
 
-/// Ends a debug session [`android_debug_start`] set up: removes its port forward and force-stops
-/// the app when the IDE started it. Succeeds when the device is gone.
+/// Ends the debug session [`android_debug_start`] set up for `application_id` on `serial` at
+/// `port`: removes its forward and force-stops the app when it was started for the session. Only
+/// what the backend recorded is undone. Succeeds when the device is gone.
 #[desktop_command(trust = trusted)]
 #[tauri::command]
 #[specta::specta]
-pub async fn android_debug_stop(serial: String, application_id: String, target: AndroidDebugTarget) -> IdeResult<()> {
-    blocking(move || ide_android::debug_stop(&serial, &application_id, &target)).await
+pub async fn android_debug_stop(serial: String, application_id: String, port: u16) -> IdeResult<()> {
+    blocking(move || ide_android::debug_stop(&serial, &application_id, port)).await
 }
 
 /// Booted iOS Simulators; always empty off macOS.

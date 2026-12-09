@@ -15,6 +15,11 @@ pub(crate) fn run(cmd: Command, timeout: Duration, cancel: Option<&CancellationT
     ADB.run(cmd, timeout, cancel)
 }
 
+/// Follows `cmd`'s output line by line until it ends or `cancel` fires.
+pub(crate) fn lines(cmd: Command, cancel: &CancellationToken) -> IdeResult<ide_core::cli_process::Lines> {
+    ADB.lines(cmd, cancel, CarriageReturn::Dropped)
+}
+
 fn flush<T>(batch: &mut Vec<T>, on_batch: &mut dyn FnMut(Vec<T>)) {
     if !batch.is_empty() {
         on_batch(std::mem::take(batch));

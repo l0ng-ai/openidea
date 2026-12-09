@@ -7,15 +7,30 @@
 import { executeAction } from "@/platform/actions";
 import { useAndroidModules } from "@/platform/android";
 import { tx } from "@/platform/i18n";
-import type { RunConfig } from "@/platform/ipc";
+import type { AndroidModule, RunConfig } from "@/platform/ipc";
 import { notifications } from "@/workbench/contributions";
 import { androidType } from "./androidType";
 import { startRun } from "./store";
 
 /** The run's `Installing <applicationId> on <serial>: adb install …` line. */
 const INSTALLING = /^Installing (\S+) on \S+: adb install /;
-/** The run's `Launching on <serial>: adb shell am …` line: the app was started. */
-const LAUNCHING = /^Launching on \S+: adb shell am /;
+/** The run's `Launching on <serial>: adb shell am start …` line: the app was started. */
+const LAUNCHING = /^Launching on \S+: adb shell am start /;
+/**
+ * How long the `Launching on …` line gets once the run's process started: the console hands its
+ * lines over in batches (each animation frame, or 100 ms in a background window), after `startRun`.
+ */
+const LAUNCH_LINE_MS = 5_000;
+
+/**
+ * Source folders the debugger shows: the app module's, and those of the library modules it can
+ * depend on. The Gradle sync model doesn't report module dependencies, so every library module
+ * counts; other application modules (and their duplicate packages) stay out.
+ */
+export function debugSourceRoots(app: AndroidModule, modules: readonly AndroidModule[]): string[] {
+  const libraries = modules.filter((m) => m !== app && m.kind.endsWith("library"));
+  return [...app.sourceRoots, ...libraries.flatMap((m) => m.sourceRoots)];
+}
 
 /** The applicationId the run installed (the APK's, which can differ from the module's). */
 export function installedApplicationId(line: string): string | null {
@@ -56,23 +71,33 @@ export async function debugAndroidRun(config: RunConfig, show?: boolean): Promis
     return;
   }
   let applicationId = module.applicationId;
-  let launched = false;
+  // Settles once the run printed its launch (true), or ended or launched nothing (false).
+  let settle: (launched: boolean) => void = () => undefined;
+  const launch = new Promise<boolean>((resolve) => (settle = resolve));
   const session = await startRun(config, undefined, undefined, {
     launch: { ...config, params: { ...config.params, waitForDebugger: "1" } },
     show,
     typePrepared: true,
     onSystemLine: (line) => {
       applicationId = installedApplicationId(line) ?? applicationId;
-      if (LAUNCHING.test(line.trim())) launched = true;
+      if (LAUNCHING.test(line.trim())) settle(true);
+      else if (line.includes("the configuration launches nothing")) settle(false);
     },
+    onExit: () => settle(false),
   });
   if (session?.runId == null) return;
+  const timer = setTimeout(() => settle(false), LAUNCH_LINE_MS);
+  const launched = await launch;
+  clearTimeout(timer);
   if (!launched || !applicationId) {
     notifications().notify({
       group: "run",
       level: "info",
       title: tx`'${config.name}' started nothing to debug`,
-      body: tx("Its Launch option is Nothing: attach the debugger once the app runs."),
+      body:
+        config.params?.launch === "nothing"
+          ? tx("Its Launch option is Nothing: attach the debugger once the app runs.")
+          : tx("The run didn't start the app: see its console."),
     });
     return;
   }
@@ -84,7 +109,7 @@ export async function debugAndroidRun(config: RunConfig, show?: boolean): Promis
       activity: null,
       stopApp: true,
       module,
-      sourceRoots: modules.flatMap((m) => m.sourceRoots),
+      sourceRoots: debugSourceRoots(module, modules),
     },
     config,
   });
