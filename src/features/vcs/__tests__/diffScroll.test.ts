@@ -696,38 +696,11 @@ describe("padded pane scrolling (aligned diff)", () => {
     }
   });
 
-  it("keeps corresponding code opposite through an insertion instead of copying raw pixels", () => {
-    // The right side inserts three lines after line 2: an equal scrollTop would land on unrelated code
-    // while the spacers have not (or cannot) padded the pair into one grid (issue #9187).
-    const p = panes(true, {
-      aDoc: "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12",
-      bDoc: "1\n2\nx\ny\nz\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12",
-      clientHeight: 100,
-    });
-    try {
-      p.scroll(p.b, 50);
-      expect(p.a.scrollDOM.scrollTop).toBeCloseTo(40 - 100 / 3, 5);
-      p.scroll(p.a, 50);
-      expect(p.b.scrollDOM.scrollTop).toBeCloseTo(110, 5);
-    } finally {
-      p.controller.destroy();
-    }
-  });
-
-  it("follows back through the insertion when the short side scrolls", () => {
-    const p = panes(true, {
-      aDoc: "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12",
-      bDoc: "1\n2\nx\ny\nz\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12",
-      clientHeight: 100,
-    });
-    try {
-      p.scroll(p.a, 50);
-      expect(p.b.scrollDOM.scrollTop).toBeCloseTo(110, 5);
-      p.scroll(p.a, 0);
-      expect(p.b.scrollDOM.scrollTop).toBe(0);
-    } finally {
-      p.controller.destroy();
-    }
+  it("copies the top even where the documents differ, since the spacers pad the panes equal (#9187)", () => {
+    const inserted = Array.from({ length: 320 }, (_, n) => (n >= 60 && n < 180 ? "added" : "line")).join("\n");
+    const p = panes(true, { aDoc: EQUAL, bDoc: inserted });
+    p.scroll(p.b, 1500);
+    expect(p.a.scrollDOM.scrollTop).toBe(Math.min(1500, 200 * LINE - 500));
   });
 });
 

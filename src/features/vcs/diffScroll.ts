@@ -292,10 +292,9 @@ export interface DiffPanes {
 
 /**
  * Scroll synchronization for the padded panes of an aligned side-by-side diff:
- * MergeView pads the panes so their lines lay out identically, and the follower
- * anchors on the content under the leader's viewport (rather than copying a raw
- * `scrollTop`), so the pair stays on corresponding lines even while the spacers
- * are not in yet or the folded regions diverge. Each pane scrolls itself, which
+ * MergeView pads the panes so their lines lay out identically, so one `scrollTop`
+ * fits both; expanding unchanged lines in one pane expands the other, so the
+ * folded regions never diverge. Each pane scrolls itself, which
  * keeps its horizontal scrollbar at the pane's bottom edge — a content-tall
  * scroller would render it at the bottom of the content, out of reach until the
  * diff is scrolled to its end.
@@ -435,7 +434,8 @@ export class PaddedPanes implements DiffPanes {
   private follow(from: Side) {
     const to: Side = from === "a" ? "b" : "a";
     const el = this.view(to).scrollDOM;
-    const top = this.mv ? followTop(this.mv, from) : this.view(from).scrollDOM.scrollTop;
+    // MergeView's spacers lay both panes out line for line, so one `scrollTop` fits both.
+    const top = this.view(from).scrollDOM.scrollTop;
     if (Math.abs(el.scrollTop - top) < 1) return;
     const before = el.scrollTop;
     el.scrollTop = top;
