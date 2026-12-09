@@ -88,7 +88,7 @@ describe("JavaScript and TypeScript semantic tokens (#4059)", () => {
   });
 
   it.each(["typescript", "javascript"])(
-    "keeps module variables on their ordinary style and styles non-local functions in %s",
+    "styles imported and exported module variables as exported, others as ordinary, and non-local functions in %s",
     (language) => {
       const lines = [
         "import { ITEM_LIMIT, makeItem } from './helpers.js';",
@@ -104,14 +104,50 @@ describe("JavaScript and TypeScript semantic tokens (#4059)", () => {
         [2, "ITEM_LIMIT", "variable", ["readonly"]],
         [3, "currentItem", "function", ["declaration"]],
       ]);
-      expect(at(0, "ITEM_LIMIT")).toBeUndefined();
+      expect(at(0, "ITEM_LIMIT")).toBe("cm-sem-js-exported-variable");
       expect(at(1, "extra")).toBe("cm-sem-declaration");
-      expect(at(2, "item")).toBe("cm-sem-declaration");
-      expect(at(2, "ITEM_LIMIT")).toBeUndefined();
+      expect(at(2, "item")).toBe("cm-sem-declaration cm-sem-js-exported-variable");
+      expect(at(2, "ITEM_LIMIT")).toBe("cm-sem-js-exported-variable");
       expect(at(2, "makeItem")).toBe("cm-sem-function cm-sem-global-function");
       expect(at(3, "currentItem")).toBe("cm-sem-function cm-sem-declaration cm-sem-global-function");
     },
   );
+
+  it.each(["typescript", "javascript"])(
+    "finds every variable a module imports or exports in %s (#9237)",
+    (language) => {
+      const lines = [
+        "import * as ns from './ns';",
+        "const shared = 2, kept = 3;",
+        "export const { first, b: [third] } = ns.o, f = (param) => param;",
+        "export { shared as renamed };",
+        "export { other } from './other';",
+        "const other = 3;",
+        "function g() { const shared = 1; return shared + kept; }",
+      ];
+      const at = classes(language, lines, [
+        [1, "shared", "variable", ["declaration", "readonly"]],
+        [1, "kept", "variable", ["declaration", "readonly"]],
+        [2, "first", "variable", ["declaration", "readonly"]],
+        [2, "third", "variable", ["declaration", "readonly"]],
+        [5, "other", "variable", ["declaration", "readonly"]],
+        [6, "shared", "variable", ["declaration", "readonly", "local"]],
+      ]);
+      const exported = "cm-sem-declaration cm-sem-js-exported-variable";
+      expect(at(1, "shared")).toBe(exported);
+      expect(at(1, "kept")).toBe("cm-sem-declaration");
+      expect(at(2, "first")).toBe(exported);
+      expect(at(2, "third")).toBe(exported);
+      // `other` is re-exported from another module, not this one's; a local shadow is a local.
+      expect(at(5, "other")).toBe("cm-sem-declaration");
+      expect(at(6, "shared")).not.toContain("exported");
+    },
+  );
+
+  it("keeps Global variable for a script's variables", () => {
+    const at = classes("javascript", ["const limit = 3;"], [[0, "limit", "variable", ["declaration", "readonly"]]]);
+    expect(at(0, "limit")).toBe("cm-sem-declaration cm-sem-global");
+  });
 });
 
 describe("decorator names after an edit", () => {
