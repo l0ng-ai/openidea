@@ -509,3 +509,107 @@ test("keeps earlier messages visible and upward wheel scrolling working after a 
   }
   await expect(stream.getByText("Earlier reply 0 with context from the repository.")).toBeInViewport();
 });
+
+test("keeps the conversation at the bottom when clicking text while earlier history batches load", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("tree", { name: "Project" }).waitFor();
+  const longEntries: AgentEntry[] = Array.from({ length: 60 }, (_, turn): AgentEntry[] => [
+    { type: "user", text: `Turn ${turn}: keep it slim`, attachments: [], steered: false },
+    ...Array.from({ length: 8 }, (_, k): AgentEntry => ({
+      type: "tool",
+      id: `click-${turn}-${k}`,
+      kind: k % 2 === 0 ? "execute" : "read",
+      title: `cmd ${turn}-${k}`,
+      status: "completed",
+      locations: [],
+      output: "line\n".repeat(10),
+      diffs: [],
+    })),
+    {
+      type: "agent",
+      text: `### Turn ${turn} result\n\n- Fixed overflow in \`Retry.cpp\`.\n- Verified CI build for turn ${turn}.`,
+    },
+  ]).flat();
+  await page.evaluate(
+    async ({ task, entries }) => {
+      const path = "/src/features/agents/store.ts";
+      const store: typeof AgentStore = await import(path);
+      store.useAgents.setState({
+        loaded: true,
+        error: null,
+        providers: [],
+        tasks: new Map([[task.id, { ...task, status: "running" }]]),
+        entries: new Map([[task.id, entries]]),
+        unread: new Set(),
+        docked: null,
+      });
+      store.openTaskInEditorLocation(task.id);
+    },
+    { task: { ...task, id: "click-while-loading" }, entries: longEntries },
+  );
+
+  const stream = page.locator("[class*='_stream_']:visible");
+  await expect(stream.locator("code", { hasText: "Retry.cpp" }).last()).toBeVisible();
+  const retry = stream.locator("code", { hasText: "Retry.cpp" }).last();
+  const box = (await retry.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(80);
+  await page.mouse.up();
+
+  await expect(stream.locator(":scope > [class*='_conversationRow_']")).toHaveCount(60 * 3);
+  await expect
+    .poll(() => stream.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop))
+    .toBeLessThanOrEqual(2);
+  await expect(page.getByRole("button", { name: "Jump to Latest" })).toBeHidden();
+});
+
+test("preserves off-screen row heights when data-measured enables content-visibility: auto", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("tree", { name: "Project" }).waitFor();
+  const shortEntries: AgentEntry[] = Array.from({ length: 40 }, (_, turn): AgentEntry[] => [
+    { type: "user", text: `Turn ${turn}`, attachments: [], steered: false },
+    ...Array.from({ length: 5 }, (_, k): AgentEntry => ({
+      type: "tool",
+      id: `cv-${turn}-${k}`,
+      kind: "read",
+      title: `file-${k}.ts`,
+      status: "completed",
+      locations: [],
+      output: "ok",
+      diffs: [],
+    })),
+    { type: "agent", text: `Short reply ${turn}.` },
+  ]).flat();
+  await page.evaluate(
+    async ({ task, entries }) => {
+      const path = "/src/features/agents/store.ts";
+      const store: typeof AgentStore = await import(path);
+      store.useAgents.setState({
+        loaded: true,
+        error: null,
+        providers: [],
+        tasks: new Map([[task.id, task]]),
+        entries: new Map([[task.id, entries]]),
+        unread: new Set(),
+        docked: null,
+      });
+      store.openTaskInEditorLocation(task.id);
+    },
+    { task: { ...task, id: "measured-heights" }, entries: shortEntries },
+  );
+
+  const stream = page.locator("[class*='_stream_']:visible");
+  await expect(stream.locator(":scope > [class*='_conversationRow_']")).toHaveCount(40 * 3);
+  await expect.poll(() => stream.locator(":scope > [class*='_conversationRow_'][data-measured]").count()).toBe(40 * 3);
+
+  const delta = await stream.evaluate((el) => {
+    const withMeasured = el.scrollHeight;
+    for (const row of el.querySelectorAll(":scope > [class*='_conversationRow_']")) {
+      row.removeAttribute("data-measured");
+    }
+    const natural = el.scrollHeight;
+    return Math.abs(withMeasured - natural);
+  });
+  expect(delta).toBeLessThanOrEqual(4);
+});

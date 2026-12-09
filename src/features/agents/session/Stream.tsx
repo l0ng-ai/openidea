@@ -51,6 +51,34 @@ import { WorkingRow } from "./WorkingRow";
  * A new width lays them out again once it settles; Find in Conversation (`enabled` false) needs
  * every row laid out.
  */
+function unmarkRow(row: Element) {
+  row.removeAttribute("data-measured");
+  (row as HTMLElement).style.removeProperty("--row-height");
+}
+
+function unmarkMeasuredRows(el: HTMLElement) {
+  for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}[data-measured]`)) {
+    unmarkRow(row);
+  }
+}
+
+/**
+ * Records each unmarked row's laid-out height before enabling `content-visibility: auto`.
+ * WebKit can skip recording a last-remembered size for off-screen rows (e.g. prepended batches)
+ * and otherwise falls back to `120px`, shifting `scrollHeight` above the viewport.
+ */
+function markUnmeasuredRows(el: HTMLElement) {
+  const rows = [...el.querySelectorAll<HTMLElement>(`:scope > .${styles.conversationRow}:not([data-measured])`)];
+  if (!rows.length) return;
+  const heights = rows.map((row) => Math.round(row.getBoundingClientRect().height));
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    const height = heights[i]!;
+    if (height > 0) row.style.setProperty("--row-height", `${height}px`);
+    row.setAttribute("data-measured", "");
+  }
+}
+
 function useOffscreenRows(
   ref: RefObject<HTMLElement | null>,
   visible: boolean,
@@ -63,14 +91,9 @@ function useOffscreenRows(
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const unmark = () => {
-      for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}[data-measured]`)) {
-        row.removeAttribute("data-measured");
-      }
-    };
     if (!enabled) {
       measured.current = null;
-      unmark();
+      unmarkMeasuredRows(el);
       return;
     }
     if (!visible) return;
@@ -81,7 +104,7 @@ function useOffscreenRows(
     )
       return;
     measured.current = { width: el.clientWidth, fitWindowWidth, fontZoom };
-    unmark();
+    unmarkMeasuredRows(el);
   }, [ref, visible, enabled, fitWindowWidth, fontZoom]);
   const visibleRef = useRef(visible);
   useLayoutEffect(() => {
@@ -92,11 +115,6 @@ function useOffscreenRows(
     if (!el || !enabled) return;
     let frame = 0;
     let timer: number | undefined;
-    const unmark = () => {
-      for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}[data-measured]`)) {
-        row.removeAttribute("data-measured");
-      }
-    };
     const mark = () => {
       if (!visibleRef.current) return;
       cancelAnimationFrame(frame);
@@ -105,9 +123,7 @@ function useOffscreenRows(
         if (!visibleRef.current) return;
         frame = requestAnimationFrame(() => {
           if (!visibleRef.current) return;
-          for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}:not([data-measured])`)) {
-            row.setAttribute("data-measured", "");
-          }
+          markUnmeasuredRows(el);
         });
       });
     };
@@ -120,7 +136,7 @@ function useOffscreenRows(
       )
         return;
       measured.current = { width: el.clientWidth, fitWindowWidth, fontZoom };
-      unmark();
+      unmarkMeasuredRows(el);
     };
     // Rows within a viewport of the view always render. WebKit on macOS can keep a row that
     // scrolled into view skipped after the offset moved without a user scroll (following the end
@@ -168,8 +184,7 @@ function useOffscreenRows(
     // Earlier rows load in front of the first one shown, which then loses its author header while
     // it may be off-screen: lay it out again, or it keeps the height it had with the header.
     const authors = new MutationObserver((records) => {
-      for (const { target } of records)
-        if (target.parentNode === el) (target as Element).removeAttribute("data-measured");
+      for (const { target } of records) if (target.parentNode === el) unmarkRow(target as Element);
       mark();
     });
     authors.observe(el, { subtree: true, attributes: true, attributeFilter: ["data-author"] });
@@ -197,9 +212,7 @@ function useOffscreenRows(
     if (!el || !enabled || !visible) return;
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
-        for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}:not([data-measured])`)) {
-          row.setAttribute("data-measured", "");
-        }
+        markUnmeasuredRows(el);
       });
     });
     return () => cancelAnimationFrame(frame);
@@ -383,6 +396,8 @@ export function Stream({
     if (finding || !visible) followingSend.current = false;
   });
   const dragging = useRef(false);
+  /** True only when the pointer went down on the scroll container itself (e.g. its scrollbar), not message text. */
+  const scrollbarDragging = useRef(false);
   // Outside an explicit follow request, an offset change at the same height can come from
   // the native scrollbar. Recent input also counts when the content is resizing.
   const userScrolled = useRef(-Infinity);
@@ -423,13 +438,13 @@ export function Stream({
   }, []);
   // Earlier entries are prepended above the view: remember where the first painted row is
   // so the content stays put and the scrollbar doesn't jump under the pointer.
-  const anchor = useRef<{ el: Element; top: number } | null>(null);
+  const anchor = useRef<{ el: Element; top: number; start: number } | null>(null);
   const loadEarlier = useCallback(() => {
     const el = ref.current;
     const { start: currentStart, visible: isVisible } = latest.current;
     if (!isVisible || !el || currentStart <= 0 || dragging.current || anchor.current) return;
     const first = el.firstElementChild;
-    if (!position.current.stick && first) anchor.current = { el: first, top: first.getBoundingClientRect().top };
+    if (first) anchor.current = { el: first, top: first.getBoundingClientRect().top, start: currentStart };
     startTransition(() => setShown((n) => nextShownBatch(latest.current.entries, n)));
   }, []);
   const loadTimer = useRef<number | null>(null);
@@ -445,6 +460,7 @@ export function Stream({
     const down = (event: PointerEvent) => {
       if (!ref.current?.contains(event.target as Node) || isInteractiveTarget(event.target)) return;
       dragging.current = true;
+      scrollbarDragging.current = event.target === ref.current;
       if (loadTimer.current !== null) {
         window.clearTimeout(loadTimer.current);
         loadTimer.current = null;
@@ -453,6 +469,7 @@ export function Stream({
     const up = () => {
       if (!dragging.current) return;
       dragging.current = false;
+      scrollbarDragging.current = false;
       if (
         ref.current &&
         (position.current.stick || ref.current.scrollHeight <= ref.current.clientHeight || ref.current.scrollTop < 120)
@@ -481,11 +498,11 @@ export function Stream({
     // tab paints nothing more.
     if (!visible || start <= 0 || dragging.current) return;
     if (position.current.stick) {
-      startTransition(() => setShown((n) => nextShownBatch(latest.current.entries, n)));
+      loadEarlier();
     } else if (ref.current && (ref.current.scrollHeight <= ref.current.clientHeight || ref.current.scrollTop < 120)) {
       loadWhenStill();
     }
-  }, [loadWhenStill, start, visible]);
+  }, [loadEarlier, loadWhenStill, start, visible]);
   useEffect(() => {
     // A conversation read to its end gives back the history painted above its recent entries
     // once it stays behind other tabs: a few kept-alive tabs would otherwise hold every turn
@@ -661,9 +678,23 @@ export function Stream({
     const scroller = ref.current;
     const from = anchor.current;
     if (!scroller || !from) return;
+    if (!from.el.isConnected || start > from.start) {
+      anchor.current = null;
+      return;
+    }
+    // Keep the anchor alive across urgent renders that commit before the `startTransition` prepend.
+    if (start === from.start) {
+      from.top = from.el.getBoundingClientRect().top;
+      return;
+    }
     anchor.current = null;
-    if (position.current.stick || !from.el.isConnected) return;
-    scroller.scrollTop += from.el.getBoundingClientRect().top - from.top;
+    if (position.current.stick && !dragging.current) return;
+    const delta = from.el.getBoundingClientRect().top - from.top;
+    if (Math.abs(delta) >= 0.5) {
+      scroller.scrollTop += delta;
+      position.current = { ...position.current, top: scroller.scrollTop };
+      positions.set(key, position.current);
+    }
     updateJumpVisibility(scroller);
   });
   useLayoutEffect(() => {
@@ -1063,7 +1094,7 @@ export function Stream({
             }}
             onPointerDown={(e) => {
               if (isInteractiveTarget(e.target)) return;
-              markUserScroll();
+              if (e.target === e.currentTarget) markUserScroll();
               scrollingUp.current = false;
             }}
             onMouseDown={(e) => {
@@ -1075,6 +1106,9 @@ export function Stream({
             }}
             onScroll={(e) => {
               const el = e.currentTarget;
+              if (anchor.current && anchor.current.el.isConnected) {
+                anchor.current.top = anchor.current.el.getBoundingClientRect().top;
+              }
               const contentHeight = el.scrollHeight - slack.current;
               const laidOut =
                 contentHeight !== seenHeight.current.content || el.clientHeight !== seenHeight.current.view;
@@ -1083,17 +1117,22 @@ export function Stream({
                 view: el.clientHeight,
               };
               const byUser =
-                dragging.current ||
+                scrollbarDragging.current ||
                 (!followingSend.current && (performance.now() - userScrolled.current < 500 || !laidOut));
+              const wasStick = position.current.stick;
               const movedDown = el.scrollTop > position.current.top;
-              const stayedAtEnd = position.current.stick && el.scrollTop === position.current.top;
-              if (!position.current.stick) holdShownRow();
+              const stayedAtEnd =
+                wasStick &&
+                (el.scrollTop === position.current.top ||
+                  (!scrollbarDragging.current &&
+                    performance.now() - userScrolled.current >= 500 &&
+                    Math.abs(el.scrollTop - position.current.top) <= 1));
+              if (!wasStick) holdShownRow();
               trimSlack();
               // A small downward adjustment near the end still belongs to the reader.
               // Allow for rounding only when deciding whether to resume following.
               const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
-              const stick =
-                (atEnd && !scrollingUp.current && (movedDown || stayedAtEnd)) || (position.current.stick && !byUser);
+              const stick = (atEnd && !scrollingUp.current && (movedDown || stayedAtEnd)) || (wasStick && !byUser);
               // Still following: back to the end the offset was moved away from.
               if (stick && !atEnd && !dragging.current && slack.current === 0) scrollStreamTo(el, el.scrollHeight);
               if (stick) shownRow.current = null;
@@ -1105,6 +1144,7 @@ export function Stream({
               // once the drag has settled.
               if (loadTimer.current !== null) window.clearTimeout(loadTimer.current);
               if (!position.current.stick && el.scrollTop < 120 && !dragging.current) loadWhenStill();
+              else if (position.current.stick && !wasStick && start > 0 && !dragging.current) loadWhenStill();
               if (!position.current.stick && shownRow.current === null) takeShownRow();
             }}
             // Copy, plus Quote for a selection: replies to it in the composer.
