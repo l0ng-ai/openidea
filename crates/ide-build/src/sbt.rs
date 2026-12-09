@@ -56,10 +56,10 @@ pub fn load_linked(root: &Path, settings: &ide_core::settings::SbtSettings) -> V
     };
     let mut out: Vec<SbtBuild> = Vec::new();
     for dir in dirs {
-        if let Some(build) = load_build(root, Path::new(dir)) {
-            if !out.iter().any(|b| b.dir == build.dir) {
-                out.push(build);
-            }
+        if let Some(build) = load_build(root, Path::new(dir))
+            && !out.iter().any(|b| b.dir == build.dir)
+        {
+            out.push(build);
         }
     }
     out
