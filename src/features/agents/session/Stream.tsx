@@ -374,19 +374,21 @@ export function Stream({
   // reopening a long conversation paints at once. A kept offset needs them all.
   const [shown, setShown] = useState(() => (positions.get(key)?.stick === false ? Infinity : ENTRY_BATCH));
   const start = finding || !entries ? 0 : historyStart(entries, shown);
+  // A send requests the latest reply until the reader navigates the conversation again.
+  // WebKit can clamp the offset and restore the content height before delivering a scroll event.
+  const followingSend = useRef(false);
   const latest = useRef({ entries, start, visible, finding });
   useLayoutEffect(() => {
     latest.current = { entries, start, visible, finding };
+    if (finding || !visible) followingSend.current = false;
   });
   const dragging = useRef(false);
-  // When the user last scrolled the conversation (wheel, touch, keys, the scrollbar, Find):
-  // that leaves the end. WebKit also moves the offset back on its own while rows lay out,
-  // which comes with a change of the content height, and pulls it back to the end when the view
-  // grows taller (the composer shrinks after a send); a scroll without either is meant too (the
-  // scrollbar thumb, a jump), whatever moved it.
+  // Outside an explicit follow request, an offset change at the same height can come from
+  // the native scrollbar. Recent input also counts when the content is resizing.
   const userScrolled = useRef(-Infinity);
   const seenHeight = useRef({ content: 0, view: 0 });
   const markUserScroll = useCallback(() => {
+    followingSend.current = false;
     userScrolled.current = performance.now();
   }, []);
   const touchY = useRef<number | null>(null);
@@ -613,6 +615,7 @@ export function Stream({
     previousPending.current = pending;
     previousLength.current = entries.length;
     if (sent) {
+      followingSend.current = !latest.current.finding;
       scrollingUp.current = false;
       if (slack.current !== 0) setSlack(0);
       if (!position.current.stick) {
@@ -669,14 +672,14 @@ export function Stream({
   /**
    * A row that grew after its render (a code block highlighted, a diagram or image laid out)
    * while the view follows the end: back to the end. Only when nothing moved the offset since it
-   * was last at the end (Find, a key, the scrollbar decide for themselves through `onScroll`).
+   * was last at the end, or a send still owns the position through a layout clamp.
    */
   const followGrowth = useCallback(() => {
     const el = ref.current;
     const { visible: isVisible, finding: isFinding } = latest.current;
     if (!el || !isVisible || isFinding || !position.current.stick) return;
     if (dragging.current || scrollingUp.current || slack.current !== 0) return;
-    if (el.scrollTop !== position.current.top) return;
+    if (!followingSend.current && el.scrollTop !== position.current.top) return;
     if (el.scrollHeight - el.clientHeight - el.scrollTop < 1) return;
     scrollStreamTo(el, el.scrollHeight);
     position.current = { top: el.scrollTop, stick: true };
@@ -1032,6 +1035,9 @@ export function Stream({
             // The conversation is read and copied like a document; focusable so ⌘F reaches it.
             className={clsx(styles.stream, selectableText)}
             tabIndex={-1}
+            onFocusCapture={() => {
+              followingSend.current = false;
+            }}
             onTouchStart={(e) => {
               touchY.current = e.touches.length === 1 ? e.touches[0]!.clientY : null;
             }}
@@ -1076,7 +1082,9 @@ export function Stream({
                 content: contentHeight,
                 view: el.clientHeight,
               };
-              const byUser = dragging.current || performance.now() - userScrolled.current < 500 || !laidOut;
+              const byUser =
+                dragging.current ||
+                (!followingSend.current && (performance.now() - userScrolled.current < 500 || !laidOut));
               const movedDown = el.scrollTop > position.current.top;
               const stayedAtEnd = position.current.stick && el.scrollTop === position.current.top;
               if (!position.current.stick) holdShownRow();
