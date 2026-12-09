@@ -2333,6 +2333,40 @@ fn typescript_7_runs_its_own_language_server() {
     assert_eq!(cfg.command, "vtsls");
 }
 
+#[cfg(unix)]
+#[test]
+fn typescript_7_runs_its_own_language_server_from_a_symlinked_install() {
+    let tmp = tempfile::tempdir().unwrap();
+    let workspace = tmp.path().join("workspace");
+    let workspace_modules = workspace.join("node_modules");
+    let store_modules = tmp.path().join("store/node_modules");
+    let package = store_modules.join("typescript");
+    std::fs::create_dir_all(&workspace_modules).unwrap();
+    std::fs::create_dir_all(package.join("lib")).unwrap();
+    std::fs::write(package.join("package.json"), r#"{"name":"typescript","version":"7.0.2"}"#).unwrap();
+    std::os::unix::fs::symlink(&package, workspace_modules.join("typescript")).unwrap();
+
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        os => os,
+    };
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "x64",
+        arch => arch,
+    };
+    let native = store_modules.join(format!("@typescript/typescript-{os}-{arch}/lib")).join(exe("tsc"));
+    std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+    std::fs::write(&native, "").unwrap();
+
+    let mut s = Settings::default();
+    s.languages.typescript.version = "workspace".into();
+    let mut cfg = server("vtsls");
+    configure_server(&mut cfg, &workspace, &workspace, &s);
+    assert_eq!(Path::new(&cfg.command), dunce::canonicalize(&native).unwrap());
+    assert_eq!(cfg.args, ["--lsp", "--stdio"]);
+}
+
 #[test]
 fn the_godot_setting_applies_to_server_debugger_and_run_configurations() {
     let tmp = tempfile::tempdir().unwrap();
