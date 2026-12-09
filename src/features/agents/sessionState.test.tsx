@@ -608,7 +608,7 @@ describe("tool result images", () => {
     fireEvent.click(preview.closest("button")!);
     const dialog = await screen.findByRole("dialog", { name: "Image" });
     expect(within(dialog).getByRole("img")).toHaveAttribute("src", "data:image/png;base64,aW1hZ2U=");
-    fireEvent.click(within(dialog).getByText("Close", { selector: "button" }));
+    fireEvent.keyDown(dialog, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getAllByRole("img", { name: "Image" })).toHaveLength(1);
   });

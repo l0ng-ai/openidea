@@ -73,3 +73,22 @@ it("leaves the copy action available for retry after native clipboard failure", 
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Copy Image" })));
   expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
 });
+
+it("moves focus into the preview and back to the thumbnail on Escape", () => {
+  const behind = vi.fn();
+  document.addEventListener("keydown", behind);
+  try {
+    render(<ImageStrip images={[image]} />);
+    const thumbnail = screen.getByRole("img").closest("button")!;
+    thumbnail.focus();
+    fireEvent.click(thumbnail);
+    const dialog = screen.getByRole("dialog", { name: "preview.png" });
+    expect(dialog).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(thumbnail).toHaveFocus();
+    expect(behind).not.toHaveBeenCalled();
+  } finally {
+    document.removeEventListener("keydown", behind);
+  }
+});
