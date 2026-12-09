@@ -8536,6 +8536,8 @@
   "Stage {count} files": "暂存 {count} 个文件",
   "Unstage {count} files": "取消暂存 {count} 个文件",
   "Copy Markdown": "复制 Markdown",
+  "Read Aloud": "朗读",
+  "Stop Reading": "停止朗读",
   "Couldn't copy the reply": "无法复制回复",
   "Quote Reply": "引用回复",
   "Regenerate Response": "重新生成回复",
