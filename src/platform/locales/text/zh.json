@@ -13119,5 +13119,11 @@
   "Show Logcat for the App": "显示应用的 Logcat",
   "e.g. .MainActivity": "例如 .MainActivity",
   "e.g. --activity-clear-top": "例如 --activity-clear-top",
-  "Android App configurations don't run in remote development yet: the device chooser lists this computer's devices, but the build and adb would run on the remote host": "Android 应用配置暂不支持远程开发：设备选择器列出的是本机的设备，而构建和 adb 会在远程主机上运行"
+  "Android App configurations don't run in remote development yet: the device chooser lists this computer's devices, but the build and adb would run on the remote host": "Android 应用配置暂不支持远程开发：设备选择器列出的是本机的设备，而构建和 adb 会在远程主机上运行",
+  "Android debugging needs a local project: adb and the device are on this computer.": "Android 调试需要本地项目：adb 和设备都在这台电脑上。",
+  "Starting {app} on {serial}, waiting for the debugger…": "正在 {serial} 上启动 {app}，等待调试器…",
+  "Attaching to {app} on {serial}…": "正在附加到 {serial} 上的 {app}…",
+  "Connected to process {pid} through localhost:{port}": "已通过 localhost:{port} 连接到进程 {pid}",
+  "Cannot debug {app}": "无法调试 {app}",
+  "Choose an Android device and app module first": "请先选择 Android 设备和应用模块"
 }

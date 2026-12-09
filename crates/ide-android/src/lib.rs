@@ -8,12 +8,14 @@
 //! Every function blocks; callers run them off the UI / command threads.
 
 mod avd;
+mod debug;
 mod ios;
 mod model;
 mod process;
 pub mod run;
 
 pub use avd::{Avd, avd_home, parse_avd_names, read_avd};
+pub use debug::AndroidDebugTarget;
 pub use ios::{BootedSimulator, booted_simulators, parse_ndjson, parse_simulators, simulator_log};
 pub use model::*;
 
@@ -262,6 +264,24 @@ pub fn run_targets() -> IdeResult<AndroidRunTargets> {
 /// Asks emulator `serial` (`emulator-5554`) to quit.
 pub fn stop_emulator(serial: &str) -> IdeResult<()> {
     avd::stop_emulator(&executable()?, serial)
+}
+
+/// Gets app `app` on `serial` ready for a JDWP debugger: started waiting for one when `activity`
+/// is given, else the running process (`pid`, or the one named `app`); see [`debug`].
+pub fn debug_start(
+    serial: &str,
+    app: &str,
+    activity: Option<&str>,
+    pid: Option<u32>,
+    cancel: &CancellationToken,
+) -> IdeResult<AndroidDebugTarget> {
+    debug::start_with(&executable()?, serial, app, activity, pid, debug::WAIT, cancel)
+}
+
+/// Ends what [`debug_start`] set up: the port forward, and the app when the IDE started it.
+pub fn debug_stop(serial: &str, app: &str, target: &AndroidDebugTarget) -> IdeResult<()> {
+    debug::stop_with(&executable()?, serial, app, target);
+    Ok(())
 }
 
 /// Pairs with a device over Wi-Fi (`adb pair`); returns what adb answered.

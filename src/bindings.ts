@@ -323,6 +323,18 @@ export const commands = {
 	agentUnsubscribe: (subscriber: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_unsubscribe", { subscriber })),
 	/**  Locate Duplicates over the files of `scope`. */
 	analysisLocateDuplicates: (request: RequestId, scope: SearchScope, options: DuplicateOptions) => typedError<DuplicatesReport, IdeError>(__TAURI_INVOKE("analysis_locate_duplicates", { request, scope, options })),
+	/**
+	 *  Debug (E1): with `activity`, starts `application_id` on `serial` waiting for a debugger
+	 *  (`am start -D`); else attaches to its running process (`pid`, or the one named after it).
+	 *  Waits for the app's VM in `adb jdwp` and forwards a local port to it, which the JDWP debug
+	 *  adapter attaches to. Cancelling the request (Stop while waiting) stops an app it started.
+	 */
+	androidDebugStart: (request: RequestId, serial: string, applicationId: string, activity: string | null, pid: number | null) => typedError<AndroidDebugTarget, IdeError>(__TAURI_INVOKE("android_debug_start", { request, serial, applicationId, activity, pid })),
+	/**
+	 *  Ends a debug session [`android_debug_start`] set up: removes its port forward and force-stops
+	 *  the app when the IDE started it. Succeeds when the device is gone.
+	 */
+	androidDebugStop: (serial: string, applicationId: string, target: AndroidDebugTarget) => typedError<null, IdeError>(__TAURI_INVOKE("android_debug_stop", { serial, applicationId, target })),
 	/**  Devices `adb` knows about, online ones first. */
 	androidDevices: () => typedError<AndroidDevice[], IdeError>(__TAURI_INVOKE("android_devices")),
 	/**  Why the emulator this IDE last started for `avd` has ended (its last output); `None` while it runs. */
@@ -5549,6 +5561,15 @@ export type AmendTarget = {
 	protectedBranches?: string[],
 };
 
+/**  What the debug session is attached to. */
+export type AndroidDebugTarget = {
+	pid: number,
+	/**  Local port forwarded to the app's JDWP (`127.0.0.1:<port>`). */
+	port: number,
+	/**  Whether the IDE started the app (Stop then force-stops it). */
+	launched: boolean,
+};
+
 /**  One entry of `adb devices -l`. */
 export type AndroidDevice = {
 	/**  `adb -s` value: a USB serial number, `emulator-5554`, or `host:port`. */
@@ -5586,6 +5607,8 @@ export type AndroidModule = {
 	androidTestTask: string | null,
 	/**  The activity with a `MAIN` / `LAUNCHER` intent filter, fully qualified. */
 	launcherActivity: string | null,
+	/**  Java and Kotlin folders of the selected variant's source sets (the debugger's sources). */
+	sourceRoots: string[],
 };
 
 /**

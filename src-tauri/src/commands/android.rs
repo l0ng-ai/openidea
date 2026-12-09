@@ -1,7 +1,7 @@
 //! Logcat tool window: Android devices, iOS Simulators and their logs (`ide-android`).
 
 use crate::state::AppState;
-use ide_android::{AndroidDevice, AndroidRunTargets, BootedSimulator, LogcatLine};
+use ide_android::{AndroidDebugTarget, AndroidDevice, AndroidRunTargets, BootedSimulator, LogcatLine};
 use ide_command::desktop_command;
 use ide_core::{IdeError, IdeResult, RequestId};
 use tauri::State;
@@ -103,6 +103,37 @@ pub async fn android_uninstall(serial: String, application_id: String) -> IdeRes
     blocking(move || ide_android::run::uninstall(&serial, &application_id)).await
 }
 
+/// Debug (E1): with `activity`, starts `application_id` on `serial` waiting for a debugger
+/// (`am start -D`); else attaches to its running process (`pid`, or the one named after it).
+/// Waits for the app's VM in `adb jdwp` and forwards a local port to it, which the JDWP debug
+/// adapter attaches to. Cancelling the request (Stop while waiting) stops an app it started.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn android_debug_start(
+    state: State<'_, AppState>,
+    request: RequestId,
+    serial: String,
+    application_id: String,
+    activity: Option<String>,
+    pid: Option<u32>,
+) -> IdeResult<AndroidDebugTarget> {
+    let cancel = state.begin_request(request);
+    let result =
+        blocking(move || ide_android::debug_start(&serial, &application_id, activity.as_deref(), pid, &cancel)).await;
+    state.end_request(request);
+    result
+}
+
+/// Ends a debug session [`android_debug_start`] set up: removes its port forward and force-stops
+/// the app when the IDE started it. Succeeds when the device is gone.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn android_debug_stop(serial: String, application_id: String, target: AndroidDebugTarget) -> IdeResult<()> {
+    blocking(move || ide_android::debug_stop(&serial, &application_id, &target)).await
+}
+
 /// Booted iOS Simulators; always empty off macOS.
 #[desktop_command(trust = trusted)]
 #[tauri::command]
@@ -141,6 +172,8 @@ ide_command::desktop_domain!(
     android_stop_emulator,
     android_pair_wifi,
     android_uninstall,
+    android_debug_start,
+    android_debug_stop,
     ios_booted_simulators,
     ios_simulator_log
 );

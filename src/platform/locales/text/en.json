@@ -6241,5 +6241,12 @@
   "Show Logcat for the App": "Show Logcat for the App",
   "e.g. .MainActivity": "e.g. .MainActivity",
   "e.g. --activity-clear-top": "e.g. --activity-clear-top",
-  "Android App configurations don't run in remote development yet: the device chooser lists this computer's devices, but the build and adb would run on the remote host": "Android App configurations don't run in remote development yet: the device chooser lists this computer's devices, but the build and adb would run on the remote host"
+  "Android App configurations don't run in remote development yet: the device chooser lists this computer's devices, but the build and adb would run on the remote host": "Android App configurations don't run in remote development yet: the device chooser lists this computer's devices, but the build and adb would run on the remote host",
+  "“{name}” can't be debugged": "“{name}” can't be debugged",
+  "Android debugging needs a local project: adb and the device are on this computer.": "Android debugging needs a local project: adb and the device are on this computer.",
+  "Starting {app} on {serial}, waiting for the debugger…": "Starting {app} on {serial}, waiting for the debugger…",
+  "Attaching to {app} on {serial}…": "Attaching to {app} on {serial}…",
+  "Connected to process {pid} through localhost:{port}": "Connected to process {pid} through localhost:{port}",
+  "Cannot debug {app}": "Cannot debug {app}",
+  "Choose an Android device and app module first": "Choose an Android device and app module first"
 }

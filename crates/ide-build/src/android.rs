@@ -116,6 +116,8 @@ pub struct AndroidModule {
     pub android_test_task: Option<String>,
     /// The activity with a `MAIN` / `LAUNCHER` intent filter, fully qualified.
     pub launcher_activity: Option<String>,
+    /// Java and Kotlin folders of the selected variant's source sets (the debugger's sources).
+    pub source_roots: Vec<String>,
 }
 
 fn cap(s: &str) -> String {
@@ -287,6 +289,11 @@ impl ReportedAndroid {
         })
     }
 
+    /// Java and Kotlin folders of `variant`'s source sets, lowest priority first.
+    pub fn source_roots(&self, variant: &AndroidVariant) -> Vec<String> {
+        self.sets(&Self::set_names(variant, "")).iter().flat_map(|s| s.src.iter().cloned()).collect()
+    }
+
     /// Folders of `variant`: its source sets', its generated sources', and every other variant's
     /// source set folders as [`ReportedRoot::Hidden`] (left unmarked, as in Android Studio).
     pub fn roots(&self, variant: &AndroidVariant, build_dir: Option<&Path>) -> Vec<(PathBuf, ReportedRoot)> {
@@ -455,6 +462,7 @@ pub fn modules(reported: &[ReportedProject], chosen: &BTreeMap<String, String>) 
                 launcher_activity: v
                     .filter(|_| matches!(a.kind.as_str(), "application" | "dynamic-feature"))
                     .and_then(|v| a.launcher_activity(v)),
+                source_roots: v.map(|v| a.source_roots(v)).unwrap_or_default(),
                 variants,
             })
         })
@@ -647,6 +655,16 @@ mod tests {
         assert_eq!(kind("/p/app/src/release/res"), Some(ReportedRoot::Resources));
         assert_eq!(kind("/p/app/src/free/kotlin"), Some(ReportedRoot::Hidden));
         assert_eq!(kind("/p/app/src/androidTest/kotlin"), Some(ReportedRoot::Hidden));
+    }
+
+    #[test]
+    fn source_roots_are_the_variants_source_sets_only() {
+        let a = app();
+        let free_debug = a.select(Some("freeDebug")).unwrap();
+        let roots = a.source_roots(&free_debug);
+        let sets: Vec<&str> = roots.iter().map(|r| r.split('/').nth(4).unwrap()).collect();
+        assert_eq!(sets, ["main", "main", "free", "free", "debug", "debug", "freeDebug", "freeDebug"]);
+        assert!(roots.contains(&"/p/app/src/free/kotlin".to_owned()));
     }
 
     #[test]

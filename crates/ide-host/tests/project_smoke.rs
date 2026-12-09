@@ -368,6 +368,9 @@ async fn android_gradle_sync() {
     let selected: Vec<_> = modules.iter().map(|m| (m.path.as_str(), m.selected.as_str())).collect();
     assert_eq!(selected, [(":app", "freeDebug"), (":core", "debug")]);
     assert_eq!(modules[0].launcher_activity.as_deref(), Some("com.example.notes.MainActivity"));
+    let source_roots = &modules[0].source_roots;
+    assert!(source_roots.iter().any(|r| r.ends_with("app/src/free/kotlin")), "{source_roots:?}");
+    assert!(!source_roots.iter().any(|r| r.contains("app/src/paid")), "{source_roots:?}");
     let status = ops::build::android_sdk_status(&p.host, WINDOW).await.unwrap();
     assert_eq!(status.missing, Vec::<String>::new(), "{status:?}");
 

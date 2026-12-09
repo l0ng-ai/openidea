@@ -107,6 +107,8 @@ agent_unarchive                              always             project_host bin
 agent_unqueue                                always             project_host bindings sync
 agent_unsubscribe                            always             project_host bindings sync
 analysis_locate_duplicates                   always             project_host bindings async
+android_debug_start                          trusted            desktop      bindings async
+android_debug_stop                           trusted            desktop      bindings async
 android_devices                              trusted            desktop      bindings async
 android_emulator_exit                        trusted            desktop      bindings async
 android_launch_avd                           trusted            desktop      bindings async
