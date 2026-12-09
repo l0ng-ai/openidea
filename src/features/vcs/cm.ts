@@ -51,6 +51,7 @@ import { braceMatching, fontExtension, tooltipBounds } from "@/editor/core/cm/se
 import {
   bracketStyles,
   caretStyles,
+  EDITOR_BRACE,
   findLocals,
   findStyles,
   markWidgetStyles,
@@ -386,6 +387,7 @@ export const viewerTheme = EditorView.theme(
       color: "var(--fg-editor, var(--fg))",
       fontSize: "var(--openidea-editor-font-size, var(--fs-code))",
       ...findLocals,
+      "--editor-brace": EDITOR_BRACE,
     },
     ".cm-scroller": {
       backgroundColor: "inherit",

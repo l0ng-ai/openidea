@@ -54,4 +54,9 @@ describe("viewer bracket matching", () => {
     setBraces(true);
     expect(marked(view)).toEqual(["{", "}"]);
   });
+
+  it("defines the brace background variable", () => {
+    const view = pane(true, true);
+    expect(getComputedStyle(view.dom).getPropertyValue("--editor-brace")).not.toBe("");
+  });
 });
