@@ -220,9 +220,12 @@ fn add_android_sdk(env: &mut Vec<(OsString, Option<OsString>)>, sdk: &AndroidSdk
         .or_else(|| crate::process::host_var_os("PATH"));
     let tools = Path::new(&sdk.dir).join("platform-tools");
     let rest = base.iter().flat_map(std::env::split_paths).filter(|p| *p != tools);
-    if let Ok(path) = std::env::join_paths(std::iter::once(tools.clone()).chain(rest)) {
-        env.retain(|(k, _)| !is_path(k));
-        env.push(("PATH".into(), Some(path)));
+    match std::env::join_paths(std::iter::once(tools.clone()).chain(rest)) {
+        Ok(path) => {
+            env.retain(|(k, _)| !is_path(k));
+            env.push(("PATH".into(), Some(path)));
+        }
+        Err(e) => tracing::warn!("not adding {} to PATH: {e}", tools.display()),
     }
 }
 

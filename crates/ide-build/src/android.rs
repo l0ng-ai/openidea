@@ -363,14 +363,18 @@ impl ReportedAndroid {
     }
 }
 
-/// The `android:name` of the first `<activity>` / `<activity-alias>` with both the `MAIN` action
-/// and the `LAUNCHER` category.
+/// The `android:name` of the first `<activity>` / `<activity-alias>` with an `<intent-filter>`
+/// holding both the `MAIN` action and the `LAUNCHER` category.
 pub fn launcher_in_manifest(text: &str) -> Option<String> {
     let text = strip_comments(text);
     let mut rest = text.as_str();
     while let Some(start) = rest.find("<activity") {
         let tail = &rest[start..];
-        let tag_end = tail.find('>')?;
+        // A truncated tag ends at the next `<`: skip it and keep looking.
+        let Some(tag_end) = tail[1..].find(['<', '>']).map(|i| i + 1).filter(|&i| tail[i..].starts_with('>')) else {
+            rest = &tail["<activity".len()..];
+            continue;
+        };
         let open = &tail[..tag_end];
         let alias = open.starts_with("<activity-alias");
         let body_end = if open.ends_with('/') {
@@ -379,13 +383,22 @@ pub fn launcher_in_manifest(text: &str) -> Option<String> {
             let close = if alias { "</activity-alias>" } else { "</activity>" };
             tail.find(close).unwrap_or(tail.len())
         };
-        let body = &tail[..body_end];
-        if body.contains("android.intent.action.MAIN") && body.contains("android.intent.category.LAUNCHER") {
-            return attribute(open, "android:name");
+        if launches(&tail[tag_end..body_end])
+            && let Some(name) = attribute(open, "android:name")
+        {
+            return Some(name);
         }
         rest = &tail[body_end.max(1)..];
     }
     None
+}
+
+/// Whether one `<intent-filter>` of an activity's body has both `MAIN` and `LAUNCHER`.
+fn launches(body: &str) -> bool {
+    body.split("<intent-filter").skip(1).any(|filter| {
+        let filter = filter.find("</intent-filter>").map_or(filter, |end| &filter[..end]);
+        filter.contains("android.intent.action.MAIN") && filter.contains("android.intent.category.LAUNCHER")
+    })
 }
 
 /// The `package` attribute of a manifest's `<manifest>` element.
@@ -418,9 +431,11 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
         }
         let Some(value) = after.strip_prefix('=') else { continue };
         let value = value.trim_start();
-        let quote = value.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+        // An unquoted or unterminated value: look for a later, well-formed one.
+        let Some(quote) = value.chars().next().filter(|c| *c == '"' || *c == '\'') else { continue };
         let value = &value[1..];
-        return Some(value[..value.find(quote)?].trim().to_owned());
+        let Some(end) = value.find(quote) else { continue };
+        return Some(value[..end].trim().to_owned());
     }
     None
 }
@@ -732,6 +747,23 @@ mod tests {
             </intent-filter></activity><activity android:name=".B"/>"#;
         assert_eq!(launcher_in_manifest(main_only), None);
         assert_eq!(launcher_in_manifest(""), None);
+        let split = r#"<activity android:name=".A"><intent-filter><action android:name="android.intent.action.MAIN"/>
+            </intent-filter><intent-filter><category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter></activity>"#;
+        assert_eq!(launcher_in_manifest(split), None, "MAIN and LAUNCHER in different filters");
+        let truncated = r#"<activity android:name=".Broken" <activity android:name=".Main"><intent-filter>
+            <action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter></activity>"#;
+        assert_eq!(launcher_in_manifest(truncated).as_deref(), Some(".Main"), "a truncated tag is skipped");
+    }
+
+    #[test]
+    fn attribute_skips_unquoted_values() {
+        assert_eq!(
+            attribute(r#"<activity android:name=.Bad android:name=".Good""#, "android:name").as_deref(),
+            Some(".Good")
+        );
+        assert_eq!(attribute(r#"<activity android:name=".Open"#, "android:name"), None);
     }
 
     fn recorded(name: &str) -> Vec<ReportedProject> {

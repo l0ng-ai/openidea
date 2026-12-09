@@ -57,8 +57,12 @@ fn names_android_plugin(script: &str) -> bool {
         script.match_indices(name).any(|(i, _)| {
             let before = script[..i].chars().next_back();
             let after = script[i + name.len()..].chars().next();
-            // A catalog alias follows `libs.`; an id or artifact stands alone.
-            let starts = name.starts_with("plugins.") || !before.is_some_and(part_of_name);
+            // A catalog alias follows `libs.` (any catalog name); an id or artifact stands alone.
+            let starts = if name.starts_with("plugins.") {
+                before.is_none_or(|c| c == '.' || !part_of_name(c))
+            } else {
+                !before.is_some_and(part_of_name)
+            };
             starts && !after.is_some_and(part_of_name)
         })
     })
@@ -107,9 +111,14 @@ pub fn variants_changed(
     before: Option<&BTreeMap<String, String>>,
     after: &BTreeMap<String, String>,
 ) -> bool {
-    let affects =
-        "languages.android.buildVariants".starts_with(key) || key.starts_with("languages.android.buildVariants.");
-    affects && before != Some(after)
+    affects_setting(key, "languages.android.buildVariants") && before != Some(after)
+}
+
+/// Whether changing setting `key` may change `setting`: the same key, one of its parents or one
+/// of its children, at a `.` boundary.
+pub fn affects_setting(key: &str, setting: &str) -> bool {
+    let below = |a: &str, b: &str| a.strip_prefix(b).is_some_and(|r| r.starts_with('.'));
+    key == setting || below(setting, key) || below(key, setting)
 }
 
 /// [`apply`], then restarts the language servers when the SDK changed.
@@ -141,12 +150,11 @@ pub fn status(project: &Project) -> AndroidSdkStatus {
     let Some((sdk, source)) = resolved else {
         return AndroidSdkStatus { path: None, source: None, missing: Vec::new(), install_command: None };
     };
-    let mut platforms: Vec<String> = ide_build::android_modules(&project.root, &project.build_cache_dir(), &settings)
+    let platforms: Vec<String> = ide_build::android_modules(&project.root, &project.build_cache_dir(), &settings)
         .iter()
         .filter_map(|m| m.compile_sdk.as_deref())
         .map(ide_build::android::platform_dir)
         .collect();
-    platforms.dedup();
     let missing = ide_android::missing_packages(&sdk, &platforms);
     let install_command = (!missing.is_empty()).then(|| ide_android::sdkmanager_command(&sdk, &missing));
     let source = match source {
@@ -195,9 +203,9 @@ pub async fn after_gradle_sync(project: &Project) {
     let report = if modules.is_empty() || !trusted {
         None
     } else {
-        let mut platforms: Vec<String> =
+        // `missing_packages` drops repeats.
+        let platforms: Vec<String> =
             modules.iter().filter_map(|m| m.compile_sdk.as_deref()).map(ide_build::android::platform_dir).collect();
-        platforms.dedup();
         let sdk = sdk_for(trusted, &project.root, &project.build_cache_dir(), &settings).map(|(dir, _)| dir);
         problem(sdk.as_deref(), &platforms)
     };
@@ -252,6 +260,8 @@ mod tests {
         assert!(variants_changed("languages.android.buildVariants", None, &paid), "no project before");
         assert!(!variants_changed("languages.android.sdk", Some(&free), &paid), "another key");
         assert!(!variants_changed("languages.java", Some(&free), &paid));
+        assert!(!variants_changed("languages.android.buildVariant", Some(&free), &paid), "a truncated key");
+        assert!(!variants_changed("languages.androi", Some(&free), &paid), "a truncated parent");
         assert!(
             is_sdk_key("languages.android.sdk")
                 && is_sdk_key("languages")
@@ -270,6 +280,7 @@ mod tests {
         assert!(!names_android_plugin(r#"implementation("com.android.volley:volley:1.2.1")"#), "a library, not AGP");
         assert!(!names_android_plugin("plugins { alias(libs.plugins.androidLibraryLint) }"));
         assert!(!names_android_plugin("val androidLibrary = true // com.android.libraryx"));
+        assert!(!names_android_plugin("alias(myplugins.android.application)"), "plugins. needs a left boundary");
         let dir = tempfile::tempdir().unwrap();
         let settings = Settings::default();
         std::fs::write(dir.path().join("build.gradle.kts"), r#"plugins { kotlin("jvm") }"#).unwrap();

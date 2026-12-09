@@ -124,6 +124,13 @@ describe("automatic project types", () => {
     await waitFor(() => expect(useProjectTree.getState().projectTypes.get("/ws/android")).toBe("android"));
     expect(useProjectTree.getState().projectTypes.get("/ws/server")).toBe("gradle");
   });
+  it("matches an Android module under a Windows root", async () => {
+    backend.fsReadDir.mockResolvedValue(ok([entry("settings.gradle.kts"), entry("app", "dir")]));
+    useAndroidModules.setState({ modules: [{ path: ":app", dir: "C:/ws/android/app" } as AndroidModule] });
+    initProjectTree("C:\\ws", "Workspace", ["C:\\ws\\android", "C:\\ws\\server"]);
+    await waitFor(() => expect(useProjectTree.getState().projectTypes.get("C:\\ws\\android")).toBe("android"));
+    expect(useProjectTree.getState().projectTypes.get("C:\\ws\\server")).toBe("gradle");
+  });
   it("ignores marker-named directories and accepts a symlink to a marker file", async () => {
     backend.fsReadDir.mockResolvedValue(
       ok([
