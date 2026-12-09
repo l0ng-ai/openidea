@@ -336,6 +336,18 @@ pub fn detect_with_cmake(
     detect::detect_with_cmake(root, excluded_poms, cmake, toolchains)
 }
 
+/// Like [`detect_with_cmake`], skipping subdirectories for which `skip_dir` returns `true`
+/// (user-excluded folders, Project Structure excludes, and detected linked worktrees).
+pub fn detect_with_cmake_skipping(
+    root: &Path,
+    excluded_poms: &[PathBuf],
+    cmake: &ide_core::settings::CMakeSettings,
+    toolchains: &[ide_core::settings::Toolchain],
+    skip_dir: &dyn Fn(&Path) -> bool,
+) -> Vec<RunConfig> {
+    detect::detect_with_cmake_skipping(root, excluded_poms, cmake, toolchains, skip_dir)
+}
+
 /// Saved configurations (and removed ids) of the active CMake profile that still carry the ids
 /// it had when every profile was detected (`cmake:profile:<n>:…`), renamed to the ids detection
 /// gives them now, so their program arguments, environment and before-launch tasks still apply.
