@@ -200,15 +200,24 @@ export function RunWidget() {
               <Spinner size={14} />
             </button>
           ) : (
-            <IconButton
-              icon="stop-filled"
-              size="large"
-              iconSize={16}
-              className={clsx(styles.widgetButton, styles.widgetFilled, styles.widgetFilledStop)}
-              title={active || count === 1 ? tx`Stop '${stopName ?? ""}'` : tx`Stop (${count} running)`}
-              shortcut={shortcutLabel("run.stop")}
-              onClick={stop}
-            />
+            // With several processes Stop lists them (IDEA); the badge says how many.
+            <span className={styles.stopButton} data-run-stop="">
+              <IconButton
+                icon="stop-filled"
+                size="large"
+                iconSize={16}
+                className={clsx(styles.widgetButton, styles.widgetFilled, styles.widgetFilledStop)}
+                title={count === 1 ? tx`Stop '${stopName ?? ""}'` : tx`Stop (${count} running)`}
+                shortcut={shortcutLabel("run.stop")}
+                aria-haspopup={count > 1 ? "menu" : undefined}
+                onClick={stop}
+              />
+              {count > 1 && (
+                <span className={styles.stopCount} aria-hidden="true">
+                  {count}
+                </span>
+              )}
+            </span>
           ))}
         <IconButton
           ref={moreRef}

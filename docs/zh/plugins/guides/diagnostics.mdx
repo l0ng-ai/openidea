@@ -38,8 +38,7 @@ let d = Diagnostic::new(range, Severity::Warning, "Line is longer than 100 chara
 `host::publish_diagnostics(path, &items)` 替换本插件对某个文件（打开项目中的绝对路径）报告的问题；
 传空列表即清除。需要 `project.read`。
 
-[Checkstyle](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/checkstyle) 是典型示例：
-收到 `file-saved` 时在可取消的任务中运行 `checkstyle` 程序，解析 XML 报告并发布结果。
+例如，一个 Checkstyle 插件收到 `file-saved` 时在可取消的任务中运行 `checkstyle` 程序，解析 XML 报告并发布结果：
 
 ```toml
 activation = ["on-event:file-saved", "on-command:*"]
@@ -70,8 +69,7 @@ fn check(&mut self, path: &str) -> Result<usize, Error> {
 }
 ```
 
-[License Header](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/license-header)
-在 `file-opened` 和 `file-saved` 时做同样的事，但不依赖外部程序。
+自己检查文本的插件可以在 `file-opened` 和 `file-saved` 时做同样的事，不依赖外部程序。
 
 ## 输入时检查未保存的文本
 
@@ -171,7 +169,6 @@ impl Providers for Checkstyle {
 
 `host::problems(path)`（API 1.4，WIT `diagnostics.problems`）返回发起调用窗口所在项目当前的问题报告，按文件和来源分组，
 包括语言服务器和插件的诊断，也可以只取某个文件。需要 `project.read` 和发起调用的窗口；远程项目返回空列表。
-[TODO Finder](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/todo-finder) 用它在状态栏中计数。
 
 ## 测试
 

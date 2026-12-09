@@ -96,7 +96,11 @@ export function activate(): () => void {
               : typeof arg === "object" && arg !== null && "cmake" in arg
                 ? arg.cmake
                 : null;
-          await startBuild("build", null, activate, typeof cmake === "string" ? cmake : null);
+          const title =
+            typeof arg === "object" && arg !== null && "title" in arg && typeof arg.title === "string"
+              ? arg.title
+              : null;
+          await startBuild("build", null, activate, typeof cmake === "string" ? cmake : null, title);
         },
       },
       {

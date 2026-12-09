@@ -434,6 +434,20 @@
 .widgetFilledStop:hover:not(:disabled) {
   background: var(--danger);
 }
+.stopButton {
+  position: relative;
+  display: inline-flex;
+}
+.stopCount {
+  position: absolute;
+  right: 6px;
+  bottom: 3px;
+  font-size: var(--fs-tiny);
+  font-weight: 600;
+  line-height: 1;
+  color: var(--fg-on-accent, white);
+  pointer-events: none;
+}
 .widgetStopping {
   display: inline-flex;
   align-items: center;

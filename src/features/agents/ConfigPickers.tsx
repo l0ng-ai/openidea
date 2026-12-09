@@ -1,11 +1,13 @@
 /**
  * Model and settings controls shared by the New Task and session composers.
  */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import type { AgentConfigOption } from "@/bindings";
+import { useFormFactor } from "@/platform/formFactor";
+import { providerIcon } from "./model";
 import { useTx } from "@/platform/i18n";
-import { Icon, IconButton, Popup, Select, T, Toggle } from "@/ui";
+import { Dialog, Icon, IconButton, Popup, Select, T, Toggle } from "@/ui";
 import { SelectListbox, type SelectOption } from "@/ui/Select";
 import { Spinner } from "@/ui/Spinner";
 import { useAgentSettings } from "./agentSettings";
@@ -247,13 +249,7 @@ interface ModelRefresh {
   onRefresh: () => void;
 }
 
-export function ConfigPickers({
-  config,
-  values,
-  provider,
-  onChange,
-  modelRefresh,
-}: {
+interface ConfigPickerProps {
   config: readonly AgentConfigOption[];
   /** Chosen values that override `current`, by option id. */
   values?: Record<string, string>;
@@ -261,14 +257,11 @@ export function ConfigPickers({
   provider?: string;
   onChange: ChangeOption;
   modelRefresh?: ModelRefresh;
-}) {
-  const tx = useTx();
-  const [open, setOpen] = useState(false);
-  const [overflow, setOverflow] = useState<OverflowLayout>({ compactDetail: false, collapsedCount: 0 });
-  const anchor = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
+}
+
+function composerOptions(config: readonly AgentConfigOption[], draft = false) {
   const options = mainOptions(config);
-  if (modelRefresh?.draft && !options.some((o) => o.category === "model"))
+  if (draft && !options.some((o) => o.category === "model"))
     options.unshift({
       id: "model",
       name: "Model",
@@ -278,6 +271,155 @@ export function ConfigPickers({
       values: [],
       via: "option",
     });
+  return options;
+}
+
+/** On phones the composer presents its provider and settings together. */
+export function ComposerConfigPickers({
+  agentName,
+  agentPicker,
+  extraControls,
+  ...props
+}: ConfigPickerProps & {
+  agentName: string;
+  agentPicker: (phone: boolean) => ReactNode;
+  extraControls?: (phone: boolean) => ReactNode;
+}) {
+  const phone = useFormFactor((s) => s.formFactor === "phone");
+  if (!phone)
+    return (
+      <>
+        {agentPicker(false)}
+        {extraControls?.(false)}
+        <ConfigPickers key={props.provider} {...props} />
+      </>
+    );
+  return (
+    <PhoneConfigPickers
+      {...props}
+      agentName={agentName}
+      agentPicker={agentPicker(true)}
+      extraControls={extraControls?.(true)}
+    />
+  );
+}
+
+function PhoneConfigPickers({
+  config,
+  values,
+  provider,
+  onChange,
+  modelRefresh,
+  agentName,
+  agentPicker,
+  extraControls,
+}: ConfigPickerProps & { agentName: string; agentPicker: ReactNode; extraControls?: ReactNode }) {
+  const tx = useTx();
+  const [page, setPage] = useState<"settings" | "access" | null>(null);
+  const options = composerOptions(config, modelRefresh?.draft).map((o) => ({
+    ...o,
+    current: values?.[o.id] ?? o.current,
+  }));
+  const model = options.find((o) => o.category === "model");
+  const name = (model && selected(model, model.current)?.name) || model?.current || agentName;
+  const access = options.find((o) => {
+    if (!o.current) return false;
+    if (o.category === "mode") return modeIcon(o.current) === "unlock";
+    return modeApprovalSwitch(o)?.on === o.current;
+  });
+  const accessName =
+    access && (modeApprovalSwitch(access)?.chipLabel ?? selected(access, access.current)?.name ?? access.name);
+  const close = () => setPage(null);
+  return (
+    <>
+      <button
+        type="button"
+        className={styles.phoneModel}
+        title={tx("Agent settings")}
+        aria-label={`${tx("Agent settings")}: ${name}`}
+        aria-haspopup="dialog"
+        aria-expanded={page === "settings"}
+        onClick={() => setPage("settings")}
+      >
+        <Icon name={providerIcon(provider ?? "")} size={16} />
+        <span>{name}</span>
+        <Icon name="chevron-down" size={12} />
+      </button>
+      {access && (
+        <button
+          type="button"
+          className={styles.phoneAccess}
+          title={tx(access.name)}
+          aria-haspopup="dialog"
+          aria-expanded={page === "access"}
+          onClick={() => setPage("access")}
+        >
+          <Icon name="unlock" size={14} />
+          <span>{tx(accessName ?? access.name)}</span>
+        </button>
+      )}
+      <Dialog
+        open={page !== null}
+        onClose={close}
+        phoneBottomSheet
+        dismissOnBackdrop
+        title={page === "access" && access ? tx(access.name) : tx("Agent settings")}
+      >
+        {page === "access" && access ? (
+          <SelectListbox
+            value={access.current}
+            options={configPickerOptions(access)}
+            onChoose={(value) => {
+              onChange(access.id, value);
+              close();
+            }}
+          />
+        ) : (
+          <div className={styles.phoneSettings}>
+            <div className={styles.phoneRow}>
+              <span>{tx("Agent")}</span>
+              {agentPicker || <span>{agentName}</span>}
+            </div>
+            {options.map((o) => (
+              <div className={styles.phoneRow} key={o.id}>
+                <span>{tx(settingName(o))}</span>
+                {o === model ? (
+                  <ModelPicker
+                    model={o}
+                    modelValue={o.current}
+                    provider={provider}
+                    settings={[]}
+                    onChange={onChange}
+                    modelRefresh={modelRefresh}
+                  />
+                ) : (
+                  <Select
+                    variant="ghost"
+                    aria-label={tx(settingName(o))}
+                    value={o.current}
+                    placeholder={tx("Default")}
+                    options={configPickerOptions(o)}
+                    onChange={(value) => onChange(o.id, value)}
+                  />
+                )}
+              </div>
+            ))}
+            {!model && modelRefresh && <ModelRefreshFooter {...modelRefresh} />}
+            {extraControls}
+          </div>
+        )}
+      </Dialog>
+    </>
+  );
+}
+
+export function ConfigPickers({ config, values, provider, onChange, modelRefresh }: ConfigPickerProps) {
+  const tx = useTx();
+  const [open, setOpen] = useState(false);
+  const [overflow, setOverflow] = useState<OverflowLayout>({ compactDetail: false, collapsedCount: 0 });
+  const anchor = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const options = composerOptions(config, modelRefresh?.draft);
   const valueOf = (o: AgentConfigOption) => values?.[o.id] ?? o.current ?? null;
   const model = options.find((o) => o.category === "model");
   const effort = config.find((o) => o.category === "thought_level" && o.values.length > 0);

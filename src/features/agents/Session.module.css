@@ -432,6 +432,9 @@
   flex-direction: column;
   align-items: flex-start;
 }
+.swarmReplyLink {
+  margin-top: var(--space-1);
+}
 .agentAuthor {
   display: flex;
   align-items: center;
@@ -2798,6 +2801,23 @@
 }
 .toolCardHeader:hover {
   color: var(--fg);
+}
+.processBody > .commandCard {
+  margin-block: 0;
+}
+.processBody > .commandCard:not(:has(.toolDetails[open])) {
+  border-color: transparent;
+  border-radius: var(--radius-row);
+  background: transparent;
+}
+.processBody .commandCard .toolCardHeader {
+  min-height: var(--h-row);
+  padding: 0 var(--space-1);
+  background: transparent;
+}
+.processBody .commandCard .toolCardHeader:hover,
+.processBody .commandCard .toolCardHeader:focus-within {
+  background: var(--bg-tree-hover);
 }
 .toolCardFile {
   flex: none;
