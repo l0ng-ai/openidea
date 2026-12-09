@@ -1232,7 +1232,7 @@ export const commands = {
 	lspCodeLens: (doc: DocId) => typedError<CodeLens[], IdeError>(__TAURI_INVOKE("lsp_code_lens", { doc })),
 	/**  How the server that reported `color` writes it with new components. */
 	lspColorPresentations: (doc: DocId, color: DocumentColor) => typedError<ColorPresentation[], IdeError>(__TAURI_INVOKE("lsp_color_presentations", { doc, color })),
-	lspCompletion: (request: RequestId, doc: DocId, pos: Pos, trigger: string | null) => typedError<CompletionList, IdeError>(__TAURI_INVOKE("lsp_completion", { request, doc, pos, trigger })),
+	lspCompletion: (request: RequestId, doc: DocId, pos: Pos, trigger: string | null) => typedError<CompletionList_Serialize, IdeError>(__TAURI_INVOKE("lsp_completion", { request, doc, pos, trigger })),
 	/**  The XML documentation comment stub for the `///` typed just before `pos` (Roslyn). */
 	lspDocCommentStub: (doc: DocId, pos: Pos, tabSize: number, insertSpaces: boolean) => typedError<{
 	range: Range,
@@ -1403,7 +1403,7 @@ export const commands = {
 	formFields: FormField[],
 	formAnswers: FormAnswer[],
 } | null, IdeError>(__TAURI_INVOKE("lsp_resolve_command", { request, doc, server, command, answers })),
-	lspResolveCompletion: (doc: DocId, item: CompletionItem) => typedError<CompletionItem, IdeError>(__TAURI_INVOKE("lsp_resolve_completion", { doc, item })),
+	lspResolveCompletion: (doc: DocId, item: CompletionItem_Deserialize) => typedError<CompletionItem_Serialize, IdeError>(__TAURI_INVOKE("lsp_resolve_completion", { doc, item })),
 	lspRestart: (server: ServerId) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_restart", { server })),
 	/**  Restarts the language servers named `name` in every open project (after a tool update). */
 	lspRestartNamed: (name: string) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_restart_named", { name })),
@@ -1420,7 +1420,7 @@ export const commands = {
 	activeParameter: number,
 } | null, IdeError>(__TAURI_INVOKE("lsp_signature_help", { doc, pos })),
 	lspSignatureInfo: (request: RequestId, doc: DocId, pos: Pos) => typedError<MethodSignature, IdeError>(__TAURI_INVOKE("lsp_signature_info", { request, doc, pos })),
-	lspSnapshotCompletion: (path: string, text: string, pos: Pos, request: RequestId) => typedError<CompletionItem[], IdeError>(__TAURI_INVOKE("lsp_snapshot_completion", { path, text, pos, request })),
+	lspSnapshotCompletion: (path: string, text: string, pos: Pos, request: RequestId) => typedError<CompletionItem_Serialize[], IdeError>(__TAURI_INVOKE("lsp_snapshot_completion", { path, text, pos, request })),
 	lspSnapshotDiagnostics: (path: string, text: string, request: RequestId) => typedError<Diagnostic[], IdeError>(__TAURI_INVOKE("lsp_snapshot_diagnostics", { path, text, request })),
 	lspSourceActionText: (path: string, text: string, kind: string, request: RequestId) => typedError<TextEdit[], IdeError>(__TAURI_INVOKE("lsp_source_action_text", { path, text, kind, request })),
 	/**
@@ -7423,7 +7423,9 @@ export type ComparisonScope = {
 	repositories: IpcPath[] | null,
 };
 
-export type CompletionItem = {
+export type CompletionItem = CompletionItem_Serialize | CompletionItem_Deserialize;
+
+export type CompletionItem_Deserialize = {
 	label: string,
 	/**  e.g. `(req: CreateOrderRequest)` shown right after the label. */
 	labelDetail: string | null,
@@ -7456,13 +7458,67 @@ export type CompletionItem = {
 	/**  Opaque server data for `completionItem/resolve`. */
 	data: string | null,
 	server: ServerId,
+	/**
+	 *  How far the candidate's declaration is from the document being edited, when the index
+	 *  knows it. The relevance order ranks by this; `None` (a server candidate the index has no
+	 *  declaration for) ranks after every known one.
+	 */
+	distance?: number | null,
+};
+
+export type CompletionItem_Serialize = {
+	label: string,
+	/**  e.g. `(req: CreateOrderRequest)` shown right after the label. */
+	labelDetail: string | null,
+	/**
+	 *  `labelDetails.description`: a return type or module path, shown right-aligned. Servers
+	 *  such as JDT.LS also send the whole signature as `detail`, which would repeat the label.
+	 */
+	labelDescription: string | null,
+	/**
+	 *  The signature or type when the server sent no `label_description`; the documentation panel
+	 *  shows it either way.
+	 */
+	detail: string | null,
+	kind: CompletionKind | null,
+	documentation: Markup | null,
+	sortText: string | null,
+	filterText: string | null,
+	preselect: boolean,
+	deprecated: boolean,
+	/**  Text to insert; snippet syntax when `is_snippet`. */
+	insertText: string,
+	isSnippet: boolean,
+	/**  Range replaced on accept; `None` = word at cursor. */
+	replaceRange: Range | null,
+	/**  IDEA "Replace" (⇥) range when it differs from insert range. */
+	replaceRangeTab: Range | null,
+	additionalEdits: TextEdit[],
+	commitCharacters: string[],
+	command: Command | null,
+	/**  Opaque server data for `completionItem/resolve`. */
+	data: string | null,
+	server: ServerId,
+	/**
+	 *  How far the candidate's declaration is from the document being edited, when the index
+	 *  knows it. The relevance order ranks by this; `None` (a server candidate the index has no
+	 *  declaration for) ranks after every known one.
+	 */
+	distance?: number | null,
 };
 
 export type CompletionKind = "text" | "method" | "function" | "constructor" | "field" | "variable" | "class" | "interface" | "module" | "property" | "unit" | "value" | "enum" | "keyword" | "snippet" | "color" | "file" | "reference" | "folder" | "enumMember" | "constant" | "struct" | "event" | "operator" | "typeParameter";
 
-export type CompletionList = {
+export type CompletionList = CompletionList_Serialize | CompletionList_Deserialize;
+
+export type CompletionList_Deserialize = {
 	isIncomplete: boolean,
-	items: CompletionItem[],
+	items: CompletionItem_Deserialize[],
+};
+
+export type CompletionList_Serialize = {
+	isIncomplete: boolean,
+	items: CompletionItem_Serialize[],
 };
 
 /**  Editor › General › Code Completion. */
