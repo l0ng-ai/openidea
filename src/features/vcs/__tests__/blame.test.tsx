@@ -153,7 +153,7 @@ describe("git blame gutter and commit popup", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: sha }));
     });
-    expect(mocks.action).toHaveBeenCalledWith("vcs.showCommit", sha);
+    expect(mocks.action).toHaveBeenCalledWith("vcs.showCommit", { id: sha, file: "/repo/src/main.py" });
   });
 
   it.each([undefined, "/repo/src/original.py"])("shows the line's change from its origin %s", async (originPath) => {

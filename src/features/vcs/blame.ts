@@ -532,7 +532,8 @@ function blameExtension(lines: BlameLine[], source: BlameSource): Extension {
           click(view, block) {
             closeBlamePopup(view);
             const l = lineAt(view, block.from);
-            if (l && !isUncommitted(l)) void executeAction("vcs.showCommit", l.commit);
+            if (l && !isUncommitted(l))
+              void executeAction("vcs.showCommit", { id: l.commit, file: l.originPath ?? path });
             return true;
           },
           contextmenu(view, block, event) {
@@ -578,7 +579,7 @@ function blameExtension(lines: BlameLine[], source: BlameSource): Extension {
                     {
                       label: "Show Commit in Git Log",
                       icon: "commit",
-                      run: () => void executeAction("vcs.showCommit", l.commit),
+                      run: () => void executeAction("vcs.showCommit", { id: l.commit, file: l.originPath ?? path }),
                     },
                     {
                       label: "Ignore This Commit",

@@ -163,7 +163,7 @@ function BlamePopupView({ state }: { state: BlamePopupState }) {
               title={tx("Show Commit in Git Log")}
               onClick={() => {
                 closeBlamePopup();
-                void executeAction("vcs.showCommit", line.commit);
+                void executeAction("vcs.showCommit", { id: line.commit, file: line.originPath ?? path });
               }}
             >
               {line.commit}
