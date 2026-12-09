@@ -87,7 +87,7 @@ interface RequestContext {
   text: Text;
 }
 
-/** A completion option with the backend's declaration distance, for Code Completion › Order. */
+/** A completion option with the backend's declaration distance, for the relevance order. */
 export interface NearestCompletion extends Completion {
   distance?: number;
 }
@@ -956,18 +956,24 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
 }
 
 /**
- * The rank a language server's `sortText` opens with: `12.9999.print` → `12.9999`.
+ * The rank a language server gives a candidate: its `sortText` up to the candidate's own name.
  *
- * Servers rank their own list in this prefix — a function's keyword arguments in `06.`, keywords
- * in `09.`, ordinary symbols in `12.`, excluded names in `15.` — and only then by the rest of the
- * string. Nearest ordering keeps that first key, so it can only reorder within a group the server
- * already considered equal, and never lifts an excluded name above a declared one.
+ * basedpyright writes `12.9999.print` (keyword arguments in `06.`, declared names in `12.`, excluded
+ * library names in `15.`), clangd a score followed by the name (`3f800000print`); both rank equal
+ * names alike and leave the rest to the name, so nearest ordering may reorder within that rank. A
+ * `sortText` without the name (rust-analyzer's `7ffffff2`, jdtls' `999999179`) is the server's
+ * whole ranking, and is kept as it is. Without a `sortText` the server ranks nothing.
  */
-function serverBucket(c: Completion): number {
+function serverRank(c: Completion): string {
   const sortText = (c as NearestCompletion).sortText;
-  if (!sortText) return Number.MAX_SAFE_INTEGER;
-  const m = /^(\d+(?:\.\d+)?)/.exec(sortText);
-  return m?.[1] ? Number.parseFloat(m[1]) : Number.MAX_SAFE_INTEGER;
+  if (!sortText) return "";
+  const names = [c.label, c.displayLabel, c.label.replace(/[=(:]+$/, "")].filter((n): n is string => !!n);
+  let at = sortText.length;
+  for (const name of names) {
+    const i = sortText.indexOf(name);
+    if (i > 0 && i < at) at = i;
+  }
+  return sortText.slice(0, at);
 }
 
 /** Values first, then callables, then types: a plain name is what a call is usually written from. */
@@ -1001,8 +1007,9 @@ function kindRank(c: Completion): number {
  * those by name would scramble a list that was already right.
  */
 export function compareNearest(a: Completion, b: Completion): number {
-  const bucket = serverBucket(a) - serverBucket(b);
-  if (bucket !== 0) return bucket;
+  const ra = serverRank(a);
+  const rb = serverRank(b);
+  if (ra !== rb) return ra < rb ? -1 : 1;
   const distance =
     ((a as NearestCompletion).distance ?? Number.MAX_SAFE_INTEGER) -
     ((b as NearestCompletion).distance ?? Number.MAX_SAFE_INTEGER);
@@ -1016,7 +1023,8 @@ export function compareNearest(a: Completion, b: Completion): number {
 }
 
 /**
- * Code Completion › Order: nearest declaration first, within the language server's own groups.
+ * The relevance order (Sort suggestions alphabetically off): nearest declaration first, within the
+ * language server's own groups.
  *
  * The backend fills `distance` from the document's scope analysis and the project index; this
  * sorts on it, keeping the source's match filtering so typing narrows the same list. The server's
@@ -1195,9 +1203,8 @@ function gated(source: CompletionSource): CompletionSource {
     // jdtls' own name proposals repeat the type (`orderBookOrderBook`).
     if (source !== variableNameSource && javaDeclarationAt(ctx)) return null;
     if (!ctx.explicit && (!editorPrefs().completion.autoPopup || inplaceRenameActive(ctx.state))) return null;
-    const order = editorPrefs().completion.order;
-    if (order === "server") return source(ctx);
-    if (order === "nearest") {
+    // Unchecked, the popup ranks by relevance: the server's own groups, then the nearest declaration.
+    if (!editorPrefs().completion.sortAlphabetically) {
       return Promise.resolve(source(ctx)).then(
         (r) => r && sortByNearest(r, ctx.state.sliceDoc(r.from, r.to ?? ctx.pos)),
       );
@@ -1366,12 +1373,12 @@ function typeColumn(c: Completion): Node | null {
   return span;
 }
 
-/** Toggles Code Completion › Order between relevance and name, and re-opens the lookup. */
+/** Toggles Code Completion › Sort suggestions alphabetically (globally) and re-opens the lookup. */
 async function toggleSortByName(view: EditorView) {
-  const on = editorPrefs().completion.order !== "alphabetically";
+  const on = !editorPrefs().completion.sortAlphabetically;
   if (isTauri()) {
     const settings = await call(
-      commands.settingsSet("global", "editor.completion.order", JSON.stringify(on ? "alphabetically" : "server")),
+      commands.settingsSet("global", "editor.completion.sortAlphabetically", JSON.stringify(on)),
     );
     useProject.setState({ settings });
   }
@@ -1385,7 +1392,7 @@ function sortToggle(view: EditorView): HTMLElement {
   button.type = "button";
   button.className = "cm-lsp-completion-sort";
   button.textContent = tx("Sort by name");
-  const on = editorPrefs().completion.order === "alphabetically";
+  const on = editorPrefs().completion.sortAlphabetically;
   button.setAttribute("aria-pressed", String(on));
   button.title = tx(on ? "Sort suggestions by relevance" : "Sort suggestions alphabetically");
   // Keep the editor focused so the lookup survives the click.

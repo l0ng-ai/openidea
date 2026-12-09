@@ -96,11 +96,6 @@ const LINE_COMMENT_DEFAULTS: Record<string, { atFirstColumn: boolean; addSpace: 
   rust: { atFirstColumn: false, addSpace: true },
 };
 
-/** Code Completion › Order: what decides the popup's order. `server` keeps the language server's
- * own relevance model; `nearest` puts the declaration closest to the caret first;
- * `alphabetically` names them in order. */
-export type CompletionOrder = "server" | "nearest" | "alphabetically";
-
 export function lineCommentDefaults(language: string | undefined): { atFirstColumn: boolean; addSpace: boolean } {
   return (language && LINE_COMMENT_DEFAULTS[language]) || { atFirstColumn: true, addSpace: false };
 }
@@ -191,7 +186,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
     autoPopup: true,
     insertOnSpecialKeys: false,
     autoInsertSingle: true,
-    order: "nearest" as CompletionOrder,
+    sortAlphabetically: false,
     insertParentheses: true,
     showDocumentation: false,
     documentationDelay: 500,

@@ -1070,6 +1070,23 @@ describe("sort suggestions alphabetically", () => {
     expect([...opts].sort(compareNearest).map((o) => o.label)).toEqual(["print", "print_call_graph"]);
   });
 
+  it("keeps a ranking that sortText encodes without the name (rust-analyzer, jdtls)", () => {
+    const opts = [
+      { label: "far_best", sortText: "7ffffff0", distance: 900 },
+      { label: "near_worse", sortText: "7ffffff9", distance: 1 },
+    ];
+    expect([...opts].sort(compareNearest).map((o) => o.label)).toEqual(["far_best", "near_worse"]);
+  });
+
+  it("reorders by distance within a score clangd writes before the name", () => {
+    const opts = [
+      { label: "far", sortText: "3f800000far", distance: 900 },
+      { label: "near", sortText: "3f800000near", distance: 1 },
+      { label: "worse", sortText: "3f7fffffworse", distance: 0 },
+    ];
+    expect([...opts].sort(compareNearest).map((o) => o.label)).toEqual(["worse", "near", "far"]);
+  });
+
   it("lists values before callables when they are equally near", () => {
     // What basedpyright sends for `A.`: the method and the attribute share one bucket.
     const opts = [

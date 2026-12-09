@@ -7460,7 +7460,7 @@ export type CompletionItem_Deserialize = {
 	server: ServerId,
 	/**
 	 *  How far the candidate's declaration is from the document being edited, when the index
-	 *  knows it. Completion › Order ranks by this; `None` (a server candidate the index has no
+	 *  knows it. The relevance order ranks by this; `None` (a server candidate the index has no
 	 *  declaration for) ranks after every known one.
 	 */
 	distance?: number | null,
@@ -7501,7 +7501,7 @@ export type CompletionItem_Serialize = {
 	server: ServerId,
 	/**
 	 *  How far the candidate's declaration is from the document being edited, when the index
-	 *  knows it. Completion › Order ranks by this; `None` (a server candidate the index has no
+	 *  knows it. The relevance order ranks by this; `None` (a server candidate the index has no
 	 *  declaration for) ranks after every known one.
 	 */
 	distance?: number | null,

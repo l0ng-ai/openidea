@@ -73,7 +73,7 @@ pub async fn lsp_completion(
     trigger: Option<String>,
 ) -> IdeResult<CompletionList> {
     let mut list = completion_answer(host, window, request, doc, pos, trigger).await?;
-    // Completion › Order ranks the list client-side; it needs where each candidate is declared,
+    // The relevance order ranks the list client-side; it needs where each candidate is declared,
     // which only the index knows. One lookup for the whole list, not one per candidate.
     nearest::annotate(host, window, doc, pos.line, &mut list.items);
     Ok(list)

@@ -1,4 +1,4 @@
-//! How far each completion candidate's declaration is from the caret, for Completion › Order.
+//! How far each completion candidate's declaration is from the caret, for the relevance order (Sort suggestions alphabetically off).
 //!
 //! A language server's own order follows its relevance model, which for Python is not the
 //! "nearest definition first" order: basedpyright puts every ordinary symbol in the same
@@ -60,13 +60,14 @@ pub(crate) fn annotate(host: &Host, window: &str, doc: DocId, caret: u32, items:
             }
         }
     }
-    annotate_from_index(&project.index, &file, &mut known, items);
+    annotate_from_index(&project.index, &file, caret, &mut known, items);
     apply(&known, items);
 }
 
 fn annotate_from_index(
     index: &ide_index::ProjectIndex,
     file: &Path,
+    caret: u32,
     known: &mut HashMap<String, u32>,
     items: &[CompletionItem],
 ) {
@@ -83,7 +84,7 @@ fn annotate_from_index(
     }
     let root = index.root();
     for symbol in index.symbols_named_any(&names, root, PER_NAME) {
-        let d = distance(file, &symbol);
+        let d = distance(file, caret, &symbol);
         known.entry(symbol.name.clone()).and_modify(|seen| *seen = (*seen).min(d)).or_insert(d);
     }
 }
@@ -106,10 +107,11 @@ fn candidate_name(item: &CompletionItem) -> String {
 }
 
 /// Line distance within the file, plus a charge per folder between the two files.
-fn distance(file: &Path, symbol: &SymbolMatch) -> u32 {
+/// In the document being edited, lines from the caret; elsewhere, folders apart first.
+fn distance(file: &Path, caret: u32, symbol: &SymbolMatch) -> u32 {
     let line = symbol.range.start.line;
     if symbol.path.0 == file {
-        return line;
+        return caret.abs_diff(line).min(PER_FOLDER - 1);
     }
     let steps = if same_folder(&symbol.path.0, file) { 1 } else { folder_steps(&symbol.path.0, file) + 1 };
     steps.saturating_mul(PER_FOLDER).saturating_add(line.min(PER_FOLDER - 1))
@@ -129,4 +131,35 @@ fn folder_steps(a: &Path, b: &Path) -> u32 {
 
 fn components(path: &Path) -> Vec<PathBuf> {
     path.components().filter(|c| !matches!(c, Component::CurDir)).map(|c| PathBuf::from(c.as_os_str())).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ide_core::{Pos, Range};
+
+    fn symbol(path: &str, line: u32) -> SymbolMatch {
+        SymbolMatch {
+            name: "x".into(),
+            kind: ide_core::SymbolKind::Variable,
+            container: None,
+            path: ide_core::IpcPath(PathBuf::from(path)),
+            rel_path: String::new(),
+            range: Range { start: Pos::new(line, 0), end: Pos::new(line, 1) },
+            definition: true,
+            score: 0,
+            indices: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_declaration_in_the_edited_file_is_as_far_as_its_lines_from_the_caret() {
+        let file = Path::new("/p/src/main.ts");
+        // The caret on line 5: a name declared on line 4 is nearer than one at the top of the file.
+        assert_eq!(distance(file, 5, &symbol("/p/src/main.ts", 4)), 1);
+        assert_eq!(distance(file, 5, &symbol("/p/src/main.ts", 0)), 5);
+        assert_eq!(distance(file, 5, &symbol("/p/src/main.ts", 9)), 4);
+        // Another file stays behind every declaration of this one.
+        assert!(distance(file, 5, &symbol("/p/src/util.ts", 0)) > distance(file, 5, &symbol("/p/src/main.ts", 900)));
+    }
 }
