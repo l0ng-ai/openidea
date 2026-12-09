@@ -108,6 +108,23 @@ const css = (reply: ReturnType<Page["locator"]>, selector: string, property: str
     .evaluate((el, name) => getComputedStyle(el).getPropertyValue(name), property);
 const px = (value: string) => Number.parseFloat(value);
 
+test("previews a linked local screenshot on hover", async ({ page }) => {
+  const reply = await openReply(page, "[After](/tmp/review%20shots/after.PNG)", PIXEL);
+  const link = reply.getByRole("link", { name: "After" });
+  await link.hover();
+  const card = page.getByRole("tooltip").filter({ hasText: "after.PNG" });
+  await expect(card).toBeVisible();
+  const image = card.getByRole("img", { name: "after.PNG" });
+  await expect(image).toBeVisible();
+  expect(await image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+  await page.mouse.move(0, 0);
+  await expect(card).toBeHidden();
+  await link.focus();
+  await expect(image).toBeVisible();
+  await link.press("Tab");
+  await expect(card).toBeHidden();
+});
+
 test("opens Windows file links in the editor at their line and column", async ({ page }) => {
   const path = "E:/work/笔记 list.txt";
   const reply = await openReply(
@@ -202,6 +219,71 @@ for (const theme of ["light", "dark"] as const) {
     await expect(inlineCode).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   });
 }
+
+test("keeps icons with short references and wraps long labels in narrow tables", async ({ page }) => {
+  const labels = ["#1234567", "#8869", "README.md", "docs/", "a1b2c3d"];
+  const path = "src/features/agents/markdown/".repeat(3) + "renderer.ts";
+  const reply = await openReply(
+    page,
+    [
+      "Review results",
+      "",
+      "| Reference | Summary |",
+      "| --- | --- |",
+      ...[
+        "[#1234567](https://github.com/example/repo/issues/1234567)",
+        "[#8869](https://github.com/example/repo/pull/8869)",
+        "[README.md](README.md)",
+        "[docs/](docs/)",
+        "`a1b2c3d`",
+      ].map((ref, i) => `| ${ref} | ${i === 0 ? "已对照浏览器逐项检查合并结果。".repeat(8) : "已通过验证。"} |`),
+      "",
+      `[**Source** ${path}](src/main.ts)`,
+    ].join("\n"),
+  );
+  await reply.evaluate((el) => (el.style.width = "320px"));
+  const links = reply.locator("td a, td code, p a");
+  await expect(links).toHaveCount(labels.length + 1);
+  for (const [i, link] of (await links.all()).entries()) {
+    const layout = await link.evaluate((el) => {
+      const icon = el.querySelector("svg")!.getBoundingClientRect();
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      const rects: DOMRect[] = [];
+      while (walker.nextNode()) {
+        const range = document.createRange();
+        range.selectNodeContents(walker.currentNode);
+        rects.push(...range.getClientRects());
+      }
+      return {
+        iconBesideText: rects[0]!.top < icon.y + icon.height / 2 && rects[0]!.bottom > icon.y + icon.height / 2,
+        lines: new Set(rects.map((r) => Math.round(r.top))).size,
+      };
+    });
+    expect(layout.iconBesideText, labels[i] ?? path).toBe(true);
+    if (i < labels.length) expect(layout.lines, labels[i]).toBe(1);
+    else expect(layout.lines).toBeGreaterThan(1);
+  }
+  expect(await reply.evaluate((el) => el.scrollWidth)).toBeLessThanOrEqual(320);
+  expect(await reply.locator("table").evaluate((table) => table.scrollWidth)).toBeLessThanOrEqual(320);
+});
+
+test("aligns a GitHub link label with the surrounding reply text", async ({ page }) => {
+  const reply = await openReply(page, "[PR #8759](https://github.com/example/repo/pull/8759) 已创建，PR 可审阅。");
+  const link = reply.locator("a[data-gh-kind='pr']");
+  await expect(link.locator("svg")).toBeVisible();
+  const offset = await link.evaluate((anchor) => {
+    // Compare the same glyphs so CJK font fallback cannot affect the measurement.
+    function textBottom(node: Node) {
+      const start = node.textContent!.indexOf("PR");
+      const range = document.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, start + 2);
+      return range.getBoundingClientRect().bottom;
+    }
+    return Math.abs(textBottom(anchor.lastChild!) - textBottom(anchor.nextSibling!));
+  });
+  expect(offset).toBeLessThanOrEqual(0.5);
+});
 
 test("styles tables so a reply reads as a table", async ({ page }) => {
   const reply = await openReply(page, REPLY);

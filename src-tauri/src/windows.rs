@@ -1059,6 +1059,8 @@ pub fn focus(window: &WebviewWindow) {
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
+    #[cfg(target_os = "macos")]
+    crate::macos::focus_webview(window);
 }
 
 pub fn hide_windows(windows: Vec<WebviewWindow>) {
@@ -1250,6 +1252,8 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
         window.show().map_err(|e| IdeError::internal(format!("cannot show window: {e}")))?;
         if focused {
             let _ = window.set_focus();
+            #[cfg(target_os = "macos")]
+            crate::macos::focus_webview(&window);
         }
     }
     Ok(window)
@@ -2215,9 +2219,12 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
     // Ownership is tracked by the `<kind>-<parent>` label instead
     // (parent-close cleanup, menu modality), so only Linux keeps the native
     // parent link. AppKit child windows can disappear when dragged to another
-    // display's Space, so macOS keeps it too.
+    // display's Space, so macOS keeps it too. Linux links only dialogs: the
+    // window manager keeps a child above its parent, so a diff, comparison,
+    // editor or deployment window would cover the project window that Jump to
+    // Source raises and focuses (IDEA's diff windows are independent frames).
     #[cfg(target_os = "linux")]
-    let builder = builder.and_then(|b| b.parent(&parent));
+    let builder = builder.and_then(|b| if aux.kind.dialog() { b.parent(&parent) } else { Ok(b) });
     let window =
         builder.and_then(|b| macos_webview_configuration(app, webview_profile(app, b)).build()).map_err(|e| {
             windows.forget(&label);

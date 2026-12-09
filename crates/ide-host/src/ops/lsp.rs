@@ -515,6 +515,19 @@ pub async fn lsp_signature_help(host: &Host, window: &str, doc: DocId, pos: Pos)
     }
 }
 
+/// The XML documentation comment stub for the `///` typed just before `pos` (Roslyn).
+#[command(trust = trusted)]
+pub async fn lsp_doc_comment_stub(
+    host: &Host,
+    window: &str,
+    doc: DocId,
+    pos: Pos,
+    tab_size: u32,
+    insert_spaces: bool,
+) -> IdeResult<Option<TextEdit>> {
+    host.project(window)?.lsp.doc_comment_stub(doc, pos, tab_size, insert_spaces).await
+}
+
 /// The Flutter Property Editor's arguments of the call at `pos`.
 #[command(trust = trusted)]
 pub async fn lsp_editable_arguments(
@@ -1849,7 +1862,7 @@ pub async fn lsp_move_info(host: &Host, window: &str, request: RequestId, doc: D
     result
 }
 
-/// Checks the chosen move and computes its edit (java-analyzer's `move`).
+/// Checks the chosen move of `kind` and computes its edit (java-analyzer's `move`).
 #[command(trust = trusted)]
 pub async fn lsp_move_edit(
     host: &Host,
@@ -1857,13 +1870,14 @@ pub async fn lsp_move_edit(
     request: RequestId,
     doc: DocId,
     pos: Pos,
+    kind: MoveKind,
     destination: MoveChoice,
 ) -> IdeResult<ServerRefactored> {
     let project = host.project(window)?;
     let documents = project.documents.clone();
     let version = blocking(move || documents.version(doc)).await?;
     let cancel = host.begin_request(request);
-    let result = project.lsp.java_move_refactor(doc, pos, destination, cancel).await;
+    let result = project.lsp.java_move_refactor(doc, pos, kind, destination, cancel).await;
     host.end_request(request);
     let mut refactored = result?;
     blocking(move || {
@@ -3877,6 +3891,7 @@ ide_command::domain!(
     lsp_document_colors,
     lsp_document_highlights,
     lsp_edit_argument,
+    lsp_doc_comment_stub,
     lsp_editable_arguments,
     lsp_document_links,
     lsp_exception_class_at,

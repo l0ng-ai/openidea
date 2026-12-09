@@ -306,6 +306,8 @@ describe("catalogs", () => {
   const SAME_AS_ENGLISH = new Set([
     "SCREAMING_SNAKE_CASE",
     "camelCase",
+    // Microsoft's product name, the .NET project menu's EF Core submenu.
+    "Entity Framework Core",
     // PostgreSQL storage parameters, the placeholder of Modify Table's Storage options field.
     "fillfactor=70, autovacuum_enabled=false",
     // The placeholder of an Xcode run configuration's project or workspace field.

@@ -217,7 +217,12 @@ export async function referenceAt(view: EditorView, doc: EditorDocContext, offse
     if (!ref || doc.virtual) return ref?.kind === "url" ? ref : null;
     return resolvePath(ref, doc.path);
   }
-  if (await isFile(link.path)) return link;
+  if (await isFile(link.path)) {
+    // A workspace package the server reaches through `node_modules` opens where it lives in the project.
+    if (link.path === doc.path) return link;
+    const real = await call(commands.fsRealProjectPath(link.path)).catch(() => null);
+    return real ? { ...link, path: real } : link;
+  }
   // Servers resolve `/x` against the file system or workspace root; web roots (`public/`) are ours.
   const own = ref && !doc.virtual ? await resolvePath(ref, doc.path) : null;
   if (own) return own;

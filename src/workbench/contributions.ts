@@ -23,6 +23,7 @@ import type {
   CommitSelection,
   ConsoleLinkRule,
   ConsoleRule,
+  DataSource,
   FileMatches,
   Location,
   SearchQuery,
@@ -132,6 +133,8 @@ export interface TitleItemContribution {
   component: ComponentType;
   /** Name in Customize Main Toolbar (defaults to the id). */
   title?: string;
+  /** Icon beside the name in Customize Main Toolbar. */
+  icon?: string;
 }
 
 /** Popups / dialogs rendered above the workbench (Search Everywhere, Settings…). */
@@ -593,6 +596,8 @@ export interface FileEditorProvider {
   id: string;
   /** Lower asks first. Default 100. */
   order?: number;
+  /** Synchronous path filter before any probe or resource acquisition. */
+  matches?(path: string): boolean;
   resolve(path: string, context: FileEditorResolutionContext): EditorInput | null | Promise<EditorInput | null>;
 }
 
@@ -629,9 +634,25 @@ export function uriOpenerFor(uri: string): UriOpener | undefined {
   return scheme ? uriOpeners.get(scheme.toLowerCase()) : undefined;
 }
 
+function* fileEditorCandidates(path: string) {
+  const providers = [...fileEditorProviders.values()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+  for (const provider of providers) {
+    try {
+      if (!provider.matches || provider.matches(path)) yield provider;
+    } catch (error) {
+      console.warn(`file editor provider ${provider.id} failed`, error);
+    }
+  }
+}
+
+/** First provider that might claim a file, without opening it or probing its contents. */
+export function firstFileEditorCandidate(path: string): string | undefined {
+  return fileEditorCandidates(path).next().value?.id;
+}
+
 /** The non-text editor input for `path`, or null for the text editor. Provider failures fall through. */
 export async function resolveFileEditor(path: string): Promise<FileEditorResolution | null> {
-  const providers = [...fileEditorProviders.values()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+  const providers = fileEditorCandidates(path);
   for (const p of providers) {
     const acquisitions: Array<{ commit: () => void; rollback: () => Promise<void> }> = [];
     let admitted = false;
@@ -750,6 +771,7 @@ export interface TextEditorWrapperContribution {
   tabActions?: ComponentType<{ path: string; tabId: string }>;
   /** Hook: true while the wrapper hides the source editor of `tabId` (a preview-only layout), which drops its code breadcrumbs. */
   useSourceHidden?: (tabId: string) => boolean;
+  findBarInSource?: boolean;
 }
 
 export const useTextEditorWrappers = create<{ wrappers: Map<string, TextEditorWrapperContribution> }>(() => ({
@@ -1124,6 +1146,11 @@ export interface CommitChanges {
 
 /** Opening database views, provided by the Database feature (plugins' `database.open-*`). */
 export interface DatabaseService {
+  parseJetBrainsDataSources(
+    xml: string | undefined,
+    localXml?: string,
+    home?: string,
+  ): { sources: DataSource[]; skipped: number };
   openConsole(sourceId: string, schema?: string): Promise<void>;
   /** The console with `sql` filled in, not run. */
   openConsoleWith(sourceId: string, sql: string, schema?: string): Promise<void>;

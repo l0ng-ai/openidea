@@ -117,6 +117,7 @@ import { diffAnnotations } from "./diffAnnotations";
 import { setAllInOneDiff } from "./allInOneDiff";
 import { annotationsShown, blameSlot } from "./blame";
 import { diffBlamePane, toggleDiffBlame } from "./diffBlame";
+import { applyDiffFontZoom, currentDiffSurfaceFontZoom, useDiffFontZoomSurface } from "./diffFontZoom";
 import { changedChainNeighbour } from "./diffNavigation";
 import { movedCodeHighlights } from "./movedCode";
 import {
@@ -539,7 +540,6 @@ function TwoPaneDiff({
   const indexState = useStore(indexDoc?.status ?? emptyStagedStatus);
   const indexReady = !!indexState.base;
   const edited = typedSidesOf(input_);
-  const editedText = (s: Side) => edited[originOf(s, swapped)]?.toString();
   const needsAttach = !gitlink && (!!sideFile(left, path) || !!sideFile(right, path));
   const emptyAttached = useMemo<Attached>(() => ({ key: sidesKey, a: null, b: null }), [sidesKey]);
   const [attachedFor, setAttached] = useState<Attached | null>(null);
@@ -600,6 +600,9 @@ function TwoPaneDiff({
   const reloadTicket = useRef(0);
   const hostRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const { surfaceKey: fontZoomKey, fontZoom } = useDiffFontZoomSurface(rootRef, {
+    enabled: !binary,
+  });
   useEmbeddedStagedSave(!!data.embedded, indexDoc, rootRef);
   const viewsRef = useRef<Views | null>(null);
   // The sides' tooltips live under `document.body` (`documentTooltips`): a hidden diff (another
@@ -924,6 +927,7 @@ function TwoPaneDiff({
         findBar: true,
         lineNumbers: viewMode === "split" ? (notes === "left" ? "after" : true) : single,
         path: att?.path ?? path,
+        fontZoom: currentDiffSurfaceFontZoom(fontZoomKey),
       }),
       collapseUnchanged ? collapsedDiffLines() : [],
       changedRanges,
@@ -1246,6 +1250,7 @@ function TwoPaneDiff({
     swapped,
     reload,
     viewState,
+    fontZoomKey,
   ]);
 
   useEffect(() => {
@@ -1286,6 +1291,11 @@ function TwoPaneDiff({
   }, [softWrap, softWrapIndent, wrapSlot, fit]);
 
   useEffect(() => viewsRef.current?.panes?.setSync(opts.syncScroll), [opts.syncScroll]);
+
+  useEffect(() => {
+    const views = viewsRef.current;
+    if (views) applyDiffFontZoom([views.a, views.b], fontZoom);
+  }, [fontZoom, viewsGen]);
 
   // The editor area focuses the tab's host (`[data-editor-focus]`), e.g. after F7 opened the next
   // file: hand that focus on to the diff, so its keymap and Jump to Source apply right away.
@@ -1932,21 +1942,47 @@ function TwoPaneDiff({
 
   const stagedA = indexReady && indexSide === "a";
   const stagedB = indexReady && indexSide === "b";
-  const textA = editedText("a") ?? attached?.a?.text() ?? (stagedA ? indexState.text : statics?.a) ?? "";
-  const textB = editedText("b") ?? attached?.b?.text() ?? (stagedB ? indexState.text : statics?.b) ?? "";
-  const eolA = attached?.a?.lineEnding() ?? detectLineEnding(stagedA ? (statics?.a ?? "") : textA);
-  const eolB = attached?.b?.lineEnding() ?? detectLineEnding(stagedB ? (statics?.b ?? "") : textB);
-  const rawA = attached?.a || stagedA ? liveSideText(textA, eolA) : textA;
-  const rawB = attached?.b || stagedB ? liveSideText(textB, eolB) : textB;
-  const badgeA = lineEndingBadge(rawA);
-  const badgeB = lineEndingBadge(rawB);
-  const sameText =
-    rawA === rawB ||
-    ((rawA.includes("\r") || rawB.includes("\r")) && rawA.replace(/\r\n?/g, "\n") === rawB.replace(/\r\n?/g, "\n"));
-  const eolOnly = ready && !binary && rawA !== rawB && sameText;
+  // Each keystroke and selection used to re-derive both whole texts. A live document's Text
+  // snapshot changes identity with each edit, so it versions these memos: an unchanged side is
+  // not rebuilt, rescanned or compared again.
+  const editedA = edited[originOf("a", swapped)];
+  const editedB = edited[originOf("b", swapped)];
+  const contentsA = attached?.a?.contents();
+  const contentsB = attached?.b?.contents();
+  const attachedEolA = attached?.a?.lineEnding();
+  const attachedEolB = attached?.b?.lineEnding();
+  const liveA = !!attached?.a || stagedA;
+  const liveB = !!attached?.b || stagedB;
+  const indexText = indexState.text;
+  const staticTextA = statics?.a;
+  const staticTextB = statics?.b;
+  const sideA = useMemo(() => {
+    const text = editedA?.toString() ?? contentsA?.toString() ?? (stagedA ? indexText : staticTextA) ?? "";
+    const eol = attachedEolA ?? detectLineEnding(stagedA ? (staticTextA ?? "") : text);
+    const raw = liveA ? liveSideText(text, eol) : text;
+    return { eol, raw, badge: lineEndingBadge(raw) };
+  }, [editedA, contentsA, stagedA, indexText, staticTextA, attachedEolA, liveA]);
+  const sideB = useMemo(() => {
+    const text = editedB?.toString() ?? contentsB?.toString() ?? (stagedB ? indexText : staticTextB) ?? "";
+    const eol = attachedEolB ?? detectLineEnding(stagedB ? (staticTextB ?? "") : text);
+    const raw = liveB ? liveSideText(text, eol) : text;
+    return { eol, raw, badge: lineEndingBadge(raw) };
+  }, [editedB, contentsB, stagedB, indexText, staticTextB, attachedEolB, liveB]);
+  const { eol: eolA, raw: rawA, badge: badgeA } = sideA;
+  const { eol: eolB, raw: rawB, badge: badgeB } = sideB;
+  const { equal, sameText } = useMemo(() => {
+    const equal = rawA === rawB;
+    return {
+      equal,
+      sameText:
+        equal ||
+        ((rawA.includes("\r") || rawB.includes("\r")) && rawA.replace(/\r\n?/g, "\n") === rawB.replace(/\r\n?/g, "\n")),
+    };
+  }, [rawA, rawB]);
+  const eolOnly = ready && !binary && !equal && sameText;
   const eolDiffers = ready && !binary && (badgeA !== badgeB || eolOnly);
   // Texts typed into a blank diff aren't files: no "identical" notice for them.
-  const identical = ready && chunkInfo.count === 0 && rawA === rawB && !isEditableText(left) && !isEditableText(right);
+  const identical = ready && chunkInfo.count === 0 && equal && !isEditableText(left) && !isEditableText(right);
   // Equal texts with different git modes: the change git records (chmod).
   const modeChange =
     identical && modes !== null && modes.a !== null && modes.b !== null && modes.a !== modes.b

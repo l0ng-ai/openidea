@@ -28,7 +28,7 @@ pub use maven::{MavenDependency, MavenModel, MavenPlugin, MavenProfile, MavenPro
 pub use sbt::{SbtBuild, SbtProject};
 pub use sync::{
     SyncOptions, SyncProgress, maven_offline, maven_profiles, save_maven_offline, save_maven_profiles, sync_gradle,
-    sync_gradle_model, sync_maven,
+    sync_gradle_model, sync_maven, sync_sbt,
 };
 
 use serde::{Deserialize, Serialize};
@@ -123,7 +123,15 @@ pub fn load_linked_with_jdk(
             g
         })
         .collect();
-    BuildModel { maven, gradle, sbt: sbt::load(root) }
+    let mut sbt: Vec<_> = sbt::load(root)
+        .into_iter()
+        .map(|mut b| {
+            sync::apply_sbt_cache(root, cache_dir, &mut b);
+            b
+        })
+        .collect();
+    sync::apply_sbt_dependencies(cache_dir, &mut sbt);
+    BuildModel { maven, gradle, sbt }
 }
 
 /// Gradle project folders outside `root` as of the last sync (`includeFlat` siblings):
@@ -181,6 +189,16 @@ pub fn gradle_source_roots(
         .flat_map(|dir| sync::reported_gradle_projects(&gradle::cache_dir(cache_dir, dir)).as_ref().clone())
         .collect::<Vec<_>>();
     gradle::reported_source_roots(&reported)
+}
+
+/// Source, resource and build folders of the last sbt sync of every build under `root`,
+/// with the folder of the project reporting each; all absolute.
+pub fn sbt_source_roots(root: &Path, cache_dir: &Path) -> Vec<(PathBuf, gradle::ReportedRoot, PathBuf)> {
+    let reported = sbt::load(root)
+        .iter()
+        .flat_map(|b| sync::reported_sbt_projects(&sbt::cache_dir(cache_dir, &b.dir)).as_ref().clone())
+        .collect::<Vec<_>>();
+    sbt::reported_source_roots(&reported)
 }
 
 /// A library the project depends on, as `groupId:artifactId:version`.
