@@ -1399,7 +1399,7 @@ let sourceFetch: RequestId | null = null;
 
 /**
  * Opens a frame's source at its line. A Source Link file (`sourceUrl`) is downloaded first and
- * opens read-only like library sources; a newer frame cancels a download still running. A frame
+ * opens read-only like library sources, as does C# decompiled by ILSpy; a newer frame cancels a download still running. A frame
  * without source (`missingSource`) opens nothing: Frames says why.
  */
 async function openFrameSource(
@@ -1413,6 +1413,10 @@ async function openFrameSource(
   if (useDebug.getState().sessions[id]?.sourceError) patch(id, { sourceError: null });
   if (!frame.path || frame.missingSource) return;
   const selection = { line: frame.line, col: frame.column };
+  if (frame.decompiled) {
+    await openCodeLocation(frame.path, selection, { focus, scroll });
+    return;
+  }
   if (!frame.sourceUrl) {
     await maybeEditorService()?.openFile(frame.path, { selection, scroll, focus });
     return;
