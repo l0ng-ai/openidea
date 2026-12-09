@@ -779,6 +779,14 @@ describe("Git Log branches pane with several repositories", () => {
     expect(await screen.findAllByText("a")).not.toHaveLength(0);
     expect(screen.getAllByText("dev")).toHaveLength(2);
     expect(localStorage.getItem("openidea.vcs.branchesPane.groupByRepository")).toBe("true");
+    // Each repository's row shows its colour, as in the branches popup.
+    const colour = (name: string) =>
+      screen
+        .getAllByRole("treeitem")
+        .find((row) => row.textContent?.startsWith(name) && row.getAttribute("aria-level") === "2")
+        ?.querySelector<HTMLElement>("[data-repo-color]")?.style.background;
+    expect(colour("a")).toBe("var(--project-color-1)");
+    expect(colour("b")).toBe("var(--project-color-2)");
   });
 
   it("sums merged branch counts and reveals exact counts in the tooltip and grouped rows", async () => {
