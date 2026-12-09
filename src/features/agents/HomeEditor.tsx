@@ -14,7 +14,7 @@ import { Composer } from "./Composer";
 import { useForwardComposerFocus } from "./sessionFocus";
 import { SubmitButton } from "./SubmitButton";
 import { canSend, emptyDraft } from "./composerModel";
-import { ConfigPickers } from "./ConfigPickers";
+import { ComposerConfigPickers } from "./ConfigPickers";
 import { HermesProfilePicker } from "./HermesProfilePicker";
 import { McpPicker } from "./McpPicker";
 import { MemoryPicker } from "./MemoryPicker";
@@ -417,28 +417,42 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           ]}
           toolbar={
             <>
-              <SwarmToggle on={swarmOn} onChange={setSwarm} />
-              <span
-                className={styles.agentPicker}
-                {...tooltipAttrs(swarmOn ? `${tx("Coordinator")}: ${agentTitle}` : agentTitle, undefined, true)}
-              >
-                <Select
-                  variant="ghost"
-                  aria-label={swarmOn ? tx("Coordinator") : "Agent"}
-                  value={provider?.id ?? null}
-                  options={providerOptions}
-                  renderValue={(o) => (o?.icon ? <Icon name={o.icon} size={14} /> : <T>Agent</T>)}
-                  onChange={(id) =>
-                    id === ADD_AGENT ? void executeAction("agents.addAgent") : updateDraft({ provider: id, config: {} })
-                  }
-                />
-              </span>
-              <HermesProfilePicker
-                provider={provider?.id}
-                onChange={(id) => updateDraft({ provider: id, config: {} })}
-              />
-              <ConfigPickers
-                key={provider?.id}
+              <ComposerConfigPickers
+                agentName={provider?.name ?? tx("Agent")}
+                agentPicker={(phone) => (
+                  <>
+                    {!phone && <SwarmToggle on={swarmOn} onChange={setSwarm} />}
+                    <span
+                      className={styles.agentPicker}
+                      {...tooltipAttrs(swarmOn ? `${tx("Coordinator")}: ${agentTitle}` : agentTitle, undefined, true)}
+                    >
+                      <Select
+                        variant="ghost"
+                        aria-label={swarmOn ? tx("Coordinator") : "Agent"}
+                        value={provider?.id ?? null}
+                        options={providerOptions}
+                        renderValue={(o) =>
+                          phone ? (o?.label ?? agentTitle) : o?.icon ? <Icon name={o.icon} size={14} /> : <T>Agent</T>
+                        }
+                        onChange={(id) =>
+                          id === ADD_AGENT
+                            ? void executeAction("agents.addAgent")
+                            : updateDraft({ provider: id, config: {} })
+                        }
+                      />
+                    </span>
+                  </>
+                )}
+                extraControls={(phone) => (
+                  <>
+                    <HermesProfilePicker
+                      phone={phone}
+                      provider={provider?.id}
+                      onChange={(id) => updateDraft({ provider: id, config: {} })}
+                    />
+                    {phone && <SwarmToggle phone on={swarmOn} onChange={setSwarm} />}
+                  </>
+                )}
                 config={config}
                 provider={provider?.id}
                 onChange={setDraftOption}

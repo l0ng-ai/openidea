@@ -384,3 +384,14 @@
 .sheetSpacer {
   width: 36px;
 }
+
+.sheetBackdrop.bottomBackdrop {
+  align-items: flex-end;
+  background: var(--bg-scrim);
+}
+.bottomBackdrop .dialog.sheet {
+  height: auto !important;
+  max-height: calc(100% - env(safe-area-inset-top) - var(--space-4)) !important;
+  padding-top: 0;
+  border-radius: var(--radius-dialog) var(--radius-dialog) 0 0;
+}
