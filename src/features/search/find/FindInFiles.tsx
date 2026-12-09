@@ -831,6 +831,7 @@ function FindInFilesDialog() {
                 }))}
                 onChange={(v) => set({ module: v })}
                 aria-label="Module"
+                searchable
               />
             )}
             {s.scopeTab === "scope" && (
@@ -906,6 +907,7 @@ function FindInFilesDialog() {
                       path={selected?.path ?? null}
                       line={selected?.line ?? 0}
                       highlights={fileHighlights}
+                      findInFiles
                       version={previewVersion}
                       findScope={resultsRef}
                     />

@@ -94,6 +94,11 @@ export interface ToolWindowContribution {
    */
   stripe?: "shown" | "onUse";
   /**
+   * Whether the open project uses it (a .NET or Android one): when not, it stays out of the
+   * stripe's "…" and the phone's More (`toolwindows/availability`); actions still open it.
+   */
+  appliesToProject?: () => Promise<boolean>;
+  /**
    * Its content lasts only while the project is open (run and debug sessions, search results),
    * so it isn't reopened with the project.
    */
@@ -148,6 +153,11 @@ export interface EditorKindContribution {
   kind: string;
   component: ComponentType<{ input: EditorInput }>;
   title: (input: EditorInput) => string;
+  /**
+   * The tab's name can be edited in place (agent session tabs). `title` is already
+   * trimmed; an empty string restores the automatic title.
+   */
+  rename?(input: EditorInput, title: string): void | Promise<void>;
   icon?: (input: EditorInput) => string;
   /** Small marker rendered in the tab's trailing slot (a status dot for live state). */
   trailing?: (input: EditorInput) => ReactNode;
@@ -953,6 +963,16 @@ export interface EditorService {
   documentHistory?(command: "undo" | "redo"): boolean;
   /** Go to Declaration's chooser ("Choose Declaration of `name`") over `targets`, below `anchor`. */
   chooseDeclaration?(targets: DeclarationChoice[], name: string, anchor: { x: number; y: number }): Promise<void>;
+  /** Captures current per-split panel percentages so they can be restored after maximizing an editor pane. */
+  snapshotSplitLayouts?(): Record<string, Record<string, number>>;
+  /** Whether the active editor pane sits in a split whose sibling panes can still be squeezed smaller. */
+  canMaximizeActiveSplit?(): boolean;
+  /** Whether the active editor pane is currently maximized inside its splits. */
+  isActiveSplitMaximized?(): boolean;
+  /** Squeezes sibling editor splits around the active pane to their minimum size. */
+  maximizeActiveSplit?(): boolean;
+  /** Restores saved editor split layouts, falling back to equal sizes when a split changed. */
+  restoreSplitLayouts?(saved?: Record<string, Record<string, number>> | null): boolean;
 }
 
 /** A target of {@link EditorService.chooseDeclaration}: an index symbol's place, name and container. */

@@ -1,6 +1,7 @@
 /** Markdown → sanitized HTML (marked + DOMPurify); loaded on demand by `markdown.ts`. */
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
+import { takeDetachedHtml } from "@/platform/detachedDocument";
 import { mathExtension } from "./markdownMath";
 import { renderMath } from "./renderMarkdownMath";
 
@@ -20,7 +21,8 @@ export function markdownToSafeHtml(markdown: string): string {
     FORBID_TAGS: ["style", "form"],
     FORBID_ATTR: ["style"],
     RETURN_DOM: true,
-  }) as HTMLElement;
+  });
+  if (!(root instanceof HTMLElement)) return "";
   renderMath(root);
-  return root.innerHTML;
+  return takeDetachedHtml(root);
 }

@@ -1,4 +1,5 @@
 import type { AgentTask } from "@/bindings";
+import { useFormFactor } from "@/platform/formFactor";
 import { executeActionFrom, type Action } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import type { MenuItem } from "@/ui";
@@ -48,11 +49,17 @@ import {
 export function useAgentsHeaderMenu(): MenuItem[] {
   const location = useAgents((s) => s.sessionLocation);
   const runFilter = useAutomations((s) => s.automatedRunFilter);
+  // A phone shows conversations on its Agents page only (`sessionLocation()`).
+  const phone = useFormFactor((s) => s.formFactor === "phone");
   return [
     // A radio pair: check marks only, no action icons beside them.
-    { kind: "action", action: "agents.useToolWindow", icon: "", checked: location === "toolWindow" },
-    { kind: "action", action: "agents.useEditor", icon: "", checked: location === "editor" },
-    { kind: "separator" },
+    ...(phone
+      ? []
+      : ([
+          { kind: "action", action: "agents.useToolWindow", icon: "", checked: location === "toolWindow" },
+          { kind: "action", action: "agents.useEditor", icon: "", checked: location === "editor" },
+          { kind: "separator" },
+        ] satisfies MenuItem[])),
     { kind: "action", action: "agents.automations", label: "Automations…", icon: "clock" },
     {
       kind: "item",
@@ -145,6 +152,15 @@ async function promptRenameGroup(group: string) {
     validate: (v) => groupNameError(v, taskGroups(), current.name),
   });
   if (name !== null) renameTaskGroup(group, name.trim());
+}
+
+/** Persists a session's name. A blank name restores the automatic title. */
+export async function commitSessionTitle(taskId: string, title: string): Promise<void> {
+  try {
+    await renameTask(taskId, title);
+  } catch (e: unknown) {
+    await showError(tx("Couldn't rename the task"), String(e));
+  }
 }
 
 async function confirmRemoveGroup(group: string) {
@@ -320,6 +336,7 @@ export const taskActions: Action[] = [
   },
   {
     id: "agents.useToolWindow",
+    when: "formFactor != 'phone'",
     title: "Chat in Tool Window",
     category: "Agents",
     icon: "open-in-tool-window",
@@ -327,6 +344,7 @@ export const taskActions: Action[] = [
   },
   {
     id: "agents.useEditor",
+    when: "formFactor != 'phone'",
     title: "Chat in Editor",
     category: "Agents",
     icon: "editor-only",
@@ -385,8 +403,7 @@ export const taskActions: Action[] = [
         initial: task.title,
         okLabel: "Rename",
       });
-      if (title !== null)
-        await renameTask(task.id, title).catch((e: unknown) => showError(tx("Couldn't rename the task"), String(e)));
+      if (title !== null) await commitSessionTitle(task.id, title);
     },
   },
   {
