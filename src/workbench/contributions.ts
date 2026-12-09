@@ -148,6 +148,11 @@ export interface EditorKindContribution {
   kind: string;
   component: ComponentType<{ input: EditorInput }>;
   title: (input: EditorInput) => string;
+  /**
+   * The tab's name can be edited in place (agent session tabs). `title` is already
+   * trimmed; an empty string restores the automatic title.
+   */
+  rename?(input: EditorInput, title: string): void | Promise<void>;
   icon?: (input: EditorInput) => string;
   /** Small marker rendered in the tab's trailing slot (a status dot for live state). */
   trailing?: (input: EditorInput) => ReactNode;

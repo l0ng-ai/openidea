@@ -147,6 +147,15 @@ async function promptRenameGroup(group: string) {
   if (name !== null) renameTaskGroup(group, name.trim());
 }
 
+/** Persists a session's name. A blank name restores the automatic title. */
+export async function commitSessionTitle(taskId: string, title: string): Promise<void> {
+  try {
+    await renameTask(taskId, title);
+  } catch (e: unknown) {
+    await showError(tx("Couldn't rename the task"), String(e));
+  }
+}
+
 async function confirmRemoveGroup(group: string) {
   const current = useAgents.getState().organize.groups.find((g) => g.id === group);
   if (!current) return;
@@ -385,8 +394,7 @@ export const taskActions: Action[] = [
         initial: task.title,
         okLabel: "Rename",
       });
-      if (title !== null)
-        await renameTask(task.id, title).catch((e: unknown) => showError(tx("Couldn't rename the task"), String(e)));
+      if (title !== null) await commitSessionTitle(task.id, title);
     },
   },
   {
