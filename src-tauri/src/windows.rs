@@ -901,6 +901,25 @@ pub fn state_key(label: &str) -> &str {
     auxiliary(label).map_or(label, |(kind, _)| kind.name())
 }
 
+/// Whether `label` is a main/project window rather than an auxiliary dialog or tool window.
+pub fn is_main_window(label: &str) -> bool {
+    auxiliary_parent(label).is_none() && !AuxKind::ALL.iter().any(|k| k.name() == label)
+}
+
+/// A live main/project window to receive app-wide completion notices (last-focused main window, else any).
+pub fn primary_main_window(app: &AppHandle) -> Option<String> {
+    let windows = app.webview_windows();
+    if let Some(focused) = app.try_state::<WindowsState>().and_then(|s| s.last_focused())
+        && is_main_window(&focused)
+        && windows.contains_key(&focused)
+    {
+        return Some(focused);
+    }
+    let mut main: Vec<String> = windows.into_keys().filter(|l| is_main_window(l)).collect();
+    main.sort();
+    main.into_iter().next()
+}
+
 /// `parent`'s auxiliary windows that show its project's documents.
 pub fn document_windows(app: &AppHandle, parent: &str) -> Vec<String> {
     app.webview_windows()
@@ -1040,6 +1059,8 @@ pub fn focus(window: &WebviewWindow) {
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
+    #[cfg(target_os = "macos")]
+    crate::macos::focus_webview(window);
 }
 
 pub fn hide_windows(windows: Vec<WebviewWindow>) {
@@ -1231,6 +1252,8 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
         window.show().map_err(|e| IdeError::internal(format!("cannot show window: {e}")))?;
         if focused {
             let _ = window.set_focus();
+            #[cfg(target_os = "macos")]
+            crate::macos::focus_webview(&window);
         }
     }
     Ok(window)
@@ -2196,9 +2219,12 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
     // Ownership is tracked by the `<kind>-<parent>` label instead
     // (parent-close cleanup, menu modality), so only Linux keeps the native
     // parent link. AppKit child windows can disappear when dragged to another
-    // display's Space, so macOS keeps it too.
+    // display's Space, so macOS keeps it too. Linux links only dialogs: the
+    // window manager keeps a child above its parent, so a diff, comparison,
+    // editor or deployment window would cover the project window that Jump to
+    // Source raises and focuses (IDEA's diff windows are independent frames).
     #[cfg(target_os = "linux")]
-    let builder = builder.and_then(|b| b.parent(&parent));
+    let builder = builder.and_then(|b| if aux.kind.dialog() { b.parent(&parent) } else { Ok(b) });
     let window =
         builder.and_then(|b| macos_webview_configuration(app, webview_profile(app, b)).build()).map_err(|e| {
             windows.forget(&label);
@@ -2989,8 +3015,8 @@ fn disable_macos_text_input_selection_updates(preferences: &objc2_web_kit::WKPre
 /// suppresses the affordance even if `NSTextInputContext` queries the view directly.
 #[cfg(target_os = "macos")]
 fn suppress_window_writing_tools_affordance(window: &WebviewWindow) {
-    let _ = crate::macos::with_web_view(window, |webview| unsafe {
-        let ptr = webview.cast::<objc2::runtime::AnyObject>();
+    let _ = window.with_webview(|webview| unsafe {
+        let ptr = webview.inner().cast::<objc2::runtime::AnyObject>();
         if !ptr.is_null() {
             let cls = (*ptr).class();
             suppress_webview_class_writing_tools_affordance(cls);
@@ -3955,14 +3981,22 @@ mod tests {
     #[test]
     fn completing_a_launch_keeps_later_requests_and_forgetting_clears_both() {
         let st = WindowsState::default();
+        assert!(st.pending("main").is_none());
         st.set_launch("main", path_launch_of(Some(p("/project")), vec![]));
+        assert!(st.pending("main").is_some());
         st.take_launch("main").unwrap();
+        assert!(st.pending("main").is_some());
         st.add_files_at("main", vec![p("/project/late.cs")], &[]);
         assert_eq!(pending_holds(st.pending("main").as_ref()), Holds::Project(p("/project")));
         st.complete_launch("main");
+        assert!(st.pending("main").is_some());
         let late = st.take_launch("main").unwrap();
         assert_eq!(late.files, [ide_core::IpcPath::from(p("/project/late.cs"))]);
+        assert!(st.pending("main").is_some());
+        st.complete_launch("main");
+        assert!(st.pending("main").is_none());
         st.add_files_at("main", vec![p("/project/later.cs")], &[]);
+        assert!(st.pending("main").is_some());
         st.forget("main");
         assert!(st.pending("main").is_none());
         assert!(st.take_launch("main").is_none());

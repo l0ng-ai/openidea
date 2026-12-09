@@ -11,6 +11,8 @@ export interface DotnetProject {
   evaluatedFramework?: string;
   configurations: string[];
   references: string[];
+  /** `OutputType` is an application, which can be an EF Core startup project. */
+  executable?: boolean;
   /** `<FrameworkReference Include>` names (Microsoft.AspNetCore.App, …). */
   frameworkReferences?: string[];
   /** Paths of the `Analyzer` items (SDK analyzers; package analyzers appear once restored). */
@@ -262,7 +264,7 @@ export async function evaluateProject(
         "-nologo",
         `-p:Configuration=${configuration}`,
         ...(framework ? [`-p:TargetFramework=${framework}`] : []),
-        "-getProperty:MSBuildProjectName,TargetFramework,TargetFrameworks,Configurations,IsTestProject,IsTestingPlatformApplication,TestingPlatformDotnetTestSupport,EnableMSTestRunner,ProjectAssetsFile",
+        "-getProperty:MSBuildProjectName,TargetFramework,TargetFrameworks,Configurations,IsTestProject,IsTestingPlatformApplication,TestingPlatformDotnetTestSupport,EnableMSTestRunner,ProjectAssetsFile,OutputType",
         "-getItem:ProjectReference,PackageReference,FrameworkReference,Analyzer",
       ],
       dirname(path),
@@ -298,6 +300,7 @@ export async function evaluateProject(
     evaluatedFramework: p.TargetFramework || framework || undefined,
     frameworks: (p.TargetFrameworks || p.TargetFramework || "").split(";").filter(Boolean),
     configurations: (p.Configurations || "Debug;Release").split(";"),
+    executable: /^(?:win)?exe$/i.test(p.OutputType ?? ""),
     references: (data.Items?.ProjectReference ?? []).map((x) => dotnetAbsolutePath(dirname(path), x.Identity!)),
     frameworkReferences: (data.Items?.FrameworkReference ?? []).map((x) => String(x.Identity)),
     analyzers: [...new Set((data.Items?.Analyzer ?? []).map((x) => dotnetAbsolutePath(dirname(path), x.Identity!)))],
@@ -387,17 +390,24 @@ export function dotnetTestArgs(
 export async function prepareDotnetTest(config: RunConfig): Promise<RunConfig> {
   const root = useProject.getState().project?.root;
   if (!root || !config.params?.project) return config;
-  let project = await evaluateProject(
-    dotnetAbsolutePath(root, config.params.project),
-    config.params.configuration,
-    config.params.framework,
-  );
+  const path = dotnetAbsolutePath(root, config.params.project);
+  if (!/\.(?:cs|fs|vb)proj$/i.test(path)) {
+    const runner = await runnerMode(dirname(path));
+    return { ...config, params: { ...config.params, runner } };
+  }
+  let project = await evaluateProject(path, config.params.configuration, config.params.framework);
   if (project.runner !== "vstest" && !project.platformVersion) {
     await dotnet(["restore", project.path], dirname(project.path));
     project = await evaluateProject(project.path, config.params.configuration, config.params.framework);
   }
   return {
     ...config,
-    params: { ...config.params, runner: project.runner, adapter: project.adapter, trx: String(project.trx) },
+    params: {
+      ...config.params,
+      ...(config.params.frameworks || !project.frameworks.length ? {} : { frameworks: project.frameworks.join(";") }),
+      runner: project.runner,
+      adapter: project.adapter,
+      trx: String(project.trx),
+    },
   };
 }

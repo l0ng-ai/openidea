@@ -14,6 +14,7 @@ mod cargo;
 pub mod connection;
 mod debugpy;
 mod disassembly;
+mod dotnet_symbols;
 mod exception_classes;
 pub mod jdwp;
 mod js_cdp;
@@ -25,10 +26,13 @@ pub mod kotlin_lsp;
 mod lldb_server;
 mod memory;
 pub mod native;
+mod portable_pdb;
 mod session;
 mod stream_trace;
 mod swiftpm;
 pub mod unity;
+
+pub use dotnet_symbols::{fetch_source, set_cache_root, set_decompiler};
 
 use adapter::{AdapterIo, AdapterLauncher, AdapterSpec, ProcessLauncher};
 use connection::{Connection, DapError};
@@ -149,7 +153,7 @@ pub struct DebugCapabilities {
     pub conditional_breakpoints: bool,
     pub hit_conditional_breakpoints: bool,
     pub log_points: bool,
-    /// HotSwap ("Reload Changed Classes"): java-debug's `redefineClasses` request.
+    /// HotSwap ("Reload Changed Classes"): java-debug's or java-analyzer's `redefineClasses` request.
     pub hot_code_replace: bool,
     /// The session debugs a JVM, so it has a Memory view; [`DebugManager::jvm_memory_classes`]
     /// says why when it has no data (platform, remote JVM, ...).
@@ -184,8 +188,9 @@ pub struct HotSwapResult {
     pub error_message: Option<String>,
 }
 
-/// Adapters that implement java-debug's hot code replace protocol.
-pub const HOT_CODE_REPLACE_ADAPTERS: &[&str] = &["java-debug"];
+/// Adapters that can reload changed classes into a running JVM: java-debug's hot code
+/// replace, and java-analyzer's `redefineClasses` (which takes the class files instead).
+pub const HOT_CODE_REPLACE_ADAPTERS: &[&str] = &["java-debug", adapter::JAVA_ANALYZER];
 
 /// java-debug's `HotCodeReplaceEvent.changeType` (an enum name, or its numeric code).
 pub(crate) fn hot_code_replace_type(v: Option<&Value>) -> String {
@@ -213,6 +218,26 @@ pub(crate) fn hot_swap_result(body: &Value) -> HotSwapResult {
             .unwrap_or_default(),
         error_message: body.get("errorMessage").and_then(Value::as_str).filter(|m| !m.is_empty()).map(str::to_owned),
     }
+}
+
+/// java-analyzer's `redefineClasses`: `{ classes: [{ name, status: "redefined" | "failed", message }],
+/// notLoaded }`. A class it could not redefine (a structural change) is its own failure; classes
+/// that were not loaded yet need no reload and are only counted.
+pub(crate) fn java_analyzer_hot_swap_result(body: &Value) -> HotSwapResult {
+    let mut changed_classes = Vec::new();
+    let mut errors = Vec::new();
+    for class in body.get("classes").and_then(Value::as_array).into_iter().flatten() {
+        let name = class.get("name").and_then(Value::as_str).unwrap_or_default();
+        match class.get("status").and_then(Value::as_str) {
+            Some("redefined") => changed_classes.push(name.to_owned()),
+            Some("failed") => {
+                let message = class.get("message").and_then(Value::as_str).unwrap_or("hot swap failed");
+                errors.push(if name.is_empty() { message.to_owned() } else { format!("{name}: {message}") });
+            }
+            _ => {}
+        }
+    }
+    HotSwapResult { changed_classes, error_message: (!errors.is_empty()).then(|| errors.join("\n")) }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -243,6 +268,23 @@ pub struct StackFrame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub instruction_pointer_reference: Option<String>,
+    /// `path` is a cache file to download from this Source Link URL first (`debug_fetch_source`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub source_url: Option<String>,
+    /// Why the frame has no source to show: `symbols` (none loaded for its module) or
+    /// `source` (its symbols name a file that isn't on disk and can't be downloaded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub missing_source: Option<String>,
+    /// The module (DLL file name) of a frame missing its symbols or shown decompiled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub module: Option<String>,
+    /// `path` is C# ILSpy decompiled from `module` (a read-only cache file).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub decompiled: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -303,6 +345,7 @@ pub struct ExceptionFilter {
     pub description: Option<String>,
     /// Enabled unless the user chose otherwise.
     pub default: bool,
+    /// The filter takes a condition (`filterOptions`).
     pub supports_condition: bool,
 }
 
@@ -377,6 +420,8 @@ pub struct DebugManager {
     states: Mutex<HashMap<PathBuf, Vec<BreakpointState>>>,
     /// Explicit exception filter choices (filter id → enabled); unset filters use the adapter default.
     exception_choices: Mutex<BTreeMap<String, bool>>,
+    /// `adapter:filter` → the condition that filter is limited to.
+    exception_conditions: Mutex<BTreeMap<String, String>>,
     exception_classes: Mutex<Vec<ExceptionClassBreakpoint>>,
     /// In-flight stops, by session: a second Stop sets `stop_force`, the waiting one kills.
     stopping: Mutex<HashMap<DebugSessionId, Arc<Session>>>,
@@ -658,11 +703,30 @@ pub(crate) fn frame_from(f: &Value) -> StackFrame {
             .and_then(Value::as_str)
             .filter(|r| !r.is_empty())
             .map(str::to_owned),
+        source_url: None,
+        missing_source: None,
+        decompiled: false,
+        module: None,
     }
 }
 
-pub(crate) fn exception_filters_from(caps: &Value) -> Vec<ExceptionFilter> {
-    caps.get("exceptionBreakpointFilters")
+/// netcoredbg labels its filters with their ids, and takes a condition on each (a list of exception
+/// types) while saying so only through `supportsExceptionFilterOptions`.
+fn describe_netcoredbg_filters(caps: &Value, filters: &mut [ExceptionFilter]) {
+    let conditions = caps.get("supportsExceptionFilterOptions").and_then(Value::as_bool).unwrap_or(false);
+    for f in filters {
+        f.label = match f.filter.as_str() {
+            "all" => "All Exceptions".into(),
+            "user-unhandled" => "User-Unhandled Exceptions".into(),
+            _ => continue,
+        };
+        f.supports_condition = conditions;
+    }
+}
+
+pub(crate) fn exception_filters_from(caps: &Value, adapter: &str) -> Vec<ExceptionFilter> {
+    let mut filters: Vec<ExceptionFilter> = caps
+        .get("exceptionBreakpointFilters")
         .and_then(Value::as_array)
         .map(|a| {
             a.iter()
@@ -682,7 +746,37 @@ pub(crate) fn exception_filters_from(caps: &Value) -> Vec<ExceptionFilter> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if adapter == dotnet_symbols::ADAPTER {
+        describe_netcoredbg_filters(caps, &mut filters);
+    }
+    filters
+}
+
+/// `setExceptionBreakpoints` arguments: an enabled filter with a condition goes in `filterOptions`
+/// only, since netcoredbg lets a plain id in `filters` win over it.
+fn exception_arguments(
+    filters: &[ExceptionFilter],
+    enabled: Vec<String>,
+    conditions: &BTreeMap<String, String>,
+    adapter: &str,
+) -> Value {
+    let (mut plain, mut options) = (Vec::new(), Vec::new());
+    for id in enabled {
+        let condition = conditions
+            .get(&format!("{adapter}:{id}"))
+            .map(|c| c.trim())
+            .filter(|c| !c.is_empty() && filters.iter().any(|f| f.filter == id && f.supports_condition));
+        match condition {
+            Some(condition) => options.push(json!({ "filterId": id, "condition": condition })),
+            None => plain.push(id),
+        }
+    }
+    let mut arguments = json!({ "filters": plain });
+    if !options.is_empty() {
+        arguments["filterOptions"] = options.into();
+    }
+    arguments
 }
 
 /// Filter ids to enable: explicit choices win (`adapter:filter`, then the bare filter id,
@@ -887,6 +981,7 @@ impl DebugManager {
             breakpoints: Mutex::default(),
             states: Mutex::default(),
             exception_choices: Mutex::default(),
+            exception_conditions: Mutex::default(),
             exception_classes: Mutex::default(),
             stopping: Mutex::default(),
             jvm_finder: Mutex::new(Arc::new(jvm_memory::find_local_jvm)),
@@ -1490,6 +1585,17 @@ impl DebugManager {
             arguments["port"] = json!(port);
         }
         s.jvm_located.send_replace(true);
+        if s.adapter == dotnet_symbols::ADAPTER
+            && request == "launch"
+            && let Some(program) = arguments.get("program").and_then(Value::as_str)
+        {
+            // netcoredbg's own default is Just My Code on.
+            if arguments.get("justMyCode") == Some(&Value::Bool(false)) {
+                dotnet_symbols::prefetch(s, Path::new(program)).await;
+            } else {
+                dotnet_symbols::withdraw_for(s, Path::new(program)).await;
+            }
+        }
         // Launch/attach may wait for a slow runtime or a remote target. Let the adapter report
         // failure; Stop cancels configuration and a closed connection fails the pending reply.
         // Many adapters answer only after `configurationDone`, so don't wait for the reply yet.
@@ -1824,9 +1930,10 @@ impl DebugManager {
     }
 
     async fn send_exception_breakpoints(&self, s: &Arc<Session>) -> IdeResult<()> {
-        let filters = exception_filters_from(&s.caps.lock());
+        let filters = exception_filters_from(&s.caps.lock(), &s.adapter);
         let enabled = enabled_filters(&filters, &self.exception_choices.lock(), &s.adapter);
-        s.conn.request_timeout("setExceptionBreakpoints", json!({ "filters": enabled }), REQUEST_TIMEOUT).await?;
+        let arguments = exception_arguments(&filters, enabled, &self.exception_conditions.lock(), &s.adapter);
+        s.conn.request_timeout("setExceptionBreakpoints", arguments, REQUEST_TIMEOUT).await?;
         Ok(())
     }
 
@@ -1838,21 +1945,27 @@ impl DebugManager {
             .map(|s| SessionExceptionFilters {
                 session: s.id,
                 adapter: s.adapter.clone(),
-                filters: exception_filters_from(&s.caps.lock()),
+                filters: exception_filters_from(&s.caps.lock(), &s.adapter),
                 classes: exception_classes::support(s),
             })
             .collect()
     }
 
-    /// Stores exception filter choices (filter id → enabled; kept without a session, applied on
-    /// start) and sends them to every configured session that offers exception filters.
-    pub async fn set_exception_breakpoints(&self, choices: BTreeMap<String, bool>) -> IdeResult<()> {
+    /// Stores exception filter choices (filter id → enabled) and conditions (`adapter:filter` →
+    /// condition), kept without a session and applied on start, and sends them to every configured
+    /// session that offers exception filters.
+    pub async fn set_exception_breakpoints(
+        &self,
+        choices: BTreeMap<String, bool>,
+        conditions: BTreeMap<String, String>,
+    ) -> IdeResult<()> {
         *self.exception_choices.lock() = choices;
+        *self.exception_conditions.lock() = conditions;
         for s in self.live_sessions() {
             if !s.configured.load(Ordering::Acquire) || s.conn.is_closed() {
                 continue;
             }
-            if exception_filters_from(&s.caps.lock()).is_empty() {
+            if exception_filters_from(&s.caps.lock(), &s.adapter).is_empty() {
                 continue;
             }
             let _turn = s.exception_turn.lock().await;
@@ -1973,7 +2086,18 @@ impl DebugManager {
             }
             frame
         };
-        Ok(raw.iter().map(frame).collect())
+        let mut frames: Vec<StackFrame> = raw.iter().map(frame).collect();
+        if session.adapter == dotnet_symbols::ADAPTER {
+            // Reads PDBs from disk the first time a module shows up.
+            let s = session.clone();
+            frames = tokio::task::spawn_blocking(move || {
+                dotnet_symbols::annotate(&s, &raw, &mut frames);
+                frames
+            })
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))?;
+        }
+        Ok(frames)
     }
 
     pub async fn scopes(&self, s: DebugSessionId, frame_id: i64) -> IdeResult<Vec<Scope>> {
@@ -2517,14 +2641,34 @@ impl DebugManager {
     }
 
     /// HotSwap: reloads the classes compiled since the session started (or since the
-    /// last reload) into the debuggee (java-debug `redefineClasses`).
-    pub async fn redefine_classes(&self, s: DebugSessionId) -> IdeResult<HotSwapResult> {
+    /// last reload) into the debuggee. java-debug follows its own build deltas; java-analyzer
+    /// tracks the class files under the given output directories (its own recorded ones when
+    /// none are given) by their modification time and size.
+    pub async fn redefine_classes(
+        &self,
+        s: DebugSessionId,
+        output_dirs: Option<Vec<String>>,
+        class_files: Option<Vec<String>>,
+    ) -> IdeResult<HotSwapResult> {
         let session = self.session(s)?;
         if !HOT_CODE_REPLACE_ADAPTERS.contains(&session.adapter.as_str()) {
             return Err(IdeError::unavailable(format!(
                 "debug adapter `{}` cannot reload changed classes",
                 session.adapter
             )));
+        }
+        if session.adapter == adapter::JAVA_ANALYZER {
+            // The class files a build wrote when the caller knows them; else the adapter finds
+            // what changed in these directories (or in the ones it recorded at session start).
+            let args = match class_files {
+                Some(files) if !files.is_empty() => json!({ "classFiles": files }),
+                _ => match output_dirs {
+                    Some(dirs) if !dirs.is_empty() => json!({ "outputDirs": dirs }),
+                    _ => json!({}),
+                },
+            };
+            let body = session.conn.request_timeout("redefineClasses", args, HOT_SWAP_TIMEOUT).await?;
+            return Ok(java_analyzer_hot_swap_result(&body));
         }
         let body = session.conn.request_timeout("redefineClasses", json!({}), HOT_SWAP_TIMEOUT).await?;
         Ok(hot_swap_result(&body))

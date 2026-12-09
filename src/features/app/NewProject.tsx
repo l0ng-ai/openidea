@@ -351,7 +351,11 @@ export function NewProjectDialog({
   const [edited, setEdited] = useState<Record<string, Values>>({});
   const [dynamic, setDynamic] = useState<{ id: string; key: string; fields: Field[] } | null>(null);
   const [dynamicError, setDynamicError] = useState<string | null>(null);
-  const [requirements, setRequirements] = useState<Requirement[]>([]);
+  // Tagged with their generator, so another generator's warnings don't linger until its own check returns.
+  const [requirements, setRequirements] = useState<{ generator: string; list: Requirement[] }>({
+    generator: "",
+    list: [],
+  });
   /** Installed SDKs by kind, once detected. */
   const [sdks, setSdks] = useState<Partial<Record<string, Sdk[]>>>({});
   const detecting = useRef(new Set<string>());
@@ -389,10 +393,15 @@ export function NewProjectDialog({
 
   const generator = catalog?.find((g) => g.id === selected) ?? null;
   const ownValues = edited[selected] ?? NO_VALUES;
-  // A project service's metadata depends only on its server.
-  const dynamicKey = `${selected}\0${ownValues.server ?? ""}`;
+  // A project service's metadata depends only on its server (and, for .NET, the pinned SDK).
+  const dynamicKey = `${selected}\0${ownValues.server ?? ""}\0${ownValues.sdk ?? ""}`;
   const dynamicFields = dynamic && dynamic.key === dynamicKey ? dynamic.fields : NO_FIELDS;
-  const fields = useMemo(() => [...(generator?.fields ?? []), ...dynamicFields], [generator, dynamicFields]);
+  // A service's field with the id of a fixed one (.NET's installed templates) takes its place.
+  const fields = useMemo(() => {
+    const own = generator?.fields ?? [];
+    const replaced = own.map((f) => dynamicFields.find((d) => d.id === f.id) ?? f);
+    return [...replaced, ...dynamicFields.filter((d) => !own.some((f) => f.id === d.id))];
+  }, [generator, dynamicFields]);
   const xcode = isXcodeTemplate(generator);
   const values = useMemo(() => {
     const remembered = rememberedValues();
@@ -410,7 +419,9 @@ export function NewProjectDialog({
     const request = nextRequestId();
     let live = true;
     const timer = setTimeout(() => {
-      call(commands.scaffoldOptions(generator.id, { server: ownValues.server ?? "" }, request))
+      call(
+        commands.scaffoldOptions(generator.id, { server: ownValues.server ?? "", sdk: ownValues.sdk ?? "" }, request),
+      )
         .then((f) => live && setDynamic({ id: generator.id, key: dynamicKey, fields: f }))
         .catch((e: unknown) => live && !isCancelled(e) && setDynamicError(errorText(e)));
     }, 400);
@@ -419,7 +430,7 @@ export function NewProjectDialog({
       clearTimeout(timer);
       void commands.cancelRequest(request).catch(() => {});
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- refetch per generator and server only
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- refetch per generator, server and SDK only
   }, [dynamicKey, generator?.dynamic]);
 
   useEffect(() => {
@@ -427,8 +438,8 @@ export function NewProjectDialog({
     let live = true;
     const timer = setTimeout(() => {
       call(commands.scaffoldRequirements(generator.id, JSON.parse(valuesKey) as Values))
-        .then((r) => live && setRequirements(r))
-        .catch(() => live && setRequirements([]));
+        .then((list) => live && setRequirements({ generator: generator.id, list }))
+        .catch(() => live && setRequirements({ generator: generator.id, list: [] }));
     }, 300);
     return () => {
       live = false;
@@ -492,8 +503,9 @@ export function NewProjectDialog({
   }, [path]);
   const visibleFields = fields.filter((f) => isVisible(f, values));
   const invalidField = visibleFields.find((f) => fieldError(f, values[f.id] ?? ""));
-  const missing = requirements.filter((r) => !r.satisfied);
-  const loadingDynamic = !!generator?.dynamic && !dynamicFields.length && !dynamicError;
+  const missing = requirements.generator === generator?.id ? requirements.list.filter((r) => !r.satisfied) : [];
+  // A service with nothing to add (`dotnet` missing) leaves the fixed fields, which is a loaded answer.
+  const loadingDynamic = !!generator?.dynamic && dynamic?.key !== dynamicKey && !dynamicError;
   const invalid =
     !generator || !!nameError || !location.trim() || !!invalidField || missing.length > 0 || loadingDynamic;
 

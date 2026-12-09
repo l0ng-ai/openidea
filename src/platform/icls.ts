@@ -7,8 +7,9 @@ import {
   listSchemes,
   resolvedAttribute,
   resolvedSchemeTokens,
+  SCHEMES,
+  schemeKind,
 } from "./colorScheme";
-import { isBuiltinTheme, themeKind } from "./themes";
 import type { CustomColorScheme, CustomColorSchemes, TextAttributesOverride } from "./editorSettings";
 import { iclsColor } from "./iclsColor";
 import { DARCULA_ATTRIBUTES } from "./iclsDarcula";
@@ -143,6 +144,8 @@ Object.assign(ATTRIBUTE_NAMES, {
   INSTANCE_FINAL_FIELD_ATTRIBUTES: "java.instanceFinalField",
   STATIC_FIELD_ATTRIBUTES: "java.staticField",
   STATIC_FINAL_FIELD_ATTRIBUTES: "java.staticFinalField",
+  REASSIGNED_LOCAL_VARIABLE_ATTRIBUTES: "java.reassignedLocal",
+  REASSIGNED_PARAMETER_ATTRIBUTES: "java.reassignedParameter",
   // IDEA DiffColors (Diff & Merge page): Import/export the four change types by their
   // exchange names, so a scheme exported here carries the same keys IDEA reads.
   DIFF_MODIFIED: "diffChanged",
@@ -269,6 +272,7 @@ const COLOR_NAMES: Record<string, [string, "foreground" | "background"]> = {
   WHITESPACES: ["whitespaces", "foreground"],
   INDENT_GUIDE: ["indentGuide", "foreground"],
   RIGHT_MARGIN_COLOR: ["rightMargin", "foreground"],
+  DOC_COMMENT_GUIDE: ["docCommentGuide", "foreground"],
   METHOD_SEPARATORS_COLOR: ["methodSeparator", "foreground"],
   CONSOLE_BACKGROUND_KEY: ["consoleBackground", "background"],
   DIFF_SEPARATOR_WAVE: ["diffSeparatorWave", "foreground"],
@@ -535,7 +539,8 @@ export function parseIcls(
 /** Name collisions include built-ins; imports never replace a built-in. */
 export function importScheme(customs: CustomColorSchemes, scheme: CustomColorScheme, overwrite = false) {
   const existing = Object.entries(customs).find(([, s]) => s.name === scheme.name);
-  const names = new Set(listSchemes(customs).map((s) => s.name));
+  // A theme plugin's scheme shares its theme's name: it neither blocks nor renames an import.
+  const names = new Set([...SCHEMES.map((s) => s.name), ...Object.values(customs).map((s) => s.name)]);
   let name = scheme.name;
   if (!(overwrite && existing)) for (let i = 2; names.has(name); i++) name = `${scheme.name} (${i})`;
   const id = overwrite && existing ? existing[0] : `custom-${crypto.randomUUID()}`;
@@ -629,6 +634,6 @@ export function exportIcls(
     // An empty value keeps the parent scheme's attribute from showing through.
     attributes.push(`    <option name="${key}"><value>${opts.join("")}</value></option>`);
   }
-  const parent = custom?.parent ?? (isBuiltinTheme(id) ? themeKind(id) : "dark");
+  const parent = schemeKind(id, customs) ?? "dark";
   return `<scheme name="${escapeXml(name)}" version="142" parent_scheme="${parent === "dark" ? "Darcula" : "Default"}">\n  <colors>\n${colors.join("\n")}\n  </colors>\n  <attributes>\n${attributes.join("\n")}\n  </attributes>\n</scheme>\n`;
 }

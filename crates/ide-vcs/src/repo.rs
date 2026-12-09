@@ -45,7 +45,7 @@ fn cache_files(git_dir: &Path, common_dir: &Path) -> [PathBuf; 4] {
     ]
 }
 
-fn stamp(files: &[PathBuf]) -> Vec<Option<(SystemTime, u64)>> {
+pub(crate) fn stamp(files: &[PathBuf]) -> Vec<Option<(SystemTime, u64)>> {
     files
         .iter()
         .map(|f| {
@@ -162,6 +162,7 @@ pub(crate) fn discover(path: &Path) -> IdeResult<Option<Repo>> {
         conflict_mutation: Default::default(),
         amend_recovery: Default::default(),
         incoming_observations: Default::default(),
+        blames: Default::default(),
     }))
 }
 
@@ -363,6 +364,15 @@ impl Repo {
 
     /// `path` relative to the worktree, spelled as given but for Unicode composition ([`Self::git_spelling`]).
     pub(crate) fn given_rel_path(&self, path: &Path) -> IdeResult<String> {
+        let rel = self.literal_rel_path(path)?;
+        Ok(match self.git_spelling(Path::new(&rel)) {
+            Cow::Owned(composed) => composed.to_string_lossy().into_owned(),
+            Cow::Borrowed(_) => rel,
+        })
+    }
+
+    /// `path` relative to the worktree, spelled exactly as given.
+    pub(crate) fn literal_rel_path(&self, path: &Path) -> IdeResult<String> {
         let rel = if path.is_absolute() {
             self.strip_root(path)
                 .ok_or_else(|| IdeError::invalid(format!("{} is outside the repository", path.display())))?
@@ -382,11 +392,7 @@ impl Repo {
                 _ => return Err(IdeError::invalid(format!("invalid path {}", path.display()))),
             }
         }
-        let rel = parts.join("/");
-        Ok(match self.git_spelling(Path::new(&rel)) {
-            Cow::Owned(composed) => composed.to_string_lossy().into_owned(),
-            Cow::Borrowed(_) => rel,
-        })
+        Ok(parts.join("/"))
     }
 
     /// `rel` with its names precomposed (NFC) where Git precomposes them ([`precomposes_unicode`]):
@@ -737,6 +743,33 @@ mod tests {
 
     fn run(cmd: &mut Command) {
         assert!(cmd.status().unwrap().success(), "{cmd:?}");
+    }
+
+    /// The Git Log filters a short name that is both a tag and a local branch by git's own
+    /// disambiguated forms (`git rev-parse --abbrev-ref=strict`): `tags/<name>`, `heads/<name>`,
+    /// or the full ref when another ref takes those.
+    #[test]
+    fn resolves_disambiguated_short_names_of_a_tag_and_branch_sharing_a_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        run(Command::new("git").args(["init", "-q", "-b", "main"]).arg(&root));
+        let git = |args: &[&str]| {
+            let out = Command::new("git").current_dir(&root).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        for message in ["one", "two"] {
+            git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", message]);
+        }
+        git(&["tag", "release"]);
+        git(&["branch", "release", "HEAD~1"]);
+        let tag = git(&["rev-parse", "refs/tags/release"]);
+        let branch = git(&["rev-parse", "refs/heads/release"]);
+        assert_ne!(tag, branch);
+        let repo = discover(&root).unwrap().unwrap().gix().unwrap();
+        assert_eq!(resolve(&repo, "tags/release").unwrap().to_string(), tag);
+        assert_eq!(resolve(&repo, "heads/release").unwrap().to_string(), branch);
+        assert_eq!(resolve(&repo, "refs/heads/release").unwrap().to_string(), branch);
     }
 
     /// More pack indices than the 32 slots `gix` gives a repository another user owns (#7138). The

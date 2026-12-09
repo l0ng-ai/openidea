@@ -214,6 +214,7 @@ export interface LanguagesValid {
     toolchain: string;
     stdlib: string;
     checkOnSave: boolean;
+    checkOnTheFly: boolean;
     checkCommand: "check" | "clippy";
     rustfmtArgs: string;
   };
@@ -350,7 +351,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
   swift: { xcode: "" },
   node: { runTarget: "", interpreter: "", packageManager: "", runtime: "" },
   php: { runTarget: "", interpreter: "", languageLevel: "", includePaths: [], stubs: [], phpstanConfig: "" },
-  rust: { toolchain: "", stdlib: "", checkOnSave: true, checkCommand: "check", rustfmtArgs: "" },
+  rust: { toolchain: "", stdlib: "", checkOnSave: true, checkOnTheFly: false, checkCommand: "check", rustfmtArgs: "" },
   go: {
     goroot: "",
     gopath: "",
@@ -480,8 +481,11 @@ const folders = (v: unknown): string[] =>
     : [];
 
 /** Settings store the content root itself as `.`; roots use `""`. */
-const folderKey = (stored: string) => (stored === "." ? "" : stored);
-const storedFolder = (rel: string) => normalizeFolder(rel) || ".";
+// A folder outside the project (in a linked Maven or Gradle module) is stored by its absolute
+// path; roots compare it, like the backend, without the leading `/`.
+const folderKey = (stored: string) => (stored === "." ? "" : normalizeFolder(stored));
+const storedFolder = (rel: string) =>
+  rel.trim().startsWith("/") ? `/${normalizeFolder(rel)}` : normalizeFolder(rel) || ".";
 
 function validateFormatter(raw: unknown, d = DEFAULT_FORMATTER): ExternalFormatterValid {
   const f = obj(raw);
@@ -565,6 +569,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       toolchain: text(rust.toolchain, d.rust.toolchain),
       stdlib: text(rust.stdlib, d.rust.stdlib),
       checkOnSave: bool(rust.checkOnSave, d.rust.checkOnSave),
+      checkOnTheFly: bool(rust.checkOnTheFly, d.rust.checkOnTheFly),
       checkCommand: oneOf(rust.checkCommand, ["check", "clippy"] as const, d.rust.checkCommand),
       rustfmtArgs: typeof rust.rustfmtArgs === "string" ? rust.rustfmtArgs : d.rust.rustfmtArgs,
     },

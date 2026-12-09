@@ -26,11 +26,6 @@ const ids = (list: readonly MarketPlugin[]) => list.map((m) => m.id);
 
 describe("groupMarket", () => {
   const market = [
-    plugin("openidea.checkstyle", {
-      downloads: 9000,
-      featured: true,
-      suggest: ["pom.xml"],
-    }),
     plugin("acme.rare", { downloads: 3 }),
     plugin("acme.popular", { downloads: 500, featured: true }),
     plugin("bob.maven", { suggest: ["pom.xml"] }),
@@ -38,24 +33,22 @@ describe("groupMarket", () => {
   ];
   const suggested = suggestedFor(market, new Set(["pom.xml"]));
 
-  it("browses suggestions and picks, then community plugins by downloads, then the examples", () => {
+  it("browses suggestions and picks, then every plugin by downloads", () => {
     const g = groupMarket(market, "", true, suggested);
     expect(ids(g.suggested)).toEqual(["bob.maven"]);
     expect(ids(g.featured)).toEqual(["acme.popular"]);
     expect(ids(g.community)).toEqual(["acme.popular", "acme.rare", "bob.done", "bob.maven"]);
-    expect(ids(g.examples)).toEqual(["openidea.checkstyle"]);
   });
 
-  it("lists matches by name first when searching, examples still last", () => {
-    const shown = [plugin("acme.zeta", { downloads: 100 }), plugin("acme.lint-z"), plugin("openidea.z-ex")];
+  it("lists matches by name first when searching", () => {
+    const shown = [plugin("acme.zeta", { downloads: 100 }), plugin("acme.lint-z")];
     const g = groupMarket(shown, "z", false, suggested);
     expect(g.suggested).toEqual([]);
     expect(g.featured).toEqual([]);
     expect(ids(g.community)).toEqual(["acme.zeta", "acme.lint-z"]);
-    expect(ids(g.examples)).toEqual(["openidea.z-ex"]);
   });
 
-  it("never suggests an example", () => {
+  it("lists each suggestion path once", () => {
     expect(suggestionPaths(market)).toEqual(["pom.xml"]);
     expect([...suggested.keys()]).toEqual(["bob.maven", "bob.done"]);
   });

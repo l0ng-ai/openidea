@@ -669,6 +669,79 @@ export async function openChangeDiff(task: DiffTask, path: string, scope: Change
   await openDiff(withChain(diffs, paths.indexOf(path)));
 }
 
+/** Confirms and rolls back a single changed file for `task` back to task start. */
+export async function rollbackTaskFile(task: Pick<AgentTask, "id" | "isolation">, relPath: string): Promise<boolean> {
+  const ok = await confirm({
+    title: "Rollback Changes",
+    message: (
+      <>
+        <p>{tx`Roll back the changes to ${basename(relPath)}?`}</p>
+        <p>
+          {task.isolation === "worktree"
+            ? tx("They go back to how they were when the task started, in the task's worktree.")
+            : tx(
+                "They go back to how they were when the task started. Edits of yours made to them since then are lost too; edits from before the task are kept.",
+              )}
+        </p>
+      </>
+    ),
+    ok: "Rollback",
+    icon: "warning",
+  });
+  if (!ok) return false;
+  try {
+    await rollbackChanges(task.id, [relPath], "sinceStart");
+    return true;
+  } catch (e) {
+    notifications().notify({
+      level: "error",
+      title: tx("Cannot roll back the changes"),
+      body: e instanceof Error ? e.message : String(e),
+    });
+    return false;
+  }
+}
+
+/** Confirms and copies a single changed file from a worktree task into the local checkout. */
+export async function acceptTaskFile(task: Pick<AgentTask, "id">, relPath: string): Promise<boolean> {
+  const ok = await confirm({
+    title: "Accept Changes",
+    message: (
+      <>
+        <p>{tx`Copy the changes to ${basename(relPath)} into the local checkout?`}</p>
+        <p>{tx("They land uncommitted. Files you changed yourself since the task started are left alone.")}</p>
+      </>
+    ),
+    ok: "Accept",
+    icon: "warning",
+  });
+  if (!ok) return false;
+  try {
+    const outcome = await acceptChanges(task.id, [relPath]);
+    if (outcome.skipped.length) {
+      const skippedNames = outcome.skipped.map((s) => s.path).join(", ");
+      notifications().notify({
+        level: "warning",
+        title: tx("Changes accepted, some files kept"),
+        body: tx`You changed them yourself, accept them by hand: ${skippedNames}.`,
+      });
+    } else {
+      notifications().notify({
+        level: "info",
+        title: tx("Changes accepted"),
+      });
+    }
+    return true;
+  } catch (e) {
+    notifications().notify({
+      level: "error",
+      title: tx("Cannot accept the changes"),
+      body: e instanceof Error ? e.message : String(e),
+    });
+    return false;
+  }
+}
+
 /** Diff of `path` in the grouped view: `HEAD` ↔ the working file. */
 function uncommittedDiffData(task: DiffTask, change: AgentChange): DiffData {
   const left: DiffData["left"] =

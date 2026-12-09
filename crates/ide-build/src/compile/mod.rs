@@ -67,6 +67,7 @@ pub enum BuildSystem {
     CMake,
     #[serde(rename = "dotnet")]
     Dotnet,
+    Sbt,
     /// A Java project without a build tool, compiled from its Project Structure.
     Javac,
 }
@@ -195,6 +196,8 @@ fn detect_dir(dir: &Path, model: &BuildModel, root: &Path) -> Option<BuildSystem
         || has(dir, &["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"])
     {
         Some(BuildSystem::Gradle)
+    } else if sbt_project_for_module(root, model, dir).is_some() || has(dir, &["build.sbt"]) {
+        Some(BuildSystem::Sbt)
     } else if dotnet_target(dir).is_some() {
         Some(BuildSystem::Dotnet)
     } else if has(dir, &["Cargo.toml"]) {
@@ -246,8 +249,14 @@ pub fn plan(
                 std::iter::once(normalize(&root.join(&g.dir)))
                     .chain(g.projects.iter().map(|p| normalize(&root.join(&p.dir))))
             });
+            let sbt_dirs = model.sbt.iter().flat_map(|b| {
+                let build_dir = root.join(&b.dir);
+                std::iter::once(normalize(&build_dir))
+                    .chain(b.projects.iter().map(move |p| normalize(&build_dir.join(&p.dir))))
+            });
             let scope = maven_dirs
                 .chain(gradle_dirs)
+                .chain(sbt_dirs)
                 .filter(|dir| f.starts_with(dir))
                 .max_by_key(|dir| dir.components().count())
                 .unwrap_or_else(|| root.to_path_buf());
@@ -262,12 +271,16 @@ pub fn plan(
     let direct_system = detect_dir(&dir, model, root);
     let has_gradle = !model.gradle.is_empty();
     let has_maven = model.maven.as_ref().is_some_and(|m| !m.projects.is_empty());
-    // A folder of sibling projects has no build file itself; build every linked Gradle and Maven project in it.
+    let has_sbt = !model.sbt.is_empty();
+    // A folder of sibling projects has no build file itself; build every discovered project in it.
     let system = direct_system
         .or(has_gradle.then_some(BuildSystem::Gradle))
         .or(has_maven.then_some(BuildSystem::Maven))
+        .or(has_sbt.then_some(BuildSystem::Sbt))
         .ok_or_else(|| {
-            IdeError::not_found("no supported build system (Maven, Gradle, .NET, Cargo, Go, TypeScript, CMake) found")
+            IdeError::not_found(
+                "no supported build system (Maven, Gradle, sbt, .NET, Cargo, Go, TypeScript, CMake) found",
+            )
         })?;
     let module = module_dir.as_deref().filter(|d| *d != root);
     let title = match module {
@@ -278,14 +291,26 @@ pub fn plan(
         ),
         None => project_name,
     };
-    let steps = if module_dir.is_none() && direct_system.is_none() && has_gradle && has_maven {
-        let mut combined = gradle_steps(root, model, kind, None)?;
-        combined.extend(maven_steps(root, model, kind, None, cache, cancel)?);
+    let steps = if module_dir.is_none()
+        && direct_system.is_none()
+        && (has_gradle as u8 + has_maven as u8 + has_sbt as u8) > 1
+    {
+        let mut combined = Vec::new();
+        if has_gradle {
+            combined.extend(gradle_steps(root, model, kind, None)?);
+        }
+        if has_maven {
+            combined.extend(maven_steps(root, model, kind, None, cache, cancel)?);
+        }
+        if has_sbt {
+            combined.extend(sbt_steps(root, model, kind, None));
+        }
         combined
     } else {
         match system {
             BuildSystem::Maven => maven_steps(root, model, kind, module_dir.as_deref(), cache, cancel)?,
             BuildSystem::Gradle => gradle_steps(root, model, kind, module_dir.as_deref())?,
+            BuildSystem::Sbt => sbt_steps(root, model, kind, module_dir.as_deref()),
             BuildSystem::Cargo => cargo_steps(&dir, kind),
             // Go builds the file's package (a module holds many); a directory target builds itself.
             BuildSystem::Go => {
@@ -294,7 +319,7 @@ pub fn plan(
             }
             BuildSystem::TypeScript => ts_steps(&dir, kind),
             BuildSystem::CMake => cmake_steps(&dir, kind, cmake.and_then(<[_]>::first)),
-            BuildSystem::Dotnet => dotnet_steps(&dir, kind)?,
+            BuildSystem::Dotnet => dotnet_steps(&dir, kind, file)?,
             // Never detected from a folder: it comes from the Project Structure (`structure_plan`).
             BuildSystem::Javac => return Err(IdeError::invalid("no build tool to run")),
         }
@@ -399,6 +424,45 @@ fn gradle_step(root: &Path, g: &crate::GradleModel, kind: BuildKind, module: Opt
     s.args.extend(tasks);
     s.env = g.env.clone();
     vec![s]
+}
+
+fn sbt_project_for_module<'a>(
+    root: &Path,
+    model: &'a BuildModel,
+    module: &Path,
+) -> Option<(&'a crate::SbtBuild, &'a crate::SbtProject)> {
+    let module = normalize(module);
+    model
+        .sbt
+        .iter()
+        .flat_map(|build| build.projects.iter().map(move |project| (build, project)))
+        .filter(|(build, project)| normalize(&root.join(&build.dir).join(&project.dir)) == module)
+        .max_by_key(|(build, _)| root.join(&build.dir).components().count())
+}
+
+/// sbt: compile main and test sources of each build, or only the selected project.
+fn sbt_steps(root: &Path, model: &BuildModel, kind: BuildKind, module: Option<&Path>) -> Vec<BuildStep> {
+    let step = |command: &str, cwd: &Path, prefix: &str| {
+        let tasks: Vec<String> = match kind {
+            BuildKind::Build => vec!["compile".into(), "Test/compile".into()],
+            BuildKind::Rebuild => vec!["clean".into(), "compile".into(), "Test/compile".into()],
+            BuildKind::Artifacts => vec!["package".into()],
+        };
+        let mut s = BuildStep::new(command, &["-batch", "-Dsbt.color=false"], cwd, Format::Gradle);
+        s.args.extend(tasks.into_iter().map(|t| format!("{prefix}{t}")));
+        s
+    };
+    if let Some(module) = module {
+        if let Some((build, project)) = sbt_project_for_module(root, model, module) {
+            let prefix = if project.root { String::new() } else { format!("{}/", project.id) };
+            return vec![step(&build.command, &subdir(root, &build.dir), &prefix)];
+        }
+        return vec![step("sbt", module, "")];
+    }
+    if model.sbt.is_empty() {
+        return vec![step("sbt", root, "")];
+    }
+    model.sbt.iter().map(|build| step(&build.command, &subdir(root, &build.dir), "")).collect()
 }
 
 fn cargo_steps(dir: &Path, kind: BuildKind) -> Vec<BuildStep> {
@@ -553,10 +617,24 @@ fn dotnet_target(dir: &Path) -> Option<PathBuf> {
     solution.or_else(|| files.iter().find(|p| matches!(ext(p).as_str(), "csproj" | "fsproj" | "vbproj"))).cloned()
 }
 
-/// `dotnet build` of the directory's solution or project; Rebuild skips incremental builds,
+/// `dotnet build` of `file` when it is a solution or project in `dir` (a run configuration's
+/// project), else of the directory's solution or project; Rebuild skips incremental builds,
 /// Build Artifacts publishes. The summary that repeats every message is left out.
-fn dotnet_steps(dir: &Path, kind: BuildKind) -> IdeResult<Vec<BuildStep>> {
-    let target = dotnet_target(dir).ok_or_else(|| IdeError::not_found("no .NET solution or project found"))?;
+fn dotnet_steps(dir: &Path, kind: BuildKind, file: Option<&Path>) -> IdeResult<Vec<BuildStep>> {
+    let given = file.filter(|f| {
+        f.parent() == Some(dir)
+            && f.is_file()
+            && f.extension().is_some_and(|e| {
+                matches!(
+                    e.to_string_lossy().to_ascii_lowercase().as_str(),
+                    "sln" | "slnx" | "csproj" | "fsproj" | "vbproj"
+                )
+            })
+    });
+    let target = given
+        .map(Path::to_path_buf)
+        .or_else(|| dotnet_target(dir))
+        .ok_or_else(|| IdeError::not_found("no .NET solution or project found"))?;
     let target = target.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let verb = if kind == BuildKind::Artifacts { "publish" } else { "build" };
     let mut step = BuildStep::new("dotnet", &[verb, &target, "-nologo", "-clp:NoSummary"], dir, Format::Msbuild);
@@ -593,6 +671,27 @@ pub fn dotnet_command_plan(file: &Path, command: DotnetCommand, options: &[Strin
 /// or `--configuration` / `--runtime` / `--output`).
 pub fn dotnet_publish_plan(file: &Path, options: &[String]) -> IdeResult<BuildPlan> {
     dotnet_file_plan(file, "publish", false, options)
+}
+
+/// `dotnet ef <args>` on the migrations in `project`, run by `startup`. The startup project is built
+/// first: `dotnet ef` only says "Build failed", while `dotnet build` reports where.
+pub fn dotnet_ef_plan(project: &Path, startup: &Path, framework: &str, args: &[String]) -> IdeResult<BuildPlan> {
+    let framework: Vec<String> =
+        if framework.is_empty() { Vec::new() } else { vec!["--framework".into(), framework.into()] };
+    let mut plan = dotnet_file_plan(startup, "build", false, &framework)?;
+    // Validates the migrations project too.
+    let dir = dotnet_file_plan(project, "ef", false, &[])?.steps.remove(0).cwd;
+    let mut step = BuildStep::new("dotnet", &["ef"], &dir, Format::Msbuild);
+    step.args.extend_from_slice(args);
+    step.args.extend(["--project".into(), project.to_string_lossy().into_owned()]);
+    step.args.extend(["--startup-project".into(), startup.to_string_lossy().into_owned()]);
+    step.args.extend(framework);
+    step.args.push("--no-build".into());
+    let command = args.iter().take(2).map(String::as_str).collect::<Vec<_>>().join(" ");
+    let name = project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    plan.title = format!("dotnet ef {command} {name}");
+    plan.steps.push(step);
+    Ok(plan)
 }
 
 fn dotnet_file_plan(file: &Path, verb: &str, solutions: bool, options: &[String]) -> IdeResult<BuildPlan> {
@@ -812,7 +911,11 @@ pub fn run(
     let mut last_error_line = String::new();
     for step in &plan.steps {
         let command = step.display();
-        on_event(BuildEvent::Step { command: command.clone(), cwd: step.cwd.clone().into() });
+        let step_command = match step.cwd.strip_prefix(root).ok().filter(|r| !r.as_os_str().is_empty()) {
+            Some(rel) => format!("{command}  (in {})", rel.to_string_lossy().replace('\\', "/")),
+            None => command.clone(),
+        };
+        on_event(BuildEvent::Step { command: step_command, cwd: step.cwd.clone().into() });
         on_event(BuildEvent::Progress { message: command.clone(), fraction: None });
         if let Some((action, _)) = &step.action {
             match action.run(cancel) {
@@ -1169,6 +1272,8 @@ fn merged_launch_plan(
 pub struct LaunchBuild {
     pub class_dirs: Vec<PathBuf>,
     pub failure: Option<String>,
+    /// The class files the IDE's Java build wrote; empty when Maven or Gradle compiled.
+    pub written_classes: Vec<PathBuf>,
 }
 
 /// Compiles the module at `module` with its build system before a JVM launch and
@@ -1224,7 +1329,10 @@ pub fn build_for_launches(
             launch_class_dirs(plan.system, module, test)
         }
     };
-    Ok(modules.iter().map(|m| LaunchBuild { class_dirs: class_dirs(m), failure: failure.clone() }).collect())
+    Ok(modules
+        .iter()
+        .map(|m| LaunchBuild { class_dirs: class_dirs(m), failure: failure.clone(), written_classes: Vec::new() })
+        .collect())
 }
 
 /// Maven output directories for a launch, including directories that have yet to be created.
@@ -1594,6 +1702,122 @@ mod tests {
     }
 
     #[test]
+    fn sbt_build_module_scopes_tasks_and_uses_the_build_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "build.sbt", "lazy val core = project\n");
+        write(root, "core/src/main/scala/Main.scala", "object Main");
+        let model = BuildModel { sbt: crate::sbt::load(root), ..BuildModel::default() };
+        for (kind, tasks) in [
+            (BuildKind::Build, vec!["core/compile", "core/Test/compile"]),
+            (BuildKind::Rebuild, vec!["core/clean", "core/compile", "core/Test/compile"]),
+            (BuildKind::Artifacts, vec!["core/package"]),
+        ] {
+            let plan = plan(
+                root,
+                &model,
+                kind,
+                Some(&root.join("core/src/main/scala/Main.scala")),
+                None,
+                None,
+                &CancellationToken::new(),
+            )
+            .unwrap();
+            assert_eq!(plan.system, BuildSystem::Sbt);
+            assert_eq!(plan.steps.len(), 1);
+            assert_eq!(plan.steps[0].cwd, root);
+            assert_eq!(&plan.steps[0].args[2..], tasks);
+        }
+    }
+
+    #[test]
+    fn sbt_build_module_handles_custom_project_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "build.sbt", "lazy val api = (project in file(\"modules/web\"))\n");
+        write(root, "modules/web/src/main/scala/Main.scala", "object Main");
+        let model = BuildModel { sbt: crate::sbt::load(root), ..BuildModel::default() };
+        let result = plan(
+            root,
+            &model,
+            BuildKind::Build,
+            Some(&root.join("modules/web/src/main/scala/Main.scala")),
+            None,
+            None,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(result.steps[0].cwd, root);
+        assert_eq!(result.steps[0].args, ["-batch", "-Dsbt.color=false", "api/compile", "api/Test/compile"]);
+    }
+
+    #[test]
+    fn sbt_workspace_builds_nested_builds_and_scopes_their_modules() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "services/api/build.sbt", "lazy val core = project\n");
+        write(root, "services/api/core/src/main/scala/Main.scala", "object Main");
+        write(root, "services/web/build.sbt", "name := \"web\"\n");
+        let mut model = BuildModel { sbt: crate::sbt::load(root), ..BuildModel::default() };
+        assert_eq!(model.sbt.len(), 2);
+        for build in &mut model.sbt {
+            build.command = format!("launcher-{}", build.dir.rsplit('/').next().unwrap());
+        }
+        let workspace_plan = plan(root, &model, BuildKind::Build, None, None, None, &CancellationToken::new()).unwrap();
+        assert_eq!(workspace_plan.system, BuildSystem::Sbt);
+        assert_eq!(workspace_plan.steps.len(), 2);
+        for build in &model.sbt {
+            let step = workspace_plan.steps.iter().find(|s| s.cwd == root.join(&build.dir)).unwrap();
+            assert_eq!(step.program, build.command);
+            assert_eq!(step.args, ["-batch", "-Dsbt.color=false", "compile", "Test/compile"]);
+        }
+
+        let plan = plan(
+            root,
+            &model,
+            BuildKind::Build,
+            Some(&root.join("services/api/core/src/main/scala/Main.scala")),
+            None,
+            None,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(plan.steps[0].cwd, root.join("services/api"));
+        assert_eq!(plan.steps[0].program, "launcher-api");
+        assert_eq!(plan.steps[0].args, ["-batch", "-Dsbt.color=false", "core/compile", "core/Test/compile"]);
+    }
+
+    #[test]
+    fn sbt_workspace_builds_alongside_other_discovered_builds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "api/build.sbt", "name := \"api\"\n");
+        write(root, "service/pom.xml", "<project><artifactId>service</artifactId></project>");
+        let model = crate::load(root, &root.join("cache"), None);
+        let plan = plan(root, &model, BuildKind::Build, None, None, None, &CancellationToken::new()).unwrap();
+        assert_eq!(plan.steps.len(), 2);
+        let sbt = plan.steps.iter().find(|s| s.cwd == root.join("api")).unwrap();
+        assert_eq!(sbt.program, "sbt");
+        assert_eq!(sbt.args, ["-batch", "-Dsbt.color=false", "compile", "Test/compile"]);
+        let maven = &model.maven.as_ref().unwrap().projects[0];
+        assert!(plan.steps.iter().any(|s| s.cwd == root.join("service") && s.program == maven.command));
+    }
+
+    #[test]
+    fn sbt_root_build_works_without_a_loaded_model() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "build.sbt", "name := \"api\"\n");
+        let plan =
+            plan(root, &BuildModel::default(), BuildKind::Build, None, None, None, &CancellationToken::new()).unwrap();
+        assert_eq!(plan.system, BuildSystem::Sbt);
+        assert_eq!(plan.steps[0].cwd, root);
+        assert_eq!(plan.steps[0].program, "sbt");
+        assert_eq!(plan.steps[0].args, ["-batch", "-Dsbt.color=false", "compile", "Test/compile"]);
+    }
+
+    #[test]
     fn maven_compile_steps_skip_jacoco_but_artifacts_do_not() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("demo");
@@ -1678,6 +1902,14 @@ mod tests {
         assert_eq!(p.steps.len(), 2);
         assert_eq!(p.steps[0].args[0], "clean");
 
+        let sbt = tmp.path().join("sbt");
+        write(&sbt, "build.sbt", "lazy val core = project");
+        let model = BuildModel { sbt: crate::sbt::load(&sbt), ..BuildModel::default() };
+        let p = plan(&sbt, &model, BuildKind::Build, None, None, None, &CancellationToken::new()).unwrap();
+        assert_eq!(p.system, BuildSystem::Sbt);
+        assert_eq!(p.steps[0].program, "sbt");
+        assert_eq!(p.steps[0].args, ["-batch", "-Dsbt.color=false", "compile", "Test/compile"]);
+
         let go = tmp.path().join("go");
         write(&go, "go.mod", "module x");
         let p = plan(
@@ -1734,6 +1966,36 @@ mod tests {
         let p = plan(&net, &BuildModel::default(), BuildKind::Artifacts, None, None, None, &CancellationToken::new())
             .unwrap();
         assert_eq!(p.steps[0].args[0], "publish");
+        // A run configuration's project is built even when its folder holds other projects or a
+        // solution that sort first (#8179).
+        write(&net, "src/Host/Legacy.csproj", "<Project/>");
+        write(&net, "src/Host/Main.csproj", "<Project/>");
+        write(&net, "src/Host/All.sln", "");
+        for name in ["Main.csproj", "All.sln", "Legacy.csproj"] {
+            let file = net.join("src/Host").join(name);
+            let p = plan(
+                &net,
+                &BuildModel::default(),
+                BuildKind::Build,
+                Some(&file),
+                None,
+                None,
+                &CancellationToken::new(),
+            )
+            .unwrap();
+            assert_eq!(p.steps[0].args[1], name);
+        }
+        let p = plan(
+            &net,
+            &BuildModel::default(),
+            BuildKind::Build,
+            Some(&net.join("src/Host/Program.cs")),
+            None,
+            None,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(p.steps[0].args[1], "All.sln");
 
         let cm = tmp.path().join("cm");
         write(&cm, "CMakeLists.txt", "project(app)");
@@ -1896,6 +2158,33 @@ mod tests {
         assert_eq!(m.range, Some(Range::new(Pos::new(1, 4), Pos::new(1, 5))), "the identifier at the column");
         let d = diagnostics(&[m]);
         assert_eq!(d[&root.join("src/a.ts")][0].source.as_deref(), Some("build"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nested_step_event_includes_relative_working_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("workspace");
+        let sub = root.join("nested/subproj");
+        std::fs::create_dir_all(&sub).unwrap();
+        let plan = BuildPlan {
+            system: BuildSystem::CMake,
+            title: "subproj: CMake Configure".into(),
+            steps: vec![BuildStep::cmake("true", Vec::new(), sub.clone(), BTreeMap::new())],
+        };
+        let events = std::sync::Mutex::new(Vec::new());
+        let res = run(&root, &plan, &CancellationToken::new(), &|e| events.lock().unwrap().push(e)).unwrap();
+        assert!(res.success);
+        let step_cmd = events
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|e| match e {
+                BuildEvent::Step { command, .. } => Some(command.clone()),
+                _ => None,
+            })
+            .expect("step event emitted");
+        assert_eq!(step_cmd, "true  (in nested/subproj)");
     }
 
     #[test]
@@ -2317,6 +2606,31 @@ mod tests {
                 .unwrap();
         assert_eq!(whole.steps[0].cwd, root);
         assert_eq!(whole.steps[0].args, ["build", "./..."]);
+    }
+
+    #[test]
+    fn dotnet_ef_builds_the_startup_project_then_runs_without_building() {
+        let dir = tempfile::tempdir().unwrap();
+        let (data, app) = (dir.path().join("Data/Data.csproj"), dir.path().join("App/App.csproj"));
+        for file in [&data, &app] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "<Project />").unwrap();
+        }
+        let args = ["migrations".to_owned(), "add".to_owned(), "Init".to_owned()];
+        let plan = super::dotnet_ef_plan(&data, &app, "net10.0", &args).unwrap();
+        assert_eq!(plan.title, "dotnet ef migrations add Data.csproj");
+        let [build, ef] = &plan.steps[..] else { panic!("two steps") };
+        assert_eq!(build.args, ["build", "App.csproj", "-nologo", "-clp:NoSummary", "--framework", "net10.0"]);
+        assert_eq!(build.cwd, app.parent().unwrap());
+        // The tool manifest is found from the migrations project's folder.
+        assert_eq!(ef.cwd, data.parent().unwrap());
+        let (data_arg, app_arg) = (data.to_string_lossy(), app.to_string_lossy());
+        let expected = ["ef", "migrations", "add", "Init", "--project", &data_arg, "--startup-project", &app_arg];
+        assert_eq!(ef.args[..8], expected);
+        assert_eq!(ef.args[8..], ["--framework", "net10.0", "--no-build"]);
+        assert!(!super::dotnet_ef_plan(&data, &app, "", &args).unwrap().steps[1].args.contains(&"--framework".into()));
+        assert!(super::dotnet_ef_plan(&dir.path().join("Gone.csproj"), &app, "", &args).is_err());
+        assert!(super::dotnet_ef_plan(&data, &dir.path().join("App.sln"), "", &args).is_err());
     }
 
     #[test]

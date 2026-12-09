@@ -83,6 +83,11 @@ interface LogState {
   branchScope: string | null;
   /** Bumped to ask the list to scroll the selection into view. */
   revealTick: number;
+  /**
+   * One-shot: a navigation (blame click) that selected `id` also wants the changes browser to
+   * preselect `path` (the annotated file, absolute) once that commit's files load.
+   */
+  revealFile: { id: string; path: string } | null;
   /** The current user (`user.email`, else `user.name`), for View Options › Highlight › My Commits. */
   user: string | null;
   generation: number;
@@ -226,6 +231,7 @@ const initialLog = (): Omit<LogState, "generation" | "viewsVersion"> => ({
   shownLog: "log",
   branchScope: null,
   revealTick: 0,
+  revealFile: null,
   user: null,
   bookmarks: {},
   fragments: emptyFragments(),
@@ -317,7 +323,9 @@ export function setLogBranches(branches: readonly string[]) {
  * other repositories keeps its branch of the same name.
  */
 export function renameBranchInLogFilters(repo: string, from: string, to: string) {
-  const rename = (branches: readonly string[]) => branches.map((b) => (b === from ? to : b));
+  // git's longer names for the branch where another ref shares its name (the Branches pane's filter).
+  const forms = (name: string) => [name, `heads/${name}`, `refs/heads/${name}`];
+  const rename = (branches: readonly string[]) => branches.map((b) => forms(to)[forms(from).indexOf(b)] ?? b);
   const remembered = rememberedLogBranches(repo);
   if (remembered?.includes(from)) rememberLogBranches(repo, rename(remembered));
   // Linked worktrees share their main repository's branches. A repository the project does not
@@ -331,7 +339,7 @@ export function renameBranchInLogFilters(repo: string, from: string, to: string)
   const tabRoots = (tab: LogTab | undefined) =>
     tab?.repositories?.length ? tab.repositories : tab?.repo ? [tab.repo] : [];
   const renamed = (filters: LogFilters, tab: LogTab | undefined): LogFilters | null => {
-    if (!filters.branches.includes(from)) return null;
+    if (!filters.branches.some((b) => forms(from).includes(b))) return null;
     // The repositories the view queries, as logRepositoryScope picks them.
     const roots = tabRoots(tab).length ? tabRoots(tab) : (filters.repositories ?? []);
     const queried = filters.repositories?.length ? roots.filter((r) => filters.repositories!.includes(r)) : roots;
@@ -1313,11 +1321,12 @@ export function refsSignature(head: BranchInfo | null, branches: readonly Branch
   return [`HEAD:${head?.head ?? ""}@${head?.headCommit ?? ""}`, ...tips].join("\n");
 }
 
-export function selectCommit(id: string | null, reveal = false) {
+export function selectCommit(id: string | null, reveal = false, file?: string) {
   useGitLog.setState((s) => ({
     selected: id,
     selection: id ? [id] : [],
     revealTick: reveal ? s.revealTick + 1 : s.revealTick,
+    revealFile: id && file ? { id, path: file } : null,
   }));
 }
 
@@ -1367,7 +1376,7 @@ async function pageUntil(find: () => boolean) {
 }
 
 /** Selects `id` in the log, seeking directly to it (and clearing filters only if needed). */
-export async function revealCommit(id: string, repo = currentRepo(), tab = "log") {
+export async function revealCommit(id: string, repo = currentRepo(), tab = "log", file?: string) {
   if (useGitLog.getState().logTabs.find((t) => t.id === tab)?.location === "editor") showLogView(tab);
   else selectGitTab(tab);
   if (tab === "log") initLogBranchFilter();
@@ -1403,7 +1412,7 @@ export async function revealCommit(id: string, repo = currentRepo(), tab = "log"
   };
   if (find() && !loadPromises.has(tab)) {
     const hit = find();
-    if (hit) selectCommit(commitKey(hit), true);
+    if (hit) selectCommit(commitKey(hit), true, file);
     return;
   }
   useGitLog.setState({ seek: { repo, id } });
@@ -1422,7 +1431,7 @@ export async function revealCommit(id: string, repo = currentRepo(), tab = "log"
     if (!valid() || useGitLog.getState().generation !== generation) return;
   }
   const hit = find();
-  if (hit) selectCommit(commitKey(hit), true);
+  if (hit) selectCommit(commitKey(hit), true, file);
 }
 
 /** Navigate visible graph parents, offering a choice at a merge. */

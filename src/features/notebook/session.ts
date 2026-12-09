@@ -12,7 +12,7 @@ import type {
 } from "@/bindings";
 import { call, commands, IpcError, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
 import { notifyEditorDocumentChanged } from "@/workbench/contributions";
-import { OutputReducer } from "./outputs";
+import { object, OutputReducer } from "./outputs";
 
 let savedServers: Promise<JupyterServer[]> | null = null;
 
@@ -23,6 +23,7 @@ export const notebookBackend = {
   edit: (id: string, version: number, edit: NotebookEdit) => call(commands.notebookEdit(id, version, edit)),
   save: (id: string) => call(commands.notebookSave(id)),
   reload: (id: string) => call(commands.notebookReload(id)),
+  reloadExternal: (id: string) => call(commands.notebookReloadExternal(id)),
   undo: (id: string) => call(commands.notebookUndo(id)),
   redo: (id: string) => call(commands.notebookRedo(id)),
   close: (id: string) => call(commands.notebookClose(id)),
@@ -64,6 +65,10 @@ export interface NotebookViewState {
   loading: boolean;
   error: string | null;
   running: boolean;
+  /** The cell the kernel is running now; `since` is this client's clock, for the live timer. */
+  executing: { cell: string; since: number } | null;
+  /** Cells of the current run that have not started. */
+  queued: ReadonlySet<string>;
   frozen: boolean;
   kernel: string;
   python: string | null;
@@ -134,6 +139,8 @@ export class NotebookSession {
     loading: false,
     error: null,
     running: false,
+    executing: null,
+    queued: new Set(),
     frozen: false,
     kernel: "idle",
     python: null,
@@ -167,6 +174,11 @@ export class NotebookSession {
   readonly markdownEditing = new Set<string>();
   /** Cells folded to one line, source and outputs (view state, not saved in the notebook). */
   readonly collapsedCells = new Set<string>();
+  /**
+   * How this session saw each cell's last reply: `.ipynb` has no field for it. `date` ties it
+   * to the run recorded in the cell's metadata.
+   */
+  readonly replies = new Map<string, { date: unknown; ok: boolean }>();
   /** Code cells whose outputs alone are folded. */
   readonly hiddenOutputs = new Set<string>();
   selectedCell: string | null = null;
@@ -230,7 +242,7 @@ export class NotebookSession {
         cells: snapshot.cells.map((cell) => {
           const newer = outputCells.get(cell.id);
           return newer && cell.cellType === "code"
-            ? { ...cell, outputs: newer.outputs, executionCount: newer.executionCount }
+            ? { ...cell, outputs: newer.outputs, executionCount: newer.executionCount, metadata: newer.metadata }
             : cell;
         }),
       };
@@ -322,11 +334,21 @@ export class NotebookSession {
       }
       this.accept(snapshot);
       this.recover("load");
-      this.stopEvents = onIdeEvent("notebookKernel", (event) => {
+      const offKernel = onIdeEvent("notebookKernel", (event) => {
         if (this.disposed || event.path !== snapshot.path || event.id !== snapshot.id) return;
         this.publish({ kernel: event.state });
         if (event.message) this.reportOperation(event.message, "kernel");
       });
+      // Another program wrote the file (a save replaces it, so it can arrive as created).
+      const paths = new Set([this.path, snapshot.path]);
+      const offFiles = onIdeEvent("fsChanged", (event) => {
+        if (!this.disposed && [...event.created, ...event.modified].some((p) => paths.has(p)))
+          void this.reloadExternal();
+      });
+      this.stopEvents = () => {
+        offKernel();
+        offFiles();
+      };
       void this.detectEnvironments();
     })()
       .catch((error) => {
@@ -336,6 +358,24 @@ export class NotebookSession {
       })
       .finally(() => this.publish({ loading: false }));
     return this.loading;
+  }
+  /**
+   * Takes a change another program made to the file, as an editor reloads a file it has no
+   * unsaved changes in. With unsaved changes, a run or a lifecycle operation here, the file is
+   * left alone and Save reports the conflict; the backend checks again under its lock.
+   */
+  private async reloadExternal() {
+    const snapshot = this.state.snapshot;
+    if (!snapshot || this.isDirty() || this.pumping || this.state.running || this.state.frozen) return;
+    try {
+      const reloaded = await this.backend.reloadExternal(snapshot.id);
+      if (!reloaded || this.disposed || this.state.snapshot?.id !== reloaded.id) return;
+      this.editors.clear();
+      this.output.reset();
+      this.accept(reloaded);
+    } catch {
+      // A closed or retired notebook has nothing to take; Reload from Disk still works.
+    }
   }
   async detectEnvironments(refreshServers = false) {
     // Saved servers answer over the network, or not at all: local interpreters do not wait.
@@ -527,12 +567,26 @@ export class NotebookSession {
       if (!ids.length) return;
       const request = nextRequestId();
       this.request = request;
+      let { executing, queued } = this.state;
+      queued = new Set(ids);
+      this.publish({ queued });
       const channel = new Channel<NotebookOutputEvent>();
       let buffered: NotebookOutputEvent[] = [];
       let frame: number | null = null;
       let overflow = false;
       channel.onmessage = (event) => {
         if (this.disposed || generation !== this.generation || event.id !== snapshot.id) return;
+        // Read here, not from the bounded buffer below: a flood must not hide which cell runs.
+        if (event.kind === "execution_timing") {
+          const { key, date, status } = object(event.content);
+          if (key === "iopub.status.busy") {
+            executing = { cell: event.cell, since: Date.now() };
+            queued = new Set([...queued].filter((id) => id !== event.cell));
+          } else if (key === "shell.execute_reply") {
+            executing = null;
+            this.replies.set(event.cell, { date, ok: status === "ok" });
+          }
+        }
         // Bound retained Channel work. A flood recovers from backend state instead
         // of retaining an unbounded browser queue or losing authoritative output.
         if (buffered.length < 256 && !overflow) buffered.push(event);
@@ -557,7 +611,10 @@ export class NotebookSession {
             refresh ||= result.refresh;
           }
           buffered = [];
-          if (current !== this.state.snapshot) this.publish({ snapshot: current });
+          // A frame left over from a finished run must not mark its cells again.
+          const live = this.request === request;
+          const run = live ? { executing, queued: this.executionCancelled ? new Set<string>() : queued } : {};
+          if (live || current !== this.state.snapshot) this.publish({ snapshot: current, ...run });
           if (refresh) void this.refresh().catch((error) => this.reportOperation(error, "execution"));
         });
       };
@@ -576,12 +633,13 @@ export class NotebookSession {
       .finally(() => {
         this.request = null;
         this.execution = null;
-        this.publish({ running: false });
+        this.publish({ running: false, executing: null, queued: new Set() });
       });
     return this.execution;
   }
   async interrupt() {
     this.executionCancelled = true;
+    this.publish({ queued: new Set() });
     if (!this.state.snapshot) return;
     // Batch cancellation precedes interrupt in the host; cancelRequest is an
     // additional route for requests still waiting on kernel admission/startup.

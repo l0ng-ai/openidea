@@ -1027,13 +1027,10 @@ impl PluginHost {
             .and_then(|_| self.ledger.lock().get(&Subject::Installed(m.id.clone())).cloned())
             .filter(|g| g.confirmed);
         let granted = |c: &Capability| grant.as_ref().is_some_and(|g| g.has(c));
-        let mut capabilities: Vec<CapabilityInfo> =
-            m.capabilities.all().map(|c| CapabilityInfo::new(c, m.capabilities.is_optional(c), granted(c))).collect();
-        for extra in &set.capabilities {
-            if !m.declares(extra) {
-                capabilities.push(CapabilityInfo::new(extra, true, granted(extra)));
-            }
-        }
+        let mut capabilities: Vec<_> = m
+            .capabilities_with_contributions(&set.capabilities)
+            .map(|(c, optional)| CapabilityInfo::new(c, optional, granted(c)))
+            .collect();
         annotate_java_agent_vm_options(&mut capabilities, m);
         explain_capabilities(&mut capabilities, &pkg);
         capabilities.sort_by(|a, b| b.risk.cmp(&a.risk).then(a.id.cmp(&b.id)));
@@ -2144,6 +2141,10 @@ impl PluginHost {
     pub fn project_closed(&self, root: &Path, window: &str) {
         self.shared.close_project_generation(root);
         self.shared.external_watches.remove_project(root);
+        // Timers set for the window's project don't outlive it.
+        for timers in self.shared.timers.lock().values_mut() {
+            timers.retain(|t| t.client.as_deref() != Some(window));
+        }
         self.withdraw_project_run_targets(root);
         self.shared.run_configurations.write().retain(|(_, r), _| r != root);
 
@@ -2359,6 +2360,28 @@ impl PluginHost {
         }
     }
 
+    /// Queues the `events.schedule` timers due at `now` for their plugin and window.
+    fn queue_due_timers(&self, now: Instant) {
+        let due = self.shared.take_due_timers(now);
+        if due.is_empty() {
+            return;
+        }
+        let mut queues = self.queues.lock();
+        for (plugin, client, id) in due {
+            if client.as_deref().is_some_and(|c| self.shared.client_closed(c)) {
+                continue;
+            }
+            let queue = queues.entry((plugin, client)).or_insert_with(|| EventQueue {
+                since: now,
+                last_event: now,
+                events: Vec::new(),
+                files_source: None,
+            });
+            queue.last_event = now;
+            queue.events.push(WorkbenchEvent::Timer(id));
+        }
+    }
+
     pub fn post_events(&self, client: Option<&str>, events: Vec<WorkbenchEvent>) {
         self.post_events_from(client, events, None);
     }
@@ -2446,6 +2469,7 @@ impl PluginHost {
                             | WorkbenchEvent::RunExited(_)
                             | WorkbenchEvent::TerminalExited(_)
                             | WorkbenchEvent::ContentTabAction(_)
+                            | WorkbenchEvent::Timer(_)
                     )
                 {
                     remaining -= 1;
@@ -2470,6 +2494,7 @@ impl PluginHost {
     pub fn flush_events_at(&self, now: Instant) {
         self.reload_changed_links();
         self.queue_watched_changes(now);
+        self.queue_due_timers(now);
         let running: BTreeSet<String> = self
             .plugins
             .read()
@@ -2494,7 +2519,9 @@ impl PluginHost {
                 let (id, _client) = key;
                 let running = running.contains(id);
                 let has_files = q.events.iter().any(|e| matches!(e, WorkbenchEvent::FilesChanged(_)));
-                let has_scheduled = q.events.iter().any(|e| matches!(e, WorkbenchEvent::Scheduled));
+                // Due now: a timer was set for this moment, an `on-schedule` period elapsed.
+                let has_scheduled =
+                    q.events.iter().any(|e| matches!(e, WorkbenchEvent::Scheduled | WorkbenchEvent::Timer(_)));
                 // Already debounced by the watcher, like project file changes.
                 let has_watched = q.events.iter().any(|e| matches!(e, WorkbenchEvent::WatchedFilesChanged(_)));
                 let debounce = debounces.get(id).copied();
@@ -2680,6 +2707,7 @@ impl PluginHost {
                             | EventKind::RunExited
                             | EventKind::TerminalExited
                             | EventKind::ContentTabAction
+                            | EventKind::Timer
                     )
                 })
             {
@@ -3695,13 +3723,10 @@ impl PluginHost {
             )
         };
         let granted = |c: &Capability| grant.as_ref().is_some_and(|g| g.confirmed && g.has(c));
-        let mut capabilities: Vec<CapabilityInfo> =
-            m.capabilities.all().map(|c| CapabilityInfo::new(c, m.capabilities.is_optional(c), granted(c))).collect();
-        for extra in &declared_extra {
-            if !m.declares(extra) {
-                capabilities.push(CapabilityInfo::new(extra, true, granted(extra)));
-            }
-        }
+        let mut capabilities: Vec<_> = m
+            .capabilities_with_contributions(&declared_extra)
+            .map(|(c, optional)| CapabilityInfo::new(c, optional, granted(c)))
+            .collect();
         annotate_java_agent_vm_options(&mut capabilities, m);
         explain_capabilities(&mut capabilities, &p.pkg);
         // Hosts remembered through `net:ask` are grants of their own: listed

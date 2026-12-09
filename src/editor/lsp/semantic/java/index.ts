@@ -4,7 +4,7 @@ import { registerLanguageSemantics, type LanguageSemantics, type SemanticRange }
 import { javaCopyStringIntentions } from "./copyString";
 import { javaDeclarationRanges, javaFieldClass } from "./declarations";
 import { javaEscapeRanges } from "./escapes";
-import { isReassignedAt } from "./reassigned";
+import { reassignedAt } from "./reassigned";
 import { javaUnterminatedLiteralRanges } from "./unterminated";
 
 const TYPE_TOKENS = new Set(["class", "interface", "enum", "record", "annotation", "type", "typeParameter"]);
@@ -39,10 +39,12 @@ const wordAt = (doc: Text, from: number, word: string) =>
  * IntelliJ colours Java's contextual keywords as keywords. `yield` and `when` are identifiers to `@lezer/java`
  * (which doesn't parse switch rules or guards), so they are recognised from the surrounding text.
  */
-export function javaKeywordRanges(tree: Tree, doc: Text): SemanticRange[] {
+export function javaKeywordRanges(tree: Tree, doc: Text, from?: number, to?: number): SemanticRange[] {
   const out: SemanticRange[] = [];
   const seen = new Set<number>();
   tree.iterate({
+    from,
+    to,
     enter(node) {
       if (KEYWORD_NODES.has(node.name)) {
         // `non-sealed` is one keyword; `@lezer/java` has nodes for `non` and `sealed` only.
@@ -51,12 +53,18 @@ export function javaKeywordRanges(tree: Tree, doc: Text): SemanticRange[] {
       } else if (NAME_NODES.has(node.name) && !seen.has(node.from)) {
         seen.add(node.from);
         const at = node.from;
+        // One slice rules out both words for almost every name; `wordAt` then checks the rare match.
+        const head = doc.sliceString(at, at + 5);
         // Text heuristics: a `yield` after a comment is missed. A grammar that parses Java 21 would replace them.
-        if (wordAt(doc, at, "yield")) {
+        if (head === "yield" && wordAt(doc, at, "yield")) {
           const before = doc.sliceString(Math.max(0, at - 200), at).trimEnd();
           if (/[;{}:]$|^$/.test(before) && !NOT_YIELD_STATEMENT.test(doc.sliceString(at + 5, at + 9)))
             out.push(keyword(at, at + 5));
-        } else if (wordAt(doc, at, "when") && PATTERN_LABEL.test(doc.sliceString(Math.max(0, at - 300), at))) {
+        } else if (
+          head.startsWith("when") &&
+          wordAt(doc, at, "when") &&
+          PATTERN_LABEL.test(doc.sliceString(Math.max(0, at - 300), at))
+        ) {
           out.push(keyword(at, at + 4));
         }
       }
@@ -72,6 +80,19 @@ const javaSemantics: LanguageSemantics = {
     ...javaUnterminatedLiteralRanges(tree, doc),
   ],
   fallbackRanges: (tree) => javaDeclarationRanges(tree),
+  rangesIn: (tree, doc, windows) => ({
+    syntax: [
+      // Escapes are cached per literal and buffer, so the whole-tree pass stays cheap.
+      ...javaEscapeRanges(tree, doc),
+      ...windows.flatMap(({ from, to }) => [
+        ...javaKeywordRanges(tree, doc, from, to),
+        ...javaUnterminatedLiteralRanges(tree, doc, from, to),
+      ]),
+    ],
+    fallback: windows.flatMap(({ from, to }) => javaDeclarationRanges(tree, from, to)),
+  }),
+  // `javaKeywordRanges` reads up to 300 characters before `yield` and `when`.
+  rangesReach: 300,
   tokenClasses({ type, modifiers, classes, from, doc, tree }) {
     // Relies on jdtls sending only contextual keywords (`sealed`, `permits`, `record`, `non-sealed`) as `modifier` tokens.
     if (type === "modifier" || type === "keyword") classes.push("cm-sem-keyword");
@@ -86,7 +107,8 @@ const javaSemantics: LanguageSemantics = {
     if (type === "property") classes.push(javaFieldClass(modifiers.includes("static"), modifiers.includes("readonly")));
     if (Object.hasOwn(TYPE_KIND_CLASS, type)) classes.push(TYPE_KIND_CLASS[type]!);
     else if (type === "class" && modifiers.includes("abstract")) classes.push("cm-sem-java-abstract-class");
-    if (tree && isReassignedAt(tree, doc, from)) classes.push("cm-sem-mutable");
+    const reassigned = tree && reassignedAt(tree, doc, from);
+    if (reassigned) classes.push(`cm-sem-java-reassigned-${reassigned}`);
   },
   intentions: javaCopyStringIntentions,
 };

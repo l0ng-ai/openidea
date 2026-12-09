@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
+import { vue } from "@codemirror/lang-vue";
+import { syntaxTree } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
 import { act, fireEvent, screen } from "@testing-library/react";
 import type { DocumentColor } from "@/platform/ipc";
@@ -56,7 +58,7 @@ const swatches = (view: EditorView) => [
   ...view.dom.querySelectorAll<HTMLButtonElement>('button[data-color-source^="lsp:"]'),
 ];
 
-it("shares the four swatch slots across built-in, plugin and server colors on each line", async () => {
+it("shares the four gutter slots with server colors on literals and shows the others in the text", async () => {
   vi.useFakeTimers();
   ipc.pluginLanguageVisuals.mockResolvedValue({
     status: "ok",
@@ -86,8 +88,14 @@ it("shares the four swatch slots across built-in, plugin and server colors on ea
   const rows = [...view.dom.querySelectorAll(".cm-openidea-gutter-colors .cm-gutterElement")].filter((row) =>
     row.querySelector("[title]"),
   );
-  expect(rows.map((row) => row.querySelectorAll("[title]").length)).toEqual([4, 4, 4]);
-  const serverSwatch = swatches(view)[0]!;
+  // Line 1: its literals (built-in and server); line 2: a literal and the plugin color. The server
+  // colors on `p0`…`p4` aren't literals: they are swatches in the text, as WebStorm shows Tailwind
+  // classes' colors.
+  expect(rows.map((row) => row.querySelectorAll("[title]").length)).toEqual([4, 2]);
+  const inline = view.contentDOM.querySelectorAll('button[data-color-source^="lsp:"]');
+  expect(inline).toHaveLength(10);
+  expect(view.contentDOM.querySelectorAll(".cm-line")[2]!.firstElementChild).toBe(inline[5]);
+  const serverSwatch = inline[0]! as HTMLButtonElement;
   await act(async () => fireEvent.mouseDown(serverSwatch, { button: 0 }));
   expect(screen.queryByRole("dialog", { name: "Color picker" })).not.toBeInTheDocument();
   await act(async () => fireEvent.click(serverSwatch));
@@ -106,10 +114,48 @@ it("drops server colors the built-in literal preview already shows at the same r
   expect(serverOnlyColors(state, "css", [tailwind, { ...tailwind, server: 8 }])).toEqual([tailwind]);
 });
 
+it("drops a server color on a style literal of a Vue file the parser hasn't reached yet", () => {
+  // A long template: the initial parse stops well before the style block (#9019).
+  const template = Array.from(
+    { length: 1500 },
+    (_, i) => `    <div class="row-${i}"><span>{{ item${i} }}</span></div>`,
+  );
+  const doc = [
+    "<template>",
+    "  <section>",
+    ...template,
+    "  </section>",
+    "</template>",
+    "<style>",
+    ".b { background: #ffffff; }",
+    "</style>",
+  ].join("\n");
+  const state = EditorState.create({ doc, extensions: vue() });
+  const line = state.doc.lines - 2;
+  // Precondition: the tree doesn't cover the style rule yet.
+  expect(syntaxTree(state).length).toBeLessThan(state.doc.line(line + 1).from);
+  const white = color(line, 17, 24, [1, 1, 1]);
+  expect(serverOnlyColors(state, "vue", [white])).toEqual([]);
+});
+
 it("keeps the server's swatch for the second literal on a line", () => {
   const state = EditorState.create({ doc: "a { color: #ff0000; background: #00ff00; }" });
   const second = color(0, 32, 39, [0, 1, 0]);
   expect(serverOnlyColors(state, "css", [literal, second])).toEqual([second]);
+});
+
+it("shows a Tailwind class's color in the text and a CSS value's in the gutter", async () => {
+  vi.useFakeTimers();
+  const second = color(0, 0, 1, [0, 0, 1]);
+  ipc.lspDocumentColors.mockResolvedValue({ status: "ok", data: [literal, tailwind, second] });
+  const view = open(CSS, "css");
+  await vi.advanceTimersByTimeAsync(300);
+  const inline = view.contentDOM.querySelectorAll<HTMLButtonElement>('button[data-color-source^="lsp:"]');
+  expect([...inline].map((b) => [view.posAtDOM(b), b.title])).toEqual([
+    [0, "rgba(0, 0, 255, 1)"],
+    [view.state.doc.line(2).from + 12, "rgba(239, 68, 68, 1)"],
+  ]);
+  expect(view.dom.querySelectorAll('.cm-gutters button[data-color-source^="lsp:"]')).toHaveLength(0);
 });
 
 it("keeps valid swatches when a server reports a range outside the document", async () => {

@@ -1,5 +1,4 @@
-@import "@fontsource-variable/inter";
-@import "@fontsource-variable/jetbrains-mono";
+@import "./fonts.css";
 @import "./tokens.css";
 
 /* Monochrome icons default to the theme icon grey; callers override for selected / disabled.
@@ -72,6 +71,11 @@ body {
   -webkit-user-select: none;
   user-select: none;
   cursor: default;
+}
+
+/* Output panes follow their last line. Keep macOS elastic offsets out of that position. */
+[role="log"] {
+  overscroll-behavior-y: none;
 }
 
 [data-scrollbar-drag-surface] {
@@ -298,9 +302,13 @@ a:hover {
   background: transparent;
 }
 
-/* Settings › Appearance › Antialiasing (IDE / Editor). */
+/* Settings › Appearance › Antialiasing (IDE / Editor). Windows defaults to ClearType subpixel. */
+:root[data-os="windows"] body,
 :root[data-aa-ide="subpixel"] body {
   -webkit-font-smoothing: subpixel-antialiased;
+}
+:root[data-aa-ide="greyscale"] body {
+  -webkit-font-smoothing: antialiased;
 }
 :root[data-aa-ide="none"] body {
   -webkit-font-smoothing: none;
@@ -313,6 +321,11 @@ a:hover {
 }
 :root[data-aa-editor="none"] .cm-editor {
   -webkit-font-smoothing: none;
+}
+
+/* Hints for keys (↑ ↓ Navigate, ↵ Insert, Esc Close) mean nothing without a keyboard. */
+:root[data-touch] [data-keyboard-hints] {
+  display: none;
 }
 
 /* Plugin foreground pairs. The mark sets only these two variables; this rule

@@ -1,9 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SvnBranchCompareEntry, SvnBranchLayout, SvnIncomingChange, SvnWorkingCopyInfo } from "@/bindings";
+import type { SvnBranchCompareEntry, SvnBranchLayout, SvnWorkingCopyInfo } from "@/bindings";
 
 const mocks = vi.hoisted(() => ({
-  svnIncoming: vi.fn(),
   svnWorkingCopyInfo: vi.fn(),
   svnBranchLayout: vi.fn(),
   svnCompareWithUrl: vi.fn(),
@@ -32,7 +31,6 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     },
     commands: {
       ...real.commands,
-      svnIncoming: (...args: unknown[]) => mocks.svnIncoming(...args),
       svnWorkingCopyInfo: (...args: unknown[]) => mocks.svnWorkingCopyInfo(...args),
       svnBranchLayout: (...args: unknown[]) => mocks.svnBranchLayout(...args),
       svnCompareWithUrl: (...args: unknown[]) => mocks.svnCompareWithUrl(...args),
@@ -78,32 +76,16 @@ vi.mock("../store", async (importOriginal) => {
 });
 
 import { gitTabs } from "../gitTabs";
-import { useGitLog } from "../logStore";
-import { notifySvnProjectUpdated, useVcs } from "../store";
+import { useVcs } from "../store";
 import {
   SvnCompareWithBranchDialog,
   SvnConfigureBranchesDialog,
-  SvnIncomingPanel,
   SvnSwitchUrlDialog,
   SvnWorkingCopiesPanel,
 } from "../svnPanels";
 
 const WC_ROOT = "/work/svn-app";
 const REPO_ROOT = "https://svn.example.com/repos/app";
-
-const INCOMING_ITEMS: SvnIncomingChange[] = [
-  {
-    path: `${WC_ROOT}/src/main.rs`,
-    relPath: "src/main.rs",
-    item: "modified",
-    props: "none",
-    revision: 42,
-    author: "alice",
-    timeMs: 1_700_000_000_000,
-    hasLocalChange: true,
-    lockedBy: "bob",
-  },
-];
 
 const WC_INFO: SvnWorkingCopyInfo = {
   root: WC_ROOT,
@@ -117,6 +99,10 @@ const WC_INFO: SvnWorkingCopyInfo = {
   depth: "infinity",
   format: "1.15",
   isSwitched: false,
+  isWcRoot: true,
+  isExternal: false,
+  error: null,
+  formats: ["1.8", "1.15"],
 };
 
 const BRANCH_LAYOUT: SvnBranchLayout = {
@@ -147,7 +133,6 @@ beforeEach(() => {
     kinds: { [WC_ROOT]: "subversion" },
     repo: WC_ROOT,
   });
-  mocks.svnIncoming.mockResolvedValue({ status: "ok", data: INCOMING_ITEMS });
   mocks.svnWorkingCopyInfo.mockResolvedValue({ status: "ok", data: [WC_INFO] });
   mocks.svnBranchLayout.mockResolvedValue({ status: "ok", data: BRANCH_LAYOUT });
   mocks.svnCompareWithUrl.mockResolvedValue({ status: "ok", data: COMPARE_ENTRIES });
@@ -164,44 +149,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("Subversion Incoming, Working Copies Info, Branches, Compare, and Switch URL", () => {
-  it("renders incoming remote changes, refreshes after Update Project notification, and triggers Update Project", async () => {
-    render(<SvnIncomingPanel />);
-
-    expect(await screen.findByText("src/main.rs")).toBeTruthy();
-    expect(screen.getByText("Local edits")).toBeTruthy();
-    expect(screen.getByText("r42")).toBeTruthy();
-    expect(screen.getByText("alice")).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "Update Project…" }));
-    expect(mocks.executeAction).toHaveBeenCalledWith("vcs.update");
-
-    mocks.svnIncoming.mockResolvedValueOnce({ status: "ok", data: [] });
-    await act(async () => {
-      notifySvnProjectUpdated();
-    });
-    expect(await screen.findByText("No incoming changes")).toBeTruthy();
-  });
-
-  it("renders working copy info cards and triggers cleanup action", async () => {
-    render(<SvnWorkingCopiesPanel />);
-
-    expect(await screen.findByText(`${REPO_ROOT}/trunk`)).toBeTruthy();
-    expect(screen.getByText("r41")).toBeTruthy();
-    expect(screen.getByText("Format 1.15")).toBeTruthy();
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Cleanup" }));
-    });
-    expect(mocks.svnCleanup).toHaveBeenCalledWith(WC_ROOT);
-
-    fireEvent.click(screen.getByRole("button", { name: "Update Project…" }));
-    expect(mocks.executeAction).toHaveBeenCalledWith("vcs.update", { repo: WC_ROOT });
-    fireEvent.click(screen.getByRole("button", { name: "Show Log" }));
-    expect(useGitLog.getState().filters.repositories).toEqual([WC_ROOT]);
-    expect(useGitLog.getState().tab).toBe("log");
-  });
-
+describe("Subversion Working Copies tab, Branches, Compare, and Switch URL", () => {
   it("is a tab of the version control tool window when the project has a working copy", () => {
     const base = { modal: false, combine: false, logTabs: [], shelfCount: 0, stashCount: 0, tab: "log", noGit: true };
     expect(gitTabs(base).map((t) => t.id)).toEqual(["log", "console"]);

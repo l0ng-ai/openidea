@@ -247,6 +247,23 @@ impl Dispatcher {
         self
     }
 
+    /// Also runs `then` (with the host and the call's window) after each successful call of
+    /// `name`, when it is registered.
+    pub fn after(&mut self, name: &str, then: impl Fn(&Arc<Host>, &str) + Send + Sync + 'static) -> &mut Self {
+        let Some((_, slot)) = self.handlers.get_mut(name) else { return self };
+        let (inner, then) = (slot.clone(), Arc::new(then));
+        *slot = Arc::new(move |call: Call| {
+            let (host, window) = (call.host.clone(), call.window.clone());
+            let (fut, then) = (inner(call), then.clone());
+            Box::pin(async move {
+                let value = fut.await?;
+                then(&host, &window);
+                Ok(value)
+            })
+        });
+        self
+    }
+
     /// Registers or replaces `name` (used by the web server to add shell-level hooks such as recent-project tracking).
     pub fn replace<F, Fut, T>(&mut self, name: &'static str, trust: TrustClass, f: F) -> &mut Self
     where
@@ -303,8 +320,30 @@ where
     W: tokio::io::AsyncWrite + Unpin + Send + 'static,
     P: PeerHandle,
 {
+    serve_scoped(host, dispatcher, peer, reader, writer, None).await;
+}
+
+/// Serve a client sharing the desktop host, restricted to its own windows.
+pub async fn serve_scoped<R, W, P>(
+    host: Arc<Host>,
+    dispatcher: Dispatcher,
+    peer: Arc<P>,
+    reader: R,
+    writer: W,
+    scope: Option<String>,
+) where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+    P: PeerHandle,
+{
     let slot: Arc<dyn PeerHandle> = peer;
-    let handler = Arc::new(ServerHandler { host: host.clone(), dispatcher, peer: slot.clone(), daemon: None });
+    let handler = Arc::new(ServerHandler {
+        host: host.clone(),
+        dispatcher,
+        peer: slot.clone(),
+        daemon: None,
+        scope: scope.clone(),
+    });
     let p = Peer::connect(reader, writer, handler);
     let (generation, previous) = slot.install(p.clone());
     if let Some(old) = previous {
@@ -314,7 +353,9 @@ where
     if slot.clear(generation) {
         // Reports belong to the disconnected desktop, even while the host shuts down.
         for window in host.projects.read().keys() {
-            host.mcp_reports.forget_window(window);
+            if scope.as_deref().is_none_or(|s| window.starts_with(s)) {
+                host.mcp_reports.forget_window(window);
+            }
         }
     }
 }
@@ -336,8 +377,13 @@ where
 {
     // Streaming ids belong to the calling connection, not the next window to attach.
     let connection = Arc::new(OnceLock::new());
-    let handler =
-        Arc::new(ServerHandler { host, dispatcher, peer: connection.clone(), daemon: Some((shutdown, idle_policy)) });
+    let handler = Arc::new(ServerHandler {
+        host,
+        dispatcher,
+        peer: connection.clone(),
+        daemon: Some((shutdown, idle_policy)),
+        scope: None,
+    });
     let p = Peer::connect(reader, writer, handler);
     let _ = connection.set(p.clone());
     let (_, previous) = peer.install(p.clone());
@@ -358,6 +404,7 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
     match event {
         IdeEvent::WindowGroupsChanged
         | IdeEvent::McpBackgroundProjectsChanged
+        | IdeEvent::MobileDevicesChanged
         | IdeEvent::WindowFullscreenChanged
         | IdeEvent::RemoteConnectionLost { .. }
         | IdeEvent::UpdateStatusChanged { .. }
@@ -380,6 +427,7 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::DocReadOnly { .. }
         | IdeEvent::Diagnostics { .. }
         | IdeEvent::Task { .. }
+        | IdeEvent::CloneFinished { .. }
         | IdeEvent::IndexState { .. }
         | IdeEvent::VcsChanged { .. }
         | IdeEvent::LanguageServer { .. }
@@ -419,6 +467,8 @@ impl ide_core::EventSink for PeerSink {
 struct ServerHandler {
     host: Arc<Host>,
     dispatcher: Dispatcher,
+    /// The prefix of the windows this client may name (see [`serve_scoped`]).
+    scope: Option<String>,
     peer: Arc<dyn PeerHandle>,
     daemon: Option<(ide_core::CancellationToken, RemoteIdlePolicy)>,
 }
@@ -456,6 +506,12 @@ impl Handler for ServerHandler {
             "invoke" => {
                 let call: Invoke =
                     serde_json::from_value(params).map_err(|e| (codes::INVALID_PARAMS, e.to_string()))?;
+                if self.scope.as_deref().is_some_and(|s| !call.window.starts_with(s)) {
+                    return Err(error_reply(IdeError::new(
+                        ide_core::error::ErrorKind::PermissionDenied,
+                        format!("window {} belongs to another client", call.window),
+                    )));
+                }
                 let Some((trust, handler)) = self.dispatcher.handlers.get(call.cmd.as_str()).cloned() else {
                     return Err((codes::METHOD_NOT_FOUND, format!("command {} is not available remotely", call.cmd)));
                 };
@@ -540,6 +596,7 @@ mod tests {
             IdeEvent::WindowGroupsChanged,
             IdeEvent::WindowFullscreenChanged,
             IdeEvent::McpBackgroundProjectsChanged,
+            IdeEvent::MobileDevicesChanged,
         ] {
             assert!(!client_accepts(&event, true), "{event:?}");
         }

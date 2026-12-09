@@ -3,6 +3,8 @@
  * editor change markers / annotations, Commit and Git tool windows, diff,
  * merge and Local History editors, remote operations.
  */
+import { auxiliaryWindow } from "@/platform/auxWindow";
+import { installInclusionSync } from "./inclusionSync";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { installBackendChangelists } from "./backendChangelists";
 import { gateByVcsKind } from "./vcsKind";
@@ -57,7 +59,7 @@ import { registerCompareActions } from "./compare";
 import { activateDiffViewer } from "./diffViewer";
 import { installDiffEditorHost } from "./DiffWindow";
 import { VcsDialogHost } from "./dialogs";
-import { installCloneHandoff } from "./clone";
+import { installCloneFinishedEvents, installCloneHandoff } from "./clone";
 import { changeMarkers, hasLinkedHistory } from "./gutter";
 import { installHunkPopup } from "./HunkPopup";
 import { LOCAL_HISTORY_KIND } from "./localHistoryKind";
@@ -79,6 +81,7 @@ import { MergeRebaseWidget } from "./MergeRebaseWidget";
 import { installFileConfirmations } from "./confirmations";
 import { installIncomingCheck } from "./incoming";
 import { closeLogTab, installGitLog, selectGitTab, useGitLog } from "./logStore";
+import { installSvnToolWindow } from "./svnWorkingCopies";
 import {
   currentRepoRoot,
   annotateLabel,
@@ -115,6 +118,7 @@ function trackMergeRebaseItem(): () => void {
       dispose = registerTitleItem({
         id: "vcs.mergeRebase",
         title: "Merge/Rebase Widget",
+        icon: "git-merge",
         align: "left",
         priority: 11,
         component: MergeRebaseWidget,
@@ -140,6 +144,7 @@ function trackTitleItem(): () => void {
         registerTitleItem({
           id: "vcs.branch",
           title: "VCS Widget",
+          icon: "branch",
           align: "left",
           priority: 10,
           component: BranchWidget,
@@ -222,6 +227,7 @@ function registerGitContributions(): () => void {
     trackMergeRebaseItem(),
     installHunkPopup(),
     installCloneHandoff(),
+    installCloneFinishedEvents(),
     registerOverlay({ id: "vcs.branches", component: BranchesPopupHost }),
     registerOverlay({ id: "vcs.syncCommits", component: SyncCommitsPopupHost }),
     activateConflictBanner(),
@@ -413,6 +419,7 @@ export function activate(): () => void {
     installOperationNoticeExpiry(() => resolvedNoticeRepo),
     installRootSync(),
     installGitLog(),
+    installSvnToolWindow(),
     installDiagnosticsTracking(),
     installCommitChecks(),
     useTodoSettings.subscribe(() => {
@@ -439,6 +446,7 @@ export function activate(): () => void {
     }),
     installFileConfirmations(),
     installDiffEditorHost(),
+    auxiliaryWindow() === null ? installInclusionSync(null) : () => {},
     // Settings › Git › Sign-off commit: the default of Commit Options › Sign-off Commit.
     onWorkflowSettingsChange(
       (w) => w.vcs.git.signOff,

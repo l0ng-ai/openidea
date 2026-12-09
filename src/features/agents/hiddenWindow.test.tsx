@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { AgentEntry, AgentTask } from "@/bindings";
 import { useProject } from "@/platform/project";
-import { EditorShownProvider } from "@/workbench/contributions";
+import { EditorShownProvider, ToolWindowShownProvider } from "@/workbench/contributions";
 import { SessionEditor } from "./SessionEditor";
 import { textOf, typeIn } from "./composerTesting";
 import { SESSION_KIND, sessionKey } from "./model";
@@ -117,6 +117,50 @@ afterEach(() => {
 // Each test renders a long conversation twice and waits up to 10 s for it (`settle`, Find); on a
 // loaded CI runner that can pass the default 5 s test timeout before the wait itself gives up.
 describe("a kept-alive session tab that stays hidden", { timeout: 30_000 }, () => {
+  it.each(["editor", "dock"] as const)(
+    "suspends %s search and streaming together, then restores the same query",
+    async (host) => {
+      const pane = (shown: boolean) => (
+        <ToolWindowShownProvider value={host !== "dock" || shown}>
+          <EditorShownProvider value={host !== "editor" || shown}>
+            <SessionEditor input={input("A")} docked={host === "dock"} />
+          </EditorShownProvider>
+        </ToolWindowShownProvider>
+      );
+      vi.stubGlobal("Highlight", Set);
+      vi.stubGlobal("CSS", { ...globalThis.CSS, highlights: new Map() });
+      const rects = vi
+        .spyOn(Range.prototype, "getClientRects")
+        .mockImplementation(() => [new DOMRect(0, 0, 20, 12)] as unknown as DOMRectList);
+      try {
+        useAgents.setState({ entries: new Map([["A", history(2)]]) });
+        const view = render(pane(true));
+        fireEvent.focusIn(stream());
+        act(() => focusedSession()!.openFind());
+        const field = await screen.findByLabelText("Find in Conversation");
+        fireEvent.change(field, { target: { value: "Request" } });
+        await waitFor(() => expect(CSS.highlights.get("agent-find")?.size).toBe(2));
+        fireEvent.keyDown(field, { key: "Enter" });
+        expect(await screen.findByText("2/2")).toBeInTheDocument();
+
+        view.rerender(pane(false));
+        expect(CSS.highlights.size).toBe(0);
+        act(() => useAgents.setState({ entries: new Map([["A", history(3)]]) }));
+        expect(within(stream()).queryByText("Request 2")).toBeNull();
+
+        view.rerender(pane(true));
+        expect(await screen.findByLabelText("Find in Conversation")).toHaveValue("Request");
+        await waitFor(() => expect(CSS.highlights.get("agent-find")?.size).toBe(3));
+        expect(screen.getByText("2/3")).toBeInTheDocument();
+        view.unmount();
+        expect(CSS.highlights.size).toBe(0);
+      } finally {
+        rects.mockRestore();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it("keeps an unsent edit to an earlier message even after returning to the end", async () => {
     const view = render(session(true));
     await settle("Reply 59");
@@ -340,5 +384,144 @@ describe("a kept-alive session tab that stays hidden", { timeout: 30_000 }, () =
     vi.useRealTimers();
     expect(await screen.findByText("Request 0", {}, { timeout: 3_000 })).toBeInTheDocument();
     expect(screen.getByText("Prompt before long run")).toBeInTheDocument();
+  });
+
+  it("preserves the visible anchor row when rows above grow while hidden behind another tab", async () => {
+    const entries: AgentEntry[] = Array.from({ length: 10 }, (_, i) => ({
+      type: "agent",
+      text: `Row ${i}`,
+    }));
+    useAgents.setState({ entries: new Map([["A", entries]]) });
+    const view = render(session(true));
+    const el = stream();
+    let rowHeight = 100;
+    const viewport = 400;
+    let top = 0;
+    const rowNodes = () => [...el.querySelectorAll(`:scope > .${styles.conversationRow}`)];
+    const totalHeight = () => rowNodes().length * rowHeight;
+    Object.defineProperty(el, "clientHeight", { configurable: true, value: viewport });
+    Object.defineProperty(el, "scrollHeight", { configurable: true, get: totalHeight });
+    Object.defineProperty(el, "scrollTop", {
+      configurable: true,
+      get: () => Math.max(0, Math.min(top, Math.max(0, totalHeight() - viewport))),
+      set: (next: number) => {
+        top = Math.max(0, Math.min(next, Math.max(0, totalHeight() - viewport)));
+      },
+    });
+    const originalRect = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      if (this === el) return new DOMRect(0, 0, 600, viewport);
+      if (this.parentElement === el && this.classList.contains(styles.conversationRow!)) {
+        const idx = rowNodes().indexOf(this);
+        if (idx >= 0) return new DOMRect(0, idx * rowHeight - el.scrollTop, 600, rowHeight);
+      }
+      return originalRect.call(this);
+    };
+    try {
+      // Scroll away from the end so Row 5 sits at -50 px from the top of the viewport.
+      fireEvent.wheel(el, { deltaY: -100 });
+      el.scrollTop = 550;
+      fireEvent.scroll(el);
+      const row5 = rowNodes()[5]!;
+      expect(row5.getBoundingClientRect().top).toBe(-50);
+
+      // Switch to another tab; while hidden, rows grow taller (as when the window narrows).
+      view.rerender(session(false));
+      rowHeight = 160;
+
+      // Returning to the tab re-anchors Row 5 at -50 px instead of rolling back.
+      view.rerender(session(true));
+      expect(el.scrollTop).toBe(850);
+      expect(row5.getBoundingClientRect().top).toBe(-50);
+    } finally {
+      Element.prototype.getBoundingClientRect = originalRect;
+    }
+  });
+
+  it("ignores hidden scroll clamps and restores position on document visibilitychange", async () => {
+    const entries: AgentEntry[] = Array.from({ length: 10 }, (_, i) => ({
+      type: "agent",
+      text: `Msg ${i}`,
+    }));
+    useAgents.setState({ entries: new Map([["A", entries]]) });
+    render(session(true));
+    const el = stream();
+    let height = 1000;
+    const viewport = 400;
+    let top = 600;
+    Object.defineProperty(el, "clientHeight", { configurable: true, value: viewport });
+    Object.defineProperty(el, "scrollHeight", { configurable: true, get: () => height });
+    Object.defineProperty(el, "scrollTop", {
+      configurable: true,
+      get: () => top,
+      set: (next: number) => {
+        top = Math.max(0, Math.min(next, Math.max(0, height - viewport)));
+      },
+    });
+    el.scrollTop = 600;
+    fireEvent.scroll(el);
+
+    const visibilityDescriptor = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
+    let vis: DocumentVisibilityState = "visible";
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => vis });
+    try {
+      // Occlude the native window tab (e.g. switching to another remote project window tab).
+      vis = "hidden";
+      fireEvent(document, new Event("visibilitychange"));
+      // Spurious scroll clamp while hidden must not drop follow-end mode or overwrite saved position.
+      el.scrollTop = 200;
+      fireEvent.scroll(el);
+      height = 1400;
+
+      // Switching back to this window tab restores the end of the conversation.
+      vis = "visible";
+      fireEvent(document, new Event("visibilitychange"));
+      expect(el.scrollTop).toBe(1000);
+      expect(useAgents.getState().scrollPositions.get("A")?.stick).toBe(true);
+    } finally {
+      if (visibilityDescriptor) Object.defineProperty(Document.prototype, "visibilityState", visibilityDescriptor);
+      else Reflect.deleteProperty(document, "visibilityState");
+    }
+  });
+
+  it("does not treat tab-switching shortcuts as user scrolling and preserves position if unmounted while hidden", async () => {
+    const entries: AgentEntry[] = Array.from({ length: 10 }, (_, i) => ({
+      type: "agent",
+      text: `Line ${i}`,
+    }));
+    useAgents.setState({ entries: new Map([["A", entries]]) });
+    const view = render(session(true));
+    const el = stream();
+    let height = 1000;
+    const viewport = 400;
+    let top = 600;
+    Object.defineProperty(el, "clientHeight", { configurable: true, value: viewport });
+    Object.defineProperty(el, "scrollHeight", { configurable: true, get: () => height });
+    Object.defineProperty(el, "scrollTop", {
+      configurable: true,
+      get: () => top,
+      set: (next: number) => {
+        top = Math.max(0, Math.min(next, Math.max(0, height - viewport)));
+      },
+    });
+    el.scrollTop = 600;
+    fireEvent.scroll(el);
+
+    // Pressing a tab-switching shortcut inside the stream must not arm the 500 ms user-scroll window.
+    fireEvent.keyDown(el, { key: "]", metaKey: true, shiftKey: true });
+    height = 1200;
+    fireEvent.scroll(el);
+    expect(el.scrollTop).toBe(800);
+    expect(useAgents.getState().scrollPositions.get("A")?.stick).toBe(true);
+
+    // Scroll mid-history, hide the tab, simulate WebKit clamping/resetting scrollTop while hidden, then unmount.
+    fireEvent.wheel(el, { deltaY: -200 });
+    el.scrollTop = 350;
+    fireEvent.scroll(el);
+    view.rerender(session(false));
+    el.scrollTop = 0;
+    fireEvent.scroll(el);
+    view.unmount();
+    expect(useAgents.getState().scrollPositions.get("A")).toEqual({ top: 350, stick: false });
   });
 });

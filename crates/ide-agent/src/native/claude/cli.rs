@@ -134,13 +134,56 @@ impl Cli for Process {
     }
 }
 
-/// Claude Code's configuration directory (`CLAUDE_CONFIG_DIR`, else `~/.claude`).
+/// Starts a program on another machine.
+pub(crate) type StartRemote = Arc<dyn Fn(crate::machines::RemoteLaunch) -> crate::machines::RemoteIo + Send + Sync>;
+
+/// `claude` on another machine. Files this side wrote for it go along (`--mcp-config`, which holds
+/// MCP credentials) or are left out (`--add-dir` folders that are only here).
+pub(super) struct Remote(pub StartRemote);
+
+impl Cli for Remote {
+    fn launch(&self, l: &Launch, _on_stderr: OnStderr) -> std::io::Result<CliIo> {
+        let mut args = Vec::with_capacity(l.args.len());
+        let mut files = Vec::new();
+        let mut it = l.args.iter();
+        while let Some(arg) = it.next() {
+            match arg.as_str() {
+                "--add-dir" => {
+                    it.next();
+                }
+                "--mcp-config" => {
+                    let Some(value) = it.next() else { continue };
+                    let value = if Path::new(value).is_file() {
+                        let name = format!("mcp-{}.json", files.len());
+                        files.push((name.clone(), std::fs::read_to_string(value)?));
+                        crate::machines::RemoteLaunch::file_arg(&name)
+                    } else {
+                        value.clone()
+                    };
+                    args.extend(["--mcp-config".to_owned(), value]);
+                }
+                _ => args.push(arg.clone()),
+            }
+        }
+        let io = (self.0)(crate::machines::RemoteLaunch {
+            program: l.program.clone(),
+            args,
+            env: l.env.clone(),
+            cwd: l.cwd.to_string_lossy().into_owned(),
+            files,
+        });
+        Ok(CliIo { stdin: io.stdin, stdout: io.stdout, kill: io.kill })
+    }
+}
+
+/// Claude Code's configuration directory (`CLAUDE_CONFIG_DIR`, else `~/.claude`); an empty value counts as
+/// unset, and a leading `~` is the user's home.
 pub(crate) fn config_dir(env: &[(String, String)]) -> Option<PathBuf> {
     let set = env
         .iter()
-        .find(|(k, _)| k == "CLAUDE_CONFIG_DIR")
-        .map(|(_, v)| PathBuf::from(v))
-        .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from));
+        .find(|(k, v)| k == "CLAUDE_CONFIG_DIR" && !v.is_empty())
+        .map(|(_, v)| PathBuf::from(crate::provider::expand_home(v)))
+        .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()).map(PathBuf::from));
     set.or_else(|| {
         std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(|h| Path::new(&h).join(".claude"))
     })
@@ -159,5 +202,20 @@ mod tests {
             tail(Start::Fork { from: "a".into(), id: "b".into(), at: None }),
             "--resume a --fork-session --session-id b"
         );
+    }
+
+    #[test]
+    fn an_empty_config_dir_is_unset() {
+        let dir = config_dir(&[("CLAUDE_CONFIG_DIR".into(), String::new())]);
+        assert!(dir.is_some_and(|d| d.is_absolute()));
+        let set = config_dir(&[("CLAUDE_CONFIG_DIR".into(), "/home/me/.claude-work".into())]);
+        assert_eq!(set, Some(PathBuf::from("/home/me/.claude-work")));
+    }
+
+    #[test]
+    fn a_config_dir_under_the_home_folder_can_start_with_a_tilde() {
+        let home = crate::home_dir().unwrap();
+        let dir = config_dir(&[("CLAUDE_CONFIG_DIR".into(), "~/.claude-work".into())]);
+        assert_eq!(dir, Some(home.join(".claude-work")));
     }
 }

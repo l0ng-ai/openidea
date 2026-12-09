@@ -4,20 +4,25 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentProbe, AgentTask, Branch, Worktree } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
-import { useTx, useTxTemplate } from "@/platform/i18n";
+import { formatMessage, useTx, useTxTemplate } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
 import { Icon, Select, T, tooltipAttrs, type SelectOption } from "@/ui";
 import { defaultTaskProject } from "./project";
-import { maybeEditorService, useEditorShown, type EditorInput } from "@/workbench/contributions";
+import { maybeEditorService, usePaneShown, type EditorInput } from "@/workbench/contributions";
 import { AgentBranchPicker } from "./AgentBranchPicker";
 import { Composer } from "./Composer";
+import { useForwardComposerFocus } from "./sessionFocus";
 import { SubmitButton } from "./SubmitButton";
 import { canSend, emptyDraft } from "./composerModel";
-import { ConfigPickers } from "./ConfigPickers";
+import { ComposerConfigPickers } from "./ConfigPickers";
 import { HermesProfilePicker } from "./HermesProfilePicker";
 import { McpPicker } from "./McpPicker";
 import { MemoryPicker } from "./MemoryPicker";
 import { SkillsPicker } from "./SkillsPicker";
+import { SwarmToggle } from "./SwarmToggle";
+import { stripSwarmCommand } from "./swarm";
+
+const SWARM_HINT = "<task>";
 import { useEffortFocus } from "./effortFocus";
 import { useAgentFontZoomSurface } from "./fontZoom";
 import { HOME_KEY, providerIcon } from "./model";
@@ -26,6 +31,7 @@ import {
   HOME,
   NO_COMMANDS,
   draftConfig,
+  focusComposer,
   refreshProviders,
   refreshModels,
   setDraftMcpOverrides,
@@ -33,6 +39,7 @@ import {
   setDraftSkillOverrides,
   setDraftOption,
   startTask,
+  updateComposer,
   updateDraft,
   useAgentCommands,
   useAgents,
@@ -41,6 +48,7 @@ import { useGitEnabled } from "@/platform/gitEnabled";
 import { useAgentSettings } from "./agentSettings";
 import { openAutomationDialog } from "./automationsModel";
 import styles from "./Home.module.css";
+import { useSwarmMentions } from "./swarmMentions";
 
 const NO_WORKTREES: Worktree[] = [];
 
@@ -146,11 +154,13 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const tasks = useAgents((s) => s.tasks);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const addContextRef = useRef<HTMLButtonElement>(null);
+  const addAnchor = { button: addContextRef, placement: "top-start" } as const;
   const [mcpOpenRequest, setMcpOpenRequest] = useState(0);
   const [skillsOpenRequest, setSkillsOpenRequest] = useState(0);
   const [memoryOpenRequest, setMemoryOpenRequest] = useState(0);
   // Kept mounted while another tab shows: what changed meanwhile is read again when it shows.
-  const shown = useEditorShown();
+  const shown = usePaneShown();
 
   // Agents installed in Settings (its own window) show up when this one is back in front.
   useEffect(() => {
@@ -254,8 +264,38 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
       !o.values.some((v) => v.value === draft.config[o.id]),
   );
   const effortAnnouncement = useEffortFocus(homeRoot, shown && !starting && !unavailableModel, config, setDraftOption);
-  const agentCommands = useAgentCommands(provider?.id, null, provider?.commands ?? NO_COMMANDS);
+  const rawAgentCommands = useAgentCommands(provider?.id, null, provider?.commands ?? NO_COMMANDS);
+  const agentCommands = useMemo(
+    () =>
+      rawAgentCommands.some((c) => c.name === "swarm")
+        ? rawAgentCommands
+        : [
+            ...rawAgentCommands,
+            {
+              name: "swarm",
+              description: tx("Plan a team of agents that work on this in parallel"),
+              hint: SWARM_HINT,
+            },
+          ],
+    [rawAgentCommands, tx],
+  );
   const providerOptions: SelectOption[] = agentOptions(providers, tx, providerIcon);
+
+  // When the editor area focuses this tab's wrapper ([data-editor-focus]), hand focus on to the
+  // Composer so typing goes straight into the prompt box (#8736). The same pattern is used by
+  // CliEditor and DiffEditor to forward focus to their own input.
+  useEffect(() => {
+    if (!shown) return;
+    const el = homeRoot.current;
+    const host = el?.closest<HTMLElement>("[data-editor-focus]");
+    if (!host) return;
+    const onFocus = (e: FocusEvent) => {
+      if (e.target === host) focusComposer(HOME);
+    };
+    host.addEventListener("focus", onFocus);
+    if (document.activeElement === host) focusComposer(HOME);
+    return () => host.removeEventListener("focus", onFocus);
+  }, [shown]);
   // Without git under the project there are no worktrees: force the local checkout.
   const gitOn = useGitEnabled();
   const isGit = gitOn && (project?.workspace ? repoState?.root === root && repoState.isGit : (project?.isGit ?? false));
@@ -274,8 +314,17 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
         null)
       : null;
   const isolationValue = selectedWorktree ? `wt:${selectedWorktree.cwd}` : isolation;
+  const typedSwarm = stripSwarmCommand(composer.text) !== null;
+  const swarmOn = (draft.swarm ?? false) || typedSwarm;
+  const mentions = useSwarmMentions(swarmOn);
+  const setSwarm = (on: boolean) => {
+    updateDraft({ swarm: on });
+    const rest = stripSwarmCommand(composer.text);
+    if (!on && rest !== null) updateComposer(HOME, { text: rest });
+  };
   const canStart =
     canSend(composer) &&
+    (!typedSwarm || (stripSwarmCommand(composer.text) ?? "").trim() !== "" || composer.images.length > 0) &&
     !!provider?.installed &&
     !unavailableModel &&
     !starting &&
@@ -284,6 +333,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const openMcp = () => setMcpOpenRequest((n) => n + 1);
   const openSkills = () => setSkillsOpenRequest((n) => n + 1);
   const openMemory = () => setMemoryOpenRequest((n) => n + 1);
+  useForwardComposerFocus(homeRoot, shown);
   // The agent shows as its icon; its name and version are in the tooltip.
   const agentTitle = [provider?.name ?? tx("Agent"), probe?.version].filter(Boolean).join(" ");
 
@@ -318,6 +368,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
         )}
         <Composer
           id={HOME}
+          mentions={mentions}
           className={docked ? undefined : styles.composer}
           autoFocus={shown}
           placeholder={docked ? "Describe a task…" : "Describe a task. @ for files, / for commands"}
@@ -328,6 +379,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           config={config}
           onConfig={setDraftOption}
           onSubmit={start}
+          addContextRef={addContextRef}
           onOpenMcp={openMcp}
           onOpenSkills={openSkills}
           onOpenMemory={openMemory}
@@ -337,7 +389,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
               ? [
                   { id: "mcp", label: "MCP Servers…", icon: "plugin", run: openMcp },
                   { id: "skills", label: "Skills…", icon: "skills", run: openSkills },
-                  { id: "memory", label: "Memory…", icon: "history", run: openMemory },
+                  { id: "memory", label: "Memory…", icon: "memory", run: openMemory },
                 ]
               : []),
             { kind: "separator" },
@@ -365,25 +417,44 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           ]}
           toolbar={
             <>
-              <span className={styles.agentPicker} {...tooltipAttrs(agentTitle, undefined, true)}>
-                <Select
-                  variant="ghost"
-                  aria-label="Agent"
-                  value={provider?.id ?? null}
-                  options={providerOptions}
-                  renderValue={(o) => (o?.icon ? <Icon name={o.icon} size={14} /> : <T>Agent</T>)}
-                  onChange={(id) =>
-                    id === ADD_AGENT ? void executeAction("agents.addAgent") : updateDraft({ provider: id, config: {} })
-                  }
-                />
-              </span>
-              <HermesProfilePicker
-                provider={provider?.id}
-                onChange={(id) => updateDraft({ provider: id, config: {} })}
-              />
-              <ConfigPickers
-                key={provider?.id}
+              <ComposerConfigPickers
+                agentName={provider?.name ?? tx("Agent")}
+                agentPicker={(phone) => (
+                  <>
+                    {!phone && <SwarmToggle on={swarmOn} onChange={setSwarm} />}
+                    <span
+                      className={styles.agentPicker}
+                      {...tooltipAttrs(swarmOn ? `${tx("Coordinator")}: ${agentTitle}` : agentTitle, undefined, true)}
+                    >
+                      <Select
+                        variant="ghost"
+                        aria-label={swarmOn ? tx("Coordinator") : "Agent"}
+                        value={provider?.id ?? null}
+                        options={providerOptions}
+                        renderValue={(o) =>
+                          phone ? (o?.label ?? agentTitle) : o?.icon ? <Icon name={o.icon} size={14} /> : <T>Agent</T>
+                        }
+                        onChange={(id) =>
+                          id === ADD_AGENT
+                            ? void executeAction("agents.addAgent")
+                            : updateDraft({ provider: id, config: {} })
+                        }
+                      />
+                    </span>
+                  </>
+                )}
+                extraControls={(phone) => (
+                  <>
+                    <HermesProfilePicker
+                      phone={phone}
+                      provider={provider?.id}
+                      onChange={(id) => updateDraft({ provider: id, config: {} })}
+                    />
+                    {phone && <SwarmToggle phone on={swarmOn} onChange={setSwarm} />}
+                  </>
+                )}
                 config={config}
+                provider={provider?.id}
                 onChange={setDraftOption}
                 modelRefresh={
                   provider?.installed
@@ -403,11 +474,12 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
               />
               {provider && (
                 <McpPicker
+                  swarm={swarmOn}
                   provider={provider.id}
                   overrides={draft.mcpOverrides}
                   onChange={setDraftMcpOverrides}
                   openRequest={mcpOpenRequest}
-                  hideTrigger
+                  externalAnchor={addAnchor}
                 />
               )}
               {provider && (
@@ -416,7 +488,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                   overrides={draft.skillOverrides}
                   onChange={setDraftSkillOverrides}
                   openRequest={skillsOpenRequest}
-                  hideTrigger
+                  externalAnchor={addAnchor}
                 />
               )}
               {provider && (
@@ -425,14 +497,14 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                   overrides={draft.memoryOverrides}
                   onChange={setDraftMemoryOverrides}
                   openRequest={memoryOpenRequest}
-                  hideTrigger
+                  externalAnchor={addAnchor}
                 />
               )}
             </>
           }
           actions={
             <SubmitButton
-              label={starting ? "Starting…" : "Start"}
+              label={starting ? "Starting…" : swarmOn ? "Start Swarm" : "Start"}
               pending={starting}
               disabled={!canStart}
               onClick={start}
@@ -544,6 +616,11 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
         </div>
         {/* Notes under the box don't take part in centring, so the box stays put as they come and go. */}
         <div className={styles.notes}>
+          {swarmOn && (
+            <p className={styles.note}>
+              <T>The agent adds members as the work needs them, each in its own task. Uses more of your quota.</T>
+            </p>
+          )}
           {effortAnnouncement && (
             <p className={styles.note} role="status" aria-live="polite" aria-atomic="true">
               {tx("Effort: {level}").replace("{level}", effortAnnouncement)}
@@ -556,7 +633,10 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           )}
           {probe?.error && (
             <p className={styles.warning}>
-              {txTemplate(`${provider?.name ?? probe.provider} didn't start: ${probe.error}`)}
+              {formatMessage(tx("{provider} didn't start: {error}"), {
+                provider: provider?.name ?? probe.provider,
+                error: probe.error,
+              })}
             </p>
           )}
           {(error || (provider && !provider.installed)) && (

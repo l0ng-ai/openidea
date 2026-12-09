@@ -81,6 +81,23 @@ function fileNodeAt<F>(nodes: readonly FileTreeNode<F>[], key: string): FileTree
   return null;
 }
 
+/**
+ * Copy in the changed files (IntelliJ's `ChangesBrowserNodeCopyProvider`): the text of each
+ * selected row as the tree shows it, in the tree's order, one per line. A file is its name, a
+ * folder its path below the folder above it.
+ */
+export function copiedRows<F>(nodes: readonly FileTreeNode<F>[], selected: ReadonlySet<string>): string {
+  const lines: string[] = [];
+  const walk = (list: readonly FileTreeNode<F>[]) => {
+    for (const node of list) {
+      if (selected.has(node.key)) lines.push(node.name);
+      if (!node.file) walk(node.children);
+    }
+  };
+  walk(nodes);
+  return lines.join("\n");
+}
+
 /** `nodes` with `prefix` on every key: the same file under two parents of a merge stays two rows. */
 function keyPrefixed<F>(nodes: readonly FileTreeNode<F>[], prefix: string): FileTreeNode<F>[] {
   return nodes.map((n) => ({ ...n, key: `${prefix}${n.key}`, children: keyPrefixed(n.children, prefix) }));
@@ -341,6 +358,35 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
     syncingDiff.current = false;
   }, [diffToReveal]);
 
+  // A blame click navigates to the commit and preselects the annotated file, as IDEA's
+  // changes browser does. Consume the request once this commit's files are in.
+  const revealFile = useGitLog((s) => s.revealFile);
+  const consumeRevealFile = useEffectEvent((path: string) => {
+    const hit = (files ?? []).find(
+      (f) =>
+        absolutePath(f.path, f.repo ?? commitRoot ?? undefined) === path ||
+        (f.oldPath != null && absolutePath(f.oldPath, f.repo ?? commitRoot ?? undefined) === path),
+    );
+    useGitLog.setState({ revealFile: null });
+    if (!hit) return;
+    const rel = changeTreePath(hit);
+    const key = `f:${rel}`;
+    const sel = new Set([key]);
+    setSelectedKeys(sel);
+    // Mirror a user click: selection previews the file (and reveals it below).
+    previewSelection(sel);
+    setExpanded((current) => {
+      const next = new Set(current ?? allDirs);
+      for (const dir of allDirs) if (rel.startsWith(dir.slice(2) + "/")) next.add(dir);
+      return next;
+    });
+    setDiffToReveal({ key });
+  });
+  useEffect(() => {
+    if (!active || !files || !revealFile || revealFile.id !== selected) return;
+    consumeRevealFile(revealFile.path);
+  }, [active, files, revealFile, selected]);
+
   useEffect(() => {
     if (!active) return;
     useLogChanges.setState({ commits: chosen, all: ordered, selected: chosenChanges });
@@ -441,6 +487,14 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
           onFocusCapture={() => setContext("vcsLogChangesFocus", true)}
           onBlurCapture={(e) => {
             if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("vcsLogChangesFocus", false);
+          }}
+          onCopy={(e) => {
+            // Ctrl/⌘C in the tree; text selected elsewhere in the pane copies as text.
+            if (!(e.target instanceof Element) || !e.target.closest('[role="tree"]')) return;
+            const text = copiedRows(tree, selectedKeys);
+            if (!text) return;
+            e.preventDefault();
+            e.clipboardData.setData("text/plain", text);
           }}
         >
           <div className={styles.detailsBar} role="toolbar" aria-label={tx("Changed files")}>

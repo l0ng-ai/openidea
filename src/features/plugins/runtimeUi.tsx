@@ -6,7 +6,12 @@
  */
 import { readClipboardPlainText, readClipboardPng, writeClipboardText } from "@/platform/clipboard";
 import { choosePath, chooseSavePath } from "@/platform/choosePath";
-import { providePluginTestParser, providePluginTestSelector } from "@/workbench/contributions";
+import {
+  onProjectViewExpanded,
+  projectViewExpanded,
+  providePluginTestParser,
+  providePluginTestSelector,
+} from "@/workbench/contributions";
 import {
   contentTabData,
   contentTabKey,
@@ -37,6 +42,7 @@ import { EditorView } from "@codemirror/view";
 import { setPluginDecorations } from "./decorations";
 import { setPluginConsoleLinks, setPluginConsoleRules } from "./consoleRules";
 import { editorsFor, onEditorEvent, useEditorRegistry, type TextEditorHandle } from "@/editor/api";
+import { openPopup } from "@/editor/lsp/popupStore";
 import { executeAction, executeActionOrThrow, getAction, onActionExecuted } from "@/platform/actions";
 import { clearContext, setContext, type ContextValue } from "@/platform/context";
 import { isTauri, onIdeEvent } from "@/platform/ipc";
@@ -51,6 +57,7 @@ import { BarButton } from "@/ui/BarButton";
 import { Icon, Menu, type MenuItem } from "@/ui";
 import {
   notifications,
+  maybeAgentsService,
   maybeCommitService,
   maybeDatabaseService,
   maybeEditorService,
@@ -68,7 +75,14 @@ import { usePluginT } from "./pluginText";
 import { setPluginOutput } from "./views/outputStore";
 import { PLUGIN_LOG_EDITOR_KIND } from "./views/logEditor";
 import type { PluginLogEditorData } from "./views/logTab";
-import { bumpView, clearViewBadges, deliverViewMessage, replaceViewBadges, setViewBadge } from "./views/viewStore";
+import {
+  bumpView,
+  clearPendingViewMessages,
+  clearViewBadges,
+  deliverViewMessage,
+  replaceViewBadges,
+  setViewBadge,
+} from "./views/viewStore";
 import { revealWindowView } from "./views/viewWindows";
 import { openPluginDialog } from "./views/dialog";
 import { openPluginSettings } from "./settings";
@@ -453,6 +467,8 @@ export function refreshEventKinds() {
     .then((kinds) => {
       wanted = new Set(kinds);
       if (wanted.has("settings-changed")) post({ kind: "settingsChanged", value: [] });
+      // A plugin that just subscribed learns the folders already open.
+      postProjectTreeExpanded(projectViewExpanded());
     })
     .catch(() => {});
 }
@@ -464,6 +480,17 @@ function post(event: WorkbenchEvent) {
     const queued = queue.findIndex((queued) => queued.kind === "caretMoved" && queued.value.path === event.value.path);
     if (queued >= 0) queue.splice(queued, 1);
   }
+  // Project-tree expand notes must appear with the folder, not after the 500ms
+  // workbench batch — flush this event (and anything already queued) immediately.
+  if (event.kind === "projectTreeExpanded") {
+    queue.push(event);
+    if (postTimer) {
+      clearTimeout(postTimer);
+      postTimer = null;
+    }
+    flush();
+    return;
+  }
   queue.push(event);
   const delay = event.kind === "caretMoved" ? CARET_FLUSH_MS : POST_INTERVAL_MS;
   const due = Date.now() + delay;
@@ -474,6 +501,12 @@ function post(event: WorkbenchEvent) {
   }
   postDue = due;
   postTimer = setTimeout(flush, delay);
+}
+
+/** Project view folders whose contents just became visible (absolute paths). */
+function postProjectTreeExpanded(paths: readonly string[]) {
+  if (!wanted.has("project-tree-expanded") || !paths.length) return;
+  post({ kind: "projectTreeExpanded", value: [...paths] });
 }
 
 /** Reports the events plugins subscribed to: files opened and saved, actions run, repositories changed. */
@@ -587,10 +620,14 @@ async function askUser(prompt: Prompt, signal: AbortSignal): Promise<string[] | 
         return null;
       }
     }
-    case "quickPick":
+    case "quickPick": {
       // A plugin asks for a pick precisely so the user can choose from what it searched; the
       // list is often longer than a screen, and even a short one is easier to narrow than to
       // arrow through. So the field is always there, not gated on the item count.
+      if (prompt.anchor && !prompt.multiple) {
+        const anchored = await anchoredPick(prompt, signal);
+        if (anchored) return anchored.answer;
+      }
       return pickItems({
         title: prompt.title,
         items: prompt.items,
@@ -599,6 +636,7 @@ async function askUser(prompt: Prompt, signal: AbortSignal): Promise<string[] | 
         verbatim: true,
         filter: true,
       });
+    }
     case "input": {
       const text = await promptInput({
         title: prompt.prompt,
@@ -717,6 +755,71 @@ async function answerCommand(e: Extract<PluginEvent, { type: "executeCommand" }>
     .catch(() => {});
 }
 
+/**
+ * Shows a plugin's `pick-at` list at the gutter edge of `line` of `path` when that
+ * editor is visible, resolving with the chosen key (or `null` when dismissed).
+ * Returns `null` without opening when no visible editor shows `path` or the line
+ * is out of range, so the caller falls back to the centred `pick`.
+ */
+function anchoredPick(
+  prompt: Extract<Prompt, { kind: "quickPick" }>,
+  signal: AbortSignal,
+): Promise<{ answer: string[] | null } | null> {
+  const anchor = prompt.anchor;
+  if (!anchor) return Promise.resolve(null);
+  const editor = editorsFor(anchor.path)[0];
+  if (!editor) return Promise.resolve(null);
+  const view = editor.view;
+  const doc = view.state.doc;
+  if (anchor.line >= doc.lines) return Promise.resolve(null);
+  const docLine = doc.line(anchor.line + 1);
+  const coords = view.coordsAtPos(docLine.from);
+  const x =
+    view.dom.querySelector<HTMLElement>(".cm-gutters")?.getBoundingClientRect().left ??
+    coords?.left ??
+    view.dom.getBoundingClientRect().left;
+  let y: number;
+  if (coords) {
+    y = coords.bottom + 2;
+  } else {
+    // The line is outside the rendered viewport: clamp to the visible content edge
+    // instead of falling back to the top of the window. Decide above/below from the
+    // lines CodeMirror currently renders (viewport.from/to), not from screen pixels.
+    const visible = view.contentDOM.getBoundingClientRect();
+    const firstRendered = doc.lineAt(view.viewport.from).number;
+    const lastRendered = doc.lineAt(view.viewport.to).number;
+    y =
+      docLine.number <= firstRendered ? visible.top : docLine.number > lastRendered ? visible.bottom - 2 : visible.top;
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: string[] | null) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", onAbort);
+      resolve({ answer: value });
+    };
+    const onAbort = () => finish(null);
+    if (signal.aborted) {
+      finish(null);
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+    openPopup({
+      kind: "list",
+      anchor: { x, y },
+      title: prompt.title,
+      items: prompt.items.map((item) => ({
+        id: item.key,
+        label: item.label,
+        detail: item.description ?? undefined,
+        run: () => finish([item.key]),
+      })),
+      onClose: () => finish(null),
+    });
+  });
+}
+
 /** Handles the runtime UI events; returns whether `e` was one. */
 export function handleRuntimeEvent(e: PluginEvent): boolean {
   switch (e.type) {
@@ -735,6 +838,9 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       return true;
     case "openDatabaseTable":
       maybeDatabaseService()?.openTableData(e.sourceId, e.schema, e.table, e.catalog ?? undefined);
+      return true;
+    case "openAgentTask":
+      maybeAgentsService()?.openTaskWithPrompt(e.taskId, e.prompt);
       return true;
     case "consoleLinksChanged":
       setPluginConsoleLinks(e.pluginId, e.rules);
@@ -953,6 +1059,7 @@ function refreshOnProjectChange(): () => void {
     windowStatus.clear();
     usePluginStatusItems.setState({ items: new Map() });
     clearViewBadges();
+    clearPendingViewMessages();
     refreshEventKinds();
     refreshStatusItems();
     refreshViewBadges();
@@ -969,6 +1076,7 @@ export function startRuntimeUi(): () => void {
     projectStatusItems(),
     trackWorkbenchEvents(),
     refreshOnProjectChange(),
+    onProjectViewExpanded(postProjectTreeExpanded),
   ];
   return () => disposers.reverse().forEach((d) => d());
 }

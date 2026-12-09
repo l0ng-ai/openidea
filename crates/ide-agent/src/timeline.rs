@@ -49,6 +49,14 @@ impl Timeline {
         t
     }
 
+    /// Agent-local identifiers and plans from earlier providers cannot be updated by this session.
+    pub(crate) fn isolate_session(&mut self, start: usize) {
+        self.tools.retain(|_, index| *index >= start);
+        self.cards.retain(|_, index| *index >= start);
+        self.messages.retain(|_, index| *index >= start);
+        self.plan = self.plan.filter(|index| *index >= start);
+    }
+
     pub fn push(&mut self, entry: AgentEntry) -> usize {
         self.entries.push(entry);
         self.entries.len() - 1
@@ -94,6 +102,7 @@ impl Timeline {
                     started_ms: Some(crate::now_ms()),
                     ended_ms: None,
                     command: None,
+                    description: None,
                 };
                 let index = match self.tools.get(&id) {
                     Some(&i) => {
@@ -164,8 +173,19 @@ impl Timeline {
     }
 
     fn merge_tool(&mut self, index: usize, update: &Value) {
-        let AgentEntry::Tool { title, kind, status, locations: locs, output, images, diffs, ended_ms, command, .. } =
-            &mut self.entries[index]
+        let AgentEntry::Tool {
+            title,
+            kind,
+            status,
+            locations: locs,
+            output,
+            images,
+            diffs,
+            ended_ms,
+            command,
+            description,
+            ..
+        } = &mut self.entries[index]
         else {
             return;
         };
@@ -181,6 +201,14 @@ impl Timeline {
                 *ended_ms = Some(crate::now_ms());
             }
         }
+        let purpose = update
+            .pointer("/rawInput/description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|d| kind == "execute" && !d.is_empty());
+        if let Some(purpose) = purpose {
+            *description = Some(purpose.to_owned());
+        }
         if let Some(raw) = update.pointer("/rawInput/command").or_else(|| update.pointer("/rawInput/cmd"))
             && let Some(cmd) = crate::security::command_from_value(raw)
         {
@@ -190,7 +218,12 @@ impl Timeline {
             *locs = locations(update.get("locations"));
         }
         if let Some(content) = update.get("content").and_then(Value::as_array) {
-            merge_content(content, output, images, diffs);
+            // Claude ACP v1 repeats the Bash input description as a pending text result.
+            let echoes_purpose = purpose.is_some()
+                && matches!(status, AgentToolStatus::Pending | AgentToolStatus::Running)
+                && update.pointer("/_meta/claudeCode/toolName").and_then(Value::as_str) == Some("Bash")
+                && matches!(content.as_slice(), [item] if item.pointer("/content/text").and_then(Value::as_str).map(str::trim) == purpose);
+            merge_content(if echoes_purpose { &[] } else { content }, output, images, diffs);
         }
         // Agents that only name the image a read tool opened (Cursor): show the file itself.
         if *status == AgentToolStatus::Completed && kind == "read" && images.is_empty() {
@@ -506,7 +539,27 @@ mod tests {
         assert_eq!(command(&t, 2).as_deref(), Some("node hello.js"));
         let mut old = serde_json::to_value(&t.entries[2]).unwrap();
         old.as_object_mut().unwrap().remove("command");
-        assert!(matches!(serde_json::from_value(old).unwrap(), AgentEntry::Tool { command: None, .. }));
+        old.as_object_mut().unwrap().remove("description");
+        assert!(matches!(
+            serde_json::from_value(old).unwrap(),
+            AgentEntry::Tool { command: None, description: None, .. }
+        ));
+    }
+
+    #[test]
+    fn a_late_shell_description_survives_output_updates() {
+        let mut t = Timeline::default();
+        t.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "a", "kind": "execute",
+            "rawInput": {"command": "echo hello"}}));
+        t.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "a",
+            "_meta": {"claudeCode": {"toolName": "Bash"}}, "rawInput": {"description": "Show greeting"},
+            "content": [{"type": "content", "content": {"type": "text", "text": "Show greeting"}}]}));
+        assert!(matches!(&t.entries[0], AgentEntry::Tool { description: Some(d), output: None, command: Some(c), .. }
+            if d == "Show greeting" && c == "echo hello"));
+        t.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "a", "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": "hello"}}]}));
+        assert!(matches!(&t.entries[0], AgentEntry::Tool { description: Some(d), output: Some(o), .. }
+            if d == "Show greeting" && o == "hello"));
     }
 
     #[test]

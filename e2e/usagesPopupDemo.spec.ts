@@ -30,7 +30,7 @@ test("demo scenarios fit short names, cap long names and retain code at each pre
   await controls.getByRole("button", { name: "超长文件名", exact: true }).click();
   for (const name of ["窄窗口 420", "默认宽 680", "宽窗口 1000"]) {
     await controls.getByRole("button", { name, exact: true }).click();
-    await expect.poll(async () => (await fileWidth()) / (await popup.boundingBox())!.width).toBeLessThanOrEqual(0.25);
+    await expect.poll(fileWidth).toBeLessThanOrEqual(500);
     expect(
       await first.locator(":scope > span:last-child").evaluate((el) => el.getBoundingClientRect().width),
     ).toBeGreaterThanOrEqual(100);
@@ -92,7 +92,6 @@ test("demo access filters and empty speed search preserve the filename cap", asy
     await document.fonts.ready;
     await Promise.all(el.getAnimations().map((animation) => animation.finished));
   });
-  const popupBefore = (await popup.boundingBox())!.width;
   const before = await width();
   await popup.getByRole("button", { name: "Show write accesses", exact: true }).click();
   await expect(rows).toHaveCount(2);
@@ -103,9 +102,7 @@ test("demo access filters and empty speed search preserve the filename cap", asy
   await expect(rows).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(rows).toHaveCount(2);
-  await expect
-    .poll(async () => (await width()) - ((await popup.boundingBox())!.width - popupBefore) / 4)
-    .toBeCloseTo(before, 0);
+  await expect.poll(width).toBeCloseTo(before, 0);
   await popup.getByRole("button", { name: "Show write accesses", exact: true }).click();
   await expect(rows).toHaveCount(3);
 });

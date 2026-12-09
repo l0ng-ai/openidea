@@ -121,10 +121,27 @@
 .avatar:has(> img) {
   background: none;
 }
+.avatarRemote {
+  position: relative;
+  overflow: visible;
+  --remote-badge-ring: var(--bg-frame);
+}
 :global(:root[data-compact]) .avatar {
   width: 16px;
   height: 16px;
   font-size: 10px;
+}
+:global(:root[data-compact]) .avatar .remoteCorner {
+  right: -2px;
+  bottom: -2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  border-width: 1px;
+}
+:global(:root[data-compact]) .avatar .remoteCorner svg {
+  width: 7px;
+  height: 7px;
 }
 .drag {
   flex: 1;

@@ -13,6 +13,20 @@ test("opens a file from the project tree and types into it", async ({ workbench:
   await expect(editor.locator(".cm-content")).not.toContainText("// typed by e2e");
 });
 
+test("typing over a select-all leaves no extra line when the file has no final newline", async ({
+  workbench: page,
+}) => {
+  const editor = await openFromTree(page, "build.gradle.kts");
+  await editor.locator(".cm-content").click();
+  await page.keyboard.press("Meta+ArrowDown");
+  await page.keyboard.press("Backspace");
+  await expect(editor.locator(".cm-line").last()).not.toHaveText("");
+  await page.keyboard.press("Meta+a");
+  await page.keyboard.type("xyz");
+  await expect(editor.locator(".cm-line")).toHaveCount(1);
+  await expect(editor.locator(".cm-content")).toHaveText("xyz");
+});
+
 test("indentation shows the language and current width with room for the keyboard choices", async ({
   workbench: page,
 }) => {
@@ -435,15 +449,16 @@ test("Markdown preview highlights ⌘F matches, selected words and scales diagra
     .toEqual(["Order", "Order"]);
   await expect(editor.locator(".cm-selectionMatch")).toHaveCount(3);
 
-  // Pressing ⌘F seeds from the preview selection and highlights current + other matches in the preview.
+  // Pressing ⌘F in the preview opens Find in Preview, seeded from the preview selection, and
+  // highlights the current and other matches there.
   await page.keyboard.press("Meta+f");
-  const find = page.getByRole("textbox", { name: "Find" });
+  const find = page.getByRole("textbox", { name: "Find in Preview" });
   await expect(find).toHaveValue("Order");
   await expect
     .poll(() =>
       page.evaluate(() => ({
-        current: [...(CSS.highlights.get("markdown-find-current") ?? [])].map((r) => (r as Range).toString()),
-        other: [...(CSS.highlights.get("markdown-find") ?? [])].map((r) => (r as Range).toString()),
+        current: [...(CSS.highlights.get("markdown-preview-find-current") ?? [])].map((r) => (r as Range).toString()),
+        other: [...(CSS.highlights.get("markdown-preview-find") ?? [])].map((r) => (r as Range).toString()),
       })),
     )
     .toEqual({ current: ["Order"], other: ["Order", "Order"] });
@@ -539,9 +554,10 @@ test("Markdown preview keeps following find and edits after scrolling the source
   await editor.locator(".cm-scroller").evaluate((el) => (el.scrollTop = 2000));
   await expect.poll(() => preview.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
 
-  await preview.focus();
+  // Find in the source (⌘F in the preview searches the preview itself): the preview follows its matches.
+  await content.focus();
   await page.keyboard.press("Meta+f");
-  const find = page.getByRole("textbox", { name: "Find" });
+  const find = page.getByRole("textbox", { name: "Find", exact: true });
   await find.fill("needle");
   const visibleMatch = () =>
     preview.evaluate((el) => {

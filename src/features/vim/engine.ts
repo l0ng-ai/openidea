@@ -14,6 +14,7 @@ import { strokeOf } from "@/platform/keymap";
 import { executeAction, getAction } from "@/platform/actions";
 import { showStatusInfo } from "@/workbench/contributions";
 import { installClipboardHooks } from "./clipboard";
+import { vimJumpHistory } from "./jumpHistory";
 import {
   ideActionFor,
   modeAction,
@@ -404,15 +405,16 @@ const caret = "var(--caret, var(--fg-strong))";
 const vimTheme = EditorView.theme({
   // A solid block with the character under it in the editor's background colour, as IdeaVim's
   // block caret: a translucent fill over light text on a dark theme read as a brighter letter.
-  "& .cm-vimCursorLayer .cm-fat-cursor": {
+  "&.cm-focused > .cm-scroller > .cm-vimCursorLayer .cm-fat-cursor": {
     background: caret,
+    outline: "none",
   },
   // The package sets the letter's own colour inline; a partial block (replace, operator-pending)
   // draws no letter.
-  "&.cm-focused .cm-vimCursorLayer .cm-fat-cursor:not([style*='color: transparent'])": {
+  "&.cm-focused > .cm-scroller > .cm-vimCursorLayer .cm-fat-cursor:not([style*='color: transparent'])": {
     color: "var(--bg-editor, var(--bg-island, var(--bg-app))) !important",
   },
-  "&:not(.cm-focused) .cm-vimCursorLayer .cm-fat-cursor": {
+  "&:not(.cm-focused) > .cm-scroller > .cm-vimCursorLayer .cm-fat-cursor": {
     background: "none",
     outline: `1px solid ${caret}`,
   },
@@ -452,6 +454,7 @@ export function vimExtension(ctx?: EditorDocContext): Extension {
       ideHandledKeys,
       vim(),
       modeTracker(ctx),
+      vimJumpHistory(later),
     ]),
     pendingInsertUndoBreak,
     insertUndoBreakExtender,

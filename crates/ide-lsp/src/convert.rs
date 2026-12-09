@@ -49,13 +49,16 @@ impl<'a> Conv<'a> {
     }
 
     fn text(&self, path: &Path) -> Option<Arc<DocText>> {
-        let mut cache = self.cache.lock();
-        cache
-            .entry(path.to_owned())
-            .or_insert_with(|| {
-                (self.lookup)(path).or_else(|| std::fs::read_to_string(path).ok().map(|t| Arc::new(DocText::new(&t))))
-            })
-            .clone()
+        // A hit is the common case (`pos` runs for every token, diagnostic and edit), so look
+        // it up by borrowed key rather than allocating one. The lookup and file read of a miss
+        // run outside the lock: they can be slow and lookup takes locks of its own.
+        let cached = self.cache.lock().get(path).cloned();
+        if let Some(cached) = cached {
+            return cached;
+        }
+        let text =
+            (self.lookup)(path).or_else(|| std::fs::read_to_string(path).ok().map(|t| Arc::new(DocText::new(&t))));
+        self.cache.lock().entry(path.to_owned()).or_insert(text).clone()
     }
 
     pub fn pos(&self, path: &Path, p: lsp::Position) -> Pos {
@@ -810,17 +813,35 @@ pub fn goto_response(conv: &Conv, r: lsp::GotoDefinitionResponse) -> Vec<Locatio
     out
 }
 
+/// Canonicalizes ordinary file locations for project membership and collapses aliases. Roslyn's
+/// generated metadata sources keep their spelling so Roslyn recognizes them when opened.
 pub fn dedup_locations(v: &mut Vec<Location>) {
-    let mut canonical = std::collections::HashMap::new();
-    for location in v.iter_mut().filter(|l| l.uri.is_none()) {
-        let path =
-            canonical.entry(location.path.clone()).or_insert_with(|| dunce::canonicalize(&location.path).ok()).clone();
-        if let Some(path) = path {
-            location.path = path.into();
-        }
-    }
+    let mut canonical = HashMap::new();
     let mut seen = std::collections::HashSet::new();
-    v.retain(|l| seen.insert(l.clone()));
+    v.retain_mut(|location| {
+        let mut key = location.clone();
+        if location.uri.is_none() {
+            let real =
+                canonical.entry(location.path.clone()).or_insert_with(|| dunce::canonicalize(&location.path).ok());
+            if let Some(real) = real {
+                key.path = real.clone().into();
+                if !roslyn_metadata_source(&location.path) || !roslyn_metadata_source(real) {
+                    location.path = key.path.clone();
+                }
+            }
+        }
+        seen.insert(key)
+    });
+}
+
+fn roslyn_metadata_source(path: &Path) -> bool {
+    path.ancestors().skip(1).any(|dir| {
+        dir.parent().and_then(Path::file_name).is_some_and(|name| name == "MetadataAsSource")
+            && dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    })
 }
 
 pub fn highlight(conv: &Conv, path: &Path, h: lsp::DocumentHighlight) -> Highlight {
@@ -1715,6 +1736,40 @@ mod tests {
         assert_eq!(conv.pos(Path::new("/a"), lsp::Position::new(0, 2)), p(0, 1));
     }
 
+    /// A miss runs the lookup outside the cache lock: converting another path from a second
+    /// thread must not wait for it.
+    #[test]
+    fn lookup_runs_without_holding_the_cache_lock() {
+        let state = Arc::new((std::sync::Mutex::new((false, false)), std::sync::Condvar::new()));
+        let lookup_state = state.clone();
+        let conv = Arc::new(Conv::new(Encoding::Utf8, move |path: &Path| {
+            if path == Path::new("/slow") {
+                let (lock, condvar) = &*lookup_state;
+                let mut flags = lock.lock().unwrap();
+                flags.0 = true;
+                condvar.notify_all();
+                let (_guard, timeout) =
+                    condvar.wait_timeout_while(flags, std::time::Duration::from_secs(5), |f| !f.1).unwrap();
+                assert!(!timeout.timed_out(), "the cache lock was held across the lookup");
+            }
+            Some(Arc::new(DocText::new("ab")))
+        }));
+        let slow = {
+            let conv = conv.clone();
+            std::thread::spawn(move || conv.pos(Path::new("/slow"), lsp::Position::new(0, 1)))
+        };
+        let (lock, condvar) = &*state;
+        let mut flags = lock.lock().unwrap();
+        while !flags.0 {
+            flags = condvar.wait(flags).unwrap();
+        }
+        drop(flags);
+        assert_eq!(conv.pos(Path::new("/fast"), lsp::Position::new(0, 1)), p(0, 1));
+        lock.lock().unwrap().1 = true;
+        condvar.notify_all();
+        assert_eq!(slow.join().unwrap(), p(0, 1));
+    }
+
     #[test]
     fn inlay_label_parts_join() {
         let conv = Conv::utf16();
@@ -1844,6 +1899,21 @@ mod alias_tests {
     use super::*;
 
     #[test]
+    fn a_single_alias_outside_the_workspace_resolves_inside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("workspace");
+        let src = workspace.join("Main.cs");
+        let alias = dir.path().join("alias.cs");
+        std::fs::create_dir(&workspace).unwrap();
+        std::fs::write(&src, "class Main {}").unwrap();
+        std::os::unix::fs::symlink(&src, &alias).unwrap();
+        let mut locations =
+            vec![Location { path: alias.into(), range: Range::new(Pos::new(0, 6), Pos::new(0, 10)), uri: None }];
+        dedup_locations(&mut locations);
+        assert_eq!(locations[0].path.as_ref(), dunce::canonicalize(src).unwrap());
+    }
+
+    #[test]
     fn references_to_a_file_and_its_symlink_are_one_location() {
         let dir = tempfile::tempdir().unwrap();
         let real = dir.path().join("main.cpp");
@@ -1857,5 +1927,23 @@ mod alias_tests {
         dedup_locations(&mut locations);
         assert_eq!(locations.len(), 1);
         assert_eq!(locations[0].path.as_ref(), dunce::canonicalize(real).unwrap());
+    }
+
+    #[test]
+    fn roslyn_metadata_locations_keep_the_servers_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+        let file = link.join("MetadataAsSource/0123456789abcdef0123456789abcdef/DecompilationMetadataAsSourceFileProvider/JsonConvert.cs");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "class JsonConvert {}").unwrap();
+        let at = |line| Location {
+            path: file.clone().into(),
+            range: Range::new(Pos::new(line, 0), Pos::new(line, 1)),
+            uri: None,
+        };
+        let mut locations = vec![at(0), Location { path: dunce::canonicalize(&file).unwrap().into(), ..at(0) }, at(2)];
+        dedup_locations(&mut locations);
+        assert_eq!(locations, vec![at(0), at(2)]);
     }
 }

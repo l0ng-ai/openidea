@@ -80,6 +80,17 @@ pub trait PluginWorkspace: Send + Sync {
     ) -> Result<String, HostError> {
         Err(HostError::Failed("agent fork unavailable".into()))
     }
+    /// Start a new agent task in the invoking window's project, unsent, and open it in
+    /// the Agents window for the user to review and send (API 1.21).
+    fn start_agent_task(
+        &self,
+        _client: &str,
+        _provider: &str,
+        _prompt: &str,
+        _fork: Option<(&str, &Path)>,
+    ) -> Result<String, HostError> {
+        Err(HostError::Failed("agent task unavailable".into()))
+    }
 
     /// Roots of the open projects.
     fn projects(&self) -> Vec<PathBuf>;
@@ -108,6 +119,27 @@ pub trait PluginWorkspace: Send + Sync {
     /// `matches`; `None` when no index covers `root` yet (the caller walks the disk instead).
     fn indexed_files(&self, _root: &Path, _matches: &dyn Fn(&Path) -> bool, _limit: usize) -> Option<Vec<PathBuf>> {
         None
+    }
+    /// Cooperatively interruptible variant of [`Self::indexed_files`] with a basename pre-filter.
+    ///
+    /// The default implementation only checks `stopped` once and delegates to `indexed_files`
+    /// without basename pre-filtering or mid-scan interruption; index-backed implementations
+    /// should override this to forward to `ProjectIndex::files_matching_until`.
+    fn indexed_files_until(
+        &self,
+        root: &Path,
+        _name_matches: &dyn Fn(&str) -> bool,
+        matches: &dyn Fn(&Path) -> bool,
+        limit: usize,
+        stopped: &dyn Fn() -> bool,
+    ) -> ide_index::FilesMatch {
+        if stopped() {
+            return ide_index::FilesMatch::Interrupted;
+        }
+        match self.indexed_files(root, matches, limit) {
+            Some(files) => ide_index::FilesMatch::Found(files),
+            None => ide_index::FilesMatch::Empty,
+        }
     }
     /// Sends `method` to the running language server named `server` of the project at
     /// `root`: a request, or with `notify` a notification (the result is null).
@@ -303,8 +335,54 @@ const DEFAULT_STREAM_BUFFER: usize = 256 << 10;
 const DEFAULT_STREAM_MAX_TOTAL: usize = 32 << 20;
 /// Most processes one plugin keeps running at once.
 const MAX_PROCESSES: usize = 8;
+/// Pending `events.schedule` timers per plugin.
+const MAX_TIMERS: usize = 16;
+
+/// A pending `events.schedule` timer: fires `id` in window `client` at `due`.
+#[derive(Clone, Debug)]
+pub(super) struct Timer {
+    pub id: String,
+    pub due: Instant,
+    pub client: Option<String>,
+}
 /// Most output one stream of a handle holds until the plugin reads it.
 const MAX_PENDING: usize = 1 << 20;
+
+/// Fast basename pre-filter extracted from a `globset` pattern with `literal_separator(true)`.
+/// Only skips entries that provably cannot match the full glob; candidates are still verified by `globset`.
+enum GlobNameFilter<'a> {
+    Any,
+    Exact(&'a str),
+    Affix(&'a str, &'a str),
+}
+
+impl<'a> GlobNameFilter<'a> {
+    fn from_glob(glob: &'a str) -> Self {
+        if glob.contains(['{', '}', '[', ']', '?', '\\']) {
+            return Self::Any;
+        }
+        let tail = glob.rsplit('/').next().unwrap_or(glob);
+        if tail.is_empty() || tail == "*" || tail.contains("**") {
+            return Self::Any;
+        }
+        match tail.split_once('*') {
+            None => Self::Exact(tail),
+            Some((prefix, suffix)) if !suffix.contains('*') => Self::Affix(prefix, suffix),
+            Some(_) => Self::Any,
+        }
+    }
+
+    #[inline]
+    fn matches(&self, name: &str) -> bool {
+        match *self {
+            Self::Any => true,
+            Self::Exact(exact) => name == exact,
+            Self::Affix(prefix, suffix) => {
+                name.len() >= prefix.len() + suffix.len() && name.starts_with(prefix) && name.ends_with(suffix)
+            }
+        }
+    }
+}
 /// Most files `find-files` walks before giving up.
 const MAX_WALK: usize = 200_000;
 
@@ -728,6 +806,9 @@ fn append_process_env(command: &mut StdCommand, env: &[(String, String)]) -> Res
         if value.len() > 4096 || value.contains('\0') {
             return Err(HostError::Invalid(format!("the value of {key:?} is too long or holds a NUL")));
         }
+        if super::execution::is_loader_env(key) {
+            return Err(HostError::Invalid(format!("environment variable {key:?} controls program loading")));
+        }
         if inherited.iter().any(|(k, _)| env_name_eq(k, std::ffi::OsStr::new(key))) {
             return Err(HostError::Invalid(format!(
                 "environment variable {key:?} already exists; only new variables may be added"
@@ -799,6 +880,8 @@ pub(super) struct Shared {
     pub subscriptions: Mutex<super::event_paths::Subscriptions>,
     /// Paths outside their project that plugins watch (kept across idle reclaim).
     pub(super) external_watches: super::external_watch::ExternalWatches,
+    /// plugin → its pending `events.schedule` timers (kept across idle reclaim).
+    pub(super) timers: Mutex<HashMap<String, Vec<Timer>>>,
     /// plugin → files it shows problems for, withdrawn when it stops.
     diagnostics: Mutex<HashMap<String, BTreeSet<PathBuf>>>,
     project_generations: Mutex<HashMap<PathBuf, u64>>,
@@ -907,6 +990,7 @@ impl Shared {
             closed_clients: Mutex::default(),
             subscriptions: Mutex::default(),
             external_watches: Default::default(),
+            timers: Mutex::default(),
             diagnostics: Mutex::default(),
             project_generations: Mutex::default(),
             log_tabs: Mutex::default(),
@@ -1053,6 +1137,9 @@ impl Shared {
         self.prompts.lock().retain(|_, entry| entry.client != client);
         drop(closed);
         self.contexts.lock().retain(|(scope, ..), _| scope.as_deref() != Some(client));
+        for timers in self.timers.lock().values_mut() {
+            timers.retain(|t| t.client.as_deref() != Some(client));
+        }
         self.loopbacks.read().forget_window(client);
         self.window_status.lock().retain(|(window, ..), _| window != client);
         self.view_badges.lock().retain(|(window, ..), _| window != client);
@@ -1107,6 +1194,24 @@ impl Shared {
         self.log_tabs
             .lock()
             .retain(|(p, w), _| plugin.is_some_and(|plugin| plugin != p) || window.is_some_and(|window| window != w));
+    }
+
+    /// Removes the timers due at `now`: (plugin, window, id), earliest first.
+    pub(super) fn take_due_timers(&self, now: Instant) -> Vec<(String, Option<String>, String)> {
+        let mut due = Vec::new();
+        let mut all = self.timers.lock();
+        for (plugin, timers) in all.iter_mut() {
+            timers.retain(|t| {
+                if t.due > now {
+                    return true;
+                }
+                due.push((t.due, plugin.clone(), t.client.clone(), t.id.clone()));
+                false
+            });
+        }
+        all.retain(|_, timers| !timers.is_empty());
+        due.sort_by_key(|(at, ..)| *at);
+        due.into_iter().map(|(_, plugin, client, id)| (plugin, client, id)).collect()
     }
 
     pub fn client_closed(&self, client: &str) -> bool {
@@ -1213,6 +1318,7 @@ impl Shared {
         }
         if subscriptions {
             self.external_watches.remove_plugin(plugin);
+            self.timers.lock().remove(plugin);
         }
         if subscriptions && self.subscriptions.lock().remove(plugin) {
             self.sink.emit(None, PluginEvent::SubscriptionsChanged);
@@ -1476,7 +1582,17 @@ impl PluginApi {
         })
     }
 
+    fn require_process_trust(&self, root: Option<&Path>) -> Result<(), HostError> {
+        if let Some(root) = root
+            && !self.shared.workspace().is_some_and(|workspace| workspace.trusted(root))
+        {
+            return Err(HostError::Denied("project is not trusted for process execution".into()));
+        }
+        Ok(())
+    }
+
     pub(super) fn approved_program_in_project(&self, program: &str, root: Option<&Path>) -> Result<PathBuf, HostError> {
+        self.require_process_trust(root)?;
         if let Some(pin) = root.and_then(|root| {
             self.shared.project_pins.read().get(&(self.id().into(), format!("process:{program}"), root.into())).cloned()
         }) {
@@ -2441,6 +2557,23 @@ impl HostApi for PluginApi {
             .ok_or_else(|| HostError::NotFound("window project".into()))?
             .fork_agent_session(client, agent, session_id, cwd)
     }
+    fn start_agent_task(
+        &self,
+        client: &str,
+        provider: &str,
+        prompt: &str,
+        fork: Option<(&str, &Path)>,
+    ) -> Result<String, HostError> {
+        let task_id = self
+            .shared
+            .workspace()
+            .ok_or_else(|| HostError::NotFound("window project".into()))?
+            .start_agent_task(client, provider, prompt, fork)?;
+        self.shared
+            .sink
+            .emit(Some(client), PluginEvent::OpenAgentTask { task_id: task_id.clone(), prompt: prompt.to_owned() });
+        Ok(task_id)
+    }
     fn console_rules(&self, rules: Vec<ide_plugin::ConsoleRule>) -> Result<(), HostError> {
         let rules = super::console_rules::normalize(rules).map_err(HostError::Invalid)?;
         let mut all = self.shared.console_rules.lock();
@@ -2826,14 +2959,20 @@ impl HostApi for PluginApi {
         }
     }
 
-    fn reveal_view(&self, client: Option<&str>, view: &str) -> Result<(), HostError> {
+    fn reveal_view(&self, client: Option<&str>, view: &str, allow_dialogs: bool) -> Result<(), HostError> {
         let client = from_window(client, "reveal a view")?;
-        // A tool window comes to the front; a dialog (API 1.18) opens.
-        let declared = [super::ui_points::VIEWS, super::ui_points::DIALOGS]
-            .into_iter()
-            .any(|point| self.shared.ui.items(point, Some(self.id())).iter().any(|i| i.key == view));
-        if !declared {
-            return Err(HostError::NotFound(format!("the plugin declares no view {view:?}")));
+        // A tool window comes to the front; a dialog (API 1.18) opens only from interactive calls.
+        let is_view = self.shared.ui.items(super::ui_points::VIEWS, Some(self.id())).iter().any(|i| i.key == view);
+        let is_dialog = self.shared.ui.items(super::ui_points::DIALOGS, Some(self.id())).iter().any(|i| i.key == view);
+        if !is_view {
+            if is_dialog && !allow_dialogs {
+                return Err(HostError::Invalid(format!(
+                    "cannot open plugin dialog {view:?} from a non-interactive MCP tool call"
+                )));
+            }
+            if !is_dialog {
+                return Err(HostError::NotFound(format!("the plugin declares no view {view:?}")));
+            }
         }
         self.shared
             .sink
@@ -3336,25 +3475,48 @@ impl HostApi for PluginApi {
         workspace.artifacts(root)
     }
 
-    fn find_files(&self, root: &Path, glob: &str, limit: usize) -> Result<Vec<String>, HostError> {
+    fn find_files(
+        &self,
+        root: &Path,
+        glob: &str,
+        limit: usize,
+        cancel: &CancellationToken,
+        deadline: Instant,
+    ) -> Result<Vec<String>, HostError> {
         let matcher = globset::GlobBuilder::new(glob)
             .literal_separator(true)
             .build()
             .map_err(|e| HostError::Invalid(format!("{glob:?}: {e}")))?
             .compile_matcher();
+        let name_filter = GlobNameFilter::from_glob(glob);
+        let stopped = || cancel.is_cancelled() || Instant::now() >= deadline;
+        let interrupted = || {
+            if cancel.is_cancelled() { HostError::Cancelled } else { HostError::Failed("file search timed out".into()) }
+        };
+        if stopped() {
+            return Err(interrupted());
+        }
         // Project scope visits hidden files and folders (`.github`, `.config`):
         // only `.git` internals stay out, as in the walk below.
         let visible = |rel: &Path| !rel.iter().any(|c| c == ".git");
         // The project index already lists the files: walking a large tree on every call can take
         // longer than an editor provider's deadline (the plugin is then stopped as crashed).
-        if let Some(files) = self
-            .shared
-            .workspace()
-            .and_then(|w| w.indexed_files(root, &|rel| visible(rel) && matcher.is_match(rel), limit))
-        {
-            let mut out: Vec<String> = files.iter().map(|p| to_ipc(p)).collect();
-            out.sort();
-            return Ok(out);
+        if let Some(workspace) = self.shared.workspace() {
+            match workspace.indexed_files_until(
+                root,
+                &|name| name_filter.matches(name),
+                &|rel| visible(rel) && matcher.is_match(rel),
+                limit,
+                &stopped,
+            ) {
+                ide_index::FilesMatch::Found(files) => {
+                    let mut out: Vec<String> = files.iter().map(|p| to_ipc(p)).collect();
+                    out.sort();
+                    return Ok(out);
+                }
+                ide_index::FilesMatch::Interrupted => return Err(interrupted()),
+                ide_index::FilesMatch::Empty => {}
+            }
         }
         // A project window group's members are project scope too (their files
         // are in the group's index, and a group root holds none of them).
@@ -3362,6 +3524,9 @@ impl HostApi for PluginApi {
         roots.extend(self.member_roots(root));
         let mut out = Vec::new();
         'walk: for root in &roots {
+            if stopped() {
+                return Err(interrupted());
+            }
             for (n, entry) in ignore::WalkBuilder::new(root)
                 .hidden(false)
                 .filter_entry(|e| e.file_name() != ".git")
@@ -3369,10 +3534,18 @@ impl HostApi for PluginApi {
                 .flatten()
                 .enumerate()
             {
+                if n & 0xff == 0 && stopped() {
+                    return Err(interrupted());
+                }
                 if n >= MAX_WALK || out.len() >= limit {
                     break 'walk;
                 }
                 if !entry.file_type().is_some_and(|t| t.is_file()) {
+                    continue;
+                }
+                if let Some(fname) = entry.file_name().to_str()
+                    && !name_filter.matches(fname)
+                {
                     continue;
                 }
                 let Ok(rel) = entry.path().strip_prefix(root) else { continue };
@@ -3380,6 +3553,9 @@ impl HostApi for PluginApi {
                     out.push(to_ipc(entry.path()));
                 }
             }
+        }
+        if stopped() {
+            return Err(interrupted());
         }
         out.sort();
         Ok(out)
@@ -3663,6 +3839,7 @@ impl HostApi for PluginApi {
             .and_then(|o| o.max_output_bytes)
             .map(|b| (b as usize).clamp(1 << 10, MAX_ALLOWED_OUTPUT))
             .unwrap_or(MAX_OUTPUT);
+        self.require_process_trust(cmd.approval_root.as_deref())?;
         let binary = self.approved_program_in_project(&cmd.program, cwd.or(cmd.approval_root.as_deref()))?;
         let cwd = self.spawn_dir(cwd);
         let mut command = StdCommand::new(&binary);
@@ -3797,6 +3974,27 @@ impl HostApi for PluginApi {
             self.shared.sink.emit(None, PluginEvent::SubscriptionsChanged);
         }
     }
+
+    fn schedule(&self, client: Option<&str>, id: &str, after: Duration) -> Result<(), HostError> {
+        if client.is_some_and(|c| self.shared.client_closed(c)) {
+            return Err(HostError::Cancelled);
+        }
+        let mut timers = self.shared.timers.lock();
+        let mine = timers.entry(self.id().to_owned()).or_default();
+        mine.retain(|t| t.id != id);
+        if mine.len() >= MAX_TIMERS {
+            return Err(HostError::Invalid(format!("at most {MAX_TIMERS} timers may be pending: cancel one first")));
+        }
+        mine.push(Timer { id: id.to_owned(), due: Instant::now() + after, client: client.map(str::to_owned) });
+        Ok(())
+    }
+
+    fn cancel_schedule(&self, id: &str) {
+        let mut timers = self.shared.timers.lock();
+        if let Some(mine) = timers.get_mut(self.id()) {
+            mine.retain(|t| t.id != id);
+        }
+    }
     fn start_process(&self, cmd: ProcessCommand, cwd: Option<&Path>, client: Option<&str>) -> Result<u64, HostError> {
         self.start_process_stream(cmd, cwd, client, None)
     }
@@ -3808,6 +4006,7 @@ impl HostApi for PluginApi {
         client: Option<&str>,
         options: Option<ProcessOptions>,
     ) -> Result<u64, HostError> {
+        self.require_process_trust(cmd.approval_root.as_deref())?;
         let binary = self.approved_program_in_project(&cmd.program, cwd.or(cmd.approval_root.as_deref()))?;
         let cwd = self.spawn_dir(cwd);
         if client.is_some_and(|c| self.shared.closed_clients.lock().contains(c)) {
@@ -4095,7 +4294,7 @@ impl HostApi for PluginApi {
         Ok(())
     }
 
-    fn post_view_message(&self, view: &str, message: String) -> Result<(), HostError> {
+    fn post_view_message(&self, client: Option<&str>, view: &str, message: String) -> Result<(), HostError> {
         let declared = super::ui_points::WEB_POINTS
             .iter()
             .any(|point| self.shared.ui.items(point, Some(self.id())).iter().any(|i| i.key == view));
@@ -4103,7 +4302,7 @@ impl HostApi for PluginApi {
             return Err(HostError::NotFound(format!("the plugin declares no view {view:?}")));
         }
         let event = PluginEvent::ViewMessage { plugin_id: self.id().to_owned(), view: view.to_owned(), message };
-        self.shared.sink.emit(None, event);
+        self.shared.sink.emit(client, event);
         Ok(())
     }
 
@@ -4242,7 +4441,7 @@ impl HostApi for PluginApi {
         if private {
             ide_vfs::write_atomic_private(real, bytes).map(drop).map_err(|e| not_writable(real, e))
         } else {
-            ide_vfs::write_atomic(real, bytes).map(drop).map_err(|e| not_writable(real, e))
+            ide_vfs::save_file(real, bytes).map(drop).map_err(|e| not_writable(real, e))
         }
     }
 }
@@ -4327,7 +4526,11 @@ impl HostWorkspace {
     /// The open project whose workspace group contains `root` (the group root
     /// itself matches `p.root == root` and needs no member lookup).
     fn project_covering(&self, root: &Path) -> Option<Arc<crate::project::Project>> {
-        self.projects().into_iter().find(|p| {
+        self.projects_covering(root).next()
+    }
+
+    fn projects_covering<'a>(&self, root: &'a Path) -> impl Iterator<Item = Arc<crate::project::Project>> + 'a {
+        self.projects().into_iter().filter(move |p| {
             p.root == root || crate::project::workspace_member_roots(&p.root).iter().any(|m| m.as_path() == root)
         })
     }
@@ -4391,6 +4594,31 @@ impl PluginWorkspace for HostWorkspace {
         project.require_trust().map_err(failed)?;
         // Scans the recorded transcripts on disk; plugin calls already run off the UI thread.
         Ok(project.agents.fork_session(agent, session_id, cwd).map_err(failed)?.id)
+    }
+
+    fn start_agent_task(
+        &self,
+        client: &str,
+        provider: &str,
+        prompt: &str,
+        fork: Option<(&str, &Path)>,
+    ) -> Result<String, HostError> {
+        let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
+        let project = host.project(client).map_err(failed)?;
+        project.require_trust().map_err(failed)?;
+        if let Some((session_id, cwd)) = fork {
+            // The fork path validates the recording and builds the invocation itself.
+            return Ok(project.agents.fork_session(provider, session_id, cwd).map_err(failed)?.id);
+        }
+        let request = ide_agent::NewAgentTask {
+            prompt: ide_agent::AgentPrompt { text: prompt.to_owned(), ..Default::default() },
+            provider: provider.to_owned(),
+            isolation: ide_agent::Isolation::Local,
+            // Unsent: the prompt only names the task; the user reviews it in the Agents window and sends.
+            idle: true,
+            ..Default::default()
+        };
+        Ok(host.runtime.block_on(project.agents.create(request)).map_err(failed)?.id)
     }
 
     fn buffer_text_in(&self, client: Option<&str>, path: &Path) -> Option<String> {
@@ -4560,6 +4788,20 @@ impl PluginWorkspace for HostWorkspace {
         HostWorkspace::project_covering(self, root)?.index.files_matching(root, matches, limit)
     }
 
+    fn indexed_files_until(
+        &self,
+        root: &Path,
+        name_matches: &dyn Fn(&str) -> bool,
+        matches: &dyn Fn(&Path) -> bool,
+        limit: usize,
+        stopped: &dyn Fn() -> bool,
+    ) -> ide_index::FilesMatch {
+        let Some(project) = HostWorkspace::project_covering(self, root) else {
+            return ide_index::FilesMatch::Empty;
+        };
+        project.index.files_matching_until(root, name_matches, matches, limit, &stopped)
+    }
+
     fn symbols(
         &self,
         root: &Path,
@@ -4683,7 +4925,10 @@ impl PluginWorkspace for HostWorkspace {
 
     fn trusted(&self, root: &Path) -> bool {
         // A workspace member is as trusted as the group's project it was opened with.
-        HostWorkspace::project_covering(self, root).is_some_and(|p| p.is_trusted())
+        // A root can also be open in a LightEdit window. A root-only callback
+        // cannot borrow the trust of a different window on the same directory.
+        let mut projects = self.projects_covering(root).peekable();
+        projects.peek().is_some() && projects.all(|p| !p.light && p.is_trusted())
     }
 
     fn repositories(&self, root: &Path) -> Result<ide_vcs::Repos, HostError> {
@@ -5117,7 +5362,9 @@ mod tests {
         let file = root.join("src/Example.java");
         std::fs::write(&file, "class Example {}\n").unwrap();
         let api = api(&root, Arc::default());
-        assert_eq!(api.find_files(&root, "**/*.java", 8).unwrap(), [to_ipc(&file)]);
+        let cancel = CancellationToken::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        assert_eq!(api.find_files(&root, "**/*.java", 8, &cancel, deadline).unwrap(), [to_ipc(&file)]);
         assert_eq!(api.vcs_status(&root).unwrap().unwrap().root, to_ipc(&root));
     }
 
@@ -5157,29 +5404,72 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(tmp.path()).unwrap();
         let api = api(&root, Arc::default());
+        let cancel = CancellationToken::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
         *api.shared.workspace.write() = Some(Arc::new(Indexed(
             root.clone(),
             vec!["src/b/UserMapper.xml", "src/a/OrderMapper.xml", ".idea/workspace.xml", ".git/index.xml", "pom.xml"],
         )));
         // Listed by the index, not walked: none of these exist on disk.
         assert_eq!(
-            api.find_files(&root, "**/*Mapper.xml", 10).unwrap(),
+            api.find_files(&root, "**/*Mapper.xml", 10, &cancel, deadline).unwrap(),
             [to_ipc(&root.join("src/a/OrderMapper.xml")), to_ipc(&root.join("src/b/UserMapper.xml"))]
         );
         // Hidden folders are visited like any project scope; `.git` internals are not.
-        assert_eq!(api.find_files(&root, "**/*.xml", 10).unwrap().len(), 4);
-        assert_eq!(api.find_files(&root, ".idea/*.xml", 10).unwrap(), [to_ipc(&root.join(".idea/workspace.xml"))]);
-        assert_eq!(api.find_files(&root, "**/*.xml", 1).unwrap().len(), 1);
+        assert_eq!(api.find_files(&root, "**/*.xml", 10, &cancel, deadline).unwrap().len(), 4);
+        assert_eq!(
+            api.find_files(&root, ".idea/*.xml", 10, &cancel, deadline).unwrap(),
+            [to_ipc(&root.join(".idea/workspace.xml"))]
+        );
+        assert_eq!(api.find_files(&root, "**/*.xml", 1, &cancel, deadline).unwrap().len(), 1);
+        // Brace / character-class globs bypass literal basename pre-filtering cleanly.
+        assert_eq!(
+            api.find_files(&root, "**/{pom,workspace}.{xml,yml}", 10, &cancel, deadline).unwrap(),
+            [to_ipc(&root.join(".idea/workspace.xml")), to_ipc(&root.join("pom.xml"))]
+        );
         // Another root: no index covers it, so the disk is walked.
         let other = root.join("other");
         std::fs::create_dir_all(other.join(".config/tool")).unwrap();
         std::fs::write(other.join("a.xml"), "").unwrap();
         std::fs::write(other.join(".config/tool/index.xml"), "").unwrap();
-        assert_eq!(api.find_files(&other, "*.xml", 10).unwrap(), [to_ipc(&other.join("a.xml"))]);
+        assert_eq!(api.find_files(&other, "*.xml", 10, &cancel, deadline).unwrap(), [to_ipc(&other.join("a.xml"))]);
         assert_eq!(
-            api.find_files(&other, ".config/tool/*.xml", 10).unwrap(),
+            api.find_files(&other, ".config/tool/*.xml", 10, &cancel, deadline).unwrap(),
             [to_ipc(&other.join(".config/tool/index.xml"))]
         );
+    }
+
+    #[test]
+    fn find_files_honours_deadline_and_cancellation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::write(root.join("Chart.yaml"), "name: demo\n").unwrap();
+        let api = api(&root, Arc::default());
+
+        // Past deadline returns a recoverable failure instead of completing or hanging.
+        let expired = Instant::now().checked_sub(Duration::from_millis(1)).unwrap_or_else(Instant::now);
+        let err = api.find_files(&root, "**/Chart.yaml", 10, &CancellationToken::new(), expired).unwrap_err();
+        assert!(matches!(err, HostError::Failed(ref msg) if msg.contains("timed out")), "{err:?}");
+
+        // Cancelled token returns HostError::Cancelled.
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let err =
+            api.find_files(&root, "**/Chart.yaml", 10, &cancel, Instant::now() + Duration::from_secs(5)).unwrap_err();
+        assert!(matches!(err, HostError::Cancelled), "{err:?}");
+
+        // GlobNameFilter soundness across exact, affix, wildcard, and metacharacter patterns.
+        assert!(GlobNameFilter::from_glob("**/Chart.yaml").matches("Chart.yaml"));
+        assert!(!GlobNameFilter::from_glob("**/Chart.yaml").matches("Chart.yml"));
+        assert!(GlobNameFilter::from_glob("**/*Mapper.xml").matches("UserMapper.xml"));
+        assert!(!GlobNameFilter::from_glob("**/*Mapper.xml").matches("pom.xml"));
+        assert!(GlobNameFilter::from_glob("**/values-*.yaml").matches("values-prod.yaml"));
+        assert!(!GlobNameFilter::from_glob("**/values-*.yaml").matches("values.yaml"));
+        assert!(GlobNameFilter::from_glob("**/a*b").matches("ab"));
+        assert!(!GlobNameFilter::from_glob("**/a*b").matches("a"));
+        assert!(GlobNameFilter::from_glob("**/{Chart,values}.yaml").matches("anything"));
+        assert!(GlobNameFilter::from_glob("**/Chart.y?ml").matches("anything"));
+        assert!(GlobNameFilter::from_glob("src/**").matches("anything"));
     }
 
     /// A workspace whose container root has no files: the member holds them.
@@ -5221,14 +5511,22 @@ mod tests {
         std::fs::write(root.join(".openidea/workspace.json"), "{}").unwrap();
         std::fs::write(member.join("src/UserMapper.xml"), "<mapper/>").unwrap();
         let api = api(&root, Arc::default());
+        let cancel = CancellationToken::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
         *api.shared.workspace.write() = Some(Arc::new(Members(root.clone(), vec![member.clone()])));
         // The container holds no sources: the member's files are project scope.
-        assert_eq!(api.find_files(&root, "**/*Mapper.xml", 10).unwrap(), [to_ipc(&member.join("src/UserMapper.xml"))]);
+        assert_eq!(
+            api.find_files(&root, "**/*Mapper.xml", 10, &cancel, deadline).unwrap(),
+            [to_ipc(&member.join("src/UserMapper.xml"))]
+        );
         // A member root lists its own files, like any project root.
-        assert_eq!(api.find_files(&member, "src/*.xml", 10).unwrap(), [to_ipc(&member.join("src/UserMapper.xml"))]);
+        assert_eq!(
+            api.find_files(&member, "src/*.xml", 10, &cancel, deadline).unwrap(),
+            [to_ipc(&member.join("src/UserMapper.xml"))]
+        );
         // And a path outside the group is never listed.
         std::fs::write(base.join("OutsideMapper.xml"), "<mapper/>").unwrap();
-        assert!(api.find_files(&root, "**/*Mapper.xml", 10).unwrap().len() == 1);
+        assert!(api.find_files(&root, "**/*Mapper.xml", 10, &cancel, deadline).unwrap().len() == 1);
     }
 
     #[test]
@@ -5249,7 +5547,7 @@ mod tests {
             .0
             .into_string()
             .unwrap();
-        for key in ["PATH".to_owned(), inherited] {
+        for key in ["PATH".to_owned(), "LD_PRELOAD".to_owned(), "NODE_OPTIONS".to_owned(), inherited] {
             let cmd = ProcessCommand {
                 program: "lint".into(),
                 env: vec![(key.clone(), "replacement".into())],
@@ -5865,6 +6163,33 @@ impl PluginApi {
         items
             .iter_mut()
             .for_each(|d| d.colors = d.colors.take().filter(|c| c.foreground.is_some() || c.background.is_some()));
+        // Hover-card actions (API 1.21): bounded, and each command must be one the plugin declares.
+        for item in &items {
+            if item.actions.len() > 4 {
+                return Err(HostError::Invalid("at most 4 actions per decoration".into()));
+            }
+            for a in &item.actions {
+                if a.label.is_empty() || a.label.len() > 64 || a.label.chars().any(char::is_control) {
+                    return Err(HostError::Invalid(
+                        "action label must be 1-64 bytes without control characters".into(),
+                    ));
+                }
+                if a.tooltip.as_ref().is_some_and(|t| t.len() > 256) {
+                    return Err(HostError::Invalid("action tooltip is at most 256 bytes".into()));
+                }
+                if a.argument.as_ref().is_some_and(|s| s.len() > 4096) {
+                    return Err(HostError::Invalid("action argument is at most 4 KiB".into()));
+                }
+            }
+        }
+        if items.iter().any(|d| !d.actions.is_empty()) {
+            let commands = self.shared.ui.items("commands", Some(self.id()));
+            for a in items.iter().flat_map(|d| &d.actions) {
+                if !commands.iter().any(|c| c.key == a.command) {
+                    return Err(HostError::NotFound(format!("the plugin declares no command {:?}", a.command)));
+                }
+            }
+        }
         // An item with its own colors (API 1.17) may leave the style empty.
         items.retain(|d| decoration_style(&d.style) || (d.style.is_empty() && d.colors.is_some()));
         if items.iter().any(|d| d.range.start > d.range.end) {
@@ -6152,6 +6477,19 @@ mod workbench_tests {
             })
         }
     }
+    #[test]
+    fn restricted_invocation_denies_process_even_without_a_project_cwd() {
+        let tmp = tempfile::tempdir().unwrap();
+        let api = api(tmp.path(), false, None);
+        let cmd =
+            ProcessCommand { program: "unused".into(), approval_root: Some(tmp.path().into()), ..Default::default() };
+        assert!(matches!(api.start_process(cmd.clone(), None, None), Err(HostError::Denied(_))));
+        assert!(matches!(
+            api.run_process(cmd, None, None, &CancellationToken::new(), Duration::from_secs(1)),
+            Err(HostError::Denied(_))
+        ));
+    }
+
     fn api(root: &Path, trusted: bool, text: Option<&str>) -> PluginApi {
         let manifest = ide_extension::Manifest::parse(
             "id = \"test\"\nname = \"Test\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.4\"\n",
@@ -6217,6 +6555,7 @@ mod workbench_tests {
             after: Some("after".into()),
             markdown_hover: None,
             colors: None,
+            actions: vec![],
         };
         api.decorations(Some(&path), "set", vec![item("highlight"), item("unknown")]).unwrap();
         assert_eq!(api.shared.decoration_sets()["test"][0].items.len(), 1);

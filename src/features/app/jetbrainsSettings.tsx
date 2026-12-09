@@ -8,6 +8,7 @@
 import { Fragment, useEffect, useState } from "react";
 import type {
   CustomKeymap,
+  DataSource,
   JetBrainsRecentImport,
   JetBrainsSettings,
   LanguageCodeStyle,
@@ -22,7 +23,7 @@ import { addIdeaKeymap, parseIdeaKeymap } from "@/platform/ideaKeymap";
 import { call, commands } from "@/platform/ipc";
 import { guessOs } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
-import { notifications } from "@/workbench/contributions";
+import { maybeDatabaseService, notifications } from "@/workbench/contributions";
 import { ask } from "@/workbench/messages";
 import { loadRecent } from "@/features/welcome/recent";
 import { parseJetBrainsTemplates, type JetBrainsTemplateImport } from "@/features/templates/live/jetbrains";
@@ -62,6 +63,8 @@ export interface JetBrainsImportPlan {
   inspectionProfiles?: { id: string; name: string }[];
   /** Installed plugins: offered for install after the import, or turned into settings. */
   plugins?: JetBrainsPluginsImport;
+  /** The Database tool's data sources, added app-wide once after confirmation. */
+  dataSources?: DataSource[];
   /** Custom live templates are committed once after confirmation, not through settings writes. */
   liveTemplates?: JetBrainsTemplateImport;
 }
@@ -77,6 +80,56 @@ interface CurrentSettings {
   };
   customKeymaps?: Record<string, CustomKeymap>;
   inspections?: unknown;
+  languages?: { java?: { addedJdks?: string[] } };
+}
+
+/** The JDK home at `path` as Add JDK from Disk would add it; null when it is not one. */
+export type JdkAt = (path: string) => Promise<string | null>;
+
+const jdkHome: JdkAt = (path) =>
+  call(commands.sdkJdkAt(path)).then(
+    (sdk) => sdk?.path ?? null,
+    () => null,
+  );
+
+/** The Java SDKs of `options/jdk.table.xml`: name and home. */
+function jdkTable(xml: string | undefined): { name: string; home: string }[] {
+  if (!xml) return [];
+  const doc = new DOMParser().parseFromString(xml, "application/xml");
+  if (doc.querySelector("parsererror")) return [];
+  const value = (jdk: Element, tag: string) =>
+    Array.from(jdk.children)
+      .find((c) => c.tagName === tag)
+      ?.getAttribute("value") ?? "";
+  return Array.from(doc.querySelectorAll('component[name="ProjectJdkTable"] > jdk')).flatMap((jdk) =>
+    value(jdk, "type") === "JavaSDK" && value(jdk, "homePath")
+      ? [{ name: value(jdk, "name") || value(jdk, "homePath"), home: value(jdk, "homePath") }]
+      : [],
+  );
+}
+
+/**
+ * The default project's Maven settings in `options/project.default.xml`. The home counts only
+ * when it is a folder: the wrapper and the bundled Mavens are what OpenIDEA does with no home.
+ */
+function mavenDefaults(xml: string | undefined): { home?: string; userSettings?: string; localRepository?: string } {
+  if (!xml) return {};
+  const doc = new DOMParser().parseFromString(xml, "application/xml");
+  if (doc.querySelector("parsererror")) return {};
+  const general = optionValues(
+    doc.querySelector('defaultProject > component[name="MavenImportPreferences"] MavenGeneralSettings'),
+  );
+  const type = general.get("mavenHomeTypeForPersistence");
+  const legacy = general.get("mavenHome");
+  const home =
+    type === undefined || type === "CUSTOM"
+      ? general.get("customMavenHome") || (legacy && /^([/~]|[A-Za-z]:[\\/])/.test(legacy) ? legacy : undefined)
+      : undefined;
+  return {
+    home: home || undefined,
+    userSettings: general.get("userSettingsFile") || undefined,
+    localRepository: general.get("localRepository") || undefined,
+  };
 }
 
 const USER_PREFIX = "_@user_";
@@ -168,6 +221,7 @@ export async function planJetBrainsImport(
   current: CurrentSettings,
   fontHeight: FontHeight = measuredFontHeight,
   languages?: readonly LanguageInfo[],
+  jdkAt: JdkAt = jdkHome,
 ): Promise<JetBrainsImportPlan> {
   const { editor } = current;
   const plan: JetBrainsImportPlan = {
@@ -383,6 +437,54 @@ export async function planJetBrainsImport(
   const general = options(bundle.files["options/ide.general.xml"], "GeneralSettings");
   add("general.confirmExit", bool(general.get("confirmExit")), tx("Confirm before exiting the IDE"));
 
+  const jdks = jdkTable(bundle.files["options/jdk.table.xml"]);
+  if (jdks.length) {
+    const added = current.languages?.java?.addedJdks ?? [];
+    const found: string[] = [];
+    const homes = [...added];
+    for (const jdk of jdks) {
+      // oxlint-disable-next-line no-await-in-loop -- a handful of homes, checked in order so the first name wins
+      const home = await jdkAt(jdk.home);
+      if (!home) plan.skipped.push(tx`${jdk.name} (JDK home not found)`);
+      else if (!homes.includes(home)) {
+        homes.push(home);
+        found.push(jdk.name);
+      }
+    }
+    if (found.length) {
+      plan.writes.push(["languages.java.addedJdks", homes]);
+      plan.rows.push({ label: tx("JDKs"), value: found.join(", ") });
+    }
+  }
+  const maven = mavenDefaults(bundle.files["options/project.default.xml"]);
+  add("languages.java.maven.home", maven.home, tx("Maven home path"));
+  add("languages.java.maven.userSettings", maven.userSettings, tx("User settings file"));
+  add("languages.java.maven.localRepository", maven.localRepository, tx("Local repository"));
+
+  // Gradle settings for new projects; values IDEA leaves at their defaults are not written.
+  const gradle = options(bundle.files["options/gradle.default.xml"], "GradleDefaultProjectSettings");
+  const gradleHome = gradle.get("gradleHome");
+  if (gradle.get("distributionType") === "LOCAL" && gradleHome) {
+    add("languages.java.gradle.distribution", "local", tx("Distribution"), tx("Local installation"));
+    add("languages.java.gradle.home", gradleHome, tx("Gradle home"));
+  }
+  const delegated = bool(gradle.get("delegatedBuild"));
+  if (delegated !== undefined)
+    add(
+      "languages.java.gradle.runUsing",
+      delegated ? "gradle" : "ide",
+      tx("Build and run using"),
+      delegated ? "Gradle" : "OpenIDEA",
+    );
+  // A JDK by name; `#USE_PROJECT_JDK`, `#JAVA_HOME` and the like are what each build resolves.
+  const gradleJvm = jdks.find((jdk) => jdk.name === gradle.get("gradleJvm"));
+  const gradleJvmHome = gradleJvm && (await jdkAt(gradleJvm.home));
+  if (gradleJvm && gradleJvmHome) add("languages.java.gradle.jvm", gradleJvmHome, tx("Gradle JVM"), gradleJvm.name);
+  const gradleUserHome = options(bundle.files["options/gradle.settings.xml"], "GradleSystemSettings").get(
+    "serviceDirectoryPath",
+  );
+  add("languages.java.gradle.userHome", gradleUserHome || undefined, tx("Gradle user home"));
+
   const templateFiles = Object.fromEntries(
     Object.entries(bundle.files).filter(([file]) => /^templates\/[^/]+\.xml$/.test(file)),
   );
@@ -418,6 +520,25 @@ export async function planJetBrainsImport(
 
   const has = (prefix: string) => bundle.entries.some((e) => e.startsWith(prefix));
   if (has("codestyles/")) plan.skipped.push(tx("Code Style options other than Tabs and Indents"));
+  const dataSourcesXml = bundle.files["options/dataSources.xml"];
+  const home = dataSourcesXml
+    ? await import("@tauri-apps/api/path").then((paths) => paths.homeDir()).catch(() => undefined)
+    : undefined;
+  const { sources, skipped } = maybeDatabaseService()?.parseJetBrainsDataSources(
+    dataSourcesXml,
+    bundle.files["options/dataSources.local.xml"],
+    home,
+  ) ?? { sources: [], skipped: 0 };
+  if (sources.length) {
+    plan.dataSources = sources;
+    const imported = sources.length;
+    plan.rows.push({
+      label: tx("Data sources"),
+      value: skipped ? tx`${imported} to import, ${skipped} skipped` : tx`${imported} to import`,
+    });
+  } else if (skipped) {
+    plan.invalid.push(tx`${skipped} data sources without usable connection details`);
+  }
   if (bundle.files["installed.txt"]) {
     const plugins = planJetBrainsPlugins(bundle.files["installed.txt"], bundle.files["disabled_plugins.txt"]);
     plan.plugins = plugins;
@@ -513,7 +634,14 @@ export async function importJetBrainsSettings(path: string) {
         .then((market) => suggestPlugins(plugins.candidates, market))
         .catch(() => null)
     : undefined;
-  if (!plan.writes.length && !plan.liveTemplates?.templates.length && !pending && !plugins?.vim && !hasRecent) {
+  if (
+    !plan.writes.length &&
+    !plan.liveTemplates?.templates.length &&
+    !pending &&
+    !plugins?.vim &&
+    !hasRecent &&
+    !plan.dataSources?.length
+  ) {
     const details = [...plan.invalid, ...(plan.liveTemplates?.skipped ?? [])].join(", ");
     notifications().notify({
       level: "warning",
@@ -536,13 +664,20 @@ export async function importJetBrainsSettings(path: string) {
     settings = await call(commands.settingsSet("global", key, JSON.stringify(value)));
   if (plan.liveTemplates?.templates.length) saveImportedTemplates(plan.liveTemplates.templates);
   useProject.setState({ settings });
+  const dataSources = plan.dataSources?.length ? await call(commands.dbImportGlobalSources(plan.dataSources)) : null;
   if (plugins?.vim && !actionToggled(getAction("vim.toggle"))) void executeAction("vim.toggle");
   const imported = hasRecent ? await call(commands.recentImportJetbrains(path, false)).catch(() => null) : null;
   if (imported) void loadRecent();
   notifications().notify({
     level: "info",
     title: "Settings imported",
-    body: imported ? recentImportSummary(imported) : path,
+    body:
+      [
+        imported ? recentImportSummary(imported) : null,
+        dataSources === null ? null : tx`Data sources added: ${dataSources}`,
+      ]
+        .filter(Boolean)
+        .join("\n") || path,
     key: "app.settingsImport",
   });
   if (useProject.getState().project && plan.inspectionProfiles?.length)

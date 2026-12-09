@@ -13,11 +13,12 @@ import type { PluginInfo, ThemeDef } from "@/bindings";
 import { pluginIconName } from "./pluginIcon";
 import { executeAction, registerAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
-import { addContributedTheme, pluginThemeRef } from "@/platform/themes";
+import { addContributedScheme, addContributedTheme, pluginSchemeRef, pluginThemeRef } from "@/platform/themes";
+import { isEditorPalette } from "@/platform/colorScheme";
 import { currentThemeChoice, setTheme, useThemeOverride } from "@/workbench/theme";
 import { isGitActionArgument } from "@/workbench/gitActions";
 import { useProject } from "@/platform/project";
-import { Button, Kbd, T } from "@/ui";
+import { Badge, Button, Kbd, T } from "@/ui";
 import { addIconTheme, iconThemeKey, selectIconTheme, useSelectedIconTheme } from "./iconThemes";
 import { defineUiPoint, type UiItem } from "./projection";
 import { SecretsDetails, type SecretDecl } from "./secrets";
@@ -53,6 +54,7 @@ interface CommandDecl {
   icon?: string | null;
   category?: string | null;
   when?: string | null;
+  hidden?: boolean;
 }
 
 function CommandsDetails({ plugin, items }: { plugin: PluginInfo; items: UiItem<CommandDecl>[] }) {
@@ -64,6 +66,13 @@ function CommandsDetails({ plugin, items }: { plugin: PluginInfo; items: UiItem<
         return (
           <li key={c.id} className={styles.item}>
             <span className={styles.itemMain}>{c.title}</span>
+            {c.hidden && (
+              <span title={tx("Not listed in Search Everywhere or the Keymap")}>
+                <Badge>
+                  <T>Hidden</T>
+                </Badge>
+              </span>
+            )}
             <Kbd action={actionId} />
             <span className={styles.mono} title={tx("Action id (bind it in Keymap)")}>
               {actionId}
@@ -267,6 +276,8 @@ export function defineCoreUiPoints(): () => void {
                 ? pluginIconName(pluginId, plugin.icon)
                 : "package",
           when: decl.when ?? undefined,
+          // Plumbing a gutter action, link or menu runs: kept out of Search Everywhere and the keymap.
+          hidden: decl.hidden ?? false,
           verbatim: true,
           // A command can call a model or a server; its toolbar button must show the click was taken.
           indicatesRunning: true,
@@ -301,15 +312,31 @@ export function defineCoreUiPoints(): () => void {
       Details: CommandsDetails,
     }),
     // Offered by every theme picker while the plugin is live; `followThemeSetting` applies the selected one.
+    // A theme that paints the editor also lends its editor colours to the color scheme pickers: they
+    // stay under any UI theme, while "Theme default" follows the theme.
     defineUiPoint<ThemeDef>("themes", {
       title: "Themes",
-      project: ({ pluginId, decl }, { plugin }) =>
-        addContributedTheme({
+      project: ({ pluginId, decl }, { plugin }) => {
+        const offTheme = addContributedTheme({
           id: pluginThemeRef(pluginId, decl.id),
           label: decl.name,
           kind: decl.kind === "light" ? "light" : "dark",
           origin: plugin.name,
-        }),
+        });
+        const offScheme = isEditorPalette(decl.tokens)
+          ? addContributedScheme({
+              id: pluginSchemeRef(pluginId, decl.id),
+              label: decl.name,
+              kind: decl.kind === "light" ? "light" : "dark",
+              origin: plugin.name,
+              tokens: decl.tokens,
+            })
+          : undefined;
+        return () => {
+          offTheme();
+          offScheme?.();
+        };
+      },
       Details: ThemesDetails,
     }),
     defineUiPoint<IconThemeDecl>("iconThemes", {

@@ -219,6 +219,15 @@ pub fn window_toggle_fullscreen(window: WebviewWindow) -> IdeResult<bool> {
     crate::window_groups::toggle_fullscreen(&window)
 }
 
+/// Starts the system's dictation in this window's focused text field (macOS Dictation, Windows
+/// voice typing). Unavailable on other systems.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn window_start_dictation(window: WebviewWindow) -> IdeResult<()> {
+    crate::dictation::start(&window)
+}
+
 /// Fills the work area without the platform zoom animation. Returns whether it is filled now.
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -249,7 +258,6 @@ pub fn window_flash_taskbar(window: WebviewWindow, flash: bool) -> IdeResult<()>
 #[specta::specta]
 pub fn window_set_smooth_scrolling(window: WebviewWindow, enabled: bool) -> IdeResult<()> {
     #[cfg(target_os = "linux")]
-    #[allow(clippy::disallowed_methods)]
     window
         .with_webview(move |platform| crate::linux_webkit::set_smooth_scrolling(&platform, enabled))
         .map_err(|e| IdeError::internal(e.to_string()))?;
@@ -755,7 +763,7 @@ pub(crate) async fn check_update(app: &AppHandle, source: UpdateSource) -> IdeRe
     let update = tokio::time::timeout(std::time::Duration::from_secs(60), updater.check())
         .await
         .map_err(|e| IdeError::unavailable(e.to_string()))?
-        .map_err(|e| IdeError::unavailable(e.to_string()))?;
+        .map_err(|e| IdeError::unavailable(ide_http::client::describe(&e)))?;
     Ok(UpdateCheck {
         enabled: true,
         update: update.map(|u| UpdateInfo {
@@ -1190,6 +1198,7 @@ ide_command::desktop_domain!(
     window_ready_to_close,
     window_set_smooth_scrolling,
     window_set_titlebar_height,
+    window_start_dictation,
     window_take_launch,
     window_take_settings_init,
     window_toggle_fullscreen,

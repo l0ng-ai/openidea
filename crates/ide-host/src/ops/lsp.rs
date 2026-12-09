@@ -73,7 +73,12 @@ pub async fn lsp_completion(
     let project = host.project(window)?;
     // Typing on in a word whose list only some plugins marked incomplete: ask those plugins
     // again and keep the rest (the language server's list, the other plugins' items).
-    let word = project.documents.snapshot(doc).ok().and_then(|snap| CompletionWord::at(&snap.text, pos));
+    let word = project
+        .documents
+        .line(doc, pos.line)
+        .ok()
+        .flatten()
+        .and_then(|line| CompletionWord::at_line(&line, pos.line, pos.col));
     let resumed = match (&word, trigger.is_none()) {
         (Some(word), true) => project
             .completion_session
@@ -146,26 +151,25 @@ pub(crate) struct CompletionWord {
 }
 
 impl CompletionWord {
-    /// The identifier ending at `pos` in `text` (possibly empty, right after a `.`).
-    fn at(text: &str, pos: Pos) -> Option<Self> {
-        let line = text.split('\n').nth(pos.line as usize)?.trim_end_matches('\r');
-        let mut col = 0u32;
+    /// The identifier ending at `col` of `line` (possibly empty, right after a `.`).
+    fn at_line(line: &str, line_number: u32, col: u32) -> Option<Self> {
+        let mut col_seen = 0u32;
         let mut end = line.len();
         for (i, c) in line.char_indices() {
-            if col >= pos.col {
+            if col_seen >= col {
                 end = i;
                 break;
             }
-            col += c.len_utf16() as u32;
+            col_seen += c.len_utf16() as u32;
         }
-        if col < pos.col {
+        if col_seen < col {
             return None;
         }
         let head = &line[..end];
         let word_len: usize =
             head.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$').map(char::len_utf8).sum();
         let before = &head[..head.len() - word_len];
-        Some(Self { line: pos.line, before: before.to_owned() })
+        Some(Self { line: line_number, before: before.to_owned() })
     }
 }
 
@@ -511,6 +515,19 @@ pub async fn lsp_signature_help(host: &Host, window: &str, doc: DocId, pos: Pos)
     }
 }
 
+/// The XML documentation comment stub for the `///` typed just before `pos` (Roslyn).
+#[command(trust = trusted)]
+pub async fn lsp_doc_comment_stub(
+    host: &Host,
+    window: &str,
+    doc: DocId,
+    pos: Pos,
+    tab_size: u32,
+    insert_spaces: bool,
+) -> IdeResult<Option<TextEdit>> {
+    host.project(window)?.lsp.doc_comment_stub(doc, pos, tab_size, insert_spaces).await
+}
+
 /// The Flutter Property Editor's arguments of the call at `pos`.
 #[command(trust = trusted)]
 pub async fn lsp_editable_arguments(
@@ -697,16 +714,12 @@ fn without_generated_helpers(locations: Vec<Location>) -> Vec<Location> {
 
 /// Gutter markers of plugin `line-markers` providers for an open document.
 #[command(trust = trusted)]
-pub async fn plugin_line_markers(
-    host: &Host,
-    window: &str,
-    doc: DocId,
-) -> IdeResult<Vec<crate::plugins::LineMarkerInfo>> {
+pub async fn plugin_line_markers(host: &Host, window: &str, doc: DocId) -> IdeResult<crate::plugins::LineMarkers> {
     let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::LineMarkers) else {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     };
-    let markers = plugin_call(move || plugins.provide_line_markers(&d)).await.unwrap_or_default();
-    Ok(markers
+    let (markers, late) = plugin_call(move || plugins.provide_line_markers(&d)).await.unwrap_or_default();
+    let markers = markers
         .into_iter()
         .map(|(plugin_id, m)| crate::plugins::LineMarkerInfo {
             plugin_id,
@@ -715,7 +728,25 @@ pub async fn plugin_line_markers(
             tooltip: m.tooltip,
             target: m.target.map(|l| Location { path: l.path.into(), range: l.range, uri: None }),
         })
-        .collect())
+        .collect();
+    Ok(crate::plugins::LineMarkers { markers, late })
+}
+
+/// The languages whose plugin line markers a save of `path` can change: those a plugin declares for
+/// `line-markers` along with the file's language (`"*"` for every language). Does not load plugin
+/// code. By path, not document: closing a tab saves it and then closes its document.
+#[command(trust = trusted)]
+pub async fn plugin_line_marker_languages(
+    host: &Host,
+    window: &str,
+    path: std::path::PathBuf,
+) -> IdeResult<Vec<String>> {
+    let Some(plugins) = editor_providers(ProviderKind::LineMarkers) else {
+        return Ok(Vec::new());
+    };
+    let project = host.project(window)?;
+    let language = blocking(move || Ok(project.documents.language_of(&path, None).language.0)).await?;
+    Ok(plugins.line_marker_languages_with(&language))
 }
 
 /// Where other files import the document's file (Find Usages on a file, a Vue component's
@@ -770,6 +801,47 @@ pub async fn lsp_spring_bean_markers(
     let cancel = host.begin_request(request);
     let result = tokio::select! {
         result = lsp.spring_bean_markers(doc, cancel.clone()) => result,
+        _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
+    };
+    host.end_request(request);
+    result
+}
+
+/// The document's Spring AOP markers (advised methods with their advices, advice methods with
+/// the number of the methods they advise); `None` when no server attached to it provides them.
+/// Cancel with `cancel_request(request)`.
+#[command(trust = trusted)]
+pub async fn lsp_spring_aop_markers(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+) -> IdeResult<Option<Vec<SpringAopMarker>>> {
+    let lsp = host.project(window)?.lsp.clone();
+    let cancel = host.begin_request(request);
+    let result = tokio::select! {
+        result = lsp.spring_aop_markers(doc, cancel.clone()) => result,
+        _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
+    };
+    host.end_request(request);
+    result
+}
+
+/// The methods an advice at `pos` (its name) advises, fetched lazily when its marker is clicked;
+/// `None` when no server attached to the document provides them. Cancel with
+/// `cancel_request(request)`.
+#[command(trust = trusted)]
+pub async fn lsp_spring_aop_advised(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+    pos: Pos,
+) -> IdeResult<Option<Vec<SpringAopTarget>>> {
+    let lsp = host.project(window)?.lsp.clone();
+    let cancel = host.begin_request(request);
+    let result = tokio::select! {
+        result = lsp.spring_aop_advised(doc, pos, cancel.clone()) => result,
         _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
     };
     host.end_request(request);
@@ -1780,6 +1852,49 @@ pub async fn lsp_hierarchy_refactor(
     .await
 }
 
+/// What can move at `pos` and where it can go (java-analyzer's `moveInfo`).
+#[command(trust = trusted)]
+pub async fn lsp_move_info(host: &Host, window: &str, request: RequestId, doc: DocId, pos: Pos) -> IdeResult<MoveInfo> {
+    let project = host.project(window)?;
+    let cancel = host.begin_request(request);
+    let result = project.lsp.java_move_info(doc, pos, cancel).await;
+    host.end_request(request);
+    result
+}
+
+/// Checks the chosen move of `kind` and computes its edit (java-analyzer's `move`).
+#[command(trust = trusted)]
+pub async fn lsp_move_edit(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+    pos: Pos,
+    kind: MoveKind,
+    destination: MoveChoice,
+) -> IdeResult<ServerRefactored> {
+    let project = host.project(window)?;
+    let documents = project.documents.clone();
+    let version = blocking(move || documents.version(doc)).await?;
+    let cancel = host.begin_request(request);
+    let result = project.lsp.java_move_refactor(doc, pos, kind, destination, cancel).await;
+    host.end_request(request);
+    let mut refactored = result?;
+    blocking(move || {
+        if project.documents.version(doc)? != version {
+            return Err(ide_core::IdeError::new(
+                ide_core::error::ErrorKind::OutOfSync,
+                "document changed while computing the refactoring; request it again",
+            ));
+        }
+        if let Some(edit) = &mut refactored.edit {
+            project.documents.prepare_workspace_edit(edit)?;
+        }
+        Ok(refactored)
+    })
+    .await
+}
+
 #[command(trust = trusted)]
 pub async fn lsp_signature_info(
     host: &Host,
@@ -1790,7 +1905,7 @@ pub async fn lsp_signature_info(
 ) -> IdeResult<MethodSignature> {
     // The signature of the method at `pos`, for Change Signature.
     let project = host.project(window)?;
-    let python = project.documents.snapshot(doc)?.language.as_str() == "python";
+    let python = project.documents.language(doc)?.as_str() == "python";
     let cancel = host.begin_request(request);
     let result = if python {
         crate::python_signature::signature_info(host, window, doc, pos, cancel).await
@@ -1817,7 +1932,7 @@ pub async fn lsp_change_signature(
     let project = host.project(window)?;
     let documents = project.documents.clone();
     let version = blocking(move || documents.version(doc)).await?;
-    let python = project.documents.snapshot(doc)?.language.as_str() == "python";
+    let python = project.documents.language(doc)?.as_str() == "python";
     let cancel = host.begin_request(request);
     let result = if python {
         crate::python_signature::change_signature(host, window, doc, pos, signature, confirmation, cancel).await
@@ -1864,7 +1979,7 @@ pub async fn lsp_java_move_destinations(
     let args = json_argument(&args)?;
     let project = host.project(window)?;
     let cancel = host.begin_request(request);
-    if project.documents.snapshot(doc)?.language.as_str() == "python" {
+    if project.documents.language(doc)?.as_str() == "python" {
         let found = crate::python_move::symbols(host, window, doc, args, cancel).await;
         host.end_request(request);
         return found.map(json_strings);
@@ -1905,7 +2020,7 @@ pub async fn lsp_java_move(
     let args = json_argument(&args)?;
     let project = host.project(window)?;
     let cancel = host.begin_request(request);
-    let result = if project.documents.snapshot(doc)?.language.as_str() == "python" {
+    let result = if project.documents.language(doc)?.as_str() == "python" {
         crate::python_move::move_symbols(host, window, doc, args, confirmation, cancel).await
     } else {
         project.lsp.java_move(doc, kind, args, confirmation, cancel).await
@@ -2477,11 +2592,16 @@ pub async fn lsp_call_hierarchy(
 pub async fn lsp_type_hierarchy(
     host: &Host,
     window: &str,
+    request: RequestId,
     doc: DocId,
     pos: Pos,
     direction: HierarchyDirection,
 ) -> IdeResult<Vec<HierarchyItem>> {
-    host.project(window)?.lsp.type_hierarchy(doc, pos, direction).await
+    let lsp = host.project(window)?.lsp.clone();
+    let cancel = host.begin_request(request);
+    let result = lsp.type_hierarchy(doc, pos, direction, cancel).await;
+    host.end_request(request);
+    result
 }
 
 #[command(trust = trusted)]
@@ -2767,6 +2887,9 @@ pub struct PluginLanguageVisuals {
     pub colors: Vec<(String, ide_plugin::language_features::ColorInfo)>,
     pub gutter_actions: Vec<(String, ide_plugin::language_features::GutterAction)>,
     pub hover_actions: Vec<(String, ide_plugin::language_features::HoverAction)>,
+    /// Plugins whose gutter-actions call ran past the edit-path budget and was dropped: they
+    /// gave no answer, so the editor asks again.
+    pub late_gutter_actions: Vec<String>,
 }
 #[command(trust = trusted)]
 pub async fn plugin_language_visuals(host: &Host, window: &str, doc: DocId) -> IdeResult<PluginLanguageVisuals> {
@@ -2787,13 +2910,14 @@ pub async fn plugin_language_visuals(host: &Host, window: &str, doc: DocId) -> I
             colors: vec![],
             gutter_actions: vec![],
             hover_actions: vec![],
+            late_gutter_actions: vec![],
         };
         if d.text.len() <= crate::plugins::navigation::MAX_DOCUMENT_BYTES
             && let Some(plugins) = crate::plugins::editor_plugin_host()
         {
             out.injections = plugins.provide_injections(&d);
             out.colors = plugins.language_colors(&d);
-            out.gutter_actions = plugins.language_gutter_actions(&d, Some(&root));
+            (out.gutter_actions, out.late_gutter_actions) = plugins.language_gutter_actions(&d, Some(&root));
             out.hover_actions = plugins.language_hover_actions(&d, Some(&root));
         }
         project.lsp.set_injections_at(
@@ -2809,6 +2933,37 @@ pub async fn plugin_language_visuals(host: &Host, window: &str, doc: DocId) -> I
             generation,
         );
         Ok(out)
+    })
+    .await
+}
+/// The gutter actions of plugin language visuals alone: asking again for the plugins that were
+/// too late leaves the document's injections, colors and hover actions as they are.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginGutterActions {
+    pub actions: Vec<(String, ide_plugin::language_features::GutterAction)>,
+    /// As [`PluginLanguageVisuals::late_gutter_actions`].
+    pub late: Vec<String>,
+}
+#[command(trust = trusted)]
+pub async fn plugin_gutter_actions(host: &Host, window: &str, doc: DocId) -> IdeResult<PluginGutterActions> {
+    let project = host.project(window)?;
+    let snap = project.documents.snapshot(doc)?;
+    let root = project.root.clone();
+    blocking(move || {
+        let d = ProviderDocument {
+            path: snap.path.0,
+            language: snap.language.0,
+            version: u64::from(snap.version),
+            text: snap.text,
+        };
+        let (actions, late) = match crate::plugins::editor_plugin_host() {
+            Some(plugins) if d.text.len() <= crate::plugins::navigation::MAX_DOCUMENT_BYTES => {
+                plugins.language_gutter_actions(&d, Some(&root))
+            }
+            _ => Default::default(),
+        };
+        Ok(PluginGutterActions { actions, late })
     })
     .await
 }
@@ -2872,7 +3027,10 @@ mod tests {
     #[test]
     fn a_completion_word_is_its_line_and_what_precedes_it() {
         use super::*;
-        let word = |text: &str, line: u32, col: u32| CompletionWord::at(text, Pos::new(line, col));
+        let word = |text: &str, line: u32, col: u32| {
+            let line_text = text.split('\n').nth(line as usize)?.trim_end_matches('\r');
+            CompletionWord::at_line(line_text, line, col)
+        };
         let before = |text: &str, line: u32, col: u32| word(text, line, col).map(|w| w.before);
         assert_eq!(before("Book.findByTitle", 0, 16).as_deref(), Some("Book."));
         // Typing on in the word, or deleting back into it, is the same word.
@@ -3733,6 +3891,7 @@ ide_command::domain!(
     lsp_document_colors,
     lsp_document_highlights,
     lsp_edit_argument,
+    lsp_doc_comment_stub,
     lsp_editable_arguments,
     lsp_document_links,
     lsp_exception_class_at,
@@ -3752,10 +3911,14 @@ ide_command::domain!(
     lsp_gotos,
     lsp_hierarchy_members,
     lsp_hierarchy_refactor,
+    lsp_move_info,
+    lsp_move_edit,
     lsp_hover,
     lsp_implementation_locations,
     lsp_file_references,
     lsp_spring_bean_markers,
+    lsp_spring_aop_markers,
+    lsp_spring_aop_advised,
     lsp_switch_source_header,
     lsp_source_definition,
     lsp_open_typescript_file,
@@ -3791,6 +3954,8 @@ ide_command::domain!(
     plugin_color_presentations,
     plugin_formatters,
     plugin_language_visuals,
+    plugin_gutter_actions,
+    plugin_line_marker_languages,
     plugin_line_markers,
     prepare_workspace_edit,
     redo_workspace_edit,

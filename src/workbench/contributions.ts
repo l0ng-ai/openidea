@@ -10,6 +10,7 @@
  */
 import {
   createContext,
+  createElement,
   useContext,
   useEffect,
   useRef,
@@ -22,6 +23,7 @@ import type {
   CommitSelection,
   ConsoleLinkRule,
   ConsoleRule,
+  DataSource,
   FileMatches,
   Location,
   SearchQuery,
@@ -92,6 +94,11 @@ export interface ToolWindowContribution {
    */
   stripe?: "shown" | "onUse";
   /**
+   * Whether the open project uses it (a .NET or Android one): when not, it stays out of the
+   * stripe's "…" and the phone's More (`toolwindows/availability`); actions still open it.
+   */
+  appliesToProject?: () => Promise<boolean>;
+  /**
    * Its content lasts only while the project is open (run and debug sessions, search results),
    * so it isn't reopened with the project.
    */
@@ -131,6 +138,8 @@ export interface TitleItemContribution {
   component: ComponentType;
   /** Name in Customize Main Toolbar (defaults to the id). */
   title?: string;
+  /** Icon beside the name in Customize Main Toolbar. */
+  icon?: string;
 }
 
 /** Popups / dialogs rendered above the workbench (Search Everywhere, Settings…). */
@@ -144,6 +153,11 @@ export interface EditorKindContribution {
   kind: string;
   component: ComponentType<{ input: EditorInput }>;
   title: (input: EditorInput) => string;
+  /**
+   * The tab's name can be edited in place (agent session tabs). `title` is already
+   * trimmed; an empty string restores the automatic title.
+   */
+  rename?(input: EditorInput, title: string): void | Promise<void>;
   icon?: (input: EditorInput) => string;
   /** Small marker rendered in the tab's trailing slot (a status dot for live state). */
   trailing?: (input: EditorInput) => ReactNode;
@@ -162,7 +176,7 @@ export interface EditorKindContribution {
   /**
    * Its recently used tabs stay mounted, hidden, while another tab is active: switching back
    * shows them as they were instead of building them again (long agent conversations). A hidden
-   * tab keeps running; `useEditorShown` tells it whether it is the one shown.
+   * tab keeps running; `usePaneShown` tells it whether it is the one shown.
    */
   keepAlive?: boolean;
   /**
@@ -320,6 +334,7 @@ export interface ServiceItemAction {
   id: string;
   title: string;
   icon: string;
+  shortcut?: string;
   tone?: "default" | "danger";
   disabled?: boolean;
   run(): void;
@@ -507,20 +522,20 @@ export function registerWorktreeReviewProvider(lookup: WorktreeReviewProvider): 
   };
 }
 
-const EditorShown = createContext(true);
-export const EditorShownProvider = EditorShown.Provider;
-/** Whether this editor tab is the one its pane shows (a `keepAlive` tab stays mounted when it isn't). */
-export const useEditorShown = () => useContext(EditorShown);
+const PaneShown = createContext(true);
+/** Kept-alive contents can move between editor tabs and tool windows, or nest inside either. */
+function PaneShownProvider({ value, children }: { value: boolean; children?: ReactNode }) {
+  const parentShown = useContext(PaneShown);
+  return createElement(PaneShown.Provider, { value: parentShown && value }, children);
+}
+export const EditorShownProvider = PaneShownProvider;
+export const ToolWindowShownProvider = PaneShownProvider;
+export const usePaneShown = () => useContext(PaneShown);
 
 const EditorTabId = createContext<string | null>(null);
 export const EditorTabIdProvider = EditorTabId.Provider;
 /** Unique `Tab.id` of the enclosing custom editor tab, or `null` outside an editor pane. */
 export const useEditorTabId = () => useContext(EditorTabId);
-
-const ToolWindowShown = createContext(true);
-export const ToolWindowShownProvider = ToolWindowShown.Provider;
-/** Whether this tool window is showing (one shown once stays mounted while hidden). */
-export const useToolWindowShown = () => useContext(ToolWindowShown);
 
 export const registerEditorKind = (c: EditorKindContribution) => register("editorKinds", c.kind, c);
 export const registerTitleItem = (c: TitleItemContribution) => register("titleItems", c.id, c);
@@ -591,6 +606,8 @@ export interface FileEditorProvider {
   id: string;
   /** Lower asks first. Default 100. */
   order?: number;
+  /** Synchronous path filter before any probe or resource acquisition. */
+  matches?(path: string): boolean;
   resolve(path: string, context: FileEditorResolutionContext): EditorInput | null | Promise<EditorInput | null>;
 }
 
@@ -627,9 +644,25 @@ export function uriOpenerFor(uri: string): UriOpener | undefined {
   return scheme ? uriOpeners.get(scheme.toLowerCase()) : undefined;
 }
 
+function* fileEditorCandidates(path: string) {
+  const providers = [...fileEditorProviders.values()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+  for (const provider of providers) {
+    try {
+      if (!provider.matches || provider.matches(path)) yield provider;
+    } catch (error) {
+      console.warn(`file editor provider ${provider.id} failed`, error);
+    }
+  }
+}
+
+/** First provider that might claim a file, without opening it or probing its contents. */
+export function firstFileEditorCandidate(path: string): string | undefined {
+  return fileEditorCandidates(path).next().value?.id;
+}
+
 /** The non-text editor input for `path`, or null for the text editor. Provider failures fall through. */
 export async function resolveFileEditor(path: string): Promise<FileEditorResolution | null> {
-  const providers = [...fileEditorProviders.values()].sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+  const providers = fileEditorCandidates(path);
   for (const p of providers) {
     const acquisitions: Array<{ commit: () => void; rollback: () => Promise<void> }> = [];
     let admitted = false;
@@ -748,6 +781,7 @@ export interface TextEditorWrapperContribution {
   tabActions?: ComponentType<{ path: string; tabId: string }>;
   /** Hook: true while the wrapper hides the source editor of `tabId` (a preview-only layout), which drops its code breadcrumbs. */
   useSourceHidden?: (tabId: string) => boolean;
+  findBarInSource?: boolean;
 }
 
 export const useTextEditorWrappers = create<{ wrappers: Map<string, TextEditorWrapperContribution> }>(() => ({
@@ -929,6 +963,16 @@ export interface EditorService {
   documentHistory?(command: "undo" | "redo"): boolean;
   /** Go to Declaration's chooser ("Choose Declaration of `name`") over `targets`, below `anchor`. */
   chooseDeclaration?(targets: DeclarationChoice[], name: string, anchor: { x: number; y: number }): Promise<void>;
+  /** Captures current per-split panel percentages so they can be restored after maximizing an editor pane. */
+  snapshotSplitLayouts?(): Record<string, Record<string, number>>;
+  /** Whether the active editor pane sits in a split whose sibling panes can still be squeezed smaller. */
+  canMaximizeActiveSplit?(): boolean;
+  /** Whether the active editor pane is currently maximized inside its splits. */
+  isActiveSplitMaximized?(): boolean;
+  /** Squeezes sibling editor splits around the active pane to their minimum size. */
+  maximizeActiveSplit?(): boolean;
+  /** Restores saved editor split layouts, falling back to equal sizes when a split changed. */
+  restoreSplitLayouts?(saved?: Record<string, Record<string, number>> | null): boolean;
 }
 
 /** A target of {@link EditorService.chooseDeclaration}: an index symbol's place, name and container. */
@@ -989,6 +1033,12 @@ export interface NotificationService {
     userInitiated?: boolean;
     /** Skip the chime even when "Play sound" is on (e.g. native OS sound already played). */
     silent?: boolean;
+    /**
+     * Set to false to keep it inside the IDE: no OS notification (or the dock badge that comes
+     * with one) and no chime while OpenIDEA is in the background. For state the user only needs
+     * on return, such as dependencies to install after a branch switch.
+     */
+    system?: boolean;
   }): void;
   /** Hides the balloon of the notification with `key` (it stays in the log), e.g. once its cause is gone. */
   expire?(key: string): void;
@@ -1116,6 +1166,11 @@ export interface CommitChanges {
 
 /** Opening database views, provided by the Database feature (plugins' `database.open-*`). */
 export interface DatabaseService {
+  parseJetBrainsDataSources(
+    xml: string | undefined,
+    localXml?: string,
+    home?: string,
+  ): { sources: DataSource[]; skipped: number };
   openConsole(sourceId: string, schema?: string): Promise<void>;
   /** The console with `sql` filled in, not run. */
   openConsoleWith(sourceId: string, sql: string, schema?: string): Promise<void>;
@@ -1125,6 +1180,31 @@ export interface DatabaseService {
 let databaseServiceImpl: DatabaseService | undefined;
 export const provideDatabaseService = (s: DatabaseService | undefined) => void (databaseServiceImpl = s);
 export const maybeDatabaseService = (): DatabaseService | undefined => databaseServiceImpl;
+
+/** Opening an agent task, provided by the Agents feature (plugins' `agents.start-task`). */
+export interface AgentsService {
+  /** The existing task's session with `prompt` in its message field, focused, not sent. */
+  openTaskWithPrompt(taskId: string, prompt: string): void;
+}
+
+let agentsServiceImpl: AgentsService | undefined;
+export const provideAgentsService = (s: AgentsService | undefined) => void (agentsServiceImpl = s);
+export const maybeAgentsService = (): AgentsService | undefined => agentsServiceImpl;
+
+export interface ServicesActionOptions {
+  /** When true, returns false if no matching action is enabled (allowing global fallbacks). */
+  onlyEnabled?: boolean;
+}
+
+/** Runs toolbar/context actions on the current Services tree selection, provided by the services feature. */
+export interface ServicesActionService {
+  trigger(ids: readonly string[], options?: ServicesActionOptions): boolean;
+}
+
+let servicesActionServiceImpl: ServicesActionService | undefined;
+export const provideServicesActionService = (s: ServicesActionService | undefined) =>
+  void (servicesActionServiceImpl = s);
+export const maybeServicesActionService = (): ServicesActionService | undefined => servicesActionServiceImpl;
 
 let commitServiceImpl: CommitService | undefined;
 export const provideCommitService = (s: CommitService | undefined) => void (commitServiceImpl = s);
@@ -1962,6 +2042,31 @@ export function provideProjectViewSelection(get: () => string[]): () => void {
 
 /** Selected project view paths (absolute); empty without a project view. */
 export const projectViewSelection = (): string[] => projectSelection?.() ?? [];
+
+// Project view folders whose contents are shown, for plugins that decorate the tree as it
+// opens (the `project-tree-expanded` event). Provided by features/project-tree.
+let projectExpanded: (() => string[]) | undefined;
+const projectExpandedListeners = new Set<(paths: readonly string[]) => void>();
+
+export function provideProjectViewExpanded(get: () => string[]): () => void {
+  projectExpanded = get;
+  return () => {
+    if (projectExpanded === get) projectExpanded = undefined;
+  };
+}
+
+/** Expanded project view folders (absolute paths); empty without a project view. */
+export const projectViewExpanded = (): string[] => projectExpanded?.() ?? [];
+
+/** Called by the project view with the folders it newly expanded. */
+export function notifyProjectViewExpanded(paths: readonly string[]): void {
+  for (const listener of projectExpandedListeners) listener(paths);
+}
+
+export function onProjectViewExpanded(listener: (paths: readonly string[]) => void): () => void {
+  projectExpandedListeners.add(listener);
+  return () => projectExpandedListeners.delete(listener);
+}
 
 // Commit / Local Changes selection while that tool window has focus. Provided by
 // features/vcs so Deployment (and similar) shortcuts see multi-file picks there.

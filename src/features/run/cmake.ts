@@ -1,8 +1,66 @@
 import { buildTask } from "./buildTask";
 import type { RunConfig } from "@/platform/ipc";
+import { tx } from "@/platform/i18n";
 
 export function isCMakeBuild(config: RunConfig): boolean {
   return config.kind === "cmake" && ["-S", "--build"].includes(config.args[0] ?? "");
+}
+
+export function isCMakeProjectConfig(config: RunConfig): boolean {
+  return config.id.startsWith("cmake:") && (config.kind === "cmake" || config.kind === "cmake-application");
+}
+
+export function isCMakeTargetBuild(config: RunConfig): boolean {
+  return isCMakeProjectConfig(config) && config.kind === "cmake" && !!config.params?.cmakeTargetKind;
+}
+
+export function isCMakeCTest(config: RunConfig): boolean {
+  return isCMakeProjectConfig(config) && config.kind === "cmake" && config.testRunner === "ctest";
+}
+
+export function cmakeDebugUnavailable(config: RunConfig): boolean {
+  return isCMakeProjectConfig(config) && config.kind === "cmake";
+}
+
+export function cmakeConfigName(config: RunConfig, translate = tx): string {
+  const ctest = isCMakeCTest(config);
+  if (!ctest && !isCMakeTargetBuild(config)) return config.name;
+  const scope = config.module ? `${config.module}: ` : "";
+  if (!config.name.startsWith(scope)) return config.name;
+  const label = config.name.slice(scope.length);
+  if (ctest) return scope + label.replace(/^CTest(?=$| \[)/, () => translate("All CTest"));
+  // Saved configurations and older remote hosts may still supply the generated "Build <target>" name.
+  const targetArg = config.args.indexOf("--target");
+  if (targetArg < 0 || !config.args[targetArg + 1]) return config.name;
+  const generated = `Build ${config.args[targetArg + 1]}`;
+  return label === generated || label.startsWith(`${generated} [`) ? scope + label.slice("Build ".length) : config.name;
+}
+
+function applicationIdForBuild(config: RunConfig): string | undefined {
+  if (!isCMakeTargetBuild(config)) return undefined;
+  const scope = config.module ? `:${config.module}` : "";
+  const suffix = `:build${scope}`;
+  if (config.id.endsWith(suffix)) return config.id.slice(0, -suffix.length) + scope;
+}
+
+/** Match by stable ID so edited launch tasks and identically named targets in other profiles are independent. */
+export function cmakeCompanionBuilds(configs: readonly RunConfig[]): Map<string, string> {
+  const apps = new Set(
+    configs.filter((c) => c.kind === "cmake-application" && isCMakeProjectConfig(c)).map((c) => c.id),
+  );
+  const companions = new Map<string, string>();
+  for (const config of configs) {
+    const app = applicationIdForBuild(config);
+    if (app && apps.has(app)) companions.set(config.id, app);
+  }
+  return companions;
+}
+
+export function cmakeChooserConfigs(configs: readonly RunConfig[]): RunConfig[] {
+  const companions = cmakeCompanionBuilds(configs);
+  return configs.filter(
+    (c) => !companions.has(c.id) && !(cmakeDebugUnavailable(c) && !isCMakeCTest(c) && !isCMakeTargetBuild(c)),
+  );
 }
 
 /** The selected target's build, including saved configurations and CTest. */
@@ -13,16 +71,17 @@ export function cmakeBuildId(config: RunConfig | undefined, configs: readonly Ru
     const build = configs.find((c) => c.id !== config.id && c.id === config.id.replace(/:configure$/, ":build"));
     return build && isCMakeBuild(build) ? build.id : null;
   }
-  return (
-    config.beforeLaunch
-      ?.filter((task) => task.kind === "run" || task.kind === "build")
-      .map((task) => configs.find((c) => c.id === task.target))
-      .find((c) => c && isCMakeBuild(c))?.id ?? null
-  );
+  const taskBuild = config.beforeLaunch
+    ?.filter((task) => task.kind === "run" || task.kind === "build")
+    .map((task) => configs.find((c) => c.id === task.target))
+    .find((c) => c && isCMakeBuild(c));
+  if (taskBuild) return taskBuild.id;
+  if (config.kind !== "cmake-application" || !isCMakeProjectConfig(config)) return null;
+  return configs.find((c) => applicationIdForBuild(c) === config.id)?.id ?? null;
 }
 
-export async function buildCMake(id: string, activate = false): Promise<string | null> {
-  return buildTask("build.buildProject", { cmake: id, activate });
+export async function buildCMake(id: string, activate = false, title?: string): Promise<string | null> {
+  return buildTask("build.buildProject", title ? { cmake: id, activate, title } : { cmake: id, activate });
 }
 
 /** Param of a configure configuration whose build directory has no CMake File API reply yet. */
@@ -31,10 +90,12 @@ export const NEEDS_CONFIGURE = "cmakeNeedsConfigure";
 const reloaded = new Set<string>();
 
 /**
- * CLion reloads the CMake project on its own: the configure configurations whose build directory
- * CMake never described (`NEEDS_CONFIGURE`) run once in the background, after which the
- * project's executables and libraries are detected. A failed configure is not retried until its
- * command changes; the configurations only load in a trusted project.
+ * CLion reloads the CMake project on its own: the root configure configurations whose build
+ * directory CMake never described (`NEEDS_CONFIGURE`) run once in the background, after which the
+ * project's executables and libraries are detected. Nested subproject CMake configurations (e.g.
+ * in a multi-repo parent folder) are not auto-configured on load; users can still run Reload CMake
+ * Project or build them explicitly. A failed configure is not retried until its command changes;
+ * the configurations only load in a trusted project.
  */
 export function reloadCMakeProjects(
   root: string,
@@ -43,6 +104,7 @@ export function reloadCMakeProjects(
 ): void {
   for (const config of configs) {
     if (config.params?.[NEEDS_CONFIGURE] !== "true") continue;
+    if (config.module) continue;
     const key = JSON.stringify([root, config.id, config.command, config.args, config.env]);
     if (reloaded.has(key)) continue;
     reloaded.add(key);

@@ -91,17 +91,18 @@ test("surfaces session pull requests, issues, references, and artifacts above th
     { task: TASK, entries: ENTRIES },
   );
 
-  const bar = page.getByRole("toolbar", { name: "Session references and artifacts" });
+  const bar = page.getByRole("toolbar", { name: "Session resources" });
   await expect(bar).toBeVisible();
   await expect(bar.getByRole("button", { name: "2 Pull Requests" })).toBeVisible();
-  await expect(bar.getByRole("button", { name: "1 Issue" })).toHaveText("#512");
-  await expect(bar.getByRole("button", { name: "3 References" })).toBeVisible();
-  await expect(bar.getByRole("button", { name: "4 Artifacts" })).toBeVisible();
+  await expect(bar.getByRole("button", { name: /Reference/ })).toHaveCount(0);
+  await expect(bar.getByRole("button", { name: "5 Resources" })).toBeVisible();
 
-  // Open Artifacts popup, insert a Markdown artifact mention into the CodeMirror composer, then dismiss one item.
-  await bar.getByRole("button", { name: "4 Artifacts" }).click();
-  const dialog = page.getByRole("dialog", { name: "Artifacts" });
+  // Open Resources popup (Issues + Websites + Files), insert a Markdown artifact mention into the CodeMirror composer, then dismiss one item.
+  await bar.getByRole("button", { name: "5 Resources" }).click();
+  const dialog = page.getByRole("dialog", { name: "Resources" });
   await expect(dialog).toBeVisible();
+  await expect(dialog.getByText("Issues")).toBeVisible();
+  await expect(dialog.getByText("#512")).toBeVisible();
   await expect(dialog.getByText("Websites")).toBeVisible();
   await expect(dialog.getByText("Files")).toBeVisible();
 
@@ -121,10 +122,88 @@ test("surfaces session pull requests, issues, references, and artifacts above th
     )
     .toBe("@docs/architecture-overview.md ");
 
-  await bar.getByRole("button", { name: "4 Artifacts" }).click();
-  const dialogAfter = page.getByRole("dialog", { name: "Artifacts" });
+  await bar.getByRole("button", { name: "5 Resources" }).click();
+  const dialogAfter = page.getByRole("dialog", { name: "Resources" });
   const webRow = dialogAfter.getByRole("button", { name: /Datadog Dashboard: Pool Latency/ }).locator("..");
   await webRow.hover();
   await webRow.getByRole("button", { name: "Remove" }).click();
-  await expect(bar.getByRole("button", { name: "3 Artifacts" })).toBeVisible();
+  await expect(bar.getByRole("button", { name: "4 Resources" })).toBeVisible();
+});
+
+test("shows the open error instead of a blank preview when opening an unreadable out-of-workspace SKILL.md", async ({
+  workbench: page,
+}) => {
+  await page.evaluate(async () => {
+    const storePath = "/src/features/agents/store.ts";
+    const ipcPath = "/src/platform/ipc.ts";
+    const modesPath = "/src/features/viewers/markdown/modes.ts";
+    const ctrlPath = "/src/editor/core/controller.ts";
+    const store = await import(storePath);
+    const ipc = await import(ipcPath);
+    const modes = await import(modesPath);
+    const { editorController } = await import(ctrlPath);
+    ipc.commands.agentChanges = async () => ({ status: "ok", data: [] });
+    const backend = editorController().manager.backend;
+    const origOpen = backend.open.bind(backend);
+    backend.open = async (path: string) => {
+      if (path.endsWith("/SKILL.md")) {
+        throw new Error(`No such file: ${path}`);
+      }
+      return origOpen(path);
+    };
+    const task = {
+      id: "external-skill-task",
+      title: "Inspect global skill",
+      provider: "copilot",
+      model: "claude-sonnet-4",
+      status: "ready" as const,
+      isolation: "local" as const,
+      cwd: "/dev/acme-api",
+      projectRoot: "/dev/acme-api",
+      branch: null,
+      base: null,
+      baseCommit: null,
+      error: null,
+      createdMs: 1_763_250_000_000,
+      updatedMs: 1_763_250_120_000,
+      config: [],
+      commands: [],
+      usage: null,
+      queue: [],
+    };
+    const entries = [
+      {
+        type: "tool" as const,
+        id: "tool-skill-edit",
+        title: "Update SKILL.md",
+        kind: "edit" as const,
+        status: "completed" as const,
+        locations: ["/external/.freehand/skills/demo/SKILL.md"],
+        output: null,
+        diffs: [],
+      },
+    ];
+    localStorage.setItem("openidea.markdown.defaultMode", "preview");
+    modes.useMarkdownModes.setState({ fallback: "preview", byTab: {} });
+    store.useAgents.setState({
+      loaded: true,
+      error: null,
+      providers: [],
+      tasks: new Map([[task.id, task]]),
+      entries: new Map([[task.id, entries]]),
+      composers: new Map(),
+      unread: new Set(),
+      docked: null,
+      sessionLocation: "editor",
+    });
+    store.openTask(task.id);
+  });
+
+  const bar = page.getByRole("toolbar", { name: "Session resources" });
+  await bar.getByRole("button", { name: "1 Resource" }).click();
+  const dialog = page.getByRole("dialog", { name: "Resources" });
+  await dialog.getByRole("button", { name: "SKILL.md" }).click();
+
+  await expect(page.getByText("Cannot open file")).toBeVisible();
+  await expect(page.getByText("No such file: /external/.freehand/skills/demo/SKILL.md")).toBeVisible();
 });

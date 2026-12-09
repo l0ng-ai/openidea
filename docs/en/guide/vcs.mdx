@@ -110,7 +110,7 @@ For SSH, the list shows the keys ssh-agent holds, then the public keys in `~/.ss
 
 ### Modal commit
 
-With **Use non-modal commit interface** turned off (**Settings › Version Control › Commit**), there is no Commit tool window: **Local Changes**, **Shelf** and **Stash** become tabs of the Git tool window, and **Commit…** opens a **Commit Changes** dialog.
+With **Use non-modal commit interface** turned off (**Settings › Version Control › Commit**), there is no Commit tool window: **Local Changes**, **Shelf** and **Stash** become tabs of the Git tool window, and **Commit…** opens a **Commit Changes** dialog. The dialog shows the selected file's diff below the message; **Preview Diff** in its toolbar hides or shows it.
 
 ## Changes in the editor
 
@@ -306,6 +306,8 @@ OpenIDEA runs your installed `svn` (1.8 or later), so its configuration and save
 **Conflicts** use the same conflicts dialog and three-way merge editor. Applying a merge result marks the file resolved (`svn resolve --accept working`); **Accept Yours** and **Accept Theirs** take one side whole. Property conflicts show both values, and tree conflicts show what happened (for example "local file edit, incoming file delete upon update") with **Mark Resolved**, **Accept Deletion** and **Show Incoming Change**.
 
 The **Subversion** submenu (in the **Git** main menu and the file context menus) has what only Subversion has: **Cleanup**, **Lock…** and **Unlock**, **Relocate…** and **Properties…**. A file with `svn:needs-lock` is locked when you start editing it.
+
+**Merge From…** (the link in **Subversion Working Copies Information**, and the **Subversion** submenu) merges another branch into the working copy as IntelliJ's Quick Merge does. Choose trunk or a branch from the **Select Branch** popup (`branches…` and `tags…` open their lists; **Configure Branches…** sets where they are), then choose how to pick revisions: **Merge All** (every revision `svn:mergeinfo` does not list as merged), **Quick Manual Select** (the latest 100 revisions of the branch, merged ones marked, **Load +100** and **Load +500** for older ones) or **Select With Pre-Filter** (only the revisions not merged yet, all ticked). A working copy of a folder merges from the same folder of the branch. If local changes touch what the merge changes, you can shelve them, inspect the files, merge anyway or cancel. The merge lands in your local changes, and the **Commit Changes** dialog opens with `Merged from <branch>` and each merged revision's message and number as the commit message; conflicts open the conflicts dialog instead.
 
 To get a project, choose **Subversion** under **Version control** in **File › Project from Version Control…** and enter the URL to check out.
 

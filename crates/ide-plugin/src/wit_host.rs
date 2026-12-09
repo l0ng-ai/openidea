@@ -572,6 +572,7 @@ impl StoreData {
         title: String,
         items: Vec<ui::PickItem>,
         multiple: bool,
+        anchor: Option<crate::PickAnchor>,
     ) -> Result<Option<Vec<String>>, wit::Error> {
         if items.len() > MAX_PICK_ITEMS {
             return Err(wit::Error::Invalid(format!("more than {MAX_PICK_ITEMS} items")));
@@ -587,7 +588,7 @@ impl StoreData {
                 description: i.description.map(|d| clip(d, 1024)),
             })
             .collect();
-        self.ask(Prompt::QuickPick { title: clip(title, MAX_TITLE), items, multiple })
+        self.ask(Prompt::QuickPick { title: clip(title, MAX_TITLE), items, multiple, anchor })
     }
 
     /// A status item with its checked menu (`ui.set-status-item-menu`).
@@ -610,6 +611,21 @@ impl StoreData {
         self.require_interactive()?;
         if self.invocation.client.is_none() {
             return Err(wit::Error::Invalid("requires an invoking window".into()));
+        }
+        Ok(())
+    }
+
+    /// Non-modal UI presentation (revealing tool windows, opening content/log/diff tabs,
+    /// locations, or terminals): allowed from commands/events and from MCP tool calls
+    /// targeting an open project window.
+    fn require_presentation_window(&self) -> Result<(), wit::Error> {
+        if !self.interactive && !self.can_present {
+            return Err(wit::Error::Invalid(
+                "can only present UI from a command, event, or an MCP tool call in an open window".into(),
+            ));
+        }
+        if self.invocation.client.is_none() {
+            return Err(wit::Error::Invalid("requires an open project window".into()));
         }
         Ok(())
     }
@@ -913,7 +929,22 @@ impl ui::Host for StoreData {
     }
 
     fn pick(&mut self, title: String, items: Vec<ui::PickItem>) -> Fallible<Option<String>> {
-        let answer = self.pick_prompt(title, items, false);
+        let answer = self.pick_prompt(title, items, false, None);
+        Ok(answer.map(|keys| keys.and_then(|keys| keys.into_iter().next())))
+    }
+
+    fn pick_at(
+        &mut self,
+        title: String,
+        path: String,
+        line: u32,
+        items: Vec<ui::PickItem>,
+    ) -> Fallible<Option<String>> {
+        if let Err(error) = validate_ui_path(&path) {
+            return Ok(Err(error));
+        }
+        let anchor = crate::PickAnchor { path, line };
+        let answer = self.pick_prompt(title, items, false, Some(anchor));
         Ok(answer.map(|keys| keys.and_then(|keys| keys.into_iter().next())))
     }
 
@@ -947,7 +978,7 @@ impl ui::Host for StoreData {
     }
 
     fn pick_many(&mut self, title: String, items: Vec<ui::PickItem>) -> Fallible<Option<Vec<String>>> {
-        Ok(self.pick_prompt(title, items, true))
+        Ok(self.pick_prompt(title, items, true, None))
     }
 
     fn input(&mut self, prompt: String, value: Option<String>) -> Fallible<Option<String>> {
@@ -1168,7 +1199,12 @@ impl workspace::HostProject for StoreData {
             return Ok(Err(e));
         }
         let root = self.table.get(&this)?.root.clone();
-        Ok(self.host.find_files(&root, &glob, limit.min(MAX_FIND) as usize).map_err(to_wit))
+        let deadline = Instant::now() + self.io_timeout();
+        let result = self.host.find_files(&root, &glob, limit.min(MAX_FIND) as usize, &self.cancel.token(), deadline);
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result.map_err(to_wit))
     }
 
     fn symbols(
@@ -1824,7 +1860,7 @@ impl events::Host for StoreData {
         {
             return Ok(Err(to_wit(e)));
         }
-        if matches!(kind, EventKind::RunStarted | EventKind::RunOutput)
+        if matches!(kind, EventKind::RunStarted | EventKind::RunOutput | EventKind::ProjectTreeExpanded)
             && let Err(e) = self.host.require_api(kind.name(), 21)
         {
             return Ok(Err(to_wit(e)));
@@ -1895,6 +1931,32 @@ impl events::Host for StoreData {
         Ok(())
     }
 
+    fn schedule(&mut self, id: String, after_ms: u32) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("events.schedule", 21) {
+            return Ok(Err(to_wit(e)));
+        }
+        if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
+            return Ok(Err(wit::Error::Invalid("timer id must be 1-128 bytes without control characters".into())));
+        }
+        if !(MIN_TIMER_MS..=MAX_TIMER_MS).contains(&after_ms) {
+            return Ok(Err(wit::Error::Invalid(format!(
+                "a timer fires {MIN_TIMER_MS} ms to {MAX_TIMER_MS} ms from now"
+            ))));
+        }
+        let client = self.client().map(str::to_owned);
+        Ok(self
+            .host
+            .schedule(client.as_deref(), &id, std::time::Duration::from_millis(u64::from(after_ms)))
+            .map_err(to_wit))
+    }
+
+    fn cancel_schedule(&mut self, id: String) -> wasmtime::Result<()> {
+        if self.host.require_api("events.schedule", 21).is_ok() {
+            self.host.cancel_schedule(&id);
+        }
+        Ok(())
+    }
+
     fn watch_paths(&mut self, paths: Vec<String>) -> Fallible<()> {
         if let Err(e) = self.require(Capability::Events) {
             return Ok(Err(e));
@@ -1934,6 +1996,9 @@ impl events::Host for StoreData {
 
 /// The most paths one plugin watches outside one project (`events.watch-paths`).
 const MAX_WATCHED_PATHS: usize = 32;
+/// Bounds of `events.schedule`: the event loop's own period, and a day.
+const MIN_TIMER_MS: u32 = 250;
+const MAX_TIMER_MS: u32 = 24 * 60 * 60 * 1000;
 
 impl tasks::Host for StoreData {
     fn begin(&mut self, title: String, cancellable: bool) -> wasmtime::Result<Resource<TaskRes>> {
@@ -2296,6 +2361,9 @@ impl StoreData {
             if name.is_empty() || name.len() > MAX_ENV_NAME || name.contains(['=', '\0']) {
                 return Err(wit::Error::Invalid(format!("{name:?} is not an environment variable name")));
             }
+            if ide_extension::is_code_injection_env(name) {
+                return Err(wit::Error::Invalid(format!("{name:?} cannot be set by a plugin")));
+            }
             if value.len() > MAX_ENV_VALUE || value.contains('\0') {
                 return Err(wit::Error::Invalid(format!("the value of {name:?} is too long or holds a NUL")));
             }
@@ -2580,7 +2648,7 @@ impl views::Host for StoreData {
             .map_err(to_wit))
     }
     fn open_content_tab(&mut self, tab: views::ContentTab) -> Fallible<()> {
-        if let Err(e) = self.require_window() {
+        if let Err(e) = self.require_presentation_window() {
             return Ok(Err(e));
         }
         Ok(self
@@ -2594,14 +2662,14 @@ impl views::Host for StoreData {
             .map_err(to_wit))
     }
     fn open_diff(&mut self, diff: views::ContentDiff, file_name: Option<String>) -> Fallible<()> {
-        if let Err(e) = self.require_window() {
+        if let Err(e) = self.require_presentation_window() {
             return Ok(Err(e));
         }
         let diff = crate::FileDiff::from(crate::ContentDiff::from(diff));
         Ok(self.host.open_diff(self.invocation.client.as_deref().unwrap(), diff, file_name).map_err(to_wit))
     }
     fn open_file_diff(&mut self, diff: views::FileDiff, file_name: Option<String>) -> Fallible<()> {
-        if let Err(e) = self.require_window() {
+        if let Err(e) = self.require_presentation_window() {
             return Ok(Err(e));
         }
         Ok(self.host.open_diff(self.invocation.client.as_deref().unwrap(), diff.into(), file_name).map_err(to_wit))
@@ -2625,11 +2693,11 @@ impl views::Host for StoreData {
     }
 
     fn reveal(&mut self, view: String) -> Fallible<()> {
-        if let Err(e) = self.require_interactive() {
+        if let Err(e) = self.require_presentation_window() {
             return Ok(Err(e));
         }
         let client = self.invocation.client.clone();
-        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64)).map_err(to_wit))
+        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64), self.interactive).map_err(to_wit))
     }
 
     fn set_badge(&mut self, view: String, badge: Option<String>) -> Fallible<()> {
@@ -2648,10 +2716,19 @@ impl views::Host for StoreData {
         if message.len() > MAX_VIEW_MESSAGE {
             return Ok(Err(wit::Error::Invalid(format!("messages are limited to {MAX_VIEW_MESSAGE} bytes"))));
         }
-        Ok(self.host.post_view_message(&clip(view, 64), message).map_err(to_wit))
+        if self.in_mcp_call && self.invocation.client.is_none() {
+            return Ok(Err(wit::Error::Invalid("requires an open project window".into())));
+        }
+        let client = self.invocation.client.clone();
+        Ok(self.host.post_view_message(client.as_deref(), &clip(view, 64), message).map_err(to_wit))
     }
 
     fn open_terminal(&mut self, title: String, program: String, args: Vec<String>) -> Fallible<()> {
+        if !self.interactive
+            && let Err(e) = self.require_presentation_window()
+        {
+            return Ok(Err(e));
+        }
         if let Err(e) = self.require(Capability::Process(program.clone())) {
             return Ok(Err(e));
         }
@@ -2665,7 +2742,8 @@ impl views::Host for StoreData {
     }
 
     fn open_log_tab(&mut self, key: String, title: String, log: views::ProcessLog) -> Fallible<()> {
-        if let Err(e) = self.require_interactive().and_then(|()| self.require(Capability::Process(log.program.clone())))
+        if let Err(e) =
+            self.require_presentation_window().and_then(|()| self.require(Capability::Process(log.program.clone())))
         {
             return Ok(Err(e));
         }
@@ -2689,10 +2767,17 @@ impl views::Host for StoreData {
 
     fn open_location(&mut self, path: String, line: u32, column: u32) -> Fallible<()> {
         if let Ok(real) = sandbox::resolve_granted(&self.builtin_read_roots(), &path) {
-            if let Err(e) = self.require_interactive() {
+            if !self.interactive
+                && let Err(e) = self.require_presentation_window()
+            {
                 return Ok(Err(e));
             }
             return Ok(self.host.open_location(self.client(), &real, line, column).map_err(to_wit));
+        }
+        if !self.interactive
+            && let Err(e) = self.require_presentation_window()
+        {
+            return Ok(Err(e));
         }
         if let Err(e) = self.require(Capability::ProjectRead) {
             return Ok(Err(e));
@@ -3360,9 +3445,14 @@ impl ipc::Host for StoreData {
             Ok(name) => name,
             Err(e) => return Ok(Err(wit::Error::Invalid(e))),
         };
-        match self.host.ipc_connect(&name, &self.cancel.token(), self.remaining()) {
+        // Like `process.run` and `net.fetch`, an IPC operation stops before the call's deadline so
+        // a stalled peer comes back to the guest as an error instead of trapping the instance.
+        match self.host.ipc_connect(&name, &self.cancel.token(), self.io_timeout()) {
             Ok(id) => self.push(ConnectionRes { id, host: self.host.clone() }).map(Ok),
-            Err(e) => Ok(Err(to_wit(e))),
+            Err(e) => {
+                self.grant_io_error_grace();
+                Ok(Err(to_wit(e)))
+            }
         }
     }
 }
@@ -3372,12 +3462,23 @@ impl ipc::HostConnection for StoreData {
             return Ok(Err(wit::Error::Invalid("at most 1 MiB per write".into())));
         }
         let id = self.table.get(&this)?.id;
-        Ok(self.host.ipc_write(id, bytes, &self.cancel.token(), self.remaining()).map_err(to_wit))
+        let result = self.host.ipc_write(id, bytes, &self.cancel.token(), self.io_timeout());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result.map_err(to_wit))
     }
     fn read(&mut self, this: Resource<ConnectionRes>, max_bytes: u32, timeout_ms: u32) -> Fallible<Vec<u8>> {
         let id = self.table.get(&this)?.id;
-        let timeout = Duration::from_millis(u64::from(timeout_ms)).min(self.remaining());
-        Ok(self.host.ipc_read(id, (max_bytes as usize).min(1 << 20), timeout, &self.cancel.token()).map_err(to_wit))
+        let budget = self.io_timeout();
+        let wanted = Duration::from_millis(u64::from(timeout_ms));
+        let result =
+            self.host.ipc_read(id, (max_bytes as usize).min(1 << 20), wanted.min(budget), &self.cancel.token());
+        // Nothing arrived before the call's budget ran out: the guest still gets its empty read.
+        if result.as_ref().map_or(true, |bytes| bytes.is_empty() && wanted >= budget) {
+            self.grant_io_error_grace();
+        }
+        Ok(result.map_err(to_wit))
     }
     fn close(&mut self, this: Resource<ConnectionRes>) -> Fallible<()> {
         let id = self.table.get(&this)?.id;
@@ -3462,7 +3563,7 @@ impl bindings::openidea::plugin::output::Host for StoreData {
         Ok(self.host.output_write(&channel, None).map_err(to_wit))
     }
     fn reveal(&mut self, channel: String) -> Fallible<()> {
-        if let Err(e) = self.require_window() {
+        if let Err(e) = self.require_presentation_window() {
             return Ok(Err(e));
         }
         Ok(self.host.output_reveal(self.invocation.client.as_deref().expect("checked"), &channel).map_err(to_wit))
@@ -3522,6 +3623,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 after: d.after,
                 markdown_hover: None,
                 colors: None,
+                actions: vec![],
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -3541,6 +3643,7 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 after: d.after,
                 markdown_hover: d.markdown_hover,
                 colors: None,
+                actions: vec![],
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -3562,6 +3665,42 @@ impl bindings::openidea::plugin::decorations::Host for StoreData {
                 colors: d
                     .colors
                     .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
+                actions: vec![],
+            })
+            .collect();
+        self.replace_decorations(path, set_id, items)
+    }
+    fn set_actionable(
+        &mut self,
+        path: String,
+        set_id: String,
+        items: Vec<bindings::openidea::plugin::decorations::ActionableDecoration>,
+    ) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("decorations.set-actionable", 21) {
+            return Ok(Err(to_wit(e)));
+        }
+        let items = items
+            .into_iter()
+            .map(|d| crate::Decoration {
+                range: core_range(d.range),
+                style: d.style,
+                hover: d.hover,
+                after: d.after,
+                markdown_hover: d.markdown_hover,
+                colors: d
+                    .colors
+                    .map(|c| crate::DecorationColors { foreground: c.foreground, background: c.background }),
+                actions: d
+                    .actions
+                    .into_iter()
+                    .map(|a| crate::CardAction {
+                        icon: a.icon,
+                        label: a.label,
+                        tooltip: a.tooltip,
+                        command: a.command,
+                        argument: a.argument,
+                    })
+                    .collect(),
             })
             .collect();
         self.replace_decorations(path, set_id, items)
@@ -4158,6 +4297,20 @@ impl bindings::openidea::plugin::agents::Host for StoreData {
         }
         let client = self.invocation.client.clone().unwrap_or_default();
         Ok(self.host.fork_agent_session(&client, &agent, &session_id, Path::new(&cwd)).map_err(to_wit))
+    }
+    fn start_task(&mut self, task: bindings::openidea::plugin::agents::NewTask) -> Fallible<String> {
+        if let Err(e) = self.host.require_api("agents.start-task", 21) {
+            return Ok(Err(to_wit(e)));
+        }
+        if let Err(e) = self.require(Capability::Agents) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        let client = self.invocation.client.clone().unwrap_or_default();
+        let fork = task.fork.as_ref().map(|f| (f.session_id.as_str(), Path::new(&f.cwd)));
+        Ok(self.host.start_agent_task(&client, &task.provider, &task.prompt, fork).map_err(to_wit))
     }
 }
 

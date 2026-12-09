@@ -35,7 +35,8 @@ pub use decode_stream::{DecodedReader, decode_stream};
 use encoding::SNIFF_LEN;
 pub use encoding::{
     Fallback, LARGE_FILE_THRESHOLD, MAX_OPEN_SIZE, READ_ONLY_THRESHOLD, decode_properties_escapes, encode,
-    encode_properties_ascii, save_properties_text, write_atomic, write_atomic_private, write_atomic_strict,
+    encode_properties_ascii, save_file, save_file_strict, save_properties_text, write_atomic, write_atomic_private,
+    write_atomic_strict,
 };
 pub use private::create_private_dir;
 pub use rules::ExcludeMatcher;
@@ -124,7 +125,12 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
 ///
 /// Inside an archive (`<archive>!/<entry>`, or the archive file itself) lists its entries.
 pub fn read_dir(dir: &Path, excludes: &[String]) -> IdeResult<Vec<FileEntry>> {
-    read_dir_with(dir, excludes, None, None)
+    read_dir_in(dir, dir, excludes)
+}
+
+/// Like [`read_dir`], but anchors exclusions at the repository enclosing `root`, or at `root` outside Git.
+pub fn read_dir_in(dir: &Path, root: &Path, excludes: &[String]) -> IdeResult<Vec<FileEntry>> {
+    read_dir_with(dir, excludes, None, Some(root))
 }
 
 /// [`read_dir`] matching `.gitignore` / `.ignore` with `shared` rules (a watcher's, kept current by its
@@ -149,7 +155,8 @@ pub(crate) fn read_dir_with(
     let gitignore = match shared {
         Some(shared) => shared,
         None => {
-            fresh = rules::GitignoreStack::cached(dir);
+            // Nested repositories have their own ignore rules, not their own project exclusion roots.
+            fresh = rules::GitignoreStack::cached(exclude_base.unwrap_or(dir));
             &fresh
         }
     };
@@ -287,12 +294,12 @@ pub fn load_text_as(path: &Path, encoding: &str) -> IdeResult<LoadedText> {
     encoding::load_text_as(path, encoding)
 }
 
-/// Writes atomically (temp file + rename), re-encoding to `encoding`.
-/// Returns the new mtime in ms. Fails with `InvalidInput` when the text has
-/// characters `encoding` cannot represent (rather than corrupting them).
+/// [`save_file`] of `text` encoded in `encoding`. Returns the new mtime in ms. Fails with
+/// `InvalidInput` when the text has characters `encoding` cannot represent (rather than
+/// corrupting them).
 pub fn save_text(path: &Path, text: &str, encoding: &str, has_bom: bool) -> IdeResult<f64> {
     let bytes = encode(text, encoding, has_bom)?;
-    write_atomic(path, &bytes)
+    save_file(path, &bytes)
 }
 
 /// Creates an empty file (and missing parent directories). Fails with

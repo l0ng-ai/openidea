@@ -1635,7 +1635,6 @@
   "Python Interpreter": "Interpreter Pythona",
   "Python Package": "Pakiet Pythona",
   "Python interpreter": "Interpreter Pythona",
-  "Python: only your code (justMyCode). JavaScript: skips node_modules and Node.js internals.": "Python: tylko Twój kod (justMyCode). JavaScript: pomija node_modules oraz elementy wewnętrzne Node.js.",
   "Query Console": "Konsola zapytań",
   "Quick Documentation": "Szybka dokumentacja",
   "Re-check installed tools": "Sprawdź ponownie zainstalowane narzędzia",
@@ -4155,7 +4154,6 @@
   "Changelist '{name}' contains {count} changes. They will be moved to '{target}'. Delete the changelist?": "Lista zmian '{name}' zawiera zmiany w liczbie: {count}. Zostaną one przeniesione do '{target}'. Usunąć listę zmian?",
   "{name} (active)": "{name} (aktywne)",
   "from {path}": "z {path}",
-  "{dir} · from {path}": "{dir} · z {path}",
   "Clipboard ↔ {file} (selection)": "Schowek ↔ {file} (zaznaczenie)",
   "Clipboard ↔ {file}": "Schowek ↔ {file}",
   "Pull to {head}": "Pobierz (pull) do {head}",
@@ -4342,7 +4340,6 @@
   "Automatic Upload": "Automatyczne przesyłanie",
   "Upload changed files to the default server automatically": "Automatycznie przesyłaj zmienione pliki na domyślny serwer",
   "Browse Remote Host": "Przeglądaj zdalny host",
-  "Show the files of a deployment server in the Remote Host tool window": "Pokaż pliki serwera wdrażania w oknie narzędziowym Zdalny host",
   "Open in Browser (Deployed)": "Otwórz w przeglądarce (wdrożone)",
   "Open the deployed URL of the file on the default server's web server": "Otwórz adres URL wdrożonego pliku na serwerze WWW serwera domyślnego",
   "Deployment Configuration…": "Konfiguracja wdrażania…",
@@ -4372,7 +4369,6 @@
   "Cannot open in browser": "Nie można otworzyć w przeglądarce",
   "Cannot change automatic upload": "Nie można zmienić ustawienia automatycznego przesyłania",
   "Remote Host": "Zdalny host",
-  "No deployment servers": "Brak serwerów wdrażania",
   "Download to Project": "Pobierz do projektu",
   "New Folder…": "Nowy folder…",
   "Remote files": "Pliki zdalne",
@@ -5451,7 +5447,6 @@
   "Architecture": "Architektura",
   "Compiler": "Kompilator",
   "No CMake executable target for this file": "Brak wykonywalnego celu CMake dla tego pliku",
-  "Run CMake Configure from the Run selector, then choose the executable target. Files in a CMake project are built with their target.": "Uruchom konfigurowanie CMake z menu wyboru uruchamiania, a następnie wybierz wykonywalny cel. Pliki w projekcie CMake są budowane wraz z ich celem.",
   "Cannot check deployment mappings": "Nie można sprawdzić mapowań wdrażania",
   "No selected paths can be deployed to {server}": "Żadna z wybranych ścieżek nie może zostać wdrożona w {server}",
   "No deployment server covers the selected paths": "Żaden serwer wdrażania nie obejmuje wybranych ścieżek",
@@ -6080,5 +6075,7 @@
   "Not saved yet: until a toolchain is edited or added, the tools found on PATH are used.": "Jeszcze nie zapisano: dopóki toolchain nie zostanie edytowany lub dodany, używane są narzędzia znalezione w PATH.",
   "Compare Value with Clipboard": "Porównaj wartość ze schowkiem",
   "Cannot compare the value": "Nie można porównać wartości",
-  "The clipboard could not be read": "Nie można odczytać schowka"
+  "The clipboard could not be read": "Nie można odczytać schowka",
+  "Aspire Dashboard is ready": "Pulpit Aspire jest gotowy",
+  "Open Dashboard": "Otwórz pulpit"
 }

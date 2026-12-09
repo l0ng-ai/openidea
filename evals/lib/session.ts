@@ -170,6 +170,12 @@ export class Session {
       this.notify("event", target, event);
     };
     this.server.onChannel = (id, data) => this.notify("channel", id, data);
+    // Java goldens measure jdtls even when java-analyzer is installed on the host.
+    await this.server.invoke("settings_set", {
+      scope: "global",
+      key: "languageServers.java-analyzer.enabled",
+      value: "false",
+    });
     await this.server.invoke("project_trust_set", { path: this.root, trusted: true, folder: false });
 
     this.context = await browser.newContext({

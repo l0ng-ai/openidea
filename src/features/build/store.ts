@@ -11,7 +11,9 @@
  */
 import { create } from "zustand";
 import { Channel } from "@tauri-apps/api/core";
+import { executeAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
+import { tx } from "@/platform/i18n";
 import {
   call,
   commands,
@@ -93,6 +95,15 @@ export interface BuildBackend {
     clear: string[],
     onEvent: (e: BuildEvent) => void,
   ): Promise<BuildResult>;
+  dotnetEf(
+    file: string,
+    startup: string,
+    framework: string,
+    args: string[],
+    request: RequestId,
+    clear: string[],
+    onEvent: (e: BuildEvent) => void,
+  ): Promise<BuildResult>;
   dotnetCommand(
     file: string,
     command: DotnetCommand,
@@ -125,6 +136,11 @@ const tauriBackend: BuildBackend = {
     channel.onmessage = onEvent;
     return call(commands.buildDotnetPublish(file, options, request, clear, channel));
   },
+  dotnetEf(file, startup, framework, args, request, clear, onEvent) {
+    const channel = new Channel<BuildEvent>();
+    channel.onmessage = onEvent;
+    return call(commands.buildDotnetEf(file, startup, framework, args, request, clear, channel));
+  },
   dotnetCommand(file, command, options, request, clear, onEvent) {
     const channel = new Channel<BuildEvent>();
     channel.onmessage = onEvent;
@@ -154,6 +170,8 @@ export interface BuildState {
   publishOptions: string[] | null;
   /** Set when the window shows `dotnet build` / `clean` / `restore` of `file`, for Rerun. */
   dotnetCommand: { command: DotnetCommand; options: string[] } | null;
+  /** The EF Core action a rerun invokes again, so it asks again before changing anything. */
+  efAction: string | null;
   title: string;
   system: BuildSystem | null;
   status: BuildStatus | null;
@@ -179,6 +197,7 @@ const INITIAL: BuildState = {
   formatVerify: null,
   publishOptions: null,
   dotnetCommand: null,
+  efAction: null,
   title: "",
   system: null,
   status: null,
@@ -231,10 +250,12 @@ export async function startBuild(
   file: string | null = null,
   activate = true,
   cmake: string | null = null,
+  initialTitle: string | null = null,
 ): Promise<BuildResult | null> {
   if (isBuilding() || !useProject.getState().project) return null;
   const request = nextRequestId();
-  const taskTitle = TITLES[kind];
+  const taskTitle = initialTitle?.trim() || TITLES[kind];
+  const preparing = tx("Preparing build…");
   const cancel = () => backend.cancel(request);
   const previous = useBuildRun.getState().files;
   useBuildRun.setState({
@@ -245,12 +266,13 @@ export async function startBuild(
     cmake,
     title: taskTitle,
     status: "running",
+    message: preparing,
     files: previous,
   });
   setContext(BUILD_LAST_STATUS, null);
   setContext(BUILD_RUNNING, true);
   showBuildWindow("start", activate);
-  upsertTask({ id: BUILD_TASK_ID, title: taskTitle, message: null, fraction: null, done: false, cancel });
+  upsertTask({ id: BUILD_TASK_ID, title: taskTitle, message: preparing, fraction: null, done: false, cancel });
   return executeBuild(
     request,
     taskTitle,
@@ -289,7 +311,7 @@ async function startDotnetTask(
   kind: DotnetTask,
   taskTitle: string,
   file: string,
-  state: Pick<Partial<BuildState>, "formatVerify" | "publishOptions" | "dotnetCommand">,
+  state: Pick<Partial<BuildState>, "formatVerify" | "publishOptions" | "dotnetCommand" | "efAction">,
   invoke: (request: RequestId, previous: string[], onEvent: (e: BuildEvent) => void) => Promise<BuildResult>,
 ): Promise<BuildResult | null> {
   if (isBuilding() || !useProject.getState().project) return null;
@@ -328,6 +350,19 @@ export function startDotnetPublish(file: string, options: string[]): Promise<Bui
   );
 }
 
+/** Build `startup`, then run `dotnet ef <args>` on the migrations project `file`. */
+export function startDotnetEf(
+  file: string,
+  startup: string,
+  framework: string,
+  args: string[],
+  rerun: string,
+): Promise<BuildResult | null> {
+  return startDotnetTask("dotnetEf", "dotnet ef", file, { efAction: rerun }, (request, files, onEvent) =>
+    backend.dotnetEf(file, startup, framework, args, request, files, onEvent),
+  );
+}
+
 /** Run dotnet build, clean or restore on a solution or project. */
 export function startDotnetCommand(
   file: string,
@@ -350,6 +385,7 @@ const DOTNET_SUMMARIES = {
   dotnetBuild: null,
   dotnetClean: ["dotnet clean completed", "dotnet clean failed"],
   dotnetRestore: ["dotnet restore completed", "dotnet restore failed"],
+  dotnetEf: ["dotnet ef completed", "dotnet ef failed"],
 } as const;
 type DotnetTask = keyof typeof DOTNET_SUMMARIES;
 const isDotnetTask = (kind: string): kind is DotnetTask => kind in DOTNET_SUMMARIES;
@@ -430,10 +466,11 @@ async function executeBuild(
           : [{ label: "Show Build", run: () => toolWindowService().show("build", true) }],
     });
     if (result.success) {
-      // The .NET tool window's commands leave nothing for HotSwap and deployment to pick up.
-      if (!isDotnetTask(meta.kind))
+      // The .NET tool window's other commands leave nothing for listeners (HotSwap, deployment,
+      // the Unit Tests window) to pick up; its Build does.
+      if (!isDotnetTask(meta.kind) || meta.kind === "dotnetBuild")
         notifyBuildCompleted({
-          kind: meta.kind,
+          kind: meta.kind === "dotnetBuild" ? "build" : meta.kind,
           file: meta.file,
           system: result.system,
           userInitiated: meta.userInitiated,
@@ -587,7 +624,11 @@ export function stopBuild() {
 
 /** Runs the last build again (the tool window's rerun button). */
 export function rerunBuild() {
-  const { kind, file, cmake, formatVerify, publishOptions, dotnetCommand } = useBuildRun.getState();
+  const { kind, file, cmake, formatVerify, publishOptions, dotnetCommand, efAction } = useBuildRun.getState();
+  if (efAction && file) {
+    void executeAction(efAction, file);
+    return Promise.resolve(null);
+  }
   if (formatVerify !== null && file) return startDotnetFormat(file, formatVerify);
   if (publishOptions && file) return startDotnetPublish(file, publishOptions);
   if (dotnetCommand && file) return startDotnetCommand(file, dotnetCommand.command, dotnetCommand.options);

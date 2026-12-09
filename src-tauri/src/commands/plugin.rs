@@ -113,7 +113,7 @@ pub fn create_host(app: &AppHandle, data_dir: &Path, project_host: &Arc<ide_host
     // Java agents load only on this machine: `openidea-server` installs no source.
     ide_run::java_agent::set_java_agent_source(Some(host.java_agents()));
     host.set_workspace(Some(Arc::new(HostWorkspace(Arc::downgrade(project_host)))));
-    // The official plugins (published with each release) are listed until the user picks another index.
+    // The index published with each release is used until the user picks another one.
     host.set_default_market_url(Some(ide_host::plugins::OFFICIAL_MARKET_INDEX.into()));
     host.set_downloads(project_host.global_settings.effective().tool_downloads);
     #[cfg(target_os = "macos")]
@@ -363,16 +363,12 @@ pub async fn plugin_activation_event(
 }
 
 /// Plugin packages available locally for installation: `<resources>/plugins`
-/// when bundled, plus the repository's official plugins in debug builds.
+/// when bundled.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
 pub async fn plugin_catalog(app: AppHandle, state: State<'_, AppState>) -> IdeResult<Vec<CatalogPlugin>> {
-    let mut dirs: Vec<PathBuf> = app.path().resource_dir().map(|d| vec![d.join("plugins")]).unwrap_or_default();
-    if cfg!(debug_assertions) {
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        dirs.push(repo.join("plugins/official"));
-    }
+    let dirs: Vec<PathBuf> = app.path().resource_dir().map(|d| vec![d.join("plugins")]).unwrap_or_default();
     let host = state.plugins.clone();
     blocking(move || Ok(host.catalog(&dirs))).await
 }
@@ -619,7 +615,7 @@ pub struct PluginSecretState {
     pub set: bool,
 }
 
-#[desktop_command(trust = trusted)]
+#[desktop_command(trust = outside_restricted)]
 #[tauri::command]
 #[specta::specta]
 pub async fn plugin_secrets(state: State<'_, AppState>, plugin_id: String) -> IdeResult<Vec<PluginSecretState>> {
@@ -632,7 +628,7 @@ pub async fn plugin_secrets(state: State<'_, AppState>, plugin_id: String) -> Id
 
 /// Stores a plugin secret (`None` or empty deletes it). The value never goes back to the UI or the plugin.
 /// The keychain call takes up to hundreds of milliseconds, so it runs on the blocking pool.
-#[desktop_command(trust = trusted)]
+#[desktop_command(trust = outside_restricted)]
 #[tauri::command]
 #[specta::specta]
 pub async fn plugin_set_secret(

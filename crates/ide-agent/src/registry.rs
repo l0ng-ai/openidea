@@ -308,8 +308,12 @@ fn choose<'a>(entry: &'a Entry, platform: Platform, on_path: &dyn Fn(&str) -> bo
 }
 
 /// Registry ids that map to a shorter built-in provider id (`<config>/agents/<id>.toml`).
-const BUILTIN_ALIASES: &[(&str, &str)] =
-    &[("github-copilot-cli", "copilot"), ("qwen-code", "qwen"), ("mistral-vibe", "vibe")];
+const BUILTIN_ALIASES: &[(&str, &str)] = &[
+    ("github-copilot-cli", "copilot"),
+    ("qwen-code", "qwen"),
+    ("mistral-vibe", "vibe"),
+    ("codebuddy-code", "codebuddy"),
+];
 
 fn canonical_id(id: &str) -> &str {
     BUILTIN_ALIASES.iter().find_map(|&(alias, canonical)| (alias == id).then_some(canonical)).unwrap_or(id)
@@ -738,7 +742,8 @@ fn install_npm_with(
                 let _ = fs::remove_dir_all(dir.join("node_modules"));
             }
             let mut cmd = Command::new(npm);
-            cmd.arg("install")
+            cmd.env("PATH", child_path(npm))
+                .arg("install")
                 .arg("--prefix")
                 .arg(dir)
                 .args(["--no-audit", "--no-fund"])
@@ -768,6 +773,15 @@ fn install_npm_with(
     Ok(exe)
 }
 
+/// `PATH` for an installer found on the IDE's tool search path: its own directory first, then that
+/// search path. An app started from the Finder inherits a minimal `PATH`, and npm's
+/// `#!/usr/bin/env node` must find the `node` installed beside it (#8884).
+fn child_path(program: &Path) -> std::ffi::OsString {
+    let search = ide_core::tool_path::search_path();
+    let dirs = program.parent().map(Path::to_path_buf).into_iter().chain(std::env::split_paths(&search));
+    std::env::join_paths(dirs).unwrap_or(search)
+}
+
 /// `name[extra]==1.2` → (`name`, `1.2`).
 fn split_uv_spec(spec: &str) -> (&str, Option<&str>) {
     let (name, version) = match spec.split_once("==") {
@@ -794,8 +808,9 @@ fn install_uv(
     let uv = ide_core::process::find_executable("uv", &ide_core::tool_path::search_path())
         .ok_or_else(|| IdeError::unavailable(format!("uv is required to install {name}")))?;
     let bin = dir.join("bin");
-    let mut cmd = Command::new(uv);
-    cmd.args(["tool", "install", "--force"])
+    let mut cmd = Command::new(&uv);
+    cmd.env("PATH", child_path(&uv))
+        .args(["tool", "install", "--force"])
         .arg(&spec)
         .env("UV_TOOL_DIR", dir.join("tools"))
         .env("UV_TOOL_BIN_DIR", &bin)
@@ -1109,6 +1124,45 @@ esac
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert!(!calls[2].contains("--registry="), "{calls:?}");
         assert!(err.message.contains("notarget"), "{err:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn npm_install_finds_the_node_installed_beside_npm() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("node-bin");
+        let install_dir = dir.path().join("acme/1.2.0");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&install_dir).unwrap();
+        let node = bin.join("node");
+        fs::write(&node, "#!/bin/sh\nexit 0\n").unwrap();
+        archive::make_executable(&node).unwrap();
+        // npm's `#!/usr/bin/env node`: the install fails unless this `node` is found first.
+        let npm = bin.join("npm");
+        fs::write(
+            &npm,
+            format!(
+                r#"#!/bin/sh
+[ "$(command -v node)" = '{}' ] || {{ echo "env: node: No such file or directory" >&2; exit 127; }}
+prefix=""; while [ $# -gt 0 ]; do [ "$1" = "--prefix" ] && prefix="$2"; shift; done
+mkdir -p "$prefix/node_modules/.bin" "$prefix/node_modules/@acme/agent-acp"
+printf '#!/bin/sh\n' > "$prefix/node_modules/.bin/agent-acp"
+printf '{{"bin":"cli.js"}}\n' > "$prefix/node_modules/@acme/agent-acp/package.json"
+"#,
+                node.display()
+            ),
+        )
+        .unwrap();
+        archive::make_executable(&npm).unwrap();
+        let index = r#"{"agents":[
+            {"id":"acme","name":"Acme","version":"1.2.0",
+             "distribution":{"npx":{"package":"@acme/agent-acp@1.2.0","args":["--acp"]}}}
+        ]}"#;
+        let entry = parse(index).unwrap().remove(0);
+        let pkg = entry.distribution.npx.as_ref().unwrap();
+        let exe = install_npm_with(&npm, pkg, &entry, &install_dir, MAC_ARM, false, &CancellationToken::new(), &|_| {})
+            .unwrap();
+        assert_eq!(exe, install_dir.join("node_modules/.bin/agent-acp"));
     }
 
     #[test]

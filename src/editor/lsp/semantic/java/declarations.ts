@@ -31,9 +31,11 @@ export function javaFieldClass(isStaticField: boolean, isFinalField: boolean): s
  * jdtls missing), with the classes its tokens give them, so nothing changes colour when they arrive.
  * References are left alone: a bare name can be a field or a local, and only jdtls knows which.
  */
-export function javaDeclarationRanges(tree: Tree): SemanticRange[] {
+export function javaDeclarationRanges(tree: Tree, from?: number, to?: number): SemanticRange[] {
   const out: SemanticRange[] = [];
   tree.iterate({
+    from,
+    to,
     enter(cursor) {
       const classes = Object.hasOwn(DECLARATIONS, cursor.name) ? DECLARATIONS[cursor.name] : undefined;
       if (!classes) return;
@@ -50,7 +52,10 @@ export function javaDeclarationRanges(tree: Tree): SemanticRange[] {
       const declarators = decl.getChildren("VariableDeclarator");
       for (const owner of declarators.length ? declarators : [decl]) {
         const name = owner.getChild("Definition");
-        if (name) out.push({ from: name.from, to: name.to, className, source: "fallback" });
+        // A declaration being typed has a zero-width recovery node for its missing name. A declaration
+        // reaching into the range from outside is entered for each range: only names in the range count.
+        if (name && name.from < name.to && name.to >= (from ?? 0) && name.from <= (to ?? name.from))
+          out.push({ from: name.from, to: name.to, className, source: "fallback" });
       }
     },
   });
