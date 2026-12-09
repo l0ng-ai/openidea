@@ -5,7 +5,13 @@ import { useActions } from "@/platform/actions";
 import { isWebMode } from "@/platform/webBridge";
 import { shortcutLabel, useKeymap } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
-import { openingDisplayName, openingDisplayPath } from "@/platform/remote";
+import {
+  openingDisplayName,
+  openingDisplayPath,
+  parseRemoteLocation,
+  remoteLocation,
+  useRemote,
+} from "@/platform/remote";
 import { BarButton, Icon, IconButton, Menu, type MenuItem, showContextMenu, T } from "@/ui";
 import { useChromeIconSize } from "@/ui/density";
 import { useContributions, useWorkbenchSlots, type TitleItemContribution } from "./contributions";
@@ -27,7 +33,7 @@ import {
 import { WindowControls } from "./WindowControls";
 import { captionButtons } from "./windowButtons";
 import { usePlatform } from "@/platform/platformInfo";
-import { ProjectAvatar } from "./ProjectBadge";
+import { ProjectAvatar, RemoteProjectCorner } from "./ProjectBadge";
 import { keymapItems, themeItems, themePreview, type ThemePreview, VIEW_MODE_ITEMS } from "./quickSwitch";
 import { useContributedThemes } from "@/platform/themes";
 import { currentThemeChoice, useThemeOverride } from "./theme";
@@ -49,7 +55,7 @@ export function orderTitleItems(items: Iterable<TitleItemContribution>) {
   };
 }
 
-function TitleItem({ item }: { item: TitleItemContribution }) {
+export function TitleItem({ item }: { item: TitleItemContribution }) {
   const C = item.component;
   return (
     <div className={styles.item} data-title-item={item.id}>
@@ -60,12 +66,17 @@ function TitleItem({ item }: { item: TitleItemContribution }) {
   );
 }
 
-function ProjectButton() {
+export function ProjectButton() {
   const name = useProject((s) =>
     s.openingPath ? openingDisplayName(s.openingPath) : s.project?.displayName || s.project?.name,
   );
-  const root = useProject((s) => s.openingPath ?? s.project?.root);
-  const tooltip = root ? openingDisplayPath(root) : undefined;
+  const openingPath = useProject((s) => s.openingPath);
+  const projectRoot = useProject((s) => s.project?.root);
+  const remoteTarget = useRemote((s) => s.session?.target ?? null);
+  const location =
+    openingPath ?? (remoteTarget && projectRoot ? remoteLocation(remoteTarget, projectRoot) : projectRoot);
+  const remote = Boolean(location && parseRemoteLocation(location));
+  const tooltip = location ? openingDisplayPath(location) : undefined;
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
   const actions = useActions((s) => s.actions);
@@ -92,8 +103,14 @@ function ProjectButton() {
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
-        <span className={styles.avatar} aria-hidden="true" data-project-widget-icon="">
-          <ProjectAvatar name={label} root={root} />
+        <span
+          className={clsx(styles.avatar, remote && styles.avatarRemote)}
+          aria-hidden="true"
+          data-project-widget-icon=""
+          data-remote-badge={remote ? "" : undefined}
+        >
+          <ProjectAvatar name={label} root={location} />
+          {remote && <RemoteProjectCorner className={styles.remoteCorner} />}
         </span>
         <span className={styles.widgetText} data-toolbar-label="">
           {label}
@@ -112,7 +129,7 @@ function ProjectButton() {
 const VCS_FALLBACK_ACTIONS = ["vcs.createRepository", "vcs.clone", "vcs.localHistory", "vcs.showLog"];
 
 /** "Version Control ▾" shown while no VCS widget is contributed (project without a repository). */
-function VcsFallback() {
+export function VcsFallback() {
   const gitOn = useGitEnabled();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);

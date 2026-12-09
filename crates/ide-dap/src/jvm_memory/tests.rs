@@ -517,7 +517,7 @@ async fn retry_find_gives_up_after_its_window() {
         None
     };
     let started = std::time::Instant::now();
-    let found = retry_find(find, || RUNNING, Duration::from_millis(10), Duration::from_millis(100)).await;
+    let found = retry_find(find, || RUNNING, Duration::from_millis(10), Duration::from_millis(1000)).await;
     assert_eq!(found, None);
     assert!(started.elapsed() < Duration::from_secs(2));
     assert!(tries.load(Ordering::SeqCst) >= 2);

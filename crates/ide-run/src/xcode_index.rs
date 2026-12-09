@@ -81,15 +81,36 @@ pub fn pending_build_root(root: &Path) -> Option<PathBuf> {
     xcode_build_root(root).filter(|build_root| !has_build_log(build_root))
 }
 
-/// Builds the same destination as Run and reports the targets as Xcode starts them.
+/// Downloads the scheme's package dependencies before anything else reads the project, reporting
+/// each repository `xcodebuild` fetches: `-showBuildSettings -json` downloads them in silence, which
+/// on a slow network looks like a hang. A failure is left to the build to report.
+fn resolve_packages(cmd: Command, on_fetch: xcode::Progress, cancel: &CancellationToken) -> IdeResult<()> {
+    CliTool::new("xcodebuild", Decoding::Utf8Lossy).stream(cmd, cancel, &mut |_, line| {
+        if line.starts_with("Fetching from ") || line.starts_with("Updating from ") {
+            on_fetch(line.trim());
+        }
+    })?;
+    Ok(())
+}
+
+/// Builds the same destination as Run and reports the packages Xcode fetches, then the targets as
+/// it starts them.
 pub fn build(
     root: &Path,
     build_root: &Path,
     params: &BTreeMap<String, String>,
-    on_target: xcode::Progress,
+    on_progress: xcode::Progress,
     cancel: &CancellationToken,
 ) -> IdeResult<XcodeIndexBuild> {
     let result = (|| {
+        let mut resolve = Command::new("xcodebuild");
+        resolve
+            .args(xcode::build_args(params, None).map_err(IdeError::invalid)?)
+            .arg("-resolvePackageDependencies")
+            .current_dir(root)
+            .env(xcode::XCODEBUILD_ENV.0, xcode::XCODEBUILD_ENV.1);
+        resolve_packages(resolve, on_progress, cancel)?;
+        on_progress("Reading build settings…");
         let destination = xcode::index_destination(root, params, cancel)?;
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
@@ -98,7 +119,7 @@ pub fn build(
             return Ok(XcodeIndexBuild::XcodeBusy);
         }
         let args = xcode::build_args(params, Some(&destination)).map_err(IdeError::invalid)?;
-        run_build(build_command(root, args), on_target, cancel)
+        run_build(build_command(root, args), on_progress, cancel)
     })();
     match result {
         Err(e) if e.kind == ErrorKind::Cancelled => Ok(XcodeIndexBuild::Cancelled),
@@ -184,6 +205,22 @@ mod tests {
         )
         .unwrap();
         assert!(has_build_log(&dd));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reports_the_packages_being_fetched() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "printf 'Resolve Package Graph\\n\\nFetching from https://example.com/A.git (cached)\\nUpdating from https://example.com/B.git\\nCreating working copy of package A\\n'; exit 74",
+        ]);
+        let seen = std::cell::RefCell::new(Vec::new());
+        resolve_packages(cmd, &|line| seen.borrow_mut().push(line.to_owned()), &CancellationToken::new()).unwrap();
+        assert_eq!(
+            seen.into_inner(),
+            ["Fetching from https://example.com/A.git (cached)", "Updating from https://example.com/B.git"]
+        );
     }
 
     #[test]

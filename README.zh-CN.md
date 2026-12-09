@@ -74,7 +74,7 @@ brew install --cask l0ng-ai/tap/openidea
 WebAssembly 组件运行；主题、图标主题和语言无需编写代码。
 
 在“设置 › 插件”中安装，或用 `openidea-plugin new` 创建自己的插件：参见
-[编写 OpenIDEA 插件](https://openidea.sh/zh/plugins)和[官方插件](plugins/official)。插件 API 目前仍是预览版。
+[编写 OpenIDEA 插件](https://openidea.sh/zh/plugins)。插件 API 目前仍是预览版。
 
 ## 社区
 

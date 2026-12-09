@@ -64,15 +64,14 @@ for (const plugin of index.plugins) {
 }
 
 const plugins = [...latest.values()]
-  // API examples document the plugin API; they are not offered to users here.
-  .filter((p) => !/\(API Example\)$/.test(p.name))
+  // The OpenIDEA publisher signs the index; its own plugins are not offered.
+  .filter((p) => p.publisher !== "openidea")
   .map((p) => ({
     id: p.id,
     name: p.name,
     version: p.version,
     description: p.description,
     publisher: publishers.get(p.publisher) ?? p.publisher,
-    official: p.publisher === "openidea",
     categories: p.categories?.length ? p.categories : ["other"],
     downloads: p.downloads ?? 0,
     homepage: p.homepage ?? null,

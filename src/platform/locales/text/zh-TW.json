@@ -8285,10 +8285,7 @@
   "{program} is not installed.": "未安裝 {program}。",
   "Create a project, open a folder from disk or clone a repository from version control.": "新增專案、開啟磁碟上的資料夾，或從版本控制複製存放庫。",
   "{path} already exists and is not empty": "{path} 已存在且不為空",
-  "Example": "範例",
-  "Shows how to use the plugin API; not maintained as a product.": "示範外掛 API 的用法，不作長期維護。",
   "{count} downloads": "{count} 次下載",
-  "This plugin shows how to use the plugin API and is not maintained as a product. Build on it in your own repository.": "這個外掛用來示範外掛 API 的用法，不作為產品長期維護。可以在你自己的存放庫裡基於它開發。",
   "Suggested because this project has {path}.": "推薦原因：目前專案包含 {path}。",
   "Suggested for This Project": "為目前專案推薦",
   "Featured": "精選",
@@ -8792,7 +8789,6 @@
   "sbt projects": "sbt 專案",
   "No sbt projects": "沒有 sbt 專案",
   "Reload sbt Projects": "重新載入 sbt 專案",
-  "Re-reads the projects of build.sbt": "重新讀取 build.sbt 中的專案",
   "Run sbt Task": "執行 sbt 任務",
   "sbt Task": "sbt 任務",
   "Open build.sbt": "開啟 build.sbt",
@@ -9694,5 +9690,7 @@
   "Run dotnet format": "執行 dotnet format",
   "Verify dotnet format (No Changes)": "驗證 dotnet format（不變更）",
   "dotnet format completed": "dotnet format 已完成",
-  "dotnet format failed": "dotnet format 失敗"
+  "dotnet format failed": "dotnet format 失敗",
+  "Aspire Dashboard is ready": "Aspire Dashboard 已就緒",
+  "Open Dashboard": "開啟 Dashboard"
 }

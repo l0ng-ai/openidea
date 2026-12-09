@@ -320,7 +320,8 @@ describe("a sent message with images", () => {
     await user.click(await screen.findByRole("button", { name: "a.png" }));
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
     expect(screen.getAllByRole("img", { name: "a.png" })).toHaveLength(2);
-    await user.click(screen.getAllByRole("button", { name: "Close" })[0]!);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Edit" }));
     expect(screen.getAllByRole("button", { name: "Remove Image" })).toHaveLength(2);
     await user.click(screen.getAllByRole("button", { name: "Remove Image" })[0]!);
