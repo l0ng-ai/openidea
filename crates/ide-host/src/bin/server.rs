@@ -19,6 +19,10 @@ use std::sync::{Arc, OnceLock};
 enum Mode {
     Stdio,
     Scheduler,
+    MobileHub,
+    MobileHubIroh {
+        print_addr: bool,
+    },
     #[cfg(unix)]
     Daemon(PathBuf, ide_host::daemon::BuildId),
 }
@@ -30,6 +34,9 @@ usage:
   openidea-server --web [options] [<project>]
   openidea-server --stdio
   openidea-server --attach <project-path>
+  openidea-server --mobile-hub
+  openidea-server --mobile-hub-iroh [--print-addr]
+  openidea-server --trust-mobile-iroh <endpoint-id> [--device <name>]
   openidea-server --scheduler
   openidea-server --mcp-stdio [--project <path>]
   openidea-server --connect <host> <port>
@@ -178,6 +185,41 @@ fn main() {
     }
 
     let base = server_home();
+    if args.first().is_some_and(|a| a == "--trust-mobile-iroh") {
+        let Some(endpoint_id) = args.get(1).filter(|s| !s.is_empty()) else {
+            eprintln!("usage: openidea-server --trust-mobile-iroh <endpoint-id> [--device <name>]");
+            std::process::exit(2);
+        };
+        let mut device = String::from("OpenIDEA Mobile");
+        let mut i = 2;
+        while i < args.len() {
+            if args[i] == "--device"
+                && let Some(val) = args.get(i + 1)
+            {
+                device = val.clone();
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+        match ide_host::mobile_hub::trust_mobile_iroh(&base, endpoint_id, &device) {
+            Ok(dev) => {
+                let addr_file = base.join("mobile").join("iroh-addr.json");
+                let addr: Option<serde_json::Value> =
+                    std::fs::read(&addr_file).ok().and_then(|b| serde_json::from_slice(&b).ok());
+                println!(
+                    "{}",
+                    serde_json::to_string(&serde_json::json!({ "device": dev, "hub": addr })).unwrap_or_default()
+                );
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("error: {}", e.message);
+                std::process::exit(1);
+            }
+        }
+    }
+
     #[cfg(unix)]
     if args.first().is_some_and(|a| a == "--attach") {
         let Some(project_path) = args.get(1).filter(|p| !p.is_empty()) else {
@@ -238,6 +280,10 @@ fn main() {
         }
         #[cfg(not(unix))]
         [flag, _] if flag == "--attach" => Mode::Stdio,
+        _ if args.iter().any(|a| a == "--mobile-hub-iroh") => {
+            Mode::MobileHubIroh { print_addr: args.iter().any(|a| a == "--print-addr") }
+        }
+        _ if args.iter().any(|a| a == "--mobile-hub") => Mode::MobileHub,
         _ if args.iter().any(|a| a == "--scheduler") => Mode::Scheduler,
         _ if args.iter().any(|a| a == "--stdio") => Mode::Stdio,
         _ => {
@@ -379,6 +425,22 @@ async fn run(base: PathBuf, mode: Mode) -> i32 {
             }
             shutdown_all(&host, None).await;
             0
+        }
+        Mode::MobileHub => {
+            let home = dirs::home_dir().unwrap_or_default();
+            tracing::info!("openidea-server {} mobile hub ready", env!("CARGO_PKG_VERSION"));
+            ide_host::mobile_hub::serve(base, home, tokio::io::stdin(), tokio::io::stdout()).await;
+            0
+        }
+        Mode::MobileHubIroh { print_addr } => {
+            let home = dirs::home_dir().unwrap_or_default();
+            match ide_host::mobile_hub::serve_iroh(base, home, print_addr).await {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("mobile-hub-iroh error: {}", e.message);
+                    1
+                }
+            }
         }
         #[cfg(unix)]
         Mode::Daemon(socket, build) => {

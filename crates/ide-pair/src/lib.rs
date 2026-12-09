@@ -123,7 +123,17 @@ impl DeviceStore {
     }
 
     pub fn get(&self, id: &str) -> Option<Device> {
-        self.devices.lock().iter().find(|d| d.id == id).cloned()
+        let mut devices = self.devices.lock();
+        if let Some(found) = devices.iter().find(|d| d.id == id).cloned() {
+            return Some(found);
+        }
+        if let Ok(bytes) = std::fs::read(&self.file)
+            && let Ok(reloaded) = serde_json::from_slice::<Vec<Device>>(&bytes)
+        {
+            *devices = reloaded;
+            return devices.iter().find(|d| d.id == id).cloned();
+        }
+        None
     }
 
     pub fn is_empty(&self) -> bool {

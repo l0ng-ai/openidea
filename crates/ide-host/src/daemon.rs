@@ -33,14 +33,28 @@ const EOF_DRAIN: Duration = Duration::from_secs(2);
 const EMPTY_IDLE_EXIT: Duration = Duration::from_secs(30);
 const IDLE_ENV: &str = "OPENIDEA_SERVER_IDLE_TIMEOUT_SECONDS";
 pub type BuildId = [u8; 16];
+/// 16-byte non-hex magic sent by companion clients (e.g. `--mobile-hub`) to attach alongside
+/// an active desktop session without evicting it (`SESSION_REPLACED`) or triggering build retirement.
+pub const COMPANION_MAGIC: BuildId = *b"OPENIDEA_COMP_01";
 const ATTACHED: u8 = b'A';
 const RETIRING: u8 = b'R';
 const BUSY: u8 = b'B';
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonMetadata {
+    pub project_path: String,
+    pub socket: PathBuf,
+    pub key: String,
+    pub pid: u32,
+    pub started_ms: u64,
+}
 
 pub struct DaemonPaths {
     pub key: String,
     pub socket: PathBuf,
     pub lock: PathBuf,
+    pub meta: PathBuf,
     pub log: PathBuf,
 }
 
@@ -73,6 +87,7 @@ pub fn paths_for(base: &Path, home: &Path, raw_project_path: &str) -> io::Result
 
     let sock_name = format!("s-{key}.sock");
     let lock_name = format!("s-{key}.lock");
+    let meta_name = format!("s-{key}.meta.json");
     let preferred_dir = base.join("run");
     let run_dir = if preferred_dir.join(&sock_name).as_os_str().len() <= MAX_SUN_PATH {
         ensure_private_dir(&preferred_dir)?;
@@ -89,6 +104,7 @@ pub fn paths_for(base: &Path, home: &Path, raw_project_path: &str) -> io::Result
     Ok(DaemonPaths {
         socket: run_dir.join(sock_name),
         lock: run_dir.join(lock_name),
+        meta: run_dir.join(meta_name),
         log: log_dir.join(format!("server-{key}.log")),
         key,
     })
@@ -133,17 +149,98 @@ pub fn attach(
 ) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate openidea-server: {e}"))?;
     let paths = paths_for(base, home, project_path).map_err(|e| format!("cannot prepare runtime dir: {e}"))?;
-    let mut hasher = blake3::Hasher::new();
-    hasher
-        .update_reader(File::open(&exe).map_err(|e| format!("cannot open openidea-server: {e}"))?)
-        .map_err(|e| format!("cannot identify openidea-server build: {e}"))?;
-    let hex = hasher.finalize().to_hex();
+    let normalized = normalize_project_path(project_path, home).to_string_lossy().into_owned();
+    let hex = binary_build_hex(&exe)?;
     let build = &hex.as_str()[..16];
-    let stream = connect_or_spawn(&exe, &paths, build, replace)?;
+    let stream = connect_or_spawn(&exe, &paths, build, &normalized, replace, false)?;
     bridge(stream, input, output).map_err(|e| format!("daemon relay failed: {e}"))
 }
 
-fn connect_or_spawn(exe: &Path, paths: &DaemonPaths, build: &str, replace: bool) -> Result<UnixStream, String> {
+/// Connects a concurrent companion client to the daemon for `project_path`, spawning a
+/// daemon if none is listening, without displacing an attached desktop window.
+pub fn open_companion_stream(base: &Path, home: &Path, project_path: &str) -> Result<UnixStream, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot locate openidea-server: {e}"))?;
+    let paths = paths_for(base, home, project_path).map_err(|e| format!("cannot prepare runtime dir: {e}"))?;
+    let normalized = normalize_project_path(project_path, home).to_string_lossy().into_owned();
+    let hex = binary_build_hex(&exe)?;
+    let build = &hex.as_str()[..16];
+    connect_or_spawn(&exe, &paths, build, &normalized, false, true)
+}
+
+/// Connects a concurrent companion client to an already-listening daemon socket.
+pub fn connect_companion_socket(socket: &Path) -> Result<UnixStream, String> {
+    let mut stream =
+        UnixStream::connect(socket).map_err(|e| format!("cannot connect to daemon at {}: {e}", socket.display()))?;
+    stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT)).map_err(|e| e.to_string())?;
+    stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT)).map_err(|e| e.to_string())?;
+    stream.write_all(&COMPANION_MAGIC).map_err(|e| e.to_string())?;
+    let mut reply = [0u8; 1];
+    stream.read_exact(&mut reply).map_err(|e| e.to_string())?;
+    if reply[0] != ATTACHED {
+        return Err(format!("daemon at {} rejected companion attach (code {})", socket.display(), reply[0]));
+    }
+    stream.set_read_timeout(None).map_err(|e| e.to_string())?;
+    stream.set_write_timeout(None).map_err(|e| e.to_string())?;
+    Ok(stream)
+}
+
+/// Lists live project daemons registered under `base/run` (and `/tmp/openidea-<uid>` fallback).
+pub fn discover_running(base: &Path) -> Vec<DaemonMetadata> {
+    let uid = rustix::process::geteuid().as_raw();
+    let dirs = [base.join("run"), PathBuf::from(format!("/tmp/openidea-{uid}"))];
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+            if !name.starts_with("s-") || !name.ends_with(".meta.json") {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&path) else { continue };
+            let Ok(meta) = serde_json::from_slice::<DaemonMetadata>(&bytes) else { continue };
+            if !meta.socket.exists() || !seen.insert(meta.key.clone()) {
+                continue;
+            }
+            if meta.pid > 0 && !process_exists(meta.pid as i32) {
+                let _ = std::fs::remove_file(&path);
+                continue;
+            }
+            out.push(meta);
+        }
+    }
+    out.sort_by(|a, b| a.project_path.cmp(&b.project_path));
+    out
+}
+
+fn binary_build_hex(exe: &Path) -> Result<String, String> {
+    let mut hasher = blake3::Hasher::new();
+    hasher
+        .update_reader(File::open(exe).map_err(|e| format!("cannot open openidea-server: {e}"))?)
+        .map_err(|e| format!("cannot identify openidea-server build: {e}"))?;
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
+fn write_metadata(meta_path: &Path, meta: &DaemonMetadata) {
+    let Ok(bytes) = serde_json::to_vec(meta) else { return };
+    if let Ok(mut file) = OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(meta_path) {
+        let _ = file.write_all(&bytes);
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn connect_or_spawn(
+    exe: &Path,
+    paths: &DaemonPaths,
+    build: &str,
+    normalized_project: &str,
+    replace: bool,
+    companion: bool,
+) -> Result<UnixStream, String> {
     let lock_file = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -155,10 +252,26 @@ fn connect_or_spawn(exe: &Path, paths: &DaemonPaths, build: &str, replace: bool)
     flock(&lock_file, FlockOperation::LockExclusive)
         .map_err(|e| format!("cannot lock {}: {e}", paths.lock.display()))?;
 
-    match existing_daemon(paths, build) {
-        Ok(Some(stream)) => return Ok(stream),
+    let handshake_bytes: &[u8] = if companion { &COMPANION_MAGIC } else { build.as_bytes() };
+    match existing_daemon(paths, handshake_bytes) {
+        Ok(Some(stream)) => {
+            if !paths.meta.exists() {
+                let pid = daemon_pids(&paths.socket).ok().and_then(|v| v.first().copied()).unwrap_or(0) as u32;
+                write_metadata(
+                    &paths.meta,
+                    &DaemonMetadata {
+                        project_path: normalized_project.to_owned(),
+                        socket: paths.socket.clone(),
+                        key: paths.key.clone(),
+                        pid,
+                        started_ms: now_ms(),
+                    },
+                );
+            }
+            return Ok(stream);
+        }
         Ok(None) => {}
-        Err(e) if replace && e.contains(rpc::OTHER_BUILD_BUSY) => stop_daemon(&paths.socket)?,
+        Err(e) if replace && !companion && e.contains(rpc::OTHER_BUILD_BUSY) => stop_daemon(&paths.socket)?,
         Err(e) => return Err(e),
     }
 
@@ -193,10 +306,21 @@ fn connect_or_spawn(exe: &Path, paths: &DaemonPaths, build: &str, replace: bool)
         });
     }
     let mut child = cmd.spawn().map_err(|e| format!("cannot spawn openidea-server daemon: {e}"))?;
+    let child_pid = child.id();
 
     let deadline = Instant::now() + STARTUP_TIMEOUT;
     loop {
-        if let Some(stream) = existing_daemon(paths, build)? {
+        if let Some(stream) = existing_daemon(paths, handshake_bytes)? {
+            write_metadata(
+                &paths.meta,
+                &DaemonMetadata {
+                    project_path: normalized_project.to_owned(),
+                    socket: paths.socket.clone(),
+                    key: paths.key.clone(),
+                    pid: child_pid,
+                    started_ms: now_ms(),
+                },
+            );
             return Ok(stream);
         }
         if let Ok(Some(status)) = child.try_wait() {
@@ -215,11 +339,11 @@ fn connect_or_spawn(exe: &Path, paths: &DaemonPaths, build: &str, replace: bool)
     }
 }
 
-fn existing_daemon(paths: &DaemonPaths, build: &str) -> Result<Option<UnixStream>, String> {
+fn existing_daemon(paths: &DaemonPaths, handshake: &[u8]) -> Result<Option<UnixStream>, String> {
     let exchange = |mut stream: UnixStream| -> io::Result<Option<UnixStream>> {
         stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
         stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT))?;
-        stream.write_all(build.as_bytes())?;
+        stream.write_all(handshake)?;
         let mut reply = [0];
         stream.read_exact(&mut reply)?;
         match reply[0] {
@@ -451,8 +575,30 @@ pub async fn serve(
                 if shutdown.is_cancelled() {
                     break Ok(());
                 }
+                if requested_build == COMPANION_MAGIC {
+                    if stream.write_u8(ATTACHED).await.is_err() {
+                        continue;
+                    }
+                    let (reader, writer) = stream.into_split();
+                    let (comp_id, comp_peer) = rpc::connect_companion(
+                        host.clone(),
+                        dispatcher.clone(),
+                        slot.clone(),
+                        shutdown.clone(),
+                        idle_policy,
+                        reader,
+                        writer,
+                    );
+                    let slot_for_drop = slot.clone();
+                    tokio::spawn(async move {
+                        comp_peer.closed().await;
+                        slot_for_drop.remove_companion(comp_id);
+                    });
+                    idle = None;
+                    continue;
+                }
                 if requested_build != build {
-                    let busy = active.is_some() || has_live_work(&host);
+                    let busy = active.is_some() || slot.companion_count() > 0 || has_live_work(&host);
                     if busy {
                         let _ = stream.write_u8(BUSY).await;
                     } else if stream.write_u8(RETIRING).await.is_ok() {
@@ -481,7 +627,7 @@ pub async fn serve(
                 idle = None;
             }
             _ = check.tick() => {
-                if active.is_some() || has_live_work(&host) {
+                if active.is_some() || slot.companion_count() > 0 || has_live_work(&host) {
                     idle = None;
                 } else {
                     if idle.is_none() {
@@ -503,13 +649,22 @@ pub async fn serve(
 
     shutdown.cancel();
     slot.remove();
+    let companions = slot.drain_companions();
     if let Some(peer) = &active {
         let _ = tokio::time::timeout(HANDSHAKE_TIMEOUT, peer.flush()).await;
         host.client_disconnected();
     }
+    for comp in companions {
+        let _ = tokio::time::timeout(Duration::from_millis(500), comp.flush()).await;
+        comp.kill();
+    }
     cleanup.await;
     if let Err(e) = std::fs::remove_file(socket_path) {
         tracing::warn!("cannot remove remote backend socket {}: {e}", socket_path.display());
+    }
+    if let Some(name) = socket_path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".sock")) {
+        let meta_path = socket_path.with_file_name(format!("{name}.meta.json"));
+        let _ = std::fs::remove_file(&meta_path);
     }
     if let Some(active) = active {
         active.kill();
