@@ -31,7 +31,10 @@ const GROUPING_KEY = "openidea.vcs.diffFilesGrouping";
 function readGrouping(): Grouping {
   const fallback = { byDir: true, byRepo: true, byModule: false };
   try {
-    return { ...fallback, ...(JSON.parse(localStorage.getItem(GROUPING_KEY) ?? "{}") as Partial<Grouping>) };
+    const stored = JSON.parse(localStorage.getItem(GROUPING_KEY) ?? "{}") as Record<string, unknown>;
+    const flag = (key: keyof Grouping) =>
+      typeof stored?.[key] === "boolean" ? (stored[key] as boolean) : fallback[key];
+    return { byDir: flag("byDir"), byRepo: flag("byRepo"), byModule: flag("byModule") };
   } catch {
     return fallback;
   }
