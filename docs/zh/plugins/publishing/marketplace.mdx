@@ -1,19 +1,16 @@
 ---
 title: "发布到市场"
-description: "默认插件市场如何构建，官方插件与社区插件的区别，以及如何通过社区登记仓库上架你的插件。"
+description: "默认插件市场如何构建，以及如何通过社区登记仓库上架你的插件。"
 ---
 
-IDE 默认的插件市场是最新 OpenIDEA release 附带的 `plugins-index.json`。用户在 **设置 › 插件 › 插件市场** 中浏览、按分类筛选，一键安装。其中有两类插件：
+IDE 默认的插件市场是最新 OpenIDEA release 附带的 `plugins-index.json`。用户在 **设置 › 插件 › 插件市场** 中浏览、按分类筛选，一键安装。其中列出的是社区登记仓库 [l0ng-ai/openidea-plugins](https://github.com/l0ng-ai/openidea-plugins) 中的插件：
 
-|            | 官方插件                                                                                              | 社区插件                                                                         |
-| ---------- | ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| id         | `openidea.*`                                                                                          | 作者自己的发布者前缀，例如 `alice.*`                                             |
-| 源码       | OpenIDEA 仓库的 [`plugins/official/`](https://github.com/l0ng-ai/openidea/tree/main/plugins/official) | 作者自己的仓库                                                                   |
-| 构建与签名 | OpenIDEA 发布流程，使用官方密钥                                                                       | 作者本人，使用自己的密钥                                                         |
-| 上架方式   | 随每个版本发布                                                                                        | 登记仓库 [l0ng-ai/openidea-plugins](https://github.com/l0ng-ai/openidea-plugins) |
-| 定位       | 插件 API 的示例，随 API 演进保持可用                                                                  | 面向实际使用的插件                                                               |
+- **id：**作者自己的发布者前缀，例如 `alice.*`。
+- **源码：**作者自己的仓库。
+- **构建与签名：**作者本人，使用自己的密钥。
+- **上架方式：**向登记仓库提交 pull request。
 
-新的官方插件需要先开 issue 提议，它们要么满足通用需求，要么演示 API 的某一部分。如果一个插件需要新的扩展点，扩展点以单独的 pull request 提交到 OpenIDEA 仓库，插件本身则提交到登记仓库。
+如果一个插件需要新的扩展点，扩展点以单独的 pull request 提交到 OpenIDEA 仓库，插件本身则提交到登记仓库。
 
 ## 社区索引如何到达用户
 

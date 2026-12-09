@@ -828,7 +828,7 @@ mod tests {
     fn new_plugins_depend_on_the_sdk_by_path_only_in_its_source_tree() {
         let tree = dunce::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).unwrap();
         assert_eq!(
-            sdk_dependency(None, &tree.join("plugins/official/new")).unwrap(),
+            sdk_dependency(None, &tree.join("plugins/my/new")).unwrap(),
             "{ path = \"../../../sdk/rust/openidea-plugin\" }"
         );
         let outside = dunce::canonicalize(std::env::temp_dir()).unwrap().join("my-plugin");
