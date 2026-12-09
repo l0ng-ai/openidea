@@ -3676,7 +3676,6 @@ async fn renamed_titles_survive_updates_forks_and_restart() {
         .on_update(None, &json!({"sessionUpdate": "session_info_update", "title": "Command title", "userNamed": true}));
     handle.on_update(None, &json!({"sessionUpdate": "session_info_update", "title": "Automatic title"}));
     assert_eq!(handle.state.lock().task.title, "Command title");
-    assert!(mgr.rename(&task.id, "  ").is_err());
     let initial = handle.state.lock().task.title.clone();
     for title in [initial, "My task".to_owned(), "名".repeat(205)] {
         mgr.rename(&task.id, &title).unwrap();
@@ -3693,6 +3692,54 @@ async fn renamed_titles_survive_updates_forks_and_restart() {
     let handle = restored.task(&task.id).unwrap();
     handle.on_update(None, &json!({"sessionUpdate": "session_info_update", "title": "Resumed title"}));
     assert_eq!(handle.state.lock().task.title, "My task");
+    restored.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clearing_a_custom_title_restores_the_automatic_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask { provider: "claude".into(), prompt: text("again"), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let handle = mgr.task(&task.id).unwrap();
+    assert_eq!(handle.state.lock().task.title, "again");
+    // Blank while the title is still automatic changes nothing.
+    mgr.rename(&task.id, "  ").unwrap();
+    handle.on_update(None, &json!({"sessionUpdate": "session_info_update", "title": "List files"}));
+    assert_eq!(handle.state.lock().task.title, "List files");
+    mgr.rename(&task.id, "  ").unwrap();
+    assert_eq!(handle.state.lock().task.title, "List files");
+
+    mgr.rename(&task.id, "  My task  ").unwrap();
+    handle.on_update(None, &json!({"sessionUpdate": "session_info_update", "title": "Ignored"}));
+    assert_eq!(handle.state.lock().task.title, "My task");
+    mgr.rename(&task.id, "").unwrap();
+    assert_eq!(handle.state.lock().task.title, "List files");
+    handle.on_update(None, &json!({"sessionUpdate": "session_info_update", "title": "After clear"}));
+    assert_eq!(handle.state.lock().task.title, "After clear");
+
+    mgr.rename(&task.id, "Kept").unwrap();
+    mgr.shutdown();
+    let restored = manager(tmp.path(), agent);
+    let handle = restored.task(&task.id).unwrap();
+    handle.on_update(None, &json!({"sessionUpdate": "session_info_update", "title": "Resumed title"}));
+    assert_eq!(handle.state.lock().task.title, "Kept");
+    restored.rename(&task.id, " ").unwrap();
+    assert_eq!(handle.state.lock().task.title, "After clear");
+    handle.on_update(None, &json!({"sessionUpdate": "session_info_update", "title": "Live again"}));
+    assert_eq!(handle.state.lock().task.title, "Live again");
+
+    // `/rename` keeps the title it replaced, so clearing the tab name can bring it back.
+    handle
+        .on_update(None, &json!({"sessionUpdate": "session_info_update", "title": "Command title", "userNamed": true}));
+    handle.on_update(None, &json!({"sessionUpdate": "session_info_update", "title": "Ignored command"}));
+    assert_eq!(handle.state.lock().task.title, "Command title");
+    restored.rename(&task.id, " ").unwrap();
+    assert_eq!(handle.state.lock().task.title, "Live again");
     restored.shutdown();
 }
 

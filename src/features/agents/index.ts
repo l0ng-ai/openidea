@@ -77,7 +77,7 @@ import {
 } from "./store";
 import { useSwarms } from "./swarm";
 import { TaskStatusMark } from "./TaskStatusMark";
-import { taskActions, useAgentsHeaderMenu } from "./taskActions";
+import { commitSessionTitle, taskActions, useAgentsHeaderMenu } from "./taskActions";
 import { installReadAloud } from "./readAloud";
 import { replyActions } from "./replyActions";
 import { copyImageAction } from "./imageActions";
@@ -200,6 +200,10 @@ export function activate(): () => void {
       title: (input) => {
         const data = input.data as { task: string; title?: string };
         return useAgents.getState().tasks.get(data.task)?.title ?? data.title ?? "Agent Task";
+      },
+      rename: (input, title) => {
+        const task = (input.data as { task?: string } | undefined)?.task;
+        if (task) return commitSessionTitle(task, title);
       },
       icon: (input) => {
         const task = useAgents.getState().tasks.get((input.data as { task: string }).task);
