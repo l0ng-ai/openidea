@@ -9,7 +9,7 @@ use ide_core::{IdeError, IdeResult};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,6 +29,7 @@ pub struct AskpassPrompt {
     pub id: u64,
     pub prompt: String,
     pub kind: AskpassKind,
+    pub remember: bool,
 }
 
 pub fn classify(prompt: &str) -> AskpassKind {
@@ -76,12 +77,28 @@ pub struct AskpassServer {
     port: u16,
     token: String,
     exe: std::path::PathBuf,
+    helpers: tempfile::TempDir,
     pending: Pending,
 }
 
 impl AskpassServer {
     /// Listens on a free local port. `exe` is the helper program (the app itself).
     pub fn start(exe: std::path::PathBuf, on_prompt: Arc<dyn Fn(AskpassPrompt) + Send + Sync>) -> IdeResult<Self> {
+        let mut helpers = tempfile::Builder::new();
+        helpers.prefix("openidea-askpass-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            helpers.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let helpers = helpers.tempdir()?;
+        let git_helper = helpers.path().join("git-askpass");
+        std::fs::write(&git_helper, b"#!/bin/sh\nexec \"$OPENIDEA_ASKPASS_EXE\" --openidea-git-askpass \"$1\"\n")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&git_helper, std::fs::Permissions::from_mode(0o700))?;
+        }
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let port = listener.local_addr()?.port();
         let token = random_token();
@@ -100,7 +117,7 @@ impl AskpassServer {
                 }
             })
             .map_err(|e| IdeError::internal(format!("askpass: {e}")))?;
-        Ok(Self { port, token, exe, pending })
+        Ok(Self { port, token, exe, helpers, pending })
     }
 
     /// Answers prompt `id` (`None`: cancelled). `remember` asks the git
@@ -123,9 +140,10 @@ impl AskpassServer {
         vec![
             (PORT_ENV.into(), self.port.to_string()),
             (TOKEN_ENV.into(), self.token.clone()),
-            ("SSH_ASKPASS".into(), exe.clone()),
+            ("OPENIDEA_ASKPASS_EXE".into(), exe.clone()),
+            ("SSH_ASKPASS".into(), exe),
             ("SSH_ASKPASS_REQUIRE".into(), "force".into()),
-            ("GIT_ASKPASS".into(), exe),
+            ("GIT_ASKPASS".into(), self.helpers.path().join("git-askpass").to_string_lossy().into_owned()),
         ]
     }
 }
@@ -141,7 +159,8 @@ fn serve(
     // The helper writes its request at once: an idle connection must not hold a thread.
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
     let Ok(mut reader) = stream.try_clone().map(BufReader::new) else { return };
-    if reader.read_line(&mut line).is_err() {
+    // A prompt is a short JSON line: bound what a connection may make us buffer.
+    if (&mut reader).take(64 * 1024).read_line(&mut line).is_err() {
         return;
     }
     let Ok(req) = serde_json::from_str::<Request>(&line) else { return };
@@ -165,7 +184,12 @@ fn serve(
         } else {
             let (tx, rx) = mpsc::channel();
             pending.lock().insert(id, PendingPrompt { command_id: req.command_id, prompt: prompt.clone(), tx });
-            on_prompt(AskpassPrompt { id, kind: classify(&prompt), prompt });
+            on_prompt(AskpassPrompt {
+                id,
+                kind: classify(&prompt),
+                remember: req.command_id.is_some() && remembers(&prompt),
+                prompt,
+            });
             let answer = rx.recv_timeout(ANSWER_TIMEOUT).ok().flatten();
             pending.lock().remove(&id);
             answer
@@ -195,8 +219,15 @@ fn random_token() -> String {
 pub fn run_helper() -> Option<i32> {
     let port: u16 = std::env::var(PORT_ENV).ok()?.parse().ok()?;
     let token = std::env::var(TOKEN_ENV).unwrap_or_default();
-    let prompt = std::env::args().nth(1).unwrap_or_else(|| "Password:".into());
-    let command_id = std::env::var(COMMAND_ENV).ok().and_then(|id| id.parse().ok());
+    let mut args = std::env::args().skip(1);
+    let first = args.next().unwrap_or_else(|| "Password:".into());
+    // SSH supplies one prompt argument, including for keyboard-interactive authentication.
+    let (prompt, command_id) = match (first.as_str(), args.next()) {
+        ("--openidea-git-askpass", Some(prompt)) => {
+            (prompt, std::env::var(COMMAND_ENV).ok().and_then(|id| id.parse().ok()))
+        }
+        _ => (first, None),
+    };
     let silent = std::env::var(ASKPASS_SILENT_ENV).is_ok_and(|value| value == "1");
     let ask = || -> std::io::Result<Option<String>> {
         let mut stream = TcpStream::connect(("127.0.0.1", port))?;
@@ -269,6 +300,26 @@ mod tests {
         server.answer(id, Some("hunter2".into()), false);
         assert_eq!(client.join().unwrap().as_deref(), Some("hunter2"));
         assert!(server.env().iter().any(|(k, v)| k == "SSH_ASKPASS" && v == "helper"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_and_ssh_helpers_forward_different_arguments() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("helper with spaces");
+        std::fs::write(&exe, b"#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let server = AskpassServer::start(exe, Arc::new(|_| {})).unwrap();
+        let env: std::collections::HashMap<_, _> = server.env().into_iter().collect();
+        let prompt = "Password for 'https://example.test':";
+        for (helper, expected) in
+            [("SSH_ASKPASS", format!("{prompt}\n")), ("GIT_ASKPASS", format!("--openidea-git-askpass\n{prompt}\n"))]
+        {
+            let out = std::process::Command::new(&env[helper]).envs(&env).arg(prompt).output().unwrap();
+            assert!(out.status.success());
+            assert_eq!(out.stdout, expected.as_bytes());
+        }
     }
 
     #[test]

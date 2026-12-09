@@ -58,7 +58,7 @@ pub(crate) fn connect(
     on_stderr: Box<dyn Fn(String) + Send + Sync>,
 ) -> std::io::Result<Peer> {
     let config = Config {
-        program: super::newest_install(spec.executable()),
+        program: spec.executable().to_owned(),
         args: spec.args.clone(),
         env: spec.env.clone(),
         config_dir: cli::config_dir(&spec.env),
@@ -81,8 +81,11 @@ pub(crate) struct Discovered {
 /// ACP session, or pending session file.
 pub(crate) async fn discover(spec: ProviderSpec, cwd: PathBuf) -> Result<Discovered, String> {
     tokio::time::timeout(Duration::from_secs(5), async move {
-        let spec = tokio::task::spawn_blocking(move || (spec.resolve_for_launch(&cwd), cwd));
-        let (spec, cwd) = spec.await.map_err(|e| e.to_string())?;
+        let spec = tokio::task::spawn_blocking(move || {
+            let spec = spec.resolve_for_launch(&cwd).prepare_node(&cwd)?;
+            Ok::<_, ide_core::IdeError>((spec, cwd))
+        });
+        let (spec, cwd) = spec.await.map_err(|e| e.to_string())?.map_err(|e| e.message)?;
         let mut args = spec.args;
         args.extend(Start::New { id: uuid::Uuid::new_v4().to_string() }.args());
         // Metadata discovery must not launch project-configured MCP servers.
@@ -309,13 +312,15 @@ impl Shim {
     }
 
     fn pending_path(&self, id: &str) -> PathBuf {
-        self.config.pending_dir.join(format!("{id}.json"))
+        let name: String =
+            id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+        self.config.pending_dir.join(format!("{name}.json"))
     }
 
     fn save_pending(&self, id: &str, start: Option<&Start>) {
         let path = self.pending_path(id);
         let result = match start {
-            Some(s) => std::fs::create_dir_all(&self.config.pending_dir)
+            Some(s) => create_private_dir(&self.config.pending_dir)
                 .and_then(|()| std::fs::write(&path, serde_json::to_vec(&start_json(s)).unwrap_or_default())),
             None => std::fs::remove_file(&path).or_else(|e| match e.kind() {
                 std::io::ErrorKind::NotFound => Ok(()),
@@ -427,8 +432,17 @@ impl Shim {
     /// processes later, so `initialize` asks the CLI directly.
     fn version(&self) -> Option<String> {
         let mut cmd = std::process::Command::new(&self.config.program);
+        if Path::new(&self.config.program).file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case("node")) {
+            let prefix_len = self.config.args.iter().take_while(|arg| arg.starts_with('-')).count();
+            if let Some(prefix) = self.config.args.get(..=prefix_len) {
+                cmd.args(prefix);
+            }
+        }
+        cmd.current_dir(&self.config.cwd)
+            .envs(ide_core::process::shell_env_in(&self.config.cwd))
+            .envs(self.config.env.iter().map(|(key, value)| (key, value)));
         ide_core::process::prepare(&mut cmd);
-        let out = cmd.arg("--version").envs(ide_core::process::shell_env()).output().ok()?;
+        let out = cmd.arg("--version").output().ok()?;
         let text = ide_core::output_encoding::decode_tool_output(&out.stdout);
         text.split_whitespace().next().filter(|v| out.status.success() && !v.is_empty()).map(str::to_owned)
     }
@@ -1701,4 +1715,12 @@ fn mcp_config(params: &Value) -> Option<String> {
         out.insert(name.to_owned(), entry);
     }
     (!out.is_empty()).then(|| json!({ "mcpServers": out }).to_string())
+}
+
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
 }

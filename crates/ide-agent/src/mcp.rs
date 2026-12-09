@@ -1247,7 +1247,7 @@ pub fn parse_probe_payloads(init: &Value, tools_reply: &Value, duration_ms: u32)
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned);
-                    Some(McpToolSummary { name: name.to_owned(), description })
+                    Some(McpToolSummary { name: name.to_owned(), description, category: None, disabled: false })
                 })
                 .collect()
         })

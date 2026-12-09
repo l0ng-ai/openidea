@@ -54,6 +54,7 @@ import {
   showUnstashDialog,
 } from "./changeOps";
 import { setAmend, showsIgnoredFiles, toggleIgnoredFiles, useCommit } from "./commitStore";
+import { reformatActiveCommitMessage } from "./commitMessageReformat";
 import { commitDialogTreeSelection } from "./commitDialogSelection";
 import { amendPreviewNode } from "./amendPreview";
 import { SELECT_AMEND_TARGET, type EarlierAmend } from "./amendTargets";
@@ -545,6 +546,18 @@ export function registerVcsActions(): () => void {
       run: () => useCommit.setState((s) => ({ historyTick: s.historyTick + 1 })),
     },
     {
+      id: "vcs.reformatCommitMessage",
+      title: "Reformat Commit Message",
+      category: "Git",
+      when: VCS,
+      keyWhen: "commitMessageFocus",
+      enabled: () => workflowSettings().vcs.commit.limitBody,
+      keywords: ["wrap", "margin", "format", "body", "commit"],
+      run: () => {
+        reformatActiveCommitMessage();
+      },
+    },
+    {
       id: "vcs.createRepository",
       title: "Create Git Repository…",
       category: "Git",
@@ -619,6 +632,7 @@ export function registerVcsActions(): () => void {
       id: "vcs.merge",
       title: "Merge…",
       category: "Git",
+      icon: "git-merge",
       when: VCS,
       keywords: ["merge branch"],
       run: ({ arg }) => showMergeDialog(rootOfKind(operationRepo(arg))),

@@ -9,8 +9,6 @@ import { executeAction } from "@/platform/actions";
 import { tx, txTemplate } from "@/platform/i18n";
 import { call, commands, IpcError, type RunConfig } from "@/platform/ipc";
 import { inContainer, type SshConfigValid } from "@/platform/remoteSettings";
-import { validateLanguages } from "@/platform/languageSettings";
-import { useProject } from "@/platform/project";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { notifications } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
@@ -56,8 +54,6 @@ export function withTarget(config: RunConfig, target: string): RunConfig {
   return target || workflowSettings().run.defaultTarget ? { ...rest, target } : rest;
 }
 
-const PYTHON_KINDS = new Set(["python", "pytest", "unittest", "doctest", "django-test", "celery"]);
-
 /**
  * The id of the Docker / Compose / WSL run target `config` runs in: its own target, else, for a
  * Python configuration, the project interpreter's (`target:<id>`, as ide-sdk's `run_target` picks
@@ -68,14 +64,7 @@ export function containerTarget(
   targets: readonly RuntimeRunTarget[] = allRunTargets(),
 ): string | null {
   if (!config) return null;
-  const interpreter = validateLanguages(useProject.getState().settings?.languages).python.interpreter.trim();
-  const program = config.command.split(/[\\/]/).at(-1) ?? "";
-  const python = PYTHON_KINDS.has(config.kind) || /^python[\d.]*(\.exe)?$/.test(program);
-  const id =
-    config.target ??
-    (python && interpreter.startsWith("target:") ? interpreter.slice("target:".length).trim() : null) ??
-    withRunTarget(config).target;
-  const target = id ? targetOf({ target: id }, targets) : undefined;
+  const target = targetOf(withRunTarget(config), targets);
   return target && (inContainer(target) || target.kind === "wsl") ? target.id : null;
 }
 

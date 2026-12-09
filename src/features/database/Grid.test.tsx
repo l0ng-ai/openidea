@@ -8,7 +8,8 @@ import { ContextMenuHost } from "@/ui";
 import { within } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { DataView } from "./DataView";
-import { Grid } from "./Grid";
+import { Grid, gridRowHeight } from "./Grid";
+import { useProject } from "@/platform/project";
 import { CELL_PREVIEW_LIMIT, cellPreview } from "./cellPreview";
 import { exportData } from "./export";
 import { installCellActions } from "./cellActions";
@@ -25,16 +26,39 @@ beforeEach(() => {
 });
 afterEach(() => disposeCellActions());
 
-vi.mock("@tanstack/react-virtual", () => ({
-  useVirtualizer: ({ count }: { count: number }) => ({
-    getTotalSize: () => count * 24,
-    getVirtualItems: () => Array.from({ length: count }, (_, index) => ({ index, start: index * 24, key: index })),
-    scrollToIndex: () => {},
-    measure: () => {},
-  }),
-}));
+const { measure } = vi.hoisted(() => ({ measure: vi.fn() }));
+vi.mock("@tanstack/react-virtual", async () => {
+  const { useMemo } = await import("react");
+  return {
+    useVirtualizer: ({ count }: { count: number }) =>
+      useMemo(
+        () => ({
+          getTotalSize: () => count * 24,
+          getVirtualItems: () =>
+            Array.from({ length: count }, (_, index) => ({ index, start: index * 24, key: index })),
+          scrollToIndex: () => {},
+          measure,
+        }),
+        [count],
+      ),
+  };
+});
 
 describe("database grid", () => {
+  it("grows its rows with Editor › Font › Size so a larger font is not clipped (#8625)", () => {
+    expect([gridRowHeight(undefined), gridRowHeight(13), gridRowHeight(18)]).toEqual([24, 24, 29]);
+    try {
+      render(<Grid columns={[{ name: "a", type: "text" }]} rowCount={2} value={() => "x"} />);
+      measure.mockClear();
+      act(() => useProject.setState({ settings: { editor: { fontSize: 18 } } as never }));
+      expect(measure).toHaveBeenCalled();
+      const rows = screen.getAllByRole("row");
+      expect(rows.map((row) => row.style.height)).toEqual(["29px", "29px", "29px"]);
+    } finally {
+      useProject.setState({ settings: null });
+    }
+  });
+
   const disposers: Array<() => void> = [];
   afterEach(() => {
     disposers
@@ -461,6 +485,23 @@ describe("JSON value editor (#2333)", () => {
     expect(onEdit).toHaveBeenCalledWith(0, 0, draft);
   });
 
+  it("moves the Value panel below the grid and back, and remembers where", () => {
+    const { container, unmount } = render(
+      <DataView columns={payload} rowCount={1} value={() => json} panel="value" onPanelChange={() => {}} />,
+    );
+    const panel = () => screen.getByRole("complementary", { name: "Value panel" });
+    fireEvent.click(screen.getByRole("button", { name: "Move to Bottom" }));
+    expect(panel().className).toMatch(/sidePanelBottom/);
+    expect((container.firstElementChild as HTMLElement).className).toMatch(/dataViewStacked/);
+    expect(localStorage.getItem("openidea.database.panelPosition.v1")).toBe("bottom");
+    unmount();
+    render(<DataView columns={payload} rowCount={1} value={() => json} panel="value" onPanelChange={() => {}} />);
+    expect(panel().className).toMatch(/sidePanelBottom/);
+    fireEvent.click(screen.getByRole("button", { name: "Move to Right" }));
+    expect(panel().className).not.toMatch(/sidePanelBottom/);
+    expect(localStorage.getItem("openidea.database.panelPosition.v1")).toBe("right");
+  });
+
   it("does not reformat or apply a read-only Value panel", () => {
     const onEdit = vi.fn();
     render(
@@ -811,6 +852,20 @@ describe("Set NULL / Set DEFAULT (issue #2331, phase 1)", () => {
     expect(entry.getAttribute("aria-disabled")).toBe("true");
     await act(async () => void fireEvent.click(entry));
     expect(onEdit).toHaveBeenCalledTimes(1); // the disabled item changes nothing
+  });
+
+  it("leaves Set NULL and Set DEFAULT out of a plain-text grid's menu (a CSV file)", () => {
+    render(
+      <>
+        <Grid columns={[columns[0]!]} rowCount={1} value={() => "old"} editable plainText onEdit={vi.fn()} />
+        <ContextMenuHost />
+      </>,
+    );
+    fireEvent.mouseDown(screen.getByRole("gridcell"), { button: 0 });
+    fireEvent.contextMenu(screen.getByRole("grid"), { clientX: 5, clientY: 5 });
+    expect(screen.getByRole("menuitem", { name: /Edit Cell/ })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /Set NULL/ })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /Set DEFAULT/ })).toBeNull();
   });
 
   it("sets DEFAULT from the context menu and ⇧⌘⌫: literals, added rows, never expressions", async () => {
