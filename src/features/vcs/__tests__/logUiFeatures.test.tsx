@@ -328,6 +328,44 @@ describe("log controls", () => {
     expect(rows[0]!.querySelector<HTMLElement>('[class*="colRepository"]')!.style.width).toBe("130px");
   });
 
+  it("fits the Repository column to the longest repository name until it is dragged", async () => {
+    // The test canvas measures 8px a character; the colour square adds 13px.
+    useVcs.setState({ root: "/p", roots: ["/p/api", "/p/billing-service-platform"] });
+    useLogOptions.setState({ showColumnHeaders: true, showRepository: true });
+    render(<LogView />);
+    const header = await screen.findByText("Repository");
+    expect(header.style.width).toBe(`${"billing-service-platform".length * 8 + 13}px`);
+    act(() => useVcs.setState({ roots: ["/p/api", "/p/web"] }));
+    expect(screen.getByText("Repository").style.width).toBe("100px");
+    act(() => useVcs.setState({ roots: ["/p/api", `/p/${"x".repeat(60)}`] }));
+    expect(screen.getByText("Repository").style.width).toBe("300px");
+    act(() => useLogOptions.setState({ columnWidths: { repository: 120 } }));
+    expect(screen.getByText("Repository").style.width).toBe("120px");
+  });
+
+  it("fits the Repository column again when the UI font size changes", async () => {
+    const context = document.createElement("canvas").getContext("2d")!;
+    // Measure in proportion to the font size, so a new `--fs-ui` gives a new width.
+    const measure = vi
+      .spyOn(context, "measureText")
+      .mockImplementation((text: string) => ({ width: text.length * parseFloat(context.font) }) as TextMetrics);
+    document.documentElement.style.setProperty("--fs-ui", "8px");
+    try {
+      useVcs.setState({ root: "/p", roots: ["/p/api", "/p/billing-service-platform"] });
+      useLogOptions.setState({ showColumnHeaders: true, showRepository: true });
+      render(<LogView />);
+      const header = await screen.findByText("Repository");
+      expect(header.style.width).toBe(`${"billing-service-platform".length * 8 + 13}px`);
+      act(() => document.documentElement.style.setProperty("--fs-ui", "10px"));
+      await waitFor(() =>
+        expect(screen.getByText("Repository").style.width).toBe(`${"billing-service-platform".length * 10 + 13}px`),
+      );
+    } finally {
+      document.documentElement.style.removeProperty("--fs-ui");
+      measure.mockRestore();
+    }
+  });
+
   it("shows each commit's repository colour in the Repository column", async () => {
     useVcs.setState({ roots: ["/repo", "/other"] });
     const tip = { ...c("tip"), repo: "/other" };
