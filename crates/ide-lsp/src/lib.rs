@@ -2860,7 +2860,7 @@ impl LspManager {
         let version = snap.version;
         let started = std::time::Instant::now();
         let me = self.me.upgrade().ok_or_else(IdeError::cancelled)?;
-        let (answer, own) = {
+        let (answer, joined) = {
             let mut docs = self.docs.lock();
             // A notebook cell's version moves before its servers get the text: don't join across that.
             let mut d = docs.get_mut(&doc).filter(|d| d.version == version && d.notebook.is_none());
@@ -2895,7 +2895,7 @@ impl LspManager {
         }
         // A caller that joined late would have had its own timeout: a failure isn't its answer.
         // It asks again within what is left of that timeout.
-        match (result, own) {
+        match (result, joined) {
             (Err(e), Some((snap, targets))) => match DEFAULT_TIMEOUT.checked_sub(started.elapsed()) {
                 Some(left) => {
                     tokio::time::timeout(left, self.ask_document_symbols(&snap, &targets)).await.unwrap_or(Err(e))
