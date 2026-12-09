@@ -85,9 +85,14 @@ function useOffscreenRows(
   enabled: boolean,
   fitWindowWidth: boolean,
   fontZoom: number,
+  onRemeasure?: () => void,
 ) {
   // The container width, column mode and font zoom the marked rows were laid out at.
   const measured = useRef<{ width: number; fitWindowWidth: boolean; fontZoom: number } | null>(null);
+  const onRemeasureRef = useRef(onRemeasure);
+  useLayoutEffect(() => {
+    onRemeasureRef.current = onRemeasure;
+  });
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -128,15 +133,16 @@ function useOffscreenRows(
       });
     };
     const remeasure = () => {
-      if (!visibleRef.current) return;
+      if (!visibleRef.current || el.ownerDocument.visibilityState === "hidden") return false;
       if (
         measured.current?.width === el.clientWidth &&
         measured.current.fitWindowWidth === fitWindowWidth &&
         measured.current.fontZoom === fontZoom
       )
-        return;
+        return false;
       measured.current = { width: el.clientWidth, fitWindowWidth, fontZoom };
       unmarkMeasuredRows(el);
+      return true;
     };
     // Rows within a viewport of the view always render. WebKit on macOS can keep a row that
     // scrolled into view skipped after the offset moved without a user scroll (following the end
@@ -189,17 +195,25 @@ function useOffscreenRows(
     });
     authors.observe(el, { subtree: true, attributes: true, attributeFilter: ["data-author"] });
     const resize = new ResizeObserver(() => {
-      if (!visibleRef.current) return;
+      if (!visibleRef.current || el.ownerDocument.visibilityState === "hidden") return;
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        remeasure();
+        if (remeasure()) onRemeasureRef.current?.();
         mark();
       }, 200);
     });
     resize.observe(el);
+    const doc = el.ownerDocument;
+    const onVisibilityChange = () => {
+      if (doc.visibilityState !== "visible" || !visibleRef.current) return;
+      if (remeasure()) onRemeasureRef.current?.();
+      mark();
+    };
+    doc.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       cancelAnimationFrame(frame);
       window.clearTimeout(timer);
+      doc.removeEventListener("visibilitychange", onVisibilityChange);
       rows.disconnect();
       near?.disconnect();
       for (const row of watched) row.removeAttribute("data-near");
@@ -523,7 +537,6 @@ export function Stream({
     return () => window.clearTimeout(timer);
   }, [visible]);
   const { toolCalls, fitWindowWidth } = useAgentSettings();
-  useOffscreenRows(ref, visible, !finding, fitWindowWidth, fontZoom);
   const setSlack = useCallback((px: number) => {
     slack.current = px;
     if (px) ref.current?.style.setProperty("--stream-slack", `${px}px`);
@@ -548,44 +561,76 @@ export function Stream({
     height: number;
     scrollTop: number;
   } | null>(null);
-  const holdShownRow = useCallback(() => {
-    const el = ref.current;
-    if (!el) return;
-    const held = shownRow.current;
-    shownRow.current = null;
-    if (position.current.stick || !latest.current.visible) return;
-    if (held?.row.isConnected && !dragging.current) {
-      // Content that got shorter below clamps the offset to the new end; check before `trimSlack`
-      // shrinks `scrollHeight` on an upward user scroll.
-      const preTrimMaxScroll = el.scrollHeight - el.clientHeight;
-      const clamped =
-        preTrimMaxScroll < held.scrollTop - 0.5 &&
-        el.scrollTop < held.scrollTop &&
-        el.scrollTop >= preTrimMaxScroll - 1;
-      if (el.scrollTop === held.scrollTop || clamped) {
-        const box = held.row.getBoundingClientRect();
-        const padTop = parseFloat(getComputedStyle(el).paddingTop) || 0;
-        const collapsedPastTop = held.top < 0 && box.height < held.height - 0.5 && held.top + box.height <= padTop;
-        const desiredTop = collapsedPastTop ? padTop : held.top;
-        const moved = box.top - el.getBoundingClientRect().top - desiredTop;
-        if (Math.abs(moved) >= 1) {
-          const maxContentScroll = Math.max(0, el.scrollHeight - slack.current - el.clientHeight);
-          const rawTarget = Math.max(0, el.scrollTop + moved);
-          const target = collapsedPastTop ? Math.min(rawTarget, maxContentScroll) : rawTarget;
-          const short = Math.ceil(target + el.clientHeight - el.scrollHeight);
-          if (short > 0) setSlack(slack.current + short);
-          el.scrollTop = target;
-          position.current = { top: el.scrollTop, stick: false };
-          positions.set(key, position.current);
+  const holdShownRow = useCallback(
+    (force = false) => {
+      const el = ref.current;
+      if (!el) return;
+      if (position.current.stick) {
+        shownRow.current = null;
+        return;
+      }
+      // Keep the anchor across hidden tabs and occluded native window tabs so any height change
+      // while hidden (e.g. a resize or folded row) restores the same visible row on return.
+      if (!latest.current.visible || el.ownerDocument.visibilityState === "hidden") return;
+      const held = shownRow.current;
+      shownRow.current = null;
+      if (held?.row.isConnected && !dragging.current) {
+        // Content that got shorter below clamps the offset to the new end; check before `trimSlack`
+        // shrinks `scrollHeight` on an upward user scroll.
+        const preTrimMaxScroll = el.scrollHeight - el.clientHeight;
+        const clamped =
+          preTrimMaxScroll < held.scrollTop - 0.5 &&
+          el.scrollTop < held.scrollTop &&
+          el.scrollTop >= preTrimMaxScroll - 1;
+        if (force || el.scrollTop === held.scrollTop || clamped) {
+          const box = held.row.getBoundingClientRect();
+          const padTop = parseFloat(getComputedStyle(el).paddingTop) || 0;
+          const collapsedPastTop = held.top < 0 && box.height < held.height - 0.5 && held.top + box.height <= padTop;
+          const desiredTop = collapsedPastTop ? padTop : held.top;
+          const moved = box.top - el.getBoundingClientRect().top - desiredTop;
+          if (Math.abs(moved) >= 1) {
+            const maxContentScroll = Math.max(0, el.scrollHeight - slack.current - el.clientHeight);
+            const rawTarget = Math.max(0, el.scrollTop + moved);
+            const target = collapsedPastTop ? Math.min(rawTarget, maxContentScroll) : rawTarget;
+            const short = Math.ceil(target + el.clientHeight - el.scrollHeight);
+            if (short > 0) setSlack(slack.current + short);
+            el.scrollTop = target;
+            position.current = { top: el.scrollTop, stick: false };
+            positions.set(key, position.current);
+          }
         }
       }
-    }
-    // Rows that grew back below, or an upward scroll, take the room left for them.
-    trimSlack();
-    updateJumpVisibility(el);
-    const shown = firstShownRow(el);
-    shownRow.current = shown && { ...shown, scrollTop: el.scrollTop };
-  }, [key, positions, setSlack, trimSlack, updateJumpVisibility]);
+      // Rows that grew back below, or an upward scroll, take the room left for them.
+      trimSlack();
+      updateJumpVisibility(el);
+      const shown = firstShownRow(el);
+      shownRow.current = shown && { ...shown, scrollTop: el.scrollTop };
+    },
+    [key, positions, setSlack, trimSlack, updateJumpVisibility],
+  );
+  /** Re-anchor or follow the end after returning from a hidden tab, occluded window tab, or debounced remeasure. */
+  const restoreOnReveal = useCallback(
+    (resetSeenHeight = false) => {
+      const el = ref.current;
+      if (!el || !latest.current.visible || el.ownerDocument.visibilityState === "hidden") return;
+      if (resetSeenHeight) seenHeight.current = { content: 0, view: 0 };
+      if (position.current.stick) {
+        if (!dragging.current && slack.current === 0) {
+          scrollStreamTo(el, el.scrollHeight);
+          position.current = { top: el.scrollTop, stick: true };
+          positions.set(key, position.current);
+        }
+        updateJumpVisibility(el);
+      } else {
+        if (!shownRow.current?.row.isConnected && Math.abs(el.scrollTop - position.current.top) >= 1) {
+          scrollStreamTo(el, position.current.top);
+        }
+        holdShownRow(true);
+      }
+    },
+    [holdShownRow, key, positions, updateJumpVisibility],
+  );
+  useOffscreenRows(ref, visible, !finding, fitWindowWidth, fontZoom, restoreOnReveal);
   /** Take the row at the top of the view again, after a scroll that is meant. */
   const takeShownRow = useCallback(() => {
     shownRow.current = null;
@@ -611,7 +656,7 @@ export function Stream({
   /** A diagram that drew after the last streamed chunk grows the conversation: keep following. */
   const onDiagramDrawn = useCallback(() => {
     const el = ref.current;
-    if (!el) return;
+    if (!el || !latest.current.visible || el.ownerDocument.visibilityState === "hidden") return;
     if (position.current.stick && !dragging.current && slack.current === 0) {
       scrollStreamTo(el, el.scrollHeight);
       position.current = { top: el.scrollTop, stick: true };
@@ -697,6 +742,22 @@ export function Stream({
     }
     updateJumpVisibility(scroller);
   });
+  const wasVisible = useRef(visible);
+  useLayoutEffect(() => {
+    const revealed = !wasVisible.current && visible;
+    wasVisible.current = visible;
+    if (revealed) restoreOnReveal(true);
+  }, [visible, restoreOnReveal]);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const doc = el.ownerDocument;
+    const onVisibilityChange = () => {
+      if (doc.visibilityState === "visible") restoreOnReveal(true);
+    };
+    doc.addEventListener("visibilitychange", onVisibilityChange);
+    return () => doc.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [restoreOnReveal]);
   useLayoutEffect(() => {
     holdShownRow();
   });
@@ -708,7 +769,8 @@ export function Stream({
   const followGrowth = useCallback(() => {
     const el = ref.current;
     const { visible: isVisible, finding: isFinding } = latest.current;
-    if (!el || !isVisible || isFinding || !position.current.stick) return;
+    if (!el || !isVisible || el.ownerDocument.visibilityState === "hidden" || isFinding || !position.current.stick)
+      return;
     if (dragging.current || scrollingUp.current || slack.current !== 0) return;
     if (!followingSend.current && el.scrollTop !== position.current.top) return;
     if (el.scrollHeight - el.clientHeight - el.scrollTop < 1) return;
@@ -723,6 +785,7 @@ export function Stream({
     const el = ref.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const resize = new ResizeObserver(() => {
+      if (!latest.current.visible || el.ownerDocument.visibilityState === "hidden") return;
       holdShownRow();
       followGrowth();
     });
@@ -748,6 +811,7 @@ export function Stream({
     const el = ref.current;
     if (!el) return;
     const observer = new ResizeObserver(() => {
+      if (!latest.current.visible || el.ownerDocument.visibilityState === "hidden") return;
       trimSlack();
       if (position.current.stick && !dragging.current && slack.current === 0) {
         scrollStreamTo(el, el.scrollHeight);
@@ -758,7 +822,11 @@ export function Stream({
     observer.observe(el);
     return () => {
       observer.disconnect();
-      if (restored.current) positions.set(key, { ...position.current, top: el.scrollTop });
+      if (restored.current) {
+        const top =
+          latest.current.visible && el.ownerDocument.visibilityState !== "hidden" ? el.scrollTop : position.current.top;
+        positions.set(key, { ...position.current, top });
+      }
     };
   }, [key, loadWhenStill, positions, trimSlack, updateJumpVisibility]);
   /**
@@ -1080,17 +1148,26 @@ export function Stream({
               touchY.current = y;
             }}
             onKeyDown={(e) => {
-              markUserScroll();
-              if (e.defaultPrevented || (e.target as Element).closest("input, textarea, [contenteditable]")) return;
-              if (e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Home" || (e.key === " " && e.shiftKey))
+              if (
+                e.defaultPrevented ||
+                e.metaKey ||
+                e.ctrlKey ||
+                e.altKey ||
+                (e.target as Element).closest("input, textarea, [contenteditable]")
+              )
+                return;
+              if (e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Home" || (e.key === " " && e.shiftKey)) {
+                markUserScroll();
                 stopFollowing(e.target);
-              else if (
+              } else if (
                 e.key === "ArrowDown" ||
                 e.key === "PageDown" ||
                 e.key === "End" ||
                 (e.key === " " && !e.shiftKey && !isInteractiveTarget(e.target))
-              )
+              ) {
+                markUserScroll();
                 scrollTowardEnd(e.target);
+              }
             }}
             onPointerDown={(e) => {
               if (isInteractiveTarget(e.target)) return;
@@ -1106,6 +1183,7 @@ export function Stream({
             }}
             onScroll={(e) => {
               const el = e.currentTarget;
+              if (!latest.current.visible || el.ownerDocument.visibilityState === "hidden") return;
               if (anchor.current && anchor.current.el.isConnected) {
                 anchor.current.top = anchor.current.el.getBoundingClientRect().top;
               }
