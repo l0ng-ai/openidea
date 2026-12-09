@@ -9120,7 +9120,12 @@ fn swarm_with_machine(root: &Path) -> (Arc<AgentManager>, Arc<FakeMachines>) {
     for (machine, parallel) in [("local", 1), ("b1", 1)] {
         settings.machines.insert(
             machine.into(),
-            ide_core::settings::SwarmMachineSettings { enabled: true, parallel, excluded_agents: Vec::new() },
+            ide_core::settings::SwarmMachineSettings {
+                enabled: true,
+                parallel,
+                excluded_agents: Vec::new(),
+                remote_repo_path: None,
+            },
         );
     }
     let machines = Arc::new(FakeMachines {

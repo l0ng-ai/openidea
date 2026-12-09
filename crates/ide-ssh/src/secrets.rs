@@ -14,7 +14,7 @@ pub use keyring_core::{Error as StoreError, Result as StoreResult};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const SERVICE: &str = "ai.l0ng.openidea";
@@ -398,6 +398,16 @@ impl SecretFile {
 
 fn unavailable(why: &str) -> IdeError {
     IdeError::unavailable(format!("saved passwords: {why}"))
+}
+
+/// The passphrase macOS's `ssh` keeps for identity file `key` in the login Keychain
+/// (`ssh-add --apple-use-keychain`), which `UseKeychain yes` reads.
+pub(crate) fn openssh_keychain_passphrase(key: &Path) -> Option<String> {
+    let store = DefaultStore;
+    if !store.available() {
+        return None;
+    }
+    store.get("OpenSSH", &key.to_string_lossy()).ok()
 }
 
 /// Helpers for tests of crates that save secrets (feature `testing`).

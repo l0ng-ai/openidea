@@ -369,10 +369,47 @@ fn revoke_best_effort(curl: &Path) -> bool {
 
 /// Whether the environment names a proxy, which curl then follows on its own.
 fn environment_names_proxy() -> bool {
+    environment_proxy().is_some()
+}
+
+/// The proxy the environment names (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`), if any.
+fn environment_proxy() -> Option<String> {
     ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"]
         .iter()
         .flat_map(|name| [name.to_string(), name.to_ascii_lowercase()])
-        .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
+        .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()))
+}
+
+/// The proxy curl goes through for `url`, as [`Http`] sets it up: the manual one, else the
+/// environment's, else the one `system` reads from the system settings; `None` when direct.
+fn curl_proxy(url: &str, system: impl FnOnce() -> Option<String>) -> Option<String> {
+    match ide_core::proxy_settings::proxy().route_for_url(url) {
+        ide_core::proxy_settings::ProxyRoute::Via(proxy) => Some(proxy),
+        ide_core::proxy_settings::ProxyRoute::Direct => None,
+        ide_core::proxy_settings::ProxyRoute::System => environment_proxy().or_else(system),
+    }
+}
+
+/// The proxy the system settings (a macOS PAC script, macOS / Windows proxy settings) give for
+/// `url`, which curl doesn't read itself.
+fn system_proxy(url: &str) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    let pac = ide_http::system_pac_route(url);
+    #[cfg(not(target_os = "macos"))]
+    let pac = None;
+    system_proxy_args(url, pac, &hyper_util::client::proxy::matcher::Matcher::from_system()).into_iter().nth(1)
+}
+
+/// `proxy` for a message: without credentials or a trailing `/`.
+fn shown_proxy(proxy: &str) -> String {
+    let proxy = proxy.trim_end_matches('/');
+    match proxy.rsplit_once('@') {
+        Some((before, host)) => match before.split_once("://") {
+            Some((scheme, _)) => format!("{scheme}://{host}"),
+            None => host.to_owned(),
+        },
+        None => proxy.to_owned(),
+    }
 }
 
 /// `--proxy` for `url` from the system proxy `matcher` reads (macOS and Windows settings),
@@ -409,19 +446,18 @@ fn curl_takes_revoke_best_effort(version: &str) -> bool {
 /// HTTP proxy in front of it, whose CONNECT reply is not a proper HTTP response
 /// (curl/curl#17330), or a curl build that rejects one of the options the IDE passes
 /// (TLS revocation, proxy, redirects). Neither is fixable by retrying, so the bare
-/// `curl: (43)` is turned into what the user can actually act on.
-fn explain_curl_bad_argument(message: &str, url: &str) -> String {
-    let proxied = match ide_core::proxy_settings::proxy().route_for_url(url) {
-        ide_core::proxy_settings::ProxyRoute::Via(_) => true,
-        ide_core::proxy_settings::ProxyRoute::System => environment_names_proxy(),
-        ide_core::proxy_settings::ProxyRoute::Direct => false,
-    };
-    let why = if proxied {
-        "the HTTP proxy in front of this download answered its tunnel (CONNECT) request with \
-         something that is not a proper HTTP response, so the server was never reached"
-    } else {
-        "this curl build rejected one of the options the IDE passes (TLS revocation, proxy, \
-         redirects) before the server was reached"
+/// `curl: (43)` is turned into what the user can actually act on. `proxy` is the one curl went
+/// through ([`curl_proxy`]), including a system proxy the user may not know is set.
+fn explain_curl_bad_argument(message: &str, proxy: Option<&str>) -> String {
+    let why = match proxy {
+        Some(proxy) => format!(
+            "the HTTP proxy {} in front of this download answered its tunnel (CONNECT) request with \
+             something that is not a proper HTTP response, so the server was never reached",
+            shown_proxy(proxy)
+        ),
+        None => "this curl build rejected one of the options the IDE passes (TLS revocation, proxy, \
+                 redirects) before the server was reached"
+            .to_owned(),
     };
     format!(
         "{message} (curl exited 43 before the server answered: {why} — check the proxy in \
@@ -538,13 +574,12 @@ impl Http {
         // System Settings › HTTP Proxy (a manual proxy comes in through `prepare`'s environment).
         let proxy = ide_core::proxy_settings::proxy();
         cmd.args(proxy.curl_args(url));
-        if proxy.route_for_url(url) == ide_core::proxy_settings::ProxyRoute::System && !environment_names_proxy() {
-            // macOS PAC, which the matcher doesn't read; a script still loading answers with the matcher's route.
-            #[cfg(target_os = "macos")]
-            let pac = ide_http::system_pac_route(url);
-            #[cfg(not(target_os = "macos"))]
-            let pac = None;
-            cmd.args(system_proxy_args(url, pac, &hyper_util::client::proxy::matcher::Matcher::from_system()));
+        // macOS PAC, which the matcher doesn't read; a script still loading answers with the matcher's route.
+        if proxy.route_for_url(url) == ide_core::proxy_settings::ProxyRoute::System
+            && !environment_names_proxy()
+            && let Some(system) = system_proxy(url)
+        {
+            cmd.arg("--proxy").arg(system);
         }
         if self.https_only {
             cmd.args(["--proto", "=https", "--proto-redir", "=https"]);
@@ -662,7 +697,11 @@ impl Http {
             let message = format!("GET {url} failed: {}", redact_auth(err.trim(), token.as_deref()));
             return Err(IdeError::new(
                 ErrorKind::Io,
-                if status.code() == Some(43) { explain_curl_bad_argument(&message, url) } else { message },
+                if status.code() == Some(43) {
+                    explain_curl_bad_argument(&message, curl_proxy(url, || system_proxy(url)).as_deref())
+                } else {
+                    message
+                },
             ));
         }
         String::from_utf8(body).map_err(|_| IdeError::new(ErrorKind::Protocol, format!("{url}: response is not UTF-8")))
@@ -714,7 +753,11 @@ impl Http {
             let message = format!("download of {url} failed: {}", redact_auth(stderr.trim(), token.as_deref()));
             return Err(IdeError::new(
                 ErrorKind::Io,
-                if status.code() == Some(43) { explain_curl_bad_argument(&message, url) } else { message },
+                if status.code() == Some(43) {
+                    explain_curl_bad_argument(&message, curl_proxy(url, || system_proxy(url)).as_deref())
+                } else {
+                    message
+                },
             ));
         }
         std::fs::remove_file(url_path)?;
@@ -950,7 +993,8 @@ mod tests {
     #[test]
     fn a_curl_43_names_the_proxy_it_died_in() {
         use ide_core::proxy_settings::{ProxyMode, ProxySettings};
-        let url = "https://github.com/microsoft/vscode-js-debug/releases/download/v1.140.1/js-debug-dap-v1.140.1.tar.gz";
+        let url =
+            "https://github.com/microsoft/vscode-js-debug/releases/download/v1.140.1/js-debug-dap-v1.140.1.tar.gz";
         let message = format!("download of {url} failed: curl: (43) A libcurl function was given a bad argument");
         // A manual proxy is in front of the download: the CONNECT reply was not HTTP, the server was never reached.
         ide_core::proxy_settings::set_proxy(ProxySettings {
@@ -959,15 +1003,33 @@ mod tests {
             port: 3128,
             ..Default::default()
         });
-        let explained = explain_curl_bad_argument(&message, url);
+        let explained = explain_curl_bad_argument(&message, curl_proxy(url, || None).as_deref());
         assert!(explained.contains("curl exited 43"), "{explained}");
+        assert!(
+            explained.contains("proxy proxy.example:3128 in front")
+                || explained.contains("://proxy.example:3128 in front"),
+            "{explained}"
+        );
         assert!(explained.contains("CONNECT"), "{explained}");
         assert!(explained.contains("HTTP Proxy"), "{explained}");
         // Without a proxy, a 43 is this curl build refusing one of the IDE's options.
         ide_core::proxy_settings::set_proxy(ProxySettings { mode: ProxyMode::None, ..Default::default() });
-        let explained = explain_curl_bad_argument(&message, url);
+        let explained =
+            explain_curl_bad_argument(&message, curl_proxy(url, || Some("http://10.0.0.1:1/".into())).as_deref());
         assert!(explained.contains("rejected one of the options"), "{explained}");
+        // Following the system settings, a proxy from them (the Windows registry, macOS settings)
+        // is named, since curl went through it although it doesn't read those settings itself (#9170).
         ide_core::proxy_settings::set_proxy(ProxySettings::default());
+        let explained =
+            explain_curl_bad_argument(&message, curl_proxy(url, || Some("http://127.0.0.1:7890/".into())).as_deref());
+        assert!(explained.contains("the HTTP proxy http://127.0.0.1:7890 in front"), "{explained}");
+    }
+
+    #[test]
+    fn proxies_are_shown_without_credentials() {
+        assert_eq!(shown_proxy("http://user:secret@proxy.example:3128/"), "http://proxy.example:3128");
+        assert_eq!(shown_proxy("user:pw@10.0.0.1:8080"), "10.0.0.1:8080");
+        assert_eq!(shown_proxy("socks5h://127.0.0.1:1080"), "socks5h://127.0.0.1:1080");
     }
 
     #[test]
