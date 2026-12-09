@@ -472,17 +472,28 @@ pub fn force_stop_command(serial: &str, app_id: &str) -> IdeResult<(PathBuf, Vec
     Ok((super::executable()?, ["-s", serial, "shell", "am", "force-stop", app_id].map(str::to_owned).to_vec()))
 }
 
+/// How many times, 0.2 s apart, the follower looks for the app's process before giving up:
+/// `am start -D` returns before the process exists (there is no `-W` to wait for it).
+const WATCH_POLLS: u32 = 75;
+
 /// The adb program and arguments of the process an app run keeps while the app runs: it
-/// prints the app's pid and exits once the app's process is gone (crashed, closed, or
-/// force-stopped by Stop). Without `pidof` (before Android 7) it exits at once.
+/// waits for the app's process to appear, prints its pid and exits once the process is gone
+/// (crashed, closed, or force-stopped by Stop). Without `pidof` (before Android 7) it says the
+/// app is not running after the wait.
 pub fn watch_command(serial: &str, app_id: &str) -> IdeResult<(PathBuf, Vec<String>)> {
+    Ok((super::executable()?, watch_args(serial, app_id, WATCH_POLLS)))
+}
+
+fn watch_args(serial: &str, app_id: &str, polls: u32) -> Vec<String> {
     let app = shell_line(&[app_id.to_owned()]);
     let script = format!(
-        "pid=$(pidof {app}); if [ -z \"$pid\" ]; then echo '{app_id} is not running'; exit 0; fi; \
+        "pid=$(pidof {app}); tries=0; \
+         while [ -z \"$pid\" ] && [ $tries -lt {polls} ]; do sleep 0.2; pid=$(pidof {app}); tries=$((tries + 1)); done; \
+         if [ -z \"$pid\" ]; then echo '{app_id} is not running'; exit 0; fi; \
          echo \"Connected to process $pid ({app_id})\"; \
          while pidof {app} >/dev/null 2>&1; do sleep 1; done; echo '{app_id} has ended'"
     );
-    Ok((super::executable()?, vec!["-s".to_owned(), serial.to_owned(), "shell".to_owned(), script]))
+    vec!["-s".to_owned(), serial.to_owned(), "shell".to_owned(), script]
 }
 
 #[cfg(test)]
@@ -795,6 +806,57 @@ mod tests {
             let adb = fake_adb(temp.path(), "echo 'Error: Activity class {a.b/a.b.X} does not exist.'");
             let err = start_with(&adb, "R5", &strings(&["start"]), &cancel).unwrap_err();
             assert!(err.message.contains("does not exist"), "{}", err.message);
+        }
+
+        /// A fake adb whose `shell` runs the device script here, with a `pidof` that answers
+        /// `pids` (one line per call, empty for no process; the last line repeats).
+        fn device_shell(dir: &Path, pids: &[&str]) -> PathBuf {
+            let bin = dir.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::write(dir.join("pids"), pids.join("\n") + "\n").unwrap();
+            let pidof = bin.join("pidof");
+            std::fs::write(
+                &pidof,
+                format!(
+                    "#!/bin/sh\nn=$(( $(cat '{0}/n' 2>/dev/null || echo 0) + 1 )); echo $n > '{0}/n'\n\
+                     total=$(wc -l < '{0}/pids'); [ $n -gt $total ] && n=$total\n\
+                     pid=$(sed -n \"${{n}}p\" '{0}/pids'); [ -n \"$pid\" ] && echo $pid\n",
+                    dir.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&pidof, std::fs::Permissions::from_mode(0o755)).unwrap();
+            fake_adb(dir, &format!("[ \"$3\" = shell ] || exit 1; PATH='{}':$PATH exec sh -c \"$4\"", bin.display()))
+        }
+
+        fn follow(adb: &Path, polls: u32) -> (bool, Vec<String>) {
+            let cancel = CancellationToken::new();
+            let mut cmd = Command::new(adb);
+            cmd.args(watch_args("R5", "a.b", polls));
+            let mut lines = Vec::new();
+            let (ok, _) = ADB.stream(cmd, &cancel, &mut |_, l| lines.push(l)).unwrap();
+            (ok, lines)
+        }
+
+        #[test]
+        fn the_follower_waits_for_a_process_that_am_start_d_has_not_created_yet() {
+            let temp = tempfile::tempdir().unwrap();
+            // Not there for the first lookups (am start -D returned at once), then running, then gone.
+            let adb = device_shell(temp.path(), &["", "", "", "4242", "4242", ""]);
+            let (ok, lines) = follow(&adb, 10);
+            assert!(ok);
+            assert_eq!(lines, ["Connected to process 4242 (a.b)", "a.b has ended"]);
+        }
+
+        #[test]
+        fn the_follower_gives_up_on_an_app_that_never_starts() {
+            let temp = tempfile::tempdir().unwrap();
+            let adb = device_shell(temp.path(), &[""]);
+            let started = Instant::now();
+            let (ok, lines) = follow(&adb, 3);
+            assert!(ok);
+            assert_eq!(lines, ["a.b is not running"]);
+            assert!(started.elapsed() < Duration::from_secs(5));
         }
 
         #[test]
