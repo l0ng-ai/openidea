@@ -68,6 +68,7 @@
     "--diff-modified": "#2f4f63",
     "--diff-inserted": "#294436",
     "--diff-deleted": "#43494f",
+    "--diff-conflict": "#45302b",
     "--diff-modified-stripe": "#3a6380",
     "--diff-inserted-stripe": "#447152",
     "--diff-deleted-stripe": "#5f676f",
