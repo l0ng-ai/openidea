@@ -2378,6 +2378,25 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_turn_codex_starts_after_its_own_turn_is_reported_as_running() {
+    let server = TerminalServer::new(Vec::new(), true);
+    let client = Arc::new(Client::default());
+    let (native, acp) = terminal_session(server, client.clone()).await;
+    native.notify("turn/started", json!({"threadId": "s", "turn": {"id": "t1"}})).unwrap();
+    until("the autonomous turn to start", || {
+        client.of("s").iter().any(|u| u["sessionUpdate"] == crate::SESSION_STATE_UPDATE && u["state"] == "running")
+    })
+    .await;
+    native.notify("turn/completed", json!({"threadId": "s", "turn": {"id": "t1", "status": "completed"}})).unwrap();
+    until("the autonomous turn to end", || {
+        client.of("s").iter().any(|u| u["sessionUpdate"] == crate::SESSION_STATE_UPDATE && u["state"] == "idle")
+    })
+    .await;
+    acp.kill();
+    native.kill();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn background_terminals_outlive_their_turn_as_background_tasks_until_they_end() {
     let running = json!({"data": [terminal("p1", "/bin/zsh -lc 'sleep 600; echo done'")], "nextCursor": null});
     let server = TerminalServer::new(vec![running.clone(), running.clone(), running], true);

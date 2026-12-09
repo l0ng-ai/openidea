@@ -5439,6 +5439,89 @@ async fn an_idle_agent_waits_for_its_background_tasks_before_it_stops() {
     mgr.shutdown();
 }
 
+/// The agent can wake itself after its turn to report a background task: that is a turn
+/// too, so the composer shows it running and messages sent meanwhile queue. Its own idle
+/// report ends it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_background_wake_is_running_until_the_agent_reports_idle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            project_root: None,
+            prompt: text("background"),
+            provider: "claude".into(),
+            config: Vec::new(),
+            isolation: Isolation::Local,
+            base: None,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let task_state = || {
+        let task = mgr.task(&task.id).unwrap();
+        let s = task.state.lock();
+        (s.task.status, s.busy)
+    };
+
+    agent.update("s1", json!({"sessionUpdate": SESSION_STATE_UPDATE, "state": "running"}));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while task_state() != (AgentStatus::Running, true) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    // The agent is busy, so a message sent now is queued rather than racing the stream.
+    mgr.prompt(&task.id, text("again"), false).await.unwrap();
+    assert_eq!(mgr.task(&task.id).unwrap().state.lock().task.queue.len(), 1);
+
+    agent.update("s1", json!({"sessionUpdate": SESSION_STATE_UPDATE, "state": "idle"}));
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    assert!(agent.prompts.lock().iter().any(|prompt| prompt.to_string().contains("again")));
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_a_background_wake_returns_to_ready_without_new_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            project_root: None,
+            prompt: text("background"),
+            provider: "claude".into(),
+            config: Vec::new(),
+            isolation: Isolation::Local,
+            base: None,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    agent.update("s1", json!({"sessionUpdate": SESSION_STATE_UPDATE, "state": "running"}));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !mgr.task(&task.id).unwrap().state.lock().busy {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    mgr.cancel(&task.id, None).unwrap();
+    agent.update("s1", json!({"sessionUpdate": SESSION_STATE_UPDATE, "state": "idle"}));
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let s = mgr.task(&task.id).unwrap();
+    let s = s.state.lock();
+    assert!(!s.busy);
+    assert!(!s.task.unread, "a stopped autonomous turn is not new output");
+    drop(s);
+    mgr.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_task_shows_what_runs_in_the_background() {
     let tmp = tempfile::tempdir().unwrap();
