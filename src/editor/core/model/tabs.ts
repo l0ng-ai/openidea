@@ -584,3 +584,74 @@ export function splitAtEdge(
   })!;
   return { state: { ...s, layout, panes: { ...s.panes, [id]: { id, ...content } }, activePane: id }, paneId: id };
 }
+
+/** First or last leaf pane reached when entering `node` from the side facing `dir`. */
+function entryLeaf(node: LayoutNode, axis: "row" | "column", fromEnd: boolean): string {
+  let cur = node;
+  while (cur.kind === "split") {
+    cur = cur.dir === axis && fromEnd ? cur.children[cur.children.length - 1]! : cur.children[0]!;
+  }
+  return cur.paneId;
+}
+
+/** The pane adjacent to `paneId` in `dir`, walking outwards through the split tree. */
+export function adjacentPane(layout: LayoutNode, paneId: string, dir: SplitEdge): string | null {
+  const path = splitPath(layout, paneId);
+  if (!path) return null;
+  const axis: "row" | "column" = dir === "left" || dir === "right" ? "row" : "column";
+  const step = dir === "left" || dir === "top" ? -1 : 1;
+  for (let i = path.length - 1; i >= 0; i--) {
+    const { split, child } = path[i]!;
+    if (split.dir !== axis) continue;
+    const idx = split.children.findIndex((c) => nodeId(c) === child);
+    const target = split.children[idx + step];
+    if (target) return entryLeaf(target, axis, step < 0);
+  }
+  return null;
+}
+
+/** Exchanges `paneId` with the next sibling in its parent split (or the previous one when last). */
+export function swapPane(s: TabsState, paneId: string): TabsState {
+  let changed = false;
+  const layout = mapLayout(s.layout, (n) => {
+    if (n.kind !== "split") return n;
+    const idx = n.children.findIndex((c) => c.kind === "pane" && c.paneId === paneId);
+    if (idx < 0 || n.children.length < 2) return n;
+    const other = idx + 1 < n.children.length ? idx + 1 : idx - 1;
+    const children = [...n.children];
+    [children[idx], children[other]] = [children[other]!, children[idx]!];
+    changed = true;
+    return { ...n, children };
+  })!;
+  return changed ? { ...s, layout } : s;
+}
+
+/** Rotates the direct parent split of `paneId` forward (`1`: last→first) or backward (`-1`: first→last). */
+export function rotateSplit(s: TabsState, paneId: string, dir: 1 | -1): TabsState {
+  let changed = false;
+  const layout = mapLayout(s.layout, (n) => {
+    if (n.kind !== "split") return n;
+    if (!n.children.some((c) => c.kind === "pane" && c.paneId === paneId) || n.children.length < 2) return n;
+    const children =
+      dir > 0
+        ? [n.children[n.children.length - 1]!, ...n.children.slice(0, -1)]
+        : [...n.children.slice(1), n.children[0]!];
+    changed = true;
+    return { ...n, children };
+  })!;
+  return changed ? { ...s, layout } : s;
+}
+
+/** Moves `paneId` to the outer `edge` of the editor area, spanning the full height (left/right) or width (top/bottom). */
+export function movePaneToEdge(s: TabsState, paneId: string, edge: SplitEdge): TabsState {
+  if (!s.panes[paneId] || paneIds(s).length <= 1) return s;
+  const rest = mapLayout(s.layout, (n) => (n.kind === "pane" && n.paneId === paneId ? null : n));
+  if (!rest) return s;
+  const dir: "row" | "column" = edge === "left" || edge === "right" ? "row" : "column";
+  const before = edge === "left" || edge === "top";
+  const moved: LayoutNode = { kind: "pane", paneId };
+  const restChildren = rest.kind === "split" && rest.dir === dir ? rest.children : [rest];
+  const children = before ? [moved, ...restChildren] : [...restChildren, moved];
+  const layout: LayoutNode = { kind: "split", id: nextId("split"), dir, children };
+  return { ...s, layout, activePane: paneId };
+}
