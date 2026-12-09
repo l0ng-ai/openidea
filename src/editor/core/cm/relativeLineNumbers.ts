@@ -4,7 +4,7 @@
  * line's own number instead of 0.
  */
 import { Facet, type EditorState, type Extension } from "@codemirror/state";
-import { GutterMarker, gutter, type ViewUpdate } from "@codemirror/view";
+import { GutterMarker, gutter, lineNumberMarkers, type ViewUpdate } from "@codemirror/view";
 
 class NumberMarker extends GutterMarker {
   constructor(readonly text: string) {
@@ -35,7 +35,10 @@ export function relativeLineNumbers(hybrid: boolean): Extension {
     gutter({
       class: "cm-lineNumbers",
       renderEmptyElements: false,
-      lineMarker(view, line) {
+      // Breakpoint dots and other line-number markers, as on lineNumbers().
+      markers: (view) => view.state.facet(lineNumberMarkers),
+      lineMarker(view, line, others) {
+        if (others.some((m) => m.toDOM)) return null;
         return new NumberMarker(editorLineNumber(view.state, view.state.doc.lineAt(line.from).number));
       },
       lineMarkerChange: (update: ViewUpdate) =>
