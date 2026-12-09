@@ -3287,6 +3287,11 @@ export const commands = {
 	/**  Height of the web title bar in native logical pixels (CSS height × IDE zoom). */
 	windowSetTitlebarHeight: (height: number | null) => typedError<null, IdeError>(__TAURI_INVOKE("window_set_titlebar_height", { height })),
 	/**
+	 *  Starts the system's dictation in this window's focused text field (macOS Dictation, Windows
+	 *  voice typing). Unavailable on other systems.
+	 */
+	windowStartDictation: () => typedError<null, IdeError>(__TAURI_INVOKE("window_start_dictation")),
+	/**
 	 *  Starts dragging `window` while the primary mouse button is still down; returns whether a drag began.
 	 * 
 	 *  macOS WebKit can deliver a tap's `mousedown` after the button is already up. AppKit would then run
