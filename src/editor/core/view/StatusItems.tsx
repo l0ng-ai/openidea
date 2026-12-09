@@ -328,10 +328,9 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
   const outline = useOutline((s) => (path ? s[path] : undefined));
   const chain = useCaretSymbols(path, outline) ?? NO_SYMBOLS;
   const isDir = !!lead && lead.path === path && lead.dir;
-  // The file crumb carries the JVM code element icon (class, interface, …) once
-  // the presentation resolves, matching the project tree and editor tabs; until
-  // then it falls back to the plain file icon.
-  const filePresentation = useFilePresentation(path && !isDir && /\.(java|kt)$/.test(path) ? path : "");
+  // The file crumb shows the icon the project tree and editor tabs show: a Java or Kotlin
+  // file's code element (class, interface, …) once it resolves, the plain file icon before.
+  const filePresentation = useFilePresentation(path && !isDir ? path : "");
   const position = useProject((s) => s.settings?.appearance?.navigationBar);
   // The status bar is the default (where the bar lived before the three-state
   // choice), so the footer instance shows unless the user moved the bar to the
