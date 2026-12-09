@@ -4224,6 +4224,47 @@ fn run_and_answer(
 }
 
 #[test]
+fn pick_at_fixture_anchors_the_prompt_and_returns_the_chosen_key() {
+    use ide_plugin::{PickAnchor, PickItem, Prompt};
+    let f = fixture(Limits { timeout: Duration::from_millis(500), ..Limits::default() });
+    let info = f.install(&sample("pick-at"));
+    assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
+
+    let (result, prompt) = std::thread::scope(|scope| {
+        let running = scope.spawn(|| f.run("test.pick-at", "pick-at", Some("C:/work/a.txt")));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let (client, prompt_id, prompt) = loop {
+            let asked = f.take_events().into_iter().find_map(|(client, e)| match e {
+                PluginEvent::PromptRequested { prompt_id, prompt, .. } => Some((client, prompt_id, prompt)),
+                _ => None,
+            });
+            if let Some(asked) = asked {
+                break asked;
+            }
+            assert!(Instant::now() < deadline && !running.is_finished(), "the command never asked");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(client.as_deref(), Some("main"));
+        assert!(f.host.answer_prompt(&prompt_id, Some(vec!["b".into()])));
+        (running.join().unwrap(), prompt)
+    });
+
+    assert_eq!(
+        prompt,
+        Prompt::QuickPick {
+            title: "Choose".into(),
+            items: vec![
+                PickItem { key: "a".into(), label: "Alpha".into(), description: Some("first".into()) },
+                PickItem { key: "b".into(), label: "Beta".into(), description: None },
+            ],
+            multiple: false,
+            anchor: Some(PickAnchor { path: "C:/work/a.txt".into(), line: 2 }),
+        }
+    );
+    assert_eq!(result.unwrap().as_deref(), Some("C:/work/a.txt:b"));
+}
+
+#[test]
 fn commands_ask_the_user_and_reveal_their_views() {
     use ide_plugin::{PickItem, Prompt};
     let f = fixture(Limits { timeout: Duration::from_millis(500), ..Limits::default() });
@@ -4238,7 +4279,7 @@ fn commands_ask_the_user_and_reveal_their_views() {
         PickItem { key: "b".into(), label: "Beta".into(), description: None },
         PickItem { key: "c".into(), label: "Gamma".into(), description: None },
     ];
-    assert_eq!(prompt, Prompt::QuickPick { title: "Pick".into(), items, multiple: false });
+    assert_eq!(prompt, Prompt::QuickPick { title: "Pick".into(), items, multiple: false, anchor: None });
 
     let (result, prompt) = run_and_answer(&f, "pick-many", None, Some(&["a", "c"]), none);
     assert_eq!(result.unwrap().as_deref(), Some("a,c"));

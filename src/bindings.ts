@@ -14793,7 +14793,13 @@ export type PhpXdebug = {
 	xdebug: string | null,
 };
 
-/**  An entry of a plugin's `pick` or `pick-many`. */
+/**  Where `ui.pick-at` shows its list: 0-based `line` of `path` in the call's window. */
+export type PickAnchor = {
+	path: string,
+	line: number,
+};
+
+/**  An entry of a plugin's `pick`, `pick-many` or `pick-at`. */
 export type PickItem = {
 	key: string,
 	label: string,
@@ -15851,7 +15857,7 @@ export type PromoteAgentMemoryInput = {
  *  What a plugin asks the user (`ui.pick`, `ui.pick-many`, `ui.input`,
  *  `ui.input-multiline`, `ui.confirm`).
  */
-export type Prompt = { kind: "quickPick"; title: string; items: PickItem[]; multiple: boolean } | { kind: "input"; prompt: string; value: string | null; multiline: boolean } | { kind: "confirm"; title: string; message: string } | { kind: "pickDirectory"; title: string; initial: string | null } | { kind: "pickFile"; title: string; save: boolean; name: string | null; filters: PluginFileFilter[] } | 
+export type Prompt = { kind: "quickPick"; title: string; items: PickItem[]; multiple: boolean; anchor: PickAnchor | null } | { kind: "input"; prompt: string; value: string | null; multiline: boolean } | { kind: "confirm"; title: string; message: string } | { kind: "pickDirectory"; title: string; initial: string | null } | { kind: "pickFile"; title: string; save: boolean; name: string | null; filters: PluginFileFilter[] } | 
 /**
  *  The host's own question under `net:ask` (never plugin-initiated): the
  *  plugin reached an HTTPS host its manifest does not list.
@@ -17188,6 +17194,8 @@ export type RustSettings = {
 	stdlib?: string,
 	/**  Run the external linter on save (rust-analyzer `checkOnSave`). */
 	checkOnSave?: boolean,
+	/**  Also save Rust files shortly after typing stops, so the linter runs on the code being edited. */
+	checkOnTheFly?: boolean,
 	/**  `check` | `clippy` (rust-analyzer `check.command`). */
 	checkCommand?: string,
 	/**  Extra arguments for rustfmt (rust-analyzer `rustfmt.extraArgs`), space-separated. */

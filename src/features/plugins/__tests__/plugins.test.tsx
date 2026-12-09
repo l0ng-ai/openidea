@@ -918,6 +918,7 @@ describe("plugin prompts", () => {
           kind: "quickPick",
           title: "Pick targets",
           multiple: true,
+          anchor: null,
           items: [
             { key: "a", label: "Alpha", description: null },
             { key: "b", label: "Beta", description: "second" },

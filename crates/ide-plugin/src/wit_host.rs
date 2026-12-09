@@ -572,6 +572,7 @@ impl StoreData {
         title: String,
         items: Vec<ui::PickItem>,
         multiple: bool,
+        anchor: Option<crate::PickAnchor>,
     ) -> Result<Option<Vec<String>>, wit::Error> {
         if items.len() > MAX_PICK_ITEMS {
             return Err(wit::Error::Invalid(format!("more than {MAX_PICK_ITEMS} items")));
@@ -587,7 +588,7 @@ impl StoreData {
                 description: i.description.map(|d| clip(d, 1024)),
             })
             .collect();
-        self.ask(Prompt::QuickPick { title: clip(title, MAX_TITLE), items, multiple })
+        self.ask(Prompt::QuickPick { title: clip(title, MAX_TITLE), items, multiple, anchor })
     }
 
     /// A status item with its checked menu (`ui.set-status-item-menu`).
@@ -928,7 +929,22 @@ impl ui::Host for StoreData {
     }
 
     fn pick(&mut self, title: String, items: Vec<ui::PickItem>) -> Fallible<Option<String>> {
-        let answer = self.pick_prompt(title, items, false);
+        let answer = self.pick_prompt(title, items, false, None);
+        Ok(answer.map(|keys| keys.and_then(|keys| keys.into_iter().next())))
+    }
+
+    fn pick_at(
+        &mut self,
+        title: String,
+        path: String,
+        line: u32,
+        items: Vec<ui::PickItem>,
+    ) -> Fallible<Option<String>> {
+        if let Err(error) = validate_ui_path(&path) {
+            return Ok(Err(error));
+        }
+        let anchor = crate::PickAnchor { path, line };
+        let answer = self.pick_prompt(title, items, false, Some(anchor));
         Ok(answer.map(|keys| keys.and_then(|keys| keys.into_iter().next())))
     }
 
@@ -962,7 +978,7 @@ impl ui::Host for StoreData {
     }
 
     fn pick_many(&mut self, title: String, items: Vec<ui::PickItem>) -> Fallible<Option<Vec<String>>> {
-        Ok(self.pick_prompt(title, items, true))
+        Ok(self.pick_prompt(title, items, true, None))
     }
 
     fn input(&mut self, prompt: String, value: Option<String>) -> Fallible<Option<String>> {

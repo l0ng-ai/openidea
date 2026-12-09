@@ -4057,6 +4057,58 @@ fn plant_copilot_session(root: &Path, session_id: &str) {
     .unwrap();
 }
 
+/// Plants a recorded jcode session below the test home.
+fn plant_jcode_session(root: &Path, session_id: &str) {
+    let dir = root.join(".jcode").join("sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join(format!("session_{session_id}.json")),
+        json!({
+            "id": session_id,
+            "title": "Fix the parser",
+            "working_dir": root.to_string_lossy(),
+            "messages": [{"id": "m1", "role": "user",
+                "content": [{"type": "text", "text": "fix the parser"}]}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn imports_jcode_sessions_and_loads_their_history() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    plant_jcode_session(tmp.path(), NATIVE_SOURCE);
+
+    let sessions = mgr.external_sessions();
+    assert!(
+        sessions.iter().any(|session| session.provider == "jcode" && session.session_id == NATIVE_SOURCE),
+        "{sessions:?}"
+    );
+    let task = mgr.import_session("jcode", NATIVE_SOURCE).unwrap();
+    assert_eq!(task.provider, "jcode");
+    assert_eq!(task.title, "Fix the parser");
+
+    for _ in 0..200 {
+        if agent.calls.lock().iter().any(|call| call == "session/load")
+            && mgr.entries(&task.id, None).unwrap().len() >= 2
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(agent.calls.lock().iter().any(|call| call == "session/load"));
+    assert!(
+        mgr.entries(&task.id, None)
+            .unwrap()
+            .iter()
+            .any(|entry| matches!(entry, AgentEntry::User { text, .. } if text == "earlier question"))
+    );
+    mgr.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn imports_copilot_sessions_and_loads_their_history() {
     let tmp = tempfile::tempdir().unwrap();

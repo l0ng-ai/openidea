@@ -19,7 +19,8 @@ import { Button, Checkbox, Dialog, Icon, IconButton, Input, T, type SelectOption
 import { Row, Section, Select } from "../components/Form";
 import { useSetting } from "../components/context";
 import { SshConfigSelect, useSshConfigs } from "../components/SshConfigSelect";
-import { parentPath, splitList } from "./runTargetsPaths";
+import { choosePath } from "@/platform/choosePath";
+import { composeServices, DEFAULT_COMPOSE_FILES, parentPath, relativeToRoot, splitList } from "./runTargetsPaths";
 import styles from "./Workflow.module.css";
 import own from "./RunTargets.module.css";
 
@@ -255,12 +256,15 @@ function ListField({
   onChange,
   placeholder,
   hint,
+  onBrowse,
 }: {
   label: string;
   value: readonly string[];
   onChange: (v: string[]) => void;
   placeholder?: string;
   hint?: string;
+  /** Adds a chosen file to the list. */
+  onBrowse?: () => Promise<string | null>;
 }) {
   const id = useId();
   // Edited as text, which stays as typed while the field has focus; the list is stored on every change, so OK
@@ -279,6 +283,62 @@ function ListField({
           onChange(splitList(e.target.value));
         }}
         onBlur={() => setDraft(null)}
+      />
+      {onBrowse && (
+        <IconButton
+          icon="folder-open"
+          size="small"
+          title="Browse…"
+          onClick={async () => {
+            const path = await onBrowse();
+            if (path && !value.includes(path)) onChange([...value, path]);
+          }}
+        />
+      )}
+    </Row>
+  );
+}
+
+/** The services of a Compose target's files (or the project's default file); empty when none can be read. */
+function useComposeServices(files: readonly string[]): string[] {
+  const root = useProject((s) => s.project?.root ?? null);
+  const key = files.join("\n");
+  const [services, setServices] = useState<{ key: string; names: string[] }>({ key: "", names: [] });
+  useEffect(() => {
+    if (!root || !isTauri()) return;
+    let alive = true;
+    const join = (f: string) => (/^([/\\]|[A-Za-z]:)/.test(f) ? f : `${root.replace(/[/\\]+$/, "")}/${f}`);
+    const paths = (files.length ? files : DEFAULT_COMPOSE_FILES).map(join);
+    void commands.fsReadTexts(paths).then((r) => {
+      if (!alive || r.status !== "ok") return;
+      // Without files, `docker compose` reads only the first default file it finds.
+      const texts = files.length ? r.data : r.data.filter((t) => t != null).slice(0, 1);
+      const names = [...new Set(texts.flatMap((t) => (t == null ? [] : composeServices(t))))];
+      setServices({ key, names });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [root, key, files]);
+  return services.key === key ? services.names : [];
+}
+
+function ServiceField({ target, update }: { target: RunTargetValid; update: (p: Partial<RunTargetValid>) => void }) {
+  const names = useComposeServices(target.composeFiles);
+  if (!names.length)
+    return <TextField label="Service" value={target.service} onChange={(service) => update({ service })} />;
+  const options: SelectOption<string>[] = [
+    ...(target.service && !names.includes(target.service) ? [target.service] : []),
+    ...names,
+  ].map((name) => ({ value: name, label: name, verbatim: true }));
+  if (!target.service) options.unshift({ value: "", label: "Choose a service" });
+  return (
+    <Row label="Service" className={styles.alignedRow}>
+      <Select
+        value={target.service}
+        options={options}
+        onChange={(service) => update({ service })}
+        aria-label="Service"
       />
     </Row>
   );
@@ -408,8 +468,12 @@ function ContainerFields({ target, update }: { target: RunTargetValid; update: (
             onChange={(composeFiles) => update({ composeFiles })}
             placeholder="compose.yaml"
             hint="Relative to the project; empty uses the project's default file."
+            onBrowse={async () => {
+              const path = await choosePath({ directory: false, title: tx("Select Compose File") });
+              return path && relativeToRoot(path, useProject.getState().project?.root);
+            }}
           />
-          <TextField label="Service" value={target.service} onChange={(service) => update({ service })} />
+          <ServiceField target={target} update={update} />
         </>
       ) : (
         <TextField

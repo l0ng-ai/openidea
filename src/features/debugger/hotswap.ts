@@ -10,6 +10,7 @@
 import {
   call,
   commands,
+  IpcError,
   isTauri,
   isCancelled,
   nextRequestId,
@@ -42,6 +43,16 @@ let quietUntil = 0;
 /** The compile request HotSwap is waiting on, so it can be cancelled. */
 let activeBuild: { request: RequestId; cancelled: boolean } | null = null;
 let reloading = false;
+/** Each session's last refused redefine. java-debug drops the classes it could not redefine, so
+ * later reloads find nothing to do while the JVM still runs the old code: they report this
+ * refusal instead of "up to date" until the session reloads classes or ends. */
+const unapplied = new Map<DebugSessionId, string>();
+/** Sessions that left the store so far: ids start over with another backend. */
+let sessionsRemoved = 0;
+useDebug.subscribe((state, previous) => {
+  if (Object.keys(previous.sessions).some((id) => !(id in state.sessions))) sessionsRemoved++;
+  for (const id of unapplied.keys()) if (!isLive(state.sessions[id])) unapplied.delete(id);
+});
 /** A burst of saves (Save All, format-on-save) asks once. */
 const SAVE_PROMPT_DELAY_MS = 400;
 let savePromptTimer: ReturnType<typeof setTimeout> | null = null;
@@ -340,6 +351,11 @@ export async function reloadChangedClasses(
     }
     const changed = new Set<string>();
     const errors: string[] = [];
+    // A refusal that arrives after its session left the store must not pass to a reused id.
+    const removed = sessionsRemoved;
+    const refused = (id: DebugSessionId, message: string) => {
+      if (sessionsRemoved === removed && isLive(useDebug.getState().sessions[id])) unapplied.set(id, message);
+    };
     const obsolete: DebugSessionId[] = [];
     for (const s of sessions) {
       try {
@@ -350,10 +366,18 @@ export async function reloadChangedClasses(
         r.changedClasses.forEach((c) => changed.add(c));
         if (r.errorMessage) {
           errors.push(r.errorMessage);
-          if (obsoleteMethods(r.errorMessage)) obsolete.push(s.id);
-        }
+          if (obsoleteMethods(r.errorMessage)) {
+            obsolete.push(s.id);
+            unapplied.delete(s.id);
+          } else refused(s.id, r.errorMessage);
+        } else if (r.changedClasses.length) unapplied.delete(s.id);
+        else if (unapplied.has(s.id)) errors.push(unapplied.get(s.id)!);
       } catch (e) {
-        errors.push(e instanceof Error ? e.message : String(e));
+        const message = e instanceof Error ? e.message : String(e);
+        errors.push(message);
+        // The adapter's refusal; a timeout or a closed connection leaves the outcome unknown.
+        if (e instanceof IpcError && e.kind === "invalidInput") refused(s.id, message);
+        else unapplied.delete(s.id);
       }
     }
     if (buildFailed && changed.size === 0 && errors.length === 0) {
