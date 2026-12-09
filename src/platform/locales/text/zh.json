@@ -13209,5 +13209,11 @@
   "JAR manifest: java -cp classpath.jar className [args]": "JAR 清单：java -cp classpath.jar className [args]",
   "@argfile (Java 9+): java @argfile className [args]": "@argfile（Java 9+）：java @argfile className [args]",
   "On Java 8 a JAR manifest hides its jars from classpath*: scans of a package root (Spring resource patterns)": "在 Java 8 上，JAR 清单中的 jar 不会出现在对包根目录的 classpath*: 扫描中（Spring 资源匹配）",
-  "Shortcut Conflicts": "快捷键冲突"
+  "Shortcut Conflicts": "快捷键冲突",
+  "Push Image…": "推送镜像…",
+  "Push Image": "推送镜像",
+  "Push as:": "推送为：",
+  "e.g. registry.example.com/team/app:1.0": "例如 registry.example.com/team/app:1.0",
+  "Pushing {target}…": "正在推送 {target}…",
+  "Could not push {target}": "无法推送 {target}"
 }
