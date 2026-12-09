@@ -1637,10 +1637,46 @@ async fn unknown_adapter_is_unavailable() {
     assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
 }
 
+#[test]
+fn netcoredbg_exception_filters_take_a_list_of_types() {
+    // netcoredbg 3.2.0-1092's `initialize` response.
+    let caps = json!({
+        "supportsExceptionFilterOptions": true,
+        "exceptionBreakpointFilters": [
+            { "filter": "user-unhandled", "label": "user-unhandled" },
+            { "filter": "all", "label": "all" },
+        ],
+    });
+    let filters = exception_filters_from(&caps, "netcoredbg");
+    let shown: Vec<_> = filters.iter().map(|f| (f.label.as_str(), f.supports_condition)).collect();
+    assert_eq!(shown, [("User-Unhandled Exceptions", true), ("All Exceptions", true)]);
+    // Another adapter's filters stay as it describes them.
+    assert_eq!(exception_filters_from(&caps, "debugpy")[1].label, "all");
+
+    let both = || vec!["user-unhandled".to_owned(), "all".to_owned()];
+    let conditions = |c: &str| BTreeMap::from([("netcoredbg:all".to_owned(), c.to_owned())]);
+    assert_eq!(
+        exception_arguments(&filters, both(), &conditions(" System.ArgumentException "), "netcoredbg"),
+        json!({
+            "filters": ["user-unhandled"],
+            "filterOptions": [{ "filterId": "all", "condition": "System.ArgumentException" }],
+        })
+    );
+    // A blank condition is none, and a disabled filter's condition is not sent.
+    assert_eq!(
+        exception_arguments(&filters, both(), &conditions("   "), "netcoredbg"),
+        json!({ "filters": ["user-unhandled", "all"] })
+    );
+    assert_eq!(
+        exception_arguments(&filters, vec![], &conditions("System.ArgumentException"), "netcoredbg"),
+        json!({ "filters": [] })
+    );
+}
+
 #[tokio::test]
 async fn exception_filters_and_set_variable() {
     let h = harness(Script::default());
-    h.manager.set_exception_breakpoints(BTreeMap::from([("raised".into(), true)])).await.unwrap();
+    h.manager.set_exception_breakpoints(BTreeMap::from([("raised".into(), true)]), BTreeMap::new()).await.unwrap();
     let id = h.start(config()).await.unwrap();
     let sets = || -> Vec<Value> {
         h.log
@@ -1660,16 +1696,22 @@ async fn exception_filters_and_set_variable() {
     assert_eq!(all[0].filters[1].description.as_deref(), Some("Uncaught exceptions"));
 
     h.manager
-        .set_exception_breakpoints(BTreeMap::from([("raised".into(), false), ("uncaught".into(), false)]))
+        .set_exception_breakpoints(
+            BTreeMap::from([("raised".into(), false), ("uncaught".into(), false)]),
+            BTreeMap::new(),
+        )
         .await
         .unwrap();
     assert_eq!(sets().last().unwrap(), &json!([]), "live update");
     h.manager
-        .set_exception_breakpoints(BTreeMap::from([
-            ("debugpy:raised".into(), true),
-            ("raised".into(), false),
-            ("js-debug:uncaught".into(), true),
-        ]))
+        .set_exception_breakpoints(
+            BTreeMap::from([
+                ("debugpy:raised".into(), true),
+                ("raised".into(), false),
+                ("js-debug:uncaught".into(), true),
+            ]),
+            BTreeMap::new(),
+        )
         .await
         .unwrap();
     assert_eq!(

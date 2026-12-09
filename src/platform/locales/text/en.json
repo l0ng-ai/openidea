@@ -3003,6 +3003,8 @@
   "Enable Any exception": "Enable Any exception",
   "Stops at every exception thrown in a Java debug session.": "Stops at every exception thrown in a Java debug session.",
   "No class chosen": "No class chosen",
+  "Exception types": "Exception types",
+  "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these.": "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these.",
   "Exception class": "Exception class",
   "Exception class name": "Exception class name",
   "Caught exception": "Caught exception",
@@ -5834,6 +5836,7 @@
   "Select Device": "Select Device",
   "Cannot prepare the device for '{name}'": "Cannot prepare the device for '{name}'",
   "Preparing {name}…\n": "Preparing {name}…\n",
+  "Preparing build…": "Preparing build…",
   "Autoscroll to Source": "Autoscroll to Source",
   "Defined in": "Defined in",
   "Documentation": "Documentation",
@@ -5984,6 +5987,7 @@
   "No symbols loaded for {module}. Turn off \"Do not step into library scripts\" to download them from the symbol servers.": "No symbols loaded for {module}. Turn off \"Do not step into library scripts\" to download them from the symbol servers.",
   "No symbols loaded for {module}. The Console shows what the symbol download found.": "No symbols loaded for {module}. The Console shows what the symbol download found.",
   "No source for {0}: its symbols don't say where to download it.": "No source for {0}: its symbols don't say where to download it.",
+  "Decompiled from {0} by ILSpy: it has no symbols or source.": "Decompiled from {0} by ILSpy: it has no symbols or source.",
   "Plugin actions are updating for the edited text": "Plugin actions are updating for the edited text",
   "'{title}' failed: {reason}": "'{title}' failed: {reason}",
   "Hidden": "Hidden",
@@ -6252,5 +6256,9 @@
   "Cannot debug '{name}'": "Cannot debug '{name}'",
   "'{name}' started nothing to debug": "'{name}' started nothing to debug",
   "Its Launch option is Nothing: attach the debugger once the app runs.": "Its Launch option is Nothing: attach the debugger once the app runs.",
-  "Debug Android App": "Debug Android App"
+  "Debug Android App": "Debug Android App",
+  "Aspire Dashboard is ready": "Aspire Dashboard is ready",
+  "Open Dashboard": "Open Dashboard",
+  "Maximize Active View": "Maximize Active View",
+  "Maximizes or restores the focused tool window, or hides all tool windows and squeezes other split editors to maximize the active editor tab.": "Maximizes or restores the focused tool window, or hides all tool windows and squeezes other split editors to maximize the active editor tab."
 }

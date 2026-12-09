@@ -26,12 +26,13 @@ pub mod kotlin_lsp;
 mod lldb_server;
 mod memory;
 pub mod native;
+mod portable_pdb;
 mod session;
 mod stream_trace;
 mod swiftpm;
 pub mod unity;
 
-pub use dotnet_symbols::{fetch_source, set_cache_root};
+pub use dotnet_symbols::{fetch_source, set_cache_root, set_decompiler};
 
 use adapter::{AdapterIo, AdapterLauncher, AdapterSpec, ProcessLauncher};
 use connection::{Connection, DapError};
@@ -276,10 +277,14 @@ pub struct StackFrame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub missing_source: Option<String>,
-    /// The module (DLL file name) of a frame missing its symbols.
+    /// The module (DLL file name) of a frame missing its symbols or shown decompiled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub module: Option<String>,
+    /// `path` is C# ILSpy decompiled from `module` (a read-only cache file).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub decompiled: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -340,6 +345,7 @@ pub struct ExceptionFilter {
     pub description: Option<String>,
     /// Enabled unless the user chose otherwise.
     pub default: bool,
+    /// The filter takes a condition (`filterOptions`).
     pub supports_condition: bool,
 }
 
@@ -414,6 +420,8 @@ pub struct DebugManager {
     states: Mutex<HashMap<PathBuf, Vec<BreakpointState>>>,
     /// Explicit exception filter choices (filter id → enabled); unset filters use the adapter default.
     exception_choices: Mutex<BTreeMap<String, bool>>,
+    /// `adapter:filter` → the condition that filter is limited to.
+    exception_conditions: Mutex<BTreeMap<String, String>>,
     exception_classes: Mutex<Vec<ExceptionClassBreakpoint>>,
     /// In-flight stops, by session: a second Stop sets `stop_force`, the waiting one kills.
     stopping: Mutex<HashMap<DebugSessionId, Arc<Session>>>,
@@ -697,12 +705,28 @@ pub(crate) fn frame_from(f: &Value) -> StackFrame {
             .map(str::to_owned),
         source_url: None,
         missing_source: None,
+        decompiled: false,
         module: None,
     }
 }
 
-pub(crate) fn exception_filters_from(caps: &Value) -> Vec<ExceptionFilter> {
-    caps.get("exceptionBreakpointFilters")
+/// netcoredbg labels its filters with their ids, and takes a condition on each (a list of exception
+/// types) while saying so only through `supportsExceptionFilterOptions`.
+fn describe_netcoredbg_filters(caps: &Value, filters: &mut [ExceptionFilter]) {
+    let conditions = caps.get("supportsExceptionFilterOptions").and_then(Value::as_bool).unwrap_or(false);
+    for f in filters {
+        f.label = match f.filter.as_str() {
+            "all" => "All Exceptions".into(),
+            "user-unhandled" => "User-Unhandled Exceptions".into(),
+            _ => continue,
+        };
+        f.supports_condition = conditions;
+    }
+}
+
+pub(crate) fn exception_filters_from(caps: &Value, adapter: &str) -> Vec<ExceptionFilter> {
+    let mut filters: Vec<ExceptionFilter> = caps
+        .get("exceptionBreakpointFilters")
         .and_then(Value::as_array)
         .map(|a| {
             a.iter()
@@ -722,7 +746,37 @@ pub(crate) fn exception_filters_from(caps: &Value) -> Vec<ExceptionFilter> {
                 })
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if adapter == dotnet_symbols::ADAPTER {
+        describe_netcoredbg_filters(caps, &mut filters);
+    }
+    filters
+}
+
+/// `setExceptionBreakpoints` arguments: an enabled filter with a condition goes in `filterOptions`
+/// only, since netcoredbg lets a plain id in `filters` win over it.
+fn exception_arguments(
+    filters: &[ExceptionFilter],
+    enabled: Vec<String>,
+    conditions: &BTreeMap<String, String>,
+    adapter: &str,
+) -> Value {
+    let (mut plain, mut options) = (Vec::new(), Vec::new());
+    for id in enabled {
+        let condition = conditions
+            .get(&format!("{adapter}:{id}"))
+            .map(|c| c.trim())
+            .filter(|c| !c.is_empty() && filters.iter().any(|f| f.filter == id && f.supports_condition));
+        match condition {
+            Some(condition) => options.push(json!({ "filterId": id, "condition": condition })),
+            None => plain.push(id),
+        }
+    }
+    let mut arguments = json!({ "filters": plain });
+    if !options.is_empty() {
+        arguments["filterOptions"] = options.into();
+    }
+    arguments
 }
 
 /// Filter ids to enable: explicit choices win (`adapter:filter`, then the bare filter id,
@@ -927,6 +981,7 @@ impl DebugManager {
             breakpoints: Mutex::default(),
             states: Mutex::default(),
             exception_choices: Mutex::default(),
+            exception_conditions: Mutex::default(),
             exception_classes: Mutex::default(),
             stopping: Mutex::default(),
             jvm_finder: Mutex::new(Arc::new(jvm_memory::find_local_jvm)),
@@ -1883,9 +1938,10 @@ impl DebugManager {
     }
 
     async fn send_exception_breakpoints(&self, s: &Arc<Session>) -> IdeResult<()> {
-        let filters = exception_filters_from(&s.caps.lock());
+        let filters = exception_filters_from(&s.caps.lock(), &s.adapter);
         let enabled = enabled_filters(&filters, &self.exception_choices.lock(), &s.adapter);
-        s.conn.request_timeout("setExceptionBreakpoints", json!({ "filters": enabled }), REQUEST_TIMEOUT).await?;
+        let arguments = exception_arguments(&filters, enabled, &self.exception_conditions.lock(), &s.adapter);
+        s.conn.request_timeout("setExceptionBreakpoints", arguments, REQUEST_TIMEOUT).await?;
         Ok(())
     }
 
@@ -1897,21 +1953,27 @@ impl DebugManager {
             .map(|s| SessionExceptionFilters {
                 session: s.id,
                 adapter: s.adapter.clone(),
-                filters: exception_filters_from(&s.caps.lock()),
+                filters: exception_filters_from(&s.caps.lock(), &s.adapter),
                 classes: exception_classes::support(s),
             })
             .collect()
     }
 
-    /// Stores exception filter choices (filter id → enabled; kept without a session, applied on
-    /// start) and sends them to every configured session that offers exception filters.
-    pub async fn set_exception_breakpoints(&self, choices: BTreeMap<String, bool>) -> IdeResult<()> {
+    /// Stores exception filter choices (filter id → enabled) and conditions (`adapter:filter` →
+    /// condition), kept without a session and applied on start, and sends them to every configured
+    /// session that offers exception filters.
+    pub async fn set_exception_breakpoints(
+        &self,
+        choices: BTreeMap<String, bool>,
+        conditions: BTreeMap<String, String>,
+    ) -> IdeResult<()> {
         *self.exception_choices.lock() = choices;
+        *self.exception_conditions.lock() = conditions;
         for s in self.live_sessions() {
             if !s.configured.load(Ordering::Acquire) || s.conn.is_closed() {
                 continue;
             }
-            if exception_filters_from(&s.caps.lock()).is_empty() {
+            if exception_filters_from(&s.caps.lock(), &s.adapter).is_empty() {
                 continue;
             }
             let _turn = s.exception_turn.lock().await;

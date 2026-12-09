@@ -225,7 +225,7 @@
 }
 .conversationRow {
   min-width: 0;
-  contain-intrinsic-size: auto 120px;
+  contain-intrinsic-size: auto var(--row-height, 120px);
 }
 /* Laid out once, a row away from the view skips rendering at its remembered size (`useOffscreenRows`). */
 .conversationRow[data-measured]:not([data-near]) {
@@ -1383,7 +1383,7 @@
 }
 .queued {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--space-1-5);
   min-height: var(--h-field);
   padding: 4px 4px 4px 8px;
@@ -1393,7 +1393,6 @@
 }
 .queuedIcon {
   flex: none;
-  margin-top: 4px;
 }
 .queuedBody {
   flex: 1;
