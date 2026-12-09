@@ -406,6 +406,11 @@ export const commands = {
 	 *  cancellable with `cancel_request(request)`.
 	 */
 	buildDotnetPublish: (file: string, options: string[], request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_dotnet_publish", { file, options, request, clear, onEvent })),
+	/**
+	 *  Render a T4 template with `t4` (dotnet-t4), streaming like a build; cancellable with
+	 *  `cancel_request(request)`. Fails with a missing-tool error when `t4` is not installed.
+	 */
+	buildDotnetT4: (file: string, request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_dotnet_t4", { file, request, clear, onEvent })),
 	/**  Maven and Gradle projects of the window's project, from the build files plus the last sync. */
 	buildModel: () => typedError<BuildModel, IdeError>(__TAURI_INVOKE("build_model")),
 	/**

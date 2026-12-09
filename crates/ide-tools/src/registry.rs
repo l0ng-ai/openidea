@@ -1518,6 +1518,18 @@ pub static TOOLS: &[ToolSpec] = &[
         homepage: "https://github.com/icsharpcode/ILSpy",
         needs: &[],
     },
+    // Runs T4 templates (`.tt`) in the Build window (the IDE runs it, not a server).
+    ToolSpec {
+        name: "t4",
+        display: "T4 (dotnet-t4)",
+        kind: Cli,
+        commands: &["t4"],
+        method: Method::DotnetTool { package: "dotnet-t4", prerelease: false, min_sdk: 0 },
+        fallback: None,
+        version: V,
+        homepage: "https://github.com/mono/t4",
+        needs: &[],
+    },
     ToolSpec {
         name: "fsautocomplete",
         display: "FsAutoComplete (F#)",
@@ -1536,7 +1548,8 @@ pub const PLUGIN_HOSTS: &[(&str, &str)] =
     &[("lombok", "jdtls"), ("css-modules-kit", "vtsls"), ("typescript-styled-plugin", "vtsls")];
 
 /// Command-line tools the IDE runs on one language's files, listed with that language.
-pub const LANGUAGE_CLIS: &[(&str, &str)] = &[("swiftlint", "Swift"), ("csharpier", "C#"), ("ilspycmd", "C#")];
+pub const LANGUAGE_CLIS: &[(&str, &str)] =
+    &[("swiftlint", "Swift"), ("csharpier", "C#"), ("ilspycmd", "C#"), ("t4", "T4 Template")];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {
     TOOLS.iter().find(|t| t.name == name)

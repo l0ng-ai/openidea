@@ -313,6 +313,8 @@ describe("fileIconName", () => {
     ["Index.cshtml", "file-razor"],
     ["Counter.razor", "file-razor"],
     ["orders.ftl", "file-freemarker"],
+    ["Model.tt", "file-t4"],
+    ["Shared.ttinclude", "file-t4"],
     ["styles.scss", "file-scss"],
     ["styles.sass", "file-sass"],
     ["styles.less", "file-less"],

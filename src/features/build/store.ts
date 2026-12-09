@@ -103,6 +103,7 @@ export interface BuildBackend {
     clear: string[],
     onEvent: (e: BuildEvent) => void,
   ): Promise<BuildResult>;
+  dotnetT4(file: string, request: RequestId, clear: string[], onEvent: (e: BuildEvent) => void): Promise<BuildResult>;
   dotnetCommand(
     file: string,
     command: DotnetCommand,
@@ -139,6 +140,11 @@ const tauriBackend: BuildBackend = {
     const channel = new Channel<BuildEvent>();
     channel.onmessage = onEvent;
     return call(commands.buildDotnetEf(file, startup, framework, args, request, clear, channel));
+  },
+  dotnetT4(file, request, clear, onEvent) {
+    const channel = new Channel<BuildEvent>();
+    channel.onmessage = onEvent;
+    return call(commands.buildDotnetT4(file, request, clear, channel));
   },
   dotnetCommand(file, command, options, request, clear, onEvent) {
     const channel = new Channel<BuildEvent>();
@@ -359,6 +365,13 @@ export function startDotnetEf(
   );
 }
 
+/** Render the T4 template `file` with `t4`; `rerun` is the action the Build window's rerun button runs. */
+export function startDotnetT4(file: string, rerun: string): Promise<BuildResult | null> {
+  return startDotnetTask("dotnetT4", "t4", file, { efAction: rerun }, (request, files, onEvent) =>
+    backend.dotnetT4(file, request, files, onEvent),
+  );
+}
+
 /** Run dotnet build, clean or restore on a solution or project. */
 export function startDotnetCommand(
   file: string,
@@ -382,6 +395,7 @@ const DOTNET_SUMMARIES = {
   dotnetClean: ["dotnet clean completed", "dotnet clean failed"],
   dotnetRestore: ["dotnet restore completed", "dotnet restore failed"],
   dotnetEf: ["dotnet ef completed", "dotnet ef failed"],
+  dotnetT4: ["t4 completed", "t4 failed"],
 } as const;
 type DotnetTask = keyof typeof DOTNET_SUMMARIES;
 const isDotnetTask = (kind: string): kind is DotnetTask => kind in DOTNET_SUMMARIES;

@@ -281,6 +281,12 @@ const OWN_MODES = [
     load: () => import("./erb").then((m) => m.erb()),
   }),
   LanguageDescription.of({
+    name: "T4",
+    alias: ["t4", "tt"],
+    extensions: ["tt", "ttinclude"],
+    load: () => import("./t4").then((m) => m.t4()),
+  }),
+  LanguageDescription.of({
     name: "Blade",
     alias: ["blade"],
     extensions: ["blade.php"],

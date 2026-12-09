@@ -136,6 +136,7 @@ const ICONS = {
   "file-jsp": "openidea/fileTypes/jsp",
   "file-razor": "openidea/fileTypes/razor",
   "file-freemarker": "openidea/fileTypes/freemarker",
+  "file-t4": "openidea/fileTypes/t4",
   "file-astro": "fileTypes/astro",
   "file-yaml": "fileTypes/yaml",
   "file-toml": "fileTypes/toml",
@@ -1277,6 +1278,7 @@ const EXT_ICONS = table({
   "file-jsp": "jsp jspx jspf jsph tag tagf tagx",
   "file-razor": "cshtml razor",
   "file-freemarker": "ftl ftlh ftlx",
+  "file-t4": "tt ttinclude",
   "file-astro": "astro",
   "file-json":
     "json jsonc json5 jsonl ndjson geojson topojson webmanifest har avsc code-workspace code-snippets map uproject uplugin xcstrings",

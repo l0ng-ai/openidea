@@ -95,6 +95,12 @@ Opening a `.dll` or `.exe` that is a .NET assembly (from the Project view or **F
 
 `Enter` or a double click on a type or member opens it decompiled to read-only C#, like a library type reached with Go to Definition. **Show IL** in the context menu opens its IL instead. Both come from [ILSpy](https://github.com/icsharpcode/ILSpy)'s `ilspycmd`, a .NET tool (it needs the .NET 10 SDK): the first time, the view offers to install it, and it is listed under **Settings › Languages & Frameworks › Language Servers**. Decompiled files are kept per assembly version, and a decompile in progress can be cancelled from the status bar.
 
+## T4 templates
+
+`.tt` and `.ttinclude` files are highlighted as T4: the text outside the blocks stays plain, C# is highlighted inside `<# … #>` statement blocks, `<#= … #>` expression blocks and `<#+ … #>` class feature blocks, and `<#@ … #>` directives show their name, attributes and values.
+
+**Run T4 Template** (the editor, tab or Project view context menu of a `.tt` file, and **Find Action…**) renders the template with [`t4`](https://github.com/mono/t4) (`dotnet-t4`, MIT), a .NET tool: if it is not installed, the IDE offers to install it and does not install anything before you agree. The output is written next to the template, named after it, with the extension of its `<#@ output extension="…" #>` directive (`.txt` without one), and opens in the editor. The run shows in the **Build** tool window; template and C# errors are listed with their line in the template. A template that includes files from another folder reports their errors by file name only. Running a template from the project file (`<Generator>TextTemplatingFileGenerator</Generator>`) is not supported yet.
+
 ## NuGet packages
 
 The **NuGet Packages** tool window (bottom) manages the packages of one .NET project, chosen in its **.NET project** list. It stays under the tool window stripe's "…" menu until you first open it; **Refresh NuGet Packages** in **Find Action…** opens it and loads the packages.

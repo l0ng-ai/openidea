@@ -694,6 +694,21 @@ pub fn dotnet_ef_plan(project: &Path, startup: &Path, framework: &str, args: &[S
     Ok(plan)
 }
 
+/// `t4 <template>`: `dotnet-t4` (the program, found by the host) renders a `.tt` template next to
+/// itself, to the file its `output` directive names (`.txt` without one).
+pub fn t4_plan(program: &Path, template: &Path) -> IdeResult<BuildPlan> {
+    let ext = template.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let (Some(dir), Some(name), true) = (template.parent(), template.file_name(), ext == "tt") else {
+        return Err(IdeError::invalid("T4 runs a .tt template"));
+    };
+    if !template.is_file() {
+        return Err(IdeError::not_found(format!("{} does not exist", template.display())));
+    }
+    let name = name.to_string_lossy();
+    let step = BuildStep::new(program.to_string_lossy(), &[&name], dir, Format::T4);
+    Ok(BuildPlan { system: BuildSystem::Dotnet, title: format!("t4 {name}"), steps: vec![step] })
+}
+
 fn dotnet_file_plan(file: &Path, verb: &str, solutions: bool, options: &[String]) -> IdeResult<BuildPlan> {
     let ext = file.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     let accepted = match ext.as_str() {
@@ -2738,5 +2753,73 @@ mod tests {
         let failed = super::run(&root, &plan, &CancellationToken::new(), &|_| {}).unwrap();
         assert!(!failed.success);
         assert!(failed.messages.iter().any(|m| m.path.as_ref().is_some_and(|p| p.ends_with("Program.cs"))));
+    }
+
+    /// `t4` (dotnet-t4): the `T4` variable, else `PATH`, else `~/.dotnet/tools`. With `CI` set a missing
+    /// tool fails the test; elsewhere the test skips.
+    fn t4_program() -> Option<PathBuf> {
+        let exe = if cfg!(windows) { "t4.exe" } else { "t4" };
+        let found = std::env::var_os("T4")
+            .map(PathBuf::from)
+            .into_iter()
+            .chain(
+                std::env::var_os("HOME")
+                    .or_else(|| std::env::var_os("USERPROFILE"))
+                    .map(|h| Path::new(&h).join(".dotnet/tools").join(exe)),
+            )
+            .find(|p| p.is_file())
+            .or_else(|| {
+                std::process::Command::new("t4")
+                    .arg("--version")
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|_| "t4".into())
+            });
+        assert!(found.is_some() || std::env::var_os("CI").is_none(), "CI needs dotnet-t4 installed");
+        found
+    }
+
+    #[test]
+    fn t4_plan_runs_one_template() {
+        let dir = tempfile::tempdir().unwrap();
+        let template = dir.path().join("Model.tt");
+        std::fs::write(&template, "x").unwrap();
+        let plan = super::t4_plan(Path::new("/tools/t4"), &template).unwrap();
+        assert_eq!(plan.title, "t4 Model.tt");
+        assert_eq!(
+            (plan.steps[0].program.as_str(), plan.steps[0].args.as_slice()),
+            ("/tools/t4", &["Model.tt".to_owned()][..])
+        );
+        assert_eq!(plan.steps[0].cwd, dir.path());
+        std::fs::write(dir.path().join("Model.cs"), "x").unwrap();
+        assert!(super::t4_plan(Path::new("t4"), &dir.path().join("Model.cs")).is_err(), "only .tt templates");
+        assert!(super::t4_plan(Path::new("t4"), &dir.path().join("Gone.tt")).is_err());
+    }
+
+    /// Renders a template to the file its `output` directive names, and reports a failing one at the
+    /// template's own line.
+    #[test]
+    fn t4_renders_and_reports_errors_with_the_real_tool() {
+        let Some(program) = t4_program() else { return };
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let template = root.join("Model.tt");
+        std::fs::write(
+            &template,
+            "<#@ output extension=\".gen.cs\" #>\n<# for (int i = 0; i < 2; i++) { #>\nclass C<#= i #> {}\n<# } #>\n",
+        )
+        .unwrap();
+        let plan = super::t4_plan(&program, &template).unwrap();
+        let done = super::run(&root, &plan, &CancellationToken::new(), &|_| {}).unwrap();
+        assert!(done.success, "{:?}", done.messages);
+        let text = std::fs::read_to_string(root.join("Model.gen.cs")).unwrap();
+        assert!(text.contains("class C0 {}") && text.contains("class C1 {}"), "{text}");
+
+        std::fs::write(&template, "<# int x = \"s\"; #>\n").unwrap();
+        let failed = super::run(&root, &plan, &CancellationToken::new(), &|_| {}).unwrap();
+        assert!(!failed.success);
+        let at = failed.messages.iter().find(|m| m.path.as_deref() == Some(template.as_path()));
+        assert_eq!(at.and_then(|m| m.range).map(|r| r.start.line), Some(0), "{:?}", failed.messages);
     }
 }

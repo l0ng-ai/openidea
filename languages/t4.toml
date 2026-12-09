@@ -1,0 +1,5 @@
+id = "t4"
+name = "T4 Template"
+extensions = ["tt", "ttinclude"]
+indent = { tab-size = 4, insert-spaces = true }
+ui-mode = "T4"

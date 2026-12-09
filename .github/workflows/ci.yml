@@ -146,6 +146,12 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
+      # The T4 test runs the real `t4` (dotnet-t4); with CI set it fails, not skips, when it is missing.
+      - name: dotnet-t4
+        shell: bash
+        run: |
+          dotnet tool install --global dotnet-t4
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
       - name: Linux deps
         if: runner.os == 'Linux'
         run: |

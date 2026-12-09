@@ -9,6 +9,7 @@
 use ide_core::Severity;
 pub(crate) use ide_core::output_encoding::strip_ansi;
 use serde_json::Value;
+use std::path::Path;
 
 /// Output dialect of a build step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,6 +28,8 @@ pub(crate) enum Format {
     Gcc,
     /// MSBuild (`dotnet build`): `C:\p\A.cs(12,5): error CS1002: msg [C:\p\App.csproj]`.
     Msbuild,
+    /// `dotnet-t4`: `/tmp/t4-x1y2/Model.tt(12,5): ERROR: msg`, with the template copied to a temp folder.
+    T4,
     /// `xcodebuild`: swiftc / clang lines like [`Format::Gcc`], their notes (`path:3:6: note:` or
     /// Swift's `` `- note: `` in the code excerpt), `App.xcodeproj: App: ld: warning: msg` and
     /// `Undefined symbols for architecture arm64:` with its indented details.
@@ -314,6 +317,33 @@ fn msbuild_line(line: &str) -> Option<RawMessage> {
     Some(m)
 }
 
+/// dotnet-t4: `<path>(12,5): ERROR: msg` or `WARNING:`. `t4` runs a copy of the template in a folder
+/// under the temp directory, so a path there is reduced to the file name, which resolves against the
+/// template's folder (the step's working directory).
+fn t4_line(line: &str) -> Option<RawMessage> {
+    let line = line.trim();
+    let (head, severity, msg) = [(": ERROR: ", Severity::Error), (": WARNING: ", Severity::Warning)]
+        .into_iter()
+        .find_map(|(word, severity)| line.find(word).map(|i| (&line[..i], severity, &line[i + word.len()..])))?;
+    let (path, pos) = match head.strip_suffix(')').and_then(|h| h.rsplit_once('(')) {
+        Some((path, pos)) => (path, pos.split(',').map(num).collect::<Vec<_>>()),
+        None => (head, Vec::new()),
+    };
+    let path = Path::new(path);
+    let copied = path.parent().is_some_and(|dir| {
+        dir.starts_with(std::env::temp_dir())
+            && dir.file_name().is_some_and(|name| name.to_string_lossy().starts_with("t4-"))
+    });
+    let mut m = RawMessage::new(severity, msg.trim(), ColUnit::Utf16);
+    m.path = Some(if copied {
+        path.file_name()?.to_string_lossy().into_owned()
+    } else {
+        path.to_string_lossy().into_owned()
+    });
+    (m.line, m.col) = (pos.first().copied().flatten(), pos.get(1).copied().flatten());
+    Some(m)
+}
+
 /// go: `./a.go:12:5: msg` (errors only; `go vet` style `a.go:12: msg` too).
 fn go_line(line: &str) -> Option<RawMessage> {
     let (path, ln, col, rest) = path_line_col(line)?;
@@ -507,6 +537,7 @@ impl OutputParser {
             Format::Go => go_line(&line),
             Format::Gcc => gcc_line(&line),
             Format::Msbuild => msbuild_line(&line),
+            Format::T4 => t4_line(&line),
             Format::Xcode => xcode_line(&line),
             Format::Cargo => None,
         };
@@ -699,6 +730,23 @@ mod tests {
         assert_eq!((out[2].path.as_deref(), out[2].line), (Some("/p/App/App.csproj"), None));
         assert_eq!(out[2].text, "Unable to find package Foo.");
         assert_eq!((out[3].path.as_deref(), out[3].code.as_deref()), (None, Some("MSB1009")));
+    }
+
+    #[test]
+    fn t4_errors_name_the_template_not_its_temp_copy() {
+        let temp = std::env::temp_dir().join("t4-SMi5th").join("Model.tt");
+        let out = parse(
+            Format::T4,
+            &format!(
+                "Processing 'Model.tt' failed.\n{}(2,10): ERROR: Cannot implicitly convert type 'string' to 'int'\n\
+                 /p/Shared.ttinclude(4,1): WARNING: Unused\n",
+                temp.display()
+            ),
+        );
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!(pos(&out[0]), (Severity::Error, "Model.tt", 2, Some(10)));
+        assert_eq!(out[0].text, "Cannot implicitly convert type 'string' to 'int'");
+        assert_eq!(pos(&out[1]), (Severity::Warning, "/p/Shared.ttinclude", 4, Some(1)));
     }
 
     #[test]

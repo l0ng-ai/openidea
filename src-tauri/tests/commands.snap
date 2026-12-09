@@ -134,6 +134,7 @@ build_dotnet_command                         trusted            project_host bin
 build_dotnet_ef                              trusted            project_host bindings async
 build_dotnet_format                          trusted            project_host bindings async
 build_dotnet_publish                         trusted            project_host bindings async
+build_dotnet_t4                              trusted            project_host bindings async
 build_model                                  trusted            project_host bindings async
 build_run                                    trusted            project_host bindings async
 build_sync                                   trusted            project_host bindings async
