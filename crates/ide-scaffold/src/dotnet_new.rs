@@ -7,10 +7,13 @@
 
 use crate::model::{ChoiceOption, Field, FieldKind, Values};
 use ide_core::{CancellationToken, IdeResult};
-use ide_tools::run_quiet;
-use std::collections::BTreeMap;
+use ide_tools::run_streamed;
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::process::Command;
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Help requests running at once; each one starts a `dotnet` process.
 const PARALLEL: usize = 8;
@@ -257,15 +260,27 @@ pub(crate) fn build_fields(
         }
         // Options differ by language (`--aot` has no F# console template): one field per flag,
         // shown for the languages that have it.
-        let mut own: Vec<(&TemplateOption, Vec<&str>)> = Vec::new();
+        let mut own: Vec<(TemplateOption, Vec<&str>)> = Vec::new();
         let mut languages: Vec<&str> = t.languages.iter().map(String::as_str).collect();
         languages.sort_by_key(|l| *l != t.default_language);
         for language in if languages.is_empty() { vec![""] } else { languages } {
             let key = (t.short.clone(), language.to_owned());
             for o in options.get(&key).into_iter().flatten() {
                 match own.iter_mut().find(|(known, _)| known.flag == o.flag) {
-                    Some((_, shown)) => shown.push(language),
-                    None => own.push((o, vec![language])),
+                    Some((known, shown)) => {
+                        shown.push(language);
+                        // Choices one language lacks are not offered for all.
+                        if let (OptionKind::Choice(a), OptionKind::Choice(b)) = (&mut known.kind, &o.kind) {
+                            let common: Vec<String> = a.iter().filter(|v| b.contains(v)).cloned().collect();
+                            if !common.is_empty() {
+                                *a = common;
+                            }
+                            if !a.contains(&known.default) {
+                                known.default = a[0].clone();
+                            }
+                        }
+                    }
+                    None => own.push((o.clone(), vec![language])),
                 }
             }
         }
@@ -275,7 +290,7 @@ pub(crate) fn build_fields(
             OptionKind::Bool => 1,
             OptionKind::Text => 2,
         });
-        for (o, shown) in own {
+        for (o, shown) in &own {
             let (kind, label) = match &o.kind {
                 OptionKind::Choice(values) => (
                     FieldKind::Choice {
@@ -307,7 +322,8 @@ pub(crate) fn build_fields(
     out
 }
 
-/// `--flag value` for the options of the template chosen in field `template_field`.
+/// `--flag=value` for the options of the template chosen in field `template_field`. The `=` form
+/// keeps a value that starts with `-` from being read as another option.
 pub(crate) fn template_args(values: &Values, template_field: &str) -> Vec<String> {
     let Some(template) = values.get(template_field) else { return Vec::new() };
     let prefix = format!("opt:{template}:");
@@ -315,8 +331,26 @@ pub(crate) fn template_args(values: &Values, template_field: &str) -> Vec<String
         .iter()
         .filter_map(|(k, v)| Some((k.strip_prefix(&prefix)?, v.trim())))
         .filter(|(_, v)| !v.is_empty())
-        .flat_map(|(flag, v)| [format!("--{flag}"), v.to_owned()])
+        .map(|(flag, v)| format!("--{flag}={v}"))
         .collect()
+}
+
+/// Appends `extra` (`--flag=value`) to `args`, dropping an earlier `--flag value` / `--flag=value`
+/// of the same flag, so a template's own option replaces a fixed argument.
+pub(crate) fn merge_args(args: &mut Vec<String>, extra: Vec<String>) {
+    for flag in extra.iter().filter_map(|a| a.split_once('=').map(|(f, _)| f)) {
+        let mut i = 0;
+        while i < args.len() {
+            if args[i] == flag {
+                args.drain(i..(i + 2).min(args.len()));
+            } else if args[i].split_once('=').is_some_and(|(f, _)| f == flag) {
+                args.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+    args.extend(extra);
 }
 
 /// An empty folder to run `dotnet` in, holding the `global.json` that pins the chosen SDK, so the
@@ -344,65 +378,144 @@ impl Drop for Sandbox {
     }
 }
 
-fn dotnet(program: &std::path::Path, dir: &std::path::Path, args: &[&str]) -> Option<String> {
-    let mut cmd = Command::new(program);
-    cmd.args(["new"])
-        .args(args)
-        .current_dir(dir)
-        .env("PATH", ide_core::process::host_var_os("PATH").unwrap_or_default())
-        .env("DOTNET_CLI_UI_LANGUAGE", "en")
-        .env("DOTNET_NOLOGO", "1")
-        .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1");
-    let (ok, out) = run_quiet(cmd, Duration::from_secs(60))?;
-    ok.then_some(out)
+/// Runs `dotnet new <args>` and returns its output; `None` when it fails or is cancelled (the
+/// process is killed then).
+type Runner<'a> = dyn Fn(&[&str]) -> Option<String> + Sync + 'a;
+
+fn runner<'a>(
+    program: &'a Path,
+    dir: &'a Path,
+    cancel: &'a CancellationToken,
+) -> impl Fn(&[&str]) -> Option<String> + 'a {
+    move |args| {
+        let mut cmd = Command::new(program);
+        cmd.arg("new")
+            .args(args)
+            .current_dir(dir)
+            .env("PATH", ide_core::process::host_var_os("PATH").unwrap_or_default())
+            .env("DOTNET_CLI_UI_LANGUAGE", "en")
+            .env("DOTNET_NOLOGO", "1")
+            .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1");
+        run_streamed(cmd, cancel, &|_| {}).ok()
+    }
+}
+
+/// The help of a template in one language (`""`: its only one).
+fn help(run: &Runner, short: &str, language: &str) -> Option<String> {
+    let mut args = vec![short, "--help"];
+    if !language.is_empty() {
+        args.extend(["--language", language]);
+    }
+    run(&args)
+}
+
+/// A template's name as its help states it (`ASP.NET Core Web API (C#)` → `ASP.NET Core Web API`).
+pub(crate) fn parse_help_name(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let name = line.strip_suffix(')').and_then(|l| l.rsplit_once(" (")).map_or(line, |(name, _)| name);
+    Some(name.to_owned())
+}
+
+/// The form fields for the templates `run` lists, or none when it lists none.
+fn load(run: &Runner, cancel: &CancellationToken) -> IdeResult<Vec<Field>> {
+    let Some(list) = run(&["list", "--type", "project"]) else { return Ok(Vec::new()) };
+    let mut templates = parse_list(&list);
+    if templates.is_empty() {
+        return Ok(Vec::new());
+    }
+    // A template's options depend on the language, so each language is read.
+    let jobs: Vec<(String, String)> = templates
+        .iter()
+        .flat_map(|t| match t.languages.len() {
+            0 | 1 => vec![(t.short.clone(), String::new())],
+            _ => t.languages.iter().map(|l| (t.short.clone(), l.clone())).collect(),
+        })
+        .collect();
+    let next = AtomicUsize::new(0);
+    let helps = Mutex::new(BTreeMap::new());
+    std::thread::scope(|scope| {
+        for _ in 0..PARALLEL.min(jobs.len()) {
+            scope.spawn(|| {
+                while !cancel.is_cancelled() {
+                    let Some((short, language)) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
+                    let text = help(run, short, language);
+                    helps.lock().unwrap_or_else(|e| e.into_inner()).insert((short.clone(), language.clone()), text);
+                }
+            });
+        }
+    });
+    if cancel.is_cancelled() {
+        return Err(ide_core::IdeError::cancelled());
+    }
+    let helps = helps.into_inner().unwrap_or_else(|e| e.into_inner());
+    // The list shortens long names (`ASP.NET Core Web App (Model-Vi...`); the help has them whole.
+    for t in templates.iter_mut().filter(|t| t.name.ends_with("...")) {
+        let language = if t.languages.len() > 1 { t.default_language.as_str() } else { "" };
+        if let Some(name) =
+            helps.get(&(t.short.clone(), language.to_owned())).and_then(Option::as_deref).and_then(parse_help_name)
+        {
+            t.name = name;
+        }
+    }
+    let options = helps.into_iter().filter_map(|(k, text)| Some((k, parse_help(&text?)))).collect();
+    Ok(build_fields(&templates, &options))
+}
+
+/// How long a listing is reused: it only changes when templates are installed or removed.
+const CACHE_FOR: Duration = Duration::from_secs(120);
+
+type Listings = HashMap<String, (Instant, Vec<Field>)>;
+
+fn listings() -> &'static Mutex<Listings> {
+    static LISTINGS: OnceLock<Mutex<Listings>> = OnceLock::new();
+    LISTINGS.get_or_init(Mutex::default)
 }
 
 /// The installed templates with their options. Empty (the form keeps its fixed fields) when `dotnet`
-/// is missing or cannot list templates.
+/// is missing or lists no templates.
 pub(crate) fn fields(values: &Values, cancel: &CancellationToken) -> IdeResult<Vec<Field>> {
     let path = ide_core::process::host_var_os("PATH").unwrap_or_default();
     let Some(program) = ide_core::process::find_executable("dotnet", &path) else { return Ok(Vec::new()) };
-    let Ok(sandbox) = Sandbox::new(values.get("sdk").map(|s| s.trim()).unwrap_or_default()) else {
-        return Ok(Vec::new());
-    };
-    let Some(list) = dotnet(&program, &sandbox.0, &["list", "--type", "project"]) else { return Ok(Vec::new()) };
-    let templates = parse_list(&list);
-    // A template's options depend on the language, so each language is read.
-    let jobs: Vec<(&str, &str)> = templates
-        .iter()
-        .flat_map(|t| match t.languages.len() {
-            0 | 1 => vec![(t.short.as_str(), "")],
-            _ => t.languages.iter().map(|l| (t.short.as_str(), l.as_str())).collect(),
-        })
-        .collect();
-    let mut options = BTreeMap::new();
-    for chunk in jobs.chunks(PARALLEL) {
-        if cancel.is_cancelled() {
-            return Err(ide_core::IdeError::cancelled());
-        }
-        let helps: Vec<((String, String), Option<String>)> = std::thread::scope(|scope| {
-            let running: Vec<_> = chunk
-                .iter()
-                .map(|&(short, language)| {
-                    let (program, dir) = (&program, &sandbox.0);
-                    scope.spawn(move || {
-                        let mut args = vec![short, "--help"];
-                        if !language.is_empty() {
-                            args.extend(["--language", language]);
-                        }
-                        ((short.to_owned(), language.to_owned()), dotnet(program, dir, &args))
-                    })
-                })
-                .collect();
-            running.into_iter().filter_map(|j| j.join().ok()).collect()
-        });
-        for (key, help) in helps {
-            if let Some(help) = help {
-                options.insert(key, parse_help(&help));
-            }
+    let sdk = values.get("sdk").map(|s| s.trim()).unwrap_or_default();
+    let key = format!("{}\0{sdk}", program.display());
+    let cached = listings()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .filter(|(at, _)| at.elapsed() < CACHE_FOR)
+        .map(|(_, f)| f.clone());
+    if let Some(fields) = cached {
+        return Ok(fields);
+    }
+    let Ok(sandbox) = Sandbox::new(sdk) else { return Ok(Vec::new()) };
+    let fields = load(&runner(&program, &sandbox.0, cancel), cancel)?;
+    if !fields.is_empty() {
+        listings().lock().unwrap_or_else(|e| e.into_inner()).insert(key, (Instant::now(), fields.clone()));
+    }
+    Ok(fields)
+}
+
+/// Removes the options of the chosen template that still have the default the form showed, so the
+/// created project gets what the SDK that creates it defaults to (the form's SDK may be another one
+/// than a parent folder's `global.json` selects). Unchanged when the defaults cannot be read.
+pub(crate) fn without_defaults(values: &mut Values, cancel: &CancellationToken) {
+    let Some(template) = values.get("template").cloned() else { return };
+    if !values.keys().any(|k| k.starts_with(&format!("opt:{template}:"))) {
+        return;
+    }
+    let path = ide_core::process::host_var_os("PATH").unwrap_or_default();
+    let Some(program) = ide_core::process::find_executable("dotnet", &path) else { return };
+    let sdk = values.get("sdk").map(|s| s.trim().to_owned()).unwrap_or_default();
+    let Ok(sandbox) = Sandbox::new(&sdk) else { return };
+    let run = runner(&program, &sandbox.0, cancel);
+    let language = values.get(&format!("opt:{template}:language")).cloned().unwrap_or_default();
+    let Some(text) = help(&run, &template, &language).or_else(|| help(&run, &template, "")) else { return };
+    for o in parse_help(&text) {
+        let key = format!("opt:{template}:{}", o.flag);
+        if values.get(&key) == Some(&o.default) {
+            values.remove(&key);
         }
     }
-    Ok(build_fields(&templates, &options))
 }
 
 #[cfg(test)]
@@ -576,7 +689,111 @@ Other          other                   Cfg \n";
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect();
-        assert_eq!(template_args(&values, "template"), ["--auth", "None", "--no-https", "true"]);
+        assert_eq!(template_args(&values, "template"), ["--auth=None", "--no-https=true"]);
         assert!(template_args(&Values::new(), "template").is_empty());
+    }
+
+    fn strings(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_templates_option_replaces_a_fixed_argument_of_the_same_flag() {
+        let mut args = strings(&["new", "console", "--language", "C#", "--name", "A"]);
+        merge_args(&mut args, strings(&["--language=F#", "--framework=net10.0"]));
+        assert_eq!(args, ["new", "console", "--name", "A", "--language=F#", "--framework=net10.0"]);
+        let mut args = strings(&["--language=C#", "--language"]);
+        merge_args(&mut args, strings(&["--language=VB"]));
+        assert_eq!(args, ["--language=VB"]);
+        let mut args = strings(&["--output", "."]);
+        merge_args(&mut args, Vec::new());
+        assert_eq!(args, ["--output", "."]);
+    }
+
+    #[test]
+    fn values_starting_with_a_dash_stay_values() {
+        let values: Values = [("template", "console"), ("opt:console:langVersion", "-x")]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+        assert_eq!(template_args(&values, "template"), ["--langVersion=-x"]);
+    }
+
+    #[test]
+    fn the_name_is_read_from_the_first_help_line() {
+        assert_eq!(parse_help_name(WEBAPI).as_deref(), Some("ASP.NET Core Web API"));
+        assert_eq!(parse_help_name("\n  Plain name\nAuthor: x").as_deref(), Some("Plain name"));
+        assert_eq!(parse_help_name(""), None);
+    }
+
+    /// A `dotnet new` that answers from the captured output, and from `extra` by arguments.
+    fn fake<'a>(list: &'a str, extra: &'a [(&'a str, &'a str)]) -> impl Fn(&[&str]) -> Option<String> + Sync + 'a {
+        move |args| {
+            if args.first() == Some(&"list") {
+                return Some(list.to_owned());
+            }
+            let key = args.join(" ");
+            if let Some((_, text)) = extra.iter().find(|(k, _)| *k == key) {
+                return Some(text.to_string());
+            }
+            match args.first().copied() {
+                Some("webapi") => Some(WEBAPI.to_owned()),
+                Some("console") => Some(CONSOLE.to_owned()),
+                Some("blazor") => Some(BLAZOR.to_owned()),
+                _ => None,
+            }
+        }
+    }
+
+    #[test]
+    fn output_that_lists_no_template_leaves_the_fixed_fields() {
+        let cancel = CancellationToken::new();
+        // `dotnet new list` exits 0 with text that is not a table, or with a table without rows.
+        for text in ["", "No templates found matching: --type='project'.", "Template Name  Short Name\n---  ---\n"] {
+            assert!(load(&fake(text, &[]), &cancel).unwrap().is_empty(), "{text:?}");
+        }
+        // `dotnet new list` failing.
+        assert!(load(&|_: &[&str]| None, &cancel).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_shortened_list_name_is_taken_from_the_help() {
+        let list = "\
+Template Name                      Short Name  Language  Tags\n\
+---------------------------------  ----------  --------  ----\n\
+ASP.NET Core Web API (nat...       webapi      [C#]      Web \n";
+        let fields = load(&fake(list, &[]), &CancellationToken::new()).unwrap();
+        let FieldKind::Choice { options, .. } = &fields[0].kind else { panic!() };
+        assert_eq!(options[0].label, "ASP.NET Core Web API");
+    }
+
+    #[test]
+    fn a_cancelled_listing_is_an_error() {
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        assert!(load(&fake(LIST, &[]), &cancel).is_err());
+    }
+
+    #[test]
+    fn a_choice_shared_by_languages_offers_only_the_values_all_of_them_have() {
+        let help = |choices: &[&str]| {
+            let values: String = choices.iter().map(|c| format!("                {c}  d\n")).collect();
+            format!(
+                "Template options:\n  --kind <k>  Kind\n              Type: choice\n{values}              Default: {}\n",
+                choices[0]
+            )
+        };
+        let (csharp, fsharp) = (help(&["a", "b", "c"]), help(&["b", "c"]));
+        let list = "\
+Template Name  Short Name  Language    Tags\n\
+-------------  ----------  ----------  ----\n\
+Thing          thing       [C#],F#     Web \n";
+        let extra = [("thing --help --language C#", csharp.as_str()), ("thing --help --language F#", fsharp.as_str())];
+        let fields = load(&fake(list, &extra), &CancellationToken::new()).unwrap();
+        let kind = fields.iter().find(|f| f.id == "opt:thing:kind").unwrap();
+        let FieldKind::Choice { options, .. } = &kind.kind else { panic!() };
+        assert_eq!(options.iter().map(|o| o.value.as_str()).collect::<Vec<_>>(), ["b", "c"]);
+        // C#'s default `a` is not offered, so the form starts on the first value left.
+        assert_eq!(kind.default, "b");
     }
 }

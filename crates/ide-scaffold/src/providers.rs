@@ -251,7 +251,7 @@ pub(crate) fn fields(provider: Provider, values: &Values, cancel: &CancellationT
     }
 }
 
-pub(crate) use crate::dotnet_new::template_args;
+pub(crate) use crate::dotnet_new::{merge_args, template_args, without_defaults as without_default_options};
 
 /// `s` percent-encoded for a URL query or path segment.
 pub(crate) fn encode(s: &str) -> String {

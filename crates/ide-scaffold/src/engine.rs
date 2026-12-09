@@ -265,7 +265,7 @@ pub(crate) fn argv(step: &StepDef, values: &Values) -> Vec<String> {
     let mut args = Vec::new();
     for arg in &step.args {
         match arg {
-            ArgDef::Options { options } => args.extend(providers::template_args(values, options)),
+            ArgDef::Options { options } => providers::merge_args(&mut args, providers::template_args(values, options)),
             _ => args.extend(arg.applied(values).into_iter().map(|a| render(a, values)).filter(|a| !a.is_empty())),
         }
     }
@@ -463,7 +463,10 @@ pub(crate) fn create_with(
     if let Some(e) = name_error(name) {
         return Err(IdeError::invalid(e));
     }
-    let values = with_defaults(def, name, &req.values);
+    let mut values = with_defaults(def, name, &req.values);
+    if def.service.as_ref().is_some_and(|s| s.provider == Provider::DotnetNew) {
+        providers::without_default_options(&mut values, cancel);
+    }
     if let Some(platform) = values.get("platform")
         && !def.platforms.is_empty()
         && !def.platforms.contains(platform)
