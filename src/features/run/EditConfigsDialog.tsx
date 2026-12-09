@@ -294,7 +294,14 @@ export function EditConfigsDialog({
     if (!initialTarget) return;
     const latest = useRun.getState().configs.find((c) => c.id === initialTarget);
     if (latest) {
-      setDraft((d) => (d.some((c) => c.id === latest.id) ? d : [...d, structuredClone(latest)]));
+      setDraft((d) => {
+        const idx = d.findIndex((c) => c.id === latest.id);
+        if (idx === -1) return [...d, structuredClone(latest)];
+        if (initialDirty && d[idx]!.detected && !latest.detected) {
+          return d.map((c, i) => (i === idx ? { ...c, detected: false } : c));
+        }
+        return d;
+      });
     }
     setMode("configs");
     setSelection({ type: "config", id: initialTarget });
