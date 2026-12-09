@@ -80,6 +80,13 @@ struct FileTask {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
+struct FileComposeOverride {
+    ports: Vec<String>,
+    run_options: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
 struct FileConfig {
     id: Option<String>,
     name: Option<String>,
@@ -128,6 +135,7 @@ struct FileConfig {
     #[serde(alias = "stopCommand")]
     stop_command: Option<String>,
     target: Option<String>,
+    compose_override: Option<FileComposeOverride>,
     #[serde(alias = "testRunner")]
     test_runner: Option<String>,
     #[serde(default)]
@@ -201,7 +209,11 @@ fn convert(configs: Vec<FileConfig>, local: bool) -> Vec<RunConfig> {
                 focus_tool_window: c.focus_tool_window,
                 emulate_terminal: c.emulate_terminal,
                 stop_command: non_empty(c.stop_command),
-                target: non_empty(c.target),
+                // Only the exact empty string explicitly selects Local machine.
+                target: c.target.filter(|s| s.is_empty() || !s.trim().is_empty()),
+                compose_override: c
+                    .compose_override
+                    .map(|p| crate::ComposeOverride { ports: p.ports, run_options: p.run_options }),
                 test_runner: non_empty(c.test_runner),
                 watch: c.watch,
                 executor: None,
@@ -324,6 +336,12 @@ fn to_table(c: &RunConfig) -> Table {
     }
     if let Some(target) = &x.target {
         t.insert("target", value(target));
+    }
+    if let Some(pair) = &x.compose_override {
+        let mut table = InlineTable::new();
+        table.insert("ports", pair.ports.iter().collect::<Array>().into());
+        table.insert("run-options", pair.run_options.as_str().into());
+        t.insert("compose-override", value(table));
     }
     if let Some(runner) = &x.test_runner {
         t.insert("test-runner", value(runner));

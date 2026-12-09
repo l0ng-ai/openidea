@@ -1,14 +1,16 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { EditorSelection } from "@codemirror/state";
-import { EditorController, openFilePaths, useEditorStatus, useTabErrors, useTabs } from "./controller";
+import { getCM, Vim } from "@replit/codemirror-vim";
+import { EditorController, fileKey, openFilePaths, useEditorStatus, useTabErrors, useTabs } from "./controller";
 import { createMemoryBackend } from "./backend";
-import { initialTabsState } from "./model/tabs";
+import { findTab, initialTabsState } from "./model/tabs";
 import { useDocMeta } from "./model/document";
 import { storeSession } from "./model/session";
 import { resetDistractionFree, setDistractionFree } from "@/workbench/distractionFree";
 import * as contributions from "@/workbench/contributions";
 import {
   registerEditorKind,
+  registerFileEditorProvider,
   registerMenuGroup,
   registerTextEditorWrapper,
   setProjectViewLead,
@@ -23,7 +25,8 @@ import { evaluateWhen, getContext, setContext } from "@/platform/context";
 import { installKeyboardDispatcher } from "@/platform/keymap";
 import { TEXT_WHEN } from "./actions";
 import { EDITOR_WHEN } from "@/editor/lsp/actions";
-import { setShownLine } from "@/editor/api";
+import { registerEditorContribution, setShownLine } from "@/editor/api";
+import { vimExtension } from "@/features/vim/engine";
 import { registerProjectActions } from "@/features/project-tree/actions";
 
 /** `isTauri` is a spy (File Color writes need it true); the settings commands stand in for the backend. */
@@ -156,6 +159,87 @@ describe("EditorController disk conflict notification", () => {
 });
 
 describe("EditorController", () => {
+  it("adopts a document a comparison window hands over and shows it in a text tab", async () => {
+    const backend = createMemoryBackend({ "/p/n.ipynb": "{}\n" });
+    const handed = await backend.open("/p/n.ipynb");
+    await backend.edit(handed.id, handed.version, [{ from: 0, to: 0, insert: "mine " }]);
+    // A notebook editor keeps its own document, loaded from disk, so it would not show the changes.
+    const lifecycle = {
+      isDirty: () => false,
+      flush: async () => {},
+      save: async () => {},
+      prepareClose: async () => {},
+      cancelClose: () => {},
+      discard: async () => {},
+      close: async () => {},
+    };
+    const stopKind = registerEditorKind({
+      kind: "adopt-test-notebook",
+      component: () => null,
+      title: (i) => i.key,
+      document: lifecycle as never,
+    });
+    const stopProvider = registerFileEditorProvider({
+      id: "adopt-test-notebook",
+      resolve: (path) => ({ kind: "adopt-test-notebook", key: `notebook:${path}`, path }),
+    });
+    const stop = () => {
+      stopProvider();
+      stopKind();
+    };
+    try {
+      ctrl = new EditorController(backend);
+      ctrl.start();
+      expect(await ctrl.adoptDocument("/p/n.ipynb", handed.id)).toBe(handed.id);
+      await backend.close(handed.id);
+      expect(ctrl.manager.get("/p/n.ipynb")?.getMeta().dirty).toBe(true);
+      await vi.waitFor(() => expect(findTab(useTabs.getState(), fileKey("/p/n.ipynb"))).not.toBeNull());
+      expect(findTab(useTabs.getState(), "notebook:/p/n.ipynb")).toBeNull();
+    } finally {
+      stop();
+    }
+  });
+
+  it("reuses the model and tab it holds for a handed-over document, without switching tabs", async () => {
+    const backend = createMemoryBackend({ "/p/link.ts": "one\n", "/p/b.ts": "two\n" });
+    ctrl = new EditorController(backend);
+    ctrl.start();
+    await ctrl.openFile("/p/link.ts", { focus: false });
+    await ctrl.openFile("/p/b.ts", { focus: false });
+    const held = ctrl.manager.get("/p/link.ts")!;
+    const open = vi.spyOn(backend, "open");
+    // The comparison window opened the file under another path (a symlink to it).
+    expect(await ctrl.adoptDocument("/p/a.ts", held.doc)).toBe(held.doc);
+    expect(open).not.toHaveBeenCalled();
+    expect(ctrl.manager.get("/p/a.ts")).toBeUndefined();
+    expect(findTab(useTabs.getState(), fileKey("/p/a.ts"))).toBeNull();
+    expect(ctrl.activePath()).toBe("/p/b.ts");
+  });
+
+  it("drops a handed-over document when the project changes while it opens", async () => {
+    const backend = createMemoryBackend({ "/p/a.ts": "one\n" });
+    // The comparison window's reference, with changes.
+    const handed = await backend.open("/p/a.ts");
+    await backend.edit(handed.id, handed.version, [{ from: 0, to: 0, insert: "mine " }]);
+    const open = backend.open.bind(backend);
+    let resume!: () => void;
+    const paused = new Promise<void>((resolve) => (resume = resolve));
+    vi.spyOn(backend, "open").mockImplementation(async (path) => {
+      await paused;
+      return open(path);
+    });
+    ctrl = new EditorController(backend);
+    ctrl.start();
+    const adopting = ctrl.adoptDocument("/p/a.ts", handed.id);
+    useProject.setState({ project: { root: "/next", name: "next", settings: {} } as never });
+    resume();
+    await expect(adopting).rejects.toThrow("project changed");
+    await vi.waitFor(() => expect(backend.docs.get(handed.id)?.refs).toBe(1));
+    expect(ctrl.manager.get("/p/a.ts")).toBeUndefined();
+    expect(findTab(useTabs.getState(), fileKey("/p/a.ts"))).toBeNull();
+    useProject.setState({ project: null });
+  });
+
   it("returns navigation context to the editor when activating a non-text tab", async () => {
     ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one\n" }));
     ctrl.start();
@@ -1096,6 +1180,93 @@ describe("editor action when clauses", () => {
 });
 
 describe("non-file tabs and split panes in Back / Forward", () => {
+  it("skips Vim-only motion when walking IDE Back and Forward", async () => {
+    const text = Array.from({ length: 8 }, (_, index) => `line ${index}`).join("\n");
+    const controller = (ctrl = new EditorController(createMemoryBackend({ "/p/a.txt": text, "/p/b.txt": text })));
+    controller.start();
+    onTestFinished(registerEditorContribution({ id: "vim-jumps", extensions: vimExtension }));
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    onTestFinished(() => host.remove());
+
+    await controller.openFile("/p/a.txt", { selection: { line: 2, col: 4 }, focus: false });
+    await controller.openFile("/p/b.txt", { selection: { line: 1, col: 5 }, focus: false });
+    const slot = controller.activeSlot!;
+    const view = slot.mount(host);
+    controller.onMounted(slot);
+    Vim.handleKey(getCM(view)!, "G", "user");
+    expect(slot.caret()).toMatchObject({ line: 7, col: 0 });
+
+    await controller.back();
+    expect(controller.activePath()).toBe("/p/a.txt");
+    expect(controller.activeSlot?.caret()).toMatchObject({ line: 2, col: 4 });
+    await controller.forward();
+    expect(controller.activePath()).toBe("/p/b.txt");
+  });
+
+  it("walks IDE and Vim jumps together with Ctrl+O, Ctrl+I, and Vim counts", async () => {
+    const text = Array.from({ length: 8 }, (_, i) => `line ${i}`).join("\n");
+    const controller = (ctrl = new EditorController(createMemoryBackend({ "/p/a.txt": text, "/p/b.txt": text })));
+    controller.start();
+    onTestFinished(registerEditorContribution({ id: "vim-jumps", extensions: vimExtension }));
+    onTestFinished(
+      registerActions([
+        { id: "vim.jumpBack", title: "Back", run: ({ arg }) => controller.walkVimJumps("back", arg) },
+        { id: "vim.jumpForward", title: "Forward", run: ({ arg }) => controller.walkVimJumps("forward", arg) },
+      ]),
+    );
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    onTestFinished(() => host.remove());
+    const mount = () => {
+      const slot = controller.activeSlot!;
+      const view = slot.mount(host);
+      controller.onMounted(slot);
+      view.focus();
+      return getCM(view)!;
+    };
+    const place = () => ({ path: controller.activePath(), ...controller.activeSlot?.caret() });
+    const waitForPlace = (path: string, line: number, col: number) =>
+      vi.waitFor(() => expect(place()).toMatchObject({ path, line, col }));
+
+    await controller.openFile("/p/a.txt", { selection: { line: 1, col: 5 }, focus: false });
+    const a = mount();
+    Vim.handleKey(a, "G", "user");
+    expect(place()).toMatchObject({ path: "/p/a.txt", line: 7, col: 0 });
+    Vim.handleKey(a, "2", "user");
+    Vim.handleKey(a, "G", "user");
+    expect(place()).toMatchObject({ path: "/p/a.txt", line: 1, col: 0 });
+
+    await controller.openFile("/p/b.txt", { selection: { line: 2, col: 3 }, focus: false });
+    const b = mount();
+    Vim.handleKey(b, "<C-o>", "user");
+    await waitForPlace("/p/a.txt", 1, 0);
+    Vim.handleKey(a, "2", "user");
+    Vim.handleKey(a, "<C-o>", "user");
+    await waitForPlace("/p/a.txt", 1, 5);
+    Vim.handleKey(a, "3", "user");
+    Vim.handleKey(a, "<C-i>", "user");
+    await waitForPlace("/p/b.txt", 2, 3);
+
+    let releaseNavigation!: () => void;
+    const navigationGate = new Promise<void>((resolve) => {
+      releaseNavigation = resolve;
+    });
+    const openFile = controller.openFile.bind(controller);
+    const delayed = vi.spyOn(controller, "openFile").mockImplementationOnce(async (...args) => {
+      await navigationGate;
+      return openFile(...args);
+    });
+    onTestFinished(releaseNavigation);
+    Vim.handleKey(b, "<C-o>", "user");
+    Vim.handleKey(b, "<C-o>", "user");
+    await vi.waitFor(() => expect(delayed).toHaveBeenCalledTimes(1));
+    releaseNavigation();
+    await waitForPlace("/p/a.txt", 7, 0);
+    expect(controller.nav.snapshot().entries.map(({ path }) => path)).toEqual(["/p/a.txt", "/p/b.txt"]);
+  });
+
   it("navigates back and forward across text files and non-path custom tabs while keeping Recent Locations text-only", async () => {
     ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one\ntwo\n", "/p/b.ts": "three\n" }));
     ctrl.start();

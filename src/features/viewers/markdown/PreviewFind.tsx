@@ -16,6 +16,7 @@ import {
   PREVIEW_FIND_CURRENT_HIGHLIGHT,
   findMatchesInNode,
   openDetailsContaining,
+  previewSelectionOf,
   revealPreviewRange,
   usePreviewHighlights,
 } from "./highlight";
@@ -29,7 +30,7 @@ export function PreviewFind({
   shown: boolean;
   previewOnly: boolean;
 }) {
-  const available = shown && previewOnly;
+  const available = shown;
   const [open, setOpen] = useState(false);
   const setPreviewHighlight = usePreviewHighlights(available && open);
   const [search, setSearch] = useState("");
@@ -93,7 +94,8 @@ export function PreviewFind({
         if (matchesFindBinding("find.next", stroke)) return "next";
         if (matchesFindBinding("find.previous", stroke)) return "previous";
       }
-      if (matchesFindBinding("find.inFile", stroke) && (inPreview || ownsPreviewPane(pane, target))) return "open";
+      if (!matchesFindBinding("find.inFile", stroke)) return;
+      if (inPreview || (previewOnly && ownsPreviewPane(pane, target))) return "open";
     };
     const off = registerKeyClaim((event, stroke) => !!actionFor(event, stroke));
     const keydown = (event: KeyboardEvent) => {
@@ -105,9 +107,13 @@ export function PreviewFind({
       if (action === "close") {
         close(pane);
       } else if (action === "open") {
+        // Like Find in the editor, a single-line selection in the preview becomes the search.
+        const selected = previewSelectionOf(pane)?.text;
+        if (selected) setSearch(selected);
         setOpen(true);
         field.current?.focus();
         field.current?.select();
+        if (selected) requestAnimationFrame(() => field.current?.select());
       } else {
         step(pane, action === "next" ? 1 : -1);
       }
@@ -117,7 +123,7 @@ export function PreviewFind({
       off();
       document.removeEventListener("keydown", keydown, true);
     };
-  }, [available, close, open, root, step]);
+  }, [available, close, open, previewOnly, root, step]);
 
   useEffect(() => {
     const pane = root.current;

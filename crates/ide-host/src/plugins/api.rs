@@ -806,6 +806,9 @@ fn append_process_env(command: &mut StdCommand, env: &[(String, String)]) -> Res
         if value.len() > 4096 || value.contains('\0') {
             return Err(HostError::Invalid(format!("the value of {key:?} is too long or holds a NUL")));
         }
+        if super::execution::is_loader_env(key) {
+            return Err(HostError::Invalid(format!("environment variable {key:?} controls program loading")));
+        }
         if inherited.iter().any(|(k, _)| env_name_eq(k, std::ffi::OsStr::new(key))) {
             return Err(HostError::Invalid(format!(
                 "environment variable {key:?} already exists; only new variables may be added"
@@ -1579,7 +1582,17 @@ impl PluginApi {
         })
     }
 
+    fn require_process_trust(&self, root: Option<&Path>) -> Result<(), HostError> {
+        if let Some(root) = root
+            && !self.shared.workspace().is_some_and(|workspace| workspace.trusted(root))
+        {
+            return Err(HostError::Denied("project is not trusted for process execution".into()));
+        }
+        Ok(())
+    }
+
     pub(super) fn approved_program_in_project(&self, program: &str, root: Option<&Path>) -> Result<PathBuf, HostError> {
+        self.require_process_trust(root)?;
         if let Some(pin) = root.and_then(|root| {
             self.shared.project_pins.read().get(&(self.id().into(), format!("process:{program}"), root.into())).cloned()
         }) {
@@ -2946,14 +2959,20 @@ impl HostApi for PluginApi {
         }
     }
 
-    fn reveal_view(&self, client: Option<&str>, view: &str) -> Result<(), HostError> {
+    fn reveal_view(&self, client: Option<&str>, view: &str, allow_dialogs: bool) -> Result<(), HostError> {
         let client = from_window(client, "reveal a view")?;
-        // A tool window comes to the front; a dialog (API 1.18) opens.
-        let declared = [super::ui_points::VIEWS, super::ui_points::DIALOGS]
-            .into_iter()
-            .any(|point| self.shared.ui.items(point, Some(self.id())).iter().any(|i| i.key == view));
-        if !declared {
-            return Err(HostError::NotFound(format!("the plugin declares no view {view:?}")));
+        // A tool window comes to the front; a dialog (API 1.18) opens only from interactive calls.
+        let is_view = self.shared.ui.items(super::ui_points::VIEWS, Some(self.id())).iter().any(|i| i.key == view);
+        let is_dialog = self.shared.ui.items(super::ui_points::DIALOGS, Some(self.id())).iter().any(|i| i.key == view);
+        if !is_view {
+            if is_dialog && !allow_dialogs {
+                return Err(HostError::Invalid(format!(
+                    "cannot open plugin dialog {view:?} from a non-interactive MCP tool call"
+                )));
+            }
+            if !is_dialog {
+                return Err(HostError::NotFound(format!("the plugin declares no view {view:?}")));
+            }
         }
         self.shared
             .sink
@@ -3820,6 +3839,7 @@ impl HostApi for PluginApi {
             .and_then(|o| o.max_output_bytes)
             .map(|b| (b as usize).clamp(1 << 10, MAX_ALLOWED_OUTPUT))
             .unwrap_or(MAX_OUTPUT);
+        self.require_process_trust(cmd.approval_root.as_deref())?;
         let binary = self.approved_program_in_project(&cmd.program, cwd.or(cmd.approval_root.as_deref()))?;
         let cwd = self.spawn_dir(cwd);
         let mut command = StdCommand::new(&binary);
@@ -3986,6 +4006,7 @@ impl HostApi for PluginApi {
         client: Option<&str>,
         options: Option<ProcessOptions>,
     ) -> Result<u64, HostError> {
+        self.require_process_trust(cmd.approval_root.as_deref())?;
         let binary = self.approved_program_in_project(&cmd.program, cwd.or(cmd.approval_root.as_deref()))?;
         let cwd = self.spawn_dir(cwd);
         if client.is_some_and(|c| self.shared.closed_clients.lock().contains(c)) {
@@ -4505,7 +4526,11 @@ impl HostWorkspace {
     /// The open project whose workspace group contains `root` (the group root
     /// itself matches `p.root == root` and needs no member lookup).
     fn project_covering(&self, root: &Path) -> Option<Arc<crate::project::Project>> {
-        self.projects().into_iter().find(|p| {
+        self.projects_covering(root).next()
+    }
+
+    fn projects_covering<'a>(&self, root: &'a Path) -> impl Iterator<Item = Arc<crate::project::Project>> + 'a {
+        self.projects().into_iter().filter(move |p| {
             p.root == root || crate::project::workspace_member_roots(&p.root).iter().any(|m| m.as_path() == root)
         })
     }
@@ -4900,7 +4925,10 @@ impl PluginWorkspace for HostWorkspace {
 
     fn trusted(&self, root: &Path) -> bool {
         // A workspace member is as trusted as the group's project it was opened with.
-        HostWorkspace::project_covering(self, root).is_some_and(|p| p.is_trusted())
+        // A root can also be open in a LightEdit window. A root-only callback
+        // cannot borrow the trust of a different window on the same directory.
+        let mut projects = self.projects_covering(root).peekable();
+        projects.peek().is_some() && projects.all(|p| !p.light && p.is_trusted())
     }
 
     fn repositories(&self, root: &Path) -> Result<ide_vcs::Repos, HostError> {
@@ -5519,7 +5547,7 @@ mod tests {
             .0
             .into_string()
             .unwrap();
-        for key in ["PATH".to_owned(), inherited] {
+        for key in ["PATH".to_owned(), "LD_PRELOAD".to_owned(), "NODE_OPTIONS".to_owned(), inherited] {
             let cmd = ProcessCommand {
                 program: "lint".into(),
                 env: vec![(key.clone(), "replacement".into())],
@@ -6449,6 +6477,19 @@ mod workbench_tests {
             })
         }
     }
+    #[test]
+    fn restricted_invocation_denies_process_even_without_a_project_cwd() {
+        let tmp = tempfile::tempdir().unwrap();
+        let api = api(tmp.path(), false, None);
+        let cmd =
+            ProcessCommand { program: "unused".into(), approval_root: Some(tmp.path().into()), ..Default::default() };
+        assert!(matches!(api.start_process(cmd.clone(), None, None), Err(HostError::Denied(_))));
+        assert!(matches!(
+            api.run_process(cmd, None, None, &CancellationToken::new(), Duration::from_secs(1)),
+            Err(HostError::Denied(_))
+        ));
+    }
+
     fn api(root: &Path, trusted: bool, text: Option<&str>) -> PluginApi {
         let manifest = ide_extension::Manifest::parse(
             "id = \"test\"\nname = \"Test\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.4\"\n",

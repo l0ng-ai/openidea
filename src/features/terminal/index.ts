@@ -10,6 +10,7 @@ import { useProject } from "@/platform/project";
 import { isRemoteWindow, parseRemoteLocation, projectLocation } from "@/platform/remote";
 import { useSystemFontStore } from "@/platform/systemFonts";
 import { onWorkflowSettingsChange } from "@/platform/workflowSettings";
+import { useContributedSchemes } from "@/platform/themes";
 import {
   EDITOR_TAB_MIME,
   maybeEditorService,
@@ -444,6 +445,12 @@ export function activate(): () => void {
       if (s.fonts === prev.fonts) return;
       terminalRuntime()?.applySettingsToAll();
       terminalRuntime()?.applySettingsToClis();
+    }),
+    // A theme plugin's editor scheme leaves or arrives with its plugin, without a settings change.
+    useContributedSchemes.subscribe(() => {
+      terminalRuntime()?.applyThemeToAll();
+      terminalRuntime()?.applyThemeToClis();
+      terminalRuntime()?.applyThemeToEmbedded();
     }),
     onIdeEvent("terminalExited", (e) => {
       const rt = terminalRuntime();

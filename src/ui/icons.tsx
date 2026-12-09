@@ -199,7 +199,7 @@ const ICONS = {
   "file-gherkin": "openidea/fileTypes/gherkin",
   "file-prisma": "openidea/fileTypes/prisma",
   "file-slint": "openidea/fileTypes/slint",
-  "file-dart": "openidea/fileTypes/dart",
+  "file-dart": "fileTypes/dart",
   "file-elixir": "openidea/fileTypes/elixir",
   "file-erlang": "openidea/fileTypes/erlang",
   "file-haskell": "openidea/fileTypes/haskell",
@@ -273,6 +273,7 @@ const ICONS = {
   "toolwindow-python-packages": "openidea/toolwindows/pythonPackages",
   "toolwindow-jupyter-variables": "openidea/toolwindows/jupyterVariables",
   "toolwindow-nuget": "openidea/toolwindows/nuget",
+  "toolwindow-unit-tests": "openidea/toolwindows/unitTests",
   "toolwindow-ports": "openidea/toolwindows/ports",
   "toolwindow-endpoints": "openidea/toolwindows/endpoints",
   // Coding agents (logos via Paseo)
@@ -589,6 +590,7 @@ const ICONS = {
   "maven-profiles": "maven/mavenProfiles",
   "maven-load-changes": "maven/mavenLoadChanges",
   "gradle-load-changes": "build/gradleLoadChanges",
+  "sbt-load-changes": "openidea/toolwindows/sbtLoadChanges",
   "build-task": "externalSystem/task",
   "build-task-group": "build/taskGroup",
   "build-offline": "build/toggleOfflineMode",
@@ -607,6 +609,7 @@ const ICONS = {
   "git-pull": "vcs/update",
   "git-push": "vcs/push",
   "git-fetch": "vcs/fetch",
+  "git-merge": "vcs/merge",
   // Branch widget incoming / outgoing markers (dvcs-impl `icons/new`).
   "vcs-incoming": "vcs/changesUpdate@12x12",
   "vcs-outgoing": "vcs/changesPush@12x12",

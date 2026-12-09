@@ -70,6 +70,7 @@ final class TableDdl {
     private static Table findTable(DatabaseMetaData meta, String catalog, String schema, String table) throws SQLException {
         try (var rows = meta.getTables(catalog, schema == null ? null : OpenIdeaJdbc.pattern(meta, schema),
                 OpenIdeaJdbc.pattern(meta, table), null)) {
+            if (rows == null) return null;
             while (rows.next()) {
                 String actualCatalog = rows.getString("TABLE_CAT");
                 String actualSchema = rows.getString("TABLE_SCHEM");
@@ -153,7 +154,7 @@ final class TableDdl {
         var columns = new TreeMap<Integer, String>();
         String schema = table.schema() == null ? null : OpenIdeaJdbc.pattern(meta, table.schema());
         try (var rows = meta.getColumns(table.catalog(), schema, OpenIdeaJdbc.pattern(meta, table.name()), "%")) {
-            while (rows.next()) {
+            if (rows != null) while (rows.next()) {
                 if (!table.name().equals(rows.getString("TABLE_NAME"))
                         || !Objects.equals(table.schema(), rows.getString("TABLE_SCHEM"))) continue;
                 String name = identifier(rows.getString("COLUMN_NAME"));
@@ -186,7 +187,7 @@ final class TableDdl {
         var columns = new TreeMap<Integer, String>();
         String name = null;
         try (var rows = meta.getPrimaryKeys(table.catalog(), table.schema(), table.name())) {
-            while (rows.next()) {
+            if (rows != null) while (rows.next()) {
                 name = rows.getString("PK_NAME");
                 columns.put(rows.getInt("KEY_SEQ"), rows.getString("COLUMN_NAME"));
             }
@@ -197,7 +198,7 @@ final class TableDdl {
     private Collection<Index> indexes(Table table) throws SQLException {
         var indexes = new LinkedHashMap<String, Index>();
         try (var rows = meta.getIndexInfo(table.catalog(), table.schema(), table.name(), false, true)) {
-            while (rows.next()) {
+            if (rows != null) while (rows.next()) {
                 if (rows.getInt("TYPE") == DatabaseMetaData.tableIndexStatistic) continue;
                 String indexName = rows.getString("INDEX_NAME");
                 String column = rows.getString("COLUMN_NAME");
@@ -219,7 +220,7 @@ final class TableDdl {
         var keys = new LinkedHashMap<String, ForeignKey>();
         var unnamed = new LinkedHashMap<Table, List<ForeignKey>>();
         try (var rows = meta.getImportedKeys(table.catalog(), table.schema(), table.name())) {
-            while (rows.next()) {
+            if (rows != null) while (rows.next()) {
                 String name = rows.getString("FK_NAME");
                 var target = new Table(rows.getString("PKTABLE_CAT"), rows.getString("PKTABLE_SCHEM"),
                         rows.getString("PKTABLE_NAME"), "TABLE");

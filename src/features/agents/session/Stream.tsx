@@ -268,6 +268,7 @@ interface StreamProps {
   loadError?: string | null;
   /** The card of the subagent whose conversation this is; `null`: the task's own. */
   subagent: SubagentEntry | null;
+  rootCardIndex?: number;
   onOpenSubagent: (id: string) => void;
   finding: boolean;
   /** Bumped by Find in Conversation: focus the find field again. */
@@ -346,6 +347,7 @@ export function Stream({
   entries,
   revision,
   subagent,
+  rootCardIndex,
   onOpenSubagent,
   finding: findOpen,
   findFocus,
@@ -910,8 +912,7 @@ export function Stream({
       ),
     [rowTask, lastIndex, busy, thinking, runPlans, onDiagramDrawn, renderRow],
   );
-  const icon = useAgents((s) => agentIcon(task.provider, s.providers));
-  const agentName = useAgents((s) => s.providers.find((p) => p.id === task.provider)?.name ?? task.provider);
+  const providers = useAgents((s) => s.providers);
   const userTurns = useMemo<TurnMarker[]>(() => {
     const list: TurnMarker[] = [];
     for (const row of rows) {
@@ -977,6 +978,9 @@ export function Stream({
   const renderedRows = useMemo(
     () =>
       rows.map((row) => {
+        const index = subagent ? (rootCardIndex ?? -1) : row.index;
+        const author =
+          (index >= 0 && task.previousAgents?.find((segment) => index < segment.endEntry)?.provider) || task.provider;
         const images = toolImages(row);
         const isUserTurn = row.kind === "entry" && row.entry.type === "user" && !row.entry.steered;
         return (
@@ -993,8 +997,8 @@ export function Stream({
             {authorHeaders.has(row.index) && (
               <div className={styles.agentAuthor}>
                 <div className={styles.role}>
-                  <Icon name={icon} size={13} />
-                  <span>{agentName}</span>
+                  <Icon name={agentIcon(author, providers)} size={13} />
+                  <span>{providers.find((p) => p.id === author)?.name ?? author}</span>
                 </div>
               </div>
             )}
@@ -1007,7 +1011,16 @@ export function Stream({
           </div>
         );
       }),
-    [rows, authorHeaders, icon, agentName, renderConversationRow],
+    [
+      rows,
+      authorHeaders,
+      subagent,
+      rootCardIndex,
+      task.previousAgents,
+      task.provider,
+      providers,
+      renderConversationRow,
+    ],
   );
   return (
     <OpenFolds.Provider value={openFolds}>

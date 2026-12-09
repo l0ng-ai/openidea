@@ -31,15 +31,38 @@ You don't need a JDK to build: the Java extension bundles in `java/` are checked
 ## Clone and run
 
 <Steps>
-  <Step title="Clone">```sh git clone https://github.com/l0ng-ai/openidea.git cd openidea ```</Step>
-  <Step title="Install frontend dependencies">
-    ```sh pnpm install ``` This also installs the pre-commit hook (`simple-git-hooks` + `lint-staged`), which runs
-    `oxlint --fix`, `oxfmt` and `rustfmt` on staged files.
-  </Step>
-  <Step title="Run the app">
-    ```sh pnpm tauri dev ``` The first run is a full debug build of the workspace and takes several minutes. Later runs
-    are incremental; frontend changes reload through Vite without a rebuild.
-  </Step>
+
+<Step title="Clone">
+
+```sh
+git clone https://github.com/l0ng-ai/openidea.git
+cd openidea
+```
+
+</Step>
+
+<Step title="Install frontend dependencies">
+
+```sh
+pnpm install
+```
+
+This also installs the pre-commit hook (`simple-git-hooks` + `lint-staged`), which runs
+`oxlint --fix`, `oxfmt` and `rustfmt` on staged files.
+
+</Step>
+
+<Step title="Run the app">
+
+```sh
+pnpm tauri dev
+```
+
+The first run is a full debug build of the workspace and takes several minutes. Later runs
+are incremental; frontend changes reload through Vite without a rebuild.
+
+</Step>
+
 </Steps>
 
 `pnpm dev:app` is the same as `pnpm tauri dev`, plus the global Tauri API (`window.__TAURI__`, from `src-tauri/tauri.dev.conf.json`), which is useful when you drive the app from scripts.
