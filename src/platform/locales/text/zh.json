@@ -13218,5 +13218,18 @@
   "Could not push {target}": "无法推送 {target}",
   "Go to Related Rows": "转到相关行",
   "Referenced Rows": "被引用的行",
-  "Referencing Rows": "引用此行的行"
+  "Referencing Rows": "引用此行的行",
+  "Vim Action List…": "Vim 操作列表…",
+  "Browse action IDs for :action and .ideavimrc mappings": "浏览可用于 :action 和 .ideavimrc 映射的操作 ID",
+  "Action List…": "操作列表…",
+  "Vim Action List": "Vim 操作列表",
+  "Filter by action ID, IDEA ID, name, or shortcut": "按操作 ID、IDEA ID、名称或快捷键筛选",
+  "No matching actions": "没有匹配的操作",
+  "{count} matching action": "{count} 个匹配操作",
+  "{count} matching actions": "{count} 个匹配操作",
+  "Press Enter to copy action ID": "按 Enter 复制操作 ID",
+  "Copy ID": "复制 ID",
+  "Copy Action ID": "复制操作 ID",
+  "Copy IDEA Action ID": "复制 IDEA 操作 ID",
+  "Run Action": "运行操作"
 }
