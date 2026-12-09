@@ -886,6 +886,7 @@ export const FORWARDABLE_ACTIONS: ReadonlySet<string> = new Set([
   "toolwindow.resizeDown",
   "toolwindow.resizeLeft",
   "toolwindow.resizeRight",
+  "window.maximizeActiveView",
   "window.next",
   "window.previous",
   "window.nextTab",
