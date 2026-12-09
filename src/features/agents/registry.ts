@@ -35,6 +35,7 @@ export interface CommandsBackend {
   installCli(id: string, approvedCommand: string, request: RequestId): Promise<AgentCliInstallResult>;
   checkCli(id: string, request: RequestId): Promise<AgentCliUpdateResult>;
   updateCli(id: string, offer: AgentCliOffer, request: RequestId): Promise<AgentCliUpdateResult>;
+  removeManagedCli?(id: string): Promise<void>;
   cancel(request: RequestId): void;
   providers(): Promise<AgentProvider[]>;
   copilotAuthStatus?(): Promise<CopilotAuthStatus>;
@@ -69,6 +70,9 @@ export const tauriCommands: CommandsBackend = {
   installCli: (id, command, request) => call(commands.agentCliInstall(id, command, request)),
   checkCli: (id, request) => call(commands.agentCliUpdateCheck(id, request)),
   updateCli: (id, offer, request) => call(commands.agentCliUpdate(id, offer, request)),
+  removeManagedCli: async (id) => {
+    await call(commands.agentCliRemoveManaged(id));
+  },
   cancel: tauriRegistry.cancel,
   providers: () => call(commands.agentProviders()),
   copilotAuthStatus: () => call(commands.agentCopilotAuthStatus()),

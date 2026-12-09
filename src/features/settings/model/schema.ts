@@ -183,6 +183,8 @@ export interface ValidSettings extends WorkflowSettings {
     backgroundIdleMinutes: number;
     /** Background projects loaded at once. */
     backgroundProjectLimit: number;
+    /** Exposed IDE Tools turned off: neither listed to clients nor run. */
+    disabledTools: string[];
   };
 }
 
@@ -341,6 +343,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     backgroundProjectPaths: [],
     backgroundIdleMinutes: 30,
     backgroundProjectLimit: 8,
+    disabledTools: [],
   },
   ...DEFAULT_WORKFLOW,
 };
@@ -643,6 +646,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
         d.mcpServer.backgroundProjects,
       ),
       backgroundProjectPaths: [...new Set(stringList(obj(root.mcpServer).backgroundProjectPaths))],
+      disabledTools: [...new Set(stringList(obj(root.mcpServer).disabledTools))],
       backgroundIdleMinutes: num(
         obj(root.mcpServer).backgroundIdleMinutes,
         d.mcpServer.backgroundIdleMinutes,

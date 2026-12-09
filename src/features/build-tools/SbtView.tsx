@@ -57,7 +57,11 @@ function NodeRow({ node, state }: { node: SbtNode; state: TreeRowState }) {
     <span className={styles.row}>
       <Icon name={sbtIcon(node)} size={16} className={styles.icon} />
       <span className={clsx(styles.label, state.selected && styles.selectedLabel)}>
-        {node.kind === "tasks" || node.kind === "runConfigs" ? <T>{sbtLabel(node)}</T> : sbtLabel(node)}
+        {node.kind === "tasks" || node.kind === "dependencies" || node.kind === "runConfigs" ? (
+          <T>{sbtLabel(node)}</T>
+        ) : (
+          sbtLabel(node)
+        )}
       </span>
       {detail && <span className={styles.detail}>{detail}</span>}
     </span>

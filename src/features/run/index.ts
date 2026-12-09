@@ -408,7 +408,7 @@ async function flutterAttachSelected() {
 const CMAKE_BUILD_SLOT = "cmakeBuild";
 
 /**
- * Lists Reload CMake Project, Reset Cache and Reload and CMake Settings in Build › CMake while the
+ * Lists Install, Reload CMake Project, Reset Cache and Reload and CMake Settings in Build › CMake while the
  * project has CMake configure configurations: the title-bar switcher only shows with a profile.
  */
 function syncCMakeBuildMenu(): () => void {
@@ -419,6 +419,7 @@ function syncCMakeBuildMenu(): () => void {
     inMenu.forEach((d) => d());
     inMenu = cmake
       ? [
+          registerMenuSlotItem(CMAKE_BUILD_SLOT, { action: "run.cmakeInstall", label: "Install" }),
           registerMenuSlotItem(CMAKE_BUILD_SLOT, { action: "run.cmakeReload", label: "Reload CMake Project" }),
           registerMenuSlotItem(CMAKE_BUILD_SLOT, {
             action: "run.cmakeResetCache",
@@ -905,6 +906,23 @@ export function activate(): () => void {
         icon: "refresh",
         keywords: ["cmake", "configure", "reload", "compile_commands"],
         run: () => void reloadCMake(false),
+      },
+      {
+        id: "run.cmakeInstall",
+        title: "Install",
+        description: "Installs the CMake project (cmake --install) after building it",
+        category: "Build",
+        keywords: ["cmake", "install", "make install"],
+        when: "projectOpen && run.cmakeBuild",
+        run: () => {
+          const build = getContext()["run.cmakeBuild"];
+          const configs = useRun.getState().configs;
+          // The selected profile's install, else the first one detected.
+          const install =
+            (typeof build === "string" && configs.find((c) => c.id === build.replace(/:build$/, ":install"))) ||
+            configs.find((c) => c.kind === "cmake" && c.args[0] === "--install");
+          if (install) void startRun(install);
+        },
       },
       {
         id: "run.cmakeResetCache",

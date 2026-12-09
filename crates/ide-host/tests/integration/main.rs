@@ -103,5 +103,6 @@ mod vcs_roots;
 mod vcs_shelf_roots;
 mod vcs_watcher_moved_repository;
 mod vcs_worktrees;
+mod web_content_refs;
 mod workspace_edits;
 mod workspaces;

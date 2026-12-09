@@ -3326,10 +3326,21 @@ async fn database_schemas_and_objects_are_listed_in_a_trusted_project() {
     let schemas = h.json("list_database_schemas", json!({"connectionId": "db"})).await;
     assert_eq!(schemas["connectionId"], "db");
     assert_eq!(schemas["schemas"], json!(["main"]));
+    // SQLite has no list of databases: the field is left out and a `database` is refused.
+    assert!(schemas.get("databases").is_none(), "{schemas}");
+    let other =
+        h.error("list_schema_objects", json!({"connectionId": "db", "schema": "main", "database": "other"})).await;
+    assert!(other.contains("does not list databases"), "{other}");
+    let colon = h.error("list_database_schemas", json!({"connectionId": "db", "database": "a:b"})).await;
+    assert!(colon.contains("list_database_schemas"), "{colon}");
     // Tables and views are objects; the unique index is not.
     let all = h.json("list_schema_objects", json!({"connectionId": "db", "schema": "main"})).await;
     assert_eq!(all["objects"], json!([{"kind": "view", "name": "named"}, {"kind": "table", "name": "users"}]), "{all}");
     assert!(!all.to_string().contains("users_name"), "{all}");
+    let missing = h
+        .error("get_database_object_description", json!({"connectionId": "db", "schema": "main", "objectName": "nope"}))
+        .await;
+    assert!(missing.contains("nope") && missing.contains("main"), "{missing}");
     let views = h.json("list_schema_objects", json!({"connectionId": "db", "schema": "main", "kind": "view"})).await;
     assert_eq!(views["objects"], json!([{"kind": "view", "name": "named"}]), "{views}");
 }
