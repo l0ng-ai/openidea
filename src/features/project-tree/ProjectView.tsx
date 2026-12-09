@@ -86,6 +86,7 @@ import { useHomeDir } from "./home";
 import {
   compareNames,
   keyLike,
+  fileMemberNodes,
   memberNodes,
   nodeKeyFor,
   pathOfKey,
@@ -666,7 +667,7 @@ export function ProjectView() {
   // Member rows per file, rebuilt only when an outline loads or drops.
   const outlineRows = useMemo(() => {
     const map = new Map<string, ProjectNode[]>();
-    for (const [p, items] of outlines) map.set(p, memberNodes(p, items));
+    for (const [p, items] of outlines) map.set(p, fileMemberNodes(p, items));
     return map;
   }, [outlines]);
 
