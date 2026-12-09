@@ -53,8 +53,9 @@
   isolation: isolate;
 }
 /*
- * Kept-alive tabs share the content box; hiding one only skips its rendering, not its layout.
- * Nothing inherited changes (pointer-events, inert): that would restyle the whole conversation.
+ * Kept-alive tabs share the content box. Hiding one skips paint and layout; showing it again
+ * lays it out. Nothing inherited changes (pointer-events, inert): that would restyle the whole
+ * conversation.
  */
 .kept {
   position: absolute;
@@ -69,17 +70,7 @@
   content-visibility: visible;
   opacity: 0;
 }
-/* Keep the typeset page on its own layer. Hiding every glyph invalidates WebKit's text layout. */
-.keptText {
-  background: var(--bg-editor, var(--bg-island));
-  will-change: transform;
-  transform: translateZ(0);
-}
-.keptText.keptHidden {
-  content-visibility: visible;
-  transform: translate3d(-100vw, 0, 0);
-}
-.keptText.keptHidden
+.keptHidden[data-selection]
   :is(
     :any-link,
     :enabled,
@@ -91,6 +82,9 @@
     [contenteditable]:not([contenteditable="false"])
   ) {
   visibility: hidden;
+}
+.keptText {
+  background: var(--bg-editor, var(--bg-island));
 }
 .host {
   flex: 1;

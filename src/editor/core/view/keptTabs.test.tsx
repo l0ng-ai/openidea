@@ -1,10 +1,12 @@
+import { readFileSync } from "node:fs";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { useState } from "react";
-import { registerEditorKind, type EditorInput } from "@/workbench/contributions";
+import { registerEditorKind, registerTextEditorWrapper, type EditorInput } from "@/workbench/contributions";
 import { useTabs } from "../controller";
 import type { Tab } from "../model/tabs";
 import { EditorAreaView } from "./EditorArea";
+import styles from "./EditorArea.module.css";
 
 vi.mock("../controller", async (original) => ({
   ...(await original<object>()),
@@ -132,6 +134,34 @@ describe("keep-alive editor kinds", () => {
       raf.mockRestore();
       caf.mockRestore();
       window.getSelection()?.removeAllRanges();
+    }
+  });
+
+  it("hides a kept text editor without promoting it to its own layer", () => {
+    const dispose = registerTextEditorWrapper({
+      id: "test.kept-java",
+      keepAlive: true,
+      matches: (path) => path.endsWith(".java"),
+      component: ({ children }) => <div data-testid="java-wrapper">{children}</div>,
+    });
+    try {
+      const java: Tab = {
+        id: "java",
+        input: { kind: "file", key: "/A.java", path: "/A.java" },
+        preview: false,
+        pinned: false,
+      };
+      const tabs = [java, tab("other", "plain")];
+      show(tabs, java.id);
+      render(<EditorAreaView />);
+      show(tabs, "other");
+      const parent = screen.getByTestId("java-wrapper").parentElement!;
+      expect(parent).toHaveClass(styles.kept!, styles.keptHidden!, styles.keptText!);
+      expect(parent).toHaveAttribute("aria-hidden", "true");
+      const css = readFileSync("src/editor/core/view/EditorArea.module.css", "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+      expect(css).not.toMatch(/will-change|translateZ|translate3d/);
+    } finally {
+      dispose();
     }
   });
 });
