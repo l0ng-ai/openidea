@@ -1,4 +1,9 @@
+import type { Page } from "@playwright/test";
 import { expect, openFromTree, test } from "./fixtures";
+
+// The file's gutter icons outlive its replaced text for a moment; when they go the text moves left.
+const iconsGone = (page: Page) =>
+  expect(page.locator(".cm-editor").first().locator(".cm-openidea-iconArea")).toHaveCSS("width", "0px");
 
 test("a mouse drag leaves the hidden DOM selection alone until the button is released", async ({
   workbench: page,
@@ -6,18 +11,24 @@ test("a mouse drag leaves the hidden DOM selection alone until the button is rel
 }) => {
   await openFromTree(page, "build.gradle.kts");
   const text = "alpha = 111;\nbravo = 222;\ncharl = 333;\ndelta = 444;";
-  const points = await page.evaluate(async (text) => {
+  await page.evaluate(async (text) => {
     const controllerModule = "/src/editor/core/controller.ts";
     const { editorController } = await import(/* @vite-ignore */ controllerModule);
     const view = editorController().activeSlot.view;
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: 0 } });
     view.contentDOM.blur();
+  }, text);
+  await iconsGone(page);
+  const points = await page.evaluate(async () => {
+    const controllerModule = "/src/editor/core/controller.ts";
+    const { editorController } = await import(/* @vite-ignore */ controllerModule);
+    const view = editorController().activeSlot.view;
     const at = (pos: number) => {
       const r = view.coordsAtPos(pos);
       return { x: r.left + 0.5, y: (r.top + r.bottom) / 2 };
     };
     return { start: at(2), mid: at(view.state.doc.line(3).from + 3), end: at(view.state.doc.line(4).from + 5) };
-  }, text);
+  });
   // [state anchor, state head, DOM anchor, DOM focus] in document positions.
   const read = () =>
     page.evaluate(async () => {
@@ -108,7 +119,7 @@ const inputCases = [
 for (const c of inputCases) {
   test(`text input while the mouse still selects ${c.name}`, async ({ workbench: page }) => {
     await openFromTree(page, "build.gradle.kts");
-    const points = await page.evaluate(async (readOnly) => {
+    await page.evaluate(async (readOnly) => {
       const controllerModule = "/src/editor/core/controller.ts";
       const { editorController } = await import(/* @vite-ignore */ controllerModule);
       const slot = editorController().activeSlot;
@@ -117,6 +128,12 @@ for (const c of inputCases) {
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: 0 } });
       slot.model.setReadOnly(readOnly);
       view.focus();
+    }, c.readOnly);
+    await iconsGone(page);
+    const points = await page.evaluate(async () => {
+      const controllerModule = "/src/editor/core/controller.ts";
+      const { editorController } = await import(/* @vite-ignore */ controllerModule);
+      const view = editorController().activeSlot.view;
       // The read-only banner moves the editor down.
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const at = (pos: number) => {
@@ -124,7 +141,7 @@ for (const c of inputCases) {
         return { x: r.left + 0.5, y: (r.top + r.bottom) / 2 };
       };
       return { start: at(2), end: at(view.state.doc.line(2).from + 3) };
-    }, c.readOnly);
+    });
     const state = () =>
       page.evaluate(async () => {
         const controllerModule = "/src/editor/core/controller.ts";
@@ -149,12 +166,18 @@ for (const c of inputCases) {
 
 test("releasing the button leaves focus in a field opened during the drag", async ({ workbench: page }) => {
   await openFromTree(page, "build.gradle.kts");
-  const points = await page.evaluate(async () => {
+  await page.evaluate(async () => {
     const controllerModule = "/src/editor/core/controller.ts";
     const { editorController } = await import(/* @vite-ignore */ controllerModule);
     const view = editorController().activeSlot.view;
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "alpha = 111;\nbravo = 222;" } });
     view.focus();
+  });
+  await iconsGone(page);
+  const points = await page.evaluate(async () => {
+    const controllerModule = "/src/editor/core/controller.ts";
+    const { editorController } = await import(/* @vite-ignore */ controllerModule);
+    const view = editorController().activeSlot.view;
     const at = (pos: number) => {
       const r = view.coordsAtPos(pos);
       return { x: r.left + 0.5, y: (r.top + r.bottom) / 2 };
