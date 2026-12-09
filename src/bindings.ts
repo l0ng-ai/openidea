@@ -2263,8 +2263,12 @@ export const commands = {
 	 *  the run starts: the debugger listens first, then Xdebug connects to it.
 	 */
 	runContainerXdebug: (target: string) => typedError<ContainerXdebug, IdeError>(__TAURI_INVOKE("run_container_xdebug", { target })),
-	/**  Builds a .NET test project and lists its tests without running them (Unit Tests tool window). */
-	runDotnetDiscoverTests: (project: string, framework: string, request: RequestId) => typedError<DotnetTestDiscovery, IdeError>(__TAURI_INVOKE("run_dotnet_discover_tests", { project, framework, request })),
+	/**
+	 *  Lists a .NET test project's tests without running them (Unit Tests tool window): its last
+	 *  listing while its assembly is unchanged, the rebuilt assembly's tests after a build, and with
+	 *  `refresh` (or nothing listed yet) the tests of a fresh build.
+	 */
+	runDotnetDiscoverTests: (project: string, framework: string, refresh: boolean, request: RequestId) => typedError<DotnetTestDiscovery, IdeError>(__TAURI_INVOKE("run_dotnet_discover_tests", { project, framework, refresh, request })),
 	runDotnetResolve: (config: RunConfig_Deserialize, debug: boolean) => typedError<RunConfig_Serialize, IdeError>(__TAURI_INVOKE("run_dotnet_resolve", { config, debug })),
 	/**  Variables of the `.env` files a debug launch names, for the debugger to start with. */
 	runEnvFiles: (files: string[]) => typedError<{ [key in string]: string }, IdeError>(__TAURI_INVOKE("run_env_files", { files })),

@@ -56,10 +56,9 @@ fn lists_each_test_project_of_a_solution_without_running_it() {
     let projects: Vec<_> = solution_projects(&solution, true).into_iter().map(|p| root.join(p)).collect();
     assert_eq!(projects.len(), 6);
     let cancel = CancellationToken::new();
-    let found = |name: &str| {
-        let project = projects.iter().find(|p| p.ends_with(format!("{name}/{name}.csproj"))).unwrap();
-        discover(project, "", &cancel).unwrap()
-    };
+    let cache = temp.path().join("cache").join("dotnet-tests.json");
+    let project = |name: &str| projects.iter().find(|p| p.ends_with(format!("{name}/{name}.csproj"))).unwrap();
+    let found = |name: &str| discover(project(name), "", &cache, true, &cancel).unwrap();
 
     let xunit = found("XUnit.Tests");
     assert!(xunit.target_path.ends_with("XUnit.Tests.dll"), "{}", xunit.target_path);
@@ -101,6 +100,15 @@ fn lists_each_test_project_of_a_solution_without_running_it() {
     // The method's line, or its attribute's (xUnit v3 reports the latter).
     assert!(matches!(first.line, Some(7 | 8)), "{first:?}");
 
+    // Without a refresh, an unchanged assembly's listing comes back from the cache, and a
+    // rebuilt one is listed again without building.
+    let again = discover(project("Mtp.Tests"), "", &cache, false, &cancel).unwrap();
+    assert_eq!((names(&again.tests), &again.target_path), (names(&mtp.tests), &mtp.target_path));
+    let assembly = std::fs::File::options().write(true).open(&mtp.target_path).unwrap();
+    assembly.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+    let relisted = discover(project("Mtp.Tests"), "", &cache, false, &cancel).unwrap();
+    assert_eq!(names(&relisted.tests), names(&mtp.tests));
+
     let broken = found("Broken.Tests");
     assert!(broken.tests.is_empty());
     let error = broken.error.unwrap();
@@ -127,5 +135,6 @@ fn a_cancelled_discovery_stops() {
     let cancel = CancellationToken::new();
     cancel.cancel();
     let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/dotnet-tests/Shop/Shop.csproj");
-    assert!(discover(&project, "", &cancel).is_err());
+    let cache = tempfile::tempdir().unwrap();
+    assert!(discover(&project, "", &cache.path().join("dotnet-tests.json"), true, &cancel).is_err());
 }
