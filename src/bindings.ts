@@ -20399,6 +20399,8 @@ export type WorkspaceMember_Deserialize = {
 	structure: ProjectStructureSettings_Deserialize,
 	/**  Roots detected from its build files. */
 	detected: SourceFolder[],
+	/**  The name File › Rename Project… gave it, if any (else its folder name is shown). */
+	name: string | null,
 };
 
 /**  A project attached to the window's project, with its own Project Structure. */
