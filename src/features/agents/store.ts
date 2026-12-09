@@ -1702,8 +1702,9 @@ export async function startTask(
   );
   const reusedWorktree =
     isolation === "worktree" ? (worktreePath !== undefined ? worktreePath : (draft.worktreePath ?? null)) : null;
-  const typedSwarm = command === null ? stripSwarmCommand(composer.text) : null;
-  const swarm = command === null && ((draft.swarm ?? false) || typedSwarm !== null);
+  const canStartSwarm = command === null && !isRemoteWindow();
+  const typedSwarm = canStartSwarm ? stripSwarmCommand(composer.text) : null;
+  const swarm = canStartSwarm && ((draft.swarm ?? false) || typedSwarm !== null);
   const sent = typedSwarm !== null ? { ...composer, text: typedSwarm } : composer;
   try {
     const task = await call(
