@@ -29,6 +29,7 @@ pub mod java;
 pub mod jvm_icons;
 pub mod lsp;
 pub mod maven_placeholder;
+pub mod mobile;
 pub mod nav;
 pub mod notebook;
 pub mod plots;
@@ -116,6 +117,7 @@ ide_command::domains!(
     lsp: crate::ops::lsp,
     mcp: crate::mcp::service,
     mcp_reports: crate::mcp::reports,
+    mobile: crate::ops::mobile,
     nav: crate::ops::nav,
     notebook: crate::ops::notebook,
     plots: crate::ops::plots,

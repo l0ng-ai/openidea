@@ -32,6 +32,8 @@ usage:
   openidea-server --stdio
   openidea-server --attach <project-path>
   openidea-server --mobile-hub
+  openidea-server --pair-mobile [--label <name>] [--timeout <sec>]
+  openidea-server --trust-mobile-key <pubkey> [--device <name>]
   openidea-server --scheduler
   openidea-server --mcp-stdio [--project <path>]
   openidea-server --connect <host> <port>
@@ -173,6 +175,60 @@ fn main() {
                 1
             }
         };
+        std::process::exit(code);
+    }
+
+    if args.first().is_some_and(|a| a == "--trust-mobile-key") {
+        let Some(pubkey) = args.get(1).filter(|p| !p.trim().is_empty()) else {
+            eprintln!("usage: openidea-server --trust-mobile-key <pubkey> [--device <name>]");
+            std::process::exit(2);
+        };
+        let mut device = "Mobile Device".to_owned();
+        let mut i = 2;
+        while i < args.len() {
+            if args[i] == "--device"
+                && let Some(val) = args.get(i + 1)
+            {
+                device = val.clone();
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+        let home = dirs::home_dir().unwrap_or_default();
+        match ide_host::mobile_pair::trust_mobile_key(&home, pubkey, &device) {
+            Ok(dev) => {
+                println!("Trusted mobile device '{}' ({}) — {}", dev.name, dev.id, dev.fingerprint);
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("error: {}", e.message);
+                std::process::exit(1);
+            }
+        }
+    }
+
+    if args.first().is_some_and(|a| a == "--pair-mobile") {
+        let mut label: Option<String> = None;
+        let mut timeout: Option<u32> = None;
+        let mut i = 1;
+        while i < args.len() {
+            if args[i] == "--label"
+                && let Some(val) = args.get(i + 1)
+            {
+                label = Some(val.clone());
+                i += 2;
+            } else if args[i] == "--timeout"
+                && let Some(val) = args.get(i + 1)
+            {
+                timeout = val.parse::<u32>().ok();
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
+        let code = runtime.block_on(ide_host::mobile_pair::run_cli_pair(label, timeout));
         std::process::exit(code);
     }
 
