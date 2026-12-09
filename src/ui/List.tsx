@@ -63,14 +63,6 @@ export interface ListProps<T> {
   "aria-label"?: string;
   "aria-labelledby"?: string;
   overscan?: number;
-  /**
-   * The visible rows near the scroll end: a picker that streams rows in blocks extends its
-   * list here (infinite scroll). Fires when the last visible index is within `nearEndRows`
-   * of the end, on scroll and when the viewport or item count changes.
-   */
-  onNearEnd?: () => void;
-  /** How many rows before the end `onNearEnd` starts firing (default 8, matching `overscan`). */
-  nearEndRows?: number;
 }
 
 const isSelectable = <T,>(items: readonly T[], i: number, isSection?: (item: T) => boolean) =>
@@ -152,8 +144,6 @@ export function List<T>({
   tableBody,
   className,
   overscan = 8,
-  onNearEnd,
-  nearEndRows = overscan,
   ...aria
 }: ListProps<T>) {
   const [innerActive, setInnerActive] = useState(() => defaultActiveIndex ?? firstSelectable(items, isSection));
@@ -176,13 +166,6 @@ export function List<T>({
     getItemKey: (i) => getKey(items[i]!, i),
   });
   useEffect(() => virtualizer.measure(), [virtualizer, rowHeight, sectionHeight]);
-
-  // Near the end of the list, hand control to the streamer that appends more rows.
-  const lastVisible = virtualizer.getVirtualItems().at(-1)?.index ?? -1;
-  useEffect(() => {
-    if (!onNearEnd) return;
-    if (items.length && lastVisible >= 0 && items.length - lastVisible <= nearEndRows) onNearEnd();
-  }, [onNearEnd, nearEndRows, lastVisible, items.length]);
 
   const viewportHeight = virtualizer.scrollRect?.height;
   // Another active row is scrolled into view. The same one is kept in view while rows stream

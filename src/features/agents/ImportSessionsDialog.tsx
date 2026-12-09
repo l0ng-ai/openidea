@@ -1,5 +1,5 @@
 /** Pick external sessions and import them as agent tasks. */
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { Button, Dialog, Icon, List, SearchField, Spinner, T, listNavigate, rowSelectionMode, selectRow } from "@/ui";
 import { useRowHeight } from "@/ui/density";
 import { hasPrimaryModifier } from "@/platform/keymap";
@@ -16,10 +16,6 @@ import {
 } from "./store";
 import styles from "./Agents.module.css";
 
-/** Rows stream in blocks of this size; scrolling to the end loads the next block. */
-const BLOCK = 50;
-/** While a filter matches, keep loading blocks until every scanned session has been covered. */
-const SEARCH_BLOCKS = 10;
 const ROW = 24;
 
 interface Row {
@@ -71,13 +67,6 @@ function ImportSessionsDialog() {
     };
   }, []);
   const [query, setQuery] = useState("");
-  // How many of the matched sessions are listed; scrolling or searching extends it by a block.
-  const [listed, setListed] = useState(BLOCK);
-  // A new query restarts the blocks from the first one.
-  const onQuery = (q: string) => {
-    setQuery(q);
-    setListed(BLOCK);
-  };
   // By key, so a filter or rescan never moves the selection onto another session.
   const [sel, setSel] = useState<Selection>({ leadKey: null, anchorKey: null, keys: null });
   const [progress, setProgress] = useState<{ done: number; total: number; fork?: boolean } | null>(null);
@@ -107,31 +96,8 @@ function ImportSessionsDialog() {
           r.sessionId.toLowerCase().includes(q),
       );
   }, [external, importing, query, root]);
-  const rows = useMemo(() => matched.slice(0, listed), [matched, listed]);
-  const view = frozen ?? rows;
-  const more = view.length < matched.length;
-  // Scrolling near the end streams the next block in. With a filter, blocks keep loading by
-  // themselves until every scanned session has been covered, so no match hides behind the
-  // block boundary; without one the rows wait for the scroll.
-  const loadMore = useCallback(() => setListed((n) => Math.min(n + BLOCK, matched.length)), [matched.length]);
-  const searching = !!query.trim();
-  useEffect(() => {
-    if (!more || !searching) return;
-    let stopped = false;
-    let handle = 0;
-    // Each frame lands one block-group closer to full coverage; rAF ticks are frame
-    // boundaries, so the list paints between them. The chain ends when `more` flips.
-    const step = () => {
-      if (stopped) return;
-      setListed((n) => Math.min(n + BLOCK * SEARCH_BLOCKS, matched.length));
-      handle = requestAnimationFrame(step);
-    };
-    handle = requestAnimationFrame(step);
-    return () => {
-      stopped = true;
-      cancelAnimationFrame(handle);
-    };
-  }, [more, searching, matched.length]);
+  // Every match is listed: the list is virtual, so a long history costs only the rows on screen.
+  const view = frozen ?? matched;
 
   // The lead is drawn as selected: keep it on a selected row the list still shows, else on none.
   let lead = view.findIndex((r) => r.key === sel.leadKey);
@@ -202,9 +168,6 @@ function ImportSessionsDialog() {
     }
     // Home / End move the caret in the filter text.
     if (e.key === "Home" || e.key === "End") return;
-    // Reaching the last listed row extends the list, so the keyboard can page through every
-    // session without the mouse.
-    if (more && (e.key === "ArrowDown" || e.key === "PageDown") && lead >= view.length - 1) loadMore();
     const next = listNavigate(e.key, { items: view, active: lead, pageSize: 10 });
     if (next === null) return;
     e.preventDefault();
@@ -244,8 +207,6 @@ function ImportSessionsDialog() {
             <span className={styles.chooserHint}>
               <T>Another app has this session open. Fork copies it so both can continue.</T>
             </span>
-          ) : shown && more ? (
-            <span className={styles.chooserHint}>{tx`Showing ${view.length} of ${matched.length}`}</span>
           ) : null}
         </span>
       }
@@ -268,7 +229,7 @@ function ImportSessionsDialog() {
       <div className={styles.chooser}>
         <SearchField
           value={query}
-          onChange={onQuery}
+          onChange={setQuery}
           clearable
           placeholder={tx("Filter sessions")}
           aria-label={tx("Filter sessions")}
@@ -301,8 +262,6 @@ function ImportSessionsDialog() {
               onSelect={select}
               isSelected={(r) => !!sel.keys?.has(r.key)}
               rowHeight={rowHeight}
-              onNearEnd={more ? loadMore : undefined}
-              nearEndRows={12}
               aria-label={tx("Sessions from other apps")}
               empty={
                 <div className={styles.empty}>

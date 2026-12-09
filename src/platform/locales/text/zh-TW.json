@@ -9691,6 +9691,5 @@
   "dotnet format completed": "dotnet format 已完成",
   "dotnet format failed": "dotnet format 失敗",
   "Aspire Dashboard is ready": "Aspire Dashboard 已就緒",
-  "Open Dashboard": "開啟 Dashboard",
-  "Showing {a} of {b}": "已顯示 {a}/{b}"
+  "Open Dashboard": "開啟 Dashboard"
 }
