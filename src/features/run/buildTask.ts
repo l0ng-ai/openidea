@@ -9,9 +9,11 @@ let last: Promise<string | null> | null = null;
  * started together (a Compound) run one after another; cancelling one cancels the waiting ones.
  */
 export function buildTask(action: string, arg: unknown): Promise<string | null> {
-  const task = last
-    ? last.catch(() => null).then((error) => (error === "Build cancelled" ? error : dispatch(action, arg)))
-    : dispatch(action, arg);
+  // A build that is no longer running (its project was closed) may never answer: don't wait for it.
+  const task =
+    last && getContext()["build.running"]
+      ? last.catch(() => null).then((error) => (error === "Build cancelled" ? error : dispatch(action, arg)))
+      : dispatch(action, arg);
   last = task;
   const done = () => {
     if (last === task) last = null;

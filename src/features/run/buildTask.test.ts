@@ -81,15 +81,16 @@ describe("before-launch build results", () => {
 
   it("cancels the waiting builds along with the cancelled one", async () => {
     let finish!: () => void;
-    const run = vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          finish = () => {
-            setContext("build.lastStatus", "cancelled");
-            resolve();
-          };
-        }),
-    );
+    const run = vi.fn(() => {
+      setContext("build.running", true);
+      return new Promise<void>((resolve) => {
+        finish = () => {
+          setContext("build.lastStatus", "cancelled");
+          setContext("build.running", false);
+          resolve();
+        };
+      });
+    });
     dispose = registerAction({ id: "build.buildModule", title: "Build", run });
     const first = buildTask("build.buildModule", {});
     const second = buildTask("build.buildModule", {});
@@ -104,6 +105,62 @@ describe("before-launch build results", () => {
     await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
     finish();
     await later;
+  });
+
+  it("does not queue behind a build that ended without its action returning", async () => {
+    const run = vi.fn(() => {
+      setContext("build.running", true);
+      return new Promise<void>(() => {});
+    });
+    dispose = registerAction({ id: "build.buildModule", title: "Build", run });
+    void buildTask("build.buildModule", {});
+    // Closing the project resets the Build tool window, whether or not the build ever answers.
+    setContext("build.running", false);
+    void buildTask("build.buildModule", {});
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it("builds the next configuration after a build task that rejects", async () => {
+    let broken = true;
+    const run = vi.fn(() => setContext("build.lastStatus", "success"));
+    dispose = registerAction({
+      id: "build.buildModule",
+      title: "Build",
+      enabled: () => {
+        if (!broken) return true;
+        broken = false;
+        setContext("build.running", true);
+        throw new Error("broken");
+      },
+      run,
+    });
+    const first = buildTask("build.buildModule", {});
+    const second = buildTask("build.buildModule", {});
+    setContext("build.running", false);
+    await expect(first).rejects.toThrow("broken");
+    expect(await second).toBeNull();
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it("refuses a waiting build when a build started from the menu has taken its place", async () => {
+    let finish!: () => void;
+    const run = vi.fn(() => {
+      setContext("build.running", true);
+      return new Promise<void>((resolve) => {
+        finish = () => {
+          setContext("build.lastStatus", "success");
+          resolve();
+        };
+      });
+    });
+    dispose = registerAction({ id: "build.buildModule", title: "Build", run });
+    const first = buildTask("build.buildModule", {});
+    const second = buildTask("build.buildModule", {});
+    // `build.running` stays set: Build Project started before the waiting build had its turn.
+    finish();
+    expect(await first).toBeNull();
+    expect(await second).toBe("A build is already running");
+    expect(run).toHaveBeenCalledOnce();
   });
 
   it("reports an existing build without changing its result", async () => {
