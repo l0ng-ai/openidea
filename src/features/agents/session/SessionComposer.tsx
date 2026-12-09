@@ -1,4 +1,5 @@
 import type {
+  AgentBackgroundTask,
   AgentChange,
   AgentCommand,
   AgentCommit,
@@ -308,10 +309,15 @@ function ActivityBar({
   const workingSubagents = (entries ?? []).some(
     (e) => e.type === "subagent" && (e.status === "running" || e.status === "needsInput"),
   );
-  const hasBackground = (task.background ?? []).some((b) => b.kind !== "local_agent");
+  const background = (task.background ?? []).filter((b) => b.kind !== "local_agent");
   const hasSummaryRow = planShown || hasEdits;
   const hasAnything =
-    !!pending || hasSummaryRow || workingSubagents || hasBackground || schedules.length > 0 || task.queue.length > 0;
+    !!pending ||
+    hasSummaryRow ||
+    workingSubagents ||
+    background.length > 0 ||
+    schedules.length > 0 ||
+    task.queue.length > 0;
 
   if (!hasAnything) return null;
 
@@ -456,7 +462,7 @@ function ActivityBar({
         </div>
       )}
       <WorkingSubagents entries={entries} onOpen={onOpenSubagent} />
-      <BackgroundTasks task={task} />
+      {background.length > 0 && <BackgroundTasks key={task.id} task={task} running={background} />}
       {schedules.length > 0 && <SessionScheduleStrip schedules={schedules} />}
       {task.queue.length > 0 && <Queue task={task} />}
     </div>
@@ -1007,35 +1013,58 @@ const BACKGROUND_ICON: Record<string, IconName> = {
 };
 
 /** What the agent runs in the background; its subagents show as chips of their own. */
-function BackgroundTasks({ task }: { task: AgentTask }) {
+function BackgroundTasks({ task, running }: { task: AgentTask; running: AgentBackgroundTask[] }) {
   const tx = useTx();
-  const running = (task.background ?? []).filter((background) => background.kind !== "local_agent");
-  if (!running.length) return null;
+  const [expanded, setExpanded] = useState(false);
+  const grouped = running.length > 1;
   const fail = (e: unknown) =>
     notifications().notify({
       level: "error",
       title: "Couldn't stop the background task",
       body: String(e),
     });
+  const rows =
+    (!grouped || expanded) &&
+    running.map((background) => (
+      <div key={background.id} className={styles.backgroundTask}>
+        <Icon name={BACKGROUND_ICON[background.kind] ?? "clock"} size={12} className={styles.muted} />
+        <span className={styles.backgroundText} title={background.description}>
+          {background.description || background.kind}
+        </span>
+        {background.startedMs != null && <Elapsed since={background.startedMs} />}
+        {task.capabilities?.backgroundTasks && (
+          <IconButton
+            icon="stop"
+            title="Stop"
+            size="small"
+            onClick={() => void stopBackgroundTask(task.id, background.id).catch(fail)}
+          />
+        )}
+      </div>
+    ));
+  if (!grouped) return <div aria-label={tx("Running in the background")}>{rows}</div>;
+
+  const label = tx("Background tasks · {count} running").replace("{count}", String(running.length));
   return (
-    <div className={styles.background} aria-label={tx("Running in the background")}>
-      {running.map((background) => (
-        <div key={background.id} className={styles.backgroundTask}>
-          <Icon name={BACKGROUND_ICON[background.kind] ?? "clock"} size={12} className={styles.muted} />
-          <span className={styles.backgroundText} title={background.description}>
-            {background.description || background.kind}
-          </span>
-          {background.startedMs != null && <Elapsed since={background.startedMs} />}
-          {task.capabilities?.backgroundTasks && (
-            <IconButton
-              icon="stop"
-              title="Stop"
-              size="small"
-              onClick={() => void stopBackgroundTask(task.id, background.id).catch(fail)}
-            />
-          )}
-        </div>
-      ))}
+    <div className={styles.background}>
+      <div className={styles.activityStrip}>
+        <button
+          type="button"
+          className={styles.activityChip}
+          aria-expanded={expanded}
+          title={label}
+          onClick={() => setExpanded(!expanded)}
+        >
+          <Icon
+            name="chevron-right"
+            size={11}
+            className={clsx(styles.activityChevron, expanded && styles.activityChevronOpen)}
+          />
+          <Icon name="terminal" size={12} />
+          <span className={styles.activityChipText}>{label}</span>
+        </button>
+      </div>
+      {expanded && <div className={styles.activityDrawer}>{rows}</div>}
     </div>
   );
 }

@@ -58,6 +58,7 @@
 }
 
 .agentsLabel {
+  flex-basis: 100%;
   color: var(--fg-secondary);
 }
 

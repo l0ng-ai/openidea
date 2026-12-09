@@ -5065,6 +5065,26 @@ impl LspManager {
         }
     }
 
+    /// Stops the running servers launched from `dir` or loading files from it, and returns
+    /// them to be started again: Windows keeps a running program's files locked, so a tool
+    /// can't be replaced under its server (updating jdtls while it runs).
+    pub async fn stop_using(&self, dir: &Path) -> Vec<ide_core::ServerId> {
+        let _reconfigure = self.reconfigure_lock.lock().await;
+        let servers: Vec<Arc<Server>> = self
+            .servers
+            .lock()
+            .iter()
+            .filter(|s| s.running().is_some() || s.is_starting())
+            .filter(|s| {
+                s.resolved_binary.read().as_deref().is_some_and(|b| b.starts_with(dir))
+                    || config_mentions(&s.effective_config(), dir)
+            })
+            .cloned()
+            .collect();
+        join_all(servers.iter().map(|s| self.stop_instance(s, true))).await;
+        servers.iter().map(|s| s.id).collect()
+    }
+
     /// Stops `server` on request. It stays down until a document it serves is opened again,
     /// which starts it like any first start.
     pub async fn stop(&self, server: ide_core::ServerId) -> IdeResult<()> {
@@ -5179,6 +5199,35 @@ fn source_actions_only(only: &[String]) -> bool {
 /// then retries at the enclosing declaration.
 fn no_hierarchy_target() -> IdeError {
     IdeError::not_found("No symbol to show the hierarchy of at the caret")
+}
+
+/// Whether a server's launch names a path inside `dir` (a bundle it loads, a jar on its command line).
+fn config_mentions(config: &LanguageServerConfig, dir: &Path) -> bool {
+    let Ok(text) = serde_json::to_string(config) else { return false };
+    let dir = dir.to_string_lossy();
+    // In JSON a Windows path's backslashes are escaped; the launch may also use forward slashes.
+    [dir.replace('\\', "\\\\"), dir.replace('\\', "/")].iter().any(|d| text.contains(d.as_str()))
+}
+
+#[cfg(test)]
+mod tool_dir_tests {
+    use super::*;
+
+    #[test]
+    fn a_launch_naming_a_file_of_the_tool_uses_it() {
+        let mut config: LanguageServerConfig = toml::from_str(
+            r#"name = "jdtls"
+command = "jdtls""#,
+        )
+        .unwrap();
+        let tool = Path::new(r"C:\Users\me\AppData\Roaming\openidea\tools\java-debug");
+        assert!(!config_mentions(&config, tool));
+        config.args = vec![r"-javaagent:C:\Users\me\AppData\Roaming\openidea\tools\java-debug\bin\x.jar".into()];
+        assert!(config_mentions(&config, tool));
+        config.args = vec!["--bundle=C:/Users/me/AppData/Roaming/openidea/tools/java-debug/bin/x.jar".into()];
+        assert!(config_mentions(&config, tool));
+        assert!(!config_mentions(&config, Path::new(r"C:\Users\me\AppData\Roaming\openidea\tools\jdtls")));
+    }
 }
 
 #[cfg(test)]
