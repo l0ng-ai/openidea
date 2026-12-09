@@ -907,6 +907,7 @@ function FindInFilesDialog() {
                       path={selected?.path ?? null}
                       line={selected?.line ?? 0}
                       highlights={fileHighlights}
+                      findInFiles
                       version={previewVersion}
                       findScope={resultsRef}
                     />
