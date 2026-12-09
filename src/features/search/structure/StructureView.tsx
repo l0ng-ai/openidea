@@ -122,7 +122,10 @@ function SymbolRow({
       {node.item.kind === "widget" ? (
         <WidgetBadge name={node.item.name} />
       ) : (
-        <SymbolBadge kind={badgeKind(node.item.kind, node.inherited?.path ?? path)} className={styles.badge} />
+        <SymbolBadge
+          kind={badgeKind(node.item.kind, node.inherited?.path ?? path, node.item.flavor)}
+          className={styles.badge}
+        />
       )}
       <HighlightedText
         className={clsx(styles.name, isWidgetBuild(node.item) && styles.widgetBuild)}

@@ -730,8 +730,11 @@ export type SymbolKind =
   | "type"
   | "annotation"
   | "kotlin-class"
+  | "kotlin-class-abstract"
   | "kotlin-interface"
   | "kotlin-enum"
+  | "kotlin-annotation"
+  | "kotlin-object"
   | "keyword"
   | "snippet"
   | "file"
@@ -757,8 +760,11 @@ const SYMBOL_ICONS: Partial<Record<SymbolKind, string>> = {
   type: "nodes/type",
   annotation: "nodes/annotation",
   "kotlin-class": "kotlin/classKotlin",
+  "kotlin-class-abstract": "kotlin/abstractClassKotlin",
   "kotlin-interface": "kotlin/interfaceKotlin",
   "kotlin-enum": "kotlin/enumKotlin",
+  "kotlin-annotation": "kotlin/annotationKotlin",
+  "kotlin-object": "kotlin/objectKotlin",
   snippet: "nodes/template",
   file: "fileTypes/text",
   text: "fileTypes/text",
@@ -1177,8 +1183,11 @@ const SYMBOL_LETTERS: Record<SymbolKind, string> = {
   type: "T",
   annotation: "@",
   "kotlin-class": "C",
+  "kotlin-class-abstract": "C",
   "kotlin-interface": "I",
   "kotlin-enum": "E",
+  "kotlin-annotation": "@",
+  "kotlin-object": "O",
   keyword: "k",
   snippet: "~",
   file: "F",

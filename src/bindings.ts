@@ -14827,6 +14827,8 @@ export type OutlineItem = {
 	implements?: Range | null,
 	/**  Rust `impl [Trait for] Type`: the implementing type's name (its last path segment), from the syntax tree. */
 	self_type?: Range | null,
+	/**  Kotlin `object`, `annotation class` and `abstract class`, from the syntax tree. */
+	flavor?: TypeFlavor | null,
 };
 
 export type OutputChunk = { kind: "stdout"; text: string } | { kind: "stderr"; text: string } | 
@@ -19167,6 +19169,8 @@ export type SymbolMatch = {
 	range: Range,
 	/**  Whether the declaration carries its implementation (not a C/C++ prototype). */
 	definition: boolean,
+	/**  Kotlin `object`, `annotation class` or `abstract class` (the kind is `class`). */
+	flavor?: TypeFlavor | null,
 	score: number,
 	/**  Matched char indices within `name`. */
 	indices: number[],
@@ -19813,6 +19817,9 @@ export type TrustStatus = {
 
 /**  tsserver's log verbosity, as vtsls' `typescript.tsserver.log` spells it. */
 export type TsServerLog = "off" | "terse" | "normal" | "requestTime" | "verbose";
+
+/**  What sets a `Class` symbol apart for its icon; the kind stays `Class`, so nothing that treats classes alike changes. */
+export type TypeFlavor = "object" | "annotation" | "abstract";
 
 export type TypeKind = "class" | "interface" | "struct" | "delegate" | "enum";
 

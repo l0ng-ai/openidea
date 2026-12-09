@@ -670,6 +670,7 @@ mod tests {
             visibility: None,
             implements: None,
             self_type: None,
+            flavor: None,
         };
         let method = outline(
             "total",

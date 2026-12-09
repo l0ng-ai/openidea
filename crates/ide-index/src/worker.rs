@@ -1033,6 +1033,7 @@ impl Shared {
                     range: t.range,
                     definition: t.definition,
                     bases: t.bases,
+                    flavor: t.flavor,
                 })
                 .collect();
             return Extracted::New(rec, Extraction::Symbols);

@@ -25,8 +25,8 @@ pub use syntax::{
     CSS_CLASS, CSS_ID, CSS_VARIABLE, ClassBases, ConfigurationKey, ExternalFold, ExternalSymbol, ExternalSyntax,
     ExternalToken, FileReference, Literal, LiteralKind, MAX_CACHED_TREES, MAX_PARSE_BYTES, ParsedTree, SpellingKind,
     SpellingRegion, Syntax, SyntaxCache, SyntaxCacheStats, SyntaxHighlightKind, SyntaxHighlights, TreeError,
-    VueComponentImport, VueRefAccess, VueRefElement, WebReference, WebReferenceKind, merge_impl_traits, merge_kinds,
-    merge_visibility, set_external_syntax, shift_pos, shift_range,
+    VueComponentImport, VueRefAccess, VueRefElement, WebReference, WebReferenceKind, merge_flavors, merge_impl_traits,
+    merge_kinds, merge_visibility, set_external_syntax, shift_pos, shift_range,
 };
 pub use syntax::{
     MethodBody, PhpAlignment, PytestFixture, PytestFixtureSlot, PytestFixtureUse, PytestFixtureUseKind, PytestImport,
@@ -489,6 +489,9 @@ pub struct SymbolTag {
     /// every other symbol, and for languages whose classes carry none.
     #[serde(default)]
     pub bases: Vec<String>,
+    /// Kotlin `object`, `annotation class` and `abstract class`: a class whose icon differs.
+    #[serde(default)]
+    pub flavor: Option<ide_core::TypeFlavor>,
 }
 
 /// One inline TS/JS `<script>` block of a Vue SFC / HTML document.

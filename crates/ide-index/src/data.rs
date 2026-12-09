@@ -9,7 +9,7 @@
 //! behind by replaced/removed entries is reclaimed by compaction inside `insert`/`remove`
 //! once it dominates the table, and by `shrink`.
 
-use ide_core::{Range, SymbolKind};
+use ide_core::{Range, SymbolKind, TypeFlavor};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -128,6 +128,9 @@ pub(crate) struct StoredSymbol {
     /// Base names of a class definition; empty for every other symbol.
     #[serde(default)]
     pub bases: Vec<String>,
+    /// Kotlin `object`, `annotation class` or `abstract class`; `None` for every other symbol.
+    #[serde(default)]
+    pub flavor: Option<TypeFlavor>,
 }
 
 /// A symbol resolved out of [`SymTable`].
@@ -139,6 +142,7 @@ pub(crate) struct SymRef<'a> {
     pub definition: bool,
     /// Base names joined with `'\0'`; empty when the symbol has none.
     pub bases: &'a str,
+    pub flavor: Option<TypeFlavor>,
 }
 
 pub(crate) struct FileEntry {
@@ -434,6 +438,7 @@ pub(crate) struct SymTable {
     definition: Vec<bool>,
     /// Base names joined with `'\0'`, one interned span per symbol (`NONE` for none).
     bases: Vec<Span>,
+    flavor: Vec<Option<TypeFlavor>>,
     text: String,
     dead_rows: usize,
 }
@@ -489,6 +494,11 @@ impl SymTable {
         self.definition[i as usize]
     }
 
+    #[inline]
+    pub(crate) fn flavor(&self, i: u32) -> Option<TypeFlavor> {
+        self.flavor[i as usize]
+    }
+
     fn intern(&mut self, s: &str) -> Span {
         let span = Span::of(&self.text, s);
         self.text.push_str(s);
@@ -515,6 +525,7 @@ impl SymTable {
             self.range.push(s.range);
             self.definition.push(s.definition);
             self.bases.push(bases);
+            self.flavor.push(s.flavor);
         }
         (start, agg_mask)
     }
@@ -529,6 +540,7 @@ impl SymTable {
                     && self.kind(i) == s.kind
                     && self.range(i) == s.range
                     && self.definition(i) == s.definition
+                    && self.flavor(i) == s.flavor
                     && self.base_list(i) == s.bases.iter().map(String::as_str).collect::<Vec<_>>()
             })
     }
@@ -548,6 +560,7 @@ impl SymTable {
         let mut range = Vec::with_capacity(head.capacity());
         let mut definition = Vec::with_capacity(head.capacity());
         let mut bases = Vec::with_capacity(head.capacity());
+        let mut flavor = Vec::with_capacity(head.capacity());
         let mut live = 0u32;
         for (slot, row) in rows.iter_mut().enumerate() {
             if !row.live {
@@ -575,6 +588,7 @@ impl SymTable {
                 kind.push(self.kind[i as usize]);
                 range.push(self.range[i as usize]);
                 definition.push(self.definition[i as usize]);
+                flavor.push(self.flavor[i as usize]);
                 let bases_span = self.bases[i as usize];
                 if bases_span.start == u32::MAX {
                     bases.push(Span::NONE);
@@ -592,6 +606,7 @@ impl SymTable {
         self.range = range;
         self.definition = definition;
         self.bases = bases;
+        self.flavor = flavor;
         self.text = text;
         self.dead_rows = 0;
     }
@@ -603,6 +618,7 @@ impl SymTable {
         self.range.shrink_to_fit();
         self.definition.shrink_to_fit();
         self.bases.shrink_to_fit();
+        self.flavor.shrink_to_fit();
         self.text.shrink_to_fit();
     }
 }
@@ -653,6 +669,7 @@ impl IndexData {
         self.syms.range.reserve(symbols);
         self.syms.definition.reserve(symbols);
         self.syms.bases.reserve(symbols);
+        self.syms.flavor.reserve(symbols);
     }
 
     /// Hydrates a validated warm-start snapshot in one pass, without per-file
@@ -719,6 +736,7 @@ impl IndexData {
                     range: s.range,
                     definition: s.definition,
                     bases: s.bases.split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
+                    flavor: s.flavor,
                 })
                 .collect(),
             ignored: e.ignored,
@@ -748,6 +766,7 @@ impl IndexData {
             range: syms.range(i),
             definition: syms.definition(i),
             bases: syms.bases(i),
+            flavor: syms.flavor(i),
         })
     }
 
@@ -976,6 +995,7 @@ mod tests {
                     range: Range::default(),
                     definition: true,
                     bases: Vec::new(),
+                    flavor: None,
                 })
                 .collect(),
             ..Default::default()
@@ -1135,6 +1155,7 @@ mod tests {
             range: Range::default(),
             definition: true,
             bases: Vec::new(),
+            flavor: None,
         }
     }
 

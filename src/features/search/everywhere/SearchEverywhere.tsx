@@ -1146,7 +1146,7 @@ function SymbolRow({ row, tone }: { row: Extract<SeRow, { kind: "symbol" }>; ton
   const rel = origin ? sourceOriginArchiveName(origin) : row.rel;
   return (
     <>
-      <SymbolBadge kind={badgeKind(row.symbolKind, row.path)} className={styles.icon} />
+      <SymbolBadge kind={badgeKind(row.symbolKind, row.path, row.symbolFlavor)} className={styles.icon} />
       <span className={styles.main}>
         <HighlightedText className={styles.name} text={row.display} indices={row.indices} tone={tone} />
         {row.container && <span className={styles.location}>{row.container}</span>}

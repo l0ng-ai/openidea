@@ -2,7 +2,7 @@
 
 use crate::data::{FileEntry, FileRecord, IndexData, StoredSymbol};
 use crate::filter::{PathFilter, mtime_of};
-use ide_core::{Range, SymbolKind};
+use ide_core::{Range, SymbolKind, TypeFlavor};
 use parking_lot::RwLock;
 use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition, TableError};
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 /// Bump when [`FileRecord`] or its encoding changes. 5: a symbol's definition flag.
-const SCHEMA: &str = "openidea-index-5";
+const SCHEMA: &str = "openidea-index-6";
 /// redb's page cache, which otherwise grows to 1 GiB. Queries run on the in-memory snapshot;
 /// the database is read once at startup and written incrementally.
 const DB_CACHE_BYTES: usize = 64 * 1024 * 1024;
@@ -120,6 +120,7 @@ struct FlatSymbol {
     bases_start: u32,
     bases_len: u32,
     kind: SymbolKind,
+    flavor: Option<TypeFlavor>,
     range: Range,
     definition: bool,
 }
@@ -340,6 +341,7 @@ impl Snapshot {
                     range: s.range,
                     definition: s.definition,
                     bases: bases.split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
+                    flavor: s.flavor,
                 }
             })
             .collect();
@@ -527,6 +529,7 @@ impl Store {
                     bases_start,
                     bases_len: fit(s.bases.len())?,
                     kind: s.kind,
+                    flavor: s.flavor,
                     range: s.range,
                     definition: s.definition,
                 });
@@ -743,6 +746,7 @@ mod tests {
                 range: Range::default(),
                 definition: true,
                 bases: vec!["Base".into()],
+                flavor: Some(TypeFlavor::Object),
             }],
             ..Default::default()
         };
@@ -768,6 +772,7 @@ mod tests {
         assert_eq!(symbols[0].container.as_deref(), Some("Order"));
         assert!(symbols[0].definition, "the definition flag survives the snapshot");
         assert_eq!(symbols[0].bases, vec!["Base".to_string()], "bases survive the snapshot");
+        assert_eq!(symbols[0].flavor, Some(TypeFlavor::Object), "the flavor survives the snapshot");
 
         store.apply(&[], &[], false).unwrap();
         assert!(store.load_snapshot().is_none(), "a file change invalidates the snapshot");

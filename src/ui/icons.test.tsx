@@ -81,7 +81,10 @@ describe("Icon", () => {
 
   it("draws Kotlin declarations with their own coloured icons, apart from the Java ones", () => {
     const kotlin = ["class", "class-abstract", "interface", "enum", "annotation", "object"].map((k) => `kotlin-${k}`);
-    for (const name of [...kotlin, "symbol-kotlin-class", "symbol-kotlin-interface", "symbol-kotlin-enum"]) {
+    for (const name of [
+      ...kotlin,
+      ...["class", "class-abstract", "interface", "enum", "annotation", "object"].map((k) => `symbol-kotlin-${k}`),
+    ]) {
       expect(isIconName(name), name).toBe(true);
       expect(iconMarkup(name), name).toContain("<svg");
     }
