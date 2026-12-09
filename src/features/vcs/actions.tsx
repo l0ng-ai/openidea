@@ -1323,14 +1323,17 @@ export function registerVcsActions(): () => void {
       when: VCS,
       hidden: true,
       run: ({ arg }) => {
-        const commit = arg && typeof arg === "object" && "id" in arg ? (arg as import("@/bindings").Commit) : null;
+        const commit =
+          arg && typeof arg === "object" && "id" in arg
+            ? (arg as import("@/bindings").Commit & { file?: string })
+            : null;
         const id = typeof arg === "string" ? arg : commit?.id;
         if (!id) return;
         const path = typeof arg === "object" ? argPath(arg) : undefined;
         const active = path ?? maybeEditorService()?.activePath();
         const repo = commit && !path ? commitRepo(commit) : ((active ? repoOf(active) : null) ?? currentRepo());
         showGitWindow();
-        void revealCommit(id, repo);
+        void revealCommit(id, repo, "log", commit?.file);
       },
     },
     {

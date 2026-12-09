@@ -10,7 +10,13 @@ import { validateCMake, validateToolchains, type ToolchainValid } from "@/platfo
 import { SUPPORTED_LOCALES, type Locale } from "@/platform/i18n";
 import { DEFAULT_IGNORED_NAMES } from "@/platform/ignoredNames";
 import { validateFileTypeOverrides, validateFileTypes, type FileTypeAssociations } from "@/platform/fileTypes";
-import type { AgentSettings, JsonSchemaMapping, LanguageServerSettings, Settings } from "@/platform/ipc";
+import type {
+  AgentSettings,
+  JsonSchemaMapping,
+  LanguageServerSettings,
+  Settings,
+  SwarmMachineSettings,
+} from "@/platform/ipc";
 import {
   DEFAULT_LANGUAGES,
   DEFAULT_PROJECT_STRUCTURE,
@@ -292,6 +298,10 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     showCost: false,
     smoothText: true,
     fitWindowWidth: false,
+    dictationButton: true,
+    readAloudVoice: "",
+    readAloudSpeed: "normal",
+    readRepliesAloud: false,
     chatUseUiFont: true,
     chatFontFamily: "Inter",
     chatFontFallback: "",
@@ -329,6 +339,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
       autoCleanWorktrees: true,
       maxDirtyWorktrees: 5,
     },
+    swarm: { machines: {}, memberModels: {} },
   },
   mcpServer: {
     enabled: false,
@@ -453,6 +464,26 @@ function agentAutomationSettings(v: unknown): Required<Required<AgentSettings>["
     autoCleanWorktrees: bool(a.autoCleanWorktrees, d.autoCleanWorktrees ?? true),
     maxDirtyWorktrees: num(a.maxDirtyWorktrees, d.maxDirtyWorktrees ?? 5, { min: 1, max: 50 }, true),
   };
+}
+
+function agentSwarmSettings(v: unknown): Required<Required<AgentSettings>["swarm"]> {
+  const a = obj(v);
+  const machines: Record<string, SwarmMachineSettings> = {};
+  for (const [name, raw] of Object.entries(obj(a.machines))) {
+    const m = obj(raw);
+    machines[name] = {
+      enabled: bool(m.enabled, name === "local"),
+      parallel: num(m.parallel, 4, { min: 1, max: 32 }, true),
+      ...(Array.isArray(m.excludedAgents)
+        ? { excludedAgents: m.excludedAgents.filter((x): x is string => typeof x === "string") }
+        : {}),
+    };
+  }
+  const memberModels: Record<string, string> = {};
+  for (const [agent, model] of Object.entries(obj(a.memberModels))) {
+    if (typeof model === "string" && model.trim()) memberModels[agent] = model.trim();
+  }
+  return { machines, memberModels };
 }
 
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[], d: T): T =>
@@ -598,6 +629,14 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       showCost: bool(agents.showCost, d.agents.showCost),
       smoothText: bool(agents.smoothText, d.agents.smoothText),
       fitWindowWidth: bool(agents.fitWindowWidth, d.agents.fitWindowWidth),
+      dictationButton: bool(agents.dictationButton, d.agents.dictationButton),
+      readAloudVoice: str(agents.readAloudVoice, d.agents.readAloudVoice),
+      readAloudSpeed: oneOf(
+        agents.readAloudSpeed,
+        ["slow", "normal", "fast", "faster", "fastest"] as const,
+        d.agents.readAloudSpeed,
+      ),
+      readRepliesAloud: bool(agents.readRepliesAloud, d.agents.readRepliesAloud),
       chatUseUiFont: bool(agents.chatUseUiFont, d.agents.chatUseUiFont),
       chatFontFamily: str(agents.chatFontFamily, d.agents.chatFontFamily),
       chatFontFallback: str(agents.chatFontFallback, d.agents.chatFontFallback),
@@ -630,6 +669,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       memory: agentMemorySettings(agents.memory),
       plugins: agentPluginSettings(agents.plugins),
       automations: agentAutomationSettings(agents.automations),
+      swarm: agentSwarmSettings(agents.swarm),
     },
     mcpServer: {
       enabled: bool(obj(root.mcpServer).enabled, d.mcpServer.enabled),

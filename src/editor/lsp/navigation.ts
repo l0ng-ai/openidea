@@ -64,7 +64,8 @@ import { basename, relativePath, useProject } from "@/platform/project";
 import { materializedLibraryContainer } from "@/platform/libraryOrigin";
 import { fileIconName } from "@/ui";
 import { NO_SERVER, debounce, docOf, isUnavailable, lspDoc, lspRequest, reportLspError } from "./lsp";
-import { offsetToPos, rangeContains, rangeToOffsets } from "./positions";
+import { offsetToPos, offsetsToRange, rangeContains, rangeToOffsets } from "./positions";
+import { componentRegistration, tagNameAt } from "./vueComponentRegistration";
 import {
   SYNTAX_NOTE,
   declarationFallback,
@@ -715,6 +716,17 @@ async function throughLocalAliases(
   return locs;
 }
 
+/**
+ * Vue 2's Options API: the server may find nothing for a component tag, which Volar maps through
+ * the type of `components: { … }`, though that registration resolves. Start from it then.
+ */
+function componentRegistrationTarget(view: EditorView, doc: EditorDocContext, offset: number): DeclarationTarget[] {
+  const text = view.state.doc.toString();
+  const tag = tagNameAt(text, offset);
+  const at = tag && componentRegistration(text, tag.name);
+  return at ? [{ path: doc.path, range: offsetsToRange(view.state.doc, at.from, at.to) }] : [];
+}
+
 /** `more` after `first`, without a target whose declaration line is already there. */
 function mergeTargets(first: readonly DeclarationTarget[], more: readonly DeclarationTarget[]): DeclarationTarget[] {
   return dedupeLocations([
@@ -844,7 +856,10 @@ async function gotoResolved(
   // A server that only sees its own root answers the import statement for a name it cannot
   // resolve; the import names the module that declares it, also in an attached project.
   if (declaration && doc.language === "python") locs = await withImportedDeclaration(view, doc, offset, locs);
-  if (declaration && doc.language === "vue") locs = await throughLocalAliases(view, doc, offset, locs);
+  if (declaration && doc.language === "vue") {
+    if (!locs.length && !fromSyntax) locs = componentRegistrationTarget(view, doc, offset);
+    locs = await throughLocalAliases(view, doc, offset, locs);
+  }
   if (graphTargets) locs = mergeTargets(locs, await graphTargets);
   if (streamed && (await streamed.opened())) {
     await streamed.complete(locs);
