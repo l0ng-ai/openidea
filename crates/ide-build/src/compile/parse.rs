@@ -9,7 +9,6 @@
 use ide_core::Severity;
 pub(crate) use ide_core::output_encoding::strip_ansi;
 use serde_json::Value;
-use std::path::Path;
 
 /// Output dialect of a build step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -317,8 +316,8 @@ fn msbuild_line(line: &str) -> Option<RawMessage> {
     Some(m)
 }
 
-/// dotnet-t4: `<path>(12,5): ERROR: msg` or `WARNING:`. `t4` runs a copy of the template in a folder
-/// under the temp directory, so a path there is reduced to the file name, which resolves against the
+/// dotnet-t4: `<path>(12,5): ERROR: msg` or `WARNING:`. `t4` runs a copy of the template in a `t4-*`
+/// folder under the temp directory, so a path there is reduced to the file name, which resolves against the
 /// template's folder (the step's working directory).
 fn t4_line(line: &str) -> Option<RawMessage> {
     let line = line.trim();
@@ -329,17 +328,12 @@ fn t4_line(line: &str) -> Option<RawMessage> {
         Some((path, pos)) => (path, pos.split(',').map(num).collect::<Vec<_>>()),
         None => (head, Vec::new()),
     };
-    let path = Path::new(path);
-    let copied = path.parent().is_some_and(|dir| {
-        dir.starts_with(std::env::temp_dir())
-            && dir.file_name().is_some_and(|name| name.to_string_lossy().starts_with("t4-"))
-    });
+    // The copy lives in a `t4-<random>` folder (its parent can be a short 8.3 path on Windows); split
+    // on both separators so the same line is read the same on every platform.
+    let mut parts = path.rsplit(['/', '\\']);
+    let (name, folder) = (parts.next().unwrap_or(path), parts.next().unwrap_or(""));
     let mut m = RawMessage::new(severity, msg.trim(), ColUnit::Utf16);
-    m.path = Some(if copied {
-        path.file_name()?.to_string_lossy().into_owned()
-    } else {
-        path.to_string_lossy().into_owned()
-    });
+    m.path = Some(if folder.starts_with("t4-") { name } else { path }.to_owned());
     (m.line, m.col) = (pos.first().copied().flatten(), pos.get(1).copied().flatten());
     Some(m)
 }
@@ -734,16 +728,15 @@ mod tests {
 
     #[test]
     fn t4_errors_name_the_template_not_its_temp_copy() {
-        let temp = std::env::temp_dir().join("t4-SMi5th").join("Model.tt");
         let out = parse(
             Format::T4,
-            &format!(
-                "Processing 'Model.tt' failed.\n{}(2,10): ERROR: Cannot implicitly convert type 'string' to 'int'\n\
-                 /p/Shared.ttinclude(4,1): WARNING: Unused\n",
-                temp.display()
-            ),
+            "Processing 'Model.tt' failed.\n\
+             /var/folders/j2/T/t4-SMi5th/Model.tt(2,10): ERROR: Cannot implicitly convert type 'string' to 'int'\n\
+             /p/Shared.ttinclude(4,1): WARNING: Unused\n\
+             C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\t4-bt15h2yo.ixs\\Model.tt(3,1): ERROR: Windows copy\n",
         );
-        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!(out.len(), 3, "{out:?}");
+        assert_eq!(pos(&out[2]), (Severity::Error, "Model.tt", 3, Some(1)));
         assert_eq!(pos(&out[0]), (Severity::Error, "Model.tt", 2, Some(10)));
         assert_eq!(out[0].text, "Cannot implicitly convert type 'string' to 'int'");
         assert_eq!(pos(&out[1]), (Severity::Warning, "/p/Shared.ttinclude", 4, Some(1)));
