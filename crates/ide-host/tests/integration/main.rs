@@ -79,13 +79,18 @@ mod roslyn_editorconfig;
 mod roslyn_hints;
 mod roslyn_metadata_as_source;
 mod roslyn_project_references;
+mod roslyn_unity;
 mod rpc;
 mod run_configs;
 mod search_encoding;
 mod settings_sync;
+mod spell_check;
 mod spell_dictionary;
 mod ssh_terminal;
 mod svn;
+// Runs the machine's commands with `sh`.
+#[cfg(unix)]
+mod swarm_machines;
 #[cfg(any(unix, windows))]
 mod terminal_images;
 mod trust;

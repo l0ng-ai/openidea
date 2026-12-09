@@ -2089,6 +2089,7 @@ mod tests {
                 kind: "web".into(),
                 module: ".".into(),
                 descriptor: "src/main/webapp/WEB-INF/web.xml".into(),
+                descriptor_version: String::new(),
                 web_root: "src/main/webapp".into(),
             }],
             ..Default::default()

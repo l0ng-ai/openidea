@@ -10,6 +10,8 @@ import { call, commands, isTauri, type Settings } from "@/platform/ipc";
 import { loadSettings, useProject } from "@/platform/project";
 import { lastSettingsPage, rememberSettingsPage } from "./lastPage";
 import { deepEqual, getAt, putAt, setAt, validateSettings, type ValidSettings } from "./schema";
+import { createWebDescriptors } from "@/platform/projectFacets";
+import { validateProjectStructure } from "@/platform/languageSettings";
 
 export type Scope = "global" | "project";
 
@@ -551,6 +553,22 @@ export async function applySettings(deps: PersistDeps = defaultDeps()): Promise<
   const external = Object.entries(initial.stagedExternal);
   if (!changes.length && !secrets.length && !external.length) return true;
   useSettingsDialog.setState({ saving: true, error: null });
+  const root = useProject.getState().project?.root;
+  if (
+    deps.backend &&
+    root &&
+    changes.some(
+      (c) => c.scope === "project" && (c.key === "projectStructure" || c.key.startsWith("projectStructure.facets")),
+    )
+  ) {
+    try {
+      const ps = validateProjectStructure(stagedValue(initial, "project", "projectStructure"));
+      await createWebDescriptors(root, ps.facets);
+    } catch (e) {
+      useSettingsDialog.setState({ saving: false, error: e instanceof Error ? e.message : String(e) });
+      return false;
+    }
+  }
   const result = await persistChanges(changes, deps);
   const { written } = result;
   let { error } = result;

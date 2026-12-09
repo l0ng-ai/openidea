@@ -781,6 +781,8 @@ pub async fn build_sync(
             let (lsp, root) = (project.lsp.clone(), project.root.clone());
             tokio::spawn(async move { lsp.notify_generated_sources(&root).await });
         }
+        // groovy-language-server takes the libraries' classpath from its settings.
+        let reconfigure = reconfigure || project.lsp.servers().iter().any(|s| s.name == "groovy-language-server");
         let lsp = project.lsp.clone();
         let documents = project.documents.clone();
         if snapshots.is_empty() {
@@ -1295,6 +1297,7 @@ pub(crate) fn structure_inputs(
             kind: "web".into(),
             module: ".".into(),
             descriptor: format!("{web}/WEB-INF/web.xml"),
+            descriptor_version: String::new(),
             web_root: web,
         });
         if ps.artifacts.is_empty() {
@@ -1452,10 +1455,18 @@ pub async fn build_run(
             });
         }
         let mut launch_caches = Vec::new();
+        let _ = on_event.send(BuildEvent::Progress { message: "Preparing build…".into(), fraction: None });
         let plan = if let Some(id) = cmake {
             launch_caches.push(cache.clone());
-            let configs = super::run::project_configs(&root, &settings, &config_dir)?;
-            cmake_plan(&root, kind, &configs, &id, &settings)?
+            let configs = super::run::cmake_configs(&root, &settings, &config_dir)?;
+            match cmake_plan(&root, kind, &configs, &id, &settings) {
+                Ok(plan) => plan,
+                Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => {
+                    let configs = super::run::project_configs(&root, &settings, &config_dir)?;
+                    cmake_plan(&root, kind, &configs, &id, &settings)?
+                }
+                Err(e) => return Err(e),
+            }
         } else if let Some(workspace) = ide_workspace::workspace::Workspace::load(&root)? {
             let mut combined: Option<compile::BuildPlan> = None;
             for member in workspace.projects.iter().filter(|p| file.as_ref().is_none_or(|f| f.starts_with(p))) {

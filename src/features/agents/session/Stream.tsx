@@ -1,6 +1,6 @@
 import type { AgentEntry, AgentImage, AgentTask } from "@/bindings";
 import { executeAction } from "@/platform/actions";
-import { tx, useTx } from "@/platform/i18n";
+import { formatMessage, tx, useTx } from "@/platform/i18n";
 import {
   Button,
   copyMenuFor,
@@ -26,13 +26,14 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { useAgentSettings } from "../agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 import { clampSelectionToRow } from "./clampSelection";
 import { ImageStrip } from "../ImageStrip";
 import { entriesKey, isBusy, replyTimes, replyTurns, subagentWorking, turnNumbers, type SubagentEntry } from "../model";
 import { selectionIn } from "../selection";
 import styles from "../Session.module.css";
 import { agentIcon, useAgents } from "../store";
+import { loadBoard, swarmBriefReply, useBoard, useSwarm } from "../swarm";
 import { thoughtDurations } from "../timeline";
 import { conversationRows, isProcessEntry, rowEntries, type ConversationRow, type EntryRow } from "./conversationRows";
 import { FindBar } from "./FindBar";
@@ -401,13 +402,13 @@ export function Stream({
   // reopening a long conversation paints at once. A kept offset needs them all.
   const [shown, setShown] = useState(() => (positions.get(key)?.stick === false ? Infinity : ENTRY_BATCH));
   const start = finding || !entries ? 0 : historyStart(entries, shown);
-  // A send requests the latest reply until the reader navigates the conversation again.
+  // A cold open or send requests the latest reply until the reader navigates the conversation.
   // WebKit can clamp the offset and restore the content height before delivering a scroll event.
-  const followingSend = useRef(false);
+  const followRequest = useRef<"open" | "send" | null>(entries === null && position.current.stick ? "open" : null);
   const latest = useRef({ entries, start, visible, finding });
   useLayoutEffect(() => {
     latest.current = { entries, start, visible, finding };
-    if (finding || !visible) followingSend.current = false;
+    if (finding || !visible) followRequest.current = null;
   });
   const dragging = useRef(false);
   /** True only when the pointer went down on the scroll container itself (e.g. its scrollbar), not message text. */
@@ -417,7 +418,7 @@ export function Stream({
   const userScrolled = useRef(-Infinity);
   const seenHeight = useRef({ content: 0, view: 0 });
   const markUserScroll = useCallback(() => {
-    followingSend.current = false;
+    followRequest.current = null;
     userScrolled.current = performance.now();
   }, []);
   const touchY = useRef<number | null>(null);
@@ -677,7 +678,7 @@ export function Stream({
     previousPending.current = pending;
     previousLength.current = entries.length;
     if (sent) {
-      followingSend.current = !latest.current.finding;
+      followRequest.current = latest.current.finding ? null : "send";
       scrollingUp.current = false;
       if (slack.current !== 0) setSlack(0);
       if (!position.current.stick) {
@@ -772,7 +773,7 @@ export function Stream({
     if (!el || !isVisible || el.ownerDocument.visibilityState === "hidden" || isFinding || !position.current.stick)
       return;
     if (dragging.current || scrollingUp.current || slack.current !== 0) return;
-    if (!followingSend.current && el.scrollTop !== position.current.top) return;
+    if (followRequest.current !== "send" && el.scrollTop !== position.current.top) return;
     if (el.scrollHeight - el.clientHeight - el.scrollTop < 1) return;
     scrollStreamTo(el, el.scrollHeight);
     position.current = { top: el.scrollTop, stick: true };
@@ -920,6 +921,18 @@ export function Stream({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `revision` marks in-place streamed appends
     [entries, revision, subagent],
   );
+  const swarm = useSwarm(!subagent && task.swarm?.member === "coordinator" ? task.swarm.swarmId : null);
+  const board = useBoard(swarm?.id);
+  const swarmId = swarm?.id;
+  const teamFormed = !!swarm && swarm.members.length > 1;
+  useEffect(() => {
+    if (visible && swarmId && teamFormed && !board) void loadBoard(swarmId).catch(() => {});
+  }, [visible, swarmId, teamFormed, board]);
+  const briefReply = useMemo(
+    () => (swarm && board && replies ? swarmBriefReply(swarm, board, replies) : undefined),
+    [swarm, board, replies],
+  );
+  const members = swarm?.members.filter((member) => member.name !== "coordinator" && !member.removed).length ?? 0;
   const times = useMemo(
     () => (entries && !subagent ? replyTimes(entries) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `revision` marks in-place streamed appends
@@ -1105,6 +1118,7 @@ export function Stream({
               </div>
             )}
             {renderConversationRow(row)}
+            {swarmId && row.index === briefReply && <SwarmReplyLink swarmId={swarmId} members={members} />}
             {images.length > 0 && (
               <div className={styles.toolImages}>
                 <ImageStrip images={images} />
@@ -1122,6 +1136,9 @@ export function Stream({
       task.provider,
       providers,
       renderConversationRow,
+      swarmId,
+      briefReply,
+      members,
     ],
   );
   return (
@@ -1135,7 +1152,7 @@ export function Stream({
             className={clsx(styles.stream, selectableText)}
             tabIndex={-1}
             onFocusCapture={() => {
-              followingSend.current = false;
+              followRequest.current = null;
             }}
             onTouchStart={(e) => {
               touchY.current = e.touches.length === 1 ? e.touches[0]!.clientY : null;
@@ -1196,7 +1213,7 @@ export function Stream({
               };
               const byUser =
                 scrollbarDragging.current ||
-                (!followingSend.current && (performance.now() - userScrolled.current < 500 || !laidOut));
+                (!followRequest.current && (performance.now() - userScrolled.current < 500 || !laidOut));
               const wasStick = position.current.stick;
               const movedDown = el.scrollTop > position.current.top;
               const stayedAtEnd =
@@ -1344,5 +1361,21 @@ function JumpToLatest({ onJump }: { onJump: () => void }) {
       action="agents.jumpToLatest"
       actionArg={{ onJump }}
     />
+  );
+}
+
+function SwarmReplyLink({ swarmId, members }: { swarmId: string; members: number }) {
+  const tx = useTx();
+  return (
+    <Button
+      className={styles.swarmReplyLink}
+      size="small"
+      icon="swarm"
+      onClick={() => void executeAction("agents.openSwarm", swarmId)}
+    >
+      {members === 1
+        ? tx("View Swarm · 1 member")
+        : formatMessage(tx("View Swarm · {count} members"), { count: members })}
+    </Button>
   );
 }

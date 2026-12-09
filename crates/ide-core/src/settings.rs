@@ -105,6 +105,15 @@ pub struct AgentSettings {
     pub smooth_text: bool,
     /// Conversations and the composer expand to the full width of the pane instead of staying in a centred column.
     pub fit_window_width: bool,
+    /// The prompt shows a microphone that starts the system's dictation (Edit › Start Dictation).
+    pub dictation_button: bool,
+    /// Read Aloud voice by name, as the system lists it; empty picks one for each passage's language.
+    pub read_aloud_voice: String,
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = ReadAloudSpeed)]
+    pub read_aloud_speed: ReadAloudSpeed,
+    /// A reply is read aloud when its turn ends, in the task being looked at.
+    pub read_replies_aloud: bool,
     /// Chat text follows the interface font (Appearance › Use custom font).
     pub chat_use_ui_font: bool,
     /// Chat text family when it does not follow the interface font.
@@ -163,7 +172,6 @@ pub struct AgentSettings {
     #[specta(type = BTreeMap<String, AgentMcpServer>)]
     pub mcp_servers: BTreeMap<String, AgentMcpServer>,
     /// Custom MCP Registry base URL (`agents.mcpRegistryUrl`); empty = GitHub MCP Registry.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mcp_registry_url: String,
     /// How agent skills may run, keyed by skill name (`[agents.skills.<name>]`); `SKILL.md`
     /// files on disk are never modified.
@@ -184,6 +192,10 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = AgentAutomationSettings)]
     pub automations: AgentAutomationSettings,
+    /// Where swarm members may run and with which agents (`[agents.swarm]`). User settings only.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentSwarmSettings)]
+    pub swarm: AgentSwarmSettings,
 }
 
 impl Default for AgentSettings {
@@ -195,6 +207,10 @@ impl Default for AgentSettings {
             show_cost: false,
             smooth_text: true,
             fit_window_width: false,
+            dictation_button: true,
+            read_aloud_voice: String::new(),
+            read_aloud_speed: ReadAloudSpeed::Normal,
+            read_replies_aloud: false,
             chat_use_ui_font: true,
             chat_font_family: "Inter".into(),
             chat_font_fallback: String::new(),
@@ -219,7 +235,61 @@ impl Default for AgentSettings {
             memory: AgentMemorySettings::default(),
             plugins: AgentPluginSettings::default(),
             automations: AgentAutomationSettings::default(),
+            swarm: AgentSwarmSettings::default(),
         }
+    }
+}
+
+/// Settings › Agents › Swarm: the machines swarm members may run on and the agents they may be.
+/// What a swarm does (how many members, who reviews) is up to its coordinator, not set here.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentSwarmSettings {
+    /// By machine: [`SWARM_LOCAL_MACHINE`] for this computer, else an SSH configuration's id.
+    /// A machine not listed uses [`SwarmMachineSettings::default_for`].
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = BTreeMap<String, SwarmMachineSettings>)]
+    pub machines: BTreeMap<String, SwarmMachineSettings>,
+    /// The model members of an agent start with, by agent id; unset follows the coordinator
+    /// when it is the same agent, else the agent's own default.
+    pub member_models: BTreeMap<String, String>,
+}
+
+/// This computer's key in [`AgentSwarmSettings::machines`].
+pub const SWARM_LOCAL_MACHINE: &str = "local";
+
+/// How many members a machine runs at once when nothing is set.
+pub const SWARM_DEFAULT_PARALLEL: u32 = 4;
+
+/// One machine of Settings › Agents › Swarm.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SwarmMachineSettings {
+    /// Members may be placed here.
+    pub enabled: bool,
+    /// Members running here at once; more wait for a free place.
+    pub parallel: u32,
+    /// Agent ids that may not be members here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_agents: Vec<String>,
+}
+
+impl Default for SwarmMachineSettings {
+    fn default() -> Self {
+        Self { enabled: true, parallel: SWARM_DEFAULT_PARALLEL, excluded_agents: Vec::new() }
+    }
+}
+
+impl SwarmMachineSettings {
+    /// This computer is on unless turned off; a remote machine only once turned on.
+    pub fn default_for(machine: &str) -> Self {
+        Self { enabled: machine == SWARM_LOCAL_MACHINE, ..Self::default() }
+    }
+}
+
+impl AgentSwarmSettings {
+    pub fn machine(&self, machine: &str) -> SwarmMachineSettings {
+        self.machines.get(machine).cloned().unwrap_or_else(|| SwarmMachineSettings::default_for(machine))
     }
 }
 
@@ -535,6 +605,18 @@ pub enum NewTaskApprovals {
     Bypass,
     /// A mode in which the agent asks before edits and commands.
     Ask,
+}
+
+/// How fast Read Aloud speaks agent replies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ReadAloudSpeed {
+    Slow,
+    #[default]
+    Normal,
+    Fast,
+    Faster,
+    Fastest,
 }
 
 /// Default auto-retry window for transient network outages during an active agent turn.
@@ -2357,7 +2439,7 @@ pub struct ModuleStructureSettings {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct FacetConfig {
-    /// `"web"` | `"spring"` | `"jpa"`.
+    /// `"groovy"` | `"hibernate"` | `"jpa"` | `"javaee"` | `"kotlin"` | `"spring"` | `"web"`.
     pub kind: String,
     /// Module relative path (`"."` for root module).
     pub module: String,
@@ -2365,6 +2447,9 @@ pub struct FacetConfig {
     pub descriptor: String,
     /// Web resource root directory for Web facets (e.g. `src/main/webapp`).
     pub web_root: String,
+    /// Servlet version used when creating a missing web.xml; empty for older settings.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub descriptor_version: String,
 }
 
 impl FacetConfig {
@@ -2935,6 +3020,7 @@ mod tests {
             kind: "web".into(),
             module: "backend".into(),
             descriptor: "src/main/webapp/WEB-INF/web.xml".into(),
+            descriptor_version: String::new(),
             web_root: "src/main/webapp".into(),
         });
         settings.project_structure.artifacts.push(ArtifactConfig {
@@ -2955,12 +3041,27 @@ mod tests {
     }
 
     #[test]
+    fn web_descriptor_versions_round_trip_and_old_facets_do_not_generate_descriptors() {
+        let old: FacetConfig =
+            serde_json::from_str(r#"{"kind":"web","module":".","descriptor":"web/WEB-INF/web.xml"}"#).unwrap();
+        assert!(old.descriptor_version.is_empty());
+        assert!(serde_json::to_value(&old).unwrap().get("descriptorVersion").is_none());
+        for version in ["2.4", "2.5", "3.0", "3.1", "4.0", "5.0", "6.0", "6.1"] {
+            let facet = FacetConfig { descriptor_version: version.into(), ..old.clone() };
+            let value = serde_json::to_value(&facet).unwrap();
+            assert_eq!(value["descriptorVersion"], version);
+            assert_eq!(serde_json::from_value::<FacetConfig>(value).unwrap(), facet);
+        }
+    }
+
+    #[test]
     fn a_web_facet_serves_its_web_root_or_the_folder_of_its_descriptor() {
         let mut facet = FacetConfig {
             kind: "web".into(),
             module: ".".into(),
             descriptor: "src/main/webapp/WEB-INF/web.xml".into(),
             web_root: String::new(),
+            descriptor_version: String::new(),
         };
         assert_eq!(facet.web_dir(), "src/main/webapp");
         facet.web_root = " WebRoot ".into();

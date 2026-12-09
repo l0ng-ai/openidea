@@ -82,6 +82,7 @@ const ICONS = {
   "folder-source": "nodes/sourceRoot",
   "folder-test": "nodes/testRoot",
   "folder-resources": "nodes/resourcesRoot",
+  "folder-web": "openidea/nodes/webRoot",
   "folder-test-resources": "openidea/nodes/testResourcesRoot",
   "folder-excluded": "nodes/excludeRoot",
   "folder-library": "nodes/libraryFolder",
@@ -119,6 +120,8 @@ const ICONS = {
   "file-image": "fileTypes/image",
   paperclip: "openidea/general/paperclip",
   image: "openidea/general/image",
+  speaker: "openidea/general/speaker",
+  microphone: "openidea/general/microphone",
   "file-config": "fileTypes/config",
   "file-python": "fileTypes/python",
   "file-jupyter": "fileTypes/jupyter",
@@ -433,6 +436,7 @@ const ICONS = {
   "bulb-fix": "codeInsight/quickfixBulb",
   skills: "openidea/agents/skills",
   memory: "openidea/agents/memory",
+  swarm: "openidea/agents/swarm",
   package: "nodes/package",
   plugin: "nodes/plugin",
   "soft-wrap": "general/softWrap",
@@ -489,6 +493,7 @@ const ICONS = {
   artifact: "openidea/general/artifact",
   web: "openidea/general/web",
   remote: "openidea/general/remote",
+  mobile: "openidea/general/mobile",
   "file-new": "openidea/general/newFile",
   "browser-chrome": "openidea/browsers/chrome",
   "browser-chromium": "openidea/browsers/chromium",
@@ -1454,6 +1459,7 @@ export type FolderKind =
   | "source"
   | "test"
   | "resources"
+  | "web"
   | "testResources"
   | "excluded"
   | "library"
@@ -1474,6 +1480,8 @@ export function folderIconName(kind: FolderKind = "plain"): IconName {
       return "folder-test";
     case "resources":
       return "folder-resources";
+    case "web":
+      return "folder-web";
     case "testResources":
       return "folder-test-resources";
     case "excluded":

@@ -1,0 +1,765 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--bg-app);
+  font-size: var(--agent-fs-ui, var(--fs-ui));
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-height: var(--h-toolwindow-header);
+  padding: 0 var(--space-2) 0 var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.spacer {
+  flex: 1;
+}
+
+.badge {
+  flex: none;
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-small);
+  background: var(--bg-counter);
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}
+
+.badgeDone {
+  background: var(--bg-feedback-success);
+  color: var(--success);
+}
+
+.badgeLive {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.summary,
+.waiting {
+  margin: 0;
+  padding: var(--space-1-5) var(--space-3);
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+
+.muted {
+  color: var(--fg-muted);
+}
+
+/* The board */
+.board {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.boardBar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+}
+
+.posts {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 0 var(--space-3) var(--space-2);
+  overflow-y: auto;
+  list-style: none;
+}
+
+.post {
+  padding: var(--space-1-5) 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.systemPost .postText {
+  color: var(--fg-muted);
+}
+
+.postHead {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-1-5);
+  min-width: 0;
+  font-size: var(--fs-small);
+}
+
+.seq {
+  color: var(--fg-subtle);
+  font-family: var(--font-mono);
+}
+
+.author {
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.time {
+  flex: none;
+  color: var(--fg-subtle);
+}
+
+.label {
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-small);
+  background: var(--bg-counter);
+  color: var(--fg-secondary);
+}
+
+.label_done,
+.label_approved {
+  background: var(--bg-feedback-success);
+  color: var(--success);
+}
+
+.label_error {
+  background: var(--bg-feedback-error);
+  color: var(--danger);
+}
+
+.label_blocked,
+.label_silent {
+  background: var(--bg-feedback-warning);
+  color: var(--warning);
+}
+
+.postText {
+  margin-top: var(--space-0-5);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ref {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ref:hover {
+  text-decoration: underline;
+}
+
+/* Members */
+.members {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-1) var(--space-2) var(--space-2);
+  overflow-y: auto;
+}
+
+.groupHead {
+  margin: var(--space-2) var(--space-1) var(--space-1);
+  font-size: var(--fs-small);
+  font-weight: 600;
+  color: var(--fg-secondary);
+}
+
+.memberRows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.memberRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  border-radius: var(--radius-row);
+}
+
+.memberRow:hover {
+  background: var(--bg-tree-hover);
+}
+
+.memberMain {
+  display: grid;
+  flex: 1;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: var(--space-1-5);
+  min-width: 0;
+  padding: var(--space-1) var(--space-1);
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.memberMain:disabled {
+  cursor: default;
+}
+
+.memberName {
+  font-weight: 600;
+}
+
+.memberFacts,
+.memberOwns,
+.memberError {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-small);
+}
+
+.memberFacts {
+  color: var(--fg-muted);
+}
+
+.memberOwns,
+.memberError {
+  grid-column: 2 / -1;
+}
+
+.memberOwns {
+  color: var(--fg-subtle);
+}
+
+.memberError {
+  color: var(--danger);
+}
+
+/* A member's conversation: where it belongs. */
+.memberBanner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: var(--space-1) var(--space-3);
+  border-bottom: 1px solid var(--border);
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+}
+
+.memberBanner strong {
+  color: var(--fg-strong);
+}
+
+/* A message from the swarm in a member's conversation. */
+.notice {
+  align-self: stretch;
+  margin: var(--space-1) 0;
+  padding: var(--space-1-5) var(--space-3);
+  border-left: 2px solid var(--accent-soft);
+  color: var(--fg-secondary);
+  font-size: var(--agent-fs-small, var(--fs-small));
+}
+
+.noticeHead {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-bottom: var(--space-0-5);
+  color: var(--fg-muted);
+  font-weight: 600;
+}
+
+.noticeText {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.tabBody:not([hidden]),
+.graph {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
+.boardBar,
+.graphBar,
+.graphOptions {
+  flex-wrap: wrap;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.search {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.unread {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-block: var(--space-2);
+  color: var(--accent);
+  font-size: var(--fs-small);
+}
+.unread::after {
+  content: "";
+  height: 1px;
+  flex: 1;
+  background: var(--accent-soft);
+}
+
+.selectedPost {
+  background: var(--bg-tree-hover);
+}
+.memberReport {
+  grid-column: 2 / -1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-secondary);
+}
+.memberName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.memberMain {
+  grid-template-columns: auto fit-content(48%) minmax(0, 1fr);
+}
+.disclosure {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  border: 0;
+  padding: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+}
+.graph {
+  container-type: inline-size;
+}
+.graphBar,
+.graphOptions,
+.graphPost {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.graphOptions {
+  gap: var(--space-3);
+  border-bottom: none;
+}
+.timeline {
+  flex: 1 1 8rem;
+}
+.graphCanvas {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  overflow: auto;
+}
+.graphCanvas svg {
+  flex: none;
+  margin: auto;
+}
+.edge {
+  stroke: var(--fg-muted);
+  fill: none;
+}
+.arrow {
+  fill: var(--fg-muted);
+}
+.graphCanvas text {
+  text-anchor: middle;
+  font-size: var(--fs-small);
+  fill: var(--fg);
+}
+.graphCanvas .edgeCount {
+  dominant-baseline: central;
+  paint-order: stroke fill;
+  stroke: var(--bg-app);
+  stroke-width: 5px;
+  fill: var(--fg-secondary);
+}
+.node rect,
+.currentNode rect {
+  fill: var(--bg-app);
+  stroke: var(--border-strong);
+}
+.currentNode rect {
+  fill: var(--accent-soft);
+  stroke: var(--accent);
+}
+.graphPost {
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: none;
+  border-top: 1px solid var(--border);
+  background: var(--bg-app);
+  color: var(--fg-secondary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.graphPost:hover,
+.disclosure:hover {
+  background: var(--bg-tree-hover);
+}
+.graphPost > :last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container (max-width: 400px) {
+  .graphBar {
+    display: grid;
+    grid-template-columns: auto auto auto 1fr auto auto;
+    gap: var(--space-1);
+  }
+  .timeline {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+  .timeline input {
+    width: 100%;
+  }
+  .playbackSpeed {
+    grid-column: 5;
+  }
+}
+
+.panel {
+  background: var(--bg-editor);
+  container-type: inline-size;
+}
+.header,
+.summary,
+.waiting,
+.navigation,
+.tabBody,
+.graph,
+.overview {
+  box-sizing: border-box;
+  width: min(100%, 62rem);
+  margin-inline: auto;
+}
+.header {
+  min-height: calc(var(--h-toolwindow-header) + var(--space-2));
+}
+.badgeLive {
+  background: none;
+  color: var(--fg-muted);
+}
+.badgeLive::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+  margin-inline-end: var(--space-1);
+  vertical-align: middle;
+}
+.avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-small);
+  background: color-mix(in srgb, var(--member-color) 20%, var(--bg-editor));
+  color: var(--fg-strong);
+  box-shadow: inset 0 -2px color-mix(in srgb, var(--member-color) 75%, transparent);
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  font-weight: 600;
+}
+.post {
+  padding-block: var(--space-3);
+}
+.postHead {
+  align-items: center;
+}
+.postText {
+  margin-inline-start: calc(24px + var(--space-1-5));
+  white-space: normal;
+}
+.memberMain {
+  padding-block: var(--space-2);
+}
+.memberMain > .avatar {
+  grid-row: 1 / span 2;
+}
+.overview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  overflow: auto;
+  padding: var(--space-3);
+}
+.overview h3 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--fs-ui);
+  color: var(--fg-strong);
+}
+.overview p {
+  margin: var(--space-1) 0 0;
+  color: var(--fg-secondary);
+  overflow-wrap: anywhere;
+}
+.goalCard,
+.workCard,
+.threadCard,
+.assignment {
+  padding: var(--space-3);
+  border-radius: var(--radius-popup);
+  border: 1px solid var(--border);
+  background: var(--bg-editor-inline);
+  overflow-wrap: anywhere;
+}
+.goalCard h3 {
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+}
+.goalCard > strong {
+  font-size: var(--fs-input-large);
+}
+.goalCard p {
+  white-space: pre-wrap;
+}
+.workCard h3,
+.workCard summary {
+  padding-bottom: var(--space-1);
+  font-weight: 600;
+}
+.workCard summary {
+  cursor: pointer;
+}
+.workCard small {
+  font-weight: 400;
+  color: var(--fg-muted);
+  margin-inline-start: var(--space-2);
+}
+.workRow,
+.threadCard button,
+.hexLabel,
+.team button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.workRow {
+  display: flex;
+  width: 100%;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  padding: var(--space-2) var(--space-1);
+  border-top: 1px solid var(--border);
+  text-align: left;
+}
+.workDescription {
+  flex: 1 1 50%;
+  min-width: 0;
+}
+.workDescription > span {
+  display: block;
+  margin-top: var(--space-1);
+  color: var(--fg-secondary);
+}
+.workState {
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-small);
+  background: var(--bg-counter);
+  font-size: var(--fs-small);
+}
+.workState[data-state="inReview"],
+.workState[data-state="running"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.workState[data-state="blocked"] {
+  background: var(--bg-feedback-warning);
+  color: var(--warning);
+}
+.workState[data-state="done"] {
+  background: var(--bg-feedback-success);
+  color: var(--success);
+}
+.owner,
+.assignment,
+.team,
+.team button,
+.threadCard > button:first-child,
+.hexTeam,
+.legend,
+.legend span {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+.owner {
+  font-size: var(--fs-small);
+  overflow-wrap: anywhere;
+}
+.owner .avatar {
+  width: 20px;
+  height: 20px;
+}
+.workWait {
+  flex-basis: 100%;
+}
+.threadCard + .threadCard,
+.assignment + .assignment {
+  margin-top: var(--space-1-5);
+}
+.threadCard > button:first-child {
+  width: 100%;
+  text-align: start;
+  padding: 0;
+}
+.threadCard strong {
+  flex: 1;
+  min-width: 0;
+}
+.threadCard progress {
+  width: 3rem;
+  height: 0.4rem;
+  accent-color: var(--accent);
+}
+.threadCard p,
+.assignment p {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.team {
+  flex-wrap: wrap;
+  margin-top: var(--space-2);
+}
+.team button {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  padding: var(--space-1) var(--space-2);
+}
+.team button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.team button:hover,
+.workRow:hover,
+.threadCard button:hover,
+button.hexLabel:hover {
+  background: var(--bg-tree-hover);
+}
+.hive {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  margin: auto;
+  padding: var(--space-2);
+}
+.hive svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.hex,
+.hexDone {
+  fill: var(--bg-editor-inline);
+  stroke: var(--border-strong);
+}
+.hexDone {
+  fill: var(--bg-feedback-success);
+  stroke: var(--success);
+  stroke-width: 2;
+}
+.hexLabel {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  text-align: center;
+}
+div.hexLabel {
+  cursor: default;
+}
+.hexLabel strong,
+.hexLabel small {
+  max-width: 100%;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.hexLabel small,
+.hexLabel > span,
+.legend {
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+}
+.waitEdge {
+  stroke: var(--warning);
+  stroke-width: 2;
+  stroke-dasharray: 4 3;
+}
+.waitArrow {
+  fill: var(--warning);
+}
+.sentEdge {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+.legend {
+  justify-content: center;
+  flex-wrap: wrap;
+  margin-block-start: var(--space-3);
+}
+.legend i {
+  width: 1rem;
+  border-top: 2px solid var(--success);
+}
+.legend span:nth-child(2) i {
+  border-color: var(--accent);
+}
+.legend span:nth-child(3) i {
+  border-color: var(--warning);
+  border-style: dashed none none;
+}
+@container (max-width: 400px) {
+  .postText {
+    margin-inline-start: 0;
+  }
+  .graphBar {
+    display: flex;
+  }
+  .timeline {
+    flex: 1 0 100%;
+    order: 1;
+  }
+  .workDescription {
+    flex-basis: 100%;
+  }
+}

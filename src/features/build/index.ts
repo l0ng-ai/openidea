@@ -12,6 +12,7 @@ import { basename, useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import {
   maybeEditorService,
+  registerLaunchBuildFollower,
   registerMenuGroup,
   registerTitleItem,
   registerToolWindow,
@@ -20,6 +21,7 @@ import { BuildTitleItem } from "./BuildTitleItem";
 import { BuildHeaderActions, BuildView } from "./BuildView";
 import {
   BUILD_RUNNING,
+  followLaunchBuild,
   resetBuildRun,
   startBuild,
   startCompileFile,
@@ -59,6 +61,7 @@ function useErrorBadge(): number | null {
 
 export function activate(): () => void {
   const disposers = [
+    registerLaunchBuildFollower(followLaunchBuild),
     registerToolWindow({
       id: "build",
       title: "Build",
@@ -96,7 +99,11 @@ export function activate(): () => void {
               : typeof arg === "object" && arg !== null && "cmake" in arg
                 ? arg.cmake
                 : null;
-          await startBuild("build", null, activate, typeof cmake === "string" ? cmake : null);
+          const title =
+            typeof arg === "object" && arg !== null && "title" in arg && typeof arg.title === "string"
+              ? arg.title
+              : null;
+          await startBuild("build", null, activate, typeof cmake === "string" ? cmake : null, title);
         },
       },
       {

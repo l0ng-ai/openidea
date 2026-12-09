@@ -70,6 +70,55 @@ async function openHistory(page: Page, provider = task.provider) {
   return stream;
 }
 
+test("follows the reloaded history through layout changes after reopening a project", async ({ page }) => {
+  const stream = await openHistory(page);
+  const gap = () => stream.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+
+  await page.evaluate(
+    async ({ task, entries }) => {
+      const projectPath = "/src/platform/project.ts";
+      const trustPath = "/src/platform/projectTrust.ts";
+      const storePath = "/src/features/agents/store.ts";
+      const ipcPath = "/src/platform/ipc.ts";
+      const project = await import(projectPath);
+      const { commands } = await import(ipcPath);
+      const store: typeof AgentStore = await import(storePath);
+      const initial = project.useProject.getState().project;
+      (await import(trustPath)).provideProjectTrustPrompt(async () => true);
+      commands.closeProject = async () => {};
+      commands.openProject = async () => ({ status: "ok", data: initial });
+      commands.agentEntries = async () => ({ status: "ok", data: entries });
+
+      await project.closeProject();
+      await project.openProject(initial.root);
+      const state = store.useAgents.getState();
+      if (state.entries.has(task.id) || state.scrollPositions.has(task.id)) throw new Error("Project retained history");
+      store.useAgents.setState({ loaded: true, tasks: new Map([[task.id, task]]) });
+      store.openTaskInEditorLocation(task.id);
+    },
+    { task, entries },
+  );
+
+  await expect(stream.locator(":scope > *")).toHaveCount(80 * 3);
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+  await stream.evaluate(async (el) => {
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    // History rows can change height twice before WebKit delivers the resulting scroll event.
+    const row = el.lastElementChild as HTMLElement;
+    row.style.display = "none";
+    void el.scrollHeight;
+    row.style.removeProperty("display");
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+  });
+  await expect.poll(gap).toBeLessThanOrEqual(1);
+  await stream.hover();
+  await page.mouse.wheel(0, -240);
+  await expect(page.getByRole("button", { name: "Jump to Latest" })).toBeVisible();
+});
+
 test("shows the submitted Claude prompt above the composer before the first reply", async ({ page }) => {
   const stream = await openHistory(page, "claude");
   await page.evaluate(async () => {
