@@ -181,3 +181,88 @@ it("keeps the documents when the project window does not take them", async () =>
     await release();
   }
 });
+
+it("does not release text typed while the closing window's last save was written", async () => {
+  _resetLanguages();
+  const documents = activateEmbeddedDocuments();
+  const backend = ipcBackend as MemoryBackend;
+  const doc = await attachDocument("/p/a.txt");
+  const view = new EditorView({ doc: doc.text(), extensions: [doc.extension] });
+  const save = backend.save;
+  try {
+    view.dispatch({ changes: { from: 0, insert: "first " } });
+    let typed = false;
+    backend.save = async (...args) => {
+      const saved = await save.apply(backend, args);
+      if (!typed) {
+        typed = true;
+        view.dispatch({ changes: { from: 0, insert: "second " } });
+      }
+      return saved;
+    };
+    // The caller releases the documents once this resolves: nothing typed may still be unsaved.
+    await documents.saveAndHandOff("main", documents.save);
+    expect(backend.files.get("/p/a.txt")).toContain("second first ");
+    expect(documents.dirty()).toBe(false);
+  } finally {
+    backend.save = save;
+    view.destroy();
+    doc.release();
+    await documents.dispose();
+  }
+});
+
+it("closes after saving a file open under two paths, though the other path's document lags behind", async () => {
+  _resetLanguages();
+  const documents = activateEmbeddedDocuments();
+  const backend = ipcBackend as MemoryBackend;
+  const open = backend.open;
+  // A symbolic link: the backend serves both paths from one document.
+  backend.open = (path) => open.call(backend, path === "/p/link.txt" ? "/p/c.txt" : path);
+  const real = await attachDocument("/p/c.txt");
+  const link = await attachDocument("/p/link.txt");
+  const view = new EditorView({ doc: link.text(), extensions: [link.extension] });
+  try {
+    expect(link.doc).toBe(real.doc);
+    view.dispatch({ changes: { from: 0, insert: "linked " } });
+    await documents.saveAndHandOff("main", documents.save);
+    expect(backend.files.get("/p/c.txt")).toBe("linked third\n");
+  } finally {
+    backend.open = open;
+    view.destroy();
+    link.release();
+    real.release();
+    await documents.dispose();
+  }
+});
+
+it("does not save another window's edits that arrive while the closing window saves", async () => {
+  _resetLanguages();
+  const documents = activateEmbeddedDocuments();
+  const backend = ipcBackend as MemoryBackend;
+  const shared = await attachDocument("/p/b.txt");
+  const doc = await attachDocument("/p/a.txt");
+  const view = new EditorView({ doc: doc.text(), extensions: [doc.extension] });
+  const save = backend.save;
+  try {
+    view.dispatch({ changes: { from: 0, insert: "mine " } });
+    let patched = false;
+    backend.save = async (...args) => {
+      const saved = await save.apply(backend, args);
+      if (!patched) {
+        patched = true;
+        backend.patch(shared.doc, [{ from: 0, to: 0, insert: "theirs " }]);
+      }
+      return saved;
+    };
+    const before = backend.files.get("/p/b.txt");
+    await documents.saveAndHandOff("main", documents.save);
+    expect(backend.files.get("/p/b.txt")).toBe(before);
+  } finally {
+    backend.save = save;
+    view.destroy();
+    doc.release();
+    shared.release();
+    await documents.dispose();
+  }
+});
