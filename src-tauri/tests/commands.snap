@@ -308,6 +308,7 @@ doc_flutter_outline                          always             project_host bin
 doc_folding                                  always             project_host bindings async
 doc_highlights                               always             project_host bindings async
 doc_language                                 always             project_host bindings async
+doc_list                                     always             project_host bindings async
 doc_open                                     always             project_host bindings async
 doc_open_untitled                            always             project_host bindings async
 doc_open_virtual                             always             project_host bindings async
@@ -883,8 +884,10 @@ syntax_support                               always             project_host bin
 system_font_families                         always             desktop      bindings async
 system_probe_hotkeys                         always             desktop      bindings sync
 term_attach                                  always             project_host bindings async
+term_attach_passive                          always             project_host bindings async
 term_available_shells                        always             project_host bindings sync
 term_default_shell                           always             project_host bindings sync
+term_detach_passive                          always             project_host bindings sync
 term_is_busy                                 always             project_host bindings async
 term_kill                                    always             project_host bindings sync
 term_list                                    always             project_host bindings async
