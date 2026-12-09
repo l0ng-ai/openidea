@@ -83,7 +83,7 @@ export function stripCommentsAndStrings(src: string): string {
 
 function tokenize(code: string): Token[] {
   const tokens: Token[] = [];
-  const re = /`[^`\n]+`|[A-Za-z_$][\w$]*|\d[\w.]*|\S/g;
+  const re = /`[^`\n]+`|[\p{ID_Start}$_][\p{ID_Continue}$]*|\d[\w.]*|\S/gu;
   const lines = code.split("\n");
   for (let line = 0; line < lines.length; line++) {
     re.lastIndex = 0;
@@ -100,7 +100,7 @@ const TYPE_KEYWORDS = new Set(["class", "interface", "enum", "record", "object"]
 const NOT_TYPES = new Set(["new", "return", "throw", "else", "case", "assert", "yield", "await", "this", "super"]);
 const KOTLIN_DECL = /^(fun|val|var|class|object|interface|enum|data|sealed|abstract|open|private|public|internal|@)$/;
 const MEMBER_END = new Set([";", "{", "}", ")"]);
-const isIdent = (t: string | undefined) => !!t && /^[A-Za-z_$`]/.test(t);
+const isIdent = (t: string | undefined) => !!t && /^[\p{ID_Start}$_`]/u.test(t);
 const unquote = (t: string) => t.replace(/^`|`$/g, "");
 
 interface ClassFrame {

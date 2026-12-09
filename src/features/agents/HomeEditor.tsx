@@ -6,6 +6,7 @@ import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
 import { formatMessage, useTx, useTxTemplate } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
 import { Icon, Select, T, tooltipAttrs, type SelectOption } from "@/ui";
 import { defaultTaskProject } from "./project";
 import { maybeEditorService, usePaneShown, type EditorInput } from "@/workbench/contributions";
@@ -45,7 +46,7 @@ import {
   useAgents,
 } from "./store";
 import { useGitEnabled } from "@/platform/gitEnabled";
-import { useAgentSettings } from "./agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 import { openAutomationDialog } from "./automationsModel";
 import styles from "./Home.module.css";
 import { useSwarmMentions } from "./swarmMentions";
@@ -125,6 +126,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const providers = useAgents((s) => s.providers);
   const history = useAgents((s) => s.history);
   const composer = useAgents((s) => s.composers.get(HOME)) ?? emptyDraft();
+  const remote = useRemote((s) => s.session !== null);
   const project = useProject((s) => s.project);
   const [selected, setSelected] = useState(() =>
     defaultTaskProject(project, maybeEditorService()?.activePath() ?? null, draft.projectRoot),
@@ -267,7 +269,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const rawAgentCommands = useAgentCommands(provider?.id, null, provider?.commands ?? NO_COMMANDS);
   const agentCommands = useMemo(
     () =>
-      rawAgentCommands.some((c) => c.name === "swarm")
+      remote || rawAgentCommands.some((c) => c.name === "swarm")
         ? rawAgentCommands
         : [
             ...rawAgentCommands,
@@ -277,7 +279,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
               hint: SWARM_HINT,
             },
           ],
-    [rawAgentCommands, tx],
+    [rawAgentCommands, remote, tx],
   );
   const providerOptions: SelectOption[] = agentOptions(providers, tx, providerIcon);
 
@@ -314,8 +316,8 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
         null)
       : null;
   const isolationValue = selectedWorktree ? `wt:${selectedWorktree.cwd}` : isolation;
-  const typedSwarm = stripSwarmCommand(composer.text) !== null;
-  const swarmOn = (draft.swarm ?? false) || typedSwarm;
+  const swarmPrompt = remote ? null : stripSwarmCommand(composer.text);
+  const swarmOn = !remote && (!!draft.swarm || swarmPrompt !== null);
   const mentions = useSwarmMentions(swarmOn);
   const setSwarm = (on: boolean) => {
     updateDraft({ swarm: on });
@@ -324,7 +326,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   };
   const canStart =
     canSend(composer) &&
-    (!typedSwarm || (stripSwarmCommand(composer.text) ?? "").trim() !== "" || composer.images.length > 0) &&
+    (swarmPrompt === null || swarmPrompt.trim() !== "" || composer.images.length > 0) &&
     !!provider?.installed &&
     !unavailableModel &&
     !starting &&
@@ -421,7 +423,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                 agentName={provider?.name ?? tx("Agent")}
                 agentPicker={(phone) => (
                   <>
-                    {!phone && <SwarmToggle on={swarmOn} onChange={setSwarm} />}
+                    {!remote && !phone && <SwarmToggle on={swarmOn} onChange={setSwarm} />}
                     <span
                       className={styles.agentPicker}
                       {...tooltipAttrs(swarmOn ? `${tx("Coordinator")}: ${agentTitle}` : agentTitle, undefined, true)}
@@ -450,7 +452,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                       provider={provider?.id}
                       onChange={(id) => updateDraft({ provider: id, config: {} })}
                     />
-                    {phone && <SwarmToggle phone on={swarmOn} onChange={setSwarm} />}
+                    {!remote && phone && <SwarmToggle phone on={swarmOn} onChange={setSwarm} />}
                   </>
                 )}
                 config={config}

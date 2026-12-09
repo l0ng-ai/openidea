@@ -224,6 +224,33 @@ describe("sidebar, tab dot, and status bar indicators for closed chat tabs", () 
       act(dispose);
     }
   });
+
+  it("marks background work of a ready task without counting it as running", async () => {
+    backend.tasks = [
+      makeTask("bg-1", {
+        title: "Build watcher",
+        background: [{ id: "b1", kind: "local_bash", description: "sleep 900", startedMs: Date.now() }],
+      }),
+    ];
+    await connect();
+    const dispose = activate();
+    try {
+      await vi.waitFor(() => expect(useAgents.getState().loaded).toBe(true));
+      render(
+        <>
+          <AgentsView />
+          <AgentsStatus />
+        </>,
+      );
+
+      expect(screen.getByText("Build watcher")).toBeInTheDocument();
+      expect(screen.getByRole("img", { name: "Running in the background" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /1 in background/i })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /1 running/i })).not.toBeInTheDocument();
+    } finally {
+      act(dispose);
+    }
+  });
 });
 
 describe("reopen balloons, remote daemon restart detection, and browser online wake", () => {

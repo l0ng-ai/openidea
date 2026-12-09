@@ -124,7 +124,7 @@ import {
 import { age, branchLabel } from "./model";
 import { ImagePreview } from "./ImagePreview";
 import { imageSrc } from "./imageActions";
-import { useAgentSettings } from "./agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 import styles from "./Composer.module.css";
 import { isImeKey } from "@/platform/ime";
 import { ipcPath } from "@/platform/paths";

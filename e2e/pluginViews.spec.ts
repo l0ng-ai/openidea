@@ -52,9 +52,47 @@ test("plugin view groups keep their own tabs and disappear when no view applies"
   await expect(group).toBeVisible();
   await group.click();
   const pane = page.locator('[data-toolwindow="plugin.test.views.group:framework"]');
+  const header = pane.locator("header");
+  await expect(header.getByRole("tab")).toHaveText(["Framework", "Beans"]);
+  await expect(pane.locator('[data-toolwindow-body] [role="tablist"]')).toHaveCount(0);
+  await page.locator('[data-stripe-button="commit"]').click();
+  const commitHeader = page.locator('[data-toolwindow="commit"] header');
+  await expect(commitHeader.getByRole("tab").first()).toBeVisible();
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate(async (theme) => {
+      const path = "/src/workbench/theme.ts";
+      await (await import(/* @vite-ignore */ path)).setTheme(theme);
+    }, theme);
+    for (const width of [320, 160]) {
+      await page.evaluate(async (width) => {
+        const path = "/src/workbench/toolwindows/store.ts";
+        (await import(/* @vite-ignore */ path)).setToolWindowSize("right", width);
+      }, width);
+      const metrics = (element: HTMLElement) => {
+        const bounds = element.getBoundingClientRect();
+        const tab = element.querySelector('[role="tab"]')!.getBoundingClientRect();
+        return { inset: tab.left - bounds.left, height: bounds.height };
+      };
+      expect(await header.evaluate(metrics)).toEqual(await commitHeader.evaluate(metrics));
+      const [bounds, hide] = await Promise.all([
+        header.boundingBox(),
+        header.getByRole("button", { name: "Hide", exact: true }).boundingBox(),
+      ]);
+      expect(hide!.x + hide!.width).toBeLessThanOrEqual(bounds!.x + bounds!.width);
+    }
+  }
+  await page.evaluate(async () => {
+    const path = "/src/workbench/toolwindows/store.ts";
+    (await import(/* @vite-ignore */ path)).setToolWindowSize("right", 320);
+  });
   await expect(pane.getByRole("tab")).toHaveText(["Framework", "Beans"]);
   await expect(pane.getByText("routes content")).toBeVisible();
   await pane.getByRole("tab", { name: "Beans", exact: true }).click();
+  await expect(pane.getByText("beans content")).toBeVisible();
+  await header.getByRole("tab", { name: "Beans", exact: true }).press("ArrowLeft");
+  await expect(header.getByRole("tab", { name: "Framework", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(pane.getByText("routes content")).toBeVisible();
+  await header.getByRole("tab", { name: "Framework", exact: true }).press("ArrowRight");
   await expect(pane.getByText("beans content")).toBeVisible();
   await context(true, false);
   await expect(pane.getByRole("tab", { name: "Beans", exact: true })).toHaveCount(0);

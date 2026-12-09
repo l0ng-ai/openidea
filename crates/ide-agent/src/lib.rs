@@ -16,6 +16,7 @@ mod config;
 mod conversation;
 mod elicitation;
 mod external;
+mod frontmatter;
 mod handoff;
 pub mod hermes;
 mod images;
@@ -206,6 +207,9 @@ pub(crate) const LIMITS_UPDATE: &str = "openidea_limits";
 /// A native agent's own update: the background tasks its session runs
 /// (see [`TaskState::background_tasks`]).
 pub(crate) const BACKGROUND_TASKS_UPDATE: &str = "openidea_background_tasks";
+/// A native agent's own update: an autonomous turn — one it started itself after a turn
+/// ended, such as when a background task woke it — began or ended.
+pub(crate) const SESSION_STATE_UPDATE: &str = "openidea_session_state";
 /// A native agent's diagnostic, including warnings emitted before a session exists.
 pub(crate) const WARNING_NOTIFICATION: &str = "_openidea/warning";
 /// Referenced files up to this size are embedded in the prompt (when the agent takes it).
@@ -958,6 +962,9 @@ struct TaskState {
     needs_handoff: bool,
     /// A turn is running or about to (prompts arriving now are queued).
     busy: bool,
+    /// `busy` is an autonomous turn the agent started itself (a background task woke it),
+    /// not one of our prompts: its own idle report ends it.
+    autonomous: bool,
     /// Prompt handed to a spawned `run()` before `show_prompt` has appended it to `entries`,
     /// so a shutdown landing in between still preserves it.
     pending_prompt: Option<AgentPrompt>,
@@ -4463,6 +4470,7 @@ impl Task {
                 pending_native_fork: file.pending_native_fork,
                 needs_handoff: file.needs_handoff,
                 busy: false,
+                autonomous: false,
                 pending_prompt: None,
                 active_scheduled_turn: None,
                 background_tasks: Vec::new(),
@@ -4659,6 +4667,75 @@ impl Task {
         let cleared = !std::mem::take(&mut self.state.lock().task.background).is_empty();
         if cleared {
             self.emit_task();
+        }
+    }
+
+    /// Starts or ends an autonomous turn: one the agent began itself, such as when a
+    /// background task woke it. It is busy like a prompted turn, so messages sent now queue
+    /// and Stop cancels it; the agent's own idle report ends it.
+    fn set_autonomous(self: &Arc<Self>, running: bool, epoch: u64) {
+        if running {
+            let started = {
+                let mut s = self.state.lock();
+                if self.shared.shut_down_since(epoch) || s.busy || s.task.status != AgentStatus::Ready {
+                    return;
+                }
+                s.autonomous = true;
+                s.busy = true;
+                s.active_scheduled_turn = None;
+                s.change_status(AgentStatus::Running, None);
+                true
+            };
+            if started {
+                self.persist_for_epoch(epoch);
+                self.emit_task();
+            }
+            return;
+        }
+        let (dirty, stopped, next) = {
+            let mut s = self.state.lock();
+            if self.shared.shut_down_since(epoch) || !s.autonomous {
+                return;
+            }
+            if s.task.status == AgentStatus::Archived {
+                s.autonomous = false;
+                s.busy = false;
+                return;
+            }
+            s.autonomous = false;
+            let stopped = self.explicit_stop.swap(false, Ordering::AcqRel);
+            self.cancel_pending.store(false, Ordering::Release);
+            self.send_now.store(false, Ordering::Release);
+            let dirty = self.end_turn(&mut s, Some(now_ms()));
+            s.busy = false;
+            s.active_scheduled_turn = None;
+            let next = if stopped || s.task.queue.is_empty() {
+                s.change_status(AgentStatus::Ready, None);
+                if !stopped {
+                    s.task.unread = true;
+                }
+                None
+            } else {
+                let item = s.task.queue.remove(0);
+                s.busy = true;
+                s.pending_prompt = Some(item.prompt.clone());
+                s.active_scheduled_turn = item.scheduled.clone();
+                s.change_status(AgentStatus::Running, None);
+                Some((item.prompt, item.scheduled))
+            };
+            (dirty, stopped, next)
+        };
+        self.mark_dirty(dirty);
+        self.persist_for_epoch(epoch);
+        self.emit_task();
+        if !stopped && next.is_none() {
+            self.emit_attention(AgentAttentionReason::Finished);
+        }
+        if let Some((prompt, scheduled)) = next {
+            let task = self.clone();
+            self.shared.runtime.spawn(async move { task.run_scheduled(prompt, scheduled, epoch).await });
+        } else {
+            self.release_when_idle();
         }
     }
 
@@ -4866,6 +4943,7 @@ impl Task {
             if was_live || s.busy || in_flight {
                 let was_waiting_for_input = s.task.status == AgentStatus::NeedsInput;
                 s.busy = false;
+                s.autonomous = false;
                 if let Some(unsent) = s.pending_prompt.take()
                     && !archived
                 {
@@ -5595,6 +5673,7 @@ impl Task {
             let dirty = s.history.conversation.settle(now);
             let approval_mode = config::approval_fingerprint(&s.task.config);
             s.busy = false;
+            s.autonomous = false;
             s.active_scheduled_turn = None;
             if reason == InterruptionReason::NetworkTimeout {
                 s.task.background.clear();
@@ -5863,6 +5942,7 @@ impl Task {
             dirty.push((None, i));
             s.task.background.clear();
             s.busy = false;
+            s.autonomous = false;
             s.active_scheduled_turn = None;
             match failure.limit {
                 Some(resets) => {
@@ -6914,6 +6994,16 @@ impl Task {
                 // The last one finished while the agent is up: the usual delay starts over.
                 if self.set_background_tasks(tasks) {
                     self.release_when_idle();
+                }
+            }
+            return;
+        }
+        if kind == SESSION_STATE_UPDATE {
+            if !self.replaying.load(Ordering::Acquire) {
+                match update.get("state").and_then(Value::as_str) {
+                    Some("running") => self.set_autonomous(true, epoch),
+                    Some("idle") => self.set_autonomous(false, epoch),
+                    _ => {}
                 }
             }
             return;

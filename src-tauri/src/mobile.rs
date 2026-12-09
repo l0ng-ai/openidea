@@ -16,7 +16,7 @@ use ide_host::catalogue::TrustClass;
 use ide_host::rpc::{self, Dispatcher};
 use ide_jsonrpc::Peer;
 use ide_language::LanguageInfo;
-use ide_pair::{DeviceStore, Listener, Session, SessionHandler};
+use ide_pair::{DeviceStore, Listener, Session, SessionHandler, scope_for, scope_of};
 use parking_lot::Mutex;
 use serde::Serialize;
 use specta::Type;
@@ -26,27 +26,12 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Manager, State};
 
-/// Every phone window's label starts with this, then the device's scope.
-const WINDOW_PREFIX: &str = "mobile-";
 /// How long a pairing code stays valid.
 const TICKET_TTL: Duration = Duration::from_secs(300);
 /// The desktop's recent projects, which the phone lists as its own.
 const PROJECTS_COMMAND: &str = "recent_projects";
 /// Commands after which a phone's project is recorded in the recent projects.
 const RECORDED_COMMANDS: [&str; 1] = ["open_project"];
-
-/// The prefix of a device's windows: `mobile-<first 12 characters of its id>-`.
-pub fn scope_for(device_id: &str) -> String {
-    let short: String = device_id.chars().take(12).collect();
-    format!("{WINDOW_PREFIX}{short}-")
-}
-
-/// The device scope of a phone's window, `None` for the desktop's own windows.
-pub fn scope_of(window: &str) -> Option<&str> {
-    let rest = window.strip_prefix(WINDOW_PREFIX)?;
-    let end = rest.find('-')?;
-    Some(&window[..WINDOW_PREFIX.len() + end + 1])
-}
 
 pub struct Mobile {
     key_file: PathBuf,
@@ -242,18 +227,3 @@ pub async fn mobile_device_remove(app: AppHandle, state: State<'_, AppState>, id
 }
 
 ide_command::desktop_domain!(mobile_cancel_pairing, mobile_device_remove, mobile_devices, mobile_pair);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_phone_window_belongs_to_its_device_scope() {
-        let scope = scope_for("4f6c2a9b81d3e5f7a0b2c4d6e8f0");
-        assert_eq!(scope, "mobile-4f6c2a9b81d3-");
-        assert_eq!(scope_of(&format!("{scope}1")), Some(scope.as_str()));
-        assert_eq!(scope_of("main"), None);
-        assert_eq!(scope_of("settings-main"), None);
-        assert_eq!(scope_of("mobile-"), None);
-    }
-}
