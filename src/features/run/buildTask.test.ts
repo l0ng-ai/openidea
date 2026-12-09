@@ -48,6 +48,64 @@ describe("before-launch build results", () => {
     },
   );
 
+  it("runs the builds of configurations started together one after another", async () => {
+    const finish: Array<(status: string) => void> = [];
+    dispose = registerAction({
+      id: "build.buildModule",
+      title: "Build",
+      run: () => {
+        setContext("build.running", true);
+        return new Promise<void>((resolve) => {
+          finish.push((status) => {
+            setContext("build.lastStatus", status);
+            setContext("build.running", false);
+            resolve();
+          });
+        });
+      },
+    });
+    const first = buildTask("build.buildModule", {});
+    const second = buildTask("build.buildModule", {});
+    const third = buildTask("build.buildModule", {});
+    await vi.waitFor(() => expect(finish).toHaveLength(1));
+    finish[0]!("failed");
+    // A failed build does not keep the next configuration from building.
+    expect(await first).toBe("Build failed");
+    await vi.waitFor(() => expect(finish).toHaveLength(2));
+    finish[1]!("success");
+    expect(await second).toBeNull();
+    await vi.waitFor(() => expect(finish).toHaveLength(3));
+    finish[2]!("success");
+    expect(await third).toBeNull();
+  });
+
+  it("cancels the waiting builds along with the cancelled one", async () => {
+    let finish!: () => void;
+    const run = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = () => {
+            setContext("build.lastStatus", "cancelled");
+            resolve();
+          };
+        }),
+    );
+    dispose = registerAction({ id: "build.buildModule", title: "Build", run });
+    const first = buildTask("build.buildModule", {});
+    const second = buildTask("build.buildModule", {});
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    finish();
+    expect(await first).toBe("Build cancelled");
+    expect(await second).toBe("Build cancelled");
+    expect(run).toHaveBeenCalledOnce();
+
+    // The next launch builds again.
+    const later = buildTask("build.buildModule", {});
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+    finish();
+    await later;
+  });
+
   it("reports an existing build without changing its result", async () => {
     const run = vi.fn();
     dispose = registerAction({ id: "build.buildModule", title: "Build", run });
