@@ -170,6 +170,15 @@ Running a .NET Project configuration, or a project file from the Project view, w
 
 **Debug** also works for `dotnet test` configurations, C# test gutter icons and items in the test tree: VSTest runs pause the test host with `VSTEST_HOST_DEBUG=1` (attaching netcoredbg to each test host process, including multi-target runs), while single-project Microsoft.Testing.Platform runs build the test assembly and start it with `--debug` before attaching. The test tree and console stay in the **Run** window. If netcoredbg is missing, a notification offers to install it.
 
+### Exceptions
+
+A .NET session always stops at an unhandled exception. The **Exception Breakpoints** section of the Breakpoints dialog (⌘⇧F8 / Ctrl+Shift+F8) adds two netcoredbg filters, both off by default:
+
+- **All Exceptions**: stops where any exception is thrown, caught or not.
+- **User-Unhandled Exceptions**: stops when an exception leaves your code and a library catches it, for example one thrown in a `Task.Run` delegate.
+
+The field under a filter limits it to some exception types: full names such as `System.ArgumentException`, separated by commas or spaces; a nested type is `Namespace.Outer.Inner`. Names are matched exactly, so a base type does not include the types derived from it. Start the list with `!` to stop at every type except the listed ones. Changes apply to running sessions. netcoredbg counts every assembly whose symbols are loaded as your code, so with **Do not step into library scripts** off, an exception caught inside such a library is not user-unhandled.
+
 ### External code
 
 **Do not step into library scripts** (Settings › Build, Execution, Deployment › Debugger › Stepping) is .NET's Just My Code, on by default: Step Into steps over NuGet packages and the framework, and their stack frames show **no symbols**.
@@ -189,6 +198,9 @@ See [Debugging](/en/guide/debugging).
 - csharp-ls doesn't report the current parameter while you type the last argument, so parameter info bolds the first one. Roslyn does.
 - netcoredbg has no prebuilt download for Intel Macs or Windows on ARM64, so **Install** isn't offered there. [Build it from source](https://github.com/Samsung/netcoredbg#building-from-source-code), then put `netcoredbg` on `PATH` or set its executable path in **Settings › Languages & Frameworks › Language Servers**.
 - Assemblies without symbols are not decompiled, and breakpoints can't be set in downloaded or decompiled sources yet. Attaching to a running process doesn't download symbols.
+- netcoredbg has no async call stacks: in a method resumed after an `await`, the frames below it are the runtime's, not the methods that awaited it.
+- netcoredbg has no object IDs (Rider's **Mark Object**): a value can only be reached through the variables and expressions of the current frame.
+- Exception breakpoints can't have a condition other than the list of types, such as an expression on the exception, and can't be limited to the place that throws.
 - There is no designer for WinForms, WPF or XAML.
 - Razor needs roslyn-language-server (and so the .NET 10 SDK); with csharp-ls, `.cshtml` and `.razor` files have highlighting and the IDE's own features only.
 - Razor views of .NET Framework (ASP.NET MVC 5) projects get highlighting only: Roslyn's Razor support is for ASP.NET Core.

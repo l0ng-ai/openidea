@@ -149,6 +149,15 @@ xUnit、NUnit 和 MSTest 模板默认已引用 `coverlet.collector`。如果配�
 
 `dotnet test` 配置、C# 测试行号栏图标以及测试树中的测试项也支持 **调试**：VSTest 通过 `VSTEST_HOST_DEBUG=1` 暂停测试宿主进程并由 netcoredbg 附加（支持多目标框架运行），单项目的 Microsoft.Testing.Platform 测试会先构建测试程序集再以 `--debug` 启动并附加调试器；测试树与输出控制台仍保留在 **运行** 窗口中。缺少 netcoredbg 时会弹出通知提供安装。
 
+### 异常
+
+.NET 会话总是在未处理的异常处停下。断点对话框（⌘⇧F8 / Ctrl+Shift+F8）的 **异常断点** 一节另有 netcoredbg 的两个过滤器，默认都关闭：
+
+- **All Exceptions**：任何异常抛出时停下，不论是否被捕获。
+- **User-Unhandled Exceptions**：异常离开你的代码、由库捕获时停下，例如 `Task.Run` 委托中抛出的异常。
+
+过滤器下方的输入框把它限定为某些异常类型：填完整名称，如 `System.ArgumentException`，用逗号或空格分隔；嵌套类型写作 `Namespace.Outer.Inner`。名称按原样匹配，填基类型不包括它的派生类型。列表开头加 `!` 表示在所列类型之外的所有异常处停下。修改会应用到正在运行的会话。netcoredbg 把加载了符号的程序集都当作你的代码，所以关闭 **不要步入库脚本** 后，在这类库内部被捕获的异常不算 user-unhandled。
+
 ### 外部代码
 
 **不要步入库脚本**（设置 › 构建、执行、部署 › 调试器 › 单步执行）即 .NET 的“仅我的代码”，默认开启：单步步入会跳过 NuGet 包和框架代码，它们的栈帧显示**无符号**。
@@ -168,4 +177,7 @@ xUnit、NUnit 和 MSTest 模板默认已引用 `coverlet.collector`。如果配�
 - 使用 csharp-ls 时，输入最后一个实参的过程中它不返回当前参数，参数信息会加粗第一个参数。Roslyn 没有这个问题。
 - netcoredbg 没有 Intel Mac 和 Windows ARM64 的预编译包，这两个平台不提供**安装**。请[从源码编译](https://github.com/Samsung/netcoredbg#building-from-source-code)，然后把 `netcoredbg` 放到 `PATH` 上，或在 **Settings › Languages & Frameworks › Language Servers** 里设置它的可执行文件路径。
 - 没有符号的程序集不会反编译，也还不能在下载的源代码或反编译代码中设置断点。附加到运行中的进程时不会下载符号。
+- netcoredbg 没有 Async 调用栈：方法在 `await` 之后恢复执行时，它下面的帧属于运行时，而不是等待它的那些方法。
+- netcoredbg 没有对象 ID（Rider 的 **Mark Object**）：只能通过当前帧的变量和表达式访问一个值。
+- 异常断点除类型列表外不能设置其他条件（例如针对异常对象的表达式），也不能限定抛出位置。
 - 没有 WinForms、WPF 或 XAML 设计器。

@@ -3003,6 +3003,8 @@
   "Enable Any exception": "Enable Any exception",
   "Stops at every exception thrown in a Java debug session.": "Stops at every exception thrown in a Java debug session.",
   "No class chosen": "No class chosen",
+  "Exception types": "Exception types",
+  "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these.": "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these.",
   "Exception class": "Exception class",
   "Exception class name": "Exception class name",
   "Caught exception": "Caught exception",

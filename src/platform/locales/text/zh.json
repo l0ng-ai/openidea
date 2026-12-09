@@ -2146,6 +2146,8 @@
   "Enable Any exception": "启用“任何异常”",
   "Stops at every exception thrown in a Java debug session.": "在 Java 调试会话中抛出的每个异常处停止。",
   "No class chosen": "未选择类",
+  "Exception types": "异常类型",
+  "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these.": "异常类型的完整名称，用逗号或空格分隔。开头加 ! 表示在这些类型之外的所有异常处停下。",
   "Exception class": "异常类",
   "Exception class name": "异常类名",
   "Caught exception": "已捕获的异常",
