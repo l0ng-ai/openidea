@@ -128,23 +128,21 @@ describe("renaming an editor tab", () => {
     expect(rename).toHaveBeenCalledWith(expect.anything(), "Focused");
   });
 
-  it("double-click renames a session tab and still maximizes every other tab", () => {
+  it("does not rename on double-click", () => {
     show();
     render(<EditorAreaView />);
+    fireEvent.doubleClick(screen.getByRole("tab", { name: "Question" }));
     fireEvent.doubleClick(screen.getByRole("tab", { name: "Notes" }));
     expect(hideAll).toHaveBeenCalledWith("toolwindow.hideAll");
     expect(screen.queryByRole("textbox", { name: "New name" })).toBeNull();
-
-    fireEvent.doubleClick(screen.getByRole("tab", { name: "Question" }));
-    expect(field().value).toBe("Question");
-    expect(ctrl.keepTab).not.toHaveBeenCalled();
+    expect(rename).not.toHaveBeenCalled();
   });
 
-  it("keeps a preview session tab and starts renaming it", () => {
+  it("keeps a preview tab on double-click without renaming it", () => {
     show([tab("session", "renamable", true)]);
     render(<EditorAreaView />);
     fireEvent.doubleClick(screen.getByRole("tab", { name: "Question" }));
     expect(ctrl.keepTab).toHaveBeenCalledWith("p1", "session");
-    expect(field()).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "New name" })).toBeNull();
   });
 });

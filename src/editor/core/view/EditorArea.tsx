@@ -4,8 +4,7 @@ import { useFilePresentations } from "@/ui/filePresentation";
  * The editor area: split layout of panes, each with IDEA-style tabs (preview
  * tab in italics, pinned tabs, modified dot, file icons coloured by file
  * decorations, middle-click close, Alt+click close others, double-click to
- * keep a preview / maximize the editor — or rename an agent session tab —
- * context menu) and the active editor.
+ * keep a preview / maximize the editor, context menu) and the active editor.
  */
 import {
   Fragment,
@@ -77,7 +76,6 @@ import {
 import {
   editorController,
   isTextInput,
-  requestTabRename,
   tabIcon,
   tabTitle,
   tabTint,
@@ -554,16 +552,8 @@ function PaneView({ paneId }: { paneId: string }) {
       // IDEA: a double click on the strip's empty part maximizes the editor, as on a tab.
       onBlankDoubleClick={() => void executeAction("toolwindow.hideAll")}
       onDoubleClick={(id) => {
-        const tab = pane.tabs.find((t) => t.id === id);
-        if (!tab) return;
-        // Agent session tabs rename in place. Every other tab follows IDEA: a preview
-        // tab becomes a regular one, and any other tab maximizes the editor.
-        if (kinds.get(tab.input.kind)?.rename) {
-          if (tab.preview) ctrl.keepTab(paneId, id);
-          requestTabRename(paneId, id);
-          return;
-        }
-        if (tab.preview) ctrl.keepTab(paneId, id);
+        // IDEA: a preview tab becomes a regular one; any other tab maximizes the editor.
+        if (pane.tabs.find((t) => t.id === id)?.preview) ctrl.keepTab(paneId, id);
         else void executeAction("toolwindow.hideAll");
       }}
       onContextMenu={(id, e) => {
