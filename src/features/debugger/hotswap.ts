@@ -23,7 +23,7 @@ import { executeAction } from "@/platform/actions";
 import { parseJavaArgs, resolveJavaLaunch } from "@/platform/javaLaunch";
 import { basename, useProject } from "@/platform/project";
 import { onEditorEvent } from "@/editor/api";
-import { followLaunchBuild } from "@/features/build/store";
+import { followLaunchBuild } from "@/workbench/contributions";
 import { workflowSettings } from "@/platform/workflowSettings";
 import {
   maybeEditorService,

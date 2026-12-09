@@ -29,7 +29,13 @@ import {
 } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { workflowSettings, type BuildToolWindowWhen } from "@/platform/workflowSettings";
-import { maybeEditorService, notifications, notifyBuildCompleted, toolWindowService } from "@/workbench/contributions";
+import {
+  maybeEditorService,
+  notifications,
+  notifyBuildCompleted,
+  registerLaunchBuildFollower,
+  toolWindowService,
+} from "@/workbench/contributions";
 import { cancelTask, removeTask, upsertTask, useTasks } from "@/workbench/tasks";
 import {
   appendOutput,
@@ -588,6 +594,8 @@ export function followLaunchBuild(
     },
   };
 }
+
+registerLaunchBuildFollower(followLaunchBuild);
 
 /** Opens the source of a build message; `focus` moves focus to the editor (otherwise a preview). */
 export function navigateToMessage(m: BuildMessage, focus: boolean) {
