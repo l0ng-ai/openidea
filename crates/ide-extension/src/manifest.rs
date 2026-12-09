@@ -186,6 +186,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "problems-changed",
     "project-closed",
     "watched-files-changed",
+    "java-classes-redefined",
 ];
 
 impl std::fmt::Display for ActivationEvent {
@@ -476,7 +477,8 @@ impl Manifest {
             {
                 self.needs_api(&format!("`{event}`"), 18)?;
             }
-            if matches!(event, ActivationEvent::Event(kind) if kind == "run-started") {
+            if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "run-started" | "java-classes-redefined"))
+            {
                 self.needs_api(&format!("`{event}`"), 21)?;
             }
             if !seen.insert(event) {
@@ -1115,6 +1117,21 @@ mod net_ask_api_tests {
                 } else {
                     assert!(parsed.unwrap_err().contains("new in plugin API 1.18"), "{kind} {engine}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn java_classes_redefined_event_requires_api_1_21() {
+        for engine in ["^1.20", "^1.21"] {
+            let manifest = format!(
+                "id = 'test'\nname = 'Test'\nversion = '0.1.0'\nwasm = 'plugin.wasm'\nengines.openidea = '{engine}'\nactivation = [\"on-event:java-classes-redefined\"]\n"
+            );
+            let parsed = Manifest::parse(&manifest);
+            if engine == "^1.21" {
+                parsed.unwrap();
+            } else {
+                assert!(parsed.unwrap_err().contains("new in plugin API 1.21"), "{engine}");
             }
         }
     }

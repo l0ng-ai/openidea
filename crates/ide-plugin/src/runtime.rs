@@ -1088,6 +1088,10 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
             kind: "watched-files-changed".into(),
             data: serde_json::to_string(&batch).expect("file paths serialize"),
         }),
+        WorkbenchEvent::JavaClassesRedefined(value) => wit_events::Event::Other(wit_types::Extension {
+            kind: "java-classes-redefined".into(),
+            data: serde_json::to_string(&value).expect("redefined classes serialize"),
+        }),
         WorkbenchEvent::EditorFocused(p) => wit_events::Event::EditorFocused(p),
         WorkbenchEvent::VcsChanged(p) => wit_events::Event::VcsChanged(p),
         WorkbenchEvent::ProblemsChanged => {
@@ -3197,6 +3201,17 @@ mod tests {
             assert_eq!(extension.kind, kind);
             assert_eq!(extension.data, r#"{"row":51}"#);
         }
+    }
+
+    #[test]
+    fn a_java_classes_redefined_event_leaves_through_other() {
+        let event = WorkbenchEvent::JavaClassesRedefined(crate::JavaClassesRedefined {
+            classes: vec!["com.x.App".into(), "com.x.App$Inner".into()],
+            error: None,
+        });
+        let wit_events::Event::Other(extension) = event_to_wit(event) else { panic!("other") };
+        assert_eq!(extension.kind, "java-classes-redefined");
+        assert_eq!(extension.data, r#"{"classes":["com.x.App","com.x.App$Inner"],"error":null}"#);
     }
 
     #[cfg(windows)]

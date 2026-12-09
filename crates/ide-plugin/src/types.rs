@@ -176,11 +176,14 @@ pub enum EventKind {
     ProjectClosed,
     /// Paths outside the project watched with `events.watch-paths` changed (API 1.18).
     WatchedFilesChanged,
+    /// A Java debug session redefined classes through HotSwap (API 1.21):
+    /// JSON `{classes, error}` (`Event::Other`).
+    JavaClassesRedefined,
     Scheduled,
 }
 
 impl EventKind {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
@@ -201,6 +204,7 @@ impl EventKind {
         Self::ProblemsChanged,
         Self::ProjectClosed,
         Self::WatchedFilesChanged,
+        Self::JavaClassesRedefined,
         Self::Scheduled,
     ];
 
@@ -226,6 +230,7 @@ impl EventKind {
             Self::ProblemsChanged => "problems-changed",
             Self::ProjectClosed => "project-closed",
             Self::WatchedFilesChanged => "watched-files-changed",
+            Self::JavaClassesRedefined => "java-classes-redefined",
             Self::Scheduled => "scheduled",
         }
     }
@@ -297,6 +302,17 @@ pub struct FilesChanged {
     pub created: Vec<String>,
     pub modified: Vec<String>,
     pub removed: Vec<String>,
+}
+
+/// A Java debug session's HotSwap reload (API 1.21): the fully qualified names
+/// of the classes java-debug redefined, and the failure message when the reload
+/// failed (or the "JVM contains obsolete methods" note), so a plugin's agent can
+/// run its framework refresh without redefining the classes again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct JavaClassesRedefined {
+    pub classes: Vec<String>,
+    pub error: Option<String>,
 }
 
 /// The focused editor's input mode and optional visual sub-mode.
@@ -393,6 +409,8 @@ pub enum WorkbenchEvent {
     /// Changes to paths outside the project watched with `events.watch-paths` (API 1.18);
     /// `project` is the project the watch belongs to, `generation` is unset.
     WatchedFilesChanged(FilesChanged),
+    /// A Java debug session redefined classes through HotSwap (API 1.21).
+    JavaClassesRedefined(JavaClassesRedefined),
     Scheduled,
 }
 
@@ -419,6 +437,7 @@ impl WorkbenchEvent {
             Self::ProblemsChanged => EventKind::ProblemsChanged,
             Self::ProjectClosed(_) => EventKind::ProjectClosed,
             Self::WatchedFilesChanged(_) => EventKind::WatchedFilesChanged,
+            Self::JavaClassesRedefined(_) => EventKind::JavaClassesRedefined,
             Self::Scheduled => EventKind::Scheduled,
         }
     }

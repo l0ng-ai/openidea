@@ -6,7 +6,7 @@
  */
 import { readClipboardPlainText, readClipboardPng, writeClipboardText } from "@/platform/clipboard";
 import { choosePath, chooseSavePath } from "@/platform/choosePath";
-import { providePluginTestParser, providePluginTestSelector } from "@/workbench/contributions";
+import { onJavaClassesRedefined, providePluginTestParser, providePluginTestSelector } from "@/workbench/contributions";
 import {
   contentTabData,
   contentTabKey,
@@ -503,6 +503,9 @@ function trackWorkbenchEvents(): () => void {
   const offVcs = onIdeEvent("vcsChanged", (e) => {
     if (wanted.has("vcs-changed")) post({ kind: "vcsChanged", value: e.root });
   });
+  const offHotSwap = onJavaClassesRedefined((e) => {
+    if (wanted.has("java-classes-redefined")) post({ kind: "javaClassesRedefined", value: e });
+  });
   // Diagnostics arrive from language servers and builds without a file event; plugins
   // that draw them (Inspection Lens) re-read the snapshot when this fires. Typo and
   // other UI-side inspections publish through localDiagnostics instead, without an
@@ -518,6 +521,7 @@ function trackWorkbenchEvents(): () => void {
     offProject();
     offActions();
     offVcs();
+    offHotSwap();
     offSettings();
     offProblems();
     offLocalProblems();

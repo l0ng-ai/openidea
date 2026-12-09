@@ -40,7 +40,11 @@ import { IpcError, type DebugCapabilities, type DebugSessionId } from "@/platfor
 import { getContext } from "@/platform/context";
 import { _resetI18nForTests, setLocale } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
-import { notifyBuildCompleted } from "@/workbench/contributions";
+import {
+  notifyBuildCompleted,
+  onJavaClassesRedefined,
+  type JavaClassesRedefinedEvent,
+} from "@/workbench/contributions";
 import {
   cancelHotSwapBuild,
   hotSwapMenuItems,
@@ -243,6 +247,30 @@ describe("HotSwap", () => {
     expect(hotSwapMessage(1, []).title).toBe("1 class reloaded");
     expect(hotSwapMessage(3, []).title).toBe("3 classes reloaded");
     expect(hotSwapMessage(3, ["boom"])).toMatchObject({ level: "error", body: "boom" });
+  });
+
+  it("reports what a reload redefined to java-classes-redefined listeners", async () => {
+    const seen: JavaClassesRedefinedEvent[] = [];
+    const off = onJavaClassesRedefined((e) => seen.push(e));
+    try {
+      await reloadChangedClasses();
+      expect(seen).toEqual([{ classes: ["com.x.A", "com.x.B"], error: null }]);
+
+      const refused = "Failed to redefine classes: add method not implemented";
+      ipc.debugRedefineClasses.mockImplementation(() => ipc.ok({ changedClasses: [], errorMessage: refused }));
+      await reloadChangedClasses(false);
+      expect(seen.at(-1)).toEqual({ classes: [], error: refused });
+
+      ipc.debugRedefineClasses.mockImplementation(() => ipc.ok({ changedClasses: [], errorMessage: null }));
+      await reloadChangedClasses(false);
+      expect(seen).toHaveLength(2);
+    } finally {
+      off();
+    }
+
+    ipc.javaBuildWorkspace.mockResolvedValueOnce({ status: "ok", data: "failed" });
+    await reloadChangedClasses();
+    expect(seen).toHaveLength(2);
   });
 
   it.each([0, 1, 3])("reports obsolete methods as a reload warning even with %s returned classes", (changed) => {

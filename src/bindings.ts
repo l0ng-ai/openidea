@@ -9486,7 +9486,12 @@ export type EventKind = "document-changed" | "websocket-ready" | "file-closed" |
 /**  A project was closed (or its window closed): the project root path. */
 "project-closed" | 
 /**  Paths outside the project watched with `events.watch-paths` changed (API 1.18). */
-"watched-files-changed" | "scheduled";
+"watched-files-changed" | 
+/**
+ *  A Java debug session redefined classes through HotSwap (API 1.21):
+ *  JSON `{classes, error}` (`Event::Other`).
+ */
+"java-classes-redefined" | "scheduled";
 
 export type ExceptionClassBreakpoint = {
 	id: string,
@@ -11790,6 +11795,17 @@ export type IssueLink = {
 export type JavaBuildStatus = "failed" | "succeeded" | 
 /**  Compiled, but some project has compile errors. */
 "withErrors" | "cancelled";
+
+/**
+ *  A Java debug session's HotSwap reload (API 1.21): the fully qualified names
+ *  of the classes java-debug redefined, and the failure message when the reload
+ *  failed (or the "JVM contains obsolete methods" note), so a plugin's agent can
+ *  run its framework refresh without redefining the classes again.
+ */
+export type JavaClassesRedefined = {
+	classes: string[],
+	error: string | null,
+};
 
 /**  One error diagnostic; `line` / `column` are 1-based for display. */
 export type JavaCompileError = {
@@ -18966,7 +18982,9 @@ export type WorkbenchEvent = { kind: "documentChanged"; value: DocumentChanged }
  *  Changes to paths outside the project watched with `events.watch-paths` (API 1.18);
  *  `project` is the project the watch belongs to, `generation` is unset.
  */
-{ kind: "watchedFilesChanged"; value: FilesChanged } | { kind: "scheduled" };
+{ kind: "watchedFilesChanged"; value: FilesChanged } | 
+/**  A Java debug session redefined classes through HotSwap (API 1.21). */
+{ kind: "javaClassesRedefined"; value: JavaClassesRedefined } | { kind: "scheduled" };
 
 export type WorkingTreeChange = {
 	path: string,

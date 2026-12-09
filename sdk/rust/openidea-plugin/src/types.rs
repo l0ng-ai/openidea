@@ -385,6 +385,9 @@ pub enum EventKind {
     ProjectClosed,
     /// Paths watched with [`crate::host::watch_paths`] changed (`Event::WatchedFilesChanged`, API 1.18).
     WatchedFilesChanged,
+    /// A Java debug session redefined classes through HotSwap: JSON `{classes, error}`
+    /// (`Event::Other`, API 1.21).
+    JavaClassesRedefined,
 }
 
 impl EventKind {
@@ -411,6 +414,7 @@ impl EventKind {
             Self::ProblemsChanged => "problems-changed",
             Self::ProjectClosed => "project-closed",
             Self::WatchedFilesChanged => "watched-files-changed",
+            Self::JavaClassesRedefined => "java-classes-redefined",
             Self::Scheduled => "scheduled",
         }
     }

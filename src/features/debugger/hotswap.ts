@@ -22,6 +22,7 @@ import { workflowSettings } from "@/platform/workflowSettings";
 import {
   maybeEditorService,
   notifications,
+  notifyJavaClassesRedefined,
   onBuildCompleted,
   type BuildCompletedEvent,
 } from "@/workbench/contributions";
@@ -245,6 +246,9 @@ export async function reloadChangedClasses(build = true, configId?: string, allo
         body: "Compilation failed: fix the errors and reload again.",
       });
       return;
+    }
+    if (changed.size > 0 || errors.length > 0) {
+      notifyJavaClassesRedefined({ classes: [...changed], error: errors.length ? errors.join("\n") : null });
     }
     const affected = obsolete.flatMap((id) => useDebug.getState().sessions[id] ?? []);
     const m = hotSwapMessage(

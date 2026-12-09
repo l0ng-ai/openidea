@@ -2891,3 +2891,24 @@ export function onBuildCompleted(listener: (event: BuildCompletedEvent) => void)
 export function notifyBuildCompleted(event: BuildCompletedEvent): void {
   notifyEach(buildCompletedListeners, (listener) => listener(event), "build completed");
 }
+
+/** What a Java debug session's HotSwap reload redefined, and how it went. */
+export interface JavaClassesRedefinedEvent {
+  classes: string[];
+  error: string | null;
+}
+
+const javaClassesRedefinedListeners = new Set<(event: JavaClassesRedefinedEvent) => void>();
+
+/** Subscribes to the classes a Java debug session reloaded through HotSwap. */
+export function onJavaClassesRedefined(listener: (event: JavaClassesRedefinedEvent) => void): () => void {
+  javaClassesRedefinedListeners.add(listener);
+  return () => {
+    javaClassesRedefinedListeners.delete(listener);
+  };
+}
+
+/** Publishes a HotSwap reload to listeners (the plugin runtime turns it into `java-classes-redefined`). */
+export function notifyJavaClassesRedefined(event: JavaClassesRedefinedEvent): void {
+  notifyEach(javaClassesRedefinedListeners, (listener) => listener(event), "java classes redefined");
+}

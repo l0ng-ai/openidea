@@ -1706,7 +1706,7 @@ impl events::Host for StoreData {
         {
             return Ok(Err(to_wit(e)));
         }
-        if kind == EventKind::RunStarted
+        if matches!(kind, EventKind::RunStarted | EventKind::JavaClassesRedefined)
             && let Err(e) = self.host.require_api(kind.name(), 21)
         {
             return Ok(Err(to_wit(e)));
