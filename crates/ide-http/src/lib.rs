@@ -17,6 +17,7 @@ mod pac;
 #[cfg(target_os = "macos")]
 pub use pac::system_pac_route;
 pub mod parse;
+mod script;
 pub mod tunnel;
 
 pub use body::RequestBody;
@@ -24,8 +25,10 @@ pub use env::Environments;
 pub use exec::{HttpResponse, PreparedRequest};
 pub use history::{History, HistoryEntry, HttpExchange};
 pub use parse::HttpRequestBlock;
+pub use script::{HttpScriptResult, HttpScriptTest};
 
 use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath};
+use std::collections::HashMap;
 use std::path::Path;
 
 /// Where a request comes from and how to resolve it.
@@ -38,15 +41,41 @@ pub struct RunInput<'a> {
     pub env: Option<&'a str>,
 }
 
+/// Prepared request plus response-handler sources to run after the exchange.
+pub struct PreparedRun {
+    pub request: PreparedRequest,
+    pub handlers: Vec<parse::ResponseHandler>,
+    pub base_dir: Option<std::path::PathBuf>,
+}
+
 /// Prepares and sends request `index` of `text`. Preparation errors (bad
 /// variables, missing includes) fail; transport errors are part of the exchange.
-pub async fn run(input: RunInput<'_>, cancel: &CancellationToken) -> IdeResult<HttpExchange> {
-    let request = prepare(&input)?;
-    send(request, input.file, cancel).await
+/// Updates `globals` when handlers call `client.global.set`.
+pub async fn run(
+    input: RunInput<'_>,
+    globals: &mut HashMap<String, String>,
+    cancel: &CancellationToken,
+) -> IdeResult<HttpExchange> {
+    let prepared = prepare_run(&input, globals)?;
+    execute_prepared(prepared, input.file, globals, cancel).await
 }
 
 /// Sends an already prepared request (one the user approved as shown); `file` is the
-/// request file it came from, for the history.
+/// request file it came from, for the history. Runs response handlers and updates
+/// `globals`.
+pub async fn execute_prepared(
+    prepared: PreparedRun,
+    file: Option<&Path>,
+    globals: &mut HashMap<String, String>,
+    cancel: &CancellationToken,
+) -> IdeResult<HttpExchange> {
+    let mut exchange = send(prepared.request, file, cancel).await?;
+    exchange.script =
+        script::run_handlers(&prepared.handlers, exchange.response.as_ref(), globals, prepared.base_dir.as_deref());
+    Ok(exchange)
+}
+
+/// Sends without running handlers (prefer [`execute_prepared`] / [`run`]).
 pub async fn send(
     request: PreparedRequest,
     file: Option<&Path>,
@@ -80,18 +109,26 @@ pub async fn send(
         },
         request,
         response,
+        script: None,
     })
 }
 
 /// Request `index` of `text` with its variables substituted and includes read.
-pub fn prepare(input: &RunInput<'_>) -> IdeResult<PreparedRequest> {
+pub fn prepare(input: &RunInput<'_>, globals: &HashMap<String, String>) -> IdeResult<PreparedRequest> {
+    Ok(prepare_run(input, globals)?.request)
+}
+
+/// Like [`prepare`], also returning response-handler sources for [`execute_prepared`].
+pub fn prepare_run(input: &RunInput<'_>, globals: &HashMap<String, String>) -> IdeResult<PreparedRun> {
     let parsed = parse::parse(input.text);
     let raw = parsed
         .requests
         .get(input.index as usize)
         .ok_or_else(|| IdeError::not_found(format!("no request #{}", input.index + 1)))?;
     let envs = Environments::load(input.file, input.root)?;
-    exec::prepare(raw, &parsed.variables, &envs, input.env, input.file.and_then(Path::parent))
+    let base_dir = input.file.and_then(Path::parent).map(Path::to_path_buf);
+    let request = exec::prepare(raw, &parsed.variables, &envs, input.env, globals, base_dir.as_deref())?;
+    Ok(PreparedRun { request, handlers: raw.handlers.clone(), base_dir })
 }
 
 /// Raw `< file` include paths of request `index` of `text`, as written (unsubstituted).
@@ -113,8 +150,8 @@ pub fn body_files(text: &str, index: u32) -> Vec<String> {
 }
 
 /// Convert to cURL and Copy: request `index` of `text`, resolved, as a cURL command.
-pub fn curl(input: &RunInput<'_>) -> IdeResult<String> {
-    prepare(input).map(|r| curl::to_curl(&r))
+pub fn curl(input: &RunInput<'_>, globals: &HashMap<String, String>) -> IdeResult<String> {
+    prepare(input, globals).map(|r| curl::to_curl(&r))
 }
 
 /// Environment names available to `file`.

@@ -170,17 +170,23 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
                 return Err(IdeError::invalid(format!("body file `{inc}` is outside the project")));
             }
             // Prepare before confirm so the dialog shows the real destination (after env substitution).
-            let prepared = ide_http::prepare(&input)?;
-            let subject = prepared.name.clone().unwrap_or_else(|| format!("{} {}", prepared.method, prepared.url));
-            let headers: Vec<_> = prepared.headers.iter().map(|(k, _)| k.as_str()).collect();
-            let mut detail = format!("{} {}\nFile: {rel}\nIndex: {index}", prepared.method, prepared.url);
+            let mut globals = call.project().http_globals.lock().clone();
+            let prepared = ide_http::prepare_run(&input, &globals)?;
+            let subject = prepared
+                .request
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("{} {}", prepared.request.method, prepared.request.url));
+            let headers: Vec<_> = prepared.request.headers.iter().map(|(k, _)| k.as_str()).collect();
+            let mut detail =
+                format!("{} {}\nFile: {rel}\nIndex: {index}", prepared.request.method, prepared.request.url);
             if let Some(env) = &env {
                 detail.push_str(&format!("\nEnvironment: {env}"));
             }
             if !headers.is_empty() {
                 detail.push_str(&format!("\nHeaders: {}", headers.join(", ")));
             }
-            if prepared.body.is_some() {
+            if prepared.request.body.is_some() {
                 detail.push_str("\nBody: present");
             }
             if !includes.is_empty() {
@@ -190,8 +196,9 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
 
             // Exactly the request the user approved: preparing it again would read the
             // environment files again, which may name another destination by now.
-            let redact_url = prepared.url.clone();
-            let exchange = ide_http::send(prepared, Some(&path), &call.cancel).await?;
+            let redact_url = prepared.request.url.clone();
+            let exchange = ide_http::execute_prepared(prepared, Some(&path), &mut globals, &call.cancel).await?;
+            *call.project().http_globals.lock() = globals;
             let history = call.project().http_history.clone();
             let saved = exchange.clone();
             let _ = call.host().blocking(move || history.add(&saved)).await;

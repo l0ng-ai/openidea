@@ -2,6 +2,7 @@
 //! (IDEA keeps them in `.idea/httpRequests`), newest first, capped.
 
 use crate::exec::{HttpResponse, PreparedRequest};
+use crate::script::HttpScriptResult;
 use ide_core::{IdeError, IdeResult, IpcPath};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,10 @@ pub struct HttpExchange {
     pub entry: HistoryEntry,
     pub request: PreparedRequest,
     pub response: Option<HttpResponse>,
+    /// Response-handler script outcome; absent when the request had no handlers
+    /// or when reading history written before scripts existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<HttpScriptResult>,
 }
 
 pub struct History {
@@ -158,6 +163,7 @@ mod tests {
                 body: None,
             },
             response: None,
+            script: None,
         }
     }
 

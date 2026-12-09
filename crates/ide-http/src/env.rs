@@ -287,17 +287,22 @@ fn iso8601(secs: u64) -> String {
 pub struct Resolver<'a> {
     pub file_vars: &'a [(String, String)],
     pub env: HashMap<String, String>,
+    /// Session variables from `client.global.set`.
+    pub globals: &'a HashMap<String, String>,
     /// An environment is selected: its values override file variables.
     pub env_first: bool,
 }
 
 impl Resolver<'_> {
     fn lookup(&self, name: &str, depth: u32, missing: &mut BTreeSet<String>) -> Option<String> {
-        let file = || self.file_vars.iter().rev().find(|(k, _)| k == name).map(|(_, v)| v);
-        let env = || self.env.get(name);
-        let found = if self.env_first { env().or_else(file) } else { file().or_else(env) };
+        let file = || self.file_vars.iter().rev().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+        let env = || self.env.get(name).cloned();
+        let global = || self.globals.get(name).cloned();
+        // JetBrains order: environment → global → file (`$shared` lives in `env`).
+        let found =
+            if self.env_first { env().or_else(global).or_else(file) } else { global().or_else(file).or_else(env) };
         match found {
-            Some(v) => Some(if depth < 8 { self.substitute_inner(v, depth + 1, missing) } else { v.clone() }),
+            Some(v) => Some(if depth < 8 { self.substitute_inner(&v, depth + 1, missing) } else { v }),
             None => dynamic(name),
         }
     }
@@ -368,7 +373,8 @@ mod tests {
             let envs = Environments::from_json(&json, "").unwrap();
             let vars = envs.variables(Some("dev"));
             assert_eq!(vars["value"], token);
-            let resolver = Resolver { file_vars: &[], env: vars, env_first: true };
+            let empty = HashMap::new();
+            let resolver = Resolver { file_vars: &[], env: vars, globals: &empty, env_first: true };
             let mut missing = BTreeSet::new();
             assert_eq!(resolver.substitute("{\"value\":{{value}}}", &mut missing), format!(r#"{{"value":{token}}}"#));
             assert!(missing.is_empty());
@@ -522,11 +528,12 @@ mod tests {
         let file_vars =
             vec![("host".to_owned(), "localhost".to_owned()), ("base".to_owned(), "https://{{host}}".to_owned())];
         let env = HashMap::from([("host".to_owned(), "example.com".to_owned())]);
-        let r = Resolver { file_vars: &file_vars, env: env.clone(), env_first: true };
+        let empty = HashMap::new();
+        let r = Resolver { file_vars: &file_vars, env: env.clone(), globals: &empty, env_first: true };
         let mut missing = BTreeSet::new();
         // The environment's `host` overrides the file's, also inside a file variable.
         assert_eq!(r.substitute("{{ base }}/a?x={{nope}}", &mut missing), "https://example.com/a?x={{nope}}");
-        let file_first = Resolver { file_vars: &file_vars, env, env_first: false };
+        let file_first = Resolver { file_vars: &file_vars, env, globals: &empty, env_first: false };
         assert_eq!(file_first.substitute("{{base}}", &mut BTreeSet::new()), "https://localhost");
         assert_eq!(missing.into_iter().collect::<Vec<_>>(), vec!["nope"]);
         let mut missing = BTreeSet::new();
@@ -537,9 +544,21 @@ mod tests {
     }
 
     #[test]
+    fn globals_resolve_between_env_and_file() {
+        let file_vars = vec![("token".to_owned(), "file".to_owned())];
+        let env = HashMap::from([("token".to_owned(), "env".to_owned())]);
+        let globals = HashMap::from([("token".to_owned(), "global".to_owned())]);
+        let with_env = Resolver { file_vars: &file_vars, env: env.clone(), globals: &globals, env_first: true };
+        assert_eq!(with_env.substitute("{{token}}", &mut BTreeSet::new()), "env");
+        let no_env = Resolver { file_vars: &file_vars, env: HashMap::new(), globals: &globals, env_first: false };
+        assert_eq!(no_env.substitute("{{token}}", &mut BTreeSet::new()), "global");
+    }
+
+    #[test]
     fn self_reference_terminates() {
         let file_vars = vec![("a".to_owned(), "{{a}}".to_owned())];
-        let r = Resolver { file_vars: &file_vars, env: HashMap::new(), env_first: true };
+        let empty = HashMap::new();
+        let r = Resolver { file_vars: &file_vars, env: HashMap::new(), globals: &empty, env_first: true };
         let mut missing = BTreeSet::new();
         assert_eq!(r.substitute("{{a}}", &mut missing), "{{a}}");
     }

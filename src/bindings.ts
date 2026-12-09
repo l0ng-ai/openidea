@@ -1108,12 +1108,12 @@ export const commands = {
 	 *  Sends request `index` of `text` (the editor buffer of `path`) and records
 	 *  the exchange in the response history. Cancel with `cancel_request(request)`.
 	 */
-	httpExecute: (request: RequestId, path: string | null, text: string, index: number, env: string | null) => typedError<HttpExchange, IdeError>(__TAURI_INVOKE("http_execute", { request, path, text, index, env })),
+	httpExecute: (request: RequestId, path: string | null, text: string, index: number, env: string | null) => typedError<HttpExchange_Serialize, IdeError>(__TAURI_INVOKE("http_execute", { request, path, text, index, env })),
 	/**  A pasted `curl …` command as `.http` request text; `None` when it isn't one. */
 	httpFromCurl: (command: string) => __TAURI_INVOKE<string | null>("http_from_curl", { command }),
 	httpHistory: () => typedError<HttpHistoryEntry[], IdeError>(__TAURI_INVOKE("http_history")),
 	httpHistoryClear: () => typedError<null, IdeError>(__TAURI_INVOKE("http_history_clear")),
-	httpHistoryGet: (id: string) => typedError<HttpExchange, IdeError>(__TAURI_INVOKE("http_history_get", { id })),
+	httpHistoryGet: (id: string) => typedError<HttpExchange_Serialize, IdeError>(__TAURI_INVOKE("http_history_get", { id })),
 	/**  The requests of an `.http` file (gutter run icons, Run All). */
 	httpRequests: (text: string) => __TAURI_INVOKE<HttpRequestBlock[]>("http_requests", { text }),
 	/**
@@ -11586,10 +11586,30 @@ export type HoverAction = {
 };
 
 /**  One request with its outcome. */
-export type HttpExchange = {
+export type HttpExchange = HttpExchange_Serialize | HttpExchange_Deserialize;
+
+/**  One request with its outcome. */
+export type HttpExchange_Deserialize = {
 	entry: HttpHistoryEntry,
 	request: PreparedRequest,
 	response: HttpResponse | null,
+	/**
+	 *  Response-handler script outcome; absent when the request had no handlers
+	 *  or when reading history written before scripts existed.
+	 */
+	script?: HttpScriptResult | null,
+};
+
+/**  One request with its outcome. */
+export type HttpExchange_Serialize = {
+	entry: HttpHistoryEntry,
+	request: PreparedRequest,
+	response: HttpResponse | null,
+	/**
+	 *  Response-handler script outcome; absent when the request had no handlers
+	 *  or when reading history written before scripts existed.
+	 */
+	script?: HttpScriptResult | null,
 };
 
 export type HttpHistoryEntry = {
@@ -11642,6 +11662,20 @@ export type HttpResponse = {
 	ttfbMs: number | null,
 	/**  Request start → body fully read. */
 	totalMs: number | null,
+};
+
+/**  Logs, tests and errors from the handlers of one request. */
+export type HttpScriptResult = {
+	tests: HttpScriptTest[],
+	logs: string[],
+	error: string | null,
+};
+
+/**  Outcome of one `client.test(name, fn)`. */
+export type HttpScriptTest = {
+	name: string,
+	passed: boolean,
+	message: string | null,
 };
 
 export type HunkKind = "added" | "modified" | "deleted";
