@@ -5,6 +5,7 @@
  */
 import {
   Fragment,
+  useContext,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -18,6 +19,7 @@ import { getAction, isActionEnabled, isActionVisible, executeActionFrom, actionT
 import { getContext, useContextKeys, type ContextKeys } from "@/platform/context";
 import { hasPrimaryModifier, shortcutLabel } from "@/platform/keymap";
 import { Icon, type IconName } from "./icons";
+import { focusedPopupDocument, PopupDocument } from "./popupDocument";
 import { Popup, type PopupAnchor } from "./Popup";
 import type { Placement } from "@floating-ui/react-dom";
 import styles from "./Menu.module.css";
@@ -190,6 +192,7 @@ export function MenuList({
 }: MenuListProps) {
   // Action enablement follows the context keys: opening the menu moves focus
   // (e.g. editorTextFocus → popupOpen) right after the first render.
+  const document = useContext(PopupDocument) ?? globalThis.document;
   useContextKeys();
   const resolved = resolveMenuItems(items);
   const title = resolved.find((item) => item.kind === "title")?.label;
@@ -327,7 +330,7 @@ export function MenuList({
     const onMove = (e: PointerEvent) => onDocumentPointerMove(e);
     document.addEventListener("pointermove", onMove);
     return () => document.removeEventListener("pointermove", onMove);
-  }, [submenuOpen]);
+  }, [submenuOpen, document]);
 
   const hover = (i: number, point: MenuPointer) => {
     const item = resolved[i];
@@ -581,6 +584,7 @@ interface ContextMenuState {
   menu:
     | (ContextMenuPosition & {
         items: MenuItem[];
+        document: Document;
         title?: string;
         numbers: boolean;
         id: number;
@@ -631,14 +635,17 @@ export function showContextMenu(
       ? { centered: true }
       : { x: "clientX" in at ? at.clientX : at.x, y: "clientY" in at ? at.clientY : at.y };
   const title = options?.title;
+  const target = typeof at === "object" && "target" in at ? (at.target as Node | null) : null;
+  const doc = options?.owner?.ownerDocument ?? target?.ownerDocument ?? focusedPopupDocument();
   useContextMenuStore.setState({
     menu: {
       ...position,
+      document: doc,
       items: title ? [{ kind: "header", label: title }, ...items] : items,
       title,
       numbers: !!options?.numbers,
       id: ++menuSeq,
-      selection: textSelection(),
+      selection: textSelection(doc),
       owner: options?.owner ?? null,
       press: rightPress,
     },
@@ -646,7 +653,7 @@ export function showContextMenu(
 }
 
 /** The page's text selection, unless it is in an editable element (editors keep their own). */
-function textSelection(): Range[] | null {
+function textSelection(document: Document): Range[] | null {
   const sel = document.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
   const node = sel.anchorNode;
@@ -713,23 +720,25 @@ export function ContextMenuHost() {
   }, [press]);
   if (!menu) return null;
   return (
-    <Popup
-      key={menu.id}
-      open
-      anchor={menu.centered ? "center" : { x: menu.x, y: menu.y }}
-      placement="bottom-start"
-      offset={2}
-      role="presentation"
-      autoFocus={false}
-      onClose={hideContextMenu}
-      className={styles.popup}
-    >
-      <MenuList
-        items={menu.items}
-        numbers={menu.numbers}
-        onDone={hideContextMenu}
-        aria-label={menu.title ? tx(menu.title) : "Context menu"}
-      />
-    </Popup>
+    <PopupDocument.Provider value={menu.document}>
+      <Popup
+        key={menu.id}
+        open
+        anchor={menu.centered ? "center" : { x: menu.x, y: menu.y }}
+        placement="bottom-start"
+        offset={2}
+        role="presentation"
+        autoFocus={false}
+        onClose={hideContextMenu}
+        className={styles.popup}
+      >
+        <MenuList
+          items={menu.items}
+          numbers={menu.numbers}
+          onDone={hideContextMenu}
+          aria-label={menu.title ? tx(menu.title) : "Context menu"}
+        />
+      </Popup>
+    </PopupDocument.Provider>
   );
 }

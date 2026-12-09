@@ -656,18 +656,20 @@ pub enum AuxKind {
     Diff,
     Editor,
     Deployment,
+    ToolWindow,
     NewProject,
     Clone,
     Connect,
 }
 
 impl AuxKind {
-    const ALL: [AuxKind; 8] = [
+    const ALL: [AuxKind; 9] = [
         AuxKind::Settings,
         AuxKind::Comparison,
         AuxKind::Diff,
         AuxKind::Editor,
         AuxKind::Deployment,
+        AuxKind::ToolWindow,
         AuxKind::NewProject,
         AuxKind::Clone,
         AuxKind::Connect,
@@ -681,6 +683,7 @@ impl AuxKind {
             AuxKind::Diff => "diff",
             AuxKind::Editor => "editor",
             AuxKind::Deployment => "deployment",
+            AuxKind::ToolWindow => "toolwindow",
             AuxKind::NewProject => "new-project",
             AuxKind::Clone => "clone",
             AuxKind::Connect => "connect",
@@ -689,18 +692,18 @@ impl AuxKind {
 
     /// Several per project window (`<kind>-<parent>-<n>`), else one (`<kind>-<parent>`).
     fn multiple(self) -> bool {
-        matches!(self, AuxKind::Comparison | AuxKind::Diff | AuxKind::Editor)
+        matches!(self, AuxKind::Comparison | AuxKind::Diff | AuxKind::Editor | AuxKind::ToolWindow)
     }
 
     /// Shows the project's documents: gets its parent's events and edits made in sibling windows,
     /// and asks about its own unsaved changes before the parent closes it.
     pub fn shares_documents(self) -> bool {
-        !self.dialog()
+        !self.dialog() && self != Self::ToolWindow
     }
 
     /// Has no actions of its own: menu items run in its project window, which owns the menu.
     pub fn runs_menu_in_parent(self) -> bool {
-        self.dialog()
+        self.dialog() || self == Self::ToolWindow
     }
 
     /// Needs its parent to have a project open.
@@ -721,6 +724,7 @@ impl AuxKind {
             AuxKind::Diff => DIFF_MIN_SIZE,
             AuxKind::Editor => EDITOR_MIN_SIZE,
             AuxKind::Deployment => DEPLOYMENT_MIN_SIZE,
+            AuxKind::ToolWindow => (200.0, 120.0),
             AuxKind::NewProject => NEW_PROJECT_MIN_SIZE,
             AuxKind::Clone => CLONE_MIN_SIZE,
             AuxKind::Connect => CONNECT_MIN_SIZE,
@@ -734,6 +738,7 @@ impl AuxKind {
             AuxKind::Diff => DIFF_SIZE,
             AuxKind::Editor => EDITOR_SIZE,
             AuxKind::Deployment => DEPLOYMENT_SIZE,
+            AuxKind::ToolWindow => (560.0, 420.0),
             AuxKind::NewProject => NEW_PROJECT_SIZE,
             AuxKind::Clone => CLONE_SIZE,
             AuxKind::Connect => CONNECT_SIZE,
@@ -1222,9 +1227,13 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
         (config.width, config.height) = size;
         (config.min_width, config.min_height) = (Some(min.0), Some(min.1));
     }
+    let owner = config.label.clone();
+    let handle = app.clone();
     let window = WebviewWindowBuilder::from_config(app, &config)
         .and_then(|b| {
-            macos_webview_configuration(app, webview_profile(app, b)).on_new_window(open_popup_in_browser).build()
+            macos_webview_configuration(app, webview_profile(app, b))
+                .on_new_window(move |url, features| project_popup(&handle, &owner, url, features))
+                .build()
         })
         .map_err(|e| IdeError::internal(format!("cannot create window: {e}")))?;
     #[cfg(target_os = "linux")]
@@ -2789,8 +2798,57 @@ fn centered(px: f64, py: f64, pw: f64, ph: f64, w: f64, h: f64) -> (f64, f64) {
     (px + (pw - w) / 2.0, py + ((ph - h) / 2.0).max(0.0))
 }
 
+/// The tool window keeps its React tree and project services in the opener. Only the
+/// empty, same-origin presentation page can become this auxiliary window.
+fn project_popup(
+    app: &AppHandle,
+    owner: &str,
+    url: tauri::Url,
+    features: tauri::webview::NewWindowFeatures,
+) -> tauri::webview::NewWindowResponse<tauri::Wry> {
+    use tauri::webview::NewWindowResponse;
+    let Some(parent) = app.get_webview_window(owner) else { return NewWindowResponse::Deny };
+    let page = parent.url().ok().and_then(|u| u.join("tool-window.html").ok());
+    let mut target = url.clone();
+    target.set_fragment(None);
+    let request = url.fragment().and_then(|fragment| fragment.split_once('-'));
+    let Some((mode @ ("float" | "window"), serial)) = request else {
+        return open_popup_in_browser(url, features);
+    };
+    if page.as_ref() != Some(&target) || serial.parse::<u64>().is_err() {
+        return open_popup_in_browser(url, features);
+    }
+    let builder = WebviewWindowBuilder::new(
+        app,
+        format!("toolwindow-{owner}-{serial}"),
+        tauri::WebviewUrl::External(url.clone()),
+    )
+    .window_features(features)
+    .title("OpenIDEA")
+    .min_inner_size(200.0, 120.0)
+    .on_document_title_changed(|w, title| {
+        let _ = w.set_title(&title);
+    })
+    .on_navigation(move |next| {
+        next.as_str() == "about:blank" || {
+            let mut page = next.clone();
+            page.set_fragment(None);
+            page == target
+        }
+    })
+    .on_new_window(open_popup_in_browser);
+    let builder = if mode == "float" { builder.parent(&parent) } else { Ok(builder) };
+    match builder.and_then(|b| b.build()) {
+        Ok(window) => NewWindowResponse::Create { window },
+        Err(e) => {
+            tracing::warn!("cannot detach tool window: {e}");
+            NewWindowResponse::Deny
+        }
+    }
+}
+
 /// A link in an embedded page that asks for a new window (Flutter DevTools' documentation links)
-/// opens in the system browser; the IDE itself never needs such a window.
+/// opens in the system browser.
 fn open_popup_in_browser<R: tauri::Runtime>(
     url: tauri::Url,
     _features: tauri::webview::NewWindowFeatures,
