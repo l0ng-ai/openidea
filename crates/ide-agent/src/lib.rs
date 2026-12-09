@@ -353,6 +353,11 @@ struct Shared {
     git_executable: RwLock<Option<GitExecutableHook>>,
     git_enabled: RwLock<Option<GitEnabledHook>>,
     change_reads: Arc<tokio::sync::Semaphore>,
+    /// Change reads of the same task and view in progress: one runs at a time, and the
+    /// requests that wait for it share the next one (`ReadFlights`).
+    change_flights: ReadFlights<Vec<AgentChange>>,
+    grouped_flights: ReadFlights<AgentChanges>,
+    turn_flights: ReadFlights<Vec<AgentChange>>,
     known: Arc<Mutex<HashMap<String, Known>>>,
     providers: RwLock<Vec<provider::ProviderSpec>>,
     /// Last probe of each provider.
@@ -1220,6 +1225,9 @@ impl AgentManager {
             git_executable: RwLock::new(None),
             git_enabled: RwLock::new(None),
             change_reads: Arc::new(tokio::sync::Semaphore::new(MAX_CHANGE_READS)),
+            change_flights: ReadFlights::default(),
+            grouped_flights: ReadFlights::default(),
+            turn_flights: ReadFlights::default(),
             known,
             providers,
             probes: Mutex::new(HashMap::new()),
@@ -3703,39 +3711,54 @@ impl AgentManager {
 
     /// Files the task changed since it started.
     pub async fn changes(&self, id: &str) -> IdeResult<Vec<AgentChange>> {
-        let task = self.task(id)?;
-        let at = task.base();
-        let (before, touched) = task.attribution();
-        read_changes(&self.shared, move || at.changes(&before, touched.as_deref())).await
+        self.shared
+            .change_flights
+            .read(id, async {
+                let task = self.task(id)?;
+                let at = task.base();
+                let (before, touched) = task.attribution();
+                read_changes(&self.shared, move || at.changes(&before, touched.as_deref())).await
+            })
+            .await
     }
 
     /// The task's uncommitted changes and, for a worktree task, the commits made since it
     /// started (newest first). Both are read against the same `HEAD`.
     pub async fn grouped_changes(&self, id: &str) -> IdeResult<AgentChanges> {
-        let task = self.task(id)?;
-        let at = task.base();
-        let (before, touched) = task.attribution();
-        read_changes(&self.shared, move || {
-            let mut grouped = at.grouped_changes(&before)?;
-            grouped.uncommitted = worktree::made_by_task(grouped.uncommitted, touched.as_deref());
-            Ok(grouped)
-        })
-        .await
+        self.shared
+            .grouped_flights
+            .read(id, async {
+                let task = self.task(id)?;
+                let at = task.base();
+                let (before, touched) = task.attribution();
+                read_changes(&self.shared, move || {
+                    let mut grouped = at.grouped_changes(&before)?;
+                    grouped.uncommitted = worktree::made_by_task(grouped.uncommitted, touched.as_deref());
+                    Ok(grouped)
+                })
+                .await
+            })
+            .await
     }
 
     /// The files the task's last turn changed, against the checkout as it started (while a
     /// turn runs: that turn's so far). None before the task's first turn.
     pub async fn turn_changes(&self, id: &str) -> IdeResult<Vec<AgentChange>> {
-        let (cwd, turn, dir) = self.task(id)?.last_turn();
-        let Some(turn) = turn else { return Ok(Vec::new()) };
-        read_changes(&self.shared, move || {
-            let changed = match &turn.changed {
-                Some(changed) => changed.clone(),
-                None => worktree::changed_in_turn(&cwd, &turn)?.1,
-            };
-            worktree::turn_changes(&cwd, &turn, &dir, &changed)
-        })
-        .await
+        self.shared
+            .turn_flights
+            .read(id, async {
+                let (cwd, turn, dir) = self.task(id)?.last_turn();
+                let Some(turn) = turn else { return Ok(Vec::new()) };
+                read_changes(&self.shared, move || {
+                    let changed = match &turn.changed {
+                        Some(changed) => changed.clone(),
+                        None => worktree::changed_in_turn(&cwd, &turn)?.1,
+                    };
+                    worktree::turn_changes(&cwd, &turn, &dir, &changed)
+                })
+                .await
+            })
+            .await
     }
 
     /// Content of `path` (in the task's directory) as `view` compares it: when the task
@@ -7983,6 +8006,49 @@ async fn vcs<T: Send + 'static>(shared: &Shared, f: impl FnOnce() -> IdeResult<T
     }
     let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
     blocking(move || ide_vcs::with_git_executable(git.as_deref(), f)).await
+}
+
+/// Reads of one kind (a task's changes, say) keyed by task. Reading a large project's
+/// repositories takes a while, and the panels showing a task's changes ask again as events
+/// arrive: the reads of one task run one at a time, and a request that waited for one to
+/// finish takes the result of a read that started after it was made rather than reading again.
+/// So a burst of requests costs at most two reads, and none gets a result older than itself.
+struct ReadFlights<T> {
+    started: AtomicU64,
+    flights: Mutex<HashMap<String, Arc<Flight<T>>>>,
+}
+
+/// The last read of one key, with the number it started as.
+type Flight<T> = tokio::sync::Mutex<Option<(u64, IdeResult<T>)>>;
+
+impl<T> Default for ReadFlights<T> {
+    fn default() -> Self {
+        Self { started: AtomicU64::new(0), flights: Mutex::new(HashMap::new()) }
+    }
+}
+
+impl<T: Clone> ReadFlights<T> {
+    async fn read(&self, key: &str, read: impl std::future::Future<Output = IdeResult<T>>) -> IdeResult<T> {
+        let asked = self.started.load(Ordering::SeqCst);
+        let flight = self.flights.lock().entry(key.to_owned()).or_default().clone();
+        let mut last = flight.lock().await;
+        let out = match &*last {
+            Some((started, result)) if *started > asked => result.clone(),
+            _ => {
+                let started = self.started.fetch_add(1, Ordering::SeqCst) + 1;
+                let result = read.await;
+                *last = Some((started, result.clone()));
+                result
+            }
+        };
+        drop(last);
+        // Nobody else waits on it: drop the kept result with the entry.
+        let mut flights = self.flights.lock();
+        if flights.get(key).is_some_and(|f| Arc::ptr_eq(f, &flight) && Arc::strong_count(f) == 2) {
+            flights.remove(key);
+        }
+        out
+    }
 }
 
 async fn read_changes<T: Send + 'static>(
