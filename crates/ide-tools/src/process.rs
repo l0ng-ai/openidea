@@ -950,7 +950,8 @@ mod tests {
     #[test]
     fn a_curl_43_names_the_proxy_it_died_in() {
         use ide_core::proxy_settings::{ProxyMode, ProxySettings};
-        let url = "https://github.com/microsoft/vscode-js-debug/releases/download/v1.140.1/js-debug-dap-v1.140.1.tar.gz";
+        let url =
+            "https://github.com/microsoft/vscode-js-debug/releases/download/v1.140.1/js-debug-dap-v1.140.1.tar.gz";
         let message = format!("download of {url} failed: curl: (43) A libcurl function was given a bad argument");
         // A manual proxy is in front of the download: the CONNECT reply was not HTTP, the server was never reached.
         ide_core::proxy_settings::set_proxy(ProxySettings {
