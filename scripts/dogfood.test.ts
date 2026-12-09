@@ -177,17 +177,16 @@ describe("dogfood local, servers and all", () => {
     const sourceDir = join(root, "src-tauri", "icons", "source");
     for (const [vanillaName, dogfoodName] of [
       ["openidea.svg", "openidea-dogfood.svg"],
+      ["openidea-macos.svg", "openidea-dogfood-macos.svg"],
       ["openidea-windows.svg", "openidea-dogfood-windows.svg"],
+      ["openidea-linux.svg", "openidea-dogfood-linux.svg"],
     ] as const) {
       const vanilla = readFileSync(join(sourceDir, vanillaName), "utf8");
       const dogfood = readFileSync(join(sourceDir, dogfoodName), "utf8");
-      const recolored = vanilla
-        .replaceAll('aria-label="OpenIDEA"', 'aria-label="OpenIDEA Dogfood"')
-        .replace(
-          "<image ",
-          '<defs><filter id="grey"><feColorMatrix type="saturate" values="0"/></filter></defs><image filter="url(#grey)" ',
-        );
-      expect(dogfood).toBe(recolored);
+      const drawing = vanilla.slice(vanilla.indexOf("\n") + 1, vanilla.lastIndexOf("\n</svg>"));
+      expect(drawing).not.toContain("<image");
+      expect(dogfood).toContain('<feColorMatrix type="saturate" values="0"/>');
+      expect(dogfood).toContain(`<g filter="url(#grey)">${drawing}</g>`);
     }
   });
 

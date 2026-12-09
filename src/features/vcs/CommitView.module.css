@@ -92,6 +92,13 @@
 .stageGroupLabel {
   font-weight: 600;
 }
+/* A renamed file's origin keeps the row's own colour, as in IDEA; it gives way after the detail. */
+.origin {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .detail {
   flex: 0 10000 auto;
   min-width: 0;
@@ -130,6 +137,8 @@
 }
 .commitBar {
   flex: none;
+  /* The legend shortens with the row's width (IDEA's compact CommitStatusPanel). */
+  container-type: inline-size;
   min-height: 32px;
   display: flex;
   flex-wrap: wrap;
@@ -189,14 +198,13 @@
   color: var(--warning);
 }
 .message {
-  --pad: 10px;
+  composes: framed from "../../ui/Input.module.css";
+  --pad: var(--space-2);
   flex: 1;
   min-height: 40px;
-  margin: 0;
-  border: 0;
-  border-top: 1px solid var(--border);
-  outline: none;
-  color: var(--fg-strong);
+  /* Visible frame in NonModalCommitPanel's CommitInputBorder. */
+  margin: var(--space-1) var(--space-3);
+  color: var(--fg-editor);
   line-height: var(--lh-code);
   /* Right margin guide at the subject length limit; the editor's content
      carries the same 6px / var(--pad) padding (src/editor/TextField.tsx). */
@@ -209,7 +217,13 @@
         transparent calc(var(--pad) + var(--guide) + 1px)
       )
       no-repeat,
-    var(--bg-island, var(--bg-app));
+    var(--bg-editor);
+}
+.message > :global(.cm-editor.cm-focused) {
+  outline: none;
+}
+:global(:root[data-compact]) .message {
+  margin: var(--space-0-5) var(--space-1-5);
 }
 .commitAuthor {
   display: flex;
@@ -294,7 +308,7 @@
 }
 /* Settings › Commit › Show right margin off. */
 .noMargin {
-  background: var(--bg-island, var(--bg-app));
+  background-image: none;
 }
 .inspections {
   flex: none;
@@ -326,7 +340,7 @@
   font-weight: 600;
 }
 .messageError {
-  box-shadow: inset 0 0 0 1px var(--danger);
+  composes: invalid from "../../ui/Input.module.css";
 }
 .inspectionError {
   color: var(--danger);
@@ -512,4 +526,79 @@
 }
 .inspectionFix:hover {
   text-decoration: underline;
+}
+.trailerPopup {
+  min-width: 240px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.trailerSizer {
+  width: max-content;
+  max-width: min(560px, 70vw);
+  box-sizing: border-box;
+  height: 0;
+  padding-inline: calc(6px + 8px);
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+}
+.trailerSizer > span {
+  white-space: nowrap;
+}
+.trailerListWrap {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: var(--space-1) 0;
+  box-sizing: content-box;
+}
+.trailerList {
+  flex: 1;
+}
+.trailerRow {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+.trailerName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The included changes at the right of the message toolbar (IDEA's CommitStatusPanel). */
+.legend {
+  display: inline-flex;
+  gap: var(--space-3);
+  white-space: nowrap;
+  font-size: var(--fs-small);
+}
+.legend-added {
+  color: var(--vcs-added);
+}
+.legend-modified {
+  color: var(--vcs-modified);
+}
+.legend-deleted {
+  color: var(--vcs-deleted);
+}
+.legendCompact {
+  display: none;
+}
+@container (max-width: 300px) {
+  .legend {
+    gap: var(--space-2);
+  }
+  .legendFull {
+    display: none;
+  }
+  .legendCompact {
+    display: inline;
+  }
 }

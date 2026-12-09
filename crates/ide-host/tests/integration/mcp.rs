@@ -250,6 +250,28 @@ async fn reads_unsaved_text_and_searches_the_overlay_with_a_limit() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn external_library_reads_require_project_trust() {
+    let h = Harness::new();
+    let library = h.tmp.path().join("library");
+    std::fs::create_dir(&library).unwrap();
+    let file = library.join("fixture.txt");
+    std::fs::write(&file, "library text").unwrap();
+    let project = h.host.project("main").unwrap();
+    project
+        .settings
+        .set(
+            ide_workspace::SettingsScope::Project,
+            "projectStructure.libraries",
+            json!([{"name": "sample", "sources": [library]}]),
+        )
+        .unwrap();
+    assert!(h.error("read_file", json!({"file_path": file})).await.contains("outside"));
+    assert!(h.error("list_directory_tree", json!({"directoryPath": library})).await.contains("outside"));
+    h.trust().await;
+    assert_eq!(h.call("read_file", json!({"file_path": file})).await, "L1: library text");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn every_match_of_a_long_line_is_found_once() {
     let h = Harness::new();
     std::fs::write(
@@ -2776,6 +2798,21 @@ async fn dev_container_tools_work_on_the_containers_of_the_project_only() {
 
     let status = h.json("devcontainer_status", json!({})).await;
     assert_eq!(status["docker"], "ready", "{status}");
+    assert!(status["resources"]["localOverride"].is_null(), "{status}");
+    ide_host::ops::devcontainer::save_override(
+        &h.host.local_data_dir,
+        &h.root,
+        "",
+        Some(ide_workspace::devcontainer::LocalResourceOverride {
+            cpus: Some(4.0),
+            memory_bytes: Some(8u64 * 1024 * 1024 * 1024),
+        }),
+    )
+    .unwrap();
+    let overridden = h.json("devcontainer_status", json!({})).await;
+    assert_eq!(overridden["resources"]["localOverride"]["cpus"], 4.0, "{overridden}");
+    assert_eq!(overridden["resources"]["localOverride"]["memoryBytes"], 8u64 * 1024 * 1024 * 1024, "{overridden}");
+    ide_host::ops::devcontainer::save_override(&h.host.local_data_dir, &h.root, "", None).unwrap();
     assert_eq!(
         (status["dockerLocal"].as_bool(), status["configFile"].as_str()),
         (Some(true), Some(".devcontainer/devcontainer.json"))
@@ -3046,7 +3083,7 @@ async fn automation_tools_enforce_trust_mandatory_confirm_even_in_brave_mode_and
             id: None,
             name: "Global ChatOnly".into(),
             enabled: true,
-            prompt: ide_agent::AgentPrompt { text: "chat".into(), files: vec![], images: vec![] },
+            prompt: ide_agent::AgentPrompt { text: "chat".into(), ..Default::default() },
             workspace: ide_agent::AutomationWorkspace::ChatOnly,
             continuity: ide_agent::AutomationContinuity::NewTask,
             provider: "claude".into(),
@@ -3072,7 +3109,7 @@ async fn automation_tools_enforce_trust_mandatory_confirm_even_in_brave_mode_and
             id: None,
             name: "Second Project Cron".into(),
             enabled: true,
-            prompt: ide_agent::AgentPrompt { text: "second".into(), files: vec![], images: vec![] },
+            prompt: ide_agent::AgentPrompt { text: "second".into(), ..Default::default() },
             workspace: ide_agent::AutomationWorkspace::Project {
                 root: ide_core::IpcPath(second.clone()),
                 isolation: ide_agent::Isolation::Local,
@@ -3289,10 +3326,21 @@ async fn database_schemas_and_objects_are_listed_in_a_trusted_project() {
     let schemas = h.json("list_database_schemas", json!({"connectionId": "db"})).await;
     assert_eq!(schemas["connectionId"], "db");
     assert_eq!(schemas["schemas"], json!(["main"]));
+    // SQLite has no list of databases: the field is left out and a `database` is refused.
+    assert!(schemas.get("databases").is_none(), "{schemas}");
+    let other =
+        h.error("list_schema_objects", json!({"connectionId": "db", "schema": "main", "database": "other"})).await;
+    assert!(other.contains("does not list databases"), "{other}");
+    let colon = h.error("list_database_schemas", json!({"connectionId": "db", "database": "a:b"})).await;
+    assert!(colon.contains("list_database_schemas"), "{colon}");
     // Tables and views are objects; the unique index is not.
     let all = h.json("list_schema_objects", json!({"connectionId": "db", "schema": "main"})).await;
     assert_eq!(all["objects"], json!([{"kind": "view", "name": "named"}, {"kind": "table", "name": "users"}]), "{all}");
     assert!(!all.to_string().contains("users_name"), "{all}");
+    let missing = h
+        .error("get_database_object_description", json!({"connectionId": "db", "schema": "main", "objectName": "nope"}))
+        .await;
+    assert!(missing.contains("nope") && missing.contains("main"), "{missing}");
     let views = h.json("list_schema_objects", json!({"connectionId": "db", "schema": "main", "kind": "view"})).await;
     assert_eq!(views["objects"], json!([{"kind": "view", "name": "named"}]), "{views}");
 }

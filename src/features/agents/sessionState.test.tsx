@@ -3,10 +3,11 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { registerActions } from "@/platform/actions";
 import { commands, emitLocalIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { setContext } from "@/platform/context";
 import { deferred } from "@/test/deferred";
 import { EditorShownProvider } from "@/workbench/contributions";
 import { hideContextMenu, useContextMenuStore } from "@/ui";
-import type { AgentChange, AgentCommit, AgentEntry, AgentTask } from "@/bindings";
+import type { AgentProvider, AgentChange, AgentCommit, AgentEntry, AgentTask } from "@/bindings";
 import { AgentsView } from "./AgentsView";
 import { SessionEditor } from "./SessionEditor";
 import { conversationRows } from "./session/conversationRows";
@@ -15,6 +16,9 @@ import { ChangesTab } from "./session/ChangesTab";
 import {
   acceptChanges,
   disconnect,
+  updateComposer,
+  cancelQueuedEdit,
+  replySettings,
   forkExternalSession,
   hideImportSessions,
   importExternalSessions,
@@ -247,6 +251,30 @@ const renderChanges = (id: string) =>
 /** The Changes tab's file tree (the diff beside it names the files too). */
 const changedFiles = () => screen.findByRole("tree", { name: "Changed files" });
 const stream = () => document.querySelector<HTMLDivElement>(`.${styles.stream}`)!;
+
+const claudeProvider: AgentProvider = {
+  id: "claude",
+  name: "Claude Code",
+  command: "claude",
+  program: "claude",
+  args: [],
+  defaultProgram: null,
+  defaultArgs: [],
+  loginHint: null,
+  commandOverridden: false,
+  commandEditable: true,
+  commandReadOnlyReason: null,
+  installed: true,
+  canSignIn: false,
+  canCheckCliUpdate: false,
+  canDuplicate: false,
+  env: {},
+  commands: [],
+  source: { kind: "builtin" },
+  config: [],
+  thoughtLevels: {},
+};
+
 const tool = (id: string, overrides: Partial<Extract<AgentEntry, { type: "tool" }>> = {}): AgentEntry => ({
   type: "tool",
   id,
@@ -338,6 +366,59 @@ it("offers recovery for a Codex writer conflict and keeps the failed message in 
   fireEvent.click(screen.getByRole("button", { name: "Fork" }));
   await waitFor(() => expect(backend.forkTask).toHaveBeenCalledWith("A", null));
   await waitFor(() => expect(useAgents.getState().composers.get("forked")?.text).toBe("Please continue"));
+});
+
+it("queues the next message for the chosen agent and preserves earlier reply authors", async () => {
+  setContext("projectOpen", true);
+  try {
+    const active = { ...task("A"), status: "running" as const, previousAgents: [{ provider: "claude", endEntry: 1 }] };
+    const providers = ["claude", "codex"].map((id) => ({ id, name: id, installed: true }) as AgentProvider);
+    backend.entries.set("A", [{ type: "agent", text: "First agent's answer" }]);
+    useAgents.setState({ providers, tasks: new Map([["A", active]]), entries: new Map(backend.entries) });
+    render(<SessionEditor input={input("A")} />);
+    expect((await screen.findByText("First agent's answer")).closest("[data-author]")).toHaveTextContent("claude");
+    fireEvent.click(screen.getByRole("button", { name: "Choose Agent for Next Message" }));
+    fireEvent.click(screen.getByRole("option", { name: "claude" }));
+    const editor = screen.getByRole("textbox", { name: /message/i });
+    await act(async () => typeIn(editor, "Continue the fix"));
+    fireEvent.click(screen.getByRole("button", { name: "Queue" }));
+    await waitFor(() =>
+      expect(backend.retryPrompt).toHaveBeenCalledWith(
+        "A",
+        expect.objectContaining({
+          text: "Continue the fix",
+          targetProvider: "claude",
+        }),
+        false,
+      ),
+    );
+  } finally {
+    setContext("projectOpen", false);
+  }
+});
+
+it("restores the recipient when cancelling an edit of a queued handoff", async () => {
+  const active = task("A");
+  const original = { id: "queued", prompt: { text: "For Claude", files: [], images: [], targetProvider: "claude" } };
+  const stashed = { text: "For Codex", files: [], images: [] };
+  useAgents.setState({ queuedEdits: new Map([["A", { original, stashed }]]) });
+  updateComposer("A", {
+    text: original.prompt.text,
+    targetProvider: "claude",
+    targetConfig: [{ id: "effort", value: "high" }],
+  });
+  await cancelQueuedEdit("A");
+  const restored = useAgents.getState().composers.get("A")!;
+  expect(restored.text).toBe(stashed.text);
+  expect(replySettings(active, restored)).toMatchObject({ recipient: "codex", handoff: false, choices: [] });
+});
+
+it("shows the original provider on an archived subagent's reply", async () => {
+  const active = { ...task("A"), previousAgents: [{ provider: "claude", endEntry: 2 }] };
+  useAgents.setState({ tasks: new Map([["A", active]]), providers: [] });
+  render(<SessionEditor input={input("A")} />);
+  fireEvent.click(screen.getByRole("button", { name: /Explore task A/ }));
+  expect((await screen.findByText("Child answer")).closest("[data-author]")).toHaveTextContent("claude");
 });
 
 describe("conversation rows", () => {
@@ -715,6 +796,9 @@ describe("folded content", () => {
       expect(thoughtDetails.open).toBe(true);
       await waitFor(() => expect([...(registry.get("agent-find") ?? [])]).toHaveLength(2));
       expect([...(registry.get("agent-find-current") ?? [])]).toHaveLength(1);
+      fireEvent.keyDown(findBox, { key: "Escape" });
+      await waitFor(() => expect(registry.has("agent-find")).toBe(false));
+      expect(registry.has("agent-find-current")).toBe(false);
     } finally {
       rectSpy.mockRestore();
       (globalThis as { CSS?: unknown }).CSS = prevCss;
@@ -1344,7 +1428,7 @@ describe("tool calls", () => {
     ]);
     useAgents.setState({ entries: new Map(backend.entries) });
     render(<SessionEditor input={input("A")} />);
-    const summary = await screen.findByText("Edited 1 file · Ran 1 command · Read 1 file · Searched once");
+    const summary = await screen.findByText("Edited 1 file · Ran 1 command · 2 other actions");
     const fold = summary.closest("details")!;
     expect(fold).toHaveClass(styles.processRun!);
     expect(fold.open).toBe(false);
@@ -1932,7 +2016,7 @@ describe("a pending permission request above the composer", () => {
     expect(screen.getAllByRole("region", { name: "codex wants to run a command" })).toHaveLength(1);
     expect(screen.queryByRole("alert")).toBeNull();
     expect(stream()).not.toContainElement(card);
-    expect(card.closest(`.${styles.tray}`)).not.toBeNull();
+    expect(card.closest(`.${styles.activityBar}`)).not.toBeNull();
     expect(card.querySelector("pre")?.textContent).toBe(command);
     const buttons = within(card).getAllByRole("button");
     expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual([
@@ -2258,7 +2342,10 @@ describe("session state across tasks and hosts", () => {
     const message = screen.getByRole("textbox", { name: "Message" });
     typeIn(message, "Draft to keep");
     editors.openInput.mockClear();
+    // Clicking the changed files chip toggles the inline drawer; clicking Review opens the Changes tab.
     fireEvent.click(await screen.findByRole("button", { name: /1 changed file/ }));
+    expect(screen.getByText("very-long-file-name.ts")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
     expect(editors.openInput).toHaveBeenCalledWith(
       { kind: CHANGES_KIND, key: changesKey("A"), data: { task: "A" } },
       { focus: true },
@@ -2988,6 +3075,7 @@ describe("import sessions dialog", () => {
   const sessions = [
     { provider: "claude", sessionId: "abc", title: "Login fix", cwd: "/work/app", updatedMs: 0 },
     { provider: "codex", sessionId: "thread-1", title: "Add tests", cwd: null, updatedMs: 0 },
+    { provider: "jcode", sessionId: "session_one", title: "Parser fix", cwd: "/work/app", updatedMs: 0 },
   ];
   const third = {
     provider: "claude",
@@ -3010,6 +3098,18 @@ describe("import sessions dialog", () => {
     open();
     await listed("Login fix");
     expect(screen.getByRole("dialog", { name: "Import Sessions" })).toBeInTheDocument();
+  });
+
+  it("labels a jcode session with its provider name", async () => {
+    backend.external = sessions;
+    useAgents.setState({ providers: [{ ...claudeProvider, id: "jcode", name: "Jcode" }] });
+    try {
+      open();
+      await listed("Parser fix");
+      expect(within(row(/Parser fix/)).getByLabelText("Jcode")).toBeInTheDocument();
+    } finally {
+      useAgents.setState({ providers: [] });
+    }
   });
 
   it("imports the selected session and opens it", async () => {
@@ -3074,7 +3174,7 @@ describe("import sessions dialog", () => {
     await listed("Login fix");
     fireEvent.click(row(/Login fix/));
     fireEvent.click(row(/Fix flaky test/), { shiftKey: true });
-    expect(screen.getByRole("button", { name: "Import 3" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Import 4" })).toBeEnabled();
   });
 
   it("selects only the visible rows with ⌘A and Select All", async () => {
@@ -3083,14 +3183,14 @@ describe("import sessions dialog", () => {
     await listed("Login fix");
     fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "fix" } });
     fireEvent.keyDown(screen.getByRole("listbox"), { key: "a", ...primary });
-    expect(screen.getByRole("button", { name: "Import 2" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Import 3" })).toBeEnabled();
     fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "" } });
-    expect(screen.getByRole("button", { name: "Import 2" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Import 3" })).toBeEnabled();
     fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "fix" } });
     fireEvent.click(row(/Login fix/));
     expect(screen.getByRole("button", { name: "Import" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "Select All" }));
-    expect(screen.getByRole("button", { name: "Import 2" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Import 3" })).toBeEnabled();
   });
 
   it("closes before showing the batch's errors", async () => {
@@ -3101,7 +3201,7 @@ describe("import sessions dialog", () => {
     await listed("Login fix");
     fireEvent.click(screen.getByRole("button", { name: "Select All" }));
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Import 2" }));
+      fireEvent.click(screen.getByRole("button", { name: "Import 3" }));
     });
     await waitFor(() => expect(backend.errors).toHaveLength(1));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -3214,9 +3314,9 @@ describe("import sessions dialog", () => {
     await listed("Login fix");
     fireEvent.click(screen.getByRole("button", { name: "Select All" }));
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Import 3" }));
+      fireEvent.click(screen.getByRole("button", { name: "Import 4" }));
     });
-    expect(highlighted()).toHaveLength(3);
+    expect(highlighted()).toHaveLength(4);
     expect(screen.queryByText("No sessions from other apps")).toBeNull();
     await act(async () => release());
   });

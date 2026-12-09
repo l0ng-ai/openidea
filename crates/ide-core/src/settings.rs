@@ -635,6 +635,11 @@ pub struct McpServerSettings {
     pub background_idle_minutes: u32,
     /// Background projects loaded at once, 1 to 32; the least recently used one makes room.
     pub background_project_limit: u32,
+    /// Exposed IDE Tools turned off: the server neither lists nor runs them. Read from the IDE's
+    /// own settings only, never a project's.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = Vec<String>)]
+    pub disabled_tools: Vec<String>,
 }
 
 /// The default of [`McpServerSettings::port`].
@@ -657,6 +662,7 @@ impl Default for McpServerSettings {
             background_project_paths: Vec::new(),
             background_idle_minutes: 30,
             background_project_limit: 8,
+            disabled_tools: Vec::new(),
         }
     }
 }
@@ -1979,6 +1985,8 @@ pub struct RustSettings {
     pub stdlib: String,
     /// Run the external linter on save (rust-analyzer `checkOnSave`).
     pub check_on_save: bool,
+    /// Also save Rust files shortly after typing stops, so the linter runs on the code being edited.
+    pub check_on_the_fly: bool,
     /// `check` | `clippy` (rust-analyzer `check.command`).
     pub check_command: String,
     /// Extra arguments for rustfmt (rust-analyzer `rustfmt.extraArgs`), space-separated.
@@ -1991,6 +1999,7 @@ impl Default for RustSettings {
             toolchain: String::new(),
             stdlib: String::new(),
             check_on_save: true,
+            check_on_the_fly: false,
             check_command: "check".into(),
             rustfmt_args: String::new(),
         }

@@ -62,6 +62,7 @@ pub(crate) fn ignored_files(r: &Repo) -> IdeResult<Vec<FileStatus>> {
             staged: None,
             unstaged: Some(ChangeKind::Ignored),
             renamed_from: None,
+            dir: rel.ends_with('/'),
         })
         .collect())
 }
@@ -115,6 +116,7 @@ fn collect(
                 staged: e.staged,
                 unstaged: e.unstaged,
                 renamed_from: e.renamed_from,
+                dir: false,
             }
         })
         .collect()
@@ -517,7 +519,7 @@ mod tests {
     /// #4792: the dirty-scope `git status` must not rewrite the index after refreshing stale
     /// stat data, or the watcher sees a foreign index write and refreshes again.
     #[test]
-    fn git_status_of_paths_leaves_the_index_alone() {
+    fn restricted_git_status_leaves_the_index_alone() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         git(dir, &["init", "-q"]);
@@ -533,8 +535,11 @@ mod tests {
         let before = std::fs::read(&index).unwrap();
 
         let repo = Repo::discover(dir).unwrap().expect("repository found");
+        let _scope = crate::ExecutionScope::enter(false);
+        assert!(cli_status(&repo, &IgnoredNames::default()).unwrap().0.is_empty());
+        assert_eq!(std::fs::read(&index).unwrap(), before, "full git status rewrote the index");
         assert!(status_paths(&repo, &["a.txt".to_owned()]).unwrap().is_empty());
-        assert_eq!(std::fs::read(&index).unwrap(), before, "git status rewrote the index");
+        assert_eq!(std::fs::read(&index).unwrap(), before, "path-limited git status rewrote the index");
     }
 
     /// git's porcelain answer (used when gitoxide can't read the tree) matches gitoxide's.

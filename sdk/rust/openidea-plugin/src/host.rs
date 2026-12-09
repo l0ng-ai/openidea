@@ -249,6 +249,10 @@ mod imp {
         wit::ui::pick(title, &pick_items(items)).map_err(error)
     }
 
+    pub fn pick_at(title: &str, path: &str, line: u32, items: &[PickItem]) -> Result<Option<String>, Error> {
+        wit::ui::pick_at(title, path, line, &pick_items(items)).map_err(error)
+    }
+
     pub fn pick_file(title: &str, dialog: &FileDialog) -> Result<Option<String>, Error> {
         let filters = dialog
             .filters
@@ -2414,6 +2418,15 @@ pub fn pick(title: &str, items: &[PickItem]) -> Result<Option<String>, Error> {
     imp::pick(title, items)
 }
 
+/// `pick` shown as the native list popup at 0-based `line` of `path` when that
+/// file's editor is visible in the call's window (API 1.22); elsewhere it falls
+/// back to the centred `pick`. Returns the chosen key, or `none` when dismissed.
+/// Same rules as `pick`: no capability needed, waiting is outside the call's
+/// budget, and it fails with `invalid` outside a window.
+pub fn pick_at(title: &str, path: &str, line: u32, items: &[PickItem]) -> Result<Option<String>, Error> {
+    imp::pick_at(title, path, line, items)
+}
+
 /// Like [`pick`], with any number of items chosen.
 pub fn pick_many(title: &str, items: &[PickItem]) -> Result<Option<Vec<String>>, Error> {
     imp::pick_many(title, items)
@@ -2505,14 +2518,22 @@ pub fn watch_paths(paths: &[&str]) -> Result<(), Error> {
 }
 
 /// Wakes this plugin once, `after_ms` milliseconds from now (API 1.21): an
-/// [`crate::Event::Timer`] with `id` arrives in the window of the call that set it.
-/// Setting an `id` again replaces it, so backoff is the plugin's own: set the next
-/// delay when the timer fires. An idle plugin is activated for it.
+/// [`crate::Event::Timer`] with `id` arrives carrying the window (if any) of the call that
+/// set it.
+///
+/// When scheduled from a windowless call (`Plugin::activate`, `Event::Scheduled`, or another
+/// windowless timer), the timer is global: delivery runs with `client` and `workspace_root`
+/// set to `None` (`invocation.project()` returns `None`), even while a project window is open.
+/// Check `invocation.project()` or schedule from a window command or project event when
+/// per-project work is needed.
+///
+/// Setting an `id` again replaces it, so backoff is the plugin's own: set the next delay
+/// when the timer fires. An idle plugin is activated for it.
 ///
 /// `after_ms` is 250 to 86,400,000 (a day); `id` is 1-128 bytes without control
 /// characters; at most 16 timers are pending per plugin (`Invalid` past that). Timers
-/// end when they fire, on [`cancel_schedule`], when the window closes, or when the
-/// plugin stops; idle reclaim keeps them. Needs no capability.
+/// end when they fire, on [`cancel_schedule`], when the window they were scheduled from
+/// closes, or when the plugin stops; idle reclaim keeps them. Needs no capability.
 pub fn schedule(id: &str, after_ms: u32) -> Result<(), Error> {
     imp::schedule(id, after_ms)
 }

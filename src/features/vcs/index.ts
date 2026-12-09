@@ -57,7 +57,7 @@ import { registerCompareActions } from "./compare";
 import { activateDiffViewer } from "./diffViewer";
 import { installDiffEditorHost } from "./DiffWindow";
 import { VcsDialogHost } from "./dialogs";
-import { installCloneHandoff } from "./clone";
+import { installCloneFinishedEvents, installCloneHandoff } from "./clone";
 import { changeMarkers, hasLinkedHistory } from "./gutter";
 import { installHunkPopup } from "./HunkPopup";
 import { LOCAL_HISTORY_KIND } from "./localHistoryKind";
@@ -116,6 +116,7 @@ function trackMergeRebaseItem(): () => void {
       dispose = registerTitleItem({
         id: "vcs.mergeRebase",
         title: "Merge/Rebase Widget",
+        icon: "git-merge",
         align: "left",
         priority: 11,
         component: MergeRebaseWidget,
@@ -141,6 +142,7 @@ function trackTitleItem(): () => void {
         registerTitleItem({
           id: "vcs.branch",
           title: "VCS Widget",
+          icon: "branch",
           align: "left",
           priority: 10,
           component: BranchWidget,
@@ -223,6 +225,7 @@ function registerGitContributions(): () => void {
     trackMergeRebaseItem(),
     installHunkPopup(),
     installCloneHandoff(),
+    installCloneFinishedEvents(),
     registerOverlay({ id: "vcs.branches", component: BranchesPopupHost }),
     registerOverlay({ id: "vcs.syncCommits", component: SyncCommitsPopupHost }),
     activateConflictBanner(),

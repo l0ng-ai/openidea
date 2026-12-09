@@ -2,8 +2,8 @@ import type { AgentTask } from "@/bindings";
 import { executeActionFrom, type Action } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import type { MenuItem } from "@/ui";
-import { confirm, showError, confirmChecked } from "@/workbench/messages";
-import { promptInput } from "@/workbench/inputDialogs";
+import { confirm, showError } from "@/workbench/messages";
+import { pickItems, promptInput } from "@/workbench/inputDialogs";
 import { canForkTask, isBusy, isInterrupted, isWaitingForNetwork } from "./model";
 import { groupNameError, type OrganizeGroup } from "./organize";
 import {
@@ -30,7 +30,11 @@ import {
   showImportSessions,
   undockTask,
   useAgents,
+  updateComposer,
+  focusComposer,
 } from "./store";
+import { inputSession } from "./sessionFocus";
+import { confirmDeleteTasks } from "./deleteTasksDialog";
 import { focusedTaskListSelection } from "./taskListFocus";
 import {
   defaultAutomationsBackend,
@@ -110,29 +114,11 @@ async function runTasks(tasks: AgentTask[], run: (task: AgentTask) => Promise<un
 
 async function confirmDelete(tasks: AgentTask[]) {
   if (!tasks.length) return;
-  const task = tasks[0]!;
-  const multiple = tasks.length > 1;
-  const worktree = tasks.some((t) => t.isolation === "worktree");
-  const r = await confirmChecked({
-    title: multiple ? "Delete Agent Tasks" : "Delete Agent Task",
-    message: multiple
-      ? tx`Delete ${tasks.length} agent tasks? Their branches and files outside worktrees are kept.`
-      : worktree
-        ? tx`Delete “${task.title}”? Its branch ${task.branch ?? ""} is kept.`
-        : tx`Delete “${task.title}”? Files it changed are kept.`,
-    ok: "Delete",
-    icon: "warning",
-    checkbox: worktree
-      ? multiple
-        ? "Also remove their worktree folders"
-        : "Also remove its worktree folder"
-      : undefined,
-    checked: worktree,
-  });
+  const r = await confirmDeleteTasks(tasks);
   if (r)
     await runTasks(
       tasks,
-      (t) => deleteTask(t.id, t.isolation === "worktree" && r.checked),
+      (t) => deleteTask(t.id, t.isolation === "worktree" && r.removeWorktree, r.deleteSession),
       tx("Cannot delete agent tasks"),
     );
 }
@@ -286,6 +272,32 @@ export function automationsGroupMenu(): MenuItem[] {
 }
 
 export const taskActions: Action[] = [
+  {
+    id: "agents.chooseReplyAgent",
+    title: "Choose Agent for Next Message",
+    category: "Agents",
+    when: "agentInputAvailable",
+    run: async ({ arg }) => {
+      const state = useAgents.getState();
+      const selection = arg as { task?: string; provider?: string } | undefined;
+      const task = state.tasks.get(selection?.task ?? inputSession()?.taskId ?? "");
+      if (!task || task.status === "archived") return;
+      const available = state.providers.filter((p) => p.installed);
+      const provider =
+        selection?.provider ??
+        (
+          await pickItems({
+            title: "Choose Agent for Next Message",
+            multiple: false,
+            items: available.map((p) => ({ key: p.id, label: p.name })),
+          })
+        )?.[0];
+      if (!available.some((p) => p.id === provider)) return;
+      if (state.composers.get(task.id)?.targetProvider !== provider)
+        updateComposer(task.id, { targetProvider: provider, targetConfig: undefined });
+      focusComposer(task.id);
+    },
+  },
   {
     id: "agents.importSessions",
     title: "Import Sessions…",

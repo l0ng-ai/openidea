@@ -192,7 +192,10 @@ it("refreshes an existing chat's searchable model choices and switches through i
   await connect();
   const draft = useAgents.getState().draft;
   const fresh = catalog("second", {
-    config: [option("catalog-model", "model", ["fresh"]), option("catalog-only", "context_tier", ["large"])],
+    config: [
+      option("catalog-model", "model", ["fresh", ...Array.from({ length: 8 }, (_, i) => `extra-${i}`)]),
+      option("catalog-only", "context_tier", ["large"]),
+    ],
     thoughtLevels: { old: [option("catalog-effort", "thought_level", ["max"])] },
   });
   backend.refresh.mockRejectedValueOnce(new Error("discovery offline"));

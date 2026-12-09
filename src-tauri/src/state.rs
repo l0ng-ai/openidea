@@ -116,7 +116,8 @@ impl AppState {
             })
             .with_local_desktop()
             .with_local_database_tunnels()
-            .with_subversion(true),
+            .with_subversion(true)
+            .with_global_sink(global_sink.clone()),
         );
         let announce = global_sink.clone();
         host.set_background_projects_observer(Arc::new(move || announce.emit(IdeEvent::McpBackgroundProjectsChanged)));
@@ -244,12 +245,11 @@ fn start_askpass(app: &AppHandle) -> Option<ide_ssh::askpass::AskpassServer> {
     let on_prompt = Arc::new(move |p: ide_ssh::askpass::AskpassPrompt| {
         // A focused Settings window hands the prompt to its project window.
         let window = crate::windows::target_window(&handle).map(|w| AppState::owner_window(w.label()).to_owned());
-        let remember = ide_ssh::askpass::remembers(&p.prompt);
         TauriSink { app: handle.clone(), window }.emit(IdeEvent::Askpass {
             id: p.id,
             prompt: p.prompt,
             kind: p.kind,
-            remember,
+            remember: p.remember,
         });
     });
     match ide_ssh::askpass::AskpassServer::start(exe, on_prompt) {

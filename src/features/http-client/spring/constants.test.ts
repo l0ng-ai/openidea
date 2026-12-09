@@ -51,6 +51,35 @@ public class CockpitMapController {
     expect(await paths(text, files)).toEqual(["GET /api/cockpit/map/layers"]);
   });
 
+  it("reads the constants of a dependency's class it imports (#8847)", async () => {
+    const library = vi.fn(async (fqn: string) =>
+      fqn === "com.example.api.ApiConstant"
+        ? `package com.example.api;
+public final class ApiConstant {
+  public static final String API_MANAGE = "/manage/api";
+  public static final String API_V1 = "/1";
+}`
+        : null,
+    );
+    const files = { ...project({}), libraryClass: library };
+    const text = `package com.acme.web;
+import com.example.api.ApiConstant;
+import static com.example.api.ApiConstant.API_V1;
+@RestController
+@RequestMapping(ApiConstant.API_MANAGE + "/ruleFactor")
+public class FactorController {
+    @PostMapping(ApiConstant.API_V1 + "/insert") public void insert() {}
+    @GetMapping(API_V1 + "/queryById") public void queryById() {}
+}`;
+    expect(await paths(text, files)).toEqual([
+      "POST /manage/api/ruleFactor/1/insert",
+      "GET /manage/api/ruleFactor/1/queryById",
+    ]);
+    expect(library).toHaveBeenCalledWith("com.example.api.ApiConstant");
+    // A class it doesn't import is never looked up in the libraries.
+    expect(library.mock.calls.every(([fqn]) => fqn.startsWith("com.example.api."))).toBe(true);
+  });
+
   it("follows static imports, superclasses and constants built from other classes", async () => {
     const files = project({
       ...defines,

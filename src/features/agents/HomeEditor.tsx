@@ -4,13 +4,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentProbe, AgentTask, Branch, Worktree } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
-import { useTx, useTxTemplate } from "@/platform/i18n";
+import { formatMessage, useTx, useTxTemplate } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
 import { Icon, Select, T, tooltipAttrs, type SelectOption } from "@/ui";
 import { defaultTaskProject } from "./project";
-import { maybeEditorService, useEditorShown, type EditorInput } from "@/workbench/contributions";
+import { maybeEditorService, usePaneShown, type EditorInput } from "@/workbench/contributions";
 import { AgentBranchPicker } from "./AgentBranchPicker";
 import { Composer } from "./Composer";
+import { useForwardComposerFocus } from "./sessionFocus";
 import { SubmitButton } from "./SubmitButton";
 import { canSend, emptyDraft } from "./composerModel";
 import { ConfigPickers } from "./ConfigPickers";
@@ -26,6 +27,7 @@ import {
   HOME,
   NO_COMMANDS,
   draftConfig,
+  focusComposer,
   refreshProviders,
   refreshModels,
   setDraftMcpOverrides,
@@ -146,11 +148,13 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const tasks = useAgents((s) => s.tasks);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const addContextRef = useRef<HTMLButtonElement>(null);
+  const addAnchor = { button: addContextRef, placement: "top-start" } as const;
   const [mcpOpenRequest, setMcpOpenRequest] = useState(0);
   const [skillsOpenRequest, setSkillsOpenRequest] = useState(0);
   const [memoryOpenRequest, setMemoryOpenRequest] = useState(0);
   // Kept mounted while another tab shows: what changed meanwhile is read again when it shows.
-  const shown = useEditorShown();
+  const shown = usePaneShown();
 
   // Agents installed in Settings (its own window) show up when this one is back in front.
   useEffect(() => {
@@ -256,6 +260,22 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const effortAnnouncement = useEffortFocus(homeRoot, shown && !starting && !unavailableModel, config, setDraftOption);
   const agentCommands = useAgentCommands(provider?.id, null, provider?.commands ?? NO_COMMANDS);
   const providerOptions: SelectOption[] = agentOptions(providers, tx, providerIcon);
+
+  // When the editor area focuses this tab's wrapper ([data-editor-focus]), hand focus on to the
+  // Composer so typing goes straight into the prompt box (#8736). The same pattern is used by
+  // CliEditor and DiffEditor to forward focus to their own input.
+  useEffect(() => {
+    if (!shown) return;
+    const el = homeRoot.current;
+    const host = el?.closest<HTMLElement>("[data-editor-focus]");
+    if (!host) return;
+    const onFocus = (e: FocusEvent) => {
+      if (e.target === host) focusComposer(HOME);
+    };
+    host.addEventListener("focus", onFocus);
+    if (document.activeElement === host) focusComposer(HOME);
+    return () => host.removeEventListener("focus", onFocus);
+  }, [shown]);
   // Without git under the project there are no worktrees: force the local checkout.
   const gitOn = useGitEnabled();
   const isGit = gitOn && (project?.workspace ? repoState?.root === root && repoState.isGit : (project?.isGit ?? false));
@@ -284,6 +304,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const openMcp = () => setMcpOpenRequest((n) => n + 1);
   const openSkills = () => setSkillsOpenRequest((n) => n + 1);
   const openMemory = () => setMemoryOpenRequest((n) => n + 1);
+  useForwardComposerFocus(homeRoot, shown);
   // The agent shows as its icon; its name and version are in the tooltip.
   const agentTitle = [provider?.name ?? tx("Agent"), probe?.version].filter(Boolean).join(" ");
 
@@ -328,6 +349,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           config={config}
           onConfig={setDraftOption}
           onSubmit={start}
+          addContextRef={addContextRef}
           onOpenMcp={openMcp}
           onOpenSkills={openSkills}
           onOpenMemory={openMemory}
@@ -337,7 +359,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
               ? [
                   { id: "mcp", label: "MCP Servers…", icon: "plugin", run: openMcp },
                   { id: "skills", label: "Skills…", icon: "skills", run: openSkills },
-                  { id: "memory", label: "Memory…", icon: "history", run: openMemory },
+                  { id: "memory", label: "Memory…", icon: "memory", run: openMemory },
                 ]
               : []),
             { kind: "separator" },
@@ -384,6 +406,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
               <ConfigPickers
                 key={provider?.id}
                 config={config}
+                provider={provider?.id}
                 onChange={setDraftOption}
                 modelRefresh={
                   provider?.installed
@@ -407,7 +430,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                   overrides={draft.mcpOverrides}
                   onChange={setDraftMcpOverrides}
                   openRequest={mcpOpenRequest}
-                  hideTrigger
+                  externalAnchor={addAnchor}
                 />
               )}
               {provider && (
@@ -416,7 +439,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                   overrides={draft.skillOverrides}
                   onChange={setDraftSkillOverrides}
                   openRequest={skillsOpenRequest}
-                  hideTrigger
+                  externalAnchor={addAnchor}
                 />
               )}
               {provider && (
@@ -425,7 +448,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
                   overrides={draft.memoryOverrides}
                   onChange={setDraftMemoryOverrides}
                   openRequest={memoryOpenRequest}
-                  hideTrigger
+                  externalAnchor={addAnchor}
                 />
               )}
             </>
@@ -556,7 +579,10 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
           )}
           {probe?.error && (
             <p className={styles.warning}>
-              {txTemplate(`${provider?.name ?? probe.provider} didn't start: ${probe.error}`)}
+              {formatMessage(tx("{provider} didn't start: {error}"), {
+                provider: provider?.name ?? probe.provider,
+                error: probe.error,
+              })}
             </p>
           )}
           {(error || (provider && !provider.installed)) && (

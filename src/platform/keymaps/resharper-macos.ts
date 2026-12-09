@@ -17,6 +17,7 @@ export const resharperMacos: Record<string, string[]> = {
   "code.insertLiveTemplate": ["Meta+J"],
   "code.quickDocumentation": ["Ctrl+Q"],
   "code.reformat": ["Alt+Meta+L"],
+  "vcs.reformatCommitMessage": ["Alt+Meta+L"],
   "code.shrinkSelection": ["Alt+Down"],
   "code.smartTypeCompletion": ["Ctrl+Shift+Space"],
   "code.surroundWithLiveTemplate": ["Alt+Meta+J"],

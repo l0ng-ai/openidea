@@ -15,7 +15,7 @@ import {
   type DockerContainerStats,
   type DockerContainerStatsSample,
 } from "@/platform/ipc";
-import { useToolWindowShown } from "@/workbench/contributions";
+import { usePaneShown } from "@/workbench/contributions";
 import { endpointOf } from "./store";
 
 export type StatsTimeWindow = "1m" | "5m" | "15m";
@@ -496,7 +496,7 @@ export function useLiveContainerStatsHistory(
   running: boolean,
   paused: boolean,
 ): ContainerStatsStreamResult {
-  const shown = useToolWindowShown();
+  const shown = usePaneShown();
   const scope = containerStatsScope(conn, containerId);
   const samples = useContainerStatsStore((s) => s.byScope[scope] ?? EMPTY_SAMPLES);
   const [settledScope, setSettledScope] = useState("");

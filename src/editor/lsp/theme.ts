@@ -135,6 +135,17 @@ function fallbackStyle(token: string, parents: string[]) {
   };
 }
 
+/** A reassigned variable: `parents`' style while its own is unset, underlined unless its effect is set. */
+function reassignedStyle(token: string, parents: string[]) {
+  const effect = `var(--syn-${token}-effect, underline var(--fg-faint))`;
+  return {
+    ...fallbackStyle(token, parents),
+    textDecoration: effect,
+    WebkitTextDecoration: effect,
+    textUnderlineOffset: "3px",
+  };
+}
+
 /** A static field kind: unset, the Language Defaults static field (italic by default), then the instance field. */
 function staticFieldStyle(tokens: string[]) {
   const v = (names: string[], suffix: string, fallback: string) =>
@@ -456,6 +467,13 @@ export const lspTheme = EditorView.theme({
     "--lsp-occurrence-bg": "var(--bg-identifier-under-caret-write, color-mix(in srgb, var(--danger) 12%, transparent))",
   },
   ".cm-line.cm-lsp-occurrence": { backgroundColor: "var(--lsp-occurrence-bg)" },
+  // A fold hiding a usage: its placeholder takes the usage colour.
+  ".cm-foldPlaceholder.cm-lsp-fold-occurrence": {
+    backgroundColor: "var(--bg-identifier-under-caret, color-mix(in srgb, var(--accent) 14%, transparent))",
+  },
+  ".cm-foldPlaceholder.cm-lsp-fold-occurrence-write": {
+    backgroundColor: "var(--bg-identifier-under-caret-write, color-mix(in srgb, var(--danger) 12%, transparent))",
+  },
   "span.cm-lsp-occurrence": inlineBackground("var(--lsp-occurrence-bg)"),
   // Text fill, not `color`: it reaches the syntax and semantic spans nested inside, and with the
   // variable unset the declaration drops, so they keep their own colours.
@@ -654,6 +672,8 @@ export const lspTheme = EditorView.theme({
   ".cm-sem-csharp-struct": inheritedStyle("csharp-struct", "type"),
   ".cm-sem-csharp-type-parameter": inheritedStyle("csharp-type-parameter", "type"),
   ".cm-sem-csharp-predefined-type": inheritedStyle("csharp-predefined-type", "keyword"),
+  // Rider's C# Control flow keyword: unset, it keeps the keyword colour.
+  ".cm-sem-csharp-control-flow": inheritedStyle("csharp-control-flow", "keyword"),
   // IDEA colours declarations, calls stay (nearly) plain text.
   ".cm-sem-function": semanticStyle("function-call", "function"),
   // Keep role selectors at one class so static/deprecated modifiers can override their styles.
@@ -720,6 +740,9 @@ export const lspTheme = EditorView.theme({
     textDecorationColor: "var(--fg-faint)",
     textUnderlineOffset: "3px",
   },
+  // Java › Reassigned local variable / parameter (Color Scheme): unset, the variable's own style, underlined.
+  ".cm-sem-java-reassigned-local": reassignedStyle("java-reassigned-local", ["variable"]),
+  ".cm-sem-java-reassigned-parameter": reassignedStyle("java-reassigned-parameter", ["param", "variable"]),
   ".cm-sem-python-local-variable": semanticStyle("python-local-variable", "variable"),
   ".cm-sem-global.cm-sem-python-global-variable": semanticStyle("python-global-variable", "global"),
   ".cm-sem-python-instance-attribute": semanticStyle("python-instance-attribute", "property"),

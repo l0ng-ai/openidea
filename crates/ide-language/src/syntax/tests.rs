@@ -1661,6 +1661,33 @@ fn outline_visibility_java_ts_python() {
 }
 
 #[test]
+fn outline_visibility_php_explicit_modifiers() {
+    // #8488: PHP `public` must not be treated as Rust `pub(...)` package visibility.
+    let src = r#"<?php
+class Demo
+{
+    const C = 1;
+
+    private $hiddenProp;
+    public $publicProp;
+
+    function implicit() {}
+    public function explicitPublic() {}
+    private function explicitPrivate() {}
+    protected function explicitProtected() {}
+}
+"#;
+    let v = visibilities("php", src);
+    assert_eq!(vis_of(&v, "C"), None);
+    assert_eq!(vis_of(&v, "$hiddenProp"), Some(Visibility::Private));
+    assert_eq!(vis_of(&v, "$publicProp"), Some(Visibility::Public));
+    assert_eq!(vis_of(&v, "implicit"), None);
+    assert_eq!(vis_of(&v, "explicitPublic"), Some(Visibility::Public));
+    assert_eq!(vis_of(&v, "explicitPrivate"), Some(Visibility::Private));
+    assert_eq!(vis_of(&v, "explicitProtected"), Some(Visibility::Protected));
+}
+
+#[test]
 fn merge_visibility_matches_by_name_and_position() {
     fn clear(items: &mut [OutlineItem]) {
         for i in items {

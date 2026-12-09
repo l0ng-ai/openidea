@@ -43,7 +43,7 @@ function truncatedText(node: Element | null, stop: Element | null): HTMLElement 
 }
 
 const isTruncated = (el: HTMLElement) =>
-  el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === "ellipsis" && !!el.textContent?.trim();
+  getComputedStyle(el).textOverflow === "ellipsis" && el.scrollWidth > el.clientWidth && !!el.textContent?.trim();
 
 /** Whether the content of `el` runs past the visible part of a scrolling or clipping ancestor, or is ellipsised. */
 function isClipped(el: HTMLElement): boolean {

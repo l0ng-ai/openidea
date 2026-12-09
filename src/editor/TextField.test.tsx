@@ -89,6 +89,11 @@ describe("TextField", () => {
     expect(onChange).toHaveBeenLastCalledWith("typed");
   });
 
+  it("paints its caret in the theme's caret colour, not CodeMirror's black (#7433)", () => {
+    renderControlled("Field", "");
+    expect(getComputedStyle(contentOf("Field")).caretColor).toBe("var(--caret, var(--fg-strong))");
+  });
+
   it("follows an external value change", () => {
     const { rerender } = renderStatic("Field", "first");
     const view = viewOf("Field");
@@ -219,5 +224,23 @@ describe("TextField", () => {
     } finally {
       disposeVim();
     }
+  });
+
+  it("handles undo and redo from historyBeforeInput events", () => {
+    renderControlled("Field", "start");
+    const view = viewOf("Field");
+    act(() => {
+      view.focus();
+      view.dispatch({ changes: { from: 5, insert: " edited" }, userEvent: "input.type" });
+    });
+    expect(view.state.doc.toString()).toBe("start edited");
+    act(() => {
+      view.contentDOM.dispatchEvent(new InputEvent("beforeinput", { inputType: "historyUndo", cancelable: true }));
+    });
+    expect(view.state.doc.toString()).toBe("start");
+    act(() => {
+      view.contentDOM.dispatchEvent(new InputEvent("beforeinput", { inputType: "historyRedo", cancelable: true }));
+    });
+    expect(view.state.doc.toString()).toBe("start edited");
   });
 });

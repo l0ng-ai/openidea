@@ -59,6 +59,16 @@ pub fn npm_public_registry_args<'a>(specs: impl IntoIterator<Item = &'a str>, pn
     args
 }
 
+/// The version `npm view <package> version` (or pnpm's) printed. The output carries stderr
+/// after stdout, so a warning such as `npm warn Unknown user config "…"` can be the last line.
+pub(crate) fn npm_view_version(output: &str) -> Option<String> {
+    output
+        .lines()
+        .map(str::trim)
+        .rfind(|l| l.starts_with(|c: char| c.is_ascii_digit()) && !l.contains(char::is_whitespace))
+        .map(String::from)
+}
+
 /// Whether `npm` / `pnpm` output indicates a mirror miss or private-registry auth rejection
 /// (`ETARGET`, `E404`, `E401`, `ENEEDAUTH`, `E403`).
 pub fn is_npm_registry_miss(output: &str) -> bool {
@@ -473,6 +483,9 @@ impl Http {
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
+        if self.https_only && !url.to_ascii_lowercase().starts_with("https://") {
+            return Err(IdeError::invalid("download requires an HTTPS URL"));
+        }
         let github = url.starts_with("https://api.github.com/");
         let token = if github {
             match &self.explicit_github_token {
@@ -581,7 +594,7 @@ impl Http {
         if let Some(max) = max_bytes {
             cmd.arg("--max-filesize").arg(max.to_string());
         }
-        cmd.arg(url).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.arg("--").arg(url).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| IdeError::unavailable(format!("cannot run curl: {e}")))?;
         send_auth(&mut child, token.as_deref())?;
         let stdout = child.stdout.take().expect("piped");
@@ -699,7 +712,7 @@ impl Http {
         if resume {
             cmd.args(["-C", "-"]);
         }
-        cmd.args(["--write-out", "%{http_code}"]).arg("-o").arg(dest).arg(url);
+        cmd.args(["--write-out", "%{http_code}"]).arg("-o").arg(dest).arg("--").arg(url);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| IdeError::unavailable(format!("cannot run curl: {e}")))?;
         send_auth(&mut child, token.as_deref())?;
@@ -836,6 +849,14 @@ mod download_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn npm_view_version_skips_npm_warnings() {
+        let out = "0.3.0\nnpm warn Unknown user config \"safe-delete\". This will stop working in the next major version of npm.\n";
+        assert_eq!(npm_view_version(out).as_deref(), Some("0.3.0"));
+        assert_eq!(npm_view_version("npm warn config\n1.96.0\n").as_deref(), Some("1.96.0"));
+        assert_eq!(npm_view_version("npm warn only a warning\n"), None);
+    }
 
     #[test]
     fn curl_gets_the_system_proxy_it_cannot_read() {

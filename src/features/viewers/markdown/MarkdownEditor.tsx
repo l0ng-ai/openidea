@@ -20,7 +20,7 @@ import {
 } from "react";
 import clsx from "clsx";
 import { EditorSelection, Text } from "@codemirror/state";
-import { editorController } from "@/editor/core/controller";
+import { editorController, useTabErrors, useTabs } from "@/editor/core/controller";
 import { Direction, EditorView } from "@codemirror/view";
 import { call, commands, isTauri, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { editorPrefs, useEditorPrefs } from "@/platform/editorSettings";
@@ -32,9 +32,10 @@ import {
   useMdxExecutionPolicy,
 } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
-import { maybeEditorService, notifications, registerFontZoomSurface, useEditorShown } from "@/workbench/contributions";
+import { maybeEditorService, notifications, registerFontZoomSurface, usePaneShown } from "@/workbench/contributions";
 import { useToolWindowLayout, viewModeOf } from "@/workbench/toolwindows/store";
 import { editorsFor, setShownLine } from "@/editor/api";
+import { POINTER_DRAG_SLOP } from "@/editor/core/cm/prefs";
 import { highlightInto } from "@/editor/lsp/markdown";
 import {
   Button,
@@ -53,14 +54,13 @@ import {
   FIND_CURRENT_HIGHLIGHT,
   FIND_HIGHLIGHT,
   SELECTION_MATCH_HIGHLIGHT,
-  clearPreviewHighlights,
   findPreviewMatches,
   invalidatePreviewIndex,
   openDetailsContaining,
   previewSelectionOf,
   revealPreviewRange,
   selectionMatchesInNode,
-  setPreviewHighlight,
+  usePreviewHighlights,
 } from "./highlight";
 import { followMarkdownSource } from "./splitScroll";
 import {
@@ -77,6 +77,7 @@ import { hasMermaid, MERMAID_SELECTOR, renderMermaidIn } from "./mermaid";
 import { declaresMathMacros } from "@/editor/lsp/markdownMath";
 import { renderMath } from "@/editor/lsp/renderMarkdownMath";
 import type { renderMathSvg } from "./mathSvg";
+import { renderParallelMath } from "./parallelMathSvg";
 import { modeOf, pinMarkdownMode, useMarkdownModes } from "./modes";
 import { MarkdownLayoutActions } from "./MarkdownLayoutActions";
 import {
@@ -175,12 +176,22 @@ export function MarkdownEditor({
   actionsInTabs?: boolean;
 }) {
   const mode = useMarkdownModes((s) => modeOf(s, tabId));
-  const shown = useEditorShown();
+  const tabError = useTabErrors((s) => s[tabId]);
+  const shown = usePaneShown();
   const stacked = useMarkdownPreviewLayout() === "stacked";
   const sourcePath = usePreviewSourcePath(path, tabId, shown && mode !== "editor");
   useEffect(() => pinMarkdownMode(tabId), [tabId]);
   const ref = useRef<HTMLDivElement>(null);
   const editorRef = useRef<HTMLDivElement>(null);
+
+  const active = useTabs((s) => s.panes[s.activePane]?.active === tabId);
+  const previewOnly = mode === "preview" && !tabError;
+
+  useLayoutEffect(() => {
+    if (!shown || !active || !previewOnly) return;
+    setContext("markdownPreviewOnly", true);
+    return () => setContext("markdownPreviewOnly", false);
+  }, [shown, active, previewOnly]);
 
   useEffect(() => {
     if (mode === "split" && editorRef.current) return installMarkdownSourceScroll(editorRef.current);
@@ -236,6 +247,15 @@ export function MarkdownEditor({
 
   const splitBounds = mode === "split" ? { minSize: "10%", maxSize: "90%" } : {};
   const storageKey = stacked ? `${SPLIT_STORAGE_KEY}.stacked` : SPLIT_STORAGE_KEY;
+  if (tabError) {
+    return (
+      <div ref={ref} className={styles.split}>
+        <div ref={editorRef} className={styles.editor}>
+          {children}
+        </div>
+      </div>
+    );
+  }
   return (
     <div ref={ref} className={clsx(styles.split, styles[`mode-${mode}`])}>
       <SplitGroup
@@ -431,7 +451,7 @@ function previewMarkup(
   return markup;
 }
 
-function typesetPreview(content: HTMLElement, previous: HTMLElement, svg: typeof renderMathSvg | null) {
+function reusePreviewGraphics(content: HTMLElement, previous: HTMLElement) {
   const inputs = [...content.querySelectorAll<HTMLElement>("[data-math], [data-mermaid]")];
   // A declaration can change the meaning of a later formula with identical source.
   const declaresMacros = inputs.some((el) => el.hasAttribute("data-math") && declaresMathMacros(el.textContent ?? ""));
@@ -461,8 +481,6 @@ function typesetPreview(content: HTMLElement, previous: HTMLElement, svg: typeof
     else rendered.set(key, [found ?? input]);
   }
   for (const copies of rendered.values()) copies.reverse();
-  svg?.(content);
-  renderMath(content);
   return rendered;
 }
 
@@ -711,7 +729,8 @@ function MarkdownPreview({
   sync: boolean;
   overrideSource?: Text;
 }) {
-  const shown = useEditorShown();
+  const shown = usePaneShown();
+  const setPreviewHighlight = usePreviewHighlights();
   const project = useProject((s) => s.project);
   const allowedRoots = useMemo(() => {
     if (!project) return [path.slice(0, Math.max(0, path.lastIndexOf("/"))) || "/"];
@@ -733,7 +752,7 @@ function MarkdownPreview({
   const caretLine = useLiveMarkdown((s) => s[path]?.caretLine ?? 0);
   const caretSeq = useLiveMarkdown((s) => s[path]?.caretSeq ?? 0);
   const navSeq = useLiveMarkdown((s) => s[path]?.navSeq ?? 0);
-  const find = useLiveMarkdown((s) => s[path]?.find ?? null);
+  const find = useLiveMarkdown((s) => (sync ? (s[path]?.find ?? null) : null));
   const editorSelection = useLiveMarkdown((s) => s[path]?.editorSelection ?? "");
   const highlightSelection = useEditorPrefs().codeEditing.highlightSelection;
   const breaks = useMarkdownSoftLineBreaks() === "break";
@@ -786,10 +805,12 @@ function MarkdownPreview({
   const renderSvg = hasMath ? use(loadSvgRenderer()) : null;
   const ref = useRef<HTMLDivElement>(null);
   const linkRequest = useRef(0);
+  /** Where the pointer went down, the selection before the browser started a new one, and whether it dragged since. */
+  const pointerDown = useRef<{ x: number; y: number; selection: SelectionEnds | null; dragged: boolean } | null>(null);
   const blocks = useRef<ReturnType<typeof blocksOf>>([]);
   const theme = useSyncExternalStore(subscribeTheme, themeKey, () => "");
   const diagrams = useRef<Node[]>([]);
-  const [diagramsDrawn, setDiagramsDrawn] = useState(0);
+  const [graphicsDrawn, setGraphicsDrawn] = useState(0);
   const [contentHeight, setContentHeight] = useState(0);
   const seenCaret = useRef(caretSeq);
   const seenNav = useRef(navSeq);
@@ -836,9 +857,25 @@ function MarkdownPreview({
             : newPreviewContent(patch ? "" : markdownMarkupHtml(markup));
         if (patch) patchPreviewBlocks(content, markup);
         if (hasMath && content.querySelector("table")) markTableMath(content);
-        previewGraphics.set(root, typesetPreview(content, previous, renderSvg));
+        previewGraphics.set(root, reusePreviewGraphics(content, previous));
         if (content.parentElement !== root) root.replaceChildren(content);
       }
+    }
+    let stopMath: (() => void) | undefined;
+    const content = root.firstElementChild;
+    if (hasMath && content instanceof HTMLElement) {
+      const renderRemaining = () => {
+        renderSvg?.(content);
+        renderMath(content);
+      };
+      if (renderSvg) {
+        const line = useLiveMarkdown.getState()[path]?.topLine ?? 0;
+        stopMath = renderParallelMath(content, root, line, () => {
+          renderRemaining();
+          setGraphicsDrawn((n) => n + 1);
+        });
+      }
+      if (!stopMath) renderRemaining();
     }
     root.querySelectorAll("details").forEach((d, i) => {
       const open = toggled.current.get(i);
@@ -847,9 +884,10 @@ function MarkdownPreview({
     blocks.current = blocksOf(root, renderedSource);
     invalidatePreviewIndex(root);
     return () => {
+      stopMath?.();
       if (view) parkedPreviews.set(view, { source: renderedSource, markup, root, breaks: renderedBreaks });
     };
-  }, [markup, renderedSource, renderedBreaks, slot, renderSvg, hasMath]);
+  }, [markup, renderedSource, renderedBreaks, slot, renderSvg, hasMath, path]);
 
   const editingMarkdown = edit !== null;
   // Reuse cached diagrams before paint and keep their SVGs visible during source edits
@@ -879,7 +917,7 @@ function MarkdownPreview({
         return true;
       });
       pass = next;
-      if (next.async) void next.done.then(() => live && pass === next && setDiagramsDrawn((n) => n + 1));
+      if (next.async) void next.done.then(() => live && pass === next && setGraphicsDrawn((n) => n + 1));
     };
     const resume = () => {
       if (!live) return;
@@ -921,16 +959,16 @@ function MarkdownPreview({
       }
       const svgSize = svgDataUrlSize(url);
       if (svgSize && size(img, svgSize) && asyncLoad) {
-        setDiagramsDrawn((n) => n + 1);
+        setGraphicsDrawn((n) => n + 1);
       }
       img.onload = () => {
         if (!live) return;
         if (!img.hasAttribute("data-natural-width") && img.naturalWidth > 0 && img.naturalHeight > 0) {
           if (size(img, { w: img.naturalWidth, h: img.naturalHeight })) {
-            setDiagramsDrawn((n) => n + 1);
+            setGraphicsDrawn((n) => n + 1);
           }
         } else if (asyncLoad) {
-          setDiagramsDrawn((n) => n + 1);
+          setGraphicsDrawn((n) => n + 1);
         }
       };
       if (changed) img.src = url;
@@ -955,7 +993,7 @@ function MarkdownPreview({
         resetImageSize(img);
         img.removeAttribute("src");
         img.classList.add(styles.blocked!);
-        setDiagramsDrawn((n) => n + 1);
+        setGraphicsDrawn((n) => n + 1);
       },
     );
     const imgs = [...root.querySelectorAll<HTMLImageElement>("img[data-src]")];
@@ -1003,7 +1041,7 @@ function MarkdownPreview({
             if (!media.getAttribute("preload")) media.preload = "metadata";
             if (media.getAttribute("src") !== blobUrl) {
               media.src = blobUrl;
-              setDiagramsDrawn((n) => n + 1);
+              setGraphicsDrawn((n) => n + 1);
             }
           },
           () => live && media.classList.add(styles.blocked!),
@@ -1085,7 +1123,7 @@ function MarkdownPreview({
 
   useLayoutEffect(() => {
     follower.current?.align();
-  }, [path, sync, markup, sourceOffsets, diagramsDrawn, fontZoom, fontSize]);
+  }, [path, sync, markup, sourceOffsets, graphicsDrawn, fontZoom, fontSize]);
 
   useEffect(() => {
     const root = ref.current;
@@ -1239,7 +1277,7 @@ function MarkdownPreview({
     measure();
     root.addEventListener("toggle", measure, true);
     return () => root.removeEventListener("toggle", measure, true);
-  }, [markup, diagramsDrawn, fontZoom, fontSize]);
+  }, [markup, graphicsDrawn, fontZoom, fontSize]);
 
   // Restore Preview Only after a mode change or eviction from the kept tabs.
   useEffect(() => {
@@ -1280,7 +1318,7 @@ function MarkdownPreview({
     root.scrollTop = saved;
     scrolledTo.current = root.scrollTop;
     if (root.scrollTop >= saved) restoreRetry.current = null;
-  }, [markup, diagramsDrawn, fontZoom, fontSize, path, sync]);
+  }, [markup, graphicsDrawn, fontZoom, fontSize, path, sync]);
 
   // Preview only: go where the hidden editor's caret was sent (Structure, Go to Symbol, Back/Forward…).
   useLayoutEffect(() => {
@@ -1382,17 +1420,14 @@ function MarkdownPreview({
       document.removeEventListener("selectionchange", applySelection);
       root.removeEventListener("toggle", applyAll, true);
     };
-  }, [markup, path, shown, sync, find, editorSelection, highlightSelection]);
+  }, [markup, path, shown, sync, find, editorSelection, highlightSelection, setPreviewHighlight]);
 
   useEffect(() => {
     const root = ref.current;
     return () => {
       cancelPulse.current?.();
       cancelPulse.current = null;
-      if (root) {
-        clearPreviewHighlights(root);
-        invalidatePreviewIndex(root);
-      }
+      if (root) invalidatePreviewIndex(root);
       publishPreviewSelection(path, "");
     };
   }, [path]);
@@ -1510,6 +1545,18 @@ function MarkdownPreview({
       if (!root || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
       // In Split mode the source editor keeps its own caret: a click in the preview is reading, not navigating.
       if (sync) return;
+      // The click ending a drag or double-click selection is reading too, and recording it would let
+      // CodeMirror move the DOM selection into the hidden editor, dropping the selected text. A plain
+      // click on an older selection still records: the browser collapses that one only after the click.
+      const selection = document.getSelection();
+      const down = pointerDown.current;
+      if (
+        selection &&
+        !selection.isCollapsed &&
+        root.contains(selection.anchorNode) &&
+        (e.detail > 1 || down?.dragged || !sameSelectionEnds(selectionEnds(selection), down?.selection ?? null))
+      )
+        return;
       const clickedLine = previewLineAtClick(root, blocks.current, el, e.clientY, renderedSource.lines);
       if (clickedLine !== null) recordPreviewLine(clickedLine, "select.pointer", true);
       return;
@@ -1584,6 +1631,20 @@ function MarkdownPreview({
           onBlur={(e) => {
             if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("markdownPreviewFocus", false);
           }}
+          onMouseDown={(e) => {
+            pointerDown.current = {
+              x: e.clientX,
+              y: e.clientY,
+              selection: selectionEnds(document.getSelection()),
+              dragged: false,
+            };
+          }}
+          onMouseMove={(e) => {
+            // Same threshold as the editor's own drag detection (caretGlide in prefs.ts).
+            const down = pointerDown.current;
+            if (down && e.buttons & 1 && Math.hypot(e.clientX - down.x, e.clientY - down.y) > POINTER_DRAG_SLOP)
+              down.dragged = true;
+          }}
           onClick={onClick}
           onScroll={onScroll}
         />
@@ -1592,6 +1653,17 @@ function MarkdownPreview({
     </div>
   );
 }
+
+type SelectionEnds = Pick<Selection, "anchorNode" | "anchorOffset" | "focusNode" | "focusOffset">;
+
+const selectionEnds = (s: Selection | null): SelectionEnds | null =>
+  s && { anchorNode: s.anchorNode, anchorOffset: s.anchorOffset, focusNode: s.focusNode, focusOffset: s.focusOffset };
+
+const sameSelectionEnds = (a: SelectionEnds | null, b: SelectionEnds | null) =>
+  a?.anchorNode === b?.anchorNode &&
+  a?.anchorOffset === b?.anchorOffset &&
+  a?.focusNode === b?.focusNode &&
+  a?.focusOffset === b?.focusOffset;
 
 function newPreviewContent(html: string): HTMLElement {
   const content = document.createElement("div");

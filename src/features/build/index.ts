@@ -24,6 +24,7 @@ import {
   startBuild,
   startCompileFile,
   startDotnetCommand,
+  startDotnetEf,
   startDotnetFormat,
   startDotnetPublish,
   stopBuild,
@@ -72,6 +73,7 @@ export function activate(): () => void {
     registerTitleItem({
       id: "build.project",
       title: "Build Project",
+      icon: "build-project",
       align: "right",
       priority: -1,
       component: BuildTitleItem,
@@ -192,6 +194,26 @@ export function activate(): () => void {
             onDone?: (success: boolean) => unknown;
           };
           const result = await startDotnetCommand(a.file, a.command, a.options ?? []);
+          if (result) await a.onDone?.(result.success);
+        },
+      },
+      // The .NET feature's EF Core actions run this; `onDone` gets whether it succeeded.
+      {
+        id: "build.dotnetEf",
+        title: "Run dotnet ef",
+        category: "Build",
+        hidden: true,
+        when: WHEN,
+        run: async ({ arg }) => {
+          const a = arg as {
+            file: string;
+            startup: string;
+            framework: string;
+            args: string[];
+            rerun: string;
+            onDone?: (success: boolean) => unknown;
+          };
+          const result = await startDotnetEf(a.file, a.startup, a.framework, a.args, a.rerun);
           if (result) await a.onDone?.(result.success);
         },
       },

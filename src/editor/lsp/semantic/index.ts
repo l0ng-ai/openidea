@@ -14,7 +14,15 @@
  */
 import { syntaxTree } from "@codemirror/language";
 import type { Tree } from "@lezer/common";
-import { Prec, StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
+import {
+  Prec,
+  StateEffect,
+  StateField,
+  type EditorState,
+  type Extension,
+  type Range,
+  type Text,
+} from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import type { EditorDocContext } from "@/editor/api";
 import { commands, type SemanticTokens } from "@/platform/ipc";
@@ -232,9 +240,40 @@ export function semanticHighlights(state: EditorState): DecorationSet {
   return state.field(semanticField, false) ?? Decoration.none;
 }
 
+/** After the last edit, how long until the whole file's syntax colours are recomputed (see `rangesIn`). */
+const SETTLE_MS = 300;
+/** More separate edited places than this (Replace All, many carets) are recomputed with the whole file at once. */
+const MAX_WINDOWS = 8;
+
+/** `ranges` grown to whole lines, sorted and merged. */
+function lineWindows(doc: Text, ranges: ReadonlyArray<{ from: number; to: number }>) {
+  const lines = ranges
+    .map((r) => ({
+      from: doc.lineAt(Math.min(r.from, doc.length)).from,
+      to: doc.lineAt(Math.min(Math.max(r.from, r.to), doc.length)).to,
+    }))
+    .sort((a, b) => a.from - b.from);
+  const out: Array<{ from: number; to: number }> = [];
+  for (const r of lines) {
+    const last = out.at(-1);
+    if (last && r.from <= last.to + 1) last.to = Math.max(last.to, r.to);
+    else out.push(r);
+  }
+  return out;
+}
+
 const semanticPlugin = ViewPlugin.fromClass(
   class {
     private refresh = debounce(() => void this.run(), 600);
+    private settle = debounce(() => {
+      if (!this.destroyed) this.refreshSyntax(this.view.state.doc);
+    }, SETTLE_MS);
+    /** Changed ranges (in the current document) waiting for `refreshWindows`; null when none is queued. */
+    private pending: Array<{ from: number; to: number }> | null = null;
+    /** Whether the queued ranges come from an edit or a new tree, which restart the wait for `settle`. */
+    private pendingEdit = false;
+    /** Lines off screen may still have mapped marks: `settle` has not run since the last windowed pass. */
+    private unsettled = false;
     private offReady: () => void;
     private offSettled: () => void;
     private rainbow = editorPrefs().semanticHighlighting;
@@ -263,10 +302,32 @@ const semanticPlugin = ViewPlugin.fromClass(
       if (u.docChanged || tree !== this.tree) {
         this.tree = tree;
         this.refresh();
-        const doc = u.state.doc;
-        queueMicrotask(() => {
-          if (!this.destroyed && this.view.state.doc === doc) this.refreshSyntax(doc);
-        });
+        const semantics = languageSemantics(docOf(this.view)?.language);
+        if (semantics?.rangesIn) {
+          // Recompute the lines on screen and those edited; the rest of the file waits for a pause.
+          const queued = this.pending !== null;
+          const ranges = (this.pending ?? []).map((r) => ({
+            from: u.changes.mapPos(r.from, -1),
+            to: u.changes.mapPos(r.to, 1),
+          }));
+          const reach = semantics.rangesReach ?? 0;
+          const end = u.state.doc.length;
+          u.changes.iterChangedRanges(
+            (_fromA, _toA, from, to) => void ranges.push({ from, to: Math.min(end, to + reach) }),
+          );
+          this.pending = ranges;
+          this.pendingEdit = true;
+          if (!queued) queueMicrotask(() => this.refreshWindows());
+        } else {
+          const doc = u.state.doc;
+          queueMicrotask(() => {
+            if (!this.destroyed && this.view.state.doc === doc) this.refreshSyntax(doc);
+          });
+        }
+      } else if (u.viewportChanged && this.unsettled && this.pending === null) {
+        // Lines scrolled into view before the pause get their colours now.
+        this.pending = [];
+        queueMicrotask(() => this.refreshWindows());
       }
       const rainbow = editorPrefs().semanticHighlighting;
       const dimInactive = editorPrefs().dimInactiveCode;
@@ -295,7 +356,56 @@ const semanticPlugin = ViewPlugin.fromClass(
         });
       else this.refresh();
     }
+    /**
+     * `refreshSyntax` limited to the queued ranges and the viewport, through `rangesIn`: there the marks come out
+     * as the whole-file pass would make them. Lines outside keep their mapped marks until `settle` runs it.
+     */
+    refreshWindows() {
+      const ranges = this.pending;
+      const edit = this.pendingEdit;
+      this.pending = null;
+      this.pendingEdit = false;
+      if (this.destroyed || !ranges) return;
+      const state = this.view.state;
+      const doc = state.doc;
+      const semantics = languageSemantics(docOf(this.view)?.language);
+      const windows = lineWindows(doc, [...ranges, this.view.viewport]);
+      if (
+        !semantics?.rangesIn ||
+        highlightingLevelOf(state) === "none" ||
+        windows.length > MAX_WINDOWS ||
+        windows.reduce((n, w) => n + w.to - w.from, 0) > doc.length / 2
+      ) {
+        this.settle.cancel();
+        this.refreshSyntax(doc);
+        return;
+      }
+      const tree = syntaxTree(state);
+      let deco = state.field(semanticField);
+      const { syntax, fallback } = semantics.rangesIn(tree, doc, windows);
+      for (const w of windows) {
+        const touches = (r: { from: number; to: number }) => r.from <= w.to && r.to >= w.from;
+        const shown = syntax.filter((r) => nonEmpty(r) && touches(r));
+        const covered = rangeCoverage([...shown]);
+        const keep = (from: number, to: number, d: Decoration) =>
+          !d.spec.languageSyntax && !covered(from, to) && d.spec.symbol === doc.sliceString(from, to);
+        const retained: Array<{ from: number; to: number }> = [];
+        deco.between(w.from, w.to, (from, to, d) => {
+          if (keep(from, to, d)) retained.push({ from, to });
+        });
+        const retainedCovered = rangeCoverage(retained);
+        const add: Range<Decoration>[] = shown.map((r) => markFor(r.className, r.source).range(r.from, r.to));
+        for (const r of fallback)
+          if (nonEmpty(r) && touches(r) && !covered(r.from, r.to) && !retainedCovered(r.from, r.to))
+            add.push(markFor(r.className, r.source).range(r.from, r.to));
+        deco = deco.update({ filter: keep, filterFrom: w.from, filterTo: w.to, add, sort: true });
+      }
+      this.view.dispatch({ effects: setSemantic.of(deco) });
+      this.unsettled = true;
+      if (edit) this.settle();
+    }
     refreshSyntax(doc: Text) {
+      this.unsettled = false;
       if (highlightingLevelOf(this.view.state) === "none") {
         this.view.dispatch({ effects: setSemantic.of(Decoration.none) });
         return;
@@ -334,6 +444,7 @@ const semanticPlugin = ViewPlugin.fromClass(
     }
     decorate(doc: Text, tokens: SemanticTokens | null) {
       this.last = { doc, tokens };
+      this.unsettled = false;
       if (highlightingLevelOf(this.view.state) === "none") {
         this.view.dispatch({ effects: setSemantic.of(Decoration.none) });
         return;
@@ -372,6 +483,7 @@ const semanticPlugin = ViewPlugin.fromClass(
     destroy() {
       this.destroyed = true;
       this.refresh.cancel();
+      this.settle.cancel();
       this.offReady();
       this.offSettled();
     }

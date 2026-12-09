@@ -5,7 +5,7 @@
 import clsx from "clsx";
 import { create } from "zustand";
 import { flushSync } from "react-dom";
-import { registerAction } from "@/platform/actions";
+import { registerAction, registerActions } from "@/platform/actions";
 import { emitTo } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { activateEmbeddedDocuments } from "@/editor/core/embeddedDocuments";
@@ -20,12 +20,21 @@ import { restoreRemote } from "@/platform/remote";
 import { usePlatform } from "@/platform/platformInfo";
 import { Spinner, T, isPopupOpen, lazyComponent } from "@/ui";
 import { ask, showError } from "@/workbench/messages";
-import { editorService, notifications, provideEditorService, type OpenOptions } from "@/workbench/contributions";
+import {
+  editorService,
+  notifications,
+  provideEditorService,
+  resetSurfaceFontZoom,
+  stepFocusedSurfaceFontZoom,
+  stepSurfaceFontZoomIn,
+  type OpenOptions,
+} from "@/workbench/contributions";
 import { OverlayHost } from "@/workbench/OverlayHost";
 import { TitleBar } from "@/workbench/TitleBar";
 import { WindowResizeHandles } from "@/workbench/WindowResizeHandles";
 import { useApplyTheme, windowBackgroundHex } from "@/workbench/theme";
 import { DIFF_KIND, diffInput, diffTitle, openDiff, type DiffData, type DiffSide } from "./diffInput";
+import { DiffFontZoomProvider } from "./diffFontZoom";
 import { saveStagedDocuments } from "./stagedDocument";
 import { refreshNow, useVcs } from "./store";
 import styles from "./common.module.css";
@@ -155,6 +164,41 @@ export function activateDiffWindow(parent: string): () => void {
       }
     },
   });
+  const stepDiffWindowZoom = (delta: 1 | -1 | 0) => {
+    if (stepFocusedSurfaceFontZoom(delta)) return;
+    if (typeof document !== "undefined") stepSurfaceFontZoomIn(document.body, delta);
+  };
+  // Diff windows do not mount the main workbench editor actions, so register the font-size actions here.
+  const unregisterFontZoom = registerActions([
+    {
+      id: "editor.increaseFontSize",
+      title: "Increase Font Size",
+      category: "View",
+      when: "projectOpen",
+      run: () => stepDiffWindowZoom(1),
+    },
+    {
+      id: "editor.decreaseFontSize",
+      title: "Decrease Font Size",
+      category: "View",
+      when: "projectOpen",
+      run: () => stepDiffWindowZoom(-1),
+    },
+    {
+      id: "editor.resetFontSize",
+      title: "Reset Font Size",
+      category: "View",
+      when: "projectOpen",
+      run: () => stepDiffWindowZoom(0),
+    },
+    {
+      id: "editor.resetFontSizeAll",
+      title: "Reset Font Size in All Editors",
+      category: "View",
+      when: "projectOpen",
+      run: () => resetSurfaceFontZoom(),
+    },
+  ]);
   const savingReady = installDiffWindowSave(parent, save).then((off) => {
     if (disposed) off();
     else stopSave = off;
@@ -181,7 +225,7 @@ export function activateDiffWindow(parent: string): () => void {
               return;
             }
           }
-          await save();
+          await documents.saveAndHandOff(parent, save);
           await documents.dispose();
           closed = true;
         } catch (error) {
@@ -266,6 +310,7 @@ export function activateDiffWindow(parent: string): () => void {
     stopLaunch?.();
     unregisterSave();
     unregisterToEditor();
+    unregisterFontZoom();
     window.removeEventListener("keydown", onKey);
     window.removeEventListener("keydown", onCloseShortcut, true);
   };
@@ -360,7 +405,9 @@ export function DiffWindow() {
           data-editor-focus=""
           tabIndex={-1}
         >
-          <DiffEditor key={diffInput(data).key} input={diffInput(data)} />
+          <DiffFontZoomProvider surfaceKey="diff-window">
+            <DiffEditor key={diffInput(data).key} input={diffInput(data)} />
+          </DiffFontZoomProvider>
         </div>
       )}
       <OverlayHost />

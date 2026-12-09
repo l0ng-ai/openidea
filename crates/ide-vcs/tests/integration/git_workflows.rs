@@ -2570,7 +2570,13 @@ fn fetch_full_history_keeps_head_and_uses_the_clone_remote() {
     assert_eq!(git_in(&clone, &["rev-list", "--count", "HEAD"]), "1");
 
     git_in(&bare, &["tag", "old", "main~1"]);
-    repo.unshallow_with_tags(FetchTagsMode::Always, &CancellationToken::new(), &|_| {}).unwrap();
+    let unshallow = || repo.unshallow_with_tags(FetchTagsMode::Always, &CancellationToken::new(), &|_| {});
+    // Restricted Mode reaches no transport.
+    assert!(unshallow().unwrap_err().message.contains("not allowed"));
+    assert!(repo.is_shallow().unwrap());
+
+    repo.set_execution_allowed(true);
+    unshallow().unwrap();
     assert!(!repo.is_shallow().unwrap());
     assert_eq!(git_in(&clone, &["rev-list", "--count", "HEAD"]), "2");
     assert_eq!(git_in(&clone, &["rev-parse", "HEAD"]), head);
