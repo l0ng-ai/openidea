@@ -83,6 +83,7 @@ mod rpc;
 mod run_configs;
 mod search_encoding;
 mod settings_sync;
+mod spell_check;
 mod spell_dictionary;
 mod ssh_terminal;
 mod svn;
