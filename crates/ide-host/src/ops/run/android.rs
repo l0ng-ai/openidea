@@ -310,6 +310,7 @@ mod tests {
             unit_test_task: None,
             android_test_task: None,
             launcher_activity: Some("com.example.notes.MainActivity".into()),
+            source_roots: Vec::new(),
         }
     }
 
