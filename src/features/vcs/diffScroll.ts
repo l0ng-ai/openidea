@@ -7,7 +7,7 @@
  */
 import { RangeSetBuilder, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
-import { getChunks, type Chunk, type MergeView } from "@codemirror/merge";
+import { getChunks, type Chunk, type MergeView, uncollapseUnchanged } from "@codemirror/merge";
 import { changedLineGutters, chunkKind, type DiffKind } from "./cm";
 import { arrowButton } from "./diffControls";
 import styles from "./DiffEditor.module.css";
@@ -90,6 +90,67 @@ export function transferY(bands: readonly Band[], y: number, from: Side): number
   const [m0, m1, s0, s1] = fromA ? [band.a0, band.a1, band.b0, band.b1] : [band.b0, band.b1, band.a0, band.a1];
   if (band.changed) return Math.min(s0 + (y - m0), s1);
   return m1 > m0 ? s0 + ((y - m0) * (s1 - s0)) / (m1 - m0) : s0;
+}
+
+/** The doc position on the other side matching `pos` on the `isA` side, over the chunks (CollapseWidget). */
+function mapCollapsedPos(pos: number, chunks: readonly Chunk[], isA: boolean): number {
+  let startOur = 0;
+  let startOther = 0;
+  for (let i = 0; ; i++) {
+    const next = i < chunks.length ? chunks[i] : null;
+    if (!next || (isA ? next.fromA : next.fromB) >= pos) return startOther + (pos - startOur);
+    [startOur, startOther] = isA ? [next.toA, next.toB] : [next.toB, next.toA];
+  }
+}
+
+/**
+ * Expanding unchanged lines in one pane expands the matching range in the other, as the pane's own
+ * collapse button does: a programmatic expansion (a reveal, a restored caret) reaches one pane alone,
+ * and panes whose folded regions diverge no longer correspond line for line. Returns whether it
+ * mirrored; `host.mirroring` is held while the sibling's echo dispatch is in flight.
+ */
+function mirroredUncollapse(host: { mirroring: boolean }, mv: MergeView, u: ViewUpdate): boolean {
+  if (host.mirroring || u.docChanged) return false;
+  const side: Side | null = u.view === mv.a ? "a" : u.view === mv.b ? "b" : null;
+  if (!side) return false;
+  const mapped = u.transactions.flatMap((tr) =>
+    tr.effects
+      .filter((e) => e.is(uncollapseUnchanged))
+      .map((e) => mapCollapsedPos(e.value as number, mv.chunks, side === "a")),
+  );
+  if (!mapped.length) return false;
+  host.mirroring = true;
+  try {
+    (side === "a" ? mv.b : mv.a).dispatch({ effects: mapped.map((pos) => uncollapseUnchanged.of(pos)) });
+  } finally {
+    host.mirroring = false;
+  }
+  return true;
+}
+
+/** The stretch of both documents around document-space `y` of side `from`, the chunks measured live. */
+function paneBand(mv: MergeView, y: number, from: Side): Band {
+  const { a, b, chunks } = mv;
+  return bandAt(
+    chunks,
+    (c) => extent(a, c.fromA, c.toA),
+    (c) => extent(b, c.fromB, c.toB),
+    a.lineBlockAt(a.state.doc.length).bottom,
+    b.lineBlockAt(b.state.doc.length).bottom,
+    y,
+    from,
+  );
+}
+
+/** The scrolled top for the pane opposite `from`, anchored a third down the pane (SyncScrollSupport). */
+function followTop(mv: MergeView, from: Side): number {
+  const master = from === "a" ? mv.a : mv.b;
+  const slave = from === "a" ? mv.b : mv.a;
+  const anchor = master.scrollDOM.clientHeight / 3;
+  const at = master.scrollDOM.scrollTop + anchor - docOffset(master);
+  const y = transferY([paneBand(mv, at, from)], at, from);
+  const el = slave.scrollDOM;
+  return Math.max(0, Math.min(y + docOffset(slave) - anchor, el.scrollHeight - el.clientHeight));
 }
 
 /** The divider band between [a0, a1] on the left and [b0, b1] on the right (DiffDrawUtil.makeCurve). */
@@ -231,10 +292,13 @@ export interface DiffPanes {
 
 /**
  * Scroll synchronization for the padded panes of an aligned side-by-side diff:
- * MergeView pads the panes so their lines lay out identically, so one `scrollTop`
- * fits both. Each pane scrolls itself, which keeps its horizontal scrollbar at
- * the pane's bottom edge — a content-tall scroller would render it at the bottom
- * of the content, out of reach until the diff is scrolled to its end.
+ * MergeView pads the panes so their lines lay out identically, and the follower
+ * anchors on the content under the leader's viewport (rather than copying a raw
+ * `scrollTop`), so the pair stays on corresponding lines even while the spacers
+ * are not in yet or the folded regions diverge. Each pane scrolls itself, which
+ * keeps its horizontal scrollbar at the pane's bottom edge — a content-tall
+ * scroller would render it at the bottom of the content, out of reach until the
+ * diff is scrolled to its end.
  */
 export class PaddedPanes implements DiffPanes {
   readonly extension: Extension;
@@ -248,11 +312,14 @@ export class PaddedPanes implements DiffPanes {
   private wheelTimer: ReturnType<typeof setTimeout> | undefined;
   /** The scroll position a pane was last moved to by the other one, to tell its echo from the user. */
   private readonly moved: Record<Side, number | null> = { a: null, b: null };
+  /** Held while a mirrored expansion dispatch is in flight, so the sibling's echo does not re-mirror. */
+  private readonly mirror: { mirroring: boolean } = { mirroring: false };
   private readonly cleanup: (() => void)[] = [];
 
   constructor(sync: boolean) {
     this.sync = sync;
     this.extension = EditorView.updateListener.of((u) => {
+      if (this.mv && mirroredUncollapse(this.mirror, this.mv, u)) return;
       if (u.heightChanged && !u.docChanged && this.mv) {
         const side: Side | null = u.view === this.mv.a ? "a" : u.view === this.mv.b ? "b" : null;
         if (side && this.moved[side] !== null) this.moved[side] = u.view.scrollDOM.scrollTop;
@@ -368,7 +435,7 @@ export class PaddedPanes implements DiffPanes {
   private follow(from: Side) {
     const to: Side = from === "a" ? "b" : "a";
     const el = this.view(to).scrollDOM;
-    const top = this.view(from).scrollDOM.scrollTop;
+    const top = this.mv ? followTop(this.mv, from) : this.view(from).scrollDOM.scrollTop;
     if (Math.abs(el.scrollTop - top) < 1) return;
     const before = el.scrollTop;
     el.scrollTop = top;
@@ -421,6 +488,8 @@ export class UnalignedPanes implements DiffPanes {
   private frame = -1;
   private resize: ResizeObserver | null = null;
   private readonly cleanup: (() => void)[] = [];
+  /** Held while a mirrored expansion dispatch is in flight, so the sibling's echo does not re-mirror. */
+  private readonly mirror: { mirroring: boolean } = { mirroring: false };
   /** Left pane share (percent) of the side-by-side split; dragging the divider updates it. */
   private ratio: number;
 
@@ -434,6 +503,7 @@ export class UnalignedPanes implements DiffPanes {
       gapMarks,
       changedLineGutters,
       EditorView.updateListener.of((u) => {
+        if (this.mv && mirroredUncollapse(this.mirror, this.mv, u)) return;
         // When CodeMirror's measure adjusts a follower pane's scrollTop after line heights resolve,
         // update the expected echo so the layout adjustment is not mistaken for a user scroll.
         if (u.heightChanged && !u.docChanged && this.mv) {
@@ -678,7 +748,7 @@ export class UnalignedPanes implements DiffPanes {
     if (passed && dy * passed.dir < 0) {
       // Twice as far as `side` scrolls, so the gap closes; no further than where `side` will map it.
       const native = Math.min(Math.abs(dy), Math.max(0, room));
-      const gap = Math.abs(this.followTop(side) - other.scrollTop);
+      const gap = Math.abs(followTop(this.mv, side) - other.scrollTop);
       scroll(Math.sign(dy) * Math.min(Math.abs(dy) + native, gap + native), passed.dir);
     } else if (room <= 1) scroll(dy, Math.sign(dy));
   }
@@ -718,36 +788,12 @@ export class UnalignedPanes implements DiffPanes {
     this.schedule();
   }
 
-  private bandAt(y: number, from: Side): Band {
-    const { a, b, chunks } = this.mv!;
-    return bandAt(
-      chunks,
-      (c) => extent(a, c.fromA, c.toA),
-      (c) => extent(b, c.fromB, c.toB),
-      a.lineBlockAt(a.state.doc.length).bottom,
-      b.lineBlockAt(b.state.doc.length).bottom,
-      y,
-      from,
-    );
-  }
-
-  /** Where the other pane scrolls to match `from`, anchored a third down the pane (SyncScrollSupport). */
-  private followTop(from: Side): number {
-    const master = this.view(from);
-    const slave = this.view(from === "a" ? "b" : "a");
-    const anchor = master.scrollDOM.clientHeight / 3;
-    const at = master.scrollDOM.scrollTop + anchor - docOffset(master);
-    const y = transferY([this.bandAt(at, from)], at, from);
-    const el = slave.scrollDOM;
-    return Math.max(0, Math.min(y + docOffset(slave) - anchor, el.scrollHeight - el.clientHeight));
-  }
-
   /** Scrolls the other pane to match `from`. */
   private follow(from: Side) {
     const to: Side = from === "a" ? "b" : "a";
     const master = this.view(from);
     const el = this.view(to).scrollDOM;
-    const top = this.followTop(from);
+    const top = followTop(this.mv!, from);
     const moved = this.moved[to];
     const passed = this.passed[to];
     // While wheeling, a pane a passed-on wheel took past `top` stays there: wheels back close the gap.
