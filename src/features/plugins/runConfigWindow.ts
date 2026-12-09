@@ -3,6 +3,7 @@
  * plugin-contributed run configuration types (`runConfigTypes`), run targets,
  * themes, and icon themes without loading `uiPoints.tsx` or CodeMirror.
  */
+import { logError } from "@/platform/errorLog";
 import { pluginsBackend } from "./backend";
 import { trackIconTheme } from "./iconThemes";
 import { defineUiPoint } from "./projection";
@@ -22,7 +23,7 @@ function followRunConfigPluginChanges(): () => void {
         if (!refreshTimer) {
           refreshTimer = setTimeout(() => {
             refreshTimer = null;
-            void refreshPlugins();
+            void refreshPlugins().catch((e) => logError("cannot refresh run configuration plugins", e));
           }, 30);
         }
         break;
@@ -51,6 +52,6 @@ export function activateRunConfigPlugins(): () => void {
     trackPluginTheme(),
     trackIconTheme(),
   ];
-  void refreshPlugins();
+  void refreshPlugins().catch((e) => logError("cannot refresh run configuration plugins", e));
   return () => disposers.reverse().forEach((d) => d());
 }
