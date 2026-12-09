@@ -62,7 +62,7 @@ import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
 import { debugPluginJava, debugWithAgent, jdwpLaunch } from "./javaDebug";
 import { debugDotnetTest } from "./dotnetDebug";
 import { debugXcodeApp } from "./xcodeDebug";
-import { debugAndroidRun } from "./androidDebug";
+import { androidDebugRefused, debugAndroidRun } from "./androidDebug";
 import { ANDROID_KIND } from "./androidType";
 import { attachesToChild, debugAttachingToChild } from "./pluginAttach";
 import { RunDialogsOverlay } from "./dialogs";
@@ -243,6 +243,8 @@ async function debugConfig(config: RunConfig, chain: readonly string[] = [], sho
 }
 
 async function debugLaunch(config: RunConfig, chain: readonly string[], show?: boolean): Promise<void> {
+  // An Android App is refused in remote development before an emulator is started for it.
+  if (config.kind === ANDROID_KIND && (await androidDebugRefused(config))) return;
   try {
     config = await withExpandedCwd(config);
   } catch (e) {

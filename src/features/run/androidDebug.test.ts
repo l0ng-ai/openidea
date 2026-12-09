@@ -2,11 +2,19 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { useAndroidModules } from "@/platform/android";
 import type { AndroidModule, RunConfig } from "@/platform/ipc";
 import { provideNotificationService } from "@/workbench/contributions";
-import { debugAndroidRun, installedApplicationId } from "./androidDebug";
+import { androidDebugRefused, debugAndroidRun, installedApplicationId } from "./androidDebug";
 
 const mocks = vi.hoisted(() => ({ startRun: vi.fn(), executeAction: vi.fn() }));
 vi.mock("./store", () => ({ startRun: mocks.startRun }));
-vi.mock("@/platform/actions", () => ({ executeAction: mocks.executeAction }));
+vi.mock("@/platform/actions", async (original) => ({
+  ...(await original<typeof import("@/platform/actions")>()),
+  executeAction: mocks.executeAction,
+}));
+const remote = vi.hoisted(() => ({ value: false }));
+vi.mock("@/platform/remote", async (original) => ({
+  ...(await original<typeof import("@/platform/remote")>()),
+  isRemoteWindow: () => remote.value,
+}));
 
 const app = {
   path: ":app",
@@ -87,4 +95,12 @@ it("asks for a device when none is chosen", async () => {
   await debugAndroidRun({ ...config, env: {} });
   expect(mocks.startRun).not.toHaveBeenCalled();
   expect(notify).toHaveBeenCalledTimes(1);
+});
+
+it("refuses Debug in remote development before the device is prepared", async () => {
+  remote.value = true;
+  expect(await androidDebugRefused(config)).toBe(true);
+  expect(notify.mock.calls[0]![0].body).toContain("don't run in remote development");
+  remote.value = false;
+  expect(await androidDebugRefused(config)).toBe(false);
 });
