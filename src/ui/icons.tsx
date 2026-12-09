@@ -100,6 +100,11 @@ const ICONS = {
   "runnable-mark": "nodes/runnableMark",
   "symlink-mark": "nodes/symlink",
   "kotlin-object": "kotlin/objectKotlin",
+  "kotlin-class": "kotlin/classKotlin",
+  "kotlin-class-abstract": "kotlin/abstractClassKotlin",
+  "kotlin-interface": "kotlin/interfaceKotlin",
+  "kotlin-enum": "kotlin/enumKotlin",
+  "kotlin-annotation": "kotlin/annotationKotlin",
   "spring-config": "openidea/runConfigurations/springBoot",
   "spring-config-yaml": "openidea/runConfigurations/springBoot",
   "spring-config-properties": "openidea/runConfigurations/springBoot",
@@ -724,6 +729,9 @@ export type SymbolKind =
   | "package"
   | "type"
   | "annotation"
+  | "kotlin-class"
+  | "kotlin-interface"
+  | "kotlin-enum"
   | "keyword"
   | "snippet"
   | "file"
@@ -748,6 +756,9 @@ const SYMBOL_ICONS: Partial<Record<SymbolKind, string>> = {
   package: "nodes/package",
   type: "nodes/type",
   annotation: "nodes/annotation",
+  "kotlin-class": "kotlin/classKotlin",
+  "kotlin-interface": "kotlin/interfaceKotlin",
+  "kotlin-enum": "kotlin/enumKotlin",
   snippet: "nodes/template",
   file: "fileTypes/text",
   text: "fileTypes/text",
@@ -1165,6 +1176,9 @@ const SYMBOL_LETTERS: Record<SymbolKind, string> = {
   package: "P",
   type: "T",
   annotation: "@",
+  "kotlin-class": "C",
+  "kotlin-interface": "I",
+  "kotlin-enum": "E",
   keyword: "k",
   snippet: "~",
   file: "F",

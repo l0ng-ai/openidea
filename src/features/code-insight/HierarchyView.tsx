@@ -219,7 +219,7 @@ export function HierarchyView() {
         title={`${item.name}\n${relativePath(projectRoot, item.path)}:${item.selectionRange.start.line + 1}`}
       >
         <PrefetchLevel node={n.node} />
-        <SymbolBadge kind={badgeKind(item.kind)} />
+        <SymbolBadge kind={badgeKind(item.kind, item.path)} />
         <span className={styles.name}>{item.name}</span>
         {calls > 1 && <span className={styles.muted}>{tx`(${calls} calls)`}</span>}
         {n.node.recursion && (
