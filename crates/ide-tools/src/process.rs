@@ -404,6 +404,32 @@ fn curl_takes_revoke_best_effort(version: &str) -> bool {
     (major, minor) >= (7, 70) && first.split_whitespace().any(|w| w.eq_ignore_ascii_case("schannel"))
 }
 
+/// curl's own exit 43 ("A libcurl function was given a bad argument") never reaches the
+/// server: for an HTTPS URL the transfer dies inside the tunnel setup — almost always the
+/// HTTP proxy in front of it, whose CONNECT reply is not a proper HTTP response
+/// (curl/curl#17330), or a curl build that rejects one of the options the IDE passes
+/// (TLS revocation, proxy, redirects). Neither is fixable by retrying, so the bare
+/// `curl: (43)` is turned into what the user can actually act on.
+fn explain_curl_bad_argument(message: &str, url: &str) -> String {
+    let proxied = match ide_core::proxy_settings::proxy().route_for_url(url) {
+        ide_core::proxy_settings::ProxyRoute::Via(_) => true,
+        ide_core::proxy_settings::ProxyRoute::System => environment_names_proxy(),
+        ide_core::proxy_settings::ProxyRoute::Direct => false,
+    };
+    let why = if proxied {
+        "the HTTP proxy in front of this download answered its tunnel (CONNECT) request with \
+         something that is not a proper HTTP response, so the server was never reached"
+    } else {
+        "this curl build rejected one of the options the IDE passes (TLS revocation, proxy, \
+         redirects) before the server was reached"
+    };
+    format!(
+        "{message} (curl exited 43 before the server answered: {why} — check the proxy in \
+         Settings › Appearance & Behavior › System Settings › HTTP Proxy and the system's \
+         proxy settings, or try again without a proxy)"
+    )
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Request {
     Get,
@@ -633,9 +659,10 @@ impl Http {
             let mut err = Vec::new();
             let _ = stderr.read_to_end(&mut err);
             let err = decode_tool_output(&err);
+            let message = format!("GET {url} failed: {}", redact_auth(err.trim(), token.as_deref()));
             return Err(IdeError::new(
                 ErrorKind::Io,
-                format!("GET {url} failed: {}", redact_auth(err.trim(), token.as_deref())),
+                if status.code() == Some(43) { explain_curl_bad_argument(&message, url) } else { message },
             ));
         }
         String::from_utf8(body).map_err(|_| IdeError::new(ErrorKind::Protocol, format!("{url}: response is not UTF-8")))
@@ -684,9 +711,10 @@ impl Http {
             if status.success() && http_code != 416 {
                 break;
             }
+            let message = format!("download of {url} failed: {}", redact_auth(stderr.trim(), token.as_deref()));
             return Err(IdeError::new(
                 ErrorKind::Io,
-                format!("download of {url} failed: {}", redact_auth(stderr.trim(), token.as_deref())),
+                if status.code() == Some(43) { explain_curl_bad_argument(&message, url) } else { message },
             ));
         }
         std::fs::remove_file(url_path)?;
@@ -917,6 +945,29 @@ mod tests {
         assert!(err.message.contains("failed"), "{}", err.message);
         let lines = lines.into_inner().unwrap();
         assert!(lines.contains(&"one".to_string()) && lines.contains(&"two".to_string()), "{lines:?}");
+    }
+
+    #[test]
+    fn a_curl_43_names_the_proxy_it_died_in() {
+        use ide_core::proxy_settings::{ProxyMode, ProxySettings};
+        let url = "https://github.com/microsoft/vscode-js-debug/releases/download/v1.140.1/js-debug-dap-v1.140.1.tar.gz";
+        let message = format!("download of {url} failed: curl: (43) A libcurl function was given a bad argument");
+        // A manual proxy is in front of the download: the CONNECT reply was not HTTP, the server was never reached.
+        ide_core::proxy_settings::set_proxy(ProxySettings {
+            mode: ProxyMode::Manual,
+            host: "proxy.example".into(),
+            port: 3128,
+            ..Default::default()
+        });
+        let explained = explain_curl_bad_argument(&message, url);
+        assert!(explained.contains("curl exited 43"), "{explained}");
+        assert!(explained.contains("CONNECT"), "{explained}");
+        assert!(explained.contains("HTTP Proxy"), "{explained}");
+        // Without a proxy, a 43 is this curl build refusing one of the IDE's options.
+        ide_core::proxy_settings::set_proxy(ProxySettings { mode: ProxyMode::None, ..Default::default() });
+        let explained = explain_curl_bad_argument(&message, url);
+        assert!(explained.contains("rejected one of the options"), "{explained}");
+        ide_core::proxy_settings::set_proxy(ProxySettings::default());
     }
 
     #[test]
