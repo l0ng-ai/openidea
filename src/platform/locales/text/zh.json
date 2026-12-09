@@ -13093,5 +13093,7 @@
   "Stop Emulator": "停止模拟器",
   "Cannot stop the emulator": "无法停止模拟器",
   "Pair Devices Using Wi-Fi…": "使用 Wi-Fi 配对设备…",
-  "Cannot start {name}": "无法启动 {name}"
+  "Cannot start {name}": "无法启动 {name}",
+  "{name} doesn't run on a device": "{name} 不在设备上运行",
+  "{name}: the project was closed": "{name}：项目已关闭"
 }

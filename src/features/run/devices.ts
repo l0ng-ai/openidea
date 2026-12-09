@@ -22,8 +22,11 @@ export const BUILTIN = "openidea";
  */
 export interface BuiltinDeviceProvider extends DeviceProvider {
   list: () => Promise<Device[]>;
-  /** The id runs use once the device is ready (an emulator booted); the device's own id without it. */
-  prepare?: (id: string) => Promise<string>;
+  /**
+   * The id runs use once the device is ready (an emulator booted); the device's own id without it.
+   * Gives up when `signal` aborts (the run was stopped).
+   */
+  prepare?: (id: string, signal?: AbortSignal) => Promise<string>;
   /** Rows after the devices (launch, stop, pair), for the chosen device. */
   menuItems?: (selected: Device | undefined) => MenuItem[];
 }
@@ -163,15 +166,20 @@ export function providerFor(
 }
 
 /**
- * The provider the title bar chooser shows: the one `config` runs on, else the first built-in
- * one (an Android project shows its devices before it has a run configuration for them).
+ * The provider the title bar chooser shows: the one `config` runs on; else, without a selected
+ * configuration, the first built-in one (an Android project lists its devices before it has a
+ * run configuration). A built-in one is also shown for a configuration that doesn't run on a
+ * device, as `inactive` (Android Studio greys its device list out for a JVM test).
  */
 export function chooserProvider(
   config: RunConfig | undefined,
   providers: readonly DeviceProvider[],
   builtins: readonly BuiltinDeviceProvider[],
-): DeviceProvider | undefined {
-  return providerFor(config, providers, builtins) ?? builtins[0];
+): { provider: DeviceProvider; inactive: boolean } | undefined {
+  const matched = providerFor(config, providers, builtins);
+  if (matched) return { provider: matched, inactive: false };
+  const builtin = builtins[0];
+  return builtin && { provider: builtin, inactive: !!config };
 }
 
 const expand = (template: string, device: Device) =>
@@ -204,12 +212,12 @@ export function withDevice(config: RunConfig, mode: "run" | "debug", id?: string
  * `withDevice` after the provider got the device ready (booted an emulator); throws
  * what the provider reported when it could not.
  */
-export async function onDevice(config: RunConfig, mode: "run" | "debug"): Promise<RunConfig> {
+export async function onDevice(config: RunConfig, mode: "run" | "debug", signal?: AbortSignal): Promise<RunConfig> {
   const chosen = chosenDevice(config);
   if (!chosen) return config;
   const { provider, device } = chosen;
   const id = isBuiltin(provider)
-    ? await (provider.prepare?.(device.id) ?? device.id)
+    ? await (provider.prepare?.(device.id, signal) ?? device.id)
     : await call(commands.pluginDevicePrepare(provider.pluginId, provider.id, device.id));
   return withDevice(config, mode, id);
 }

@@ -325,6 +325,8 @@ export const commands = {
 	analysisLocateDuplicates: (request: RequestId, scope: SearchScope, options: DuplicateOptions) => typedError<DuplicatesReport, IdeError>(__TAURI_INVOKE("analysis_locate_duplicates", { request, scope, options })),
 	/**  Devices `adb` knows about, online ones first. */
 	androidDevices: () => typedError<AndroidDevice[], IdeError>(__TAURI_INVOKE("android_devices")),
+	/**  Why the emulator this IDE last started for `avd` has ended (its last output); `None` while it runs. */
+	androidEmulatorExit: (avd: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("android_emulator_exit", { avd })),
 	/**
 	 *  Starts AVD `avd`; `cold_boot` ignores its saved snapshot. Returns once the emulator process
 	 *  is running, not when the device is online.

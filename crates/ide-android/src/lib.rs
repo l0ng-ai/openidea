@@ -290,20 +290,41 @@ fn start_emulator(emulator: &Path, avd: &str, cold_boot: bool) -> IdeResult<()> 
     let deadline = Instant::now() + EMULATOR_STARTUP;
     while Instant::now() < deadline {
         if let Some(status) = child.try_wait()? {
-            let output = std::fs::read_to_string(&log_path).unwrap_or_default();
-            let tail: Vec<&str> = output.lines().filter(|l| !l.trim().is_empty()).collect();
-            let tail = tail[tail.len().saturating_sub(8)..].join("\n");
-            return Err(IdeError::unavailable(if tail.is_empty() {
-                format!("the emulator exited ({status})")
-            } else {
-                tail
-            }));
+            return Err(IdeError::unavailable(exit_message(&log_path, status)));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    // Reaps it whenever it ends.
-    std::thread::spawn(move || child.wait());
+    exited().lock().unwrap_or_else(|e| e.into_inner()).remove(avd);
+    // Reaps it whenever it ends, noting why for `emulator_exit`.
+    let avd = avd.to_owned();
+    std::thread::spawn(move || {
+        let message = match child.wait() {
+            Ok(status) => exit_message(&log_path, status),
+            Err(e) => e.to_string(),
+        };
+        exited().lock().unwrap_or_else(|e| e.into_inner()).insert(avd, message);
+    });
     Ok(())
+}
+
+/// Why each emulator this process started has ended, by AVD name.
+fn exited() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
+    static EXITED: OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> = OnceLock::new();
+    EXITED.get_or_init(Default::default)
+}
+
+/// The last lines the emulator printed, else its exit status.
+fn exit_message(log_path: &Path, status: std::process::ExitStatus) -> String {
+    let output = std::fs::read_to_string(log_path).unwrap_or_default();
+    let tail: Vec<&str> = output.lines().filter(|l| !l.trim().is_empty()).collect();
+    let tail = tail[tail.len().saturating_sub(8)..].join("\n");
+    if tail.is_empty() { format!("the emulator exited ({status})") } else { tail }
+}
+
+/// Why the emulator last started for AVD `avd` has ended; `None` while it runs (or when this
+/// process never started it). Lets a wait for it to come online stop early.
+pub fn emulator_exit(avd: &str) -> Option<String> {
+    exited().lock().unwrap_or_else(|e| e.into_inner()).get(avd).cloned()
 }
 
 /// Connected devices, online ones first; starting the adb daemon when needed.
@@ -516,8 +537,14 @@ mod tests {
         for (cold, expected) in [(false, "-avd Pixel_9"), (true, "-avd Pixel_9 -no-snapshot-load")] {
             start_emulator(&running, "Pixel_9", cold).unwrap();
             assert_eq!(std::fs::read_to_string(&args).unwrap().trim(), expected);
+            assert_eq!(emulator_exit("Pixel_9"), None, "running");
             let pid = std::fs::read_to_string(dir.path().join("args.pid")).unwrap();
             assert!(Command::new("kill").arg(pid.trim()).status().unwrap().success(), "still running");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while emulator_exit("Pixel_9").is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(emulator_exit("Pixel_9").is_some(), "its end is noted");
         }
         assert!(start_emulator(&running, "-help", false).is_err(), "not an option");
     }

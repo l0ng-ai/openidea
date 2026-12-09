@@ -1301,8 +1301,16 @@ async function startRunIn(
     if (device) {
       enqueue(sessionId, { kind: "system", text: tx`Preparing ${device.device.name}…\n` });
       flush(sessionId);
-      launch = await onDevice(launch, "run");
-      if (runtimes.get(sessionId)?.generation !== generation) return getSession(sessionId) ?? null;
+      // Stop while an emulator boots gives up the wait (`stopSession` aborts a starting run's request).
+      const request = { id: nextRequestId(), controller: new AbortController() };
+      rt.resolveRequest = request;
+      try {
+        launch = await onDevice(launch, "run", request.controller.signal);
+      } finally {
+        if (rt.resolveRequest === request) delete rt.resolveRequest;
+      }
+      if (request.controller.signal.aborted || runtimes.get(sessionId)?.generation !== generation)
+        return getSession(sessionId) ?? null;
     }
     const machine = isFlutterMachineRun(launch);
     if (machine) rt.stdout = flutterMachineOutput(sessionId, config);

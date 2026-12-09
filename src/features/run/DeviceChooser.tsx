@@ -22,7 +22,10 @@ export function DeviceChooser({ config }: { config: RunConfig | undefined }) {
   const tx = useTx();
   const providers = useDevices((s) => s.providers);
   const builtins = useDevices((s) => s.builtins);
-  const provider = chooserProvider(config, providers, builtins);
+  const shown = chooserProvider(config, providers, builtins);
+  const provider = shown?.provider;
+  // A configuration that doesn't run on a device: the chooser is greyed out (Android Studio's).
+  const inactive = !!shown?.inactive;
   const key = provider ? providerKey(provider) : "";
   const devices = useDevices((s) => s.devices[key]);
   const selected = useDevices((s) => s.selected[key]);
@@ -80,15 +83,23 @@ export function DeviceChooser({ config }: { config: RunConfig | undefined }) {
         ref={anchor}
         variant="title"
         className={styles.widgetChooser}
-        tooltip={gone ? tx`${selected?.name} is disconnected` : tx("Run Device")}
+        tooltip={
+          inactive
+            ? tx`${config?.name} doesn't run on a device`
+            : gone
+              ? tx`${selected?.name} is disconnected`
+              : tx("Run Device")
+        }
         aria-haspopup="menu"
         aria-expanded={open}
+        aria-disabled={inactive || undefined}
         onClick={() => {
+          if (inactive) return;
           if (!open) void refreshDevices(provider);
           setOpen((v) => !v);
         }}
       >
-        <span className={styles.widgetName} data-disconnected={gone || undefined}>
+        <span className={styles.widgetName} data-disconnected={gone || inactive || undefined}>
           {selected?.name ?? tx("Select Device")}
         </span>
         <Icon name="chevron-down" size={14} className={styles.widgetChevron} />

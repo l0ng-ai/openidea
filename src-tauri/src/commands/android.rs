@@ -59,6 +59,14 @@ pub async fn android_launch_avd(avd: String, cold_boot: bool) -> IdeResult<()> {
     blocking(move || ide_android::launch_avd(&avd, cold_boot)).await
 }
 
+/// Why the emulator this IDE last started for `avd` has ended (its last output); `None` while it runs.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn android_emulator_exit(avd: String) -> IdeResult<Option<String>> {
+    Ok(ide_android::emulator_exit(&avd))
+}
+
 /// Asks emulator `serial` (`emulator-5554`) to quit.
 #[desktop_command(trust = trusted)]
 #[tauri::command]
@@ -120,6 +128,7 @@ ide_command::desktop_domain!(
     android_logcat,
     android_run_targets,
     android_launch_avd,
+    android_emulator_exit,
     android_stop_emulator,
     android_pair_wifi,
     ios_booted_simulators,

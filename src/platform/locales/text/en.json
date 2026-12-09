@@ -6215,5 +6215,7 @@
   "Stop Emulator": "Stop Emulator",
   "Cannot stop the emulator": "Cannot stop the emulator",
   "Pair Devices Using Wi-Fi…": "Pair Devices Using Wi-Fi…",
-  "Cannot start {name}": "Cannot start {name}"
+  "Cannot start {name}": "Cannot start {name}",
+  "{name} doesn't run on a device": "{name} doesn't run on a device",
+  "{name}: the project was closed": "{name}: the project was closed"
 }

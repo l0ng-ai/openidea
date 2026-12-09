@@ -7,8 +7,9 @@
  * not, is `avd:<name>`, so the choice survives restarting it. `prepare` (what runs use,
  * through `onDevice`) answers the serial, starting the AVD first when it is not running.
  */
-import { call, commands, type AndroidRunTargets, type Device } from "@/platform/ipc";
+import { call, commands, type AndroidModule, type AndroidRunTargets, type Device } from "@/platform/ipc";
 import { mainAndroidModule, useAndroidModules } from "@/platform/android";
+import { useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
 import type { MenuItem } from "@/ui";
 import {
@@ -107,27 +108,39 @@ export const avdOf = (id: string) => (id.startsWith(AVD) ? id.slice(AVD.length) 
 const online = (id: string) =>
   useDevices.getState().devices[`${BUILTIN}/${ANDROID_PROVIDER}`]?.find((d) => d.id === id);
 
-/** Lists until AVD `name` is online; its serial. */
-async function waitOnline(name: string): Promise<string> {
+const projectRoot = () => useProject.getState().project?.root ?? null;
+
+/**
+ * Lists until AVD `name` (just started) is online; its serial. Gives up when `signal` aborts
+ * (the run was stopped), the project is no longer `root`, the emulator exits, or after `BOOT_TIMEOUT_MS`.
+ */
+async function waitOnline(name: string, root: string | null, signal?: AbortSignal): Promise<string> {
   const id = AVD + name;
   const deadline = Date.now() + BOOT_TIMEOUT_MS;
   for (;;) {
+    signal?.throwIfAborted();
+    if (projectRoot() !== root) throw new DOMException(tx`${name}: the project was closed`, "AbortError");
     // oxlint-disable-next-line no-await-in-loop -- polls one listing at a time until the emulator is online
-    await refreshDevices(androidProvider);
+    const [, exit] = await Promise.all([refreshDevices(androidProvider), call(commands.androidEmulatorExit(name))]);
     const serial = last.serials.get(id);
     if (serial && online(id)?.running) return serial;
+    if (exit !== null) throw new Error(exit);
     if (Date.now() > deadline) throw new Error(tx`${name} did not come online`);
     // oxlint-disable-next-line no-await-in-loop -- the pause between polls
     await new Promise((r) => setTimeout(r, POLL_MS));
   }
 }
 
-/** Starts AVD `name` (`cold`: without its snapshot) and chooses it once it is online. */
-export async function launchAvd(name: string, cold: boolean): Promise<string> {
+/**
+ * Starts AVD `name` (`cold`: without its snapshot) and chooses it once it is online, unless the
+ * project changed meanwhile. See `waitOnline` for when it gives up.
+ */
+export async function launchAvd(name: string, cold: boolean, signal?: AbortSignal): Promise<string> {
+  const root = projectRoot();
   await call(commands.androidLaunchAvd(name, cold));
-  const serial = await waitOnline(name);
+  const serial = await waitOnline(name, root, signal);
   const device = online(AVD + name);
-  if (device) selectDevice(androidProvider, device);
+  if (device && projectRoot() === root) selectDevice(androidProvider, device);
   return serial;
 }
 
@@ -139,12 +152,35 @@ export async function stopEmulator(id: string): Promise<void> {
 }
 
 /** The serial runs use: an AVD that is not running is started first. */
-async function prepare(id: string): Promise<string> {
+async function prepare(id: string, signal?: AbortSignal): Promise<string> {
   const serial = last.serials.get(id);
   if (serial) return serial;
   const name = avdOf(id);
   if (name === null) return id;
-  return launchAvd(name, false);
+  return launchAvd(name, false, signal);
+}
+
+const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * What runs on the chosen device: the Android Gradle plugin's device tasks of the synced
+ * modules' variants (`install<Variant>`, `uninstall<Variant>`, `connected<Variant>AndroidTest`),
+ * alone or with their module's path (`:app:installFreeDebug`). Never a JVM task (`installDist`).
+ */
+export function deviceTaskPattern(modules: readonly AndroidModule[]): string {
+  const tasks = new Set<string>();
+  const paths = new Set<string>();
+  for (const m of modules) {
+    if (!m.variants.length) continue;
+    paths.add(escape(m.path === ":" ? ":" : `${m.path}:`));
+    for (const v of m.variants) {
+      const name = capitalize(v.name);
+      tasks.add(`install${name}`).add(`uninstall${name}`).add(`connected${name}AndroidTest`);
+    }
+  }
+  if (!tasks.size) return "(?!)";
+  return `(^|\\s)(${[...paths].join("|")})?(${[...tasks].map(escape).join("|")})(\\s|$)`;
 }
 
 function menuItems(selected: Device | undefined): MenuItem[] {
@@ -165,12 +201,12 @@ function menuItems(selected: Device | undefined): MenuItem[] {
   return items;
 }
 
-const androidProvider: BuiltinDeviceProvider = {
+let androidProvider: BuiltinDeviceProvider = {
   pluginId: BUILTIN,
   id: ANDROID_PROVIDER,
   name: "Android",
-  // Gradle's device tasks (`:app:installDebug`, `connectedAndroidTest`); the Android run configuration adds its own.
-  appliesTo: "(^|[\\s:])(install|connected)[A-Z]\\w*",
+  // The synced modules' device tasks (`deviceTaskPattern`); the Android run configuration adds its own.
+  appliesTo: "(?!)",
   runArgs: [],
   // adb, Gradle's install tasks and the Android run configuration all honour ANDROID_SERIAL.
   env: { ANDROID_SERIAL: "${device.id}" },
@@ -190,11 +226,11 @@ let unsubscribe: (() => void) | null = null;
 /** Registers the provider while the project has Android modules (reference-counted; returns a disposer). */
 export function initAndroidDeviceProvider(): () => void {
   if (users++ === 0) {
-    const sync = () =>
-      setBuiltinProvider(
-        ANDROID_PROVIDER,
-        mainAndroidModule(useAndroidModules.getState().modules) ? androidProvider : null,
-      );
+    const sync = () => {
+      const modules = useAndroidModules.getState().modules;
+      androidProvider = { ...androidProvider, appliesTo: deviceTaskPattern(modules) };
+      setBuiltinProvider(ANDROID_PROVIDER, mainAndroidModule(modules) ? androidProvider : null);
+    };
     sync();
     unsubscribe = useAndroidModules.subscribe(sync);
   }

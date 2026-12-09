@@ -4,7 +4,13 @@ import type { AndroidModule, AndroidRunTargets, DeviceProvider, ProjectInfo, Run
 import { commands } from "@/platform/ipc";
 import { useAndroidModules } from "@/platform/android";
 import { useProject } from "@/platform/project";
-import { androidDeviceList, initAndroidDeviceProvider, launchAvd, stopEmulator } from "./androidDevices";
+import {
+  androidDeviceList,
+  deviceTaskPattern,
+  initAndroidDeviceProvider,
+  launchAvd,
+  stopEmulator,
+} from "./androidDevices";
 import { DeviceChooser } from "./DeviceChooser";
 import { BUILTIN, chosenDevice, onDevice, providerFor, refreshDevices, useDevices, withDevice } from "./devices";
 
@@ -20,6 +26,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       androidRunTargets: vi.fn(async () => ({ status: "ok", data: targets })),
       androidLaunchAvd: vi.fn(async () => ({ status: "ok", data: null })),
       androidStopEmulator: vi.fn(async () => ({ status: "ok", data: null })),
+      androidEmulatorExit: vi.fn(async () => ({ status: "ok", data: null })),
       pluginDeviceProviders: vi.fn(async () => ({ status: "ok", data: [] })),
       pluginDevices: vi.fn(async () => ({
         status: "ok",
@@ -66,6 +73,7 @@ beforeEach(() => {
   useAndroidModules.setState({ modules: [appModule] });
   dispose = initAndroidDeviceProvider();
   vi.mocked(commands.androidRunTargets).mockImplementation(async () => ({ status: "ok", data: targets }));
+  vi.mocked(commands.androidEmulatorExit).mockImplementation(async () => ({ status: "ok", data: null }));
   vi.mocked(commands.androidLaunchAvd).mockClear();
   vi.mocked(commands.androidStopEmulator).mockClear();
 });
@@ -226,5 +234,106 @@ describe("Android device provider", () => {
     await refreshDevices(plugin);
     expect(useDevices.getState().devices["dotnet-mobile/ios"]?.[0]?.id).toBe("A1");
     expect(commands.pluginDevices).toHaveBeenCalledWith("dotnet-mobile", "ios");
+  });
+});
+
+describe("what runs on the chosen Android device", () => {
+  const flavored = {
+    ...appModule,
+    variants: ["freeDebug", "paidRelease"].map((name) => ({ name, buildType: "debug", flavors: [] })),
+  } as AndroidModule;
+  const core = { ...appModule, path: ":core", kind: "library" } as AndroidModule;
+  const pattern = new RegExp(deviceTaskPattern([flavored, core]));
+
+  it("is the Android Gradle plugin's device tasks of the synced variants, never a JVM task", () => {
+    for (const line of [
+      "./gradlew installFreeDebug",
+      "./gradlew :app:installFreeDebug",
+      "./gradlew :app:uninstallPaidRelease",
+      "./gradlew connectedFreeDebugAndroidTest --info",
+      "./gradlew :core:connectedDebugAndroidTest",
+    ])
+      expect(pattern.test(line), line).toBe(true);
+    for (const line of [
+      "./gradlew installDist",
+      "./gradlew :cli:installDist",
+      "./gradlew installShadowDist",
+      "./gradlew :app:installDist",
+      "./gradlew installFreeDebugX",
+      "./gradlew :app:assembleFreeDebug",
+      "./gradlew :cli:installFreeDebug",
+      "./gradlew test",
+    ])
+      expect(pattern.test(line), line).toBe(false);
+    expect(new RegExp(deviceTaskPattern([])).test("./gradlew installDebug"), "no modules: nothing").toBe(false);
+  });
+
+  it("follows the synced modules", () => {
+    expect(providerFor(config([":app:installDebug"]))?.id).toBe("android-devices");
+    expect(providerFor(config(["installDist"])), "a JVM task never boots an emulator").toBeUndefined();
+    act(() => useAndroidModules.setState({ modules: [flavored] }));
+    expect(providerFor(config([":app:installDebug"]))).toBeUndefined();
+    expect(providerFor(config([":app:installFreeDebug"]))?.id).toBe("android-devices");
+  });
+
+  it("greys the chooser out for a configuration that doesn't run on a device", async () => {
+    targets = { devices: [dev("R5", "device", "Pixel_8")], avds: [], avdError: null };
+    const { rerender } = render(<DeviceChooser config={config(["test"])} />);
+    const button = await screen.findByRole("button", { name: "Pixel 8" });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button.getAttribute("data-tooltip") ?? button.getAttribute("aria-description") ?? "").toContain(
+      "doesn't run on a device",
+    );
+    fireEvent.click(button);
+    expect(screen.queryByRole("menu")).toBeNull();
+    rerender(<DeviceChooser config={config([":app:installDebug"])} />);
+    expect(screen.getByRole("button", { name: "Pixel 8" })).not.toHaveAttribute("aria-disabled");
+    rerender(<DeviceChooser config={undefined} />);
+    expect(screen.getByRole("button", { name: "Pixel 8" })).not.toHaveAttribute("aria-disabled");
+  });
+});
+
+describe("waiting for a started AVD", () => {
+  // Never online: the emulator stays offline.
+  const booting = () => {
+    targets = { devices: [dev("emulator-5554", "offline")], avds: [avd("Pixel_9", "Pixel 9", 35)], avdError: null };
+  };
+
+  it("stops when the run is stopped", async () => {
+    booting();
+    const stop = new AbortController();
+    const waiting = launchAvd("Pixel_9", false, stop.signal);
+    stop.abort();
+    await expect(waiting).rejects.toThrow();
+    expect(useDevices.getState().selected[KEY]).toBeUndefined();
+  });
+
+  it("stops when the emulator exits, with what it printed", async () => {
+    booting();
+    vi.mocked(commands.androidEmulatorExit).mockImplementation(async () => ({
+      status: "ok",
+      data: "PANIC: Broken AVD system path",
+    }));
+    await expect(launchAvd("Pixel_9", false)).rejects.toThrow("PANIC: Broken AVD system path");
+  });
+
+  it("stops when the project changes, and chooses nothing in the other one", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      booting();
+      const waiting = launchAvd("Pixel_9", false);
+      const failed = expect(waiting).rejects.toThrow("the project was closed");
+      useProject.setState({ project: { root: "/other" } as ProjectInfo });
+      targets = {
+        devices: [dev("emulator-5554")],
+        avds: [avd("Pixel_9", "Pixel 9", 35, "emulator-5554")],
+        avdError: null,
+      };
+      await vi.advanceTimersByTimeAsync(5000);
+      await failed;
+      expect(useDevices.getState().selected[KEY]).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
