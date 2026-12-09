@@ -226,11 +226,13 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let mut settings = Settings::default();
         assert_eq!(sdk_for(true, &root, &cache, &settings), None, "a plain project gets nothing");
-        std::fs::write(root.join("local.properties"), format!("sdk.dir={}\n", sdk.display())).unwrap();
+        // Escaped as Android Studio writes it (`C\:\\Users\\…` on Windows).
+        let escaped = sdk.display().to_string().replace('\\', "\\\\").replace(':', "\\:");
+        std::fs::write(root.join("local.properties"), format!("sdk.dir={escaped}\n")).unwrap();
         assert_eq!(sdk_for(true, &root, &cache, &settings), Some((sdk.clone(), SdkSource::LocalProperties)));
         assert_eq!(sdk_for(false, &root, &cache, &settings), None, "untrusted: its `PATH` must not change");
         settings.languages.android.sdk = "/opt/android".into();
-        assert_eq!(sdk_for(true, &root, &cache, &settings), Some(("/opt/android".into(), SdkSource::Setting)));
+        assert_eq!(sdk_for(true, &root, &cache, &settings), Some((root.join("/opt/android"), SdkSource::Setting)));
     }
 
     #[test]

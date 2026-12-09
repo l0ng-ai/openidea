@@ -397,7 +397,8 @@ mod tests {
         std::fs::write(project.join("local.properties"), "sdk.dir=/nonexistent/from-properties\n").unwrap();
         assert_eq!(
             resolve_sdk("", &project, env),
-            Some((PathBuf::from("/nonexistent/from-properties"), SdkSource::LocalProperties))
+            // Joined like Gradle resolves it: `C:/nonexistent/…` on Windows.
+            Some((project.join("/nonexistent/from-properties"), SdkSource::LocalProperties))
         );
         // The setting wins, relative to the project, `~` expanded.
         assert_eq!(resolve_sdk(" sdk ", &project, env), Some((project.join("sdk"), SdkSource::Setting)));
