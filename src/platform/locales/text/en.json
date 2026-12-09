@@ -1455,6 +1455,7 @@
   "No preview": "No preview",
   "Previous": "Previous",
   "Next": "Next",
+  "Background tasks · {count} running": "Background tasks · {count} running",
   "Running in the background": "Running in the background",
   "Couldn't stop the background task": "Couldn't stop the background task",
   "Copy Markdown": "Copy Markdown",
