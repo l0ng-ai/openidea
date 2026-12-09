@@ -5836,6 +5836,7 @@
   "Select Device": "Select Device",
   "Cannot prepare the device for '{name}'": "Cannot prepare the device for '{name}'",
   "Preparing {name}…\n": "Preparing {name}…\n",
+  "Preparing build…": "Preparing build…",
   "Autoscroll to Source": "Autoscroll to Source",
   "Defined in": "Defined in",
   "Documentation": "Documentation",

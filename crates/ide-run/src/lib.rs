@@ -336,6 +336,15 @@ pub fn detect_with_cmake(
     detect::detect_with_cmake(root, excluded_poms, cmake, toolchains)
 }
 
+/// Detects only CMake configurations (avoiding unrelated language detectors).
+pub fn detect_cmake(
+    root: &Path,
+    cmake: &ide_core::settings::CMakeSettings,
+    toolchains: &[ide_core::settings::Toolchain],
+) -> Vec<RunConfig> {
+    detect::detect_cmake_only(root, cmake, toolchains)
+}
+
 /// Saved configurations (and removed ids) of the active CMake profile that still carry the ids
 /// it had when every profile was detected (`cmake:profile:<n>:…`), renamed to the ids detection
 /// gives them now, so their program arguments, environment and before-launch tasks still apply.

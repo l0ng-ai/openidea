@@ -2094,6 +2094,7 @@
   "Select Device": "选择设备",
   "Cannot prepare the device for '{name}'": "无法为“{name}”准备设备",
   "Preparing {name}…\n": "正在准备 {name}…\n",
+  "Preparing build…": "正在准备构建…",
   "Edit Configuration…": "编辑配置…",
   "Edit Data": "编辑数据",
   "Edit the configuration that would run the context before saving it": "在保存前编辑将运行上下文的配置",
