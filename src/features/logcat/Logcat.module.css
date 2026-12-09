@@ -104,6 +104,14 @@
     max-width: 12ch;
   }
 }
+@container (max-width: 480px) {
+  .pid {
+    display: none;
+  }
+  .tag {
+    max-width: 8ch;
+  }
+}
 .message {
   flex: 1;
   min-width: 0;
