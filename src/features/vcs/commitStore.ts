@@ -113,7 +113,7 @@ export const useCommit = create<CommitState>(() => ({
   signOff: false,
   ...DEFAULT_COMMIT_AUTHOR,
   runHooks: true,
-  groupByDir: readBool("openidea.vcs.groupByDir", false),
+  groupByDir: readBool("openidea.vcs.groupByDir", true),
   groupByStaging: readBool("openidea.vcs.groupByStaging", false),
   groupByRepo: readBool("openidea.vcs.groupByRepo", true),
   groupByModule: readBool("openidea.vcs.groupByModule", false),
