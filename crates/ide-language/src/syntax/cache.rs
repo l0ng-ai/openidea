@@ -309,13 +309,29 @@ impl SyntaxCache {
         text: &str,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<SpellingRegion>, TreeError> {
-        let (g, mut tree, scratch) = self.tree_for(doc, lang, version, text, cancelled)?;
         // An incremental re-parse can keep an error a parse from scratch no longer
-        // finds (a JavaScript template string closed after the fact), losing regions.
+        // finds (a JavaScript template string closed after the fact), losing
+        // regions: a tree with errors is parsed from scratch, and stored. When the
+        // tree being re-parsed already has one, skip the incremental parse.
+        self.drop_tree_if(doc, lang, version, |e| {
+            e.stale && e.tree.as_ref().is_some_and(|t| t.root_node().has_error())
+        });
+        let (_, mut tree, scratch) = self.tree_for(doc, lang, version, text, cancelled)?;
         if !scratch && tree.root_node().has_error() {
-            tree = parse_cancellable(&g.language, text, None, cancelled)?;
+            self.drop_tree_if(doc, lang, version, |_| true);
+            tree = self.tree_for(doc, lang, version, text, cancelled)?.1;
         }
         Ok(Syntax::spelling_regions_in(&tree, text))
+    }
+
+    /// Drops the tree of `doc` at `version` when `drop` says so.
+    fn drop_tree_if(&self, doc: DocId, lang: &LanguageId, version: u32, drop: impl FnOnce(&Entry) -> bool) {
+        let Some(slot) = self.entries.lock().get(&doc).cloned() else { return };
+        let mut e = slot.lock();
+        if e.version == version && e.lang == *lang && drop(&e) {
+            e.tree = None;
+            e.stale = false;
+        }
     }
 
     /// Lends an up-to-date tree for `text` (the document at `version`) to `f`;
@@ -539,14 +555,13 @@ mod tests {
             check(&doc, &format!("undo {round}"));
         }
         assert_eq!(doc.text(), src);
-        let stats = cache.stats();
-        assert_eq!((stats.full_parses, stats.incremental_parses), (1, 40), "{stats:?}");
 
         // A version the cache has not seen is parsed from scratch.
+        let full = cache.stats().full_parses;
         let text = format!("// wrng\n{src}");
         let cached = cache.spelling_regions(id, &java, 999, &text, &|| false).unwrap();
         assert_eq!(cached, cache.syntax().spelling_regions(&java, &text).unwrap());
-        assert_eq!(cache.stats().full_parses, 2);
+        assert_eq!(cache.stats().full_parses, full + 1);
         assert_eq!(cache.spelling_regions(id, &java, 999, &text, &|| true), Err(TreeError::Cancelled));
     }
 
@@ -566,6 +581,34 @@ mod tests {
             cache.spelling_regions(id, &js, doc.version(), &text, &|| false).unwrap(),
             cache.syntax().spelling_regions(&js, &text).unwrap()
         );
+    }
+
+    #[test]
+    fn spelling_regions_reparse_trees_with_errors_from_scratch() {
+        let java = LanguageId::new("java");
+        let cache = cache();
+        let id = DocId::next();
+        let mut doc = Document::new("class A {\n    // a mesage\n    int x;\n}\n");
+        cache.open(id, &java, 0);
+        let step = |doc: &mut Document, at: u32, to: u32, insert: &str| {
+            let edits = edit(doc, at, to, insert);
+            cache.edit(id, doc.version(), &edits);
+            let text = doc.text();
+            let before = cache.stats();
+            let cached = cache.spelling_regions(id, &java, doc.version(), &text, &|| false).unwrap();
+            assert_eq!(cached, cache.syntax().spelling_regions(&java, &text).unwrap(), "{text:?}");
+            let after = cache.stats();
+            (after.full_parses - before.full_parses, after.incremental_parses - before.incremental_parses)
+        };
+        cache.spelling_regions(id, &java, 0, &doc.text(), &|| false).unwrap();
+        // The first error costs an incremental parse, then one from scratch.
+        assert_eq!(step(&mut doc, 30, 30, " = ;"), (1, 1));
+        // Edits while it lasts parse from scratch only, as without the cache.
+        assert_eq!(step(&mut doc, 0, 0, "// wrng\n"), (1, 0));
+        // Fixing it: still from scratch (the tree had the error); then incremental again.
+        let at = doc.text().find(" = ;").unwrap() as u32;
+        assert_eq!(step(&mut doc, at, at + 4, ""), (1, 0));
+        assert_eq!(step(&mut doc, 0, 0, "// teh\n"), (0, 1));
     }
 
     #[test]
