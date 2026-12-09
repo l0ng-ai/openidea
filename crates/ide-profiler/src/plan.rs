@@ -63,6 +63,9 @@ pub fn prepare(
             None => unsupported("Allocation profiling is available for JVM and Python programs."),
         };
     }
+    if config.kind == "dotnet" {
+        return dotnet(config, out);
+    }
     match program.as_str() {
         "node" | "npx" | "tsx" | "ts-node" | "npm" | "pnpm" | "yarn" => node(root, config, out),
         "java" => jvm(root, config, &dir, out, mode),
@@ -74,6 +77,39 @@ pub fn prepare(
             None => unsupported(format!("No profiler is known for '{}'.", config.name)),
         },
     }
+}
+
+/// Runs a .NET project's built program under `dotnet-trace collect`, which writes a speedscope
+/// file when the program exits or is stopped. The caller resolves the configuration
+/// (`ide_run::dotnet::resolve`) and puts the program into `targetPath` and dotnet-trace into
+/// `dotnetTrace`: `dotnet run` would leave the traced process the SDK, not the program.
+fn dotnet(config: &RunConfig, out: &Path) -> ProfilePrepared {
+    let params = &config.extras.params;
+    let (Some(target), Some(trace)) = (params.get("targetPath"), params.get("dotnetTrace")) else {
+        return unsupported("The .NET program to profile was not resolved.");
+    };
+    let program_args = params.get("programArgs").filter(|a| !a.trim().is_empty()).or(params.get("profileArgs"));
+    let mut args = vec![
+        s("collect"),
+        s("--format"),
+        s("Speedscope"),
+        s("--profile"),
+        s("dotnet-common,dotnet-sampled-thread-time"),
+        // Method loads at the verbose level name the methods as they are compiled. Without them
+        // the names come from the rundown at the end, which a program ended by Stop never sends.
+        s("--providers"),
+        s("Microsoft-Windows-DotNETRuntime:0x100003801D:5"),
+        s("-o"),
+        path(&out.join("trace.nettrace")),
+        s("--show-child-io"),
+        s("--"),
+        config.command.clone(),
+        target.clone(),
+    ];
+    args.extend(program_args.map(|a| ide_run::import::split_args(a)).unwrap_or_default());
+    // `shell`: the `.NET Project` type would rebuild these arguments into `dotnet run`.
+    let launch = RunConfig { command: trace.clone(), args, kind: s("shell"), ..config.clone() };
+    ready("dotnet-trace", launch, ProfileSpec::Speedscope { file: out.join("trace.speedscope.json").into() })
 }
 
 fn node(root: &Path, config: &RunConfig, out: &Path) -> ProfilePrepared {

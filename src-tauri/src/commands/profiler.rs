@@ -2,7 +2,7 @@
 
 use crate::state::AppState;
 use ide_command::desktop_command;
-use ide_core::{IdeResult, RunId};
+use ide_core::{IdeError, IdeResult, RunId};
 use ide_host::ops::blocking;
 use ide_host::ops::coverage::KEEP_RUNS;
 use ide_profiler::{Profile, ProfileMode, ProfilePrepared, ProfileSpec};
@@ -22,12 +22,39 @@ pub async fn profiler_prepare(
     let project = state.project(window.label())?;
     let (root, cache) = (project.root.clone(), project.cache_dir.join("profiles"));
     let python_profiler = project.settings.effective().languages.python.profiler;
+    let dotnet = config.kind == "dotnet" && mode == ProfileMode::Cpu;
+    let config = if dotnet { dotnet_config(&state, root.clone(), config).await? } else { config };
     blocking(move || {
         let out = ide_run::wrap::new_output_dir(&cache, KEEP_RUNS)?;
         Ok(ide_profiler::prepare(&root, &config, &out, mode, &python_profiler))
     })
     .await
 }
+
+/// A `.NET Project` configuration with its launch profile applied and, in `params`, the built
+/// program (`targetPath`) and `dotnetTrace`: the IDE-installed dotnet-trace or one on `PATH`.
+async fn dotnet_config(state: &AppState, root: std::path::PathBuf, config: RunConfig) -> IdeResult<RunConfig> {
+    if config.extras.target.as_ref().is_some_and(|t| !t.is_empty()) {
+        return Err(IdeError::invalid("Profiling a .NET project runs on this machine only, not on a run target."));
+    }
+    let data = state.host.local_data_dir.clone();
+    let trace = blocking(move || {
+        ide_tools::Tools::new(&data)
+            .info(DOTNET_TRACE, &[])
+            .ok()
+            .and_then(|t| t.path)
+            .ok_or_else(|| IdeError::missing_tool(DOTNET_TRACE))
+    })
+    .await?;
+    let resolve_root = root.clone();
+    let mut config = blocking(move || ide_run::dotnet::resolve(&resolve_root, config)).await?;
+    let target = ide_run::dotnet::target_path(&root, &config).await?;
+    config.extras.params.insert("targetPath".into(), target);
+    config.extras.params.insert("dotnetTrace".into(), trace.to_string_lossy().into_owned());
+    Ok(config)
+}
+
+const DOTNET_TRACE: &str = "dotnet-trace";
 
 /// Reads the profile a profiled run left behind.
 #[desktop_command(trust = trusted)]

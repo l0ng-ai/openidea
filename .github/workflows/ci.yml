@@ -146,6 +146,14 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
+      # crates/ide-profiler/tests/dotnet_trace.rs profiles with the real dotnet-trace; with CI set
+      # it fails, not skips, when DOTNET_TRACE is missing.
+      - name: dotnet-trace
+        shell: bash
+        run: |
+          dotnet tool install --tool-path "$RUNNER_TEMP/dotnet-trace" dotnet-trace
+          exe=dotnet-trace; [ "$RUNNER_OS" = Windows ] && exe=dotnet-trace.exe
+          echo "DOTNET_TRACE=$RUNNER_TEMP/dotnet-trace/$exe" >> "$GITHUB_ENV"
       - name: Linux deps
         if: runner.os == 'Linux'
         run: |

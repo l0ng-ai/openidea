@@ -20,6 +20,7 @@ The program runs in the Run tool window as usual. If the profiler is missing, a 
 | Node.js         | `node`, `npx`, `tsx`, `ts-node` programs and npm, pnpm or yarn scripts    | `node --cpu-prof` (set through `NODE_OPTIONS`, so every Node.js process of the run is profiled) | All          |
 | Python          | scripts, modules, pytest                                                  | yappi, else `py-spy record`, else cProfile (see below)                                          | All          |
 | JVM             | configurations that start `java`, such as Application and JAR Application | async-profiler agent (set through `JAVA_TOOL_OPTIONS`)                                          | macOS, Linux |
+| .NET            | .NET Project configurations                                               | `dotnet-trace collect`                                                                          | All          |
 | Rust            | `cargo run`                                                               | `perf record -g`                                                                                | Linux        |
 | Native programs | native configurations                                                     | `perf record -g`                                                                                | Linux        |
 
@@ -28,6 +29,7 @@ Setting up the profilers:
 - **yappi**: when the run's interpreter can import it, Profile uses it (Settings › Python › Profiler › Automatic). It profiles every thread on the wall clock, so a coroutine's time includes its awaits, and the snapshot has a thread selector: **All threads merged** or one thread (the 64 busiest are listed). On the wall clock a thread that only waits counts as busy and threads overlap, so merged times can exceed the run's duration. Choosing yappi when it is missing offers `python -m pip install yappi`.
 - **py-spy**: the IDE looks next to the project's interpreter first, then on the search path. Without a package manager it offers `python -m pip install py-spy`.
 - **async-profiler**: unpack a release from [async-profiler releases](https://github.com/async-profiler/async-profiler/releases) and put its `bin/asprof` on the `PATH`, or set `ASYNC_PROFILER_HOME` to the unpacked folder. The IDE cannot install it for you.
+- **dotnet-trace**: a .NET tool; when it is missing, the notification offers **Install**, which installs it from the tool registry (it needs the .NET 8 SDK or newer). It samples every thread of the program; only time spent running .NET code counts, so a thread that waits or sleeps adds nothing. Frames are not linked to source files.
 - **perf**: install your distribution's `linux-tools` / `linux-perf` package.
 
 Not supported: Bun and Deno programs, JVM programs on Windows, native programs and `cargo run` on macOS and Windows, and Maven or Gradle configurations.

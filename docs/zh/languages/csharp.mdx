@@ -143,6 +143,10 @@ xUnit、NUnit 和 MSTest 模板默认已引用 `coverlet.collector`。如果配�
 
 每次运行的结果写入单独的临时目录，因此不会混入 `TestResults` 里的旧报告；多个测试项目的报告会合并。中途停止的运行不显示覆盖率。带覆盖率运行前，请从测试参数中去掉自己指定的 `--results-directory`。
 
+## 性能分析
+
+对 .NET Project 配置使用 **Profile** 时，会先构建项目，再在 [dotnet-trace](https://github.com/dotnet/diagnostics)（MIT）下运行其输出程序集；dotnet-trace 作为 .NET 工具，在你确认通知后安装。程序退出或被停止时，CPU 采样结果在[性能分析器](/zh/guide/profiler)工具窗口中打开。不支持运行目标（SSH、容器）和 `dotnet test` 配置。
+
 ## 调试
 
 以 **调试** 方式运行 .NET 项目配置或项目视图中的项目文件时，IDE 会先构建项目，再向 MSBuild 查询输出程序集（Debug 配置下的 `TargetPath`），然后在 netcoredbg 下启动。

@@ -1,17 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Profile, RunConfig } from "@/platform/ipc";
+import type { IdeError, Profile, RunConfig } from "@/platform/ipc";
 
 const ipc = vi.hoisted(() => ({
   prepare: vi.fn(),
   collect: vi.fn(),
   gc: vi.fn(),
   notify: vi.fn(),
+  action: vi.fn(),
 }));
 
-vi.mock("@/platform/ipc", () => ({
-  call: async <T>(p: Promise<{ status: "ok"; data: T } | { status: "error"; error: unknown }>) => {
+vi.mock("@/platform/actions", () => ({ executeAction: ipc.action }));
+
+vi.mock("@/platform/ipc", async (real) => ({
+  IpcError: (await real<typeof import("@/platform/ipc")>()).IpcError,
+  call: async <T>(p: Promise<{ status: "ok"; data: T } | { status: "error"; error: IdeError }>) => {
     const r = await p;
-    if (r.status === "error") throw new Error(String(r.error));
+    if (r.status === "error") throw new (await import("@/platform/ipc")).IpcError(r.error);
     return r.data;
   },
   commands: {
@@ -52,6 +56,7 @@ beforeEach(() => {
   ipc.collect.mockReset();
   ipc.gc.mockReset();
   ipc.notify.mockReset();
+  ipc.action.mockReset();
   ipc.prepare.mockImplementation(() => ok({ status: "ready", launch: config, spec: { id: "s" } }));
   ipc.collect.mockImplementation(() => ok(profile));
 });
@@ -107,6 +112,19 @@ describe("profiler executors", () => {
       ["async-profiler is not installed", true],
       ["Cannot profile 'App'", true],
     ]);
+  });
+
+  it("offers to install a missing registry tool instead of running", async () => {
+    const error = {
+      kind: "notFound",
+      message: "dotnet-trace is not installed",
+      data: { type: "tool", tool: "dotnet-trace", missing: true },
+    };
+    ipc.prepare.mockImplementationOnce(() => Promise.resolve({ status: "error", error }));
+    expect(await profilerExecutor("cpu").prepare({ ...config, kind: "dotnet", command: "dotnet" })).toBeNull();
+    expect(ipc.action).toHaveBeenCalledWith("tools.promptInstall", { name: "dotnet-trace", refactoring: "Profile" });
+    ipc.prepare.mockImplementationOnce(() => Promise.resolve({ status: "error", error: { ...error, data: null } }));
+    await expect(profilerExecutor("cpu").prepare(config)).rejects.toThrow("dotnet-trace is not installed");
   });
 
   it("prepare sends the executor's mode", async () => {

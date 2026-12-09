@@ -62,6 +62,8 @@ describe("profiler model", () => {
     expect(profilerSupports(cfg("cargo", ["run"]), true)).toBe(true);
     expect(profilerSupports(cfg("./app", [], "native"), true)).toBe(true);
     expect(profilerSupports(cfg("make", []), true)).toBe(false);
+    expect(profilerSupports(cfg("dotnet", ["run", "--project", "App.csproj"], "dotnet"), false)).toBe(true);
+    expect(profilerSupports(cfg("dotnet", ["test"], "dotnet-test"), false)).toBe(false);
   });
 
   it("offers allocation profiling only for JVM programs", () => {

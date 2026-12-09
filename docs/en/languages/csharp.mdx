@@ -164,6 +164,10 @@ The xUnit, NUnit and MSTest templates already reference `coverlet.collector`. Wh
 
 Each run writes its results to its own temporary directory, so older reports in `TestResults` are never mixed in, and the reports of several test projects are merged. A stopped run shows no coverage. Remove your own `--results-directory` from the test arguments for coverage runs.
 
+## Profiling
+
+**Profile** on a .NET Project configuration builds the project and runs its output assembly under [dotnet-trace](https://github.com/dotnet/diagnostics) (MIT), installed as a .NET tool when you accept the notification. The CPU samples open in the [Profiler](/en/guide/profiler) tool window when the program exits or you stop it. Run targets (SSH, containers) and `dotnet test` configurations are not profiled.
+
 ## Debugging
 
 Running a .NET Project configuration, or a project file from the Project view, with **Debug** builds the project, asks MSBuild for its output assembly (`TargetPath`, in the Debug configuration) and launches it under netcoredbg.
