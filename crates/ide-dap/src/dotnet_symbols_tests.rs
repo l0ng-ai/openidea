@@ -175,7 +175,10 @@ fn report_says_what_was_skipped() {
         ..Default::default()
     };
     let text = report_lines(&report).concat();
-    assert!(text.contains("No symbols on the symbol servers for Lib.pdb.\n"), "{text}");
+    assert!(
+        text.contains("No symbols on the symbol servers for Lib.pdb. Those not decompiled below are stepped over.\n"),
+        "{text}"
+    );
     assert!(text.contains("Decompiled Lib.dll with ILSpy"), "{text}");
     assert!(text.contains("ILSpy couldn't decompile Odd.dll"), "{text}");
     assert!(!text.contains("Install ILSpy"), "{text}");
@@ -433,7 +436,7 @@ async fn ilspy_pdbs_are_generated_once_and_placed() {
     let ilspy = fake_ilspy(tools.path(), true);
     for _ in 0..2 {
         let mut report = PrefetchReport::default();
-        place_decompiled(&ilspy, cache.path(), vec![dll.clone()], &mut report).await;
+        place_decompiled(&ilspy, cache.path(), vec![dll.clone()], DECOMPILE_TIMEOUT, &mut report).await;
         assert_eq!(
             (report.decompiled.clone(), report.placed.clone()),
             (vec!["Lib.dll".to_owned()], vec![app.path().join("Lib.pdb")])
@@ -447,7 +450,26 @@ async fn ilspy_pdbs_are_generated_once_and_placed() {
     let failing = fake_ilspy(tools.path(), false);
     let other = tempfile::tempdir().unwrap();
     let mut report = PrefetchReport::default();
-    place_decompiled(&failing, other.path(), vec![dll.clone()], &mut report).await;
+    place_decompiled(&failing, other.path(), vec![dll.clone()], DECOMPILE_TIMEOUT, &mut report).await;
     assert_eq!((report.decompiled.len(), report.not_decompiled.clone()), (0, vec!["Lib.dll".to_owned()]));
     assert!(!app.path().join("Lib.pdb").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_ilspy_that_hangs_is_given_up_on() {
+    use std::os::unix::fs::PermissionsExt;
+    let (cache, app, tools) =
+        (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let dll = app.path().join("Lib.dll");
+    std::fs::write(&dll, portable_dll()).unwrap();
+    let hang = tools.path().join("ilspycmd");
+    std::fs::write(&hang, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    std::fs::set_permissions(&hang, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let start = std::time::Instant::now();
+    let mut report = PrefetchReport::default();
+    place_decompiled(&hang, cache.path(), vec![dll], Duration::from_millis(300), &mut report).await;
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+    assert_eq!((report.decompiled.len(), report.not_decompiled.clone()), (0, vec!["Lib.dll".to_owned()]));
+    assert!(report.placed.is_empty() && !app.path().join("Lib.pdb").exists());
 }

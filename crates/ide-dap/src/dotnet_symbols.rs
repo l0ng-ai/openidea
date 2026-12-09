@@ -68,7 +68,7 @@ type FindDecompiler = Box<dyn Fn() -> Option<PathBuf> + Send + Sync>;
 static DECOMPILER: std::sync::OnceLock<FindDecompiler> = std::sync::OnceLock::new();
 
 /// How to find ILSpy's `ilspycmd` (asked at each launch, so a later install counts), set once
-/// by the host.
+/// by the host: the first call wins, later ones are ignored.
 pub fn set_decompiler(find: FindDecompiler) {
     let _ = DECOMPILER.set(find);
 }
@@ -646,7 +646,7 @@ pub(crate) async fn prefetch(s: &Arc<Session>, program: &Path) {
         match decompiler() {
             Some(ilspy) => {
                 say(s, &format!("Decompiling {} assemblies without symbols with ILSpy…\n", unplaced.len()));
-                place_decompiled(&ilspy, &cache, unplaced, &mut report).await;
+                place_decompiled(&ilspy, &cache, unplaced, DECOMPILE_TIMEOUT, &mut report).await;
             }
             None => report.no_decompiler = true,
         }
@@ -660,6 +660,8 @@ pub(crate) async fn prefetch(s: &Arc<Session>, program: &Path) {
 // --- decompiled -------------------------------------------------------------------------
 
 const DECOMPILE_PARALLEL: usize = 4;
+/// An assembly ILSpy hasn't finished by then is left without symbols (stepped over).
+const DECOMPILE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Where ILSpy's PDB for an assembly is cached, inside the symbol servers' entry for it.
 fn decompiled_pdb(cache: &Path, info: &DebugInfo) -> Option<PathBuf> {
@@ -732,11 +734,17 @@ fn extract_sources(pdb: &[u8], root: &Path) -> Option<()> {
 }
 
 /// Gives `dlls` ILSpy's PDB (generated once per assembly identity, cached) beside them.
-async fn place_decompiled(ilspy: &Path, cache: &Path, dlls: Vec<PathBuf>, report: &mut PrefetchReport) {
+async fn place_decompiled(
+    ilspy: &Path,
+    cache: &Path,
+    dlls: Vec<PathBuf>,
+    limit: Duration,
+    report: &mut PrefetchReport,
+) {
     use futures::StreamExt;
     let results: Vec<(PathBuf, Result<PathBuf, PlaceError>)> = futures::stream::iter(dlls)
         .map(|dll| async move {
-            let r = decompile_one(ilspy, cache, &dll).await;
+            let r = decompile_one(ilspy, cache, &dll, limit).await;
             (dll, r)
         })
         .buffer_unordered(DECOMPILE_PARALLEL)
@@ -759,7 +767,7 @@ async fn place_decompiled(ilspy: &Path, cache: &Path, dlls: Vec<PathBuf>, report
     report.not_decompiled.sort();
 }
 
-async fn decompile_one(ilspy: &Path, cache: &Path, dll: &Path) -> Result<PathBuf, PlaceError> {
+async fn decompile_one(ilspy: &Path, cache: &Path, dll: &Path, limit: Duration) -> Result<PathBuf, PlaceError> {
     let info = std::fs::read(dll).ok().and_then(|b| debug_info(&b)).ok_or(PlaceError::Failed)?;
     let cached = decompiled_pdb(cache, &info).ok_or(PlaceError::Failed)?;
     if !cached.is_file() {
@@ -770,14 +778,19 @@ async fn decompile_one(ilspy: &Path, cache: &Path, dll: &Path) -> Result<PathBuf
         c.arg("-genpdb").arg("-o").arg(out.path()).arg(dll);
         c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
         ide_core::process::prepare(&mut c);
-        let output = tokio::process::Command::from(c).kill_on_drop(true).output().await;
+        // Dropping the future on timeout kills ilspycmd.
+        let output = tokio::time::timeout(limit, tokio::process::Command::from(c).kill_on_drop(true).output()).await;
         match output {
-            Ok(o) if o.status.success() => {}
-            Ok(o) => {
+            Err(_) => {
+                tracing::debug!("ilspycmd -genpdb {}: no result after {limit:?}", dll.display());
+                return Err(PlaceError::Failed);
+            }
+            Ok(Ok(o)) if o.status.success() => {}
+            Ok(Ok(o)) => {
                 tracing::debug!("ilspycmd -genpdb {}: {}", dll.display(), String::from_utf8_lossy(&o.stderr));
                 return Err(PlaceError::Failed);
             }
-            Err(e) => {
+            Ok(Err(e)) => {
                 tracing::debug!("ilspycmd -genpdb {}: {e}", dll.display());
                 return Err(PlaceError::Failed);
             }
@@ -848,8 +861,13 @@ pub(crate) fn report_lines(r: &PrefetchReport) -> Vec<String> {
         out.push(format!("Loaded symbols for {} assemblies.\n", r.loaded));
     }
     if !r.missing.is_empty() {
-        let skipped = if r.decompiled.is_empty() { ": their code is stepped over" } else { "" };
-        out.push(format!("No symbols on the symbol servers for {}{skipped}.\n", r.missing.join(", ")));
+        // Some may be decompiled below: only the others are stepped over.
+        let skipped = if r.decompiled.is_empty() {
+            ": their code is stepped over."
+        } else {
+            ". Those not decompiled below are stepped over."
+        };
+        out.push(format!("No symbols on the symbol servers for {}{skipped}\n", r.missing.join(", ")));
     }
     if !r.decompiled.is_empty() {
         out.push(format!(
