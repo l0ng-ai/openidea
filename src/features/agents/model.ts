@@ -361,7 +361,7 @@ export function interruptionBannerText(reason: InterruptionReason, wasWaitingFor
     case "unexpectedExit":
       return "Interrupted when OpenIDEA exited unexpectedly.";
     case "cursorCapacity":
-      return "Cursor is still at capacity. Automatic retries have stopped.";
+      return "Cursor requests kept failing. Automatic retries have stopped.";
     case "networkTimeout":
       return "Paused after the network retry window expired.";
   }
@@ -382,7 +382,7 @@ export function recoveryDividerLabel(reason: InterruptionReason): string {
     case "unexpectedExit":
       return "Resumed after unexpected exit";
     case "cursorCapacity":
-      return "Retry after Cursor capacity limit";
+      return "Retry after a Cursor error";
     case "networkTimeout":
       return "Resumed after network drop";
   }

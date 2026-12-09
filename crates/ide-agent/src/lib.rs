@@ -177,7 +177,9 @@ const RECORDED_SESSION_AGENTS: [&str; 4] = ["claude", "codex", "copilot", "jcode
 /// can trail its `session/prompt` response by this much.
 const TURN_GRACE: Duration = Duration::from_millis(100);
 
-const CURSOR_CAPACITY_MESSAGE: &str = "Error: RetriableError: [resource_exhausted] Error";
+/// Cursor ACP streams a failed model request as the turn's last reply line and ends the turn
+/// normally: `Error: RetriableError: [resource_exhausted] Error`, `… Connection stalled`, ….
+const CURSOR_RETRIABLE_ERROR: &str = "Error: RetriableError:";
 const CURSOR_RETRY_DELAYS: [Duration; 3] = [Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(30)];
 /// A session open can arrive before the agent finishes activating its plugins and MCP
 /// servers (OpenCode: "Location plugins did not finish activating"). That is a transient
@@ -2989,6 +2991,13 @@ impl AgentManager {
                 let unsent_initial = s.session_id.is_none()
                     && s.history.conversation.main.entries.len() == 1
                     && matches!(&s.history.conversation.main.entries[0], AgentEntry::User { steered: false, .. });
+                // A turn that failed (rather than one stopped by a window close or quit) before any
+                // output may never have reached the agent's history.
+                let failed = matches!(
+                    interrupted.reason,
+                    InterruptionReason::NetworkTimeout | InterruptionReason::CursorCapacity
+                );
+                let unanswered = unanswered_prompt(&s.history.conversation.main.entries).filter(|_| failed);
                 let (prompt, recovery, truncated) = if unsent_initial {
                     let popped = s.history.conversation.main.entries.pop();
                     s.history.conversation.truncate(0);
@@ -2999,6 +3008,9 @@ impl AgentManager {
                         }
                         _ => (continuation_prompt_for(interrupted.reason), Some(interrupted.reason), false),
                     }
+                } else if let Some((text, images)) = unanswered {
+                    // The agent may never have recorded that prompt: send it again.
+                    (AgentPrompt { text, images, ..Default::default() }, Some(interrupted.reason), false)
                 } else {
                     (continuation_prompt_for(interrupted.reason), Some(interrupted.reason), false)
                 };
@@ -5372,16 +5384,17 @@ impl Task {
             }
             // Cursor ACP ends the turn successfully even when its final response is a
             // capacity error. Check after TURN_GRACE so trailing chunks have arrived.
-            if self.cursor_at_capacity(&result) {
+            if let Some(error) = self.cursor_retriable_error(&result) {
                 if self.cancel_pending.load(Ordering::Acquire) || self.send_now.load(Ordering::Acquire) {
                     result = Ok("cancelled".into());
                 } else if let Some(&delay) = CURSOR_RETRY_DELAYS.get(capacity_retries) {
                     capacity_retries += 1;
-                    if self.wait_for_cursor_retry(capacity_retries, delay, epoch).await {
+                    if self.wait_for_cursor_retry(capacity_retries, delay, &error, epoch).await {
+                        let quiet = self.turn_was_quiet();
                         let changed = self.end_turn(&mut self.state.lock(), Some(now_ms()));
                         self.mark_dirty(changed);
                         recovery = Some(InterruptionReason::CursorCapacity);
-                        prompt = continuation_prompt_for(InterruptionReason::CursorCapacity);
+                        prompt = retry_prompt(prompt, quiet, InterruptionReason::CursorCapacity);
                         continue;
                     }
                     if self.shared.shut_down_since(epoch) {
@@ -5424,10 +5437,11 @@ impl Task {
                         }
                         NetworkWaitOutcome::Recovered { forced } => {
                             if forced || self.record_auto_resume_attempt(now_ms()) {
+                                let quiet = self.turn_was_quiet();
                                 let changed = self.end_turn(&mut self.state.lock(), Some(now_ms()));
                                 self.mark_dirty(changed);
                                 network_resumes_this_turn += 1;
-                                prompt = continuation_prompt_for(InterruptionReason::NetworkTimeout);
+                                prompt = retry_prompt(prompt, quiet, InterruptionReason::NetworkTimeout);
                                 recovery = Some(InterruptionReason::NetworkTimeout);
                                 continue;
                             } else {
@@ -5613,20 +5627,25 @@ impl Task {
         }
     }
 
-    fn cursor_at_capacity(&self, result: &Result<String, Failure>) -> bool {
+    /// Cursor's streamed request failure that ended this turn (see `CURSOR_RETRIABLE_ERROR`).
+    fn cursor_retriable_error(&self, result: &Result<String, Failure>) -> Option<String> {
         let provider = self.state.lock().task.provider.clone();
-        if self.shared.base_id(&provider) != "cursor" {
-            return false;
+        if self.shared.base_id(&provider) != "cursor" || !matches!(result, Ok(stop) if stop == "end_turn") {
+            return None;
         }
         let s = self.state.lock();
-        matches!(result, Ok(stop) if stop == "end_turn")
-            && matches!(
-                s.history.conversation.main.entries.last(),
-                Some(AgentEntry::Agent { text }) if text.trim() == CURSOR_CAPACITY_MESSAGE
-            )
+        match s.history.conversation.main.entries.last() {
+            Some(AgentEntry::Agent { text }) => cursor_error_line(text).map(str::to_owned),
+            _ => None,
+        }
     }
 
-    async fn wait_for_cursor_retry(&self, attempt: usize, delay: Duration, epoch: u64) -> bool {
+    /// Whether the turn just ended produced nothing but failures (see `unanswered_prompt`).
+    fn turn_was_quiet(&self) -> bool {
+        unanswered_prompt(&self.state.lock().history.conversation.main.entries).is_some()
+    }
+
+    async fn wait_for_cursor_retry(&self, attempt: usize, delay: Duration, error: &str, epoch: u64) -> bool {
         #[cfg(test)]
         let delay = delay.min(Duration::from_millis(150));
         let until = tokio::time::Instant::now() + delay;
@@ -5634,7 +5653,7 @@ impl Task {
             attempt: attempt as u32,
             max_retries: Some(CURSOR_RETRY_DELAYS.len() as u32),
             retry_at_ms: now_ms() + delay.as_secs_f64() * 1000.0,
-            error: Some(CURSOR_CAPACITY_MESSAGE.into()),
+            error: Some(error.to_owned()),
             deadline_ms: None,
         }));
         loop {
@@ -7935,6 +7954,42 @@ fn proxy_host_port(raw: &str) -> Option<String> {
         return None;
     }
     if host_port.contains(':') { Some(host_port.to_owned()) } else { Some(format!("{host_port}:80")) }
+}
+
+/// The `Error: RetriableError: …` line Cursor streamed at the end of `text`, if any.
+fn cursor_error_line(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let start = text.rfind(CURSOR_RETRIABLE_ERROR)?;
+    let line = &text[start..];
+    ((start == 0 || text[..start].ends_with('\n')) && !line.contains('\n')).then_some(line)
+}
+
+/// The last prompt's text and images when nothing but failures followed it: no reply, thought,
+/// tool call or plan. The agent may not have recorded such a prompt (the session existed, but
+/// the request failed before the agent saved the turn), so a retry sends it again instead of
+/// asking the agent to continue from a turn it never saw.
+fn unanswered_prompt(entries: &[AgentEntry]) -> Option<(String, Vec<AgentImage>)> {
+    let i = entries.iter().rposition(|e| matches!(e, AgentEntry::User { steered: false, .. }))?;
+    let quiet = entries[i + 1..].iter().all(|e| match e {
+        AgentEntry::Agent { text } => text.trim().is_empty() || cursor_error_line(text) == Some(text.trim()),
+        AgentEntry::Error { .. } => true,
+        _ => false,
+    });
+    match &entries[i] {
+        AgentEntry::User { text, images, .. } if quiet => Some((text.clone(), images.clone())),
+        _ => None,
+    }
+}
+
+/// What an automatic retry sends: the same prompt when its turn produced nothing (`quiet`),
+/// otherwise a request to continue the interrupted turn.
+fn retry_prompt(prompt: AgentPrompt, quiet: bool, reason: InterruptionReason) -> AgentPrompt {
+    if quiet {
+        // A provider switch it asked for has already happened.
+        AgentPrompt { target_provider: None, target_config: Vec::new(), ..prompt }
+    } else {
+        continuation_prompt_for(reason)
+    }
 }
 
 fn continuation_prompt_for(reason: InterruptionReason) -> AgentPrompt {
