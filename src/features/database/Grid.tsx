@@ -104,6 +104,8 @@ export interface GridProps {
   onSelectionChange?: (range: GridRange | null) => void;
   /** The header's filter button (IDEA's local filter); `filtered` marks the columns with one. */
   onFilter?: (col: number, anchor: HTMLElement) => void;
+  /** A header was dragged onto column `to` (IDEA's CSV table editor): the file's columns are reordered. */
+  onMoveColumn?: (from: number, to: number) => void;
   filtered?: (col: number) => boolean;
   /** Cells matching the search bar's query. */
   isMatch?: (row: number, col: number) => boolean;
@@ -250,6 +252,12 @@ export function Grid(props: GridProps) {
     if (!editing?.dialog) skipBlurCommit.current = false;
   }, [editing?.dialog]);
   const columnKey = columns.map((c) => c.name).join("\u0000");
+  /** The caller reorders columns by dragging a header onto another one. */
+  const movable = typeof props.onMoveColumn === "function";
+  /** Header drag-and-drop (IDEA's CSV table editor): the header the pointer holds and the one it
+   * rests on, so their cells render the drag (`.headerDrag` / `.headerDrop`). */
+  const [heldCol, setHeldCol] = useState<number | null>(null);
+  const [dropCol, setDropCol] = useState<number | null>(null);
   const [widths, setWidths] = useState<number[]>([]);
   const [numeric, setNumeric] = useState<boolean[]>([]);
   /** Boolean columns edit as a checkbox; enum columns offer their allowed values. */
@@ -263,6 +271,8 @@ export function Grid(props: GridProps) {
     setNumeric(columns.map((c, ci) => isNumericColumn(c.type, samples[ci]!)));
     setSel(null);
     setEditing(null);
+    setHeldCol(null);
+    setDropCol(null);
     // Re-measure only when the column set changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [columnKey]);
@@ -720,6 +730,36 @@ export function Grid(props: GridProps) {
     showContextMenu(e, items);
   };
 
+  const startHeaderDrag = (e: MouseEvent, col: number) => {
+    if (e.button !== 0 || !movable) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setHeldCol(col);
+    const headerAt = (x: number, y: number) => {
+      const cell = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-col-index]");
+      return cell === undefined || cell === null ? null : Number(cell.dataset.colIndex);
+    };
+    const over = (ev: PointerEvent) => {
+      setDropCol(headerAt(ev.clientX, ev.clientY));
+    };
+    const up = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", over);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      const to = headerAt(ev.clientX, ev.clientY);
+      setHeldCol(null);
+      setDropCol(null);
+      if (to !== null && to !== col) {
+        props.onMoveColumn?.(col, to);
+      } else {
+        onSort?.(columns[col]?.name ?? "", ev.shiftKey);
+      }
+    };
+    window.addEventListener("pointermove", over);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  };
+
   const startResize = (e: MouseEvent, col: number) => {
     e.preventDefault();
     e.stopPropagation();
@@ -816,9 +856,21 @@ export function Grid(props: GridProps) {
                 // oxlint-disable-next-line react/no-array-index-key -- SQL aliases can repeat; cells and selection use column positions
                 key={ci}
                 role="columnheader"
-                className={clsx(styles.headerCell, onSort && styles.sortable)}
-                title={`${c.name}: ${c.type}${onSort ? "\nClick to sort, ⇧-click to add to the sort" : ""}`}
-                onClick={(e) => onSort?.(c.name, e.shiftKey)}
+                data-col-index={ci}
+                data-movable={movable ? "" : undefined}
+                onMouseDown={(e) => startHeaderDrag(e, ci)}
+                onClick={(e) => e.stopPropagation()}
+                className={clsx(
+                  styles.headerCell,
+                  onSort && styles.sortable,
+                  heldCol === ci && styles.headerDrag,
+                  dropCol === ci && heldCol !== ci && styles.headerDrop,
+                )}
+                title={
+                  `${c.name}: ${c.type}` +
+                  (onSort ? "\nClick to sort, ⇧-click to add to the sort" : "") +
+                  (movable ? "\nDrag onto another header to move the column before it" : "")
+                }
               >
                 <Icon
                   name={c.primaryKey ? "db-column-key" : c.foreignKey ? "db-column-fk" : "db-column"}

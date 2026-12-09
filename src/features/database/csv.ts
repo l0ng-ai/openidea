@@ -75,7 +75,7 @@ export function csvCellAt(text: string, delimiter: string, at: number): { record
   let col = 0;
   let length = 0;
   let quoted = false;
-  let i = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  let i = bomOf(text);
   for (; i < text.length && i < at; i++) {
     const ch = text[i]!;
     if (quoted) {
@@ -113,7 +113,7 @@ export function csvFieldRange(
 ): { from: number; to: number; missing: number } | null {
   let rec = 0;
   let c = 0;
-  let start = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  let start = bomOf(text);
   let length = 0;
   let quoted = false;
   for (let i = start; i <= text.length; i++) {
@@ -167,7 +167,7 @@ export interface CsvRecord {
 export function csvRecords(text: string, delimiter: string): CsvRecord[] {
   const records: CsvRecord[] = [];
   let fields: CsvRecord["fields"] = [];
-  let start = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  let start = bomOf(text);
   let quoted = false;
   for (let i = start; i <= text.length; i++) {
     const ch = text[i];
@@ -198,7 +198,18 @@ export function csvRecords(text: string, delimiter: string): CsvRecord[] {
 
 type Change = { from: number; to?: number; insert?: string };
 
+/** Applies a text change, or a list of them, the way the editor applies transactions: back to front. */
+export function applyCsvChange(text: string, changes: Change | Change[]): string {
+  const all = Array.isArray(changes) ? changes : [changes];
+  return [...all]
+    .sort((a, b) => b.from - a.from)
+    .reduce((t, c) => t.slice(0, c.from) + (c.insert ?? "") + t.slice(c.to ?? c.from), text);
+}
+
 const lineBreak = (text: string) => (text.includes("\r\n") ? "\r\n" : "\n");
+
+/** The text's leading byte-order mark, skipped while scanning records and fields. */
+const bomOf = (text: string) => (text.charCodeAt(0) === 0xfeff ? 1 : 0);
 
 /** An empty record of `width` fields after record `after` (-1: before the first), or at the end. */
 export function csvAddRow(text: string, delimiter: string, width: number, after?: number): Change {
@@ -248,4 +259,23 @@ export function csvDeleteColumns(text: string, delimiter: string, cols: readonly
     for (const c of set) if (c > first && fields[c]) changes.push({ from: fields[c - 1]!.to, to: fields[c]!.to });
     return changes;
   });
+}
+
+/**
+ * Columns `order` (old column indexes in their new sequence) written back as one reordered
+ * document: every record's fields are replaced with them in the new order, quoted fields kept
+ * intact, on the file's line breaks — one undo step of the editor.
+ */
+export function csvMoveColumns(text: string, delimiter: string, order: readonly number[]): Change {
+  const records = csvRecords(text, delimiter);
+  const eol = lineBreak(text);
+  const lines = records.map((record) =>
+    order
+      .map((c) => {
+        const field = record.fields[c];
+        return field ? text.slice(field.from, field.to) : "";
+      })
+      .join(delimiter),
+  );
+  return { from: 0, to: text.length, insert: lines.join(eol) + (lines.length ? eol : "") };
 }
