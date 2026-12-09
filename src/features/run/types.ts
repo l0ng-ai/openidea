@@ -24,6 +24,7 @@ import { useProject } from "@/platform/project";
 
 import { flutterType } from "./flutterType";
 import { xcodeType } from "./xcodeType";
+import { androidType } from "./androidType";
 import { tomcatType } from "./tomcat";
 import { goBuildType, goTestType } from "./goTypes";
 
@@ -623,6 +624,7 @@ export const BUILTIN_TYPES: readonly RunConfigTypeContribution[] = [
   godot,
   flutterType,
   xcodeType,
+  androidType,
   unreal,
   pythonType,
   pytest,

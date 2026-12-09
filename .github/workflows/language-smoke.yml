@@ -139,7 +139,7 @@ jobs:
               fixtures/rust-app/*) langs+=" rust" ;;
               fixtures/go-app/*) langs+=" go" ;;
               fixtures/java-app/*) langs+=" java" ;;
-              fixtures/kotlin-gradle/*) langs+=" kotlin" ;;
+              fixtures/kotlin-gradle/* | fixtures/android-app/*) langs+=" kotlin" ;;
               fixtures/php-app/*) langs+=" php" ;;
               fixtures/c-app/*) langs+=" c cpp" ;;
               fixtures/*) ;;
@@ -292,6 +292,13 @@ jobs:
         with:
           gradle-version: "${{ env.GRADLE }}"
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      # project_smoke android_gradle_sync syncs fixtures/android-app: AGP needs the SDK's android-36
+      # platform. The action installs the SDK where the runner has none (self-hosted runners).
+      - if: contains(matrix.group.languages, 'kotlin')
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platform-tools platforms;android-36
+          log-accepted-android-sdk-licenses: false
       - if: contains(matrix.group.languages, 'kotlin')
         run: |
           mkdir -p "$RUNNER_TEMP/kotlin-lsp" "$RUNNER_TEMP/bin"
@@ -325,7 +332,7 @@ jobs:
               ../../smoke-bin/project_smoke --ignored --exact maven_sync jdk maven_launch_classpath_uses_the_runner_jdk_classifier || status=1
             fi
             if [ "$lang" = kotlin ]; then
-              ../../smoke-bin/project_smoke --ignored --exact gradle_sync || status=1
+              ../../smoke-bin/project_smoke --ignored --exact gradle_sync android_gradle_sync || status=1
             fi
             if [ "$lang" = python ]; then
               ../../smoke-bin/project_smoke --ignored --exact python_venv || status=1

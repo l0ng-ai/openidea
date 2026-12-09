@@ -6,6 +6,7 @@
 import { withRunTarget } from "@/platform/runTargetSelection";
 import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
 import { chosenDevice, onDevice } from "./devices";
+import { ANDROID_KIND, androidRecovery, offerLogcat } from "./androidType";
 import { create } from "zustand";
 import { Channel } from "@tauri-apps/api/core";
 import {
@@ -261,6 +262,9 @@ export function runtime(sessionId: string): SessionRuntime | undefined {
 
 const SELECTED_KEY = "openidea.run.selected:";
 
+/** The configuration the IDE selected because none was chosen; null once one is. */
+let autoSelected: string | null = null;
+
 function readSelected(root: string): string | null {
   try {
     return localStorage.getItem(SELECTED_KEY + root);
@@ -317,19 +321,28 @@ export async function loadConfigs(): Promise<void> {
     const cmake = configs.some(isCMakeProjectConfig);
     const available = cmake ? cmakeChooserConfigs(configs) : configs;
     const companions = cmakeCompanionBuilds(configs);
-    const savedSelection = useRun.getState().selectedId ?? readSelected(root);
+    // A selection the IDE made itself moves to an Android app the first Gradle sync found.
+    const { selectedId: current, configs: before } = useRun.getState();
+    const appAppeared =
+      current === autoSelected &&
+      configs.some((c) => c.kind === ANDROID_KIND) &&
+      !before.some((c) => c.kind === ANDROID_KIND);
+    const savedSelection = (appAppeared ? null : current) ?? readSelected(root);
     const stored = savedSelection === null ? null : (companions.get(savedSelection) ?? savedSelection);
     const history = (key: string) => {
       const ids = readIds(key, root);
       return companions.size ? [...new Set(ids.map((id) => companions.get(id) ?? id))] : ids;
     };
     const defaults = cmake ? cmakeChooserConfigs(saved) : saved;
-    const selectedId =
-      stored === CURRENT_FILE || available.some((c) => c.id === stored)
-        ? stored
-        : (configs.find((config) => config.kind === UNITY_CONFIG_KIND)?.id ??
-          defaultSelection(defaults)?.id ??
-          CURRENT_FILE);
+    const keep = stored === CURRENT_FILE || available.some((c) => c.id === stored);
+    const selectedId = keep
+      ? stored
+      : (configs.find((config) => config.kind === UNITY_CONFIG_KIND)?.id ??
+        defaultSelection(defaults)?.id ??
+        CURRENT_FILE);
+    // Still the IDE's pick while it stays selected.
+    if (!keep) autoSelected = selectedId;
+    else if (stored !== autoSelected) autoSelected = null;
     useRun.setState({
       configs,
       temporary: temps.map((t) => t.id),
@@ -411,7 +424,7 @@ export function defaultSelection(configs: readonly RunConfig[]): RunConfig | und
     if (isCMakeTargetBuild(c)) return 0;
     if (c.kind === "cmake-application" && isCMakeProjectConfig(c)) return 3;
     // A root Xcode scheme has no cwd; one in a subfolder runs there.
-    if (c.kind === "spring-boot" || (c.kind === "xcode" && !c.cwd)) return 4;
+    if (c.kind === "spring-boot" || c.kind === ANDROID_KIND || (c.kind === "xcode" && !c.cwd)) return 4;
     const s = `${c.id} ${c.name}`.toLowerCase();
     if (/bootrun|spring-boot:run|:run\b|run:|\bdev\b|\bstart\b|\bserve\b|runserver/.test(s)) return 3;
     if (/build|package|lint|check|format|clean/.test(s)) return 0;
@@ -1302,8 +1315,16 @@ async function startRunIn(
     if (device) {
       enqueue(sessionId, { kind: "system", text: tx`Preparing ${device.device.name}…\n` });
       flush(sessionId);
-      launch = await onDevice(launch, "run");
-      if (runtimes.get(sessionId)?.generation !== generation) return getSession(sessionId) ?? null;
+      // Stop while an emulator boots gives up the wait (`stopSession` aborts a starting run's request).
+      const request = { id: nextRequestId(), controller: new AbortController() };
+      rt.resolveRequest = request;
+      try {
+        launch = await onDevice(launch, "run", request.controller.signal);
+      } finally {
+        if (rt.resolveRequest === request) delete rt.resolveRequest;
+      }
+      if (request.controller.signal.aborted || runtimes.get(sessionId)?.generation !== generation)
+        return getSession(sessionId) ?? null;
     }
     // Raw output, so the dashboard is found in terminal runs (dotnet watch) too.
     if (launch.params?.aspireHost) {
@@ -1367,6 +1388,7 @@ async function startRunIn(
     const exited = pendingExits.get(info.id);
     // "Redirect input from": stdin is the file, the console takes no input.
     patchSession(sessionId, { runId: info.id, status: "running", stdinClosed: !!launch.stdinFile });
+    offerLogcat(started);
     if (exited !== undefined) {
       pendingExits.delete(info.id);
       finishSession(sessionId, exited);
@@ -1386,7 +1408,7 @@ async function startRunIn(
         group: "run",
         level: "error",
         title: `Error running '${remoteLabel(config)}'`,
-        ...buildToolRecovery(message),
+        ...(config.kind === ANDROID_KIND ? androidRecovery(message, config) : buildToolRecovery(message)),
       });
   }
   return getSession(sessionId) ?? null;

@@ -1503,9 +1503,17 @@ impl DebugManager {
                 .and_then(Value::as_str)
                 .map(PathBuf::from)
                 .unwrap_or_else(|| s.spec.cwd.clone());
-            let mirror = tokio::task::spawn_blocking(move || kotlin::SourceMirror::create(&project))
-                .await
-                .map_err(|e| IdeError::internal(e.to_string()))??;
+            // `sourceRoots` (an Android variant's source folders) replaces scanning the project.
+            let roots: Option<Vec<PathBuf>> = arguments
+                .get("sourceRoots")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).map(PathBuf::from).collect());
+            let mirror = tokio::task::spawn_blocking(move || match roots {
+                Some(roots) => kotlin::SourceMirror::for_source_roots(&project, &roots),
+                None => kotlin::SourceMirror::create(&project),
+            })
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))??;
             arguments["projectRoot"] = json!(mirror.root());
             *s.kotlin_mirror.lock() = Some(mirror);
         }

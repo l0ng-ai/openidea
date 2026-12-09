@@ -4,6 +4,7 @@
 //! runs one on a remote machine and serves it over JSON-RPC ([`rpc`]).
 
 pub mod agent_secrets;
+pub mod android_env;
 pub mod automations;
 pub mod catalogue;
 pub(crate) mod clone;

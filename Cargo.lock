@@ -4460,6 +4460,7 @@ dependencies = [
  "hyper-util",
  "ide-agent",
  "ide-analysis",
+ "ide-android",
  "ide-build",
  "ide-command",
  "ide-core",

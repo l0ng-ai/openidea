@@ -14,6 +14,7 @@ import {
   type RunId,
 } from "@/platform/ipc";
 import { downloadJdkActions } from "@/platform/jdk";
+import { debugAndroidApp, type AndroidDebugRequest } from "./android";
 import { followLaunchBuild } from "@/features/build/store";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
@@ -607,6 +608,27 @@ export function registerDebugActions(): () => void {
   });
 
   return registerActions([
+    {
+      // Android Debug (🐞): the run configuration's Debug button and Attach to Android Process call it.
+      id: "debug.androidApp",
+      title: "Debug Android App",
+      category: "Debug",
+      hidden: true,
+      when: "projectOpen",
+      run: async ({ arg }) => {
+        const a = arg as { request: AndroidDebugRequest; config?: RunConfig };
+        try {
+          await debugAndroidApp(a.request, a.config);
+        } catch (e) {
+          notifications().notify({
+            group: "run",
+            level: "error",
+            title: tx`Cannot debug ${a.request.applicationId}`,
+            body: e instanceof Error ? e.message : String(e),
+          });
+        }
+      },
+    },
     {
       id: "debug.pluginStart",
       title: "Debug Plugin Configuration",

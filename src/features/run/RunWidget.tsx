@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { BarButton, Icon, IconButton, Menu, Spinner, type MenuItem } from "@/ui";
 import { executeAction } from "@/platform/actions";
@@ -8,10 +8,12 @@ import { shortcutLabel } from "@/platform/keymap";
 import { runExecutors, useRunExecutors, useDebugRunSessions } from "@/workbench/contributions";
 import { configIcon } from "./configs";
 import { cmakeConfigName, cmakeDebugUnavailable } from "./cmake";
+import { AndroidVariantChooser } from "./AndroidVariantChooser";
 import { CMakeProfileChooser } from "./CMakeProfileChooser";
 import { FlutterDeviceChooser } from "./FlutterDeviceChooser";
 import { IosSimulatorChooser } from "./IosSimulatorChooser";
 import { DeviceChooser } from "./DeviceChooser";
+import { initAndroidDeviceProvider } from "./androidDevices";
 import { useRemoteLabel } from "./remote";
 import { CURRENT_FILE, useRun, isLive } from "./store";
 import { compoundTargets, selectedTarget } from "./sessionTargets";
@@ -21,6 +23,7 @@ import { useChromeIconSize } from "@/ui/density";
 
 /** Title bar: configuration chooser, Run / Debug, and Rerun / Stop while running. */
 export function RunWidget() {
+  useEffect(() => initAndroidDeviceProvider(), []);
   const iconSize = useChromeIconSize();
   const tx = useTx();
   const label = useRemoteLabel();
@@ -73,6 +76,7 @@ export function RunWidget() {
   return (
     <div className={styles.widget}>
       <CMakeProfileChooser />
+      <AndroidVariantChooser />
       <FlutterDeviceChooser />
       <IosSimulatorChooser />
       <BarButton

@@ -16,6 +16,10 @@ export const PROJECT_TYPES = {
   flutter: { name: "Flutter", icon: "project-flutter", markers: ["pubspec.yaml"], requires: [".metadata"] },
   dart: { name: "Dart", icon: "file-dart", markers: ["pubspec.yaml"] },
   vite: { name: "Vite", icon: "project-vite", markers: [/^vite\.config\.[cm]?[jt]s$/], requires: ["package.json"] },
+  // No root marker tells an Android build from another Gradle build (`local.properties` may hold
+  // anything): a Gradle root with an Android module in its last sync is shown as one
+  // (`features/project-tree/projectTypes`).
+  android: { name: "Android", icon: "project-android", markers: [] },
   gradle: {
     name: "Gradle",
     icon: "gradle-project",
