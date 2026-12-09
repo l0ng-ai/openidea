@@ -10,7 +10,7 @@ import { useLspPopup } from "@/editor/lsp/popupStore";
 import { executeAction } from "@/platform/actions";
 import { commands } from "@/platform/ipc";
 import { showCommitDialog } from "../CommitDialog";
-import { useCommit } from "../commitStore";
+import { messageHistory, useCommit } from "../commitStore";
 import { confirmDialog, VcsDialogHost } from "../dialogs";
 import * as vcsOps from "../ops";
 import { shelveSilently } from "../shelf";
@@ -93,8 +93,12 @@ const copy = (extra: Partial<SvnWorkingCopyInfo> = {}): SvnWorkingCopyInfo => ({
   ...extra,
 });
 
-const mergeResult = (extra: { conflicted?: number } = {}) =>
-  ok({ updated: 1, added: 0, deleted: 0, conflicted: extra.conflicted ?? 0, output: ["U    a.txt"] });
+const mergeResult = (extra: { conflicted?: number; updated?: number } = {}) =>
+  ok({ updated: extra.updated ?? 1, added: 0, deleted: 0, conflicted: extra.conflicted ?? 0, output: ["U    a.txt"] });
+
+/** The folder that holds the mergeinfo, as `svn status` lists it once its property changed. */
+const mergeInfoFolder = () =>
+  ({ path: "/wc", relPath: "", staged: null, unstaged: "modified", renamedFrom: null, dir: true }) as never;
 
 const modified = (rel: string) =>
   ({ path: `/wc/${rel}`, relPath: rel, staged: null, unstaged: "modified", renamedFrom: null }) as never;
@@ -255,6 +259,7 @@ describe("Merge From… (IntelliJ's Quick Merge)", () => {
     });
 
     it("says everything is up to date when the merge changed nothing", async () => {
+      vi.mocked(commands.svnMerge).mockResolvedValueOnce(mergeResult({ updated: 0 }));
       await start();
       await pickTrunkOrBranch("trunk (trunk)");
       await variantButton("Merge All");
@@ -262,6 +267,29 @@ describe("Merge From… (IntelliJ's Quick Merge)", () => {
         expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Everything is up to date" })),
       );
       expect(showCommitDialog).not.toHaveBeenCalled();
+    });
+
+    it("opens the Commit dialog for a merge that only recorded mergeinfo", async () => {
+      vi.mocked(commands.svnMerge).mockImplementationOnce(async () => {
+        useVcs.setState({ status: [mergeInfoFolder()] });
+        return mergeResult({ updated: 0 });
+      });
+      await start();
+      await pickTrunkOrBranch("trunk (trunk)");
+      await variantButton("Merge All");
+      await waitFor(() => expect(showCommitDialog).toHaveBeenCalled());
+      expect(useCommit.getState().message).toBe("Merged from trunk");
+    });
+
+    it("keeps a draft already in the Commit window in the message history, as the merge message replaces it", async () => {
+      useVcs.setState({ root: "/wc" });
+      useCommit.setState({ message: "my own draft" });
+      await start();
+      await pickTrunkOrBranch("trunk (trunk)");
+      await variantButton("Merge All");
+      await waitFor(() => expect(showCommitDialog).toHaveBeenCalled());
+      expect(useCommit.getState().message).toBe("Merged from trunk");
+      expect(messageHistory("/wc")).toContain("my own draft");
     });
 
     it("opens the conflict resolver, not the Commit dialog, when the merge conflicts", async () => {
@@ -326,6 +354,18 @@ describe("Merge From… (IntelliJ's Quick Merge)", () => {
         await variantButton("Continue Merge");
         await waitFor(() => expect(commands.svnMerge).toHaveBeenCalled());
         expect(shelveSilently).not.toHaveBeenCalled();
+      });
+
+      it("says everything is up to date when a merge that changed nothing runs over local changes", async () => {
+        vi.mocked(commands.svnMerge).mockResolvedValueOnce(mergeResult({ updated: 0 }));
+        await start();
+        await pickTrunkOrBranch("trunk (trunk)");
+        await variantButton("Merge All");
+        await variantButton("Continue Merge");
+        await waitFor(() =>
+          expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Everything is up to date" })),
+        );
+        expect(showCommitDialog).not.toHaveBeenCalled();
       });
     });
   });
@@ -530,12 +570,26 @@ describe("Merge From… (IntelliJ's Quick Merge)", () => {
       const dialog = await screen.findByRole("dialog", { name: "Merge from trunk" });
       const rows = await within(dialog).findAllByRole("listitem");
       expect(rows.length).toBe(3);
+      expect(await within(rows[1]!).findByText("already merged")).toBeTruthy();
       expect(within(rows[0]!).queryByText("already merged")).toBeNull();
-      expect(within(rows[1]!).getByText("already merged")).toBeTruthy();
       expect(within(dialog).getByRole("checkbox", { name: "r12" })).toHaveProperty("checked", false);
       expect(within(dialog).queryByRole("button", { name: "Merge All" })).toBeNull();
       expect(within(dialog).getByRole("button", { name: "Merge Selected" })).toHaveProperty("disabled", true);
       expect(commands.svnRemoteLog).toHaveBeenCalledWith(expect.any(Number), `${repo}/trunk`, null, 100);
+    });
+
+    it("lists the revisions at once, without waiting for the merged marks", async () => {
+      vi.mocked(commands.svnRemoteLog).mockResolvedValue(log([12, 11]));
+      // `svn mergeinfo` is still reading: the list must not wait for it.
+      vi.mocked(commands.svnEligibleRevisions).mockReturnValue(new Promise(() => {}) as never);
+      await start();
+      await pickTrunkOrBranch("trunk (trunk)");
+      await variantButton("Quick Manual Select");
+      const dialog = await screen.findByRole("dialog", { name: "Merge from trunk" });
+      expect((await within(dialog).findAllByRole("listitem")).length).toBe(2);
+      expect(within(dialog).queryByText("already merged")).toBeNull();
+      fireEvent.click(within(dialog).getByRole("checkbox", { name: "r11" }));
+      expect(within(dialog).getByRole("button", { name: "Merge Selected" })).toHaveProperty("disabled", false);
     });
 
     it("loads older revisions on Load +100 and stops offering it at the end of the history", async () => {

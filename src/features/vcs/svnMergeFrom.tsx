@@ -3,6 +3,7 @@
  * the check against local changes, `svn merge`, and the Commit dialog with the generated message.
  */
 import { Channel } from "@tauri-apps/api/core";
+import clsx from "clsx";
 import { useEffect, useState } from "react";
 import type { SvnBranchLayout, SvnEligibleRevisionsPage, SvnIncomingRevision } from "@/bindings";
 import { openPopup, type ListPopupItem } from "@/editor/lsp/popupStore";
@@ -23,6 +24,7 @@ import {
   intersectingChanges,
   mergeCommitMessage,
   mergesFromSelf,
+  sameLocalPath,
   sourceUrlIn,
   urlTail,
 } from "./svnMergeFromModel";
@@ -256,14 +258,16 @@ function ToBeMergedDialog({
           setTicked(new Set(list.map((r) => r.revision)));
           return;
         }
-        const [log, notMerged] = await Promise.all([
-          call(commands.svnRemoteLog(nextRequestId(), source, null, RECENT_BUNCH)),
-          eligibleRevisions(root, source).catch(() => null),
-        ]);
+        const log = await call(commands.svnRemoteLog(nextRequestId(), source, null, RECENT_BUNCH));
         if (!alive) return;
-        setEligible(notMerged && new Set(notMerged.map((r) => r.revision)));
         setItems(log.map(revisionOf));
         setAllLoaded(log.length < RECENT_BUNCH);
+        // The list is there; the merged ones are marked when `svn mergeinfo` has read them all, and
+        // are left unmarked when it cannot.
+        eligibleRevisions(root, source).then(
+          (notMerged) => alive && setEligible(new Set(notMerged.map((r) => r.revision))),
+          () => {},
+        );
       } catch (e) {
         if (alive) setError(errorMessage(e));
       }
@@ -464,7 +468,7 @@ function showIntersection(title: string, paths: readonly string[]) {
       <p className={styles.promptText}>
         <T>The following file(s) have local changes that will intersect with merge changes:</T>
       </p>
-      <div className={styles.mergeFiles}>
+      <div className={clsx(styles.mergeFiles, styles.intersectionFiles)}>
         {paths.map((p) => (
           <div key={p} className={styles.mergeFile}>
             <span className={styles.path} title={p}>
@@ -535,14 +539,20 @@ async function mergeAndCommit(root: string, source: string, branch: string, titl
     return;
   }
   const after = useVcs.getState();
-  const changed = after.status.some((f) => groupOf(f) === "changes" && rootOf(f.path, after.roots) === root);
-  if (!changed) {
+  // IntelliJ: files the merge changed, or the folder that records the mergeinfo now has a changed
+  // property (a merge of revisions that touch nothing here still records them).
+  const mergeInfoChanged = after.status.some((f) => f.dir && sameLocalPath(f.path, root) && groupOf(f) === "changes");
+  if (result.updated + result.added + result.deleted === 0 && !mergeInfoChanged) {
     notify("info", tx("Everything is up to date"));
     return;
   }
-  const { useCommit } = await import("./commitStore");
+  const { useCommit, rememberMessage } = await import("./commitStore");
   const { showCommitDialog } = await import("./CommitDialog");
-  // The message IntelliJ proposes: where it was merged from, then each merged revision's own.
+  // The message IntelliJ proposes: where it was merged from, then each merged revision's own. It
+  // takes the place of a draft already in the field, as in IntelliJ; the draft stays in the message
+  // history.
+  const draft = useCommit.getState().message;
+  if (draft.trim()) rememberMessage(draft);
   useCommit.setState({
     message: mergeCommitMessage(branch, pick.kind === "select" ? revisions : []),
   });

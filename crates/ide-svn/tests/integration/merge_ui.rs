@@ -216,3 +216,42 @@ fn source_revisions_give_their_files_and_the_place_in_the_working_copy() {
     // r5 touched only top.txt, which is outside branches/feat/src: that source has no such revision.
     assert!(sub.source_revisions(&format!("{branch_url}/src"), &[5], &cancel).unwrap().is_empty());
 }
+
+#[test]
+fn source_revisions_read_a_sparse_pick_and_a_pick_larger_than_one_svn_call() {
+    let Some(r) = common::repo() else { return };
+    let trunk_url = format!("{}/trunk", r.url);
+    let cancel = CancellationToken::new();
+
+    // r2 adds two files; r3..r16 edit f0.txt (even) and f1.txt (odd) in turn.
+    let seed = r.base.join("seed");
+    r.svn(&r.base, &["checkout", "-q", &trunk_url, seed.to_str().unwrap()]);
+    std::fs::write(seed.join("f0.txt"), "0\n").unwrap();
+    std::fs::write(seed.join("f1.txt"), "1\n").unwrap();
+    r.svn(&seed, &["add", "f0.txt", "f1.txt"]);
+    r.svn(&seed, &["commit", "-q", "-m", "initial"]);
+    for n in 3..=16u32 {
+        std::fs::write(seed.join(format!("f{}.txt", n % 2)), format!("edit {n}\n")).unwrap();
+        r.svn(&seed, &["commit", "-q", "-m", &format!("edit {n}")]);
+    }
+    let wc_dir = r.base.join("wc");
+    r.svn(&r.base, &["checkout", "-q", &trunk_url, wc_dir.to_str().unwrap()]);
+    let wc = WorkingCopy::discover(&wc_dir, common::ctx()).unwrap().expect("svn wc");
+
+    // r3, r9 and r16 only, far apart: each with its own file, nothing from between them.
+    let found = wc.source_revisions(&trunk_url, &[16, 3, 9], &cancel).unwrap();
+    assert_eq!(found.iter().map(|f| f.revision).collect::<Vec<_>>(), vec![16, 9, 3]);
+    for revision in &found {
+        let file = format!("f{}.txt", revision.revision % 2);
+        assert_eq!(revision.message, format!("edit {}", revision.revision));
+        assert_eq!(revision.paths.len(), 1);
+        assert_eq!(revision.paths[0].local.as_deref(), Some(wc_dir.join(&file).as_path()));
+    }
+
+    // 14 revisions at 4 to a call take four svn calls: none is lost or doubled, newest first. A
+    // revision asked for twice is read once.
+    let mut all: Vec<u64> = (3..=16).collect();
+    all.push(9);
+    let found = wc.source_revisions_per_call(&trunk_url, &all, 4, &cancel).unwrap();
+    assert_eq!(found.iter().map(|f| f.revision).collect::<Vec<_>>(), (3..=16).rev().collect::<Vec<u64>>());
+}

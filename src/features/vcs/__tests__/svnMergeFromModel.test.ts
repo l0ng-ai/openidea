@@ -6,6 +6,7 @@ import {
   isAncestorOrSame,
   mergeCommitMessage,
   mergesFromSelf,
+  sameLocalPath,
   sourceUrlIn,
   urlTail,
 } from "../svnMergeFromModel";
@@ -147,5 +148,14 @@ describe("intersectingChanges", () => {
     expect(intersectingChanges(local, ["/wc/other.txt"])).toEqual([]);
     expect(intersectingChanges([], ["/wc/a.txt"])).toEqual([]);
     expect(intersectingChanges(local, [])).toEqual([]);
+  });
+});
+
+describe("sameLocalPath", () => {
+  it("is the same place whatever the separators and a trailing slash", () => {
+    expect(sameLocalPath("/wc", "/wc/")).toBe(true);
+    expect(sameLocalPath("C:\\wc\\src", "C:/wc/src")).toBe(true);
+    expect(sameLocalPath("/wc", "/wc2")).toBe(false);
+    expect(sameLocalPath("/wc/a", "/wc")).toBe(false);
   });
 });

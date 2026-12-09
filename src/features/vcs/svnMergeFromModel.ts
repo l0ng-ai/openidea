@@ -58,7 +58,8 @@ export function mergeCommitMessage(
   return lines.join("\n");
 }
 
-const samePath = (a: string, b: string) =>
+/** The same file or folder, whatever the separators and a trailing slash. */
+export const sameLocalPath = (a: string, b: string) =>
   a.replace(/\\/g, "/").replace(/\/+$/, "") === b.replace(/\\/g, "/").replace(/\/+$/, "");
 
 /**
@@ -67,5 +68,5 @@ const samePath = (a: string, b: string) =>
  */
 export function intersectingChanges(localChanges: readonly string[], mergedPaths: readonly string[] | null): string[] {
   if (!mergedPaths) return [...localChanges];
-  return localChanges.filter((p) => mergedPaths.some((m) => samePath(p, m)));
+  return localChanges.filter((p) => mergedPaths.some((m) => sameLocalPath(p, m)));
 }
