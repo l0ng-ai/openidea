@@ -119,6 +119,11 @@ describe("synchronized navigation scrolling", () => {
           return -scrollDOM.scrollTop;
         },
         lineBlockAt: (pos: number) => ({ bottom: text.lineAt(pos).number * LINE }),
+        lineBlockAtHeight: (h: number) => ({
+          from: text.line(Math.floor(h / LINE) + 1).from,
+          top: Math.floor(h / LINE) * LINE,
+        }),
+        dispatch: vi.fn(),
       } as unknown as EditorView;
     };
     const a = view();
@@ -142,9 +147,15 @@ describe("synchronized navigation scrolling", () => {
       p.controller.lead(side, () => () => {});
       p.scroll(leader, 1000);
       expect(follower.scrollDOM.scrollTop).toBe(1000);
+      // Layout moved the follower (WebKit clamps it while CodeMirror redraws after a far jump).
+      // Setting scrollTop again would redraw and clamp it again, for ever: CodeMirror scrolls it back.
       p.scroll(follower, 200);
       expect(leader.scrollDOM.scrollTop).toBe(1000);
-      expect(follower.scrollDOM.scrollTop).toBe(1000);
+      expect(follower.scrollDOM.scrollTop).toBe(200);
+      expect(follower.dispatch).toHaveBeenCalledTimes(1);
+      p.scroll(follower, 1000);
+      expect(leader.scrollDOM.scrollTop).toBe(1000);
+      expect(follower.dispatch).toHaveBeenCalledTimes(1);
       p.scroll(leader, 2000);
       expect(follower.scrollDOM.scrollTop).toBe(2000);
       vi.advanceTimersByTime(150);
@@ -623,6 +634,11 @@ describe("padded pane scrolling (aligned diff)", () => {
           const line = text.lineAt(pos).number;
           return { top: (line - 1) * LINE, bottom: line * LINE };
         },
+        lineBlockAtHeight: (h: number) => {
+          const line = text.line(Math.min(lines, Math.floor(h / LINE) + 1));
+          return { from: line.from, top: (line.number - 1) * LINE };
+        },
+        dispatch: vi.fn(),
       } as unknown as EditorView;
     };
     const a = view(aDoc);
@@ -666,6 +682,13 @@ describe("padded pane scrolling (aligned diff)", () => {
       p.scroll(p.b, 300);
       expect(p.a.scrollDOM.scrollTop).toBeCloseTo(300, 5);
       // The follower's echo must not pull the source back.
+      p.scroll(p.a, 300);
+      expect(p.b.scrollDOM.scrollTop).toBeCloseTo(300, 5);
+      // Nor its layout shift; CodeMirror scrolls it back rather than a scrollTop WebKit clamps again.
+      p.scroll(p.a, 40);
+      expect(p.b.scrollDOM.scrollTop).toBeCloseTo(300, 5);
+      expect(p.a.scrollDOM.scrollTop).toBe(40);
+      expect(p.a.dispatch).toHaveBeenCalledTimes(1);
       p.scroll(p.a, 300);
       expect(p.b.scrollDOM.scrollTop).toBeCloseTo(300, 5);
       vi.advanceTimersByTime(150);
