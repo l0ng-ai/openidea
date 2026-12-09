@@ -3403,7 +3403,7 @@ describe("import sessions dialog", () => {
     ).toBe("Login fix\n/work/app");
   });
 
-  it("tells when only the 50 most recent are shown", async () => {
+  it("counts the rows it streams in beyond the first block", async () => {
     const many = (n: number) =>
       Array.from({ length: n }, (_, i) => ({
         provider: "claude",
@@ -3412,15 +3412,65 @@ describe("import sessions dialog", () => {
         cwd: null,
         updatedMs: 0,
       }));
-    // The backend lists every session; the dialog shows the 50 newest matches.
-    backend.external = many(51);
+    // The backend lists every session; the dialog streams them in 50-row blocks.
+    backend.external = many(120);
     open();
-    await waitFor(() => expect(screen.getByText("Only the 50 most recent sessions are shown.")).toBeInTheDocument());
+    await listed("Session 0");
+    expect(screen.queryByText("Session 50")).toBeNull();
+    expect(screen.getByText("Showing 50 of 120")).toBeInTheDocument();
     act(() => hideImportSessions());
     backend.external = many(50);
     act(() => showImportSessions());
     await listed("Session 0");
-    expect(screen.queryByText("Only the 50 most recent sessions are shown.")).toBeNull();
+    expect(screen.queryByText(/^Showing /)).toBeNull();
+  });
+
+  it("loads the next block when the keyboard reaches the last listed row", async () => {
+    const many = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        provider: "claude",
+        sessionId: `s${i}`,
+        title: `Session ${i}`,
+        cwd: null,
+        updatedMs: 0,
+      }));
+    backend.external = many(120);
+    open();
+    await listed("Session 0");
+    expect(screen.getByText("Showing 50 of 120")).toBeInTheDocument();
+    const filter = screen.getByLabelText("Filter sessions");
+    // Walk down to the last listed row: another step extends the list by one block.
+    for (let i = 0; i < 49; i++) {
+      act(() => {
+        fireEvent.keyDown(filter, { key: "ArrowDown" });
+      });
+    }
+    expect(screen.getByText("Showing 50 of 120")).toBeInTheDocument();
+    act(() => {
+      fireEvent.keyDown(filter, { key: "ArrowDown" });
+    });
+    await waitFor(() => expect(screen.getByText("Showing 100 of 120")).toBeInTheDocument());
+    // The lead still sits on the row it stopped at; jsdom only lays out the viewport's rows.
+    expect(screen.getByRole("combobox")).toHaveAttribute("aria-activedescendant", expect.stringMatching(/-49$/));
+  });
+
+  it("keeps loading blocks while a filter matches until every session is scanned", async () => {
+    const many = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        provider: "claude",
+        sessionId: `s${i}`,
+        title: i === 115 ? "Storage team work summary" : `Routine sync ${i}`,
+        cwd: null,
+        updatedMs: 0,
+      }));
+    backend.external = many(120);
+    open();
+    await listed("Routine sync 0");
+    expect(screen.queryByText("Storage team work summary")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "Storage team" } });
+    // A filter keeps covering the scanned sessions until the match is on screen.
+    await waitFor(() => expect(screen.getByText("Storage team work summary")).toBeInTheDocument(), { timeout: 3000 });
+    expect(screen.getByRole("option", { name: /Storage team work summary/ })).toBeInTheDocument();
   });
 
   it("never shows rows from before the scan", async () => {

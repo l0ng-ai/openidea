@@ -146,6 +146,30 @@ describe("List", () => {
     expect([...first.querySelectorAll("mark")].map((m) => m.textContent)).toEqual(["Ord", "Con"]);
   });
 
+  it("fires onNearEnd when the last laid-out row is within the margin", () => {
+    const onNearEnd = vi.fn();
+    const rows = (n: number) => Array.from({ length: n }, (_, i) => `Item ${i}`);
+    const props = {
+      getKey: (r: string) => r,
+      renderItem: (r: string) => r,
+      rowHeight: 20,
+      onNearEnd,
+      nearEndRows: 12,
+    };
+    // jsdom lays out every virtual row, so the last row is within the margin from the start.
+    const { rerender } = render(<List {...props} items={rows(10)} />);
+    expect(onNearEnd).toHaveBeenCalled();
+    // An empty list has no last row to come near, and a fresh one fires again.
+    onNearEnd.mockClear();
+    rerender(<List {...props} items={[]} />);
+    expect(onNearEnd).not.toHaveBeenCalled();
+    rerender(<List {...props} items={rows(10)} />);
+    expect(onNearEnd).toHaveBeenCalledTimes(1);
+    // Without a margin the streamer is never asked for rows.
+    rerender(<List {...props} items={rows(40)} nearEndRows={0} />);
+    expect(onNearEnd).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the focused list when its items run out, showing the empty state inside it", () => {
     const row = (r: string) => <span>{r}</span>;
     const props = { "aria-label": "Results", getKey: (r: string) => r, renderItem: row, empty: <span>Nothing</span> };

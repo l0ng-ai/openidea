@@ -199,7 +199,6 @@
   "Filter sessions": "Oturumları filtrele",
   "Import {count}": "{count} Oturumu İçe Aktar",
   "Importing {done} of {total}…": "{total} oturumdan {done} tanesi içe aktarılıyor…",
-  "Only the 50 most recent sessions are shown.": "Yalnızca en son 50 oturum gösterilir.",
   "Some sessions could not be imported": "Bazı oturumlar içe aktarılamadı",
   "A session could not be imported": "Bir oturum içe aktarılamadı",
   "No matching sessions": "Eşleşen oturum bulunamadı",
@@ -8870,5 +8869,6 @@
   "Cannot compare the value": "Değer karşılaştırılamıyor",
   "The clipboard could not be read": "Pano okunamadı",
   "Aspire Dashboard is ready": "Aspire Panosu hazır",
-  "Open Dashboard": "Panoyu Aç"
+  "Open Dashboard": "Panoyu Aç",
+  "Showing {a} of {b}": "{b} oturumdan {a} tanesi gösteriliyor"
 }
