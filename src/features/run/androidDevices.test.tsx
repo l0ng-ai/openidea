@@ -219,6 +219,25 @@ describe("Android device provider", () => {
     expect(withDevice(config(["connectedDebugAndroidTest"]), "debug").env.ANDROID_SERIAL).toBe("avd:Pixel_9");
   });
 
+  it("gives an Android App configuration, and a run of adb, the chosen device", async () => {
+    targets = {
+      devices: [dev("emulator-5554")],
+      avds: [avd("Pixel_9", "Pixel 9", 35, "emulator-5554")],
+      avdError: null,
+    };
+    await refreshDevices(provider());
+    const app = {
+      ...config([]),
+      kind: "android",
+      command: "adb",
+      params: { module: ":app", launch: "default", installFlags: "-r -t" },
+    };
+    expect(providerFor(app)?.id).toBe("android-devices");
+    expect((await onDevice(app, "run")).env.ANDROID_SERIAL).toBe("emulator-5554");
+    expect(providerFor({ ...config(["logcat"]), command: "adb" })?.id).toBe("android-devices");
+    expect(providerFor({ ...config([]), command: "adbx" })).toBeUndefined();
+  });
+
   it("works alongside a plugin provider, which wins for its own configurations", async () => {
     const plugin: DeviceProvider = {
       pluginId: "dotnet-mobile",

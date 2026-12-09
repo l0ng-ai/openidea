@@ -160,6 +160,9 @@ async function prepare(id: string, signal?: AbortSignal): Promise<string> {
   return launchAvd(name, false, signal);
 }
 
+/** What an Android App configuration (`androidType.ts`) and a configuration running adb start with. */
+export const ANDROID_APP_PATTERN = "^adb(\\s|$)";
+
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -205,7 +208,7 @@ let androidProvider: BuiltinDeviceProvider = {
   pluginId: BUILTIN,
   id: ANDROID_PROVIDER,
   name: "Android",
-  // The synced modules' device tasks (`deviceTaskPattern`); the Android run configuration adds its own.
+  // Android App configurations and adb itself, and the synced modules' device tasks (`deviceTaskPattern`).
   appliesTo: "(?!)",
   runArgs: [],
   // adb, Gradle's install tasks and the Android run configuration all honour ANDROID_SERIAL.
@@ -228,7 +231,7 @@ export function initAndroidDeviceProvider(): () => void {
   if (users++ === 0) {
     const sync = () => {
       const modules = useAndroidModules.getState().modules;
-      androidProvider = { ...androidProvider, appliesTo: deviceTaskPattern(modules) };
+      androidProvider = { ...androidProvider, appliesTo: `${ANDROID_APP_PATTERN}|${deviceTaskPattern(modules)}` };
       setBuiltinProvider(ANDROID_PROVIDER, mainAndroidModule(modules) ? androidProvider : null);
     };
     sync();

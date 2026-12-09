@@ -12,7 +12,7 @@ import type { RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { cmakeConfigName } from "./cmake";
 import { buildRows, ConfigChooserOverlay } from "./ConfigChooser";
-import { loadConfigs, resetRuns, toggleAllConfigurations, togglePinned, useRun } from "./store";
+import { loadConfigs, resetRuns, selectConfig, toggleAllConfigurations, togglePinned, useRun } from "./store";
 
 const config = (id: string, kind = "npm"): RunConfig => ({
   id,
@@ -66,6 +66,18 @@ it("lists pinned configurations first, in pin order, and not again in their grou
   ]);
   // A search keeps the pinned matches on top.
   expect(names(buildRows(configs, "s", null, [], ["serve"]))).toEqual(["[Pinned]", "serve", "---", "edit"]);
+});
+
+it("moves a selection the IDE made to a better configuration detected later, never a chosen one", async () => {
+  await loadConfigs();
+  expect(useRun.getState().selectedId).toBe("serve");
+  // The Gradle sync found an Android app.
+  ipc.runConfigs.mockImplementation(async () => ({ status: "ok", data: [...configs, config("app", "android")] }));
+  await loadConfigs();
+  expect(useRun.getState().selectedId).toBe("app");
+  selectConfig("serve");
+  await loadConfigs();
+  expect(useRun.getState().selectedId).toBe("serve");
 });
 
 it("adds and selects a Unity attach configuration without hiding other configurations", async () => {

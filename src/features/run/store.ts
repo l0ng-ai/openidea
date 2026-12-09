@@ -6,6 +6,7 @@
 import { withRunTarget } from "@/platform/runTargetSelection";
 import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
 import { chosenDevice, onDevice } from "./devices";
+import { ANDROID_KIND, androidRecovery, offerLogcat } from "./androidType";
 import { create } from "zustand";
 import { Channel } from "@tauri-apps/api/core";
 import {
@@ -260,6 +261,9 @@ export function runtime(sessionId: string): SessionRuntime | undefined {
 
 const SELECTED_KEY = "openidea.run.selected:";
 
+/** The configuration the IDE selected because none was chosen; null once one is. */
+let autoSelected: string | null = null;
+
 function readSelected(root: string): string | null {
   try {
     return localStorage.getItem(SELECTED_KEY + root);
@@ -316,19 +320,22 @@ export async function loadConfigs(): Promise<void> {
     const cmake = configs.some(isCMakeProjectConfig);
     const available = cmake ? cmakeChooserConfigs(configs) : configs;
     const companions = cmakeCompanionBuilds(configs);
-    const savedSelection = useRun.getState().selectedId ?? readSelected(root);
+    // A selection the IDE made itself follows what detection finds later (an Android app after the Gradle sync).
+    const current = useRun.getState().selectedId;
+    const savedSelection = (current !== autoSelected ? current : null) ?? readSelected(root);
     const stored = savedSelection === null ? null : (companions.get(savedSelection) ?? savedSelection);
     const history = (key: string) => {
       const ids = readIds(key, root);
       return companions.size ? [...new Set(ids.map((id) => companions.get(id) ?? id))] : ids;
     };
     const defaults = cmake ? cmakeChooserConfigs(saved) : saved;
-    const selectedId =
-      stored === CURRENT_FILE || available.some((c) => c.id === stored)
-        ? stored
-        : (configs.find((config) => config.kind === UNITY_CONFIG_KIND)?.id ??
-          defaultSelection(defaults)?.id ??
-          CURRENT_FILE);
+    const keep = stored === CURRENT_FILE || available.some((c) => c.id === stored);
+    const selectedId = keep
+      ? stored
+      : (configs.find((config) => config.kind === UNITY_CONFIG_KIND)?.id ??
+        defaultSelection(defaults)?.id ??
+        CURRENT_FILE);
+    autoSelected = keep ? null : selectedId;
     useRun.setState({
       configs,
       temporary: temps.map((t) => t.id),
@@ -410,7 +417,7 @@ export function defaultSelection(configs: readonly RunConfig[]): RunConfig | und
     if (isCMakeTargetBuild(c)) return 0;
     if (c.kind === "cmake-application" && isCMakeProjectConfig(c)) return 3;
     // A root Xcode scheme has no cwd; one in a subfolder runs there.
-    if (c.kind === "spring-boot" || (c.kind === "xcode" && !c.cwd)) return 4;
+    if (c.kind === "spring-boot" || c.kind === ANDROID_KIND || (c.kind === "xcode" && !c.cwd)) return 4;
     const s = `${c.id} ${c.name}`.toLowerCase();
     if (/bootrun|spring-boot:run|:run\b|run:|\bdev\b|\bstart\b|\bserve\b|runserver/.test(s)) return 3;
     if (/build|package|lint|check|format|clean/.test(s)) return 0;
@@ -1369,6 +1376,7 @@ async function startRunIn(
     const exited = pendingExits.get(info.id);
     // "Redirect input from": stdin is the file, the console takes no input.
     patchSession(sessionId, { runId: info.id, status: "running", stdinClosed: !!launch.stdinFile });
+    offerLogcat(started);
     if (exited !== undefined) {
       pendingExits.delete(info.id);
       finishSession(sessionId, exited);
@@ -1388,7 +1396,7 @@ async function startRunIn(
         group: "run",
         level: "error",
         title: `Error running '${remoteLabel(config)}'`,
-        ...buildToolRecovery(message),
+        ...(config.kind === ANDROID_KIND ? androidRecovery(message, config) : buildToolRecovery(message)),
       });
   }
   return getSession(sessionId) ?? null;
