@@ -26,6 +26,7 @@ export const UI_KEYS: Record<string, string[]> = {
   "--bg-selected-strong": ["List.selectionBackground"],
   "--bg-tree-selected": ["Tree.selectionBackground", "List.selectionBackground"],
   "--bg-tree-selected-inactive": ["Tree.selectionInactiveBackground", "List.selectionInactiveBackground"],
+  "--bg-log-current-branch": ["VersionControl.Log.Commit.currentBranchBackground"],
   "--bg-input": ["TextField.background"],
   "--bg-field": ["TextField.background"],
   "--bg-dialog": ["Dialog.background", "Panel.background"],
@@ -76,6 +77,7 @@ export const UI_KEYS: Record<string, string[]> = {
   "--bg-counter": ["Counter.background"],
   "--fg-counter": ["Counter.foreground"],
   "--bg-search-match": ["SearchMatch.startBackground", "SearchMatch.endBackground"],
+  "--bg-list-match": ["SearchMatch.startBackground", "SearchMatch.endBackground"],
   "--fg-completion-match": ["CompletionPopup.matchForeground"],
   "--bg-toggle-on": ["ToggleButton.onBackground"],
   "--fg-toggle-on": ["ToggleButton.onForeground"],
@@ -106,6 +108,7 @@ export const ICLS_COLORS: Record<string, string[]> = {
   INDENT_GUIDE: ["--border-indent-guide"],
   SELECTED_INDENT_GUIDE: ["--border-indent-guide-active"],
   RIGHT_MARGIN_COLOR: ["--border-right-margin"],
+  DOC_COMMENT_GUIDE: ["--border-doc-comment-guide"],
   WHITESPACES: ["--fg-whitespace"],
   METHOD_SEPARATORS_COLOR: ["--border-method-separator"],
   FILESTATUS_MODIFIED: ["--vcs-modified"],
@@ -163,6 +166,12 @@ export const ICLS_ATTRIBUTES: Record<string, Array<[Part, string]>> = {
   DEFAULT_PARAMETER: [["FOREGROUND", "--syn-param"]],
   DEFAULT_GLOBAL_VARIABLE: [["FOREGROUND", "--syn-global"]],
   DEFAULT_PREDEFINED_SYMBOL: [["FOREGROUND", "--syn-builtin"]],
+  // Java annotations (drawn with --syn-decorator, as decorators are) take the annotation key; DEFAULT_METADATA
+  // only stands in for it (see `convertIcls`).
+  ANNOTATION_NAME_ATTRIBUTES: [
+    ["FOREGROUND", "--syn-annotation"],
+    ["FOREGROUND", "--syn-decorator"],
+  ],
   DEFAULT_METADATA: [
     ["FOREGROUND", "--syn-annotation"],
     ["FOREGROUND", "--syn-decorator"],
@@ -305,6 +314,9 @@ function resolveColor(value: string, named: Map<string, string>, depth = 0): str
   return ref !== undefined && depth < 8 ? resolveColor(ref, named, depth + 1) : null;
 }
 
+/** IntelliJ's bundled schemes, which set ANNOTATION_NAME_ATTRIBUTES themselves. */
+const BUNDLED_PARENTS = new Set(["Default", "Darcula"]);
+
 const attr = (tag: string, name: string) => new RegExp(`${name}="([^"]*)"`).exec(tag)?.[1];
 
 /** Parses the colours and attributes of an `.icls` file into tokens. */
@@ -340,10 +352,13 @@ export function convertIcls(xml: string): { name: string; dark: boolean | null; 
     }
     attributes.set(m[1]!, parts);
   }
+  // The annotation key falls back to DEFAULT_METADATA only where neither the file nor its bundled parent
+  // (both set it) defines it, as for imported schemes (`platform/icls.ts`).
+  const metadataUnused = attributes.has("ANNOTATION_NAME_ATTRIBUTES") || BUNDLED_PARENTS.has(parent);
   const textForeground = iclsColor(attributes.get("TEXT")?.get("FOREGROUND"));
   for (const [key, parts] of attributes) {
     const map = ICLS_ATTRIBUTES[key];
-    if (!map) continue;
+    if (!map || (key === "DEFAULT_METADATA" && metadataUnused)) continue;
     // `<value />` defines the key without colours, so the parent scheme's don't apply: it shows as plain text.
     if (empty.has(key)) {
       for (const [part, token] of map) if (part === "FOREGROUND") set([token], textForeground);
@@ -357,7 +372,9 @@ export function convertIcls(xml: string): { name: string; dark: boolean | null; 
   }
   if (parent === "Darcula") {
     // IntelliJ replaces a parent's attribute as a whole: what the file names, even empty or by baseAttributes, wins.
-    const keys = [...body.matchAll(/<option name="([^"]+)"/g)].map((m) => m[1]!);
+    const keys = [...body.matchAll(/<option name="([^"]+)"/g)]
+      .map((m) => m[1]!)
+      .filter((key) => key !== "DEFAULT_METADATA");
     const own = new Set(keys.flatMap((key) => (ICLS_ATTRIBUTES[key] ?? []).map(([, t]) => t)));
     for (const [token, value] of Object.entries(DARCULA_TOKENS)) if (!own.has(token)) tokens[token] ??= value;
   }

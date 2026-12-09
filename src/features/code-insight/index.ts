@@ -3,6 +3,7 @@
  * type hierarchies, and language server status. Editor-side LSP features live
  * in `editor/lsp`; the two talk only through actions.
  */
+import { alsoInDiff } from "@/editor/lsp/lsp";
 import { registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import {
@@ -19,7 +20,7 @@ import { showContextMenu } from "@/ui/Menu";
 import { clearProblems, installProblemsEvents, problemsReport, useProblems } from "./problemsStore";
 import { installProblemDecorations } from "./decorations";
 import { ProblemsTabs, ProblemsView, useProblemsHeaderMenu } from "./ProblemsView";
-import { UsagesTabs, UsagesView, useUsagesHeaderMenu } from "./UsagesView";
+import { UsagesTabs, UsagesView, canExportUsages, exportUsagesToTextFile, useUsagesHeaderMenu } from "./UsagesView";
 import { UsagesPopup } from "./UsagesPopup";
 import {
   findUsages,
@@ -30,6 +31,7 @@ import {
   showUsageResults,
   showUsagesPopup,
 } from "./usages";
+import { viewContext } from "./ipc";
 import { HierarchyTabs, HierarchyView } from "./HierarchyView";
 import { resetHierarchy, showHierarchy } from "./hierarchy";
 import { installServerEvents, linterCovers } from "./servers";
@@ -135,20 +137,27 @@ export function activate(): () => void {
     registerStatusItem({
       id: "code-insight.servers",
       align: "right",
-      priority: 5,
+      // IDEA: after Position, before LineSeparator.
+      priority: 25,
       component: ServerStatus,
       title: "Language Services",
     }),
     registerOverlay({ id: "code-insight.usagesPopup", component: UsagesPopup }),
     registerActions([
-      { id: "find.usages", title: "Find Usages", category: "Find", when: EDITOR_WHEN, run: () => findUsages() },
-      {
-        id: "find.showUsages",
-        title: "Show Usages",
-        category: "Find",
-        when: EDITOR_WHEN,
-        run: () => showUsagesPopup(),
-      },
+      alsoInDiff(
+        { id: "find.usages", title: "Find Usages", category: "Find", when: EDITOR_WHEN, run: () => findUsages() },
+        (view) => findUsages(viewContext(view)),
+      ),
+      alsoInDiff(
+        {
+          id: "find.showUsages",
+          title: "Show Usages",
+          category: "Find",
+          when: `${EDITOR_WHEN} || usagesWidenable`,
+          run: () => showUsagesPopup(),
+        },
+        (view) => showUsagesPopup(viewContext(view)),
+      ),
       {
         id: "find.recentUsages",
         title: "Recent Find Usages",
@@ -165,6 +174,18 @@ export function activate(): () => void {
         icon: "rerun",
         when: "projectOpen && activeToolWindow == 'usages'",
         run: rerunActiveUsages,
+      },
+      {
+        // IDEA's ExportToTextFile in the Find tool window.
+        id: "usages.exportToTextFile",
+        title: "Export to Text File…",
+        description: "Save the Find Usages results as a text file",
+        category: "Find",
+        icon: "export",
+        when: "projectOpen && activeToolWindow == 'usages'",
+        keywords: ["usages", "results", "save", "report", "txt"],
+        enabled: canExportUsages,
+        run: exportUsagesToTextFile,
       },
       {
         id: "find.showUsageResults",

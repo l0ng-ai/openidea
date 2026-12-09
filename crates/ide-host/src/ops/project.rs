@@ -22,6 +22,17 @@ pub struct ProjectInfo {
     pub workspace: Option<ide_workspace::workspace::Workspace>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unity: Option<ide_workspace::unity::UnityProjectInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreal: Option<ide_workspace::unreal::UnrealProjectInfo>,
+}
+
+/// The name File › Rename Project… stored in the settings of the project at `root`, read from its
+/// own settings file alone (no merge or validation: this runs for window titles).
+fn own_name(root: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(ide_core::project_dir::path(root, "settings.toml")).ok()?;
+    let value: toml::Value = toml::from_str(&text).ok()?;
+    let name = value.get("general")?.get("projectName")?.as_str()?.trim();
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 pub fn info(project: &Project) -> ProjectInfo {
@@ -37,7 +48,7 @@ pub fn info(project: &Project) -> ProjectInfo {
         trusted: project.is_trusted(),
         display_name: workspace
             .as_ref()
-            .map(|w| w.display_name(&project.root, &primary))
+            .map(|w| w.display_name(&project.root, &primary, own_name))
             .unwrap_or_else(|| primary.clone()),
         name: workspace.as_ref().filter(|w| w.is_container(&project.root)).map(|w| w.name.clone()).unwrap_or(primary),
         is_git: !project.repos.read().is_empty(),
@@ -45,6 +56,7 @@ pub fn info(project: &Project) -> ProjectInfo {
         root: project.root.clone().into(),
         workspace,
         unity: ide_workspace::unity::detect(&project.root),
+        unreal: ide_workspace::unreal::detect(&project.root),
     }
 }
 
@@ -107,6 +119,29 @@ pub fn settings_removed_theme(host: &Host, window: &str) -> Option<String> {
     }
 }
 
+/// What a changed setting `key` starts or stops right away. Both `settings_set` commands (this
+/// crate's and the desktop's) call it after writing the value.
+pub fn apply_setting(host: &Arc<Host>, window: &str, key: &str) {
+    if key == "mcpServer" || key.starts_with("mcpServer.") {
+        host.mcp.apply(host);
+    }
+    if key == "agents" || key == "agents.automations" || key.starts_with("agents.automations.") {
+        let h = host.clone();
+        host.runtime.spawn_blocking(move || {
+            h.automations.sync_boot_service(&h);
+            h.automations.broadcast_changed(&h);
+        });
+    }
+    if key == "terminal" || key.starts_with("terminal.") {
+        super::term::apply_output_rate(host, window);
+    }
+    if "languages.typescript.watchProblems".starts_with(key)
+        && let Some(watch) = host.project(window).ok().and_then(|p| p.tsc_watch.clone())
+    {
+        watch.apply(&host.runtime);
+    }
+}
+
 /// `value` is JSON text, e.g. `14` or `"dark"`. Every window (for a project
 /// value: that project's windows) is told (`IdeEvent::SettingsChanged`) so it
 /// re-reads its effective settings.
@@ -119,12 +154,7 @@ pub fn settings_set(
     value: String,
 ) -> IdeResult<Settings> {
     let applied = set_settings(host, window, scope, &key, &value)?;
-    if key == "mcpServer" || key.starts_with("mcpServer.") {
-        host.mcp.apply(host);
-    }
-    if key == "terminal" || key.starts_with("terminal.") {
-        super::term::apply_output_rate(host, window);
-    }
+    apply_setting(host, window, &key);
     let sink = host.window_sink(window);
     sink.emit(IdeEvent::SettingsChanged { key });
     if let Some(root) = applied.roots_changed {
@@ -135,7 +165,8 @@ pub fn settings_set(
 
 /// Effective source / test / resource / excluded roots of the window's project:
 /// auto-detected from build files, overridden by Settings › Project Structure.
-#[command(trust = always)]
+/// Off the UI thread: Gradle source roots may walk the project for builds, slow on a share.
+#[command(trust = always, desktop_body = spawn)]
 pub fn project_roots(host: &Host, window: &str) -> IdeResult<ide_workspace::ProjectRoots> {
     Ok(host.project(window)?.roots())
 }
@@ -149,6 +180,8 @@ pub struct WorkspaceMember {
     pub structure: ide_core::settings::ProjectStructureSettings,
     /// Roots detected from its build files.
     pub detected: Vec<ide_workspace::SourceFolder>,
+    /// The name File › Rename Project… gave it, if any (else its folder name is shown).
+    pub name: Option<String>,
 }
 
 /// The workspace projects outside the window's project folder, for Mark Directory as there.
@@ -161,10 +194,15 @@ pub fn project_workspace_members(host: &Host, window: &str) -> IdeResult<Vec<Wor
     Ok(project
         .attached_roots()
         .into_iter()
-        .map(|root| WorkspaceMember {
-            structure: project.settings.for_project(&root).layer(SettingsScope::Project).project_structure,
-            detected: ide_workspace::roots::detect(&root),
-            root: root.into(),
+        .map(|root| {
+            let settings = project.settings.for_project(&root).layer(SettingsScope::Project);
+            let name = settings.general.project_name.trim();
+            WorkspaceMember {
+                name: (!name.is_empty()).then(|| name.to_owned()),
+                structure: settings.project_structure,
+                detected: ide_workspace::roots::detect(&root),
+                root: root.into(),
+            }
         })
         .collect())
 }
@@ -201,6 +239,7 @@ pub fn project_workspace_member_set(
                 p.settings.reload();
                 p.sink.emit(IdeEvent::SettingsChanged { key: key.clone() });
             }
+            p.invalidate_scans();
             p.refresh_index_scope();
             p.sink.emit(IdeEvent::ProjectRootsChanged { root: p.root.clone().into() });
         }
@@ -218,6 +257,12 @@ pub fn cancel_request(host: &Host, id: RequestId) {
 #[command(trust = always)]
 pub fn cancel_task(id: TaskId) -> bool {
     ide_core::task::cancel(id)
+}
+
+/// Snapshot of running host-level background tasks for newly opened windows.
+#[command(trust = always)]
+pub fn active_tasks(host: &Host) -> Vec<crate::clone::ActiveTask> {
+    host.active_tasks()
 }
 
 #[command(trust = always)]
@@ -257,6 +302,7 @@ pub fn save_workspace(host: &Host, window: &str, name: &str, paths: Vec<std::pat
         let workspace = ide_workspace::workspace::Workspace::save(&project.root, name, paths, false)?;
         keep_attachment_private(&project.root, &workspace)?;
     }
+    project.invalidate_scans();
     refresh_workspace(&project);
     Ok(info(&project))
 }
@@ -280,6 +326,36 @@ fn refresh_workspace(project: &Project) {
     project.refresh_index_scope();
     project.refresh_repositories();
     project.sink.emit(ide_core::IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
+}
+
+/// Records `project` in `recent` (its branch, unless attached to a workspace, and display name).
+pub fn record_recent(recent: &ide_workspace::RecentProjects, project: &Project) -> IdeResult<()> {
+    let info = info(project);
+    let attached = info.workspace.as_ref().is_some_and(|w| !w.is_container(&project.root));
+    let branch = if attached {
+        None
+    } else {
+        project.repos.read().primary().and_then(|r| r.branch_info().ok()).and_then(|b| b.head)
+    };
+    recent.touch(&project.root, branch)?;
+    recent.rename(&project.root, Some(&info.display_name))?;
+    Ok(())
+}
+
+/// File › Rename Project…: the display name of `window`'s project; an empty `name` restores the
+/// folder name. A workspace container renames the workspace, else it is stored in project settings.
+pub fn rename(host: &Host, window: &str, name: &str) -> IdeResult<Arc<Project>> {
+    let project = host.project(window)?;
+    let name = name.trim();
+    if let Some(workspace) = ide_workspace::workspace::Workspace::load(&project.root)?
+        && workspace.is_container(&project.root)
+    {
+        save_workspace(host, window, name, workspace.projects)?;
+    } else {
+        let value = if name.is_empty() { serde_json::Value::Null } else { serde_json::Value::String(name.to_owned()) };
+        project.settings.set(SettingsScope::Project, "general.projectName", value)?;
+    }
+    Ok(project)
 }
 
 /// Attaches a trusted folder without replacing the current project.
@@ -360,7 +436,7 @@ pub fn set_settings(
         None => host.global_settings.set(SettingsScope::Global, key, value)?,
     };
     if let Some(p) = &current {
-        p.documents.set_file_defaults(ide_workspace::FileDefaults::from_settings(&settings, Some(&p.root)));
+        p.documents.set_settings_defaults(ide_workspace::FileDefaults::from_settings(&settings, Some(&p.root)));
     }
     // A global value reaches every other open project too.
     if !project_scope {
@@ -371,10 +447,13 @@ pub fn set_settings(
             let effective = project.settings.reload();
             project
                 .documents
-                .set_file_defaults(ide_workspace::FileDefaults::from_settings(&effective, Some(&project.root)));
+                .set_settings_defaults(ide_workspace::FileDefaults::from_settings(&effective, Some(&project.root)));
         }
     }
     let affected = || if project_scope { current.iter().cloned().collect() } else { host.projects() };
+    for project in affected() {
+        project.invalidate_scans();
+    }
     if key == "editor" || key == "editor.encodings" || key == "editor.encodings.nativeToAscii" {
         let affected = affected();
         host.runtime.spawn_blocking(move || {
@@ -392,8 +471,13 @@ pub fn set_settings(
             }
         });
     }
-    // Directory Mappings change which repositories the project has.
-    if key == "vcs" || key == "vcs.mappings" || key.starts_with("vcs.mappings.") {
+    // Directory Mappings and Enable Git integration change which repositories the project has.
+    if key == "vcs"
+        || key == "vcs.mappings"
+        || key.starts_with("vcs.mappings.")
+        || key == "vcs.git"
+        || key == "vcs.git.enabled"
+    {
         let affected = affected();
         host.runtime.spawn_blocking(move || {
             for project in affected {
@@ -410,6 +494,20 @@ pub fn set_settings(
     if key == "vcs" || key == "vcs.git" || key == "vcs.git.executable" {
         host.apply_git_executable();
     }
+    if key == "vcs" || key == "vcs.github" || key.starts_with("vcs.github.") {
+        let affected = affected();
+        host.runtime.spawn_blocking(move || {
+            for project in affected {
+                crate::github_auth::apply_to_project(&project);
+            }
+        });
+    }
+    if ["languages", "languages.swift", "languages.swift.xcode"].contains(&key) {
+        // An untrusted project keeps no Xcode of its own (see `xcode_env`).
+        for project in affected().into_iter().filter(|p| p.is_trusted()) {
+            host.runtime.spawn(async move { crate::xcode_env::apply_and_restart(&project).await });
+        }
+    }
     // `flutter daemon` and DevTools run on the Flutter SDK; the next request starts DevTools again.
     if ["languages", "languages.flutter", "languages.flutter.sdk"].contains(&key) {
         for project in affected() {
@@ -425,8 +523,15 @@ pub fn set_settings(
             project.agents.notify_mcp_servers_changed();
         }
     }
-    // A skill policy change re-resolves the modes; an idle session restarts to pick them up.
-    if key == "agents" || key == "agents.skills" || key.starts_with("agents.skills.") {
+    // A skill, memory, or agent-plugin policy change re-resolves the modes; an idle session restarts to pick them up.
+    if key == "agents"
+        || key == "agents.skills"
+        || key.starts_with("agents.skills.")
+        || key == "agents.memory"
+        || key.starts_with("agents.memory.")
+        || key == "agents.plugins"
+        || key.starts_with("agents.plugins.")
+    {
         for project in affected() {
             project.agents.notify_mcp_servers_changed();
         }
@@ -436,14 +541,21 @@ pub fn set_settings(
     let code_style = key == "editor"
         || key == "editor.codeStyle"
         || key.starts_with("editor.codeStyle.")
+        || key == "editor.inlay"
+        || key.starts_with("editor.inlay.")
         || key == "inspections"
         || key.starts_with("inspections.")
         || key == "files"
         || key == "files.composeFileOverrides"
-        || key.starts_with("files.composeFileOverrides.");
+        || key.starts_with("files.composeFileOverrides.")
+        // JSON Schema Mappings reach the JSON and YAML servers as settings.
+        || key == "jsonSchemas"
+        || key.starts_with("jsonSchemas.");
     let toolchain = ["languages", "tools", "languageServers", "projectStructure"]
         .iter()
         .any(|k| key == *k || key.starts_with(&format!("{k}.")));
+    // Changing the UI language restarts running language servers so they re-initialize with the new locale.
+    let appearance_locale = key == "appearance" || key == "appearance.locale";
     // A run target chosen as the Python interpreter (or changed) needs a snapshot of its libraries.
     if ["languages", "languages.python", "languages.python.interpreter", "runTargets"].contains(&key) {
         for project in affected() {
@@ -451,9 +563,11 @@ pub fn set_settings(
         }
     }
     // Code style only reaches servers as settings (e.g. jdtls' formatter profile); builds don't depend on it.
-    if code_style || toolchain {
+    if code_style || toolchain || appearance_locale {
         for project in affected() {
-            if toolchain && let Some(bridge) = &project.kotlin_bridge {
+            if (toolchain || appearance_locale)
+                && let Some(bridge) = &project.kotlin_bridge
+            {
                 bridge.schedule();
             }
             let lsp = project.lsp.clone();
@@ -486,11 +600,57 @@ pub fn set_settings(
     Ok(SettingsApplied { settings: host.with_proxy_password(settings), project_scope, roots_changed })
 }
 
+/// Reads the GitHub CLI (`gh`) keyring accounts and which account applies to `window`'s project.
+#[command(trust = outside_restricted)]
+pub async fn gh_project_account_status(
+    host: &Arc<Host>,
+    window: &str,
+) -> IdeResult<crate::github_auth::GhProjectAccountStatus> {
+    host.require_trust_if_project(window)?;
+    let current = host.project(window).ok().filter(|p| !p.light);
+    let global_account = host.global_settings.effective().vcs.github.account;
+    host.blocking(move || match current {
+        Some(project) => Ok(crate::github_auth::project_status(&project)),
+        None => Ok(crate::github_auth::global_status(global_account)),
+    })
+    .await
+}
+
+/// Sets `vcs.github.account` for `window`'s project (or globally when no project is open),
+/// updates the project's `GH_TOKEN` environment immediately, and returns the updated status.
+#[command(trust = outside_restricted)]
+pub async fn gh_set_project_account(
+    host: &Arc<Host>,
+    window: &str,
+    account: String,
+) -> IdeResult<crate::github_auth::GhProjectAccountStatus> {
+    host.require_trust_if_project(window)?;
+    let trimmed = account.trim().to_owned();
+    if !trimmed.is_empty() && !crate::github_auth::is_valid_github_login(&trimmed) {
+        return Err(ide_core::IdeError::invalid(format!("invalid GitHub account login: {trimmed}")));
+    }
+    let current = host.project(window).ok().filter(|p| !p.light);
+    let scope = if current.is_some() { SettingsScope::Project } else { SettingsScope::Global };
+    let json = serde_json::to_string(&trimmed).map_err(|e| ide_core::IdeError::internal(e.to_string()))?;
+    set_settings(host, window, scope, "vcs.github.account", &json)?;
+    let sink = host.window_sink(window);
+    sink.emit(IdeEvent::SettingsChanged { key: "vcs.github.account".into() });
+    let global_account = host.global_settings.effective().vcs.github.account;
+    host.blocking(move || match current {
+        Some(project) => Ok(crate::github_auth::project_status(&project)),
+        None => Ok(crate::github_auth::global_status(global_account)),
+    })
+    .await
+}
+
 ide_command::domain!(
     project:
+    active_tasks,
     cancel_request,
     cancel_task,
     close_project,
+    gh_project_account_status,
+    gh_set_project_account,
     open_project,
     project_current,
     project_roots,

@@ -4,6 +4,7 @@
  * the build system of the project or module: Maven, Gradle, Cargo, Go,
  * TypeScript, CMake or javac.
  */
+import type { DotnetCommand } from "@/bindings";
 import { getContext, type ContextKeys } from "@/platform/context";
 import { registerActions } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
@@ -17,7 +18,18 @@ import {
 } from "@/workbench/contributions";
 import { BuildTitleItem } from "./BuildTitleItem";
 import { BuildHeaderActions, BuildView } from "./BuildView";
-import { BUILD_RUNNING, resetBuildRun, startBuild, startCompileFile, stopBuild, useBuildRun } from "./store";
+import {
+  BUILD_RUNNING,
+  resetBuildRun,
+  startBuild,
+  startCompileFile,
+  startDotnetCommand,
+  startDotnetEf,
+  startDotnetFormat,
+  startDotnetPublish,
+  stopBuild,
+  useBuildRun,
+} from "./store";
 
 const WHEN = `projectOpen && !${BUILD_RUNNING}`;
 
@@ -61,6 +73,7 @@ export function activate(): () => void {
     registerTitleItem({
       id: "build.project",
       title: "Build Project",
+      icon: "build-project",
       align: "right",
       priority: -1,
       component: BuildTitleItem,
@@ -83,7 +96,11 @@ export function activate(): () => void {
               : typeof arg === "object" && arg !== null && "cmake" in arg
                 ? arg.cmake
                 : null;
-          await startBuild("build", null, activate, typeof cmake === "string" ? cmake : null);
+          const title =
+            typeof arg === "object" && arg !== null && "title" in arg && typeof arg.title === "string"
+              ? arg.title
+              : null;
+          await startBuild("build", null, activate, typeof cmake === "string" ? cmake : null, title);
         },
       },
       {
@@ -140,6 +157,68 @@ export function activate(): () => void {
           const activate = !("activate" in options && options.activate === false);
           const build = startBuild("artifacts", moduleTarget(arg), activate);
           if ("wait" in options && options.wait === true) return build.then(() => undefined);
+        },
+      },
+      // The .NET feature picks the solution or project and runs this.
+      {
+        id: "build.dotnetFormat",
+        title: "Run dotnet format",
+        category: "Build",
+        hidden: true,
+        when: WHEN,
+        run: ({ arg }) => {
+          const a = arg as { file: string; verify?: boolean };
+          void startDotnetFormat(a.file, a.verify === true);
+        },
+      },
+      // The .NET feature's Publish dialog runs this.
+      {
+        id: "build.dotnetPublish",
+        title: "Run dotnet publish",
+        category: "Build",
+        hidden: true,
+        when: WHEN,
+        run: ({ arg }) => {
+          const a = arg as { file: string; options: string[] };
+          void startDotnetPublish(a.file, a.options);
+        },
+      },
+      // The .NET tool window's Build, Clean and Restore run this; `onDone` gets whether it succeeded.
+      {
+        id: "build.dotnetCommand",
+        title: "Run dotnet build, clean or restore",
+        category: "Build",
+        hidden: true,
+        when: WHEN,
+        run: async ({ arg }) => {
+          const a = arg as {
+            file: string;
+            command: DotnetCommand;
+            options?: string[];
+            onDone?: (success: boolean) => unknown;
+          };
+          const result = await startDotnetCommand(a.file, a.command, a.options ?? []);
+          if (result) await a.onDone?.(result.success);
+        },
+      },
+      // The .NET feature's EF Core actions run this; `onDone` gets whether it succeeded.
+      {
+        id: "build.dotnetEf",
+        title: "Run dotnet ef",
+        category: "Build",
+        hidden: true,
+        when: WHEN,
+        run: async ({ arg }) => {
+          const a = arg as {
+            file: string;
+            startup: string;
+            framework: string;
+            args: string[];
+            rerun: string;
+            onDone?: (success: boolean) => unknown;
+          };
+          const result = await startDotnetEf(a.file, a.startup, a.framework, a.args, a.rerun);
+          if (result) await a.onDone?.(result.success);
         },
       },
       {

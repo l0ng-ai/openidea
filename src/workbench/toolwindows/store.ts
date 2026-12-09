@@ -424,25 +424,21 @@ function reconcile(visible: SlotRecord, placements: Readonly<Record<string, Tool
   return out;
 }
 
-/** Loads the layout saved for `scope` (a project root; "" without a project). */
-export function loadToolWindowLayout(scope: string) {
+/** Loads the layout saved for `scope`, or seeds it from a fallback layout. */
+export function loadToolWindowLayout(scope: string, fallback?: ToolWindowLayoutSnapshot) {
   const saved = readStorage(scope);
   const version = typeof saved?.v === "number" ? saved.v : 1;
-  const placements = sanitizePlacements(saved?.placements, version);
-  let visible = withoutSessionWindows(sanitizeVisible(saved?.visible));
-  visible = reconcile(visible, placements) ?? visible;
+  const { visible: storedVisible, ...layout } = saved
+    ? sanitizeLayoutSnapshot(saved, version)
+    : sanitizeLayoutSnapshot(fallback);
+  const persistentVisible = withoutSessionWindows(storedVisible);
+  const visible = reconcile(persistentVisible, layout.placements) ?? persistentVisible;
   useToolWindowLayout.setState({
     ...initial(),
+    ...layout,
     layoutLoads: useToolWindowLayout.getState().layoutLoads + 1,
     scope,
     visible,
-    sizes: sanitizeSizes(saved?.sizes),
-    windowSizes: sanitizeWindowSizes(saved?.windowSizes),
-    splits: sanitizeSplits(saved?.splits),
-    placements,
-    stripeButtons: sanitizeStripeButtons(saved?.stripeButtons),
-    viewModes: sanitizeViewModes(saved?.viewModes),
-    maximizedWindows: sanitizeMaximizedWindows(saved?.maximizedWindows),
     mounted: new Set(Object.values(visible).filter((v): v is string => !!v)),
   });
   publishVisibility();
@@ -508,6 +504,11 @@ function publishVisibility() {
 /** Settings › Appearance › Remember size for each tool window (off by default, as in IDEA's new UI). */
 function rememberEachSize(): boolean {
   return useProject.getState().settings?.appearance?.rememberToolWindowSizes === true;
+}
+
+/** Settings › Appearance › Hide open tool windows on shortcut (off by default, as in IDEA). */
+function toggleOnShortcut(): boolean {
+  return useProject.getState().settings?.appearance?.toggleToolWindowsOnShortcut === true;
 }
 
 /** The windows docked on `anchor`'s areas in `visible`. */
@@ -631,12 +632,13 @@ export function toggleToolWindow(id: string) {
 }
 
 /**
- * The `toolwindow.<id>` action: hidden → show + focus; visible but unfocused
- * → focus; visible and focused → hide (IDEA behaviour).
+ * The `toolwindow.<id>` action: hidden → show + focus; visible → hide immediately when
+ * `toggleToolWindowsOnShortcut` is on, otherwise focus first and hide once focused (IDEA).
  */
 export function activateToolWindow(id: string) {
   if (!isToolWindowVisible(id)) showToolWindow(id, true);
-  else if (useToolWindowLayout.getState().focused !== id && !isFocusWithinToolWindow(id)) focusToolWindow(id);
+  else if (!toggleOnShortcut() && useToolWindowLayout.getState().focused !== id && !isFocusWithinToolWindow(id))
+    focusToolWindow(id);
   else hideToolWindow(id);
 }
 
@@ -910,21 +912,21 @@ export function toolWindowLayoutSnapshot(): ToolWindowLayoutSnapshot {
 }
 
 /** Validates a stored snapshot (unknown shape: from storage). */
-export function sanitizeLayoutSnapshot(raw: unknown): ToolWindowLayoutSnapshot {
+export function sanitizeLayoutSnapshot(raw: unknown, version = LAYOUT_VERSION): ToolWindowLayoutSnapshot {
   const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   return {
     visible: sanitizeVisible(r.visible),
     sizes: sanitizeSizes(r.sizes),
     windowSizes: sanitizeWindowSizes(r.windowSizes),
     splits: sanitizeSplits(r.splits),
-    placements: sanitizePlacements(r.placements),
+    placements: sanitizePlacements(r.placements, version),
     stripeButtons: sanitizeStripeButtons(r.stripeButtons),
     viewModes: sanitizeViewModes(r.viewModes),
     maximizedWindows: sanitizeMaximizedWindows(r.maximizedWindows),
   };
 }
 
-/** The layout of a fresh project (Restore Default Layout). */
+/** The built-in layout (Restore Default Layout). */
 export function defaultLayoutSnapshot(): ToolWindowLayoutSnapshot {
   return sanitizeLayoutSnapshot(null);
 }

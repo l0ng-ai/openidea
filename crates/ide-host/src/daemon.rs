@@ -121,11 +121,13 @@ fn ensure_private_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// Connects to the daemon for `project_path` (spawning it if needed) and bridges
-/// `input` / `output` to its Unix socket.
+/// `input` / `output` to its Unix socket. With `replace`, a daemon of another build that
+/// refuses to retire is stopped first.
 pub fn attach(
     base: &Path,
     home: &Path,
     project_path: &str,
+    replace: bool,
     input: impl Read + Send + 'static,
     output: impl Write,
 ) -> Result<(), String> {
@@ -137,11 +139,11 @@ pub fn attach(
         .map_err(|e| format!("cannot identify openidea-server build: {e}"))?;
     let hex = hasher.finalize().to_hex();
     let build = &hex.as_str()[..16];
-    let stream = connect_or_spawn(&exe, &paths, build)?;
+    let stream = connect_or_spawn(&exe, &paths, build, replace)?;
     bridge(stream, input, output).map_err(|e| format!("daemon relay failed: {e}"))
 }
 
-fn connect_or_spawn(exe: &Path, paths: &DaemonPaths, build: &str) -> Result<UnixStream, String> {
+fn connect_or_spawn(exe: &Path, paths: &DaemonPaths, build: &str, replace: bool) -> Result<UnixStream, String> {
     let lock_file = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -153,8 +155,11 @@ fn connect_or_spawn(exe: &Path, paths: &DaemonPaths, build: &str) -> Result<Unix
     flock(&lock_file, FlockOperation::LockExclusive)
         .map_err(|e| format!("cannot lock {}: {e}", paths.lock.display()))?;
 
-    if let Some(stream) = existing_daemon(paths, build)? {
-        return Ok(stream);
+    match existing_daemon(paths, build) {
+        Ok(Some(stream)) => return Ok(stream),
+        Ok(None) => {}
+        Err(e) if replace && e.contains(rpc::OTHER_BUILD_BUSY) => stop_daemon(&paths.socket)?,
+        Err(e) => return Err(e),
     }
 
     match std::fs::remove_file(&paths.socket) {
@@ -223,19 +228,8 @@ fn existing_daemon(paths: &DaemonPaths, build: &str) -> Result<Option<UnixStream
                 stream.set_write_timeout(None)?;
                 Ok(Some(stream))
             }
-            RETIRING => {
-                // This stream stays open until project cleanup and socket removal finish.
-                stream.set_read_timeout(Some(rpc::SHUTDOWN_TIMEOUT))?;
-                if stream.read(&mut reply)? == 0 {
-                    Ok(None)
-                } else {
-                    Err(io::Error::other("unexpected response from stopping daemon"))
-                }
-            }
-            BUSY => Err(io::Error::other(
-                "Another build of OpenIDEA still has this project open, is running tasks, or has unsaved changes. \
-                 Reconnect with that build, then stop the remote backend before upgrading.",
-            )),
+            RETIRING => wait_until_retired(&mut stream).map(|()| None),
+            BUSY => Err(io::Error::other(rpc::OTHER_BUILD_BUSY)),
             _ => Err(io::Error::other("unrecognized remote backend response")),
         }
     };
@@ -245,6 +239,75 @@ fn existing_daemon(paths: &DaemonPaths, build: &str) -> Result<Option<UnixStream
         Err(e) => return Err(format!("cannot connect to remote backend at {}: {e}", paths.socket.display())),
     };
     exchange(stream).map_err(|e| format!("cannot attach to {}: {e}", paths.socket.display()))
+}
+
+/// Waits until a retiring daemon closes `stream`, which it keeps open until project cleanup and
+/// socket removal finish.
+fn wait_until_retired(stream: &mut UnixStream) -> io::Result<()> {
+    match stream.set_read_timeout(Some(rpc::SHUTDOWN_TIMEOUT)) {
+        // macOS refuses a timeout on a stream the daemon already closed (EINVAL), which an idle
+        // daemon can do before the timeout is set. Reading it then cannot block.
+        Err(e) if e.kind() == io::ErrorKind::InvalidInput => {}
+        result => result?,
+    }
+    if stream.read(&mut [0])? == 0 { Ok(()) } else { Err(io::Error::other("unexpected response from stopping daemon")) }
+}
+
+/// Stops the daemon serving `socket` (another build's, which refused to retire): asks it to
+/// shut down like the remote Stop Backend action does, and kills it if it hasn't after a while.
+fn stop_daemon(socket: &Path) -> Result<(), String> {
+    let pids = daemon_pids(socket)?;
+    if pids.is_empty() {
+        return Err(format!("cannot find the backend serving {}", socket.display()));
+    }
+    let signal = |sig| {
+        for pid in &pids {
+            if let Some(pid) = rustix::process::Pid::from_raw(*pid) {
+                let _ = rustix::process::kill_process(pid, sig);
+            }
+        }
+    };
+    let alive = || pids.iter().any(|pid| process_exists(*pid));
+    signal(rustix::process::Signal::TERM);
+    let deadline = Instant::now() + rpc::SHUTDOWN_TIMEOUT;
+    while alive() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if alive() {
+        signal(rustix::process::Signal::KILL);
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Ok(())
+}
+
+/// Whether `pid` still runs: an exited process its parent hasn't reaped yet (a zombie) doesn't.
+fn process_exists(pid: i32) -> bool {
+    if !rustix::process::Pid::from_raw(pid).is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok()) {
+        return false;
+    }
+    Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .map_or(true, |out| !String::from_utf8_lossy(&out.stdout).trim_start().starts_with('Z'))
+}
+
+/// Processes started as `openidea-server --daemon <socket> <build>`.
+fn daemon_pids(socket: &Path) -> Result<Vec<i32>, String> {
+    let out = Command::new("ps")
+        .args(["-axww", "-o", "pid=", "-o", "args="])
+        .output()
+        .map_err(|e| format!("cannot list processes: {e}"))?;
+    Ok(daemon_pids_in(&String::from_utf8_lossy(&out.stdout), &socket.to_string_lossy()))
+}
+
+fn daemon_pids_in(ps: &str, socket: &str) -> Vec<i32> {
+    ps.lines()
+        .filter_map(|line| {
+            let (pid, args) = line.trim_start().split_once(char::is_whitespace)?;
+            let mut words = args.split_whitespace().skip_while(|w| *w != "--daemon").skip(1);
+            (words.next() == Some(socket)).then(|| pid.parse().ok()).flatten()
+        })
+        .collect()
 }
 
 fn read_log_tail(file: &mut File, offset: u64) -> String {
@@ -339,6 +402,7 @@ pub async fn serve(
     };
 
     let shutdown = CancellationToken::new();
+    host.automations.start(&host);
     let idle_policy = RemoteIdlePolicy { override_seconds: idle_override() };
     let mut check = tokio::time::interval(Duration::from_secs(idle_policy.override_seconds.unwrap_or(5).min(5)));
     let mut idle = None;
@@ -347,8 +411,14 @@ pub async fn serve(
 
     let result = loop {
         tokio::select! {
-            _ = shutdown.cancelled() => break Ok(()),
-            _ = terminate.recv() => break Ok(()),
+            _ = shutdown.cancelled() => {
+                host.set_agent_shutdown_reason(ide_agent::AgentShutdownReason::BackendStop);
+                break Ok(());
+            }
+            _ = terminate.recv() => {
+                host.set_agent_shutdown_reason(ide_agent::AgentShutdownReason::BackendUpgrade);
+                break Ok(());
+            }
             _ = async {
                 match &active {
                     Some(peer) => { peer.closed().await; }
@@ -386,6 +456,7 @@ pub async fn serve(
                     if busy {
                         let _ = stream.write_u8(BUSY).await;
                     } else if stream.write_u8(RETIRING).await.is_ok() {
+                        host.set_agent_shutdown_reason(ide_agent::AgentShutdownReason::BackendUpgrade);
                         retiring = Some(stream);
                         break Ok(());
                     }
@@ -475,8 +546,42 @@ fn has_live_work(host: &Host) -> bool {
     !host.terminals.list().is_empty()
         || host.processes.has_live_runs()
         || !host.debugger.sessions(None).is_empty()
+        || host.automations.keeps_remote_daemon_alive(host)
         || host
             .projects()
             .iter()
             .any(|project| project.agents.has_live_work() || project.documents.has_unsaved_changes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{daemon_pids_in, wait_until_retired};
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn a_daemon_that_closed_before_the_wait_has_retired() {
+        let (mut stream, daemon) = UnixStream::pair().unwrap();
+        drop(daemon);
+        wait_until_retired(&mut stream).unwrap();
+    }
+
+    #[test]
+    fn a_daemon_that_answered_more_before_closing_is_an_error() {
+        let (mut stream, mut daemon) = UnixStream::pair().unwrap();
+        daemon.write_all(b"x").unwrap();
+        drop(daemon);
+        assert!(wait_until_retired(&mut stream).is_err());
+    }
+
+    #[test]
+    fn finds_the_daemon_of_a_socket_in_the_process_list() {
+        let ps = "    1 /sbin/init\n\
+                  581660 /root/.openidea/server/0.1.51/634a/openidea-server --daemon /root/.openidea/run/s-de2d.sock 634a\n\
+                  141712 /root/.openidea/server/0.1.53/e116/openidea-server --daemon /root/.openidea/run/s-a67f.sock e116\n\
+                  582484 /bin/bash --init-file /tmp/openidea-shell-integration-0.1.51/bash/openidea.bashrc -i\n\
+                  590000 grep --daemon /root/.openidea/run/s-de2d.sock.bak\n";
+        assert_eq!(daemon_pids_in(ps, "/root/.openidea/run/s-de2d.sock"), [581660]);
+        assert!(daemon_pids_in(ps, "/root/.openidea/run/s-none.sock").is_empty());
+    }
 }

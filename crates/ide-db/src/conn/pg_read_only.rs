@@ -2,12 +2,13 @@
 
 use super::{Context, Held, PgConnection, PgHandle, PgReadOnly, db_err};
 use ide_core::{IdeError, IdeResult};
-use sqlx::{Executor, SqlSafeStr};
+use sqlx::{Executor, Row, SqlSafeStr};
 
 // Take the first snapshot before user SQL, fixing the transaction characteristics on this backend.
 pub(super) const BEGIN: &str = "BEGIN READ ONLY; SELECT 1";
 
-fn leading_word<'a>(input: &mut &'a str) -> &'a str {
+/// Takes the first word off `input`, past comments; empty when something else comes first.
+pub(crate) fn leading_word<'a>(input: &mut &'a str) -> &'a str {
     loop {
         *input = input.trim_start_matches([' ', '\t', '\r', '\n', '\x0c', '\x0b', ';']);
         if let Some(comment) = input.strip_prefix("--") {
@@ -109,9 +110,62 @@ pub(super) fn startup(statements: &[String]) -> Result<(Vec<String>, Vec<String>
 // validates that the text denotes a single command, including under the server's quoting rules.
 pub(super) async fn check_single(conn: &mut PgConnection, sql: &str) -> Result<(), sqlx::Error> {
     if sql.contains(';') {
-        conn.prepare(sqlx::AssertSqlSafe(sql.to_owned()).into_sql_str()).await?;
+        check_single_always(conn, sql).await?;
     }
     Ok(())
+}
+
+/// Prepares `sql` whatever it contains, so the server parses it as one command with its own
+/// lexer before the simple query protocol runs it. The dedicated read-only connection has no
+/// transaction guard; a difference between the splitter's lexing and the server's (an encoding,
+/// a newline or an escape rule) then becomes a parse error instead of a hidden second statement.
+pub(super) async fn check_single_always(conn: &mut PgConnection, sql: &str) -> Result<(), sqlx::Error> {
+    conn.prepare(sqlx::AssertSqlSafe(sql.to_owned()).into_sql_str()).await?;
+    Ok(())
+}
+
+/// Whether the server reports a client encoding that reads the statement's UTF-8 bytes as UTF-8
+/// (it spells UTF-8 `UTF8`, and some servers `UNICODE`).
+pub(super) fn utf8_client_encoding(name: &str) -> bool {
+    matches!(name.trim().to_ascii_uppercase().as_str(), "UTF8" | "UNICODE")
+}
+
+/// Pins the settings the statement splitter assumes and verifies the server took them. A
+/// PostgreSQL server converts the statement text from `client_encoding` before parsing it, so a
+/// multibyte client encoding could end a string at a different quote than `split` did; with
+/// `standard_conforming_strings` off, a plain `'…'` literal takes backslash escapes `split` does
+/// not read. A startup script can set either on every connection, so both are pinned per session.
+pub(super) async fn pin_encoding(conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+    // `SET LOCAL`: both callers are inside the read-only transaction, so the source's own
+    // session settings come back when it ends.
+    sqlx::raw_sql("SET LOCAL client_encoding TO 'UTF8'").execute(&mut *conn).await?;
+    let encoding = pg_show(conn, "SHOW client_encoding").await?;
+    if !utf8_client_encoding(&encoding) {
+        return Err(sqlx::Error::Configuration(
+            format!(
+                "PostgreSQL reports client_encoding {encoding}, not UTF8: the server could read the statement's \
+                 quotes or escapes differently than the statement splitter, so a hidden second statement could run"
+            )
+            .into(),
+        ));
+    }
+    sqlx::raw_sql("SET LOCAL standard_conforming_strings TO on").execute(&mut *conn).await?;
+    let conforming = pg_show(conn, "SHOW standard_conforming_strings").await?;
+    if !conforming.trim().eq_ignore_ascii_case("on") {
+        return Err(sqlx::Error::Configuration(
+            format!(
+                "PostgreSQL reports standard_conforming_strings {conforming}, not on: the server could read a \
+                 string's backslash differently than the statement splitter, so a hidden second statement could run"
+            )
+            .into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn pg_show(conn: &mut PgConnection, sql: &'static str) -> Result<String, sqlx::Error> {
+    let row = sqlx::raw_sql(sql).fetch_one(conn).await?;
+    row.try_get(0)
 }
 
 impl PgHandle {
@@ -124,6 +178,8 @@ impl PgHandle {
                 check_single(self, sql).await.map_err(db_err)?;
                 sqlx::raw_sql(sqlx::AssertSqlSafe(sql.clone())).execute(&mut **self).await.map_err(db_err)?;
             }
+            // After the startup settings: one of them may have changed either setting.
+            pin_encoding(self).await.map_err(db_err)?;
             self.apply_local_path().await
         }
         .await;
@@ -219,7 +275,17 @@ impl Held {
 
 #[cfg(test)]
 mod tests {
-    use super::validate;
+    use super::{utf8_client_encoding, validate};
+
+    #[test]
+    fn only_utf8_spellings_pass_the_client_encoding_check() {
+        for name in ["UTF8", "utf8", "Unicode", " UNICODE "] {
+            assert!(utf8_client_encoding(name), "{name}");
+        }
+        for name in ["GBK", "SJIS", "BIG5", "LATIN1", "SQL_ASCII", ""] {
+            assert!(!utf8_client_encoding(name), "{name}");
+        }
+    }
 
     #[test]
     fn names_transaction_control_and_accepts_quoted_text() {

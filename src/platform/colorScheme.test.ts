@@ -1,16 +1,24 @@
 import { readFileSync } from "node:fs";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   ATTRIBUTES,
   CLEAR_COLOR,
   SCHEMES,
+  effectiveScheme,
+  inheritChain,
+  isEditorPalette,
+  listSchemes,
   _setSchemeSource,
   overrideDeclarations,
   resolvedAttribute,
+  resolvedSchemeTokens,
   schemeAfterThemeChange,
   schemeCss,
+  schemeKind,
   schemeTokens,
 } from "./colorScheme";
+import { addContributedScheme, contributedScheme, pluginSchemeRef, useContributedSchemes } from "./themes";
+import { exportIcls } from "./icls";
 import { fontWeightVars, validateEditorExtras } from "./editorSettings";
 import type { Settings } from "./ipc";
 import { useProject } from "./project";
@@ -61,6 +69,21 @@ describe("color schemes", () => {
     for (const scheme of ["dark", "light"]) {
       expect(resolvedAttribute(scheme, "staticSymbol").italic).toBe(true);
       expect(resolvedAttribute(scheme, "php.staticField").italic).toBe(true);
+    }
+  });
+
+  it("resolves Java's Class Fields through the static and instance field defaults (#7643)", () => {
+    const attr = (id: string) => ATTRIBUTES.find((a) => a.id === id)!;
+    expect(inheritChain(attr("java.staticFinalField"))).toEqual(["java-constant", "static-property", "property"]);
+    expect(inheritChain(attr("java.instanceFinalField"))).toEqual(["java-instance-final-field", "property"]);
+    for (const scheme of ["dark", "light"]) {
+      const field = resolvedAttribute(scheme, "field").foreground;
+      expect(field).toBeTruthy();
+      for (const id of ["java.staticFinalField", "java.staticField", "staticField"]) {
+        expect(resolvedAttribute(scheme, id)).toMatchObject({ foreground: field, italic: true });
+      }
+      expect(resolvedAttribute(scheme, "java.instanceFinalField")).toMatchObject({ foreground: field });
+      expect(resolvedAttribute(scheme, "java.instanceFinalField").italic).not.toBe(true);
     }
   });
 
@@ -150,6 +173,19 @@ describe("color schemes", () => {
     expect(css).not.toMatch(/:root \{[^}]*--syn-javascript-interface/);
   });
 
+  it("offers Java's interface, abstract class, enum and type parameter, in the class name's style until set (#6415)", () => {
+    const ids = ["java.interface", "java.abstractClass", "java.enum", "java.typeParameter"];
+    const page = ATTRIBUTES.filter((a) => a.path[0] === "Java").map((a) => a.id);
+    expect(page).toEqual(expect.arrayContaining(ids));
+    const customs = {
+      "custom-j": { name: "J", parent: "dark" as const, attributes: { "java.className": { foreground: "#123456" } } },
+    };
+    for (const id of ids) expect(resolvedAttribute("custom-j", id, customs)?.foreground).toBe("#123456");
+    const css = schemeCss("dark", { dark: { "java.enum": { foreground: "#4ec9b0" } } });
+    expect(css).toContain("--syn-java-enum: #4ec9b0 !important");
+    expect(css).not.toMatch(/:root \{[^}]*--syn-java-enum/);
+  });
+
   it("shows an unset Global function in the function declaration style, then its own (#4059)", () => {
     const fn = resolvedAttribute("dark", "functionDeclaration");
     expect(resolvedAttribute("dark", "javascript.globalFunction")).toEqual(fn);
@@ -171,6 +207,22 @@ describe("color schemes", () => {
     const css = schemeCss("dark", { dark: { "csharp.keyword": { foreground: "#224466" } } });
     expect(css).toContain('.cm-editor[data-language="C#"]');
     expect(css).toContain("--syn-keyword: #224466 !important");
+  });
+
+  it("offers a C/C++ scheme page and scopes its overrides to C and C++ editors only", () => {
+    expect(ATTRIBUTES.find((a) => a.id === "cpp.packageReference")?.path).toEqual(["C/C++"]);
+    expect(ATTRIBUTES.find((a) => a.id === "cpp.predefined")?.language).toBe("C/C++");
+    const css = schemeCss("dark", {
+      dark: { "cpp.packageReference": { foreground: "#224466" }, "cpp.predefined": { italic: true } },
+    });
+    const block = css.slice(css.indexOf('.cm-editor[data-language="C"]'));
+    expect(block).toContain('.cm-editor [data-language="C"]');
+    expect(block).toContain('.cm-editor[data-language="C++"]');
+    expect(block).toContain('.cm-editor [data-language="C++"]');
+    expect(block).toContain("--syn-namespace: #224466 !important");
+    expect(block).toContain("--syn-builtin-italic: italic !important");
+    expect(css).not.toContain('data-language="Java"]');
+    expect(css.indexOf('.cm-editor[data-language="C"]')).toBeGreaterThan(css.indexOf(":root"));
   });
 
   it("offers a Julia scheme page and scopes Julia overrides to Julia editors", () => {
@@ -365,6 +417,21 @@ describe("color schemes", () => {
     });
   });
 
+  it("resolves a followed plugin theme's tokens under the user's overrides", () => {
+    // A plugin theme with italic comments: the attribute shows italic, so clearing it saves an override.
+    const theme = { "--syn-comment": "#5c6370", "--syn-comment-style": "italic", "--syn-doc-comment": "#98c379" };
+    expect(resolvedAttribute("dark", "lineComment", {}, false, theme)).toMatchObject({
+      foreground: "#5c6370",
+      italic: true,
+    });
+    expect(resolvedAttribute("dark", "go.lineComment", {}, false, theme)).toMatchObject({ italic: true });
+    expect(resolvedAttribute("dark", "docComment", {}, false, theme).foreground).toBe("#98c379");
+    const tokens = resolvedSchemeTokens("dark", {}, false, { lineComment: { italic: false } }, theme);
+    expect(tokens.get("--syn-comment")).toBe("#5c6370");
+    expect(tokens.get("--syn-comment-style")).toBe("normal");
+    expect(tokens.get("--syn-comment-italic")).toBe("normal");
+  });
+
   it("resolves package references from the editor foreground and emits their overrides", () => {
     for (const theme of ["light", "dark", "dark-hc"] as const) {
       expect(resolvedAttribute(theme, "packageReference").foreground).toBe(schemeTokens(theme).get("--fg-editor"));
@@ -470,6 +537,25 @@ describe("color schemes", () => {
     expect(resolvedAttribute("dark", "keyword", {}, true).foreground).toBe("#597cc2");
     const customs = { "custom-rg": { name: "Mine", parent: "dark" as const, attributes: {} } };
     expect(resolvedAttribute("custom-rg", "keyword", customs, true).foreground).toBe("#cf8e6d");
+  });
+
+  it("matches red-green selectors on one reused document", () => {
+    const create = vi.spyOn(document.implementation, "createHTMLDocument");
+    const fixed = new Map([["--probe", "#000000"]]);
+    try {
+      for (const id of ["dark", "light", "dark"] as const) {
+        expect(schemeTokens(id, undefined, true, fixed).get("--syn-keyword")).toBe(
+          id === "light" ? "#00428c" : "#597cc2",
+        );
+      }
+      expect(create.mock.calls.length).toBeLessThanOrEqual(1);
+      const calls = create.mock.calls.length;
+      expect(schemeTokens("dark", undefined, true, fixed).get("--syn-keyword")).toBe("#597cc2");
+      expect(schemeTokens("light", undefined, true, fixed).get("--syn-keyword")).toBe("#00428c");
+      expect(create).toHaveBeenCalledTimes(calls);
+    } finally {
+      create.mockRestore();
+    }
   });
 
   it("gives an explicit bundled scheme its red-green variant", () => {
@@ -633,6 +719,18 @@ describe("color schemes", () => {
     expect(none.get("--fg-deprecated-effect")).toBe("underline var(--fg-deprecated)");
   });
 
+  it("turns off or restyles Java's reassigned local / parameter underline in Java editors only", () => {
+    const overrides = {
+      "java.reassignedLocal": { effect: "none" as const },
+      "java.reassignedParameter": { effect: "wave" as const, effectColor: "#aa1122", bold: true },
+    };
+    const java = new Map(overrideDeclarations(overrides, "Java"));
+    expect(java.get("--syn-java-reassigned-local-effect")).toBe("none");
+    expect(java.get("--syn-java-reassigned-parameter-effect")).toBe("underline wavy #aa1122");
+    expect(java.get("--syn-java-reassigned-parameter-bold")).toBe("var(--fw-code-bold, 700)");
+    expect(overrideDeclarations(overrides)).toEqual([]);
+  });
+
   it("keeps the font style of Errors and Warnings in custom schemes", () => {
     const customs = {
       "custom-x": {
@@ -653,5 +751,68 @@ describe("color schemes", () => {
     expect(resolvedAttribute("dark", "deprecated")).toMatchObject({ effect: "strikeout", effectColor: "#8c8f95" });
     expect(resolvedAttribute("dark", "deprecated").foreground).toBeUndefined();
     expect(resolvedAttribute("dark", "error")).toMatchObject({ effect: "wave", bold: false, italic: false });
+  });
+});
+
+describe("theme plugin schemes", () => {
+  beforeAll(() => _setSchemeSource(readFileSync("src/styles/tokens.css", "utf8")));
+  const ref = pluginSchemeRef("mi.ayu", "ayu-dark");
+  const scheme = {
+    id: ref,
+    label: "Ayu Dark",
+    kind: "dark" as const,
+    origin: "Ayu",
+    tokens: { "--syn-keyword": "#ff8f40", "--bg-island": "#10141c", "--bg-app": "#0d1017" },
+  };
+  afterEach(() => useContributedSchemes.setState({ schemes: [] }));
+
+  it("offers a theme's editor colours, not its interface colours", () => {
+    expect(isEditorPalette({ "--syn-keyword": "#fff" })).toBe(true);
+    expect(isEditorPalette({ "--bg-app": "#fff" })).toBe(false);
+    addContributedScheme(scheme);
+    expect(contributedScheme(ref)?.kind).toBe("dark");
+    expect(listSchemes({})).toContainEqual(expect.objectContaining({ id: ref, name: "Ayu Dark", pluginId: "mi.ayu" }));
+    useContributedSchemes.setState({ schemes: [] });
+    expect(contributedScheme(ref)).toBeUndefined();
+    expect(listSchemes({}).some((s) => s.id === ref)).toBe(false);
+  });
+
+  it("paints the editor under another theme, keeping the interface theme", () => {
+    const root = document.documentElement;
+    root.dataset.theme = "light";
+    addContributedScheme(scheme);
+    try {
+      expect(effectiveScheme(ref, root)).toBe(ref);
+      expect(schemeKind(ref)).toBe("dark");
+      const css = schemeCss(ref, undefined, root);
+      expect(css).toContain("--syn-keyword: #ff8f40 !important");
+      // The theme's island gives the editor background, as when the theme itself is selected.
+      expect(css).toContain("--bg-editor: #10141c !important");
+      expect(css).not.toContain("--bg-app");
+      // Overrides still layer over the scheme's own colours.
+      expect(schemeCss(ref, { [ref]: { keyword: { foreground: "#112233" } } }, root)).toContain(
+        "--syn-keyword: #112233 !important",
+      );
+      expect(resolvedAttribute(ref, "keyword").foreground).toBe("#ff8f40");
+      expect(exportIcls(ref, {})).toContain("ff8f40");
+    } finally {
+      delete root.dataset.theme;
+    }
+  });
+
+  it("falls back to the theme's scheme while the plugin is off", () => {
+    const root = document.documentElement;
+    root.dataset.theme = "light";
+    try {
+      expect(effectiveScheme(ref, root)).toBe("light");
+      expect(schemeKind(ref)).toBeNull();
+      expect(schemeCss(ref, undefined, root)).toBe("");
+      addContributedScheme(scheme);
+      // Like any explicit scheme: kept under the same kind, given up when the theme's kind changes.
+      expect(schemeAfterThemeChange(ref, "dark")).toBeNull();
+      expect(schemeAfterThemeChange(ref, "light")).toBe("theme-default");
+    } finally {
+      delete root.dataset.theme;
+    }
   });
 });

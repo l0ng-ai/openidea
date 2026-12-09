@@ -6,6 +6,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useCallback,
   useState,
   type CSSProperties,
   type KeyboardEvent,
@@ -16,7 +17,7 @@ import { basename, relativePath, useProject } from "@/platform/project";
 import { executeAction, getAction } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
 import { monoFontFamily } from "@/platform/fonts";
-import type { AttachableProcess, RunConfig, Variable } from "@/platform/ipc";
+import type { AttachableProcess, ExceptionFilter, RunConfig, Variable } from "@/platform/ipc";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import {
   Button,
@@ -61,7 +62,10 @@ import {
   ANY_EXCEPTION_ADAPTER,
   anyException,
   exceptionGroups,
+  choiceKey,
+  conditionField,
   filterHint,
+  setExceptionCondition,
   refreshExceptionFilters,
   setAnyException,
   setExceptionFilter,
@@ -81,6 +85,7 @@ import { StreamAbortDialog } from "../streams/StreamAbortDialog";
 import { closeBreakpointPopover, useOverlays } from "./popoverStore";
 import { TableViewDialog } from "./TableViewDialog";
 import { VariablesView, type VarRoot } from "./VariablesView";
+import { breakpointCompletionSource } from "../conditionCompletion";
 import { useExpressionCompletion } from "./ExpressionCompletion";
 import { pushHistory, readHistory } from "./expressionHistory";
 import styles from "./Overlays.module.css";
@@ -288,6 +293,15 @@ function BreakpointFields({
       commitRef.current = null;
     };
   });
+  const conditionField = useRef<HTMLInputElement>(null);
+  const logField = useRef<HTMLInputElement>(null);
+  const source = useMemo(() => breakpointCompletionSource(path, bp.line), [path, bp.line]);
+  const conditionCompletion = useExpressionCompletion(conditionField, condition, setCondition, null, source);
+  const logCompletion = useExpressionCompletion(logField, logMessage, setLogMessage, null, (before) => {
+    // Only inside a `{expression}` of the message.
+    const open = before.lastIndexOf("{");
+    return open < 0 || before.lastIndexOf("}") > open ? Promise.resolve([]) : source(before.slice(open + 1));
+  });
   const onKey = (e: KeyboardEvent) => {
     if (onEnter && e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -311,16 +325,24 @@ function BreakpointFields({
           <T>Condition</T>
         </span>
         <Input
+          ref={conditionField}
           mono
           value={condition}
-          onChange={(e) => setCondition(e.target.value)}
-          onBlur={commitText}
-          onKeyDown={onKey}
-          list={conditionHistory.length ? historyId : undefined}
+          onChange={(e) => {
+            setCondition(e.target.value);
+            conditionCompletion.onInput();
+          }}
+          onBlur={() => {
+            conditionCompletion.close();
+            commitText();
+          }}
+          onKeyDown={(e) => conditionCompletion.onKeyDown(e) || onKey(e)}
+          list={conditionHistory.length && !conditionCompletion.popup ? historyId : undefined}
           placeholder="e.g. order.total > 100"
           data-autofocus={focus === "condition" ? "" : undefined}
           aria-label="Condition"
         />
+        {conditionCompletion.popup}
         {conditionHistory.length > 0 && (
           <datalist id={historyId}>
             {conditionHistory.map((h) => (
@@ -363,16 +385,24 @@ function BreakpointFields({
         />
         {logEval && (
           <Input
+            ref={logField}
             mono
             value={logMessage}
-            onChange={(e) => setLogMessage(e.target.value)}
-            onBlur={commitText}
-            onKeyDown={onKey}
+            onChange={(e) => {
+              setLogMessage(e.target.value);
+              logCompletion.onInput();
+            }}
+            onBlur={() => {
+              logCompletion.close();
+              commitText();
+            }}
+            onKeyDown={(e) => logCompletion.onKeyDown(e) || onKey(e)}
             placeholder="Value: {expression}"
             data-autofocus={focus === "log" ? "" : undefined}
             aria-label="Evaluate and log"
           />
         )}
+        {logCompletion.popup}
         {showRemoveOnceHit && (
           <Checkbox
             checked={!!bp.temporary}
@@ -766,12 +796,47 @@ function ExceptionBreakpoints({ open }: { open: boolean }) {
                 {filterHint(g.adapter, f.filter) && (
                   <div className={styles.exceptionHint}>{tx(filterHint(g.adapter, f.filter)!)}</div>
                 )}
+                {f.supportsCondition && conditionField(g.adapter) && (
+                  <ExceptionCondition adapter={g.adapter} filter={f} />
+                )}
               </Fragment>
             ))}
           </div>
         ))
       )}
     </section>
+  );
+}
+
+/** The condition of one exception filter, saved on blur and when the dialog closes. */
+function ExceptionCondition({ adapter, filter }: { adapter: string; filter: ExceptionFilter & { enabled: boolean } }) {
+  const saved = useExceptionBreakpoints((s) => s.conditions[choiceKey(adapter, filter.filter)] ?? "");
+  const [draft, setDraft] = useState(saved);
+  const latest = useRef(saved);
+  const commit = useCallback(
+    () => setExceptionCondition(adapter, filter.filter, latest.current),
+    [adapter, filter.filter],
+  );
+  useEffect(() => commit, [commit]);
+  const field = conditionField(adapter)!;
+  return (
+    <div className={styles.exceptionCondition}>
+      <Input
+        mono
+        value={draft}
+        disabled={!filter.enabled}
+        placeholder={field.placeholder}
+        aria-label={`${tx(field.label)}: ${filter.label}`}
+        title={tx(
+          "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these.",
+        )}
+        onChange={(e) => {
+          latest.current = e.target.value;
+          setDraft(e.target.value);
+        }}
+        onBlur={commit}
+      />
+    </div>
   );
 }
 
@@ -797,7 +862,7 @@ function BreakpointDetail({
           <T>Remove</T>
         </Button>
       </div>
-      {st && <div className={styles.statusLine}>{st.verified ? tx("Verified") : (st.message ?? "Not verified")}</div>}
+      {st && <div className={styles.statusLine}>{st.verified ? tx("Verified") : tx(st.message ?? "Not verified")}</div>}
       <BreakpointFields path={path} bp={bp} commitRef={commitRef} showRemoveOnceHit />
     </div>
   );
@@ -847,7 +912,7 @@ function SpecialDetail({
           <T>Remove</T>
         </Button>
       </div>
-      {st && <div className={styles.statusLine}>{st.verified ? tx("Verified") : (st.message ?? "Not verified")}</div>}
+      {st && <div className={styles.statusLine}>{st.verified ? tx("Verified") : tx(st.message ?? "Not verified")}</div>}
       <Checkbox checked={bp.enabled} onChange={(enabled) => updateSpecial(bp.id, { enabled })} label="Enabled" />
       {bp.kind === "method" ? (
         <label className={styles.field}>

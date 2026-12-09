@@ -7,7 +7,13 @@ import type { Consent, InstallPreview, MarketPlugin, PluginInfo, ProjectInfo } f
 import { _setActiveEditor } from "@/editor/api";
 import { executeAction, executeActionFrom, getAction, registerAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
-import { pluginThemeRef, useContributedIconThemes } from "@/platform/themes";
+import {
+  contributedScheme,
+  pluginSchemeRef,
+  pluginThemeRef,
+  useContributedIconThemes,
+  useContributedSchemes,
+} from "@/platform/themes";
 import { ContextMenuHost, hideContextMenu } from "@/ui";
 import { InputDialogsHost } from "@/workbench/inputDialogs";
 import { MessagesHost } from "@/workbench/messages";
@@ -15,13 +21,16 @@ import {
   searchCategories,
   onEndpointsChanged,
   provideNotificationService,
+  registerSettingsPage,
   searchEndpoints,
+  useContributions,
   type NotificationService,
 } from "@/workbench/contributions";
 import { applyThemeAttributes, previewTheme, useThemeOverride } from "@/workbench/theme";
 import { createMemoryPluginsBackend, sampleCatalog, setPluginsBackend, type PluginsBackend } from "../backend";
 import {
   applyPluginTheme,
+  expireInstalledUpdates,
   followThemeSetting,
   PLUGIN_THEME_STYLE_ID,
   handlePluginEvent,
@@ -29,9 +38,11 @@ import {
   pluginActionId,
   startPluginBridge,
   syncProjection,
+  trackPluginTheme,
 } from "../bridge";
 import { iconResolver, selectedIconTheme, useIconThemes } from "../iconThemes";
 import { markerIcon, placeMarkers } from "../lineMarkerGutter";
+import { IconThemesDetails } from "../corePoints";
 import { SecretsDetails } from "../secrets";
 import { handleRuntimeEvent, startRuntimeUi, statusMenuItems, usePluginStatusItems } from "../runtimeUi";
 import { evaluateWhen, getContext } from "@/platform/context";
@@ -53,6 +64,7 @@ import {
   setAllInstalledEnabled,
   setConsentPrompt,
   setPluginEnabled,
+  syncPluginsAcrossWindows,
   usePlugins,
   type ConsentRequest,
 } from "../store";
@@ -80,6 +92,7 @@ function plugin(partial: Partial<PluginInfo> & Pick<PluginInfo, "id">): PluginIn
     hasCode: true,
     capabilities: [],
     netHosts: [],
+    netSettings: [],
     contributions: [],
     activation: [],
     warnings: [],
@@ -134,6 +147,7 @@ beforeEach(() => {
 
 afterEach(() => {
   clearUiContributions();
+  useContributedSchemes.setState({ schemes: [] });
   undefinePoints();
   setConsentPrompt(null);
   setPluginsBackend(null);
@@ -205,10 +219,17 @@ describe("plugin actions", () => {
       decl: { id, title: `T ${id}`, ...extra },
     });
     syncUiContributions(
-      [cmd("a", "go"), cmd("a", "when", { when: "editorFocus", category: "Cat" }), cmd("gone", "x")],
+      [
+        cmd("a", "go"),
+        cmd("a", "when", { when: "editorFocus", category: "Cat" }),
+        cmd("a", "plumbing", { hidden: true }),
+        cmd("gone", "x"),
+      ],
       [plugin({ id: "a", name: "Alpha" })],
     );
     expect(getAction("plugin.a.go")).toMatchObject({ title: "T go", category: "Alpha", indicatesRunning: true });
+    expect(getAction("plugin.a.go")?.hidden).toBe(false);
+    expect(getAction("plugin.a.plumbing")?.hidden).toBe(true);
     expect(getAction("plugin.a.when")).toMatchObject({ when: "editorFocus", category: "Cat" });
     expect(getAction("plugin.gone.x")).toBeUndefined();
     expect(pluginActionId("p", "c.d")).toBe("plugin.p.c.d");
@@ -423,6 +444,66 @@ describe("store", () => {
     }
   });
 
+  it("offers a plugin theme's editor colours as a color scheme, and withdraws them with the plugin", async () => {
+    const id = pluginSchemeRef("theme-harbor-night", "harbor-night");
+    const stop = syncProjection();
+    try {
+      await refreshPlugins();
+      await waitFor(() =>
+        expect(contributedScheme(id)).toMatchObject({
+          label: "Harbor Night",
+          kind: "dark",
+          origin: "Harbor Night Theme",
+        }),
+      );
+      expect(contributedScheme(id)?.tokens["--syn-keyword"]).toBe("#e0a46e");
+    } finally {
+      stop();
+    }
+    expect(contributedScheme(id)).toBeUndefined();
+  });
+
+  it("restyles the selected plugin theme in place when its plugin reloads with new tokens", async () => {
+    const stop = [syncProjection(), followThemeSetting(), trackPluginTheme()];
+    const root = document.documentElement;
+    const observer = new MutationObserver(() => {});
+    try {
+      useProject.setState({ settings: { appearance: { theme: "plugin:theme-harbor-night/harbor-night" } } as never });
+      await refreshPlugins();
+      await waitFor(() => expect(usePlugins.getState().activeTheme?.theme.id).toBe("harbor-night"));
+      expect(document.getElementById(PLUGIN_THEME_STYLE_ID)?.textContent).toContain("--bg-frame: #1f252e");
+
+      // A reload swaps the contribution: the host announces the new theme and the list follows.
+      const snapshot = await backend.list();
+      const edit = <T extends { tokens?: Record<string, string> }>(t: T): T => ({
+        ...t,
+        tokens: { ...t.tokens, "--bg-frame": "#123456" },
+      });
+      const reloaded = {
+        ...snapshot,
+        ui: snapshot.ui.map((c) => (c.point === "themes" ? { ...c, decl: edit(c.decl as never) } : c)),
+        activeTheme: { ...snapshot.activeTheme!, theme: edit(snapshot.activeTheme!.theme) },
+      };
+      const setTheme = vi.spyOn(backend, "setTheme");
+      setPluginsBackend({ ...backend, list: async () => reloaded });
+      observer.observe(root, { attributes: true, attributeOldValue: true, attributeFilter: ["data-plugin-theme"] });
+      handlePluginEvent({ type: "themeChanged", theme: reloaded.activeTheme });
+      expect(document.getElementById(PLUGIN_THEME_STYLE_ID)?.textContent).toContain("--bg-frame: #123456");
+      await refreshPlugins();
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(document.getElementById(PLUGIN_THEME_STYLE_ID)?.textContent).toContain("--bg-frame: #123456");
+      expect(setTheme).not.toHaveBeenCalled();
+      // The theme attribute was never dropped on the way (no flash to the built-in theme).
+      expect(observer.takeRecords().every((r) => r.oldValue === "theme-harbor-night/harbor-night")).toBe(true);
+      expect(usePlugins.getState().activeTheme?.theme.tokens["--bg-frame"]).toBe("#123456");
+    } finally {
+      observer.disconnect();
+      stop.forEach((s) => s());
+      useProject.setState({ settings: null as never });
+    }
+  });
+
   it("leaves a theme another window selected alone until this window's settings change", async () => {
     const stop = [syncProjection(), followThemeSetting()];
     try {
@@ -587,6 +668,7 @@ describe("bridge events", () => {
           path: "/p/a.txt",
           language: "plaintext",
           selections: [{ start: { line: 1, col: 0 }, end: { line: 1, col: 4 } }],
+          visibleLines: [0, 1],
         },
         [],
       ],
@@ -664,6 +746,78 @@ describe("bridge events", () => {
     handleRuntimeEvent({ type: "windowStatusItemChanged", pluginId: "scope", id: "state", item: null });
     expect(usePluginStatusItems.getState().items.get("scope/state")?.item.text).toBe("updated");
     handleRuntimeEvent({ type: "statusItemChanged", pluginId: "scope", id: "state", item: null });
+  });
+
+  it("renders icon-only declared status items and keeps the icon across runtime updates", async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>';
+    setPluginsBackend({
+      ...backend,
+      assets: vi.fn(async (_id: string, prefix: string): Promise<[string, string][]> =>
+        prefix === "statusBarIcon/tool/" ? [[`${prefix}light`, svg]] : [],
+      ),
+    });
+    usePlugins.setState({
+      plugins: [plugin({ id: "acme", name: "Acme" })],
+      ui: [
+        {
+          pluginId: "acme",
+          point: "statusBar",
+          key: "tool",
+          decl: {
+            id: "tool",
+            text: "",
+            icon: "icons/tool.svg",
+            tooltip: "Acme Tool",
+            command: "open",
+            align: "right",
+            priority: 90,
+          },
+        },
+      ],
+    });
+    const stopProjection = syncProjection();
+    const stopRuntime = startRuntimeUi();
+    try {
+      const entry = useContributions.getState().statusItems.get("plugin.acme/tool");
+      expect(entry).toBeDefined();
+      const StatusComponent = entry!.component;
+      render(<StatusComponent />);
+      const button = screen.getByRole("button", { name: "Acme Tool" });
+      await waitFor(() => expect(button.querySelector("svg circle")).not.toBeNull());
+      expect(button.textContent).toBe("");
+
+      act(() => {
+        handleRuntimeEvent({
+          type: "statusItemChanged",
+          pluginId: "acme",
+          id: "tool",
+          item: {
+            text: "",
+            tooltip: "Acme Running",
+            command: "open",
+            menu: [{ kind: "action", label: "Open Panel", description: null, command: "open", argument: null }],
+          },
+        });
+      });
+      expect(screen.getByRole("button", { name: "Acme Running" }).textContent).toBe("");
+      expect(button.querySelector("svg circle")).not.toBeNull();
+
+      act(() => {
+        handleRuntimeEvent({
+          type: "statusItemChanged",
+          pluginId: "acme",
+          id: "tool",
+          item: { text: "04:59", tooltip: "Acme Timer", command: "open" },
+        });
+      });
+      const withText = screen.getByRole("button", { name: "Acme Timer" });
+      expect(withText.textContent).toBe("04:59");
+      expect(withText.querySelector("svg circle")).not.toBeNull();
+    } finally {
+      handleRuntimeEvent({ type: "statusItemChanged", pluginId: "acme", id: "tool", item: null });
+      stopRuntime();
+      stopProjection();
+    }
   });
 
   it("executes host command requests through actions and returns plugin command results", async () => {
@@ -764,6 +918,7 @@ describe("plugin prompts", () => {
           kind: "quickPick",
           title: "Pick targets",
           multiple: true,
+          anchor: null,
           items: [
             { key: "a", label: "Alpha", description: null },
             { key: "b", label: "Beta", description: "second" },
@@ -1629,6 +1784,106 @@ describe("marketplace", () => {
       stop();
     });
 
+    it("shows a plugin's own reason below the IDE's description of a permission", async () => {
+      updatesBackend({
+        b: preview("b", "2.0.0", {
+          needsConsent: true,
+          capabilities: [
+            {
+              id: "net:api.example",
+              description: "Connect to api.example",
+              risk: "medium",
+              optional: true,
+              granted: false,
+              reason: "Fetches the schema you pick.",
+              reasonLocales: {},
+            },
+            { id: "storage", description: "Store data", risk: "low", optional: true, granted: false },
+          ],
+        }),
+      });
+      const stop = provideConsentDialog();
+      render(<ConsentDialogHost />);
+      const done = installFromDisk("b");
+      const reason = await screen.findByText("Fetches the schema you pick.");
+      expect(reason.closest("p")).toHaveTextContent("The plugin says: Fetches the schema you pick.");
+      expect(screen.getByText("Connect to api.example")).toBeInTheDocument();
+      // Only the capability that has one shows a reason.
+      expect(screen.getAllByText("The plugin says:")).toHaveLength(1);
+      await userEvent.setup().click(screen.getByRole("button", { name: "Cancel" }));
+      await done.catch(() => {});
+      stop();
+    });
+
+    it("lets the install consent dialog select and clear all optional permissions at once", async () => {
+      const consents = updatesBackend({
+        b: preview("b", "2.0.0", {
+          needsConsent: true,
+          capabilities: [
+            { id: "editor.read", description: "Read", risk: "low", optional: false, granted: false },
+            { id: "storage", description: "Store data", risk: "low", optional: true, granted: false },
+            { id: "net:api.example", description: "Net", risk: "medium", optional: true, granted: false },
+            { id: "process:git", description: "Run git", risk: "high", optional: true, granted: false },
+          ],
+        }),
+      });
+      const stop = provideConsentDialog();
+      const user = userEvent.setup();
+      render(<ConsentDialogHost />);
+      const done = installFromDisk("b");
+
+      const selectAll = (await screen.findByRole("checkbox", {
+        name: "Allow all optional permissions",
+      })) as HTMLInputElement;
+      // Low-risk optional permission starts checked while medium/high stay unchecked -> indeterminate.
+      expect(selectAll.checked).toBe(false);
+      expect(selectAll.indeterminate).toBe(true);
+      expect(screen.getByText("1/3")).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+      // Clicking from indeterminate checks every optional permission and surfaces the high-risk warning.
+      await user.click(selectAll);
+      expect(selectAll.checked).toBe(true);
+      expect(selectAll.indeterminate).toBe(false);
+      expect(screen.getByText("3/3")).toBeInTheDocument();
+      expect(screen.getByRole("alert")).toHaveTextContent("running arbitrary code");
+
+      // Clicking again clears all optional permissions.
+      await user.click(selectAll);
+      expect(selectAll.checked).toBe(false);
+      expect(selectAll.indeterminate).toBe(false);
+      expect(screen.getByText("0/3")).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+      // Selecting all again and installing passes every optional capability to the backend.
+      await user.click(selectAll);
+      await user.click(screen.getByRole("button", { name: "Install" }));
+      await done;
+      expect(consents[0]![1].optional.sort()).toEqual(["net:api.example", "process:git", "storage"]);
+      stop();
+    });
+
+    it("hides the select-all checkbox when there is at most one optional permission", async () => {
+      updatesBackend({
+        b: preview("b", "2.0.0", {
+          needsConsent: true,
+          capabilities: [
+            { id: "editor.read", description: "Read", risk: "low", optional: false, granted: false },
+            { id: "net:api.example", description: "Net", risk: "medium", optional: true, granted: false },
+          ],
+        }),
+      });
+      const stop = provideConsentDialog();
+      const user = userEvent.setup();
+      render(<ConsentDialogHost />);
+      const done = installFromDisk("b");
+      await screen.findByRole("checkbox", { name: "Allow net:api.example" });
+      expect(screen.queryByRole("checkbox", { name: "Allow all optional permissions" })).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      await done;
+      stop();
+    });
+
     it("offers Update All in the gear menu while there are updates", async () => {
       setConsentPrompt(async () => ({ optional: [] }));
       const consents = updatesBackend({ a: preview("a", "1.1.0"), b: preview("b", "2.0.0") });
@@ -1668,6 +1923,26 @@ describe("marketplace", () => {
       await user.click(within(list).getAllByRole("button", { name: /^b/i })[0]!);
       await user.click(await screen.findByRole("button", { name: "Update to 2.0.0" }));
       await waitFor(() => expect(consents.map(([id]) => id)).toEqual(["b"]));
+    });
+
+    it("hides the update notice once another window installed the updates (#7742)", async () => {
+      const expire = vi.fn();
+      provideNotificationService({ notify: (n) => void notes.push(n), expire });
+      const base = createMemoryPluginsBackend([plugin({ id: "a", version: "1.0.0" })]);
+      setPluginsBackend(base);
+      const stops = [expireInstalledUpdates(), syncPluginsAcrossWindows()];
+      await refreshPlugins();
+      handlePluginEvent({ type: "updatesAvailable", updates: [{ id: "a", name: "A", version: "1.1.0" }] });
+      expect(notes.at(-1)).toMatchObject({ key: "plugins.updates" });
+      // The other window updated A and announced it; this one reads the plugins again.
+      const list = vi.spyOn(base, "list").mockResolvedValue({
+        ...(await base.list()),
+        plugins: [plugin({ id: "a", version: "1.1.0" })],
+      });
+      window.dispatchEvent(new StorageEvent("storage", { key: "openidea.plugins.changed.v1" }));
+      await waitFor(() => expect(expire).toHaveBeenCalledWith("plugins.updates"));
+      expect(list).toHaveBeenCalled();
+      stops.forEach((stop) => stop());
     });
 
     it("announces updates with actions to install them or show the plugins", async () => {
@@ -1714,6 +1989,42 @@ describe("marketplace", () => {
       expect(screen.getByText("net:relay.example.org")).toBeInTheDocument();
     },
   );
+
+  it("lists the host of a net:setting grant with revoke and a pending one with approve", async () => {
+    const user = userEvent.setup();
+    const base = createMemoryPluginsBackend([
+      plugin({
+        id: "p",
+        name: "GitLab bridge",
+        netSettings: [
+          { setting: "server", http: false, host: "jira.corp.example", pending: null },
+          { setting: "server", http: true, host: null, pending: "intra.example" },
+        ],
+        capabilities: [
+          { id: "net:setting:server", risk: "medium", description: "Connect", optional: true, granted: true },
+          { id: "net.http:setting:server", risk: "medium", description: "Connect", optional: true, granted: true },
+        ],
+      }),
+    ]);
+    const approveNetSetting = vi.fn((id: string, setting: string, http: boolean, host: string) =>
+      base.approveNetSetting(id, setting, http, host),
+    );
+    const forgetNetSetting = vi.fn((id: string, setting: string, http: boolean) =>
+      base.forgetNetSetting(id, setting, http),
+    );
+    setPluginsBackend({ ...base, approveNetSetting, forgetNetSetting });
+    render(<PluginsPage initialTab="installed" />);
+
+    await screen.findAllByText("net:setting:server");
+    expect(screen.getByText(/The host set in the “server” setting, on any port\./)).toBeInTheDocument();
+    expect(screen.getByText(/The “server” setting now holds intra\.example\./)).toBeInTheDocument();
+    expect(screen.getByText(/Approving connects over unencrypted HTTP\./)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(approveNetSetting).toHaveBeenCalledWith("p", "server", true, "intra.example"));
+    // Both transports are approved now; the HTTPS row comes first.
+    await user.click((await screen.findAllByRole("button", { name: "Remove" }))[0]!);
+    await waitFor(() => expect(forgetNetSetting).toHaveBeenCalledWith("p", "server", false));
+  });
 
   it("shows the Java agent next to the java.agent permission", async () => {
     setPluginsBackend(
@@ -1981,6 +2292,51 @@ describe("icon themes", () => {
     } finally {
       clearUiContributions();
     }
+  });
+
+  describe("details pane", () => {
+    const items = [iconThemeUi("acme.icons", "atom.dark"), iconThemeUi("acme.icons", "plain")];
+    const PAGE = "plugins.acme-icons.atom-dark";
+    const settingsButton = (label: string) =>
+      screen.queryByRole("button", { name: `Settings for icon theme ${label}` });
+    const renderDetails = () => render(<IconThemesDetails plugin={plugin({ id: "acme.icons" })} items={items} />);
+    const registerPage = (id: string) => registerSettingsPage({ id, title: id, component: () => null });
+
+    it("links a theme to its settings page once that page is registered", async () => {
+      renderDetails();
+      expect(settingsButton("ATOM.DARK")).toBeNull();
+      let unregister = () => {};
+      act(() => {
+        unregister = registerPage(PAGE);
+      });
+      expect(settingsButton("ATOM.DARK")).not.toBeNull();
+      expect(settingsButton("PLAIN")).toBeNull();
+      act(() => unregister());
+      expect(settingsButton("ATOM.DARK")).toBeNull();
+    });
+
+    it("opens Settings at the theme's page", async () => {
+      const run = vi.fn();
+      const offAction = registerAction({ id: "file.settings", title: "Settings…", run });
+      const offPage = registerPage(PAGE);
+      try {
+        renderDetails();
+        await userEvent.setup().click(settingsButton("ATOM.DARK")!);
+        expect(run).toHaveBeenCalledTimes(1);
+        expect(run.mock.calls[0]?.[0].arg).toBe(PAGE);
+      } finally {
+        offPage();
+        offAction();
+      }
+    });
+
+    it("leaves themes without a settings page as before", () => {
+      renderDetails();
+      expect(screen.queryAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual([
+        "Apply icon theme ATOM.DARK",
+        "Apply icon theme PLAIN",
+      ]);
+    });
   });
 
   it("adopts nothing for plugins without icon themes", async () => {

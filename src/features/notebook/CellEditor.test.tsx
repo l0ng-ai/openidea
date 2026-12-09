@@ -1,11 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as TauriCore from "@tauri-apps/api/core";
 import type * as Ipc from "@/platform/ipc";
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
+import { indentUnit } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
-import type { IdeEvent, NotebookSnapshot } from "@/bindings";
+import type { IdeEvent, NotebookSnapshot, Settings } from "@/bindings";
+import { useProject } from "@/platform/project";
+import { focusedCellEditor } from "@/editor/api";
+import { getContext, useContextKeys } from "@/platform/context";
 import { CellEditor } from "./CellEditor";
 import { NotebookSession, notebookBackend } from "./session";
+import { lineCommentStyle, commentLine } from "@/editor/core/cm/comments";
 
 type KernelEvent = Extract<IdeEvent, { type: "notebookKernel" }>;
 const kernelListeners = vi.hoisted(() => new Set<(event: KernelEvent) => void>());
@@ -25,7 +30,10 @@ vi.mock("@tauri-apps/api/core", async (original) => ({
     onmessage = (_event: unknown) => {};
   },
 }));
-afterEach(() => kernelListeners.clear());
+afterEach(() => {
+  kernelListeners.clear();
+  useContextKeys.setState({}, true);
+});
 
 function snapshot(): NotebookSnapshot {
   return {
@@ -65,6 +73,27 @@ function makeSession(): NotebookSession {
   return new NotebookSession("/p/a.ipynb", backend, true);
 }
 
+function withPythonCommentSpace(settings: Settings | null, addSpace: boolean): Settings {
+  const current = settings ?? ({} as Settings);
+
+  return {
+    ...current,
+    editor: {
+      ...current.editor,
+      codeStyle: {
+        ...current.editor?.codeStyle,
+        languages: {
+          ...current.editor?.codeStyle?.languages,
+          python: {
+            ...current.editor?.codeStyle?.languages?.python,
+            lineCommentAddSpace: addSpace,
+          },
+        },
+      },
+    },
+  } as Settings;
+}
+
 describe("cell editor focus", () => {
   it("tracks the focused cell so history can restore its caret", async () => {
     const session = makeSession();
@@ -88,6 +117,37 @@ describe("cell editor focus", () => {
   });
 });
 
+describe("cell editor context keys", () => {
+  it("publishes the editor keys and the focused view while the cell editor has focus", async () => {
+    useContextKeys.setState({}, true);
+    const session = makeSession();
+    await session.load();
+    const { container, unmount } = render(
+      <CellEditor session={session} id="cell-a" source="typed text" type="code" frozen={false} />,
+    );
+    const view = EditorView.findFromDOM(container.querySelector(".cm-editor")!)!;
+    expect(focusedCellEditor()).toBeNull();
+    expect(getContext().textEditorActive).toBeFalsy();
+    view.contentDOM.focus();
+    await vi.waitFor(() => {
+      expect(focusedCellEditor()).toBe(view);
+      expect(getContext().textEditorActive).toBe(true);
+      expect(getContext().editorTextFocus).toBe(true);
+    });
+    view.contentDOM.blur();
+    await vi.waitFor(() => {
+      expect(focusedCellEditor()).toBeNull();
+      expect(getContext().textEditorActive).toBe(false);
+      expect(getContext().editorTextFocus).toBe(false);
+    });
+    view.contentDOM.focus();
+    await vi.waitFor(() => expect(focusedCellEditor()).toBe(view));
+    unmount();
+    expect(focusedCellEditor()).toBeNull();
+    await session.close();
+  });
+});
+
 describe("cell editor theme", () => {
   const cssRules = () => [...document.styleSheets].reduce((n, sheet) => n + sheet.cssRules.length, 0);
 
@@ -102,5 +162,102 @@ describe("cell editor theme", () => {
     expect(cssRules()).toBe(after);
     [first, ...others].forEach((r) => r.unmount());
     await session.close();
+  });
+});
+
+describe("cell editor indentation", () => {
+  it("follows the editor tab size and updates it in place", async () => {
+    const session = makeSession();
+    await session.load();
+    const before = useProject.getState().settings;
+    useProject.setState({ settings: { ...before, editor: { ...before?.editor, tabSize: 8 } } as Settings });
+    try {
+      const { container, unmount } = render(
+        <CellEditor session={session} id="cell-a" source="typed text" type="code" frozen={false} />,
+      );
+      const view = EditorView.findFromDOM(container.querySelector(".cm-editor")!)!;
+      expect(view.state.tabSize).toBe(8);
+      expect(view.state.facet(indentUnit)).toBe(" ".repeat(8));
+      act(() =>
+        useProject.setState({ settings: { ...before, editor: { ...before?.editor, tabSize: 2 } } as Settings }),
+      );
+      expect(EditorView.findFromDOM(container.querySelector(".cm-editor")!)).toBe(view);
+      expect(view.state.tabSize).toBe(2);
+      unmount();
+    } finally {
+      useProject.setState({ settings: before });
+    }
+  });
+});
+
+describe("cell editor comments", () => {
+  it("follows the Python line comment style and updates it in place", async () => {
+    const session = makeSession();
+    await session.load();
+
+    const before = useProject.getState().settings;
+
+    // Initially disable adding a space.
+    useProject.setState({
+      settings: withPythonCommentSpace(before, false),
+    });
+
+    try {
+      const { container, unmount } = render(
+        <CellEditor session={session} id="cell-a" source="typed text" type="code" frozen={false} />,
+      );
+
+      const view = EditorView.findFromDOM(container.querySelector(".cm-editor")!)!;
+
+      // Wait until Python language support is loaded.
+      await vi.waitFor(() => {
+        expect(view.state.languageDataAt<{ line?: string }>("commentTokens", 0)[0]?.line).toBe("#");
+      });
+
+      expect(view.state.facet(lineCommentStyle)).toEqual({
+        atFirstColumn: false,
+        addSpace: false,
+      });
+
+      // #typed text
+      act(() => {
+        expect(commentLine(view)).toBe(true);
+      });
+
+      expect(view.state.doc.toString()).toBe("#typed text");
+
+      // Enable adding a space without recreating the editor.
+      act(() => {
+        useProject.setState({
+          settings: withPythonCommentSpace(before, true),
+        });
+      });
+
+      expect(EditorView.findFromDOM(container.querySelector(".cm-editor")!)).toBe(view);
+
+      expect(view.state.facet(lineCommentStyle)).toEqual({
+        atFirstColumn: false,
+        addSpace: true,
+      });
+
+      // Uncomment.
+      act(() => {
+        commentLine(view);
+      });
+
+      expect(view.state.doc.toString()).toBe("typed text");
+
+      // Comment again: # typed text
+      act(() => {
+        commentLine(view);
+      });
+
+      expect(view.state.doc.toString()).toBe("# typed text");
+
+      unmount();
+    } finally {
+      useProject.setState({ settings: before });
+      await session.close();
+    }
   });
 });

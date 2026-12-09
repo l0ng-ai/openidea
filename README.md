@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  English · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a>
+  English · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.ru.md">Русский</a>
 </p>
 
 <p align="center">
@@ -32,6 +32,21 @@ its search-everything habits — to a native app with a Rust core.
 
 Editor, code insight, debugger, Git, terminal, database and HTTP clients,
 for 60+ languages. Builds for macOS, Windows and Linux.
+
+On macOS you can also install it with Homebrew:
+
+```bash
+brew install --cask l0ng-ai/tap/openidea
+```
+
+## Sponsors
+
+<table>
+  <tr>
+    <td width="180" align="center"><a href="https://openidea.hualong-ai.com/"><img src=".github/assets/hualong.png" alt="HuaLongAI" width="150"></a></td>
+    <td>Thanks to <strong>HuaLongAI</strong> for sponsoring this project!<br>HuaLongAI is a stable, efficient API relay service for Codex, DeepSeek and Claude models, with 100% direct access to official sources, undiluted models and an average SLA above 99.2%. It offers transparent, token-level billing you can verify line by line, plus enterprise contracts and invoices. <a href="https://openidea.hualong-ai.com/">Sign up through OpenIDEA to get $2 in free credit.</a></td>
+  </tr>
+</table>
 
 ## Benchmark
 
@@ -65,10 +80,10 @@ the [official plugins](plugins/official). The plugin API is still a preview.
 
 ## Community
 
-- [Discord](https://discord.gg/2Zy4yn7gP) — questions, feedback and release news.
+- [Discord](https://discord.gg/AsZqMgxZm) — questions, feedback and release news.
 - WeChat group — scan to join:
 
-  <img src=".github/assets/wechat-group-4.png" alt="WeChat group QR code" width="200">
+  <img src=".github/assets/wechat-group-6.png" alt="WeChat group QR code" width="200">
 
 - Contributing: see [CONTRIBUTING.md](CONTRIBUTING.md) and the [contributor docs](https://openidea.sh/en/contribute/setup).
 

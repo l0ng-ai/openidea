@@ -1,5 +1,5 @@
 /**
- * Built-in run configuration types (Shell Script, Program, npm, Gradle, Maven,
+ * Built-in run configuration types (Shell Script, Program, npm, Node.js, Gradle, Maven,
  * Application, Spring Boot, Compound) and the helpers that turn a type's params into the launched
  * command line. Other features contribute types with `registerRunConfigType`.
  */
@@ -16,20 +16,25 @@ import {
   mavenForkedJvm,
   ROOT_MODULE,
   springBootType,
+  splitJvmArgs,
   type ForkedJvm,
 } from "./jvmTypes";
 import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 
 import { flutterType } from "./flutterType";
+import { xcodeType } from "./xcodeType";
 import { tomcatType } from "./tomcat";
 import { goBuildType, goTestType } from "./goTypes";
 
 import { dotnetProjectType, dotnetTestType } from "./dotnetTypes";
 import { rakeType, rspecType, rubyScriptType } from "./rubyTypes";
+import { celeryType } from "./celeryTypes";
 import { djangoTestType } from "./djangoTypes";
-import { pythonType } from "./pythonTypes";
+import { fastapiType, flaskType } from "./pythonWebTypes";
+import { doctestType, pythonType, unittestType } from "./pythonTypes";
 import { phpunitType } from "./phpunitTypes";
+import { cypressType } from "./cypressType";
 import { UNITY_CONFIG_KIND } from "./unity";
 
 export const COMPOUND = "compound";
@@ -102,6 +107,7 @@ const shell: RunConfigTypeContribution = {
     },
     {
       key: "args",
+      control: "arguments",
       label: "Arguments",
       mono: true,
       placeholder: "Space separated; quote with ' or \"",
@@ -137,7 +143,7 @@ const program: RunConfigTypeContribution = {
       browse: "file",
       placeholder: "Path or command on PATH",
     },
-    { key: "arguments", label: "Program arguments", mono: true },
+    { key: "arguments", label: "Program arguments", control: "arguments", mono: true },
   ],
   commandLine: (p) => ({ command: p.program ?? "", args: parseArgs(p.arguments ?? "") }),
   paramsFrom: (c) =>
@@ -178,6 +184,7 @@ const godot: RunConfigTypeContribution = {
     },
     {
       key: "arguments",
+      control: "arguments",
       label: "Arguments",
       mono: true,
       placeholder: "Godot command line options, e.g. --debug-collisions",
@@ -199,6 +206,47 @@ const godot: RunConfigTypeContribution = {
       scene,
       arguments: formatArgs(rest.filter((a) => a !== scene)),
       ...(c.command !== "godot" ? { executable: c.command } : {}),
+    };
+  },
+};
+
+const isUProject = (a: string) => !a.startsWith("-") && /\.uproject$/i.test(a);
+
+/**
+ * Unreal Engine: `<editor> <project>.uproject [-game|-server]`. The editor comes from the
+ * detected configuration (the engine is registered per version); the mode stays in the
+ * arguments, so the editor, a game and a server are the same type.
+ */
+const unreal: RunConfigTypeContribution = {
+  id: "unreal",
+  label: "Unreal Engine",
+  icon: "file-cpp",
+  group: "Unreal",
+  description: "Open an Unreal Engine project in the editor, or in game mode",
+  debugAdapter: "lldb-dap",
+  fields: [
+    {
+      key: "project",
+      label: "Project",
+      mono: true,
+      browse: "file",
+      required: true,
+      placeholder: "…/Game.uproject",
+    },
+    { key: "arguments", label: "Arguments", control: "arguments", mono: true, placeholder: "e.g. -game" },
+  ],
+  commandLine: (p) => ({
+    command: p.executable || "UnrealEditor.exe",
+    args: [p.project ?? "", ...parseArgs(p.arguments ?? "")],
+    cwd: null,
+  }),
+  paramsFrom(c) {
+    const project = c.args.find(isUProject);
+    if (!project) return null;
+    return {
+      project,
+      arguments: formatArgs(c.args.filter((a) => a !== project)),
+      ...(c.command !== "UnrealEditor.exe" ? { executable: c.command } : {}),
     };
   },
 };
@@ -230,7 +278,7 @@ const npm: RunConfigTypeContribution = {
       visible: (p) => p.command === "run",
       suggestions: (configs) => argsOf(configs, "npm", 1),
     },
-    { key: "arguments", label: "Arguments", mono: true },
+    { key: "arguments", label: "Arguments", control: "arguments", mono: true },
     {
       key: "packageManager",
       label: "Package manager",
@@ -268,6 +316,84 @@ const npm: RunConfigTypeContribution = {
   },
 };
 
+/** Node options whose value is the next argument (`-r ./setup.js`); `-e` / `-p` take code, not a file. */
+const NODE_VALUE_OPTIONS = [
+  "-r",
+  "--require",
+  "--import",
+  "--loader",
+  "--experimental-loader",
+  "-C",
+  "--conditions",
+  "--env-file",
+  "-e",
+  "--eval",
+  "-p",
+  "--print",
+  "--run",
+  "--watch-path",
+  "--input-type",
+  "--inspect-port",
+  "--debug-port",
+  "--test-reporter",
+  "--test-reporter-destination",
+  "--env-file-if-exists",
+  "--disable-warning",
+];
+
+/** `[node options, file, application arguments]` of a Node command line; no file when only options follow. */
+export function splitNodeArgs(args: readonly string[]): [string[], string | null, string[]] {
+  let i = 0;
+  for (let a = args[0]; a?.startsWith("-"); a = args[i]) i += NODE_VALUE_OPTIONS.includes(a) ? 2 : 1;
+  const file = args[i];
+  return file === undefined ? [[...args], null, []] : [args.slice(0, i), file, args.slice(i + 1)];
+}
+
+/** Runs a file with Node.js (or a Node-compatible runner such as tsx): `node <options> <file> <arguments>`. */
+const node: RunConfigTypeContribution = {
+  id: "node",
+  label: "Node.js",
+  icon: "file-js",
+  description: "Run a JavaScript or TypeScript file with Node.js",
+  debugAdapter: "js-debug",
+  fields: [
+    {
+      key: "interpreter",
+      label: "Node interpreter",
+      mono: true,
+      browse: "file",
+      placeholder: "Project default",
+      hint: "The node executable, or a runner such as tsx; empty uses Settings › Languages & Frameworks › JavaScript Runtime.",
+    },
+    {
+      key: "nodeOptions",
+      label: "Node options",
+      mono: true,
+      placeholder: "e.g. --env-file=.env --max-old-space-size=4096",
+    },
+    { key: "file", label: "JavaScript file", mono: true, required: true, browse: "file" },
+    { key: "arguments", label: "Application arguments", control: "arguments", mono: true },
+  ],
+  commandLine: (p) => ({
+    command: p.interpreter?.trim() || "node",
+    args: [...splitJvmArgs(p.nodeOptions), ...(p.file?.trim() ? [p.file.trim()] : []), ...splitJvmArgs(p.arguments)],
+  }),
+  paramsFrom(c) {
+    // `npx tsx …`, test runs and the like keep their own command line.
+    if (c.isTest || !["node", "tsx", "ts-node"].includes(commandName(c.command))) return null;
+    const [options, file, rest] = splitNodeArgs(c.args);
+    // Only a new configuration (params set, still empty) opens without a file; an older bare `node`
+    // stays a plain command rather than failing validation. `node --test` and `node -e …` run none.
+    if (!file && (c.args.length || !c.params)) return null;
+    return {
+      ...(c.command !== "node" ? { interpreter: c.command } : {}),
+      nodeOptions: formatArgs(options),
+      file: file ?? "",
+      arguments: formatArgs(rest),
+    };
+  },
+};
+
 const BUN_COMMANDS = ["run", "test"];
 
 const bun: RunConfigTypeContribution = {
@@ -288,7 +414,7 @@ const bun: RunConfigTypeContribution = {
       visible: (p) => p.command === "run",
       suggestions: (configs) => argsOf(configs, "bun", 1),
     },
-    { key: "arguments", label: "Arguments", mono: true },
+    { key: "arguments", label: "Arguments", control: "arguments", mono: true },
   ],
   commandLine(p) {
     const command = p.command || "run";
@@ -341,7 +467,7 @@ function buildToolType(
         required: true,
         suggestions: (configs) => argsOf(configs, id, 0),
       },
-      { key: "arguments", label: "Arguments", mono: true },
+      { key: "arguments", label: "Arguments", control: "arguments", mono: true },
       ...jvm.fields,
       { key: "wrapper", label: wrapper.label, control: "checkbox" },
     ],
@@ -489,17 +615,26 @@ export const BUILTIN_TYPES: readonly RunConfigTypeContribution[] = [
   shell,
   program,
   npm,
+  node,
   bun,
+  cypressType,
   gradle,
   maven,
   godot,
   flutterType,
+  xcodeType,
+  unreal,
   pythonType,
   pytest,
+  unittestType,
+  doctestType,
   rubyScriptType,
   rakeType,
   rspecType,
   djangoTestType,
+  flaskType,
+  fastapiType,
+  celeryType,
   phpunitType,
   dotnetProjectType,
   dotnetTestType,
@@ -521,6 +656,21 @@ export function typeFor(kind: string): RunConfigTypeContribution | undefined {
   return useRunConfigTypes.getState().types.get(kind);
 }
 
+/** Resolves the contribution for `config`, matching `kind: "plugin"` entries via `matches`. */
+export function typeForConfig(
+  config: Pick<RunConfig, "id" | "kind">,
+  map = useRunConfigTypes.getState().types,
+): RunConfigTypeContribution | undefined {
+  const exact = map.get(config.kind);
+  if (exact) return exact;
+  if (config.kind === "plugin" && config.id.startsWith("plugin:")) {
+    for (const t of map.values()) {
+      if (t.matches?.(config as RunConfig)) return t;
+    }
+  }
+  return undefined;
+}
+
 /** Only Debug applies to `c` (Remote JVM Debug, Go Remote…): it attaches and launches no process. */
 export const isDebugOnly = (c: Pick<RunConfig, "kind">, type = typeFor(c.kind)) => !!type?.debugOnly;
 
@@ -528,8 +678,9 @@ export const isDebugOnly = (c: Pick<RunConfig, "kind">, type = typeFor(c.kind)) 
  * The params the type form edits for `config`: its own, else derived from its command
  * line; null when the type can't reproduce that command line (edited as a plain command).
  */
-export function formParams(config: RunConfig, type = typeFor(config.kind)): Record<string, string> | null {
+export function formParams(config: RunConfig, type = typeForConfig(config)): Record<string, string> | null {
   if (!type) return null;
+  if (type.customForm) return { ...(config.params ?? {}) };
   if (config.params && Object.keys(config.params).length && (type.id !== "go" || config.params.goKind))
     return { ...config.params };
   if (type.id === COMPOUND) return {};
@@ -551,14 +702,20 @@ export function formParams(config: RunConfig, type = typeFor(config.kind)): Reco
 export function withParams(config: RunConfig, params: Record<string, string>, type = typeFor(config.kind)): RunConfig {
   const line = type?.commandLine(params);
   const { stopCommand: _previous, ...rest } = config;
-  if (!line) return { ...rest, params, command: "", args: [] };
+  if (!line) {
+    if (type?.customForm) return { ...rest, params };
+    return { ...rest, params, command: "", args: [] };
+  }
   return {
     ...rest,
     ...(config.kind === "dotnet" && config.beforeLaunch === undefined
       ? { beforeLaunch: [{ kind: "dotnetBuild", target: "" }] }
       : {}),
-    ...(config.kind === "dotnet-test" ||
+    ...(config.kind === "cypress" ||
+    config.kind === "dotnet-test" ||
     config.kind === "django-test" ||
+    config.kind === "unittest" ||
+    config.kind === "doctest" ||
     config.kind === "phpunit" ||
     config.kind === "junit" ||
     config.kind === "rspec"
@@ -577,7 +734,17 @@ export function withParams(config: RunConfig, params: Record<string, string>, ty
         : {}),
     ...(type?.ownsWorkingDirectory ? { cwd: line.cwd ?? null } : {}),
     ...(line.stop ? { stopCommand: line.stop } : {}),
+    ...(line.setEnv ? { env: withEnv(config.env, line.setEnv) } : {}),
   };
+}
+
+function withEnv(env: Readonly<Record<string, string>>, set: Readonly<Record<string, string | null>>) {
+  const out = { ...env };
+  for (const [key, value] of Object.entries(set)) {
+    if (value === null) delete out[key];
+    else out[key] = value;
+  }
+  return out;
 }
 
 /** Whether "Emulate terminal in output console" applies to `config`. */
@@ -620,6 +787,7 @@ const TEMPLATE_KEYS = [
   "focusToolWindow",
   "emulateTerminal",
   "target",
+  "composeOverride",
 ] as const satisfies ReadonlyArray<keyof RunConfig>;
 
 export const templateId = (kind: string) => `template:${kind}`;
@@ -680,6 +848,11 @@ export function newConfigOfType(
     for (const key of TEMPLATE_KEYS) {
       const v = template[key];
       if (v !== undefined) (copied as Record<string, unknown>)[key] = structuredClone(v);
+    }
+    if (type.customForm) {
+      if (template.command) copied.command = template.command;
+      if (template.args.length) copied.args = [...template.args];
+      if (template.stopCommand !== undefined) copied.stopCommand = template.stopCommand;
     }
   }
   const params = { ...newConfigDefaults(type), ...(template?.params ?? {}) };

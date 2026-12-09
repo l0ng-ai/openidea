@@ -162,6 +162,11 @@ export const camelCase = (s: string) =>
     .map((w, i) => (i ? capitalize(w.toLowerCase()) : w.toLowerCase()))
     .join("");
 export const pascalCase = (s: string) => capitalize(camelCase(s));
+/** A component / class name from a file name: kept when already PascalCase (`APIClient`), prefixed when it starts with a digit. */
+export const componentName = (s: string) => {
+  const name = /^[A-Z][A-Za-z0-9]*$/.test(s) ? s : pascalCase(s);
+  return /^[0-9]/.test(name) ? `Component${name}` : name;
+};
 export const snakeCase = (s: string) =>
   words(s)
     .map((w) => w.toLowerCase())
@@ -204,6 +209,7 @@ const PURE_FUNCTIONS: TemplateFunctions = {
   decapitalize,
   camelCase,
   pascalCase,
+  componentName,
   snakeCase,
   lowercaseAndDash: kebabCase,
   kebabCase,
@@ -239,6 +245,37 @@ export function evaluateExpression(src: string, fns: TemplateFunctions, values: 
     }
   };
   return ev(e);
+}
+
+/** Functions bound to the editor by `templateFunctions` rather than the pure evaluator. */
+const EDITOR_FUNCTIONS = new Set([
+  "className",
+  "methodName",
+  "functionName",
+  "fileName",
+  "fileNameWithoutExtension",
+  "filePath",
+  "user",
+  "clipboard",
+  "suggestVariableName",
+  "expressionText",
+  "commentStart",
+  "commentEnd",
+  "lineCommentStart",
+]);
+
+/** Calls the evaluator cannot run without an editor binding; an invalid expression is returned verbatim. */
+export function unsupportedExpressionFunctions(src: string): string[] {
+  const expression = parseExpression(src.trim());
+  if (!expression) return [src];
+  const unsupported: string[] = [];
+  const walk = (e: Expr) => {
+    if (e.k !== "call") return;
+    if (!(e.fn in PURE_FUNCTIONS) && !EDITOR_FUNCTIONS.has(e.fn)) unsupported.push(e.fn);
+    e.args.forEach(walk);
+  };
+  walk(expression);
+  return [...new Set(unsupported)];
 }
 
 /** Function names an expression calls (to fetch e.g. the clipboard only when needed). */
@@ -293,6 +330,11 @@ function dedentSelection(text: string, indent: string | undefined): string[] {
     strip = strip !== null ? commonPrefix(strip, common) : common;
   }
   return lines.map((l, i) => (i === 0 ? l.trimStart() : l.startsWith(strip!) ? l.slice(strip!.length) : l.trimStart()));
+}
+
+/** A template body that inserts `text` as is: dedented like `$SELECTION$`, `$` escaped. */
+export function bodyFromText(text: string, indent?: string): string {
+  return dedentSelection(text, indent).join("\n").replaceAll("$", "$$$$");
 }
 
 function commonPrefix(a: string, b: string): string {

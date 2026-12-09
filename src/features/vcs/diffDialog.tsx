@@ -6,11 +6,12 @@
  * close-tab chord return to it. F7 / Shift+F7 and the diff navigation actions move
  * along the file's change chain by swapping this dialog's content.
  */
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { bindingsFor, normalizeBinding, registerKeyClaim } from "@/platform/keymap";
 import { Dialog } from "@/ui";
 import type { EditorInput } from "@/workbench/contributions";
 import { DiffEditor } from "./DiffEditor";
+import { clearDiffSurfaceFontZoom, DiffFontZoomProvider } from "./diffFontZoom";
 import { diffInput, diffTitle, type DiffData } from "./diffInput";
 import { openDialog } from "./dialogs";
 import { GitMergeDiff } from "./GitMergeDiff";
@@ -59,6 +60,11 @@ export function showFront(render: (onClose: () => void) => ReactNode): () => voi
 /** Opens `data` in a front dialog; returns its close function. */
 export function openDiffDialog(data: DiffData): () => void {
   return showFront((onClose) => <DiffDialog data={data} onClose={onClose} />);
+}
+
+/** Closes the open diff dialog, if any: the diff moved to a window or an editor tab. */
+export function closeOpenDiffDialog() {
+  shown?.();
 }
 
 /** Opens a merge commit's file (parent ↔ merge result ↔ parent, a `git-merge-diff` input) in front. */
@@ -118,6 +124,11 @@ export function DiffDialogFrame({
       <div
         ref={body}
         className="vcsDiffDialogBody"
+        // Focus the body, not the toolbar's first button: like an editor tab's host, it hands focus
+        // to the diff's text, so F7 and the other diff keys work at once.
+        data-autofocus=""
+        data-editor-focus=""
+        tabIndex={-1}
         // The dialog body is not a flex container: fill it so the editors reach the footer.
         style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}
       >
@@ -130,6 +141,8 @@ export function DiffDialogFrame({
 function DiffDialog({ data: initial, onClose }: { data: DiffData; onClose: () => void }) {
   const [data, setData] = useState(initial);
   const input = diffInput({ ...data, embedded: true });
+  const zoomKey = `diff-dialog:${useId()}`;
+  useEffect(() => () => clearDiffSurfaceFontZoom(zoomKey), [zoomKey]);
   const transition = useRef(false);
   const leave = async (next: () => void) => {
     if (transition.current) return;
@@ -154,12 +167,14 @@ function DiffDialog({ data: initial, onClose }: { data: DiffData; onClose: () =>
   };
   return (
     <DiffDialogFrame title={diffTitle(data)} onClose={() => void leave(onClose)}>
-      <DiffEditor
-        key={input.key}
-        input={input}
-        onNeighbour={(next) => void leave(() => setData(next))}
-        onJumpToSource={onClose}
-      />
+      <DiffFontZoomProvider surfaceKey={zoomKey}>
+        <DiffEditor
+          key={input.key}
+          input={input}
+          onNeighbour={(next) => void leave(() => setData(next))}
+          onJumpToSource={onClose}
+        />
+      </DiffFontZoomProvider>
     </DiffDialogFrame>
   );
 }

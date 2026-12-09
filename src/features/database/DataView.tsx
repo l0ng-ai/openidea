@@ -5,18 +5,20 @@
  * Record / Value / Aggregates side panel following the selection.
  */
 import { writeClipboardText } from "@/platform/clipboard";
-import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import clsx from "clsx";
+import { create } from "zustand";
 import { Button, Checkbox, Icon, IconButton, Input, Popup, SearchField, Select, Tabs, T, type MenuItem } from "@/ui";
-import { EXPORT_FORMATS, exportData, type ExportData, type ExportFormat } from "./export";
+import { EXPORT_FORMATS, SQL_FORMATS, exportData, selectionWhere, type ExportData, type ExportFormat } from "./export";
 import { Grid, type CopyFormat, type GridColumn, type GridProps, type GridRange } from "./Grid";
 import type { Cell } from "./model";
 import {
+  AGGREGATE_ROWS,
+  aggregateText,
   aggregates,
   cellMatcher,
   distinctValues,
   findCells,
-  formatNumber,
   rowMatches,
   toggleFilterValue,
   visibleRows,
@@ -70,11 +72,117 @@ export function ExtractorSelect({ value, onChange }: { value: ExportFormat; onCh
 export const copyFormatOf = (extractor: ExportFormat): CopyFormat =>
   extractor === "csv" ? "csv" : extractor === "onerow" ? "onerow" : "tsv";
 
+/** The toolbar's extractor; `table` is the whole table to export (`null`: nothing, already reported). */
+export interface ExtractorMenu {
+  value: ExportFormat;
+  onChange: (f: ExportFormat) => void;
+  table: () => ExportData | null | Promise<ExportData | null>;
+}
+
+async function copyRowsAs(extractor: ExtractorMenu, rows: readonly number[], format: ExportFormat) {
+  const data = await Promise.resolve(extractor.table());
+  if (!data) return;
+  const picked = rows.flatMap((row) => (data.rows[row] ? [data.rows[row]] : []));
+  if (picked.length) await writeClipboardText(exportData(format, { ...data, rows: picked }));
+}
+
+async function copySelectionAs(
+  extractor: ExtractorMenu,
+  rows: readonly number[],
+  cols: readonly number[],
+  format: ExportFormat,
+) {
+  const data = await Promise.resolve(extractor.table());
+  if (!data) return;
+  if (format === "where") {
+    const text = selectionWhere(data, rows, cols);
+    if (text) await writeClipboardText(text);
+    return;
+  }
+  const picked = rows.flatMap((row) => (data.rows[row] ? [data.rows[row]] : []));
+  if (picked.length) await writeClipboardText(exportData(format, { ...data, rows: picked }));
+}
+
+const PANEL_ENTRIES: ReadonlyArray<{ panel: DataPanel; label: string }> = [
+  { panel: "record", label: "Show Record View" },
+  { panel: "value", label: "Open in Value Editor" },
+  { panel: "aggregates", label: "Show Aggregate View" },
+];
+
+/**
+ * The view's entries of the grid's context menu (DataGrip's): the side panels, checked while
+ * shown, then the toolbar's extractor and Export Table to Clipboard when the view has them.
+ */
+export function viewMenu(
+  panel: DataPanel | null,
+  onPanelChange: (panel: DataPanel | null) => void,
+  extractor?: ExtractorMenu,
+): MenuItem[] {
+  const items: MenuItem[] = PANEL_ENTRIES.map(({ panel: p, label }) => ({
+    label,
+    checked: panel === p,
+    run: () => onPanelChange(panel === p ? null : p),
+  }));
+  if (!extractor) return items;
+  return [
+    ...items,
+    { kind: "separator" },
+    {
+      label: "Data Extractor",
+      submenu: EXPORT_FORMATS.map((f) => ({
+        label: f.label,
+        checked: f.id === extractor.value,
+        run: () => extractor.onChange(f.id),
+      })),
+    },
+    {
+      label: "Export Table to Clipboard",
+      icon: "copy",
+      run: () =>
+        void Promise.resolve(extractor.table()).then(
+          (data) => data && writeClipboardText(exportData(extractor.value, data)),
+        ),
+    },
+  ];
+}
+
+/** Copy as › SQL INSERT / UPDATE / DELETE of the whole selected rows, in the selected order. */
+function sqlCopies(rows: readonly number[], extractor: ExtractorMenu): MenuItem[] {
+  const copy = (format: ExportFormat) => () => void copyRowsAs(extractor, rows, format);
+  return [
+    { label: "SQL INSERT", run: copy("sql") },
+    { label: "SQL UPDATE", run: copy("sqlUpdates") },
+    { label: "SQL DELETE", run: copy("sqlDeletes") },
+  ];
+}
+
+type PanelPosition = "right" | "bottom";
+const PANEL_POSITION_KEY = "openidea.database.panelPosition.v1";
+
+/** Where the Record / Value / Aggregates panel sits beside the grid, the same in every data view. */
+const usePanelPosition = create<{ position: PanelPosition }>(() => {
+  try {
+    return { position: localStorage.getItem(PANEL_POSITION_KEY) === "bottom" ? "bottom" : "right" };
+  } catch {
+    return { position: "right" };
+  }
+});
+
+function setPanelPosition(position: PanelPosition): void {
+  usePanelPosition.setState({ position });
+  try {
+    localStorage.setItem(PANEL_POSITION_KEY, position);
+  } catch {
+    // Still applies until the IDE restarts.
+  }
+}
+
 /** The Record / Value / Aggregates panel's toggle (IDEA's "Show Value Editor"). */
 export function PanelToggle({ panel, onChange }: { panel: DataPanel | null; onChange: (p: DataPanel | null) => void }) {
+  const bottom = usePanelPosition((s) => s.position === "bottom");
   return (
     <IconButton
-      icon="split"
+      icon={bottom ? "split-horizontal" : "split"}
       title={panel ? "Hide Record / Value / Aggregates" : "Show Record / Value / Aggregates"}
       aria-pressed={!!panel}
       onClick={() => onChange(panel ? null : "record")}
@@ -94,6 +202,7 @@ export interface DataViewProps extends Pick<
   | "rowState"
   | "isModified"
   | "editable"
+  | "plainText"
   | "onEdit"
   | "onResetCell"
   | "driver"
@@ -117,16 +226,26 @@ export interface DataViewProps extends Pick<
   onPanelChange: (panel: DataPanel | null) => void;
   /** Plain ⌘C's copy format (the toolbar's extractor; TSV by default). */
   copyFormat?: CopyFormat;
+  /** The toolbar's extractor, also offered in the grid's context menu with the whole table to copy. */
+  extractor?: ExtractorMenu;
   /** The search bar is shown (the toolbar's search button, ⌘F in the grid). */
   searchOpen?: boolean;
   onSearchOpenChange?: (open: boolean) => void;
   revealColumn?: GridProps["revealColumn"];
+  /** A new object selects that cell of the loaded rows, wherever sorting put it; nothing when a filter hides it. */
+  revealCell?: { row: number; col: number } | null;
+  /** A new object opens and focuses the search bar, or moves to the next or previous match. */
+  findRequest?: { action: "find.inFile" | "find.next" | "find.previous" } | null;
+  /** The search bar's state, when its owner keeps it (a file's table outlives its view); otherwise the view does. */
+  search?: DataSearch;
+  onSearchChange?: (search: DataSearch) => void;
   "aria-label"?: string;
 }
 
 const NO_SEARCH: SearchOptions = { caseSensitive: false, wholeWord: false, regex: false };
+export const EMPTY_SEARCH: DataSearch = { query: "", options: NO_SEARCH, filterRows: false, current: 0 };
 
-interface SearchState {
+export interface DataSearch {
   query: string;
   options: SearchOptions;
   /** Show only the rows with a match (IDEA's Filter rows). */
@@ -161,7 +280,13 @@ export function DataView(props: DataViewProps) {
 
   // Search covers the loaded rows only (the page shown).
   const { searchOpen = false, onSearchOpenChange } = props;
-  const [search, setSearch] = useState<SearchState>({ query: "", options: NO_SEARCH, filterRows: false, current: 0 });
+  const [ownSearch, setOwnSearch] = useState<DataSearch>(EMPTY_SEARCH);
+  const search = props.search ?? ownSearch;
+  const setSearch = (update: (s: DataSearch) => DataSearch) => {
+    const next = update(search);
+    if (props.onSearchChange) props.onSearchChange(next);
+    else setOwnSearch(next);
+  };
   const searchInput = useRef<HTMLInputElement>(null);
   const matcher = useMemo(
     () => (searchOpen ? cellMatcher(search.query, search.options) : null),
@@ -174,7 +299,20 @@ export function DataView(props: DataViewProps) {
     return base.filter((r) => rowMatches(r, columns.length, value, test));
   }, [shaped, test, search.filterRows, rowCount, columns.length, value]);
   const at = (r: number) => (order ? order[r]! : r);
+  const { revealCell } = props;
+  const gridReveal = useMemo(() => {
+    if (!revealCell) return null;
+    const row = order ? order.indexOf(revealCell.row) : revealCell.row;
+    return row < 0 ? null : { row, col: revealCell.col };
+    // A new request only, not a reshaped table.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [revealCell]);
   const shown = order ? order.length : rowCount;
+  const extractor = props.extractor;
+  const copySelectedCells =
+    extractor && SQL_FORMATS.has(extractor.value)
+      ? (rows: number[], cols: number[]) => void copySelectionAs(extractor, rows.map(at), cols, extractor.value)
+      : undefined;
   const matches = useMemo(
     () => (test ? findCells(order ?? Array.from({ length: rowCount }, (_, i) => i), columns.length, value, test) : []),
     [test, order, rowCount, columns.length, value],
@@ -194,6 +332,20 @@ export function DataView(props: DataViewProps) {
       searchInput.current?.select();
     });
   };
+  const { findRequest } = props;
+  useEffect(() => {
+    if (!findRequest) return;
+    if (findRequest.action === "find.inFile") onSearchOpenChange?.(true);
+    else step(findRequest.action === "find.next" ? 1 : -1);
+    // A new request only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [findRequest]);
+  // After the bar is mounted: a frame may come before the render an effect's update starts.
+  useEffect(() => {
+    if (findRequest?.action !== "find.inFile" || !searchOpen) return;
+    searchInput.current?.focus();
+    searchInput.current?.select();
+  }, [findRequest, searchOpen]);
 
   const onSort = local
     ? (column: string) => {
@@ -210,8 +362,9 @@ export function DataView(props: DataViewProps) {
       : []
     : props.sort;
 
+  const panelAtBottom = usePanelPosition((s) => s.position === "bottom");
   return (
-    <div className={styles.dataView}>
+    <div className={clsx(styles.dataView, panelAtBottom && styles.dataViewStacked)}>
       <div className={styles.dataMain}>
         {searchOpen && (
           <GridSearchBar
@@ -232,6 +385,7 @@ export function DataView(props: DataViewProps) {
             currentMatch={currentMatch}
             onFind={onSearchOpenChange && openSearch}
             revealColumn={props.revealColumn}
+            revealCell={gridReveal}
             aria-label={props["aria-label"]}
             columns={columns}
             rowCount={shown}
@@ -243,12 +397,19 @@ export function DataView(props: DataViewProps) {
             rowState={props.rowState && ((r) => props.rowState!(at(r)))}
             isModified={props.isModified && ((r, c) => props.isModified!(at(r), c))}
             editable={props.editable}
+            plainText={props.plainText}
             onResetCell={props.onResetCell && ((r, c) => props.onResetCell!(at(r), c))}
             onEdit={props.onEdit && ((r, c, v) => props.onEdit!(at(r), c, v))}
             driver={props.driver}
             sort={sort}
             onSort={onSort}
-            rowMenu={props.rowMenu && ((rows) => props.rowMenu!(rows.map(at)))}
+            copySelectedCells={copySelectedCells}
+            copyAs={extractor && ((rows) => sqlCopies(rows.map(at), extractor))}
+            rowMenu={(rows, cols) => {
+              const own = props.rowMenu?.(rows.map(at), cols) ?? [];
+              const view = viewMenu(panel, onPanelChange, props.extractor);
+              return own.length ? [...own, { kind: "separator" }, ...view] : view;
+            }}
             rowNumber={(r) => (props.firstRowNumber ?? 1) + at(r)}
             copyFormat={props.copyFormat}
             onSelectionChange={setRange}
@@ -308,8 +469,8 @@ export function DataView(props: DataViewProps) {
 /** IDEA's search bar above the grid: Match Case / Words / Regex, n/m, previous / next, Filter rows. */
 function GridSearchBar(props: {
   inputRef: RefObject<HTMLInputElement | null>;
-  search: SearchState;
-  onChange: (patch: Partial<Omit<SearchState, "current">>) => void;
+  search: DataSearch;
+  onChange: (patch: Partial<Omit<DataSearch, "current">>) => void;
   count: number;
   /** Zero-based current match; -1 when there is none. */
   active: number;
@@ -467,17 +628,6 @@ function FilterPopup(props: {
   );
 }
 
-const AGGREGATE_ROWS: ReadonlyArray<[label: string, key: keyof ReturnType<typeof aggregates>]> = [
-  ["Count", "count"],
-  ["Distinct", "distinct"],
-  ["Nulls", "nulls"],
-  ["Sum", "sum"],
-  ["Avg", "avg"],
-  ["Median", "median"],
-  ["Min", "min"],
-  ["Max", "max"],
-];
-
 function SidePanel(props: {
   panel: DataPanel;
   onPanelChange: (p: DataPanel | null) => void;
@@ -490,8 +640,9 @@ function SidePanel(props: {
   onEdit: (row: number, col: number, v: Cell) => void;
 }) {
   const { range, value, columns } = props;
+  const bottom = usePanelPosition((s) => s.position === "bottom");
   return (
-    <aside className={styles.sidePanel} aria-label={tx("Value panel")}>
+    <aside className={clsx(styles.sidePanel, bottom && styles.sidePanelBottom)} aria-label={tx("Value panel")}>
       <div className={styles.sidePanelHead}>
         <Tabs
           variant="compact"
@@ -505,6 +656,12 @@ function SidePanel(props: {
           ]}
         />
         <span className={styles.spacer} />
+        <IconButton
+          icon={bottom ? "split" : "split-horizontal"}
+          title={bottom ? "Move to Right" : "Move to Bottom"}
+          size="small"
+          onClick={() => setPanelPosition(bottom ? "right" : "bottom")}
+        />
         <IconButton icon="close" title="Hide" size="small" onClick={() => props.onPanelChange(null)} />
       </div>
       <div className={styles.sidePanelBody}>
@@ -744,14 +901,13 @@ function AggregatesView({ range, value }: { range: GridRange; value: (row: numbe
   for (let r = range.top; r <= range.bottom; r++) rows.add(r);
   for (const r of rows) for (let c = range.left; c <= range.right; c++) cells.push(value(r, c));
   const a = aggregates(cells);
-  const show = (v: number | string | null) => (v === null ? "—" : typeof v === "number" ? formatNumber(v) : v);
   return (
     <table className={styles.aggregates}>
       <tbody>
         {AGGREGATE_ROWS.map(([label, key]) => (
           <tr key={key}>
             <th scope="row">{label}</th>
-            <td>{show(a[key])}</td>
+            <td>{aggregateText(a, key) ?? "—"}</td>
           </tr>
         ))}
       </tbody>

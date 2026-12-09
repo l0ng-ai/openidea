@@ -7,8 +7,11 @@ import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { gutterIconMarkup, showContextMenu } from "@/ui";
 import { notifications, onEndpointsChanged, searchEndpoints, type EndpointEntry } from "@/workbench/contributions";
+import { aspnetEndpointsOf, aspnetHost } from "./aspnet/routeIndex";
 import { appendGeneratedRequests } from "./generatedRequests";
 import { headerCompletion } from "./headers";
+import { phpEndpointsOf } from "./php/routeIndex";
+import { pythonEndpointsOf } from "./python/routeIndex";
 import { sourceReader } from "./spring/editor";
 import { findHost } from "./spring/request";
 import { METHODS } from "./language";
@@ -22,11 +25,29 @@ export function renderEndpoint(e: EndpointEntry, host = "http://localhost:8080")
   return `### ${e.handler ?? `${e.method} ${e.url}`}\n${e.method === "*" ? "GET" : e.method} ${host}${endpointUrl(e.url)}\n`;
 }
 
+/** The development servers' default addresses (`flask run`, `uvicorn`, `artisan serve`, the Symfony server). */
+const DEFAULT_HOSTS: Record<string, string> = {
+  Flask: "http://127.0.0.1:5000",
+  FastAPI: "http://127.0.0.1:8000",
+  Laravel: "http://127.0.0.1:8000",
+  Symfony: "http://127.0.0.1:8000",
+};
+
+/** The endpoint as an HTTP Client request block, with the development server's address resolved. */
+export async function endpointRequest(endpoint: EndpointEntry): Promise<string> {
+  const root = useProject.getState().project?.root ?? null;
+  // The server address of the endpoint's module (`server.port`, context path), as for Spring mappings.
+  const host =
+    (!endpoint.pluginId && DEFAULT_HOSTS[endpoint.framework ?? ""]) ||
+    (!endpoint.pluginId && endpoint.framework === "ASP.NET Core"
+      ? await aspnetHost(endpoint.path, root)
+      : await findHost(endpoint.path, root, sourceReader));
+  return renderEndpoint(endpoint, host);
+}
+
 export async function openEndpoint(endpoint: EndpointEntry): Promise<void> {
   try {
-    // The server address of the endpoint's module (`server.port`, context path), as for Spring mappings.
-    const host = await findHost(endpoint.path, useProject.getState().project?.root ?? null, sourceReader);
-    await appendGeneratedRequests([renderEndpoint(endpoint, host)]);
+    await appendGeneratedRequests([await endpointRequest(endpoint)]);
   } catch (e) {
     notifications().notify({ level: "error", title: tx("Cannot generate the HTTP request"), body: String(e) });
   }
@@ -132,12 +153,25 @@ export function endpointEditorExtension(ctx: EditorDocContext): Extension {
           clearTimeout(this.timer);
           const seq = ++this.seq;
           const root = useProject.getState().project?.root ?? null;
-          // Only plugin endpoints get icons here; built-in providers (Spring) scan the project.
-          void searchEndpoints(root, isPluginProvider).then((entries) => {
+          // Plugin endpoints, and the file's own routes as typed (not as last saved): Flask / FastAPI
+          // in a Python file, Laravel / Symfony in a PHP file or a routes YAML, ASP.NET Core in a C#
+          // file or a Razor Page. Spring draws its own icons, with request bodies.
+          const text = () => this.view.state.doc.toString();
+          const own: Promise<EndpointEntry[]> = !root
+            ? Promise.resolve([])
+            : ctx.language === "python"
+              ? pythonEndpointsOf(root, ctx.path, text()).catch(() => [])
+              : ctx.language === "php" || ctx.language === "yaml"
+                ? Promise.resolve(phpEndpointsOf(root, ctx.path, text()))
+                : /\.(?:cs|cshtml)$/i.test(ctx.path)
+                  ? aspnetEndpointsOf(root, ctx.path, text()).catch(() => [])
+                  : Promise.resolve([]);
+          void Promise.all([searchEndpoints(root, isPluginProvider), own]).then(([plugins, routes]) => {
+            const entries = [...plugins.filter((e) => e.pluginId), ...routes];
             if (this.destroyed || seq !== this.seq) return;
             const byLine = new Map<number, EndpointEntry[]>();
             for (const e of entries) {
-              if (!e.pluginId || e.path !== ctx.path || e.line >= this.view.state.doc.lines) continue;
+              if (e.path !== ctx.path || e.line >= this.view.state.doc.lines) continue;
               const pos = this.view.state.doc.line(e.line + 1).from;
               byLine.set(pos, [...(byLine.get(pos) ?? []), e]);
             }

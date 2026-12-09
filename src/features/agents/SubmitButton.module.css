@@ -9,3 +9,21 @@
   color: var(--fg-faint);
   box-shadow: none;
 }
+
+.submit.stop {
+  background: transparent;
+  box-shadow: none;
+}
+
+.submit.stop:disabled {
+  background: transparent;
+  opacity: 0.65;
+}
+
+.submit.stop:not(:disabled):hover {
+  background: var(--bg-toolbar-hover);
+}
+
+.submit.stop:not(:disabled):active {
+  background: var(--bg-toolbar-pressed);
+}

@@ -3,6 +3,7 @@
 use crate::Repo;
 use gix::bstr::{BStr, ByteSlice};
 use ide_core::{IdeError, IdeResult};
+use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
@@ -20,7 +21,12 @@ pub(crate) fn gx(e: impl std::fmt::Display) -> IdeError {
 }
 
 pub(crate) struct Cache {
-    repo: gix::ThreadSafeRepository,
+    /// `None` after the repository was replaced or went away. gitoxide memory-maps packs, and
+    /// reading a mapping whose volume was unmounted raises SIGBUS, so that handle is never reused.
+    repo: Option<gix::ThreadSafeRepository>,
+    /// The git and common directories `repo` was opened from.
+    dirs: [PathBuf; 2],
+    handles: Option<DirHandles>,
     files: [PathBuf; 4],
     stamp: Vec<Option<(SystemTime, u64)>>,
     /// `objects/pack` directory and its modification time. An external
@@ -39,7 +45,7 @@ fn cache_files(git_dir: &Path, common_dir: &Path) -> [PathBuf; 4] {
     ]
 }
 
-fn stamp(files: &[PathBuf]) -> Vec<Option<(SystemTime, u64)>> {
+pub(crate) fn stamp(files: &[PathBuf]) -> Vec<Option<(SystemTime, u64)>> {
     files
         .iter()
         .map(|f| {
@@ -47,6 +53,49 @@ fn stamp(files: &[PathBuf]) -> Vec<Option<(SystemTime, u64)>> {
             Some((metadata.modified().ok()?, metadata.len()))
         })
         .collect()
+}
+
+/// Tells whether the repository's directories are still the ones its handle was opened from.
+///
+/// Comparing paths is not enough: a remounted volume can have the same device, inodes and
+/// modification times. A descriptor opened before the unmount stays invalid after it.
+#[cfg(unix)]
+struct DirHandles([std::fs::File; 2]);
+
+#[cfg(unix)]
+impl DirHandles {
+    fn open(dirs: &[PathBuf; 2]) -> Option<Self> {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        // Any other descriptor makes a normal unmount (Eject) fail because the volume is busy.
+        #[cfg(target_os = "macos")]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_EVTONLY);
+        Some(Self([options.open(&dirs[0]).ok()?, options.open(&dirs[1]).ok()?]))
+    }
+
+    fn is_current(&self, dirs: &[PathBuf; 2]) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        self.0.iter().zip(dirs).all(|(held, dir)| match (held.metadata(), std::fs::metadata(dir)) {
+            (Ok(held), Ok(now)) => (held.dev(), held.ino()) == (now.dev(), now.ino()),
+            _ => false,
+        })
+    }
+}
+
+// ponytail: existence only, because an open directory handle blocks renaming it on Windows.
+// A volume that returns between two calls goes unnoticed; compare file ids if that matters.
+#[cfg(not(unix))]
+struct DirHandles;
+
+#[cfg(not(unix))]
+impl DirHandles {
+    fn open(dirs: &[PathBuf; 2]) -> Option<Self> {
+        Self.is_current(dirs).then_some(Self)
+    }
+
+    fn is_current(&self, dirs: &[PathBuf; 2]) -> bool {
+        dirs.iter().all(|dir| dir.is_dir())
+    }
 }
 
 /// The pack directory's modification time: adding or removing a pack file
@@ -57,16 +106,26 @@ fn pack_stamp(pack_dir: &Path) -> Option<SystemTime> {
 
 pub(crate) fn discover(path: &Path) -> IdeResult<Option<Repo>> {
     let start = if path.is_file() { path.parent().unwrap_or(path) } else { path };
-    if let Err(e) = gix::discover::upwards(start) {
-        use gix::discover::upwards::Error as E;
-        return match e.downcast_any_ref::<E>() {
-            Some(
-                E::NoGitRepository { .. } | E::NoGitRepositoryWithinCeiling { .. } | E::NoGitRepositoryWithinFs { .. },
-            ) => Ok(None),
-            _ => Err(gx(e)),
-        };
-    }
-    let ts = gix::ThreadSafeRepository::discover(start).map_err(gx)?;
+    let found = match gix::discover::upwards(start) {
+        Ok((found, _trust)) => found,
+        Err(e) => {
+            use gix::discover::upwards::Error as E;
+            return match e.downcast_any_ref::<E>() {
+                Some(
+                    E::NoGitRepository { .. }
+                    | E::NoGitRepositoryWithinCeiling { .. }
+                    | E::NoGitRepositoryWithinFs { .. },
+                ) => Ok(None),
+                _ => Err(gx(e)),
+            };
+        }
+    };
+    // Opened like `gix()` reopens it, not with `ThreadSafeRepository::discover`: that picks the
+    // options for the folder owner's trust, and for a repository another user owns (reduced trust)
+    // they cap the object database at 32 pack indices. A repository with more packs then fails to
+    // read any object, so `HEAD` doesn't resolve (#7138). Trust is still decided per repository.
+    let (git_dir, worktree) = found.into_repository_and_work_tree_directories();
+    let ts = gix::ThreadSafeRepository::open(worktree.unwrap_or(git_dir)).map_err(gx)?;
     let repo = ts.to_thread_local();
     let Some(workdir) = repo.workdir() else {
         // Bare repositories have no worktree to show changes for.
@@ -77,7 +136,16 @@ pub(crate) fn discover(path: &Path) -> IdeResult<Option<Repo>> {
     let common_dir = absolute(repo.common_dir())?;
     let files = cache_files(&git_dir, &common_dir);
     let pack_dir = common_dir.join("objects").join("pack");
-    let cache = Cache { stamp: stamp(&files), files, repo: ts, pack_stamp: pack_stamp(&pack_dir), pack_dir };
+    let dirs = [git_dir.clone(), common_dir];
+    let cache = Cache {
+        stamp: stamp(&files),
+        files,
+        repo: Some(ts),
+        handles: DirHandles::open(&dirs),
+        dirs,
+        pack_stamp: pack_stamp(&pack_dir),
+        pack_dir,
+    };
     Ok(Some(Repo {
         execution_allowed: std::sync::atomic::AtomicBool::new(false),
         git_executable: std::sync::RwLock::new(crate::opening_git_executable()),
@@ -86,6 +154,7 @@ pub(crate) fn discover(path: &Path) -> IdeResult<Option<Repo>> {
         inner: std::sync::Mutex::new(cache),
         ignored: Default::default(),
         cli_status: Default::default(),
+        stale: std::sync::atomic::AtomicBool::new(false),
         automatic_shelf: Default::default(),
         log_index: Default::default(),
         ref_decorations: Default::default(),
@@ -93,6 +162,7 @@ pub(crate) fn discover(path: &Path) -> IdeResult<Option<Repo>> {
         conflict_mutation: Default::default(),
         amend_recovery: Default::default(),
         incoming_observations: Default::default(),
+        blames: Default::default(),
     }))
 }
 
@@ -113,28 +183,73 @@ pub(crate) fn absolute(p: &Path) -> IdeResult<PathBuf> {
 }
 
 impl Repo {
+    pub(crate) fn stale_error(&self) -> IdeError {
+        IdeError::unavailable(format!("git repository is no longer valid: {}", self.root.display()))
+    }
+
+    /// Verifies that the worktree root and its git directory exist on disk. A missing one marks
+    /// the repository stale and is logged once; when both are back (a drive reconnected, `git
+    /// worktree repair`), the mark is cleared, so a stale repository costs two `stat`s per check.
+    pub fn check_valid(&self) -> IdeResult<()> {
+        use std::sync::atomic::Ordering;
+        if self.root.is_dir() && self.git_dir.is_dir() {
+            if self.stale.swap(false, Ordering::AcqRel) {
+                tracing::info!("git repository is valid again: {}", self.root.display());
+            }
+            return Ok(());
+        }
+        if !self.stale.swap(true, Ordering::AcqRel) {
+            tracing::warn!(
+                "git repository is no longer valid, skipping it until it is back: worktree {}, git dir {}",
+                self.root.display(),
+                self.git_dir.display()
+            );
+        }
+        Err(self.stale_error())
+    }
+
     /// A thread-local gitoxide handle; reopened when configuration or packed refs change.
     /// gitoxide's packed-ref snapshot only reloads for a newer mtime, which a replacement may preserve.
+    /// A volume lost after this returns can still raise SIGBUS in the caller: gitoxide can't read
+    /// packs without mapping them.
     pub(crate) fn gix(&self) -> IdeResult<gix::Repository> {
         let _scope = self.execution_scope();
+        self.check_valid()?;
         if !self.execution_allowed.load(std::sync::atomic::Ordering::Acquire) {
             return gix::open_opts(&self.git_dir, gix::open::Options::default().filter_config_section(|_| false))
                 .map_err(gx);
         }
         let mut cache = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if !cache.handles.as_ref().is_some_and(|handles| handles.is_current(&cache.dirs)) {
+            cache.repo = None;
+            // Before the repository is opened, so that losing the volume meanwhile is noticed.
+            cache.handles = DirHandles::open(&cache.dirs);
+            if cache.handles.is_none() {
+                return Err(self.stale_error());
+            }
+        }
         let now = stamp(&cache.files);
         let pack_now = pack_stamp(&cache.pack_dir);
-        if now != cache.stamp || pack_now != cache.pack_stamp {
+        if cache.repo.is_none() || now != cache.stamp || pack_now != cache.pack_stamp {
             match gix::ThreadSafeRepository::open(&self.git_dir) {
                 Ok(fresh) => {
-                    cache.repo = fresh;
+                    cache.repo = Some(fresh);
                     cache.stamp = now;
                     cache.pack_stamp = pack_now;
                 }
-                Err(e) => tracing::warn!("reopening repository failed: {e}"),
+                Err(e) => {
+                    // Retried on the next change, not on every call (which flooded the log).
+                    cache.stamp = now;
+                    cache.pack_stamp = pack_now;
+                    self.check_valid()?;
+                    if cache.repo.is_none() {
+                        return Err(gx(e));
+                    }
+                    tracing::warn!("reopening repository failed: {e}");
+                }
             }
         }
-        let mut repo = cache.repo.to_thread_local();
+        let mut repo = cache.repo.as_ref().ok_or_else(|| self.stale_error())?.to_thread_local();
         repo.object_cache_size_if_unset(4 * 1024 * 1024);
         Ok(repo)
     }
@@ -144,6 +259,40 @@ impl Repo {
     pub(crate) fn rel_path(&self, path: &Path) -> IdeResult<String> {
         let _scope = self.execution_scope();
         Ok(self.index_spelling(self.given_rel_path(path)?))
+    }
+
+    /// Where HEAD has the file at `rel` when it lacks `rel`: the source of a staged rename, as
+    /// status reports it in `renamed_from`. Only a path that the index has and HEAD lacks pays for
+    /// comparing HEAD's tree with the index; a failure there counts as no rename.
+    pub(crate) fn committed_path(&self, rel: &str) -> Option<String> {
+        let lookup = || -> IdeResult<Option<String>> {
+            let repo = self.gix()?;
+            let index = repo.index_or_empty().map_err(gx)?;
+            if rel.is_empty() || index.entry_by_path(rel.as_bytes().as_bstr()).is_none() {
+                return Ok(None);
+            }
+            let Some(tree) = tree_of(&repo, "HEAD")? else { return Ok(None) };
+            if tree.lookup_entry_by_path(Path::new(rel)).map_err(gx)?.is_some() {
+                return Ok(None);
+            }
+            let mut source = None;
+            repo.tree_index_status(&tree.id, &index, None, crate::status::staged_renames(), |change, _, _| {
+                use gix::diff::index::ChangeRef;
+                if let ChangeRef::Rewrite { source_location, location, copy: false, .. } = change
+                    && location.as_ref() == rel.as_bytes()
+                {
+                    source = Some(to_string(source_location.as_ref()));
+                    return Ok(std::ops::ControlFlow::Break(()));
+                }
+                Ok(std::ops::ControlFlow::Continue(()))
+            })
+            .map_err(gx)?;
+            Ok(source)
+        };
+        lookup().unwrap_or_else(|e| {
+            tracing::debug!("no committed name for {rel}: {}", e.message);
+            None
+        })
     }
 
     /// The blob of `path` at `rev`. A revision may spell a file differently from the index (a
@@ -160,6 +309,29 @@ impl Repo {
             return Ok(Some(bytes));
         }
         blob_at(&repo, &indexed, rev)
+    }
+
+    /// Raw bytes of the selected commit or index entry, bounded before loading its blob.
+    pub fn file_bytes_at_bounded(&self, path: &Path, rev: &str, max: usize) -> IdeResult<Option<Vec<u8>>> {
+        let _scope = self.execution_scope();
+        let repo = self.gix()?;
+        let given = self.given_rel_path(path)?;
+        let indexed = self.index_spelling(given.clone());
+        let Some((mode, id)) = revision_entry(&repo, &given, &indexed, rev)? else { return Ok(None) };
+        if !mode.is_blob_or_symlink() {
+            return Ok(None);
+        }
+        if let Some(header) = repo.try_find_header(id).map_err(gx)? {
+            if header.size() > max as u64 {
+                return Err(IdeError::invalid(format!("{} is too large to preview", path.display())));
+            }
+            return Ok(Some(repo.find_object(id).map_err(gx)?.detach().data));
+        }
+        // A partial clone may only have the tree. Keep Git's on-demand fetch under
+        // the repository's execution policy and cap the bytes captured from it.
+        let args = ["cat-file", "blob", &id.to_string()];
+        let out = crate::cli::run_bounded(self.root(), &args, &ide_core::CancellationToken::new(), max)?;
+        Ok(Some(out.stdout))
     }
 
     pub fn diff_entry_at(&self, path: &Path, rev: &str) -> IdeResult<Option<DiffEntry>> {
@@ -183,22 +355,24 @@ impl Repo {
                 .and_then(|child| child.head().ok()?.1);
             return Ok(Some(DiffEntry { mode: "160000".into(), gitlink }));
         }
-        let entry = if !rev.starts_with(':') && indexed != given {
-            match entry_at(&repo, &given, rev)? {
-                Some(entry) => Some(entry),
-                None => entry_at(&repo, &indexed, rev)?,
-            }
-        } else {
-            entry_at(&repo, &indexed, rev)?
-        };
+        let entry = revision_entry(&repo, &given, &indexed, rev)?;
         Ok(entry.map(|(mode, id)| DiffEntry {
             mode: format!("{:o}", mode.value()),
             gitlink: mode.is_commit().then(|| id.to_string()),
         }))
     }
 
-    /// `path` relative to the worktree, spelled as given.
+    /// `path` relative to the worktree, spelled as given but for Unicode composition ([`Self::git_spelling`]).
     pub(crate) fn given_rel_path(&self, path: &Path) -> IdeResult<String> {
+        let rel = self.literal_rel_path(path)?;
+        Ok(match self.git_spelling(Path::new(&rel)) {
+            Cow::Owned(composed) => composed.to_string_lossy().into_owned(),
+            Cow::Borrowed(_) => rel,
+        })
+    }
+
+    /// `path` relative to the worktree, spelled exactly as given.
+    pub(crate) fn literal_rel_path(&self, path: &Path) -> IdeResult<String> {
         let rel = if path.is_absolute() {
             self.strip_root(path)
                 .ok_or_else(|| IdeError::invalid(format!("{} is outside the repository", path.display())))?
@@ -219,6 +393,16 @@ impl Repo {
             }
         }
         Ok(parts.join("/"))
+    }
+
+    /// `rel` with its names precomposed (NFC) where Git precomposes them ([`precomposes_unicode`]):
+    /// Finder and the other macOS file APIs write names decomposed, and Git stores and matches the
+    /// composed form.
+    pub(crate) fn git_spelling<'a>(&self, rel: &'a Path) -> Cow<'a, Path> {
+        match gix::utils::str::precompose_path(rel.into()) {
+            Cow::Owned(composed) if self.gix().is_ok_and(|repo| precomposes_unicode(&repo)) => Cow::Owned(composed),
+            _ => Cow::Borrowed(rel),
+        }
     }
 
     /// `rel` as the index spells it. On a case-insensitive worktree (`core.ignoreCase`) the
@@ -280,6 +464,12 @@ pub(crate) fn ignores_case(repo: &gix::Repository) -> bool {
     repo.config_snapshot().boolean("core.ignoreCase").unwrap_or(false)
 }
 
+/// Whether Git precomposes the names it reads from the disk and is given (`core.precomposeUnicode`,
+/// which `git init`/`clone` turn on for macOS file systems; other platforms' Git ignores it).
+pub(crate) fn precomposes_unicode(repo: &gix::Repository) -> bool {
+    cfg!(target_os = "macos") && repo.config_snapshot().boolean("core.precomposeUnicode").unwrap_or(false)
+}
+
 /// The index's spelling of the file or directory `rel` when it differs only in ASCII case
 /// (git's own case folding), `None` when the index has `rel` as spelled or not at all.
 fn index_spelling(index: &gix::index::State, rel: &str) -> Option<String> {
@@ -332,6 +522,22 @@ pub(crate) fn worktree_mode(root: &Path, rel: &str) -> IdeResult<Option<String>>
 /// `160000`…), `None` when the path is absent there. Same `rev` rules as [`blob_at`].
 pub(crate) fn mode_at(repo: &gix::Repository, rel: &str, rev: &str) -> IdeResult<Option<String>> {
     Ok(entry_at(repo, rel, rev)?.map(|(mode, _)| format!("{:o}", mode.value())))
+}
+
+/// Prefer the spelling in the revision to a later case-only rename in the index.
+fn revision_entry(
+    repo: &gix::Repository,
+    given: &str,
+    indexed: &str,
+    rev: &str,
+) -> IdeResult<Option<(gix::objs::tree::EntryMode, gix::ObjectId)>> {
+    if !rev.starts_with(':')
+        && indexed != given
+        && let Some(entry) = entry_at(repo, given, rev)?
+    {
+        return Ok(Some(entry));
+    }
+    entry_at(repo, indexed, rev)
 }
 
 fn entry_at(
@@ -511,4 +717,135 @@ pub(crate) fn is_ignored(repo: &gix::Repository, rel: &str) -> IdeResult<bool> {
 
 pub(crate) fn to_string(b: &BStr) -> String {
     b.to_str_lossy().into_owned()
+}
+
+/// The encoding `commit`'s `encoding` header names (`i18n.commitEncoding` when it was made), when
+/// it is one other than UTF-8 that the IDE can decode.
+pub(crate) fn commit_encoding(commit: &gix::Commit<'_>) -> Option<&'static encoding_rs::Encoding> {
+    let label = commit.decode().ok()?.encoding?;
+    encoding_rs::Encoding::for_label(label.trim()).filter(|encoding| *encoding != encoding_rs::UTF_8)
+}
+
+/// Text of a commit (its message or a name in it) decoded from `encoding`, as `git log
+/// --encoding=UTF-8` shows it.
+pub(crate) fn commit_text(text: &BStr, encoding: Option<&'static encoding_rs::Encoding>) -> String {
+    match encoding {
+        Some(encoding) => encoding.decode_without_bom_handling(text).0.into_owned(),
+        None => to_string(text),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::process::Command;
+    use std::sync::Arc;
+
+    fn run(cmd: &mut Command) {
+        assert!(cmd.status().unwrap().success(), "{cmd:?}");
+    }
+
+    /// The Git Log filters a short name that is both a tag and a local branch by git's own
+    /// disambiguated forms (`git rev-parse --abbrev-ref=strict`): `tags/<name>`, `heads/<name>`,
+    /// or the full ref when another ref takes those.
+    #[test]
+    fn resolves_disambiguated_short_names_of_a_tag_and_branch_sharing_a_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        run(Command::new("git").args(["init", "-q", "-b", "main"]).arg(&root));
+        let git = |args: &[&str]| {
+            let out = Command::new("git").current_dir(&root).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        for message in ["one", "two"] {
+            git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", message]);
+        }
+        git(&["tag", "release"]);
+        git(&["branch", "release", "HEAD~1"]);
+        let tag = git(&["rev-parse", "refs/tags/release"]);
+        let branch = git(&["rev-parse", "refs/heads/release"]);
+        assert_ne!(tag, branch);
+        let repo = discover(&root).unwrap().unwrap().gix().unwrap();
+        assert_eq!(resolve(&repo, "tags/release").unwrap().to_string(), tag);
+        assert_eq!(resolve(&repo, "heads/release").unwrap().to_string(), branch);
+        assert_eq!(resolve(&repo, "refs/heads/release").unwrap().to_string(), branch);
+    }
+
+    /// More pack indices than the 32 slots `gix` gives a repository another user owns (#7138). The
+    /// owner can't be changed in a test, so this pins that discovery opens with slots sized by the
+    /// pack directory: objects in every pack stay readable through the cached handle.
+    #[test]
+    fn a_repository_with_many_packs_reads_objects_from_all_of_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        run(Command::new("git").args(["init", "-q", "-b", "main"]).arg(&root));
+        let git = |args: &[&str]| {
+            let out = Command::new("git").current_dir(&root).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["config", "gc.auto", "0"]);
+        git(&["config", "maintenance.auto", "false"]);
+        let mut oids = Vec::new();
+        for i in 0..40 {
+            std::fs::write(root.join(format!("f{i}.txt")), format!("{i}\n")).unwrap();
+            git(&["add", "."]);
+            git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", &format!("c{i}")]);
+            oids.push(git(&["rev-parse", "HEAD"]));
+            let mut pack = Command::new("git")
+                .current_dir(&root)
+                .args(["pack-objects", "-q", "--revs", ".git/objects/pack/pack"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            use std::io::Write;
+            let range = if i == 0 { "HEAD\n" } else { "HEAD\n^HEAD~1\n" };
+            pack.stdin.take().unwrap().write_all(range.as_bytes()).unwrap();
+            assert!(pack.wait().unwrap().success());
+            git(&["prune-packed"]);
+        }
+        let packs = std::fs::read_dir(root.join(".git/objects/pack"))
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "idx"))
+            .count();
+        assert!(packs > 32, "{packs} pack indices");
+        let repo = discover(&root).unwrap().unwrap();
+        let gix = repo.gix().unwrap();
+        assert_eq!(gix.head_id().unwrap().to_string(), *oids.last().unwrap());
+        for oid in &oids {
+            gix.find_commit(gix::ObjectId::from_hex(oid.as_bytes()).unwrap()).unwrap();
+        }
+    }
+
+    /// What a remounted volume looks like: every path and modification time is the same, but
+    /// the files that the old handle mapped are gone. `tests/volume_loss.rs` does it for real.
+    #[test]
+    fn a_replaced_repository_is_reopened_even_when_its_stamps_are_the_same() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        let copy = tmp.path().join("copy");
+        run(Command::new("git").args(["init", "-q"]).arg(&root));
+        let repo = discover(&root).unwrap().unwrap();
+        repo.set_execution_allowed(true);
+        let store = || repo.gix().unwrap().objects.store();
+        let stamps = || {
+            let cache = repo.inner.lock().unwrap();
+            (stamp(&cache.files), pack_stamp(&cache.pack_dir))
+        };
+        let (first, before) = (store(), stamps());
+        assert!(Arc::ptr_eq(&first, &store()), "an unchanged repository keeps its handle");
+
+        run(Command::new("cp").arg("-pR").arg(&root).arg(&copy));
+        std::fs::rename(&root, tmp.path().join("old")).unwrap();
+        assert!(repo.gix().is_err());
+        assert!(repo.gix().is_err());
+        std::fs::rename(&copy, &root).unwrap();
+
+        assert_eq!(stamps(), before, "the stamps must not be what triggers the reopen");
+        let second = store();
+        assert!(!Arc::ptr_eq(&first, &second), "the handle to the replaced repository was reused");
+        assert!(Arc::ptr_eq(&second, &store()), "it is reopened once");
+    }
 }

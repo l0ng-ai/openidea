@@ -5,7 +5,7 @@ import { registerActions } from "@/platform/actions";
 import { ContextMenuHost } from "@/ui";
 import { occurrenceNavigator } from "@/workbench/contributions";
 import { TestResults } from "./testing";
-import { TestTreeView } from "./TestTreeView";
+import { TestStatusBar, TestTreeView } from "./TestTreeView";
 import { testTree } from "./testTree";
 
 const nav = vi.hoisted(() => ({
@@ -35,6 +35,8 @@ function results() {
 function Host(props: {
   onRunTests?: (ids: string[], debug: boolean) => void;
   canRunTests?: (ids: string[]) => boolean | Promise<boolean>;
+  onUpdateSnapshots?: (ids: string[]) => void;
+  canUpdateSnapshots?: (ids: string[]) => boolean;
 }) {
   return (
     <>
@@ -83,6 +85,8 @@ describe("TestTreeView", () => {
       expect.objectContaining({ path: "MathTest.java", line: 9 }),
       "/p",
       true,
+      undefined,
+      undefined,
     );
   });
 
@@ -98,6 +102,21 @@ describe("TestTreeView", () => {
       "diff.compareTexts",
       expect.objectContaining({ left: { text: "1", label: "Expected" }, right: { text: "2", label: "Actual" } }),
     );
+  });
+
+  it("context menu: Update Snapshot on a snapshot mismatch and its suite, not on other failures", () => {
+    const onUpdateSnapshots = vi.fn();
+    const canUpdateSnapshots = vi.fn((ids: string[]) => ids[0] !== "other");
+    render(<Host onUpdateSnapshots={onUpdateSnapshots} canUpdateSnapshots={canUpdateSnapshots} />);
+    fireEvent.contextMenu(screen.getByText("MathTest"));
+    fireEvent.click(screen.getByText("Update Snapshot"));
+    expect(onUpdateSnapshots).toHaveBeenCalledWith(["MathTest"]);
+    fireEvent.contextMenu(screen.getByText("subs()"));
+    fireEvent.click(screen.getByText("Update Snapshot"));
+    expect(onUpdateSnapshots).toHaveBeenLastCalledWith(["MathTest\u0000subs()"]);
+    canUpdateSnapshots.mockReturnValue(false);
+    fireEvent.contextMenu(screen.getByText("subs()"));
+    expect(screen.queryByText("Update Snapshot")).toBeNull();
   });
 
   it("context menu: Diagnose with Agent passes the selected failure to the agents action (#4716)", async () => {
@@ -149,6 +168,28 @@ describe("TestTreeView", () => {
       }
     },
   );
+});
+
+it("shows Rerun Automatically only where watch mode applies", () => {
+  const { unmount } = render(<Host />);
+  expect(screen.queryByRole("button", { name: "Rerun Automatically" })).toBeNull();
+  unmount();
+  const toggle = vi.fn();
+  render(
+    <TestTreeView
+      results={results()}
+      version={1}
+      cwd="/p"
+      selected={null}
+      onSelect={() => {}}
+      running
+      rerunAutomatically={{ on: true, toggle }}
+    />,
+  );
+  const button = screen.getByRole("button", { name: "Rerun Automatically" });
+  expect(button.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(button);
+  expect(toggle).toHaveBeenCalledOnce();
 });
 
 describe("Previous / Next Failed Test", () => {
@@ -237,6 +278,8 @@ describe("Previous / Next Failed Test", () => {
       expect.objectContaining({ path: "DbTest.java", line: 20 }),
       "/p",
       false,
+      undefined,
+      undefined,
     );
     go(-1, true);
     // reads() has no location: nothing to open.
@@ -639,5 +682,152 @@ describe("Select First Failed Test When Finished", () => {
     expect(testTree.toggleSelectFirstFailed).toBeNull();
     render(view);
     expect(testTree.selectFirstFailed).toBe(true);
+  });
+});
+
+describe("Track Running Test", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    onSelect.mockClear();
+  });
+  afterEach(() => localStorage.clear());
+
+  const onSelect = vi.fn();
+  function Host({ results, version, running }: { results: TestResults; version: number; running: boolean }) {
+    const [selected, setSelected] = useState<string | null>(null);
+    return (
+      <TestTreeView
+        results={results}
+        version={version}
+        cwd="/p"
+        selected={selected}
+        onSelect={(id) => {
+          onSelect(id);
+          setSelected(id);
+        }}
+        running={running}
+      />
+    );
+  }
+  const selectedRows = () => screen.queryAllByRole("treeitem", { selected: true }).map((r) => r.textContent);
+  const enable = (on = true) =>
+    localStorage.setItem("openidea.run.testFilters", JSON.stringify({ showPassed: true, trackRunning: on }));
+
+  it("selects each test as it starts, opening its collapsed suites", () => {
+    enable();
+    const results = new TestResults();
+    results.apply([{ type: "start", path: ["ApiTest", "lists()"] }]);
+    const { rerender } = render(<Host results={results} version={1} running />);
+    expect(selectedRows()).toEqual(["lists()"]);
+    expect(results.get(onSelect.mock.lastCall![0])!.name).toBe("lists()");
+
+    act(() => testTree.collapseAll!());
+    results.apply([
+      { type: "result", path: ["ApiTest", "lists()"], status: "passed" },
+      { type: "start", path: ["ApiTest", "Auth", "Tokens", "refreshes()"] },
+    ]);
+    rerender(<Host results={results} version={2} running />);
+    expect(selectedRows()).toEqual(["refreshes()"]);
+  });
+
+  it("selects the latest of several tests that start together and keeps the selection while they finish", () => {
+    enable();
+    const results = new TestResults();
+    results.apply([{ type: "start", path: ["pkg", "TestA"] }]);
+    const { rerender } = render(<Host results={results} version={1} running />);
+    results.apply([
+      { type: "start", path: ["pkg", "TestB"] },
+      { type: "start", path: ["pkg", "TestC"] },
+    ]);
+    rerender(<Host results={results} version={2} running />);
+    expect(selectedRows()).toEqual(["TestC"]);
+
+    // A test finishing, or one that was already running, doesn't move the selection.
+    results.apply([{ type: "result", path: ["pkg", "TestC"], status: "passed" }]);
+    rerender(<Host results={results} version={3} running />);
+    expect(selectedRows()).toEqual(["TestC"]);
+    fireEvent.mouseDown(screen.getByText("TestA"));
+    results.apply([{ type: "result", path: ["pkg", "TestB"], status: "passed" }]);
+    rerender(<Host results={results} version={4} running />);
+    expect(selectedRows()).toEqual(["TestA"]);
+
+    // The next test to start takes the selection again.
+    results.apply([{ type: "start", path: ["pkg", "TestD"] }]);
+    rerender(<Host results={results} version={5} running />);
+    expect(selectedRows()).toEqual(["TestD"]);
+  });
+
+  it("switched on mid-run, waits for the next test to start", () => {
+    enable(false);
+    const results = new TestResults();
+    results.apply([{ type: "start", path: ["pkg", "TestA"] }]);
+    const { rerender } = render(<Host results={results} version={1} running />);
+    act(() => testTree.toggleTrackRunning!());
+    rerender(<Host results={results} version={2} running />);
+    expect(selectedRows()).toEqual([]);
+    results.apply([{ type: "start", path: ["pkg", "TestB"] }]);
+    rerender(<Host results={results} version={3} running />);
+    expect(selectedRows()).toEqual(["TestB"]);
+  });
+
+  it("is on by default, as in IDEA, and follows nothing once the run has finished", () => {
+    let results = new TestResults();
+    results.apply([{ type: "start", path: ["ApiTest", "lists()"] }]);
+    const { unmount } = render(<Host results={results} version={1} running />);
+    expect(selectedRows()).toEqual(["lists()"]);
+    unmount();
+    onSelect.mockClear();
+
+    enable(false);
+    results = new TestResults();
+    results.apply([{ type: "start", path: ["ApiTest", "lists()"] }]);
+    const off = render(<Host results={results} version={1} running />);
+    expect(selectedRows()).toEqual([]);
+    off.unmount();
+
+    enable();
+    results = new TestResults();
+    results.apply([{ type: "start", path: ["ApiTest", "lists()"] }]);
+    render(<Host results={results} version={1} running={false} />);
+    expect(selectedRows()).toEqual([]);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("the Test Runner Options toggle is remembered across sessions", () => {
+    const results = new TestResults();
+    const view = <Host results={results} version={1} running={false} />;
+    const { unmount } = render(view);
+    expect(testTree.trackRunning).toBe(true);
+    act(() => testTree.toggleTrackRunning!());
+    expect(testTree.trackRunning).toBe(false);
+    unmount();
+    expect(testTree.toggleTrackRunning).toBeNull();
+    render(view);
+    expect(testTree.trackRunning).toBe(false);
+  });
+});
+
+describe("TestStatusBar", () => {
+  // A runner that reports each test's time but no total (JUnit's tree messages) still shows the run's time.
+  it("shows the tests' summed time when the runner reports no total", () => {
+    const r = new TestResults();
+    r.apply([
+      { type: "result", path: ["MathTest", "adds()"], status: "passed", durationMs: 1000 },
+      { type: "result", path: ["MathTest", "subs()"], status: "passed", durationMs: 103 },
+    ]);
+    r.finish(0);
+    render(<TestStatusBar results={r} version={r.version} running={false} />);
+    expect(screen.getByRole("status").textContent).toContain("1.1 s");
+  });
+
+  it("prefers the runner's own total", () => {
+    const r = new TestResults();
+    r.apply([
+      { type: "result", path: ["MathTest", "adds()"], status: "passed", durationMs: 10 },
+      { type: "summary", durationMs: 2500 },
+    ]);
+    r.finish(0);
+    render(<TestStatusBar results={r} version={r.version} running={false} />);
+    expect(screen.getByRole("status").textContent).toContain("2.5 s");
   });
 });

@@ -9,10 +9,32 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 pub(crate) struct Created {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub path: PathBuf,
+    pub cwd: PathBuf,
     pub branch: String,
     pub base: String,
     pub base_commit: String,
+}
+
+const OWNERSHIP_MARKER: &str = "openidea-worktree.json";
+const OWNERSHIP_TAG: &str = "openidea-agent";
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorktreeOwnership {
+    owner: String,
+    task_id: String,
+    worktree_root: PathBuf,
+    repo_root: PathBuf,
+}
+
+/// Returns the canonical root of the Git repository containing `project_root`, if any.
+pub fn canonical_repo_root(project_root: &Path) -> IdeResult<Option<PathBuf>> {
+    match Repo::discover(project_root)? {
+        Some(repo) => Ok(Some(dunce::canonicalize(repo.root())?)),
+        None => Ok(None),
+    }
 }
 
 /// The repository of `path`, free to execute: the host runs every agent command that
@@ -28,9 +50,10 @@ fn discover(path: &Path) -> IdeResult<Option<Repo>> {
 /// The repositories of a project with nested ones (an own `.git` under the project root, not a
 /// submodule), with the folder their files are named from: the root of the repository holding
 /// `cwd`, else `cwd`. `None` when only the repository holding `cwd` (if any) is there.
+/// Repositories in folders the outer one ignores are left out, as their files are.
 fn nested_repos(cwd: &Path) -> IdeResult<Option<(PathBuf, Vec<Repo>)>> {
     let Ok(cwd) = dunce::canonicalize(cwd) else { return Ok(None) };
-    let found = ide_vcs::Repos::discover(&cwd, &|_| false)?;
+    let found = ide_vcs::Repos::discover_unignored(&cwd, &|_| false)?;
     if found.all().iter().all(|r| cwd.starts_with(r.root())) {
         return Ok(None);
     }
@@ -157,9 +180,38 @@ pub(crate) fn head_commit(cwd: &Path) -> IdeResult<Option<String>> {
     }
 }
 
-/// `git worktree add -b agent/<slug> <dir>/<slug> <base>`.
+#[cfg(test)]
 pub(crate) fn create(project_root: &Path, worktrees_dir: &Path, title: &str, base: Option<&str>) -> IdeResult<Created> {
+    create_for_task(project_root, worktrees_dir, "", title, base)
+}
+
+/// `git worktree add -b agent/<slug> <dir>/<slug> <base>`.
+/// Records an ownership marker in the linked worktree's private `git_dir` and preserves any
+/// project-relative subdirectory inside `project_root` when `project_root` is below `repo.root()`.
+pub(crate) fn create_for_task(
+    project_root: &Path,
+    worktrees_dir: &Path,
+    task_id: &str,
+    title: &str,
+    base: Option<&str>,
+) -> IdeResult<Created> {
     let repo = repo_at(project_root)?;
+    let canon_repo = dunce::canonicalize(repo.root())?;
+    let canon_proj = dunce::canonicalize(project_root)?;
+    let rel_subdir = if canon_proj != canon_repo {
+        canon_proj
+            .strip_prefix(&canon_repo)
+            .map_err(|_| {
+                IdeError::invalid(format!(
+                    "{} is outside git repository {}",
+                    canon_proj.display(),
+                    canon_repo.display()
+                ))
+            })?
+            .to_path_buf()
+    } else {
+        PathBuf::new()
+    };
     let (base, base_commit) = match base.map(str::trim).filter(|b| !b.is_empty()) {
         Some(b) => {
             let commit =
@@ -177,7 +229,244 @@ pub(crate) fn create(project_root: &Path, worktrees_dir: &Path, title: &str, bas
     let path = worktrees_dir.join(&slug);
     let branch = format!("agent/{slug}");
     repo.add_worktree(&path, &base_commit, Some(&branch))?;
-    Ok(Created { path, branch, base, base_commit })
+
+    let canon_wt = match dunce::canonicalize(&path) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = repo.remove_worktree(&path, false);
+            return Err(e.into());
+        }
+    };
+    let wt_repo = match repo_at(&canon_wt) {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = repo.remove_worktree(&path, false);
+            return Err(e);
+        }
+    };
+    let [git_dir, common_dir] = match wt_repo.metadata_dirs() {
+        Ok(dirs) => dirs,
+        Err(e) => {
+            let _ = repo.remove_worktree(&path, false);
+            return Err(e);
+        }
+    };
+    if dunce::canonicalize(&git_dir).ok() == dunce::canonicalize(&common_dir).ok() {
+        let _ = repo.remove_worktree(&path, false);
+        return Err(IdeError::internal("linked worktree did not receive a separate git metadata directory"));
+    }
+    let marker = WorktreeOwnership {
+        owner: OWNERSHIP_TAG.to_owned(),
+        task_id: task_id.to_owned(),
+        worktree_root: canon_wt.clone(),
+        repo_root: canon_repo,
+    };
+    if let Err(e) = serde_json::to_vec_pretty(&marker)
+        .map_err(|e| IdeError::internal(e.to_string()))
+        .and_then(|bytes| ide_vfs::write_atomic(&git_dir.join(OWNERSHIP_MARKER), &bytes))
+    {
+        let _ = repo.remove_worktree(&path, false);
+        return Err(e);
+    }
+
+    let raw_cwd = if rel_subdir.as_os_str().is_empty() { canon_wt.clone() } else { canon_wt.join(&rel_subdir) };
+    if !raw_cwd.is_dir() {
+        let _ = repo.remove_worktree(&path, false);
+        return Err(IdeError::invalid(format!(
+            "project folder {} does not exist in base revision {}",
+            rel_subdir.display(),
+            base
+        )));
+    }
+    let canon_cwd = match verify_confined_worktree_subdir(&canon_wt, &raw_cwd) {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = repo.remove_worktree(&path, false);
+            return Err(e);
+        }
+    };
+    Ok(Created { path, cwd: canon_cwd, branch, base, base_commit })
+}
+
+/// Validates and opens an existing managed worktree under `worktrees_dir` so a new task can
+/// reuse it. Rejects paths outside `worktrees_dir`, non-directories, non-linked repositories,
+/// or worktrees belonging to a different Git repository than `project_root`. Preserves any
+/// project-relative subdirectory inside `project_root` just like [`create_for_task`].
+pub(crate) fn reuse_for_task(project_root: &Path, worktrees_dir: &Path, worktree_path: &Path) -> IdeResult<Created> {
+    let canon_input = verify_confined_worktree_cwd(worktrees_dir, worktree_path)?;
+    if !canon_input.is_dir() {
+        return Err(IdeError::not_found(format!("worktree {} does not exist", worktree_path.display())));
+    }
+    let project_repo = repo_at(project_root)?;
+    let wt_repo = repo_at(&canon_input)?;
+    let [_, project_common] = project_repo.metadata_dirs()?;
+    let [wt_git_dir, wt_common] = wt_repo.metadata_dirs()?;
+    let canon_wt_git_dir = dunce::canonicalize(&wt_git_dir)?;
+    let canon_wt_common = dunce::canonicalize(&wt_common)?;
+    let canon_project_common = dunce::canonicalize(&project_common)?;
+    if canon_wt_git_dir == canon_wt_common || canon_wt_common != canon_project_common {
+        return Err(IdeError::invalid(format!(
+            "worktree {} is not a linked worktree of this repository",
+            worktree_path.display()
+        )));
+    }
+    let canon_wt_root = dunce::canonicalize(wt_repo.root())?;
+    let canon_wt_dir = dunce::canonicalize(worktrees_dir)?;
+    if !canon_wt_root.starts_with(&canon_wt_dir)
+        || canon_wt_root == canon_wt_dir
+        || canon_wt_root.parent() != Some(canon_wt_dir.as_path())
+    {
+        return Err(IdeError::invalid("worktree root does not match managed worktrees directory"));
+    }
+    let canon_repo = dunce::canonicalize(project_repo.root())?;
+    let canon_proj = dunce::canonicalize(project_root)?;
+    let rel_subdir = if canon_proj != canon_repo {
+        canon_proj
+            .strip_prefix(&canon_repo)
+            .map_err(|_| {
+                IdeError::invalid(format!(
+                    "{} is outside git repository {}",
+                    canon_proj.display(),
+                    canon_repo.display()
+                ))
+            })?
+            .to_path_buf()
+    } else {
+        PathBuf::new()
+    };
+    let raw_cwd =
+        if rel_subdir.as_os_str().is_empty() { canon_wt_root.clone() } else { canon_wt_root.join(&rel_subdir) };
+    if !raw_cwd.is_dir() {
+        return Err(IdeError::invalid(format!(
+            "project folder {} does not exist in worktree {}",
+            rel_subdir.display(),
+            canon_wt_root.display()
+        )));
+    }
+    let canon_cwd = verify_confined_worktree_subdir(&canon_wt_root, &raw_cwd)?;
+    let (branch, base_commit) = head_of(&canon_cwd)?;
+    Ok(Created { path: canon_wt_root, cwd: canon_cwd, branch: branch.clone(), base: branch, base_commit })
+}
+
+/// Checks out (or creates and checks out) `branch` in `cwd` using Smart checkout so uncommitted
+/// edits are stashed and restored across the switch. Returns the resulting branch name, HEAD
+/// commit (when available), and checkout outcome.
+pub(crate) fn checkout_branch(
+    cwd: &Path,
+    branch: &str,
+    create: bool,
+) -> IdeResult<(String, Option<String>, ide_vcs::CheckoutOutcome)> {
+    let name = branch.trim();
+    if name.is_empty() {
+        return Err(IdeError::invalid("branch name cannot be empty"));
+    }
+    let repo = repo_at(cwd)?;
+    let options = ide_vcs::CheckoutOptions { mode: ide_vcs::CheckoutMode::Smart, ..Default::default() };
+    let outcome = repo.checkout_with(name, create, &options)?;
+    let (current, head_commit) = match head_of(cwd) {
+        Ok((b, commit)) => (b, Some(commit)),
+        Err(_) => (name.to_owned(), None),
+    };
+    Ok((current, head_commit, outcome))
+}
+
+fn verify_confined_worktree_subdir(canon_wt_root: &Path, target_cwd: &Path) -> IdeResult<PathBuf> {
+    let canon_cwd = dunce::canonicalize(target_cwd)?;
+    let real_wt = ide_core::real_path::resolve_real(canon_wt_root);
+    let real_cwd = ide_core::real_path::resolve_real(target_cwd);
+    if !canon_cwd.starts_with(canon_wt_root)
+        || !real_cwd.starts_with(&real_wt)
+        || ide_core::real_path::reaches_git_dir(&real_wt, &real_cwd)
+    {
+        return Err(IdeError::invalid(format!(
+            "worktree working directory {} resolves outside worktree {}",
+            target_cwd.display(),
+            canon_wt_root.display()
+        )));
+    }
+    Ok(canon_cwd)
+}
+
+/// Canonicalizes `cwd` of an existing `Isolation::Worktree` task and verifies that it still
+/// resolves strictly inside its own worktree checkout root under `worktrees_dir` (preventing
+/// symlink escapes on reused sessions/turns).
+pub(crate) fn verify_confined_worktree_cwd(worktrees_dir: &Path, cwd: &Path) -> IdeResult<PathBuf> {
+    let (wt_root, wt_base) = worktree_checkout_root(worktrees_dir, cwd);
+    if !wt_root.starts_with(&wt_base) || wt_root == wt_base {
+        return Err(IdeError::invalid(format!(
+            "worktree working directory {} is outside managed worktrees directory {}",
+            cwd.display(),
+            worktrees_dir.display()
+        )));
+    }
+    let canon_wt_root = dunce::canonicalize(&wt_root)?;
+    let canon_wt_dir = dunce::canonicalize(worktrees_dir)?;
+    if !canon_wt_root.starts_with(&canon_wt_dir)
+        || canon_wt_root == canon_wt_dir
+        || canon_wt_root.parent() != Some(canon_wt_dir.as_path())
+    {
+        return Err(IdeError::invalid("worktree checkout root escaped managed worktrees directory"));
+    }
+    verify_confined_worktree_subdir(&canon_wt_root, cwd)
+}
+
+/// Returns a canonical comparison key for the managed worktree checkout root containing `path`,
+/// so two tasks pointing to different subdirs or path casings of the same worktree match.
+pub(crate) fn shared_worktree_root(worktrees_dir: &Path, path: &Path) -> PathBuf {
+    let (root, _) = worktree_checkout_root(worktrees_dir, path);
+    let resolved = dunce::canonicalize(&root).unwrap_or(root);
+    normalize_path_key(resolved)
+}
+
+pub(crate) fn normalize_path_key(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        PathBuf::from(path.to_string_lossy().replace('/', "\\").to_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        path
+    }
+}
+
+fn first_child_under(base: &Path, path: &Path) -> Option<PathBuf> {
+    if let Ok(rel) = path.strip_prefix(base)
+        && let Some(first) = rel.components().next()
+    {
+        return Some(base.join(first));
+    }
+    #[cfg(windows)]
+    {
+        let base_comps: Vec<String> =
+            base.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect();
+        let path_comps: Vec<std::path::Component<'_>> = path.components().collect();
+        if path_comps.len() > base_comps.len()
+            && base_comps
+                .iter()
+                .zip(path_comps.iter())
+                .all(|(a, b)| a == &b.as_os_str().to_string_lossy().to_lowercase())
+        {
+            return Some(base.join(path_comps[base_comps.len()]));
+        }
+    }
+    None
+}
+
+pub(crate) fn worktree_checkout_root(worktrees_dir: &Path, path: &Path) -> (PathBuf, PathBuf) {
+    if let Some(child) = first_child_under(worktrees_dir, path) {
+        return (child, worktrees_dir.to_path_buf());
+    }
+    if let Ok(canon_wt_dir) = dunce::canonicalize(worktrees_dir) {
+        if let Some(child) = first_child_under(&canon_wt_dir, path) {
+            return (child, canon_wt_dir);
+        }
+        if let Ok(canon_path) = dunce::canonicalize(path)
+            && let Some(child) = first_child_under(&canon_wt_dir, &canon_path)
+        {
+            return (child, canon_wt_dir);
+        }
+    }
+    (path.to_path_buf(), worktrees_dir.to_path_buf())
 }
 
 /// `git worktree remove --force -- <path>`. When git no longer recognizes the
@@ -186,19 +475,94 @@ pub(crate) fn create(project_root: &Path, worktrees_dir: &Path, title: &str, bas
 /// ours, so it is removed directly to keep the task deletable (a stale
 /// registration prunes later); anything else keeps git's error.
 pub(crate) fn remove(project_root: &Path, worktrees_dir: &Path, path: &Path) -> IdeResult<()> {
+    let (target, wt_base) = worktree_checkout_root(worktrees_dir, path);
     let repo = repo_at(project_root)?;
-    let err = match repo.remove_worktree(path, true) {
+    let err = match repo.remove_worktree(&target, true) {
         Ok(()) => return Ok(()),
         Err(e) => e,
     };
-    if !path.exists() {
+    if !target.exists() {
         return Ok(());
     }
-    if !path.starts_with(worktrees_dir) || path == worktrees_dir {
+    if !target.starts_with(&wt_base) || target == wt_base {
         return Err(err);
     }
-    retrying(REMOVE_ATTEMPTS, REMOVE_PAUSE, || std::fs::remove_dir_all(path))
-        .map_err(|e| IdeError::internal(format!("{}: {e}", path.display())))
+    retrying(REMOVE_ATTEMPTS, REMOVE_PAUSE, || std::fs::remove_dir_all(&target))
+        .map_err(|e| IdeError::internal(format!("{}: {e}", target.display())))
+}
+
+/// Safely removes an automation worktree ONLY after verifying its private `git_dir` ownership
+/// marker (`openidea-worktree.json`) matches `task_id` and `worktrees_dir`.
+///
+/// - When `require_clean` is `true` (zero-diff GC): verifies `HEAD == base_commit` and both the
+///   Git index (staged) and working tree (unstaged + untracked) are completely clean right before
+///   running **non-forced** `git worktree remove` (`force = false`). Returns `Ok(false)` without
+///   modifying disk if the worktree has any commits, staged changes, unstaged edits, or untracked
+///   files.
+/// - Never falls back to `remove_dir_all` on any ownership or Git error: any error keeps the
+///   checkout intact.
+pub(crate) fn remove_owned_automation_worktree(
+    project_root: &Path,
+    worktrees_dir: &Path,
+    cwd: &Path,
+    task_id: &str,
+    base_commit: Option<&str>,
+    require_clean: bool,
+) -> IdeResult<bool> {
+    if !cwd.exists() || !worktrees_dir.exists() {
+        return Ok(false);
+    }
+    let canon_worktrees = dunce::canonicalize(worktrees_dir)?;
+    let canon_cwd = dunce::canonicalize(cwd)?;
+    if !canon_cwd.starts_with(&canon_worktrees) || canon_cwd == canon_worktrees {
+        return Err(IdeError::invalid("refusing to clean worktree outside managed worktrees directory"));
+    }
+    let main_repo = repo_at(project_root)?;
+    let wt_repo = repo_at(&canon_cwd)?;
+    let canon_wt_root = dunce::canonicalize(wt_repo.root())?;
+    if !canon_wt_root.starts_with(&canon_worktrees)
+        || canon_wt_root == canon_worktrees
+        || canon_wt_root.parent() != Some(canon_worktrees.as_path())
+    {
+        return Err(IdeError::invalid("worktree root does not match managed worktrees directory"));
+    }
+    let [git_dir, wt_common] = wt_repo.metadata_dirs()?;
+    let [_, main_common] = main_repo.metadata_dirs()?;
+    let canon_git_dir = dunce::canonicalize(&git_dir)?;
+    let canon_wt_common = dunce::canonicalize(&wt_common)?;
+    let canon_main_common = dunce::canonicalize(&main_common)?;
+    if canon_git_dir == canon_wt_common || canon_wt_common != canon_main_common {
+        return Err(IdeError::invalid("target checkout is not a linked worktree of this repository"));
+    }
+    let marker_bytes = std::fs::read(canon_git_dir.join(OWNERSHIP_MARKER))
+        .map_err(|_| IdeError::invalid("refusing to remove worktree without OpenIDEA ownership marker"))?;
+    let marker: WorktreeOwnership = serde_json::from_slice(&marker_bytes)
+        .map_err(|_| IdeError::invalid("corrupt OpenIDEA worktree ownership marker"))?;
+    let marker_root = dunce::canonicalize(&marker.worktree_root).unwrap_or(marker.worktree_root);
+    if marker.owner != OWNERSHIP_TAG || marker.task_id != task_id || marker_root != canon_wt_root {
+        return Err(IdeError::invalid("worktree ownership marker does not match task"));
+    }
+
+    if require_clean {
+        let Some(base) = base_commit else {
+            return Ok(false);
+        };
+        if wt_repo.head()?.1.as_deref() != Some(base) {
+            return Ok(false);
+        }
+        // `status()` checks BOTH HEAD↔index (staged) and index↔worktree (unstaged + untracked).
+        if !wt_repo.status()?.is_empty() {
+            return Ok(false);
+        }
+        if !wt_repo.diff_with_worktree(base)?.is_empty() {
+            return Ok(false);
+        }
+        main_repo.remove_worktree(&canon_wt_root, false)?;
+        return Ok(true);
+    }
+
+    main_repo.remove_worktree(&canon_wt_root, true)?;
+    Ok(true)
 }
 
 /// On Windows a folder can't be deleted while a process still has a file in it open
@@ -1407,6 +1771,38 @@ mod tests {
     }
 
     #[test]
+    fn repositories_in_folders_the_project_ignores_are_not_tracked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let kept = root.join("libs").join("kept");
+        let (excluded, ignored) = (root.join("research").join("clones").join("x"), root.join("scratch").join("y"));
+        for repo in [&root, &kept, &excluded, &ignored] {
+            std::fs::create_dir_all(repo).unwrap();
+            git(repo, &["init", "-q", "-b", "main"]);
+            std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+            if repo == &root {
+                std::fs::write(root.join(".gitignore"), "scratch/\n").unwrap();
+            }
+            git(repo, &["add", "-A"]);
+            git(repo, &["commit", "-q", "-m", "init"]);
+        }
+        std::fs::write(root.join(".git/info/exclude"), "research/clones\n").unwrap();
+        // Clones the user keeps aside, with work of their own in them.
+        std::fs::remove_file(excluded.join("a.txt")).unwrap();
+        std::fs::remove_file(ignored.join("a.txt")).unwrap();
+
+        let dir = tmp.path().join("turns");
+        let start = start_turn(&root, &dir).unwrap();
+        let key = |p: &Path| root_key(p);
+        assert_eq!(start.heads.keys().cloned().collect::<Vec<_>>(), [key(&root), key(&kept)]);
+        assert!(start.before.is_empty(), "{:?}", start.before.keys().collect::<Vec<_>>());
+
+        std::fs::write(kept.join("a.txt"), "two\n").unwrap();
+        let (changed, _) = changed_in_turn(&root, &start).unwrap();
+        assert_eq!(changed, ["libs/kept/a.txt"]);
+    }
+
+    #[test]
     fn worktree_changes_are_listed_against_the_base() {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("repo");
@@ -1943,5 +2339,236 @@ mod tests {
         let mut changed = changed_between(&start, &end);
         changed.sort();
         assert_eq!(changed, ["edited", "new", "reverted"]);
+    }
+
+    #[test]
+    fn owned_worktree_cleanup_preserves_subproject_cwd_catches_staged_changes_and_verifies_ownership() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let sub = repo.join("packages").join("subapp");
+        std::fs::create_dir_all(&sub).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+        std::fs::write(repo.join("root.txt"), "root\n").unwrap();
+        std::fs::write(sub.join("index.ts"), "export const x = 1;\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+
+        let wt_dir = tmp.path().join("wt");
+        let created = create_for_task(&sub, &wt_dir, "task-1", "Sub Audit", None).unwrap();
+        assert_eq!(
+            dunce::canonicalize(&created.cwd).unwrap(),
+            dunce::canonicalize(&created.path).unwrap().join("packages").join("subapp"),
+            "project-relative cwd inside parent repo must be preserved inside worktree"
+        );
+
+        // Wrong task_id is refused and keeps the checkout untouched.
+        assert!(
+            remove_owned_automation_worktree(
+                &sub,
+                &wt_dir,
+                &created.cwd,
+                "wrong-task",
+                Some(&created.base_commit),
+                true,
+            )
+            .is_err()
+        );
+        assert!(created.path.exists());
+
+        // Staged-only change (index differs from HEAD while working tree matches HEAD!) is NOT clean!
+        std::fs::write(created.cwd.join("index.ts"), "export const x = 2;\n").unwrap();
+        git(&created.path, &["add", "packages/subapp/index.ts"]);
+        std::fs::write(created.cwd.join("index.ts"), "export const x = 1;\n").unwrap();
+        let removed_staged =
+            remove_owned_automation_worktree(&sub, &wt_dir, &created.cwd, "task-1", Some(&created.base_commit), true)
+                .unwrap();
+        assert!(!removed_staged, "staged-only index change must prevent zero-diff worktree GC");
+        assert!(created.path.exists());
+
+        // Reset index back to HEAD -> zero-diff GC removes the worktree via non-forced `git worktree remove`.
+        git(&created.path, &["reset", "-q", "HEAD", "--", "packages/subapp/index.ts"]);
+        let removed_clean =
+            remove_owned_automation_worktree(&sub, &wt_dir, &created.cwd, "task-1", Some(&created.base_commit), true)
+                .unwrap();
+        assert!(removed_clean);
+        assert!(!created.path.exists());
+
+        // Foreign / manually created git worktree inside `wt_dir` without ownership marker is NEVER deleted.
+        let manual_wt = wt_dir.join("foreign");
+        git(&repo, &["worktree", "add", "-q", "-b", "manual-branch", manual_wt.to_str().unwrap(), "HEAD"]);
+        assert!(
+            remove_owned_automation_worktree(&repo, &wt_dir, &manual_wt, "task-2", Some(&created.base_commit), false,)
+                .is_err()
+        );
+        assert!(manual_wt.exists(), "worktree without OpenIDEA ownership marker must never be deleted");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_subproject_cwd_escaping_worktree_is_rejected_on_create_and_reuse() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "nope\n").unwrap();
+
+        let repo = tmp.path().join("repo");
+        let packages = repo.join("packages");
+        std::fs::create_dir_all(&packages).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+
+        // 1a. Direct symlink pointing outside git is rejected immediately.
+        let escape_link = packages.join("escape");
+        std::os::unix::fs::symlink(&outside, &escape_link).unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "symlink escape"]);
+
+        let wt_dir = tmp.path().join("wt");
+        assert!(create_for_task(&escape_link, &wt_dir, "task-escape-direct", "Escape", None).is_err());
+
+        // 1b. Committed symlink in `HEAD` (`packages/tricky -> ../../outside`) while the main
+        //     checkout temporarily has a real directory at `packages/tricky`: `git worktree add`
+        //     checks out `HEAD`'s symlink inside the worktree, and `verify_confined_worktree_subdir`
+        //     must catch the escape and clean up the worktree!
+        let tricky = packages.join("tricky");
+        std::os::unix::fs::symlink(&outside, &tricky).unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "committed tricky symlink"]);
+        std::fs::remove_file(&tricky).unwrap();
+        std::fs::create_dir_all(&tricky).unwrap();
+
+        let Err(err) = create_for_task(&tricky, &wt_dir, "task-escape-head", "Tricky", None) else {
+            panic!("expected committed symlink escaping worktree root to be rejected");
+        };
+        assert!(
+            err.to_string().contains("outside worktree") || err.to_string().contains("escapes worktree root"),
+            "unexpected error for committed symlink cwd: {err}"
+        );
+
+        // 2. Normal directory at creation time, later replaced with an escaping symlink before reuse,
+        //    must be rejected by `verify_confined_worktree_cwd`!
+        let legit_sub = packages.join("legit");
+        std::fs::create_dir_all(&legit_sub).unwrap();
+        std::fs::write(legit_sub.join("ok.txt"), "ok\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "legit sub"]);
+
+        let created = create_for_task(&legit_sub, &wt_dir, "task-reuse", "Legit", None).unwrap();
+        let verified = super::verify_confined_worktree_cwd(&wt_dir, &created.cwd).unwrap();
+        assert!(verified.starts_with(dunce::canonicalize(&created.path).unwrap()));
+
+        std::fs::remove_dir_all(&created.cwd).unwrap();
+        std::os::unix::fs::symlink(&outside, &created.cwd).unwrap();
+        let reuse_err = super::verify_confined_worktree_cwd(&wt_dir, &created.cwd).unwrap_err();
+        assert!(
+            reuse_err.to_string().contains("outside worktree") || reuse_err.to_string().contains("escapes"),
+            "symlink swap on worktree reuse must be rejected: {reuse_err}"
+        );
+    }
+
+    #[test]
+    fn reuse_for_task_validates_confinement_and_repo_membership() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "hello\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+
+        let other = tmp.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        git(&other, &["init", "-q", "-b", "main"]);
+        std::fs::write(other.join("b.txt"), "world\n").unwrap();
+        git(&other, &["add", "."]);
+        git(&other, &["commit", "-q", "-m", "init other"]);
+
+        let wt_dir = tmp.path().join("wt");
+        let created = create_for_task(&repo, &wt_dir, "task-1", "Feature work", None).unwrap();
+
+        // Reusing a managed worktree of the same repository succeeds and reports its live branch.
+        let reused = super::reuse_for_task(&repo, &wt_dir, &created.cwd).unwrap();
+        assert_eq!(reused.cwd, created.cwd);
+        assert_eq!(reused.branch, created.branch);
+        assert_eq!(reused.base_commit, created.base_commit);
+
+        // Paths outside `worktrees_dir` are rejected.
+        assert!(super::reuse_for_task(&repo, &wt_dir, &repo).is_err());
+
+        // Worktrees belonging to a different repository are rejected.
+        let other_wt = create_for_task(&other, &wt_dir, "task-2", "Other work", None).unwrap();
+        assert!(super::reuse_for_task(&repo, &wt_dir, &other_wt.cwd).is_err());
+    }
+
+    #[test]
+    fn checkout_branch_creates_and_switches_branches_in_worktree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "hello\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+
+        let wt_dir = tmp.path().join("wt");
+        let created = create_for_task(&repo, &wt_dir, "task-1", "Feature work", None).unwrap();
+
+        let (branch, head_commit, outcome) = super::checkout_branch(&created.cwd, "feat/follow-up", true).unwrap();
+        assert_eq!(outcome, ide_vcs::CheckoutOutcome::Done);
+        assert_eq!(branch, "feat/follow-up");
+        assert_eq!(head_commit.as_deref(), Some(created.base_commit.as_str()));
+
+        let (back, back_commit, outcome) = super::checkout_branch(&created.cwd, &created.branch, false).unwrap();
+        assert_eq!(outcome, ide_vcs::CheckoutOutcome::Done);
+        assert_eq!(back, created.branch);
+        assert_eq!(back_commit.as_deref(), Some(created.base_commit.as_str()));
+    }
+
+    #[test]
+    fn reuse_for_task_resolves_subdir_consistently_and_rejects_standalone_repo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        let sub = repo.join("packages").join("app");
+        std::fs::create_dir_all(&sub).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(sub.join("a.txt"), "hello\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+
+        let wt_dir = tmp.path().join("wt");
+        let created = create_for_task(&sub, &wt_dir, "task-sub", "Subdir work", None).unwrap();
+        assert!(created.cwd.ends_with(Path::new("packages").join("app")));
+
+        // Passing either the worktree root or the subdir cwd resolves to the same subdir cwd.
+        let reused_from_root = super::reuse_for_task(&sub, &wt_dir, &created.path).unwrap();
+        assert_eq!(reused_from_root.cwd, created.cwd);
+        assert_eq!(reused_from_root.path, dunce::canonicalize(&created.path).unwrap());
+
+        let reused_from_sub = super::reuse_for_task(&sub, &wt_dir, &created.cwd).unwrap();
+        assert_eq!(reused_from_sub.cwd, created.cwd);
+
+        // `shared_worktree_root` matches root and subdir (and mixed casing on Windows).
+        assert_eq!(
+            super::shared_worktree_root(&wt_dir, &created.path),
+            super::shared_worktree_root(&wt_dir, &created.cwd)
+        );
+        #[cfg(windows)]
+        {
+            let upper = PathBuf::from(created.cwd.to_string_lossy().to_uppercase());
+            assert_eq!(
+                super::shared_worktree_root(&wt_dir, &created.path),
+                super::shared_worktree_root(&wt_dir, &upper)
+            );
+        }
+
+        // A standalone repo placed directly inside `worktrees_dir` (not a linked worktree) is rejected.
+        let standalone = wt_dir.join("standalone");
+        std::fs::create_dir_all(&standalone).unwrap();
+        git(&standalone, &["init", "-q", "-b", "main"]);
+        std::fs::write(standalone.join("x.txt"), "x\n").unwrap();
+        git(&standalone, &["add", "."]);
+        git(&standalone, &["commit", "-q", "-m", "standalone"]);
+        assert!(super::reuse_for_task(&standalone, &wt_dir, &standalone).is_err());
     }
 }

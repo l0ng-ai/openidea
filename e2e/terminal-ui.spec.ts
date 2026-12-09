@@ -118,6 +118,41 @@ for (const { width, split } of [{ width: 220 }, { width: 280 }, { width: 520 }, 
   });
 }
 
+test("Paste on right click pastes on a plain right-click and keeps the menu on Shift+right-click", async ({
+  workbench: page,
+}) => {
+  const terminal = page.getByRole("region", { name: "Terminal", exact: true });
+  await page.evaluate(async () => {
+    const layout = await import("/src/workbench/toolwindows/store.ts" as string);
+    layout.showToolWindow("terminal", true);
+  });
+  const output = terminal.getByRole("tabpanel").locator(".xterm");
+  await expect(terminal.locator(".xterm-helper-textarea")).toBeFocused();
+  await page.evaluate(async () => {
+    const { useProject } = await import("/src/platform/project.ts" as string);
+    const settings = useProject.getState().settings ?? {};
+    useProject.setState({
+      settings: { ...settings, terminal: { ...settings.terminal, rightClickPaste: true } },
+    });
+    const { activeSession } = await import("/src/features/terminal/store.ts" as string);
+    const session = activeSession();
+    const w = window as unknown as { __pastes: number };
+    w.__pastes = 0;
+    session.pasteClipboard = () => {
+      w.__pastes += 1;
+      return Promise.resolve();
+    };
+  });
+  const menu = page.getByRole("menu", { name: "Context menu" });
+  await output.click({ button: "right", position: { x: 25, y: 50 } });
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __pastes: number }).__pastes)).toBe(1);
+  await expect(menu).toBeHidden();
+  await expect(terminal.locator(".xterm-helper-textarea")).toBeFocused();
+  await output.click({ button: "right", modifiers: ["Shift"], position: { x: 25, y: 50 } });
+  await expect(menu.getByRole("menuitem", { name: /^Paste/ })).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { __pastes: number }).__pastes)).toBe(1);
+});
+
 test("wide terminal search leaves the grid in place and avoids covering the active match", async ({
   workbench: page,
 }) => {
@@ -182,71 +217,6 @@ test("wide terminal search leaves the grid in place and avoids covering the acti
   await expect(terminal.locator(".xterm-helper-textarea")).toBeFocused();
 });
 
-test("terminal highlights visible occurrences of selected text in a single overlay layer", async ({
-  workbench: page,
-}) => {
-  await page.evaluate(async () => {
-    const path = "/src/workbench/toolwindows/store.ts";
-    const layout = await import(path);
-    layout.showToolWindow("terminal", true);
-  });
-  const terminal = page.getByRole("region", { name: "Terminal", exact: true });
-  await expect(terminal.locator(".xterm-helper-textarea")).toBeFocused();
-
-  await page.evaluate(async () => {
-    await document.fonts.ready;
-    await new Promise((r) => requestAnimationFrame(r));
-    const path = "/src/features/terminal/runtime.ts";
-    const { activeSession } = await import(path);
-    const s = activeSession()!;
-    s.term.reset();
-    await new Promise<void>((resolve) => s.term.write("needle other needle\r\nneedle gamma gamma\r\n", resolve));
-    s.term.select(0, 0, 6);
-  });
-
-  await expect(terminal.locator(".openidea-terminal-selection-matches")).toHaveCount(1);
-  await expect(terminal.locator(".openidea-terminal-selection-match:visible")).toHaveCount(2);
-  if (process.env.OPENIDEA_TERMINAL_SHOTS)
-    await terminal.screenshot({ path: `${process.env.OPENIDEA_TERMINAL_SHOTS}/terminal-selection-matches.png` });
-
-  await page.evaluate(async () => {
-    const path = "/src/features/terminal/runtime.ts";
-    const { activeSession } = await import(path);
-    activeSession()!.term.clearSelection();
-  });
-  await expect(terminal.locator(".openidea-terminal-selection-match:visible")).toHaveCount(0);
-
-  // Full-scrollback trim shifts a visible match into the cached margin row above viewportY; scrolling up must highlight it.
-  await page.evaluate(async () => {
-    const path = "/src/features/terminal/runtime.ts";
-    const { activeSession } = await import(path);
-    const s = activeSession()!;
-    const rows = s.term.rows;
-    s.term.options.scrollback = 4;
-    s.term.reset();
-    const total = rows + 4;
-    let payload = "";
-    for (let i = 0; i < total - 1; i++) {
-      payload += `${i === 4 ? "needle hit" : `row-${i}`}\r\n`;
-    }
-    payload += "needle sel";
-    await new Promise<void>((resolve) => s.term.write(payload, resolve));
-    s.term.select(0, total - 1, 6);
-  });
-  await expect(terminal.locator(".openidea-terminal-selection-match:visible")).toHaveCount(1);
-
-  await page.evaluate(async () => {
-    await new Promise((r) => setTimeout(r, 100));
-    const path = "/src/features/terminal/runtime.ts";
-    const { activeSession } = await import(path);
-    const s = activeSession()!;
-    await new Promise<void>((resolve) => s.term.write("\r\nnext", resolve));
-    s.term.scrollLines(-1);
-  });
-  await expect(terminal.locator(".openidea-terminal-selection-match:visible")).toHaveCount(1);
-  await expect(terminal.locator(".openidea-terminal-selection-match:visible")).toHaveCSS("top", "0px");
-});
-
 test("terminal ⌘F highlights active/inactive search matches and seeds with a new selection", async ({
   workbench: page,
 }) => {
@@ -275,7 +245,6 @@ test("terminal ⌘F highlights active/inactive search matches and seeds with a n
   await expect(search.locator("[aria-live=polite]")).toHaveText(/\d+\/3/);
   await expect(terminal.locator(".xterm-find-active-result-decoration")).toHaveCount(1);
   await expect(terminal.locator(".xterm-rows .xterm-decoration-top")).not.toHaveCount(0);
-  await expect(terminal.locator(".openidea-terminal-selection-match:visible")).toHaveCount(0);
   if (process.env.OPENIDEA_TERMINAL_SHOTS)
     await terminal.screenshot({ path: `${process.env.OPENIDEA_TERMINAL_SHOTS}/terminal-search-matches.png` });
 
@@ -410,7 +379,7 @@ test("dragging terminal tabs into editor strips and split edges preserves live s
   });
 
   // 1) Drag "Local" into the editor tab strip between App.tsx and README.md.
-  const localTab = termStrip.getByRole("tab", { name: "Local", exact: true });
+  const localTab = termStrip.getByRole("tab").nth(0);
   const readmeTab = page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab", { name: "README.md" });
   const from1 = (await localTab.boundingBox())!;
   const to1 = (await readmeTab.boundingBox())!;
@@ -532,7 +501,7 @@ test("editor terminal tabs move and drag back to the Terminal stripe, tab strip,
   await page.mouse.up();
 
   await expect(terminal).toBeVisible();
-  await expect(termStrip.getByRole("tab", { name: "Local", exact: true })).toBeVisible();
+  await expect(termStrip.getByRole("tab").nth(0)).toBeVisible();
   await expect(terminal.locator(".xterm-rows")).toContainText("ALPHA-SESSION-OUTPUT");
   await expect(terminal.locator(".xterm-helper-textarea")).toBeFocused();
 
@@ -817,4 +786,122 @@ test("New Terminal Tab in Editor shares ⌘T with Terminal tool window and route
   await page.keyboard.press("Meta+t");
   await expect(editorTabs.getByRole("tab")).toHaveText(["App.tsx", "Local (3)", "Local (4)", "Local (5)"]);
   await page.keyboard.press("Escape");
+});
+
+test("Select Next / Previous Tab cycle the terminal's session tabs and keep focus in the shell", async ({
+  workbench: page,
+}) => {
+  await page.evaluate(async () => {
+    const store = "/src/workbench/toolwindows/store.ts";
+    const layout = await import(store);
+    layout.setToolWindowSize("bottom", 220);
+    layout.showToolWindow("terminal", true);
+  });
+  const terminal = page.getByRole("region", { name: "Terminal", exact: true });
+  const termStrip = terminal.getByRole("tablist", { name: "Terminal sessions" });
+  await expect(terminal.locator(".xterm-helper-textarea")).toBeFocused();
+  await page.keyboard.press("Meta+t");
+  await expect(termStrip.getByRole("tab")).toHaveCount(2);
+  const focusedIn = (name: string) =>
+    expect(terminal.getByRole("tabpanel", { name }).locator(".xterm-helper-textarea")).toBeFocused();
+  await focusedIn("Local (2)");
+
+  // ⌃→ / ⌃← (IntelliJ macOS) wrap around the session tabs.
+  await page.keyboard.press("Control+ArrowRight");
+  await expect(termStrip.getByRole("tab").nth(0)).toHaveAttribute("aria-selected", "true");
+  await focusedIn("Local");
+  await page.keyboard.press("Control+ArrowLeft");
+  await expect(termStrip.getByRole("tab").nth(1)).toHaveAttribute("aria-selected", "true");
+  await focusedIn("Local (2)");
+  await page.keyboard.press("Meta+Shift+BracketRight");
+  await expect(termStrip.getByRole("tab").nth(0)).toHaveAttribute("aria-selected", "true");
+});
+
+test("resizing the terminal keeps a single scrollbar for scrollback", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const layout = await import("/src/workbench/toolwindows/store.ts" as string);
+    layout.moveToolWindow("terminal", "bottom");
+    layout.setToolWindowSize("bottom", 220);
+    layout.showToolWindow("terminal", true);
+  });
+  const terminal = page.getByRole("region", { name: "Terminal", exact: true });
+  await expect(terminal.locator(".xterm-screen")).toBeVisible();
+  await page.evaluate(async () => {
+    const { activeSession } = await import("/src/features/terminal/runtime.ts" as string);
+    await new Promise<void>((resolve) => activeSession().term.write("scrollback\r\n".repeat(120), resolve));
+  });
+  const viewport = terminal.locator(".xterm-viewport");
+  for (const height of [360, 220]) {
+    await page.evaluate(async (height) => {
+      const layout = await import("/src/workbench/toolwindows/store.ts" as string);
+      layout.setToolWindowSize("bottom", height);
+    }, height);
+    await expect(viewport).toHaveCSS("overflow-y", "hidden", { timeout: 5000 });
+    await expect(terminal.locator(".xterm-scrollbar.xterm-vertical .xterm-slider")).toBeVisible();
+  }
+  await terminal.locator(".xterm-screen").hover();
+  await page.mouse.wheel(0, -300);
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const { activeSession } = await import("/src/features/terminal/runtime.ts" as string);
+        const buffer = activeSession().term.buffer.active;
+        return buffer.viewportY < buffer.baseY;
+      }),
+    )
+    .toBe(true);
+});
+
+test("terminal scrollbar slider matches the IDE scrollbar width and tokens", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const layout = await import("/src/workbench/toolwindows/store.ts" as string);
+    layout.moveToolWindow("terminal", "bottom");
+    layout.setToolWindowSize("bottom", 220);
+    layout.showToolWindow("terminal", true);
+  });
+  const terminal = page.getByRole("region", { name: "Terminal", exact: true });
+  await expect(terminal.locator(".xterm-screen")).toBeVisible();
+  await page.evaluate(async () => {
+    const { activeSession } = await import("/src/features/terminal/runtime.ts" as string);
+    await new Promise<void>((resolve) => activeSession().term.write("scrollback\r\n".repeat(120), resolve));
+  });
+  const slider = terminal.locator(".xterm-scrollbar.xterm-vertical .xterm-slider");
+  await expect(slider).toBeVisible();
+
+  const expected = await page.evaluate(() => {
+    const probe = document.createElement("div");
+    probe.style.color = "var(--scrollbar-thumb)";
+    probe.style.backgroundColor = "var(--scrollbar-thumb-hover)";
+    document.body.append(probe);
+    const cs = getComputedStyle(probe);
+    const result = { thumb: cs.color, thumbHover: cs.backgroundColor };
+    probe.remove();
+    return result;
+  });
+
+  // 10px track with a 2px transparent border clipped to content-box → 6px visible pill, matching global.css.
+  await expect(slider).toHaveCSS("width", "10px");
+  await expect(slider).toHaveCSS("border-left-width", "2px");
+  await expect(slider).toHaveCSS("border-right-width", "2px");
+  await expect(slider).toHaveCSS("background-clip", "content-box");
+  await expect(slider).toHaveCSS("background-color", expected.thumb);
+
+  // Reveal xterm's auto-hiding scrollbar before hovering the slider (it fades to pointer-events: none when idle).
+  await terminal.locator(".xterm-screen").hover();
+  await expect(terminal.locator(".xterm-scrollbar.xterm-vertical")).toHaveClass(/xterm-visible/);
+  await slider.hover();
+  await expect(slider).toHaveCSS("background-clip", "content-box");
+  await expect(slider).toHaveCSS("background-color", expected.thumbHover);
+
+  const box = await slider.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await page.mouse.down();
+  try {
+    await expect(slider).toHaveClass(/xterm-active/);
+    await expect(slider).toHaveCSS("background-clip", "content-box");
+    await expect(slider).toHaveCSS("background-color", expected.thumbHover);
+  } finally {
+    await page.mouse.up();
+  }
 });

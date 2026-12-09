@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { AgentEntry, AgentEvent, AgentTask } from "@/bindings";
 import {
   dropOnEditor,
+  menuGroupItems,
   useContributions,
   useEditorTabTitles,
   type EditorInput,
@@ -15,8 +16,11 @@ import { openChangeDiff } from "./session/ChangesTab";
 import * as actions from "@/platform/actions";
 import { commands } from "@/platform/ipc";
 import { deferred } from "@/test/deferred";
-import { SESSION_KIND, sessionKey, TASK_DRAG } from "./model";
+import feedbackStyles from "@/ui/Feedback.module.css";
+import agentsStyles from "./Agents.module.css";
+import { CHANGES_KIND, changesKey, SESSION_KIND, sessionKey, TASK_DRAG, taskAttentionTone } from "./model";
 import {
+  HOME,
   connect,
   disconnect,
   loadEntries,
@@ -101,6 +105,10 @@ const task = (id: string, status: AgentTask["status"] = "running"): AgentTask =>
 const emit = (event: AgentEvent) => act(() => backend.channel!.onmessage(event));
 const reply = (id = "one", text = "New reply") =>
   emit({ type: "entry", task: id, subagent: null, index: 0, entry: { type: "agent", text } });
+const finished = (id = "one") => {
+  emit({ type: "task", task: { ...task(id, "ready"), unread: true } });
+  emit({ type: "attention", task: id, eventId: `${id}:finished:1`, reason: "finished" });
+};
 const visible: Array<() => void> = [];
 const show = (id = "one") => {
   let hide!: () => void;
@@ -192,22 +200,18 @@ describe("in-flight change reads", () => {
 });
 
 describe("agent unread activity", () => {
-  it("does not mark historical tasks unread, but tracks replies even without loaded entries", () => {
+  it.each([false, true])("waits for completion before marking a streaming reply unread (cached: %s)", (cached) => {
+    if (cached) useAgents.setState({ entries: new Map([["one", []]]) });
+    reply("one", "Working");
+    emit({ type: "append", task: "one", subagent: null, index: 0, from: 7, text: " on it" });
+    if (cached) expect(useAgents.getState().entries.get("one")).toEqual([{ type: "agent", text: "Working on it" }]);
+    else expect(useAgents.getState().entries.has("one")).toBe(false);
     expect(useAgents.getState().unread.size).toBe(0);
-    reply();
-    reply("one", "New reply, streamed further");
-    reply("two");
-    expect([...useAgents.getState().unread]).toEqual(["one", "two"]);
-    expect(useAgents.getState().entries.size).toBe(0);
     expect(backend.notify).not.toHaveBeenCalled();
-  });
 
-  it("tracks a reply that streams on as appends, but not a thought", () => {
-    reply("one", "");
-    emit({ type: "append", task: "one", subagent: null, index: 0, from: 0, text: "Done" });
-    emit({ type: "entry", task: "two", subagent: null, index: 0, entry: { type: "thought", text: "" } });
-    emit({ type: "append", task: "two", subagent: null, index: 0, from: 0, text: "Hmm" });
+    finished();
     expect([...useAgents.getState().unread]).toEqual(["one"]);
+    expect(backend.notify).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -242,11 +246,13 @@ describe("agent unread activity", () => {
     expect(useAgents.getState().unread.size).toBe(0);
   });
 
-  it("ignores user messages, thoughts, empty replies and subagent streaming", () => {
+  it("keeps transcript entries and subagent activity from raising unread on their own", () => {
     const entries: AgentEntry[] = [
       { type: "user", text: "Do this", attachments: [] },
       { type: "thought", text: "Thinking" },
       { type: "agent", text: " " },
+      { type: "permission", id: 1, title: "Run command", options: [], chosen: null },
+      { type: "error", message: "Retrying" },
     ];
     for (const entry of entries) emit({ type: "entry", task: "one", subagent: null, index: 0, entry });
     emit({ type: "entry", task: "one", subagent: "child", index: 0, entry: { type: "agent", text: "Working" } });
@@ -255,47 +261,46 @@ describe("agent unread activity", () => {
   });
 
   it("clears only the viewed task and keeps reading while either split shows it", () => {
-    reply();
-    reply("two");
+    finished();
+    finished("two");
     const hide = show();
     show();
     hide();
-    reply();
-    emit({ type: "task", task: task("one", "ready") });
+    finished();
     expect([...useAgents.getState().unread]).toEqual(["two"]);
-    expect(backend.notify).not.toHaveBeenCalled();
+    expect(backend.notify).toHaveBeenCalledTimes(2);
   });
 
   it("keeps a visible session unread while the window is unfocused, then clears on focus", () => {
     vi.mocked(document.hasFocus).mockReturnValue(false);
-    reply();
+    finished();
     show();
     expect(useAgents.getState().unread.has("one")).toBe(true);
     vi.mocked(document.hasFocus).mockReturnValue(true);
     fireEvent(window, new Event("focus"));
     expect(useAgents.getState().unread.size).toBe(0);
-    reply();
+    finished();
     expect(useAgents.getState().unread.size).toBe(0);
   });
 
   it("does not read hidden windows and removes focus listeners when the session closes", () => {
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     const hide = show();
-    reply();
+    finished();
     fireEvent(window, new Event("focus"));
     expect(useAgents.getState().unread.has("one")).toBe(true);
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
     fireEvent(document, new Event("visibilitychange"));
     expect(useAgents.getState().unread.size).toBe(0);
     hide();
-    reply();
+    finished();
     fireEvent(window, new Event("focus"));
     expect(useAgents.getState().unread.has("one")).toBe(true);
   });
 
   it("cleans up archived and deleted tasks, ignores late replies, and resets on project switch", async () => {
-    reply();
-    reply("two");
+    finished();
+    finished("two");
     emit({ type: "task", task: task("one", "archived") });
     reply();
     expect([...useAgents.getState().unread]).toEqual(["two"]);
@@ -303,7 +308,7 @@ describe("agent unread activity", () => {
     reply("two");
     expect(useAgents.getState().unread.size).toBe(0);
     emit({ type: "task", task: task("one") });
-    reply();
+    finished();
     const oldChannel = backend.channel!;
     disconnect();
     backend.tasks = [task("other")];
@@ -361,8 +366,9 @@ describe("agent unread activity", () => {
     expect(afterArchived.changes.has("two")).toBe(false);
     expect(afterArchived.groupedChanges.has("two")).toBe(false);
 
-    // An archived task that is still open in a tab keeps its entries until closed.
+    // Archiving an open task requests closing its tab; its entries drop once the tab closes.
     emit({ type: "task", task: task("open", "archived") });
+    expect(backend.closeInput).toHaveBeenCalledWith(sessionKey("open"));
     expect(useAgents.getState().entries.has("open")).toBe(true);
     backend.tabs = [];
     const dispose = activate();
@@ -373,6 +379,34 @@ describe("agent unread activity", () => {
     } finally {
       dispose();
     }
+  });
+
+  it("closes an archived task's session and changes tabs, clears active references, and leaves reopened archived tasks open", async () => {
+    backend.tabs = [
+      {
+        input: { kind: SESSION_KIND, key: sessionKey("one"), data: { task: "one" } },
+        title: "one",
+        icon: "toolwindow-agents",
+        lastActive: 1,
+      },
+      {
+        input: { kind: CHANGES_KIND, key: changesKey("one"), data: { task: "one" } },
+        title: "Changes: one",
+        icon: "diff",
+        lastActive: 2,
+      },
+    ];
+    useAgents.setState({ lastTask: "one", lastComposer: "one" });
+    emit({ type: "task", task: task("one", "archived") });
+    expect(backend.closeInput).toHaveBeenCalledWith(sessionKey("one"));
+    await vi.waitFor(() => expect(backend.closeInput).toHaveBeenCalledWith(changesKey("one")));
+    expect(useAgents.getState().lastTask).toBeNull();
+    expect(useAgents.getState().lastComposer).toBe(HOME);
+
+    // Subsequent updates on an already-archived task (e.g. reopened from Archived) do not close it again.
+    backend.closeInput.mockClear();
+    emit({ type: "task", task: { ...task("one", "archived"), title: "Renamed" } });
+    expect(backend.closeInput).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(
@@ -401,7 +435,30 @@ describe("agent unread activity", () => {
 });
 
 describe("agent unread indicators", () => {
-  it("shows a dot on the task and a clickable status count even when all tasks are idle", () => {
+  it.each<[string, Partial<AgentTask>, boolean, ReturnType<typeof taskAttentionTone>]>([
+    ["finished and unread", { status: "ready" }, true, "success"],
+    ["finished and read", { status: "ready" }, false, null],
+    ["needs input", { status: "needsInput" }, true, "warning"],
+    ["failed", { status: "failed" }, true, "danger"],
+    ["usage limited", { status: "limited" }, true, "danger"],
+    ["interrupted", { status: "ready", interrupted: { reason: "windowClose", atMs: 1 } }, true, "warning"],
+    [
+      "waiting for network",
+      {
+        status: "running",
+        retry: { attempt: 1, maxRetries: null, retryAtMs: null, error: null, deadlineMs: 2 },
+      },
+      true,
+      "warning",
+    ],
+    ["running", { status: "running" }, true, null],
+    ["starting", { status: "starting" }, true, null],
+    ["archived", { status: "archived" }, true, null],
+  ])("maps %s to its attention tone", (_name, overrides, unread, expected) => {
+    expect(taskAttentionTone({ ...task("one"), ...overrides }, unread)).toBe(expected);
+  });
+
+  it("shows a success dot on the task and a clickable blue status count even when all tasks are idle", () => {
     emit({ type: "task", task: task("one", "ready") });
     emit({ type: "attention", task: "one", eventId: "one:finished:1", reason: "finished" });
     render(
@@ -410,14 +467,29 @@ describe("agent unread indicators", () => {
         <AgentsStatus />
       </>,
     );
-    expect(screen.getByRole("img", { name: "Unread" })).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "Ready" })).toHaveClass(feedbackStyles["tone-success"]!);
+    expect(screen.getByRole("button", { name: "1 unread" }).querySelector(`.${agentsStyles.unreadDot}`)).toHaveClass(
+      agentsStyles.unreadDot!,
+    );
     fireEvent.click(screen.getByRole("button", { name: "1 unread" }));
     expect(backend.openInput).toHaveBeenCalledWith(expect.objectContaining({ data: { task: "one", title: "one" } }), {
       focus: true,
     });
     show();
-    expect(screen.queryByRole("img", { name: "Unread" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "Ready" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /unread/ })).not.toBeInTheDocument();
+  });
+
+  it.each<[string, Partial<AgentTask>, string, string]>([
+    ["needs input", { status: "needsInput" }, "Needs input", "tone-warning"],
+    ["failed", { status: "failed" }, "Failed", "tone-danger"],
+    ["limited", { status: "limited" }, "Usage limit", "tone-danger"],
+    ["interrupted", { status: "ready", interrupted: { reason: "quit", atMs: 1 } }, "Interrupted", "tone-warning"],
+  ])("uses the %s outcome tone in the Agents list", (_name, overrides, label, toneClass) => {
+    emit({ type: "task", task: { ...task("one"), ...overrides } });
+    act(() => useAgents.setState((s) => ({ unread: new Set(s.unread).add("one") })));
+    render(<AgentsView />);
+    expect(screen.getByRole("status", { name: label })).toHaveClass(feedbackStyles[toneClass]!);
   });
 
   it("counts unread and needs-input tasks once each in the sidebar badge", () => {
@@ -463,6 +535,25 @@ describe("docking a conversation in the tool window", () => {
     act(() => dockTask("one"));
     emit({ type: "removed", id: "one" });
     expect(useAgents.getState().docked).toBeNull();
+  });
+
+  it("undocks an archived task and drops its cache without disturbing another docked task", () => {
+    useAgents.setState((s) => ({
+      tasks: new Map(s.tasks).set("two", task("two", "ready")),
+      entries: new Map(s.entries)
+        .set("one", [{ type: "agent", text: "Answer one" }])
+        .set("two", [{ type: "agent", text: "Answer two" }]),
+    }));
+    act(() => dockTask("one"));
+    // Archiving a different task keeps the currently docked conversation open.
+    emit({ type: "task", task: task("two", "archived") });
+    expect(useAgents.getState().docked).toBe("one");
+    expect(useAgents.getState().entries.has("two")).toBe(false);
+
+    // Archiving the docked task returns the tool window to the task list and evicts its cache.
+    emit({ type: "task", task: task("one", "archived") });
+    expect(useAgents.getState().docked).toBeNull();
+    expect(useAgents.getState().entries.has("one")).toBe(false);
   });
 
   it("drops a dragged task into the editor: undocking when docked, opening a tab otherwise", () => {
@@ -532,6 +623,29 @@ describe("docking a conversation in the tool window", () => {
   });
 });
 
+describe("streaming entries", () => {
+  it("grows the conversation in place, by revision, instead of copying it", () => {
+    const user: AgentEntry = { type: "user", text: "Hi", attachments: [] };
+    const entries: AgentEntry[] = [user, { type: "agent", text: "He" }];
+    useAgents.setState({ entries: new Map([["one", entries]]) });
+    const before = useAgents.getState();
+    const beforeList = before.entries.get("one")!;
+
+    emit({ type: "append", task: "one", subagent: null, index: 1, from: 2, text: "llo" });
+
+    const after = useAgents.getState();
+    expect(after.entries).toBe(before.entries);
+    expect(after.entries.get("one")).toBe(beforeList);
+    expect(beforeList[1]).toEqual({ type: "agent", text: "Hello" });
+    expect(after.entryRevisions.get("one")).toBe(1);
+
+    // A new entry is a structural change: the copy is replaced so array subscribers see it.
+    emit({ type: "entry", task: "one", subagent: null, index: 2, entry: { type: "agent", text: "More" } });
+    expect(useAgents.getState().entries).not.toBe(after.entries);
+    expect(useAgents.getState().entries.get("one")).toHaveLength(3);
+  });
+});
+
 describe("streaming while the conversation loads", () => {
   it("applies what arrived meanwhile on top of the loaded copy", async () => {
     let resolve!: (entries: AgentEntry[]) => void;
@@ -593,5 +707,22 @@ describe("the diff of an agent change", () => {
     useAgents.setState({ changes: new Map([["one", [change("/project/a.ts")]]]) });
     await openChangeDiff(task("one"), "/project/c.ts");
     expect(backend.openInput.mock.lastCall![0].data.chain).toBeUndefined();
+  });
+});
+
+describe("Send to Agent menus", () => {
+  it("sends the selection from the editor and the files from an editor tab or the Project view", () => {
+    const dispose = activate();
+    try {
+      const send = (menu: "editor" | "editorTab" | "projectView", dirs?: boolean[]) =>
+        menuGroupItems(menu, { paths: ["/p/a.ts", "/p/src"].slice(0, dirs ? 2 : 1), dirs }).find(
+          (i) => "action" in i && i.action === "agents.sendToAgent",
+        );
+      expect(send("editor")).toMatchObject({ arg: undefined });
+      expect(send("editorTab")).toMatchObject({ arg: ["/p/a.ts"] });
+      expect(send("projectView", [false, true])).toMatchObject({ arg: ["/p/a.ts", "/p/src/"] });
+    } finally {
+      dispose();
+    }
   });
 });

@@ -14,12 +14,14 @@ import {
   Menu,
   Popup,
   SelectListbox,
+  showContextMenu,
   badgeKind,
   fileIconName,
   revealHorizontally,
 } from "@/ui";
 import { notifications, useProjectViewLead } from "@/workbench/contributions";
 import { useDistractionFree } from "@/workbench/distractionFree";
+import { useFilePresentation } from "@/ui/filePresentation";
 import { ENCODING_CHOICES, useEditorPrefs } from "@/platform/editorSettings";
 import { BUNDLED_MONO_FAMILY, monoFontFamily } from "@/platform/fonts";
 import {
@@ -30,10 +32,13 @@ import {
   untitledTitle,
 } from "@/platform/virtualDocs";
 import { editorController, isTextInput, useEditorStatus, useGotoLine, useTabs } from "../controller";
+import { useBreadcrumbOverrides } from "../breadcrumbs";
+import { setLineSeparators } from "../fileAttributes";
 import { languageInfo } from "../cm/languages";
 import { useDocMeta, useOutline, type DocMeta } from "../model/document";
 import { symbolChain } from "./outline";
-import { NavChildrenPopup } from "./NavBarPopup";
+import { siblingSegment } from "./navBar";
+import { NavChildrenPopup, revealNavFolder } from "./NavBarPopup";
 import type { NavSegment } from "./navBar";
 import styles from "./EditorArea.module.css";
 import { tx, useTx } from "@/platform/i18n";
@@ -94,7 +99,12 @@ function projectCrumb(project: { root: string; name: string }): Crumb {
 }
 
 /** The project › dirs › file part of the navigation path (IDEA navigation bar). */
-function pathCrumbs(project: { root: string; name: string } | null, path: string, dir = false): Crumb[] {
+function pathCrumbs(
+  project: { root: string; name: string } | null,
+  path: string,
+  dir = false,
+  fileIcon?: string,
+): Crumb[] {
   // A new-file buffer has no folder yet: only its name.
   if (isUntitledUri(path)) {
     const label = untitledTitle(path);
@@ -151,7 +161,7 @@ function pathCrumbs(project: { root: string; name: string } | null, path: string
   const file = basename(path);
   segments.push({
     label: file,
-    icon: fileIconName(file),
+    icon: fileIcon ?? fileIconName(file),
     title: project ? relativePath(project.root, path) : path,
     nav: { kind: "file", path, label: file },
   });
@@ -166,9 +176,15 @@ function updateBreadcrumbEdges(row: HTMLDivElement) {
 function BreadcrumbStrip({
   trail,
   activateOnDown = false,
+  onActivateAltDown,
   children,
   ...props
-}: ComponentPropsWithoutRef<"nav"> & { trail: string; activateOnDown?: boolean }) {
+}: ComponentPropsWithoutRef<"nav"> & {
+  trail: string;
+  activateOnDown?: boolean;
+  /** Alt+Down on a focused crumb opens its chooser (the crumb's element is passed). */
+  onActivateAltDown?: (crumb: HTMLElement) => void;
+}) {
   const strip = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const row = strip.current;
@@ -189,10 +205,16 @@ function BreadcrumbStrip({
     <nav
       {...props}
       onKeyDown={(e) => {
-        if (e.altKey || e.ctrlKey || e.metaKey) return;
         const buttons = [...(strip.current?.querySelectorAll("button") ?? [])];
         const index = buttons.indexOf(e.target as HTMLButtonElement);
         if (index < 0) return;
+        if (e.altKey && !e.ctrlKey && !e.metaKey && e.key === "ArrowDown" && onActivateAltDown) {
+          e.preventDefault();
+          e.stopPropagation();
+          onActivateAltDown?.(buttons[index]!);
+          return;
+        }
+        if (e.altKey || e.ctrlKey || e.metaKey) return;
         let next: number;
         if (e.key === "ArrowLeft") next = Math.max(0, index - 1);
         else if (e.key === "ArrowRight") next = Math.min(buttons.length - 1, index + 1);
@@ -250,17 +272,22 @@ function CrumbNav({
         return (
           // oxlint-disable-next-line react/no-array-index-key -- the `…` crumb and the last directory crumb can share a title; position disambiguates them
           <Fragment key={`${i}:${s.title}`}>
-            {i > 0 && <Icon name="chevron-right" size={12} className={styles.statusSep} />}
+            {i > 0 && <Icon name="chevron-right" size={16} className={styles.statusSep} />}
             <BarButton
               className={styles.crumbButton}
               tooltip={s.title}
               aria-current={current ? "location" : undefined}
               aria-haspopup={s.nav ? "listbox" : undefined}
+              data-crumb-icon={icon ?? undefined}
               onClick={(e) => {
                 const nav = s.nav;
+                if (nav?.kind === "dir" && e.detail > 1) return;
                 const anchor = e.currentTarget;
                 if (nav) setPopup((p) => (p?.anchor === anchor ? null : { nav, anchor }));
                 else s.run?.();
+              }}
+              onDoubleClick={() => {
+                if (s.nav?.kind === "dir") revealNavFolder(s.nav.path, () => setPopup(null));
               }}
             >
               {icon && (
@@ -300,6 +327,10 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
   const project = projectFolder(currentProject, path ?? "");
   const outline = useOutline((s) => (path ? s[path] : undefined));
   const chain = useCaretSymbols(path, outline) ?? NO_SYMBOLS;
+  const isDir = !!lead && lead.path === path && lead.dir;
+  // The file crumb shows the icon the project tree and editor tabs show: a Java or Kotlin
+  // file's code element (class, interface, …) once it resolves, the plain file icon before.
+  const filePresentation = useFilePresentation(path && !isDir ? path : "");
   const position = useProject((s) => s.settings?.appearance?.navigationBar);
   // The status bar is the default (where the bar lived before the three-state
   // choice), so the footer instance shows unless the user moved the bar to the
@@ -309,9 +340,8 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
   const distractionFree = useDistractionFree((s) => s.active);
   if (!shown || distractionFree) return null;
   const segments: Crumb[] = [];
-  const isDir = !!lead && lead.path === path && lead.dir;
   if (path) {
-    segments.push(...pathCrumbs(project, path, isDir));
+    segments.push(...pathCrumbs(project, path, isDir, filePresentation.icon));
     const file = basename(path);
     const stem = file.includes(".") ? file.slice(0, file.lastIndexOf(".")) || file : file;
     if (!isDir)
@@ -334,7 +364,7 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
 
 /** The status bar instance of the navigation bar; renders only for `statusBar`. */
 export function StatusBarBreadcrumbs() {
-  return <Breadcrumbs inStatusBar />;
+  return <Breadcrumbs className={`${styles.status} ${styles.statusCrumbs}`} inStatusBar />;
 }
 
 /**
@@ -351,50 +381,75 @@ export function CodeBreadcrumbs({
   position: "top" | "bottom";
 }) {
   const { breadcrumbs: prefs, fallbackFont } = useEditorPrefs();
+  const forced = useBreadcrumbOverrides((s) => s[tabId]);
   const editorSettings = useProject((s) => s.settings?.editor);
   const language = useDocMeta((s) => s[path]?.language);
   const outline = useOutline((s) => s[path]);
+  const [popup, setPopup] = useState<{ nav: NavSegment; anchor: HTMLElement } | null>(null);
   let chain = useCaretSymbols(path, outline);
   if (!chain) {
     // Not the active editor (another split): its own caret, as of this render.
     const caret = editorController().slots.get(tabId)?.caret();
     chain = outline ? symbolChain(outline, caret?.line ?? 0, caret?.col ?? 0) : NO_SYMBOLS;
   }
-  if (
-    !prefs.show ||
-    prefs.placement !== position ||
-    (language && prefs.disabledLanguages.includes(language)) ||
-    !chain.length
-  )
-    return null;
+  const shown = forced ?? (prefs.show && (!language || !prefs.disabledLanguages.includes(language)));
+  if (!shown || prefs.placement !== position || !chain.length) return null;
   const family = editorSettings?.fontFamily;
   const fontFamily =
     (family && family !== BUNDLED_MONO_FAMILY) || fallbackFont.trim()
       ? monoFontFamily(family, fallbackFont, "var(--font-mono)")
       : undefined;
   const fontSize = editorSettings?.fontSize ?? undefined;
+  const navigate = (item: OutlineItem) =>
+    void editorController().openFile(path, {
+      selection: { line: item.selection_range.start.line, col: item.selection_range.start.col },
+    });
+  // IDEA's breadcrumb chooser lives off the click: right-click or Alt+Down on a
+  // crumb lists its siblings (Navigation Bar only).
+  const chooseSiblings = (i: number, anchor: HTMLElement) => {
+    if (!outline) return;
+    setPopup({ nav: siblingSegment(path, chain, i), anchor });
+  };
+  const crumbMenu = (
+    i: number,
+    crumb: HTMLElement,
+    e: { clientX: number; clientY: number; preventDefault: () => void },
+  ) => {
+    e.preventDefault();
+    if (outline)
+      showContextMenu(e, [{ id: "chooseSymbol", label: "Choose Symbol…", run: () => chooseSiblings(i, crumb) }]);
+  };
   return (
     <BreadcrumbStrip
       trail={JSON.stringify([path, fontFamily, fontSize, ...chain.map((item) => item.name)])}
       style={{ fontFamily, fontSize }}
       className={clsx(styles.codeCrumbs, position === "top" ? styles.codeCrumbsTop : styles.codeCrumbsBottom)}
       aria-label={tx("Code breadcrumbs")}
+      onActivateAltDown={(crumb) => chooseSiblings(Number(crumb.dataset.crumbIndex), crumb)}
     >
       {chain.map((item, i) => (
         <BarButton
           key={`${item.name}:${item.detail ?? ""}:${item.selection_range.start.line}:${item.selection_range.start.col}`}
+          data-crumb-index={i}
           className={styles.crumbButton}
           tooltip={item.detail ?? item.name}
           aria-current={i === chain.length - 1 ? "location" : undefined}
-          onClick={() =>
-            void editorController().openFile(path, {
-              selection: { line: item.selection_range.start.line, col: item.selection_range.start.col },
-            })
-          }
+          onClick={() => navigate(item)}
+          onContextMenu={(e) => crumbMenu(i, e.currentTarget, e)}
         >
           <span className={styles.crumbLabel}>{item.name}</span>
         </BarButton>
       ))}
+      {popup && (
+        <NavChildrenPopup
+          key={`${popup.nav.kind}:${popup.nav.path}:${popup.nav.label}`}
+          segment={popup.nav}
+          anchor={popup.anchor}
+          openAbove={position === "bottom"}
+          label={tx("Choose a symbol")}
+          onClose={() => setPopup(null)}
+        />
+      )}
     </BreadcrumbStrip>
   );
 }
@@ -431,17 +486,7 @@ export function LineEndingStatus() {
   if (!meta) return null;
   const choose = (le: LineEnding) => {
     const model = editorController().manager.get(meta.path);
-    if (!model || le === meta.lineEnding) return;
-    void editorController()
-      .manager.backend.setLineEnding(meta.doc, le)
-      .then(() => model.setMeta({ lineEnding: le, dirty: true }))
-      .catch((e: unknown) =>
-        notifications().notify({
-          level: "error",
-          title: "Cannot change line separators",
-          body: e instanceof Error ? e.message : String(e),
-        }),
-      );
+    if (model) void setLineSeparators(model, le);
   };
   return (
     <>
@@ -491,12 +536,20 @@ function EncodingPicker({ meta }: { meta: DocMeta }) {
     setTarget(null);
     const model = editorController().manager.get(meta.path);
     if (!model || !(reload ? canReload : canConvert)) return;
-    void editorController()
-      .manager.backend.setEncoding(meta.doc, encoding, reload)
+    const { backend } = editorController().manager;
+    void backend
+      .setEncoding(meta.doc, encoding, reload)
       .then((enc) => {
         model.setMeta({ encoding: enc.encoding, hasBom: enc.hasBom, ...(reload ? {} : { dirty: true }) });
         // Reopening the tab must fetch the re-decoded contents, not the old cache.
         if (reload && isVirtualUri(meta.path)) invalidateVirtualDocument(meta.path);
+        backend.rememberEncoding?.(meta.doc).catch((e: unknown) =>
+          notifications().notify({
+            level: "warning",
+            title: tx("The encoding was not saved to the project settings"),
+            body: e instanceof Error ? e.message : String(e),
+          }),
+        );
       })
       .catch((e: unknown) =>
         notifications().notify({

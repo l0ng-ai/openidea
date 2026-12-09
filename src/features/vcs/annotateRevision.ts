@@ -4,7 +4,7 @@
  * change stays visible; the left pane is annotated by the viewer provider in
  * `annotateRevisionProvider`.
  */
-import type { Commit } from "@/bindings";
+import type { ChangedFile, Commit } from "@/bindings";
 import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
@@ -117,9 +117,17 @@ export async function annotatePreviousRevision(path: string, commit: string): Pr
 /**
  * The annotate gutter's Show Diff (IDEA's): what `commit` changed in the file, against its first
  * parent, so a file the commit added or renamed shows as such. The file's history gives its name
- * at that commit when it was renamed later.
+ * at that commit when it was renamed later. `line` (0-based, in that commit's version of the file)
+ * is where the diff opens: the change the clicked line came from, as IDEA scrolls to it.
+ * `pathAtCommit` says `path` already is the file's name at `commit` (the blame's origin): its
+ * history would only repeat that name, after walking all of it, so the commit is read directly.
  */
-export async function showRevisionDiff(path: string, commit: string): Promise<void> {
+export async function showRevisionDiff(
+  path: string,
+  commit: string,
+  line?: number | null,
+  { pathAtCommit = false }: { pathAtCommit?: boolean } = {},
+): Promise<void> {
   const repo = repoOf(path) ?? currentRepoRoot();
   if (!repo) return;
   const relative = relativePath(ipcPath(repo).replace(/\/$/, ""), ipcPath(path));
@@ -135,14 +143,27 @@ export async function showRevisionDiff(path: string, commit: string): Promise<vo
         limit: 1,
       }),
     );
+  // Only this file's change: listing a large commit's changes would make Show Diff wait for all of them.
+  const change = (name: string) => call(commands.vcsCommitFileChange(repo, commit, name));
+  const show = (found: Commit, changed: ChangedFile) => {
+    const data = commitFileDiffData({ ...found, repo }, changed);
+    return openDiff(line == null ? data : { ...data, line, lineSide: "right" }, { preview: false });
+  };
   try {
-    const [[inHistory], files] = await Promise.all([log(path), call(commands.vcsCommitFiles(repo, commit))]);
+    if (pathAtCommit) {
+      const [found] = await log(null);
+      // The blamed line exists at `commit`, so the file can't be absent there. No change, or a
+      // deletion, means Git spells the name otherwise (NFC against NFD, a case-only rename on a
+      // case-insensitive disk): the history lookup below finds Git's spelling.
+      const changed = found && (await change(relative));
+      if (found && changed && changed.kind !== "deleted") return await show(found, changed);
+    }
+    const [inHistory] = await log(path);
     // A line's commit is in its file's history; a merge commit may not be, so read it directly then.
     const found = inHistory?.id === commit ? inHistory : (await log(null))[0];
     if (!found) return;
     const name = (found === inHistory && found.historyPath) || relative;
-    const changed = files.find((f) => f.path === name) ?? { path: name, kind: "modified", oldPath: null };
-    await openDiff(commitFileDiffData({ ...found, repo }, changed), { preview: false });
+    await show(found, (await change(name)) ?? { path: name, kind: "modified", oldPath: null });
   } catch (e) {
     notifyFailure(e, tx("Could not show diff"));
   }

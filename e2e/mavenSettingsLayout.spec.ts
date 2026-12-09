@@ -27,7 +27,7 @@ test("Maven groups environment and runner settings while keeping paths and threa
   await search.clear();
 
   const threads = settings.getByRole("textbox", { name: "Thread count", exact: true });
-  const maven = settings.getByRole("button", { name: "Maven home path", exact: true });
+  const maven = settings.getByRole("combobox", { name: "Maven home path", exact: true });
   const user = settings.getByRole("textbox", { name: /^User settings file:?$/ });
   const repository = settings.getByRole("textbox", { name: /^Local repository:?$/ });
   const userBrowse = user.locator("..").getByRole("button", { name: /^Browse/ });
@@ -41,7 +41,7 @@ test("Maven groups environment and runner settings while keeping paths and threa
   const environment = settings.getByRole("region", { name: "Environment", exact: true });
   const importing = settings.getByRole("region", { name: "Importing", exact: true });
   const runner = settings.getByRole("region", { name: "Runner", exact: true });
-  await expect(environment.getByRole("button", { name: "Maven home path", exact: true })).toBeVisible();
+  await expect(environment.getByRole("combobox", { name: "Maven home path", exact: true })).toBeVisible();
   await expect(importing.getByRole("checkbox", { name: "Automatically download sources", exact: true })).toBeVisible();
   await expect(runner.getByRole("button", { name: "JRE", exact: true })).toBeVisible();
   for (const width of [1120, 580, 520]) {

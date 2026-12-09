@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
-import { useT, useTx, tx } from "@/platform/i18n";
+import { useT, useTx } from "@/platform/i18n";
 import { isTauri } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useRemoteProgress } from "@/platform/remote";
@@ -10,17 +10,20 @@ import { stageLabel, useConnectDialog } from "@/features/remote-dev/model";
 import { Icon, IconButton, Menu, ProgressBar, Spinner, type MenuItem, Button, T } from "@/ui";
 import { useSettingsPages } from "@/workbench/contributions";
 import { ErrorBoundary, Slot } from "@/workbench/ErrorBoundary";
-import logo from "../../../src-tauri/icons/128x128.png";
+import logo from "@/assets/openidea-logo.svg";
 import { CustomizePage } from "./CustomizePage";
 import { ProjectsPage } from "./ProjectsPage";
 import { loadRecent, useRecent } from "./recent";
 import { cancelReopen, useSession } from "./session";
 import styles from "./Welcome.module.css";
+import { ipcPath } from "@/platform/paths";
 
 export type WelcomePage = "projects" | "customize" | "plugins";
 
 /** Settings page id contributed by the plugins feature (embedded as Welcome › Plugins). */
 const PLUGINS_PAGE = "plugins";
+
+const PAGE_LABELS = { projects: "Projects", customize: "Customize", plugins: "Plugins" } as const;
 
 export const GEAR_MENU: MenuItem[] = [
   { kind: "action", action: "file.settings" },
@@ -61,17 +64,8 @@ function GearButton() {
   );
 }
 
-function NavItem({
-  id,
-  label,
-  page,
-  onSelect,
-}: {
-  id: WelcomePage;
-  label: string;
-  page: WelcomePage;
-  onSelect: (p: WelcomePage) => void;
-}) {
+function NavItem({ id, page, onSelect }: { id: WelcomePage; page: WelcomePage; onSelect: (p: WelcomePage) => void }) {
+  const tx = useTx();
   return (
     <button
       type="button"
@@ -79,7 +73,7 @@ function NavItem({
       aria-current={page === id ? "page" : undefined}
       onClick={() => onSelect(id)}
     >
-      {label}
+      {tx(PAGE_LABELS[id])}
     </button>
   );
 }
@@ -102,7 +96,7 @@ function useFolderDrop(): boolean {
           setOver(false);
           const { project, lightEdit } = useProject.getState();
           if (p.type === "drop" && p.paths.length && !project && !lightEdit)
-            void executeAction("file.openPaths", p.paths);
+            void executeAction("file.openPaths", p.paths.map(ipcPath));
         })
         .then((u) => {
           if (disposed) u();
@@ -144,11 +138,12 @@ function Reopening({ location }: { location: string }) {
 
 export function WelcomeView() {
   const t = useT();
+  const tx = useTx();
   const version = useRecent((s) => s.version);
   const reopening = useSession((s) => s.reopening);
   // A remote project connecting with no dialog or list row to show it (a new window's).
   const connecting = useRemoteProgress((s) => s.location);
-  const connectDialog = useConnectDialog((s) => s.open);
+  const connectDialog = useConnectDialog((s) => s.open || s.inWindow);
   const listOpening = useRecent((s) => s.opening);
   const opening = useProject((s) => s.opening);
   const Plugins = useSettingsPages((s) => s.pages.get(PLUGINS_PAGE)?.component);
@@ -177,9 +172,9 @@ export function WelcomeView() {
         </div>
         <p className={styles.tagline}>{t("app.about.tagline")}</p>
         <nav className={styles.nav} aria-label={tx("Welcome")}>
-          <NavItem id="projects" label="Projects" page={shown} onSelect={setPage} />
-          <NavItem id="customize" label="Customize" page={shown} onSelect={setPage} />
-          {Plugins && <NavItem id="plugins" label="Plugins" page={shown} onSelect={setPage} />}
+          <NavItem id="projects" page={shown} onSelect={setPage} />
+          <NavItem id="customize" page={shown} onSelect={setPage} />
+          {Plugins && <NavItem id="plugins" page={shown} onSelect={setPage} />}
         </nav>
         <div className={styles.sidebarSpacer} />
         <div className={styles.sidebarFooter}>
@@ -188,7 +183,7 @@ export function WelcomeView() {
       </aside>
       <section
         className={clsx(styles.content, shown === "plugins" && styles.contentPlugins)}
-        aria-label={shown === "projects" ? "Projects" : shown === "customize" ? "Customize" : "Plugins"}
+        aria-label={tx(PAGE_LABELS[shown])}
         aria-busy={opening || undefined}
       >
         {shown === "projects" && <ProjectsPage />}

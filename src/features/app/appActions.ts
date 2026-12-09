@@ -7,6 +7,7 @@ import { call, commands, isTauri } from "@/platform/ipc";
 import { selectReadingPane } from "@/ui";
 import { maybeEditorService, notifications, runUndoHandlers } from "@/workbench/contributions";
 import { showAbout } from "./AboutDialog";
+import { canDictate, startDictation } from "./dictation";
 import { quitApp } from "./closeGuard";
 import { guessOs } from "./host";
 import { showKeymapReference } from "./KeymapReference";
@@ -52,8 +53,22 @@ export function editCommand(command: "undo" | "redo" | "cut" | "copy" | "paste" 
     }
     if (command === "selectAll" && selectReadingPane(document.activeElement)) return;
     if (command === "paste") {
-      void readClipboardPlainText().then((text) => document.execCommand("insertText", false, text));
-      return;
+      const focused = document.activeElement;
+      const view = focused instanceof HTMLElement ? EditorView.findFromDOM(focused) : null;
+      const selection = view && view.contentDOM === focused ? view.state.selection : undefined;
+      return readClipboardPlainText().then((text) => {
+        // A Windows clipboard's "\r\n" becomes two line breaks through insertText, and one
+        // transaction per line through the editor: paste the line feeds alone.
+        const plain = text.replace(/\r\n?/g, "\n");
+        if (view && selection) {
+          // CodeMirror owns the caret, including Vim's Insert mode and its Visual range.
+          // Replace it in one transaction so any cursor update sees the finished paste.
+          if (plain && focused === document.activeElement && view.state.selection.eq(selection) && !view.state.readOnly)
+            view.dispatch(view.state.replaceSelection(plain), { userEvent: "input.paste", scrollIntoView: true });
+        } else {
+          document.execCommand("insertText", false, plain);
+        }
+      });
     }
     document.execCommand(command);
   };
@@ -107,5 +122,15 @@ export function appActions(): Action[] {
     edit("edit.copy", "copy", "app.action.copy"),
     edit("edit.paste", "paste", "app.action.paste"),
     edit("edit.selectAll", "selectAll", "app.action.selectAll"),
+    {
+      id: "edit.startDictation",
+      title: t("app.action.startDictation"),
+      category: t("app.category.edit"),
+      icon: "microphone",
+      keywords: ["voice", "speech", "speak", "talk", "microphone", "voice typing", "speech to text"],
+      // macOS Dictation and Windows voice typing type into the focused text field.
+      enabled: () => canDictate(),
+      run: startDictation,
+    },
   ];
 }

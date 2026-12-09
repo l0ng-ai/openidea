@@ -23,7 +23,15 @@ import { isMacHost } from "@/platform/keymap";
 import { fontsLoaded } from "@/platform/fonts";
 import { resolveTokenColor, toRgb } from "@/platform/cssColor";
 import type { EditorInput } from "@/workbench/contributions";
-import { fitZoom, stepZoom, clampZoom, zoomAt, zoomLabel, type View } from "@/features/viewers/imageZoom";
+import {
+  fitZoom,
+  stepZoom,
+  clampZoom,
+  wheelZoomFactor,
+  zoomAt,
+  zoomLabel,
+  type View,
+} from "@/features/viewers/imageZoom";
 import { saveDiagram } from "@/features/viewers/markdown/mermaidTools";
 import { closeDialog, revealInTree } from "./store";
 import { diagramKey, diagramModel, type DiagramData, type DiagramNode } from "./erDiagram";
@@ -234,7 +242,7 @@ export function DiagramView({ data, onJump }: { data: DiagramData; onJump?: () =
       e.preventDefault();
       if (e.metaKey || e.ctrlKey) {
         const r = el.getBoundingClientRect();
-        const factor = Math.exp(-e.deltaY * (e.deltaMode === 0 ? 0.01 : 0.33));
+        const factor = wheelZoomFactor(e.deltaY, e.deltaMode);
         setView((v) => zoomAt(v, clampZoom(v.z * factor), e.clientX - r.left, e.clientY - r.top));
       } else setView((v) => ({ ...v, x: v.x - e.deltaX, y: v.y - e.deltaY }));
     };
@@ -439,7 +447,7 @@ export function DiagramView({ data, onJump }: { data: DiagramData; onJump?: () =
               </marker>
             </defs>
             {arrangement &&
-              edges.map((e, i) => {
+              edges.map((e) => {
                 const [from, to] = [nodes[e.from]!, nodes[e.to]!];
                 const [a, b] = [boxOf(from.key), boxOf(to.key)];
                 if (!a || !b || arrangement.hidden.has(from.key) || arrangement.hidden.has(to.key)) return null;
@@ -447,7 +455,7 @@ export function DiagramView({ data, onJump }: { data: DiagramData; onJump?: () =
                 const toY = rowCenter(to, b, arrangement.collapsed.has(to.key), e.toColumns[0]);
                 return (
                   <path
-                    key={i}
+                    key={`${from.key}:${e.fromColumns.join(",")}→${to.key}:${e.toColumns.join(",")}`}
                     className={clsx(styles.link, e.optional && styles.optional)}
                     d={linkPath(a, fromY, b, toY)}
                     markerEnd={`url(#${markerId})`}

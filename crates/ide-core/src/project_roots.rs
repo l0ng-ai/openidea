@@ -5,6 +5,29 @@ use std::path::{Component, Path, PathBuf};
 
 pub const SEARCH_DEPTH: usize = 3;
 
+/// Folders that hold dependencies or build output rather than the project's own builds: hidden
+/// folders (`.build`, `.git`), package checkouts (`node_modules`, `SourcePackages`, `Pods`,
+/// `Carthage`) and build products (`target`, `build`, `DerivedData`, …).
+pub fn is_skipped_dir(name: &str) -> bool {
+    name.starts_with('.')
+        || matches!(
+            name,
+            "node_modules"
+                | "target"
+                | "build"
+                | "dist"
+                | "vendor"
+                | "out"
+                | "bin"
+                | "obj"
+                | "venv"
+                | "SourcePackages"
+                | "Pods"
+                | "Carthage"
+                | "DerivedData"
+        )
+}
+
 pub fn children(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut dirs: Vec<_> = entries
@@ -13,13 +36,7 @@ pub fn children(dir: &Path) -> Vec<PathBuf> {
             if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 return false;
             }
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            !name.starts_with('.')
-                && !matches!(
-                    name.as_ref(),
-                    "node_modules" | "target" | "build" | "dist" | "vendor" | "out" | "bin" | "obj" | "venv"
-                )
+            !is_skipped_dir(&entry.file_name().to_string_lossy())
         })
         .map(|entry| entry.path())
         .collect();
@@ -29,6 +46,12 @@ pub fn children(dir: &Path) -> Vec<PathBuf> {
 
 pub fn discover(root: &Path, markers: &[&str]) -> Vec<PathBuf> {
     discover_matching(root, SEARCH_DEPTH, true, |dir| markers.iter().any(|marker| dir.join(marker).is_file()))
+}
+
+pub fn discover_skipping(root: &Path, markers: &[&str], skip_dir: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+    discover_matching_skipping(root, SEARCH_DEPTH, true, &crate::CancellationToken::new(), skip_dir, |dir| {
+        markers.iter().any(|marker| dir.join(marker).is_file())
+    })
 }
 
 pub fn discover_matching(
@@ -47,11 +70,25 @@ pub fn discover_matching_cancellable(
     cancel: &crate::CancellationToken,
     marked: impl Fn(&Path) -> bool,
 ) -> Vec<PathBuf> {
+    discover_matching_skipping(root, max_depth, stop_at_match, cancel, |_| false, marked)
+}
+
+pub fn discover_matching_skipping(
+    root: &Path,
+    max_depth: usize,
+    stop_at_match: bool,
+    cancel: &crate::CancellationToken,
+    skip_dir: impl Fn(&Path) -> bool,
+    marked: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut pending = vec![(root.to_path_buf(), 0)];
     while let Some((dir, depth)) = pending.pop() {
         if cancel.is_cancelled() {
             break;
+        }
+        if dir != root && skip_dir(&dir) {
+            continue;
         }
         if marked(&dir) {
             found.push(dir.clone());
@@ -62,7 +99,7 @@ pub fn discover_matching_cancellable(
         // A source folder may itself be a build root (e.g. src/pom.xml), but
         // source trees without their own build marker are never searched.
         let source = dir.join("src");
-        if source.is_dir() && !source.is_symlink() && marked(&source) {
+        if source.is_dir() && !source.is_symlink() && !skip_dir(&source) && marked(&source) {
             found.push(source);
         }
         if depth < max_depth {
@@ -70,7 +107,7 @@ pub fn discover_matching_cancellable(
                 children(&dir)
                     .into_iter()
                     .rev()
-                    .filter(|child| !child.ends_with("src"))
+                    .filter(|child| !child.ends_with("src") && !skip_dir(child))
                     .map(|child| (child, depth + 1)),
             );
         }

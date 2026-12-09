@@ -234,9 +234,7 @@ fn members(r: &mut Bytes, pool: &Pool, refs: &mut BTreeSet<String>) -> Option<Ve
     Some(out)
 }
 
-/// Parses a class file; `None` when it isn't a well-formed one.
-pub fn parse(data: &[u8]) -> Option<ClassFile> {
-    let mut r = Bytes { data, pos: 0 };
+fn read_pool(r: &mut Bytes<'_>) -> Option<Pool> {
     if r.u4()? != 0xCAFE_BABE {
         return None;
     }
@@ -283,11 +281,75 @@ pub fn parse(data: &[u8]) -> Option<ClassFile> {
         entries.push(entry);
         i += 1;
         if wide {
+            if i == count {
+                return None;
+            }
             entries.push(Entry::Empty);
             i += 1;
         }
     }
-    let pool = Pool(entries);
+    Some(Pool(entries))
+}
+
+/// Reads the internal class name (e.g. `com/acme/Order$Line`) from `this_class`.
+pub fn class_file_name(data: &[u8]) -> Option<String> {
+    let mut r = Bytes { data, pos: 0 };
+    let pool = read_pool(&mut r)?;
+    r.u2()?; // access_flags
+    Some(pool.class(r.u2()?)?.to_owned())
+}
+
+/// A compile-time constant: the value of a `static final` field's `ConstantValue`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ConstantValue {
+    String(String),
+    /// `int`, `long`, `short`, `byte`.
+    Integer(i64),
+    /// `float`, `double`.
+    Float(f64),
+    Boolean(bool),
+    Char(char),
+}
+
+const ACC_STATIC: u16 = 0x0008;
+
+/// The compile-time constants of a class file (static fields with a `ConstantValue`), in
+/// declaration order; `None` when it isn't a well-formed class file.
+pub fn constant_fields(data: &[u8]) -> Option<Vec<(String, ConstantValue)>> {
+    let mut r = Bytes { data, pos: 0 };
+    let pool = read_pool(&mut r)?;
+    r.take(6)?; // access_flags, this_class, super_class
+    let interfaces = r.u2()?;
+    r.take(2 * interfaces as usize)?;
+    let mut refs = BTreeSet::new();
+    let fields = members(&mut r, &pool, &mut refs)?;
+    Some(
+        fields
+            .into_iter()
+            .filter(|f| f.access & ACC_STATIC != 0)
+            .filter_map(|f| {
+                let bytes = f.constant?;
+                let int = || Some(i64::from(i32::from_be_bytes(bytes.as_slice().try_into().ok()?)));
+                let value = match f.descriptor.as_str() {
+                    "Ljava/lang/String;" => ConstantValue::String(String::from_utf8(bytes).ok()?),
+                    "I" | "S" | "B" => ConstantValue::Integer(int()?),
+                    "J" => ConstantValue::Integer(i64::from_be_bytes(bytes.as_slice().try_into().ok()?)),
+                    "Z" => ConstantValue::Boolean(int()? != 0),
+                    "C" => ConstantValue::Char(char::from_u32(u32::try_from(int()?).ok()?)?),
+                    "F" => ConstantValue::Float(f64::from(f32::from_be_bytes(bytes.as_slice().try_into().ok()?))),
+                    "D" => ConstantValue::Float(f64::from_be_bytes(bytes.as_slice().try_into().ok()?)),
+                    _ => return None,
+                };
+                Some((f.name, value))
+            })
+            .collect(),
+    )
+}
+
+/// Parses a class file; `None` when it isn't a well-formed one.
+pub fn parse(data: &[u8]) -> Option<ClassFile> {
+    let mut r = Bytes { data, pos: 0 };
+    let pool = read_pool(&mut r)?;
     let mut refs = BTreeSet::new();
     for entry in &pool.0 {
         match entry {

@@ -1,5 +1,43 @@
-import type { RunConfig } from "@/platform/ipc";
+import type { GradleProject, RunConfig } from "@/platform/ipc";
 import { useBuildModel } from "@/platform/buildModel";
+
+const slashes = (path: string) => path.replace(/\\/g, "/");
+
+const gradleProjects = (): GradleProject[] => (useBuildModel.getState().model?.gradle ?? []).flatMap((g) => g.projects);
+
+/**
+ * The `Test` task running the tests under `path` (project-relative) in the Gradle project in
+ * `module`: the one whose source folders hold it, as Gradle reported them; `test` before a sync
+ * or when none does. `test` wins when it runs the same folder as another task.
+ */
+function testTaskFor(module: string, path: string | undefined): string {
+  if (path === undefined) return "test";
+  const target = slashes(path);
+  const holds = (folder: string) => target === slashes(folder) || target.startsWith(`${slashes(folder)}/`);
+  const project = gradleProjects().find((p) => slashes(p.dir) === slashes(module));
+  const tasks = (project?.testTasks ?? []).filter((t) => t.sourceFolders.some(holds));
+  return tasks.find((t) => t.name === "test")?.name ?? tasks[0]?.name ?? "test";
+}
+
+/**
+ * The Gradle test source folder holding `path` (project-relative), as Gradle reported it, and the
+ * package folders below it (`""` for the source folder itself).
+ */
+export function gradleTestFolder(path: string): { folder: string; packagePath: string } | null {
+  const target = slashes(path);
+  for (const folder of gradleProjects().flatMap((p) => (p.testTasks ?? []).flatMap((t) => t.sourceFolders))) {
+    const f = slashes(folder);
+    if (target === f) return { folder: f, packagePath: "" };
+    if (target.startsWith(`${f}/`)) return { folder: f, packagePath: target.slice(f.length + 1) };
+  }
+  return null;
+}
+
+/** Whether `task` (`integrationTest`, `:app:integrationTest`) is `test` or another `Test` task Gradle reported. */
+export function isGradleTestTask(task: string): boolean {
+  const name = task.slice(task.lastIndexOf(":") + 1);
+  return name === "test" || gradleProjects().some((p) => p.testTasks?.some((t) => t.name === name));
+}
 
 /**
  * The Gradle build and project path a module directory belongs to. `null` for non-Gradle
@@ -27,14 +65,18 @@ function gradleOwnerFor(module: string, base: RunConfig): { dir: string | null; 
  * build root, where `./gradlew` resolves, with its `test` task qualified by the subproject's
  * Gradle path (`services/api` → `:services:api:test`). `--tests` on the plain `test` task
  * filters every subproject's tests, and one without a match fails the build ("No tests found
- * for given includes") before the subproject holding the test runs.
+ * for given includes") before the subproject holding the test runs. With `path`, the file or
+ * folder to test, the task is the one running its source set (`integrationTest` for a JVM test
+ * suite): `test` finds no test outside its own source set either.
  */
-export function inGradleModule(base: RunConfig, module: string): RunConfig {
+export function inGradleModule(base: RunConfig, module: string, path?: string): RunConfig {
+  if (base.kind !== "gradle") return base;
+  const task = testTaskFor(module, path);
   const owner = gradleOwnerFor(module, base);
-  if (!owner) return base;
+  if (!owner && task === "test") return base;
   return {
     ...base,
-    cwd: owner.dir,
-    args: base.args.map((a) => (a === "test" ? `${owner.path}:test` : a)),
+    cwd: owner ? owner.dir : base.cwd,
+    args: base.args.map((a) => (a === "test" ? (owner ? `${owner.path}:${task}` : task) : a)),
   };
 }

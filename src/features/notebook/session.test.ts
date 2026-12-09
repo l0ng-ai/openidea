@@ -1,20 +1,31 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as TauriCore from "@tauri-apps/api/core";
 import { EditorState } from "@codemirror/state";
-import type { IdeEvent, NotebookSnapshot } from "@/bindings";
+import type { IdeEvent, JupyterServer, NotebookSnapshot } from "@/bindings";
 import { IpcError } from "@/platform/ipc";
 import type * as Ipc from "@/platform/ipc";
-import { caretAfterHistory, NotebookSession, notebookBackend } from "./session";
+import {
+  caretAfterHistory,
+  closeNotebook,
+  markNotebookActive,
+  NotebookSession,
+  notebookBackend,
+  notebookSession,
+  notebookSessions,
+} from "./session";
 
 type KernelEvent = Extract<IdeEvent, { type: "notebookKernel" }>;
+type FsEvent = Extract<IdeEvent, { type: "fsChanged" }>;
 const kernelListeners = vi.hoisted(() => new Set<(event: KernelEvent) => void>());
+const fsListeners = vi.hoisted(() => new Set<(event: FsEvent) => void>());
 vi.mock("@/platform/ipc", async (original) => {
   const actual = await original<typeof Ipc>();
   return {
     ...actual,
-    onIdeEvent: (_type: string, listener: (event: KernelEvent) => void) => {
-      kernelListeners.add(listener);
-      return () => kernelListeners.delete(listener);
+    onIdeEvent: (type: string, listener: (event: never) => void) => {
+      const listeners = (type === "fsChanged" ? fsListeners : kernelListeners) as Set<(event: never) => void>;
+      listeners.add(listener);
+      return () => listeners.delete(listener);
     },
   };
 });
@@ -24,7 +35,14 @@ vi.mock("@tauri-apps/api/core", async (original) => ({
     onmessage = (_event: unknown) => {};
   },
 }));
-afterEach(() => kernelListeners.clear());
+afterEach(() => {
+  kernelListeners.clear();
+  fsListeners.clear();
+});
+
+function changedOnDisk(path: string) {
+  for (const listener of fsListeners) listener({ type: "fsChanged", created: [], modified: [path], removed: [] });
+}
 
 function kernelFailure(message: string) {
   for (const listener of kernelListeners)
@@ -71,6 +89,7 @@ function model() {
     open: async () => structuredClone(document),
     get: async () => structuredClone(document),
     environments: async () => [[], null],
+    servers: async () => [],
     close: async () => null,
     interrupt: async () => null,
     cancel: async () => {},
@@ -109,6 +128,50 @@ function model() {
 }
 
 describe("shared notebook mutation session", () => {
+  it("takes a change another program made on disk unless there are unsaved changes", async () => {
+    const m = model();
+    let onDisk: NotebookSnapshot | null = null;
+    const reloadExternal = vi.fn(async () => {
+      if (!onDisk || m.read().dirty) return null;
+      m.replace(onDisk);
+      onDisk = null;
+      return structuredClone(m.read());
+    });
+    m.backend.reloadExternal = reloadExternal;
+    const session = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await session.load();
+
+    const external = snapshot();
+    onDisk = { ...external, version: 2, cells: [{ ...external.cells[0]!, source: "ran in another editor" }] };
+    changedOnDisk("/p/other.ipynb");
+    expect(reloadExternal).not.toHaveBeenCalled();
+    changedOnDisk("/p/a.ipynb");
+    await vi.waitFor(() => expect(session.getState().snapshot?.cells[0]?.source).toBe("ran in another editor"));
+
+    // Unsaved changes here: the file is left alone.
+    session.edit({ type: "setSource", cell: "cell-a", source: "mine" });
+    await session.settled();
+    reloadExternal.mockClear();
+    changedOnDisk("/p/a.ipynb");
+    await Promise.resolve();
+    expect(reloadExternal).not.toHaveBeenCalled();
+    expect(session.getState().snapshot?.cells[0]?.source).toBe("mine");
+  });
+
+  it("lists local interpreters without waiting for saved Jupyter servers", async () => {
+    const m = model();
+    let answer: (servers: JupyterServer[]) => void = () => {};
+    m.backend.environments = async () => [[{ name: "Python 3.12", path: "/py" } as never], "/py"];
+    m.backend.servers = () => new Promise((resolve) => (answer = resolve));
+    const session = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await session.load();
+    await vi.waitFor(() => expect(session.getState().environments).toHaveLength(1));
+    expect(session.getState().servers).toEqual([]);
+    answer([{ url: "http://h/", kernels: [{ name: "python3", displayName: "Python 3" }] }]);
+    await vi.waitFor(() => expect(session.getState().servers).toHaveLength(1));
+    await session.close();
+  });
+
   it("fetches the code cells' language-server documents when the code cells change", async () => {
     const m = model();
     const cellDocs = vi.fn(m.backend.cellDocs);
@@ -119,18 +182,40 @@ describe("shared notebook mutation session", () => {
     expect(session.cellOfUri("vscode-notebook-cell:/p/a.ipynb#cell-a")).toBe("cell-a");
     expect(session.cellOfUri("vscode-notebook-cell:/p/a.ipynb#other")).toBeNull();
 
-    // Typing keeps the same cells: no refetch.
+    // Typing keeps the same cells and the same documents: nothing is republished.
     session.edit({ type: "setSource", cell: "cell-a", source: "changed" });
     await session.settled();
     expect(m.read().cells[0]!.source).toBe("changed");
-    expect(cellDocs).toHaveBeenCalledTimes(1);
+    expect(session.getState().cellDocs.get("cell-a")?.doc).toBe(100);
 
     const added = { ...m.read().cells[0]!, id: "cell-b", source: "" };
     m.replace({ ...m.read(), version: m.read().version + 1, cells: [...m.read().cells, added] });
     session.edit({ type: "setSource", cell: "cell-a", source: "again" });
     await session.settled();
     await vi.waitFor(() => expect(session.getState().cellDocs.get("cell-b")?.doc).toBe(101));
-    expect(cellDocs).toHaveBeenCalledTimes(2);
+  });
+
+  it("picks up a new DocId the backend hands the same cell", async () => {
+    // A restarted language server, or a reopened notebook, gives a cell a new DocId while its
+    // id and source stay the same. Keeping the old one made formatting answer
+    // "DocId#N is not open".
+    const m = model();
+    let base = 100;
+    const cellDocs = vi.fn(async () =>
+      m
+        .read()
+        .cells.filter((cell) => cell.cellType === "code")
+        .map((cell) => ({ cell: cell.id, doc: base, uri: `vscode-notebook-cell:/p/a.ipynb#${cell.id}` })),
+    );
+    m.backend.cellDocs = cellDocs;
+    const session = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await session.load();
+    await vi.waitFor(() => expect(session.getState().cellDocs.get("cell-a")?.doc).toBe(100));
+
+    base = 200;
+    session.edit({ type: "setSource", cell: "cell-a", source: "changed" });
+    await session.settled();
+    await vi.waitFor(() => expect(session.getState().cellDocs.get("cell-a")?.doc).toBe(200));
   });
 
   it("asks the editor to show a revealed location", () => {
@@ -657,5 +742,96 @@ describe("undo and redo keep the focused cell's caret", () => {
     await session.undo();
     expect(session.getState().reveal).toBeNull();
     await session.close();
+  });
+});
+
+describe("notebookSessions", () => {
+  it("ends with the notebook made active last", async () => {
+    const [a, b] = ["/p/a.ipynb", "/p/b.ipynb"];
+    notebookSession(a);
+    notebookSession(b);
+    markNotebookActive(a);
+    markNotebookActive("/p/unopened.ipynb");
+    expect([...notebookSessions()].map((s) => s.path)).toEqual([b, a]);
+    await Promise.all([closeNotebook(a), closeNotebook(b)]);
+  });
+});
+
+describe("notebook run progress", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  async function running() {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => frames.push(frame));
+    const m = model();
+    const first = m.read().cells[0]!;
+    m.replace({ ...m.read(), cells: [first, { ...first, id: "cell-b" }] });
+    const done = deferred<NotebookSnapshot>();
+    const started = deferred<{ onmessage: (event: unknown) => void }>();
+    m.backend.execute = (_id, _cells, _python, _request, channel) => {
+      started.resolve(channel as never);
+      return done.promise;
+    };
+    const session = new NotebookSession("/p/a.ipynb", m.backend, true);
+    await session.load();
+    const execution = session.execute().catch(() => {});
+    const channel = await started.promise;
+    const send = (cell: string, key: string, status?: string) => {
+      channel.onmessage({
+        id: "document-a",
+        cell,
+        kind: "execution_timing",
+        version: 1,
+        changedCells: [cell],
+        content: { key, date: "2026-01-01T00:00:00Z", status },
+      });
+    };
+    const paint = () => frames.splice(0).forEach((frame) => frame(0));
+    const finish = async () => {
+      done.resolve(m.read());
+      await execution;
+    };
+    const state = () => ({
+      executing: session.getState().executing?.cell ?? null,
+      queued: [...session.getState().queued],
+    });
+    return { session, send, paint, finish, state };
+  }
+
+  it("queues every cell, then marks the one the kernel is busy with", async () => {
+    const run = await running();
+    expect(run.state()).toEqual({ executing: null, queued: ["cell-a", "cell-b"] });
+    run.send("cell-a", "iopub.status.busy");
+    run.paint();
+    expect(run.state()).toEqual({ executing: "cell-a", queued: ["cell-b"] });
+    run.send("cell-a", "shell.execute_reply");
+    run.paint();
+    expect(run.state()).toEqual({ executing: null, queued: ["cell-b"] });
+    run.send("cell-b", "iopub.status.busy");
+    run.paint();
+    expect(run.state()).toEqual({ executing: "cell-b", queued: [] });
+    await run.finish();
+    expect(run.state()).toEqual({ executing: null, queued: [] });
+  });
+
+  it("keeps each reply's status for the cell that got it", async () => {
+    const run = await running();
+    run.send("cell-a", "shell.execute_reply", "ok");
+    run.send("cell-b", "shell.execute_reply", "aborted");
+    expect([...run.session.replies].map(([cell, reply]) => [cell, reply.ok])).toEqual([
+      ["cell-a", true],
+      ["cell-b", false],
+    ]);
+    await run.finish();
+  });
+
+  it("drops queued cells on interrupt and ignores a frame left over after the run", async () => {
+    const run = await running();
+    run.send("cell-a", "iopub.status.busy");
+    await run.session.interrupt();
+    expect(run.state().queued).toEqual([]);
+    await run.finish();
+    run.paint();
+    expect(run.state()).toEqual({ executing: null, queued: [] });
   });
 });

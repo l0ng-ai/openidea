@@ -147,7 +147,11 @@ impl NotebookDocument {
 
     pub fn from_text(path: PathBuf, text: String) -> IdeResult<Self> {
         let text: Arc<str> = text.into();
-        let (root, prefix, suffix) = Node::parse(text.clone())?;
+        // An empty file (New File named `x.ipynb`, `touch`) opens as an empty notebook, as in
+        // PyCharm; it is written as one once edited and saved.
+        let parsed =
+            if text.trim_start_matches('\u{feff}').trim().is_empty() { EMPTY_NOTEBOOK.into() } else { text.clone() };
+        let (root, prefix, suffix) = Node::parse(parsed)?;
         validate_notebook(&root)?;
         let nodes = root.get("cells").and_then(Node::array).expect("validated cells");
         let mut persisted = HashMap::<String, usize>::new();
@@ -255,13 +259,19 @@ impl NotebookDocument {
         }
         if self.is_dirty() {
             let text = self.to_text();
-            ide_vfs::write_atomic_strict(&self.path, text.as_bytes())?;
+            ide_vfs::save_file_strict(&self.path, text.as_bytes())?;
             self.baseline_text = text.into();
             self.baseline = self.root.clone();
         }
         // A save is a typing-group boundary; undo after it must become dirty.
         self.break_typing_group();
         Ok(self.snapshot())
+    }
+
+    /// Whether the file on disk differs from what was last loaded or saved here (a missing
+    /// or unreadable file counts as unchanged: there is nothing to take from it).
+    pub fn changed_on_disk(&self) -> bool {
+        std::fs::read(&self.path).is_ok_and(|disk| disk != self.baseline_text.as_bytes())
     }
 
     pub fn reload(&mut self) -> IdeResult<NotebookSnapshot> {
@@ -364,6 +374,9 @@ fn source(node: &Node) -> IdeResult<String> {
         None => Err(IdeError::invalid("Notebook cell source is missing")),
     }
 }
+
+/// What an empty `.ipynb` file reads as, formatted as Jupyter writes it.
+const EMPTY_NOTEBOOK: &str = "{\n \"cells\": [],\n \"metadata\": {},\n \"nbformat\": 4,\n \"nbformat_minor\": 5\n}\n";
 
 fn validate_notebook(root: &Node) -> IdeResult<()> {
     if root.members().is_none()
@@ -511,7 +524,7 @@ impl NotebookDocument {
                 if string_field(&self.nodes()[index], "cell_type") == Some(cell_type.as_str()) {
                     return Ok(self.snapshot());
                 }
-                let keys = ["cell_type", "outputs", "execution_count"];
+                let keys = ["cell_type", "outputs", "execution_count", "metadata"];
                 let before = Fields::capture(&self.nodes()[index], &keys);
                 let node = self.cell_mut(index);
                 node.set("cell_type", Some(Node::new(json!(cell_type))));
@@ -522,6 +535,7 @@ impl NotebookDocument {
                     node.set("outputs", None);
                     node.set("execution_count", None);
                 }
+                self.clear_timing(index);
                 self.cells[index].display_ids.clear();
                 self.cells[index].pending_clear = false;
                 let after = Fields::capture(&self.nodes()[index], &keys);
@@ -671,7 +685,8 @@ impl NotebookDocument {
     pub fn begin_execution(&mut self, cell: &str) -> IdeResult<()> {
         let index = self.code_index(cell)?;
         self.ensure_revision()?;
-        let changed = self.clear_outputs(index);
+        let outputs_cleared = self.clear_outputs(index);
+        let changed = self.clear_timing(index) || outputs_cleared;
         let count_changed = !self.nodes()[index].get("execution_count").expect("code count").is_null();
         if count_changed {
             self.cell_mut(index).set("execution_count", Some(Node::new(Value::Null)));
@@ -690,6 +705,18 @@ impl NotebookDocument {
         let content = &event.content;
         let mut changed = Vec::new();
         match event.kind.as_str() {
+            "execution_timing" => {
+                let field = |name| content.get(name).and_then(Value::as_str);
+                let (Some(key), Some(date)) = (field("key"), field("date")) else {
+                    return Err(IdeError::invalid("Kernel timing lacks a key or date"));
+                };
+                let metadata = self.cell_mut(index).get_mut("metadata").expect("code metadata");
+                if metadata.get("execution").is_none_or(|node| node.members().is_none()) {
+                    metadata.set("execution", Some(Node::new(json!({}))));
+                }
+                metadata.get_mut("execution").expect("just set").set(key, Some(Node::new(json!(date))));
+                changed.push(cell.to_owned());
+            }
             "execute_input" => {
                 let count = content
                     .get("execution_count")
@@ -858,6 +885,15 @@ impl NotebookDocument {
         if self.cells[index].pending_clear { self.clear_outputs(index) } else { false }
     }
 
+    /// Drops the previous run's `metadata.execution` times.
+    fn clear_timing(&mut self, index: usize) -> bool {
+        let timed = self.nodes()[index].get("metadata").is_some_and(|metadata| metadata.get("execution").is_some());
+        if timed {
+            self.cell_mut(index).get_mut("metadata").expect("timed metadata").set("execution", None);
+        }
+        timed
+    }
+
     fn clear_outputs(&mut self, index: usize) -> bool {
         self.cells[index].pending_clear = false;
         self.cells[index].display_ids.clear();
@@ -898,7 +934,9 @@ fn rewritten_source(old: Option<&Node>, text: String) -> Node {
     let mut start = 0;
     while first < parts.len() {
         let part = parts[first].string().expect("validated source text");
-        if !text[start..].starts_with(part) {
+        // Only whole lines are kept: a part without its newline (typing at the end of a line, or a
+        // source saved one character per element) is rewritten with the rest of its line.
+        if !part.ends_with('\n') || !text[start..].starts_with(part) {
             break;
         }
         start += part.len();
@@ -909,6 +947,11 @@ fn rewritten_source(old: Option<&Node>, text: String) -> Node {
     while last > first {
         let part = parts[last - 1].string().expect("validated source text");
         if end - start < part.len() || !text[start..end].ends_with(part) {
+            break;
+        }
+        // ...and only from the start of a line.
+        let at = end - part.len();
+        if at > 0 && !text[..at].ends_with('\n') {
             break;
         }
         end -= part.len();
@@ -985,4 +1028,51 @@ fn validate_output_node(node: &Node) -> IdeResult<()> {
         _ => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_characters_preserves_source_lines() {
+        let mut source = Node::new(Value::Array(Vec::new()));
+
+        for text in ["a", "ab", "abc"] {
+            source = rewritten_source(Some(&source), text.to_string());
+        }
+
+        let mut actual = String::new();
+        source.write(&mut actual);
+
+        assert_eq!(actual, r#"["abc"]"#);
+    }
+
+    fn written(node: &Node) -> String {
+        let mut out = String::new();
+        node.write(&mut out);
+        out
+    }
+
+    #[test]
+    fn typing_keeps_one_element_per_line_and_the_untouched_lines() {
+        let mut source = Node::new(Value::Array(Vec::new()));
+        let code = "if True:\n    print('hello')\nx = 1";
+        for end in 1..=code.len() {
+            source = rewritten_source(Some(&source), code[..end].to_string());
+        }
+        assert_eq!(written(&source), r#"["if True:\n","    print('hello')\n","x = 1"]"#);
+
+        // Typing at the end of the middle line leaves the other lines' elements as they were.
+        let edited = "if True:\n    print('hello!')\nx = 1";
+        let source = rewritten_source(Some(&source), edited.to_string());
+        assert_eq!(written(&source), r#"["if True:\n","    print('hello!')\n","x = 1"]"#);
+    }
+
+    #[test]
+    fn a_source_saved_one_character_per_element_is_joined_into_lines_where_it_is_edited() {
+        let parts = "ab\ncd".chars().map(|c| Value::String(c.to_string())).collect();
+        let source = rewritten_source(Some(&Node::new(Value::Array(parts))), "ab\ncde".to_string());
+        assert_eq!(written(&source), r#"["ab\n","cde"]"#);
+    }
 }

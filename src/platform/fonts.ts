@@ -69,9 +69,12 @@ async function loadUserFont(name: string, alias: string): Promise<void> {
   const buffer = await invoke<ArrayBuffer>("user_font_data", { family: name });
   const headerLength = new DataView(buffer).getUint32(0, true);
   const start = 4 + headerLength;
-  const faces: { weight: number; style: string; offset: number; length: number }[] = JSON.parse(
-    new TextDecoder().decode(buffer.slice(4, start)),
-  );
+  const faces: {
+    weight: number;
+    style: string;
+    offset: number;
+    length: number;
+  }[] = JSON.parse(new TextDecoder().decode(buffer.slice(4, start)));
   await Promise.all(
     faces.map(async ({ weight, style, offset, length }) => {
       const face = new FontFace(alias, buffer.slice(start + offset, start + offset + length), {
@@ -95,12 +98,15 @@ async function loadUserFont(name: string, alias: string): Promise<void> {
  * face is named alone unless the native catalog lists an installed JetBrains Mono.
  */
 let monoInstalled: boolean | null = null;
+/** Lower-cased installed family names from the native catalog, once it has loaded. */
+let installedFamilies: ReadonlySet<string> | null = null;
 const bundledMonoOnly = () => guessOs() === "linux" && monoInstalled !== true;
 const BUNDLED_MONO_STACK = '"JetBrains Mono Variable", ui-monospace, monospace';
 
 /** Records whether the system has JetBrains Mono installed (`installed`: the native catalog, not the bundled list). */
 export function noteInstalledFonts(installed: readonly string[], root?: HTMLElement): void {
-  monoInstalled = installed.some((name) => name.trim().toLowerCase() === BUNDLED_MONO_FAMILY.toLowerCase());
+  installedFamilies = new Set(installed.map((name) => name.trim().toLowerCase()));
+  monoInstalled = installedFamilies.has(BUNDLED_MONO_FAMILY.toLowerCase());
   installMonoStack(root);
 }
 
@@ -253,7 +259,22 @@ export function monoFontFamily(family: string | undefined, fallback = "", base =
   const name = familyName(family ?? "");
   const fb = familyName(fallback);
   const head = familyFaces(name || BUNDLED_MONO_FAMILY);
-  return [...head, ...(fb ? familyFaces(fb) : []), base].join(", ");
+  // A chosen family that isn't installed leaves every glyph to the fallback, often a CJK face
+  // whose Latin letters are proportional: a grid measures its cells by the widest of them and
+  // the text comes out spread apart. The bundled face stands in for the missing one, and the
+  // fallback still covers what that lacks.
+  const standIn = fb && name && familyMissing(name) ? familyFaces(BUNDLED_MONO_FAMILY) : [];
+  return [...head, ...standIn, ...(fb ? familyFaces(fb) : []), base].join(", ");
+}
+
+const GENERIC_FAMILIES =
+  /^(?:monospace|ui-monospace|sans-serif|serif|system-ui|ui-sans-serif|ui-serif|cursive|fantasy)$/i;
+
+/** Whether the native catalog has loaded and doesn't list `name` (bundled and generic families always count as present). */
+function familyMissing(name: string): boolean {
+  if (!installedFamilies) return false;
+  const key = name.toLowerCase();
+  return !installedFamilies.has(key) && !BUNDLED_FACES.has(key) && !GENERIC_FAMILIES.test(name);
 }
 
 /** Tools › Terminal › Font, shared by the terminal and the Run console. */
@@ -306,8 +327,11 @@ export async function fontsLoaded(family: string, size: number): Promise<void> {
   }
 }
 
+/** The theme's platform fallback stack from tokens.css (the Windows CJK faces, else the system UI font). */
+const UI_PLATFORM_FALLBACK = "var(--ui-platform-fonts, var(--ui-system-fonts))";
+
 /** Bundled aliases also apply when selected for the interface; `fallback` covers glyphs `family` lacks (empty = none). */
 export function uiFontFamily(family: string, fallback = ""): string {
   const fb = familyName(fallback);
-  return [...familyFaces(family), ...(fb ? familyFaces(fb) : []), "system-ui", "sans-serif"].join(", ");
+  return [...familyFaces(family), ...(fb ? familyFaces(fb) : []), UI_PLATFORM_FALLBACK].join(", ");
 }

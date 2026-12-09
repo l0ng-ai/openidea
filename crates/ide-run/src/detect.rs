@@ -5,6 +5,9 @@
 
 pub(crate) mod cmake;
 mod dotnet;
+mod swiftpm;
+pub(crate) mod xcode;
+mod xcode_test;
 mod zig;
 
 use crate::RunConfig;
@@ -27,13 +30,45 @@ pub(crate) fn detect_with_profiles(
     excluded_poms: &[PathBuf],
     profiles: Option<&[ide_core::settings::CMakeProfile]>,
 ) -> Vec<RunConfig> {
+    detect_with_cmake_settings(root, excluded_poms, profiles, None, &|_| false)
+}
+
+/// The root CMake project uses the settings' profiles and its presets; nested CMake projects
+/// (a folder of several repositories) use their own presets, filtered by the same settings.
+pub(crate) fn detect_with_cmake(
+    root: &Path,
+    excluded_poms: &[PathBuf],
+    settings: &ide_core::settings::CMakeSettings,
+    toolchains: &[ide_core::settings::Toolchain],
+) -> Vec<RunConfig> {
+    detect_with_cmake_skipping(root, excluded_poms, settings, toolchains, &|_| false)
+}
+
+pub(crate) fn detect_with_cmake_skipping(
+    root: &Path,
+    excluded_poms: &[PathBuf],
+    settings: &ide_core::settings::CMakeSettings,
+    toolchains: &[ide_core::settings::Toolchain],
+    skip_dir: &dyn Fn(&Path) -> bool,
+) -> Vec<RunConfig> {
+    let profiles = cmake::presets::profiles(root, settings, toolchains);
+    detect_with_cmake_settings(root, excluded_poms, profiles.as_deref(), Some((settings, toolchains)), skip_dir)
+}
+
+fn detect_with_cmake_settings(
+    root: &Path,
+    excluded_poms: &[PathBuf],
+    profiles: Option<&[ide_core::settings::CMakeProfile]>,
+    cmake_settings: Option<(&ide_core::settings::CMakeSettings, &[ide_core::settings::Toolchain])>,
+    skip_dir: &dyn Fn(&Path) -> bool,
+) -> Vec<RunConfig> {
     let mut out = Vec::new();
-    detect_node(root, &mut out);
-    detect_projects(root, &["deno.json", "deno.jsonc"], detect_deno, &mut out);
-    detect_projects(root, &["Cargo.toml"], detect_cargo, &mut out);
-    detect_gradle(root, &mut out);
-    detect_maven(root, excluded_poms, &mut out);
-    detect_go(root, &mut out);
+    detect_node(root, skip_dir, &mut out);
+    detect_projects(root, &["deno.json", "deno.jsonc"], detect_deno, skip_dir, &mut out);
+    detect_projects(root, &["Cargo.toml"], detect_cargo, skip_dir, &mut out);
+    detect_gradle(root, skip_dir, &mut out);
+    detect_maven(root, excluded_poms, skip_dir, &mut out);
+    detect_go(root, skip_dir, &mut out);
     detect_projects_matching(
         root,
         |dir| {
@@ -45,17 +80,19 @@ pub(crate) fn detect_with_profiles(
                     .any(|name| dir.join(name).join(PyEnv::bin_dir()).join(PyEnv::python_exe()).is_file())
         },
         |dir, out| detect_python(root, dir, out),
+        skip_dir,
         &mut out,
     );
     detect_projects(
         root,
         &["composer.json", "phpunit.xml", "phpunit.xml.dist", "phpunit.dist.xml"],
         detect_php,
+        skip_dir,
         &mut out,
     );
-    detect_projects_matching(root, ruby_project, detect_ruby, &mut out);
-    detect_projects(root, &["rebar.config"], detect_rebar, &mut out);
-    detect_projects(root, &["mix.exs"], detect_mix, &mut out);
+    detect_projects_matching(root, ruby_project, detect_ruby, skip_dir, &mut out);
+    detect_projects(root, &["rebar.config"], detect_rebar, skip_dir, &mut out);
+    detect_projects(root, &["mix.exs"], detect_mix, skip_dir, &mut out);
     // A project's own `build.sbt` belongs to the build above it.
     detect_projects_matching(
         root,
@@ -64,11 +101,66 @@ pub(crate) fn detect_with_profiles(
                 && !dir.ancestors().skip(1).take_while(|a| a.starts_with(root)).any(|a| a.join("build.sbt").is_file())
         },
         detect_sbt,
+        skip_dir,
         &mut out,
     );
-    for dir in ide_core::project_roots::discover(root, &["CMakeLists.txt"]) {
+    detect_cmake_projects(root, profiles, cmake_settings, skip_dir, &mut out);
+    detect_projects(root, &["build.zig"], zig::detect, skip_dir, &mut out);
+    detect_projects(root, &["Package.swift"], swiftpm::detect, skip_dir, &mut out);
+    xcode_test::detect(root, &mut out);
+    // A UE project's `.sln` lists the engine's own tool projects; expanding it would bury the
+    // run menu under dozens of `.NET Project` entries that cannot run from here.
+    if !ide_workspace::unreal::is_project(root) {
+        dotnet::detect(root, &mut out);
+    }
+    detect_projects(root, &["Makefile", "makefile", "GNUmakefile"], detect_make, skip_dir, &mut out);
+    detect_projects(root, &["justfile", "Justfile", ".justfile"], detect_just, skip_dir, &mut out);
+    detect_godot(root, skip_dir, &mut out);
+    detect_projects(root, &["pubspec.yaml"], detect_flutter, skip_dir, &mut out);
+    detect_projects_matching(root, xcode::is_project, xcode::detect, skip_dir, &mut out);
+    detect_unreal(root, skip_dir, &mut out);
+    crate::external::detect(root, &mut out);
+
+    let mut seen = HashSet::new();
+    out.retain(|c| seen.insert(c.id.clone()));
+    out
+}
+
+/// Detects only CMake configurations (root profile/presets plus nested CMake projects),
+/// avoiding unrelated language detectors and SDK queries when planning a CMake build.
+pub(crate) fn detect_cmake_only(
+    root: &Path,
+    settings: &ide_core::settings::CMakeSettings,
+    toolchains: &[ide_core::settings::Toolchain],
+    skip_dir: &dyn Fn(&Path) -> bool,
+) -> Vec<RunConfig> {
+    let profiles = cmake::presets::profiles(root, settings, toolchains);
+    let mut out = Vec::new();
+    detect_cmake_projects(root, profiles.as_deref(), Some((settings, toolchains)), skip_dir, &mut out);
+    let mut seen = HashSet::new();
+    out.retain(|c| seen.insert(c.id.clone()));
+    out
+}
+
+fn detect_cmake_projects(
+    root: &Path,
+    profiles: Option<&[ide_core::settings::CMakeProfile]>,
+    cmake_settings: Option<(&ide_core::settings::CMakeSettings, &[ide_core::settings::Toolchain])>,
+    skip_dir: &dyn Fn(&Path) -> bool,
+    out: &mut Vec<RunConfig>,
+) {
+    for dir in ide_core::project_roots::discover_skipping(root, &["CMakeLists.txt"], skip_dir) {
         let start = out.len();
-        cmake::detect(&dir, if dir == root { profiles } else { None }, &mut out);
+        if dir == root {
+            cmake::detect(&dir, profiles, out);
+        } else {
+            // The settings' own profiles describe the root project's build directories only.
+            let nested = cmake_settings.and_then(|(settings, toolchains)| {
+                let presets_only = ide_core::settings::CMakeSettings { profiles: None, ..settings.clone() };
+                cmake::presets::profiles(&dir, &presets_only, toolchains)
+            });
+            cmake::detect(&dir, nested.as_deref(), out);
+        }
         if dir != root {
             let scope = Scope::new(root, &dir);
             for config in &mut out[start..] {
@@ -83,23 +175,13 @@ pub(crate) fn detect_with_profiles(
             }
         }
     }
-    detect_projects(root, &["build.zig"], zig::detect, &mut out);
-    dotnet::detect(root, &mut out);
-    detect_projects(root, &["Makefile", "makefile", "GNUmakefile"], detect_make, &mut out);
-    detect_projects(root, &["justfile", "Justfile", ".justfile"], detect_just, &mut out);
-    detect_godot(root, &mut out);
-    detect_projects(root, &["pubspec.yaml"], detect_flutter, &mut out);
-    crate::external::detect(root, &mut out);
-
-    let mut seen = HashSet::new();
-    out.retain(|c| seen.insert(c.id.clone()));
-    out
 }
 
 fn detect_projects(
     root: &Path,
     markers: &[&str],
     detect: impl Fn(&Path, &mut Vec<RunConfig>),
+    skip_dir: &dyn Fn(&Path) -> bool,
     out: &mut Vec<RunConfig>,
 ) {
     detect_projects_matching(
@@ -109,6 +191,7 @@ fn detect_projects(
                 && (markers != ["Cargo.toml"] || !cargo_workspace_owns(root, dir))
         },
         detect,
+        skip_dir,
         out,
     );
 }
@@ -117,10 +200,18 @@ fn detect_projects_matching(
     root: &Path,
     marked: impl Fn(&Path) -> bool,
     detect: impl Fn(&Path, &mut Vec<RunConfig>),
+    skip_dir: &dyn Fn(&Path) -> bool,
     out: &mut Vec<RunConfig>,
 ) {
     let mut covered = HashSet::new();
-    for dir in ide_core::project_roots::discover_matching(root, ide_core::project_roots::SEARCH_DEPTH, false, marked) {
+    for dir in ide_core::project_roots::discover_matching_skipping(
+        root,
+        ide_core::project_roots::SEARCH_DEPTH,
+        false,
+        &ide_core::CancellationToken::new(),
+        skip_dir,
+        marked,
+    ) {
         if covered.contains(&dir) {
             continue;
         }
@@ -235,15 +326,22 @@ pub(crate) fn is_test_script(name: &str) -> bool {
 }
 
 /// The test runner a `package.json` script starts, when its output and test selection differ
-/// from Jest / Vitest's: `playwright test`, `mocha`, or `node --test` (`tsx --test`) with Node's own
+/// from Jest / Vitest's: `playwright test`, `cypress run`, `mocha`, or `node --test` (`tsx --test`) with Node's own
 /// reporters (the IDE adds its reporter next to them, which a reporter chosen here would clash with).
 fn script_test_runner(script: &str) -> Option<&'static str> {
     let tokens: Vec<&str> = script.split(|c: char| c.is_whitespace() || matches!(c, '&' | '|' | ';')).collect();
     if tokens.windows(2).any(|w| w[0] == "playwright" && w[1] == "test") {
         return Some("playwright");
     }
+    if tokens.windows(2).any(|w| w[0] == "cypress" && w[1] == "run") {
+        return Some("cypress");
+    }
     if tokens.iter().any(|t| matches!(t.rsplit('/').next(), Some("mocha" | "_mocha"))) {
         return Some("mocha");
+    }
+    // Jasmine too, through the IDE's hook like Mocha.
+    if tokens.iter().any(|t| matches!(t.rsplit('/').next(), Some("jasmine" | "jasmine.js"))) {
+        return Some("jasmine");
     }
     let node = tokens.iter().position(|t| matches!(*t, "node" | "tsx"))?;
     // Node's own options: up to the script (`node server.js --test` passes `--test` to the program).
@@ -269,6 +367,15 @@ const PLAYWRIGHT_CONFIGS: &[&str] = &[
     "playwright.config.mjs",
     "playwright.config.cts",
     "playwright.config.cjs",
+];
+
+const CYPRESS_CONFIGS: &[&str] = &[
+    "cypress.config.ts",
+    "cypress.config.js",
+    "cypress.config.mts",
+    "cypress.config.mjs",
+    "cypress.config.cts",
+    "cypress.config.cjs",
 ];
 
 /// Pushes the package's scripts; returns the test runners they start.
@@ -325,12 +432,39 @@ fn push_playwright(
     out.push(c);
 }
 
-fn detect_node(root: &Path, out: &mut Vec<RunConfig>) {
+/// `npx cypress run` for a package that depends on Cypress or has its configuration, when no script runs it.
+fn push_cypress(
+    dir: &Path,
+    pkg: &Json,
+    runners: &HashSet<&str>,
+    prefix: Option<&str>,
+    cwd: Option<PathBuf>,
+    out: &mut Vec<RunConfig>,
+) {
+    let depends =
+        ["dependencies", "devDependencies"].iter().any(|k| pkg.get(k).and_then(|d| d.get("cypress")).is_some());
+    if runners.contains("cypress") || !(depends || first_existing(dir, CYPRESS_CONFIGS).is_some()) {
+        return;
+    }
+    let (id, name) = match prefix {
+        Some(p) => (format!("cypress:{p}"), format!("{p}: cypress run")),
+        None => ("cypress".to_owned(), "cypress run".to_owned()),
+    };
+    let mut c = config(id, name, "cypress", "npx", &["cypress", "run"]).in_dir(cwd.clone()).test();
+    c.extras.module = cwd.as_deref().map(ide_core::ipc_path::to_ipc);
+    out.push(c);
+}
+
+fn detect_node(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, out: &mut Vec<RunConfig>) {
     let mut covered = HashSet::new();
-    let projects =
-        ide_core::project_roots::discover_matching(root, ide_core::project_roots::SEARCH_DEPTH, false, |dir| {
-            dir.join("package.json").is_file()
-        });
+    let projects = ide_core::project_roots::discover_matching_skipping(
+        root,
+        ide_core::project_roots::SEARCH_DEPTH,
+        false,
+        &ide_core::CancellationToken::new(),
+        skip_dir,
+        |dir| dir.join("package.json").is_file(),
+    );
     for dir in projects {
         if !covered.insert(dir.clone()) {
             continue;
@@ -342,7 +476,8 @@ fn detect_node(root: &Path, out: &mut Vec<RunConfig>) {
         let prefix = (dir != root).then_some(label.as_str());
         let cwd = (dir != root).then_some(rel);
         let runners = push_scripts(&pkg, pm, prefix, cwd.clone(), out);
-        push_playwright(&dir, &runners, prefix, cwd, out);
+        push_playwright(&dir, &runners, prefix, cwd.clone(), out);
+        push_cypress(&dir, &pkg, &runners, prefix, cwd, out);
         for member_dir in ide_core::project_roots::node_workspace_members(&dir) {
             if !covered.insert(member_dir.clone()) {
                 continue;
@@ -356,7 +491,8 @@ fn detect_node(root: &Path, out: &mut Vec<RunConfig>) {
                 .unwrap_or_else(|| ide_core::ipc_path::to_ipc(&rel));
             let name = if dir == root { name } else { format!("{label}:{name}") };
             let runners = push_scripts(&member, pm, Some(&name), Some(rel.clone()), out);
-            push_playwright(&member_dir, &runners, Some(&name), Some(rel), out);
+            push_playwright(&member_dir, &runners, Some(&name), Some(rel.clone()), out);
+            push_cypress(&member_dir, &member, &runners, Some(&name), Some(rel), out);
         }
     }
 }
@@ -573,9 +709,9 @@ impl Scope {
 const GRADLE_SETTINGS: &[&str] = &["settings.gradle.kts", "settings.gradle"];
 const GRADLE_BUILDS: &[&str] = &["build.gradle.kts", "build.gradle"];
 
-fn detect_gradle(root: &Path, out: &mut Vec<RunConfig>) {
+fn detect_gradle(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, out: &mut Vec<RunConfig>) {
     let markers: Vec<&str> = GRADLE_SETTINGS.iter().chain(GRADLE_BUILDS).copied().collect();
-    for dir in ide_core::project_roots::discover(root, &markers) {
+    for dir in ide_core::project_roots::discover_skipping(root, &markers, skip_dir) {
         detect_gradle_build(root, &dir, out);
     }
 }
@@ -616,8 +752,8 @@ fn collect_texts_from_subdirs(root: &Path, names: &[&str]) -> String {
     text
 }
 
-fn detect_maven(root: &Path, excluded_poms: &[PathBuf], out: &mut Vec<RunConfig>) {
-    for dir in ide_core::project_roots::discover(root, &["pom.xml"]) {
+fn detect_maven(root: &Path, excluded_poms: &[PathBuf], skip_dir: &dyn Fn(&Path) -> bool, out: &mut Vec<RunConfig>) {
+    for dir in ide_core::project_roots::discover_skipping(root, &["pom.xml"], skip_dir) {
         let pom = dir.join("pom.xml");
         let relative = pom.strip_prefix(root).unwrap_or(&pom);
         if !excluded_poms.iter().any(|excluded| excluded == relative) {
@@ -961,7 +1097,7 @@ fn is_go_main_package(dir: &Path) -> bool {
     })
 }
 
-fn detect_go(root: &Path, out: &mut Vec<RunConfig>) {
+fn detect_go(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, out: &mut Vec<RunConfig>) {
     if let Some(work) = read(&root.join("go.work")) {
         let mut seen = HashSet::new();
         for member in ide_core::go::work_modules(&work) {
@@ -975,9 +1111,14 @@ fn detect_go(root: &Path, out: &mut Vec<RunConfig>) {
         }
         return;
     }
-    for dir in ide_core::project_roots::discover_matching(root, ide_core::project_roots::SEARCH_DEPTH, false, |dir| {
-        dir.join("go.mod").is_file()
-    }) {
+    for dir in ide_core::project_roots::discover_matching_skipping(
+        root,
+        ide_core::project_roots::SEARCH_DEPTH,
+        false,
+        &ide_core::CancellationToken::new(),
+        skip_dir,
+        |dir| dir.join("go.mod").is_file(),
+    ) {
         let rel = relative(root, &dir);
         detect_go_module(&dir, (!rel.as_os_str().is_empty()).then_some(rel), out);
     }
@@ -1174,6 +1315,20 @@ fn py_config(
     c.debug("debugpy")
 }
 
+/// The variable a module-level `name = Flask(...)` / `name = FastAPI(...)` assigns, if any.
+fn web_app(text: &str, class: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let (var, value) = line.split_once('=')?;
+        let var = var.trim_end().split(':').next()?.trim_end();
+        let value = value.trim_start();
+        // `Flask(…)` or `flask.Flask(…)`.
+        let value = value.strip_prefix(&format!("{}.", class.to_lowercase())).unwrap_or(value);
+        let call = value.strip_prefix(class)?.trim_start();
+        let ident = !var.is_empty() && var.chars().all(|c| c.is_alphanumeric() || c == '_');
+        (ident && call.starts_with('(')).then(|| var.to_owned())
+    })
+}
+
 fn uses_pytest(root: &Path) -> bool {
     if ["pytest.ini", "tox.ini", "conftest.py"].iter().any(|f| root.join(f).is_file()) {
         return true;
@@ -1181,12 +1336,43 @@ fn uses_pytest(root: &Path) -> bool {
     if read(&root.join("setup.cfg")).is_some_and(|s| s.contains("[tool:pytest]")) {
         return true;
     }
-    if read(&root.join("pyproject.toml")).is_some_and(|py| py.contains("pytest") || root.join("tests").is_dir()) {
+    // A `tests` folder alone means pytest unless its tests are the standard library's unittest.
+    if read(&root.join("pyproject.toml"))
+        .is_some_and(|py| py.contains("pytest") || (root.join("tests").is_dir() && !uses_unittest(root)))
+    {
         return true;
     }
     ["requirements.txt", "requirements-dev.txt", "requirements_dev.txt", "dev-requirements.txt"]
         .iter()
         .any(|f| read(&root.join(f)).is_some_and(|s| s.contains("pytest")))
+}
+
+/// Whether the project's test modules (`test*.py` at the root and in `tests/` / `test/`) use the
+/// standard library's unittest and none of them pytest.
+fn uses_unittest(root: &Path) -> bool {
+    let mut found = false;
+    for dir in [root.to_path_buf(), root.join("tests"), root.join("test")] {
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        // ponytail: the first 50 modules of each folder decide; enough to tell a project's style.
+        for entry in entries.flatten().take(50) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("test") || !name.ends_with(".py") {
+                continue;
+            }
+            let Some(text) = read(&entry.path()) else { continue };
+            if text
+                .lines()
+                .any(|l| l.trim_start().starts_with("import pytest") || l.trim_start().starts_with("from pytest"))
+            {
+                return false;
+            }
+            found |= text.lines().any(|l| {
+                let l = l.trim_start();
+                l.starts_with("import unittest") || l.starts_with("from unittest")
+            });
+        }
+    }
+    found
 }
 
 /// Python configurations of the project at `root`, a folder of the opened project `top`.
@@ -1207,6 +1393,39 @@ fn detect_python(top: &Path, root: &Path, out: &mut Vec<RunConfig>) {
             env.python(),
             &["manage.py", "runserver"],
         ));
+    }
+    // `src/main.py` runs as `main` with `src` on the path (uvicorn `--app-dir`, a file path for `FLASK_APP`).
+    let apps = [("app.py", "app"), ("wsgi.py", "wsgi"), ("main.py", "main"), ("app/main.py", "app.main")];
+    for (dir, (file, module)) in ["", "src/"].into_iter().flat_map(|dir| apps.map(|app| (dir, app))) {
+        let Some(text) = read(&root.join(format!("{dir}{file}"))) else { continue };
+        if let Some(var) = web_app(&text, "FastAPI") {
+            let app = format!("{module}:{var}");
+            let mut args = vec!["-m", "uvicorn", &app, "--reload"];
+            if !dir.is_empty() {
+                args.extend(["--app-dir", "src"]);
+            }
+            out.push(py_config(
+                format!("fastapi:{dir}{app}"),
+                format!("uvicorn {app}"),
+                "fastapi",
+                env.python(),
+                &args,
+            ));
+        } else if let Some(var) = web_app(&text, "Flask") {
+            // `FLASK_APP` / `FLASK_DEBUG`, which every Flask reads (`--app` / `--debug` need 2.2).
+            let target = if dir.is_empty() { module.to_owned() } else { format!("{dir}{file}") };
+            let app = if var == "app" { target } else { format!("{target}:{var}") };
+            let mut c = py_config(
+                format!("flask:{app}"),
+                format!("flask run ({app})"),
+                "flask",
+                env.python(),
+                &["-m", "flask", "run"],
+            );
+            c.env.insert("FLASK_APP".into(), app);
+            c.env.insert("FLASK_DEBUG".into(), "1".into());
+            out.push(c);
+        }
     }
     let mut modules = Vec::new();
     for base in [root.to_path_buf(), root.join("src")] {
@@ -1234,6 +1453,11 @@ fn detect_python(top: &Path, root: &Path, out: &mut Vec<RunConfig>) {
     let own_pytest = matches!(env, PyEnv::Venv(ref v) if !v.starts_with("../")) && env.has_tool(root, "pytest");
     if uses_pytest(root) || own_pytest {
         out.push(py_config("pytest".into(), "pytest".into(), "pytest", env.tool(root, "pytest"), &[]).test());
+    } else if !root.join("manage.py").is_file() && uses_unittest(root) {
+        out.push(
+            py_config("unittest".into(), "python -m unittest".into(), "unittest", env.python(), &["-m", "unittest"])
+                .test(),
+        );
     }
     // After pytest: a project set up for pytest (pytest-django) keeps it as the default test runner.
     if root.join("manage.py").is_file() {
@@ -1284,6 +1508,17 @@ fn detect_php(root: &Path, out: &mut Vec<RunConfig>) {
     };
     if root.join("artisan").is_file() {
         out.push(config("php:artisan-serve", "artisan serve", "php", "php", &["artisan", "serve"]).debug("php-debug"));
+    }
+    // A Symfony application: PHP's own web server on the front controller's folder. The
+    // Symfony CLI's `symfony serve` is not required, and cannot be given Xdebug's options.
+    if requires("symfony/framework-bundle")
+        && root.join("bin/console").is_file()
+        && root.join("public/index.php").is_file()
+    {
+        out.push(
+            config("php:symfony-serve", "Symfony server", "php", "php", &["-S", "127.0.0.1:8000", "-t", "public"])
+                .debug("php-debug"),
+        );
     }
     let scripts = composer.as_ref().and_then(|c| c.get("scripts")).and_then(Json::as_object);
     for name in scripts.into_iter().flat_map(|m| m.keys()) {
@@ -1567,6 +1802,55 @@ pub(crate) fn just_recipes(src: &str) -> Vec<String> {
 
 // ---------------------------------------------------------------- godot
 
+// ---------------------------------------------------------------- unreal
+
+/// Unreal Engine projects (`.uproject`) run through the engine's editor executable, which reads
+/// its start-up mode from the command line: no flag is the editor, `-game` the game and `-server`
+/// a dedicated server. All three exist for every project, blueprint-only ones included, because
+/// the mode is decided at start-up rather than built.
+fn detect_unreal(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, out: &mut Vec<RunConfig>) {
+    detect_projects_matching(
+        root,
+        |dir| ide_workspace::unreal::project_file(dir).is_some(),
+        detect_one_unreal,
+        skip_dir,
+        out,
+    );
+}
+
+/// One Unreal project: the editor, the game and a dedicated server, all run by the same
+/// `UnrealEditor.exe` and differing only in the flag.
+fn detect_one_unreal(root: &Path, out: &mut Vec<RunConfig>) {
+    let Some(info) = ide_workspace::unreal::detect(root) else { return };
+    // Detection already resolved the engine; a project without one offers nothing to run.
+    let Some(found) = info.engine.as_ref() else {
+        tracing::debug!("no Unreal Engine installation for {}", root.display());
+        return;
+    };
+    let engine =
+        ide_workspace::unreal::engine::EngineInstall { id: found.id.clone(), root: PathBuf::from(&found.root) };
+    let Some(project) = ide_workspace::unreal::project_file(root) else { return };
+    let editor = engine.editor().to_string_lossy().into_owned();
+    out.extend(unreal_configs(&project, &editor));
+}
+
+/// The editor, the game and a dedicated server: the three start-up modes the engine documents,
+/// all run by `UnrealEditor.exe` and differing only in the flag.
+fn unreal_configs(project: &Path, editor: &str) -> Vec<RunConfig> {
+    let project = project.to_string_lossy().into_owned();
+    [
+        ("unreal:editor", "Unreal Editor", None),
+        ("unreal:game", "Unreal Game", Some("-game")),
+        ("unreal:server", "Unreal Server", Some("-server")),
+    ]
+    .into_iter()
+    .map(|(id, name, flag)| {
+        let args: Vec<&str> = std::iter::once(project.as_str()).chain(flag).collect();
+        config(id.to_owned(), name, "unreal", editor, &args).debug("lldb-dap")
+    })
+    .collect()
+}
+
 // ---------------------------------------------------------------- rebar3 / mix
 
 /// rebar3 (Erlang): the shell with the applications started, the EUnit tests and, with
@@ -1611,10 +1895,15 @@ fn detect_sbt(root: &Path, out: &mut Vec<RunConfig>) {
 
 /// Godot projects (`project.godot`) at the root or one level down: "Godot Project"
 /// runs the main scene (`godot --path .`), debuggable through the editor's adapter.
-fn detect_godot(root: &Path, out: &mut Vec<RunConfig>) {
-    let dirs = ide_core::project_roots::discover_matching(root, ide_core::project_roots::SEARCH_DEPTH, false, |dir| {
-        dir.join("project.godot").is_file()
-    });
+fn detect_godot(root: &Path, skip_dir: &dyn Fn(&Path) -> bool, out: &mut Vec<RunConfig>) {
+    let dirs = ide_core::project_roots::discover_matching_skipping(
+        root,
+        ide_core::project_roots::SEARCH_DEPTH,
+        false,
+        &ide_core::CancellationToken::new(),
+        skip_dir,
+        |dir| dir.join("project.godot").is_file(),
+    );
     for dir in dirs {
         let rel = relative(root, &dir);
         let (id, name, cwd) = if rel.as_os_str().is_empty() {
@@ -1647,5 +1936,55 @@ fn detect_just(root: &Path, out: &mut Vec<RunConfig>) {
             c = c.test();
         }
         out.push(c);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_unreal_project_offers_the_editor_the_game_and_a_dedicated_server() {
+        let configs = unreal_configs(Path::new("/p/Game.uproject"), "UE/UnrealEditor.exe");
+        let listed: Vec<(&str, &str)> = configs.iter().map(|c| (c.id.as_str(), c.name.as_str())).collect();
+        assert_eq!(
+            listed,
+            [("unreal:editor", "Unreal Editor"), ("unreal:game", "Unreal Game"), ("unreal:server", "Unreal Server"),]
+        );
+        assert_eq!(configs[0].args, ["/p/Game.uproject"]);
+        assert_eq!(configs[1].args, ["/p/Game.uproject", "-game"]);
+        assert_eq!(configs[2].args, ["/p/Game.uproject", "-server"]);
+        assert!(configs.iter().all(|c| c.command == "UE/UnrealEditor.exe" && c.cwd.is_none()));
+        assert!(configs.iter().all(|c| c.debug_adapter.as_deref() == Some("lldb-dap") && c.kind == "unreal"));
+    }
+
+    #[test]
+    fn dependency_and_build_folders_contribute_no_configurations() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let scheme = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/xcode/App.xcodeproj/xcshareddata/xcschemes/App.xcscheme"),
+        )
+        .unwrap();
+        let package = "// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(\n    name: \"Tool\",\n    products: [.executable(name: \"tool\", targets: [\"Tool\"])],\n    targets: [.executableTarget(name: \"Tool\")]\n)\n";
+        write("App.xcodeproj/xcshareddata/xcschemes/App.xcscheme", &scheme);
+        write("Packages/Tool/Package.swift", package);
+        write("SourcePackages/checkouts/lib/Rakefile", "task :build do\nend\n");
+        write("SourcePackages/checkouts/lib/Package.swift", package);
+        write("Pods/Pods.xcodeproj/xcshareddata/xcschemes/Pod.xcscheme", &scheme);
+        write("Carthage/Checkouts/lib/Makefile", "all:\n\ttrue\n");
+        write("DerivedData/App/SourcePackages/checkouts/lib/Package.swift", package);
+        let mut ids: Vec<_> = detect(root).into_iter().map(|c| c.id).collect();
+        ids.sort();
+        assert_eq!(
+            ids,
+            ["swiftpm:run:tool:Packages/Tool", "xcode:run:App.xcodeproj:App", "xcode:test:App.xcodeproj:App"]
+        );
     }
 }

@@ -17,10 +17,13 @@ import { whenSynced } from "@/editor/api";
 import { structure } from "@/editor/structure";
 import { docOf, isUnavailable, lspRequest } from "@/editor/lsp/lsp";
 import { offsetToPos, offsetsToRange } from "@/editor/lsp/positions";
-import { showHint } from "@/editor/lsp/hint";
+import { showHint, showPendingHint } from "@/editor/lsp/hint";
+import { foreground } from "@/editor/lsp/foreground";
 import { caretAnchor, openPopup, type ListPopupItem } from "@/editor/lsp/popupStore";
 import { applyCodeAction } from "@/editor/lsp/intentions";
 import { planLocalRename } from "@/editor/lsp/syntaxFallback";
+import { startPythonMove } from "./pythonMove";
+import { startJavaMove } from "./javaMove";
 import {
   HIERARCHY_REFACTORINGS,
   REFACTORINGS,
@@ -59,6 +62,9 @@ const REFACTORING_SERVERS: Readonly<Record<string, { server: string; ids: Readon
   },
 };
 
+/** Languages where tsserver offers "Extract to interface" and "Extract to type alias" (typedef in JavaScript). */
+const TYPE_EXTRACT_LANGUAGES = new Set(["typescript", "typescriptreact", "javascript", "javascriptreact"]);
+
 /** Outcome of the server query: its answer, or why there is none. */
 export type ServerAnswer =
   | { status: "ok"; query: CodeActionQuery }
@@ -67,7 +73,8 @@ export type ServerAnswer =
 
 async function askServer(view: EditorView, signal?: AbortSignal, only?: string[]): Promise<ServerAnswer> {
   try {
-    return { status: "ok", query: await queryRefactorActions(view, signal, only) };
+    // The user waits for this answer: background requests to the same server give way.
+    return { status: "ok", query: await foreground(() => queryRefactorActions(view, signal, only)) };
   } catch (e) {
     if (isCancelled(e)) throw e;
     if (isUnavailable(e)) return { status: "notReady" };
@@ -178,6 +185,8 @@ export async function unavailableReason(
 }
 
 let menuRun: AbortController | null = null;
+/** Hides the waiting hint of the run in `menuRun`. */
+let menuHint: (() => void) | null = null;
 
 /** A Refactor menu action (Move…, Inline…, Extract Method…): runs it or says why it can't. */
 export async function runRefactoring(view: EditorView, id: RefactoringId): Promise<void> {
@@ -192,9 +201,27 @@ export async function runRefactoring(view: EditorView, id: RefactoringId): Promi
     await startChangeSignature(view);
     return;
   }
-  if (id === "extractInterface") {
-    if (EXTRACT_INTERFACE_LANGUAGES.has(ctx.language)) await startExtractInterface(view);
-    else showHint(view, cannotPerform(`Extract Interface is not supported for ${await languageName(ctx.language)}`));
+  if (id === "move" && ctx.language === "python") {
+    await startPythonMove(view);
+    return;
+  }
+  if (id === "move" && ctx.language === "java" && (await startJavaMove(view))) {
+    return;
+  }
+  if (id === "extractInterface" && EXTRACT_INTERFACE_LANGUAGES.has(ctx.language)) {
+    await startExtractInterface(view);
+    return;
+  }
+  if ((id === "extractInterface" || id === "extractTypeAlias") && !TYPE_EXTRACT_LANGUAGES.has(ctx.language)) {
+    const lang = await languageName(ctx.language);
+    showHint(
+      view,
+      cannotPerform(
+        id === "extractInterface"
+          ? `Extract Interface is not supported for ${lang}`
+          : `Extract Type Alias is not supported for ${lang}`,
+      ),
+    );
     return;
   }
   // IDEA picks the expression first (and the server then extracts exactly that one).
@@ -204,6 +231,10 @@ export async function runRefactoring(view: EditorView, id: RefactoringId): Promi
   menuRun?.abort();
   const run = (menuRun = new AbortController());
   const state = view.state;
+  // Nothing else shows until the server answers, which a busy server can take seconds to do.
+  // The superseded run's hint goes first: the new one is not shown over another hint.
+  menuHint?.();
+  const pending = (menuHint = showPendingHint(view, tx("Looking for refactorings…")));
   let answer: ServerAnswer;
   try {
     answer = await askServer(view, run.signal, r.kind ? [requestKind(r.kind, ctx.language)] : undefined);
@@ -211,6 +242,8 @@ export async function runRefactoring(view: EditorView, id: RefactoringId): Promi
     if (isCancelled(e)) return;
     throw e;
   } finally {
+    pending();
+    if (menuHint === pending) menuHint = null;
     if (menuRun === run) menuRun = null;
   }
   if (run.signal.aborted || view.state.doc !== state.doc || !view.state.selection.eq(state.selection)) return;

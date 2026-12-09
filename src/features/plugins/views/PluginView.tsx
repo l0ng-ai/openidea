@@ -15,6 +15,7 @@ import {
   useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type UIEvent as ReactUIEvent,
 } from "react";
 import clsx from "clsx";
 import type { View, ViewEvent, ViewField, ViewTable, ViewTreeItem, Viewport } from "@/bindings";
@@ -41,6 +42,7 @@ import { FRAME_HOST_PATH, FRAME_TAG, frameDocument, frameTheme, frameThemeMessag
 import { localizeView, usePluginT } from "../pluginText";
 import { currentViewLocation, onViewMessage, useViewLocation, useViewRevision } from "./viewStore";
 import { ServicePane } from "./ServicePane";
+import { useTableColumnWidths } from "./useTableColumnWidths";
 import styles from "./PluginView.module.css";
 
 export interface PluginViewProps {
@@ -61,6 +63,34 @@ export interface PluginViewProps {
 /** Table rows asked for beyond the visible ones (each side). */
 const OVERSCAN = 50;
 const ROW_HEIGHT = 24;
+
+/** Each rendered view root → its item menu, read when a command runs from a shortcut. */
+const viewMenus = new WeakMap<Element, (key: string) => MenuItem[]>();
+
+const offers = (items: MenuItem[], action: string): boolean =>
+  items.some((i) =>
+    i.kind === "action"
+      ? i.action === action
+      : (i.kind ?? "item") === "item" && offers(("submenu" in i && i.submenu) || [], action),
+  );
+
+/**
+ * The argument a plugin command run without one (a shortcut, Find Action) gets from the plugin's
+ * view that has the keyboard focus: the selected item's key, when that item's context menu offers
+ * the command — the same argument as from the menu. Null when the focus is elsewhere, in another
+ * plugin's view, nothing is selected, or the menu doesn't offer the command there.
+ */
+export function focusedViewItem(
+  pluginId: string,
+  action: string,
+  focused: Element | null = document.activeElement,
+): string | null {
+  const view = focused?.closest<HTMLElement>("[data-plugin-view]");
+  const key = view?.dataset.selectedKey;
+  if (!view || view.dataset.pluginView !== pluginId || key === undefined) return null;
+  const menu = viewMenus.get(view);
+  return menu && offers(menu(key), action) ? key : null;
+}
 
 /** Plugin text is shown as written: the plugin translates it through its own catalog. */
 export function PluginView(props: PluginViewProps) {
@@ -154,8 +184,19 @@ function PluginViewContent({
       </div>
     );
 
+  // The item a keyboard-invoked command of this plugin gets, as from the item's context menu
+  // (`focusedViewItem`); only a key the view still shows.
+  const currentKey = selection && items?.some((i) => i.key === selection.key) ? selection.key : undefined;
   return (
-    <div className={styles.view} aria-label={label}>
+    <div
+      ref={(el) => {
+        if (el && itemMenu) viewMenus.set(el, itemMenu);
+      }}
+      className={styles.view}
+      aria-label={label}
+      data-plugin-view={pluginId}
+      data-selected-key={currentKey}
+    >
       {content.toolbar.length > 0 && (
         <div className={styles.toolbar} role="toolbar">
           {content.toolbar.map((b) =>
@@ -298,7 +339,16 @@ function Body({ content, send, pluginId, view, onViewport, itemMenu, selectedKey
         </div>
       );
     case "table":
-      return <TableBody table={body.value} send={send} onViewport={onViewport} itemMenu={itemMenu} />;
+      return (
+        <TableBody
+          table={body.value}
+          send={send}
+          onViewport={onViewport}
+          itemMenu={itemMenu}
+          pluginId={pluginId}
+          view={view}
+        />
+      );
     case "html":
       return <HtmlBody html={body.value} send={send} pluginId={pluginId} view={view} />;
   }
@@ -456,14 +506,22 @@ function TableBody({
   send,
   onViewport,
   itemMenu,
+  pluginId,
+  view,
 }: {
   table: ViewTable;
   send: (e: ViewEvent) => void;
   onViewport: (v: Viewport) => void;
   itemMenu?: (key: string) => MenuItem[];
+  pluginId: string;
+  view: string;
 }) {
+  const { widthOf, divider } = useTableColumnWidths(pluginId, view, table.columns.length);
   const scroller = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
+  /** Latest scroll offset; applied to state at most once per frame. */
+  const pendingTop = useRef(0);
+  const scrollFrame = useRef(0);
   const [height, setHeight] = useState(400);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [editing, setEditing] = useState<{ row: number; column: number } | null>(null);
@@ -475,6 +533,18 @@ function TableBody({
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  useEffect(() => () => cancelAnimationFrame(scrollFrame.current), []);
+
+  // Trackpads emit scroll events faster than the display refreshes: keep the
+  // newest offset and re-render once per frame instead of once per event.
+  const onScroll = (e: ReactUIEvent<HTMLDivElement>) => {
+    pendingTop.current = e.currentTarget.scrollTop;
+    scrollFrame.current ||= requestAnimationFrame(() => {
+      scrollFrame.current = 0;
+      setScrollTop(pendingTop.current);
+    });
+  };
 
   const first = Math.floor(scrollTop / ROW_HEIGHT);
   const visible = Math.ceil(height / ROW_HEIGHT) + 1;
@@ -570,6 +640,7 @@ function TableBody({
             key={c}
             role="gridcell"
             className={styles.cell}
+            style={{ flexBasis: widthOf(c) }}
             title={cells[c]}
             onDoubleClick={() => table.editable && setEditing({ row: r, column: c })}
           >
@@ -597,7 +668,7 @@ function TableBody({
       role="grid"
       aria-rowcount={table.totalRows + 1}
       aria-colcount={table.columns.length}
-      onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+      onScroll={onScroll}
     >
       <div className={styles.tableCanvas} style={{ height: (table.totalRows + 1) * ROW_HEIGHT }}>
         <div className={`${styles.tableRow} ${styles.tableHeader}`} role="row" aria-rowindex={1}>
@@ -609,6 +680,8 @@ function TableBody({
                 key={i}
                 role="columnheader"
                 className={table.sortable ? `${styles.cell} ${styles.headerCell}` : styles.cell}
+                style={{ flexBasis: widthOf(i) }}
+                aria-label={c}
                 title={c}
                 aria-sort={sorted ? (sort.descending ? "descending" : "ascending") : undefined}
                 tabIndex={table.sortable ? 0 : undefined}
@@ -623,6 +696,7 @@ function TableBody({
                 {sorted && (
                   <Icon name={sort.descending ? "chevron-down" : "chevron-up"} size={12} className={styles.sortIcon} />
                 )}
+                <span className={styles.columnDivider} {...divider(i, c)} />
               </div>
             );
           })}
@@ -695,8 +769,11 @@ function HtmlBody({
       else if (typeof data.text === "string") send({ kind: "message", text: data.text });
     };
     window.addEventListener("message", onMessage);
-    const off = onViewMessage(pluginId, view, (text) =>
-      frame.current?.contentWindow?.postMessage({ tag: FRAME_TAG, text }, "*"),
+    const off = onViewMessage(
+      pluginId,
+      view,
+      (text) => frame.current?.contentWindow?.postMessage({ tag: FRAME_TAG, text }, "*"),
+      { frame: true },
     );
     return () => {
       window.removeEventListener("message", onMessage);

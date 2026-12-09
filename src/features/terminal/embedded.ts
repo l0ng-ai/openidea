@@ -10,7 +10,7 @@ import { installTerminalDrop } from "./drop";
 import { installDomRowCache } from "./domRowCache";
 import { installTerminalPaste, pasteIntoTerminal } from "./paste";
 import { ownTerminalInput } from "./imeInput";
-import { Terminal, type IDisposable } from "@xterm/xterm";
+import type { Terminal, IDisposable } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import "./xtermInput.css";
@@ -23,11 +23,11 @@ import { workflowSettings } from "@/platform/workflowSettings";
 import { OutputGate } from "./outputGate";
 import { fitScheduler, settledResize } from "./fit";
 import { watchWindowsPty, windowsPtyOptions } from "./windowsPty";
-import { findTerminalLinks } from "./links";
 import { LINK_HANDLER, fontFor, openExternal, openFileLink } from "./session";
 import { MIN_CONTRAST_RATIO, readLinkColor, readTerminalTheme, remeasureWhenFontsLoad } from "./theme";
-import { installLinkHighlights, xtermLink, type LinkHighlightController } from "./linkHighlights";
+import { installLinkHighlights, xtermLinksAt, type LinkHighlightController } from "./linkHighlights";
 import { installModifierPathLinks, type ModifierPathLinksController } from "./pathLinks";
+import { createXterm } from "./xterm";
 
 const live = new Map<Terminal, { links: LinkHighlightController; paths: ModifierPathLinksController }>();
 
@@ -44,7 +44,7 @@ export function applyThemeToEmbedded() {
 export function createEmbeddedTerminal(host: HTMLElement, opts: EmbeddedTerminalOptions): EmbeddedTerminal {
   const settings = workflowSettings().terminal;
   const font = fontFor(settings);
-  const term = new Terminal({
+  const term = createXterm({
     ...windowsPtyOptions(),
     linkHandler: LINK_HANDLER,
     fontFamily: font.family,
@@ -56,13 +56,14 @@ export function createEmbeddedTerminal(host: HTMLElement, opts: EmbeddedTerminal
     cursorBlink: settings.cursorBlink,
     cursorWidth: 2,
     cursorInactiveStyle: "outline",
-    allowProposedApi: true,
     scrollback: 10_000,
     macOptionIsMeta: settings.optionAsMeta,
     macOptionClickForcesSelection: true,
     drawBoldTextInBrightColors: false,
     minimumContrastRatio: MIN_CONTRAST_RATIO,
     smoothScrollDuration: 0,
+    // Same width as the IDE's scrollbars (global.css); the slider is styled to match in xtermInput.css.
+    scrollbar: { width: 10 },
     convertEol: false,
     theme: readTerminalTheme(),
   });
@@ -106,17 +107,12 @@ export function createEmbeddedTerminal(host: HTMLElement, opts: EmbeddedTerminal
     term.onBinary((d) => opts.onData(d)),
     term.registerLinkProvider({
       provideLinks(y, callback) {
-        const line = term.buffer.active.getLine(y - 1);
-        const found = line ? findTerminalLinks(line.translateToString(true)) : [];
-        if (!line || !found.length) return callback(undefined);
         callback(
-          found.map((l) =>
-            xtermLink(term, line, y, l, (event) => {
-              event.preventDefault();
-              if (l.kind === "url") void openExternal(l.url);
-              else void openFileLink(l, opts.cwd ?? useProject.getState().project?.root ?? "");
-            }),
-          ),
+          xtermLinksAt(term, y, (l, event) => {
+            event.preventDefault();
+            if (l.kind === "url") void openExternal(l.url);
+            else void openFileLink(l, opts.cwd ?? useProject.getState().project?.root ?? "");
+          }),
         );
       },
     }),

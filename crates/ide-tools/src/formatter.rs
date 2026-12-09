@@ -172,6 +172,10 @@ pub fn arguments(
         args.push("-".into());
         return args;
     }
+    if tool == "dprint" {
+        // dprint finds its configuration from the working directory, the file's folder.
+        return vec!["fmt".into(), "--stdin".into(), file.as_os_str().to_owned()];
+    }
     if tool == "biome" {
         // Biome finds its `biome.json` and ignore files from the file's path itself.
         let mut path = OsString::from("--stdin-file-path=");
@@ -179,15 +183,10 @@ pub fn arguments(
         return vec!["format".into(), path];
     }
     if tool == "prettier" {
-        let parser = if config.parser == "markdown" && file.extension().is_some_and(|s| s == "mdx") {
-            "mdx"
-        } else {
-            &config.parser
-        };
         args.extend(
             [
                 "--parser",
-                parser,
+                config.parser.as_str(),
                 "--config-precedence",
                 "file-override",
                 "--tab-width",
@@ -248,6 +247,16 @@ pub fn with_python_style(tool: &str, mut args: Vec<OsString>, style: PythonStyle
     args
 }
 
+/// `ruff check --fix-only` over stdin, honoring the project's exclusions and applying no unsafe fixes.
+pub fn ruff_safe_fix_arguments(file: &Path, config_file: Option<&Path>) -> Vec<OsString> {
+    let mut args: Vec<OsString> = ["check", "--fix-only", "--force-exclude"].map(OsString::from).into();
+    if let Some(config_file) = config_file {
+        args.extend(["--config".into(), config_file.as_os_str().to_owned()]);
+    }
+    args.extend(["--stdin-filename".into(), file.as_os_str().to_owned(), "-".into()]);
+    args
+}
+
 /// `ruff check` that sorts the imports (I) of the text on stdin and removes the unused ones (F401)
 /// and prints the result, for Optimize Imports where the Ruff server isn't running. Only those two
 /// are fixed, and F401 only where the project's rules check it (it is in Ruff's defaults; an
@@ -290,6 +299,94 @@ impl Tools {
 pub fn run_php_cs_fixer(mut command: Command, cancel: &CancellationToken) -> IdeResult<String> {
     crate::process::run_input(&mut command, "", Duration::from_secs(30), cancel)
         .map_err(|e| IdeError::invalid(format!("PHP-CS-Fixer: {}", e.message.trim())))
+}
+
+/// A CSharpier invocation that formats the text of `file` given on stdin.
+pub struct CSharpierCommand {
+    command: Command,
+    /// CSharpier 0.x only: the file, and a plain stdin run that fails on a syntax error.
+    legacy: Option<(PathBuf, Command)>,
+}
+
+impl Tools {
+    /// `dotnet csharpier` when the project's tool manifest lists it (`local`: that version),
+    /// else the installed global tool.
+    pub fn csharpier_command(&self, file: &Path, local: Option<&str>) -> IdeResult<CSharpierCommand> {
+        let base = || -> IdeResult<Command> {
+            let mut command = match local {
+                Some(_) => {
+                    let dotnet = self.which("dotnet").ok_or_else(|| {
+                        IdeError::unavailable("CSharpier: the .NET SDK is not installed").with_tool("csharpier")
+                    })?;
+                    let mut command = self.command(dotnet);
+                    command.arg("csharpier");
+                    command
+                }
+                None => self.formatter_command("csharpier", file, None)?,
+            };
+            // A first-run banner on stdout would end up in the file.
+            command.env("DOTNET_NOLOGO", "1");
+            // `dotnet` finds the tool manifest from the working directory.
+            if let Some(dir) = file.parent() {
+                command.current_dir(dir);
+            }
+            Ok(command)
+        };
+        let mut command = base()?;
+        // 0.x has no `format --stdin-path`; its pipe protocol applies the path's configuration
+        // and ignore file.
+        let legacy = if local.is_some_and(|version| version.starts_with("0.")) {
+            command.arg("--pipe-multiple-files");
+            let mut check = base()?;
+            check.arg("--write-stdout");
+            Some((file.to_path_buf(), check))
+        } else {
+            command.args(["format", "--stdin-path"]).arg(file);
+            None
+        };
+        Ok(CSharpierCommand { command, legacy })
+    }
+}
+
+/// The formatted `text`; empty for a file CSharpier ignores (`.csharpierignore`, generated code).
+pub fn run_csharpier(csharpier: CSharpierCommand, text: &str, cancel: &CancellationToken) -> IdeResult<String> {
+    let CSharpierCommand { command, legacy } = csharpier;
+    let Some((file, check)) = legacy else {
+        return run("csharpier", command, text, cancel);
+    };
+    // `path\u{3}text\u{3}` in, the formatted text and `\u{3}` out.
+    let input = format!("{}\u{3}{text}\u{3}", file.display());
+    let output = run("csharpier", command, &input, cancel)?;
+    let formatted = output.trim_end_matches('\u{3}');
+    if formatted.is_empty() {
+        // Ignored, or a syntax error the pipe reports with exit code 0.
+        run("csharpier", check, text, cancel)?;
+    }
+    Ok(formatted.to_owned())
+}
+
+/// `dprint editor-info`: the plugins of the configuration dprint finds. The first run downloads
+/// them, hence the longer timeout.
+pub fn dprint_editor_info(mut command: Command) -> IdeResult<String> {
+    command.arg("editor-info");
+    crate::process::run_input(&mut command, "", Duration::from_secs(120), &Default::default())
+        .map_err(|e| e.with_tool("dprint"))
+}
+
+/// Whether a plugin listed by `dprint editor-info` formats `file`, by its extension or file name.
+pub fn dprint_covers(editor_info: &str, file: &Path) -> IdeResult<bool> {
+    let info: serde_json::Value = serde_json::from_str(editor_info)
+        .map_err(|e| IdeError::invalid(format!("dprint: unexpected editor-info output: {e}")).with_tool("dprint"))?;
+    let Some(name) = file.file_name().and_then(|n| n.to_str()) else { return Ok(false) };
+    let lower = name.to_lowercase();
+    fn strings(v: &serde_json::Value) -> impl Iterator<Item = &str> {
+        v.as_array().into_iter().flatten().filter_map(|s| s.as_str())
+    }
+    Ok(info["plugins"].as_array().into_iter().flatten().any(|plugin| {
+        strings(&plugin["fileNames"]).any(|n| n == name)
+            || strings(&plugin["fileExtensions"])
+                .any(|ext| lower.strip_suffix(&ext.to_lowercase()).is_some_and(|rest| rest.ends_with('.')))
+    }))
 }
 
 pub fn run(tool: &str, mut command: Command, text: &str, cancel: &CancellationToken) -> IdeResult<String> {
@@ -458,6 +555,40 @@ mod tests {
     }
 
     #[test]
+    fn dprint_runs_the_nearest_package_on_stdin_for_what_its_plugins_cover() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("node_modules/dprint")).unwrap();
+        std::fs::write(root.join("node_modules/dprint/package.json"), r#"{"bin":"bin.cjs"}"#).unwrap();
+        std::fs::write(root.join("node_modules/dprint/bin.cjs"), "").unwrap();
+        let file = root.join("packages/web/src/app.ts");
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let tools = Tools::with_paths(root.join("tools"), path, crate::platform::Platform::current());
+        let command = tools.formatter_command("dprint", &file, None).unwrap();
+        assert_eq!(Path::new(command.get_program()).file_stem().unwrap(), "node");
+
+        let config = FormatterConfig { tool: "prettier".into(), parser: "typescript".into(), range: true };
+        let range =
+            Some(FormatRange { start_offset: 3, end_offset: 9, start_line: 1, start_col: 1, end_line: 1, end_col: 7 });
+        assert_eq!(
+            arguments("dprint", &config, &file, 4, false, range, None),
+            ["fmt".into(), "--stdin".into(), file.clone().into_os_string()]
+        );
+        assert!(!supports_range("dprint", &config));
+
+        let info = r#"{"schemaVersion":5,"plugins":[
+            {"fileExtensions":["ts","tsx","d.mts"],"fileNames":[]},
+            {"fileExtensions":["toml"],"fileNames":["Dockerfile"]}]}"#;
+        let covers = |name: &str| dprint_covers(info, &root.join(name)).unwrap();
+        assert!(covers("src/app.ts") && covers("src/App.TSX") && covers("types/x.d.mts"));
+        assert!(covers("Cargo.toml") && covers("Dockerfile"));
+        assert!(!covers("README.md") && !covers("main.mts") && !covers("ts") && !covers("dockerfile"));
+        assert!(!dprint_covers(r#"{"plugins":[]}"#, &file).unwrap());
+        let invalid = dprint_covers("No config file found", &file).unwrap_err();
+        assert_eq!(invalid.data, Some(ide_core::error::ErrorData::Tool { tool: "dprint".into(), missing: false }));
+    }
+
+    #[test]
     fn ruff_formats_stdin_and_uses_its_config_and_range_flags() {
         let config = FormatterConfig { tool: "ruff".into(), parser: "python".into(), range: true };
         let file = Path::new("/project with spaces/src/example.py");
@@ -537,6 +668,34 @@ mod tests {
         assert_eq!(args(range(4, 6))[3..], ["--line-ranges", "2-4", "-"]);
         assert_eq!(args(range(2, 1))[3..], ["--line-ranges", "2-2", "-"]);
         assert!(supports_range("black", &config));
+    }
+
+    #[test]
+    fn ruff_applies_only_safe_fixes_to_stdin_with_the_project_config() {
+        let file = Path::new("/project with spaces/src/example.py");
+        let args = |config: Option<&Path>| -> Vec<String> {
+            ruff_safe_fix_arguments(file, config).into_iter().map(|a| a.to_string_lossy().into_owned()).collect()
+        };
+        assert_eq!(
+            args(None),
+            ["check", "--fix-only", "--force-exclude", "--stdin-filename", "/project with spaces/src/example.py", "-"]
+        );
+        assert_eq!(
+            args(Some(Path::new("/shared/ruff.toml"))),
+            [
+                "check",
+                "--fix-only",
+                "--force-exclude",
+                "--config",
+                "/shared/ruff.toml",
+                "--stdin-filename",
+                "/project with spaces/src/example.py",
+                "-"
+            ]
+        );
+        assert!(args(None).contains(&"--force-exclude".into()));
+        assert!(!args(None).contains(&"--unsafe-fixes".into()));
+        assert!(!args(None).contains(&"format".into()));
     }
 
     #[test]

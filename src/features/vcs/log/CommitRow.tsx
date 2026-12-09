@@ -12,6 +12,7 @@ import { repoName, useVcs } from "../store";
 import { CommitMessage, RefLabels } from "./CommitMessage";
 import { GraphCell } from "./GraphCell";
 import { RowResizeHandle } from "./RowResizeHandle";
+import { authorLabel } from "../model";
 import { commitMenu } from "./commitMenu";
 import { SUBJECT_COLUMN, columnSequence, type LogColumn } from "./shared";
 import { REPOSITORY_WIDTH, columnPrev } from "./useColumnResize";
@@ -105,8 +106,24 @@ function CommitRowView({
       left={opts.refsOnLeft}
     />
   );
+  const repository = opts.showRepository && !!commitRepo(c) && useVcs.getState().roots.length > 1;
+  // The header's neighbours: an id without a shown column (a hidden one) is skipped.
+  const visibleIds = columnSequence(opts.columnOrder, columns).filter(
+    (cid) => cid === SUBJECT_COLUMN.id || columns.some((col) => col.id === cid),
+  );
   const subjectCell = (
     <span key={SUBJECT_COLUMN.id} className={styles.colSubject}>
+      {/* A leading Commit cell's left edge is the only row divider for the Repository column. */}
+      {repository && visibleIds[0] === SUBJECT_COLUMN.id && (
+        <RowResizeHandle
+          target={{
+            id: SUBJECT_COLUMN.id,
+            width: 0,
+            ...columnPrev(visibleIds, SUBJECT_COLUMN.id, opts, columns, repository),
+            leftOnly: true,
+          }}
+        />
+      )}
       {graph && (
         <GraphCell
           row={graph}
@@ -161,11 +178,6 @@ function CommitRowView({
       </Popup>
     </span>
   );
-  const repository = opts.showRepository && !!commitRepo(c) && useVcs.getState().roots.length > 1;
-  // The header's neighbours: an id without a shown column (a hidden one) is skipped.
-  const visibleIds = columnSequence(opts.columnOrder, columns).filter(
-    (cid) => cid === SUBJECT_COLUMN.id || columns.some((col) => col.id === cid),
-  );
   return (
     <div
       id={id}
@@ -206,12 +218,13 @@ function CommitRowView({
             key={cid}
             className={clsx(
               styles.columnCell,
-              styles.muted,
+              // Dimmed with the subject: merge commits and commits outside the cherry-pick selection.
+              (merge || outsideUnpicked) && styles.muted,
               column.id === "author" && mine && styles.mine,
               column.id === "hash" && styles.hash,
             )}
             style={{ width }}
-            title={column.id === "author" ? `${c.author} <${c.email}>` : undefined}
+            title={column.id === "author" ? authorLabel(c.author, c.email) : undefined}
           >
             {column.render(c)}
             <RowResizeHandle

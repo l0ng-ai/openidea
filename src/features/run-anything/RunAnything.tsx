@@ -4,7 +4,7 @@
  * the selected entry, or the line itself: a provider that claims it, else the
  * shell in the project directory, its output in the Run tool window.
  */
-import { useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import clsx from "clsx";
 import { create } from "zustand";
 import { executeAction } from "@/platform/actions";
@@ -16,9 +16,11 @@ import { useRowHeight } from "@/ui/density";
 import { buildRows, clearHistory, pushHistory, readHistory, shellRunConfig, type Row } from "./model";
 import styles from "./RunAnything.module.css";
 
-export const useRunAnything = create<{ open: boolean }>(() => ({ open: false }));
+export const useRunAnything = create<{ open: boolean; initial: string }>(() => ({ open: false, initial: "" }));
 
-export const showRunAnything = () => useRunAnything.setState({ open: true });
+/** `initial`: the command line to start with (`manage.py `). */
+export const showRunAnything = (initial?: unknown) =>
+  useRunAnything.setState({ open: true, initial: typeof initial === "string" ? initial : "" });
 const close = () => useRunAnything.setState({ open: false });
 
 /** Runs a command line: a provider that claims it, else the platform shell. */
@@ -53,16 +55,24 @@ function RunAnythingPopup({ root }: { root: string }) {
   const field = useRef<HTMLInputElement>(null);
   const rowHeight = useRowHeight(ROW_HEIGHT);
   const listId = useId();
-  const [line, setLine] = useState("");
+  const [line, setLine] = useState(() => useRunAnything.getState().initial);
   const [active, setActive] = useState(-1);
   const [history, setHistory] = useState(() => readHistory(root));
+  // Providers answering later (plugins) ask for the rows to be built again.
+  const [arrived, setArrived] = useState(0);
+  useEffect(() => {
+    const bump = () => setArrived((n) => n + 1);
+    const offs = runAnythingProviderList().map((p) => p.subscribe?.(bump));
+    return () => offs.forEach((off) => off?.());
+  }, []);
   const rows = useMemo(
     () =>
       buildRows(line.trim(), history, runAnythingProviderList(), (h) => {
         close();
         void runCommandLine(h);
       }),
-    [line, history],
+    // `arrived`: a provider's late answer for the current line.
+    [line, history, arrived],
   );
   const selected = rows[active];
   const first = firstSelectable(rows, isSection);
@@ -72,7 +82,8 @@ function RunAnythingPopup({ root }: { root: string }) {
   const run = (row: Row | undefined) => {
     if (!row || row.kind !== "item") return;
     close();
-    if (row.group !== "recent") pushHistory(root, row.item.completion ?? row.item.label);
+    if (row.group !== "recent" && row.item.addToHistory !== false)
+      pushHistory(root, row.item.completion ?? row.item.label);
     void row.item.run();
   };
   const runLine = () => {

@@ -10,13 +10,20 @@ import {
   registerOverlay,
   registerStatusItem,
 } from "@/workbench/contributions";
-import { _provideCodePreview, _provideDocumentAttacher, editorsFor } from "@/editor/api";
+import { _provideCodePreview, _provideCopyPathChooser, _provideDocumentAttacher, editorsFor } from "@/editor/api";
+import { openCopyPathChooser } from "./copyPathChooser";
 import { isUntitledUri } from "@/platform/virtualDocs";
 import { formatDocument } from "@/editor/lsp/format";
 import { chooserTitle, locationItems, pinToFind } from "@/editor/lsp/navigation";
 import { openPopup } from "@/editor/lsp/popupStore";
 import { editorController, useTabs } from "./controller";
-import { attachDocument } from "./model/attachment";
+import {
+  canMaximizeInSplit,
+  isMaximizedInSplit,
+  maximizeInSplit,
+  restoreSplitLayouts,
+  snapshotSplitLayouts,
+} from "./splitSizes";
 import { previewExtensions } from "./cm/preview";
 import { registerEditorActions } from "./actions";
 import { registerLibrarySourcesActions } from "./librarySources";
@@ -27,6 +34,7 @@ import { GotoLineDialog } from "./view/GotoLineDialog";
 import { PasteHistoryDialogHost, registerPasteHistoryActions } from "./view/PasteHistoryDialog";
 import { NavBarPopup } from "./view/NavBarPopup";
 import { installClipboardTracking } from "./clipboardHistory";
+import { installEmbeddedDocumentHost } from "./embeddedDocuments";
 import {
   CaretStatus,
   EncodingStatus,
@@ -50,6 +58,7 @@ export function activate(): void | (() => void) {
     activePath: () => ctrl.activePath(),
     activeCursor: () => ctrl.activeCursor(),
     saveAll: (opts) => ctrl.saveAll(opts),
+    copyAs: (path, target) => ctrl.copyAs(path, target),
     dirtyDocumentIds: () => [...ctrl.manager.byId.values()].filter((m) => m.getMeta().dirty).map((m) => m.doc),
     untitledDirtyDocumentIds: () =>
       [...ctrl.manager.byId.values()].filter((m) => isUntitledUri(m.path) && m.getMeta().dirty).map((m) => m.doc),
@@ -62,6 +71,7 @@ export function activate(): void | (() => void) {
     onActiveInputChange: (fn) => ctrl.onActiveInputChange(fn),
     closePath: (path) => ctrl.closePath(path),
     closeInput: (key) => ctrl.closeInput(key),
+    reloadFromDisk: (paths) => ctrl.reloadFromDisk(paths),
     prepareClose: () => ctrl.prepareClose(),
     cancelClose: () => ctrl.cancelClose(),
     forgetSavedTabs: () => ctrl.forgetSavedTabs(),
@@ -80,8 +90,23 @@ export function activate(): void | (() => void) {
       const handle = editorsFor(path)[0];
       return !!handle && (await formatDocument(handle.view, { explicit: false, selectionOnly: false })).applied;
     },
+    snapshotSplitLayouts: () => snapshotSplitLayouts(useTabs.getState().layout),
+    canMaximizeActiveSplit: () => {
+      const { layout, activePane } = useTabs.getState();
+      return canMaximizeInSplit(layout, activePane);
+    },
+    isActiveSplitMaximized: () => {
+      const { layout, activePane } = useTabs.getState();
+      return isMaximizedInSplit(layout, activePane);
+    },
+    maximizeActiveSplit: () => {
+      const { layout, activePane } = useTabs.getState();
+      return maximizeInSplit(layout, activePane);
+    },
+    restoreSplitLayouts: (saved) => restoreSplitLayouts(useTabs.getState().layout, saved),
   });
-  _provideDocumentAttacher((path, options) => attachDocument(ctrl.manager, path, options));
+  _provideDocumentAttacher((path, options) => ctrl.attachDocument(path, options));
+  _provideCopyPathChooser(openCopyPathChooser);
   _provideCodePreview((path, editable) =>
     previewExtensions(path, ctrl.manager.settings()?.editor, ctrl.manager.backend, editable),
   );
@@ -96,6 +121,7 @@ export function activate(): void | (() => void) {
     registerOverlay({ id: "editor.pasteHistory", component: PasteHistoryDialogHost }),
     registerOverlay({ id: "editor.navigationBar", component: NavBarPopup }),
     installClipboardTracking(),
+    installEmbeddedDocumentHost((path, doc) => ctrl.adoptDocument(path, doc)),
     registerStatusItem({
       id: "editor.breadcrumbs",
       align: "left",

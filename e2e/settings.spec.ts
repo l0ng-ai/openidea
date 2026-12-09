@@ -110,7 +110,9 @@ test("Project Structure keeps edits across repeated shortcuts and applies them",
   await dialog.getByRole("button", { name: "Dependencies", exact: true }).click();
   await expect(dialog.getByRole("group", { name: "The project depends on these projects" })).toBeVisible();
   await dialog.getByRole("button", { name: "Artifacts", exact: true }).click();
-  await expect(dialog.getByRole("button", { name: "JAR", exact: true })).toBeDisabled();
+  // Without Maven or Gradle the IDE builds the artifacts itself, so they are editable.
+  await expect(dialog.getByRole("button", { name: "JAR", exact: true })).toBeEnabled();
+  await expect(dialog.getByText(/This project is built by Maven or Gradle/)).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
 });
@@ -271,6 +273,48 @@ test("Language Servers page installs a tool with progress (in-memory installer)"
   // Tools without an installer explain how to get them.
   await languages.getByRole("button", { name: /^Ruby\b/ }).click();
   await expect(dialog.getByLabel("solargraph details")).toContainText("gem install solargraph");
+});
+
+test("Vue Language Server accepts a manual managed version in Settings", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const path = "/src/features/tools/backend.ts";
+    const { MemoryToolsBackend, sampleTools, setToolsBackend } = (await import(
+      /* @vite-ignore */ path
+    )) as typeof import("../src/features/tools/backend");
+    const sample = sampleTools().find((tool) => tool.name === "gopls")!;
+    setToolsBackend(
+      new MemoryToolsBackend([
+        {
+          ...sample,
+          name: "vue-language-server",
+          displayName: "Vue Language Server",
+          command: "vue-language-server",
+          languages: ["Vue"],
+          installMethod: "npm",
+        },
+      ]),
+    );
+  });
+  await page.keyboard.press("Meta+,");
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  await dialog.getByRole("textbox", { name: "Search settings" }).fill("Language Servers");
+  await dialog.getByRole("treeitem", { name: "Language Servers", exact: true }).click();
+  await dialog
+    .getByRole("list", { name: "Languages", exact: true })
+    .getByRole("button", { name: /^Vue\b/ })
+    .click();
+  await dialog.locator('[data-tool="vue-language-server"]').click();
+  const version = dialog.getByLabel(/Vue Language Server version/);
+  await expect(version).toBeEmpty();
+  await version.fill("../invalid");
+  await expect(version).toHaveAttribute("aria-invalid", "true");
+  await version.fill("3.0.8");
+  await expect(version).not.toHaveAttribute("aria-invalid", "true");
+  const apply = dialog.getByRole("button", { name: "Apply", exact: true });
+  await expect(apply).toBeEnabled();
+  await apply.click();
+  await expect(apply).toBeDisabled();
+  await expect(version).toHaveValue("3.0.8");
 });
 
 test("font picker supports manual families and CJK fallback in browser development", async ({ workbench: page }) => {

@@ -14,73 +14,39 @@ use crate::remote_wsl::{Probe, Tail, install_script, parse_probe, probe_script, 
 use ide_core::{IdeError, IdeResult};
 use ide_jsonrpc::{Handler, Peer};
 use ide_remote::container_tunnel::Exec;
-use ide_remote::devcontainer::{Up, parse_up};
+use ide_remote::devcontainer::{self, Target, UP_TIMEOUT, Up};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::AsyncBufReadExt;
 
-/// Building an image (and its features) can take a while on a first open.
-const UP_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// The Dev Containers CLI: the IDE-managed copy (Settings › Languages & Frameworks › Language Servers) or one on `PATH`.
-fn cli(data_dir: &Path) -> IdeResult<PathBuf> {
-    ide_tools::Tools::new(data_dir)
-        .info("devcontainer", &[])
-        .ok()
-        .and_then(|t| t.path)
-        .map(ide_core::IpcPath::into_path_buf)
-        .ok_or_else(|| {
-            IdeError::unavailable(
-                "The Dev Containers CLI is not installed. Install it in Settings › Languages & Frameworks › Language Servers.",
-            )
-        })
-}
 
 /// `devcontainer up` for `folder` (with configuration `config`, relative to it; empty = the
 /// default one). Its log goes to `tail` and the IDE log.
 async fn up(cli: &Path, docker: &Path, folder: &Path, config: &str, tail: &Tail) -> IdeResult<Up> {
-    let mut cmd = tokio::process::Command::new(cli);
-    ide_core::process::prepare(cmd.as_std_mut());
-    cmd.arg("up").arg("--workspace-folder").arg(folder);
-    if !config.trim().is_empty() {
-        cmd.arg("--config").arg(folder.join(config.trim()));
-    }
-    cmd.arg("--docker-path")
-        .arg(docker)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let mut child = cmd.spawn().map_err(|e| IdeError::unavailable(format!("cannot start devcontainer: {e}")))?;
-    let stderr = child.stderr.take();
-    let log = tail.clone();
-    let reader = tokio::spawn(async move {
-        let Some(stderr) = stderr else { return };
-        let mut lines = tokio::io::BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            tracing::info!(target: "devcontainer", "{line}");
-            log.push(line);
-        }
-    });
-    let out = tokio::time::timeout(UP_TIMEOUT, child.wait_with_output())
-        .await
-        .map_err(|_| IdeError::unavailable("devcontainer up did not finish in time"))?
-        .map_err(|e| IdeError::unavailable(format!("devcontainer up failed: {e}")))?;
-    let _ = reader.await;
-    let result = parse_up(&String::from_utf8_lossy(&out.stdout));
-    if out.status.success() {
-        return result;
-    }
-    let error = result
-        .err()
-        .unwrap_or_else(|| IdeError::unavailable(format!("devcontainer up exited with {status}", status = out.status)));
-    Err(match tail.text() {
-        t if t.is_empty() => error,
-        t => IdeError::unavailable(format!("{}\n{t}", error.message)),
+    let (cli, docker, target, tail) =
+        (cli.to_owned(), docker.to_owned(), Target::relative(folder, config), tail.clone());
+    let cancel = ide_core::CancellationToken::new();
+    // This future dropped (the command was cancelled): the CLI stops with it. A superseded
+    // attempt is not dropped and runs on; Reopen in Container is not held to one start per folder.
+    let _stop = cancel.clone().drop_guard();
+    tokio::task::spawn_blocking(move || {
+        devcontainer::up(
+            &cli,
+            &docker,
+            &target,
+            &[],
+            UP_TIMEOUT,
+            &mut |line| {
+                tracing::info!(target: "devcontainer", "{line}");
+                tail.push(line.to_owned());
+            },
+            &cancel,
+        )
     })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))?
 }
 
 /// `docker exec [-i] -u <user> <container> sh -c <script> sh <args>…`.
@@ -134,7 +100,7 @@ async fn ensure_server(
     }
     let (local, build) = match local_server(state, version, &os, &arch, &probe.installed, progress.clone()).await? {
         LocalServer::Installed(bin) => return Ok(bin),
-        LocalServer::Binary(local, build) => (local, build),
+        LocalServer::Binary { path, build, .. } => (path, build),
     };
     if let Some(bin) = probe.installed.iter().find(|b| b.ends_with(&format!("/{build}/{SERVER_BIN}"))) {
         return Ok(bin.clone());
@@ -164,7 +130,7 @@ async fn install(
 
 /// The arguments of `docker` that start the server in the container: in the project folder, told
 /// that the folder is trusted and that the CLI already ran the lifecycle commands.
-fn server_args(up: &Up, bin: &str) -> Vec<String> {
+fn server_args(up: &Up, bin: &str, replace: bool) -> Vec<String> {
     let mut args: Vec<String> = ["exec", "-i", "-u", &up.user, "-w", &up.folder].map(str::to_owned).into();
     for var in [
         format!("{}={}", ide_host::trust::TRUSTED_ROOT_ENV, up.folder),
@@ -173,6 +139,9 @@ fn server_args(up: &Up, bin: &str) -> Vec<String> {
         args.extend(["-e".to_owned(), var]);
     }
     args.extend([up.container.clone(), bin.to_owned(), "--attach".to_owned(), up.folder.clone()]);
+    if replace {
+        args.push("--replace".to_owned());
+    }
     args
 }
 
@@ -183,6 +152,7 @@ pub(crate) async fn connect(
     state: &crate::state::AppState,
     folder: &str,
     config: &str,
+    replace: bool,
     handler: Arc<dyn Handler>,
     tail: &Tail,
     progress: &Arc<Progress>,
@@ -210,21 +180,54 @@ pub(crate) async fn connect(
         ));
     }
     let data = state.host.local_data_dir.clone();
-    let cli =
-        tokio::task::spawn_blocking(move || cli(&data)).await.map_err(|e| IdeError::internal(e.to_string()))??;
+    let cli = tokio::task::spawn_blocking(move || ide_host::devcontainer::cli(&data))
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))??;
     let up = up(&cli, &docker, &local, config, tail).await?;
+    {
+        let local_data = state.host.local_data_dir.clone();
+        let local_folder = local.clone();
+        let cfg = config.to_owned();
+        let cid = up.container.clone();
+        match tokio::task::spawn_blocking(move || {
+            ide_host::ops::devcontainer::apply_saved_override(
+                &local_data,
+                &ide_docker::DockerEndpoint::Default,
+                &local_folder,
+                &cfg,
+                &cid,
+            )
+        })
+        .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(%error, container = %up.container, "failed to re-apply saved dev container resource limits");
+            }
+            Err(error) => {
+                tracing::warn!(%error, container = %up.container, "re-applying saved dev container resource limits panicked");
+            }
+        }
+    }
     let bin = ensure_server(state, &docker, &up, progress).await?;
     progress(RemoteStage::Starting, None);
-    let peer = spawn(&docker, &up, &bin, handler, tail)?;
+    let peer = spawn(&docker, &up, &bin, replace, handler, tail)?;
     let folder = up.folder.clone();
     Ok((peer, folder, Exec::new(docker, up, bin)))
 }
 
-fn spawn(docker: &Path, up: &Up, bin: &str, handler: Arc<dyn Handler>, tail: &Tail) -> IdeResult<Peer> {
+fn spawn(docker: &Path, up: &Up, bin: &str, replace: bool, handler: Arc<dyn Handler>, tail: &Tail) -> IdeResult<Peer> {
     let tail = tail.clone();
     let program = docker.to_string_lossy();
-    Peer::spawn(&program, &server_args(up, bin), &std::env::temp_dir(), &[], handler, Box::new(move |l| tail.push(l)))
-        .map_err(|e| IdeError::unavailable(format!("cannot start docker: {e}")))
+    Peer::spawn(
+        &program,
+        &server_args(up, bin, replace),
+        &std::env::temp_dir(),
+        &[],
+        handler,
+        Box::new(move |l| tail.push(l)),
+    )
+    .map_err(|e| IdeError::unavailable(format!("cannot start docker: {e}")))
 }
 
 #[cfg(test)]
@@ -237,7 +240,7 @@ mod tests {
     #[test]
     fn the_server_starts_in_the_folder_trusted_and_without_the_lifecycle() {
         let up = Up { container: ID.into(), user: "vscode".into(), folder: "/workspaces/my app".into() };
-        let args = server_args(&up, "/home/vscode/.openidea/server/1/ab/openidea-server");
+        let args = server_args(&up, "/home/vscode/.openidea/server/1/ab/openidea-server", false);
         assert_eq!(
             args,
             [
@@ -374,7 +377,7 @@ echo '{{"outcome":"success","containerId":"{ID}","remoteUser":"vscode","remoteWo
         let dir = version_dir(&found.home, "0.0.0-test");
         let bin = install(&docker, &up, &dir, "b1", &server, &progress).await.unwrap();
         assert_eq!(probe(&docker, &up, "0.0.0-test").await.unwrap().installed, std::slice::from_ref(&bin));
-        let peer = spawn(&docker, &up, &bin, Arc::new(Silent), &tail).unwrap();
+        let peer = spawn(&docker, &up, &bin, false, Arc::new(Silent), &tail).unwrap();
         let info: ide_host::rpc::ServerInfo = peer
             .request("initialize", serde_json::json!({ "version": ide_host::rpc::PROTOCOL_VERSION }), None)
             .await
@@ -446,7 +449,7 @@ echo '{{"outcome":"success","containerId":"{ID}","remoteUser":"vscode","remoteWo
         let live = || docker_sh(&docker, &up.container, &format!("kill -0 {pid} 2>/dev/null && printf live"));
         assert_eq!(live(), "live", "the terminal must outlive the window in a dev container");
 
-        let peer = spawn(&docker, &up, &bin, Arc::new(Silent), &Tail::default()).unwrap();
+        let peer = spawn(&docker, &up, &bin, false, Arc::new(Silent), &Tail::default()).unwrap();
         tokio::time::timeout(Duration::from_secs(30), async {
             let project: Value = peer.request("invoke", invoke("project_current", json!({})), None).await.unwrap();
             assert_eq!(project["root"], up.folder);

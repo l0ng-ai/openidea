@@ -44,6 +44,14 @@ export const pathLike = (prefix: string) => /^\.{1,2}\/|\//.test(prefix);
 
 /** The path being typed at the end of `before` (the line up to the caret), if any. */
 export function pathContext(before: string, language: string): PathContext | null {
+  if (language === "ignore") {
+    // Every non-comment line in a .gitignore-style file is a path pattern:
+    // complete it eagerly, but leave glob patterns to the user.
+    if (/^\s*#/.test(before)) return null;
+    const prefix = before.replace(/^\s*!?\s*/, "");
+    if (/[*?[\]]/.test(prefix)) return null;
+    return { prefix, eager: true };
+  }
   for (const re of [URL_ATTRIBUTE, CSS_URL, CSS_IMPORT, MARKDOWN_LINK]) {
     const m = re.exec(before);
     if (m) return { prefix: m[1]!, eager: true };
@@ -58,6 +66,28 @@ export function pathContext(before: string, language: string): PathContext | nul
 
 const listings = new Map<string, { at: number; items: Promise<PathCompletion[]> }>();
 const LISTING_TTL = 3000;
+
+/** The file a path in `doc` resolves from: the document's own, or a cell's notebook. */
+const files = new Map<string, Promise<string | null>>();
+
+export function fileOf(doc: { doc: number; path: string }): Promise<string | null> {
+  if (doc.doc < 0) return Promise.resolve(null);
+  const key = `${doc.doc}\n${doc.path}`;
+  const hit = files.get(key);
+  if (hit) return hit;
+  const asked = (async () => {
+    try {
+      const file = await call(commands.navDocumentFile(doc.doc));
+      return file ? String(file) : null;
+    } catch {
+      // No answer: the caller falls back to the document's own path.
+      return null;
+    }
+  })();
+  files.set(key, asked);
+  if (files.size > 32) files.delete(files.keys().next().value!);
+  return asked;
+}
 
 function listing(from: string, dirPrefix: string): Promise<PathCompletion[]> {
   const key = `${from}\n${dirPrefix}`;
@@ -93,7 +123,9 @@ export async function pathCompletionSource(ctx: CompletionContext): Promise<Comp
   if (!found || /[?#]/.test(found.prefix)) return null;
   if (!ctx.explicit && !found.eager && !pathLike(found.prefix)) return null;
   const slash = found.prefix.lastIndexOf("/");
-  const entries = await listing(doc.path, found.prefix.slice(0, slash + 1));
+  // A cell's `path` is its own uri, which names no folder: ask for the notebook's file instead.
+  const from = (await fileOf(doc)) ?? doc.path;
+  const entries = await listing(from, found.prefix.slice(0, slash + 1));
   if (ctx.aborted || !entries.length) return null;
   return {
     from: ctx.pos - (found.prefix.length - slash - 1),
@@ -104,7 +136,7 @@ export async function pathCompletionSource(ctx: CompletionContext): Promise<Comp
 
 // --- unresolved references --------------------------------------------------
 
-const WEB_LANGUAGES = new Set(["html", "css", "scss", "less", "vue", "svelte"]);
+const WEB_LANGUAGES = new Set(["html", "jinja-html", "css", "scss", "less", "vue", "svelte"]);
 const SOURCE = "file-references";
 const INSPECT_DELAY = 600;
 
@@ -128,7 +160,13 @@ export function unresolvedReferences(): Extension {
             range: r.range,
             severity: "warning",
             message: tx`Cannot resolve file '${r.value}'`,
-            source: doc.language === "html" || doc.language === "vue" || doc.language === "svelte" ? "HTML" : "CSS",
+            source:
+              doc.language === "html" ||
+              doc.language === "jinja-html" ||
+              doc.language === "vue" ||
+              doc.language === "svelte"
+                ? "HTML"
+                : "CSS",
             code: null,
           })),
         );

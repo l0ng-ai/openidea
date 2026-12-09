@@ -6,11 +6,17 @@
  */
 import { DEFAULT_FILE_COLORS, validateFileColors, type FileColorSettings } from "@/platform/fileColors";
 import { validateScopes, type NamedScope } from "@/platform/scopes";
-import { validateCMake } from "@/platform/cmakeSettings";
+import { validateCMake, validateToolchains, type ToolchainValid } from "@/platform/cmakeSettings";
 import { SUPPORTED_LOCALES, type Locale } from "@/platform/i18n";
 import { DEFAULT_IGNORED_NAMES } from "@/platform/ignoredNames";
 import { validateFileTypeOverrides, validateFileTypes, type FileTypeAssociations } from "@/platform/fileTypes";
-import type { AgentSettings, LanguageServerSettings, Settings } from "@/platform/ipc";
+import type {
+  AgentSettings,
+  JsonSchemaMapping,
+  LanguageServerSettings,
+  Settings,
+  SwarmMachineSettings,
+} from "@/platform/ipc";
 import {
   DEFAULT_LANGUAGES,
   DEFAULT_PROJECT_STRUCTURE,
@@ -63,12 +69,39 @@ export interface CustomKeymapSettings {
   overrides: Record<string, string[]>;
 }
 
+export type JsonSchemaMappingValid = Required<JsonSchemaMapping>;
+
+export function validateJsonSchemas(raw: unknown): JsonSchemaMappingValid[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((m) => {
+    const o = obj(m);
+    return typeof o.name === "string"
+      ? [{ name: o.name, schema: typeof o.schema === "string" ? o.schema : "", files: stringList(o.files) }]
+      : [];
+  });
+}
+
+/** A mapping pattern that takes every JSON or YAML file in the project, such as `*.json`. */
+export function matchesEveryFile(pattern: string): boolean {
+  const p = pattern
+    .trim()
+    .replaceAll("\\", "/")
+    .replace(/^(?:\.\/|\/|\*\*\/)+/, "");
+  return ["*", "**", "*.*", "*.json", "*.jsonc", "*.yaml", "*.yml"].includes(p);
+}
+
 export interface ValidSettings extends WorkflowSettings {
   plugins: Record<string, Record<string, unknown>>;
   scopes: NamedScope[];
+  /** Languages & Frameworks › JSON Schema Mappings. */
+  jsonSchemas: JsonSchemaMappingValid[];
   fileColors: FileColorSettings;
   /** Database › Query Execution. */
-  database: { inEditorResults: boolean; resolutionScopes: Array<{ path: string; dataSource: string; schema: string }> };
+  database: {
+    inEditorResults: boolean;
+    outputDestination: "databaseOutput" | "services";
+    resolutionScopes: Array<{ path: string; dataSource: string; schema: string }>;
+  };
   general: {
     reopenLastProject: boolean;
     confirmExit: boolean;
@@ -118,9 +151,13 @@ export interface ValidSettings extends WorkflowSettings {
   proxy: ProxySettingsValid;
   remoteDevelopment: { idleTimeoutMinutes: number };
   /** Tools › Download sources: a mirror prefix for the installer's release downloads. */
-  toolDownloads: { githubMirror: string };
+  toolDownloads: { githubMirror: string; configuredRegistriesOnly: boolean; vueLanguageServerVersion: string };
+  /** Settings Sync (global): the repository and the categories that sync. */
+  settingsSync: SettingsSyncValid;
   languages: LanguagesValid;
   cmake: ReturnType<typeof validateCMake>;
+  /** Build, Execution, Deployment › Toolchains (global); the first is the default. */
+  toolchains: ToolchainValid[];
   projectStructure: ProjectStructureValid;
   inspections: InspectionSettingsValid;
   /** Editor › Natural Languages › Spelling. */
@@ -152,6 +189,8 @@ export interface ValidSettings extends WorkflowSettings {
     backgroundIdleMinutes: number;
     /** Background projects loaded at once. */
     backgroundProjectLimit: number;
+    /** Exposed IDE Tools turned off: neither listed to clients nor run. */
+    disabledTools: string[];
   };
 }
 
@@ -181,11 +220,26 @@ function validateSpelling(raw: unknown): SpellingValid {
 
 export { ACCENT_PRESETS } from "@/workbench/theme";
 
+type SettingsSyncValid = NonNullable<Settings["settingsSync"]>;
+const DEFAULT_SETTINGS_SYNC: SettingsSyncValid = {
+  repository: "",
+  auto: true,
+  appearance: true,
+  editor: true,
+  keymaps: true,
+  other: true,
+  templates: true,
+  macros: true,
+  ui: true,
+  plugins: true,
+};
+
 export const DEFAULT_SETTINGS: ValidSettings = {
   plugins: {},
   scopes: [],
+  jsonSchemas: [],
   fileColors: DEFAULT_FILE_COLORS,
-  database: { inEditorResults: false, resolutionScopes: [] },
+  database: { inEditorResults: false, outputDestination: "databaseOutput", resolutionScopes: [] },
   general: {
     reopenLastProject: true,
     confirmExit: true,
@@ -227,9 +281,11 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   notifications: DEFAULT_NOTIFICATIONS,
   proxy: DEFAULT_PROXY,
   remoteDevelopment: { idleTimeoutMinutes: DEFAULT_REMOTE_IDLE_MINUTES },
-  toolDownloads: { githubMirror: "" },
+  toolDownloads: { githubMirror: "", configuredRegistriesOnly: false, vueLanguageServerVersion: "" },
+  settingsSync: DEFAULT_SETTINGS_SYNC,
   languages: DEFAULT_LANGUAGES,
   cmake: {},
+  toolchains: [],
   projectStructure: DEFAULT_PROJECT_STRUCTURE,
   inspections: DEFAULT_INSPECTIONS,
   spelling: { ideWords: [], projectWords: [], customDictionaries: [], defaultDictionary: "" },
@@ -242,15 +298,48 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     showCost: false,
     smoothText: true,
     fitWindowWidth: false,
+    dictationButton: true,
+    readAloudVoice: "",
+    readAloudSpeed: "normal",
+    readRepliesAloud: false,
+    chatUseUiFont: true,
+    chatFontFamily: "Inter",
+    chatFontFallback: "",
+    chatFontSize: 13,
+    codeUseDefaultFont: true,
+    codeFontFamily: "JetBrains Mono",
+    codeFontFallback: "",
+    codeFontSize: 13,
     thinking: "auto",
     toolCalls: "grouped",
     expandToolOutput: false,
     sendWith: "enter",
     whileRunning: "queue",
     newTaskApprovals: "bypass",
+    networkRetryWindow: "1h",
+    resumeInterrupted: "ask",
+    confirmTerminateOnClose: true,
     defaults: {},
     mcpServers: {},
+    mcpRegistryUrl: "",
     skills: {},
+    memory: {
+      providers: {},
+    },
+    plugins: {
+      marketplaces: [],
+      entries: {},
+    },
+    automations: {
+      autoStartService: false,
+      keepAliveInBackground: true,
+      keepRemoteDaemonAlive: true,
+      preventSleep: "ac",
+      misfirePolicy: "runOnce",
+      autoCleanWorktrees: true,
+      maxDirtyWorktrees: 5,
+    },
+    swarm: { machines: {}, memberModels: {} },
   },
   mcpServer: {
     enabled: false,
@@ -265,6 +354,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     backgroundProjectPaths: [],
     backgroundIdleMinutes: 30,
     backgroundProjectLimit: 8,
+    disabledTools: [],
   },
   ...DEFAULT_WORKFLOW,
 };
@@ -306,6 +396,8 @@ function agentMcpServers(v: unknown): Required<AgentSettings>["mcpServers"] {
     const url = typeof s.url === "string" && s.url.trim() ? s.url.trim() : null;
     const headers = stringMap(s.headers);
     const agents = stringList(s.agents);
+    const registryName = typeof s.registryName === "string" && s.registryName.trim() ? s.registryName.trim() : null;
+    const registryUrl = typeof s.registryUrl === "string" && s.registryUrl.trim() ? s.registryUrl.trim() : null;
     out[name] = {
       transport,
       enabled,
@@ -315,6 +407,8 @@ function agentMcpServers(v: unknown): Required<AgentSettings>["mcpServers"] {
       ...(url ? { url } : {}),
       ...(Object.keys(headers).length ? { headers } : {}),
       ...(agents.length ? { agents } : {}),
+      ...(registryName ? { registryName } : {}),
+      ...(registryUrl ? { registryUrl } : {}),
     };
   }
   return out;
@@ -327,6 +421,69 @@ function agentSkillPolicies(v: unknown): Required<AgentSettings>["skills"] {
     out[name] = { mode: oneOf(obj(raw).mode, ["auto", "slashOnly", "off"] as const, "auto") };
   }
   return out;
+}
+
+function agentMemorySettings(v: unknown): Required<AgentSettings>["memory"] {
+  const m = obj(v);
+  const autoModes = ["inherit", "readWrite", "readOnly", "off"] as const;
+  const providers: NonNullable<Required<AgentSettings>["memory"]["providers"]> = {};
+  for (const [id, raw] of Object.entries(obj(m.providers))) {
+    if (!id.trim()) continue;
+    providers[id] = { autoMemory: oneOf(obj(raw).autoMemory, autoModes, "inherit") };
+  }
+  return { providers };
+}
+
+function agentPluginSettings(v: unknown): Required<AgentSettings>["plugins"] {
+  const p = obj(v);
+  const marketplaces = stringList(p.marketplaces);
+  const entries: NonNullable<Required<AgentSettings>["plugins"]["entries"]> = {};
+  for (const [id, raw] of Object.entries(obj(p.entries))) {
+    if (!id.trim()) continue;
+    const r = obj(raw);
+    const config = stringMap(r.config);
+    entries[id] = {
+      ...(Object.keys(config).length ? { config } : {}),
+    };
+  }
+  return {
+    marketplaces,
+    entries,
+  };
+}
+
+function agentAutomationSettings(v: unknown): Required<Required<AgentSettings>["automations"]> {
+  const a = obj(v);
+  const d = DEFAULT_SETTINGS.agents.automations;
+  return {
+    autoStartService: bool(a.autoStartService, d.autoStartService ?? false),
+    keepAliveInBackground: bool(a.keepAliveInBackground, d.keepAliveInBackground ?? true),
+    keepRemoteDaemonAlive: bool(a.keepRemoteDaemonAlive, d.keepRemoteDaemonAlive ?? true),
+    preventSleep: oneOf(a.preventSleep, ["ac", "always", "never"] as const, d.preventSleep ?? "ac"),
+    misfirePolicy: oneOf(a.misfirePolicy, ["runOnce", "skip"] as const, d.misfirePolicy ?? "runOnce"),
+    autoCleanWorktrees: bool(a.autoCleanWorktrees, d.autoCleanWorktrees ?? true),
+    maxDirtyWorktrees: num(a.maxDirtyWorktrees, d.maxDirtyWorktrees ?? 5, { min: 1, max: 50 }, true),
+  };
+}
+
+function agentSwarmSettings(v: unknown): Required<Required<AgentSettings>["swarm"]> {
+  const a = obj(v);
+  const machines: Record<string, SwarmMachineSettings> = {};
+  for (const [name, raw] of Object.entries(obj(a.machines))) {
+    const m = obj(raw);
+    machines[name] = {
+      enabled: bool(m.enabled, name === "local"),
+      parallel: num(m.parallel, 4, { min: 1, max: 32 }, true),
+      ...(Array.isArray(m.excludedAgents)
+        ? { excludedAgents: m.excludedAgents.filter((x): x is string => typeof x === "string") }
+        : {}),
+    };
+  }
+  const memberModels: Record<string, string> = {};
+  for (const [agent, model] of Object.entries(obj(a.memberModels))) {
+    if (typeof model === "string" && model.trim()) memberModels[agent] = model.trim();
+  }
+  return { machines, memberModels };
 }
 
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[], d: T): T =>
@@ -363,9 +520,12 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
   return {
     plugins: Object.fromEntries(Object.entries(obj(root.plugins)).map(([id, values]) => [id, obj(values)])),
     scopes: validateScopes(root.scopes),
+    jsonSchemas: validateJsonSchemas(root.jsonSchemas),
     fileColors: validateFileColors(root.fileColors),
     database: {
       inEditorResults: bool(obj(root.database).inEditorResults, d.database.inEditorResults),
+      outputDestination:
+        obj(root.database).outputDestination === "services" ? "services" : d.database.outputDestination,
       resolutionScopes: (Array.isArray(obj(root.database).resolutionScopes)
         ? (obj(root.database).resolutionScopes as unknown[])
         : []
@@ -435,9 +595,21 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
         typeof obj(root.toolDownloads).githubMirror === "string"
           ? String(obj(root.toolDownloads).githubMirror).trim()
           : "",
+      configuredRegistriesOnly: obj(root.toolDownloads).configuredRegistriesOnly === true,
+      vueLanguageServerVersion:
+        typeof obj(root.toolDownloads).vueLanguageServerVersion === "string"
+          ? String(obj(root.toolDownloads).vueLanguageServerVersion).trim()
+          : "",
     },
+    settingsSync: Object.fromEntries(
+      Object.entries(DEFAULT_SETTINGS_SYNC).map(([key, fallback]) => {
+        const value = obj(root.settingsSync)[key];
+        return [key, typeof value === typeof fallback ? value : fallback];
+      }),
+    ) as SettingsSyncValid,
     languages: validateLanguages(root.languages),
     cmake: validateCMake(root.cmake),
+    toolchains: validateToolchains(root.toolchains),
     projectStructure: validateProjectStructure(root.projectStructure),
     inspections: validateInspections(root.inspections),
     spelling: validateSpelling(root.spelling),
@@ -457,15 +629,47 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       showCost: bool(agents.showCost, d.agents.showCost),
       smoothText: bool(agents.smoothText, d.agents.smoothText),
       fitWindowWidth: bool(agents.fitWindowWidth, d.agents.fitWindowWidth),
+      dictationButton: bool(agents.dictationButton, d.agents.dictationButton),
+      readAloudVoice: str(agents.readAloudVoice, d.agents.readAloudVoice),
+      readAloudSpeed: oneOf(
+        agents.readAloudSpeed,
+        ["slow", "normal", "fast", "faster", "fastest"] as const,
+        d.agents.readAloudSpeed,
+      ),
+      readRepliesAloud: bool(agents.readRepliesAloud, d.agents.readRepliesAloud),
+      chatUseUiFont: bool(agents.chatUseUiFont, d.agents.chatUseUiFont),
+      chatFontFamily: str(agents.chatFontFamily, d.agents.chatFontFamily),
+      chatFontFallback: str(agents.chatFontFallback, d.agents.chatFontFallback),
+      chatFontSize: num(agents.chatFontSize, d.agents.chatFontSize, LIMITS.fontSize, true),
+      codeUseDefaultFont: bool(agents.codeUseDefaultFont, d.agents.codeUseDefaultFont),
+      codeFontFamily: str(agents.codeFontFamily, d.agents.codeFontFamily),
+      codeFontFallback: str(agents.codeFontFallback, d.agents.codeFontFallback),
+      codeFontSize: num(agents.codeFontSize, d.agents.codeFontSize, LIMITS.fontSize, true),
       thinking: oneOf(agents.thinking, ["auto", "expanded", "collapsed"] as const, d.agents.thinking),
       toolCalls: oneOf(agents.toolCalls, ["grouped", "each"] as const, d.agents.toolCalls),
       expandToolOutput: bool(agents.expandToolOutput, d.agents.expandToolOutput),
       sendWith: oneOf(agents.sendWith, ["enter", "modEnter"] as const, d.agents.sendWith),
       whileRunning: oneOf(agents.whileRunning, ["queue", "steer"] as const, d.agents.whileRunning),
       newTaskApprovals: oneOf(agents.newTaskApprovals, ["bypass", "ask"] as const, d.agents.newTaskApprovals),
+      networkRetryWindow: oneOf(
+        agents.networkRetryWindow,
+        ["off", "15m", "1h", "4h", "24h"] as const,
+        d.agents.networkRetryWindow,
+      ),
+      resumeInterrupted: oneOf(
+        agents.resumeInterrupted,
+        ["ask", "restart", "window", "off"] as const,
+        d.agents.resumeInterrupted,
+      ),
+      confirmTerminateOnClose: bool(agents.confirmTerminateOnClose, d.agents.confirmTerminateOnClose),
       defaults: agentDefaults(agents.defaults),
       mcpServers: agentMcpServers(agents.mcpServers),
+      mcpRegistryUrl: typeof agents.mcpRegistryUrl === "string" ? agents.mcpRegistryUrl.trim() : "",
       skills: agentSkillPolicies(agents.skills),
+      memory: agentMemorySettings(agents.memory),
+      plugins: agentPluginSettings(agents.plugins),
+      automations: agentAutomationSettings(agents.automations),
+      swarm: agentSwarmSettings(agents.swarm),
     },
     mcpServer: {
       enabled: bool(obj(root.mcpServer).enabled, d.mcpServer.enabled),
@@ -482,6 +686,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
         d.mcpServer.backgroundProjects,
       ),
       backgroundProjectPaths: [...new Set(stringList(obj(root.mcpServer).backgroundProjectPaths))],
+      disabledTools: [...new Set(stringList(obj(root.mcpServer).disabledTools))],
       backgroundIdleMinutes: num(
         obj(root.mcpServer).backgroundIdleMinutes,
         d.mcpServer.backgroundIdleMinutes,

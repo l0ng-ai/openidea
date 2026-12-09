@@ -5,11 +5,23 @@
  * variables, evaluation, Step Over and Resume, with the debugger the IDE installs (GDB:
  * the toolchain's own, 14+ for its DAP interpreter).
  */
-import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import {
+  appendFileSync,
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:net";
 import { get } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
 import { Channel } from "@tauri-apps/api/core";
 import { commands, type HeapProgress, type InstallEvent, type TraceProgress } from "@/bindings";
@@ -21,9 +33,24 @@ import { activate as activateBuildTools } from "@/features/build-tools";
 import { useBuild } from "@/features/build-tools/store";
 import { activate as activateDebugger } from "@/features/debugger";
 import { addBreakpoint, flushBreakpoints } from "@/features/debugger/breakpoints/store";
-import { activeSession, evaluate, rootOf, sessionSupports, useDebug } from "@/features/debugger/state";
+import {
+  setExceptionCondition,
+  setExceptionFilter,
+  useExceptionBreakpoints,
+} from "@/features/debugger/breakpoints/exceptions";
+import { nodeRemoteType, remoteWaitingNote } from "@/features/debugger/remote";
+import {
+  activeSession,
+  evaluate,
+  isLive,
+  rootOf,
+  selectSession,
+  sessionSupports,
+  useDebug,
+} from "@/features/debugger/state";
 import { activate as activateRun } from "@/features/run";
 import { resetRuns, useRun } from "@/features/run/store";
+import { newConfigOfType, withParams } from "@/features/run/types";
 import { activateWorkbench } from "@/workbench/activate";
 import { useNotifications } from "@/workbench/notificationStore";
 import { connectDesktop } from "./desktop";
@@ -122,6 +149,7 @@ const CASES: Record<string, Case> = {
   java: {
     fixture: "java-app",
     tools: ["java-debug"],
+    settings: { "languageServers.java-analyzer.enabled": false },
     adapter: "java-debug",
     file: "src/main/java/com/example/orders/App.java",
     variable: "book",
@@ -186,6 +214,18 @@ const CASES: Record<string, Case> = {
     variable: "sum",
     evaluate: ["sum", /13497/],
   },
+  csharp: {
+    fixture: "csharp-app",
+    // Restores Newtonsoft.Json and builds what Debug launches (the IDE's Before launch build runs from the Run UI).
+    setup: (root) => execFileSync("dotnet", ["build", "-v", "q", "-nologo"], { cwd: root, stdio: "ignore" }),
+    tools: ["netcoredbg"],
+    adapter: "netcoredbg",
+    // The configuration the IDE detects for the project (C# files have no run gutter of their own).
+    configId: "dotnet:Orders.csproj:run:",
+    file: "Program.cs",
+    variable: "order",
+    evaluate: ["order.Quantity", /^3$/],
+  },
   php: {
     fixture: "php-app",
     setup: (root) =>
@@ -220,14 +260,18 @@ beforeAll(() => {
 });
 afterAll(() => deactivate?.());
 
-afterEach(async () => {
+async function teardown() {
   resetRuns();
   disconnect?.();
+  disconnect = null;
   // `close` kills the server and what it started (debug adapters, language servers)
   // and waits until they're gone, so the removal below can't race their writes.
   await server?.close();
+  server = null;
   if (base) rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-});
+  base = "";
+}
+afterEach(teardown);
 
 async function open(c: Case): Promise<string> {
   base = realpathSync(mkdtempSync(join(tmpdir(), "openidea-smoke-")));
@@ -615,6 +659,243 @@ async function traceStream(language: string, t: NonNullable<Case["streamTrace"]>
   ]);
 }
 
+/** More of a language's debugging, each with a project of its own (CI runs one test per language). */
+const MORE: Record<string, Array<() => Promise<void>>> = {
+  typescript: [() => nodeReconnect(true), () => nodeReconnect(false)],
+  csharp: [() => dotnetExternalCode(true), () => dotnetExternalCode(false), dotnetExceptionTypes],
+};
+
+const THROWS = `namespace Orders;
+
+public static class Program
+{
+    public static void Main()
+    {
+        try { throw new InvalidOperationException("not listed"); } catch (InvalidOperationException) { }
+        try { throw new ArgumentException("listed"); } catch (ArgumentException) { } // Listed
+        try { throw new NotSupportedException("listed while paused"); } catch (NotSupportedException) { } // Added
+    }
+}
+`;
+
+/**
+ * netcoredbg's "All Exceptions" filter limited to a list of types, as typed under it in the
+ * Breakpoints dialog: only a listed type stops, and a change reaches the paused session.
+ */
+async function dotnetExceptionTypes() {
+  const c = CASES.csharp!;
+  const root = await open({
+    ...c,
+    setup: (dir) => {
+      writeFileSync(join(dir, c.file), THROWS);
+      c.setup!(dir);
+    },
+  });
+  await install("netcoredbg");
+  const path = join(root, c.file);
+  const send = async (types: string) => {
+    setExceptionCondition("netcoredbg", "all", types);
+    const { choices, conditions } = useExceptionBreakpoints.getState();
+    await call(commands.debugSetExceptionBreakpoints(choices, conditions));
+  };
+  setExceptionFilter("netcoredbg", "all", true);
+  await send("System.ArgumentException");
+  const config = (await call(commands.runConfigs())).find((cfg) => cfg.id === c.configId);
+  await executeAction("debug.startConfig", config);
+  const first = await until("the listed exception", pausedOrEnded, 5 * 60_000);
+  expect([first.stopReason, first.frames[0]?.line], shown()).toEqual(["exception", lineOf(path, "// Listed")]);
+
+  await send("System.NotSupportedException");
+  const stops = useDebug.getState().stopSeq;
+  await executeAction("debug.resume");
+  const second = await until("the type listed while paused", stoppedAfter(stops));
+  expect([second.stopReason, second.frames[0]?.line], shown()).toEqual(["exception", lineOf(path, "// Added")]);
+  await executeAction("debug.stop");
+  await until("the end", () => Object.values(useDebug.getState().sessions).every((d) => d.status === "terminated"));
+}
+
+/** The shared framework folders of the `dotnet` on `PATH` (`dotnet --list-runtimes`). */
+function dotnetFrameworkDirs(): string[] {
+  return execFileSync("dotnet", ["--list-runtimes"], { encoding: "utf8" })
+    .split("\n")
+    .map((l) => /^(\S+) (\S+) \[(.+)\]$/.exec(l.trim()))
+    .filter((m): m is RegExpExecArray => !!m)
+    .map((m) => join(m[3]!, m[2]!));
+}
+
+/**
+ * External .NET code under netcoredbg (C8 of the Rider roadmap). With Just My Code ("Do not
+ * step into library scripts") on, Step Into steps over the NuGet call and the framework frames
+ * below the sort's lambda show "no symbols". With it off, the PDBs come from the symbol servers
+ * before launch: Step Into enters Newtonsoft.Json, whose source is downloaded through Source
+ * Link, and the framework frames get theirs too unless the .NET install is read-only (then the
+ * console says so).
+ */
+async function dotnetExternalCode(justMyCode: boolean) {
+  const c = CASES.csharp!;
+  // Framework PDBs this run puts beside the runtime's DLLs are removed again afterwards.
+  const pdbsBefore = new Map(dotnetFrameworkDirs().map((d) => [d, new Set(existsSync(d) ? readdirSync(d) : [])]));
+  try {
+    const root = await open({ ...c, settings: { "debugger.skipLibraryCode": justMyCode } });
+    await install("netcoredbg");
+    const path = join(root, c.file);
+    const entry = lineOf(path, "Set a breakpoint here");
+    const lambda = lineOf(path, "Called from the framework's sort");
+    addBreakpoint(path, entry);
+    addBreakpoint(path, lambda);
+    const config = (await call(commands.runConfigs())).find((cfg) => cfg.id === c.configId);
+    expect(config, c.configId).toBeTruthy();
+    await executeAction("debug.startConfig", config);
+    const s = await until("the breakpoint", pausedOrEnded, 5 * 60_000);
+    expect([s.frames[0]!.path, s.frames[0]!.line], shown()).toEqual([path, entry]);
+
+    let stops = useDebug.getState().stopSeq;
+    await executeAction("debug.stepInto");
+    const stepped = await until("Step Into", stoppedAfter(stops));
+    const top = stepped.frames[0]!;
+    const output = (useDebug.getState().console[s.id] ?? []).map((l) => l.text).join("");
+    if (justMyCode) {
+      expect([top.path, top.line], `Step Into stays in Program.cs\n${shown()}`).toEqual([path, entry + 1]);
+      expect(output).not.toContain("Loading symbols");
+    } else {
+      expect(top.name, shown()).toMatch(/^Newtonsoft\.Json\./);
+      expect(top.sourceUrl, shown()).toMatch(/^https:\/\/raw\.githubusercontent\.com\/JamesNK\/Newtonsoft\.Json\//);
+      const file = await call(commands.debugFetchSource(nextRequestId(), top.sourceUrl!));
+      expect(file).toBe(top.path);
+      const lines = readFileSync(file, "utf8").split("\n");
+      expect(lines.length, `${file} holds line ${top.line + 1}`).toBeGreaterThan(top.line);
+      expect(lines.join("\n")).toContain("namespace Newtonsoft.Json");
+      expect(output, shown()).toMatch(/Loaded symbols for \d+ assemblies/);
+      console.info(`csharp: stepped into ${top.name} at ${basename(file)}:${top.line + 1} (${top.sourceUrl})`);
+    }
+
+    // The lambda List.Sort calls: the framework frames below it.
+    stops = useDebug.getState().stopSeq;
+    await executeAction("debug.resume");
+    const sorted = await until("the lambda's breakpoint", stoppedAfter(stops));
+    expect([sorted.frames[0]!.path, sorted.frames[0]!.line], shown()).toEqual([path, lambda]);
+    const framework = sorted.frames.slice(1).find((f) => /^System\.Collections\.Generic\./.test(f.name));
+    expect(framework, shown()).toBeTruthy();
+    const note = (useDebug.getState().console[s.id] ?? []).map((l) => l.text).join("");
+    if (justMyCode || /read-only \.NET install/.test(note)) {
+      expect([framework!.missingSource, framework!.module, framework!.path], shown()).toEqual([
+        "symbols",
+        "System.Private.CoreLib.dll",
+        null,
+      ]);
+    } else {
+      expect(framework!.sourceUrl, shown()).toMatch(/^https:\/\/raw\.githubusercontent\.com\/dotnet\//);
+      const file = await call(commands.debugFetchSource(nextRequestId(), framework!.sourceUrl!));
+      expect(readFileSync(file, "utf8")).toContain("namespace System.Collections.Generic");
+    }
+    console.info(
+      `csharp (Just My Code ${justMyCode ? "on" : "off"}): ${framework!.name} → ` +
+        `${framework!.sourceUrl ?? `${framework!.missingSource} (${framework!.module})`}\n` +
+        note
+          .split("\n")
+          .filter((l) => /symbols|symbol servers/.test(l))
+          .join("\n"),
+    );
+    await executeAction("debug.stop");
+    await until("the end", () => Object.values(useDebug.getState().sessions).every((d) => d.status === "terminated"));
+  } finally {
+    for (const [dir, before] of pdbsBefore)
+      for (const name of existsSync(dir) ? readdirSync(dir) : [])
+        if (name.endsWith(".pdb") && !before.has(name)) rmSync(join(dir, name), { force: true });
+  }
+}
+
 for (const language of Object.keys(CASES)) {
-  test(language, () => smoke(language));
+  test(language, async () => {
+    await smoke(language);
+    for (const more of MORE[language] ?? []) {
+      // oxlint-disable-next-line no-await-in-loop -- each case starts its own server after the last one is gone.
+      await teardown();
+      // oxlint-disable-next-line no-await-in-loop -- see above.
+      await more();
+    }
+  });
+}
+
+/** A free TCP port on the loopback interface. */
+const freePort = () =>
+  new Promise<number>((resolve, reject) => {
+    const srv = createServer();
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const { port } = srv.address() as { port: number };
+      srv.close(() => resolve(port));
+    });
+  });
+
+/**
+ * Attach to Node.js on a `node --watch` process that restarts when its file changes: with
+ * Reconnect automatically the session waits and attaches again, stopping at the same
+ * breakpoint; without it the session ends with the process.
+ */
+async function nodeReconnect(restart: boolean) {
+  const root = await open({ fixture: "node-test-app" } as Case);
+  await install("js-debug");
+  const path = join(root, "watched.js");
+  writeFileSync(path, "function work(n) {\n  return n * 2;\n}\nsetInterval(() => work(21), 300);\n");
+  addBreakpoint(path, 1);
+  const port = await freePort();
+  const node: ChildProcess = spawn("node", ["--watch", `--inspect=127.0.0.1:${port}`, "watched.js"], {
+    cwd: root,
+    stdio: "ignore",
+  });
+  try {
+    const blank = newConfigOfType(nodeRemoteType, []);
+    const params = { ...blank.params, host: "127.0.0.1", port: String(port), ...(restart ? { restart: "true" } : {}) };
+    const config = withParams({ ...blank, name: "Attach" }, params, nodeRemoteType);
+    // The inspector comes up once node has started the program.
+    await new Promise((r) => setTimeout(r, 1000));
+    const stops = useDebug.getState().stopSeq;
+    await executeAction("debug.startConfig", config);
+    const first = await until("the breakpoint", stoppedAfter(stops));
+    expect([first.frames[0]!.path, first.frames[0]!.line], shown()).toEqual([path, 1]);
+    const rootId = rootOf(first).id;
+    const processes = () => Object.values(useDebug.getState().sessions).filter((c) => c.parent === rootId);
+    // What the Frames pane shows for the session: the note once its process has ended and none is attached.
+    const note = () =>
+      remoteWaitingNote(
+        useDebug.getState().sessions[rootId]?.runConfig,
+        processes().length > 0 && !processes().some(isLive),
+      );
+    expect(note(), "no note while attached the first time").toBeNull();
+    await executeAction("debug.resume");
+
+    // `node --watch` restarts the program when its file changes.
+    appendFileSync(path, "// changed\n");
+    if (!restart) {
+      await until("the end", () => Object.values(useDebug.getState().sessions).every((d) => !isLive(d)));
+      return;
+    }
+    let waited = "";
+    const again = await until("the breakpoint after the restart", () => {
+      if (!isLive(useDebug.getState().sessions[rootId]))
+        throw new Error(`the session ended with the process\n${shown()}`);
+      waited ||= note() ?? "";
+      const s = paused();
+      return s && s.id !== first.id && s;
+    });
+    expect([again.frames[0]!.path, again.frames[0]!.line], shown()).toEqual([path, 1]);
+    expect(rootOf(again).id, "the same debug session").toBe(rootId);
+    expect(again.id, "a new process").not.toBe(first.id);
+    expect(
+      processes().map((c) => c.id),
+      "one process tab",
+    ).toEqual([again.id]);
+    expect(waited).toBe(`Waiting to reconnect to Node.js on 127.0.0.1:${port}`);
+
+    // With the process gone, the session waits for it; Stop ends it.
+    await executeAction("debug.resume");
+    node.kill();
+    await until("the wait for the process", () => note());
+    selectSession(rootId);
+    await executeAction("debug.stop");
+    await until("the end", () => Object.values(useDebug.getState().sessions).every((d) => !isLive(d)));
+  } finally {
+    node.kill();
+  }
 }

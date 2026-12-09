@@ -2,8 +2,16 @@ import { ContributedToolbar } from "./ContributedToolbar";
 import { useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { useActions } from "@/platform/actions";
+import { isWebMode } from "@/platform/webBridge";
 import { shortcutLabel, useKeymap } from "@/platform/keymap";
-import { basename, useProject } from "@/platform/project";
+import { useProject } from "@/platform/project";
+import {
+  openingDisplayName,
+  openingDisplayPath,
+  parseRemoteLocation,
+  remoteLocation,
+  useRemote,
+} from "@/platform/remote";
 import { BarButton, Icon, IconButton, Menu, type MenuItem, showContextMenu, T } from "@/ui";
 import { useChromeIconSize } from "@/ui/density";
 import { useContributions, useWorkbenchSlots, type TitleItemContribution } from "./contributions";
@@ -25,17 +33,19 @@ import {
 import { WindowControls } from "./WindowControls";
 import { captionButtons } from "./windowButtons";
 import { usePlatform } from "@/platform/platformInfo";
-import { ProjectAvatar } from "./ProjectBadge";
+import { ProjectAvatar, RemoteProjectCorner } from "./ProjectBadge";
 import { keymapItems, themeItems, themePreview, type ThemePreview, VIEW_MODE_ITEMS } from "./quickSwitch";
 import { useContributedThemes } from "@/platform/themes";
 import { currentThemeChoice, useThemeOverride } from "./theme";
 import styles from "./TitleBar.module.css";
 import { useNativeTitlebar } from "./nativeTitlebar";
 import { useDocumentTitle } from "./documentTitle";
+import { keepFocusOnPress } from "./focus";
 import { windowDragRegion } from "./window-drag";
 import { useToolbarCenter } from "./toolbarCenter";
 import { useProjectGradientAnchor } from "./projectGradient";
 import { useToolbarLabelWidth } from "./toolbarLabelWidth";
+import { useGitEnabled } from "@/platform/gitEnabled";
 
 export function orderTitleItems(items: Iterable<TitleItemContribution>) {
   const all = [...items];
@@ -58,9 +68,15 @@ function TitleItem({ item }: { item: TitleItemContribution }) {
 
 function ProjectButton() {
   const name = useProject((s) =>
-    s.openingPath ? basename(s.openingPath) || s.openingPath : s.project?.displayName || s.project?.name,
+    s.openingPath ? openingDisplayName(s.openingPath) : s.project?.displayName || s.project?.name,
   );
-  const root = useProject((s) => s.openingPath ?? s.project?.root);
+  const openingPath = useProject((s) => s.openingPath);
+  const projectRoot = useProject((s) => s.project?.root);
+  const remoteTarget = useRemote((s) => s.session?.target ?? null);
+  const location =
+    openingPath ?? (remoteTarget && projectRoot ? remoteLocation(remoteTarget, projectRoot) : projectRoot);
+  const remote = Boolean(location && parseRemoteLocation(location));
+  const tooltip = location ? openingDisplayPath(location) : undefined;
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
   const actions = useActions((s) => s.actions);
@@ -80,20 +96,26 @@ function ProjectButton() {
         ref={ref}
         variant="title"
         className={styles.widget}
-        tooltip={root}
+        tooltip={tooltip}
         data-toolbar-icon-dropdown=""
         aria-label={label}
         aria-haspopup={Popup ? "dialog" : "menu"}
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
-        <span className={styles.avatar} aria-hidden="true" data-project-widget-icon="">
-          <ProjectAvatar name={label} root={root} />
+        <span
+          className={clsx(styles.avatar, remote && styles.avatarRemote)}
+          aria-hidden="true"
+          data-project-widget-icon=""
+          data-remote-badge={remote ? "" : undefined}
+        >
+          <ProjectAvatar name={label} root={location} />
+          {remote && <RemoteProjectCorner className={styles.remoteCorner} />}
         </span>
         <span className={styles.widgetText} data-toolbar-label="">
           {label}
         </span>
-        <Icon name="chevron-down" size={12} className={styles.chevron} />
+        <Icon name="chevron-down" size={16} className={styles.chevron} />
       </BarButton>
       {Popup ? (
         open && <Slot component={Popup} anchor={ref} onClose={() => setOpen(false)} />
@@ -108,6 +130,7 @@ const VCS_FALLBACK_ACTIONS = ["vcs.createRepository", "vcs.clone", "vcs.localHis
 
 /** "Version Control ▾" shown while no VCS widget is contributed (project without a repository). */
 function VcsFallback() {
+  const gitOn = useGitEnabled();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
   const actions = useActions((s) => s.actions);
@@ -115,7 +138,8 @@ function VcsFallback() {
     () => VCS_FALLBACK_ACTIONS.filter((id) => actions.has(id)).map((action) => ({ kind: "action", action })),
     [actions],
   );
-  if (!items.length) return null;
+  // Git integration off: no Version Control widget at all (Local History stays in Find Action).
+  if (!gitOn || !items.length) return null;
   return (
     <>
       <BarButton
@@ -129,7 +153,7 @@ function VcsFallback() {
         <span className={styles.widgetText} data-toolbar-label="">
           <T>Version Control</T>
         </span>
-        <Icon name="chevron-down" size={12} className={styles.chevron} />
+        <Icon name="chevron-down" size={16} className={styles.chevron} />
       </BarButton>
       <Menu open={open} onClose={() => setOpen(false)} anchor={ref} items={items} aria-label="Version Control" />
     </>
@@ -167,8 +191,8 @@ export function customizeToolbarItems(
 }
 
 /**
- * IDEA's main toolbar gear: Run Anything, Settings, Plugins, quick switches, toolbar customization, updates.
- * With `preview`, a theme under the pointer shows as in Quick Switch.
+ * IDEA's main toolbar gear: Run Anything, Project Structure, Settings, Plugins, quick switches,
+ * toolbar customization, updates. With `preview`, a theme under the pointer shows as in Quick Switch.
  */
 export function gearMenuItems(
   themeId: string,
@@ -181,6 +205,7 @@ export function gearMenuItems(
   return [
     { kind: "action", action: "runAnything.show" },
     { kind: "separator" },
+    { kind: "action", action: "file.projectStructure" },
     { kind: "action", action: "file.settings" },
     { kind: "action", action: "plugins.settings" },
     { kind: "separator" },
@@ -286,6 +311,7 @@ function ToolbarEntry({ id, items }: { id: string; items: ReadonlyMap<string, Ti
         shortcut={shortcutLabel(action.id) ?? (action.id === "navigate.searchEverywhere" ? "⇧⇧" : undefined)}
         iconSize={iconSize}
         className={styles.tool}
+        onMouseDown={keepFocusOnPress}
       />
     </div>
   );
@@ -304,7 +330,8 @@ function CompactTitle({ title }: { title?: string }) {
 /**
  * 40px main toolbar. macOS: native traffic lights overlay its left edge.
  * Windows and Linux: the window is frameless, so the bar carries IDEA's main menu (☰) and
- * the caption buttons. `dialog`: a dialog window's bar (Settings), close button only.
+ * the caption buttons. `dialog`: a dialog window's bar (Settings), close button only; with
+ * `maximize` (the diff window) also the maximize button.
  * `lightEdit`: a LightEdit window's bar, its title and the menu but no toolbar widgets.
  * `compact`: IDEA's compact header (Distraction Free, View › Appearance › Toolbar off).
  * `bare`: the window frame only.
@@ -314,6 +341,7 @@ export function TitleBar({
   bare = false,
   compact = false,
   dialog = false,
+  maximize = false,
   lightEdit = false,
   title,
 }: {
@@ -321,11 +349,14 @@ export function TitleBar({
   bare?: boolean;
   compact?: boolean;
   dialog?: boolean;
+  /** A dialog window that can maximize (the diff window): its caption row gains the maximize button. */
+  maximize?: boolean;
   lightEdit?: boolean;
   title?: string;
 }) {
   const overlay = usePlatform((s) => s.overlayTitleBar);
   const frameless = usePlatform((s) => s.framelessTitleBar);
+  const showMainMenu = frameless || isWebMode();
   const windowButtons = usePlatform((s) => s.windowButtons);
   const { map, shown, menu } = useToolbar();
   const [menuExpanded, setMenuExpanded] = useState(false);
@@ -344,7 +375,7 @@ export function TitleBar({
     frameless && captionButtons(windowButtons, "left", dialog).length > 0 && styles.captionsAtLeft,
     frameless && captionButtons(windowButtons, "right", dialog).length === 0 && styles.noCaptionsAtRight,
   );
-  // Where the title bar carries the main menu (Windows, Linux) it stays, or nothing
+  // Where the title bar carries the main menu (Windows, Linux, web) it stays, or nothing
   // would lead back out of Distraction Free Mode or bring the toolbar back.
   if (bare || compact)
     return (
@@ -355,13 +386,13 @@ export function TitleBar({
         data-titlebar={compact ? "compact" : "bare"}
       >
         {frameless && <WindowControls side="left" />}
-        {frameless && <MainMenu />}
+        {showMainMenu && <MainMenu />}
         {compact ? <CompactTitle title={title} /> : frameless && <div className={styles.drag} {...windowDragRegion} />}
         {frameless && <WindowControls side="right" />}
       </header>
     );
   const entry = (id: string) => <ToolbarEntry key={id} id={id} items={map} />;
-  const menuRow = frameless && !minimal && separateMenu;
+  const menuRow = showMainMenu && !minimal && separateMenu;
   const header = (
     <header
       ref={setBar}
@@ -373,8 +404,8 @@ export function TitleBar({
         showContextMenu(e, menu);
       }}
     >
-      {frameless && <WindowControls side="left" dialog={dialog} />}
-      {frameless && !minimal && !separateMenu && <MainMenu onExpandedChange={setMenuExpanded} />}
+      {frameless && <WindowControls side="left" dialog={dialog} maximize={maximize} />}
+      {showMainMenu && !minimal && !separateMenu && <MainMenu onExpandedChange={setMenuExpanded} />}
       {title && (
         <span className={styles.windowTitle} {...windowDragRegion}>
           {typeof title === "string" ? <T>{title}</T> : title}
@@ -406,7 +437,7 @@ export function TitleBar({
           )}
         </>
       )}
-      {frameless && <WindowControls side="right" dialog={dialog} />}
+      {frameless && <WindowControls side="right" dialog={dialog} maximize={maximize} />}
     </header>
   );
   if (!menuRow) return header;

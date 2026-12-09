@@ -23,6 +23,17 @@ pub(crate) struct Def {
     pub order: i32,
     #[serde(default)]
     pub description: String,
+    /// Apple platforms (`multiplatform`, `ios`, `macos`): the generator is a template of the
+    /// Xcode Project chooser, shown under each platform's tab, and the chosen tab is the
+    /// `platform` value its templates see.
+    #[serde(default)]
+    pub platforms: Vec<String>,
+    /// Its section in that chooser (`Application`).
+    #[serde(default)]
+    pub section: String,
+    /// What the project name must match (a regex), besides being a folder name.
+    #[serde(default)]
+    pub name_pattern: Option<String>,
     /// Offer "Create Git repository".
     #[serde(default = "yes")]
     pub git: bool,
@@ -112,6 +123,9 @@ pub(crate) struct FieldDef {
     pub visible: When,
     #[serde(default)]
     pub hint: String,
+    /// The UI offers the value last used as the default.
+    #[serde(default)]
+    pub remember: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -122,6 +136,9 @@ pub(crate) enum FieldKindDef {
         pattern: Option<String>,
         #[serde(default)]
         placeholder: String,
+        /// Always its default (a preview of other fields).
+        #[serde(default)]
+        readonly: bool,
     },
     Choice {
         options: Vec<OptionDef>,
@@ -164,6 +181,9 @@ pub(crate) enum Provider {
     Quarkus,
     /// launch.micronaut.io.
     Micronaut,
+    /// The templates `dotnet new` has installed and their options. Nothing is downloaded: the
+    /// project comes from the generator's `dotnet new` step.
+    DotnetNew,
 }
 
 #[derive(Debug, Deserialize)]
@@ -242,12 +262,18 @@ pub(crate) enum ArgDef {
         if_set: Option<String>,
         args: Vec<String>,
     },
+    /// `--flag value` for each field `opt:<template>:<flag>` of the template chosen in the
+    /// field named here (the options a [`Provider::DotnetNew`] adds); empty values are left out.
+    Options {
+        options: String,
+    },
 }
 
 impl ArgDef {
     /// The argument templates that apply for `values`.
     pub fn applied(&self, values: &Values) -> Vec<&str> {
         match self {
+            Self::Options { .. } => Vec::new(),
             Self::Plain(a) => vec![a.as_str()],
             Self::When { when, if_set, args } => {
                 if is_set(if_set.as_deref(), values) && crate::template::matches(when, values) {
@@ -282,6 +308,12 @@ pub struct GeneratorInfo {
     pub icon: String,
     pub order: i32,
     pub description: String,
+    /// Apple platforms whose tab of the Xcode Project chooser lists it; empty for other generators.
+    pub platforms: Vec<String>,
+    /// Its section in that chooser.
+    pub section: String,
+    /// A regex the project name must match.
+    pub name_pattern: Option<String>,
     /// Offer "Create Git repository".
     pub git: bool,
     pub fields: Vec<Field>,
@@ -304,6 +336,8 @@ pub struct Field {
     /// Shown only while each listed field has one of its values.
     pub visible: BTreeMap<String, Vec<String>>,
     pub hint: String,
+    /// The UI offers the value last used as the default.
+    pub remember: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Type)]
@@ -313,6 +347,8 @@ pub enum FieldKind {
     Text {
         pattern: Option<String>,
         placeholder: String,
+        /// Always its default.
+        readonly: bool,
     },
     #[serde(rename_all = "camelCase")]
     Choice {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { LanguageInfo } from "@/bindings";
 import { planJetBrainsImport } from "../jetbrainsSettings";
 
 const icls = (name: string) =>
@@ -53,6 +54,11 @@ const webstorm = {
       showTipsOnStartup: "false",
       confirmExit: "false",
     }),
+    "inspection/Default.xml":
+      '<profile version="1.0"><option name="myName" value="Default" />' +
+      '<inspection_tool class="SpellCheckingInspection" enabled="false" level="TYPO" enabled_by_default="false" />' +
+      '<inspection_tool class="JSUnusedLocalSymbols" enabled="false" level="WARNING" enabled_by_default="false" />' +
+      "</profile>",
   },
 };
 
@@ -78,6 +84,7 @@ describe("planJetBrainsImport", () => {
       "editor.softWrap": false,
       "console.softWrap": true,
       "general.confirmExit": false,
+      "inspections.default": { "builtin:spelling": { enabled: false, severity: "typo" } },
     });
     expect(plan.rows).toContainEqual({
       label: "Color Scheme",
@@ -88,7 +95,9 @@ describe("planJetBrainsImport", () => {
       label: "Remove trailing spaces on:",
       value: "All lines",
     });
-    expect(plan.skipped).toEqual(["Code Style options other than Tabs and Indents", "Inspections", "Plugins"]);
+    expect(plan.rows).toContainEqual({ label: "Inspection profile", value: "Default (inspections: 1)" });
+    expect(plan.unmappedInspections).toEqual(["JSUnusedLocalSymbols"]);
+    expect(plan.skipped).toEqual(["Code Style options other than Tabs and Indents"]);
     expect(plan.invalid).toEqual([]);
   });
 
@@ -315,5 +324,158 @@ describe("planJetBrainsImport", () => {
     const plan = await planJetBrainsImport({ entries: [], files: { "colors/broken.icls": "<nope" } }, settings);
     expect(plan.invalid).toEqual(["broken.icls"]);
     expect(plan.writes).toEqual([]);
+  });
+
+  it("plans live templates separately and reports imported, skipped and unsupported items", async () => {
+    const python: LanguageInfo = {
+      id: "python",
+      name: "Python",
+      extensions: ["py"],
+      uiMode: "Python",
+      lineComment: "#",
+      blockComment: null,
+      indent: null,
+    };
+    const xml =
+      '<templateSet name="Python">' +
+      '<template name="iter" value="for $ITEM$ in $ITEMS$: $END$" description="Iterate">' +
+      '<variable name="ITEM" expression="suggestVariableName()" defaultValue="&quot;item&quot;" alwaysStopAt="false" />' +
+      '<variable name="UNKNOWN" expression="groovyScript(&quot;1&quot;)" defaultValue="&quot;fallback&quot;" />' +
+      '<context><option name="Python" value="true" /></context></template>' +
+      '<template name="brain" value="$END$"><context><option name="Brainfuck" value="true" /></context></template>' +
+      "</templateSet>";
+    const plan = await planJetBrainsImport(
+      {
+        entries: ["templates/Python.xml", "templates/broken.xml"],
+        files: { "templates/Python.xml": xml, "templates/broken.xml": "<templateSet>" },
+      },
+      settings,
+      fontHeight,
+      [python],
+    );
+    expect(plan.writes).toEqual([]);
+    expect(plan.skipped).toEqual([]);
+    expect(plan.invalid).toEqual(["templates/broken.xml"]);
+    expect(plan.rows).toEqual([{ label: "Live templates", value: "1 imported, 2 skipped" }]);
+    expect(plan.liveTemplates?.templates).toEqual([
+      {
+        id: "jetbrains.Python.iter",
+        group: "Python",
+        abbrev: "iter",
+        description: "Iterate",
+        body: "for $ITEM$ in $ITEMS$: $END$",
+        contexts: ["python"],
+        variables: [
+          { name: "ITEM", expression: "suggestVariableName()", defaultValue: '"item"', skipIfDefined: true },
+          { name: "UNKNOWN", expression: 'groovyScript("1")', defaultValue: '"fallback"' },
+        ],
+      },
+    ]);
+    expect(plan.liveTemplates?.skipped).toEqual(["templates/Python.xml › Python › brain (Brainfuck)"]);
+    expect(plan.liveTemplates?.unsupported).toEqual(["templates/Python.xml › Python › iter › UNKNOWN: groovyScript"]);
+  });
+
+  it("adds the JDKs and the default project's Maven settings", async () => {
+    const jdk = (name: string, type: string, home: string) =>
+      `<jdk version="2"><name value="${name}" /><type value="${type}" /><homePath value="${home}" /></jdk>`;
+    const bundle = {
+      entries: ["options/jdk.table.xml", "options/project.default.xml"],
+      files: {
+        "options/jdk.table.xml":
+          '<application><component name="ProjectJdkTable">' +
+          jdk("corretto-17", "JavaSDK", "/home/me/.jdks/corretto-17") +
+          jdk("temurin-21", "JavaSDK", "/opt/jdk-21") +
+          jdk("Python 3.12", "Python SDK", "/usr/bin/python3") +
+          jdk("gone", "JavaSDK", "/old/jdk") +
+          "</component></application>",
+        "options/project.default.xml":
+          '<application><component name="ProjectManager"><defaultProject>' +
+          '<component name="MavenImportPreferences"><option name="generalSettings"><MavenGeneralSettings>' +
+          '<option name="customMavenHome" value="/opt/maven-3.9" />' +
+          '<option name="mavenHomeTypeForPersistence" value="CUSTOM" />' +
+          '<option name="localRepository" value="/data/m2" />' +
+          '<option name="userSettingsFile" value="/home/me/.m2/work.xml" />' +
+          "</MavenGeneralSettings></option></component></defaultProject></component></application>",
+      },
+    };
+    const homes: Record<string, string> = {
+      "/home/me/.jdks/corretto-17": "/home/me/.jdks/corretto-17",
+      "/opt/jdk-21": "/opt/jdk-21",
+    };
+    const plan = await planJetBrainsImport(
+      bundle,
+      { ...settings, languages: { java: { addedJdks: ["/opt/jdk-21"] } } },
+      fontHeight,
+      [],
+      async (path) => homes[path] ?? null,
+    );
+    expect(Object.fromEntries(plan.writes)).toEqual({
+      "languages.java.addedJdks": ["/opt/jdk-21", "/home/me/.jdks/corretto-17"],
+      "languages.java.maven.home": "/opt/maven-3.9",
+      "languages.java.maven.userSettings": "/home/me/.m2/work.xml",
+      "languages.java.maven.localRepository": "/data/m2",
+    });
+    expect(plan.rows).toContainEqual({ label: "JDKs", value: "corretto-17" });
+    expect(plan.skipped).toEqual(["gone (JDK home not found)"]);
+  });
+
+  it("imports the Gradle settings for new projects", async () => {
+    const bundle = {
+      entries: ["options/jdk.table.xml", "options/gradle.default.xml", "options/gradle.settings.xml"],
+      files: {
+        "options/jdk.table.xml":
+          '<application><component name="ProjectJdkTable"><jdk version="2"><name value="17" />' +
+          '<type value="JavaSDK" /><homePath value="/opt/jdk-17" /></jdk></component></application>',
+        "options/gradle.default.xml": component("GradleDefaultProjectSettings", {
+          delegatedBuild: "false",
+          distributionType: "LOCAL",
+          gradleHome: "/opt/gradle-8.10",
+          gradleJvm: "17",
+        }),
+        "options/gradle.settings.xml": component("GradleSystemSettings", { serviceDirectoryPath: "/data/gradle" }),
+      },
+    };
+    const plan = await planJetBrainsImport(bundle, settings, fontHeight, [], async (path) => path);
+    expect(Object.fromEntries(plan.writes)).toEqual({
+      "languages.java.addedJdks": ["/opt/jdk-17"],
+      "languages.java.gradle.distribution": "local",
+      "languages.java.gradle.home": "/opt/gradle-8.10",
+      "languages.java.gradle.runUsing": "ide",
+      "languages.java.gradle.jvm": "/opt/jdk-17",
+      "languages.java.gradle.userHome": "/data/gradle",
+    });
+    expect(plan.rows).toContainEqual({ label: "Build and run using", value: "OpenIDEA" });
+    expect(plan.rows).toContainEqual({ label: "Gradle JVM", value: "17" });
+
+    const wrapper = {
+      entries: ["options/gradle.default.xml"],
+      files: {
+        "options/gradle.default.xml": component("GradleDefaultProjectSettings", {
+          distributionType: "WRAPPED",
+          gradleJvm: "#USE_PROJECT_JDK",
+        }),
+      },
+    };
+    expect((await planJetBrainsImport(wrapper, settings, fontHeight, [], async (path) => path)).writes).toEqual([]);
+  });
+
+  it("leaves the Maven home to the wrapper or bundled Maven when IDEA used them", async () => {
+    const settingsXml = (options: string) => ({
+      entries: ["options/project.default.xml"],
+      files: {
+        "options/project.default.xml":
+          '<application><component name="ProjectManager"><defaultProject>' +
+          '<component name="MavenImportPreferences"><option name="generalSettings"><MavenGeneralSettings>' +
+          options +
+          "</MavenGeneralSettings></option></component></defaultProject></component></application>",
+      },
+    });
+    const writes = async (options: string) =>
+      Object.fromEntries((await planJetBrainsImport(settingsXml(options), settings, fontHeight, [])).writes);
+    expect(await writes('<option name="mavenHomeTypeForPersistence" value="WRAPPER" />')).toEqual({});
+    expect(await writes('<option name="mavenHome" value="Bundled (Maven 3)" />')).toEqual({});
+    expect(await writes('<option name="mavenHome" value="C:\\tools\\maven" />')).toEqual({
+      "languages.java.maven.home": "C:\\tools\\maven",
+    });
   });
 });

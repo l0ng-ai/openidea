@@ -9,9 +9,11 @@
  * - the action is anchored to the action's `line`, not the hovered
  *   line, so hovering a method body shows the button at its declaration.
  */
+import type { Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 
-import { call, commands, type HoverAction } from "@/platform/ipc";
+import type { HoverAction } from "@/platform/ipc";
+import { runEditorAction } from "./runEditorAction";
 import type { EditorDocContext } from "@/editor/api";
 import { markerIcon } from "./lineMarkerGutter";
 import { gutterIconMarkup } from "@/ui/icons";
@@ -44,6 +46,8 @@ export function matchingActions(actions: readonly PlacedHoverAction[], line: num
 class HoverActionLayer {
   private readonly root: HTMLDivElement;
   private placed: PlacedHoverAction[] = [];
+  /** The text the actions were placed for. */
+  private text: Text | null = null;
   private shown: PlacedHoverAction[] = [];
   private visible = false;
   private readonly onMove = (event: MouseEvent) => this.handleMove(event);
@@ -82,6 +86,7 @@ class HoverActionLayer {
   }
 
   set(actions: readonly PlacedHoverAction[]) {
+    this.text = this.view.state.doc;
     const next = [...actions];
     const signature = next
       .map(({ plugin, action }) => `${plugin}:${action.command}:${action.line}:${action.label}`)
@@ -202,13 +207,16 @@ class HoverActionLayer {
   }
 
   private runAction(plugin: string, action: HoverAction) {
-    void call(
-      commands.lspExecuteCommand(this.ctx.doc, {
-        title: action.tooltip ?? action.label,
-        command: `openidea.plugin-language:${plugin}:${action.command}`,
-        arguments: [JSON.stringify(action.argument)],
-      }),
-    ).catch(console.warn);
+    const doc = this.view.state.doc;
+    void runEditorAction(this.view, this.ctx, {
+      plugin,
+      command: action.command,
+      argument: action.argument,
+      title: action.tooltip ?? action.label,
+      pos: doc.line(Math.min(action.line + 1, doc.lines)).from,
+      // Edited since the plugin placed it: its line may now mean something else.
+      current: doc === this.text,
+    });
   }
 
   private appendAction({ plugin, action }: PlacedHoverAction) {

@@ -9,7 +9,7 @@ import { notifications } from "@/workbench/contributions";
 import { registerFileDropHandler } from "@/workbench/fileDrop";
 
 const IMAGE_FILE = /\.(png|jpe?g|gif|webp|avif|bmp|svg|ico|tiff?)$/i;
-const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
+export const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
 
 export function isMarkdown(path: string): boolean {
   return /\.(md|markdown|mdown|mkd|mkdn|mdwn|mdx|ronn|workbook)$/i.test(path);
@@ -49,16 +49,17 @@ export function imageName(source: string, mime: string, pattern: string, now = n
   if (source) return source.replace(/^.*[\\/]/, "");
   const pad = (n: number) => String(n).padStart(2, "0");
   const timestamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-  const stem = (pattern.trim() || "image-{timestamp}")
-    .replaceAll("{timestamp}", timestamp)
-    // Filenames cannot contain control characters.
-    // eslint-disable-next-line no-control-regex
-    .replace(/[<>:"/\\|?*\x00-\x1f]/g, "-");
+  const stem = imageStem((pattern.trim() || "image-{timestamp}").replaceAll("{timestamp}", timestamp));
   const ext =
     ({ "image/jpeg": "jpg", "image/svg+xml": "svg", "image/x-icon": "ico" } as Record<string, string>)[mime] ||
     mime.split("/")[1]?.replace(/[^a-z0-9]/gi, "") ||
     "png";
   return `${stem}.${ext}`;
+}
+
+export function imageStem(stem: string): string {
+  // eslint-disable-next-line no-control-regex
+  return stem.replace(/[<>:"/\\|?*\x00-\x1f]/g, "-");
 }
 
 export async function saveImage(
@@ -110,6 +111,29 @@ interface ImageOptions {
   pattern: string;
 }
 
+type ImageSource = () => Promise<{ blob: Blob | string; name: string }>;
+
+// OS paths belong to this client even in a remote project.
+const fileSource =
+  (path: string): ImageSource =>
+  async () => ({ blob: await invokeLocal<string>("fs_read_image", { path }), name: path.replace(/^.*[\\/]/, "") });
+
+const imageInserters = new WeakMap<EditorView, (sources: ImageSource[]) => void>();
+
+/**
+ * Saves and links images the menu Paste read natively, as a paste event would: image files by path, or a
+ * raw clipboard image as a PNG data URL. False when `view` does not take images (not Markdown, read-only,
+ * or not image files).
+ */
+export function pasteMarkdownImages(view: EditorView, images: string[] | string): boolean {
+  const insert = imageInserters.get(view);
+  if (!insert || view.state.readOnly) return false;
+  if (typeof images === "string") insert([async () => ({ blob: images, name: "" })]);
+  else if (images.length && images.every((p) => IMAGE_FILE.test(p))) insert(images.map(fileSource));
+  else return false;
+  return true;
+}
+
 export function markdownImages(options: ImageOptions): Extension {
   if (!isMarkdown(options.path)) return [];
   return ViewPlugin.fromClass(
@@ -117,7 +141,9 @@ export function markdownImages(options: ImageOptions): Extension {
       alive = true;
       pending = new Set<{ from: number; to: number }>();
       unregister: () => void;
+      readonly insertSources = (sources: ImageSource[]) => this.insert(sources);
       constructor(readonly view: EditorView) {
+        imageInserters.set(view, this.insertSources);
         this.unregister = registerFileDropHandler((paths, x, y) => {
           const rect = view.dom.getBoundingClientRect();
           if (
@@ -129,14 +155,7 @@ export function markdownImages(options: ImageOptions): Extension {
             view.state.readOnly
           )
             return false;
-          this.insert(
-            paths.map((path) => async () => {
-              // OS paths belong to this client even in a remote project.
-              const url = await invokeLocal<string>("fs_read_image", { path });
-              return { blob: url, name: path.replace(/^.*[\\/]/, "") };
-            }),
-            view.posAtCoords({ x, y }) ?? view.state.selection.main.head,
-          );
+          this.insert(paths.map(fileSource), view.posAtCoords({ x, y }) ?? view.state.selection.main.head);
           return true;
         });
       }
@@ -149,8 +168,9 @@ export function markdownImages(options: ImageOptions): Extension {
       destroy() {
         this.alive = false;
         this.unregister();
+        if (imageInserters.get(this.view) === this.insertSources) imageInserters.delete(this.view);
       }
-      insert(sources: Array<() => Promise<{ blob: Blob | string; name: string }>>, position?: number) {
+      insert(sources: ImageSource[], position?: number) {
         const selection = this.view.state.selection.main;
         const range = { from: position ?? selection.from, to: position ?? selection.to };
         this.pending.add(range);

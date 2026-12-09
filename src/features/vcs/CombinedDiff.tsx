@@ -15,20 +15,31 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { defaultRangeExtractor, elementScroll, useVirtualizer, type Range } from "@tanstack/react-virtual";
+import {
+  defaultRangeExtractor,
+  elementScroll,
+  measureElement,
+  observeElementRect,
+  useVirtualizer,
+  type Range,
+} from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { tx } from "@/platform/i18n";
 import { relativeDir, useProject } from "@/platform/project";
 import { Icon, IconButton, SplitGroup, SplitHandle, SplitPanel, T, fileIconName } from "@/ui";
 import { editorService, type EditorInput } from "@/workbench/contributions";
 import { combinedDiffDocumentOwner, setAllInOneDiff, type CombinedDiffData } from "./allInOneDiff";
-import { ResolvedDiffEditor, type DiffViewState } from "./DiffEditor";
+import { ResolvedDiffEditor, type DiffSidesCache, type DiffViewState } from "./DiffEditor";
+import { DiffFontZoomProvider, useDiffFontZoomSurface } from "./diffFontZoom";
 import { diffInput, hasGitlink, openDiff, withChain, type DiffData } from "./diffInput";
 import { loadDiffOptions, saveDiffOptions } from "./diffOptions";
 import { useGitDiffEntries, type DiffEntriesCache } from "./gitDiffEntries";
-import { KIND_COLOR, KIND_LABEL, baseName, fileCount } from "./model";
+import { KIND_COLOR, KIND_LABEL, baseName, fileCount, stripSlash } from "./model";
+import { useVcs } from "./store";
 import { ownedStagedDocument } from "./stagedDocument";
 import styles from "./CombinedDiff.module.css";
+
+const NO_CHANGES = <T>No changes</T>;
 
 type Kind = "added" | "deleted" | "modified";
 
@@ -40,6 +51,11 @@ export function blockKind(item: DiffData): Kind {
 
 /** Height of a block not measured yet: its header and a short diff. */
 const ESTIMATE = 200;
+/**
+ * The panel library puts `overflow: auto` on its content div. The file tree and the diff list
+ * scroll themselves; a sub-pixel overflow of the panel would add a second native scrollbar.
+ */
+const CLIP = { overflow: "hidden" } as const;
 
 /** A file of the view: `key` tells apart the same file shown twice (staged and unstaged, in two commits). */
 export interface CombinedDiffItem {
@@ -66,6 +82,8 @@ const Block = memo(function Block({
   heights,
   viewStates,
   entriesCache,
+  sidesCache,
+  onFirstChangeShown,
 }: {
   entry: CombinedDiffItem;
   index: number;
@@ -80,6 +98,10 @@ const Block = memo(function Block({
   viewStates: Map<string, DiffViewState>;
   /** Git entries of the blocks, so a block back in view shows without asking Git again. */
   entriesCache: DiffEntriesCache;
+  /** Immutable revision contents of the blocks, so blocks back in view render synchronously. */
+  sidesCache: DiffSidesCache;
+  /** Set on the block the diff opened at, until it has shown its first difference. */
+  onFirstChangeShown?: () => void;
 }) {
   const item = entry.data;
   // A block mounted collapsed creates its diff once expanded.
@@ -102,8 +124,9 @@ const Block = memo(function Block({
     const content = bodyRef.current?.firstElementChild;
     if (!(content instanceof HTMLElement)) return;
     const timer = hold ? setTimeout(() => setHold(0), 1000) : undefined;
-    const observer = new ResizeObserver(() => {
-      const height = content.offsetHeight;
+    const observer = new ResizeObserver((entries) => {
+      const box = entries[0]?.borderBoxSize?.[0];
+      const height = box ? Math.round(box.blockSize) : content.offsetHeight;
       // Collapsed (hidden), or still loading.
       if (!height || height < hold) return;
       if (hold) setHold(0);
@@ -120,6 +143,7 @@ const Block = memo(function Block({
   const name = baseName(item.path);
   const root = useProject((s) => s.project?.root ?? "");
   const dir = entry.detail ?? relativeDir(root, item.path);
+  const statusDir = useVcs((s) => s.status.some((f) => stripSlash(f.path) === stripSlash(item.path) && f.dir));
   return (
     <section
       className={styles.block}
@@ -142,7 +166,7 @@ const Block = memo(function Block({
           // The file's own diff, still knowing its siblings for Compare Next File.
           onClick={() => void editorService().openInput(diffInput(withChain(items, index)), { focus: true })}
         />
-        {!diff.loading && !gitlink && item.right.type === "worktree" && (
+        {!diff.loading && !gitlink && !statusDir && item.right.type === "worktree" && (
           <IconButton
             icon="edit"
             title="Jump to Source"
@@ -171,6 +195,8 @@ const Block = memo(function Block({
             input={input}
             documentOwner={combinedDiffDocumentOwner(tabKey, input.key)}
             viewState={viewState}
+            sidesCache={sidesCache}
+            onFirstChangeShown={onFirstChangeShown}
             fit
           />
         </div>
@@ -212,7 +238,7 @@ export function CombinedDiffView({
   tabKey,
   reveal,
   handle,
-  empty = <T>No changes</T>,
+  empty = NO_CHANGES,
   onSeparateTabs,
   toolbarStart,
   toolbarEnd,
@@ -233,11 +259,27 @@ export function CombinedDiffView({
   const items = useMemo(() => entries.map((e) => e.data), [entries]);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [mode, setMode] = useState(() => loadDiffOptions().mode);
+  const rootRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const { surfaceKey, fontZoom } = useDiffFontZoomSurface(rootRef);
   const [heights] = useState(() => new Map<string, number>());
+  const prevZoomRef = useRef(fontZoom);
+  useEffect(() => {
+    if (prevZoomRef.current === fontZoom) return;
+    prevZoomRef.current = fontZoom;
+    heights.clear();
+  }, [fontZoom, heights]);
   const [viewStates] = useState(() => new Map<string, DiffViewState>());
   const [entriesCache] = useState<DiffEntriesCache>(() => new Map());
+  const [sidesCache] = useState<DiffSidesCache>(() => new Map());
+  // IDEA's combined diff opens at the first difference of the file it was opened for.
+  const firstChange = useRef<string | null>(reveal ?? entries[0]?.key ?? null);
+  const firstChangeShown = useCallback(() => {
+    firstChange.current = null;
+  }, []);
   const keys = useMemo(() => entries.map((e) => e.key), [entries]);
+  // Each diff's own key, hashing its texts: worked out once, not on every scroll frame.
+  const diffKeys = useMemo(() => items.map((item) => diffInput(item).key), [items]);
 
   // Blocks that stay mounted when scrolled away: the one holding the keyboard focus, so typing still
   // reaches it, and with autosave off those with unsaved staged edits, which unmounting would save.
@@ -248,20 +290,30 @@ export function CombinedDiffView({
       const slot = scrollRef.current?.contains(active) ? active?.closest<HTMLElement>("[data-index]") : null;
       if (slot) shown.add(Number(slot.dataset.index));
       if (useProject.getState().settings?.files?.autoSave === false)
-        items.forEach((item, index) => {
-          if (ownedStagedDocument(combinedDiffDocumentOwner(tabKey, diffInput(item).key))?.dirty) shown.add(index);
+        diffKeys.forEach((key, index) => {
+          if (ownedStagedDocument(combinedDiffDocumentOwner(tabKey, key))?.dirty) shown.add(index);
         });
       return [...shown].sort((a, b) => a - b);
     },
-    [items, tabKey],
+    [diffKeys, tabKey],
   );
   const virtualizer = useVirtualizer({
     count: items.length,
     getScrollElement: () => scrollRef.current,
     getItemKey: (index) => keys[index]!,
     estimateSize: () => ESTIMATE,
-    overscan: 4,
+    overscan: 2,
     rangeExtractor,
+    // A view with no height (hidden behind a maximized tool window) makes the library render nothing,
+    // skipping `rangeExtractor`: report at least 1 px so the focused and unsaved blocks stay mounted.
+    observeElementRect: (instance, cb) =>
+      observeElementRect(instance, (rect) => cb({ ...rect, height: Math.max(rect.height, 1) })),
+    // While the view is hidden its blocks are 0 px tall: recording that would collapse every block onto
+    // one offset and mount them all. Keep the last known size (or the estimate) instead.
+    measureElement: (node, entry, instance) =>
+      measureElement(node, entry, instance) ||
+      instance.itemSizeCache.get(keys[instance.indexFromElement(node)]!) ||
+      ESTIMATE,
     // A correction for a block above moves the view by its delta from wherever it is now: a `scrollTo`
     // (the library's offset plus the delta) can drop wheel scrolling still in flight in WebKit.
     scrollToFn: (offset, options, instance) => {
@@ -338,6 +390,8 @@ export function CombinedDiffView({
                 heights={heights}
                 viewStates={viewStates}
                 entriesCache={entriesCache}
+                sidesCache={sidesCache}
+                onFirstChangeShown={firstChange.current === key ? firstChangeShown : undefined}
               />
             </div>
           ))}
@@ -349,62 +403,71 @@ export function CombinedDiffView({
   );
 
   return (
-    <div className={styles.root}>
-      <div className={styles.toolbar} role="toolbar" aria-label={tx("Combined Changes Diff")}>
-        {toolbarStart && (
-          <>
-            {toolbarStart}
-            <span className={styles.sep} />
-          </>
-        )}
-        <IconButton icon="arrow-up" title="Previous File" size="small" onClick={() => step(-1)} />
-        <IconButton icon="arrow-down" title="Next File" size="small" onClick={() => step(1)} />
-        <IconButton
-          icon={allCollapsed ? "expand-all" : "collapse-all"}
-          title={allCollapsed ? "Expand All Files" : "Collapse All Files"}
-          size="small"
-          onClick={() => setCollapsed(allCollapsed ? new Set() : new Set(keys))}
-        />
-        <span className={styles.sep} />
-        <IconButton
-          icon="diff-side-by-side"
-          title="Side-by-side Viewer"
-          size="small"
-          pressed={mode === "split"}
-          onClick={() => setViewer("split")}
-        />
-        <IconButton
-          icon="diff-unified"
-          title="Unified Viewer"
-          size="small"
-          pressed={mode === "unified"}
-          onClick={() => setViewer("unified")}
-        />
-        {!files && <span className={styles.count}>{fileCount(items.length)}</span>}
-        <span className={styles.grow} />
-        {toolbarEnd}
-        {onSeparateTabs && (
+    <DiffFontZoomProvider surfaceKey={surfaceKey} ownedByParent>
+      <div ref={rootRef} className={styles.root}>
+        <div className={styles.toolbar} role="toolbar" aria-label={tx("Combined Changes Diff")}>
+          {toolbarStart && (
+            <>
+              {toolbarStart}
+              <span className={styles.sep} />
+            </>
+          )}
+          <IconButton icon="arrow-up" title="Previous File" size="small" onClick={() => step(-1)} />
+          <IconButton icon="arrow-down" title="Next File" size="small" onClick={() => step(1)} />
           <IconButton
-            icon="editor-only"
-            title="Show Files in Separate Diff Tabs"
+            icon={allCollapsed ? "expand-all" : "collapse-all"}
+            title={allCollapsed ? "Expand All Files" : "Collapse All Files"}
             size="small"
-            onClick={() => onSeparateTabs(Math.max(0, current()))}
+            onClick={() => setCollapsed(allCollapsed ? new Set() : new Set(keys))}
           />
+          <span className={styles.sep} />
+          <IconButton
+            icon="diff-side-by-side"
+            title="Side-by-side Viewer"
+            size="small"
+            pressed={mode === "split"}
+            onClick={() => setViewer("split")}
+          />
+          <IconButton
+            icon="diff-unified"
+            title="Unified Viewer"
+            size="small"
+            pressed={mode === "unified"}
+            onClick={() => setViewer("unified")}
+          />
+          {!files && <span className={styles.count}>{fileCount(items.length)}</span>}
+          <span className={styles.grow} />
+          {toolbarEnd}
+          {onSeparateTabs && (
+            <IconButton
+              icon="editor-only"
+              title="Show Files in Separate Diff Tabs"
+              size="small"
+              onClick={() => onSeparateTabs(Math.max(0, current()))}
+            />
+          )}
+        </div>
+        {files ? (
+          <SplitGroup orientation="horizontal" storageKey={files.storageKey} className={styles.split}>
+            <SplitPanel
+              id="combined-files"
+              defaultSize={240}
+              minSize={160}
+              maxSize="50%"
+              className={styles.files}
+              style={CLIP}
+            >
+              {files.content}
+            </SplitPanel>
+            <SplitHandle aria-label={files.label} />
+            <SplitPanel id="combined-diffs" minSize={240} className={styles.diffs} style={CLIP}>
+              {scroller}
+            </SplitPanel>
+          </SplitGroup>
+        ) : (
+          scroller
         )}
       </div>
-      {files ? (
-        <SplitGroup orientation="horizontal" storageKey={files.storageKey} className={styles.split}>
-          <SplitPanel id="combined-files" defaultSize={240} minSize={160} maxSize="50%" className={styles.files}>
-            {files.content}
-          </SplitPanel>
-          <SplitHandle aria-label={files.label} />
-          <SplitPanel id="combined-diffs" minSize={240} className={styles.diffs}>
-            {scroller}
-          </SplitPanel>
-        </SplitGroup>
-      ) : (
-        scroller
-      )}
-    </div>
+    </DiffFontZoomProvider>
   );
 }

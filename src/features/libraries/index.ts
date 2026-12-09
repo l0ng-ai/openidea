@@ -7,8 +7,9 @@
  * like IDEA's library sources. Archives (the JDK's `src.zip`, jars, Zig
  * package tarballs) are browsed through the backend's `<archive>!/<entry>` paths.
  */
+import { tx } from "@/platform/i18n";
 import { Channel } from "@tauri-apps/api/core";
-import { commands, type LibraryGroup, type RequestId } from "@/bindings";
+import { commands, type LibraryGroup, type LibrarySourceOrigin, type RequestId } from "@/bindings";
 import { mergeLibraryGroups } from "@/platform/libraries";
 import { isGradleBuildInput } from "@/platform/buildFiles";
 import { registerActions } from "@/platform/actions";
@@ -20,7 +21,14 @@ import {
   useEditorRegistry,
 } from "@/editor/api";
 import { call, isCancelled, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
-import { useProject } from "@/platform/project";
+import { libraryClassEntry, normalizeFolder, validateProjectStructure } from "@/platform/languageSettings";
+import { relativePath, useProject } from "@/platform/project";
+import {
+  isMaterializedJavaCandidate,
+  requestLibrarySourceOrigin,
+  sourceOriginArchiveName,
+  sourceOriginArchiveRoot,
+} from "@/platform/libraryOrigin";
 import { libraryArchiveRoot } from "@/platform/virtualDocs";
 import { registerProjectViewRoot, type ProjectViewRootContribution } from "@/workbench/contributions";
 import { goModNavigationExtension } from "./goModNavigation";
@@ -49,6 +57,18 @@ export function openedLibraryGroup(uri: string, groups: readonly LibraryGroup[])
   const separator = Math.max(archive.lastIndexOf("/"), archive.lastIndexOf("\\"));
   const name = archive.slice(separator + 1, -1) || archive;
   return { name: archiveGroupName(uri, name), kind: "classpath", roots: [{ name, path: archive }] };
+}
+
+/** Same as `openedLibraryGroup`, for a materialized java-analyzer cache file's `sourceOrigin`. */
+export function openedOriginLibraryGroup(
+  origin: Pick<LibrarySourceOrigin, "archive" | "entry" | "binaryArchive">,
+  groups: readonly LibraryGroup[],
+): LibraryGroup | null {
+  const archive = sourceOriginArchiveRoot(origin);
+  if (!archive || groups.some((group) => group.roots.some((root) => root.path === archive))) return null;
+  const separator = Math.max(archive.lastIndexOf("/"), archive.lastIndexOf("\\"));
+  const rootName = archive.slice(separator + 1, -1) || archive;
+  return { name: sourceOriginArchiveName(origin), kind: "classpath", roots: [{ name: rootName, path: archive }] };
 }
 
 const GROUP_ICONS: Record<string, string> = {
@@ -110,6 +130,24 @@ const MANIFESTS = new Set([
   "mise.toml",
 ]);
 
+/** Whether an `fsChanged` event adds or removes a `.jar` inside a configured Project Structure library. */
+export function touchesConfiguredLibrary(paths: readonly string[]): boolean {
+  const { project, settings } = useProject.getState();
+  if (!project || !paths.length) return false;
+  const libraries = validateProjectStructure(settings?.projectStructure).libraries;
+  if (!libraries.length) return false;
+  const jarPaths = paths.filter((p) => /\.jar$/i.test(p));
+  if (!jarPaths.length) return false;
+  const bases = libraries.flatMap((lib) =>
+    lib.classes.map((raw) => libraryClassEntry(raw, project.root)?.path ?? "").filter(Boolean),
+  );
+  if (!bases.length) return false;
+  return jarPaths.some((p) => {
+    const rel = normalizeFolder(relativePath(project.root, p));
+    return bases.some((b) => rel === b || rel.startsWith(`${b}/`));
+  });
+}
+
 /** Whether an `fsChanged` event touches a library manifest. */
 export function touchesManifest(paths: readonly string[]): boolean {
   return paths.some(
@@ -127,12 +165,32 @@ function sortedGroups(groups: readonly LibraryGroup[]): LibraryGroup[] {
   );
 }
 
+/** Last folder name of the directory holding `path` (`/a/.venv/Lib` or `E:\a\.venv\Lib` → `.venv`). */
+function parentName(path: string): string {
+  const parts = path.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 2] ?? "";
+}
+
+/**
+ * "library root", or for a folder sharing its name with a sibling (a venv's `Lib` beside the
+ * base interpreter's, #7444) also the parent folder (`note`), as IDEA shows a root's location.
+ */
+export function rootDetail(
+  roots: readonly { name: string; path: string }[],
+  root: { name: string; path: string },
+): { detail: string; note?: string } {
+  const same = roots.filter((r) => r.name === root.name);
+  if (same.length < 2) return { detail: "library root" };
+  const parent = parentName(root.path);
+  return parent ? { detail: "library root", note: parent } : { detail: "library root" };
+}
+
 /** The "External Libraries" node for `groups` (`< Python 3.12 (.venv) >` › `python3.12`, `site-packages`). */
 export function librariesRoot(groups: readonly LibraryGroup[]): ProjectViewRootContribution | null {
   if (!groups.length) return null;
   return {
     id: "externalLibraries",
-    label: EXTERNAL_LIBRARIES_LABEL,
+    label: tx(EXTERNAL_LIBRARIES_LABEL),
     icon: "library",
     // After the project, before Scratches and Consoles (IDEA's order).
     order: 5,
@@ -144,7 +202,7 @@ export function librariesRoot(groups: readonly LibraryGroup[]): ProjectViewRootC
         label: r.name,
         icon: isArchiveRoot(r.path) ? "file-archive" : "folder-library",
         path: r.path,
-        detail: "library root",
+        ...rootDetail(g.roots, r),
       })),
     })),
   };
@@ -252,10 +310,12 @@ export function activate(): () => void {
     const project = useProject.getState().project;
     if (!project || project.trusted === false || !isTauri()) return clear();
     // Another project's libraries must not show (or fill in) while this one's are discovered.
+    const previous = shownFor;
     if (shownFor !== project.root) {
       clear();
       shownFor = project.root;
     }
+    if (!previous) showOpenedLibrary(useEditorRegistry.getState().active?.ctx.path ?? null);
     let collected: LibraryGroup[] = [];
     const show = (groups: LibraryGroup[]) => {
       if (id !== seq) return;
@@ -273,6 +333,7 @@ export function activate(): () => void {
         if (id !== seq) return;
         collected = settled = groups;
         show(groups);
+        showOpenedLibrary(useEditorRegistry.getState().active?.ctx.path ?? null);
       })
       .catch((e: unknown) => {
         if (!isCancelled(e)) console.warn("external libraries: cannot list SDK roots", e);
@@ -281,14 +342,26 @@ export function activate(): () => void {
         if (request === current) request = undefined;
       });
   };
-  refresh();
-  const showOpenedLibrary = (path: string | null) => {
+  const showOpenedLibrary = (path: string | null, force = false) => {
     if (!path || !shownFor) return;
     const group = openedLibraryGroup(path, shownGroups);
-    if (!group) return;
-    openedGroups.push(group);
-    render(backendGroups);
+    if (group) {
+      openedGroups.push(group);
+      render(backendGroups);
+      return;
+    }
+    if (!isMaterializedJavaCandidate(path)) return;
+    const forProject = shownFor;
+    const forSeq = seq;
+    void requestLibrarySourceOrigin(path, force).then((origin) => {
+      if (!origin || shownFor !== forProject || seq !== forSeq) return;
+      const originGroup = openedOriginLibraryGroup(origin, shownGroups);
+      if (!originGroup) return;
+      openedGroups.push(originGroup);
+      render(backendGroups);
+    });
   };
+  refresh();
   const disposeGoMod = registerEditorContribution({
     id: "libraries.goModNavigation",
     extensions: goModNavigationExtension((path, version) => goModuleRoot(shownGroups, path, version), isLibraryPath),
@@ -306,7 +379,8 @@ export function activate(): () => void {
   showOpenedLibrary(useEditorRegistry.getState().active?.ctx.path ?? null);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const unsubFs = onIdeEvent("fsChanged", (e) => {
-    if (!touchesManifest([...e.created, ...e.modified, ...e.removed])) return;
+    const changed = [...e.created, ...e.modified, ...e.removed];
+    if (!touchesManifest(changed) && !touchesConfiguredLibrary([...e.created, ...e.removed])) return;
     clearTimeout(timer);
     timer = setTimeout(refresh, MANIFEST_REFRESH_DELAY);
   });
@@ -314,6 +388,12 @@ export function activate(): () => void {
   const unsubRoots = onIdeEvent("projectRootsChanged", () => {
     clearTimeout(timer);
     timer = setTimeout(refresh, MANIFEST_REFRESH_DELAY);
+  });
+  // A restored materialized library tab may open before java-analyzer becomes ready.
+  const unsubLsp = onIdeEvent("languageServer", (e) => {
+    if (e.status !== "ready") return;
+    const active = useEditorRegistry.getState().active?.ctx.path ?? null;
+    if (active && isMaterializedJavaCandidate(active)) showOpenedLibrary(active, true);
   });
   return () => {
     seq++;
@@ -323,6 +403,7 @@ export function activate(): () => void {
     unsubEditor();
     unsubFs();
     unsubRoots();
+    unsubLsp();
     disposeActions();
     disposeGoMod();
     clear();

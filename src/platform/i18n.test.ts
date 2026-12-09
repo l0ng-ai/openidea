@@ -190,6 +190,26 @@ describe("t / locales", () => {
     ).toBe("语言服务器无法重命名此符号（Ruby 语言）；仅重命名插件索引的名称会导致重命名不完整");
   });
 
+  it("matches a count placeholder only with a number", async () => {
+    await setLocale("zh");
+    expect(txTemplate("12 found")).toBe("找到 12 项");
+    expect(txTemplate("Nothing like this found")).toBe("Nothing like this found");
+    expect(txTemplate("No implementations found")).toBe("未找到实现");
+  });
+
+  it("keeps known text a locale lacks in English rather than matching it with a template", async () => {
+    await setLocale("zh-TW");
+    const rearrange = "Nothing to rearrange: members are in order, or moving them could change the class";
+    expect(txTemplate(rearrange)).toBe(rearrange);
+    expect(txTemplate("Nothing to put in a gist")).toBe("Nothing to put in a gist");
+    // Also when a `tx` tag has built the same text.
+    expect(tx`${txPart("Amend commit")} failed`).toBe("Amend commit失敗");
+    expect(txTemplate("Amend commit failed")).toBe("Amend commit failed");
+    expect(tx("Amend commit failed")).toBe("Amend commit failed");
+    // Text built at runtime still matches templates.
+    expect(txTemplate("ruff is not installed")).toBe(tx`${"ruff"} is not installed`);
+  });
+
   it("translates text built by the tx tag, again after the locale changes", async () => {
     await setLocale("en");
     const name = "orders";
@@ -259,6 +279,7 @@ describe("t / locales", () => {
   it("lists keys by prefix", () => {
     const keys = keysWithPrefix("menu.");
     expect(keys).toContain("menu.file.save");
+    expect(keys).toContain("menu.file.saveAs");
     expect(keys.every((k) => k.startsWith("menu."))).toBe(true);
   });
 });
@@ -283,10 +304,35 @@ describe("catalogs", () => {
   const OWN_SCRIPT = new Set(["zh", "ko"]);
   /** Product names intentionally kept as written in every locale. */
   const SAME_AS_ENGLISH = new Set([
+    // The feature name, as the agents call it.
+    "Swarm",
+    "SCREAMING_SNAKE_CASE",
+    "camelCase",
+    // Microsoft's product name, the .NET project menu's EF Core submenu.
+    "Entity Framework Core",
+    // PostgreSQL storage parameters, the placeholder of Modify Table's Storage options field.
+    "fillfactor=70, autovacuum_enabled=false",
+    // The placeholder of an Xcode run configuration's project or workspace field.
+    "App.xcodeproj",
+    // The Swift settings field naming the Xcode a project uses.
+    "Xcode",
+    // Apple platforms, the sections of the Xcode project wizard.
+    "iOS",
+    "macOS",
+    // GitHub's product name, the title of its tool window.
+    "GitHub Actions",
+    "Visual Studio",
+    // The version control system's name, and a property name as a field's placeholder.
+    "Subversion",
+    "svn:ignore",
     "Flutter DevTools",
+    // The package index's name, as a project link in the Python Packages tool window.
+    "PyPI",
     // Pub / Flutter command names on the pubspec.yaml banner.
     "Pub get",
     "Pub upgrade",
+    // The Settings window title joins the translated title and the project name, no words of its own.
+    "{title} – {project}",
     "Pub outdated",
     "Flutter doctor",
     "4096 MB",
@@ -295,7 +341,11 @@ describe("catalogs", () => {
     "12288 MB",
     "16384 MB",
     "Docker",
+    // The OpenPGP signing format, in Configure GPG Signature.
+    "OpenPGP",
     "URL",
+    // The character set's name, as the Memory View's text column header.
+    "ASCII",
     "ID:",
     "Code Vision",
     "JUnit",
@@ -308,6 +358,9 @@ describe("catalogs", () => {
     "Java",
     "Python",
     "Python {short}",
+    "FastAPI",
+    // The FastAPI configuration's Application placeholder.
+    "main:app",
     "Flutter {framework}",
     "Dart {dart}",
     "C/C++",
@@ -315,6 +368,7 @@ describe("catalogs", () => {
     "Go",
     "Rust",
     "Kotlin",
+    "Swift",
     "Claude Code",
     "GitHub Copilot",
     "Codex",
@@ -331,6 +385,18 @@ describe("catalogs", () => {
     "psql",
     "JavaScript",
     "TypeScript",
+    "Vue Router",
+    // Python profilers (Settings › Python › Profiler).
+    "cProfile",
+    "py-spy",
+    "yappi",
+    // Python unittest: the runner's name and a dotted module placeholder.
+    "unittest",
+    "tests.test_models",
+    "calc.py",
+    "Pinia",
+    "Vitest",
+    "ESLint",
     "HTML",
     "CSS",
     "JSON",
@@ -352,6 +418,22 @@ describe("catalogs", () => {
     "Deno",
     "Node.js",
     "bun-dap (Bun)",
+    // DuckDB and DuckLake product names, the JDBC URL field and its path placeholder.
+    "DuckDB",
+    "DuckLake",
+    "JDBC URL",
+    "path/to/database.duckdb",
+    // Unreal Engine projects: the product name and the .uproject path placeholder.
+    "Unreal Engine",
+    "…/Game.uproject",
+    // Celery run configuration: the product and its worker, and the module / task placeholders.
+    "Celery",
+    "Worker",
+    "proj",
+    "proj.tasks",
+    "add",
+    // Protocol acronym used as the Settings › Agents › MCP page title.
+    "MCP",
   ]);
   const translated = SUPPORTED_LOCALES.filter((locale) => locale !== "en").sort();
 

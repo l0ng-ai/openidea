@@ -22,6 +22,7 @@ import {
 const backend = vi.hoisted(() => ({
   tauri: false,
   create: vi.fn(),
+  entries: vi.fn(),
   prompt: vi.fn(),
   unqueue: vi.fn(),
   sendQueued: vi.fn(),
@@ -58,7 +59,7 @@ vi.mock("@/platform/ipc", async (original) => ({
       },
     }),
     agentProbe: async () => ({ status: "ok", data: null }),
-    agentEntries: async () => ({ status: "ok", data: [] }),
+    agentEntries: backend.entries,
     agentChanges: async () => ({ status: "ok", data: [] }),
     vcsBranchInfo: async () => ({ status: "ok", data: { head: "main" } }),
     vcsBranches: async () => ({ status: "ok", data: [] }),
@@ -133,6 +134,7 @@ beforeEach(() => {
   disconnect();
   vi.resetAllMocks();
   backend.tauri = false;
+  backend.entries.mockResolvedValue(ok([]));
   backend.close.mockResolvedValue(false);
   setProject("/project-a");
   useProject.setState({ settings: null });
@@ -159,6 +161,16 @@ const paths = [
   { name: "send now", key: "A", send: () => sendMessage("A", true), mock: backend.prompt },
   { name: "new task", key: HOME, send: () => startTask(), mock: backend.create },
 ];
+
+describe("new task agent", () => {
+  it("starts with the agent the composer shows when the draft names a removed agent", async () => {
+    updateDraft({ provider: "removed-agent" });
+    updateComposer(HOME, { ...emptyDraft(), text: "hello" });
+    backend.create.mockResolvedValueOnce(ok(task("created")));
+    await startTask();
+    expect(backend.create).toHaveBeenCalledWith(expect.objectContaining({ provider: "codex" }));
+  });
+});
 
 describe.each(paths)("$name acknowledgement", (path) => {
   function begin() {
@@ -362,7 +374,9 @@ describe.each(paths)("$name acknowledgement", (path) => {
 describe("queued message actions", () => {
   const item = (id: string) => ({ id, prompt: { text: id, files: [], images: [] } });
   function showQueue() {
-    useAgents.setState({ tasks: new Map([["A", { ...task("A"), queue: [item("first"), item("second")] }]]) });
+    useAgents.setState({
+      tasks: new Map([["A", { ...task("A"), status: "running", queue: [item("first"), item("second")] }]]),
+    });
     updateComposer("A", { text: "unsent draft" });
     render(<SessionEditor input={{ kind: SESSION_KIND, key: sessionKey("A"), data: { task: "A" } }} />);
     return within(screen.getByLabelText("Queued messages"));
@@ -399,11 +413,121 @@ describe("queued message actions", () => {
     );
     backend.unqueue.mockResolvedValue(ok(item("first")));
     fireEvent.click(queue.getAllByRole("button", { name: "Edit" })[0]!);
-    await waitFor(() => expect(composerDraft("A").text).toBe("first\nunsent draft"));
+    await waitFor(() => expect(composerDraft("A").text).toBe("first"));
+    expect(screen.getByText("Editing queued message")).toBeInTheDocument();
+    expect(screen.getByText(/Draft preserved/)).toBeInTheDocument();
+
+    backend.prompt.mockResolvedValue(ok(null));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(composerDraft("A").text).toBe("unsent draft"));
+    expect(backend.prompt).toHaveBeenCalledWith("A", item("first").prompt, false);
+  });
+
+  it("restores a preserved draft after sending an edited queued message and supports Alt+Up", async () => {
+    const withFiles = {
+      id: "second",
+      prompt: { text: "second queued", files: ["/project-a/a.ts"], images: [] },
+    };
+    useAgents.setState({
+      tasks: new Map([["A", { ...task("A"), queue: [item("first"), withFiles] }]]),
+    });
+    updateComposer("A", { text: "in progress draft" });
+    render(<SessionEditor input={{ kind: SESSION_KIND, key: sessionKey("A"), data: { task: "A" } }} />);
+
+    expect(screen.getByLabelText("1 attachment")).toBeInTheDocument();
+    backend.unqueue.mockResolvedValueOnce(ok(withFiles));
+    backend.prompt.mockResolvedValueOnce(ok(null));
+    const queue = within(screen.getByLabelText("Queued messages"));
+    fireEvent.click(queue.getAllByRole("button", { name: "Edit" })[1]!);
+    await waitFor(() => expect(composerDraft("A").text).toBe("second queued"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(composerDraft("A").text).toBe("in progress draft"));
+
+    // Alt+Up at the start of an empty composer edits the most recently queued item.
+    act(() => updateComposer("A", emptyDraft()));
+    backend.unqueue.mockResolvedValueOnce(ok(withFiles));
+    const box = screen.getByRole("textbox", { name: "Message" });
+    fireEvent.keyDown(box, { key: "ArrowUp", altKey: true });
+    await waitFor(() => expect(backend.unqueue).toHaveBeenCalledTimes(2));
+    expect(backend.unqueue).toHaveBeenLastCalledWith("A", "second");
+    await waitFor(() => expect(composerDraft("A").text).toBe("second queued"));
+  });
+
+  it("re-queues a prior edited item when opening a second queued item and avoids executing on idle cancel", async () => {
+    const queue = showQueue();
+    backend.unqueue.mockResolvedValueOnce(ok(item("first")));
+    fireEvent.click(queue.getAllByRole("button", { name: "Edit" })[0]!);
+    await waitFor(() => expect(composerDraft("A").text).toBe("first"));
+
+    // Editing a second queued item while the first is open must re-queue the first item first.
+    backend.unqueue.mockResolvedValueOnce(ok(item("second")));
+    backend.prompt.mockResolvedValueOnce(ok(null));
+    fireEvent.click(queue.getAllByRole("button", { name: "Edit" })[1]!);
+    await waitFor(() => expect(composerDraft("A").text).toBe("second"));
+    expect(backend.prompt).toHaveBeenCalledWith("A", item("first").prompt, false);
+
+    // If the task finishes (becomes ready/idle) while editing, Cancel must NOT start a new turn.
+    backend.prompt.mockClear();
+    act(() => {
+      useAgents.setState({
+        tasks: new Map([["A", { ...task("A"), status: "ready", queue: [] }]]),
+      });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(composerDraft("A").text).toBe("unsent draft"));
+    expect(backend.prompt).not.toHaveBeenCalled();
+    expect(useAgents.getState().queuedEdits.has("A")).toBe(false);
   });
 });
 
 describe("composer UI during submission", () => {
+  it("withdraws the preview on rejection and keeps the newer draft", async () => {
+    const response = deferred();
+    backend.prompt.mockReturnValue(response.promise);
+    updateComposer("A", mixed());
+    const result = sendMessage("A", false);
+    expect(useAgents.getState().pendingPrompts.get("A")).toMatchObject({
+      text: "submitted prompt",
+      attachments: ["sent.ts", "sent.png"],
+      images: [image("sent.png")],
+    });
+    expect(useAgents.getState().entries.get("A")).toEqual([]);
+    updateComposer("A", { text: "Newer draft" });
+    response.reject(new Error("Send failed"));
+    await expect(result).rejects.toThrow("Send failed");
+    expect(useAgents.getState().pendingPrompts.has("A")).toBe(false);
+    expect(composerDraft("A").text).toBe("Newer draft");
+  });
+
+  it("shows a queued send only in the queue, even if the idle status was stale", async () => {
+    backend.prompt.mockResolvedValue(ok(null));
+    updateComposer("A", { text: "follow up" });
+    await sendMessage("A", false);
+    const running = {
+      ...task("A"),
+      status: "running" as const,
+      queue: [{ id: "queued", prompt: { text: "follow up", files: [], images: [] } }],
+    };
+    useAgents.setState({ tasks: new Map([["A", running]]) });
+    expect(useAgents.getState().pendingPrompts.has("A")).toBe(false);
+    updateComposer("A", { text: "another follow up" });
+    await sendMessage("A", false);
+    expect(useAgents.getState().pendingPrompts.has("A")).toBe(false);
+    expect(useAgents.getState().entries.get("A")).toEqual([]);
+  });
+
+  it("loads the first prompt recorded before task creation was acknowledged", async () => {
+    const created = { ...task("created"), provider: "claude", status: "starting" as const };
+    backend.create.mockResolvedValue(ok(created));
+    backend.entries.mockResolvedValue(ok([{ type: "user", text: "Initial request", attachments: [], steered: false }]));
+    updateComposer(HOME, { text: "Initial request" });
+    await startTask();
+    render(<SessionEditor input={{ kind: SESSION_KIND, key: sessionKey(created.id), data: { task: created.id } }} />);
+    expect(await screen.findByText("Initial request", { exact: true })).toBeVisible();
+    expect(backend.entries).toHaveBeenCalledWith(created.id, null);
+  });
+
   it("keeps typing and attachments in the session after Send completes", async () => {
     const response = deferred();
     backend.prompt.mockReturnValue(response.promise);
@@ -461,5 +585,38 @@ describe("composer UI during submission", () => {
     render(<HomeEditor />);
     expect(textOf(screen.getByRole("textbox"))).toBe("next unsent task");
     expect(useAgents.getState().history).toEqual(["submitted task"]);
+  });
+
+  it("does not leak stale draft.worktreePath when HomeEditor starts with no selected worktree and clears worktreePath after creation", async () => {
+    backend.create.mockResolvedValue(ok(task("created-wt")));
+    backend.close.mockResolvedValue(true);
+    const prevProject = useProject.getState().project;
+    useProject.setState({ project: { ...(prevProject ?? { root: "/project-a", name: "a" }), isGit: true } as never });
+    try {
+      useAgents.setState((s) => ({
+        draft: {
+          ...s.draft,
+          isolation: "worktree",
+          isolationChosen: true,
+          base: "main",
+          worktreePath: "/stale/deleted-worktree",
+        },
+      }));
+      render(<HomeEditor />);
+      const box = screen.getByRole("textbox");
+      typeIn(box, "start in new worktree");
+      fireEvent.click(screen.getByRole("button", { name: "Start" }));
+      await waitFor(() => expect(backend.create).toHaveBeenCalledTimes(1));
+      expect(backend.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          isolation: "worktree",
+          base: "main",
+          worktreePath: null,
+        }),
+      );
+      expect(useAgents.getState().draft.worktreePath).toBeNull();
+    } finally {
+      useProject.setState({ project: prevProject });
+    }
   });
 });

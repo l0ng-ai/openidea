@@ -68,7 +68,7 @@ install-hint = "Install CodeLLDB in Settings › Languages & Frameworks › Lang
 | `scratch-template`   | 字符串         | 新建该语言草稿文件时的内容，`$END$` 表示光标位置。                                                                                                                                                                     |
 | `rainbow-brackets`   | 表             | 彩虹括号为其尖括号着色的语法节点，见下文。                                                                                                                                                                             |
 
-内置的 tree-sitter 语法：`bash`、`c`、`cmake`、`cpp`、`csharp`、`css`、`dart`、`elixir`、`gdscript`、`go`、`graphql`、`haskell`、`hcl`、`html`、`java`、`javascript`、`json`、`kotlin`、`lua`、`make`、`markdown`、`nix`、`ocaml`、`ocaml_interface`、`php`、`prisma`、`proto`、`python`、`ruby`、`rust`、`scala`、`swift`、`toml`、`tsx`、`typescript`、`xml`、`yaml`、`zig`。新的语法需要编译进 IDE；没有语法的语言可以改由插件提供高亮和结构（见 [语言功能](/zh/plugins/guides/language-features)）。
+内置的 tree-sitter 语法：`bash`、`c`、`cmake`、`cpp`、`csharp`、`css`、`dart`、`elixir`、`fsharp`、`fsharp_signature`、`gdscript`、`go`、`graphql`、`haskell`、`hcl`、`html`、`java`、`javascript`、`json`、`kotlin`、`lua`、`make`、`markdown`、`nix`、`ocaml`、`ocaml_interface`、`php`、`prisma`、`proto`、`python`、`ruby`、`rust`、`scala`、`swift`、`toml`、`tsx`、`typescript`、`xml`、`yaml`、`zig`。新的语法需要编译进 IDE；没有语法的语言可以改由插件提供高亮和结构（见 [语言功能](/zh/plugins/guides/language-features)）。
 
 ### `[[framework-ui-modes]]`
 
@@ -98,6 +98,27 @@ root-markers = ["angular.json", "node_modules/@angular/core"]
 [rainbow-brackets]
 angle = ["TypeArgList", "TypeParamList"]
 tags = ["JSXOpenTag", "JSXCloseTag", "JSXSelfClosingTag", "JSXFragmentTag"]
+```
+
+### `[editing]`
+
+编辑器通用输入规则，用于没有自己 `ui-mode` 的语言（通常是插件提供的语言）。缩进规则只在语言没有 `ui-mode` 时生效；配对规则始终生效。每个列表最多 16 项，每项 1–8 个字符且不含空白。
+
+| 字段                | 类型       | 说明                                                                                           |
+| ------------------- | ---------- | ---------------------------------------------------------------------------------------------- |
+| `indent-after`      | 字符串数组 | 去掉字符串和行注释后，以其中某一项结尾的行，下一行缩进一级。`{ ( [` 始终如此。                 |
+| `dedent-after`      | 字符串数组 | 单词：以其中某个词开头的语句，下一行减少一级缩进（以 `,` 或 `\` 结尾时除外）。                 |
+| `pairs`             | 字符串数组 | 在 `'` 和 `"` 之外自动补全的引号，例如 `"""`。受 设置 › 编辑器 › 智能键 中“插入成对引号”控制。 |
+| `string-prefixes`   | 字符串数组 | 可以紧挨在配对引号前的字符串前缀（`r`、`b`）。                                                 |
+| `indentation-based` | 布尔值     | 在行首空白中按退格时退到最近的缩进位置，与 Python、YAML 相同。                                 |
+
+```toml
+[editing]
+indent-after = [":"]
+dedent-after = ["return", "pass", "break", "continue", "fail"]
+pairs = ['"""', "'''"]
+string-prefixes = ["r", "b"]
+indentation-based = true
 ```
 
 ## `[[language-servers]]`

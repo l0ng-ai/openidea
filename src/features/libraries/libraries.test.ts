@@ -1,7 +1,30 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { isLibraryPath, setLibraryRoots } from "@/editor/api";
-import { librariesRoot, openedLibraryGroup, touchesManifest } from "./index";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { isLibraryPath, setLibraryRoots, useEditorRegistry } from "@/editor/api";
+import { commands } from "@/bindings";
+import { emitLocalIdeEvent } from "@/platform/ipc";
 import { mergeLibraryGroups } from "@/platform/libraries";
+import { resetLibrarySourceOrigins } from "@/platform/libraryOrigin";
+import { useProject } from "@/platform/project";
+import { useProjectViewRoots } from "@/workbench/contributions";
+import {
+  activate,
+  librariesRoot,
+  openedLibraryGroup,
+  openedOriginLibraryGroup,
+  rootDetail,
+  touchesManifest,
+} from "./index";
+
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  Channel: class {
+    onmessage: (msg: unknown) => void = () => {};
+  },
+}));
+vi.mock("@/platform/ipc", async (original) => ({
+  ...(await original<typeof import("@/platform/ipc")>()),
+  isTauri: () => true,
+}));
 
 describe("External Libraries", () => {
   let dispose = () => {};
@@ -184,5 +207,120 @@ describe("External Libraries", () => {
       },
       group("maven", "/m2/dep.jar!"),
     ]);
+  });
+
+  describe("same-named library roots (#7444)", () => {
+    const uvVenv = [
+      { name: "Lib", path: "D:\\uv\\cpython-3.12-windows-x86_64-none\\Lib" },
+      { name: "Lib", path: "E:\\proj\\.venv\\Lib" },
+      { name: "site-packages", path: "E:\\proj\\.venv\\Lib\\site-packages" },
+      { name: "DLLs", path: "D:\\uv\\cpython-3.12-windows-x86_64-none\\DLLs" },
+    ];
+
+    it("keeps the plain detail for unique names", () => {
+      for (const r of uvVenv.slice(2)) expect(rootDetail(uvVenv, r)).toEqual({ detail: "library root" });
+      expect(rootDetail([], { name: "a", path: "/a" })).toEqual({ detail: "library root" });
+    });
+
+    it("names the parent folder (Windows paths)", () => {
+      expect(rootDetail(uvVenv, uvVenv[0]!)).toEqual({
+        detail: "library root",
+        note: "cpython-3.12-windows-x86_64-none",
+      });
+      expect(rootDetail(uvVenv, uvVenv[1]!)).toEqual({ detail: "library root", note: ".venv" });
+    });
+
+    it("handles POSIX paths, three siblings and a root without a parent", () => {
+      const roots = [
+        { name: "lib", path: "/a/lib" },
+        { name: "lib", path: "/b/lib" },
+        { name: "lib", path: "/c/lib" },
+        { name: "lib", path: "/lib" },
+      ];
+      const out = roots.map((r) => rootDetail(roots, r));
+      expect(out.map((o) => o.note)).toEqual(["a", "b", "c", undefined]);
+    });
+
+    it("finds the parent folder with mixed and UNC separators", () => {
+      const roots = ["C:\\a\\Lib", "C:/b/Lib", "\\\\server\\share\\c\\Lib", "/d/Lib", "C:\\e/Lib", "/f/Lib"].map(
+        (path) => ({ name: "Lib", path }),
+      );
+      const out = roots.map((r) => rootDetail(roots, r));
+      expect(out.map((o) => o.note)).toEqual(["a", "b", "c", "d", "e", "f"]);
+    });
+
+    it("treats names case-sensitively and ignores trailing separators", () => {
+      const roots = [
+        { name: "Lib", path: "C:\\py\\Lib\\" },
+        { name: "lib", path: "C:\\py2\\lib" },
+      ];
+      expect(roots.map((r) => rootDetail(roots, r))).toEqual([{ detail: "library root" }, { detail: "library root" }]);
+    });
+
+    it("reaches the tree nodes of the contribution", () => {
+      const kids = librariesRoot([{ name: "Python 3.12 (.venv)", kind: "python", roots: uvVenv }])!.children![0]!
+        .children!;
+      expect(kids.map((c) => c.detail)).toEqual(Array(4).fill("library root"));
+      expect(kids.map((c) => c.note)).toEqual(["cpython-3.12-windows-x86_64-none", ".venv", undefined, undefined]);
+    });
+  });
+
+  it("surfaces unlisted jars from java-analyzer sourceOrigin", () => {
+    const origin = {
+      archive: "/m2/org/demo/demo-1.0-sources.jar",
+      entry: "org/demo/Bar.java",
+      binaryArchive: "/m2/org/demo/demo-1.0.jar",
+    };
+    expect(openedOriginLibraryGroup(origin, [])).toEqual({
+      name: "demo-1.0.jar",
+      kind: "classpath",
+      roots: [{ name: "demo-1.0.jar", path: "/m2/org/demo/demo-1.0.jar!" }],
+    });
+    expect(
+      openedOriginLibraryGroup(origin, [
+        {
+          name: "Maven: org.demo:demo:1.0",
+          kind: "maven",
+          roots: [{ name: "demo-1.0.jar", path: "/m2/org/demo/demo-1.0.jar!" }],
+        },
+      ]),
+    ).toBeNull();
+  });
+
+  it("surfaces a restored materialized library tab when java-analyzer becomes ready", async () => {
+    const stub = "/Users/u/Library/Caches/java-analyzer/sources/stubs/0123456789abcdef/org/demo/Bar.java";
+    const origin = {
+      archive: "/m2/org/demo/demo-1.0-sources.jar",
+      entry: "org/demo/Bar.java",
+      binaryArchive: "/m2/org/demo/demo-1.0.jar",
+      decompiled: false,
+    };
+    let serverReady = false;
+    vi.spyOn(commands, "sdkProjectLibraries").mockResolvedValue({ status: "ok", data: [] });
+    vi.spyOn(commands, "lspLibrarySourceOrigin").mockImplementation(async () => ({
+      status: "ok",
+      data: serverReady ? origin : null,
+    }));
+    useProject.setState({ project: { root: "/proj", name: "proj", trusted: true } as never });
+    useEditorRegistry.setState({ active: { ctx: { path: stub } } as never });
+
+    const stop = activate();
+    dispose = () => {
+      stop();
+      useEditorRegistry.setState({ active: null });
+      useProject.setState({ project: null });
+      resetLibrarySourceOrigins();
+      vi.restoreAllMocks();
+    };
+
+    await new Promise((r) => setTimeout(r, 10));
+    expect(useProjectViewRoots.getState().roots.get("externalLibraries")).toBeUndefined();
+
+    serverReady = true;
+    emitLocalIdeEvent({ type: "languageServer", server: 1, name: "java-analyzer", status: "ready", message: null });
+    await new Promise((r) => setTimeout(r, 10));
+
+    const ext = useProjectViewRoots.getState().roots.get("externalLibraries");
+    expect(ext?.children?.map((c) => c.label)).toEqual(["demo-1.0.jar"]);
   });
 });

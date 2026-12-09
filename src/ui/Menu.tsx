@@ -6,6 +6,7 @@
 import {
   Fragment,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -13,8 +14,8 @@ import {
 } from "react";
 import clsx from "clsx";
 import { create } from "zustand";
-import { getAction, isActionEnabled, executeActionFrom, actionToggled } from "@/platform/actions";
-import { useContextKeys } from "@/platform/context";
+import { getAction, isActionEnabled, isActionVisible, executeActionFrom, actionToggled } from "@/platform/actions";
+import { getContext, useContextKeys, type ContextKeys } from "@/platform/context";
 import { hasPrimaryModifier, shortcutLabel } from "@/platform/keymap";
 import { Icon, type IconName } from "./icons";
 import { Popup, type PopupAnchor } from "./Popup";
@@ -25,17 +26,23 @@ import { isSubmenuAim, type MenuPointer } from "./menuAim";
 
 export type MenuItem =
   | { kind: "separator" }
-  | { kind: "header"; label: string; asTitle?: boolean }
+  | { kind: "header"; label: string; asTitle?: boolean; verbatim?: boolean }
   | {
       kind: "action";
       action: string;
       arg?: unknown;
       label?: string;
+      /** The label is data (e.g. a shell path): shown as is, never looked up in the catalog. */
+      verbatim?: boolean;
       /** A check mark in this state instead of the action's own `toggled` (one row per argument). */
       checked?: boolean;
       /** Overrides the action's icon; `null` shows the row without one. */
       icon?: IconName | (string & {}) | null;
       disabled?: boolean;
+      /** Context keys the row is shown and enabled in, laid over the current ones. */
+      context?: Partial<ContextKeys>;
+      /** Runs before the action (e.g. selects the repository the row is for). */
+      before?: () => void | Promise<void>;
     }
   | {
       kind?: "item";
@@ -51,7 +58,8 @@ export type MenuItem =
       checked?: boolean;
       current?: boolean;
       danger?: boolean;
-      run?: () => void;
+      /** `row`: the menu row that ran it, for a popup that opens next to it. */
+      run?: (row?: HTMLElement) => void;
       /** Run instead of `run` on ⌘-click (macOS) / Ctrl-click, e.g. "only this one" in a multi-choice filter. */
       runWithModifier?: () => void;
       /** Tooltip of the whole row (the label's own tooltip shows a truncated label). */
@@ -76,7 +84,7 @@ interface Resolved {
   checked?: boolean;
   current?: boolean;
   danger?: boolean;
-  run?: () => void;
+  run?: (row?: HTMLElement) => void;
   runWithModifier?: () => void;
   hint?: string;
   onActive?: () => void;
@@ -93,21 +101,33 @@ export function resolveMenuItems(items: MenuItem[]): Resolved[] {
       return;
     }
     if (item.kind === "header") {
-      out.push({ kind: item.asTitle ? "title" : "header", key: `h${i}`, label: tx(item.label) });
+      out.push({
+        kind: item.asTitle ? "title" : "header",
+        key: `h${i}`,
+        label: item.verbatim ? item.label : tx(item.label),
+      });
       return;
     }
     if (item.kind === "action") {
       const a = getAction(item.action);
-      if (!a) return;
+      const ctx = item.context && { ...getContext(), ...item.context };
+      if (!a || !isActionVisible(a, ctx, item.arg)) return;
       out.push({
         kind: "item",
         key: typeof item.arg === "string" ? `${item.action}|${item.arg}` : item.action,
-        label: tx(item.label) ?? a.title,
+        label: (item.verbatim ? item.label : tx(item.label)) ?? a.title,
         icon: item.icon === null ? undefined : (item.icon ?? a.icon),
         shortcut: shortcutLabel(item.action),
-        disabled: !!item.disabled || !isActionEnabled(a, undefined, item.arg),
+        disabled: !!item.disabled || !isActionEnabled(a, ctx, item.arg),
         checked: item.checked ?? actionToggled(a),
-        run: () => void executeActionFrom("menu", item.action, item.arg),
+        // A failed `before` (selecting a repository whose server is down) still runs the action.
+        run: item.before
+          ? () =>
+              void Promise.resolve()
+                .then(item.before)
+                .catch(() => undefined)
+                .then(() => executeActionFrom("menu", item.action, item.arg))
+          : () => void executeActionFrom("menu", item.action, item.arg),
       });
       return;
     }
@@ -119,6 +139,14 @@ export function resolveMenuItems(items: MenuItem[]): Resolved[] {
     });
   });
   while (out.length && out[out.length - 1]!.kind === "separator") out.pop();
+  // One action can appear several times with object args (Run with Coverage, Profile… all run
+  // `run.withExecutor`): suffix repeats so React keys stay unique.
+  const seen = new Map<string, number>();
+  for (const r of out) {
+    const n = seen.get(r.key) ?? 0;
+    seen.set(r.key, n + 1);
+    if (n) r.key = `${r.key}#${n}`;
+  }
   return out;
 }
 
@@ -165,7 +193,8 @@ export function MenuList({
   useContextKeys();
   const resolved = resolveMenuItems(items);
   const title = resolved.find((item) => item.kind === "title")?.label;
-  const hasSubmenus = resolved.some((item) => item.submenu);
+  // Shortcuts sit flush right; only when a submenu row also has one do the others leave room for its chevron.
+  const shortcutBesideArrow = resolved.some((item) => item.submenu && item.shortcut);
   // IDEA numeric mnemonics: the first nine selectable rows, in display order.
   const numbersOf: Array<number | undefined> = [];
   if (numbers) {
@@ -230,9 +259,10 @@ export function MenuList({
       setOpenSub(i);
       return;
     }
+    const row = itemRefs.current[i] ?? undefined;
     onDone();
     if (item!.runWithModifier && modifiers && hasPrimaryModifier(modifiers)) item!.runWithModifier();
-    else item!.run?.();
+    else item!.run?.(row);
   };
 
   const cancelHover = () => {
@@ -287,15 +317,17 @@ export function MenuList({
   };
 
   // Track movement across the gap too; submenu portals are outside this level's DOM.
+  const onDocumentPointerMove = useEffectEvent((e: PointerEvent) => {
+    if (submenuRef.current?.parentElement?.contains(e.target as Node)) enterSubmenu();
+    else pointerMove({ x: e.clientX, y: e.clientY });
+  });
+  const submenuOpen = openSub !== null;
   useEffect(() => {
-    if (openSub === null) return;
-    const onMove = (e: PointerEvent) => {
-      if (submenuRef.current?.parentElement?.contains(e.target as Node)) enterSubmenu();
-      else pointerMove({ x: e.clientX, y: e.clientY });
-    };
+    if (!submenuOpen) return;
+    const onMove = (e: PointerEvent) => onDocumentPointerMove(e);
     document.addEventListener("pointermove", onMove);
     return () => document.removeEventListener("pointermove", onMove);
-  });
+  }, [submenuOpen]);
 
   const hover = (i: number, point: MenuPointer) => {
     const item = resolved[i];
@@ -448,7 +480,7 @@ export function MenuList({
                   {r.shortcut}
                 </span>
               )}
-              {hasSubmenus && (
+              {(hasSub || (shortcutBesideArrow && r.shortcut)) && (
                 <span className={styles.subArrow} aria-hidden="true" data-menu-submenu-arrow={hasSub || undefined}>
                   {hasSub && <Icon name="chevron-right" size={14} />}
                 </span>
@@ -555,9 +587,36 @@ interface ContextMenuState {
         /** The text selection the menu was opened on (see `restoreSelection`). */
         selection: Range[] | null;
         owner: Element | null;
+        /** Where the right button went down when the press itself opened the menu (macOS). */
+        press: { x: number; y: number } | null;
       })
     | null;
 }
+
+/**
+ * The right button's press while it is held. macOS opens context menus on the press, and like
+ * its native menus, releasing the button over a row after dragging there runs that row.
+ */
+let rightPress: { x: number; y: number } | null = null;
+if (typeof window !== "undefined") {
+  window.addEventListener(
+    "mousedown",
+    (e) => {
+      if (e.button === 2) rightPress = { x: e.clientX, y: e.clientY };
+    },
+    true,
+  );
+  window.addEventListener(
+    "mouseup",
+    (e) => {
+      if (e.button === 2) queueMicrotask(() => (rightPress = null));
+    },
+    true,
+  );
+}
+
+/** A release farther than this from the press is a drag onto a row, not a plain right-click. */
+const DRAG_RELEASE_DISTANCE = 4;
 
 export const useContextMenuStore = create<ContextMenuState>(() => ({ menu: null }));
 let menuSeq = 0;
@@ -581,6 +640,7 @@ export function showContextMenu(
       id: ++menuSeq,
       selection: textSelection(),
       owner: options?.owner ?? null,
+      press: rightPress,
     },
   });
 }
@@ -591,8 +651,12 @@ function textSelection(): Range[] | null {
   if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
   const node = sel.anchorNode;
   const el = node instanceof Element ? node : node?.parentElement;
-  if (!el || el.closest("input, textarea, [contenteditable]:not([contenteditable='false'])")) return null;
+  if (!el || isEditable(el)) return null;
   return Array.from({ length: sel.rangeCount }, (_, i) => sel.getRangeAt(i).cloneRange());
+}
+
+function isEditable(el: Element | null): boolean {
+  return !!el?.closest("input, textarea, [contenteditable]:not([contenteditable='false'])");
 }
 
 /**
@@ -603,6 +667,8 @@ function textSelection(): Range[] | null {
 function restoreSelection(ranges: readonly Range[]) {
   const sel = document.getSelection();
   if (!sel || !sel.isCollapsed) return;
+  // The chosen item moved focus into a field (Quote focuses the composer): its caret wins.
+  if (isEditable(document.activeElement)) return;
   if (!ranges.every((r) => r.startContainer.isConnected && r.endContainer.isConnected)) return;
   sel.removeAllRanges();
   for (const r of ranges) sel.addRange(r);
@@ -629,6 +695,22 @@ export function ContextMenuHost() {
     // After the popup has given focus back; a click elsewhere selects afresh after this.
     return () => queueMicrotask(() => restoreSelection(selection));
   }, [selection]);
+  const press = menu?.press ?? null;
+  useEffect(() => {
+    if (!press) return;
+    const onUp = (e: MouseEvent) => {
+      if (e.button !== 2) return;
+      window.removeEventListener("mouseup", onUp, true);
+      if (Math.hypot(e.clientX - press.x, e.clientY - press.y) <= DRAG_RELEASE_DISTANCE) return;
+      const target = e.target instanceof Element ? e.target : null;
+      const row = target?.closest<HTMLElement>('[role="menuitem"], [role="menuitemcheckbox"]');
+      if (row) {
+        if (row.getAttribute("aria-disabled") !== "true" && !row.hasAttribute("aria-haspopup")) row.click();
+      } else if (!target?.closest('[role="menu"]')) hideContextMenu();
+    };
+    window.addEventListener("mouseup", onUp, true);
+    return () => window.removeEventListener("mouseup", onUp, true);
+  }, [press]);
   if (!menu) return null;
   return (
     <Popup

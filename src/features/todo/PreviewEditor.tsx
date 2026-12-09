@@ -13,13 +13,15 @@
 import { useEffect, useRef, useState } from "react";
 import { EditorView, highlightActiveLine, keymap, lineNumbers } from "@codemirror/view";
 import { Compartment, EditorState } from "@codemirror/state";
-import { history, historyKeymap, defaultKeymap } from "@codemirror/commands";
+import { history } from "@codemirror/commands";
 import { search, searchKeymap } from "@codemirror/search";
 import { syntaxHighlighting } from "@codemirror/language";
 import { openideaTheme } from "@/editor/core/cm/theme";
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
 import { findLanguageDescription, loadSupport } from "@/editor/core/cm/languages";
-import { attachDocument, embeddedEditorExtensions, type DocumentAttachment } from "@/editor/api";
+import { editorBaseKeymap, embeddedEditorKeys } from "@/editor/core/cm/baseKeymap";
+import { fileTabSizeExtension, useFileTabSize } from "@/editor/core/fileTabSize";
+import { attachDocument, embeddedEditorExtensions, embeddedEditorFocus, type DocumentAttachment } from "@/editor/api";
 import { previewColors } from "@/editor/lineTokens";
 import { SourcePreview, T, type SourceHighlight } from "@/ui";
 import { todoHighlightExtension } from "./highlight";
@@ -64,6 +66,7 @@ export function PreviewEditor({
   const viewRef = useRef<EditorView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [readOnly, setReadOnly] = useState(false);
+  const tabSize = useFileTabSize(path);
 
   useEffect(() => {
     if (!path) return;
@@ -89,13 +92,16 @@ export function PreviewEditor({
               syntaxHighlighting(openideaHighlightStyle),
               lineNumbers(),
               highlightActiveLine(),
+              fileTabSizeExtension(path),
               history(),
               search({ top: true }),
               // Mod-S is intentionally not bound: the global keymap's
               // `file.save` (Save All) runs on capture before CodeMirror and
               // saves the attached document together with the rest — same as
               // the diff viewer's editable side.
-              keymap.of([...historyKeymap, ...searchKeymap, ...defaultKeymap]),
+              keymap.of([...searchKeymap, ...editorBaseKeymap]),
+              embeddedEditorKeys,
+              embeddedEditorFocus,
               att.extension,
               embeddedEditorExtensions(path),
               todoHighlightExtension(),
@@ -152,7 +158,14 @@ export function PreviewEditor({
 
   if (!path || readOnly)
     return (
-      <SourcePreview path={path} line={line} highlights={highlights} load={fallbackLoad} colorize={previewColors} />
+      <SourcePreview
+        path={path}
+        line={line}
+        highlights={highlights}
+        load={fallbackLoad}
+        colorize={previewColors}
+        tabSize={tabSize}
+      />
     );
   if (error)
     return (

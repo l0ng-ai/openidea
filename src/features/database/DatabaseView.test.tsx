@@ -3,8 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DatabaseView } from "./DatabaseView";
 import { executeAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
+import { setLocale } from "@/platform/i18n";
 import { registerDatabaseTreeActions } from "./treeActions";
-import { tablesKey, useDatabase } from "./store";
+import { schemasKey, tablesKey, useDatabase } from "./store";
+import { databaseKey, schemaNodeKey, treeIdentifier } from "./model";
 import { tableInput } from "./tableInput";
 import { useEditorRegistry } from "@/editor/api";
 import { provideEditorService, provideToolWindowService, type EditorInput } from "@/workbench/contributions";
@@ -26,6 +28,8 @@ beforeEach(() => {
   dispose = registerDatabaseTreeActions();
   useDatabase.setState({
     loaded: true,
+    foldersLoaded: true,
+    folders: [],
     sources: [{ id: "pg", name: "PostgreSQL", driver: "postgres", options: { singleDatabase: true } }],
     schemas: { pg: { status: "ok", value: ["public"] } },
     tables: { [tablesKey("pg", "public")]: { status: "ok", value: [] } },
@@ -41,11 +45,34 @@ beforeEach(() => {
       },
     },
     separateProceduresAndFunctions: false,
+    showTableComments: true,
     treeExpanded: new Set(["pg", "pg/public", "pg/public/routines"]),
   });
 });
 
-afterEach(() => dispose());
+describe("data source folders", () => {
+  it("lists grouped sources under their folder and leaves ungrouped sources at the root", () => {
+    useDatabase.setState({
+      sources: [
+        { id: "pg", name: "PostgreSQL", driver: "postgres" },
+        { id: "lite", name: "SQLite", driver: "sqlite" },
+      ],
+      folders: [{ id: "prod", name: "Production", order: 0, sources: ["pg"] }],
+      treeExpanded: new Set(["source-folder:prod"]),
+    });
+    render(<DatabaseView />);
+    const tree = within(screen.getByRole("tree", { name: "Data sources" }));
+    const folder = tree.getByText("Production").closest('[role="treeitem"]')!;
+    expect(folder).toHaveAttribute("aria-expanded", "true");
+    expect(tree.getByText("PostgreSQL").closest('[role="treeitem"]')).toHaveAttribute("aria-level", "2");
+    expect(tree.getByText("SQLite").closest('[role="treeitem"]')).toHaveAttribute("aria-level", "1");
+  });
+});
+
+afterEach(async () => {
+  dispose();
+  await setLocale("en");
+});
 
 describe("routine grouping", () => {
   it("keeps an existing expanded routines folder and both overloads by default", () => {
@@ -67,6 +94,7 @@ describe("routine grouping", () => {
     await act(() => executeAction("db.separateProceduresAndFunctions"));
     expect(JSON.parse(localStorage.getItem("openidea.database.viewOptions")!)).toEqual({
       separateProceduresAndFunctions: true,
+      showTableComments: true,
     });
     expect(tree.queryByText("routines")).toBeNull();
     const procedures = tree.getByText("procedures").closest('[role="treeitem"]')!;
@@ -83,6 +111,7 @@ describe("routine grouping", () => {
     expect(tree.getByText("refresh_data")).toBeInTheDocument();
     expect(JSON.parse(localStorage.getItem("openidea.database.viewOptions")!)).toEqual({
       separateProceduresAndFunctions: false,
+      showTableComments: true,
     });
   });
 
@@ -100,6 +129,63 @@ describe("routine grouping", () => {
     expect(tree.getAllByText("calculate")).toHaveLength(2);
     const folder = tree.getByText(separate ? "functions" : "routines").closest('[role="treeitem"]')!;
     expect(within(folder as HTMLElement).getByText("2")).toBeInTheDocument();
+  });
+});
+
+describe("localized folders", () => {
+  it("shows schema and table folder labels in Simplified Chinese", async () => {
+    await setLocale("zh");
+    useDatabase.setState({
+      tables: {
+        [tablesKey("pg", "public")]: {
+          status: "ok",
+          value: [
+            { name: "orders", kind: "table" },
+            { name: "order_view", kind: "view" },
+            { name: "order_summary", kind: "materializedView" },
+          ],
+        },
+      },
+      objects: {
+        [tablesKey("pg", "public")]: {
+          routines: [{ name: "refresh_data", kind: "procedure", arguments: "", returns: null }],
+          packages: [],
+          sequences: [{ name: "orders_seq", dataType: "bigint" }],
+        },
+      },
+      treeExpanded: new Set(["pg", "pg/public"]),
+    });
+    render(<DatabaseView />);
+    const tree = within(screen.getByRole("tree"));
+    for (const label of ["表", "视图", "物化视图", "例程", "序列"]) {
+      expect(tree.getByText(label)).toBeInTheDocument();
+    }
+  });
+});
+
+describe("table comments", () => {
+  it("shows a table's comment after its name and hides it through the view option", async () => {
+    useDatabase.setState({
+      tables: {
+        [tablesKey("pg", "public")]: {
+          status: "ok",
+          value: [{ name: "orders", kind: "table", comment: "Customer orders" }],
+        },
+      },
+      treeExpanded: new Set(["pg", "pg/public", "pg/public/tables"]),
+    });
+    render(<DatabaseView />);
+    const tree = within(screen.getByRole("tree", { name: "Data sources" }));
+    expect(tree.getByText("Customer orders")).toBeInTheDocument();
+    expect(tree.getByText("orders").closest('[role="treeitem"]')).toHaveAttribute("title", "Customer orders");
+
+    await act(() => executeAction("db.showTableComments"));
+    expect(tree.queryByText("Customer orders")).toBeNull();
+    expect(tree.getByText("orders").closest('[role="treeitem"]')).not.toHaveAttribute("title");
+    expect(JSON.parse(localStorage.getItem("openidea.database.viewOptions")!)).toEqual({
+      separateProceduresAndFunctions: false,
+      showTableComments: false,
+    });
   });
 });
 
@@ -156,6 +242,58 @@ describe("Select Opened File", () => {
     await nextFrame();
     expect(useDatabase.getState().selectedNode?.key).toBe("pg/audit");
   });
+});
+
+it("opens and reveals distinct DuckDB tables when the catalog is their only difference", async () => {
+  const id = "duck";
+  const schema = "main";
+  const table = 'items/"quoted';
+  const catalogs = ["memory", "other.db:archive/one"];
+  const schemas = Object.fromEntries(
+    catalogs.map((catalog) => [schemasKey(id, catalog), { status: "ok" as const, value: [schema] }]),
+  );
+  const tables = Object.fromEntries(
+    catalogs.map((catalog) => [
+      tablesKey(id, schema, catalog),
+      { status: "ok" as const, value: [{ name: table, kind: "table" as const }] },
+    ]),
+  );
+  const openInput = vi.fn();
+  let active: EditorInput | null = null;
+  provideEditorService({ openInput, activeInput: () => active } as never);
+  provideToolWindowService({ show: vi.fn() } as never);
+  useDatabase.setState({
+    sources: [{ id, name: "DuckDB", driver: "jdbc", vendor: "duckdb" }],
+    databases: { duck: { status: "ok", value: { current: "memory", names: catalogs } } },
+    schemas,
+    tables,
+    details: {},
+    objects: {},
+    treeExpanded: new Set([
+      id,
+      ...catalogs.flatMap((catalog) => {
+        const key = schemaNodeKey(id, schema, catalog);
+        return [databaseKey(id, catalog, true), key, `${key}/tables`];
+      }),
+    ]),
+  });
+  render(<DatabaseView />);
+  const tree = within(screen.getByRole("tree", { name: "Data sources" }));
+  const entries = tree.getAllByText(table);
+  expect(entries).toHaveLength(2);
+  const first = tableInput(id, schema, table, catalogs[0]);
+  active = tableInput(id, schema, table, catalogs[1]);
+  fireEvent.doubleClick(entries[0]!);
+  expect(openInput).toHaveBeenNthCalledWith(1, first, { focus: true });
+  fireEvent.mouseDown(entries[1]!, { button: 0 });
+  await act(() => executeAction("db.editData"));
+  expect(openInput).toHaveBeenNthCalledWith(2, active, { focus: true });
+  expect(first.key).not.toBe(active.key);
+  await act(() => executeAction("db.selectOpened"));
+  await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+  expect(useDatabase.getState().selectedNode?.key).toBe(
+    `${schemaNodeKey(id, schema, catalogs[1])}/tables/${treeIdentifier(table, catalogs[1])}`,
+  );
 });
 
 describe("Expand All", () => {

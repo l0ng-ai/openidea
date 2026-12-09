@@ -7,8 +7,9 @@
 
 use crate::{
     COMPOSE_DIR, COMPOSE_FILES, COMPOSE_PROJECT, COMPOSE_SERVICE, ContainerOp, DockerAvailability, DockerContainer,
-    DockerEndpoint, DockerImage, DockerImageLayer, DockerLogLine, DockerNetwork, DockerObject, DockerProcessList,
-    DockerSnapshot, DockerVolume, split_csv,
+    DockerContainerStatsSample, DockerContainerUpdate, DockerEndpoint, DockerHostResources, DockerImage,
+    DockerImageLayer, DockerLogLine, DockerNetwork, DockerObject, DockerProcessList, DockerSnapshot, DockerVolume,
+    EngineStatsState, parse_engine_stats_frame, parse_info, split_csv,
 };
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde::Deserialize;
@@ -66,17 +67,25 @@ pub(crate) fn address(ep: &DockerEndpoint) -> Option<Address> {
     }
 }
 
+/// Parses a daemon host URL (`unix:///path`, `tcp://host:port`, `http://host:port`)
+/// into a direct Engine API address when no TLS or Windows named pipe is required.
+pub(crate) fn address_from_url(url: &str) -> Option<Address> {
+    let host = url.trim();
+    if host.is_empty() {
+        return None;
+    }
+    match host.split_once("://") {
+        Some(("unix", rest)) if !cfg!(windows) && !rest.is_empty() => Some(Address::UnixSocket(rest.to_owned())),
+        Some(("tcp", rest)) | Some(("http", rest)) => host_port(rest).map(|(host, port)| Address::Tcp { host, port }),
+        _ => None,
+    }
+}
+
 /// The default endpoint's daemon: `DOCKER_HOST` when it is a plain socket or
 /// TCP address, else the unix socket (Windows named pipes need the CLI).
 fn default_address(docker_host: Option<&str>) -> Option<Address> {
     if let Some(host) = docker_host.map(str::trim).filter(|h| !h.is_empty()) {
-        return match host.split_once("://") {
-            Some(("unix", rest)) if !cfg!(windows) && !rest.is_empty() => Some(Address::UnixSocket(rest.to_owned())),
-            Some(("tcp", rest)) | Some(("http", rest)) => {
-                host_port(rest).map(|(host, port)| Address::Tcp { host, port })
-            }
-            _ => None,
-        };
+        return address_from_url(host);
     }
     if cfg!(unix) { Some(Address::UnixSocket("/var/run/docker.sock".into())) } else { None }
 }
@@ -191,6 +200,18 @@ fn request(addr: &Address, method: &str, path: &str, timeout: Duration) -> IdeRe
         "{method} {path} HTTP/1.1\r\nHost: docker\r\nUser-Agent: openidea\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
     );
     conn.write_all(head.as_bytes())?;
+    read_response(&mut conn)
+}
+
+/// Engine API call with a JSON body (`POST /containers/{id}/update`).
+fn request_json(addr: &Address, method: &str, path: &str, body: &str, timeout: Duration) -> IdeResult<Response> {
+    let mut conn = Conn::connect(addr, timeout)?;
+    let head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: docker\r\nUser-Agent: openidea\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    conn.write_all(head.as_bytes())?;
+    conn.write_all(body.as_bytes())?;
     read_response(&mut conn)
 }
 
@@ -356,6 +377,21 @@ fn server_version(addr: &Address, timeout: Duration) -> IdeResult<String> {
         .map_err(|e| IdeError::internal(format!("the Docker daemon version is not JSON: {e}")))
 }
 
+/// CPU and memory capacity of `ep`'s Docker daemon / VM (`GET /info`).
+pub(crate) fn info(ep: &DockerEndpoint, timeout: Duration) -> Option<IdeResult<DockerHostResources>> {
+    let addr = address(ep)?;
+    Some((|| {
+        let body = check(request(&addr, "GET", "/info", timeout)?)?;
+        parse_info(&body).ok_or_else(|| IdeError::internal("the Docker daemon info is not JSON"))
+    })())
+}
+
+/// Containers of `ep`'s daemon (`GET /containers/json?all=1`).
+pub(crate) fn containers(ep: &DockerEndpoint, timeout: Duration) -> Option<IdeResult<Vec<DockerContainer>>> {
+    let addr = address(ep)?;
+    Some(list_containers(&addr, timeout))
+}
+
 /// Everything the Services tree shows, fetched straight from the Engine API.
 pub(crate) fn snapshot(ep: &DockerEndpoint, timeout: Duration) -> Option<DockerSnapshot> {
     let addr = address(ep)?;
@@ -443,6 +479,45 @@ pub(crate) fn container_op(
             };
             check(request(&addr, "POST", &path, timeout)?)?;
         }
+        Ok(())
+    })())
+}
+
+/// Builds the JSON payload for `POST /containers/{id}/update`.
+///
+/// Only positive CPU / memory limits are included because Docker treats `0` as a no-op
+/// and cannot clear an existing limit on a running container.
+pub(crate) fn update_payload(update: &DockerContainerUpdate) -> Option<String> {
+    let mut payload = serde_json::Map::new();
+    if let Some(cpus) = update.cpus.filter(|c| c.is_finite() && *c > 0.0) {
+        let nano = (cpus * 1_000_000_000.0).round() as i64;
+        if nano > 0 {
+            payload.insert("NanoCpus".into(), serde_json::json!(nano));
+        }
+    }
+    if let Some(mem) = update.memory_bytes.filter(|&m| m > 0) {
+        payload.insert("Memory".into(), serde_json::json!(mem));
+        if let Some(swap) = update.memory_swap_bytes.filter(|&s| s == -1 || s > 0) {
+            payload.insert("MemorySwap".into(), serde_json::json!(swap));
+        }
+    }
+    if payload.is_empty() { None } else { Some(serde_json::Value::Object(payload).to_string()) }
+}
+
+/// Updates positive CPU and memory limits of container `id` (`POST /containers/{id}/update`).
+pub(crate) fn update_container_resources(
+    ep: &DockerEndpoint,
+    id: &str,
+    update: &DockerContainerUpdate,
+    timeout: Duration,
+) -> Option<IdeResult<()>> {
+    let addr = address(ep)?;
+    Some((|| {
+        let Some(body) = update_payload(update) else {
+            return Ok(());
+        };
+        let path = format!("/containers/{}/update", path_segment(id));
+        check(request_json(&addr, "POST", &path, &body, timeout)?)?;
         Ok(())
     })())
 }
@@ -608,8 +683,76 @@ fn unix_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
-/// How often a log stream that has nothing to read checks for cancellation.
+fn unix_now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// How often a log or stats stream that has nothing to read checks for cancellation.
 const LOG_POLL: Duration = Duration::from_millis(200);
+
+/// Streams live resource samples for running container `id` directly from the Docker
+/// Engine HTTP API (`GET /containers/{id}/stats?stream=true`) until the container stops
+/// or `cancel` fires.
+pub(crate) fn container_stats_stream(
+    addr: &Address,
+    id: &str,
+    timeout: Duration,
+    cancel: &CancellationToken,
+    on_sample: &dyn Fn(DockerContainerStatsSample),
+) -> IdeResult<()> {
+    let path = format!("/containers/{}/stats?stream=true", path_segment(id));
+    let mut conn = Conn::connect(addr, timeout)?;
+    conn.write_all(
+        format!("GET {path} HTTP/1.1\r\nHost: docker\r\nUser-Agent: openidea\r\nConnection: close\r\n\r\n").as_bytes(),
+    )?;
+    let head = read_head(&mut conn)?;
+    if !(200..300).contains(&head.status) {
+        let body = read_body(&mut conn, &head)?;
+        check(Response { status: head.status, body })?;
+    }
+    conn.set_timeouts(LOG_POLL);
+    let mut framing = BodyFraming::from_head(&head);
+    let mut partial = Vec::new();
+    let mut payload = Vec::new();
+    let mut state = EngineStatsState::default();
+    let mut buf = [0u8; 8192];
+    while !framing.done() {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        match conn.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                payload.clear();
+                framing.decode(&buf[..n], &mut payload)?;
+                for &b in &payload {
+                    if b == b'\n' {
+                        let line = line_text(&partial);
+                        partial.clear();
+                        if let Some(sample) = parse_engine_stats_frame(&line, &mut state, unix_now_ms()) {
+                            on_sample(sample);
+                        }
+                    } else {
+                        partial.push(b);
+                    }
+                }
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted
+                ) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if !partial.is_empty() {
+        let line = line_text(&partial);
+        if let Some(sample) = parse_engine_stats_frame(&line, &mut state, unix_now_ms()) {
+            on_sample(sample);
+        }
+    }
+    Ok(())
+}
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "PascalCase", default)]
@@ -708,32 +851,30 @@ enum ChunkState {
     Done,
 }
 
-impl LogDecoder {
-    fn new(head: &Head, tty: bool) -> Self {
-        let body = if head.chunked {
-            BodyFraming::Chunked { state: ChunkState::Size, line: Vec::new() }
+impl BodyFraming {
+    fn from_head(head: &Head) -> Self {
+        if head.chunked {
+            Self::Chunked { state: ChunkState::Size, line: Vec::new() }
         } else if let Some(n) = head.length {
-            BodyFraming::Length(n)
+            Self::Length(n)
         } else {
-            BodyFraming::Close
-        };
-        Self { body, tty, header: Vec::new(), frame_left: 0, frame_stderr: false, partial: [Vec::new(), Vec::new()] }
+            Self::Close
+        }
     }
 
     fn done(&self) -> bool {
-        matches!(self.body, BodyFraming::Chunked { state: ChunkState::Done, .. } | BodyFraming::Length(0))
+        matches!(self, Self::Chunked { state: ChunkState::Done, .. } | Self::Length(0))
     }
 
-    fn feed(&mut self, mut bytes: &[u8], emit: &mut dyn FnMut(DockerLogLine)) -> IdeResult<()> {
-        let mut payload = Vec::new();
-        match &mut self.body {
-            BodyFraming::Close => payload.extend_from_slice(bytes),
-            BodyFraming::Length(left) => {
+    fn decode(&mut self, mut bytes: &[u8], payload: &mut Vec<u8>) -> IdeResult<()> {
+        match self {
+            Self::Close => payload.extend_from_slice(bytes),
+            Self::Length(left) => {
                 let take = (*left).min(bytes.len());
                 payload.extend_from_slice(&bytes[..take]);
                 *left -= take;
             }
-            BodyFraming::Chunked { state, line } => {
+            Self::Chunked { state, line } => {
                 while !bytes.is_empty() {
                     match *state {
                         ChunkState::Done => break,
@@ -776,6 +917,29 @@ impl LogDecoder {
                 }
             }
         }
+        Ok(())
+    }
+}
+
+impl LogDecoder {
+    fn new(head: &Head, tty: bool) -> Self {
+        Self {
+            body: BodyFraming::from_head(head),
+            tty,
+            header: Vec::new(),
+            frame_left: 0,
+            frame_stderr: false,
+            partial: [Vec::new(), Vec::new()],
+        }
+    }
+
+    fn done(&self) -> bool {
+        self.body.done()
+    }
+
+    fn feed(&mut self, bytes: &[u8], emit: &mut dyn FnMut(DockerLogLine)) -> IdeResult<()> {
+        let mut payload = Vec::new();
+        self.body.decode(bytes, &mut payload)?;
         self.frames(&payload, emit);
         Ok(())
     }
@@ -1427,5 +1591,66 @@ mod tests {
         assert_eq!(path_segment("postgres:16"), "postgres%3A16");
         assert_eq!(path_segment("a/b"), "a%2Fb");
         assert_eq!(path_segment(" sha256:ab "), "sha256%3Aab");
+    }
+
+    #[test]
+    fn engine_stats_stream_reads_chunked_ndjson_samples() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut req_buf = [0u8; 512];
+            let n = sock.read(&mut req_buf).unwrap();
+            let req = String::from_utf8_lossy(&req_buf[..n]);
+            assert!(req.starts_with("GET /containers/c1/stats?stream=true HTTP/1.1\r\n"));
+            let f1 = concat!(
+                r#"{"read":"2026-12-04T18:12:06Z","pids_stats":{"current":3},"#,
+                r#""cpu_stats":{"cpu_usage":{"total_usage":200},"system_cpu_usage":1000,"online_cpus":2},"#,
+                r#""precpu_stats":{"cpu_usage":{"total_usage":100},"system_cpu_usage":500,"online_cpus":2},"#,
+                r#""memory_stats":{"usage":52428800,"limit":104857600},"#,
+                r#""networks":{"eth0":{"rx_bytes":1000,"tx_bytes":500}},"#,
+                r#""blkio_stats":{"io_service_bytes_recursive":[{"op":"Read","value":4096},{"op":"Write","value":8192}]}}"#,
+                "\n",
+            );
+            let f2 = concat!(
+                r#"{"read":"2026-12-04T18:12:07Z","pids_stats":{"current":4},"#,
+                r#""cpu_stats":{"cpu_usage":{"total_usage":250},"system_cpu_usage":1500,"online_cpus":2},"#,
+                r#""memory_stats":{"usage":62914560,"limit":104857600},"#,
+                r#""networks":{"eth0":{"rx_bytes":2500,"tx_bytes":900}},"#,
+                r#""blkio_stats":{"io_service_bytes_recursive":[{"op":"Read","value":4096},{"op":"Write","value":16384}]}}"#,
+                "\n",
+            );
+            let mut resp =
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+            for chunk in [f1.as_bytes(), f2.as_bytes()] {
+                resp.extend(format!("{:x}\r\n", chunk.len()).as_bytes());
+                resp.extend(chunk);
+                resp.extend(b"\r\n");
+            }
+            resp.extend(b"0\r\n\r\n");
+            sock.write_all(&resp).unwrap();
+        });
+
+        let samples = std::sync::Mutex::new(Vec::new());
+        let cancel = CancellationToken::new();
+        container_stats_stream(
+            &Address::Tcp { host: "127.0.0.1".into(), port },
+            "c1",
+            Duration::from_secs(5),
+            &cancel,
+            &|s| samples.lock().unwrap().push(s),
+        )
+        .unwrap();
+        server.join().unwrap();
+
+        let samples = samples.into_inner().unwrap();
+        assert_eq!(samples.len(), 2);
+        assert!((samples[0].cpu_percent - 40.0).abs() < 1e-6);
+        assert_eq!(samples[0].mem_used_bytes, 52_428_800);
+        assert_eq!(samples[0].disk_write_bytes, 8192);
+        // Second frame lacked precpu_stats and used saved EngineStatsState: (50/500)*2*100 = 20%.
+        assert!((samples[1].cpu_percent - 20.0).abs() < 1e-6);
+        assert_eq!(samples[1].net_rx_bytes, 2500);
+        assert_eq!(samples[1].pids, 4);
     }
 }

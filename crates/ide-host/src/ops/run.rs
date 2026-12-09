@@ -4,7 +4,7 @@ use ide_command::command;
 use ide_core::remote_settings::RunTargetKind;
 use ide_core::{IdeError, IdeResult, RunId};
 use ide_run::{OutputChunk, RunAttach, RunConfig, RunInfo, StartOptions};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -32,10 +32,15 @@ pub async fn run_save_configs(
 pub fn configs(host: &Host, window: &str) -> IdeResult<Vec<RunConfig>> {
     host.require_trust(window)?;
     let project = host.project(window)?;
-    if let Some(plugins) = host.plugin_host() {
-        plugins.refresh_run_configurations(&project.root);
-    }
-    project_configs(&project.root, &project.settings.effective(), &host.config_dir)
+    project.run_configs_flight.run(
+        |epoch| epoch,
+        || {
+            if let Some(plugins) = host.plugin_host() {
+                plugins.refresh_run_configurations(&project.root);
+            }
+            project_configs(&project.root, &project.settings.effective(), &host.config_dir)
+        },
+    )
 }
 
 pub(super) fn project_configs(
@@ -76,6 +81,65 @@ pub(super) fn project_configs(
     Ok(all)
 }
 
+/// Fast CMake-only configuration lookup for `build_run`: detects only CMake configs (plus
+/// saved configs) so building a CMake target does not scan unrelated build tools or spawn
+/// Cargo/JDK/interpreter metadata probes.
+pub(super) fn cmake_configs(
+    root: &std::path::Path,
+    settings: &ide_core::settings::Settings,
+    config_dir: &std::path::Path,
+) -> IdeResult<Vec<RunConfig>> {
+    let cmake_for = |dir: &std::path::Path, settings: &ide_core::settings::Settings| -> IdeResult<Vec<RunConfig>> {
+        let mut saved = ide_run::load_user_configs(dir)?;
+        let mut suppressed = ide_run::load_suppressed_config_ids(dir)?;
+        ide_run::upgrade_cmake_profile_ids(dir, &settings.cmake, &mut saved, &mut suppressed);
+        let excludes = crate::project::excluded_dir_matcher(dir, settings);
+        let skip_dir = |sub: &std::path::Path| {
+            sub.strip_prefix(dir)
+                .ok()
+                .filter(|rel| !rel.as_os_str().is_empty())
+                .is_some_and(|rel| excludes.is_match(rel))
+        };
+        let detected = ide_run::detect_cmake(dir, &settings.cmake, &settings.toolchains, &skip_dir);
+        ide_run::refresh_saved_cmake_profiles(&mut saved, &detected);
+        let mut all: Vec<RunConfig> = detected
+            .into_iter()
+            .filter(|d| !suppressed.contains(&d.id) && !saved.iter().any(|u| u.id == d.id))
+            .collect();
+        all.extend(saved);
+        Ok(all)
+    };
+    let mut all = cmake_for(root, settings)?;
+    let root_suppressed = ide_run::load_suppressed_config_ids(root)?;
+    let root_saved = ide_run::load_user_configs(root)?;
+    if let Some(workspace) = ide_workspace::workspace::Workspace::load(root)? {
+        for member in workspace.projects.into_iter().filter(|p| p != root && p.is_dir()) {
+            let member_settings = ide_workspace::SettingsStore::load(config_dir, Some(&member)).effective();
+            let configs = cmake_for(&member, &member_settings)?;
+            let key = crate::project::project_key(&member);
+            let name = member.file_name().unwrap_or_default().to_string_lossy();
+            for mut config in configs {
+                for task in &mut config.extras.before_launch {
+                    if matches!(task.kind.as_str(), "run" | "build") && !task.target.is_empty() {
+                        task.target = format!("workspace:{}:{}", key, task.target);
+                    }
+                }
+                for id in &mut config.extras.compound {
+                    *id = format!("workspace:{key}:{id}");
+                }
+                config.id = format!("workspace:{}:{}", key, config.id);
+                config.name = format!("{name} / {}", config.name);
+                ide_run::scope::rebase(&mut config, &member, None);
+                config.detected = true;
+                if !root_saved.iter().any(|u| u.id == config.id) && !root_suppressed.contains(&config.id) {
+                    all.push(config);
+                }
+            }
+        }
+    }
+    Ok(all)
+}
+
 /// A project's detected configurations (minus removed ones and unlinked Maven projects), then
 /// its saved ones; toolchains from Languages & Frameworks applied. Build-tool choices stay as saved:
 /// derived defaults must not be written back as explicit environment.
@@ -93,14 +157,22 @@ fn detected_and_saved(
         .linked_projects
         .as_ref()
         .map(|_| ide_build::gradle::load_linked(root, &settings.languages.java.gradle));
-    let mut detected = ide_run::detect_with_profiles(root, &excluded_poms, settings.cmake.profiles.as_deref());
+    let (mut saved, mut suppressed) = (saved.to_vec(), suppressed.to_vec());
+    ide_run::upgrade_cmake_profile_ids(root, &settings.cmake, &mut saved, &mut suppressed);
+    let excludes = crate::project::excluded_dir_matcher(root, settings);
+    let skip_dir = |dir: &Path| {
+        dir.strip_prefix(root).ok().filter(|rel| !rel.as_os_str().is_empty()).is_some_and(|rel| excludes.is_match(rel))
+    };
+    let mut detected =
+        ide_run::detect_with_cmake_skipping(root, &excluded_poms, &settings.cmake, &settings.toolchains, &skip_dir);
+    ide_run::refresh_saved_cmake_profiles(&mut saved, &detected);
     detected.extend(ide_run::detect_builds(root, &linked_build_dirs(root, settings, gradle.as_deref(), &detected)));
     let mut all: Vec<RunConfig> = detected
         .into_iter()
         .filter(|d| !suppressed.contains(&d.id) && !saved.iter().any(|u| u.id == d.id))
         .filter(|d| linked_config(root, gradle.as_deref(), &excluded_poms, d))
         .collect();
-    all.extend(saved.iter().cloned());
+    all.extend(saved);
     for config in all.iter_mut().filter(|c| !matches!(c.kind.as_str(), "gradle" | "maven")) {
         ide_sdk::apply::apply_to_run_configs(std::slice::from_mut(config), root, settings);
     }
@@ -126,7 +198,12 @@ fn linked_build_dirs(
         dirs
     };
     let canonical = |dir: &Path| dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let profiles = settings.languages.java.maven.profiles(&[]);
+    let activation = ide_build::maven::ProfileActivation::new(
+        root,
+        &settings.languages.java.maven,
+        &[],
+        super::build::maven_jdk_version(root, settings),
+    );
     let maven_builds = found("maven");
     let poms = settings.languages.java.maven.linked_projects.iter().filter_map(|pom| {
         let pom = root.join(pom.trim());
@@ -135,7 +212,7 @@ fn linked_build_dirs(
     let maven = poms.map(|dir| ide_core::project_roots::resolve(root, &dir)).filter(|dir| {
         let dir_canon = canonical(dir);
         !maven_builds.iter().any(|build| {
-            dir.starts_with(build) && ide_build::maven::reactor_member_dirs(build, &profiles).contains(&dir_canon)
+            dir.starts_with(build) && ide_build::maven::reactor_member_dirs(build, &activation).contains(&dir_canon)
         })
     });
     let models = gradle.unwrap_or_default();
@@ -209,7 +286,9 @@ pub fn save_configs(
             _ => ide_sdk::apply::without_derived(c, &project.root, &settings),
         })
         .collect();
-    ide_run::save_user_configs_with_removals(&project.root, &configs, removed_detected_ids)
+    let result = ide_run::save_user_configs_with_removals(&project.root, &configs, removed_detected_ids);
+    project.run_configs_flight.invalidate();
+    result
 }
 
 /// The project `config` runs in (a workspace member, by its working directory) and its
@@ -323,26 +402,48 @@ pub async fn run_start(
     let on_output: Emit<OutputChunk> = Arc::new(move |chunk| {
         let _ = on_output.send(chunk);
     });
-    let cancel = request.map(|id| host.begin_request(id)).unwrap_or_default();
     let operation = config.extras.params.get("plugin.operation").cloned();
+    let plugin_debug =
+        config.extras.params.contains_key("__pluginJavaDebug") || config.extras.params.contains_key("__pluginDebug");
+    let user_owner = if operation.is_none() { crate::plugins::plugin_run_config_owner(&config)? } else { None };
+    let user_config_snap = user_owner.as_ref().map(|_| config.clone());
     let mut config = config;
-    let agent = match host.project(window) {
-        Ok(project) => host.mcp_agent_runs.launch(&project.root, window, &mut config),
-        Err(_) => None,
-    };
+    let project = host.project(window)?;
+    let agent = host.mcp_agent_runs.launch(&project.root, window, &mut config)?;
+    let cancel = request.map(|id| host.begin_request(id)).unwrap_or_default();
     let on_output = match &agent {
         Some(agent) => agent.wrap_output(on_output),
         None => on_output,
+    };
+    // `execute_run_configuration` asked the Run tool window to start it.
+    let mcp = crate::mcp::run::configs::config_run_launch(&config);
+    let on_output = match &mcp {
+        Some(mcp) => mcp.wrap_output(on_output),
+        None => on_output,
+    };
+    let (on_output, plugin_output) = match host.plugin_host().filter(|_| project.require_trust().is_ok()) {
+        Some(plugins) => plugins.wrap_run_output(window, &config.id, on_output),
+        None => (on_output, None),
     };
     let result = start_inner(host, window, config, on_output, agent.as_ref(), &cancel).await;
     if let Some(agent) = &agent {
         agent.started(&result);
     }
+    if let Some(mcp) = &mcp {
+        mcp.started(&result);
+    }
+    if let Some(plugin_output) = &plugin_output {
+        plugin_output.started(&result);
+    }
     if let Some(id) = request {
         host.end_request(id);
     }
-    if let (Ok(info), Some(operation), Some(plugins)) = (&result, operation, host.plugin_host()) {
-        plugins.run_operation_started(window, &operation, info.id);
+    if let (Ok(info), Some(plugins)) = (&result, host.plugin_host()) {
+        if let Some(operation) = operation {
+            plugins.run_operation_started(window, &operation, info.id);
+        } else if let (Some(owner), Some(snap)) = (&user_owner, &user_config_snap) {
+            plugins.user_run_started(window, owner, snap, info.id, plugin_debug);
+        }
     }
     result
 }
@@ -363,28 +464,24 @@ async fn start_inner(
     if config.extras.target.is_none() {
         config.extras.target = ide_sdk::apply::run_target(&config, &project.settings.effective()).map(str::to_owned);
     }
-    if config.detected
-        && config.id.starts_with(ide_run::EXTERNAL_PREFIX)
-        && let Some(plugins) = host.plugin_host()
-    {
-        let provider = plugins.run_detection();
-        let binary =
-            provider.launch(&config).map_err(|e| IdeError::new(ide_core::error::ErrorKind::PermissionDenied, e))?;
-        config.command = if config.extras.target.as_ref().is_some_and(|t| !t.is_empty()) {
-            provider
-                .detect(&project.root)
-                .into_iter()
-                .find(|c| c.id == config.id)
-                .ok_or_else(|| IdeError::not_found("plugin configuration no longer available"))?
-                .command
-        } else {
-            binary.to_string_lossy().into_owned()
-        };
-        config.detected = false;
-    }
     let mut sink = project.sink.clone();
+    let mut direct_stop = None;
+    let mut plugin_authorized = false;
     if let Some(plugins) = host.plugin_host() {
-        sink = plugins.run_operation_sink(window, &mut config, sink)?;
+        let (next_sink, matched_op, op_stop) = plugins.run_operation_sink(window, &project.root, &mut config, sink)?;
+        sink = next_sink;
+        if matched_op {
+            plugin_authorized = true;
+            direct_stop = op_stop;
+        }
+    }
+    if !plugin_authorized && let Some(owner) = crate::plugins::plugin_run_config_owner(&config)? {
+        let plugins = host.plugin_host().ok_or_else(|| {
+            IdeError::new(ide_core::error::ErrorKind::PermissionDenied, "plugin host is not available")
+        })?;
+        direct_stop = plugins.authorize_run_config(&project.root, &owner, &mut config)?;
+        sink = plugins.user_run_exit_sink(window, &owner, &config, sink);
+        plugin_authorized = true;
     }
     if let Some(agent) = agent {
         sink = agent.wrap_sink(sink);
@@ -429,6 +526,11 @@ async fn start_inner(
                     encoding: Some(settings.console.encoding).filter(|e| !e.trim().is_empty()),
                     python_paths: Vec::new(),
                     ruby_reporter: None,
+                    plots: None,
+                    junit_report_snapshot: None,
+                    conda_prefix: None,
+                    direct_stop: None,
+                    plugin_authorized: true,
                 },
                 sink,
                 Box::new(move |c| on_output(c)),
@@ -436,15 +538,32 @@ async fn start_inner(
         }
         let target = ide_remote::service::run_target(&settings, id)?;
         if target.kind != RunTargetKind::Ssh {
-            // A local run of the docker CLI: the command is resolved in the container, and
-            // this machine's toolchains and `PYTHONPATH` don't apply.
-            let config = container::prepare(host, &project.root, target, config).await?;
+            // A local run of the docker CLI or `wsl.exe`: the command is resolved in the
+            // container or distribution, and this machine's toolchains and `PYTHONPATH` don't apply.
+            // The settings of the workspace member it belongs to derived its values.
+            let mut member = config.clone();
+            let (member_root, member_settings, fallback) = settings_for(host, &project, &mut member)?;
+            let derived = Derived { root: &member_root, fallback: fallback.as_deref(), settings: &member_settings };
+            let config = remote_config(&config, derived, &project.root, &super::python::paths(&project));
+            let (config, note) = if target.kind == RunTargetKind::Wsl {
+                (container::prepare_wsl(host, &project.root, target, config).await?, None)
+            } else {
+                container::prepare(host, &project.root, target, config).await?
+            };
+            if let Some(note) = note {
+                on_output(OutputChunk::System { text: format!("{note}\n") });
+            }
             let encoding = settings.console.encoding;
             let options = StartOptions {
                 encoding: Some(encoding).filter(|e| !e.trim().is_empty()),
                 python_paths: Vec::new(),
-                // A folder on this machine: not in the container.
+                // A folder on this machine: not in the container or distribution.
                 ruby_reporter: None,
+                plots: None,
+                junit_report_snapshot: None,
+                conda_prefix: None,
+                direct_stop: None,
+                plugin_authorized,
             };
             project.require_trust()?;
             return host.processes.start(
@@ -456,10 +575,25 @@ async fn start_inner(
             );
         }
         let out = on_output.clone();
-        return host.remote.run(&settings, &project.root, &config, sink.clone(), Box::new(move |c| out(c))).await;
+        let debugpy = container::ide_debugpy(&host.data_dir);
+        return host
+            .remote
+            .run(&settings, &project.root, &config, debugpy.as_deref(), sink.clone(), Box::new(move |c| out(c)))
+            .await;
     }
     let mut config = config;
     let (root, settings, fallback) = settings_for(host, &project, &mut config)?;
+    // A CMake profile's Visual Studio toolchain: vcvarsall can take seconds the first time.
+    if config.extras.params.contains_key("cmakeToolchain") {
+        let mut applied = config.clone();
+        let tool_settings = settings.clone();
+        config = host
+            .blocking(move || {
+                super::build::apply_cmake_toolchain(&mut applied, &tool_settings)?;
+                Ok(applied)
+            })
+            .await?;
+    }
     let root = &root;
     // Configurations made in the UI name bare tools (`godot`) that may live outside PATH.
     // Maven re-applies too: a config listed before a settings change (daemon toggle,
@@ -474,8 +608,13 @@ async fn start_inner(
             fallback.as_deref(),
             &settings,
         );
-    } else {
+    } else if !plugin_authorized {
         ide_sdk::apply::resolve_run_command(&mut config, root, &settings);
+    }
+    // A plugin's Maven or Gradle goal (a Maven Helper run) runs on the JDK the IDE's own runs of
+    // that build use; the approved program itself stays as it is.
+    if ide_run::is_plugin_owned(&config) {
+        ide_sdk::apply::apply_build_tool_env(&mut config, root, &settings);
     }
     if config.kind == "go" {
         ide_sdk::apply::apply_to_run_configs_in(
@@ -487,13 +626,17 @@ async fn start_inner(
         ide_sdk::go::apply_to_run(&mut config, &settings.languages.go.build_tags);
     }
     let run_dir = project.root.join(config.cwd.as_deref().unwrap_or(Path::new("")));
+    // A single Java source file runs on the project's JDK: JDK 6/8 compile it with javac
+    // first (their launchers have no JEP 330 source mode), and its Eclipse module's class
+    // path is honoured. The rewritten command starts below like any other.
+    java_file::prepare(&project.root, root, &settings, &mut config, &on_output, cancel).await?;
     add_java_agents(&mut config, &on_output, Some(&run_dir));
     if config.command == ide_sdk::godot::COMMAND {
         return Err(IdeError::unavailable(ide_sdk::godot::NOT_FOUND));
     }
     // A Python configuration pointing at a missing interpreter fails in the depth of
     // process spawn otherwise; name the cause and the fix like PyCharm's "Invalid SDK".
-    let is_python = matches!(config.kind.as_str(), "python" | "pytest" | "django-test");
+    let is_python = ide_run::is_python_kind(&config.kind);
     if is_python && Path::new(&config.command).components().count() > 1 {
         let cwd = project.root.join(config.cwd.as_deref().unwrap_or(Path::new("")));
         let executable = ide_core::project_roots::resolve(&cwd, Path::new(&config.command));
@@ -517,6 +660,34 @@ async fn start_inner(
         .await
         .map_err(|e| IdeError::internal(e.to_string()))??;
     }
+    if matches!(config.kind.as_str(), "xcode" | "xcode-test" | ide_run::xcode_clean::KIND) {
+        super::xcode_bsp::stop_index_build(&project.root).await;
+    }
+    let xcode_container = matches!(config.kind.as_str(), "xcode" | "xcode-test")
+        .then(|| xcode_container(&config).map(|c| run_dir.join(c)))
+        .flatten();
+    if config.kind == "xcode" {
+        let dir = run_dir.clone();
+        let say = on_output.clone();
+        config = host
+            .blocking(move || {
+                // Reading build settings can take a minute on a large workspace: say what's going on.
+                ide_run::xcode::prepare(&dir, &mut config, &|text| {
+                    say(OutputChunk::System { text: format!("{text}\n") })
+                })?;
+                Ok(config)
+            })
+            .await?;
+    }
+    if config.kind == ide_run::xcode_clean::KIND {
+        let dir = run_dir.clone();
+        config = host
+            .blocking(move || {
+                ide_run::xcode_clean::prepare(&dir, &mut config)?;
+                Ok(config)
+            })
+            .await?;
+    }
     if config.kind == "go" && config.extras.params.get("scope").is_some_and(|s| s == "file") {
         let root = project.root.clone();
         config = host
@@ -526,7 +697,18 @@ async fn start_inner(
             })
             .await?;
     }
+    if config.kind == "xcode-test" {
+        let bundles = project.cache_dir.join("xcresult");
+        let dir = project.root.clone();
+        config = host
+            .blocking(move || {
+                ide_run::xcode::prepare_test(&mut config, &dir, &bundles)?;
+                Ok(config)
+            })
+            .await?;
+    }
     let mut python_paths = if *root != project.root { vec![root.clone()] } else { super::python::paths(&project) };
+    let mut conda_prefix = None;
     if is_python {
         let near = ide_run::scope::owner(&project.root, &config);
         python_paths = super::python::with_user_paths(
@@ -536,12 +718,44 @@ async fn start_inner(
             Some(&config.command),
             Some(&near),
         );
+        conda_prefix = super::python::conda_prefix(&host.config_dir, &project, Some(&config.command), Some(&near));
+    }
+    let junit_report_snapshot = if config.is_test && config.extras.test_runner.as_deref() == Some("jvm") {
+        let tool = match config.kind.as_str() {
+            "maven" => Some(ide_build::BuildTool::Maven),
+            "gradle" => Some(ide_build::BuildTool::Gradle),
+            _ => None,
+        };
+        let project = project.clone();
+        let dir = run_dir.clone();
+        Some(
+            host.blocking(move || {
+                let modules = if let Some(tool) = tool {
+                    let scope = super::build::workspace::scope_for(&project, &dir)?;
+                    super::build::junit_report_modules(&scope, &dir, tool)
+                } else {
+                    Vec::new()
+                };
+                Ok(Arc::new(ide_run::junit::ReportSnapshot::capture(&dir, &modules)))
+            })
+            .await?,
+        )
+    } else {
+        None
+    };
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
     }
     let encoding = settings.console.encoding;
     let options = StartOptions {
         encoding: Some(encoding).filter(|e| !e.trim().is_empty()),
         python_paths,
         ruby_reporter: ruby_reporter_dir(host, &config),
+        plots: if is_python { super::plots::prepare(host, &project).await } else { None },
+        junit_report_snapshot,
+        conda_prefix,
+        direct_stop,
+        plugin_authorized,
     };
     project.require_trust()?;
     if config.kind == "go" && matches!(config.args.first().map(String::as_str), Some("mod" | "work")) {
@@ -554,12 +768,183 @@ async fn start_inner(
             previous.emit(event);
         });
     }
+    let on_output = match xcode_container {
+        Some(container) => {
+            let on_output =
+                if config.kind == "xcode" { split_build_log(&project, &config, on_output) } else { on_output };
+            let (output, problems) = xcodebuild_problems(&project, &config.id, &run_dir, container, on_output, sink);
+            sink = problems;
+            output
+        }
+        None => on_output,
+    };
     host.processes.start(&project.root, &config, &options, sink, Box::new(move |c| on_output(c)))
+}
+
+/// The `-project` / `-workspace` an Xcode configuration builds, relative to its folder.
+fn xcode_container(config: &RunConfig) -> Option<String> {
+    config.extras.params.get("container").cloned().or_else(|| {
+        let at = config.args.iter().position(|a| a == "-project" || a == "-workspace")?;
+        config.args.get(at + 1).cloned()
+    })
+}
+
+const XCODEBUILD_SOURCE: &str = "xcodebuild";
+
+/// Sends an Xcode run's build output to a log file instead of the console, which keeps the app's
+/// own output ([`ide_run::xcode::RunOutputSplit`]). Each run of the configuration replaces the
+/// file. It is in the temporary folder: the console links a path only without spaces, and the
+/// project's cache is under `Application Support`. Problems still sees all of the output: this
+/// wraps the console, after [`xcodebuild_problems`] has read it.
+fn split_build_log(
+    project: &crate::project::Project,
+    config: &RunConfig,
+    on_output: Emit<OutputChunk>,
+) -> Emit<OutputChunk> {
+    use std::io::Write;
+    let name: String =
+        config.id.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
+    let project_key = project.cache_dir.file_name().unwrap_or_default();
+    let dir = ide_core::private_temp::dir("xcode-build").map(|d| d.join(project_key));
+    let path = dir.as_ref().map(|d| d.join(format!("{name}.log"))).unwrap_or_default();
+    let file =
+        dir.and_then(std::fs::create_dir_all).and_then(|()| std::fs::File::create(&path)).map(std::io::BufWriter::new);
+    let file = match file {
+        Ok(file) => Some(file),
+        Err(e) => {
+            on_output(OutputChunk::System { text: format!("Cannot write the build log {}: {e}\n", path.display()) });
+            None
+        }
+    };
+    let wait = config.extras.params.get(ide_run::xcode::WAIT_FOR_DEBUGGER_PARAM).is_some_and(|v| !v.trim().is_empty());
+    let split = ide_run::xcode::RunOutputSplit::new(&path, wait);
+    let state = parking_lot::Mutex::new((split, file));
+    Arc::new(move |chunk: OutputChunk| {
+        let mut guard = state.lock();
+        let (split, file) = &mut *guard;
+        let out = split.feed(chunk);
+        if let Some(f) = file.as_mut()
+            && !out.log.is_empty()
+        {
+            let _ = f.write_all(out.log.as_bytes());
+            if !split.building() {
+                let _ = f.flush();
+            }
+        }
+        drop(guard);
+        for chunk in out.console {
+            on_output(chunk);
+        }
+    })
+}
+
+/// Sends the compiler messages in an Xcode configuration's `xcodebuild` output to Problems as they
+/// arrive, after clearing the ones its previous run reported. Messages without a location (linker
+/// errors) are listed on the project file (`project.pbxproj` / `contents.xcworkspacedata`).
+fn xcodebuild_problems(
+    project: &crate::project::Project,
+    config_id: &str,
+    cwd: &Path,
+    container: PathBuf,
+    on_output: Emit<OutputChunk>,
+    sink: ide_core::SharedSink,
+) -> (Emit<OutputChunk>, ide_core::SharedSink) {
+    use ide_build::compile::{BuildMessage, XcodebuildMessages, diagnostics_from};
+    use ide_core::IdeEvent;
+    use std::collections::BTreeMap;
+
+    let project_file = container.join(if container.extension().is_some_and(|e| e == "xcworkspace") {
+        "contents.xcworkspacedata"
+    } else {
+        "project.pbxproj"
+    });
+    let reported = project.xcodebuild_problems.clone();
+    let previous = reported.lock().insert(config_id.to_owned(), Vec::new()).unwrap_or_default();
+    for path in previous {
+        sink.emit(IdeEvent::Diagnostics { path: path.into(), source: XCODEBUILD_SOURCE.into(), items: Vec::new() });
+    }
+    struct State {
+        parser: XcodebuildMessages,
+        /// Unfinished lines of stdout and stderr.
+        partial: [String; 2],
+        files: BTreeMap<PathBuf, Vec<BuildMessage>>,
+    }
+    let state = Arc::new(parking_lot::Mutex::new(State {
+        parser: XcodebuildMessages::new(&project.root, cwd),
+        partial: Default::default(),
+        files: BTreeMap::new(),
+    }));
+    let config_id = config_id.to_owned();
+    let publish = {
+        let sink = sink.clone();
+        move |state: &mut State, messages: Vec<BuildMessage>| {
+            let mut changed = Vec::new();
+            for mut m in messages {
+                if m.path.is_none() {
+                    m.path = Some(project_file.clone().into());
+                    m.range = Some(ide_core::Range::default());
+                }
+                let Some(path) = m.path.clone().map(PathBuf::from) else { continue };
+                if !state.files.contains_key(&path) {
+                    reported.lock().entry(config_id.clone()).or_default().push(path.clone());
+                }
+                state.files.entry(path.clone()).or_default().push(m);
+                if !changed.contains(&path) {
+                    changed.push(path);
+                }
+            }
+            for path in changed {
+                let items = diagnostics_from(&state.files[&path], XCODEBUILD_SOURCE).remove(&path).unwrap_or_default();
+                sink.emit(IdeEvent::Diagnostics { path: path.into(), source: XCODEBUILD_SOURCE.into(), items });
+            }
+        }
+    };
+    let publish = Arc::new(publish);
+    let output: Emit<OutputChunk> = {
+        let (state, publish) = (state.clone(), publish.clone());
+        Arc::new(move |chunk: OutputChunk| {
+            let stream = match &chunk {
+                OutputChunk::Stdout { text } => Some((0, text)),
+                OutputChunk::Stderr { text } => Some((1, text)),
+                OutputChunk::System { .. } => None,
+            };
+            if let Some((i, text)) = stream {
+                let mut guard = state.lock();
+                let s = &mut *guard;
+                s.partial[i].push_str(text);
+                let mut messages = Vec::new();
+                while let Some(end) = s.partial[i].find('\n') {
+                    let line: String = s.partial[i].drain(..=end).collect();
+                    messages.extend(s.parser.feed(line.trim_end_matches(['\n', '\r'])));
+                }
+                publish(s, messages);
+            }
+            on_output(chunk);
+        })
+    };
+    let problems: ide_core::SharedSink = Arc::new(move |event: IdeEvent| {
+        if matches!(event, IdeEvent::RunExited { .. }) {
+            let mut guard = state.lock();
+            let s = &mut *guard;
+            let mut messages = Vec::new();
+            for i in 0..2 {
+                let rest = std::mem::take(&mut s.partial[i]);
+                if !rest.is_empty() {
+                    messages.extend(s.parser.feed(rest.trim_end_matches('\r')));
+                }
+            }
+            messages.extend(s.parser.finish());
+            publish(s, messages);
+        }
+        sink.emit(event);
+    });
+    (output, problems)
 }
 
 /// Plugins' Java agents (`[[contributes.javaAgents]]`, granted `java.agent`) for the JVM of an
 /// Application, Spring Boot or JAR Application configuration started on this machine. A JVM on a
-/// run target gets none; the console says so, and why an approved agent was left out.
+/// run target gets none; the console says so, and why an approved agent was left out. A launch
+/// through a plugin executor (`extras.executor`) also gets that plugin's executor-bound agent.
 fn add_java_agents(config: &mut RunConfig, on_output: &Emit<OutputChunk>, run_dir: Option<&Path>) {
     if !ide_run::java_agent::applies(&config.kind) {
         return;
@@ -575,7 +960,7 @@ fn add_java_agents(config: &mut RunConfig, on_output: &Emit<OutputChunk>, run_di
             .or_else(|| std::env::var_os("JAVA_HOME").map(std::path::PathBuf::from));
         ide_run::java_agent::launched_java(&config.command, &search, home.as_deref())
     });
-    let agents = ide_run::java_agent::current_for(java.as_deref());
+    let agents = ide_run::java_agent::current_for_executor(java.as_deref(), config.extras.executor.as_deref());
     let say = |text: &str| on_output(OutputChunk::System { text: format!("{text}\n") });
     if run_dir.is_none() {
         if !agents.options.is_empty() {
@@ -674,11 +1059,167 @@ pub async fn run_attach(host: &Host, window: &str, id: RunId, on_output: Channel
 
 pub mod commands;
 pub(crate) mod container;
+mod java_file;
 pub use commands::*;
 
 #[cfg(test)]
 mod ownership_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn maven_reactor_run_completes_and_returns_module_reports() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap().join("project");
+        std::fs::create_dir_all(root.join("child")).unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            "<project><artifactId>root</artifactId><modules><module>child</module></modules></project>",
+        )
+        .unwrap();
+        std::fs::write(root.join("child/pom.xml"), "<project><artifactId>child</artifactId></project>").unwrap();
+        let host = Host::new(crate::HostConfig::for_test(temp.path()));
+        host.trust.decide(&root, true, false).unwrap();
+        host.open_project("main", &root).unwrap();
+        let config = RunConfig {
+            id: "maven:report-test".into(),
+            name: "Test reactor".into(),
+            kind: "maven".into(),
+            command: "/bin/sh".into(),
+            args: vec![
+                "-ec".into(),
+                r#"sleep 0.1
+                mkdir -p child/target/surefire-reports
+                printf '%s' '<testcase classname="ChildTest" name="first"/>' > child/target/surefire-reports/TEST-ChildTest.xml"#.into(),
+            ],
+            cwd: None,
+            env: Default::default(),
+            detected: false,
+            is_test: true,
+            debug_adapter: None,
+            allow_parallel: false,
+            extras: ide_run::RunExtras { test_runner: Some("jvm".into()), ..Default::default() },
+        };
+        let info = run_start(&host, "main", config, Channel::new(|_| {}), None).await.unwrap();
+        let code = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(code) = host.processes.exit_code(info.id).unwrap() {
+                    break code;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(code, Some(0));
+        let reports = host.processes.test_reports(info.id, &root, std::time::SystemTime::UNIX_EPOCH);
+        assert_eq!(reports.into_iter().map(|r| r.name).collect::<Vec<_>>(), ["first"]);
+        host.close_project("main");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_remote_run_gets_none_of_this_machines_derived_values() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let venv = root.join(".venv");
+        std::fs::create_dir_all(venv.join("bin")).unwrap();
+        std::fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
+        std::fs::write(venv.join("bin/python"), "").unwrap();
+        let mut settings = ide_core::settings::Settings::default();
+        settings.languages.python.interpreter = venv.join("bin/python").to_string_lossy().into_owned();
+        let mut config = RunConfig {
+            id: "app".into(),
+            name: "app".into(),
+            kind: "python".into(),
+            command: "python".into(),
+            args: vec!["main.py".into()],
+            cwd: None,
+            env: [("FOO".to_owned(), "bar".to_owned())].into(),
+            detected: false,
+            is_test: false,
+            debug_adapter: None,
+            allow_parallel: false,
+            extras: Default::default(),
+        };
+        config.extras.target = Some("wsl".into());
+        ide_sdk::apply::apply_to_run_configs(std::slice::from_mut(&mut config), root, &settings);
+        assert!(config.env.contains_key("VIRTUAL_ENV") && config.env.contains_key("PATH"), "{:?}", config.env);
+        config.env.insert("GOFLAGS".into(), "-mod=mod".into());
+        let derived = Derived { root, fallback: None, settings: &settings };
+        let out = remote_config(&config, derived, root, &[root.to_path_buf()]);
+        assert_eq!(out.env.keys().collect::<Vec<_>>(), ["FOO", "GOFLAGS", "PYTHONPATH"], "{:?}", out.env);
+        assert_eq!(out.command, "python", "the interpreter is the target's");
+        assert_eq!(out.extras.target.as_deref(), Some("wsl"));
+        assert!(has_local_path("/opt/go") && has_local_path("/a/bin:/b/bin"));
+        assert!(!has_local_path("-mod=mod") && !has_local_path("https://proxy.golang.org,direct"), "kept: not paths");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn source_roots_go_on_the_container_pythonpath() {
+        let root = Path::new("/p");
+        let mut env = std::collections::BTreeMap::from([("PYTHONPATH".to_owned(), "/opt/extra".to_owned())]);
+        container_python_path(&mut env, &[root.into(), root.join("src"), "/home/u/lib".into()], root);
+        assert_eq!(env["PYTHONPATH"], "/p:/p/src:/opt/extra", "outside the project: not mounted");
+        let mut none = std::collections::BTreeMap::new();
+        container_python_path(&mut none, &["/elsewhere".into()], root);
+        assert!(none.is_empty());
+    }
+    #[test]
+    fn saved_cmake_configs_follow_the_active_profile_and_keep_launch_customizations() {
+        use ide_core::settings::CMakeProfile;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::write(root.join("CMakeLists.txt"), "project(app)").unwrap();
+        let profile = |name: &str| {
+            let reply = root.join(name).join(".cmake/api/v1/reply");
+            std::fs::create_dir_all(&reply).unwrap();
+            std::fs::write(
+                reply.join("index-1.json"),
+                r#"{"objects":[{"kind":"codemodel","version":{"major":2},"jsonFile":"model.json"}]}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                reply.join("model.json"),
+                r#"{"configurations":[{"name":"","targets":[{"jsonFile":"app.json"}]}]}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                reply.join("app.json"),
+                r#"{"name":"app","type":"EXECUTABLE","artifacts":[{"path":"app"}]}"#,
+            )
+            .unwrap();
+            CMakeProfile { name: name.into(), build_dir: name.into(), ..Default::default() }
+        };
+        let mut settings = ide_core::settings::Settings::default();
+        settings.cmake.profiles = Some(vec![profile("first"), profile("second")]);
+        let mut saved = detected_and_saved(root, &settings, &[], &[]);
+        let app = saved.iter_mut().find(|c| c.id == "cmake:profile:target:app").unwrap();
+        app.name = "Custom app".into();
+        app.args.push("--custom".into());
+        app.env.insert("APP_MODE".into(), "custom".into());
+        app.extras.before_launch.push(ide_run::BeforeLaunchTask {
+            kind: "run".into(),
+            target: "user:prepare".into(),
+            ..Default::default()
+        });
+        let tasks = app.extras.before_launch.clone();
+
+        settings.cmake.active_profile = "second".into();
+        let configs = detected_and_saved(root, &settings, &saved, &[]);
+        let find = |id: &str| configs.iter().find(|c| c.id == id).unwrap();
+        let app = find("cmake:profile:target:app");
+        assert_eq!(Path::new(&app.command), root.join("second/app"));
+        assert_eq!(app.name, "Custom app");
+        assert_eq!(app.args, ["--custom"]);
+        assert_eq!(app.env["APP_MODE"], "custom");
+        assert_eq!(app.extras.before_launch, tasks);
+        assert_eq!(find("cmake:profile:target:app:build").args[1], "second");
+        assert_eq!(find("cmake:profile:configure").extras.params["buildDir"], "second");
+    }
+
     #[test]
     fn unlinked_builds_do_not_reappear_as_detected_application_configs() {
         let temp = tempfile::tempdir().unwrap();
@@ -839,6 +1380,189 @@ mod ownership_tests {
             configs.iter().find(|c| c.id == format!("maven:package:{}", external.to_string_lossy().replace('\\', "/")));
         assert_eq!(package.and_then(|c| c.cwd.as_deref()), Some(external.as_path()), "{configs:?}");
     }
+
+    #[test]
+    fn cmake_configs_skips_unrelated_language_detectors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(root.join("cpp_mod")).unwrap();
+        std::fs::write(root.join("cpp_mod/CMakeLists.txt"), "cmake_minimum_required(VERSION 3.16)\nproject(cpp_mod)\n")
+            .unwrap();
+        std::fs::create_dir_all(root.join("rust_mod/src")).unwrap();
+        std::fs::write(
+            root.join("rust_mod/Cargo.toml"),
+            "[package]\nname = \"rust_mod\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("rust_mod/src/main.rs"), "fn main() {}\n").unwrap();
+
+        let configs = cmake_configs(&root, &ide_core::settings::Settings::default(), tmp.path()).unwrap();
+        assert!(configs.iter().any(|c| c.kind == "cmake"), "CMake configs should be returned: {configs:?}");
+        assert!(configs.iter().all(|c| c.kind != "cargo"), "Cargo configs should not be detected: {configs:?}");
+    }
+
+    #[test]
+    fn detected_configs_skip_excluded_folders_and_nested_worktrees() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+
+        // Main nested repo with a CMake project.
+        let app = root.join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("CMakeLists.txt"), "cmake_minimum_required(VERSION 3.16)\nproject(app)\n").unwrap();
+        let run_git = |dir: &Path, args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run_git(&app, &["init", "-q", "-b", "main"]);
+        run_git(&app, &["add", "."]);
+        run_git(&app, &["commit", "-q", "-m", "init"]);
+
+        // Linked worktree inside a worktree container folder.
+        let wt = root.join("copilot-worktrees/app-wt");
+        run_git(&app, &["worktree", "add", "-qb", "app-wt", wt.to_str().unwrap()]);
+
+        // User-excluded folder with another CMake project.
+        let scratch = root.join("scratch/demo");
+        std::fs::create_dir_all(&scratch).unwrap();
+        std::fs::write(scratch.join("CMakeLists.txt"), "cmake_minimum_required(VERSION 3.16)\nproject(demo)\n")
+            .unwrap();
+
+        let mut settings = ide_core::settings::Settings::default();
+        settings.files.exclude = vec!["scratch".into()];
+        let configs = detected_and_saved(&root, &settings, &[], &[]);
+        let ids: Vec<&str> = configs.iter().map(|c| c.id.as_str()).collect();
+        assert!(ids.iter().any(|id| id.contains(":app")), "main repo CMake config should be detected: {ids:?}");
+        assert!(
+            !ids.iter().any(|id| id.contains("copilot-worktrees")),
+            "nested linked worktree must be skipped: {ids:?}"
+        );
+        assert!(!ids.iter().any(|id| id.contains("scratch")), "files.exclude folder must be skipped: {ids:?}");
+    }
+}
+
+/// The file here of a path a run in a container of `target` printed (`/app/main.py`, a
+/// `site-packages` module in a traceback): in a folder of the project the container mounts,
+/// or, when `target` is the project interpreter's, in the copy of its libraries. `None`: no
+/// such file.
+#[command(trust = trusted)]
+pub async fn run_container_path(
+    host: &Host,
+    window: &str,
+    path: String,
+    target: String,
+) -> IdeResult<Option<ide_core::IpcPath>> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let settings = project.settings.effective();
+    let Some(run_target) =
+        settings.run_targets.iter().find(|t| t.id == target && t.kind != RunTargetKind::Ssh).cloned()
+    else {
+        return Ok(None);
+    };
+    let snapshots = crate::ops::sdk::container_python::snapshots_of(host, &project.root, &settings, &target);
+    let (root, data_dir) = (project.root.clone(), host.data_dir.clone());
+    host.blocking(move || {
+        if !path.starts_with('/') {
+            return Ok(None);
+        }
+        if run_target.kind == RunTargetKind::Wsl {
+            return Ok(ide_remote::wsl::local_file(&path, &run_target, &root).filter(|f| f.is_file()).map(Into::into));
+        }
+        let library = snapshots
+            .and_then(|dir| ide_sdk::container_python::current(&dir))
+            .and_then(|(dir, snapshot)| ide_sdk::container_python::snapshot_file(&dir, &snapshot, &path));
+        let file = library.filter(|f| f.is_file()).or_else(|| {
+            let mounts = container::mounts(&data_dir, &root, &run_target).ok()?;
+            ide_remote::docker::mounted_file(&path, &mounts).filter(|f| f.is_file())
+        });
+        Ok(file.map(Into::into))
+    })
+    .await
+}
+
+/// Where the debugger listens for the Xdebug of a PHP run in a container of `target`, and the
+/// folders the container mounts.
+#[derive(Clone, Debug, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ContainerXdebug {
+    /// A free port on this machine.
+    pub port: u16,
+    /// `(folder in the container, folder here)`, the project's first.
+    pub mounts: Vec<(String, ide_core::IpcPath)>,
+}
+
+/// What debugging PHP in a container of the Docker or Compose run target `target` needs before
+/// the run starts: the debugger listens first, then Xdebug connects to it.
+#[command(trust = trusted)]
+pub async fn run_container_xdebug(host: &Host, window: &str, target: String) -> IdeResult<ContainerXdebug> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let settings = project.settings.effective();
+    let run_target = ide_remote::service::run_target(&settings, &target)?;
+    if !matches!(run_target.kind, RunTargetKind::Docker | RunTargetKind::Compose) {
+        return Err(IdeError::invalid(format!("Run target '{}' is not a container", run_target.name)));
+    }
+    let (root, data_dir) = (project.root.clone(), host.data_dir.clone());
+    host.blocking(move || {
+        let mounts = container::mounts(&data_dir, &root, &run_target)?;
+        Ok(ContainerXdebug {
+            port: container::free_port()?,
+            mounts: mounts.into_iter().map(|(here, there)| (there, here.into())).collect(),
+        })
+    })
+    .await
+}
+
+/// `config` for a container or WSL distribution: without what settings derived from this
+/// machine (its `PATH`, `VIRTUAL_ENV`, toolchain homes, resolved interpreter paths), which
+/// would replace the values there, and with the project's source roots on `PYTHONPATH`.
+/// Values that settings derive but that are not paths of this machine (`GOPROXY`, `GOFLAGS`)
+/// still apply there and are kept.
+fn remote_config(config: &RunConfig, derived: Derived<'_>, root: &Path, python_roots: &[PathBuf]) -> RunConfig {
+    let plain = ide_sdk::apply::without_derived_in(config, derived.root, derived.fallback, derived.settings);
+    let mut out = config.clone();
+    out.command = plain.command;
+    out.env.retain(|key, value| plain.env.contains_key(key) || !has_local_path(value));
+    if ide_run::is_python_kind(&out.kind) {
+        container_python_path(&mut out.env, python_roots, root);
+    }
+    out
+}
+
+/// The settings a configuration's derived values come from (see [`settings_for`]).
+#[derive(Clone, Copy)]
+struct Derived<'a> {
+    root: &'a Path,
+    fallback: Option<&'a Path>,
+    settings: &'a ide_core::settings::Settings,
+}
+
+/// `value` is an absolute path of this machine, alone or first in a path list (a URL such
+/// as `GOPROXY`'s is not: its first part is `https`).
+fn has_local_path(value: &str) -> bool {
+    std::env::split_paths(value).find(|p| !p.as_os_str().is_empty()).is_some_and(|p| p.is_absolute())
+}
+
+/// The project's source roots on `PYTHONPATH` in a container or WSL distribution, as a local
+/// run gets them: they are mounted with the project, and `container::prepare` /
+/// `prepare_wsl` map their paths. The separator there is `:`, whatever this machine's is.
+fn container_python_path(env: &mut std::collections::BTreeMap<String, String>, roots: &[PathBuf], root: &Path) {
+    let mut paths: Vec<String> =
+        roots.iter().filter(|p| p.starts_with(root)).map(|p| p.to_string_lossy().into_owned()).collect();
+    if paths.is_empty() {
+        return;
+    }
+    paths.extend(env.get("PYTHONPATH").cloned());
+    env.insert("PYTHONPATH".into(), paths.join(":"));
 }
 
 ide_command::domain!(
@@ -847,6 +1571,8 @@ ide_command::domain!(
     run_attach,
     run_close_stdin,
     run_configs,
+    run_container_path,
+    run_container_xdebug,
     run_list,
     run_resize,
     run_save_configs,

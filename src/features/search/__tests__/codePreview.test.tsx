@@ -9,6 +9,8 @@ import { previewExtensions } from "@/editor/core/cm/preview";
 import { attachDocument } from "@/editor/core/model/attachment";
 import { DocumentManager, useDocMeta } from "@/editor/core/model/document";
 import { EditorSlot, type SlotHost } from "@/editor/core/model/slot";
+import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
+import { useBookmarks } from "../bookmarks/store";
 
 let manager: DocumentManager;
 let backend: ReturnType<typeof createMemoryBackend>;
@@ -28,6 +30,7 @@ beforeEach(() => {
   manager.start();
   _provideDocumentAttacher((path, options) => attachDocument(manager, path, options));
   _provideCodePreview((path, editable) => previewExtensions(path, undefined, undefined, editable));
+  useBookmarks.setState({ items: [] });
 });
 afterEach(() => {
   cleanup();
@@ -40,6 +43,7 @@ afterEach(() => {
   _provideDocumentAttacher(null);
   _provideCodePreview(null);
   useDocMeta.setState({}, true);
+  useBookmarks.setState({ items: [] });
 });
 
 async function preview(container: HTMLElement): Promise<EditorView> {
@@ -57,6 +61,36 @@ async function preview(container: HTMLElement): Promise<EditorView> {
 const { CodePreview, previewDecorations } = await import("../find/parts");
 
 describe("CodePreview", () => {
+  it("opens a find bar on the previewed file from the results beside it, and Escape closes it", async () => {
+    useKeymap.setState({ overrides: { "find.inFile": ["Ctrl+F"] } });
+    const uninstall = installKeyboardDispatcher(window);
+    try {
+      const scope = { current: null as HTMLElement | null };
+      const { container, getByRole } = render(
+        <>
+          <button ref={(b) => void (scope.current = b)}>results</button>
+          <CodePreview path={path} line={1} highlights={[]} findScope={scope} />
+        </>,
+      );
+      const view = await preview(container);
+      const results = getByRole("button", { name: "results" });
+      results.focus();
+      fireEvent.keyDown(results, { key: "f", code: "KeyF", ctrlKey: true });
+      const field = await waitFor(() => {
+        const input = container.querySelector<HTMLTextAreaElement>("[role=region] textarea");
+        expect(input).toBeTruthy();
+        return input!;
+      });
+      fireEvent.change(field, { target: { value: "order" } });
+      await waitFor(() => expect(container.textContent).toContain("/2"));
+      fireEvent.keyDown(view.contentDOM, { key: "Escape", code: "Escape" });
+      await waitFor(() => expect(container.querySelector("[role=region] textarea")).toBeNull());
+    } finally {
+      uninstall();
+      useKeymap.setState({ overrides: {} });
+    }
+  });
+
   it("marks matches and the current line", () => {
     const doc = Text.of(["ab", "order order", "x"]);
     const set = previewDecorations(doc, 1, [
@@ -88,6 +122,18 @@ describe("CodePreview", () => {
     expect(container.querySelector(".cm-content")?.textContent).toContain("val order = 1");
     expect(container.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("true");
     expect(container.querySelector(".cm-openidea-searchResult")?.textContent).toBe("order");
+  });
+
+  it("shows bookmark markers in the gutter when requested", async () => {
+    useBookmarks.setState({
+      items: [{ path, line: 1, text: "val order = 1", created: 1, list: "default" }],
+    });
+    const { container } = render(<CodePreview path={path} line={1} highlights={[]} showBookmarkGutter />);
+    await preview(container);
+    expect(container.querySelector(".cm-openidea-bookmarkMarker")).toHaveAttribute(
+      "aria-label",
+      "Bookmark: val order = 1",
+    );
   });
 
   it("nests matches inside syntax token spans, as find matches in an editor tab", async () => {

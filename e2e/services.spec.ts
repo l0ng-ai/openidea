@@ -2,34 +2,39 @@ import type { Page } from "@playwright/test";
 import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
 
 /** Supply detected configurations without launching desktop processes. */
-async function configure(page: Page, extra = 0) {
-  await page.evaluate(async (extra) => {
-    const storePath = "/src/features/run/store.ts";
-    const projectPath = "/src/platform/project.ts";
-    const { useRun } = await import(storePath);
-    const { useProject } = await import(projectPath);
-    localStorage.setItem(`openidea.services.runTypes:${useProject.getState().project.root}`, '["spring-boot","npm"]');
-    useRun.setState({
-      configs: [
-        ["gateway", "spring-boot"],
-        ["portal", "spring-boot"],
-        ["web", "npm"],
-        ["worker", "npm"],
-        ...Array.from({ length: extra }, (_, i) => [`app-${i}`, "spring-boot"]),
-      ].map(([id, kind]) => ({
-        id,
-        name: id,
-        kind,
-        command: kind,
-        args: [],
-        env: {},
-        cwd: null,
-        detected: true,
-        isTest: false,
-        debugAdapter: null,
-      })),
-    });
-  }, extra);
+async function configure(page: Page, extra = 0, useDefaults = false) {
+  await page.evaluate(
+    async ({ extra, useDefaults }) => {
+      const storePath = "/src/features/run/store.ts";
+      const projectPath = "/src/platform/project.ts";
+      const { useRun } = await import(storePath);
+      const { useProject } = await import(projectPath);
+      const key = `openidea.services.runTypes:${useProject.getState().project.root}`;
+      if (useDefaults) localStorage.removeItem(key);
+      else localStorage.setItem(key, '["spring-boot","npm"]');
+      useRun.setState({
+        configs: [
+          ["gateway", "spring-boot"],
+          ["portal", "spring-boot"],
+          ["web", "npm"],
+          ["worker", "npm"],
+          ...Array.from({ length: extra }, (_, i) => [`app-${i}`, "spring-boot"]),
+        ].map(([id, kind]) => ({
+          id,
+          name: id,
+          kind,
+          command: kind,
+          args: [],
+          env: {},
+          cwd: null,
+          detected: true,
+          isTest: false,
+          debugAdapter: null,
+        })),
+      });
+    },
+    { extra, useDefaults },
+  );
   if (!(await page.getByRole("tree", { name: "Services", exact: true }).isVisible()))
     await page.keyboard.press("Meta+8");
   await expect(page.getByRole("tree", { name: "Services", exact: true })).toBeVisible();
@@ -47,6 +52,36 @@ async function move(page: Page, source: string, target: string) {
   await page.mouse.move(to.x + 70, to.y + 3, { steps: 8 });
   await page.mouse.up();
 }
+
+test("Services shows Spring Boot run configurations and their running ports by default", async ({
+  workbench: page,
+}) => {
+  await configure(page, 0, true);
+  const tree = page.getByRole("tree", { name: "Services", exact: true });
+  await expect(tree.getByRole("treeitem")).toHaveText(["Spring Boot", "gateway", "portal"]);
+  await page.evaluate(async () => {
+    const storePath = "/src/features/run/store.ts";
+    const { useRun } = (await import(/* @vite-ignore */ storePath)) as typeof import("../src/features/run/store");
+    const config = useRun.getState().configs.find((config) => config.id === "gateway")!;
+    useRun.setState({
+      sessions: [
+        {
+          id: "gateway-run",
+          config,
+          runId: null,
+          status: "running",
+          exitCode: null,
+          startedAt: Date.now(),
+          endedAt: null,
+          stdinClosed: true,
+          httpPort: 8080,
+          httpPath: "/api",
+        },
+      ],
+    });
+  });
+  await expect(tree.getByRole("treeitem", { name: /gateway/ })).toContainText(":8080/api/");
+});
 
 test("Services favors details and stacks the panes when docked to the side", async ({ workbench: page }) => {
   await configure(page);
@@ -111,6 +146,7 @@ test("service pointer ordering works for Java and npm and survives reload", asyn
 });
 
 test("service dragging scrolls across virtual rows without losing source identity", async ({ workbench: page }) => {
+  test.setTimeout(45_000);
   await configure(page, 100);
   const tree = page.getByRole("tree", { name: "Services", exact: true });
   const source = tree.getByRole("treeitem", { name: "portal", exact: true });
@@ -121,7 +157,10 @@ test("service dragging scrolls across virtual rows without losing source identit
   await page.mouse.move(from.x + 70, from.y + from.height / 2);
   await page.mouse.down();
   await page.mouse.move(bounds.x + 100, bounds.y + bounds.height - 5, { steps: 8 });
-  await expect.poll(() => tree.evaluate((el) => el.scrollTop)).toBeGreaterThan(1000);
+  // Portal is the third row and the tree renders twelve overscan rows, so sixteen row heights
+  // are enough to detach it; a fixed 1000px depended on a busy runner's animation-frame rate.
+  const virtualized = Math.ceil(16 * from.height);
+  await expect.poll(() => tree.evaluate((el) => el.scrollTop), { timeout: 20_000 }).toBeGreaterThan(virtualized);
   const target = tree.getByRole("treeitem", { name: "app-99", exact: true });
   await target.scrollIntoViewIfNeeded();
   const to = await target.boundingBox();
@@ -911,4 +950,606 @@ test("Docker volume, Compose, and container dashboards show volume disk usage", 
   await detail.getByRole("button", { name: /selfhost-github-runner-1/ }).click();
   await expect(detail.getByText("Volume & Bind Mounts")).toBeVisible();
   await expect(detail).toContainText("380.2kB");
+});
+
+test("Services Docker routes to the remote host daemon and switches back on disconnect", async ({
+  workbench: page,
+}) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const localSnapshot = {
+      availability: { kind: "ready", clientVersion: "28.0.1", serverVersion: "28.0.1", context: "desktop-linux" },
+      executable: "/Applications/Docker.app/Contents/Resources/bin/docker",
+      containers: [
+        {
+          id: "local-1",
+          name: "local-dev-nginx",
+          image: "nginx:alpine",
+          command: "nginx -g 'daemon off;'",
+          state: "running",
+          status: "Up 3 hours",
+          ports: "8080->80/tcp",
+          createdAt: "2026-11-26T20:00:00Z",
+          composeProject: null,
+          composeService: null,
+          composeWorkingDir: null,
+          composeFiles: [],
+          mounts: [],
+          networks: ["bridge"],
+        },
+      ],
+      images: [],
+      volumes: [],
+      networks: [],
+      errors: [],
+    };
+
+    const remoteContainers = [
+      {
+        id: "ec397677d395",
+        name: "selfhost-runner-github-runner-1",
+        image: "myoung34/github-runner:2.338.2-ubuntu-noble",
+        command: '"/bin/bash -ec \'mkdir…"',
+        state: "running",
+        status: "Up 7 minutes",
+        ports: "",
+        createdAt: "2026-11-26T20:40:00Z",
+        composeProject: "selfhost-runner",
+        composeService: "github-runner-1",
+        composeWorkingDir: "/home/deng/selfhost-runner",
+        composeFiles: ["/home/deng/selfhost-runner/docker-compose.yml"],
+        mounts: [],
+        networks: ["selfhost_default"],
+      },
+      {
+        id: "4d7591278f60",
+        name: "selfhost-runner-github-runner-2",
+        image: "myoung34/github-runner:2.338.2-ubuntu-noble",
+        command: '"/bin/bash -ec \'mkdir…"',
+        state: "running",
+        status: "Up 7 minutes",
+        ports: "",
+        createdAt: "2026-11-26T20:40:00Z",
+        composeProject: "selfhost-runner",
+        composeService: "github-runner-2",
+        composeWorkingDir: "/home/deng/selfhost-runner",
+        composeFiles: ["/home/deng/selfhost-runner/docker-compose.yml"],
+        mounts: [],
+        networks: ["selfhost_default"],
+      },
+    ];
+
+    (window as unknown as { __emitRemoteDockerEvent?: () => void }).__emitRemoteDockerEvent = undefined;
+
+    window.__ipc.handlers.docker_settings = () => ({
+      connections: [{ id: "local", name: "Docker", endpoint: { kind: "default" } }],
+      registries: [],
+    });
+    window.__ipc.handlers.docker_snapshot = () => localSnapshot;
+    window.__ipc.handlers.docker_events = () => new Promise(() => {});
+    window.__ipc.handlers.cancel_request = () => null;
+
+    window.__ipc.handlers.remote_invoke = ({ cmd, args, onChannel }) => {
+      const parsed = JSON.parse(String(args ?? "{}")) as Record<string, unknown>;
+      if (cmd === "docker_settings") {
+        return JSON.stringify({
+          connections: [{ id: "remote", name: "Docker", endpoint: { kind: "default" } }],
+          registries: [],
+        });
+      }
+      if (cmd === "docker_snapshot") {
+        return JSON.stringify({
+          availability: { kind: "ready", clientVersion: "28.0.1", serverVersion: "28.0.1", context: "default" },
+          executable: "/usr/bin/docker",
+          containers: [...remoteContainers],
+          images: [],
+          volumes: [],
+          networks: [],
+          errors: [],
+        });
+      }
+      if (cmd === "docker_events") {
+        const eventChannelId = (parsed.onEvent as { $channel: number }).$channel;
+        (window as unknown as { __emitRemoteDockerEvent?: () => void }).__emitRemoteDockerEvent = () => {
+          remoteContainers.push({
+            ...remoteContainers[0]!,
+            id: "256e85609198",
+            name: "selfhost-runner-github-runner-3",
+            composeService: "github-runner-3",
+          });
+          window.__ipc.send(onChannel, {
+            id: eventChannelId,
+            data: JSON.stringify({ kind: "container", action: "start", id: "256e85609198" }),
+          });
+        };
+        return new Promise(() => {});
+      }
+      if (cmd === "cancel_request") return JSON.stringify(null);
+      throw { kind: "unavailable", message: `remote ${String(cmd)} is not stubbed`, detail: null };
+    };
+
+    const storeMod = "/src/features/services/store.ts";
+    const { loadSettings, useServices } = await import(/* @vite-ignore */ storeMod);
+    useServices.setState({ settings: null, conns: {} });
+    await loadSettings();
+  });
+
+  // 1. Local window initially shows the local desktop-linux Docker daemon and its container.
+  await page.keyboard.press("Meta+8");
+  const services = page.getByRole("region", { name: "Services", exact: true });
+  const tree = services.getByRole("tree", { name: "Services", exact: true });
+  await expect(tree.getByRole("treeitem", { name: /desktop-linux/ })).toBeVisible();
+  await tree.getByRole("treeitem", { name: /^Containers\b/ }).click();
+  await page.keyboard.press("ArrowRight");
+  await expect(tree.getByRole("treeitem", { name: /local-dev-nginx/ })).toBeVisible();
+
+  // 2. Attaching the window to SSH host deng@deng-thinkpad.local switches Services to remote Docker.
+  await page.evaluate(async () => {
+    const remoteMod = "/src/platform/remote.ts";
+    const projectMod = "/src/platform/project.ts";
+    const { enableRemote } = await import(/* @vite-ignore */ remoteMod);
+    const { useProject } = await import(/* @vite-ignore */ projectMod);
+    enableRemote({
+      target: { kind: "ssh", config: "thinkpad" },
+      root: useProject.getState().project.root,
+      host: "deng@deng-thinkpad.local",
+      os: "linux",
+      commands: ["docker_settings", "docker_snapshot", "docker_events", "cancel_request"],
+    });
+  });
+
+  await expect(page.getByRole("button", { name: "SSH: deng@deng-thinkpad.local" })).toBeVisible();
+  await expect(tree.getByRole("treeitem", { name: /desktop-linux/ })).toHaveCount(0);
+  const composeNode = tree.getByRole("treeitem", { name: /Docker-compose: selfhost-runner/ });
+  await expect(composeNode).toBeVisible();
+  await composeNode.click();
+  await page.keyboard.press("ArrowRight");
+  await expect(tree.getByRole("treeitem", { name: /github-runner-1/ })).toBeVisible();
+  await expect(tree.getByRole("treeitem", { name: /github-runner-2/ })).toBeVisible();
+
+  const remoteCmds = (await ipcCalls(page, "remote_invoke")).map((c) => c.cmd);
+  expect(remoteCmds).toContain("docker_settings");
+  expect(remoteCmds).toContain("docker_snapshot");
+  expect(remoteCmds).toContain("docker_events");
+
+  // 3. Live docker_events streamed from the remote daemon update the Services tree in place.
+  await page.evaluate(() => {
+    (window as unknown as { __emitRemoteDockerEvent?: () => void }).__emitRemoteDockerEvent?.();
+  });
+  await expect(tree.getByRole("treeitem", { name: /github-runner-3/ })).toBeVisible();
+
+  // 4. Disconnecting from the remote host restores the local Docker connection.
+  await page.evaluate(async () => {
+    const remoteMod = "/src/platform/remote.ts";
+    const { disableRemote } = await import(/* @vite-ignore */ remoteMod);
+    disableRemote();
+  });
+  await expect(tree.getByRole("treeitem", { name: /desktop-linux/ })).toBeVisible();
+  await expect(tree.getByRole("treeitem", { name: /selfhost-runner/ })).toHaveCount(0);
+});
+
+test("Docker container dashboard renders synchronized 2x2 metrics charts and collapses cleanly when narrow", async ({
+  workbench: page,
+}) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const containerId = "aa4adbf07a7a1234567890abcdef1234567890abcdef1234567890abcdef1234";
+    const snapshot = {
+      availability: { kind: "ready", clientVersion: "28.0.1", serverVersion: "28.0.1", context: "desktop-linux" },
+      executable: "/usr/local/bin/docker",
+      containers: [
+        {
+          id: containerId,
+          name: "openidea-bench-arm64",
+          image: "rust:1.99.1-bookworm",
+          command: "tail -f /dev/null",
+          state: "running",
+          status: "Up 4 minutes",
+          ports: "",
+          createdAt: "2026-12-04T18:12:06Z",
+          composeProject: null,
+          composeService: null,
+          composeWorkingDir: null,
+          composeFiles: [],
+          mounts: [],
+          networks: [],
+          labels: {},
+        },
+      ],
+      images: [],
+      volumes: [],
+      networks: [],
+      errors: [],
+    };
+    window.__ipc.handlers.docker_settings = () => ({
+      connections: [{ id: "local", name: "Docker", endpoint: { kind: "default" } }],
+      registries: [],
+    });
+    window.__ipc.handlers.docker_snapshot = () => snapshot;
+    window.__ipc.handlers.docker_events = () => new Promise(() => {});
+    window.__ipc.handlers.docker_inspect = () =>
+      JSON.stringify([
+        {
+          Created: "2026-12-04T18:12:06Z",
+          State: { Status: "running", Running: true, Pid: 6927, StartedAt: "2026-12-04T18:12:06Z" },
+          HostConfig: { RestartPolicy: { Name: "no", MaximumRetryCount: 0 } },
+          Config: { Entrypoint: [], Cmd: ["tail", "-f", "/dev/null"], Env: [], Labels: {} },
+          Mounts: [],
+          NetworkSettings: { Ports: {}, Networks: {} },
+        },
+      ]);
+    window.__ipc.handlers.docker_container_stats_stream = ({ onSample }) => {
+      const GiB = 1024 ** 3;
+      const MiB = 1024 ** 2;
+      const t0 = Date.parse("2026-12-04T18:12:00Z");
+      const cpuSeries = [32, 21, 30, 26, 12, 27, 6, 4, 1, 2, 0.5, 0.2, 0.1, 0.0];
+      let diskRead = 40_000_000;
+      let diskWrite = 500_000_000;
+      let netRx = 20_000_000;
+      let netTx = 200_000;
+      queueMicrotask(() => {
+        for (let i = 0; i < cpuSeries.length; i++) {
+          diskRead += i < 6 ? 38_000_000 : 1_000_000;
+          diskWrite += i < 5 ? 1_800_000_000 : i < 8 ? 600_000_000 : 20_000_000;
+          netRx += i < 4 ? 62_000_000 : 1_500_000;
+          netTx += i < 5 ? 180_000 : 20_000;
+          window.__ipc.send(onSample, {
+            timestampMs: t0 + i * 5000,
+            cpuPercent: cpuSeries[i]!,
+            onlineCpus: 16,
+            memUsedBytes: Math.round((780 + i * 11) * MiB),
+            memLimitBytes: Math.round(114.3 * GiB),
+            memPercent: ((780 + i * 11) * MiB * 100) / (114.3 * GiB),
+            netRxBytes: netRx,
+            netTxBytes: netTx,
+            diskReadBytes: diskRead,
+            diskWriteBytes: diskWrite,
+            pids: 1 + (i < 6 ? 8 : 0),
+            approximateIo: false,
+          });
+        }
+      });
+      return new Promise(() => {});
+    };
+    window.__ipc.handlers.cancel_request = () => null;
+
+    const storeMod = "/src/features/services/store.ts";
+    const treeMod = "/src/features/services/tree.ts";
+    const { useServices } = await import(/* @vite-ignore */ storeMod);
+    const { useServicesTree } = await import(/* @vite-ignore */ treeMod);
+
+    useServices.setState({
+      settings: { connections: [{ id: "local", name: "Docker", endpoint: { kind: "default" } }], registries: [] },
+      conns: { local: { snapshot, loading: false, error: null } },
+      detailTab: "dashboard",
+    });
+    useServicesTree.setState({
+      expanded: new Set(["docker:local", "docker:local:group:containers"]),
+      selectedKey: `docker:local:container:${containerId}`,
+      selectedKeys: new Set([`docker:local:container:${containerId}`]),
+    });
+  });
+
+  await page.keyboard.press("Meta+8");
+  const services = page.getByRole("region", { name: "Services", exact: true });
+  const detail = services.locator("[data-panel][id=services-detail]");
+
+  const cpuCard = detail.getByRole("group", { name: "CPU" });
+  const memCard = detail.getByRole("group", { name: "Memory" });
+  const diskCard = detail.getByRole("group", { name: "Disk I/O" });
+  const netCard = detail.getByRole("group", { name: "Network I/O" });
+  await cpuCard.scrollIntoViewIfNeeded();
+  await expect(cpuCard).toBeVisible();
+  await expect(memCard).toBeVisible();
+  await expect(diskCard).toBeVisible();
+  await expect(netCard).toBeVisible();
+
+  // Wide bottom-docked panel lays cards out in a 2x2 grid (CPU & Memory on row 1, Disk & Net on row 2).
+  const cpuBox = (await cpuCard.boundingBox())!;
+  const memBox = (await memCard.boundingBox())!;
+  const diskBox = (await diskCard.boundingBox())!;
+  const netBox = (await netCard.boundingBox())!;
+  expect(Math.abs(cpuBox.y - memBox.y)).toBeLessThan(2);
+  expect(memBox.x).toBeGreaterThan(cpuBox.x + cpuBox.width - 2);
+  expect(Math.abs(diskBox.y - netBox.y)).toBeLessThan(2);
+  expect(diskBox.y).toBeGreaterThan(cpuBox.y + cpuBox.height - 2);
+
+  // Hovering CPU chart draws synchronized crosshairs (4 vertical lines + 6 series dots) across all 4 cards.
+  const cpuSvg = cpuCard.locator("svg");
+  const svgBox = (await cpuSvg.boundingBox())!;
+  await page.mouse.move(svgBox.x + svgBox.width * 0.35, svgBox.y + svgBox.height * 0.5);
+  await expect(detail.locator("line[class*='chartCrosshair']")).toHaveCount(4);
+  await expect(detail.locator("circle[class*='chartCrosshairDot']")).toHaveCount(6);
+
+  // Switching I/O mode to Total switches Disk I/O chart axis and primary readout to cumulative bytes.
+  await detail.getByRole("radiogroup", { name: "I/O chart mode" }).getByRole("radio", { name: "Total" }).click();
+  await expect(diskCard.locator("svg")).toContainText("15 GB");
+  await expect(diskCard.locator("svg")).not.toContainText("/s");
+
+  // Narrow side-docked panel (< 520px) collapses cleanly to a single column.
+  await page.evaluate(async () => {
+    const path = "/src/workbench/toolwindows/store.ts";
+    const { moveToolWindow, setToolWindowSize } = await import(/* @vite-ignore */ path);
+    moveToolWindow("services", "right");
+    setToolWindowSize("right", 340);
+  });
+  await cpuCard.scrollIntoViewIfNeeded();
+  const narrowCpu = (await cpuCard.boundingBox())!;
+  const narrowMem = (await memCard.boundingBox())!;
+  expect(Math.abs(narrowCpu.x - narrowMem.x)).toBeLessThan(2);
+  expect(narrowMem.y).toBeGreaterThan(narrowCpu.y + narrowCpu.height - 2);
+});
+
+test("Compose Project dashboard renders Services table above aggregate Project Resource Usage charts with synchronized scrub attribution", async ({
+  workbench: page,
+}) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const makeContainer = (idx: number) => ({
+      id: `runner-${idx}`,
+      name: `selfhost-runner-github-runner-${idx}`,
+      image: "selfhost-runner-github-runner",
+      command: "/entrypoint.sh",
+      state: "running",
+      status: "Up 4 minutes",
+      ports: "",
+      createdAt: "2026-12-04T18:12:06Z",
+      composeProject: "selfhost-runner",
+      composeService: "github-runner",
+      composeWorkingDir: "/Users/dev/openidea/scripts/selfhost-runner",
+      composeFiles: ["/Users/dev/openidea/scripts/selfhost-runner/docker-compose.yml"],
+      mounts: ["selfhost-runner_runner-persist"],
+      networks: ["selfhost-runner_default"],
+      labels: {},
+    });
+    const snapshot = {
+      availability: { kind: "ready", clientVersion: "28.0.1", serverVersion: "28.0.1", context: "desktop-linux" },
+      executable: "/usr/local/bin/docker",
+      containers: [makeContainer(1), makeContainer(2), makeContainer(3), makeContainer(4)],
+      images: [],
+      volumes: [
+        {
+          name: "selfhost-runner_runner-persist",
+          driver: "local",
+          mountpoint: "/var/lib/docker/volumes/selfhost-runner_runner-persist/_data",
+          composeProject: "selfhost-runner",
+          scope: "local",
+          labels: { "com.docker.compose.project": "selfhost-runner", "com.docker.compose.volume": "runner-persist" },
+        },
+      ],
+      networks: [],
+      errors: [],
+    };
+    const liveStats: Record<string, Record<string, string>> = {
+      "runner-1": {
+        cpuPerc: "0.20%",
+        memUsage: "71.46MiB / 114.3GiB",
+        memPerc: "0.06%",
+        netIo: "200kB / 18kB",
+        blockIo: "36MB / 1.2MB",
+        pids: "17",
+      },
+      "runner-2": {
+        cpuPerc: "0.15%",
+        memUsage: "38.18MiB / 114.3GiB",
+        memPerc: "0.03%",
+        netIo: "190kB / 16kB",
+        blockIo: "300kB / 560kB",
+        pids: "17",
+      },
+      "runner-3": {
+        cpuPerc: "2.10%",
+        memUsage: "117.2MiB / 114.3GiB",
+        memPerc: "0.10%",
+        netIo: "210kB / 20kB",
+        blockIo: "90MB / 1.4MB",
+        pids: "16",
+      },
+      "runner-4": {
+        cpuPerc: "0.05%",
+        memUsage: "38.5MiB / 114.3GiB",
+        memPerc: "0.03%",
+        netIo: "180kB / 15kB",
+        blockIo: "280kB / 540kB",
+        pids: "18",
+      },
+    };
+
+    window.__ipc.handlers.docker_settings = () => ({
+      connections: [{ id: "local", name: "Docker", endpoint: { kind: "default" } }],
+      registries: [],
+    });
+    window.__ipc.handlers.docker_snapshot = () => snapshot;
+    window.__ipc.handlers.docker_events = () => new Promise(() => {});
+    window.__ipc.handlers.docker_volume_sizes = () => ({ "selfhost-runner_runner-persist": "1.269MB" });
+    window.__ipc.handlers.docker_container_stats = ({ id }) => liveStats[String(id)];
+    window.__ipc.handlers.cancel_request = () => null;
+
+    const storeMod = "/src/features/services/store.ts";
+    const treeMod = "/src/features/services/tree.ts";
+    const composeMod = "/src/features/services/composeStats.ts";
+    const { useServices } = await import(/* @vite-ignore */ storeMod);
+    const { useServicesTree } = await import(/* @vite-ignore */ treeMod);
+    const { composeStatsScope, pushComposeStatsTick } = await import(/* @vite-ignore */ composeMod);
+
+    const scope = composeStatsScope("local", "selfhost-runner");
+    const t0 = Date.now() - 30_000;
+    // Seed an earlier CPU spike on runner-3 (92.40%) so scrubbing attributes it in the Services table.
+    pushComposeStatsTick(
+      scope,
+      {
+        "runner-1": {
+          cpuPerc: "0.02%",
+          memUsage: "70MiB / 114.3GiB",
+          memPerc: "0.06%",
+          netIo: "170kB / 14kB",
+          blockIo: "34MB / 1MB",
+          pids: "17",
+        },
+        "runner-2": {
+          cpuPerc: "0.11%",
+          memUsage: "38MiB / 114.3GiB",
+          memPerc: "0.03%",
+          netIo: "172kB / 15kB",
+          blockIo: "260kB / 520kB",
+          pids: "17",
+        },
+        "runner-3": {
+          cpuPerc: "92.40%",
+          memUsage: "115MiB / 114.3GiB",
+          memPerc: "0.10%",
+          netIo: "176kB / 14kB",
+          blockIo: "85MB / 1.1MB",
+          pids: "16",
+        },
+        "runner-4": {
+          cpuPerc: "0.02%",
+          memUsage: "38MiB / 114.3GiB",
+          memPerc: "0.03%",
+          netIo: "175kB / 15kB",
+          blockIo: "266kB / 528kB",
+          pids: "18",
+        },
+      },
+      t0,
+    );
+    pushComposeStatsTick(
+      scope,
+      {
+        "runner-1": {
+          cpuPerc: "0.10%",
+          memUsage: "71MiB / 114.3GiB",
+          memPerc: "0.06%",
+          netIo: "185kB / 16kB",
+          blockIo: "35MB / 1.1MB",
+          pids: "17",
+        },
+        "runner-2": {
+          cpuPerc: "0.12%",
+          memUsage: "38MiB / 114.3GiB",
+          memPerc: "0.03%",
+          netIo: "180kB / 15.5kB",
+          blockIo: "280kB / 540kB",
+          pids: "17",
+        },
+        "runner-3": {
+          cpuPerc: "44.00%",
+          memUsage: "116MiB / 114.3GiB",
+          memPerc: "0.10%",
+          netIo: "195kB / 18kB",
+          blockIo: "88MB / 1.3MB",
+          pids: "16",
+        },
+        "runner-4": {
+          cpuPerc: "0.03%",
+          memUsage: "38.2MiB / 114.3GiB",
+          memPerc: "0.03%",
+          netIo: "178kB / 15kB",
+          blockIo: "272kB / 535kB",
+          pids: "18",
+        },
+      },
+      t0 + 3000,
+    );
+
+    useServices.setState({
+      settings: { connections: [{ id: "local", name: "Docker", endpoint: { kind: "default" } }], registries: [] },
+      conns: { local: { snapshot, loading: false, error: null } },
+      detailTab: "dashboard",
+    });
+    useServicesTree.setState({
+      expanded: new Set(["docker:local", "docker:local:compose:selfhost-runner"]),
+      selectedKey: "docker:local:compose:selfhost-runner",
+      selectedKeys: new Set(["docker:local:compose:selfhost-runner"]),
+    });
+  });
+
+  await page.keyboard.press("Meta+8");
+  const services = page.getByRole("region", { name: "Services", exact: true });
+  const detail = services.locator("[data-panel][id=services-detail]");
+
+  const table = detail.locator("table");
+  const cpuCard = detail.getByRole("group", { name: "CPU" });
+  const memCard = detail.getByRole("group", { name: "Memory" });
+  await expect(table).toBeVisible();
+  await expect(table.locator("thead th")).toHaveText([
+    "Service",
+    "Status",
+    "CPU",
+    "Memory",
+    "Disk I/O",
+    "Network I/O",
+    "PIDs",
+  ]);
+  await expect(detail.getByText("Project Resource Usage")).toBeVisible();
+  await cpuCard.scrollIntoViewIfNeeded();
+  await expect(cpuCard).toBeVisible();
+  await expect(memCard).toBeVisible();
+
+  // Services table stays above the 2x2 Project Resource Usage charts.
+  const tableBox = (await table.boundingBox())!;
+  const cpuBox = (await cpuCard.boundingBox())!;
+  const memBox = (await memCard.boundingBox())!;
+  expect(cpuBox.y).toBeGreaterThan(tableBox.y + tableBox.height - 2);
+  expect(Math.abs(cpuBox.y - memBox.y)).toBeLessThan(2);
+  expect(memBox.x).toBeGreaterThan(cpuBox.x + cpuBox.width - 2);
+
+  // Keyboard scrubbing to the first tick attributes the 92.40% CPU spike to runner-3 in the Services table.
+  const metricsRegion = detail.getByRole("region", { name: "Container resource metrics" });
+  await metricsRegion.focus();
+  await page.keyboard.press("Home");
+  await expect(detail.getByText(/^Snapshot /)).toBeVisible();
+  await expect(detail.locator("tr", { hasText: "selfhost-runner-github-runner-3" })).toContainText("92.40%");
+  await page.keyboard.press("Escape");
+  await expect(detail.getByText(/^Snapshot /)).toHaveCount(0);
+  await expect(detail.locator("tr", { hasText: "selfhost-runner-github-runner-3" })).toContainText("2.10%");
+});
+
+test("Services context menu shows shortcuts and keyboard shortcuts control the selected service", async ({
+  workbench: page,
+}) => {
+  await configure(page);
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const h = window.__ipc.handlers;
+    let nextId = 41;
+    h.run_configs = () => [];
+    h.run_apply_settings = (args) => args.configs;
+    h.run_start = (args) => {
+      const id = ++nextId;
+      const cfg = (args as { config: { id: string; name: string } }).config;
+      return { id, configId: cfg.id, name: cfg.name, pid: 4200 + id, running: true, pty: false };
+    };
+    h.run_stop = () => {
+      window.__ipc.emit({ type: "runExited", run: 42, code: 143 });
+      window.__ipc.emit({ type: "runExited", run: 43, code: 143 });
+      return null;
+    };
+  });
+
+  const tree = page.getByRole("tree", { name: "Services", exact: true });
+  const web = tree.getByRole("treeitem", { name: /web/ });
+  await web.click({ button: "right" });
+  const menu = page.getByRole("menu");
+  await expect(menu.getByRole("menuitem", { name: /^Run\b/ })).toContainText("⌃R");
+  await expect(menu.getByRole("menuitem", { name: /^Debug\b/ })).toContainText("⌃D");
+  await expect(menu.getByRole("menuitem", { name: /^Stop\b/ })).toContainText("⌘F2");
+  await page.keyboard.press("Escape");
+
+  // Trigger Run with Ctrl+R while focused in Services, then verify Rerun shows ⌘R and Meta+R reruns it.
+  await web.click();
+  await page.keyboard.press("Control+r");
+  await expect.poll(async () => (await ipcCalls(page, "run_start")).length).toBe(1);
+
+  await web.click({ button: "right" });
+  await expect(page.getByRole("menu").getByRole("menuitem", { name: /^Rerun\b/ })).toContainText("⌘R");
+  await page.keyboard.press("Escape");
+
+  await web.click();
+  await page.keyboard.press("Meta+r");
+  await expect.poll(async () => (await ipcCalls(page, "run_start")).length).toBe(2);
+
+  await web.click();
+  await page.keyboard.press("Meta+F2");
+  await expect.poll(async () => (await ipcCalls(page, "run_stop")).length).toBe(1);
 });

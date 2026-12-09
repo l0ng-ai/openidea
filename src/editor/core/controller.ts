@@ -12,7 +12,7 @@ import { create } from "zustand";
 import { setContext } from "@/platform/context";
 import { formatBinding, hostBinding, shortcutLabel } from "@/platform/keymap";
 import { isSameOrInside } from "@/platform/paths";
-import { basename, dirname, useProject } from "@/platform/project";
+import { basename, dirname, relativePath, useProject } from "@/platform/project";
 import { editorPrefs } from "@/platform/editorSettings";
 import {
   _emitEditorEvent,
@@ -20,7 +20,11 @@ import {
   _provideNavigationHistory,
   _provideOpenEditorPaths,
   _setActiveEditor,
+  focusedCellEditor,
+  isLibraryPath,
+  markLibraryFile,
   shownLine,
+  type DocumentAttachmentOptions,
   type NavigationLocation,
 } from "@/editor/api";
 import {
@@ -33,6 +37,7 @@ import {
   opensExternally,
   resolveFileEditor,
   textEditorWrapperFor,
+  vcsMenuLabel,
   uriOpenerFor,
   useContributions,
   useEditorDocuments,
@@ -40,12 +45,14 @@ import {
   useTextEditorWrappers,
   type EditorCloseSession,
   type EditorInput,
+  type EditorKindContribution,
   type OpenOptions,
   type FileEditorResolution,
   type OpenEditorTab,
   type TextEditorWrapperContribution,
 } from "@/workbench/contributions";
 import { useDistractionFree } from "@/workbench/distractionFree";
+import { useLineNumberOptions } from "./cm/lineNumberOptions";
 import { restoreMaximizedToolWindow } from "@/workbench/toolwindows/store";
 import { ask, confirm } from "@/workbench/messages";
 import { t, tx } from "@/platform/i18n";
@@ -59,6 +66,7 @@ import { isUntitledUri, untitledTitle } from "@/platform/virtualDocs";
 import { isRemoteWindow, projectLocation } from "@/platform/remote";
 import { auxiliaryWindow } from "@/platform/auxWindow";
 import { fileIconName, showContextMenu, type MenuItem } from "@/ui";
+import { FILE_COLOR_NAMES, ownFileColor } from "@/platform/fileColors";
 import { canOpenWithSystemApp, canRevealInFileManager, fileManagerName } from "@/platform/fileManager";
 import {
   activateTab,
@@ -97,6 +105,7 @@ import {
   type TabsState,
 } from "./model/tabs";
 import { DocumentManager, useDocMeta } from "./model/document";
+import { attachDocument } from "./model/attachment";
 import { installDiskSync } from "./diskSync";
 import {
   closedDocuments,
@@ -112,13 +121,22 @@ import {
 import { EditorSlot, type SlotHost } from "./model/slot";
 import { NavigationHistory } from "./model/navHistory";
 import { EditHistory } from "./model/editHistory";
-import { loadSession, restoreTabsState, serializeSession, storeSession, type FileViewState } from "./model/session";
+import {
+  loadSession,
+  restoreTabsState,
+  serializeSession,
+  sessionLibraryFiles,
+  storeSession,
+  type FileViewState,
+} from "./model/session";
 import { docBackend, type DocBackend } from "./backend";
 import { isClassFile } from "@/platform/classFiles";
 import { isVirtualUri, virtualDocument } from "@/platform/virtualDocs";
 import type { VirtualDocument } from "@/platform/ipc";
 import type { Scheduler } from "./sync/DocSync";
 import { selectedLineContext, selectedLines } from "./selectedLines";
+import { clearBreadcrumbOverrides, pruneBreadcrumbOverrides } from "./breadcrumbs";
+import { isMaximizedInSplit, toggleMaximizedInSplit } from "./splitSizes";
 
 export const fileKey = (path: string) => `file:${path}`;
 export const fileInput = (path: string): EditorInput => ({ kind: "file", key: fileKey(path), path });
@@ -225,6 +243,9 @@ function isTextTab(tab: Tab | null | undefined): tab is Tab & { input: { path: s
   return !!tab && isTextInput(tab.input);
 }
 
+/** Remembered view states of closed files, least-recently-used evicted past this. */
+const CLOSED_VIEWS_CAP = 200;
+
 /** Keys of untitled buffers whose last tab the transition `before` → `after` closes. */
 function closedUntitledKeys(before: TabsState, after: TabsState): string[] {
   const open = openKeys(after);
@@ -242,6 +263,15 @@ interface OpenRequest {
   sequence: number;
   activation: number;
   pane: string;
+}
+
+/** A tab asked to rename itself in place. `nonce` restarts an edit that is already open. */
+export const useTabRename = create<{ target: { paneId: string; tabId: string; nonce: number } | null }>(() => ({
+  target: null,
+}));
+
+export function requestTabRename(paneId: string, tabId: string) {
+  useTabRename.setState((s) => ({ target: { paneId, tabId, nonce: (s.target?.nonce ?? 0) + 1 } }));
 }
 
 /** Tab title of an editor input: the file name, or what its editor kind calls it. */
@@ -280,6 +310,16 @@ export function tabTrailing(input: EditorInput, kinds: EditorKinds): ReactNode {
   }
 }
 
+/** A kind's tab tint; `undefined` when it has none (the tab falls back to file colours). */
+export function tabTint(input: EditorInput, kinds: EditorKinds): string | undefined {
+  const kind = kinds.get(input.kind);
+  try {
+    return kind?.tabTint?.(input);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Unsaved changes or a VCS status: what Close Unmodified Tabs and the tab limit's policy keep. */
 function tabModified(tab: Tab): boolean {
   return (
@@ -288,13 +328,21 @@ function tabModified(tab: Tab): boolean {
   );
 }
 
+/** Whether `input` opens in the preview tab when asked: always for kinds that reuse one, else per the setting. */
+function previewTabsFor(input: EditorInput, kinds: ReadonlyMap<string, EditorKindContribution>): boolean {
+  return editorPrefs().tabs.previewTab || !!kinds.get(input.kind)?.reusesPreviewTab;
+}
+
 export class EditorController implements SlotHost {
   manager: DocumentManager;
   readonly slots = new Map<string, EditorSlot>();
   private pending = new Map<string, Promise<EditorSlot | null>>();
   readonly nav = new NavigationHistory();
+  private readonly vimNav = new NavigationHistory(Date.now, true);
   readonly edits = new EditHistory();
   private navSuppress = 0;
+  /** Caret explicitly placed by a user click/navigation, protected from passive `shownLine` scroll overwrites. */
+  private pinnedNavCaret: { slot: EditorSlot; line: number } | null = null;
   activeSlot: EditorSlot | null = null;
   private statusScheduled = false;
   private disposers: Array<() => void> = [];
@@ -305,6 +353,8 @@ export class EditorController implements SlotHost {
   private sessionTimer: ReturnType<typeof setTimeout> | undefined;
   /** Restored caret / scroll per path, applied when the file's first slot is created. */
   private restoredViews = new Map<string, FileViewState>();
+  /** Last caret / scroll of files whose tab is no longer open (LRU-bounded), restored once on reopen. */
+  private closedViews = new Map<string, FileViewState>();
   /** Tabs created by session restore; dropped silently if their file is gone. */
   private restoredTabs = new Set<string>();
   /** When each input key was last the active tab (a counter, across panes). */
@@ -322,6 +372,7 @@ export class EditorController implements SlotHost {
   private openSequence = 0;
   private selectionRequests = new Map<string, number>();
   private activationGeneration = 0;
+  private navGeneration = 0;
   private admitting = false;
   /** Tabs restored from a saved session: not a user's activation, so a pending open still activates its tab. */
   private restoring = false;
@@ -456,9 +507,12 @@ export class EditorController implements SlotHost {
           this.closeCommitted = false;
           this.preparedDocuments.clear();
           this.nav.clear();
+          this.vimNav.clear();
+          this.pinnedNavCaret = null;
           this.edits.clear();
           this.restoredTabs.clear();
           this.restoredViews.clear();
+          this.closedViews.clear();
           this.projectTransition = this.releaseDocuments(documents.values())
             .catch((e) => this.documentError(e))
             .then(() => {
@@ -474,6 +528,8 @@ export class EditorController implements SlotHost {
     );
     // Gutter, centred column and sticky lines follow Distraction Free Mode.
     this.disposers.push(useDistractionFree.subscribe(() => this.manager.applySettings()));
+    // Vim's `number` / `relativenumber` change every editor's line numbers.
+    this.disposers.push(useLineNumberOptions.subscribe(() => this.manager.applySettings()));
     this.disposers.push(
       useTextEditorWrappers.subscribe(({ wrappers }) => {
         this.upgradeWrappedImageTabs(wrappers);
@@ -483,7 +539,7 @@ export class EditorController implements SlotHost {
     if (this.manager.backend.onFsChanged)
       this.disposers.push(this.manager.backend.onFsChanged((e) => this.onFilesRemoved(e.removed)));
     if (this.manager.backend.onDiskConflict)
-      this.disposers.push(this.manager.backend.onDiskConflict((e) => this.onDiskConflict(e.path)));
+      this.disposers.push(this.manager.backend.onDiskConflict((e) => this.onDiskConflict(e.path, e.deleted)));
     const onWindowBlur = () => {
       if (this.autoSave() && !this.closeSession) {
         void this.manager.saveAll("auto");
@@ -523,8 +579,10 @@ export class EditorController implements SlotHost {
     this.closeSession = null;
     this.closeCommitted = false;
     this.preparedDocuments.clear();
+    this.pinnedNavCaret = null;
     for (const slot of this.slots.values()) slot.dispose();
     this.slots.clear();
+    clearBreadcrumbOverrides();
     this.selectionRequests.clear();
     this.manager.stop();
     useTabs.setState(initialTabsState(), true);
@@ -541,12 +599,26 @@ export class EditorController implements SlotHost {
   private onTabsChanged(prev: TabsState, next: TabsState) {
     const live = new Set<string>();
     for (const p of Object.values(next.panes)) for (const t of p.tabs) live.add(t.id);
+    pruneBreadcrumbOverrides(live);
     for (const id of this.selectionRequests.keys()) if (!live.has(id)) this.selectionRequests.delete(id);
 
     for (const [id, slot] of this.slots) {
       if (!live.has(id)) {
         this.slots.delete(id);
         if (this.activeSlot === slot) this.setActiveSlot(null);
+        // Remember the view state of a file that loses its last tab, so
+        // reopening it can come back where it was (IDEA's editor history).
+        const path = slot.model.path;
+        if (path && !isUntitledUri(path)) {
+          const state = slot.viewState();
+          this.closedViews.delete(path);
+          this.closedViews.set(path, state);
+          while (this.closedViews.size > CLOSED_VIEWS_CAP) {
+            const oldest = this.closedViews.keys().next().value;
+            if (oldest === undefined) break;
+            this.closedViews.delete(oldest);
+          }
+        }
         slot.dispose();
       }
     }
@@ -647,10 +719,13 @@ export class EditorController implements SlotHost {
       if (files[path] && slot.model.lastFocused !== slot && !this.restoredViews.has(path)) continue;
       files[path] = slot.viewState();
     }
+    // Files without an open tab: their last state is remembered, but an open
+    // tab's live view state wins (serializeSession splits `files` by layout).
+    for (const [path, state] of this.closedViews) if (!files[path]) files[path] = state;
     const kinds = useContributions.getState().editorKinds;
     storeSession(
       root,
-      serializeSession(useTabs.getState(), files, (input) => !!kinds.get(input.kind)?.restorable),
+      serializeSession(useTabs.getState(), files, (input) => !!kinds.get(input.kind)?.restorable, isLibraryPath),
     );
   }
 
@@ -687,6 +762,8 @@ export class EditorController implements SlotHost {
     if (this.forgottenSessions.delete(root)) return;
     const session = loadSession(root);
     if (!session) return;
+    // Before the documents open: a library source opens read-only.
+    for (const path of sessionLibraryFiles(session)) markLibraryFile(path);
     const state = restoreTabsState(session, fileKey);
     const kinds = useContributions.getState().editorKinds;
     for (const pane of Object.values(state.panes))
@@ -697,6 +774,7 @@ export class EditorController implements SlotHost {
     const current = useTabs.getState();
     const liveKeys = openKeys(current);
     this.restoredViews = new Map(Object.entries(session.files).filter(([path]) => !liveKeys.has(fileKey(path))));
+    this.closedViews = new Map(Object.entries(session.closed ?? {}).filter(([path]) => !liveKeys.has(fileKey(path))));
     this.restoredTabs = new Set(Object.values(state.panes).flatMap((p) => p.tabs.map((t) => t.id)));
     this.restoring = true;
     try {
@@ -740,6 +818,23 @@ export class EditorController implements SlotHost {
     return this.slots.get(tabId) ?? null;
   }
 
+  /** Attach to a file for an edit without selecting its tab or creating a new one. */
+  async attachDocument(path: string, options?: DocumentAttachmentOptions) {
+    const doc = await attachDocument(this.manager, path, options);
+    if (options?.preserveTabHistory) {
+      const existing = findTab(useTabs.getState(), fileKey(path));
+      if (existing) {
+        try {
+          await this.ensureSlot(existing.tab.id);
+        } catch (e) {
+          doc.release();
+          throw e;
+        }
+      }
+    }
+    return doc;
+  }
+
   /** Creates the slot of a file tab (opening its document) if needed. */
   ensureSlot(tabId: string, init?: { from?: EditorSlot }): Promise<EditorSlot | null> {
     const existing = this.slots.get(tabId);
@@ -765,6 +860,7 @@ export class EditorController implements SlotHost {
           // A file from the saved session no longer exists: drop its tab quietly.
           this.restoredTabs.delete(tabId);
           this.restoredViews.delete(path);
+          this.closedViews.delete(path);
           const loc = this.locateTab(tabId);
           if (loc) this.apply((st) => (st.panes[loc.paneId] ? closeTab(st, loc.paneId, tabId) : st));
           return null;
@@ -787,6 +883,14 @@ export class EditorController implements SlotHost {
     if (restored && !from) {
       this.restoredViews.delete(model.path);
       slot.restoreView(restored);
+    } else if (!from) {
+      // A file that lost its tab comes back where it was; the entry is spent,
+      // so a second reopen starts at the top.
+      const closed = this.closedViews.get(model.path);
+      if (closed) {
+        this.closedViews.delete(model.path);
+        slot.restoreView(closed);
+      }
     }
     this.restoredTabs.delete(tabId);
     const active = this.activeTabOf();
@@ -808,6 +912,7 @@ export class EditorController implements SlotHost {
 
   private setActiveSlot(slot: EditorSlot | null, nonTextTab: Tab | null = null) {
     const changed = slot !== this.activeSlot;
+    if (changed) this.pinnedNavCaret = null;
     this.activeSlot = slot;
     _setActiveEditor(slot?.handle ?? null);
     if (changed) {
@@ -834,7 +939,10 @@ export class EditorController implements SlotHost {
     if (loc) {
       const s = useTabs.getState();
       const next = activateTab(setActivePane(s, loc.paneId), loc.paneId, slot.tabId);
-      if (next !== s) useTabs.setState(next, true);
+      if (next !== s) {
+        this.recordLeaving();
+        useTabs.setState(next, true);
+      }
     }
     if (this.activeSlot !== slot) this.setActiveSlot(slot);
     else _setActiveEditor(slot.handle);
@@ -850,12 +958,20 @@ export class EditorController implements SlotHost {
     saveOnBlur(() => !!slot.view?.hasFocus, save);
   }
 
-  onSelection(slot: EditorSlot, navigatedFrom?: { line: number; col: number }) {
+  onSelection(slot: EditorSlot, navigatedFrom?: { line: number; col: number }, vimOnlyJump = false) {
     if (slot !== this.activeSlot) return;
     if (navigatedFrom && this.navSuppress === 0 && !slot.disposed) {
       // The place left behind is where the caret was right before the navigation.
-      this.nav.update({ path: slot.model.path, ...navigatedFrom });
-      this.recordNav(slot, true);
+      const paneId = this.locateTab(slot.tabId)?.paneId;
+      const origin = { path: slot.model.path, ...navigatedFrom, ...(paneId ? { paneId } : {}) };
+      this.pinnedNavCaret = { slot, line: slot.caret().line };
+      const destination = this.slotLocation(slot, true);
+      this.vimNav.update(origin);
+      this.vimNav.update(destination, true);
+      if (!vimOnlyJump) {
+        this.nav.update(origin);
+        this.nav.update(destination, true);
+      }
     }
     // The status bar reflects the view state synchronously (programmatic and
     // synthetic selection changes included); events / history are throttled.
@@ -979,6 +1095,9 @@ export class EditorController implements SlotHost {
           { kind: "action", action: "navigate.declaration", label: "Declaration or Usages" },
           { kind: "action", action: "navigate.implementation", label: "Implementation(s)" },
           { kind: "action", action: "navigate.typeDeclaration", label: "Type Declaration" },
+          ...(/^(java|type)script(react)?$/.test(slot.model.getMeta()?.language ?? "")
+            ? [{ kind: "action" as const, action: "navigate.sourceDefinition", label: "Source Definition" }]
+            : []),
           { kind: "action", action: "navigate.superMethod", label: "Super Method" },
           { kind: "action", action: "navigate.relatedSymbol", label: "Related Symbol…" },
           { kind: "action", action: "navigate.gotoTest", label: "Test" },
@@ -1012,6 +1131,7 @@ export class EditorController implements SlotHost {
           { kind: "action", action: "refactor.extractConstant" },
           { kind: "action", action: "refactor.extractMethod" },
           { kind: "action", action: "refactor.extractInterface" },
+          { kind: "action", action: "refactor.extractTypeAlias" },
           { kind: "action", action: "refactor.inline" },
           { kind: "action", action: "refactor.pullMembersUp" },
           { kind: "action", action: "refactor.pushMembersDown" },
@@ -1039,7 +1159,7 @@ export class EditorController implements SlotHost {
             { kind: "separator" },
             localHistoryMenu(slot.model.path),
             {
-              label: "Git",
+              label: vcsMenuLabel([slot.model.path]),
               submenu: gitMenuItems({ paths: [slot.model.path], file: true, ignore: true, editorSelection: true }),
             },
             { kind: "separator" },
@@ -1094,7 +1214,10 @@ export class EditorController implements SlotHost {
       col: status.col,
       offset: status.offset,
     });
-    this.recordNav(slot);
+    if (this.navSuppress === 0) {
+      this.refreshCurrentPlace(this.nav);
+      this.refreshCurrentPlace(this.vimNav);
+    }
     this.publishContext();
   }
 
@@ -1110,6 +1233,9 @@ export class EditorController implements SlotHost {
     const slot = this.activeSlot;
     const meta = slot?.model.getMeta();
     const s = useTabs.getState();
+    // A focused notebook cell editor stands in for the active text editor (the notebook
+    // publishes the editor context keys for it): republishing on tab churn keeps them on.
+    const cell = focusedCellEditor();
     setContext("editorPath", slot?.model.path ?? null);
     setContext("editorLangId", meta?.language ?? null);
     setContext("editorReadOnly", !!meta?.readOnly);
@@ -1119,66 +1245,161 @@ export class EditorController implements SlotHost {
       Object.values(s.panes).some((p) => p.tabs.length > 0),
     );
     setContext("editorSplit", paneIds(s).length > 1);
-    setContext("editorTextFocus", !!slot?.view?.hasFocus);
-    setContext("textEditorActive", !!slot);
+    setContext("editorTextFocus", cell ? cell.hasFocus : !!slot?.view?.hasFocus);
+    setContext("textEditorActive", !!slot || !!cell);
   }
 
   // --- navigation history --------------------------------------------------------------
 
-  /** `navigation`: the caret got here by a navigation (see NavigationHistory.update). */
-  private recordNav(slot: EditorSlot, navigation = false) {
-    if (this.navSuppress > 0 || slot.disposed) return;
+  private slotLocation(slot: EditorSlot, preferCaret = false): Omit<NavigationLocation, "time"> {
     const c = slot.caret();
-    // A view standing in for the editor (Markdown Preview only) is where the reader is.
-    const shown = shownLine(slot.model.path);
+    const pinned = this.pinnedNavCaret?.slot === slot && this.pinnedNavCaret.line === c.line;
+    // A view standing in for the editor (Markdown Preview only) is where the reader is,
+    // unless the user explicitly clicked/navigated the caret to a specific line.
+    const shown = preferCaret || pinned ? null : shownLine(slot.model.path);
     const loc = shown === null || shown === c.line ? { line: c.line, col: c.col } : { line: shown, col: 0 };
-    this.nav.update({ path: slot.model.path, ...loc }, navigation);
+    const paneId = this.locateTab(slot.tabId)?.paneId;
+    return { path: slot.model.path, ...loc, ...(paneId ? { paneId } : {}) };
+  }
+
+  /** Records a click position in `slot` without moving its caret or focus (Markdown preview cross-file links). */
+  recordClickedLine(slot: EditorSlot, line: number) {
+    if (this.navSuppress > 0 || slot.disposed) return;
+    const paneId = this.locateTab(slot.tabId)?.paneId;
+    this.recordLocation({ path: slot.model.path, line, col: 0, ...(paneId ? { paneId } : {}) }, true);
+  }
+
+  /** `navigation`: the caret got here by a navigation (see NavigationHistory.update). */
+  private recordNav(slot: EditorSlot, navigation = false, preferCaret = false) {
+    if (this.navSuppress > 0 || slot.disposed) return;
+    this.recordLocation(this.slotLocation(slot, preferCaret), navigation);
+  }
+
+  private recordLocation(loc: Omit<NavigationLocation, "time">, navigation: boolean) {
+    this.nav.update(loc, navigation);
+    this.vimNav.update(loc, navigation);
+  }
+
+  private activeNavigationLocation(preferCaret = false): Omit<NavigationLocation, "time"> | undefined {
+    if (this.activeSlot && !this.activeSlot.disposed) return this.slotLocation(this.activeSlot, preferCaret);
+    const input = this.activeInput();
+    if (!input || isTextInput(input)) return;
+    const kind = useContributions.getState().editorKinds.get(input.kind);
+    const place = kind?.navigationInput?.(input) ?? input;
+    return { path: input.path ?? "", line: 0, col: 0, input: place, paneId: useTabs.getState().activePane };
+  }
+
+  private recordActiveEditor(navigation = true, preferCaret = false) {
+    if (this.navSuppress > 0) return;
+    const loc = this.activeNavigationLocation(preferCaret);
+    if (loc) this.recordLocation(loc, navigation);
   }
 
   /**
-   * The place a navigation leaves: the text editor's caret, or a tab showing no text editor
-   * (a diff) as a whole, so Back returns to it as IDEA does.
+   * The place a navigation leaves: the text editor's caret, or a non-text editor tab
+   * (diff, agent chat, terminal tab…) as a whole, so Back returns to it as IDEA does.
    */
   private recordLeaving() {
-    if (this.navSuppress > 0) return;
-    if (this.activeSlot) return this.recordNav(this.activeSlot);
-    const input = this.activeInput();
-    if (!input?.path || isTextInput(input)) return;
-    const kind = useContributions.getState().editorKinds.get(input.kind);
-    const place = kind?.navigationInput?.(input) ?? input;
-    this.nav.update({ path: input.path, line: 0, col: 0, input: place }, true);
+    this.recordActiveEditor(!this.activeSlot || this.activeSlot.disposed);
   }
 
-  /** Whether the active tab is the current place (a tab place, as a text editor's records itself). */
-  private showsCurrentPlace(): boolean {
-    const key = this.nav.current?.input?.key;
-    return !!key && this.activeInput()?.key === key;
+  /** Whether the active editor tab and split pane already show this place. */
+  private showsPlace(cur: NavigationLocation): boolean {
+    const matchesTab = cur.input
+      ? this.activeInput()?.key === cur.input.key
+      : !!this.activeSlot && !this.activeSlot.disposed && this.activeSlot.model.path === cur.path;
+    if (!matchesTab) return false;
+    // If the recorded pane still holds this tab (a split copy), require that pane to be active;
+    // if the tab moved out of that pane, showing it in its new pane still counts as the current place.
+    const preferred = this.preferredPaneFor(cur);
+    return !preferred || useTabs.getState().activePane === preferred;
   }
 
-  async navigateTo(loc: NavigationLocation | null) {
+  private canNavigateTo(loc: NavigationLocation): boolean {
+    if (loc.input) {
+      const kind = useContributions.getState().editorKinds.get(loc.input.kind);
+      if (kind?.canNavigate) return kind.canNavigate(loc.input, !!findTab(useTabs.getState(), loc.input.key));
+    }
+    return true;
+  }
+
+  private preferredPaneFor(loc: NavigationLocation): string | undefined {
+    const id = loc.paneId;
+    if (!id) return undefined;
+    const s = useTabs.getState();
+    const pane = s.panes[id];
+    if (!pane) return undefined;
+    const matches = (t: Tab) =>
+      loc.input ? t.input.key === loc.input.key : isTextInput(t.input) && t.input.path === loc.path;
+    if (pane.tabs.some(matches)) return id;
+    const openElsewhere = Object.values(s.panes).some((p) => p.tabs.some(matches));
+    return openElsewhere ? undefined : id;
+  }
+
+  private async navigateTo(loc: NavigationLocation | null, history: NavigationHistory) {
     if (!loc) return;
+    const vimOrigin = history === this.nav ? this.activeNavigationLocation() : undefined;
+    const gen = ++this.navGeneration;
     this.navSuppress++;
     try {
+      const pane = this.preferredPaneFor(loc);
       // At the place recorded on leaving it (a diff at its caret): a background tab shows afresh.
-      if (loc.input) await this.openInput(loc.input, { focus: true });
-      else await this.openFile(loc.path, { selection: { line: loc.line, col: loc.col }, focus: true });
+      if (loc.input) await this.openInput(loc.input, { ...(pane ? { pane } : {}), focus: true });
+      else
+        await this.openFile(loc.path, {
+          ...(pane ? { pane } : {}),
+          selection: { line: loc.line, col: loc.col },
+          focus: true,
+        });
     } finally {
       this.navSuppress--;
-      if (this.activeSlot) this.recordNav(this.activeSlot);
+      if (gen === this.navGeneration && this.showsPlace(loc)) {
+        const slot = this.activeSlot;
+        this.pinnedNavCaret = !loc.input && slot ? { slot, line: slot.caret().line } : null;
+        const destination = this.activeNavigationLocation(!loc.input);
+        if (destination) {
+          history.update(destination);
+          if (vimOrigin) {
+            this.vimNav.update(vimOrigin);
+            this.vimNav.update(destination, true);
+          }
+        }
+      }
     }
   }
 
+  private refreshCurrentPlace(history: NavigationHistory) {
+    const cur = history.current;
+    if (!cur || !this.showsPlace(cur)) return;
+    const loc = this.activeNavigationLocation();
+    if (loc) history.update({ ...loc, paneId: cur.paneId });
+  }
+
+  private walkNavigation(history: NavigationHistory, direction: "back" | "forward", count: number) {
+    const current = history.current;
+    let target: NavigationLocation | null = null;
+    // If nothing shows the current place (e.g. its tab closed), go Back to it first.
+    if (current && this.showsPlace(current)) this.refreshCurrentPlace(history);
+    else if (direction === "back" && current && this.canNavigateTo(current)) target = current;
+    for (let visited = target ? 1 : 0; visited < count; visited++) {
+      const next = history[direction]((loc) => this.canNavigateTo(loc));
+      if (!next) break;
+      target = next;
+    }
+    return this.navigateTo(target, history);
+  }
+
   back() {
-    const slot = this.activeSlot;
-    if (slot && !slot.disposed) this.recordNav(slot);
-    // Nothing shows the current place (its last tab was closed, or another tab is active):
-    // going back returns to it first, as in IDEA.
-    else if (!this.showsCurrentPlace()) return this.navigateTo(this.nav.current);
-    return this.navigateTo(this.nav.back());
+    return this.walkNavigation(this.nav, "back", 1);
   }
 
   forward() {
-    return this.navigateTo(this.nav.forward());
+    return this.walkNavigation(this.nav, "forward", 1);
+  }
+
+  walkVimJumps(direction: "back" | "forward", count: unknown) {
+    const steps = typeof count === "number" && Number.isInteger(count) && count > 0 ? count : 1;
+    return this.walkNavigation(this.vimNav, direction, steps);
   }
 
   /** Navigate › Last Edit Location (⇧⌘⌫): repeated, walks back through older edits. */
@@ -1240,6 +1461,28 @@ export class EditorController implements SlotHost {
     );
   }
 
+  /**
+   * Takes a reference to a document a comparison window hands over with unsaved changes, as a
+   * closed tab with unsaved changes keeps one, then shows it in a text tab without waiting for it.
+   */
+  async adoptDocument(path: string, doc: number): Promise<number> {
+    const generation = this.projectGeneration;
+    // Already held here, perhaps under another spelling of its path (a symlink).
+    const held = this.manager.byId.get(doc) ?? this.manager.get(path);
+    const model = held ?? (await this.manager.acquire(path));
+    if (generation !== this.projectGeneration) {
+      // The old project's document: drop this reference, changes included, as for a moved tab.
+      if (!held) {
+        model.handoffRelease = true;
+        this.manager.release(model);
+      }
+      throw new Error("The project changed while opening the editor");
+    }
+    if (!findTab(useTabs.getState(), fileKey(model.path)))
+      void this.openFile(model.path, { preview: false, external: false, asText: true }).catch(() => {});
+    return model.doc;
+  }
+
   async openFile(path: string, o: OpenOptions = {}): Promise<void> {
     // The place left behind, as it is now (a preview may have scrolled since it was recorded).
     this.recordLeaving();
@@ -1265,17 +1508,20 @@ export class EditorController implements SlotHost {
     await this.projectTransition;
     this.checkOpening(generation);
     // Files opened with another application, then images/binary/huge files in a
-    // contributed viewer, unless already open as text.
+    // contributed viewer, unless already open as text: in a tab, or kept without one for its
+    // unsaved changes, which a viewer without its own document would hide while Save writes them.
     if (!o.asText && !findTab(useTabs.getState(), fileKey(path))) {
-      if (o.external === false ? opensExternally(path) : await openFileExternally(path)) return;
+      const kept = this.manager.get(path)?.getMeta().dirty;
+      if (!kept && (o.external === false ? opensExternally(path) : await openFileExternally(path))) return;
       const viewer = await resolveFileEditor(path);
       if (viewer) {
+        const hides = kept && !documentLifecycle(viewer.input, useContributions.getState().editorKinds);
         try {
-          await this.admitInput(viewer.input, o, generation, viewer);
+          if (!hides) await this.admitInput(viewer.input, o, generation, viewer);
         } finally {
           await viewer.rollback();
         }
-        return;
+        if (!hides) return;
       }
     }
     await this.admitInput(fileInput(path), o, generation);
@@ -1306,6 +1552,7 @@ export class EditorController implements SlotHost {
 
   async openInput(input: EditorInput, o: OpenOptions = {}) {
     if (input.path && isClassFile(input.path)) return this.openFile(input.path, o);
+    this.recordLeaving();
     return this.admitInput(input, o, this.openingGeneration(o));
   }
 
@@ -1404,11 +1651,11 @@ export class EditorController implements SlotHost {
       const before = useTabs.getState();
       let s = before;
       const activate = this.isCurrentOpening(generation);
-      if (activate) restoreMaximizedToolWindow();
+      const restored = activate ? restoreMaximizedToolWindow() : false;
       const kinds = useContributions.getState().editorKinds;
       const lifecycle = documentLifecycle(input, kinds);
       const canPreview = !lifecycle || (lifecycle.allowPreview && !documentDirty({ input, lifecycle }));
-      const preview = !!o.preview && editorPrefs().tabs.previewTab && canPreview;
+      const preview = !!o.preview && previewTabsFor(input, kinds) && canPreview;
       if (!activate && preview) return;
       const kind = kinds.get(input.kind);
       let paneId = s.panes[generation.pane] ? generation.pane : activate ? s.activePane : null;
@@ -1535,15 +1782,22 @@ export class EditorController implements SlotHost {
         const head =
           o.selection.endLine !== undefined ? toOffset(o.selection.endLine, o.selection.endCol ?? 0) : anchor;
         // Selection runs anchor→head; place the caret at the start like IDEA's navigation.
-        slot.reveal({ anchor: head, head: anchor, center: true });
+        slot.reveal({ anchor: head, head: anchor, center: o.scroll === "visible" ? "ifHidden" : true });
       }
       if (o.focus !== false && canFocus()) {
-        if (slot.view) slot.focus();
+        if (restored) {
+          requestAnimationFrame(() => {
+            if (canFocus()) this.focus();
+          });
+        } else if (slot.view) slot.focus();
         else slot.wantsFocus = true;
       }
     } finally {
       this.navSuppress--;
-      if (this.navSuppress === 0 && this.activeSlot) this.recordNav(this.activeSlot, true);
+      if (this.navSuppress === 0 && this.isCurrentOpening(generation)) {
+        this.pinnedNavCaret = null;
+        this.recordActiveEditor(true, Boolean(o.selection));
+      }
     }
   }
 
@@ -1582,10 +1836,23 @@ export class EditorController implements SlotHost {
     ).then((keys) => evict(new Set(keys.filter((key): key is string => key !== null))));
   }
 
+  /** Switches `activePane` when focus enters an inactive split pane (e.g. a non-text tab). */
+  focusPane(paneId: string) {
+    const s = useTabs.getState();
+    if (!s.panes[paneId] || s.activePane === paneId) return;
+    this.recordLeaving();
+    useTabs.setState(setActivePane(s, paneId), true);
+    const tab = this.activeTabOf();
+    if (tab && !isTextTab(tab)) this.recordActiveEditor(true);
+  }
+
   activate(paneId: string, tabId: string, focus = true) {
     const restored = restoreMaximizedToolWindow();
+    this.recordLeaving();
     ++this.activationGeneration;
     useTabs.setState((s) => activateTab(setActivePane(s, paneId), paneId, tabId), true);
+    const tab = this.activeTabOf();
+    if (tab && !isTextTab(tab)) this.recordActiveEditor(true);
     if (focus) {
       if (restored) {
         requestAnimationFrame(() => this.focus());
@@ -1883,19 +2150,38 @@ export class EditorController implements SlotHost {
   }
   /** Reload from Disk: re-reads the open, unmodified documents of `paths`. */
   /**
-   * A file changed on disk while its buffer had unsaved changes: the buffer keeps them (autosave
-   * leaves the file alone) until the user loads the disk version or saves over it.
+   * A file changed on disk while its buffer had unsaved changes, or turned binary under a clean
+   * one: the buffer keeps its text (autosave leaves the file alone) until the user loads the disk
+   * version or saves over it. A deleted file has nothing to load: saving recreates it.
    */
-  private onDiskConflict(path: string) {
+  private onDiskConflict(path: string, deleted: boolean) {
     const key = `disk-conflict:${path}`;
+    if (deleted) {
+      // Nothing on disk to load: saving recreates the file.
+      notifications().notify({
+        level: "warning",
+        key,
+        sticky: true,
+        title: tx`${basename(path)} was deleted on disk`,
+        body: tx(
+          "The file was deleted while it has unsaved changes in the editor. Saving recreates it with the editor's version.",
+        ),
+        actions: [{ label: tx("Keep Editor Changes"), run: () => {} }],
+      });
+      return;
+    }
     notifications().notify({
       level: "warning",
       key,
       sticky: true,
       title: tx`${basename(path)} changed on disk`,
-      body: tx(
-        "The file was changed outside the IDE while it has unsaved changes in the editor. Saving keeps the editor's version and overwrites the file.",
-      ),
+      body: this.manager.get(path)?.getMeta().dirty
+        ? tx(
+            "The file was changed outside the IDE while it has unsaved changes in the editor. Saving keeps the editor's version and overwrites the file.",
+          )
+        : tx(
+            "The file was replaced outside the IDE with content that can't be shown as text. Saving keeps the editor's version and overwrites the file.",
+          ),
       actions: [
         {
           label: tx("Load Changes from Disk"),
@@ -1992,7 +2278,10 @@ export class EditorController implements SlotHost {
     this.focus();
   }
   cycle(delta: number) {
+    this.recordLeaving();
     this.apply((s) => cycleTab(s, delta));
+    const tab = this.activeTabOf();
+    if (tab && !isTextTab(tab)) this.recordActiveEditor(true);
     this.focus();
   }
   async reopenClosed(): Promise<void> {
@@ -2002,7 +2291,10 @@ export class EditorController implements SlotHost {
     if (generation !== this.projectGeneration || this.closeSession) return;
     const r = reopenClosed(useTabs.getState());
     if (!r) return;
+    this.recordLeaving();
     useTabs.setState(r.state, true);
+    const tab = this.activeTabOf();
+    if (tab && !isTextTab(tab)) this.recordActiveEditor(true);
     void this.ensureSlot(r.tabId).then((slot) => slot && (slot.view ? slot.focus() : (slot.wantsFocus = true)));
   }
 
@@ -2023,8 +2315,11 @@ export class EditorController implements SlotHost {
       return;
     }
     const srcSlot = srcPane?.active ? this.slots.get(srcPane.active) : undefined;
+    this.recordLeaving();
     const r = splitPane(s, paneId, dir);
     useTabs.setState(r.state, true);
+    const tab = this.activeTabOf();
+    if (tab && !isTextTab(tab)) this.recordActiveEditor(true);
     const newTab = r.state.panes[r.paneId]?.active;
     if (newTab) {
       void this.ensureSlot(newTab, { from: srcSlot }).then((slot) => {
@@ -2047,6 +2342,10 @@ export class EditorController implements SlotHost {
   }
   changeSplitOrientation(paneId: string) {
     this.apply((s) => changeSplitOrientation(s, paneId));
+  }
+  /** IDEA's Maximize Editor / Normalize Splits. */
+  maximizeInSplit(paneId: string) {
+    toggleMaximizedInSplit(useTabs.getState().layout, paneId);
   }
   /** Open a lightweight aux editor (or a full window outside the project), then remove the original tab. */
   async detachTab(paneId: string, tabId: string): Promise<boolean> {
@@ -2147,8 +2446,11 @@ export class EditorController implements SlotHost {
       }
       return;
     }
+    this.recordLeaving();
     const r = openTab(s, target, tab.input);
     useTabs.setState(r.state, true);
+    const activeTab = this.activeTabOf();
+    if (activeTab && !isTextTab(activeTab)) this.recordActiveEditor(true);
     void this.ensureSlot(r.tabId, { from: this.slots.get(tabId) }).then((slot) => {
       if (slot?.view) slot.focus();
       else if (slot) slot.wantsFocus = true;
@@ -2176,6 +2478,10 @@ export class EditorController implements SlotHost {
 
   private onFilesRemoved(removed: string[]) {
     if (!removed.length) return;
+    // A deleted (or renamed-away) file has no state worth remembering.
+    for (const root of removed)
+      for (const path of [...this.closedViews.keys()])
+        if (path === root || path.startsWith(`${root}/`)) this.closedViews.delete(path);
     const kinds = useContributions.getState().editorKinds;
     const inputs = new Map<string, EditorInput>();
     for (const pane of Object.values(useTabs.getState().panes))
@@ -2194,6 +2500,7 @@ export class EditorController implements SlotHost {
       });
       if (input.path) {
         this.nav.removePath(input.path);
+        this.vimNav.removePath(input.path);
         this.edits.removePath(input.path);
       }
     }
@@ -2221,7 +2528,9 @@ export class EditorController implements SlotHost {
       return;
     }
     const pane = document.querySelector<HTMLElement>(`[data-pane-id="${useTabs.getState().activePane}"]`);
-    pane?.querySelector<HTMLElement>("[data-editor-focus], .cm-content")?.focus({ preventScroll: true });
+    (pane?.querySelector<HTMLElement>("[data-editor-focus]") ?? pane?.querySelector<HTMLElement>(".cm-content"))?.focus(
+      { preventScroll: true },
+    );
   }
 
   private stampActive(s: TabsState) {
@@ -2236,14 +2545,20 @@ export class EditorController implements SlotHost {
     const kinds = useContributions.getState().editorKinds;
     const out = new Map<string, OpenEditorTab>();
     for (const id of paneIds(s))
-      for (const t of s.panes[id]?.tabs ?? [])
-        if (!out.has(t.input.key))
-          out.set(t.input.key, {
-            input: t.input,
-            title: tabTitle(t.input, kinds),
-            icon: tabIcon(t.input, kinds),
-            lastActive: this.lastActive.get(t.input.key) ?? 0,
-          });
+      for (const t of s.panes[id]?.tabs ?? []) {
+        const seen = out.get(t.input.key);
+        if (seen) {
+          if (t.pinned) seen.pinned = true;
+          continue;
+        }
+        out.set(t.input.key, {
+          input: t.input,
+          title: tabTitle(t.input, kinds),
+          icon: tabIcon(t.input, kinds),
+          lastActive: this.lastActive.get(t.input.key) ?? 0,
+          pinned: !!t.pinned,
+        });
+      }
     return [...out.values()].sort((a, b) => b.lastActive - a.lastActive);
   }
 
@@ -2276,7 +2591,8 @@ export class EditorController implements SlotHost {
 
   activeInput(options?: { previewOnly?: boolean }): EditorInput | null {
     const tab = this.activeTabOf();
-    if (options?.previewOnly && (!tab?.preview || !editorPrefs().tabs.previewTab)) return null;
+    const kinds = useContributions.getState().editorKinds;
+    if (options?.previewOnly && (!tab?.preview || !previewTabsFor(tab.input, kinds))) return null;
     return tab?.input ?? null;
   }
 
@@ -2292,6 +2608,14 @@ export class EditorController implements SlotHost {
 
   activePath(): string | null {
     return this.activeSlot?.model.path ?? this.activeTabOf()?.input.path ?? null;
+  }
+
+  /** Copies an open file's current buffer without saving it; null when no editor document owns `path`. */
+  async copyAs(path: string, target: string): Promise<boolean | null> {
+    const model = this.manager.get(path);
+    if (!model || model.closed || model.virtual || isUntitledUri(path)) return null;
+    await model.sync.whenIdle();
+    return this.manager.backend.copyAs(model.doc, target);
   }
 
   activeCursor() {
@@ -2429,6 +2753,9 @@ export class EditorController implements SlotHost {
       { kind: "separator" },
       ...(path
         ? ([
+            ...(inProject && path !== project!.root
+              ? ([{ label: "File Color", submenu: fileColorMenuItems(path) }, { kind: "separator" }] as MenuItem[])
+              : []),
             {
               label: "Copy Path/Reference…",
               submenu: [
@@ -2448,6 +2775,20 @@ export class EditorController implements SlotHost {
                 { kind: "separator" },
                 ...menuGroupItems("copyPath", { paths: [path] }),
               ],
+            },
+            { kind: "separator" },
+          ] as MenuItem[])
+        : []),
+      ...(useContributions.getState().editorKinds.get(tab.input.kind)?.rename
+        ? ([
+            {
+              label: "Rename…",
+              icon: "edit",
+              run: () => {
+                // Show the session without moving focus into it: the name field takes the keyboard.
+                this.activate(paneId, tab.id, false);
+                requestTabRename(paneId, tab.id);
+              },
             },
             { kind: "separator" },
           ] as MenuItem[])
@@ -2479,6 +2820,10 @@ export class EditorController implements SlotHost {
             { label: "Move to Opposite Group", run: () => this.moveToOpposite(paneId, tab.id) },
             { label: "Open in Opposite Group", run: () => this.openInOpposite(paneId, tab.id) },
             { label: "Change Splitter Orientation", run: () => this.changeSplitOrientation(paneId) },
+            {
+              label: isMaximizedInSplit(useTabs.getState().layout, paneId) ? "Normalize Splits" : "Maximize Editor",
+              run: () => this.maximizeInSplit(paneId),
+            },
             { label: "Unsplit", run: () => void this.unsplit(paneId) },
             { label: "Unsplit All", run: () => void this.unsplitAll(paneId) },
           ] as MenuItem[])
@@ -2493,6 +2838,8 @@ export class EditorController implements SlotHost {
         : []),
       { kind: "action", action: "file.settings", arg: "editor.general.editorTabs", label: "Configure Editor Tabs…" },
       { kind: "separator" },
+      { kind: "action", action: "editor.reopenClosedTab", disabled: !reopenClosed(useTabs.getState()) },
+      { kind: "separator" },
       ...(path
         ? ([
             // Contributed groups (Run / Debug '…', More Run/Debug ›), each followed by a separator.
@@ -2501,7 +2848,9 @@ export class EditorController implements SlotHost {
             { kind: "separator" },
             localHistoryMenu(path),
             ...(inProject
-              ? ([{ label: "Git", submenu: gitMenuItems({ paths: [path], file: true, ignore: true }) }] as MenuItem[])
+              ? ([
+                  { label: vcsMenuLabel([path]), submenu: gitMenuItems({ paths: [path], file: true, ignore: true }) },
+                ] as MenuItem[])
               : []),
             { kind: "separator" },
             { kind: "action", action: "diff.compareWith", arg: path, label: "Compare With…" },
@@ -2515,6 +2864,26 @@ export class EditorController implements SlotHost {
           ]),
     ];
   }
+}
+
+/**
+ * File Color submenu of a file tab: the project view's File Color rows as action items carrying
+ * the path (features/project-tree owns the model and the titles), so both menus agree.
+ */
+function fileColorMenuItems(path: string): MenuItem[] {
+  const { project, settings } = useProject.getState();
+  const current = project ? ownFileColor(relativePath(project.root, path), false, settings)?.toLowerCase() : null;
+  return [
+    ...FILE_COLOR_NAMES.map((name): MenuItem => ({
+      kind: "action",
+      action: `file.${name}`,
+      arg: path,
+      checked: current === name,
+    })),
+    { kind: "separator" },
+    ...(current ? [{ kind: "action" as const, action: "file.clearColor", arg: path }] : []),
+    { kind: "action", action: "file.editColors" },
+  ];
 }
 
 /** Open In › for a file: Project View, Finder / Explorer / Files, associated app, Terminal. */

@@ -117,6 +117,29 @@ test("Live Templates gives the editor the full settings pane width and keeps var
   expect(await variables.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
 });
 
+test("Project settings aligns the visible fields and their browse buttons", async ({ workbench: page }) => {
+  await page.keyboard.press("Meta+;");
+  const dialog = page.getByRole("dialog", { name: "Project Structure", exact: true });
+  const fields = dialog
+    .getByRole("button", { name: /^(Project SDK|Project language level|Language server JDK)$/ })
+    .or(dialog.getByRole("textbox", { name: "Compiler output" }));
+  const browse = dialog.getByRole("button", { name: "Browse…" });
+  await expect(fields).toHaveCount(4);
+  await expect(browse).toHaveCount(3);
+  for (const width of [1400, 800, 520]) {
+    await page.setViewportSize({ width, height: 800 });
+    for (const group of [fields, browse]) {
+      const edges = await group.evaluateAll((elements) =>
+        elements.map((element) => {
+          const { left, right } = element.getBoundingClientRect();
+          return [Math.round(left), Math.round(right)];
+        }),
+      );
+      for (const edge of edges.slice(1)) expect(edge).toEqual(edges[0]);
+    }
+  }
+});
+
 test("Project Structure keeps every details pane usable in a compact window", async ({ workbench: page }) => {
   await page.keyboard.press("Meta+;");
   const dialog = page.getByRole("dialog", { name: "Project Structure", exact: true });
@@ -128,6 +151,24 @@ test("Project Structure keeps every details pane usable in a compact window", as
     await expect(details).toBeAttached();
     expect((await details.boundingBox())!.width).toBeGreaterThan(200);
   }
+
+  const root = `/external/${"long-content-root/".repeat(12)}sources`;
+  await page.evaluate(async (root) => {
+    const path = "/src/features/settings/model/staging.ts";
+    const { stage } = await import(/* @vite-ignore */ path);
+    stage("projectStructure", "project", "projectStructure.contentRoots", [root]);
+  }, root);
+  await dialog.getByRole("textbox", { name: "Search settings" }).fill("Add Content Root");
+  await expect(dialog.getByRole("tab", { name: "Sources" })).toHaveAttribute("aria-selected", "true");
+  const path = dialog.getByRole("region", { name: "Marked folders" }).getByText(root, { exact: true });
+  await expect(path).toBeVisible();
+  expect(
+    await path.evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return range.getClientRects().length;
+    }),
+  ).toBeGreaterThan(1);
 });
 
 test("Project Structure starts with compact navigation and remembers the divider", async ({ workbench: page }) => {

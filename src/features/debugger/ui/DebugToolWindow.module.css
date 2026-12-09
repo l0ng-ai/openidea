@@ -198,6 +198,16 @@
   padding: 4px 12px;
   color: var(--fg-subtle);
   font-size: var(--fs-ui);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.framesError {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1-5);
+  overflow-wrap: anywhere;
 }
 
 /* variables */
@@ -281,14 +291,7 @@
   border-bottom: 1px solid var(--border);
 }
 .consoleToolbar {
-  flex: none;
-  width: 32px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-0-5);
-  padding: 4px 0;
-  border-right: 1px solid var(--border);
+  composes: toolWindowRail from "../../../ui/Toolbar.module.css";
 }
 .console {
   flex: 1;

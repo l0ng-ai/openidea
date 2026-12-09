@@ -30,10 +30,12 @@ import {
   PickerSessionPill,
   PickerToggle,
   SessionPicker,
+  type PickerAnchor,
 } from "./SessionPicker";
 
 export interface McpPickerProps {
   provider: string;
+  swarm?: boolean;
   overrides: Readonly<Record<string, boolean>> | undefined;
   onChange: (nextOverrides: Record<string, boolean>) => void;
   disabled?: boolean;
@@ -41,8 +43,7 @@ export interface McpPickerProps {
   busy?: boolean;
   /** Bumped when `/mcp` is invoked from the composer to open this popover. */
   openRequest?: number;
-  /** No button of its own: opened only through `openRequest`, above the composer. */
-  hideTrigger?: boolean;
+  externalAnchor?: PickerAnchor;
   /** Optional overrides for unit tests. */
   backend?: McpBackend;
   testData?: {
@@ -54,17 +55,18 @@ export interface McpPickerProps {
 
 export function McpPicker({
   provider,
+  swarm = false,
   overrides,
   onChange,
   disabled = false,
   busy = false,
   openRequest = 0,
-  hideTrigger = false,
+  externalAnchor,
   backend = defaultMcpBackend,
   testData,
 }: McpPickerProps) {
   const tx = useTx();
-  useMcpCatalogSync(!hideTrigger);
+  useMcpCatalogSync(!externalAnchor);
   const catalogServers = useMcpCatalog((s) => s.servers);
   const catalogSources = useMcpCatalog((s) => s.sources);
   const projectIdeMcp = useProject((s) => s.settings?.mcpServer?.enabled ?? false);
@@ -76,8 +78,8 @@ export function McpPicker({
   const [importingKey, setImportingKey] = useState<string | null>(null);
 
   const resolved = useMemo(
-    () => resolveSessionMcp(servers, sources, ideMcpEnabled, provider, overrides ?? {}),
-    [servers, sources, ideMcpEnabled, provider, overrides],
+    () => resolveSessionMcp(servers, sources, ideMcpEnabled, provider, overrides ?? {}, swarm),
+    [servers, sources, ideMcpEnabled, provider, overrides, swarm],
   );
 
   const totalRows = 1 + resolved.workspace.length + resolved.user.length + resolved.nativeCli.length;
@@ -117,7 +119,7 @@ export function McpPicker({
       disabled={disabled}
       busy={busy}
       openRequest={openRequest}
-      hideTrigger={hideTrigger}
+      externalAnchor={externalAnchor}
       refresh={testData ? undefined : () => void refreshMcpCatalog()}
       onReset={() => onChange({})}
     >

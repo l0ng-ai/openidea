@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const commit = vi.hoisted(() => vi.fn());
 const createPatch = vi.hoisted(() => vi.fn());
+const diffText = vi.hoisted(() => vi.fn());
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -15,6 +16,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       vcsCommit: commit.mockImplementation(() => ok("commit1")),
       vcsConfigGet: () => ok("configured"),
       vcsPendingPatch: createPatch.mockImplementation(() => ok("diff --git a/p b/p\n")),
+      vcsDiffText: diffText.mockImplementation((path: string) => ok(`diff --git a${path} b${path}\n`)),
     },
   };
 });
@@ -23,6 +25,7 @@ import type { CommitSelection, FileStatus } from "@/bindings";
 import { useProject } from "@/platform/project";
 import { deferred } from "@/test/deferred";
 import { maybeCommitService, registerCommitCheckProvider } from "@/workbench/contributions";
+import { useTasks } from "@/workbench/tasks";
 import { checkCommitChanges, commitChanges } from "../changeOps";
 import { registerCommitCheck } from "../commitCheckRegistry";
 import { draftRevision, installDraftRevision, provideCommit } from "../commitSelection";
@@ -180,6 +183,29 @@ describe("the commit plugins see", () => {
     expect(changes.patch).toBe("diff --git a/p b/p\n\ndiff --git a/p b/p\n");
   });
 
+  it("reads a Subversion working copy's chosen files from their diffs, not Git's index (Review #2 P1 13)", async () => {
+    const svn: FileStatus = { ...files[0]!, path: "/w/wc/notes.txt", relPath: "notes.txt" };
+    const git: FileStatus = { ...files[0]!, path: "/w/a/Foo.java", relPath: "Foo.java" };
+    useVcs.setState({
+      root: "/w",
+      repo: "/w/a",
+      roots: ["/w/a", "/w/wc"],
+      kinds: { "/w/a": "git", "/w/wc": "subversion" },
+      status: [git, svn],
+    });
+    useCommit.setState({ checks: new Map() });
+    try {
+      const changes = (await maybeCommitService()!.changes())!;
+      expect(createPatch.mock.calls.map((c) => c[0])).toEqual(["/w/a"]);
+      expect(diffText).toHaveBeenCalledExactlyOnceWith("/w/wc/notes.txt", false);
+      expect(changes.patch).toContain("diff --git a/w/wc/notes.txt b/w/wc/notes.txt\n");
+      expect(changes.patch).toContain("diff --git a/p b/p\n");
+    } finally {
+      useVcs.setState({ kinds: {} });
+      diffText.mockClear();
+    }
+  });
+
   it("is an empty diff when nothing is included", async () => {
     useCommit.setState({ checks: new Map(files.map((f) => [f.path, "none" as const])) });
     expect((await maybeCommitService()!.changes())!.patch).toBe("");
@@ -286,5 +312,16 @@ describe("contributed before-commit checks", () => {
     expect(useCommit.getState().checkResult).toBeNull();
     expect(useCommit.getState().operation).toBeNull();
     expect(commit).not.toHaveBeenCalled();
+  });
+
+  it("shows Committing… in the status bar until the commit finishes", async () => {
+    const written = deferred<{ status: "ok"; data: string }>();
+    commit.mockImplementationOnce(() => written.promise);
+    const committing = () => useTasks.getState().tasks.find((t) => t.title === "Committing…");
+    const pending = commitChanges();
+    await vi.waitFor(() => expect(committing()).toMatchObject({ done: false }), { timeout: 2000 });
+    written.resolve({ status: "ok", data: "commit1" });
+    expect(await pending).toEqual([{ repo: "/p", id: "commit1" }]);
+    expect(committing()?.done ?? true).toBe(true);
   });
 });

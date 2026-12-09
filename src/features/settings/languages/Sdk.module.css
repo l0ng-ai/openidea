@@ -17,10 +17,82 @@
   flex: 1;
   min-width: 0;
 }
-
-.mavenSettings .sdkField {
+.projectSettings {
+  container: settings-content / inline-size;
+  row-gap: var(--space-2);
+  overflow-wrap: anywhere;
+}
+.toolchainSettings {
+  overflow-wrap: anywhere;
+}
+.projectSettings .sdkField,
+.toolchainSettings .sdkField,
+.toolchainSettings .pathRow,
+.localDistribution,
+.alignedField {
+  display: grid;
+  /* Reserve the refresh and browse columns even on rows with fewer actions. */
+  grid-template-columns: minmax(0, 1fr) repeat(2, 20px);
+  align-items: center;
+  gap: var(--space-1);
+  width: 100%;
+  max-width: 560px;
+  min-width: 0;
+}
+.alignedField > :first-child,
+.localDistribution > :first-child {
+  max-width: none;
+  width: 100%;
+  min-width: 0;
+}
+.alignedBrowse,
+.toolchainSettings .pathRow > button {
+  grid-column: 3;
+}
+/* Editable ComboBox (Maven home): a text field with the combo's arrow inside its frame. */
+.sdkEditable {
+  display: inline-flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  flex: 1;
+  min-width: 180px;
+  max-width: 560px;
+}
+.sdkEditable > .sdkField {
   min-width: 0;
   max-width: none;
+}
+.sdkCombo {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+.sdkComboInput {
+  flex: 1;
+  padding-right: 26px;
+}
+.sdkComboArrow {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  color: var(--fg-muted);
+}
+.sdkComboPopup {
+  padding: 6px 0;
+  overflow: hidden;
+}
+.sdkProblem {
+  color: var(--danger);
+  font-size: var(--fs-small);
+}
+
+.toolchainSettings .sdkEditable {
+  min-width: 0;
 }
 
 .mavenThreads {
@@ -207,7 +279,7 @@
   padding: 6px 8px;
   border-radius: var(--radius-small);
   background: var(--bg-editor);
-  color: var(--fg-secondary);
+  color: var(--fg-editor);
   font-family: var(--font-mono);
   font-size: var(--fs-small);
   white-space: pre-wrap;
@@ -262,6 +334,9 @@
   flex-wrap: wrap;
   gap: var(--space-1-5) var(--space-4);
 }
+.radios[hidden] {
+  display: none;
+}
 .radio {
   display: inline-flex;
   align-items: center;
@@ -283,28 +358,20 @@
   min-width: 0;
 }
 
-.gradleSettings .pathRow {
-  max-width: 560px;
+.localDistribution {
+  grid-template-columns: minmax(0, 180px) minmax(0, 1fr) repeat(2, 20px);
 }
-
-.gradleSettings .sdkField {
-  min-width: 0;
+.localDistribution > .pathRow {
+  grid-column: 2 / -1;
+  grid-template-columns: subgrid;
 }
-
-.gradleDistribution {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  width: 560px;
-}
-
-.gradleDistribution > :first-child {
-  flex: 0 1 180px;
-}
-
-.gradleDistribution > .pathRow {
-  flex: 1 1 230px;
+@container settings-content (max-width: 600px) {
+  .localDistribution {
+    grid-template-columns: minmax(0, 1fr) repeat(2, 20px);
+  }
+  .localDistribution > .pathRow {
+    grid-column: 1 / -1;
+  }
 }
 
 /* Project Structure */
@@ -430,6 +497,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.roots .rootPath {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .note {
   color: var(--fg-subtle);
   font-size: var(--fs-small);
@@ -535,7 +606,6 @@
   color: var(--fg-secondary);
   font: inherit;
   white-space: nowrap;
-  cursor: pointer;
 }
 .sectionTab:hover {
   background: var(--bg-toolbar-hover);
@@ -551,15 +621,20 @@
   flex-wrap: wrap;
   min-height: 0;
 }
+/* The module list takes the height of the module's details beside it and scrolls inside it; its
+   own items don't grow the row. Wrapped below the details, it keeps a height of its own. */
 .modulesLayout > .sideList {
   flex: 1 1 140px;
   min-width: 0;
+  contain: size;
+  min-height: min(360px, 42vh);
 }
 .modulesLayout > .detailPane {
   flex: 4 1 370px;
 }
 .modulesLayout .sideItems {
-  max-height: min(360px, 42vh);
+  flex: 1 1 0;
+  min-height: 0;
 }
 .splitLayout {
   display: grid;
@@ -602,7 +677,6 @@
   color: var(--fg);
   font: inherit;
   text-align: left;
-  cursor: pointer;
 }
 .sideItem:hover {
   background: var(--bg-hover);
@@ -760,6 +834,10 @@
   padding: 8px 0;
   overflow-y: auto;
 }
+.psNavSearch {
+  flex: none;
+  margin: 0 var(--space-2) var(--space-2);
+}
 .psNavGroup {
   display: flex;
   flex-direction: column;
@@ -788,7 +866,6 @@
   color: var(--fg);
   font: inherit;
   text-align: left;
-  cursor: pointer;
 }
 .psNavItem > span {
   min-width: 0;
@@ -888,4 +965,16 @@
   margin: 0;
   padding: 0;
   border: 0;
+}
+
+/* Settings › .NET: the installed SDKs, one per line. */
+.dotnetSdks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  margin: 0;
+  /* The first line sits level with the row label. */
+  padding: max(0px, calc((var(--h-field) - 1.4em) / 2)) 0 0;
+  list-style: none;
 }

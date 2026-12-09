@@ -37,6 +37,8 @@ export interface ConstructDoc {
   from: number;
   to: number;
   markdown: string;
+  /** Trusted external documentation supplied by the language, never parsed from Markdown. */
+  externalUrl?: string;
 }
 
 export interface LanguageSemantics {
@@ -51,6 +53,19 @@ export interface LanguageSemantics {
     rainbow: ((name: string) => string) | undefined,
     symbols: Map<string, string>,
   ): SemanticRange[];
+  /**
+   * `syntaxRanges` and `fallbackRanges` (without symbols), at least those of the nodes overlapping `windows`
+   * (sorted line ranges), for a language whose ranges each depend only on their node, its line and the text up to
+   * `rangesReach` before it: equal there to the whole-tree passes, so an edit recomputes the lines it touches
+   * instead of the whole file.
+   */
+  rangesIn?(
+    tree: Tree,
+    doc: Text,
+    windows: ReadonlyArray<{ from: number; to: number }>,
+  ): { syntax: SemanticRange[]; fallback: SemanticRange[] };
+  /** With `rangesIn`: how far past an edit (in UTF-16 units) the edited text can change a range. */
+  rangesReach?: number;
   /** Extra classes for a server token, on top of the generic ones. */
   tokenClasses?(token: SemanticToken): void;
   /** Whether a server token counts as a local for rainbow colouring; default: the generic rule. */
@@ -69,8 +84,10 @@ export interface LanguageSemantics {
   implementMethods?(view: EditorView): Promise<boolean>;
   /** Fallback for the Override Methods action when the server offers no code action. */
   overrideMethods?(view: EditorView): Promise<boolean>;
-  /** Generate (⌘N) entries when the server offers no code action. */
+  /** Generate (⌘N) entries when the server offers no code action (or beside its actions, see `generateWithServer`). */
   generate?(view: EditorView): GenerateEntry[];
+  /** List the `generate` entries before the server's generate actions instead of only when it has none. */
+  generateWithServer?: boolean;
 }
 
 /** A row of the Generate popup contributed by a language. */
@@ -79,6 +96,8 @@ export interface GenerateEntry {
   label: string;
   icon: string;
   run: () => unknown;
+  /** Shown greyed out with this reason (e.g. no field to write an accessor for). */
+  disabled?: string;
 }
 
 const registry: Record<string, LanguageSemantics> = {};

@@ -64,12 +64,21 @@ describe("languages settings", () => {
       threads: "2C",
       activeProfiles: "",
       delegateBuild: false,
+      ignoredCompileGoals: [],
       downloadSources: false,
       updateSnapshots: false,
       runTestsUsing: "ide",
     });
     expect(validateSettings({}).languages).toEqual(DEFAULT_LANGUAGES);
     expect(validateLanguages({ java: { maven: { threads: 4 } } }).java.maven.threads).toBe("");
+  });
+
+  it("preserves explicit Maven compile-goal overrides without enabling delegation", () => {
+    const goal = "org.apache.maven.plugins:maven-jar-plugin:jar";
+    const settings = validateSettings({ languages: { java: { maven: { ignoredCompileGoals: [goal] } } } });
+    expect(settings.languages.java.maven).toMatchObject({ ignoredCompileGoals: [goal], delegateBuild: false });
+    expect(validateSettings(settings).languages.java.maven.ignoredCompileGoals).toEqual([goal]);
+    expect(validateSettings({}).languages.java.maven.ignoredCompileGoals).toEqual([]);
   });
 
   it("defaults the Maven runner JRE to the project JDK and preserves a chosen JDK", () => {
@@ -201,6 +210,12 @@ describe("languages settings", () => {
     expect(v.prettier).toMatchObject({ prefer: false, runOnSave: false });
   });
 
+  it("gives dprint opt-in settings without a language list", () => {
+    expect(validateLanguages({}).dprint).toEqual({ ...DEFAULT_LANGUAGES.prettier, languages: [] });
+    const v = validateLanguages({ dprint: { path: " ./bin/dprint ", prefer: true, runOnSave: true } });
+    expect(v.dprint).toMatchObject({ path: "./bin/dprint", languages: [], prefer: true, runOnSave: true });
+  });
+
   it("enables Ruff for Python by default and keeps its settings separate", () => {
     expect(validateLanguages({}).ruff).toMatchObject({
       path: "",
@@ -208,6 +223,7 @@ describe("languages settings", () => {
       languages: ["python"],
       prefer: false,
       runOnSave: false,
+      fixOnSave: false,
     });
     const v = validateLanguages({
       ruff: {
@@ -216,6 +232,7 @@ describe("languages settings", () => {
         languages: ["python", null, "python", "pyi"],
         prefer: true,
         runOnSave: true,
+        fixOnSave: true,
       },
     });
     expect(v.ruff).toEqual({
@@ -224,8 +241,11 @@ describe("languages settings", () => {
       languages: ["python", "pyi"],
       prefer: true,
       runOnSave: true,
+      fixOnSave: true,
     });
     expect(v.prettier).toEqual(DEFAULT_LANGUAGES.prettier);
+    expect(validateLanguages({ ruff: { fixOnSave: "yes" } }).ruff.fixOnSave).toBe(false);
+    expect(validateLanguages({ ruff: { runOnSave: true } }).ruff.fixOnSave).toBe(false);
   });
 
   it("leaves the Markdown preview font size unset (editor font) and keeps a set one in 8..72", () => {
@@ -240,6 +260,12 @@ describe("languages settings", () => {
     expect(validateLanguages({ markdown: { previewLayout: "other" } }).markdown.previewLayout).toBe("sideBySide");
   });
 
+  it("defaults Markdown soft line breaks to standard and accepts break", () => {
+    expect(validateLanguages({}).markdown.softLineBreaks).toBe("standard");
+    expect(validateLanguages({ markdown: { softLineBreaks: "break" } }).markdown.softLineBreaks).toBe("break");
+    expect(validateLanguages({ markdown: { softLineBreaks: "other" } }).markdown.softLineBreaks).toBe("standard");
+  });
+
   it("detects Markdown commands by default and asks for their folder until one is chosen", () => {
     expect(validateLanguages({}).markdown).toMatchObject({ runCommands: true, commandDirectory: null });
     expect(validateLanguages({ markdown: { runCommands: false, commandDirectory: "file" } }).markdown).toMatchObject({
@@ -247,6 +273,13 @@ describe("languages settings", () => {
       commandDirectory: "file",
     });
     expect(validateLanguages({ markdown: { commandDirectory: "elsewhere" } }).markdown.commandDirectory).toBeNull();
+  });
+
+  it("defaults MDX component execution to ask and accepts trusted or off", () => {
+    expect(validateLanguages({}).markdown.mdxExecution).toBe("ask");
+    expect(validateLanguages({ markdown: { mdxExecution: "trusted" } }).markdown.mdxExecution).toBe("trusted");
+    expect(validateLanguages({ markdown: { mdxExecution: "off" } }).markdown.mdxExecution).toBe("off");
+    expect(validateLanguages({ markdown: { mdxExecution: "always" } }).markdown.mdxExecution).toBe("ask");
   });
 
   it("keeps the Markdown page global, like IDEA's application-level setting", () => {
@@ -379,18 +412,22 @@ describe("language pages", () => {
     expect(tree.map((n) => n.title)).toEqual(["Languages & Frameworks"]);
     const langs = tree.find((n) => n.title === "Languages & Frameworks")!;
     expect(langs.children.map((n) => n.title)).toEqual([
+      ".NET",
       "Flutter",
       "Go",
       "Java",
       "JavaScript Runtime",
       "Markdown",
+      "JSON Schema Mappings",
       "Python",
       "PHP",
       "Prettier",
       "oxfmt",
       "Biome",
+      "dprint",
       "Ruby",
       "Rust",
+      "Swift",
       "TypeScript",
       "Zig",
     ]);
@@ -404,6 +441,8 @@ describe("language pages", () => {
       "All Interpreters",
       "Dependencies",
       "Docstrings",
+      "Testing",
+      "Profiler",
       "Ruff",
       "Black formatter",
     ]);
@@ -411,6 +450,8 @@ describe("language pages", () => {
       "python.interpreters",
       "python.interpreter",
       "python.docstrings",
+      "python.testing",
+      "python.profiler",
       "python.ruff",
       "python.black",
     ]);

@@ -8,16 +8,22 @@ import {
   useSyncExternalStore,
   type CSSProperties,
 } from "react";
+import { flushSync } from "react-dom";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { NotebookCell, NotebookCellDoc } from "@/bindings";
+import { focusedCellEditor } from "@/editor/api";
+import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { useMarkdownPreviewFontSize } from "@/platform/languageSettings";
-import { useProject } from "@/platform/project";
-import { Button, Dialog, EmptyState, IconButton, Select, Spinner } from "@/ui";
+import { Button, Dialog, EmptyState, IconButton, Select, Spinner, type SelectOption } from "@/ui";
 import type { EditorInput } from "@/workbench/contributions";
 import { CellEditor } from "./CellEditor";
+import { CellTiming } from "./CellTiming";
+import { debugCell } from "./debugCell";
+import { CONNECT, connectJupyterServer, REMOVE, remoteKernel, removeJupyterServer } from "./jupyterServer";
 import { CellOutputs, MarkdownCell } from "./OutputView";
-import { notebookSession, type CellReveal, type NotebookSession } from "./session";
+import { trackNotebookFocus } from "./runCell";
+import { notebookSession, type CellReveal, type NotebookSession, type NotebookView } from "./session";
 import styles from "./Notebook.module.css";
 
 export function NotebookEditor({ input }: { input: EditorInput }) {
@@ -30,6 +36,9 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
   const root = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const [selected, select] = useState<string | null>(session.selectedCell);
+  const [view] = useState<NotebookView>(() => ({}));
+  // A notebook shown again keeps the cell selected since its last reveal.
+  const [revealedBefore] = useState(session.revealed);
   const [reloadOpen, setReloadOpen] = useState(false);
   // Fold state lives in the session (it outlives scrolled-away cells); this re-renders on a change.
   const [, refold] = useReducer((n: number) => n + 1, 0);
@@ -56,6 +65,15 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
     session.selectedCell = id;
     select(id);
   };
+  const edit = (cell: NotebookCell) => {
+    if (cell.cellType !== "code" && cell.cellType !== "markdown") return;
+    // A cell editor that mounts with the request loses the focus again to StrictMode's second mount.
+    flushSync(() => {
+      if (session.collapsedCells.delete(cell.id)) refold();
+      if (cell.cellType === "markdown") session.setMarkdownEditing(cell.id, true);
+    });
+    session.reveal(cell.id, undefined, "auto", { view });
+  };
   const virtualizer = useVirtualizer({
     count: cells.length,
     getScrollElement: () => scroll.current,
@@ -63,13 +81,21 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
     estimateSize: () => 220,
     overscan: 3,
     initialOffset: session.scrollTop,
+    initialMeasurementsCache: session.measurements,
   });
+  useLayoutEffect(
+    () => () => {
+      session.measurements = virtualizer.takeSnapshot();
+    },
+    [session, virtualizer],
+  );
   useEffect(() => {
     invoke(session.load());
   }, [session, invoke]);
-  const reveal = state.reveal;
+  useLayoutEffect(() => (root.current ? trackNotebookFocus(root.current, session, view) : undefined), [session, view]);
+  const reveal = state.reveal && (state.reveal.view ?? view) === view ? state.reveal : null;
   useEffect(() => {
-    if (!reveal) return;
+    if (!reveal || reveal.seq <= revealedBefore) return;
     const index = session.cells().findIndex((cell) => cell.id === reveal.cell);
     if (index < 0) return;
     session.selectedCell = reveal.cell;
@@ -92,20 +118,36 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
 
   // Markdown cells follow the Markdown preview size, code cells and outputs the editor font, not the UI font.
   const markdownFontSize = useMarkdownPreviewFontSize();
-  const editor = useProject((s) => s.settings?.editor as { fontSize?: number; lineHeight?: number } | undefined);
-  const fontVars = {
-    "--markdown-preview-font-size": `${markdownFontSize}px`,
-    ...(editor?.fontSize ? { "--openidea-editor-font-size": `${editor.fontSize}px` } : {}),
-    ...(editor?.lineHeight ? { "--openidea-editor-line-height": `${editor.lineHeight}px` } : {}),
-  } as CSSProperties;
+  const fontVars = { "--markdown-preview-font-size": `${markdownFontSize}px` } as CSSProperties;
   const disabled = state.frozen || !state.snapshot;
   const historyDisabled = disabled || state.running;
-  const options = state.environments.map((sdk) => ({ value: sdk.path, label: sdk.name, detail: sdk.path }));
+  const options: SelectOption[] = state.environments.map((sdk) => ({
+    value: sdk.path,
+    verbatim: true,
+    verbatimDetail: true,
+    label: sdk.name,
+    detail: sdk.path,
+  }));
+  for (const server of state.servers) {
+    options.push({ value: server.url, label: server.url, verbatim: true, section: true });
+    for (const kernel of server.kernels)
+      options.push({
+        value: remoteKernel(server.url, kernel.name),
+        verbatim: true,
+        verbatimDetail: true,
+        label: kernel.displayName,
+        detail: server.url,
+      });
+  }
+  options.push({ value: CONNECT, label: "Connect to Jupyter Server…" });
+  if (state.servers.length) options.push({ value: REMOVE, label: "Remove Jupyter Server…" });
   if (state.python && !options.some((option) => option.value === state.python))
     options.unshift({
       value: state.python,
       label: state.python,
+      verbatim: true,
       detail: state.python,
+      verbatimDetail: true,
     });
   return (
     <div
@@ -128,11 +170,6 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
             invoke(event.shiftKey || key === "y" ? session.redo() : session.undo());
           }
         }
-        if (event.key === "Enter" && (event.shiftKey || event.ctrlKey) && active?.cellType === "code") {
-          event.preventDefault();
-          event.stopPropagation();
-          invoke(session.execute([active.id]));
-        }
       }}
     >
       <div className={styles.toolbar} role="toolbar" aria-label={tx("Notebook toolbar")}>
@@ -144,6 +181,14 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
           onClick={() => active && invoke(session.execute([active.id]))}
         >
           Run Cell
+        </Button>
+        <Button
+          size="small"
+          icon="debug"
+          disabled={disabled || state.running || active?.cellType !== "code"}
+          onClick={() => active && invoke(debugCell(session, active.id))}
+        >
+          Debug Cell
         </Button>
         <Button
           size="small"
@@ -173,13 +218,19 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
           value={state.python}
           options={options}
           disabled={disabled || state.running}
-          onChange={(value) => session.selectPython(value)}
+          onChange={(value) =>
+            value === CONNECT
+              ? connectJupyterServer(session)
+              : value === REMOVE
+                ? void removeJupyterServer()
+                : session.selectPython(value)
+          }
         />
         <IconButton
           icon="refresh"
           title="Refresh Python interpreters"
           disabled={disabled || state.running}
-          onClick={() => invoke(session.detectEnvironments())}
+          onClick={() => invoke(session.detectEnvironments(true))}
         />
         <span className={styles.kernel} role="status" title={state.error ?? undefined}>
           {state.running && <Spinner size={12} />}
@@ -300,10 +351,13 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
                       selected={active?.id === cell.id}
                       frozen={disabled}
                       running={state.running}
+                      since={state.executing?.cell === cell.id ? state.executing.since : null}
+                      queued={state.queued.has(cell.id)}
                       doc={state.cellDocs.get(cell.id)}
                       reveal={reveal?.cell === cell.id ? reveal : null}
                       collapsed={session.collapsedCells.has(cell.id)}
                       outputsHidden={session.hiddenOutputs.has(cell.id)}
+                      onEdit={() => edit(cell)}
                       onSelect={() => choose(cell.id)}
                       onToggleCollapsed={() => toggle(session.collapsedCells, cell.id)}
                       onToggleOutputs={() => toggle(session.hiddenOutputs, cell.id)}
@@ -366,10 +420,13 @@ function NotebookCellView({
   selected,
   frozen,
   running,
+  since,
+  queued,
   doc,
   reveal,
   collapsed,
   outputsHidden,
+  onEdit,
   onSelect,
   onToggleCollapsed,
   onToggleOutputs,
@@ -381,22 +438,45 @@ function NotebookCellView({
   selected: boolean;
   frozen: boolean;
   running: boolean;
+  /** When this cell started running, if it is the one running. */
+  since: number | null;
+  queued: boolean;
   doc?: NotebookCellDoc;
   reveal: CellReveal | null;
   collapsed: boolean;
   outputsHidden: boolean;
+  /** Puts the caret in the cell's text, showing it first. */
+  onEdit: () => void;
   onSelect: () => void;
   onToggleCollapsed: () => void;
   onToggleOutputs: () => void;
 }) {
-  const [editing, setEditing] = useState(session.markdownEditing.has(cell.id));
+  const section = useRef<HTMLElement>(null);
+  const editing = session.markdownEditing.has(cell.id);
   const known = cell.cellType === "code" || cell.cellType === "markdown";
   const structuralDisabled = frozen || running;
+  useLayoutEffect(() => {
+    if (reveal?.target !== "cell" || !session.takeReveal(reveal)) return;
+    section.current?.focus({ preventScroll: true });
+    // A cell editor removed while it has focus (rendered Markdown) never reports losing it.
+    if (!focusedCellEditor()) {
+      setContext("textEditorActive", false);
+      setContext("editorTextFocus", false);
+    }
+  }, [reveal, session]);
   return (
     <section
+      ref={section}
       className={`${styles.cell} ${selected ? styles.selected : ""}`}
+      tabIndex={-1}
       onFocusCapture={onSelect}
       onClick={onSelect}
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" || event.target !== event.currentTarget || frozen) return;
+        if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+        event.preventDefault();
+        onEdit();
+      }}
       aria-label={`${tx("Cell")} ${index + 1}: ${cell.cellType}`}
     >
       <div className={styles.cellToolbar}>
@@ -436,17 +516,24 @@ function NotebookCellView({
             }}
           />
         )}
+        {cell.cellType === "code" && (
+          <IconButton
+            icon="debug"
+            size="small"
+            title="Debug Cell"
+            disabled={frozen || running}
+            onClick={() => {
+              void debugCell(session, cell.id).catch((error) => session.report(error));
+            }}
+          />
+        )}
         {cell.cellType === "markdown" && (
           <IconButton
             icon={editing ? "eye" : "edit"}
             size="small"
             title={editing ? "Preview Markdown" : "Edit Markdown"}
             disabled={frozen}
-            onClick={() => {
-              if (editing) session.markdownEditing.delete(cell.id);
-              else session.markdownEditing.add(cell.id);
-              setEditing(!editing);
-            }}
+            onClick={() => session.setMarkdownEditing(cell.id, !editing)}
           />
         )}
         {cell.cellType === "code" && cell.outputs.length > 0 && !collapsed && (
@@ -497,23 +584,13 @@ function NotebookCellView({
       ) : cell.cellType === "markdown" && !editing ? (
         <div
           onDoubleClick={() => {
-            if (!frozen) {
-              session.markdownEditing.add(cell.id);
-              setEditing(true);
-            }
+            if (!frozen) session.setMarkdownEditing(cell.id, true);
           }}
         >
           {cell.source ? (
             <MarkdownCell source={cell.source} attachments={cell.attachments} path={session.path} />
           ) : (
-            <Button
-              variant="ghost"
-              disabled={frozen}
-              onClick={() => {
-                session.markdownEditing.add(cell.id);
-                setEditing(true);
-              }}
-            >
+            <Button variant="ghost" disabled={frozen} onClick={() => session.setMarkdownEditing(cell.id, true)}>
               Edit Markdown
             </Button>
           )}
@@ -526,8 +603,11 @@ function NotebookCellView({
           type={cell.cellType}
           frozen={frozen}
           doc={doc}
-          reveal={reveal}
+          reveal={reveal?.target === "cell" ? null : reveal}
         />
+      )}
+      {cell.cellType === "code" && !collapsed && (
+        <CellTiming cell={cell} since={since} queued={queued} reply={session.replies.get(cell.id)} />
       )}
       {collapsed || cell.cellType !== "code" ? null : outputsHidden && cell.outputs.length > 0 ? (
         <button type="button" className={styles.hiddenOutputs} onClick={onToggleOutputs}>

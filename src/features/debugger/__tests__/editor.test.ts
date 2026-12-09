@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EditorState } from "@codemirror/state";
+import { EditorState, type Extension } from "@codemirror/state";
+import { languages } from "@codemirror/language-data";
 import { EditorView, GutterMarker, gutter, lineNumbers } from "@codemirror/view";
 import { breakpointGutter, lookOf } from "../editor/breakpointGutter";
 import { executionPoint } from "../editor/execution";
+import { runToCursorInlay } from "../editor/runToCursor";
+import { resetLibrarySourceOrigins, useLibrarySourceOrigins } from "@/platform/libraryOrigin";
 import {
   breakpointsOf,
   loadBreakpoints,
@@ -25,9 +28,12 @@ import styles from "../editor/editor.module.css";
 const ctx = { doc: 1, path: "/proj/a.py", language: "python", uiMode: null, readOnly: false };
 const views: EditorView[] = [];
 
-function makeView(doc: string) {
+function makeView(doc: string, language: Extension = []) {
   const view = new EditorView({
-    state: EditorState.create({ doc, extensions: [lineNumbers(), breakpointGutter(ctx), executionPoint(ctx)] }),
+    state: EditorState.create({
+      doc,
+      extensions: [language, lineNumbers(), breakpointGutter(ctx), executionPoint(ctx)],
+    }),
     parent: document.body,
   });
   views.push(view);
@@ -64,6 +70,28 @@ describe("breakpoint gutter", () => {
     updateBreakpoint(ctx.path, bp.id, { enabled: false });
     await flush();
     expect(view.dom.querySelector(`.${styles.disabled}`)?.textContent).toBe("4");
+  });
+});
+
+describe("unbound breakpoint hint", () => {
+  it("shows why the debugger couldn't bind a breakpoint on hover", async () => {
+    localStorage.clear();
+    loadBreakpoints("/proj");
+    const view = makeView("a\nb");
+    toggleBreakpoint(ctx.path, 0);
+    const id = breakpointsOf(ctx.path)[0]!.id;
+    useBreakpoints.setState({ status: { [id]: { verified: false, message: "No loaded code", line: 0 } } });
+    useDebug.setState({ sessions: { 9: { id: 9, status: "running" } as DebugSession } });
+    await flush();
+    const cell = view.dom.querySelector<HTMLElement>(`.cm-lineNumbers .${styles.bp}`)!;
+    const hover = () => cell.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    hover();
+    expect(cell.title).toBe("No loaded code");
+
+    useBreakpoints.setState({ status: { [id]: { verified: true, message: "No loaded code", line: 0 } } });
+    hover();
+    expect(cell.title).toBe("");
+    useDebug.setState({ sessions: {} });
   });
 });
 
@@ -279,8 +307,234 @@ describe("execution point", () => {
     expect(restored.dom.querySelector(`.${styles.execLine}`)?.textContent ?? null).toBe(line == null ? null : "third");
   });
 
-  it("highlights the suspended line and shows inline values", async () => {
+  const frameCases: {
+    language: string;
+    source: string[];
+    line: number;
+    values: Record<string, string>;
+    expected: [number, string][];
+  }[] = [
+    {
+      language: "Java",
+      source: [
+        "class Example {",
+        "  void earlier() {",
+        "    int value = 11;",
+        "    // value in the earlier frame",
+        "    use(value);",
+        "  }",
+        "  void active() {",
+        "    int value = 42;",
+        "    /*",
+        "     * value is not a reference",
+        "     */",
+        '    String text = "value"; /* text in a comment */ use(value);',
+        "    use(value); // text only in a comment",
+        "  }",
+        "}",
+      ],
+      line: 12,
+      values: { value: "42", text: '"value"' },
+      expected: [
+        [7, "value: 42"],
+        [11, 'text: "value", value: 42'],
+        [12, "value: 42"],
+      ],
+    },
+    {
+      language: "Python",
+      source: [
+        "def earlier():",
+        "    value = 11",
+        "    # value belongs to the earlier frame",
+        "    return value",
+        "",
+        "def active():",
+        "    value = 42",
+        "    # value in a comment is not a reference",
+        '    text = "value"',
+        "    result = value + 1",
+        "    print(result)",
+      ],
+      line: 10,
+      values: { value: "42", text: '"value"', result: "43" },
+      expected: [
+        [6, "value: 42"],
+        [8, 'text: "value"'],
+        [9, "result: 43, value: 42"],
+        [10, "result: 43"],
+      ],
+    },
+    {
+      language: "JavaScript",
+      source: [
+        "function earlier() {",
+        "  let value = 11;",
+        "}",
+        "const value = 42;",
+        "// value belongs to a comment",
+        "const result = value + 1;",
+        "console.log(result);",
+      ],
+      line: 6,
+      values: { value: "42", result: "43" },
+      expected: [
+        [3, "value: 42"],
+        [5, "result: 43, value: 42"],
+        [6, "result: 43"],
+      ],
+    },
+    {
+      language: "TypeScript",
+      source: [
+        "function outer() {",
+        "  const value = 42;",
+        "  const ignored = () => {",
+        "    const value = 11;",
+        "    console.log(value);",
+        "  };",
+        "  console.log(value);",
+        "}",
+      ],
+      line: 6,
+      values: { value: "42" },
+      expected: [
+        [1, "value: 42"],
+        [6, "value: 42"],
+      ],
+    },
+    {
+      language: "Go",
+      source: [
+        "package main",
+        "func earlier() {",
+        "  value := 11",
+        "  fmt.Println(value)",
+        "}",
+        "func active() {",
+        "  value := 42",
+        "  // value in a comment",
+        "  fmt.Println(value)",
+        "}",
+      ],
+      line: 8,
+      values: { value: "42" },
+      expected: [
+        [6, "value: 42"],
+        [8, "value: 42"],
+      ],
+    },
+    {
+      language: "Rust",
+      source: [
+        "fn outer() {",
+        "  let value = 42;",
+        "  let ignored = || {",
+        "    let value = 11;",
+        '    println!("{}", value);',
+        "  };",
+        '  println!("{}", value);',
+        "}",
+      ],
+      line: 6,
+      values: { value: "42" },
+      expected: [
+        [1, "value: 42"],
+        [6, "value: 42"],
+      ],
+    },
+    {
+      language: "Kotlin",
+      source: [
+        "fun earlier() {",
+        "  val value = 11",
+        "}",
+        "fun active() {",
+        "  val value = 42",
+        "  println(value)",
+        "}",
+      ],
+      line: 5,
+      values: { value: "42" },
+      expected: [[5, "value: 42"]],
+    },
+    {
+      language: "C++",
+      source: [
+        "void earlier() {",
+        "  int value = 11;",
+        "  use(value);",
+        "}",
+        "void active() {",
+        "  int value = 42;",
+        "  // value in a comment",
+        "  use(value);",
+        "}",
+      ],
+      line: 7,
+      values: { value: "42" },
+      expected: [
+        [5, "value: 42"],
+        [7, "value: 42"],
+      ],
+    },
+  ];
+
+  it.each(frameCases)(
+    "keeps inline values in the selected $language frame and out of comments",
+    async ({ language, source, line, values, expected }) => {
+      const parser = await languages.find((l) => l.name === language)!.load();
+      const view = makeView(source.join("\n"), parser);
+      useExecutionPoint.setState({ path: ctx.path, line, top: true, values });
+      await flush();
+      const inline = [...view.dom.querySelectorAll(".cm-line")].flatMap((e, i) => {
+        const widget = e.querySelector(`.${styles.inlineValue}`);
+        return widget ? [[i, widget.textContent]] : [];
+      });
+      expect(inline).toEqual(expected);
+    },
+  );
+
+  it("replaces inline values when switching selected frames in the same file", async () => {
+    const parser = await languages.find((l) => l.name === "Python")!.load();
+    const view = makeView(
+      "def first():\n    value = 11\n    return value\ndef second():\n    value = 42\n    return value",
+      parser,
+    );
+    const inline = () =>
+      [...view.dom.querySelectorAll(".cm-line")].flatMap((e, i) => {
+        const widget = e.querySelector(`.${styles.inlineValue}`);
+        return widget ? [[i, widget.textContent]] : [];
+      });
+    useExecutionPoint.setState({ path: ctx.path, line: 2, top: true, values: { value: "11" } });
+    await flush();
+    expect(inline()).toEqual([
+      [1, "value: 11"],
+      [2, "value: 11"],
+    ]);
+    useExecutionPoint.setState({ line: 5, top: false, values: { value: "42" } });
+    await flush();
+    expect(inline()).toEqual([
+      [4, "value: 42"],
+      [5, "value: 42"],
+    ]);
+    useExecutionPoint.setState({ path: null, values: {} });
+    await flush();
+    expect(inline()).toEqual([]);
+  });
+
+  it("does not guess the scope of earlier lines without a structural parser", async () => {
     const view = makeView("x = 1\ny = x + 1\nprint(y)");
+    useExecutionPoint.setState({ path: ctx.path, line: 1, top: true, values: { x: "1", y: "2" } });
+    await flush();
+    const inline = [...view.dom.querySelectorAll(`.${styles.inlineValue}`)].map((e) => e.textContent);
+    expect(inline).toEqual(["y: 2, x: 1"]);
+    expect(view.dom.querySelectorAll(".cm-line")[1]!.className).toContain(styles.execLine);
+  });
+
+  it("highlights the suspended line and shows inline values", async () => {
+    const parser = await languages.find((l) => l.name === "Python")!.load();
+    const view = makeView("x = 1\ny = x + 1\nprint(y)", parser);
     useExecutionPoint.setState({ path: ctx.path, line: 1, top: true, values: { x: "1", y: "2" } });
     await flush();
     const line = view.dom.querySelectorAll(".cm-line")[1]!;
@@ -367,5 +621,70 @@ describe("session events", () => {
     handleDebugEvent(92, { kind: "terminated" });
     handleDebugEvent(90, { kind: "terminated" });
     expect(getContext().debugSessionActive).toBe(false);
+  });
+});
+
+describe("runToCursorInlay", () => {
+  afterEach(() => {
+    resetLibrarySourceOrigins();
+    useDebug.setState({ sessions: {}, active: null });
+  });
+
+  it("statically skips .class and non-jdt virtual docs, but checks materialized stubs dynamically", () => {
+    expect(runToCursorInlay({ ...ctx, path: "/proj/out/Foo.class", language: "java" })).toEqual([]);
+    expect(runToCursorInlay({ ...ctx, path: "diff://a", language: "java", virtual: true })).toEqual([]);
+    expect(
+      runToCursorInlay({ ...ctx, path: "jdt://contents/foo.jar/Foo.class", language: "java", virtual: true }),
+    ).not.toEqual([]);
+
+    const stubPath = "/Users/u/Library/Caches/java-analyzer/sources/stubs/0123456789abcdef/org/demo/Foo.java";
+    const ext = runToCursorInlay({ ...ctx, path: stubPath, language: "java", readOnly: true });
+    expect(ext).not.toEqual([]);
+
+    const view = new EditorView({
+      state: EditorState.create({ doc: "class Foo {\n  void run() {}\n}\n", extensions: [lineNumbers(), ext] }),
+      parent: document.body,
+    });
+    views.push(view);
+    useDebug.setState({ sessions: { 1: { id: 1, status: "paused" } as DebugSession }, active: 1 });
+    vi.spyOn(view, "posAtCoords").mockReturnValue(0);
+    vi.spyOn(view, "lineBlockAtHeight").mockReturnValue({ from: 0, to: 11, top: 0, height: 20 } as ReturnType<
+      EditorView["lineBlockAtHeight"]
+    >);
+    vi.spyOn(view, "lineBlockAt").mockReturnValue({ from: 0, to: 11, top: 0, height: 20 } as ReturnType<
+      EditorView["lineBlockAt"]
+    >);
+    vi.spyOn(view, "coordsAtPos").mockReturnValue({ left: 40, right: 48, top: 0, bottom: 20 });
+
+    const hover = () =>
+      view.scrollDOM.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 44, clientY: 10 }));
+
+    // Blocked while decompiled stub has no sources attached.
+    hover();
+    expect(view.dom.querySelector(`.${styles.runToCursor}`)).toBeNull();
+
+    // Unlocks in place once attachSources replaces the stub.
+    useLibrarySourceOrigins.setState({
+      byPath: {
+        [stubPath]: {
+          archive: "/m2/demo-1.0-sources.jar",
+          entry: "org/demo/Foo.java",
+          binaryArchive: "/m2/demo-1.0.jar",
+          decompiled: false,
+        },
+      },
+      version: 1,
+    });
+    hover();
+    expect(view.dom.querySelector(`.${styles.runToCursor}`)).not.toBeNull();
+
+    // Hides immediately if origin later becomes decompiled again.
+    useLibrarySourceOrigins.setState({
+      byPath: {
+        [stubPath]: { archive: "/m2/demo-1.0.jar", entry: "org/demo/Foo.class", binaryArchive: null, decompiled: true },
+      },
+      version: 2,
+    });
+    expect(view.dom.querySelector(`.${styles.runToCursor}`)).toBeNull();
   });
 });

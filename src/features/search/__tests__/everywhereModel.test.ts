@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
+import { resetLibrarySourceOrigins, useLibrarySourceOrigins } from "@/platform/libraryOrigin";
 import type { Action } from "@/platform/actions";
 import type { SymbolMatch, WorkspaceSymbol } from "@/platform/ipc";
 import {
   buildRows,
   fileItem,
+  itemWeight,
+  TEXT_WEIGHT,
+  withoutWildcards,
   matchActions,
+  matchOutsideFiles,
   mergeSymbols,
   splitSymbolQuery,
   parseCommand,
@@ -31,6 +36,7 @@ const sym = (
   path,
   relPath: path.replace("/p/", ""),
   range: range(line),
+  definition: true,
   score: 0,
   indices: [0],
 });
@@ -101,6 +107,46 @@ describe("mergeSymbols", () => {
     const lsp = [ws("orderLib", "function", "/usr/lib/x.kt", 1)];
     expect(mergeSymbols([], lsp, "ord", opts).items).toHaveLength(0);
     expect(mergeSymbols([], lsp, "ord", { ...opts, includeNonProject: true }).items[0]!.rel).toBe("/usr/lib/x.kt");
+  });
+
+  it("locates library classes by their archive, not the server's document URI", () => {
+    const jdt =
+      "jdt://contents/opentest4j-1.3.0.jar/org.opentest4j/AssertionFailedError.class?=demo/%5C/m2%5C/opentest4j-1.3.0.jar%3Corg.opentest4j%28AssertionFailedError.class";
+    const jdk = "jdt://contents/java.base/java.util/ArrayList.class?=demo/%5C/jdk%5C/lib%5C/jrt-fs.jar%60java.base";
+    const lsp = [ws("AssertionFailedError", "class", jdt, 20), ws("ArrayList", "class", jdk, 100)];
+    const all = { ...opts, includeNonProject: true };
+    expect(mergeSymbols([], lsp, "AssertionFailedError", all).items.map((i) => [i.path, i.rel])).toEqual([
+      [jdt, "opentest4j-1.3.0.jar"],
+    ]);
+    expect(mergeSymbols([], lsp, "ArrayList", all).items[0]!.rel).toBe("java.base");
+  });
+
+  it("locates java-analyzer cached library classes by their archive or JDK module", () => {
+    const cachedJar = "/Caches/java-analyzer/sources/src/0123456789abcdef/org/demo/Bar.java";
+    const cachedJdk = "/Caches/java-analyzer/sources/src/fedcba9876543210/java/util/ArrayList.java";
+    useLibrarySourceOrigins.setState({
+      byPath: {
+        [cachedJar]: {
+          archive: "/m2/demo-1.0-sources.jar",
+          entry: "org/demo/Bar.java",
+          binaryArchive: "/m2/demo-1.0.jar",
+          decompiled: false,
+        },
+        [cachedJdk]: {
+          archive: "/jdk-21/lib/src.zip",
+          entry: "java.base/java/util/ArrayList.java",
+          binaryArchive: "/jdk-21/lib/modules",
+          decompiled: false,
+        },
+      },
+      version: 1,
+    });
+    const all = { ...opts, includeNonProject: true };
+    expect(mergeSymbols([], [ws("Bar", "class", cachedJar, 10)], "Bar", all).items[0]!.rel).toBe("demo-1.0.jar");
+    expect(mergeSymbols([], [ws("ArrayList", "class", cachedJdk, 10)], "ArrayList", all).items[0]!.rel).toBe(
+      "java.base",
+    );
+    resetLibrarySourceOrigins();
   });
 
   it("applies type filters and reports overflow", () => {
@@ -183,6 +229,59 @@ describe("matchActions", () => {
 });
 
 describe("items and rows", () => {
+  it("matchOutsideFiles takes - and _ for each other, the exact spelling scoring higher", () => {
+    const files = [
+      { path: "/s/bit-matcher.txt", relPath: "bit-matcher.txt" },
+      { path: "/s/bit_matcher.txt", relPath: "bit_matcher.txt" },
+    ];
+    const hits = matchOutsideFiles(files, "bit_matcher");
+    expect(hits.map((h) => h.relPath)).toEqual(["bit-matcher.txt", "bit_matcher.txt"]);
+    expect(hits[1]!.score).toBeGreaterThan(hits[0]!.score);
+    expect(hits[0]!.indices).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(matchOutsideFiles(files, "bit.matcher")).toEqual([]);
+  });
+
+  it("itemWeight weighs a file as if a * in the query were not there", () => {
+    const f = fileItem({ path: "/p/src/UserService.java", relPath: "src/UserService.java", indices: [] }, null, null);
+    expect(itemWeight(f, "User*Service")).toBe(itemWeight(f, "UserService"));
+  });
+
+  it("itemWeight prefers the query as typed, on the path too, to the one without *", () => {
+    const f = fileItem({ path: "/p/src/foo-bar*/foo.ts", relPath: "src/foo-bar*/foo.ts", indices: [] }, null, null);
+    // `foo*` matches the path as typed; the name `foo` without the `*` would outrank text hits.
+    expect(itemWeight(f, "foo*")).toBeLessThan(TEXT_WEIGHT);
+  });
+
+  it("itemWeight weighs a language-server symbol as if a * in the query were not there", () => {
+    const lsp = mergeSymbols(
+      [],
+      [
+        {
+          name: "UserAccountService",
+          kind: "class",
+          container: "com.x",
+          location: {
+            path: "/p/src/UserAccountService.java",
+            range: { start: { line: 0, col: 0 }, end: { line: 0, col: 1 } },
+          },
+        },
+      ],
+      "UserService",
+      { root: "/p", includeNonProject: false, typesOnly: true, excludeTypes: false, limit: 10 },
+    ).items[0]!;
+    expect(itemWeight(lsp, "UserService")).toBeGreaterThan(0);
+    expect(itemWeight(lsp, "User*Service")).toBe(itemWeight(lsp, "UserService"));
+  });
+
+  it("withoutWildcards skips a query the index would read as empty", () => {
+    expect(withoutWildcards("User*Service")).toBe("UserService");
+    expect(withoutWildcards("UserService")).toBeNull();
+    for (const q of ["*", "./*", "/*", "*:0", "* :12:3"]) expect(withoutWildcards(q), q).toBeNull();
+    expect(withoutWildcards("c:/proj*ect", "C:/project")).toBeNull();
+    expect(withoutWildcards("c:/proj*ect/", "C:\\project\\")).toBeNull();
+    expect(withoutWildcards("C:/project/src/*.kt", "C:/project")).toBe("C:/project/src/.kt");
+  });
+
   it("fileItem splits name and directory highlights", () => {
     const f = fileItem(
       { path: "/p/src/orders/OrderController.kt", relPath: "src/orders/OrderController.kt", indices: [4, 11, 12, 16] },
@@ -381,6 +480,7 @@ describe("parseCommand", () => {
       "/classes",
       "/files",
       "/symbols",
+      "/endpoints",
       "/actions",
       "/text",
     ]);

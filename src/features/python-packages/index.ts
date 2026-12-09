@@ -10,7 +10,7 @@ export function activate(): () => void {
     registerToolWindow({
       id: ID,
       title: "Python Packages",
-      icon: "package",
+      icon: "toolwindow-python-packages",
       anchor: "bottom",
       // Listed under the stripe's "…" until first opened: most projects are not Python ones.
       stripe: "onUse",

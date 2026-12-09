@@ -17,29 +17,52 @@ const token = (type: string, modifiers: string[], language: string) =>
 describe("Java semantic tokens", () => {
   it.each([
     ["class", ["cm-sem-type"]],
-    ["interface", ["cm-sem-type"]],
+    ["interface", ["cm-sem-type", "cm-sem-java-interface"]],
     ["method", ["cm-sem-function"]],
   ])("colours JDK %s references like library and workspace ones", (type, classes) => {
     expect(token(type, ["defaultLibrary"], "java")).toEqual(classes);
     expect(token(type, ["defaultLibrary"], "java")).toEqual(token(type, [], "java"));
   });
 
+  it.each([
+    ["interface", [], "cm-sem-java-interface"],
+    ["enum", [], "cm-sem-java-enum"],
+    ["typeParameter", [], "cm-sem-java-type-parameter"],
+    ["class", ["abstract"], "cm-sem-java-abstract-class"],
+  ])("gives %s names IntelliJ's own colour (#6415)", (type, modifiers, cls) => {
+    expect(token(type, modifiers, "java")).toContain(cls);
+  });
+
+  it("leaves concrete classes and abstract methods the class and method colours", () => {
+    expect(token("class", [], "java")).toEqual(["cm-sem-type"]);
+    expect(token("method", ["abstract"], "java")?.join(" ")).not.toMatch(/java-/);
+  });
+
   it("keeps the other modifiers of JDK symbols", () => {
     expect(token("property", ["static", "defaultLibrary"], "java")?.sort()).toEqual([
+      "cm-sem-java-static-field",
       "cm-sem-property",
       "cm-sem-static",
     ]);
   });
 
   it.each(["class", "interface", "enum", "record"])("does not italicise static nested %s names", (type) => {
-    expect(token(type, ["static"], "java")).toEqual(["cm-sem-type"]);
+    expect(token(type, ["static"], "java")).not.toContain("cm-sem-static");
+  });
+
+  it("keeps static methods italic", () => {
+    expect(token("method", ["static"], "java")?.sort()).toEqual(["cm-sem-function", "cm-sem-static"]);
   });
 
   it.each([
-    ["property", "cm-sem-property"],
-    ["method", "cm-sem-function"],
-  ])("keeps static %s italic", (type, cls) => {
-    expect(token(type, ["static"], "java")?.sort()).toEqual([cls, "cm-sem-static"]);
+    [[], "cm-sem-java-instance-field"],
+    [["readonly"], "cm-sem-java-instance-final-field"],
+    [["static"], "cm-sem-java-static-field"],
+    [["static", "readonly"], "cm-sem-java-constant"],
+  ])("gives a %j field its Class Fields kind (#7643)", (modifiers, kind) => {
+    const classes = token("property", modifiers, "java");
+    expect(classes).toContain(kind);
+    expect(classes?.includes("cm-sem-static")).toBe(modifiers.includes("static"));
   });
 
   it("keeps static types italic in other languages", () => {
@@ -87,6 +110,26 @@ describe("Java contextual keywords", () => {
       "11:when",
       "11:yield",
       "12:yield",
+    ]);
+  });
+
+  it("colours them by their text, not by the name node's length", () => {
+    const other = Text.of([
+      "class T {",
+      "  int f(Object o, int yields, int whenever) {",
+      "    yields = 1;",
+      "    return switch (o) {",
+      "      case Integer i when whenever > 0 -> { yields++; yield whenever; }",
+      "      default -> { yield 1; }",
+      "    };",
+      "  }",
+      "}",
+    ]);
+    const ranges = javaKeywordRanges(javaLanguage.parser.parse(other.toString()), other);
+    expect(ranges.map((r) => `${other.lineAt(r.from).number}:${other.sliceString(r.from, r.to)}`)).toEqual([
+      "5:when",
+      "5:yield",
+      "6:yield",
     ]);
   });
 

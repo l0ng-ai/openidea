@@ -232,6 +232,18 @@ fn shorter_paths_win_ties_and_recent_files_boost() {
 }
 
 #[test]
+fn c_function_symbols_carry_whether_they_are_definitions() {
+    let f = Fixture::new(&[
+        ("src/proto.h", "int add(int a, int b);\nint add(int a, int b) { return a + b; }\n"),
+        ("src/inline.h", "static inline int min(int a, int b) { return a < b ? a : b; }\n"),
+    ]);
+    let idx = f.open();
+    let add: Vec<bool> = idx.symbols_named("add", None, 10).into_iter().map(|s| s.definition).collect();
+    assert_eq!(add, [false, true], "a prototype is not a definition");
+    assert!(idx.symbols_named("min", None, 10).iter().all(|s| s.definition), "static inline is a definition");
+}
+
+#[test]
 fn symbol_ranking_is_idea_like() {
     let fx = sample();
     let idx = fx.open();
@@ -676,6 +688,37 @@ fn css_selectors_are_found_by_exact_name() {
 }
 
 #[test]
+fn css_custom_properties_are_listed_with_their_values_and_follow_edits() {
+    let f = Fixture::new(&[
+        ("theme/light.css", ":root {\n  --bg: #fff;\n  --gap:\n    4px  8px;\n}\n"),
+        ("theme/dark.scss", "[data-theme=dark] { .x { --bg: rgb(0 0 0) !important; } }\n"),
+        ("theme/extra.less", ".a { --ring: var(--bg); color: red; }\n"),
+    ]);
+    let idx = f.open();
+    let vars = |idx: &ProjectIndex| -> Vec<(String, String, Option<String>)> {
+        idx.symbols_prefixed("--", SymbolKind::Variable, 100)
+            .into_iter()
+            .map(|m| (m.rel_path, m.name, m.container))
+            .collect()
+    };
+    assert_eq!(
+        vars(&idx),
+        vec![
+            ("theme/dark.scss".into(), "--bg".into(), Some("rgb(0 0 0) !important".into())),
+            ("theme/extra.less".into(), "--ring".into(), Some("var(--bg)".into())),
+            ("theme/light.css".into(), "--bg".into(), Some("#fff".into())),
+            ("theme/light.css".into(), "--gap".into(), Some("4px 8px".into())),
+        ]
+    );
+    let light = f.root.join("theme/light.css");
+    std::fs::write(&light, ":root { --fg: #222; }\n").unwrap();
+    idx.update(std::slice::from_ref(&light), &[]);
+    assert!(idx.wait_idle(WAIT));
+    let names: Vec<String> = vars(&idx).into_iter().filter(|v| v.0 == "theme/light.css").map(|v| v.1).collect();
+    assert_eq!(names, vec!["--fg".to_string()]);
+}
+
+#[test]
 fn symbols_named_within_keeps_out_of_root_matches_from_evicting_a_root() {
     let f = Fixture::new(&[
         ("a/w.rs", "struct Decoder;\nstruct Decoder;\n"),
@@ -864,15 +907,19 @@ fn workspace_scope_excludes_state_from_scans_updates_and_cached_results() {
 }
 
 #[test]
-fn plugin_inventory_respects_excludes_and_symbols_require_matching_text() {
+fn plugin_inventory_respects_excludes_and_ignores_and_symbols_require_matching_text() {
     let java = "package demo; interface UserMapper { void find(); }";
     let f = Fixture::new(&[
         ("src/UserMapper.java", java),
         ("src/mapper.xml", "<mapper/>"),
         ("target/Generated.java", "class Generated {}"),
         ("other.txt", "ignored"),
+        (".gitignore", "gen/\n"),
+        ("gen/Ignored.java", "class Ignored {}"),
     ]);
     let index = f.open();
+    // Go to File lists the git-ignored file; plugin navigation leaves it out.
+    assert_eq!(files(&index, "Ignored"), ["gen/Ignored.java"]);
     let paths = index.files_with_extensions(&["java".into(), "xml".into()], 100);
     assert_eq!(paths.len(), 2);
     assert!(paths.iter().all(|p| p.starts_with(f.root.join("src"))));
@@ -881,6 +928,84 @@ fn plugin_inventory_respects_excludes_and_symbols_require_matching_text() {
     let symbols = index.symbols_for_text(&path, java).unwrap();
     assert!(symbols.iter().any(|s| s.name == "find"));
     assert!(index.symbols_for_text(&path, &java.replace("find", "renamed")).is_none());
+}
+
+#[test]
+fn files_matching_until_uses_hot_files_skips_ignored_and_stops_on_lock_waits() {
+    let f = Fixture::new(&[
+        ("charts/app/Chart.yaml", "name: app\n"),
+        ("charts/app/values.yaml", "replicas: 1\n"),
+        ("ignored/Chart.yaml", "name: ignored\n"),
+        (".git/HEAD", "ref: refs/heads/main\n"),
+    ]);
+    f.write(".gitignore", "ignored/\n");
+    let idx = f.open();
+
+    // Exact basename pre-filter matches non-ignored files at root and below a subdirectory.
+    let root_charts = match idx.files_matching_until(&f.root, |n| n == "Chart.yaml", |_| true, 10, &|| false) {
+        FilesMatch::Found(paths) => paths,
+        other => panic!("expected Found, got {other:?}"),
+    };
+    assert_eq!(root_charts, vec![f.root.join("charts/app/Chart.yaml")]);
+
+    let sub_yaml = match idx.files_matching_until(
+        &f.root.join("charts/app"),
+        |n| n.ends_with(".yaml"),
+        |rel| rel.components().count() == 1,
+        10,
+        &|| false,
+    ) {
+        FilesMatch::Found(mut paths) => {
+            paths.sort();
+            paths
+        }
+        other => panic!("expected Found, got {other:?}"),
+    };
+    assert_eq!(sub_yaml, vec![f.root.join("charts/app/Chart.yaml"), f.root.join("charts/app/values.yaml")]);
+
+    // Unignoring refreshes `FileRow.ignored` in place so the previously ignored file appears.
+    f.write(".gitignore", "");
+    idx.update(&[f.root.join("ignored/Chart.yaml")], &[]);
+    assert!(idx.wait_idle(WAIT));
+    let mut all_charts =
+        idx.files_matching(&f.root, |rel| rel.file_name() == Some(OsStr::new("Chart.yaml")), 10).unwrap();
+    all_charts.sort();
+    assert_eq!(all_charts, vec![f.root.join("charts/app/Chart.yaml"), f.root.join("ignored/Chart.yaml")]);
+
+    // Cooperative interruption stops immediately both during scan and while blocked on a write lock.
+    assert_eq!(idx.files_matching_until(&f.root, |_| true, |_| true, 10, &|| true), FilesMatch::Interrupted);
+    let _write_guard = idx.shared.data.write();
+    let deadline = std::time::Instant::now() + Duration::from_millis(10);
+    assert_eq!(
+        idx.files_matching_until(&f.root, |_| true, |_| true, 10, &|| std::time::Instant::now() >= deadline),
+        FilesMatch::Interrupted
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn files_matching_uses_original_bytes_for_non_utf8_paths() {
+    use crate::data::{FileEntry, FileRecord};
+    use std::os::unix::ffi::OsStrExt;
+
+    let f = Fixture::new(&[("src/bad-�.rs", "")]);
+    let idx = f.open();
+    let rel = Path::new(OsStr::from_bytes(b"src/bad-\xff.rs"));
+    let invalid = f.root.join(rel);
+    // Insert directly so the case runs even on filesystems that reject this filename.
+    let (entry, symbols) = FileEntry::new(invalid.clone(), filter::rel_string(rel), FileRecord::default());
+    idx.shared.data.write().insert(entry, symbols);
+
+    for (glob, expected) in [("bad-?.rs", invalid), ("bad-�.rs", f.root.join("src/bad-�.rs"))] {
+        let matcher = globset::Glob::new(glob).unwrap().compile_matcher();
+        let dir = f.root.join("src");
+        assert_eq!(
+            idx.files_matching_until(&dir, |name| matcher.is_match(name), |rel| matcher.is_match(rel), 10, &|| false),
+            FilesMatch::Found(vec![expected.clone()]),
+            "hot scan for {glob}"
+        );
+        assert_eq!(idx.files_matching(&dir, |rel| matcher.is_match(rel), 10), Some(vec![expected]));
+    }
 }
 
 #[test]
@@ -1325,4 +1450,42 @@ fn reconciling_a_root_change_lists_only_that_folder() {
     assert!(files(&idx, "maintenance").is_empty(), "a vanished folder's files are dropped");
     assert!(files(&idx, "main.rs").contains(&"src/main.rs".to_owned()), "other folders keep their files");
     assert!(files(&idx, "Unreported").is_empty(), "known subfolders are not re-walked");
+}
+
+#[test]
+fn narrowing_excludes_via_set_scope_prunes_without_full_rescan() {
+    let fx = sample();
+    fx.write("build/gen.rs", "pub fn generated_artifact() {}\n");
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink: SharedSink = {
+        let events = events.clone();
+        Arc::new(move |e: IdeEvent| events.lock().push(e))
+    };
+    let idx = fx.open_with(sink);
+    assert!(files(&idx, "gen.rs").contains(&"build/gen.rs".to_owned()));
+    assert!(symbols(&idx, "generated_artifact", SymbolFilter::All).contains(&"generated_artifact".to_owned()));
+
+    // Write a file behind the watcher's back: a full walk would discover it, pruning in place won't.
+    fx.write("src/order/Unreported.java", "class Unreported {}\n");
+    events.lock().clear();
+
+    assert!(idx.set_scope(Vec::new(), vec!["**/node_modules".into(), "**/target".into(), "/build".into()],));
+    assert!(idx.wait_idle(WAIT));
+
+    let indexing_events = events
+        .lock()
+        .iter()
+        .filter(|e| matches!(e, IdeEvent::IndexState { indexing: true, .. } | IdeEvent::Task { done: false, .. }))
+        .count();
+    assert_eq!(indexing_events, 0, "tightening excludes must not trigger a full Indexing scan");
+    assert!(files(&idx, "gen.rs").is_empty(), "newly excluded files must be pruned");
+    assert!(symbols(&idx, "generated_artifact", SymbolFilter::All).is_empty(), "pruned symbols must vanish");
+    assert!(files(&idx, "Unreported").is_empty(), "pruning must not walk the project");
+    assert!(files(&idx, "main.rs").contains(&"src/main.rs".to_owned()), "other files stay indexed");
+
+    // Widening excludes back still triggers a full rescan so previously excluded files return.
+    assert!(idx.set_scope(Vec::new(), vec!["**/node_modules".into(), "**/target".into()]));
+    assert!(idx.wait_idle(WAIT));
+    assert!(files(&idx, "gen.rs").contains(&"build/gen.rs".to_owned()));
+    assert!(symbols(&idx, "generated_artifact", SymbolFilter::All).contains(&"generated_artifact".to_owned()));
 }

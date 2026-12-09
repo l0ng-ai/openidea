@@ -28,7 +28,7 @@ pub use maven::{MavenDependency, MavenModel, MavenPlugin, MavenProfile, MavenPro
 pub use sbt::{SbtBuild, SbtProject};
 pub use sync::{
     SyncOptions, SyncProgress, maven_offline, maven_profiles, save_maven_offline, save_maven_profiles, sync_gradle,
-    sync_gradle_model, sync_maven,
+    sync_gradle_model, sync_maven, sync_sbt,
 };
 
 use serde::{Deserialize, Serialize};
@@ -98,14 +98,19 @@ pub fn load_linked_with_jdk(
     maven_jdk_version: Option<u32>,
 ) -> BuildModel {
     let maven = maven::has_projects(root, settings).then(|| {
-        let profiles = settings.profiles(&sync::maven_profiles(cache_dir));
+        let activation =
+            maven::ProfileActivation::new(root, settings, &sync::maven_profiles(cache_dir), maven_jdk_version);
         let repo = maven_repo.or_else(maven::default_local_repo);
-        let mut m = maven::load_with_linked_jdk(root, repo, &profiles, maven_jdk_version, &settings.linked_projects);
+        let mut m = maven::load_with_activation(root, repo, &activation, &settings.linked_projects);
         maven::UnlinkedProjects::from_model(&m, settings).filter(&mut m);
         // The user settings' profiles can be chosen too (`-P` applies to them as well).
-        for p in maven::user_settings_file(root, settings).map(|f| maven::settings_profiles(&f)).unwrap_or_default() {
-            if !m.profiles.iter().any(|x| x.id == p.id) {
-                m.profiles.push(p);
+        if let Some(settings_file) = maven::user_settings_file(root, settings) {
+            for p in maven::settings_profiles(&settings_file) {
+                if let Some(existing) = m.profiles.iter_mut().find(|x| x.id == p.id) {
+                    existing.active_by_default |= p.active_by_default;
+                } else {
+                    m.profiles.push(p);
+                }
             }
         }
         sync::apply_maven_cache(root, cache_dir, &mut m);
@@ -118,7 +123,15 @@ pub fn load_linked_with_jdk(
             g
         })
         .collect();
-    BuildModel { maven, gradle, sbt: sbt::load(root) }
+    let mut sbt: Vec<_> = sbt::load(root)
+        .into_iter()
+        .map(|mut b| {
+            sync::apply_sbt_cache(root, cache_dir, &mut b);
+            b
+        })
+        .collect();
+    sync::apply_sbt_dependencies(cache_dir, &mut sbt);
+    BuildModel { maven, gradle, sbt }
 }
 
 /// Gradle project folders outside `root` as of the last sync (`includeFlat` siblings):
@@ -129,7 +142,7 @@ pub fn gradle_external_roots(
     cache_dir: &Path,
     settings: &ide_core::settings::GradleSettings,
 ) -> Vec<PathBuf> {
-    let builds = gradle::linked_dirs(root, settings);
+    let builds = gradle::linked_dirs_cached(root, settings);
     let dirs: Vec<String> = builds
         .iter()
         .flat_map(|dir| {
@@ -157,8 +170,8 @@ pub fn maven_external_roots(
 ) -> Vec<PathBuf> {
     let mut dirs = maven::external_pom_dirs(root, &settings.linked_projects);
     if trusted {
-        let profiles = settings.profiles(&sync::maven_profiles(cache_dir));
-        dirs.extend(maven::reactor_external_dirs(root, &profiles, &settings.unlinked_projects));
+        let activation = maven::ProfileActivation::new(root, settings, &sync::maven_profiles(cache_dir), None);
+        dirs.extend(maven::reactor_external_dirs(root, &activation, &settings.unlinked_projects));
     }
     let owned: Vec<String> = dirs.iter().map(|dir| dir.to_string_lossy().into_owned()).collect();
     gradle::external_roots(root, owned.iter().map(String::as_str))
@@ -171,11 +184,21 @@ pub fn gradle_source_roots(
     cache_dir: &Path,
     settings: &ide_core::settings::GradleSettings,
 ) -> Vec<(PathBuf, gradle::ReportedRoot, PathBuf)> {
-    let reported = gradle::linked_dirs(root, settings)
+    let reported = gradle::linked_dirs_cached(root, settings)
         .iter()
         .flat_map(|dir| sync::reported_gradle_projects(&gradle::cache_dir(cache_dir, dir)).as_ref().clone())
         .collect::<Vec<_>>();
     gradle::reported_source_roots(&reported)
+}
+
+/// Source, resource and build folders of the last sbt sync of every build under `root`,
+/// with the folder of the project reporting each; all absolute.
+pub fn sbt_source_roots(root: &Path, cache_dir: &Path) -> Vec<(PathBuf, gradle::ReportedRoot, PathBuf)> {
+    let reported = sbt::load(root)
+        .iter()
+        .flat_map(|b| sync::reported_sbt_projects(&sbt::cache_dir(cache_dir, &b.dir)).as_ref().clone())
+        .collect::<Vec<_>>();
+    sbt::reported_source_roots(&reported)
 }
 
 /// A library the project depends on, as `groupId:artifactId:version`.
@@ -335,6 +358,47 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_maven_turns_on_by_itself_is_shown_on_and_unticking_it_turns_it_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for module in ["extras", "it"] {
+            std::fs::create_dir(root.join(module)).unwrap();
+            std::fs::write(root.join(module).join("pom.xml"), "<project><artifactId>m</artifactId></project>").unwrap();
+        }
+        std::fs::write(
+            root.join("pom.xml"),
+            r#"<project><artifactId>root</artifactId><packaging>pom</packaging><profiles>
+            <profile><id>dev</id><activation><activeByDefault>true</activeByDefault></activation></profile>
+            <profile><id>full</id><activation><property><name>!quick</name></property></activation><modules><module>extras</module></modules></profile>
+            <profile><id>ci</id><modules><module>it</module></modules></profile>
+            </profiles></project>"#,
+        )
+        .unwrap();
+        std::fs::create_dir(root.join(".mvn")).unwrap();
+        std::fs::write(root.join(".mvn/maven.config"), "-Pci\n").unwrap();
+        let cache = root.join("cache");
+        let settings = ide_core::settings::MavenSettings {
+            user_settings: root.join("settings.xml").to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let load = || load_linked(root, &cache, None, &settings, &Default::default()).maven.unwrap();
+        let flags =
+            |m: &maven::MavenModel| m.profiles.iter().map(|p| (p.id.clone(), p.active_by_default)).collect::<Vec<_>>();
+        let pair = |id: &str, on: bool| (id.to_owned(), on);
+
+        // On by default (the tool window's grey check), so `dev` steps aside as it does in Maven.
+        let model = load();
+        assert_eq!(flags(&model), [pair("dev", false), pair("full", true), pair("ci", true)]);
+        assert_eq!(model.projects[0].modules, ["extras/pom.xml", "it/pom.xml"]);
+
+        // Unticked: off in the model, still on by default so the tool window keeps passing `-P !id`.
+        save_maven_profiles(&cache, &["!full".into(), "!ci".into()]).unwrap();
+        let model = load();
+        assert_eq!(flags(&model), [pair("dev", true), pair("full", true), pair("ci", true)]);
+        assert!(model.projects[0].modules.is_empty());
+    }
+
+    #[test]
     fn settings_profiles_and_checkbox_choices_control_modules_before_sync() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -356,6 +420,50 @@ mod tests {
         assert_eq!(maven::load_linked(root, &settings).projects[0].modules, ["extra/pom.xml"]);
         save_maven_profiles(&cache, &["!extra".into()]).unwrap();
         assert!(modules(&settings).is_empty());
+    }
+
+    #[test]
+    fn settings_xml_active_profiles_mark_pom_profiles_active_by_default() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join("child")).unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            r#"<project><groupId>demo</groupId><artifactId>root</artifactId><version>1.0</version><packaging>pom</packaging>
+            <modules><module>child</module></modules>
+            <profiles>
+              <profile><id>test3</id></profile>
+              <profile><id>dev</id><activation><activeByDefault>TRUE</activeByDefault></activation></profile>
+            </profiles></project>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("child/pom.xml"),
+            r#"<project><parent><groupId>demo</groupId><artifactId>root</artifactId><version>1.0</version></parent>
+            <artifactId>child</artifactId>
+            <profiles><profile><id>child-default</id><activation><activeByDefault>TRUE</activeByDefault></activation></profile></profiles></project>"#,
+        )
+        .unwrap();
+        let settings_xml = root.join("settings.xml");
+        std::fs::write(
+            &settings_xml,
+            r#"<settings><activeProfiles><activeProfile>test3</activeProfile></activeProfiles></settings>"#,
+        )
+        .unwrap();
+        let cache = root.join("cache");
+        let settings = ide_core::settings::MavenSettings {
+            user_settings: settings_xml.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let model = load_linked(root, &cache, None, &settings, &Default::default()).maven.unwrap();
+        let flags: Vec<(&str, bool)> = model.profiles.iter().map(|p| (p.id.as_str(), p.active_by_default)).collect();
+        assert!(
+            flags.contains(&("test3", true)),
+            "activeProfile from settings.xml marks POM profile active: {flags:?}"
+        );
+        // As in Maven, `dev` steps aside: settings.xml turns on test3 of the same POM.
+        assert!(flags.contains(&("dev", false)), "activeByDefault beside an active profile: {flags:?}");
+        assert!(flags.contains(&("child-default", true)), "case-insensitive activeByDefault of a module: {flags:?}");
     }
 
     #[test]

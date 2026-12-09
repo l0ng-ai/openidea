@@ -1,5 +1,5 @@
 import { useId } from "react";
-import type { MarkdownPreviewLayout } from "@/bindings";
+import type { MarkdownPreviewLayout, MarkdownSoftLineBreaks, MdxExecutionPolicy } from "@/bindings";
 import { NumberInput, Row, Section, Select, SettingToggle } from "../components/Form";
 import { useSetting } from "../components/context";
 
@@ -8,6 +8,8 @@ export function MarkdownPage() {
   const id = useId();
   const [layout, setLayout] = useSetting<MarkdownPreviewLayout>("languages.markdown.previewLayout");
   const [size, setSize] = useSetting<number | null>("languages.markdown.previewFontSize");
+  const [softLineBreaks, setSoftLineBreaks] = useSetting<MarkdownSoftLineBreaks>("languages.markdown.softLineBreaks");
+  const [mdxExecution, setMdxExecution] = useSetting<MdxExecutionPolicy>("languages.markdown.mdxExecution");
   const [editorSize] = useSetting<number>("editor.fontSize");
   const [runCommands] = useSetting<boolean>("languages.markdown.runCommands");
   const [directory, setDirectory] = useSetting<"project" | "file" | null>("languages.markdown.commandDirectory");
@@ -33,6 +35,28 @@ export function MarkdownPage() {
             aria-label="Preview font size"
           />
         </Row>
+        <Row
+          label="Soft line breaks"
+          hint="Choose whether a single newline inside a paragraph collapses into a space or renders as a line break."
+        >
+          <Select
+            value={softLineBreaks}
+            options={SOFT_LINE_BREAK_OPTIONS}
+            onChange={setSoftLineBreaks}
+            aria-label="Soft line breaks"
+          />
+        </Row>
+        <Row
+          label="MDX component execution"
+          hint="Evaluates JSX expressions and workspace imports inside a sandboxed frame. Disabled in Restricted Mode."
+        >
+          <Select
+            value={mdxExecution}
+            options={MDX_EXECUTION_OPTIONS}
+            onChange={setMdxExecution}
+            aria-label="MDX component execution"
+          />
+        </Row>
       </Section>
       <Section title="Commands">
         <SettingToggle
@@ -56,6 +80,17 @@ export function MarkdownPage() {
 const PREVIEW_LAYOUTS = [
   { value: "sideBySide", label: "Side by side" },
   { value: "stacked", label: "Stacked" },
+] as const;
+
+const SOFT_LINE_BREAK_OPTIONS = [
+  { value: "standard", label: "Standard Markdown" },
+  { value: "break", label: "Break on single newline" },
+] as const;
+
+const MDX_EXECUTION_OPTIONS = [
+  { value: "ask", label: "Ask before running" },
+  { value: "trusted", label: "Run automatically in trusted projects" },
+  { value: "off", label: "Disabled" },
 ] as const;
 
 const DIRECTORY_OPTIONS = [

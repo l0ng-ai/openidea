@@ -23,6 +23,8 @@ export interface AttachedProject {
   root: string;
   structure: ProjectStructureValid;
   detected: RootFolder[];
+  /** The name File › Rename Project… gave it, if any. */
+  name?: string;
 }
 
 interface RootsState {
@@ -60,6 +62,7 @@ export async function loadProjectRoots(): Promise<void> {
         root: m.root,
         structure: validateProjectStructure(m.structure),
         detected: rootFolders(m.detected),
+        ...(m.name ? { name: m.name } : {}),
       })),
     });
   } catch {
@@ -157,8 +160,12 @@ export function isTestFile(path: string, roots: readonly RootFolder[] = currentR
 export type ProjectFileSet = "all" | "production" | "test";
 
 /** Whether the absolute `path` belongs to a named project scope ("Project Production Files" …). */
-export function inFileSet(set: ProjectFileSet, path: string, roots: readonly RootFolder[] = currentRoots()): boolean {
-  const rel = projectRelative(path);
+export function inFileSet(
+  set: ProjectFileSet,
+  path: string,
+  roots: readonly RootFolder[] = currentRoots(),
+  rel: string | null = projectRelative(path),
+): boolean {
   if (rel === null) return false;
   const root = rootFor(roots, rel);
   if (root?.kind === "excluded") return false;
@@ -179,7 +186,10 @@ export function projectModules(detected: readonly RootFolder[], projectName: str
   for (const r of detected) {
     if (!r.detectedFrom) continue;
     const i = r.detectedFrom.lastIndexOf("/");
-    dirs.add(i < 0 ? "" : r.detectedFrom.slice(0, i));
+    const dir = i < 0 ? "" : r.detectedFrom.slice(0, i);
+    // Standalone excluded directories (linked worktrees, virtualenvs) are not modules.
+    if (r.kind === "excluded" && r.path === dir) continue;
+    dirs.add(dir);
   }
   return [...dirs]
     .sort((a, b) => (a === "" ? -1 : b === "" ? 1 : a < b ? -1 : a > b ? 1 : 0))

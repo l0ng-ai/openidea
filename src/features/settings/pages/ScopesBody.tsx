@@ -14,7 +14,7 @@ import styles from "./Workflow.module.css";
 import own from "./Scopes.module.css";
 
 /** Toolbar of an ordered list: add, remove, move up / down. */
-function ListToolbar({
+export function ListToolbar({
   label,
   index,
   count,
@@ -45,7 +45,7 @@ function ListToolbar({
   );
 }
 
-function moved<T>(list: readonly T[], index: number, d: -1 | 1): T[] | null {
+export function moved<T>(list: readonly T[], index: number, d: -1 | 1): T[] | null {
   const j = index + d;
   if (index < 0 || j < 0 || j >= list.length) return null;
   const next = [...list];
@@ -200,10 +200,14 @@ export function FileColorsEditor() {
     row?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, []);
 
-  const scopeNames = [...BUILTIN_SCOPES, ...validateScopes(rawScopes).map((s) => s.name)];
-  const scopeOptions: SelectOption[] = scopeNames.map((n) => ({ value: n, label: n }));
+  const customNames = validateScopes(rawScopes).map((s) => s.name);
+  const scopeNames = [...BUILTIN_SCOPES, ...customNames];
+  const scopeOptions: SelectOption[] = [
+    ...BUILTIN_SCOPES.map((n) => ({ value: n, label: n })),
+    ...customNames.map((n) => ({ value: n, label: n, verbatim: true })),
+  ];
   if (current && !scopeNames.includes(current.scope))
-    scopeOptions.push({ value: current.scope, label: tx`${current.scope} (missing)` });
+    scopeOptions.push({ value: current.scope, label: tx`${current.scope} (missing)`, verbatim: true });
   const presets = FILE_COLOR_NAMES.map((n) => ({ value: n, label: colorLabel(n), css: fileColorCss(n) }));
 
   return (

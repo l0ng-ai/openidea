@@ -3,7 +3,7 @@
  * shape, defaults and normalisation (mirrors `ide-core::settings`).
  */
 import { useMemo } from "react";
-import type { MarkdownPreviewLayout } from "@/bindings";
+import type { MarkdownPreviewLayout, MarkdownSoftLineBreaks, MdxExecutionPolicy } from "@/bindings";
 import { useProject } from "./project";
 
 export interface GoBuildTags {
@@ -26,7 +26,7 @@ const DEFAULT_GO_BUILD_TAGS: GoBuildTags = {
   experiments: "",
 };
 
-/** An external formatter (Prettier, oxfmt, Biome, Ruff, Black) and the languages it formats. */
+/** An external formatter (Prettier, oxfmt, Biome, dprint, Ruff, Black) and the languages it formats. */
 interface ExternalFormatterValid {
   path: string;
   configurationDirectory: string;
@@ -64,9 +64,17 @@ const DEFAULT_BIOME_FORMATTER: ExternalFormatterValid = {
   languages: ["css", "graphql", "javascript", "javascriptreact", "typescript", "typescriptreact", "json", "jsonc"],
 };
 
+/** dprint formats what its configuration covers: no language list. */
+const DEFAULT_DPRINT_FORMATTER: ExternalFormatterValid = { ...DEFAULT_FORMATTER, languages: [] };
+
 const DEFAULT_PYTHON_FORMATTER: ExternalFormatterValid = {
   ...DEFAULT_FORMATTER,
   languages: ["python"],
+};
+
+const DEFAULT_RUFF_FORMATTER: LanguagesValid["ruff"] = {
+  ...DEFAULT_PYTHON_FORMATTER,
+  fixOnSave: false,
 };
 
 /** `languages.php.languageLevel` values, newest first; `""` = Auto (from `composer.json`). */
@@ -175,11 +183,19 @@ export interface LanguagesValid {
     showInterpreterPaths: boolean;
     /** Folders added to an interpreter's `sys.path`, by interpreter executable. */
     interpreterPaths: Record<string, string[]>;
+    /** Default test runner of gutter and context-menu runs (Settings › Python › Testing). */
+    testRunner: PythonTestRunner;
+    /** What Profile runs Python under (Settings › Python › Profiler). */
+    profiler: PythonProfiler;
+    /** matplotlib figures of Python runs go to the Plots tool window. */
+    showPlotsInToolWindow: boolean;
   };
   ruby: { interpreter: string };
   zig: { zig: string };
   /** Flutter SDK root; empty = `flutter` / `dart` on PATH. */
   flutter: { sdk: string };
+  /** `Xcode.app` (or its `Contents/Developer`) the project's Apple tools use; empty = `xcode-select`'s. */
+  swift: { xcode: string };
   node: {
     runTarget: string;
     interpreter: string;
@@ -198,6 +214,7 @@ export interface LanguagesValid {
     toolchain: string;
     stdlib: string;
     checkOnSave: boolean;
+    checkOnTheFly: boolean;
     checkCommand: "check" | "clippy";
     rustfmtArgs: string;
   };
@@ -212,7 +229,8 @@ export interface LanguagesValid {
   prettier: ExternalFormatterValid;
   oxfmt: ExternalFormatterValid;
   biome: ExternalFormatterValid;
-  ruff: ExternalFormatterValid;
+  dprint: ExternalFormatterValid;
+  ruff: ExternalFormatterValid & { fixOnSave: boolean };
   black: ExternalFormatterValid;
   java: {
     jdk: string;
@@ -245,6 +263,8 @@ export interface LanguagesValid {
       activeProfiles: string;
       /** Delegate IDE build/run actions to Maven (`javac`) instead of jdtls (ECJ). */
       delegateBuild: boolean;
+      /** Exact Maven goals the IDE may skip in compile phases. */
+      ignoredCompileGoals: string[];
       /** Download dependencies' `-sources.jar` when jdtls imports the project. */
       downloadSources: boolean;
       /** Always update snapshots: `-U` on Maven runs, `java.maven.updateSnapshots` for jdtls. */
@@ -257,6 +277,10 @@ export interface LanguagesValid {
     previewLayout: MarkdownPreviewLayout;
     /** Preview font size in px; `null` follows the editor font size. */
     previewFontSize: number | null;
+    /** How single newlines inside a paragraph are rendered in Markdown previews and notebook Markdown cells. */
+    softLineBreaks: MarkdownSoftLineBreaks;
+    /** Whether `.mdx` previews ask before running JSX, run automatically in trusted projects, or stay disabled. */
+    mdxExecution: MdxExecutionPolicy;
     /** Run icons on shell code blocks and command lines. */
     runCommands: boolean;
     /** Where commands run; `null` asks when the project and the file's folder differ. */
@@ -301,6 +325,12 @@ export type FolderListKey =
   | "excluded"
   | "unmarked";
 
+export const PYTHON_TEST_RUNNERS = ["auto", "pytest", "unittest"] as const;
+export type PythonTestRunner = (typeof PYTHON_TEST_RUNNERS)[number];
+
+export const PYTHON_PROFILERS = ["auto", "cprofile", "py-spy", "yappi"] as const;
+export type PythonProfiler = (typeof PYTHON_PROFILERS)[number];
+
 export const DEFAULT_LANGUAGES: LanguagesValid = {
   pluginFormatters: {},
   python: {
@@ -311,13 +341,17 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
     hideOtherProjectInterpreters: false,
     showInterpreterPaths: true,
     interpreterPaths: {},
+    testRunner: "auto",
+    profiler: "auto",
+    showPlotsInToolWindow: true,
   },
   ruby: { interpreter: "" },
   zig: { zig: "" },
   flutter: { sdk: "" },
+  swift: { xcode: "" },
   node: { runTarget: "", interpreter: "", packageManager: "", runtime: "" },
   php: { runTarget: "", interpreter: "", languageLevel: "", includePaths: [], stubs: [], phpstanConfig: "" },
-  rust: { toolchain: "", stdlib: "", checkOnSave: true, checkCommand: "check", rustfmtArgs: "" },
+  rust: { toolchain: "", stdlib: "", checkOnSave: true, checkOnTheFly: false, checkCommand: "check", rustfmtArgs: "" },
   go: {
     goroot: "",
     gopath: "",
@@ -329,7 +363,8 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
   prettier: DEFAULT_FORMATTER,
   oxfmt: DEFAULT_FORMATTER,
   biome: DEFAULT_BIOME_FORMATTER,
-  ruff: DEFAULT_PYTHON_FORMATTER,
+  dprint: DEFAULT_DPRINT_FORMATTER,
+  ruff: DEFAULT_RUFF_FORMATTER,
   black: DEFAULT_PYTHON_FORMATTER,
   java: {
     jdk: "",
@@ -351,12 +386,20 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
       threads: "",
       activeProfiles: "",
       delegateBuild: false,
+      ignoredCompileGoals: [],
       downloadSources: false,
       updateSnapshots: false,
       runTestsUsing: "ide",
     },
   },
-  markdown: { previewLayout: "sideBySide", previewFontSize: null, runCommands: true, commandDirectory: null },
+  markdown: {
+    previewLayout: "sideBySide",
+    previewFontSize: null,
+    softLineBreaks: "standard",
+    mdxExecution: "ask",
+    runCommands: true,
+    commandDirectory: null,
+  },
 };
 
 export const DEFAULT_PROJECT_STRUCTURE: ProjectStructureValid = {
@@ -385,6 +428,10 @@ const oneOf = <T extends string>(v: unknown, allowed: readonly T[], d: T): T =>
   typeof v === "string" && (allowed as readonly string[]).includes(v) ? (v as T) : d;
 const markdownPreviewLayout = (v: unknown): MarkdownPreviewLayout =>
   oneOf(v, ["sideBySide", "stacked"], DEFAULT_LANGUAGES.markdown.previewLayout);
+const markdownSoftLineBreaks = (v: unknown): MarkdownSoftLineBreaks =>
+  oneOf(v, ["standard", "break"], DEFAULT_LANGUAGES.markdown.softLineBreaks);
+const mdxExecutionPolicy = (v: unknown): MdxExecutionPolicy =>
+  oneOf(v, ["ask", "trusted", "off"], DEFAULT_LANGUAGES.markdown.mdxExecution);
 
 /** Project-relative folder: `/`-separated, no leading `./` or `/`, no trailing `/`. */
 export function normalizeFolder(path: string): string {
@@ -393,6 +440,24 @@ export function normalizeFolder(path: string): string {
     .trim()
     .replace(/^(\.\/)+/, "")
     .replace(/^\/+|\/+$/g, "");
+}
+
+/**
+ * A Project Structure library class entry (a jar, a folder, or a folder with a `*.jar` or recursive
+ * jar glob; absolute or relative) as a `/` path relative to `root` when inside it, plus its glob.
+ */
+export function libraryClassEntry(
+  entry: string,
+  root: string,
+): { path: string; glob: "none" | "shallow" | "recursive" } | null {
+  let s = entry.trim().replace(/\\/g, "/");
+  if (!s) return null;
+  let glob: "none" | "shallow" | "recursive" = "none";
+  if (s.endsWith("/**/*.jar")) [s, glob] = [s.slice(0, -"/**/*.jar".length), "recursive"];
+  else if (s.endsWith("/*.jar")) [s, glob] = [s.slice(0, -"/*.jar".length), "shallow"];
+  const base = root.replace(/\\/g, "/").replace(/\/+$/, "");
+  const path = s === base ? "" : s.startsWith(`${base}/`) ? s.slice(base.length + 1) : s;
+  return { path: normalizeFolder(path), glob };
 }
 
 /** A stored preview font size within IDEA's 8..72, or `null` (follow the editor font). */
@@ -416,8 +481,11 @@ const folders = (v: unknown): string[] =>
     : [];
 
 /** Settings store the content root itself as `.`; roots use `""`. */
-const folderKey = (stored: string) => (stored === "." ? "" : stored);
-const storedFolder = (rel: string) => normalizeFolder(rel) || ".";
+// A folder outside the project (in a linked Maven or Gradle module) is stored by its absolute
+// path; roots compare it, like the backend, without the leading `/`.
+const folderKey = (stored: string) => (stored === "." ? "" : normalizeFolder(stored));
+const storedFolder = (rel: string) =>
+  rel.trim().startsWith("/") ? `/${normalizeFolder(rel)}` : normalizeFolder(rel) || ".";
 
 function validateFormatter(raw: unknown, d = DEFAULT_FORMATTER): ExternalFormatterValid {
   const f = obj(raw);
@@ -432,6 +500,14 @@ function validateFormatter(raw: unknown, d = DEFAULT_FORMATTER): ExternalFormatt
   };
 }
 
+function validateRuffFormatter(raw: unknown): LanguagesValid["ruff"] {
+  const ruff = obj(raw);
+  return {
+    ...validateFormatter(ruff, DEFAULT_RUFF_FORMATTER),
+    fixOnSave: bool(ruff.fixOnSave, DEFAULT_RUFF_FORMATTER.fixOnSave),
+  };
+}
+
 export function validateLanguages(raw: unknown): LanguagesValid {
   const d = DEFAULT_LANGUAGES;
   const l = obj(raw);
@@ -439,6 +515,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
   const ruby = obj(l.ruby);
   const zig = obj(l.zig);
   const flutter = obj(l.flutter);
+  const swift = obj(l.swift);
   const node = obj(l.node);
   const php = obj(l.php);
   const rust = obj(l.rust);
@@ -466,10 +543,14 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       interpreterPaths: Object.fromEntries(
         Object.entries(obj(py.interpreterPaths)).map(([python, paths]) => [python, strings(paths)]),
       ),
+      testRunner: oneOf(py.testRunner, PYTHON_TEST_RUNNERS, d.python.testRunner),
+      profiler: oneOf(py.profiler, PYTHON_PROFILERS, d.python.profiler),
+      showPlotsInToolWindow: bool(py.showPlotsInToolWindow, d.python.showPlotsInToolWindow),
     },
     ruby: { interpreter: text(ruby.interpreter, d.ruby.interpreter) },
     zig: { zig: text(zig.zig, d.zig.zig) },
     flutter: { sdk: text(flutter.sdk, d.flutter.sdk) },
+    swift: { xcode: text(swift.xcode, d.swift.xcode) },
     node: {
       runTarget: text(node.runTarget, ""),
       interpreter: text(node.interpreter, d.node.interpreter),
@@ -488,6 +569,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       toolchain: text(rust.toolchain, d.rust.toolchain),
       stdlib: text(rust.stdlib, d.rust.stdlib),
       checkOnSave: bool(rust.checkOnSave, d.rust.checkOnSave),
+      checkOnTheFly: bool(rust.checkOnTheFly, d.rust.checkOnTheFly),
       checkCommand: oneOf(rust.checkCommand, ["check", "clippy"] as const, d.rust.checkCommand),
       rustfmtArgs: typeof rust.rustfmtArgs === "string" ? rust.rustfmtArgs : d.rust.rustfmtArgs,
     },
@@ -511,7 +593,8 @@ export function validateLanguages(raw: unknown): LanguagesValid {
     prettier: validateFormatter(l.prettier),
     oxfmt: validateFormatter(l.oxfmt),
     biome: validateFormatter(l.biome, DEFAULT_BIOME_FORMATTER),
-    ruff: validateFormatter(l.ruff, DEFAULT_PYTHON_FORMATTER),
+    dprint: validateFormatter(l.dprint, DEFAULT_DPRINT_FORMATTER),
+    ruff: validateRuffFormatter(l.ruff),
     black: validateFormatter(l.black, DEFAULT_PYTHON_FORMATTER),
     java: {
       jdk: text(java.jdk, d.java.jdk),
@@ -542,6 +625,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
         threads: text(maven.threads, d.java.maven.threads),
         activeProfiles: text(maven.activeProfiles, d.java.maven.activeProfiles),
         delegateBuild: bool(maven.delegateBuild, d.java.maven.delegateBuild),
+        ignoredCompileGoals: strings(maven.ignoredCompileGoals),
         downloadSources: bool(maven.downloadSources, d.java.maven.downloadSources),
         updateSnapshots: bool(maven.updateSnapshots, d.java.maven.updateSnapshots),
         runTestsUsing: oneOf(maven.runTestsUsing, ["ide", "maven"] as const, d.java.maven.runTestsUsing),
@@ -550,6 +634,8 @@ export function validateLanguages(raw: unknown): LanguagesValid {
     markdown: {
       previewLayout: markdownPreviewLayout(markdown.previewLayout),
       previewFontSize: previewSize(markdown.previewFontSize),
+      softLineBreaks: markdownSoftLineBreaks(markdown.softLineBreaks),
+      mdxExecution: mdxExecutionPolicy(markdown.mdxExecution),
       runCommands: bool(markdown.runCommands, d.markdown.runCommands),
       commandDirectory:
         markdown.commandDirectory === "project" || markdown.commandDirectory === "file"
@@ -588,6 +674,14 @@ export function useMarkdownPreviewFontSize(): number {
 
 export function useMarkdownPreviewLayout(): MarkdownPreviewLayout {
   return useProject((s) => markdownPreviewLayout(s.settings?.languages?.markdown?.previewLayout));
+}
+
+export function useMarkdownSoftLineBreaks(): MarkdownSoftLineBreaks {
+  return useProject((s) => markdownSoftLineBreaks(s.settings?.languages?.markdown?.softLineBreaks));
+}
+
+export function useMdxExecutionPolicy(): MdxExecutionPolicy {
+  return useProject((s) => mdxExecutionPolicy(s.settings?.languages?.markdown?.mdxExecution));
 }
 
 function validateModuleDependencies(raw: unknown): ModuleDependencyValid[] {

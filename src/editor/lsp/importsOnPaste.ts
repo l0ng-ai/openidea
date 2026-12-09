@@ -11,6 +11,7 @@ import { docOf, lspRequest } from "./lsp";
 import { comparePos, rangeToOffsets } from "./positions";
 import { closePopup, openPopup, useLspPopup, type LspPopup } from "./popupStore";
 import { actionsForDiagnostic } from "./intentions";
+import { CSHARP_USING_FIX } from "./autoImport";
 
 const WAIT_MS = 8000;
 const SETTLE_MS = 200;
@@ -47,7 +48,7 @@ export function pastedImport(actions: readonly CodeAction[]): CodeAction | null 
     (a) =>
       a.disabledReason == null &&
       (!a.kind || a.kind === "quickfix" || a.kind.startsWith("quickfix.")) &&
-      IMPORT_FIX.test(a.title) &&
+      (IMPORT_FIX.test(a.title) || CSHARP_USING_FIX.test(a.title)) &&
       !/^import (?:all|missing)\b/i.test(a.title),
   );
   return imports.length === 1 ? imports[0]! : null;

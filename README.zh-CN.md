@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · 简体中文
+  <a href="README.md">English</a> · 简体中文 · <a href="README.tr.md">Türkçe</a> · <a href="README.ru.md">Русский</a>
 </p>
 
 <p align="center">
@@ -34,6 +34,21 @@ OpenIDEA 把 IntelliJ IDEA 的使用方式（快捷键、工具窗口、随处�
 
 编辑器、代码洞察、调试器、Git、终端、数据库客户端和 HTTP 客户端，支持 60 多种语言。
 提供 macOS、Windows 和 Linux 版本。
+
+在 macOS 上也可以用 Homebrew 安装：
+
+```bash
+brew install --cask l0ng-ai/tap/openidea
+```
+
+## 项目赞助商
+
+<table>
+  <tr>
+    <td width="180" align="center"><a href="https://openidea.hualong-ai.com/"><img src=".github/assets/hualong.png" alt="华龙算力" width="150"></a></td>
+    <td>感谢 <strong>华龙算力（HuaLongAI）</strong> 赞助本项目！<br>华龙算力是一家稳定、高效的 API 中转服务商，主营 Codex、DeepSeek 与 Claude 系列模型。100% 官方源直供，不掺假，平均 SLA 高于 99.2%。计费透明，Token 级账单可逐笔核验，支持企业合同与发票。 <a href="https://openidea.hualong-ai.com/">通过 OpenIDEA 专属链接注册，即可获赠 2 美元使用额度。</a></td>
+  </tr>
+</table>
 
 ## 性能对比
 
@@ -63,10 +78,10 @@ WebAssembly 组件运行；主题、图标主题和语言无需编写代码。
 
 ## 社区
 
-- [Discord](https://discord.gg/2Zy4yn7gP)：提问、反馈和版本发布消息。
+- [Discord](https://discord.gg/AsZqMgxZm)：提问、反馈和版本发布消息。
 - 微信群，扫码加入：
 
-  <img src=".github/assets/wechat-group-4.png" alt="微信群二维码" width="200">
+  <img src=".github/assets/wechat-group-6.png" alt="微信群二维码" width="200">
 
 - 参与贡献：参见 [CONTRIBUTING.md](CONTRIBUTING.md) 和[贡献者文档](https://openidea.sh/zh/contribute/setup)。
 

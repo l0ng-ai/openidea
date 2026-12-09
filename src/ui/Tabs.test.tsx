@@ -11,6 +11,7 @@ import {
   type TabStripHandle,
   type TabsDnd,
 } from "./Tabs";
+import { useI18n } from "@/platform/i18n";
 import { setDragRequiresAlt } from "./pointerDrag";
 import styles from "./Tabs.module.css";
 
@@ -100,6 +101,16 @@ describe("Tabs interactions", () => {
     expect(onCloseOthers).toHaveBeenCalledWith("b");
     fireEvent.click(close);
     expect(onClose).toHaveBeenCalledWith("b");
+  });
+
+  it("double click on the empty strip calls onBlankDoubleClick, not on a tab", () => {
+    const onBlank = vi.fn();
+    const { container } = render(<Tabs items={items} activeId="a" onSelect={() => {}} onBlankDoubleClick={onBlank} />);
+    fireEvent.doubleClick(screen.getByRole("tab", { name: "A" }));
+    expect(onBlank).not.toHaveBeenCalled();
+    fireEvent.doubleClick(screen.getByRole("tablist"));
+    fireEvent.doubleClick(container.firstElementChild!);
+    expect(onBlank).toHaveBeenCalledTimes(2);
   });
 
   it("Shift+left-click closes an editor tab without selecting it", () => {
@@ -503,4 +514,26 @@ describe("Tabs drag & drop", () => {
     pointer(window, "pointerup", 120);
     expect(onExternalDrop).toHaveBeenCalledWith({ type: TYPE, payload: "term-1" }, 1);
   });
+});
+
+it("shows a verbatim tab label as written and translates the others", () => {
+  const previous = useI18n.getState().texts;
+  useI18n.setState({ texts: { ...previous, test: "测试", Console: "控制台" } });
+  try {
+    render(
+      <Tabs
+        items={[
+          { id: "a", label: "test", verbatim: true },
+          { id: "b", label: "Console" },
+        ]}
+        activeId="a"
+        onSelect={() => {}}
+      />,
+    );
+    expect(screen.getByRole("tab", { name: /^test/ })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /控制台/ })).toBeInTheDocument();
+    expect(screen.queryByText("测试")).not.toBeInTheDocument();
+  } finally {
+    useI18n.setState({ texts: previous });
+  }
 });

@@ -59,6 +59,16 @@ pub fn npm_public_registry_args<'a>(specs: impl IntoIterator<Item = &'a str>, pn
     args
 }
 
+/// The version `npm view <package> version` (or pnpm's) printed. The output carries stderr
+/// after stdout, so a warning such as `npm warn Unknown user config "…"` can be the last line.
+pub(crate) fn npm_view_version(output: &str) -> Option<String> {
+    output
+        .lines()
+        .map(str::trim)
+        .rfind(|l| l.starts_with(|c: char| c.is_ascii_digit()) && !l.contains(char::is_whitespace))
+        .map(String::from)
+}
+
 /// Whether `npm` / `pnpm` output indicates a mirror miss or private-registry auth rejection
 /// (`ETARGET`, `E404`, `E401`, `ENEEDAUTH`, `E403`).
 pub fn is_npm_registry_miss(output: &str) -> bool {
@@ -110,13 +120,15 @@ pub fn run_streamed_picking(
 }
 
 /// Runs an `npm` / `pnpm` command against the user's configured registry first (preserving
-/// corporate mirrors, proxies, and CAs), and retries once against [`PUBLIC_NPM_REGISTRY`] when
-/// the configured registry misses the package/version or rejects auth. Preserves the primary
-/// error if the public registry is unreachable.
+/// corporate mirrors, proxies, and CAs), and with `public_fallback` retries once against
+/// [`PUBLIC_NPM_REGISTRY`] when the configured registry misses the package/version or rejects
+/// auth. Preserves the primary error if the public registry is unreachable. Without
+/// `public_fallback` (Settings › Tools › Download Mirrors) the configured registry's error stands.
 pub fn run_npm_with_public_fallback(
     mut build: impl FnMut(&[String]) -> Command,
     specs: &[String],
     pnpm: bool,
+    public_fallback: bool,
     cancel: &CancellationToken,
     emit: Emit,
 ) -> IdeResult<String> {
@@ -127,7 +139,7 @@ pub fn run_npm_with_public_fallback(
         return Ok(output);
     }
     let err = failed_command(&label, &output, &status);
-    if cancel.is_cancelled() || !is_npm_registry_miss(&output) {
+    if !public_fallback || cancel.is_cancelled() || !is_npm_registry_miss(&output) {
         return Err(err);
     }
     emit(InstallEvent::Line {
@@ -365,8 +377,18 @@ fn environment_names_proxy() -> bool {
 
 /// `--proxy` for `url` from the system proxy `matcher` reads (macOS and Windows settings),
 /// which the IDE's HTTP client follows in Auto mode but curl doesn't read: without it a proxy
-/// app's system proxy reaches every request but the tool downloads.
-fn system_proxy_args(url: &str, matcher: &hyper_util::client::proxy::matcher::Matcher) -> Vec<String> {
+/// app's system proxy reaches every request but the tool downloads. A macOS PAC `pac` route
+/// comes first, as in the HTTP client.
+fn system_proxy_args(
+    url: &str,
+    pac: Option<ide_core::proxy_settings::ProxyRoute>,
+    matcher: &hyper_util::client::proxy::matcher::Matcher,
+) -> Vec<String> {
+    match pac {
+        Some(ide_core::proxy_settings::ProxyRoute::Via(proxy)) => return vec!["--proxy".into(), proxy],
+        Some(_) => return Vec::new(),
+        None => {}
+    }
     let Ok(uri) = url.parse::<http::Uri>() else { return Vec::new() };
     match matcher.intercept(&uri) {
         Some(proxy) => vec!["--proxy".into(), proxy.uri().to_string()],
@@ -439,6 +461,17 @@ impl Http {
         self
     }
 
+    /// Looks up `gh` on `search_path` (e.g. a path that includes IDE-managed tools).
+    pub(crate) fn with_gh_from(mut self, search_path: &std::ffi::OsStr) -> Self {
+        self.gh = which::which_in("gh", Some(search_path), ".").ok();
+        self
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn gh_path(&self) -> Option<&Path> {
+        self.gh.as_deref()
+    }
+
     /// Skips `GITHUB_TOKEN` / `GH_TOKEN` / `gh auth token` (e.g. retrying a public GitHub endpoint after HTTP 401).
     pub fn without_github_auth(mut self) -> Self {
         self.gh = None;
@@ -449,6 +482,9 @@ impl Http {
     fn base(&self, url: &str, cancel: &CancellationToken) -> IdeResult<(Command, Option<String>)> {
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
+        }
+        if self.https_only && !url.to_ascii_lowercase().starts_with("https://") {
+            return Err(IdeError::invalid("download requires an HTTPS URL"));
         }
         let github = url.starts_with("https://api.github.com/");
         let token = if github {
@@ -477,7 +513,12 @@ impl Http {
         let proxy = ide_core::proxy_settings::proxy();
         cmd.args(proxy.curl_args(url));
         if proxy.route_for_url(url) == ide_core::proxy_settings::ProxyRoute::System && !environment_names_proxy() {
-            cmd.args(system_proxy_args(url, &hyper_util::client::proxy::matcher::Matcher::from_system()));
+            // macOS PAC, which the matcher doesn't read; a script still loading answers with the matcher's route.
+            #[cfg(target_os = "macos")]
+            let pac = ide_http::system_pac_route(url);
+            #[cfg(not(target_os = "macos"))]
+            let pac = None;
+            cmd.args(system_proxy_args(url, pac, &hyper_util::client::proxy::matcher::Matcher::from_system()));
         }
         if self.https_only {
             cmd.args(["--proto", "=https", "--proto-redir", "=https"]);
@@ -553,7 +594,7 @@ impl Http {
         if let Some(max) = max_bytes {
             cmd.arg("--max-filesize").arg(max.to_string());
         }
-        cmd.arg(url).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.arg("--").arg(url).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| IdeError::unavailable(format!("cannot run curl: {e}")))?;
         send_auth(&mut child, token.as_deref())?;
         let stdout = child.stdout.take().expect("piped");
@@ -671,7 +712,7 @@ impl Http {
         if resume {
             cmd.args(["-C", "-"]);
         }
-        cmd.args(["--write-out", "%{http_code}"]).arg("-o").arg(dest).arg(url);
+        cmd.args(["--write-out", "%{http_code}"]).arg("-o").arg(dest).arg("--").arg(url);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| IdeError::unavailable(format!("cannot run curl: {e}")))?;
         send_auth(&mut child, token.as_deref())?;
@@ -810,15 +851,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn npm_view_version_skips_npm_warnings() {
+        let out = "0.3.0\nnpm warn Unknown user config \"safe-delete\". This will stop working in the next major version of npm.\n";
+        assert_eq!(npm_view_version(out).as_deref(), Some("0.3.0"));
+        assert_eq!(npm_view_version("npm warn config\n1.96.0\n").as_deref(), Some("1.96.0"));
+        assert_eq!(npm_view_version("npm warn only a warning\n"), None);
+    }
+
+    #[test]
     fn curl_gets_the_system_proxy_it_cannot_read() {
         use hyper_util::client::proxy::matcher::Matcher;
         let system = Matcher::builder().http("127.0.0.1:7890").https("127.0.0.1:7890").no("internal.test").build();
         assert_eq!(
-            system_proxy_args("https://github.com/o/r/releases/download/v1/x.zip", &system),
+            system_proxy_args("https://github.com/o/r/releases/download/v1/x.zip", None, &system),
             ["--proxy", "http://127.0.0.1:7890/"]
         );
-        assert!(system_proxy_args("https://internal.test/x.zip", &system).is_empty());
-        assert!(system_proxy_args("https://github.com/x", &Matcher::builder().build()).is_empty());
+        assert!(system_proxy_args("https://internal.test/x.zip", None, &system).is_empty());
+        assert!(system_proxy_args("https://github.com/x", None, &Matcher::builder().build()).is_empty());
+    }
+
+    #[test]
+    fn curl_follows_the_pac_route_over_the_manual_proxy() {
+        use hyper_util::client::proxy::matcher::Matcher;
+        use ide_core::proxy_settings::ProxyRoute;
+        let system = Matcher::builder().http("127.0.0.1:7890").https("127.0.0.1:7890").build();
+        let url = "https://github.com/o/r/releases/download/v1/x.zip";
+        assert_eq!(
+            system_proxy_args(url, Some(ProxyRoute::Via("http://127.0.0.1:3128".into())), &system),
+            ["--proxy", "http://127.0.0.1:3128"]
+        );
+        // The PAC route already applied the manual proxy fallback and NO_PROXY.
+        assert!(system_proxy_args(url, Some(ProxyRoute::Direct), &system).is_empty());
     }
 
     #[test]

@@ -190,6 +190,9 @@
 .rowFileRepeated {
   color: var(--fg-muted);
 }
+.rowDirectory {
+  color: var(--fg-subtle);
+}
 .rowLine {
   flex: none;
   font-variant-numeric: tabular-nums;

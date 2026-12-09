@@ -56,7 +56,7 @@ export function defaultToolbar(items: Iterable<TitleItemContribution>): ToolbarL
 
 /**
  * The entries to show per side: the saved order, plus widgets registered since
- * (not listed, not removed) at their default side's end.
+ * (not listed, not removed) next to their default neighbours.
  */
 export function resolveToolbar(
   saved: MainToolbarSettings | null | undefined,
@@ -71,10 +71,23 @@ export function resolveToolbar(
   const center = [...(saved.center ?? [])];
   const right = [...(saved.right ?? [])];
   const known = new Set([...left, ...center, ...right, ...(saved.hidden ?? [])]);
-  const d = defaultWidgets(list);
-  for (const id of d.left) if (!known.has(id)) left.push(id);
-  for (const id of d.right) if (!known.has(id)) right.push(id);
+  const d = defaultToolbar(list);
+  for (const id of d.left) if (!known.has(id)) insertAtDefault(left, id, d.left);
+  for (const id of d.right) if (!known.has(id) && !isActionEntry(id)) insertAtDefault(right, id, d.right);
   return { left, center, right };
+}
+
+/** Puts a new widget after its default predecessor on the side, else before its default successor, else at the end. */
+function insertAtDefault(side: string[], id: string, defaults: readonly string[]) {
+  const at = defaults.indexOf(id);
+  const before = defaults
+    .slice(0, at)
+    .reverse()
+    .find((e) => side.includes(e));
+  if (before !== undefined) return side.splice(side.indexOf(before) + 1, 0, id);
+  const after = defaults.slice(at + 1).find((e) => side.includes(e));
+  if (after !== undefined) return side.splice(side.indexOf(after), 0, id);
+  side.push(id);
 }
 
 /** The full editable layout (Customize Main Toolbar dialog). */
@@ -91,6 +104,13 @@ export function widgetTitle(id: string, items: ReadonlyMap<string, TitleItemCont
   if (id === VCS_WIDGET && !items.has(id)) return "VCS Widget";
   if (isActionEntry(id)) return getAction(entryAction(id))?.title ?? entryAction(id);
   return items.get(id)?.title ?? id;
+}
+
+/** A widget's icon in Customize Main Toolbar. */
+export function widgetIcon(id: string, items: ReadonlyMap<string, TitleItemContribution>): string {
+  if (id === PROJECT_WIDGET) return "toolwindow-project";
+  if (id === VCS_WIDGET && !items.has(id)) return "branch";
+  return items.get(id)?.icon ?? "main-menu";
 }
 
 /** Shows or removes a widget, keeping the rest of the layout. */

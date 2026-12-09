@@ -5,7 +5,8 @@
   overflow: auto;
   outline: none;
   font-family: var(--font-mono);
-  font-size: var(--fs-small);
+  /* Follows Editor › Font › Size, like the other code text (#8625). */
+  font-size: var(--openidea-editor-font-size, var(--fs-small));
   background: var(--bg-editor);
   color: var(--fg-editor);
 }
@@ -37,9 +38,6 @@
   overflow: hidden;
   white-space: nowrap;
   color: var(--fg-strong);
-}
-.sortable {
-  cursor: pointer;
 }
 .sortable:hover {
   background: var(--bg-hover);
@@ -137,7 +135,7 @@
 }
 .cellEditor {
   min-width: 0;
-  height: 24px;
+  height: 100%;
   padding: 0 5px;
   border: 1px solid var(--focus-ring);
   background: var(--bg-input);
@@ -161,6 +159,21 @@
 .resultTabs {
   padding-inline: var(--space-2);
 }
+.outputStrip {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding-inline-start: var(--space-2);
+  min-width: 0;
+}
+.outputStrip .resultTabs {
+  flex: 1;
+  min-width: 0;
+}
+.outputClient {
+  max-width: 40%;
+  flex: none;
+}
 .toolbar {
   display: flex;
   align-items: center;
@@ -170,6 +183,10 @@
   padding: var(--space-0-5) var(--space-2);
   flex: none;
   border-bottom: 1px solid var(--border);
+}
+/* A table's toolbar carries its data source's colour, as IDEA tints it. */
+.sourceTinted {
+  background: color-mix(in srgb, var(--db-source-tint) var(--tint-strength, 22%), transparent);
 }
 .spacer {
   flex: 1;
@@ -354,6 +371,9 @@
   flex: 1;
   min-height: 0;
 }
+.treeHost[data-empty] > :first-child {
+  flex: 0 0 32px;
+}
 .nodeRow {
   display: flex;
   align-items: center;
@@ -364,6 +384,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.sourceFolderDrop {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 
 /* Results. */
@@ -397,6 +421,17 @@
   align-items: center;
   gap: var(--space-1);
   padding-inline: var(--space-2);
+}
+
+/* An unsafe statement waiting for confirmation. */
+:global(.cm-openidea-db-warning) {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-color: var(--wave-warning);
+  text-underline-offset: 3px;
+}
+:global(.cm-openidea-db-run-warning svg) {
+  color: var(--warning);
 }
 
 /* Inline statement errors in consoles. */
@@ -816,7 +851,7 @@
   user-select: none;
 }
 :global(.cm-openidea-db-gutter) {
-  width: 16px;
+  width: calc(var(--openidea-gutter-icon-size, 14px) + 2px);
 }
 :global(.cm-openidea-db-gutter .cm-gutterElement) {
   display: flex;
@@ -834,9 +869,25 @@
   padding: 0 6px 0 10px;
   background: color-mix(in srgb, var(--danger) 10%, var(--bg-editor));
   border-top: 1px solid var(--border);
-  color: var(--fg-strong);
+  color: var(--fg-editor);
   font-family: var(--font-ui);
   font-size: var(--fs-ui);
+}
+:global(.cm-openidea-db-banner-warning) {
+  background: color-mix(in srgb, var(--warning) 12%, var(--bg-editor));
+}
+:global(.cm-openidea-db-banner-action) {
+  height: 22px;
+  padding: 0 6px;
+  border: none;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--link);
+  font: inherit;
+  cursor: pointer;
+}
+:global(.cm-openidea-db-banner-action:hover) {
+  background: var(--bg-hover);
 }
 :global(.cm-openidea-db-banner-text) {
   flex: 1;
@@ -855,7 +906,6 @@
   border-radius: var(--radius-small);
   background: transparent;
   color: var(--fg-secondary);
-  cursor: pointer;
 }
 
 /* Parameter info in `VALUES (…)`. */
@@ -925,7 +975,8 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  height: clamp(320px, 68vh, 560px);
+  height: 100%;
+  min-height: 0;
   padding: var(--space-4);
 }
 .modifyMain {
@@ -957,6 +1008,23 @@
   gap: var(--space-0-5);
   padding: 2px 4px;
   border-bottom: 1px solid var(--border);
+}
+.modifyFilter {
+  flex: 1;
+  min-width: 0;
+}
+.modifyGroup {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 22px;
+  padding: 0 6px;
+  color: var(--fg-muted);
+  cursor: default;
+  white-space: nowrap;
+}
+.modifyGroup:hover {
+  color: var(--fg);
 }
 .modifyList {
   flex: 1;
@@ -994,6 +1062,22 @@
 .modifyProps .formLabel {
   text-align: left;
   overflow-wrap: anywhere;
+}
+.propertiesPanel {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 22%) minmax(0, 1fr);
+  align-content: start;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  min-height: 0;
+  padding: 12px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+}
+.propertiesPanel .formLabel {
+  text-align: left;
 }
 .grantsPanel {
   flex: 1;
@@ -1096,7 +1180,6 @@
   border-radius: var(--radius-small);
   background: transparent;
   color: var(--fg-muted);
-  cursor: pointer;
 }
 .headerFilter:hover {
   background: var(--bg-hover);
@@ -1192,6 +1275,21 @@
   max-width: 50%;
   min-height: 0;
   border-left: 1px solid var(--border);
+}
+/* The panel below the grid: full width, about a third of the height (#8705). */
+.dataViewStacked {
+  flex-direction: column;
+}
+.dataViewStacked > .dataMain {
+  min-height: 0;
+}
+.sidePanelBottom {
+  width: auto;
+  max-width: none;
+  height: clamp(120px, 38%, 360px);
+  max-height: 60%;
+  border-left: none;
+  border-top: 1px solid var(--border);
 }
 .sidePanelHead {
   display: flex;
@@ -1477,7 +1575,7 @@
   padding: 8px 10px 8px 8px;
   border-right: 1px solid var(--border);
   background: var(--bg-editor);
-  color: var(--fg-muted);
+  color: var(--fg-line-number);
   text-align: right;
   user-select: none;
 }
@@ -1792,4 +1890,49 @@
 
 .jdbcJarPath {
   overflow-wrap: anywhere;
+}
+
+.csvEditor {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.csvSource {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* Kept mounted while the table shows, so the document stays open. */
+.csvHidden {
+  display: none;
+}
+.csvData {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.csvStatus {
+  flex: 1;
+  padding: var(--space-3);
+  color: var(--fg-muted);
+}
+.csvSummary {
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+.csvTabs {
+  flex: none;
+  border-top: 1px solid var(--border);
+}
+.modifyKeyColumns {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-height: 160px;
+  overflow: auto;
 }

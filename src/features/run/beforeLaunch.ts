@@ -3,6 +3,7 @@
  * configuration starts; the first failure aborts the launch.
  */
 import { useProject } from "@/platform/project";
+import { buildToolLaunchConfig } from "@/platform/buildModel";
 import { buildCMake, isCMakeBuild } from "./cmake";
 import { dotnetProjectFile } from "./dotnetTypes";
 import { useBuildPresentation } from "@/platform/projectPresentation";
@@ -16,14 +17,35 @@ import { externalToolConfig } from "./externalTools";
 import { toolWindowTitle } from "@/workbench/toolwindows/title";
 import { runConfigurationToCompletion } from "./configurationChecks";
 import { startRun, useRun } from "./store";
+import { buildTomcatArtifact, TOMCAT_BUILD_TASK } from "./tomcat";
 
 export const BUILD_ACTION = "build.buildProject";
+
+/**
+ * The workspace member root a configuration belongs to: the innermost attached
+ * project folder that contains the configuration's module (or working
+ * directory). Null when the project has no workspace, the configuration has no
+ * location of its own, or the location is outside every attached project.
+ */
+export function configBuildRoot(config: RunConfig, project = useProject.getState().project): string | null {
+  if (!project?.workspace) return null;
+  const base = config.module ?? config.cwd ?? "";
+  if (!base) return null;
+  const absolute = /^(?:[A-Za-z]:[\\/]|\/)/.test(base) ? base : `${project.root}/${base}`;
+  const root = project.workspace.projects
+    .filter((r) => absolute === r || absolute.startsWith(`${r}/`))
+    .sort((a, b) => b.length - a.length)[0];
+  return root ?? null;
+}
 
 export type BeforeLaunchKind =
   | "run"
   | "build"
   | "buildModule"
   | "buildArtifacts"
+  | typeof TOMCAT_BUILD_TASK
+  | "maven"
+  | "gradle"
   | "tool"
   | "command"
   | "toolWindow"
@@ -34,6 +56,9 @@ export const TASK_LABELS: Record<BeforeLaunchKind, string> = {
   build: "Build Project",
   buildModule: "Build Module",
   buildArtifacts: "Build Artifacts",
+  [TOMCAT_BUILD_TASK]: "Build",
+  maven: "Run Maven Goal",
+  gradle: "Run Gradle Task",
   dotnetBuild: "Build .NET project",
   tool: "Run External Tool",
   command: "Run Shell Command",
@@ -52,6 +77,11 @@ export function taskLabel(task: BeforeLaunchTask, configs: readonly RunConfig[] 
       return target ? `Build Module '${target}'` : "Build Module";
     case "buildArtifacts":
       return "Build Artifacts";
+    case TOMCAT_BUILD_TASK:
+      return TASK_LABELS[TOMCAT_BUILD_TASK];
+    case "maven":
+    case "gradle":
+      return target ? `${tx(TASK_LABELS[task.kind])}: ${target}` : tx(TASK_LABELS[task.kind]);
     case "dotnetBuild":
       return "Build .NET project";
     case "tool":
@@ -83,6 +113,7 @@ async function runToEnd(
   const session = await startRun(config, undefined, undefined, {
     chain,
     show,
+    noDevice: true,
     onExit: (code, stopped) => done(code === 0 && !stopped),
   });
   if (!session || session.status === "failed") return false;
@@ -106,7 +137,16 @@ async function runTask(
     }
     case "build": {
       if (target) return buildCMake(target, show === true);
-      const error = await buildTask(BUILD_ACTION, { activate: false });
+      // A configuration saved in one workspace member must not build the others
+      // (#8722): the whole-window Build Project runs every member's build, so
+      // another member's Maven errors abort a launch that never compiled them.
+      // Scope the task to the configuration's own member; only a configuration
+      // without a module or cwd (the open project itself) builds the window.
+      const owner = configBuildRoot(config);
+      const error = await buildTask(
+        owner ? "build.buildModule" : BUILD_ACTION,
+        owner ? { target: owner, activate: false, wait: true } : { activate: false },
+      );
       if (error) return error;
       return null;
     }
@@ -122,6 +162,17 @@ async function runTask(
     }
     case "buildArtifacts":
       return buildTask("build.buildArtifacts", { activate: false, wait: true });
+    case TOMCAT_BUILD_TASK:
+      await buildTomcatArtifact(config);
+      return null;
+    case "maven":
+    case "gradle": {
+      const run = task.projectDir ? buildToolLaunchConfig(task.kind, target, task.projectDir) : null;
+      if (!run) return tx("The build tool project is unavailable or the command line is empty");
+      return (await runToEnd({ ...run, id: `${run.id}:before:${config.id}` }, chain, show, signal))
+        ? null
+        : tx`Build tool task '${target}' failed`;
+    }
     case "run": {
       if (chain.includes(target)) return "The before launch tasks run in a cycle";
       const other = useRun.getState().configs.find((c) => c.id === target);

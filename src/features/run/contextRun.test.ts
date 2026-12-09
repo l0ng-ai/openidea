@@ -298,6 +298,19 @@ describe("run gutter popup", () => {
     // `main` targets never show results.
     expect(gutterTestState({ line: 0, kind: "main", name: "main", path: [] }, path)).toBeNull();
   });
+
+  it("icons of Kotlin tests whose names differ in parentheses follow their own results", () => {
+    const path = `${ROOT}/src/test/kotlin/ParserTest.kt`;
+    const test = (name: string): RunTarget => ({ line: 1, kind: "test", name, path: ["ParserTest", name] });
+    const r = new TestResults();
+    r.apply([
+      { type: "result", path: ["com.acme.ParserTest", "parse (valid input)"], status: "passed" },
+      { type: "result", path: ["com.acme.ParserTest", "parse (empty input)"], status: "failed" },
+    ]);
+    recordTestStates(r);
+    expect(markerIcon("test", gutterTestState(test("parse (valid input)"), path))).toBe("gutter-run-passed");
+    expect(markerIcon("test", gutterTestState(test("parse (empty input)"), path))).toBe("gutter-run-failed");
+  });
 });
 
 describe("Debug entry", () => {
@@ -397,6 +410,38 @@ describe("Debug entry", () => {
     expect(
       await compiledDebugPlan(config({ id: "user:x", kind: "zig", command: "zig", args: ["run", "x.zig"], cwd: null })),
     ).toBeNull();
+  });
+});
+
+describe("Go tests in the project view", () => {
+  const goTest: RunConfig = {
+    ...npmTest,
+    id: "go:test",
+    name: "go test ./...",
+    kind: "go",
+    command: "go",
+    args: ["test", "./..."],
+    debugAdapter: "delve",
+  };
+  const view = (path: string, dir: boolean) =>
+    labels(contextMenuItems("projectView", { paths: [path], dirs: [dir] })).filter((l) => !l.startsWith("run.modify"));
+
+  beforeEach(() => {
+    useProject.setState({ project: { name: "app", root: ROOT, trusted: true, isGit: false, settings: {} } as never });
+    useRun.setState({ configs: [goTest], loaded: true });
+  });
+  afterEach(() => {
+    useProject.setState({ project: null });
+    useRun.setState({ configs: [], loaded: false });
+  });
+
+  it("a package directory and the module root: Run / Debug 'go test <package>/...'", () => {
+    expect(view(`${ROOT}/cart`, true)).toEqual([
+      "run.runContext|Run 'go test cart/...'|run",
+      "run.debugContext|Debug 'go test cart/...'|debug",
+    ]);
+    expect(view(ROOT, true)[0]).toBe("run.runContext|Run 'go test ./...'|run");
+    expect(view(`${ROOT}/cart/testdata`, true)).toEqual([]);
   });
 });
 

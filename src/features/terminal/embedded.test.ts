@@ -16,6 +16,7 @@ const terminal = vi.hoisted(() => ({
 }));
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
+    unicode = { activeVersion: "6" };
     cols = 80;
     rows = 24;
     options = {};
@@ -69,7 +70,7 @@ vi.mock("./theme", () => ({
 }));
 vi.mock("./linkHighlights", () => ({
   installLinkHighlights: () => ({ refresh() {}, update() {}, dispose() {} }),
-  xtermLink: vi.fn(),
+  xtermLinksAt: vi.fn(),
 }));
 vi.mock("./fit", () => ({
   fitScheduler: () => ({ schedule() {}, cancel() {} }),
@@ -95,6 +96,7 @@ it.each([
   try {
     expect(terminal.options.windowsPty).toEqual(expected);
     expect(terminal.options.reflowCursorLine).toBe(reflowCursorLine);
+    expect(terminal.options.scrollbar).toEqual({ width: 10 });
   } finally {
     term.dispose();
   }

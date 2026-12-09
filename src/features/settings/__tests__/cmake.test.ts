@@ -7,6 +7,22 @@ describe("CMake settings", () => {
     expect(validateSettings({}).cmake).toEqual({});
     expect(validateSettings({ cmake: { profiles: [] } }).cmake.profiles).toEqual([]);
   });
+  it("keeps the preset choices and drops malformed ones", () => {
+    expect(
+      validateSettings({ cmake: { ignorePresets: true, enabledPresets: ["dev", 3], activeProfile: "dev" } }).cmake,
+    ).toEqual({ ignorePresets: true, enabledPresets: ["dev"], activeProfile: "dev" });
+    expect(validateSettings({ cmake: { ignorePresets: "yes" } }).cmake).toEqual({});
+  });
+  it("keeps a Visual Studio toolchain's installation and architecture", () => {
+    const [vs, malformed] = validateSettings({
+      toolchains: [
+        { name: "VS", kind: "visualStudio", path: "C:/VS/2022", arch: "x64_arm64" },
+        { name: "Bad", kind: "visualStudio", path: 4, arch: null },
+      ],
+    }).toolchains;
+    expect(vs).toMatchObject({ kind: "visualStudio", path: "C:/VS/2022", arch: "x64_arm64" });
+    expect(malformed).toMatchObject({ path: "", arch: "" });
+  });
   it("preserves argument arrays and drops malformed argument values", () => {
     const cmakeArgs = ["-DMESSAGE=two words", '-DQUOTE="hello"', ""];
     const buildArgs = ["-j", "8", "--", "LABEL=it's a build"];

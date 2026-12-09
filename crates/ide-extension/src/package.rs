@@ -27,6 +27,7 @@ use crate::MANIFEST_FILE;
 use base64::Engine as _;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
@@ -331,6 +332,9 @@ pub struct IndexEntry {
     pub version: String,
     #[serde(default)]
     pub description: String,
+    /// Localized descriptions keyed by BCP 47 language tag (e.g. `zh-CN`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub description_locales: BTreeMap<String, String>,
     #[serde(default)]
     pub authors: Vec<String>,
     pub publisher: String,
@@ -358,6 +362,9 @@ pub struct IndexEntry {
     /// This version's release notes (the manifest's `change-notes`).
     #[serde(default)]
     pub notes: Option<String>,
+    /// Localized release notes keyed by BCP 47 language tag (e.g. `zh-CN`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub notes_locales: BTreeMap<String, String>,
     /// Downloads of the plugin's packages, as counted by whoever serves them.
     #[serde(default)]
     pub downloads: Option<u64>,
@@ -385,9 +392,18 @@ impl IndexEntry {
 /// for (`major.minor`, if it has code): the requirement an index lists.
 pub fn engine_requirement(manifest_engine: &str, built_for: Option<&semver::Version>) -> String {
     match built_for {
-        Some(v) => format!("{manifest_engine}, ^{}.{}", v.major, v.minor),
+        Some(v) => collapse_duplicate_requirement(&format!("{manifest_engine}, ^{}.{}", v.major, v.minor)).to_owned(),
         None => manifest_engine.to_owned(),
     }
+}
+
+fn collapse_duplicate_requirement(engine: &str) -> &str {
+    if let Some((first, second)) = engine.split_once(',')
+        && first.trim() == second.trim()
+    {
+        return first.trim();
+    }
+    engine
 }
 
 /// A plugin (all versions when `versions` is empty) that must not run.
@@ -481,7 +497,8 @@ impl Index {
         let plugins = std::mem::take(&mut self.plugins);
         let mut kept: Vec<IndexEntry> = Vec::new();
         for e in plugins.into_iter().filter(|e| self.revocation(&e.id, &e.version).is_none()) {
-            match kept.iter_mut().find(|k| k.id == e.id && k.engine == e.engine) {
+            let engine = collapse_duplicate_requirement(&e.engine);
+            match kept.iter_mut().find(|k| k.id == e.id && collapse_duplicate_requirement(&k.engine) == engine) {
                 Some(k) if e.semver() > k.semver() => *k = e,
                 Some(_) => {}
                 None => kept.push(e),
@@ -715,6 +732,7 @@ mod tests {
             name: id.into(),
             version: "1.0.0".into(),
             description: String::new(),
+            description_locales: BTreeMap::new(),
             authors: Vec::new(),
             publisher: publisher.into(),
             download: format!("https://example.com/{id}.oiplugin"),
@@ -725,6 +743,7 @@ mod tests {
             icon: None,
             homepage: None,
             notes: None,
+            notes_locales: BTreeMap::new(),
             downloads: None,
             featured: false,
             suggest: Vec::new(),
@@ -793,6 +812,26 @@ mod tests {
         assert_eq!(engine_requirement("^1.0", Some(&built_for)), "^1.0, ^1.3");
         assert_eq!(engine_requirement("^1.0", None), "^1.0");
         assert!(semver::VersionReq::parse(&engine_requirement("^1.0", Some(&built_for))).is_ok());
+    }
+
+    #[test]
+    fn identical_engine_requirements_are_listed_once() {
+        let built_for = semver::Version::new(1, 21, 0);
+        assert_eq!(engine_requirement("^1.21", Some(&built_for)), "^1.21");
+    }
+
+    #[test]
+    fn pruning_recognizes_older_entries_with_a_repeated_engine_requirement() {
+        let mut index = Index {
+            plugins: vec![
+                version("acme.a", "1.0.0", "^1.21, ^1.21"),
+                version("acme.a", "1.1.0", "^1.21"),
+                version("acme.a", "1.2.0", "^1.21, ^1.22"),
+            ],
+            ..Index::default()
+        };
+        index.prune_versions();
+        assert_eq!(index.plugins.iter().map(|e| e.version.as_str()).collect::<Vec<_>>(), ["1.1.0", "1.2.0"]);
     }
 
     fn publisher(id: &str) -> Publisher {

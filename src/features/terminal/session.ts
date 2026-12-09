@@ -5,28 +5,44 @@
  */
 import { writeClipboardText } from "@/platform/clipboard";
 import { noteCopySource } from "@/platform/clipboardSource";
-import { Terminal, type IDisposable, type ILink, type ILinkHandler } from "@xterm/xterm";
+import type { Terminal, IDisposable, ILink, ILinkHandler, IMarker } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { ImageAddon } from "@xterm/addon-image";
 import { SearchAddon, type ISearchOptions } from "@xterm/addon-search";
 import screenCss from "./sessionScreen.css?inline";
 import { Channel } from "@tauri-apps/api/core";
 import { call, commands, isTauri, type TerminalId } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
-import { editorService, notifications, registerFontZoomSurface } from "@/workbench/contributions";
+import {
+  editorService,
+  notifications,
+  registerFontZoomSurface,
+  type TerminalCommandContext,
+} from "@/workbench/contributions";
 import { OutputActivity } from "./activity";
 import { fitScheduler, settledResize } from "./fit";
 import { OutputGate, type TerminalMaxFps } from "./outputGate";
+import { osc7Directory } from "./osc7";
 import { watchWindowsPty, windowsPtyOptions } from "./windowsPty";
 import { installTerminalDrop } from "./drop";
+import { isHomePath, terminalHome } from "./home";
 import { installDomRowCache } from "./domRowCache";
-import { installSelectionHighlights, type SelectionHighlightController } from "./highlight";
-import { installLinkHighlights, xtermLink, type LinkHighlightController } from "./linkHighlights";
+import { installLinkHighlights, xtermLinksAt, type LinkHighlightController } from "./linkHighlights";
 import { installModifierPathLinks, type ModifierPathLinksController } from "./pathLinks";
+import {
+  installSmartCommands,
+  recognised,
+  runRecognised,
+  smartCommandsEnabled,
+  typedCommand,
+  type PromptEnd,
+  type SmartCommandController,
+} from "./smartCommands";
 import { installTerminalPaste, pasteIntoTerminal, pasteTerminalClipboard } from "./paste";
 import { ImeCommitGate } from "./imeCommit";
 import { installImeAnchor } from "./imeAnchor";
 import { ownTerminalInput } from "./imeInput";
-import { findTerminalLinks, resolvePath, type TerminalLink } from "./links";
+import { resolvePath, type TerminalLink } from "./links";
 import { parseShellCommand } from "@/platform/commandLine";
 import { useProject } from "@/platform/project";
 import { hostOs, useRemote } from "@/platform/remote";
@@ -34,6 +50,7 @@ import { usePlatform } from "@/platform/platformInfo";
 import { workflowSettings, type TerminalSettingsValid } from "@/platform/workflowSettings";
 import { editorPrefs } from "@/platform/editorSettings";
 import type { CompletionInfo } from "./completion";
+import { osc52Text } from "./osc52";
 import {
   readLinkColor,
   readSearchDecorations,
@@ -45,6 +62,7 @@ import {
   MIN_CONTRAST_RATIO,
 } from "./theme";
 import { wheelZoomStep } from "@/platform/wheelZoom";
+import { createXterm } from "./xterm";
 
 export const ACTIVE_SEARCH_DECORATION_CLASS = "xterm-find-active-result-decoration";
 
@@ -116,6 +134,11 @@ export interface SessionOptions {
     program: string;
     args: string[];
     shell?: boolean;
+    /**
+     * The tab stays when the program ends, whatever "Close session when it ends" says: a
+     * program that prints and exits (`php artisan about`) would otherwise take its output with it.
+     */
+    keepOpen?: boolean;
     env?: Record<string, string>;
     spawn?: (cols: number, rows: number, output: Channel<string>) => Promise<import("@/bindings").TerminalInfo>;
     onExit?: (status: number | null, closed: boolean) => void;
@@ -136,6 +159,11 @@ const MOUSE_MODES = new Set([9, 1000, 1001, 1002, 1003, 1005, 1006, 1015, 1016])
 /** Bracketed paste and the alternate screen: DEC private modes of a program that reads the keyboard itself. */
 const INPUT_MODES = new Set([47, 1047, 1049, 2004]);
 const CLEAR_SCROLLBACK_MARKER = "\x1b]133;OpenIDEA;ClearScrollback\x07";
+/** Shell integration binds this key to clearing the command line, in emacs and vi modes alike. */
+const CLEAR_LINE_KEY = "\x1b[9999~";
+/** `OSC 133;OpenIDEA;Env;NAME=value` at each prompt: the shell's `PATH` and Python environment. */
+const ENV_MARK = "OpenIDEA;Env;";
+const REPORTED_ENV = new Set(["PATH", "VIRTUAL_ENV", "CONDA_PREFIX"]);
 
 let audio: AudioContext | null = null;
 
@@ -197,7 +225,8 @@ export const LINK_HANDLER: ILinkHandler = {
 
 export async function openFileLink(link: Extract<TerminalLink, { kind: "file" }>, cwd: string) {
   const selection = link.line ? { line: link.line - 1, col: Math.max(0, (link.col ?? 1) - 1) } : undefined;
-  const path = resolvePath(link.path, cwd);
+  const home = isHomePath(link.path) ? await terminalHome() : null;
+  const path = resolvePath(link.path, cwd, home);
   const rel = link.path.replace(/\\/g, "/");
   const name = rel.split("/").pop() ?? rel;
   try {
@@ -245,6 +274,11 @@ export async function resolveStartCwd(cwd: string, fallbackRoot: string | undefi
   return fallbackRoot;
 }
 
+/** The part of xterm's internal decoration list used to flush pending deletions. */
+interface SortedDecorations {
+  _flushCleanupDeleted?(): void;
+}
+
 export class TerminalSession {
   readonly key: string;
   readonly host: HTMLDivElement;
@@ -255,9 +289,13 @@ export class TerminalSession {
   private readonly searchListeners = new Set<(r: TerminalSearchResult) => void>();
   private selectingSearchMatch = false;
   private searchSelection = false;
-  private readonly selectionHighlights: SelectionHighlightController;
   private readonly linkHighlights: LinkHighlightController;
   private readonly pathLinks: ModifierPathLinksController;
+  private readonly smartCommands: SmartCommandController;
+  /** Where the command being typed starts (OSC 133 B), until it runs (C). */
+  private promptEnd: PromptEnd | null = null;
+  /** The shell's `PATH`, `VIRTUAL_ENV` and `CONDA_PREFIX`, as shell integration reports them. */
+  private shellEnv: Record<string, string> = {};
   private opts: SessionOptions;
   private snapshot: SessionSnapshot;
   private ptyId: TerminalId | null = null;
@@ -332,7 +370,7 @@ export class TerminalSession {
 
     const settings = workflowSettings().terminal;
     const font = fontFor(settings);
-    this.term = new Terminal({
+    this.term = createXterm({
       ...windowsPtyOptions(),
       fontFamily: font.family,
       fontSize: font.size,
@@ -344,7 +382,6 @@ export class TerminalSession {
       cursorStyle: CURSOR[settings.cursorShape],
       cursorWidth: 2,
       cursorInactiveStyle: "outline",
-      allowProposedApi: true,
       scrollback: 10_000,
       macOptionIsMeta: settings.optionAsMeta,
       macOptionClickForcesSelection: true,
@@ -352,21 +389,31 @@ export class TerminalSession {
       drawBoldTextInBrightColors: false,
       minimumContrastRatio: MIN_CONTRAST_RATIO,
       smoothScrollDuration: 0,
-      // Same width as the IDE's scrollbars (global.css); the slider is styled there too (Terminal.module.css).
+      // Same width as the IDE's scrollbars (global.css); the slider is styled to match in xtermInput.css.
       scrollbar: { width: 10 },
       theme: readTerminalTheme(),
       linkHandler: LINK_HANDLER,
     });
     this.term.loadAddon(this.fit);
     this.term.loadAddon(this.searchAddon);
+    // Inline images (Sixel, iTerm2 and Kitty graphics), as fastfetch, chafa or imgcat print them.
+    this.term.loadAddon(new ImageAddon({ sixelSupport: true, iipSupport: true, kittySupport: true }));
     // Promote active search decorations to the top layer so xterm's DOM renderer
     // keeps activeMatchBackground above `.xterm-selection` when FindBar holds focus.
     const registerDecoration = this.term.registerDecoration.bind(this.term);
+    // xterm deletes decorations lazily from a list sorted by marker line, and the search addon disposes a
+    // decoration's marker right after the decoration: the pending entry's line turns -1, the list is no
+    // longer sorted, and the next deletion before the flush misses, so that match stays painted after
+    // the search is closed (#8547). Flush each deletion while its marker still has its line.
+    const decorations = (
+      this.term as unknown as { _core?: { _decorationService?: { _decorations?: SortedDecorations } } }
+    )._core?._decorationService?._decorations;
     this.term.registerDecoration = (options) => {
       const active = this.searchDecorations?.activeMatchBackground;
       const isActive = !!active && options.backgroundColor?.toLowerCase() === active.toLowerCase();
       const d = registerDecoration(isActive ? { ...options, layer: "top" } : options);
       if (d && isActive) d.onRender((el) => el.classList.add(ACTIVE_SEARCH_DECORATION_CLASS));
+      d?.onDispose(() => decorations?._flushCleanupDeleted?.());
       return d;
     };
     const runSearch =
@@ -377,7 +424,6 @@ export class TerminalSession {
           const found = fn(...args);
           if (found) {
             this.searchSelection = this.term.hasSelection();
-            this.selectionHighlights.clear();
           }
           return found;
         } finally {
@@ -402,18 +448,26 @@ export class TerminalSession {
       this.term.onTitleChange((title) => this.update({ appTitle: title.trim() || null })),
       // OSC 7: `file://host/path` — shells report their cwd so relative links resolve correctly.
       this.term.parser.registerOscHandler(7, (data) => {
-        try {
-          const url = new URL(data);
-          if (url.protocol === "file:") this.update({ cwd: decodeURIComponent(url.pathname) });
-        } catch {
-          /* ignore malformed */
-        }
+        const cwd = osc7Directory(data);
+        if (cwd) this.update({ cwd });
         return true;
       }),
       // OSC 133 (shell integration): C = a command starts, D;<status> = it
       // finished (plain D carries no status; both are accepted).
       this.term.parser.registerOscHandler(133, (data) => {
-        if (data === "C") {
+        if (data.startsWith(ENV_MARK)) {
+          const assignment = data.slice(ENV_MARK.length);
+          const eq = assignment.indexOf("=");
+          const name = assignment.slice(0, eq);
+          if (eq > 0 && REPORTED_ENV.has(name)) {
+            const { [name]: _, ...rest } = this.shellEnv;
+            const value = assignment.slice(eq + 1);
+            this.shellEnv = value ? { ...rest, [name]: value } : rest;
+          }
+        } else if (data === "B") {
+          this.setPromptEnd(this.term.registerMarker(0));
+        } else if (data === "C") {
+          this.setPromptEnd(undefined);
           this.commandStartedAt = Date.now();
           this.commandInterrupted = false;
           // A new command in the tab: the previous completion has been seen, and
@@ -437,6 +491,16 @@ export class TerminalSession {
               interrupted,
             });
           }
+        }
+        return true;
+      }),
+      // OSC 52: a program sets the clipboard (writes only; see osc52.ts).
+      this.term.parser.registerOscHandler(52, (data) => {
+        if (!workflowSettings().terminal.osc52Clipboard) return true;
+        const text = osc52Text(data);
+        if (text !== null) {
+          noteCopySource(text, { kind: "terminal", title: this.snapshot.appTitle ?? this.snapshot.title });
+          void writeClipboardText(text).catch(() => undefined);
         }
         return true;
       }),
@@ -472,15 +536,19 @@ export class TerminalSession {
         return modes.length > 0 && modes.every((m) => MOUSE_MODES.has(m));
       }),
     );
-    this.selectionHighlights = installSelectionHighlights(this.term, {
-      isSearchSelection: () => this.searchSelection,
-    });
     this.linkHighlights = installLinkHighlights(this.term, readLinkColor);
     this.pathLinks = installModifierPathLinks(this.term, this.host, {
       cwd: () => this.snapshot.cwd,
       color: readLinkColor,
     });
-    this.disposables.push(this.selectionHighlights, this.linkHighlights, this.pathLinks);
+    this.smartCommands = installSmartCommands(
+      this.term,
+      () => (this.snapshot.commandRunning ? null : this.promptEnd),
+      () => this.commandContext(),
+    );
+    this.disposables.push(this.linkHighlights, this.pathLinks, this.smartCommands, {
+      dispose: () => this.setPromptEnd(undefined),
+    });
     this.disposables.push(
       { dispose: installTerminalPaste(this.host, (text) => this.paste(text), this.clipboardTarget) },
       { dispose: installTerminalDrop(this.host, (text) => this.paste(text), this.clipboardTarget) },
@@ -550,9 +618,9 @@ export class TerminalSession {
     o.cursorStyle = CURSOR[t.cursorShape];
     o.cursorBlink = t.cursorBlink;
     o.macOptionIsMeta = t.optionAsMeta;
-    this.selectionHighlights.refresh();
     this.linkHighlights.refresh();
     this.pathLinks.refresh();
+    this.smartCommands.refresh();
     this.scheduleFit();
   }
 
@@ -645,19 +713,12 @@ export class TerminalSession {
   }
 
   private linksAt(y: number): ILink[] | undefined {
-    const line = this.term.buffer.active.getLine(y - 1);
-    if (!line) return undefined;
-    const text = line.translateToString(true);
-    const found = findTerminalLinks(text);
-    if (found.length === 0) return undefined;
-    return found.map((l) =>
-      xtermLink(this.term, line, y, l, (event) => {
-        // Plain click opens; a click that ends a drag-selection never reaches here.
-        event.preventDefault();
-        if (l.kind === "url") void openExternal(l.url);
-        else void openFileLink(l, this.snapshot.cwd);
-      }),
-    );
+    // Plain click opens; a click that ends a drag-selection never reaches here.
+    return xtermLinksAt(this.term, y, (l, event) => {
+      event.preventDefault();
+      if (l.kind === "url") void openExternal(l.url);
+      else void openFileLink(l, this.snapshot.cwd);
+    });
   }
 
   /** Moves the host into `container` and fits / starts once the pane has a size. */
@@ -1058,7 +1119,68 @@ export class TerminalSession {
   }
 
   clear() {
+    // xterm keeps the cursor's row: a prompt there keeps its typed command.
+    const buf = this.term.buffer.active;
+    const prompt = this.promptEnd?.marker.line === buf.baseY + buf.cursorY ? this.promptEnd : null;
     this.term.clear();
+    if (prompt) this.setPromptEnd(this.term.registerMarker(0), prompt.x);
+  }
+
+  private setPromptEnd(marker: IMarker | undefined, x = this.term.buffer.active.cursorX) {
+    this.promptEnd?.marker.dispose();
+    this.promptEnd = marker ? { marker, x } : null;
+    this.smartCommands.refresh();
+  }
+
+  private commandContext(): TerminalCommandContext {
+    return { cwd: this.snapshot.cwd, env: this.shellEnv };
+  }
+
+  /** The command typed at the prompt when the IDE recognises it (Run Highlighted Command). */
+  private recognisedCommand(): { prompt: PromptEnd; text: string } | null {
+    const prompt = this.snapshot.commandRunning ? null : this.promptEnd;
+    const typed = smartCommandsEnabled() && prompt ? typedCommand(this.term, prompt) : null;
+    return prompt && typed && recognised(typed.text, this.commandContext()) ? { prompt, text: typed.text } : null;
+  }
+
+  /** A command the IDE recognises is typed at the prompt. */
+  get hasRecognisedCommand(): boolean {
+    return !!this.recognisedCommand();
+  }
+
+  /**
+   * Run Highlighted Command: runs the recognised command typed at the prompt with the IDE once the
+   * shell has emptied its line; false (nothing sent) when no such command is typed.
+   */
+  async runTypedCommand(): Promise<boolean> {
+    const found = this.recognisedCommand();
+    if (!found) return false;
+    const context = this.commandContext();
+    this.send(CLEAR_LINE_KEY);
+    // A line the shell kept would run again on the next Enter: then nothing runs here.
+    if (!(await this.lineCleared(found.prompt))) {
+      notifications().notify({
+        level: "warning",
+        title: tx("Cannot run the command using the IDE"),
+        body: tx("The shell did not clear its command line."),
+      });
+      return true;
+    }
+    if (!(await runRecognised(found.text, context))) this.send(found.text);
+    return true;
+  }
+
+  /** Waits for the shell to redraw its prompt without the typed command (up to 1.5 s). */
+  private lineCleared(prompt: PromptEnd): Promise<boolean> {
+    const deadline = Date.now() + 1500;
+    return new Promise((resolve) => {
+      const timer = setInterval(() => {
+        const cleared = !this.disposed && !typedCommand(this.term, this.promptEnd ?? prompt);
+        if (!cleared && !this.disposed && Date.now() < deadline) return;
+        clearInterval(timer);
+        resolve(cleared);
+      }, 25);
+    });
   }
 
   /** Asks xterm to take the caret. Remembered when the textarea does not exist yet. */
@@ -1095,7 +1217,6 @@ export class TerminalSession {
       this.clearSearch();
       return false;
     }
-    this.selectionHighlights.clear();
     this.searchDecorations ??= readSearchDecorations();
     const options: ISearchOptions = {
       ...opts,
@@ -1117,7 +1238,6 @@ export class TerminalSession {
     this.searchAddon.clearDecorations();
     this.term.clearSelection();
     this.searchSelection = false;
-    this.selectionHighlights.clear();
     for (const l of this.searchListeners) l({ index: -1, count: 0 });
   }
 

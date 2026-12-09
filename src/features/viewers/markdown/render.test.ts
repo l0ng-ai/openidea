@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { renderMath } from "@/editor/lsp/markdownMath";
+import { renderMath } from "@/editor/lsp/renderMarkdownMath";
 import {
   createMarkdownRenderer,
   frontMatter,
   headingLine,
+  isRenderedFence,
   joinPath,
   previewLineAtOffset,
   previewOffsetForLine,
@@ -13,6 +14,34 @@ import {
   resolveLink,
   slugify,
 } from "./render";
+
+it("marks only rendered Markdown fences for copying", () => {
+  const source = [
+    "```bash args\nprintf '%s' '<>&'\n```",
+    "- Example\n\n  ~~~python\n  if True:\n      print(1)\n  ~~~",
+    "> ```\n> Plain\n> ```",
+    "    indented",
+    '<pre DATA-MARKDOWN-FENCE><code class="language-bash">raw HTML</code></pre>',
+    '<pre data-markdown-fence="arbitrary"><code>raw marker</code></pre>',
+    "```mermaid\ngraph TD\n```",
+  ].join("\n\n");
+  const render = createMarkdownRenderer();
+  const expected = renderMarkdown(source);
+  expect(render(source)).toBe(expected);
+  expect(render(source + "\n\nNext paragraph")).toBe(renderMarkdown(source + "\n\nNext paragraph"));
+
+  const root = document.createElement("div");
+  root.innerHTML = expected;
+  expect([...root.querySelectorAll("pre")].map((pre) => [isRenderedFence(pre), pre.textContent?.trim()])).toEqual([
+    [true, "printf '%s' '<>&'"],
+    [true, "if True:\n    print(1)"],
+    [true, "Plain"],
+    [false, "indented"],
+    [false, "raw HTML"],
+    [false, "raw marker"],
+    [true, "graph TD"],
+  ]);
+});
 
 describe("front matter", () => {
   const skill =
@@ -129,6 +158,40 @@ describe("markdown preview rendering", () => {
       ["5", "UL"],
     ]);
     expect(root.querySelector("h1")?.id).toBe("user-content-title");
+  });
+
+  it("renders single newlines as <br> only when breaks is enabled, preserving hard and paragraph breaks", () => {
+    const source = "First line\nSecond line\nThird line\n\nHard one  \nHard two\n\nNext paragraph";
+
+    const standard = document.createElement("div");
+    standard.innerHTML = renderMarkdown(source);
+    const standardParagraphs = standard.querySelectorAll("p");
+    expect(standardParagraphs).toHaveLength(3);
+    expect(standardParagraphs[0]?.querySelectorAll("br")).toHaveLength(0);
+    expect(standardParagraphs[1]?.querySelectorAll("br")).toHaveLength(1);
+    expect(standardParagraphs[2]?.textContent).toBe("Next paragraph");
+
+    const broken = document.createElement("div");
+    broken.innerHTML = renderMarkdown(source, { breaks: true });
+    const brokenParagraphs = broken.querySelectorAll("p");
+    expect(brokenParagraphs).toHaveLength(3);
+    expect(brokenParagraphs[0]?.querySelectorAll("br")).toHaveLength(2);
+    expect(brokenParagraphs[1]?.querySelectorAll("br")).toHaveLength(1);
+    expect(brokenParagraphs[2]?.textContent).toBe("Next paragraph");
+
+    const stateful = createMarkdownRenderer({ breaks: true });
+    expect(stateful(source)).toBe(broken.innerHTML);
+  });
+
+  it("records nested list item offsets relative to their top-level block", () => {
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown("# Title\n\n- parent\n  continued\n  - nested\n  - next\n\n- last\n");
+    expect([...root.querySelectorAll<HTMLElement>("li")].map((item) => item.dataset.markdownLineOffset)).toEqual([
+      "0",
+      "2",
+      "3",
+      "5",
+    ]);
   });
 
   it("keeps embedded image destinations and code samples intact", () => {
@@ -341,6 +404,9 @@ describe("markdown preview rendering", () => {
       anchor: "intro",
     });
     expect(resolveLink(file, "javascript:alert(1)")).toBeNull();
+    // Not percent-encoding (raw HTML, docutils): taken as written.
+    expect(resolveLink(file, "50%off.png")).toEqual({ kind: "file", path: "/repo/docs/50%off.png" });
+    expect(resolveLink(file, "#100%")).toEqual({ kind: "anchor", id: "100%" });
     expect(joinPath("C:/repo/docs", "../a.md")).toBe("C:/repo/a.md");
     expect(joinPath("C:/repo/docs", "D:/shared/a.md")).toBe("D:/shared/a.md");
     expect(joinPath("/repo", "../../a.md")).toBe("/a.md");

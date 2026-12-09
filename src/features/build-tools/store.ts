@@ -68,6 +68,8 @@ interface BuildState {
   /** Run configurations (for the "Run Configurations" nodes). */
   configs: RunConfig[];
   syncing: Partial<Record<BuildTool, SyncState>>;
+  /** An sbt Reload is running (sbt has no `BuildTool`). */
+  sbtSyncing: boolean;
   settings: BuildSettings;
   expanded: Record<BuildTool, Set<string>>;
   /** Execute Goal / Task popup. */
@@ -83,6 +85,7 @@ export const useBuild = create<BuildState>(() => ({
   error: null,
   configs: [],
   syncing: {},
+  sbtSyncing: false,
   settings: DEFAULT_SETTINGS,
   expanded: { maven: new Set(), gradle: new Set() },
   executeOpen: null,
@@ -148,10 +151,15 @@ export const PROFILE_RELOAD_DELAY_MS = 800;
 let profileReload: ReturnType<typeof setTimeout> | undefined;
 const profileRoots = new Set<string | null>();
 
-export function setProfile(profile: string | MavenProfile, checked: boolean) {
+export function setProfile(profile: string | MavenProfile, checked: boolean | undefined) {
   const id = typeof profile === "string" ? profile : profileKey(profile);
   const projectRoot = typeof profile === "string" ? null : (profile.projectRoot ?? null);
-  updateSettings((s) => ({ ...s, maven: { ...s.maven, profiles: { ...s.maven.profiles, [id]: checked } } }));
+  updateSettings((s) => {
+    const profiles = { ...s.maven.profiles };
+    if (checked === undefined) delete profiles[id];
+    else profiles[id] = checked;
+    return { ...s, maven: { ...s.maven, profiles } };
+  });
   // The Java language server and Build Project resolve the project with the profiles of the
   // last sync, so a new choice reloads it (IDEA re-imports on a profile change too).
   scheduleMavenReload(projectRoot);
@@ -255,6 +263,7 @@ export async function loadModel(): Promise<void> {
       externalChange = false;
       const maven = model.maven;
       if (maven?.stale && maven.syncedAt !== null && !useBuild.getState().syncing.maven) void syncTool("maven");
+      if (model.sbt?.some((b) => b.stale && b.syncedAt !== null)) void syncSbt();
     }
   } catch (e) {
     if (gen === generation) useBuild.setState({ loading: false, error: e instanceof Error ? e.message : String(e) });
@@ -285,7 +294,10 @@ async function setLinked(root: string, poms: string[], linked: boolean) {
     } else if (extra.includes(pom)) extra = extra.filter((p) => p !== pom);
     else if (!unlinked.includes(pom)) unlinked = [...unlinked, pom];
   }
-  if (linked) setPomsSkipped(poms, false);
+  if (linked) {
+    setPomsSkipped(poms, false);
+    linkedByUser.add("maven");
+  }
   if (unlinked === unlinkedBefore && extra === linkedBefore) return;
   if (unlinked !== unlinkedBefore)
     await call(commands.settingsSet("project", UNLINKED_PROJECTS, JSON.stringify(unlinked)));
@@ -489,14 +501,36 @@ export async function moduleImportKind(
  * inside the project is already part of it.
  */
 export async function importModuleFromExistingSources() {
-  const root = useProject.getState().project?.root;
-  if (!root || useProject.getState().project?.workspace || !isTauri()) return;
+  const project = useProject.getState().project;
+  const root = project?.root;
+  if (!root || !isTauri()) return;
   const path = await choosePath({
     title: tx`Import Module from Existing Sources`,
     directory: true,
-    defaultPath: root,
+    defaultPath: project.workspace?.projects[0] ?? root,
   });
   if (!path) return;
+  // A window with several projects has no single build to link into: each attached root is a
+  // project with its own build, so the directory joins as another one, as Attach Project does.
+  if (project.workspace) {
+    const dir = lexicalPath(comparablePath(path)).replace(/\/$/, "");
+    const inside = project.workspace.projects
+      .map((p) => lexicalPath(comparablePath(p)).replace(/\/$/, ""))
+      .find((p) => dir === p || isInsideRoot(p, dir));
+    if (inside) {
+      const name = dir.split("/").pop() || dir;
+      notifications().notify({
+        group: "tools",
+        level: "info",
+        title: tx`Already in the project`,
+        body: tx`${name} is inside the opened project, so its sources are already part of it.`,
+        key: "module-import-inside",
+      });
+      return;
+    }
+    await executeAction("project.attachFolder", path);
+    return;
+  }
   const found = await moduleImportKind(path);
   if (!found) {
     notifications().notify({
@@ -611,8 +645,10 @@ export async function linkGradleProjects() {
 async function linkGradleBuildFiles(root: string, paths: string[]) {
   const gen = generation;
   if (useProject.getState().project?.trusted === false) return;
+  const before = new Set(useBuild.getState().model?.gradle?.map((g) => g.dir));
   const model = await call(commands.gradleLinkProjects(paths));
   if (useProject.getState().project?.root !== root || gen !== generation) return;
+  for (const build of model.gradle ?? []) if (!before.has(build.dir)) linkedByUser.add(`gradle:${build.dir}`);
   const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
   if (useProject.getState().project?.root === root && gen === generation)
     useBuild.setState((s) => ({
@@ -664,6 +700,9 @@ const TITLES: Record<BuildTool, string> = { maven: "Syncing Maven projects", gra
 
 /** Tools to sync again once their running sync ends: its options changed meanwhile. */
 const queuedSyncs = new Map<BuildTool, Set<string | null>>();
+
+/** Builds linked this session (`maven`, `gradle:<dir>`): their first sync starts like a root build's. */
+export const linkedByUser = new Set<string>();
 
 /** Syncs `tool` now, or right after the sync in progress (which used the previous options). */
 export function requestSync(tool: BuildTool, buildDir: string | null = null) {
@@ -769,22 +808,76 @@ export function cancelSync(tool: BuildTool) {
   else void commands.cancelRequest(s.request);
 }
 
+/** The in-flight sbt reload, so the toolbar shows it once and cancels it. */
+let sbtSyncRequest: RequestId | null = null;
+
+/** sbt has no `BuildTool`; its Reload runs the report task and caches the evaluated roots. */
+export async function syncSbt(): Promise<void> {
+  const root = useBuild.getState().root;
+  const gen = generation;
+  if (!root || useProject.getState().project?.trusted === false || !isTauri() || sbtSyncRequest !== null) return;
+  const request = nextRequestId();
+  sbtSyncRequest = request;
+  useBuild.setState({ sbtSyncing: true });
+  const taskId = "build-sync:sbt";
+  const title = "Syncing sbt projects";
+  const cancel = () => void commands.cancelRequest(request);
+  upsertTask({ id: taskId, title, message: null, fraction: null, done: false, cancel });
+  const channel = new Channel<SyncProgress>();
+  channel.onmessage = (p) => {
+    if (sbtSyncRequest !== request) return;
+    upsertTask({ id: taskId, title, message: p.message, fraction: p.fraction, done: false, cancel });
+  };
+  try {
+    const model = await call(commands.sbtSync(request, channel));
+    if (useBuild.getState().root !== root || gen !== generation) return;
+    const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
+    if (useBuild.getState().root !== root || gen !== generation) return;
+    useBuild.setState({ model, configs });
+    notifications().expire?.("build-sync-sbt");
+  } catch (e) {
+    if (!isCancelled(e))
+      notifications().notify({
+        group: "run",
+        level: "error",
+        title: "Cannot reload sbt projects",
+        ...buildToolRecovery(e instanceof Error ? e.message : String(e)),
+        key: "build-sync-sbt",
+      });
+    // The failed run was recorded: the model no longer reports the build files as changed.
+    if (!isCancelled(e) && useBuild.getState().root === root && gen === generation) void loadModel();
+  } finally {
+    if (sbtSyncRequest === request) {
+      sbtSyncRequest = null;
+      useBuild.setState({ sbtSyncing: false });
+      upsertTask({ id: taskId, title, message: null, fraction: 1, done: true });
+    }
+  }
+}
+
 export function resetBuild() {
   generation++;
   clearTimeout(profileReload);
   profileReload = undefined;
   profileRoots.clear();
   queuedSyncs.clear();
+  linkedByUser.clear();
   useAnalyzer.setState({ module: null });
   for (const tool of ["maven", "gradle"] as const) {
     cancelSync(tool);
     removeTask(`build-sync:${tool}`);
   }
+  if (sbtSyncRequest !== null) {
+    void commands.cancelRequest(sbtSyncRequest);
+    sbtSyncRequest = null;
+  }
+  removeTask("build-sync:sbt");
   useBuild.setState({
     root: null,
     model: null,
     configs: [],
     syncing: {},
+    sbtSyncing: false,
     error: null,
     executeOpen: null,
     current: {},
@@ -797,7 +890,12 @@ export function resetBuild() {
 // Running (through the run feature's actions)
 
 export function runConfig(config: RunConfig, mode: "run" | "debug") {
-  void executeAction(mode === "debug" ? "run.debugConfig" : "run.runConfig", { config, temporary: true });
+  // `select: false`: running a goal or task from the tool window leaves the selected configuration alone, like IDEA.
+  void executeAction(mode === "debug" ? "run.debugConfig" : "run.runConfig", {
+    config,
+    temporary: true,
+    select: false,
+  });
 }
 
 /** Runs `config` in the Run tool window; resolves with its exit code (`null` when it didn't start or was stopped). */

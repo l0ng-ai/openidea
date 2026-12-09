@@ -4,28 +4,43 @@
 //! runs one on a remote machine and serves it over JSON-RPC ([`rpc`]).
 
 pub mod agent_secrets;
+pub mod automations;
 pub mod catalogue;
+pub(crate) mod clone;
 #[cfg(unix)]
 pub mod daemon;
 pub mod data_dirs;
+pub mod devcontainer;
 pub mod diagnostics_store;
 mod direnv;
 pub mod environment;
 mod formatter;
+pub mod github_auth;
 mod java_runtime;
 mod kotlin_bridge;
 pub mod mcp;
+pub mod menu;
 pub mod notebook;
 pub mod ops;
 mod phpstan;
 pub mod plugins;
 mod project;
 mod proxy;
+mod python_move;
+mod python_signature;
 pub mod relay;
 mod requests;
 pub mod rpc;
 pub mod shell_env;
+pub(crate) mod singleflight;
+pub mod svn;
+pub mod swarm_machines;
+mod swiftlint;
 pub mod trust;
+mod ts_code_style;
+mod tsc_watch;
+pub mod web_server;
+mod xcode_env;
 
 pub use project::{Project, history_retention};
 
@@ -82,7 +97,12 @@ impl HostConfig {
 }
 
 pub struct Host {
+    pub(crate) local_desktop: bool,
     local_database_tunnels: bool,
+    /// Finders of non-Git working copies ([`Host::with_vcs_provider`]); Git is built in.
+    pub(crate) vcs_providers: Vec<Arc<dyn ide_vcs::BackendProvider>>,
+    /// Subversion is on ([`Host::with_subversion`]); `Some(true)` shows svn's prompts in dialogs.
+    pub(crate) subversion: Option<bool>,
     pub(crate) mcp_executable: Arc<RwLock<Option<PathBuf>>>,
     pub mcp: mcp::McpService,
     plugin_host: RwLock<std::sync::Weak<plugins::PluginHost>>,
@@ -93,16 +113,22 @@ pub struct Host {
     pub mcp_requests: mcp::Requests,
     /// Commands agents run in the Run tool window (`run_command`).
     pub mcp_agent_runs: mcp::AgentRuns,
+    /// Dev containers a window is attached to; the MCP tools leave them alone.
+    pub dev_containers_attached: Arc<devcontainer::AttachedContainers>,
     /// Projects the MCP server serves without a window.
     pub mcp_background: mcp::BackgroundProjects,
+    /// Host-owned scheduled agent automations and in-session follow-up timers.
+    pub automations: Arc<automations::AutomationService>,
     pub(crate) agent_catalogs: Arc<ide_agent::AgentCatalogs>,
     pub trust: std::sync::Arc<trust::TrustStore>,
     pub(crate) mcp_approvals: Arc<trust::McpServerApprovals>,
+    pub(crate) plugin_approvals: Arc<trust::PluginCapabilityApprovals>,
     pub config_dir: PathBuf,
     /// Persistent user state, including credentials and recovery history.
     pub data_dir: PathBuf,
     /// Machine-local tools and rebuildable caches.
     pub local_data_dir: PathBuf,
+    home_dir: Option<PathBuf>,
     pub languages: Arc<LanguageRegistry>,
     syntax: Arc<OnceLock<Arc<Syntax>>>,
     pub global_settings: SettingsStore,
@@ -120,6 +146,8 @@ pub struct Host {
     pub(crate) rebase_editors: Arc<ops::vcs::RebaseEditors>,
     /// The IDE's Java build: resident javac processes shared by every window's launches.
     pub(crate) java_build: Arc<ide_build::jbuild::JavaBuildService>,
+    pub(crate) java_build_coordinator: Arc<ide_lsp::JavaBuildCoordinator>,
+    pub(crate) metrics_sampler: Mutex<ops::host_metrics::HostMetricsSampler>,
     /// SSH connections of Settings › SSH Configurations.
     pub ssh: Arc<ide_ssh::SshManager>,
     /// SFTP deployment, remote file editing and runs on run targets.
@@ -133,6 +161,8 @@ pub struct Host {
     pub web: ide_web::WebServer,
     /// The HTTP proxy's saved password (see `proxy.rs`).
     proxy_password: ide_ssh::secrets::SecretFile,
+    /// Tokens of the Jupyter servers notebooks run on, by server base URL.
+    jupyter_tokens: ide_ssh::secrets::SecretFile,
     /// The proxy password when it could not be saved (no credential store).
     proxy_session_password: Mutex<Option<String>>,
     /// Values of agents' and MCP servers' environment variables and headers (see `agent_secrets.rs`).
@@ -143,10 +173,13 @@ pub struct Host {
     /// One project per window, keyed by window label.
     projects: RwLock<HashMap<String, Arc<Project>>>,
     pub(crate) external_logs: RwLock<HashMap<String, Vec<Arc<ide_vcs::Repo>>>>,
-    requests: requests::Requests,
+    pub(crate) requests: Arc<requests::Requests>,
+    pub(crate) clone_tasks: Arc<clone::CloneTasks>,
     project_requests: RwLock<HashMap<String, Vec<RequestId>>>,
     /// Shutdowns of projects closed with [`Host::close_project_detached`].
     closing: parking_lot::Mutex<Vec<DetachedClose>>,
+    /// Why this host's agents are shutting down when [`Host::shutdown`] runs.
+    agent_shutdown_reason: parking_lot::Mutex<ide_agent::AgentShutdownReason>,
     /// One open at a time per window (see [`Host::opening`]).
     open_locks: parking_lot::Mutex<HashMap<String, Arc<parking_lot::Mutex<()>>>>,
 }
@@ -162,6 +195,7 @@ struct ShutdownWork {
     lsp: Option<Arc<ide_lsp::LspManager>>,
     debug: Option<(Arc<ide_dap::DebugManager>, String, Option<std::path::PathBuf>)>,
     agents: Vec<Arc<ide_agent::AgentManager>>,
+    agent_reason: ide_agent::AgentShutdownReason,
     terminals: Option<ide_terminal::DetachedTerminals>,
     processes: Option<ide_run::DetachedProcessKills>,
     retired: Option<Arc<Project>>,
@@ -189,10 +223,47 @@ impl Host {
         windows
     }
 
+    /// Enables tools that control services on the local desktop.
+    pub fn with_local_desktop(mut self) -> Self {
+        self.local_desktop = true;
+        self
+    }
+
     /// Enables user-approved database helper processes on the local desktop.
     pub fn with_local_database_tunnels(mut self) -> Self {
         self.local_database_tunnels = true;
         self
+    }
+
+    /// Adds a version control system besides Git: projects opened afterwards look for its
+    /// working copies (when trusted) and route the Changes view, status and log to them.
+    pub fn with_vcs_provider(mut self, provider: Arc<dyn ide_vcs::BackendProvider>) -> Self {
+        self.vcs_providers.push(provider);
+        self
+    }
+
+    /// Adds Subversion: every project gets its own svn settings ([`svn`]) and finds its
+    /// working copies. `prompts` routes svn's login and certificate prompts to the project's
+    /// window (the desktop app, which answers them with `ssh_askpass_answer`).
+    pub fn with_subversion(mut self, prompts: bool) -> Self {
+        self.subversion = Some(prompts);
+        self
+    }
+
+    /// Sets the global event sink used for app-wide background task updates.
+    pub fn with_global_sink(self, sink: SharedSink) -> Self {
+        self.clone_tasks.set_sink(sink);
+        self
+    }
+
+    /// Snapshot of currently running host-level background tasks (clone / checkout).
+    pub fn active_tasks(&self) -> Vec<clone::ActiveTask> {
+        self.clone_tasks.active_tasks()
+    }
+
+    /// User home directory used by agent memory discovery.
+    pub fn home_dir(&self) -> Option<PathBuf> {
+        self.home_dir.clone()
     }
 
     pub fn new(config: HostConfig) -> Self {
@@ -215,20 +286,30 @@ impl Host {
         let migration = ssh.clone();
         runtime.spawn_blocking(move || migration.start_password_migration());
         ssh.set_configs(global_settings.effective().ssh.configs);
+        let boot_override = if cfg!(test) { Some(data_dir.join("boot-services-test")) } else { None };
+        let automations = automations::AutomationService::new(&data_dir, boot_override);
+        let global_sink = (sink_for)("main");
         let host = Self {
             plugin_host: RwLock::default(),
+            local_desktop: false,
             local_database_tunnels: false,
+            vcs_providers: Vec::new(),
+            subversion: None,
             mcp_executable: Arc::default(),
             mcp: Default::default(),
             diagnostics,
             mcp_reports: Default::default(),
             mcp_requests: Default::default(),
             mcp_agent_runs: Default::default(),
+            dev_containers_attached: Default::default(),
             mcp_background: Default::default(),
+            automations,
             agent_catalogs: Arc::default(),
             trust: std::sync::Arc::new(trust::TrustStore::load(&config_dir, &data_dir)),
             mcp_approvals: Arc::new(trust::McpServerApprovals::load(&data_dir)),
+            plugin_approvals: Arc::new(trust::PluginCapabilityApprovals::load(&data_dir)),
             proxy_password: ide_ssh::secrets::SecretFile::new(data_dir.join("proxy-password.json")),
+            jupyter_tokens: ide_ssh::secrets::SecretFile::new(data_dir.join("jupyter-tokens.json")),
             proxy_session_password: Mutex::default(),
             agent_secrets: Arc::new(agent_secrets::AgentSecrets::new(&data_dir)),
             remote: Arc::new(ide_remote::RemoteService::new(ssh.clone(), data_dir.join("remote"))),
@@ -244,25 +325,36 @@ impl Host {
             // Sessions, runs and terminals report to the window that started them (`window_sink`).
             terminals: TerminalManager::new(),
             processes: ProcessManager::new(),
-            debugger: ide_dap::DebugManager::new(languages.clone()),
+            debugger: {
+                // Downloaded .NET symbols and Source Link files; ILSpy for assemblies without.
+                ide_dap::set_cache_root(local_data_dir.join("cache"));
+                let data = local_data_dir.clone();
+                ide_dap::set_decompiler(Box::new(move || ops::assembly::find_ilspycmd(&data)));
+                ide_dap::DebugManager::new(languages.clone())
+            },
             heap: Arc::new(ide_heap::HeapRegistry::new(ide_heap::snapshots_root(&local_data_dir))),
             heap_windows: Mutex::default(),
             heap_requests: Default::default(),
             rebase_editors: Default::default(),
             java_build: Default::default(),
+            java_build_coordinator: Arc::default(),
+            metrics_sampler: Default::default(),
             languages,
             syntax,
             config_dir,
             data_dir,
             local_data_dir,
+            home_dir: dirs::home_dir(),
             sink_for,
             owner,
             runtime,
             projects: RwLock::default(),
             external_logs: RwLock::default(),
-            requests: Default::default(),
+            requests: Arc::default(),
+            clone_tasks: Arc::new(clone::CloneTasks::new(global_sink)),
             project_requests: RwLock::default(),
             closing: Default::default(),
+            agent_shutdown_reason: parking_lot::Mutex::new(ide_agent::AgentShutdownReason::Quit),
             open_locks: Default::default(),
         };
         host.apply_proxy();
@@ -349,13 +441,18 @@ impl Host {
         }
     }
 
+    /// Records the shutdown reason reported on interrupted agent turns when [`Self::shutdown`] runs.
+    pub fn set_agent_shutdown_reason(&self, reason: ide_agent::AgentShutdownReason) {
+        *self.agent_shutdown_reason.lock() = reason;
+    }
+
     /// Closes `window`'s project and waits until its language servers, kernels and
     /// debug sessions have shut down. Never call this on the UI event-loop thread:
     /// the shutdown runs on the async runtime, whose workers may themselves be
     /// waiting for the event loop (IPC responses, window queries). Use
     /// [`Self::close_project_detached`] there.
     pub fn close_project(&self, window: &str) {
-        if let Some(shutdown) = self.begin_close(window) {
+        if let Some(shutdown) = self.begin_close(window, ide_agent::AgentShutdownReason::WindowClose) {
             self.wait_blocking(shutdown.handle);
         }
     }
@@ -364,7 +461,12 @@ impl Host {
     /// the window; its workers finish shutting down in the background, and
     /// [`Self::shutdown_notebooks_on_exit`] waits for them before the process exits.
     pub fn close_project_detached(&self, window: &str) {
-        if let Some(shutdown) = self.begin_close(window) {
+        self.close_project_detached_with(window, ide_agent::AgentShutdownReason::WindowClose);
+    }
+
+    /// Like [`Self::close_project_detached`], recording `reason` on any interrupted agent turn.
+    pub fn close_project_detached_with(&self, window: &str, reason: ide_agent::AgentShutdownReason) {
+        if let Some(shutdown) = self.begin_close(window, reason) {
             let mut closing = self.closing.lock();
             closing.retain(|entry| !entry.handle.is_finished());
             closing.push(shutdown);
@@ -374,21 +476,32 @@ impl Host {
     /// Detaches the project from `window` synchronously so the caller (including the UI
     /// event-loop thread) never blocks on disk I/O or process shutdown, and returns the
     /// background handle that stops its workers, agents, terminals and processes.
-    fn begin_close(&self, window: &str) -> Option<DetachedClose> {
+    fn begin_close(&self, window: &str, agent_reason: ide_agent::AgentShutdownReason) -> Option<DetachedClose> {
         self.mcp_reports.forget_window(window);
         self.mcp_requests.forget_window(window);
         self.mcp_agent_runs.forget_window(window);
+        self.debugger.forget_breakpoints(self.owner_window(window));
         self.external_logs.write().remove(self.owner_window(window));
-        for request in self.project_requests.write().remove(self.owner_window(window)).unwrap_or_default() {
+        let owner = self.owner_window(window);
+        let (project, requests) = {
+            // A request registering after the drain must not resolve the old project.
+            let mut project_requests = self.project_requests.write();
+            let mut projects = self.projects.write();
+            (projects.remove(window), project_requests.remove(owner).unwrap_or_default())
+        };
+        for request in requests {
             self.cancel_request(request);
         }
         // After the cancels: a capture or open still running then discards what it registers.
         ops::heap::close_window_snapshots(self, window);
-        let project = self.projects.write().remove(window)?;
-        if self.windows_for_root(&project.root).is_empty()
-            && let Some(plugins) = self.plugin_host()
-        {
-            plugins.withdraw_project_run_targets(&project.root);
+        let project = project?;
+        project.closed.cancel();
+        if let Some(plugins) = self.plugin_host() {
+            if self.windows_for_root(&project.root).is_empty() {
+                plugins.project_closed(&project.root, window);
+            } else {
+                plugins.forget_client(window);
+            }
         }
         project.files_events_active.store(false, std::sync::atomic::Ordering::Release);
         project.plugin_diagnostics.close();
@@ -412,6 +525,7 @@ impl Host {
             self.environment.project_closed();
             if self.windows_for_root(&project.root).is_empty() {
                 self.environment.direnv_closed(&project.root);
+                crate::github_auth::clear_project_env(&project);
             }
         }
         if let Some(bridge) = &project.kotlin_bridge {
@@ -420,8 +534,13 @@ impl Host {
         if let Some(phpstan) = &project.phpstan {
             phpstan.stop();
         }
+        if let Some(swiftlint) = &project.swiftlint {
+            swiftlint.stop();
+        }
+        if let Some(watch) = &project.tsc_watch {
+            watch.stop();
+        }
         project.documents.clear_workspace_edit_history();
-        project.agents.detach_sinks();
         project.flutter.stop();
         project.devtools.stop();
         project.widget_preview.stop();
@@ -431,13 +550,24 @@ impl Host {
         let processes = self.processes.detach_project_kills(&project.root);
         let terminals = self.terminals.detach_key(self.owner_window(window));
         let root = (!project.light).then(|| project.root.clone());
+        let shutdown_agents = if !project.light
+            && self.automations.retain_on_window_close(self, &project.root, &project.agents, agent_reason)
+        {
+            // Keep internal automation watchers/peer bridges subscribed while dropping UI sinks.
+            project.agents.detach_ui_sinks();
+            Vec::new()
+        } else {
+            project.agents.detach_sinks();
+            vec![project.agents.clone()]
+        };
         let handle = self.spawn_project_shutdown(ShutdownWork {
             notebooks: vec![project.notebooks.clone()],
             bridges: project.kotlin_bridge.iter().cloned().collect(),
             lsp: Some(project.lsp.clone()),
             // Debug sessions under the root belong to windows: a project served without one starts none.
             debug: Some((self.debugger.clone(), window.to_owned(), (!background).then(|| project.root.clone()))),
-            agents: vec![project.agents.clone()],
+            agents: shutdown_agents,
+            agent_reason,
             terminals: Some(terminals),
             processes: Some(processes),
             retired: Some(project),
@@ -465,9 +595,10 @@ impl Host {
             }
             let agents = (!work.agents.is_empty()).then(|| {
                 let agents = work.agents;
+                let reason = work.agent_reason;
                 std::thread::spawn(move || {
                     for manager in agents {
-                        manager.shutdown();
+                        manager.shutdown_with(reason);
                     }
                 })
             });
@@ -498,6 +629,8 @@ impl Host {
             if let Some(retired) = retired {
                 let _ = retired.join();
             }
+            // The project's buffers, index and caches are dropped: hand their pages back.
+            ide_core::memory::release_free_pages_soon();
         })
     }
 
@@ -558,6 +691,11 @@ impl Host {
     /// kernels and agents, but no longer than [`EXIT_SHUTDOWN_WAIT`], so a runtime worker
     /// stuck on the event loop cannot keep the process from exiting.
     pub fn shutdown_notebooks_on_exit(&self) {
+        self.shutdown_notebooks_on_exit_with(ide_agent::AgentShutdownReason::Quit);
+    }
+
+    pub fn shutdown_notebooks_on_exit_with(&self, agent_reason: ide_agent::AgentShutdownReason) {
+        self.automations.stop();
         let projects = self.projects();
         let mut pending: Vec<_> = self.closing.lock().drain(..).map(|entry| entry.handle).collect();
         if !projects.is_empty() {
@@ -567,6 +705,7 @@ impl Host {
                 lsp: None,
                 debug: None,
                 agents: projects.iter().map(|project| project.agents.clone()).collect(),
+                agent_reason,
                 terminals: None,
                 processes: None,
                 retired: None,
@@ -593,6 +732,7 @@ impl Host {
     pub fn stop_processes_on_exit(&self) {
         self.processes.kill_all();
         self.terminals.kill_all();
+        self.java_build.servers.shutdown();
         for project in self.projects() {
             project.flutter.kill();
             project.devtools.kill();
@@ -634,8 +774,10 @@ impl Host {
         ops::heap::shutdown(self).await;
         self.environment.shutdown();
         self.terminals.kill_all();
+        self.java_build.servers.shutdown();
         let projects: Vec<_> = self.projects.write().drain().map(|(_, p)| p).collect();
         for project in &projects {
+            project.closed.cancel();
             project.files_events_active.store(false, std::sync::atomic::Ordering::Release);
             project.flutter.kill();
             project.devtools.kill();
@@ -649,9 +791,16 @@ impl Host {
             if let Some(phpstan) = &project.phpstan {
                 phpstan.stop();
             }
+            if let Some(swiftlint) = &project.swiftlint {
+                swiftlint.stop();
+            }
+            if let Some(watch) = &project.tsc_watch {
+                watch.stop();
+            }
             project.documents.clear_workspace_edit_history();
             project.notebooks.stop_admission();
-            project.agents.shutdown();
+            let reason = *self.agent_shutdown_reason.lock();
+            project.agents.shutdown_with(reason);
         }
         let stop_processes = async {
             for project in &projects {
@@ -686,6 +835,12 @@ impl Host {
 
     pub fn begin_request(&self, id: RequestId) -> CancellationToken {
         self.requests.begin(id)
+    }
+
+    /// Settings › Tools › Download Mirrors › Use only the configured package registries: nothing
+    /// is fetched from public package registries the user's tools weren't pointed at.
+    pub fn configured_registries_only(&self) -> bool {
+        self.global_settings.effective().tool_downloads.configured_registries_only
     }
 
     pub fn begin_project_request(&self, window: &str, id: RequestId) -> CancellationToken {
@@ -741,6 +896,25 @@ impl Host {
         let exe = self.global_settings.read_effective(|s| s.vcs.git.executable.trim().to_owned());
         ide_vcs::set_default_git_executable((!exe.is_empty()).then(|| Path::new(&exe)));
     }
+
+    /// Settings › Version Control › Git › Enable Git integration, as it applies to `window`
+    /// (its project's effective value, the global one without a project).
+    pub fn git_enabled(&self, window: &str) -> bool {
+        match self.project(window) {
+            Ok(project) => project.git_enabled(),
+            Err(_) => self.global_settings.read_effective(|s| s.vcs.git.enabled),
+        }
+    }
+
+    /// Fails while Git integration is switched off for `window`: commands that start git
+    /// outside the project's repositories (clone, init, an external log) check it first.
+    pub fn ensure_git_enabled(&self, window: &str) -> IdeResult<()> {
+        if self.git_enabled(window) {
+            Ok(())
+        } else {
+            Err(ide_core::IdeError::unavailable("Git integration is disabled in Settings › Version Control › Git"))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -764,5 +938,246 @@ mod tests {
         assert!(project.upgrade().is_none(), "the closed project is dropped");
         host.open_project("main", &root).unwrap();
         host.close_project("main");
+    }
+
+    async fn minimal_debug_adapter<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(
+        stream: S,
+    ) {
+        use ide_jsonrpc::framing;
+        use serde_json::{Value, json};
+        use tokio::io::BufReader;
+
+        let (r, mut w) = tokio::io::split(stream);
+        let mut r = BufReader::new(r);
+        let mut seq = 1000;
+        while let Ok(Some(body)) = framing::read_message(&mut r).await {
+            let msg: Value = serde_json::from_slice(&body).unwrap();
+            if msg["type"] != "request" {
+                continue;
+            }
+            let cmd = msg["command"].as_str().unwrap_or_default();
+            seq += 1;
+            let resp = json!({
+                "seq": seq,
+                "type": "response",
+                "request_seq": msg["seq"],
+                "command": cmd,
+                "success": true,
+                "body": if cmd == "initialize" {
+                    json!({"supportsConfigurationDoneRequest": true})
+                } else {
+                    json!({})
+                }
+            });
+            if framing::write_message(&mut w, &serde_json::to_vec(&resp).unwrap()).await.is_err() {
+                break;
+            }
+            if cmd == "initialize" {
+                seq += 1;
+                let ev = json!({"seq": seq, "type": "event", "event": "initialized"});
+                if framing::write_message(&mut w, &serde_json::to_vec(&ev).unwrap()).await.is_err() {
+                    break;
+                }
+            }
+            if cmd == "disconnect" {
+                break;
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_project_during_debug_start_cancels_the_launch_and_keeps_other_windows() {
+        use ide_dap::adapter::{AdapterIo, AdapterLauncher, AdapterSpec, LaunchFuture};
+
+        struct BlockingLauncher {
+            blocked_cwd: PathBuf,
+            entered: Arc<tokio::sync::Notify>,
+            release: Arc<tokio::sync::Notify>,
+        }
+
+        impl AdapterLauncher for BlockingLauncher {
+            fn launch(&self, spec: AdapterSpec, _reuse: Option<u16>) -> LaunchFuture {
+                let block = spec.cwd == self.blocked_cwd;
+                let entered = self.entered.clone();
+                let release = self.release.clone();
+                Box::pin(async move {
+                    if block {
+                        entered.notify_one();
+                        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), release.notified()).await;
+                    }
+                    let (client, server) = tokio::io::duplex(1 << 16);
+                    tokio::spawn(minimal_debug_adapter(server));
+                    let (r, w) = tokio::io::split(client);
+                    Ok(AdapterIo {
+                        launch_after_configuration: false,
+                        reader: Box::new(r),
+                        writer: Box::new(w),
+                        child: None,
+                        port: None,
+                        stderr: Arc::default(),
+                        program_output: None,
+                    })
+                })
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root_a = base.join("proj-a");
+        let root_b = base.join("proj-b");
+        std::fs::create_dir(&root_a).unwrap();
+        std::fs::create_dir(&root_b).unwrap();
+
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let mut host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.debugger = ide_dap::DebugManager::with_launcher(
+            host.languages.clone(),
+            Arc::new(BlockingLauncher {
+                blocked_cwd: root_a.clone(),
+                entered: entered.clone(),
+                release: release.clone(),
+            }),
+        );
+        let host = Arc::new(host);
+        host.open_project("main", &root_a).unwrap();
+        host.set_project_trust(&root_a, true, false).await.unwrap();
+        host.open_project("other", &root_b).unwrap();
+        host.set_project_trust(&root_b, true, false).await.unwrap();
+
+        let launch_cfg = |cwd: &Path| ide_dap::LaunchConfig {
+            name: "app".into(),
+            adapter: "codelldb".into(),
+            request: "launch".into(),
+            program: Some("/bin/true".into()),
+            args: vec![],
+            cwd: Some(cwd.into()),
+            env: Default::default(),
+            extra_json: None,
+        };
+
+        let other_id = ops::debug::debug_start(&host, "other", launch_cfg(&root_b)).await.unwrap();
+        let start_a = tokio::spawn({
+            let host = host.clone();
+            let cfg = launch_cfg(&root_a);
+            async move { ops::debug::debug_start(&host, "main", cfg).await }
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified()).await.unwrap();
+        host.close_project("main");
+        release.notify_waiters();
+
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), start_a).await.unwrap().unwrap();
+        assert_eq!(
+            result.as_ref().map_err(|e| e.kind),
+            Err(ide_core::error::ErrorKind::Cancelled),
+            "debug_start should fail as cancelled when project closes mid-launch, got {result:?}"
+        );
+        assert!(host.debugger.sessions(Some("main")).is_empty(), "closed window must have no live debug sessions");
+        assert_eq!(
+            host.debugger.sessions(Some("other")).into_iter().map(|s| s.id).collect::<Vec<_>>(),
+            vec![other_id],
+            "other window's debug session must remain alive"
+        );
+
+        host.close_project("other");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_project_during_cargo_debug_build_cancels_build_and_skips_adapter() {
+        use ide_dap::adapter::{AdapterIo, AdapterLauncher, AdapterSpec, LaunchFuture};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingLauncher(Arc<AtomicUsize>);
+
+        impl AdapterLauncher for CountingLauncher {
+            fn launch(&self, _spec: AdapterSpec, _reuse: Option<u16>) -> LaunchFuture {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                let (client, server) = tokio::io::duplex(1 << 16);
+                tokio::spawn(minimal_debug_adapter(server));
+                let (r, w) = tokio::io::split(client);
+                Box::pin(async move {
+                    Ok(AdapterIo {
+                        launch_after_configuration: false,
+                        reader: Box::new(r),
+                        writer: Box::new(w),
+                        child: None,
+                        port: None,
+                        stderr: Arc::default(),
+                        program_output: None,
+                    })
+                })
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root = base.join("rust-proj");
+        let marker = root.join("build-script.pid");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"slowbuild\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("build.rs"),
+            format!(
+                "fn main() {{\n    std::fs::write({:?}, std::process::id().to_string()).unwrap();\n    std::thread::sleep(std::time::Duration::from_secs(5));\n}}\n",
+                marker
+            ),
+        )
+        .unwrap();
+        std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+
+        let launches = Arc::new(AtomicUsize::new(0));
+        let mut host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.debugger =
+            ide_dap::DebugManager::with_launcher(host.languages.clone(), Arc::new(CountingLauncher(launches.clone())));
+        let host = Arc::new(host);
+        host.open_project("main", &root).unwrap();
+        host.set_project_trust(&root, true, false).await.unwrap();
+
+        let cfg = ide_dap::LaunchConfig {
+            name: "cargo build".into(),
+            adapter: "codelldb".into(),
+            request: "launch".into(),
+            program: None,
+            args: vec![],
+            cwd: Some(root.clone().into()),
+            env: Default::default(),
+            extra_json: Some(serde_json::json!({ "cargo": { "args": ["build", "--bin", "slowbuild"] } }).to_string()),
+        };
+        let start = tokio::spawn({
+            let host = host.clone();
+            async move { ops::debug::debug_start(&host, "main", cfg).await }
+        });
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let build_pid: u32 = loop {
+            if let Ok(text) = std::fs::read_to_string(&marker)
+                && let Ok(pid) = text.trim().parse::<u32>()
+            {
+                break pid;
+            }
+            assert!(std::time::Instant::now() < deadline, "cargo build script never started");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+
+        host.close_project_detached("main");
+        let result = tokio::time::timeout(std::time::Duration::from_secs(10), start).await.unwrap().unwrap();
+        host.wait_detached_closes();
+        assert_eq!(
+            result.as_ref().map_err(|e| e.kind),
+            Err(ide_core::error::ErrorKind::Cancelled),
+            "cargo build debug_start should be cancelled on close, got {result:?}"
+        );
+        assert_eq!(launches.load(Ordering::SeqCst), 0, "adapter must not be launched after close");
+        assert!(host.debugger.sessions(Some("main")).is_empty(), "no session may be registered after close");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while ide_core::process::process_alive(build_pid) {
+            assert!(std::time::Instant::now() < deadline, "cargo build script pid {build_pid} outlived cancellation");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
     }
 }

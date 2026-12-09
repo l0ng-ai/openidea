@@ -24,6 +24,7 @@ fn key(name: &str, passphrase: Option<&str>) -> PrivateKey {
 #[derive(Clone)]
 struct Sshd {
     client_key: PublicKey,
+    forwards: std::collections::HashMap<u32, tokio::task::AbortHandle>,
 }
 
 impl server::Server for Sshd {
@@ -59,7 +60,7 @@ impl server::Handler for Sshd {
         Ok(())
     }
 
-    /// `ran: <command>` on stdout, `oops` on stderr, exit status 3. `linger` exits but keeps
+    /// `ran: <command as sent>` on stdout, `oops` on stderr, exit status 3. `linger` exits but keeps
     /// the channel open, as when a child it started still holds stdout.
     async fn exec_request(
         &mut self,
@@ -71,7 +72,7 @@ impl server::Handler for Sshd {
         session.data(channel, format!("ran: {}", String::from_utf8_lossy(data)).into_bytes())?;
         session.extended_data(channel, 1, b"oops".to_vec())?;
         session.exit_status_request(channel, 3)?;
-        if data != b"linger" {
+        if data != b"sh -c 'linger'" {
             session.eof(channel)?;
             session.close(channel)?;
         }
@@ -97,6 +98,40 @@ impl server::Handler for Sshd {
             let _ = tokio::io::copy_bidirectional(&mut stream, &mut upstream).await;
         });
         Ok(())
+    }
+
+    /// `RemoteForward`: listens on 127.0.0.1:`port` and forwards each connection back to the client.
+    async fn tcpip_forward(
+        &mut self,
+        address: &str,
+        port: &mut u32,
+        session: &mut ServerSession,
+    ) -> Result<bool, Self::Error> {
+        let Ok(listener) = TcpListener::bind(("127.0.0.1", *port as u16)).await else { return Ok(false) };
+        *port = u32::from(listener.local_addr()?.port());
+        let (handle, address, port) = (session.handle(), address.to_owned(), *port);
+        let task = tokio::spawn(async move {
+            while let Ok((mut socket, peer)) = listener.accept().await {
+                let Ok(channel) = handle
+                    .channel_open_forwarded_tcpip(address.clone(), port, "127.0.0.1", u32::from(peer.port()))
+                    .await
+                else {
+                    continue;
+                };
+                tokio::spawn(async move {
+                    let mut stream = channel.into_stream();
+                    let _ = tokio::io::copy_bidirectional(&mut stream, &mut socket).await;
+                });
+            }
+        });
+        self.forwards.insert(port, task.abort_handle());
+        Ok(true)
+    }
+
+    async fn cancel_tcpip_forward(&mut self, _: &str, port: u32, _: &mut ServerSession) -> Result<bool, Self::Error> {
+        let Some(task) = self.forwards.remove(&port) else { return Ok(false) };
+        task.abort();
+        Ok(true)
     }
 }
 
@@ -124,7 +159,7 @@ async fn sshd() -> u16 {
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let mut server = Sshd { client_key: key("client", None).public_key().clone() };
+    let mut server = Sshd { client_key: key("client", None).public_key().clone(), forwards: Default::default() };
     tokio::spawn(async move {
         let _ = server.run_on_socket(config, &listener).await;
     });
@@ -234,7 +269,7 @@ async fn command_tunnel_runs_the_command_per_connection() {
         let mut s = TcpStream::connect(("127.0.0.1", tunnel.port())).await.unwrap();
         let mut out = String::new();
         s.read_to_string(&mut out).await.unwrap();
-        assert_eq!(out, "ran: docker system dial-stdio");
+        assert_eq!(out, "ran: sh -c 'docker system dial-stdio'");
     }
 }
 
@@ -320,7 +355,10 @@ async fn runs_commands_and_streams_processes() {
     let env = env().await;
     let session = env.connect_trusted(&env.target(SshAuth::Password), Some("secret")).await.ok().unwrap();
     let out = session.exec("uname -a", None).await.unwrap();
-    assert_eq!((out.code, out.stdout_str().as_str(), out.stderr.as_slice()), (Some(3), "ran: uname -a", &b"oops"[..]));
+    assert_eq!(
+        (out.code, out.stdout_str().as_str(), out.stderr.as_slice()),
+        (Some(3), "ran: sh -c 'uname -a'", &b"oops"[..])
+    );
     assert!(out.into_stdout("uname").unwrap_err().message.contains("oops"));
 
     let seen: Arc<Mutex<(String, String)>> = Arc::default();
@@ -337,7 +375,7 @@ async fn runs_commands_and_streams_processes() {
         .await
         .unwrap();
     assert_eq!(process.wait().await, Some(3));
-    assert_eq!(*seen.lock(), ("ran: python3 main.py".to_owned(), "oops".to_owned()));
+    assert_eq!(*seen.lock(), ("ran: sh -c 'python3 main.py'".to_owned(), "oops".to_owned()));
 }
 
 #[tokio::test]
@@ -361,7 +399,7 @@ async fn a_process_that_exits_finishes_even_while_its_channel_stays_open() {
     let code = tokio::time::timeout(std::time::Duration::from_secs(10), process.wait())
         .await
         .expect("the exit status must end the process");
-    assert_eq!((code, seen.lock().as_str()), (Some(3), "ran: linger"));
+    assert_eq!((code, seen.lock().as_str()), (Some(3), "ran: sh -c 'linger'"));
 }
 
 #[tokio::test]
@@ -374,7 +412,7 @@ async fn a_command_that_exits_returns_even_while_its_channel_stays_open() {
         .unwrap();
     assert_eq!(
         (out.code, out.stdout.as_slice(), out.stderr.as_slice()),
-        (Some(3), b"ran: linger".as_slice(), b"oops".as_slice())
+        (Some(3), b"ran: sh -c 'linger'".as_slice(), b"oops".as_slice())
     );
 }
 
@@ -424,7 +462,7 @@ async fn openssh_proxy_command_and_none_authentication() {
     };
     let session = env.connect(&target, None).await.expect("ProxyCommand + none auth should connect");
     let out = session.exec("uname -srm", None).await.unwrap();
-    assert_eq!(out.stdout_str(), "ran: uname -srm");
+    assert_eq!(out.stdout_str(), "ran: sh -c 'uname -srm'");
 }
 
 #[tokio::test]
@@ -442,4 +480,111 @@ async fn accept_new_records_an_unknown_key_and_still_refuses_a_changed_one() {
     std::fs::write(&env.files.known_hosts, format!("[127.0.0.1]:{} {other}\n", env.ssh_port)).unwrap();
     let msg = denied(env.connect(&target, None).await);
     assert!(msg.contains("has changed"), "{msg}");
+}
+
+/// A free local port (bound and released).
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+async fn echoes(port: u16) {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).await.expect("forwarded port listens");
+    s.write_all(b"ping").await.unwrap();
+    let mut buf = [0u8; 4];
+    s.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"ping");
+}
+
+#[tokio::test]
+async fn swarm_forward_only_lives_as_long_as_its_member() {
+    let env = env().await;
+    let session = Arc::new(env.connect_trusted(&env.target(SshAuth::Password), Some("secret")).await.unwrap());
+    let forward = session.forward_remote(env.echo_port).await.unwrap();
+    let port = forward.port;
+    tokio::time::timeout(std::time::Duration::from_secs(3), echoes(port)).await.unwrap();
+    drop(forward);
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the SSH listener closes while the connection remains active");
+    assert!(!session.is_closed());
+}
+
+/// `RemoteForward` and `LocalForward` of `~/.ssh/config` are forwarded while the session lives (#6031).
+#[tokio::test]
+async fn config_port_forwards_follow_the_session() {
+    let mut env = env().await;
+    let (remote, local) = (free_port(), free_port());
+    let config = env._tmp.path().join("ssh_config");
+    std::fs::write(
+        &config,
+        format!(
+            "Host box\n\tHostName 127.0.0.1\n\tStrictHostKeyChecking=no\n\tUserKnownHostsFile=/dev/null\n\
+             \tRemoteForward {remote} 127.0.0.1:{echo}\n\tLocalForward 127.0.0.1:{local} localhost:{echo}\n\
+             \tRemoteForward /tmp/remote.sock /tmp/local.sock\n",
+            echo = env.echo_port
+        ),
+    )
+    .unwrap();
+    env.files.config = Some(config);
+    let target = SshTarget {
+        host: "box".into(),
+        port: Some(env.ssh_port),
+        user: "coder".into(),
+        auth: SshAuth::OpenSsh,
+        ..Default::default()
+    };
+    let session = Arc::new(env.connect(&target, None).await.expect("connects"));
+    session.start_forwards().await;
+    // The SSH host's port reaches the echo server here; the local port reaches it from the SSH host.
+    echoes(remote).await;
+    echoes(local).await;
+    drop(session);
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(TcpStream::connect(("127.0.0.1", local)).await.is_err(), "a closed session stops its LocalForward");
+}
+
+/// A server that only speaks algorithms OpenSSH has retired: SHA-1 key exchange, CBC, SHA-1 MAC.
+async fn legacy_sshd() -> u16 {
+    use russh::{Preferred, cipher, kex, mac};
+    let config = Arc::new(server::Config {
+        keys: vec![key("host", None)],
+        auth_rejection_time: std::time::Duration::from_millis(10),
+        auth_rejection_time_initial: Some(std::time::Duration::ZERO),
+        preferred: Preferred {
+            kex: std::borrow::Cow::Borrowed(&[kex::DH_G14_SHA1, kex::EXTENSION_SUPPORT_AS_SERVER]),
+            cipher: std::borrow::Cow::Borrowed(&[cipher::AES_128_CBC]),
+            mac: std::borrow::Cow::Borrowed(&[mac::HMAC_SHA1]),
+            ..Preferred::default()
+        },
+        ..Default::default()
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut server = Sshd { client_key: key("client", None).public_key().clone(), forwards: Default::default() };
+    tokio::spawn(async move {
+        let _ = server.run_on_socket(config, &listener).await;
+    });
+    port
+}
+
+#[tokio::test]
+async fn legacy_server_is_reached_through_the_algorithms_of_ssh_config() {
+    let mut env = env().await;
+    env.ssh_port = legacy_sshd().await;
+    let target = env.target(SshAuth::Password);
+    let Err(ConnectError::Other(e)) = env.connect(&target, Some("secret")).await else {
+        panic!("expected no common algorithm");
+    };
+    assert!(e.message.contains("no matching key exchange algorithm"), "{}", e.message);
+    assert!(e.message.contains("KexAlgorithms +diffie-hellman-group14-sha1"), "{}", e.message);
+
+    let config = env._tmp.path().join("config");
+    std::fs::write(&config, "Host 127.0.0.1\n  KexAlgorithms +diffie-hellman-group14-sha1\n  Ciphers +aes128-cbc\n")
+        .unwrap();
+    env.files.config = Some(config);
+    assert!(env.connect_trusted(&target, Some("secret")).await.is_ok());
 }

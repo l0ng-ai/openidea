@@ -53,6 +53,8 @@ export interface FindOptions {
   context: SearchContext;
 }
 
+export type TextSearchOptions = Pick<FindOptions, "caseSensitive" | "wholeWord" | "isRegex">;
+
 interface FindPopupState extends FindOptions {
   open: boolean;
   replace: boolean;
@@ -65,6 +67,18 @@ interface FindPopupState extends FindOptions {
 
 const PINNED_KEY = "openidea.search.findPinned.v1";
 const NEW_TAB_KEY = "openidea.search.findNewTab.v1";
+export const TEXT_SEARCH_OPTIONS_KEY = "openidea.search.textOptions.v1";
+
+/** Shared by Find in Files and Search Everywhere's Text tab, including across restarts. */
+export function loadTextSearchOptions(): TextSearchOptions {
+  const raw = loadJson<unknown>(TEXT_SEARCH_OPTIONS_KEY, null);
+  const value = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  return {
+    caseSensitive: value.caseSensitive === true,
+    wholeWord: value.wholeWord === true,
+    isRegex: value.isRegex === true,
+  };
+}
 
 export const useFindPopup = create<FindPopupState>(() => ({
   open: false,
@@ -72,9 +86,6 @@ export const useFindPopup = create<FindPopupState>(() => ({
   session: 0,
   pattern: "",
   replacement: "",
-  caseSensitive: false,
-  wholeWord: false,
-  isRegex: false,
   preserveCase: false,
   maskEnabled: false,
   mask: "",
@@ -85,7 +96,27 @@ export const useFindPopup = create<FindPopupState>(() => ({
   context: "any",
   pinned: loadJson<unknown>(PINNED_KEY, false) === true,
   newTab: loadJson<unknown>(NEW_TAB_KEY, false) === true,
+  ...loadTextSearchOptions(),
 }));
+
+// Find in Files updates the store directly; subscribing here keeps both entry points on one key.
+useFindPopup.subscribe((state, previous) => {
+  if (
+    state.caseSensitive === previous.caseSensitive &&
+    state.wholeWord === previous.wholeWord &&
+    state.isRegex === previous.isRegex
+  )
+    return;
+  saveJson(TEXT_SEARCH_OPTIONS_KEY, {
+    caseSensitive: state.caseSensitive,
+    wholeWord: state.wholeWord,
+    isRegex: state.isRegex,
+  });
+});
+
+export function setTextSearchOption(option: keyof TextSearchOptions, value: boolean) {
+  useFindPopup.setState({ [option]: value });
+}
 
 export function setFindPopupPinned(pinned: boolean) {
   useFindPopup.setState({ pinned });

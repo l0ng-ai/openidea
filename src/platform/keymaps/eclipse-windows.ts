@@ -131,6 +131,7 @@ export const eclipseWindows: Record<string, string[]> = {
   "db.findInValue": [],
   "code.reformat": ["Ctrl+Alt+L", "Shift+Ctrl+F"],
   "project.reformatCode": ["Ctrl+Alt+L", "Shift+Ctrl+F"],
+  "vcs.reformatCommitMessage": ["Ctrl+Alt+L", "Shift+Ctrl+F"],
   "code.unwrap": ["Alt+R"],
   "refactor.rename": ["Shift+Alt+R", "Shift+F6"],
   "project.rename": ["Shift+Alt+R", "Shift+F6"],
@@ -178,5 +179,8 @@ export const eclipseWindows: Record<string, string[]> = {
   "toolwindow.resizeUp": [],
   "toolwindow.resizeDown": [],
   "editor.decreaseFontSize": ["Ctrl+-"],
+  // Increase / Decrease Font Size already take these keys, and zoom the focused Markdown preview.
+  "markdown.preview.increaseFontSize": [],
+  "markdown.preview.decreaseFontSize": [],
   "editor.increaseFontSize": ["Ctrl+="],
 };

@@ -6,28 +6,53 @@ import groovy.json.JsonSlurper
 import org.gradle.util.GradleVersion
 
 def lazyTasks = GradleVersion.current() >= GradleVersion.version('4.9')
+// Isolated Projects forbids reading other projects (`allprojects`, `projectsEvaluated`): there
+// (Gradle 8.8+) each project is configured on its own instead. Its `BuildFeatures` (8.5+) is
+// only injected, so a class compiled here reads it.
+def isolated = false
+// When that fails, the build is treated as one without Isolated Projects.
+if (GradleVersion.current() >= GradleVersion.version('8.8')) try {
+    def features = new GroovyClassLoader(Gradle.classLoader).parseClass('''
+        abstract class OpenideaIsolatedProjects implements org.gradle.api.Plugin<org.gradle.api.invocation.Gradle> {
+            @javax.inject.Inject abstract org.gradle.api.configuration.BuildFeatures getFeatures()
+            boolean active
+            void apply(org.gradle.api.invocation.Gradle gradle) { active = features.isolatedProjects.active.getOrElse(false) }
+        }''')
+    gradle.pluginManager.apply(features)
+    isolated = gradle.plugins.getPlugin(features).active
+} catch (Throwable ignored) {}
+def eachProject = { Closure action -> isolated ? gradle.lifecycle.beforeProject(action) : allprojects(action) }
 
 // Gradle 7.0 and older give a build JVM with its own `org.gradle.jvmargs` the command line's
 // `-D` values only once the settings load, after init scripts run: read them in project actions (#4093).
-allprojects { p ->
+eachProject { p ->
     // An identity path (`:lib:core` for a project of an included build); none: not a delegated run.
     def id = { try { p.identityPath.toString() } catch (ignored) { p.path } }
     if (id() != System.getProperty('openidea.run.project')) return
     p.plugins.withId('java') {
         def json = new JsonSlurper()
         def list = { String key -> (List) json.parseText(System.getProperty(key, '[]')) }
+        def map = { String key -> (Map) json.parseText(System.getProperty(key, '{}')) }
         def configure = { JavaExec t ->
             t.description = 'Runs a main class for OpenIDEA.'
             t.classpath = p.sourceSets.getByName(System.getProperty('openidea.run.sourceSet', 'main')).runtimeClasspath
             def main = System.getProperty('openidea.run.main')
             if (t.hasProperty('mainClass')) t.mainClass.set(main) else t.main = main
-            // Gradle 6.7+: the project's Java toolchain launches it, as the application plugin's `run` does.
-            if (t.hasProperty('javaLauncher')) {
+            // The configuration's JRE when it names one (IDEA's `executable = javaExePath`); else, on
+            // Gradle 6.7+, the project's Java toolchain launches it, as the application plugin's `run` does.
+            def javaExe = System.getProperty('openidea.run.java')
+            if (javaExe) t.executable = javaExe
+            else if (t.hasProperty('javaLauncher')) {
                 def java = p.extensions.getByType(org.gradle.api.plugins.JavaPluginExtension)
                 t.javaLauncher.set(p.extensions.getByType(org.gradle.jvm.toolchain.JavaToolchainService).launcherFor(java.toolchain))
             }
             t.args(list('openidea.run.args'))
             t.jvmArgs(list('openidea.run.jvmArgs'))
+            // Overlay the run configuration's env on the forked JVM. A reused Gradle
+            // daemon keeps the environment it started with, so the Gradle process env
+            // alone would drop variables added after that daemon was launched.
+            def env = map('openidea.run.env')
+            if (env) t.environment(env)
             def token = System.getProperty('openidea.run.token')
             if (token) t.jvmArgs('-Dopenidea.run.token=' + token)
             // The IDE attaches to this JVM, not to the Gradle daemon; port 0 prints the one picked.

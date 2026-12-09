@@ -1,4 +1,7 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { MessagesHost } from "@/workbench/messages";
 import type { Branch, BranchInfo, ProjectInfo, Worktree } from "@/bindings";
 const mocks = vi.hoisted(() => ({
   prompt: vi.fn(),
@@ -81,6 +84,7 @@ import {
   deleteTag,
   newBranch,
   newBranchInRepos,
+  recentBranches,
   renameBranch,
 } from "../branchOps";
 import { useVcs } from "../store";
@@ -160,6 +164,21 @@ it("still suggests a remote branch's name without the prefix", async () => {
 it("prefills the current branch in the multi-repository dialog too", async () => {
   await newBranchInRepos(["/p/front", "/p/back"]);
   expect(mocks.prompt.mock.calls[0]?.[0].initial).toBe("feature/ui");
+});
+
+it("makes Git branches in the Git repositories only, never asking a working copy (Review N9)", async () => {
+  useVcs.setState({ roots: ["/p/front", "/p/wc", "/p/back"], kinds: { "/p/wc": "subversion" } });
+  try {
+    await newBranchInRepos(["/p/front", "/p/wc", "/p/back"]);
+    expect(mocks.branches.mock.calls.map(([repo]) => repo)).toEqual(["/p/back"]);
+    expect(mocks.prompt.mock.calls[0]?.[0].scope.options.map((o: { value: string }) => o.value)).toEqual([
+      "*",
+      "/p/front",
+      "/p/back",
+    ]);
+  } finally {
+    useVcs.setState({ kinds: {} });
+  }
 });
 
 it("validates a suggested local branch name against the selected repositories", async () => {
@@ -296,6 +315,7 @@ it("shows a partial failure without claiming that the rename failed", async () =
   expect(mocks.notify).toHaveBeenCalledExactlyOnceWith({
     group: "vcs",
     level: "error",
+    userInitiated: true,
     title: "Rename branch topic",
     body: message,
   });
@@ -395,7 +415,9 @@ it("checks every affected repository before moving any HEAD", async () => {
   await checkoutRevision({ repos });
   expect(mocks.hasCommit.mock.calls).toEqual(repos.map((root) => [root, "release"]));
   expect(mocks.checkout).not.toHaveBeenCalled();
-  expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ body: "Revision was not found in nested" }));
+  expect(mocks.notify).toHaveBeenCalledWith(
+    expect.objectContaining({ userInitiated: true, body: "Revision was not found in nested" }),
+  );
 
   mocks.hasCommit.mockResolvedValue(ok(true));
   mocks.checkout.mockResolvedValue(ok({ kind: "done" }));
@@ -462,32 +484,19 @@ it("does not open the worktree when the checkout offer is declined", async () =>
   expect(mocks.executeAction).not.toHaveBeenCalled();
 });
 
-it("names the files git would remove when untracked ones block the checkout", async () => {
-  mocks.checkout.mockResolvedValue(ok({ kind: "untrackedFiles", files: ["TEST.md"], removed: true }));
-  await checkoutBranch(local("feature/x"));
+it.each([
+  [true, "removed"],
+  [false, "overwritten"],
+])("shows the files that checkout would affect in an error dialog (%s)", async (removed, verb) => {
+  mocks.checkout.mockResolvedValue(ok({ kind: "untrackedFiles", files: ["TEST.md", "dir/new.txt"], removed }));
+  render(createElement(MessagesHost));
+  const checkout = checkoutBranch(local("feature/x"));
+  const dialog = await screen.findByRole("dialog", { name: "Untracked files prevent checkout" });
+  expect(dialog).toHaveTextContent(`The following untracked working tree files would be ${verb} by checkout:`);
+  expect(dialog).toHaveTextContent("TEST.md dir/new.txt");
+  fireEvent.click(within(dialog).getByRole("button", { name: "OK" }));
+  await checkout;
   expect(mocks.checkout).toHaveBeenCalledTimes(1);
-  expect(mocks.notify).toHaveBeenCalledWith(
-    expect.objectContaining({
-      level: "error",
-      title: "Untracked files prevent checkout",
-      body: expect.stringContaining(
-        "The following untracked working tree files would be removed by checkout:\nTEST.md",
-      ),
-    }),
-  );
-});
-
-it("still says overwritten when untracked files would be overwritten", async () => {
-  mocks.checkout.mockResolvedValue(ok({ kind: "untrackedFiles", files: ["dir/new.txt"], removed: false }));
-  await checkoutBranch(local("feature/x"));
-  expect(mocks.notify).toHaveBeenCalledWith(
-    expect.objectContaining({
-      level: "error",
-      body: expect.stringContaining(
-        "The following untracked working tree files would be overwritten by checkout:\ndir/new.txt",
-      ),
-    }),
-  );
 });
 
 it("keeps the branch when the worktree question is turned down", async () => {
@@ -660,7 +669,7 @@ it.each(["focused", "failed"])("opens a checked-out SSH branch without retrying 
   mocks.executeAction.mockClear();
   mocks.notify.mockClear();
   await checkoutBranch(local("feature/wt"));
-  expect(mocks.windowOpenRemote).toHaveBeenCalledExactlyOnceWith(target, path, true);
+  expect(mocks.windowOpenRemote).toHaveBeenCalledExactlyOnceWith(target, path, true, false);
   expect(mocks.checkout).toHaveBeenCalledTimes(1);
   expect(mocks.executeAction).not.toHaveBeenCalledWith("file.openProjectPath", expect.anything());
   if (outcome === "failed") {
@@ -677,4 +686,62 @@ it("keeps the local open action when another worktree holds the branch", async (
   expect(mocks.executeAction).toHaveBeenCalledExactlyOnceWith("file.openProjectPath", path);
   expect(mocks.windowOpenRemote).not.toHaveBeenCalled();
   expect(mocks.checkout).toHaveBeenCalledTimes(1);
+});
+
+describe("recent branches", () => {
+  beforeEach(() => localStorage.clear());
+  const head = (name: string | null) => ({ head: name, headCommit: "abc1234567890" });
+  // Checking out moves the HEAD of the repository it ran in.
+  const checkoutMovesHead = () =>
+    mocks.checkout.mockImplementation(async (root: string, ref: string) => {
+      const name = ref.replace(/^refs\/heads\//, "");
+      const s = useVcs.getState();
+      useVcs.setState({
+        heads: { ...s.heads, [root]: head(name) },
+        ...(root === s.repo ? { branch: branch(name) } : {}),
+      });
+      return ok({ kind: "done" });
+    });
+
+  it("are kept per repository, not per project", async () => {
+    useVcs.setState({
+      repo: "/p/front",
+      roots: ["/p/front", "/p/back"],
+      heads: { "/p/front": head("feature/ui"), "/p/back": head("main") },
+    });
+    checkoutMovesHead();
+    await checkoutBranch(local("develop"), "/p/back");
+    expect(recentBranches("/p/back")).toEqual(["develop", "main"]);
+    expect(recentBranches("/p/front")).toEqual([]);
+    expect(recentBranches()).toEqual([]);
+  });
+
+  it("are recorded in every repository a multi-repository checkout moved", async () => {
+    useVcs.setState({
+      repo: "/p/front",
+      roots: ["/p/front", "/p/back"],
+      heads: { "/p/front": head("feature/ui"), "/p/back": head("main") },
+    });
+    checkoutMovesHead();
+    await checkoutInRepos(local("develop"), ["/p/front", "/p/back"]);
+    expect(recentBranches("/p/front")).toEqual(["develop", "feature/ui"]);
+    expect(recentBranches("/p/back")).toEqual(["develop", "main"]);
+  });
+
+  it("stay under the project's key in a single-repository project", async () => {
+    useVcs.setState({ repo: "/p", roots: ["/p"], heads: { "/p": head("feature/ui") } });
+    checkoutMovesHead();
+    await checkoutBranch(local("develop"));
+    expect(JSON.parse(localStorage.getItem("openidea.vcs.recentBranches:/p")!)).toEqual(["develop", "feature/ui"]);
+  });
+
+  it("keep the list saved before when the only repository sits above the project", async () => {
+    useProject.setState({ project: { root: "/repo/app", name: "app" } as ProjectInfo });
+    useVcs.setState({ root: "/repo/app", repo: "/repo", roots: ["/repo"], heads: { "/repo": head("feature/ui") } });
+    localStorage.setItem("openidea.vcs.recentBranches:/repo/app", JSON.stringify(["release"]));
+    expect(recentBranches()).toEqual(["release"]);
+    checkoutMovesHead();
+    await checkoutBranch(local("develop"));
+    expect(recentBranches()).toEqual(["develop", "feature/ui", "release"]);
+  });
 });

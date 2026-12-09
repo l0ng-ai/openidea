@@ -92,6 +92,19 @@ describe("commit plan and rollback with renames", () => {
     expect(renamedFromPath(fs("a.ts"))).toBeNull();
   });
 
+  it("resolves the source of a rename whose path is spelled like the disk", () => {
+    // macOS file APIs write "é" decomposed where Git stores it composed; a case-only rename differs the same way.
+    const [disk, git] = ["Résumé".normalize("NFD"), "Résumé".normalize("NFC")];
+    const decomposed = fs(`${git}/new.ts`, {
+      path: `/p/${disk}/new.ts`,
+      staged: "renamed",
+      renamedFrom: `${git}/old.ts`,
+    });
+    expect(renamedFromPath(decomposed)).toBe(`/p/${git}/old.ts`);
+    const recased = fs("src/new.ts", { path: "/p/Src/new.ts", staged: "renamed", renamedFrom: "src/old.ts" });
+    expect(renamedFromPath(recased)).toBe("/p/src/old.ts");
+  });
+
   it("leaves both sides of an excluded rename out so the deletion is not committed alone", () => {
     const plan = planCommit([renamed], new Map([[renamed.path, "none"]]));
     expect(plan.exclude).toEqual(["/p/src/new.ts", "/p/src/old.ts"]);
@@ -107,6 +120,22 @@ describe("commit plan and rollback with renames", () => {
       discard: ["/p/src/new.ts", "/p/src/old.ts", "/p/m.ts", "/p/c.ts"],
     });
     expect(rollbackPlan([added], true).discard).toEqual(["/p/added.ts"]);
+  });
+
+  it("keeps a Subversion working copy's added file unless asked to delete it (Review #3 High 2)", () => {
+    useVcs.setState({ roots: ["/p/app", "/p/wc"], kinds: { "/p/app": "git", "/p/wc": "subversion" } });
+    try {
+      // svn's rows have no staged side: an added file is `unstaged: added`.
+      const added = fs("wc/new.txt", { unstaged: "added" });
+      const modified = fs("wc/m.txt", { unstaged: "modified" });
+      expect(rollbackPlan([added, modified], false)).toEqual({ unstage: ["/p/wc/new.txt"], discard: ["/p/wc/m.txt"] });
+      expect(rollbackPlan([added], true)).toEqual({ unstage: [], discard: ["/p/wc/new.txt"] });
+      // Git's intent-to-add has the same shape and rolls back as before: discarded (PR review).
+      const intent = fs("app/n.ts", { unstaged: "added" });
+      expect(rollbackPlan([intent], false)).toEqual({ unstage: [], discard: ["/p/app/n.ts"] });
+    } finally {
+      useVcs.setState({ roots: [], kinds: {} });
+    }
   });
 });
 

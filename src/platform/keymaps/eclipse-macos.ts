@@ -123,6 +123,7 @@ export const eclipseMacos: Record<string, string[]> = {
   "db.findInValue": [],
   "code.reformat": ["Shift+Meta+F"],
   "project.reformatCode": ["Shift+Meta+F"],
+  "vcs.reformatCommitMessage": ["Shift+Meta+F"],
   "code.unwrap": [],
   "find.replaceInFile": [],
   "find.replaceInPath": [],
@@ -143,6 +144,7 @@ export const eclipseMacos: Record<string, string[]> = {
   "code.surroundWith": ["Meta+Alt+Z"],
   // ⌥⌘Z is Surround With here, not the table editor's Revert.
   "db.revertChanges": [],
+  "db.revertSelected": [],
   "file.reloadFromDisk": [],
   "project.reloadFromDisk": [],
   "navigate.toggleBookmark": [],
@@ -173,5 +175,8 @@ export const eclipseMacos: Record<string, string[]> = {
   "toolwindow.resizeUp": [],
   "toolwindow.resizeDown": [],
   "editor.decreaseFontSize": ["Meta+-"],
+  // Increase / Decrease Font Size already take these keys, and zoom the focused Markdown preview.
+  "markdown.preview.increaseFontSize": [],
+  "markdown.preview.decreaseFontSize": [],
   "editor.increaseFontSize": ["Meta+="],
 };

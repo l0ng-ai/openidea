@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import type { AgentConfigOption, AgentProvider, CustomAgentInput, NewAgentTask, ProjectInfo } from "@/bindings";
 import { useProject } from "@/platform/project";
 import { HomeEditor } from "./HomeEditor";
+import { closeAutomationDialog, useAutomations } from "./automationsModel";
 import homeStyles from "./Home.module.css";
 import { HOME, disconnect, savedDraft, updateComposer, useAgents } from "./store";
 
@@ -59,6 +60,7 @@ const option = (id: string, category: string, values: string[], current: string)
 
 beforeEach(() => {
   disconnect();
+  closeAutomationDialog();
   backend.branches = [];
   backend.create.mockReset().mockImplementation((req: NewAgentTask) => ok({ id: "new", config: req.config }));
   backend.probe.mockReset().mockImplementation(() => ok(null));
@@ -105,6 +107,99 @@ async function chooseEffort(effort: string) {
   const list = screen.getByRole("listbox", { name: "Effort Level" });
   fireEvent.click(within(list).getByRole("option", { name: effort }));
 }
+
+function codexWithFast(current = "false") {
+  const fast = { ...option("service_tier", "model_config", ["false", "true"], current), name: "Fast" };
+  const codex = {
+    ...backend.providers[0]!,
+    id: "codex",
+    name: "Codex",
+    config: [option("model", "model", ["big", "small", "plain"], "big"), fast],
+    thoughtLevels: { big: [fast], small: [{ ...fast, current: "false" }], plain: [] },
+  };
+  backend.providers = [codex];
+  useAgents.setState({ providers: [codex], draft: savedDraft({ provider: "codex", config: {} }) });
+}
+
+it.each([false, true])("opens automation scheduling from the New Task composer (docked: %s)", async (docked) => {
+  render(<HomeEditor docked={docked} />);
+  await chooseModel("small");
+  await chooseEffort("medium");
+  fireEvent.click(screen.getByRole("button", { name: "Add Context" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "New Agent Automation…" }));
+  expect(useAutomations.getState().dialog).toMatchObject({
+    open: true,
+    prefillPrompt: "Check the project",
+    prefillSettings: {
+      provider: "fake",
+      config: expect.arrayContaining([
+        expect.objectContaining({ id: "model", current: "small" }),
+        expect.objectContaining({ id: "effort", current: "medium" }),
+      ]),
+    },
+  });
+  expect(backend.create).not.toHaveBeenCalled();
+  expect(useAgents.getState().composers.get(HOME)?.text).toBe("Check the project");
+  closeAutomationDialog();
+});
+
+it("allows scheduling even with an empty New Task draft", () => {
+  updateComposer(HOME, { text: "" });
+  render(<HomeEditor />);
+  expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Add Context" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "New Agent Automation…" }));
+  expect(useAutomations.getState().dialog).toMatchObject({ open: true, prefillPrompt: "" });
+  closeAutomationDialog();
+});
+
+it.each(["false", "true"])("leaves an untouched Codex Fast default (%s) to the runtime", async (current) => {
+  codexWithFast(current);
+  render(<HomeEditor />);
+  fireEvent.click(settingsButton());
+  expect(screen.getByRole("switch", { name: "Fast" })).toHaveAttribute("aria-checked", current);
+  fireEvent.keyDown(document, { key: "Escape" });
+  fireEvent.click(screen.getByRole("button", { name: "Start" }));
+  await waitFor(() => expect(backend.create).toHaveBeenCalled());
+  expect(backend.create.mock.calls[0]![0].config).toEqual([{ id: "model", value: "big" }]);
+});
+
+it.each(["true", "false"])("sends an explicit Codex Fast selection (%s) before the first prompt", async (value) => {
+  codexWithFast();
+  render(<HomeEditor />);
+  fireEvent.click(settingsButton());
+  fireEvent.click(screen.getByRole("switch", { name: "Fast" }));
+  if (value === "false") fireEvent.click(screen.getByRole("switch", { name: "Fast" }));
+  expect(useAgents.getState().draft.thoughtLevels?.big?.service_tier).toBe(value);
+  fireEvent.keyDown(document, { key: "Escape" });
+  fireEvent.click(screen.getByRole("button", { name: "Start" }));
+  await waitFor(() => expect(backend.create).toHaveBeenCalled());
+  expect(backend.create.mock.calls[0]![0].config).toEqual([
+    { id: "model", value: "big" },
+    { id: "service_tier", value },
+  ]);
+});
+
+it("keeps Codex Fast choices per model and omits them for models without Fast", async () => {
+  codexWithFast();
+  render(<HomeEditor />);
+  fireEvent.click(settingsButton());
+  fireEvent.click(screen.getByRole("switch", { name: "Fast" }));
+  fireEvent.keyDown(document, { key: "Escape" });
+  await chooseModel("small");
+  fireEvent.click(settingsButton());
+  expect(screen.getByRole("switch", { name: "Fast" })).toHaveAttribute("aria-checked", "false");
+  fireEvent.keyDown(document, { key: "Escape" });
+  await chooseModel("big");
+  fireEvent.click(settingsButton());
+  expect(screen.getByRole("switch", { name: "Fast" })).toHaveAttribute("aria-checked", "true");
+  fireEvent.keyDown(document, { key: "Escape" });
+  await chooseModel("plain");
+  expect(screen.queryByRole("button", { name: /^Model settings:/ })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Start" }));
+  await waitFor(() => expect(backend.create).toHaveBeenCalled());
+  expect(backend.create.mock.calls[0]![0].config).toEqual([{ id: "model", value: "plain" }]);
+});
 
 it("switches model-specific levels and restores each draft effort before starting", async () => {
   render(<HomeEditor />);

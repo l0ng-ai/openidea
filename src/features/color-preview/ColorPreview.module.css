@@ -2,7 +2,11 @@
 .gutter :global(.cm-gutterElement) {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
+}
+/* A line with several swatches (fallback chains): the children join the gutter element's flex row. */
+.group {
+  display: contents;
 }
 .swatch {
   width: 12px;
@@ -18,6 +22,16 @@
   display: block;
   width: 100%;
   height: 100%;
+}
+/* A server color in the text (a Tailwind class): sized to the line, before the class. */
+.inline {
+  display: inline-block;
+  width: 0.8em;
+  height: 0.8em;
+  margin: 0 0.25em 0 0;
+  padding: 0;
+  vertical-align: -0.05em;
+  background: none;
 }
 .editable {
   cursor: pointer;

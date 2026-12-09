@@ -199,9 +199,30 @@ function removeTemp(id: string) {
   for (const tmp of [`d${id}`, `i${id}`, id]) document.getElementById(tmp)?.remove();
 }
 
-async function renderOne(source: string, key: string): Promise<Result> {
+function yieldForPaint(): Promise<void> {
+  return new Promise((resolve) => {
+    if (document.hidden) {
+      setTimeout(resolve, 0);
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
+      clearTimeout(deadline);
+      // The task runs after the frame, outside the browser's paint callbacks
+      setTimeout(resolve, 0);
+    });
+    const deadline = setTimeout(() => {
+      cancelAnimationFrame(frame);
+      resolve();
+    }, 100);
+  });
+}
+
+async function renderOne(source: string, key: string, live: () => boolean): Promise<Result | null> {
   const mermaid = await loadMermaid();
   await fontsLoaded(getComputedStyle(document.documentElement).getPropertyValue("--font-ui").trim(), 16);
+  if (!live()) return null;
+  await yieldForPaint();
+  if (!live()) return null;
   configure(mermaid, key);
   const id = `openidea-mermaid-${++seq}`;
   try {
@@ -222,8 +243,8 @@ function enqueue(source: string, key: string, live: () => boolean): Promise<Resu
     if (!live()) return null;
     const cached = cache.get(k);
     if (cached) return cached;
-    const result = await renderOne(source, key);
-    remember(k, result);
+    const result = await renderOne(source, key, live);
+    if (result) remember(k, result);
     return result;
   });
   queue = p.catch(() => undefined);
@@ -278,6 +299,34 @@ function show(block: HTMLElement, result: Result | null, stale?: Node) {
 
 export const hasMermaid = (root: ParentNode) => root.querySelector(MERMAID_SELECTOR) !== null;
 
+export type MermaidSvgResult = { svg: string; width?: number } | { error: string };
+
+/**
+ * Renders a single Mermaid diagram source to a sanitized SVG string (using the
+ * active IDE theme and shared diagram cache) for sandboxed MDX previews.
+ */
+export async function renderMermaidSvg(
+  source: string,
+  isLive: () => boolean = () => true,
+): Promise<MermaidSvgResult | null> {
+  const trimmed = source.replace(/\n+$/, "");
+  const result = await enqueue(trimmed, themeKey(), isLive);
+  if (!result) return null;
+  if ("error" in result) return result;
+  const frag = localSvg(reid(result.svg));
+  for (const label of frag.querySelectorAll<HTMLElement>("foreignObject .katex:has(> math)")) {
+    label.style.position = "static";
+  }
+  const svgEl = frag.querySelector("svg");
+  const size = svgEl ? svgElementSize(svgEl) : null;
+  const box = document.createElement("div");
+  box.append(frag);
+  return {
+    svg: box.innerHTML,
+    ...(size ? { width: Number(size.w.toFixed(2)) } : {}),
+  };
+}
+
 export interface MermaidPass {
   /** Whether some diagram renders asynchronously (it changes the layout when `done`). */
   async: boolean;
@@ -291,7 +340,11 @@ export interface MermaidPass {
  * output per block index of the same preview (updated in place) and stands in
  * while a changed diagram renders. Cached results are applied synchronously.
  */
-export function renderMermaidIn(root: HTMLElement, previous: Node[] = []): MermaidPass {
+export function renderMermaidIn(
+  root: HTMLElement,
+  previous: Node[] = [],
+  defer?: (hasPrevious: boolean) => boolean,
+): MermaidPass {
   const blocks = [...root.querySelectorAll<HTMLElement>(MERMAID_SELECTOR)];
   let live = true;
   if (!blocks.length) return { async: false, done: Promise.resolve(), cancel: () => {} };
@@ -318,10 +371,15 @@ export function renderMermaidIn(root: HTMLElement, previous: Node[] = []): Merma
       return;
     }
     drawn.delete(block);
+    const hasPrevious = Boolean(previous[i] || block.querySelector(`:scope > .${OUTPUT_CLASS}`));
+    if (defer?.(hasPrevious)) {
+      if (!block.querySelector(`:scope > .${OUTPUT_CLASS}`)) show(block, null, previous[i]);
+      return;
+    }
     show(block, null, previous[i]);
     let result = rendering.get(k);
     if (!result) {
-      result = enqueue(source, key, () => live);
+      result = enqueue(source, key, () => live && !defer?.(hasPrevious));
       rendering.set(k, result);
     }
     pending.push(

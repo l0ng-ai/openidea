@@ -27,18 +27,20 @@ dist-ssr
 
 # Rust
 target/
+!/crates/ide-ssh/src/target/
 # Tauri generated schemas
 /src-tauri/gen/schemas
 *.tsbuildinfo
 test-results/
 playwright-report/
 
-# Local AI agent files
-AGENTS.md
-CLAUDE.md
+# Local AI agent files. Shared skills live in .agents/skills; .claude/skills links to them.
 CLAUDE.local.md
-.agents/
-.claude/
+.claude/*
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/pr
+!.claude/skills/verify
 
 # Local reference screenshots
 pycharm-screenshots/

@@ -16,11 +16,21 @@ export interface IconThemeGroup {
   id: string;
   name: string;
   enabled: boolean;
+  /** An icon of the theme (`iconDefinitions` id) shown on its settings page. */
+  icon?: string;
 }
 
 export interface IconThemeChoiceOption {
   id: string;
   name: string;
+  /** An icon of the theme (`iconDefinitions` id) shown on its settings page. */
+  icon?: string;
+  /** Groups this option turns on. */
+  groups?: string[];
+  /** Replace the theme's `folder`, `folderExpanded` and `folderOpen` icons while this option is selected. */
+  folder?: string;
+  folderExpanded?: string;
+  folderOpen?: string;
   overrides: Record<string, string>;
 }
 
@@ -39,6 +49,8 @@ export interface IconThemeMap {
   fileExtensions: Record<string, string>;
   fileNames: Record<string, string>;
   folderNames?: Record<string, string>;
+  /** Folder role icons (`package`, `folder-source`, …) whose folders also match by name and folder pattern. */
+  roleFolderNames?: string[];
   patterns?: IconThemePattern[];
   overrides?: Record<string, string>;
   groups?: IconThemeGroup[];
@@ -66,10 +78,29 @@ const MAX_CACHED = 5000;
 
 const normalizePath = (path: string | null | undefined) => (path ? path.replace(/\\/g, "/") : null);
 
+function selectedOption(choice: IconThemeChoice, options: FileIconThemeOptions) {
+  const picked = options.choices?.[choice.id];
+  return choice.options.find((o) => o.id === picked) ?? choice.options.find((o) => o.id === choice.default);
+}
+
+/**
+ * The state of every group a choice lists: on while the choice's selected option lists it. Such a
+ * group ignores its own default and any stored per-group value.
+ */
+function ownedGroups(map: IconThemeMap, options: FileIconThemeOptions): Map<string, boolean> {
+  const owned = new Map<string, boolean>();
+  for (const choice of map.choices ?? []) {
+    const on = selectedOption(choice, options)?.groups ?? [];
+    for (const option of choice.options) for (const group of option.groups ?? []) owned.set(group, on.includes(group));
+  }
+  return owned;
+}
+
 function compile(map: IconThemeMap, target: IconThemePattern["target"], options: FileIconThemeOptions) {
+  const owned = ownedGroups(map, options);
   const enabled = (group: string | null) => {
     if (!group) return true;
-    return options.groups?.[group] ?? map.groups?.find((g) => g.id === group)?.enabled ?? true;
+    return owned.get(group) ?? options.groups?.[group] ?? map.groups?.find((g) => g.id === group)?.enabled ?? true;
   };
   const compiled: Compiled[] = [];
   (map.patterns ?? []).forEach((p, order) => {
@@ -89,14 +120,23 @@ function compile(map: IconThemeMap, target: IconThemePattern["target"], options:
 }
 
 function chosenOverrides(map: IconThemeMap, options: FileIconThemeOptions): Record<string, string> {
-  return Object.assign(
-    {},
-    ...(map.choices ?? []).map((c) => {
-      const picked = options.choices?.[c.id];
-      const option = c.options.find((o) => o.id === picked) ?? c.options.find((o) => o.id === c.default);
-      return option?.overrides ?? {};
-    }),
-  );
+  return Object.assign({}, ...(map.choices ?? []).map((c) => selectedOption(c, options)?.overrides ?? {}));
+}
+
+/**
+ * The generic folder icons: the theme's own, each replaced by the selected option of the choice
+ * that sets it (a theme has at most one such choice). Keys the option omits keep the theme's value.
+ */
+function folderIcons(map: IconThemeMap, options: FileIconThemeOptions) {
+  const icons = { folder: map.folder, folderExpanded: map.folderExpanded, folderOpen: map.folderOpen };
+  for (const choice of map.choices ?? []) {
+    const option = selectedOption(choice, options);
+    if (!option) continue;
+    for (const key of ["folder", "folderExpanded", "folderOpen"] as const) {
+      if (option[key]) icons[key] = option[key];
+    }
+  }
+  return icons;
 }
 
 function cached(resolve: (fileName: string, path: string | null) => string | null) {
@@ -123,7 +163,9 @@ export function iconResolver(
   const files = compile(map, "file", options);
   const folders = compile(map, "folder", options);
   const chosen = chosenOverrides(map, options);
+  const generic = folderIcons(map, options);
   const overrides = map.overrides ?? {};
+  const roles = new Set(map.roleFolderNames ?? []);
   const replaced = (name: string) => {
     if (isSymbolIcon(name) ? options.hidePsiIcons : options.hideUiIcons) return null;
     if (Object.hasOwn(chosen, name)) return chosen[name];
@@ -145,11 +187,14 @@ export function iconResolver(
     return pick(map.file);
   });
   return {
+    // Hidden file icons would blank the JVM files, so the code element icons stay then.
+    fileIconsForCode: !!options.fileIconsForCode && !options.hideFiles,
     file(fileName, path) {
       if (options.hideFiles && hidden) return hidden;
       return fileIcon(fileName, normalizePath(path));
     },
-    folder(folderName, expanded, holdsOpenFile = false, path = null) {
+    folder(folderName, expanded, holdsOpenFile = false, path = null, role = null) {
+      if (role && !roles.has(role)) return null;
       if (options.hideFolders && hidden) return hidden;
       const open = !!options.hollowFolders && holdsOpenFile;
       const hit = folders.find(folderName, normalizePath(path));
@@ -157,8 +202,11 @@ export function iconResolver(
       if (matched) return matched;
       const named = pick(map.folderNames?.[folderName.toLowerCase()]);
       if (named) return named;
-      if (open && pick(map.folderOpen)) return pick(map.folderOpen);
-      return (expanded && pick(map.folderExpanded)) || pick(map.folder);
+      // Unmatched, a folder with a role shows the theme's icon for the role if it has one (the
+      // caller draws it), and the theme's folder otherwise.
+      if (role && (Object.hasOwn(chosen, role) || Object.hasOwn(overrides, role))) return null;
+      if (open && pick(generic.folderOpen)) return pick(generic.folderOpen);
+      return (expanded && pick(generic.folderExpanded)) || pick(generic.folder);
     },
     icon(name) {
       return pick(replaced(name));

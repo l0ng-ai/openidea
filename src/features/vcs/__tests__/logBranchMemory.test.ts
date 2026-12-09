@@ -16,8 +16,12 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 import {
   emptyFilters,
   initLogBranchFilter,
+  logState,
+  openLogTab,
   rememberedLogBranches,
+  renameBranchInLogFilters,
   resolveLogBranches,
+  selectGitTab,
   setLogBranches,
   useGitLog,
 } from "../logStore";
@@ -109,5 +113,104 @@ describe("Git Log branch filter memory", () => {
     initLogBranchFilter();
     expect(useGitLog.getState().filters.branches).toEqual(["dev"]);
     expect(useGitLog.getState().branchScope).toBe("/mem-multi/backend");
+  });
+});
+
+describe("renameBranchInLogFilters", () => {
+  it("renames the branch in the shown filter and the repository's memory", async () => {
+    project("/mem-rename");
+    initLogBranchFilter();
+    setLogBranches(["feature"]);
+    await vi.waitFor(() => expect(useGitLog.getState().loading).toBe(false));
+    renameBranchInLogFilters("/mem-rename", "feature", "renamed");
+    expect(useGitLog.getState().filters.branches).toEqual(["renamed"]);
+    expect(rememberedLogBranches("/mem-rename")).toEqual(["renamed"]);
+  });
+
+  it("renames heads/<name>, the filter of a branch a tag shares its name with", () => {
+    project("/mem-rename-heads");
+    useGitLog.setState({
+      filters: {
+        ...emptyFilters(),
+        branches: ["heads/feature", "refs/heads/feature", "tags/feature", "heads/heads/feature"],
+      },
+    });
+    renameBranchInLogFilters("/mem-rename-heads", "feature", "renamed");
+    expect(useGitLog.getState().filters.branches).toEqual([
+      "heads/renamed",
+      "refs/heads/renamed",
+      "tags/feature",
+      "heads/heads/feature",
+    ]);
+  });
+
+  it("rewrites parked views and Log: branch tabs, leaving other branches alone", () => {
+    project("/mem-rename-tabs");
+    openLogTab("branch", "feature");
+    openLogTab("branch", "other");
+    selectGitTab("log");
+    useGitLog.setState({ filters: { ...emptyFilters(), branches: ["feature", "main"] } });
+    renameBranchInLogFilters("/mem-rename-tabs", "feature", "renamed");
+    expect(useGitLog.getState().filters.branches).toEqual(["renamed", "main"]);
+    expect(logState("branch:1").filters.branches).toEqual(["renamed"]);
+    expect(logState("branch:2").filters.branches).toEqual(["other"]);
+    expect(useGitLog.getState().logTabs.map((t) => t.target)).toEqual(["renamed", "other"]);
+  });
+
+  it("does not touch unrelated filters or tabs", () => {
+    project("/mem-rename-keep");
+    useGitLog.setState({ filters: { ...emptyFilters(), branches: ["main"] } });
+    useGitLog.setState({ logTabs: [{ id: "branch:1", kind: "branch", target: "main" }] });
+    renameBranchInLogFilters("/mem-rename-keep", "feature", "renamed");
+    expect(useGitLog.getState().filters.branches).toEqual(["main"]);
+    expect(useGitLog.getState().logTabs[0]!.target).toBe("main");
+    expect(rememberedLogBranches("/mem-rename-keep")).toBeUndefined();
+  });
+
+  it("keeps another repository's tab of the same branch", () => {
+    project("/B");
+    useVcs.setState({ roots: ["/A", "/B"] });
+    const tab = openLogTab("branch", "feature");
+    selectGitTab("log");
+    renameBranchInLogFilters("/A", "feature", "renamed");
+    const record = useGitLog.getState().logTabs.find((t) => t.id === tab)!;
+    expect([record.repo, record.target, logState(tab).filters.branches]).toEqual(["/B", "feature", ["feature"]]);
+  });
+
+  it("renames the tab of a linked worktree sharing the repository's branches", () => {
+    project("/W", "/W-wt");
+    useVcs.setState({ roots: ["/W", "/W-wt"], branchRoots: { "/W-wt": "/W" } });
+    const tab = openLogTab("branch", "feature");
+    selectGitTab("log");
+    renameBranchInLogFilters("/W", "feature", "renamed");
+    expect(useGitLog.getState().logTabs.find((t) => t.id === tab)!.target).toBe("renamed");
+    expect(logState(tab).filters.branches).toEqual(["renamed"]);
+    useVcs.setState({ branchRoots: {} });
+  });
+
+  it("follows the rename in a log of a repository the project does not list", () => {
+    project("/A");
+    useVcs.setState({ roots: ["/A", "/B"] });
+    // An external log of a linked worktree outside the project.
+    useGitLog.setState({ filters: { ...emptyFilters(), branches: ["feature"], repositories: ["/elsewhere"] } });
+    renameBranchInLogFilters("/A", "feature", "renamed");
+    expect(useGitLog.getState().filters.branches).toEqual(["renamed"]);
+  });
+
+  it("renames as before when the renamed repository is no longer listed", () => {
+    project("/B");
+    useVcs.setState({ roots: ["/B"] });
+    const tab = openLogTab("branch", "topic");
+    selectGitTab("log");
+    renameBranchInLogFilters("/gone", "topic", "renamed");
+    expect(useGitLog.getState().logTabs.find((t) => t.id === tab)!.target).toBe("renamed");
+  });
+
+  it("keeps a branch filter that queries only other repositories", () => {
+    project("/A");
+    useVcs.setState({ roots: ["/A", "/B"] });
+    useGitLog.setState({ filters: { ...emptyFilters(), branches: ["feature"], repositories: ["/B"] } });
+    renameBranchInLogFilters("/A", "feature", "renamed");
+    expect(useGitLog.getState().filters.branches).toEqual(["feature"]);
   });
 });

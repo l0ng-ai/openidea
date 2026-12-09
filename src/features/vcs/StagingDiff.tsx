@@ -10,7 +10,7 @@ import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
 import { shortcutLabel } from "@/platform/keymap";
 import { Button, IconButton } from "@/ui";
-import { editorService, useEditorShown } from "@/workbench/contributions";
+import { editorService, usePaneShown } from "@/workbench/contributions";
 import type { DiffEditorProps } from "./DiffEditor";
 import { requireDisplayedText, staleDiff, writeIndexChunk } from "./stagingDiffEdits";
 import {
@@ -157,7 +157,7 @@ export function StagingDiff({
 }: DiffEditorProps & { metadataLoading?: boolean }) {
   const data = input.data as DiffData & { middle: DiffSide };
   const gitlink = hasGitlink(data);
-  const shown = useEditorShown();
+  const shown = usePaneShown();
   const version = useVcs((s) => s.version);
   const [reload, setReload] = useState(0);
   const [loaded, setSnapshot] = useState<Snapshot | null>(null);
@@ -350,8 +350,10 @@ export function StagingDiff({
       if (!next || !shown) return;
       revealedRequest.current = request;
       const remembered = position.current;
-      if (!remembered && data.reveal && snapshot?.model.changes.length) {
-        reveal(next, data.reveal === "first" ? 0 : snapshot.model.changes.length - 1);
+      // Without a line to show, the diff opens at its first difference, as IDEA's does.
+      const to = data.reveal ?? (data.line == null ? "first" : undefined);
+      if (!remembered && to && snapshot?.model.changes.length) {
+        reveal(next, to === "first" ? 0 : snapshot.model.changes.length - 1);
         return;
       }
       const initial = data.lineSide === "middle" ? 1 : data.lineSide === "left" ? 0 : 2;

@@ -1,7 +1,6 @@
 .widget {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
   max-width: 280px;
   height: var(--h-toolbar-widget);
   border-radius: var(--radius-toolbar-dropdown);
@@ -17,29 +16,16 @@
 }
 .icon {
   flex: none;
-  color: var(--fg-muted);
+  color: var(--fg-icon);
 }
-.chevron {
+.widgetChevron {
   flex: none;
+  margin-inline-start: calc(var(--toolbar-dropdown-chevron-gap) - var(--toolbar-dropdown-gap));
   color: var(--fg-subtle);
 }
 .name {
   overflow: hidden;
   text-overflow: ellipsis;
-}
-/* A long repository name gives way before the branch name does. */
-.repo {
-  flex: 0 100 auto;
-  min-width: 3ch;
-  --toolbar-label-max: 120px;
-  max-width: 120px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--fg-muted);
-}
-.repo::after {
-  content: " /";
-  color: var(--fg-subtle);
 }
 .operation {
   color: var(--warning);
@@ -113,9 +99,13 @@
   align-items: center;
   gap: var(--space-2);
 }
+.disabledAction {
+  color: var(--fg-faint);
+  cursor: default;
+}
 .rowIcon {
   flex: none;
-  color: var(--fg-subtle);
+  color: var(--fg-icon);
 }
 .currentIcon {
   color: var(--accent);
@@ -184,7 +174,6 @@
   border: none;
   background: transparent;
   color: var(--fg-subtle);
-  cursor: pointer;
 }
 .star > * {
   grid-area: 1 / 1;

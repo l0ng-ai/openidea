@@ -96,8 +96,13 @@ impl PushSelection {
 }
 
 fn commit_id(repo: &Repo, rev: &str, cancel: &CancellationToken) -> IdeResult<String> {
+    // No `--end-of-options`: `rev-parse` takes it only from Git 2.30, and older Git reads it as a
+    // second revision ("Needed a single revision"). A revision can't be read as an option either.
+    if rev.starts_with('-') {
+        return Err(IdeError::invalid(format!("Invalid revision: {rev}")));
+    }
     let rev = format!("{rev}^{{commit}}");
-    let output = cli::run_cancellable(repo.root(), &["rev-parse", "--verify", "--end-of-options", &rev], cancel)?;
+    let output = cli::run_cancellable(repo.root(), &["rev-parse", "--verify", &rev], cancel)?;
     Ok(output.stdout_str().trim().to_owned())
 }
 
@@ -288,6 +293,13 @@ pub(crate) fn outgoing_commits(
 ) -> Option<OutgoingCommits> {
     let name = source.shorten().to_str_lossy();
     let remote = repo.find_remote(default_push_remote(repo, remotes, Some(&name))?).ok()?;
+    // As in IDEA, only a destination the branch is set up with: its upstream or a push refspec.
+    // The remote branch of the same name is only what Push proposes for a new branch.
+    if repo.branch_remote_ref_name(source, gix::remote::Direction::Fetch).is_none()
+        && configured_destination(repo, source, &name, remote.refspecs(gix::remote::Direction::Push)).is_none()
+    {
+        return None;
+    }
     let target = branch_push_target(repo, source, &remote).ok()?.selection;
     if target.special_ref {
         return None;

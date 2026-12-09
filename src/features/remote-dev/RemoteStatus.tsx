@@ -3,6 +3,7 @@ import { tx } from "@/platform/i18n";
 import type { RemoteSession } from "@/platform/ipc";
 import { useRemote } from "@/platform/remote";
 import { BarButton, Icon, showContextMenu, Spinner } from "@/ui";
+import { canMonitorRemoteHost } from "./resources";
 import styles from "./RemoteDev.module.css";
 
 const BADGE: Record<RemoteSession["target"]["kind"], string> = {
@@ -26,6 +27,7 @@ export function RemoteStatus() {
   if (lost)
     return (
       <BarButton
+        data-no-tooltip=""
         tooltip={
           reconnecting
             ? tx`Reconnecting to ${session.host}…`
@@ -39,12 +41,13 @@ export function RemoteStatus() {
       >
         <span className={styles.lost}>
           {reconnecting ? <Spinner size={10} /> : <Icon name="warning" size={13} />}
-          {label}
+          <span className={styles.statusLabel}>{label}</span>
         </span>
       </BarButton>
     );
   return (
     <BarButton
+      data-no-tooltip=""
       tooltip={tx`Project runs on ${label}`}
       aria-label={label}
       onClick={() => void executeAction("remote.connect")}
@@ -52,6 +55,7 @@ export function RemoteStatus() {
         e.preventDefault();
         showContextMenu(e, [
           { kind: "action", action: "remote.connect" },
+          ...(canMonitorRemoteHost(session) ? [{ kind: "action" as const, action: "remote.showResources" }] : []),
           { kind: "action", action: "remote.reloadEnvironment" },
           { kind: "separator" },
           { kind: "action", action: "remote.disconnect" },
@@ -59,7 +63,8 @@ export function RemoteStatus() {
         ]);
       }}
     >
-      {label}
+      <Icon name="remote" size={13} />
+      <span className={styles.statusLabel}>{label}</span>
     </BarButton>
   );
 }

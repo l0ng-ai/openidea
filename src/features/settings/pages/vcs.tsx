@@ -25,7 +25,7 @@ import {
 import { choosePath } from "@/platform/choosePath";
 import { Row, SearchLabel, SettingSelect } from "../components/Form";
 import { useSetting } from "../components/context";
-import type { AgentModelCatalog, AgentProvider, FetchTagsMode } from "@/bindings";
+import type { AgentModelCatalog, AgentProvider, FetchTagsMode, VcsKind } from "@/bindings";
 import type { PageSpec } from "./spec";
 import { BoundToggle, Grid, Indented, RadioRow, TableEditor, ToggleNumber } from "./workflowControls";
 import styles from "./Workflow.module.css";
@@ -77,7 +77,7 @@ function MappingsTable() {
   const root = project?.root ?? null;
   const [{ excluded, added }, setMappings] = useSetting<VcsSettingsValid["mappings"]>("vcs.mappings", "project");
   const [detected, setDetected] = useState<string[] | null>(null);
-  const [registered, setRegistered] = useState<string[]>([]);
+  const [registered, setRegistered] = useState<{ root: string; kind: VcsKind }[]>([]);
   const [selection, setSelection] = useState<{ keys: ReadonlySet<string>; anchor: string | null }>(() => ({
     keys: new Set(),
     anchor: null,
@@ -91,7 +91,7 @@ function MappingsTable() {
     );
     const refreshRegistered = () =>
       call(commands.vcsRoots()).then(
-        (roots) => live && setRegistered(roots.map((repo) => repo.root)),
+        (roots) => live && setRegistered(roots.map((repo) => ({ root: repo.root, kind: repo.kind }))),
         () => live && setRegistered([]),
       );
     void refreshRegistered();
@@ -107,8 +107,11 @@ function MappingsTable() {
   const rows = useMemo(() => {
     if (!root) return [];
     const detectedKeys = new Set((detected ?? []).map((path) => mappingKey(root, path)));
-    const registeredKeys = new Set(registered.map((path) => mappingKey(root, path)));
-    const keys = new Set([...detectedKeys, ...added, ...excluded]);
+    const registeredKeys = new Set(registered.map((r) => mappingKey(root, r.root)));
+    // Working copies of other systems (Subversion) are found by their own scan, not Git's.
+    const kinds = new Map(registered.map((r) => [mappingKey(root, r.root), r.kind]));
+    const others = registered.filter((r) => r.kind !== "git").map((r) => mappingKey(root, r.root));
+    const keys = new Set([...detectedKeys, ...others, ...added, ...excluded]);
     if (!keys.size && detected === null && project?.isGit) keys.add(".");
     return [...keys]
       .sort((a, b) => (a === "." ? -1 : b === "." ? 1 : a.localeCompare(b)))
@@ -118,6 +121,7 @@ function MappingsTable() {
         detected: detectedKeys.has(key),
         knownRoot: detectedKeys.has(key) || registeredKeys.has(key),
         unregistered: excluded.includes(key),
+        kind: kinds.get(key) ?? ("git" as VcsKind),
       }));
   }, [root, detected, registered, added, excluded, project?.isGit]);
 
@@ -127,7 +131,9 @@ function MappingsTable() {
   const selected = displayedRows.filter((row) => selection.keys.has(row.key));
   const selectedUnregistered = selected.filter((row) => row.unregistered);
   const canAdd = !selectedUnregistered.length || selectedUnregistered.length === selected.length;
-  const canRemove = selected.length > 0 && !selectedUnregistered.length;
+  // A working copy of another system is found by its own scan, not by these mappings: removing
+  // its row would change nothing.
+  const canRemove = selected.length > 0 && !selectedUnregistered.length && selected.every((row) => row.kind === "git");
 
   const setVcs = (key: string, vcs: VcsChoice) =>
     setMappings({
@@ -243,7 +249,12 @@ function MappingsTable() {
           </span>
         </td>
         <td>
-          {row.unregistered ? (
+          {row.kind === "subversion" ? (
+            <span className={styles.mappingDirectory}>
+              <Icon name="subversion" size={16} className={styles.mappingIcon} />
+              <T>Subversion</T>
+            </span>
+          ) : row.unregistered ? (
             <T>Git</T>
           ) : (
             <Select
@@ -338,6 +349,111 @@ function GitExecutableRow() {
         </div>
       </Row>
     </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Subversion
+
+function SvnExecutableRow() {
+  const [path, setPath] = useSetting<string>("vcs.svn.executable");
+  const [detected, setDetected] = useState<string | null>(null);
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testing, setTesting] = useState(false);
+  const id = useId();
+  useEffect(() => {
+    if (!isTauri()) return;
+    void call(commands.svnVersion("")).then(
+      (info) => setDetected(info.detected),
+      () => undefined,
+    );
+  }, []);
+  const test = async () => {
+    setTesting(true);
+    setResult(null);
+    try {
+      const info = await call(commands.svnVersion(path));
+      setResult(
+        info.version && !info.error
+          ? { ok: true, text: tx`Subversion version is ${info.version}` }
+          : { ok: false, text: info.error ?? tx`Subversion was not found` },
+      );
+    } catch (e) {
+      setResult({ ok: false, text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setTesting(false);
+    }
+  };
+  return (
+    <Row
+      className={gitStyles.svnPath}
+      label="Path to Subversion executable"
+      htmlFor={id}
+      hint={
+        result ? (
+          <span className={clsx(gitStyles.testResult, result.ok ? styles.ok : styles.error)} role="status">
+            {result.text}
+          </span>
+        ) : undefined
+      }
+    >
+      <Input
+        id={id}
+        mono
+        value={path}
+        placeholder={detected ? tx`Auto-detected: ${detected}` : "Auto-detected"}
+        onChange={(e) => {
+          setPath(e.target.value);
+          setResult(null);
+        }}
+      />
+      <IconButton
+        icon="folder-open"
+        size="small"
+        title="Browse…"
+        onClick={async () => {
+          const chosen = await choosePath({ directory: false, defaultPath: path || detected || undefined });
+          if (chosen) {
+            setPath(chosen);
+            setResult(null);
+          }
+        }}
+      />
+      <Button disabled={testing || !isTauri()} onClick={() => void test()}>
+        <T>Test</T>
+      </Button>
+    </Row>
+  );
+}
+
+function SvnConfigDirRow() {
+  const [custom] = useSetting<boolean>("vcs.svn.useCustomConfigDir");
+  const [dir, setDir] = useSetting<string>("vcs.svn.configDir");
+  const id = useId();
+  return (
+    <>
+      <BoundToggle k="vcs.svn.useCustomConfigDir" label="Use custom configuration directory" />
+      <Row label="Configuration directory" htmlFor={id} className={clsx(gitStyles.svnPath, gitStyles.svnConfig)}>
+        <Input
+          id={id}
+          mono
+          disabled={!custom}
+          value={dir}
+          placeholder="~/.subversion"
+          onChange={(e) => setDir(e.target.value)}
+        />
+        <IconButton
+          icon="folder-open"
+          size="small"
+          title="Browse…"
+          disabled={!custom}
+          onClick={async () => {
+            const chosen = await choosePath({ directory: true, defaultPath: dir || undefined });
+            if (chosen) setDir(chosen);
+          }}
+        />
+      </Row>
+    </>
   );
 }
 
@@ -582,8 +698,13 @@ function choiceOptions(
   values: readonly { value: string; name: string }[],
   saved: string,
 ): SelectOption<string>[] {
-  const options = [{ value: AUTOMATIC, label: automatic }, ...values.map((v) => ({ value: v.value, label: v.name }))];
-  return saved && !values.some((v) => v.value === saved) ? [...options, { value: saved, label: saved }] : options;
+  const options = [
+    { value: AUTOMATIC, label: automatic },
+    ...values.map((v) => ({ value: v.value, verbatim: true, label: v.name })),
+  ];
+  return saved && !values.some((v) => v.value === saved)
+    ? [...options, { value: saved, verbatim: true, label: saved }]
+    : options;
 }
 
 function CommitAgentRows() {
@@ -674,6 +795,11 @@ function CommitChecks() {
           />
           <BoundToggle k="vcs.commit.checkTodo" label="Check TODO" hint="Looks for TODO and FIXME in added lines." />
           <BoundToggle k="vcs.commit.cleanup" label="Cleanup" hint="Applies fix-all code actions." />
+          <BoundToggle
+            k="vcs.commit.fixOnCommit"
+            label="Fix Ruff safe lint issues"
+            hint="Runs ruff check --fix-only on Python files before composing the commit. This does not format code."
+          />
         </>
       }
       right={
@@ -843,7 +969,14 @@ export const VCS_PAGES: PageSpec[] = [
           {
             kind: "custom",
             label: "Analyze code",
-            keywords: ["Check TODO", "Reformat code", "Optimize imports", "Cleanup", "before commit"],
+            keywords: [
+              "Check TODO",
+              "Reformat code",
+              "Optimize imports",
+              "Cleanup",
+              "Fix Ruff safe lint issues",
+              "before commit",
+            ],
             component: CommitChecks,
           },
         ],
@@ -929,11 +1062,48 @@ export const VCS_PAGES: PageSpec[] = [
     ],
   },
   {
+    id: "vcs.svn",
+    title: "Subversion",
+    order: 9,
+    projectScope: true,
+    keywords: ["svn", "subversion", "executable", "interactive", "configuration directory", "certificate"],
+    sections: [
+      {
+        options: [
+          {
+            kind: "custom",
+            label: "Path to Subversion executable",
+            keywords: ["Test", "svn version", "Browse"],
+            component: SvnExecutableRow,
+          },
+          {
+            kind: "toggle",
+            key: "vcs.svn.interactive",
+            label: "Enable interactive mode",
+            hint: "Runs svn as it runs in a terminal. Password and passphrase prompts of svn+ssh repositories and untrusted server certificates of https repositories are then answered in dialogs. Off, svn never asks: a rejected login opens a login dialog once.",
+          },
+          {
+            kind: "custom",
+            label: "Use custom configuration directory",
+            keywords: ["config-dir", "~/.subversion"],
+            component: SvnConfigDirRow,
+          },
+        ],
+      },
+    ],
+  },
+  {
     id: "vcs.git",
     title: "Git",
     order: 8,
     projectScope: true,
-    keywords: ["git", "executable", "push", "pull", "update"],
+    keywords: ["git", "executable", "push", "pull", "update", "disable git"],
+    master: {
+      key: "vcs.git.enabled",
+      label: "Enable Git integration",
+      hint: "Off, the IDE runs no git: repositories are not detected, and Git actions, menus and tool windows are hidden. Applies to all projects.",
+      scope: "global",
+    },
     sections: [
       {
         options: [
@@ -1110,7 +1280,9 @@ export const VCS_PAGES: PageSpec[] = [
             kind: "custom",
             label: "Fetch tags",
             keywords: ["Auto", "Sync", "Always", "Never", "prune"],
-            component: () => <SettingSelect k="vcs.git.fetchTagsMode" label="Fetch tags" options={FETCH_TAGS} />,
+            component: () => (
+              <SettingSelect k="vcs.git.fetchTagsMode" label="Fetch tags" options={FETCH_TAGS} alignDetails />
+            ),
           },
         ],
       },

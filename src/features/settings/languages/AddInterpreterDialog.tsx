@@ -1,12 +1,23 @@
 /**
  * PyCharm's "Add Python Interpreter" (local): generate a new environment with a
  * tool (virtualenv / conda / uv / Poetry / Pipenv / Hatch) or select an existing interpreter.
+ * On Windows with WSL, also a Python in a WSL distribution: it becomes a WSL run target.
  */
 import { isCancelled } from "@/platform/ipc";
 import { useEffect, useId, useMemo, useState } from "react";
 import { Checkbox, Dialog, IconButton, Input, Select, Spinner, type SelectOption, T } from "@/ui";
 import { Icon, type IconName } from "@/ui/icons";
-import { createVenv, hatchEnvs, pythonInterpreter, rememberSdk, type Sdk, type VenvTool } from "./api";
+import {
+  createVenv,
+  hatchEnvs,
+  pythonInterpreter,
+  rememberSdk,
+  wslDistros,
+  wslPythons,
+  type Sdk,
+  type VenvTool,
+} from "./api";
+import { DEFAULT_RUN_TARGET, type RunTargetValid } from "@/platform/remoteSettings";
 import { choosePath } from "@/platform/choosePath";
 import { tildify, useDetected } from "./components";
 import styles from "./Sdk.module.css";
@@ -24,6 +35,14 @@ const KINDS: { tool: VenvTool; label: string; missing: string; icon: IconName }[
   { tool: "hatch", label: "Hatch Environment", missing: "Hatch is not installed", icon: "python-hatch" },
 ];
 
+/**
+ * Python versions conda can install, offered even when no local interpreter has them. 3.10 is past
+ * its end of life but still pinned by many projects; conda-forge keeps building it.
+ */
+const CONDA_VERSIONS = ["3.15", "3.14", "3.13", "3.12", "3.11", "3.10"];
+/** The default without a local Python: one with wide package support, not the newest release. */
+const CONDA_DEFAULT_VERSION = "3.13";
+
 /** Tools that keep the environment in a directory of their own: the location is not asked for. */
 const OWN_LOCATION: ReadonlySet<VenvTool> = new Set(["poetry", "pipenv"]);
 
@@ -31,13 +50,22 @@ export function AddInterpreterDialog({
   root,
   onClose,
   onAdded,
+  onAddedTarget,
 }: {
   root: string;
   onClose: () => void;
   onAdded: (python: string) => void;
+  /** A WSL Python was chosen: the run target to add (without an id) and make the interpreter. */
+  onAddedTarget?: (target: Omit<RunTargetValid, "id">) => void;
 }) {
   const { list, loading } = useDetected("python");
   const [kind, setKind] = useState<VenvTool>("venv");
+  // The WSL entry is chosen instead of an environment tool.
+  const [wsl, setWsl] = useState(false);
+  const [distros, setDistros] = useState<string[]>([]);
+  const [distro, setDistro] = useState<string | null>(null);
+  const [wslFound, setWslFound] = useState<{ distro: string; pythons: string[] } | null>(null);
+  const [wslPython, setWslPython] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>("new");
   const bases = useMemo(() => list.filter((s) => !["venv", "pipenv", "hatch"].includes(s.source)), [list]);
   const [base, setBase] = useState<string | null>(null);
@@ -45,6 +73,7 @@ export function AddInterpreterDialog({
   // Conda keeps named environments in its own envs directory, so only a name is asked for.
   const [envName, setEnvName] = useState(() => root.replaceAll("\\", "/").split("/").filter(Boolean).at(-1) ?? "env");
   const [installPackages, setInstallPackages] = useState(true);
+  const [inheritPackages, setInheritPackages] = useState(false);
   const [hatch, setHatch] = useState<{ root: string; names: string[]; error?: string }>();
   const [hatchEnv, setHatchEnv] = useState<string | null>(null);
   const [existing, setExisting] = useState<string | null>(null);
@@ -52,7 +81,39 @@ export function AddInterpreterDialog({
   const [busy, setBusy] = useState<{ cancel: () => void } | null>(null);
   const [log, setLog] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const ids = { base: useId(), location: useId(), existing: useId() };
+  const ids = { base: useId(), location: useId(), existing: useId(), distro: useId(), wslPython: useId() };
+
+  const wslOffered = !!onAddedTarget;
+  useEffect(() => {
+    if (!wslOffered) return;
+    let live = true;
+    // Without distributions the WSL entry is hidden: say why when listing them failed.
+    wslDistros()
+      .then((found) => live && setDistros(found))
+      .catch(
+        (e: unknown) => live && setError(tx`WSL distributions could not be listed: ${(e as Error)?.message ?? e}`),
+      );
+    return () => {
+      live = false;
+    };
+  }, [wslOffered]);
+  const distroValue = distro ?? distros[0] ?? null;
+  useEffect(() => {
+    if (!wsl || !distroValue) return;
+    let live = true;
+    wslPythons(distroValue)
+      .then((pythons) => live && setWslFound({ distro: distroValue, pythons }))
+      .catch((e: unknown) => {
+        if (!live) return;
+        setWslFound({ distro: distroValue, pythons: [] });
+        setError(String((e as Error)?.message ?? e));
+      });
+    return () => {
+      live = false;
+    };
+  }, [wsl, distroValue]);
+  const wslPythonsFound = wslFound?.distro === distroValue ? wslFound.pythons : null;
+  const wslPythonValue = (wslPython ?? wslPythonsFound?.[0] ?? "").trim();
 
   const toOption = (s: { path: string; name: string }): SelectOption => ({
     value: s.path,
@@ -60,17 +121,26 @@ export function AddInterpreterDialog({
     detail: tildify(s.path),
   });
   // conda installs a fresh Python of the base's version: offer versions, not environments to copy.
+  // A version no local interpreter has is passed as it is (`3.12`); conda downloads it.
   const versionOptions = (() => {
     const seen = new Map<string, SelectOption>();
     for (const s of bases) {
       const short = s.version?.split(".").slice(0, 2).join(".");
       if (short && !seen.has(short)) seen.set(short, { value: s.path, label: tx`Python ${short}` });
     }
+    for (const short of CONDA_VERSIONS) {
+      if (!seen.has(short)) seen.set(short, { value: short, label: tx`Python ${short}` });
+    }
     return [...seen.values()].sort((a, b) => b.label.localeCompare(a.label, undefined, { numeric: true }));
   })();
   const baseOptions = kind === "conda" ? versionOptions : bases.map(toOption);
-  const baseValue =
-    base ?? (kind === "conda" ? (versionOptions[0]?.value as string | undefined) : bases[0]?.path) ?? null;
+  // The newest local version by default, as before; CONDA_DEFAULT_VERSION when nothing is installed.
+  // None while detecting, so the default doesn't change under the user once interpreters arrive.
+  const condaDefault = loading
+    ? undefined
+    : ((versionOptions.find((o) => !CONDA_VERSIONS.includes(o.value as string))?.value as string | undefined) ??
+      CONDA_DEFAULT_VERSION);
+  const baseValue = base ?? (kind === "conda" ? condaDefault : bases[0]?.path) ?? null;
   const existingOptions = [...browsed, ...list.filter((s) => !browsed.some((b) => b.path === s.path))].map((s) => ({
     value: s.path,
     label: `${s.name} — ${tildify(s.path)}`,
@@ -130,6 +200,25 @@ export function AddInterpreterDialog({
   const ok = () => {
     if (busy) return;
     setError(null);
+    if (wsl) {
+      // Run with `wsl.exe --exec`: no shell expands `~`, and a relative path has no folder to start from.
+      // A Windows path (`C:\venv\python.exe`) is this machine's, not the distribution's. A bare
+      // name (`python3`) is looked up on the distribution's `PATH`.
+      const windowsPath = /^[A-Za-z]:|\\/.test(wslPythonValue);
+      if (windowsPath || (wslPythonValue.includes("/") && !wslPythonValue.startsWith("/"))) {
+        setError(tx("Type the absolute path of the Python in WSL, such as /home/me/.venv/bin/python."));
+        return;
+      }
+      if (distroValue && wslPythonValue && onAddedTarget)
+        onAddedTarget({
+          ...DEFAULT_RUN_TARGET,
+          kind: "wsl",
+          name: `WSL ${distroValue}`,
+          distro: distroValue,
+          python: wslPythonValue,
+        });
+      return;
+    }
     if (mode === "existing") {
       if (existing)
         checkExisting(existing, (sdk) => {
@@ -141,7 +230,8 @@ export function AddInterpreterDialog({
     }
     if (!baseValue || !target) return;
     setLog([]);
-    const job = createVenv(kind, baseValue, target, kind === "pipenv" && installPackages, (line) =>
+    const inherit = (kind === "venv" || kind === "uv") && inheritPackages;
+    const job = createVenv(kind, baseValue, target, kind === "pipenv" && installPackages, inherit, (line) =>
       setLog((l) => [...l.slice(-200), line]),
     );
     setBusy({ cancel: job.cancel });
@@ -154,13 +244,22 @@ export function AddInterpreterDialog({
       .finally(() => setBusy(null));
   };
 
-  const canOk = !busy && (mode === "new" ? !!baseValue && !!target : !!existing?.trim());
+  const canOk =
+    !busy && (wsl ? !!distroValue && !!wslPythonValue : mode === "new" ? !!baseValue && !!target : !!existing?.trim());
   const note = {
-    venv: tx("Runs “<base> -m venv <location>”; the new interpreter becomes the project interpreter."),
+    venv: inheritPackages
+      ? tx(
+          "Runs “<base> -m venv --system-site-packages <location>”; the new interpreter becomes the project interpreter.",
+        )
+      : tx("Runs “<base> -m venv <location>”; the new interpreter becomes the project interpreter."),
     conda: tx(
       "Runs “conda create -n <name> python=<version>”: a new environment with only Python in it, in conda's envs directory; the new interpreter becomes the project interpreter.",
     ),
-    uv: tx("Runs “uv venv <location> --python <base>”; the new interpreter becomes the project interpreter."),
+    uv: inheritPackages
+      ? tx(
+          "Runs “uv venv <location> --python <base> --system-site-packages”; the new interpreter becomes the project interpreter.",
+        )
+      : tx("Runs “uv venv <location> --python <base>”; the new interpreter becomes the project interpreter."),
     poetry: tx(
       "Runs “poetry env use <base>” in the project; poetry keeps the environment under its own cache directory.",
     ),
@@ -169,6 +268,51 @@ export function AddInterpreterDialog({
     ),
     hatch: tx("Runs “hatch env create <environment>” in the project. Hatch decides where to store the environment."),
   }[kind];
+
+  const wslForm = (
+    <>
+      <label htmlFor={ids.distro}>
+        <T>Distribution:</T>
+      </label>
+      <Select
+        id={ids.distro}
+        value={distroValue}
+        options={distros.map((d) => ({ value: d, label: d, verbatim: true }))}
+        onChange={(d) => {
+          setDistro(d);
+          setWslPython(null);
+          setError(null);
+        }}
+        aria-label={tx("WSL distribution")}
+      />
+      <label htmlFor={ids.wslPython}>
+        <T>Python interpreter:</T>
+      </label>
+      <Input
+        id={ids.wslPython}
+        list={`${ids.wslPython}-found`}
+        value={wslPython ?? ""}
+        placeholder={wslPythonsFound ? (wslPythonsFound[0] ?? "python3") : tx("Looking for Python…")}
+        onChange={(e) => setWslPython(e.target.value)}
+      />
+      <datalist id={`${ids.wslPython}-found`}>
+        {wslPythonsFound?.map((p) => (
+          <option key={p} value={p} />
+        ))}
+      </datalist>
+      {wslPythonsFound?.length === 0 && !formError && (
+        <div className={styles.note}>
+          <T>No Python found in this distribution. Install python3 there, or type the path of one.</T>
+        </div>
+      )}
+      <div className={styles.note}>
+        <T>
+          Adds a WSL run target with this Python and makes it the project interpreter. The language server reads its
+          libraries in place in the distribution; install packages there, in WSL.
+        </T>
+      </div>
+    </>
+  );
 
   return (
     <Dialog
@@ -194,9 +338,10 @@ export function AddInterpreterDialog({
               <button
                 type="button"
                 disabled={!!busy}
-                className={`${styles.kind} ${kind === k.tool ? styles.kindOn : ""}`}
-                aria-current={kind === k.tool || undefined}
+                className={`${styles.kind} ${!wsl && kind === k.tool ? styles.kindOn : ""}`}
+                aria-current={(!wsl && kind === k.tool) || undefined}
                 onClick={() => {
+                  setWsl(false);
                   setKind(k.tool);
                   setBase(null);
                   setError(null);
@@ -207,9 +352,26 @@ export function AddInterpreterDialog({
               </button>
             </li>
           ))}
+          {distros.length > 0 && (
+            <li>
+              <button
+                type="button"
+                disabled={!!busy}
+                className={`${styles.kind} ${wsl ? styles.kindOn : ""}`}
+                aria-current={wsl || undefined}
+                onClick={() => {
+                  setWsl(true);
+                  setError(null);
+                }}
+              >
+                <Icon name="toolwindow-terminal" size={16} />
+                <T>WSL</T>
+              </button>
+            </li>
+          )}
         </ul>
         <div className={styles.form}>
-          <div className={styles.radios} role="radiogroup" aria-label={tx("Environment")}>
+          <div className={styles.radios} role="radiogroup" aria-label={tx("Environment")} hidden={wsl}>
             <label className={styles.radio}>
               <input
                 type="radio"
@@ -231,7 +393,9 @@ export function AddInterpreterDialog({
               <T>Existing environment</T>
             </label>
           </div>
-          {mode === "new" ? (
+          {wsl ? (
+            wslForm
+          ) : mode === "new" ? (
             <>
               {kind === "conda" ? (
                 <>
@@ -306,6 +470,14 @@ export function AddInterpreterDialog({
                   />
                 )}
               </div>
+              {(kind === "venv" || kind === "uv") && (
+                <Checkbox
+                  checked={inheritPackages}
+                  onChange={setInheritPackages}
+                  disabled={!!busy}
+                  label={tx("Inherit packages from base interpreter")}
+                />
+              )}
               {kind === "pipenv" && (
                 <Checkbox
                   checked={installPackages}

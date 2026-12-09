@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Diagnostic, FileProblems } from "@/bindings";
 
 const state = vi.hoisted(() => ({
+  trusted: true as boolean | undefined,
   projectChanged: () => {},
+  trustChanged: () => {},
   remoteChanged: () => {},
   report: vi.fn(),
 }));
@@ -20,9 +22,11 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
 
 vi.mock("@/platform/project", () => ({
   useProject: {
-    getState: () => ({ project: { root: "/p" } }),
+    getState: () => ({ project: { root: "/p", trusted: state.trusted } }),
     subscribe: (fn: (s: unknown, prev: unknown) => void) => {
       state.projectChanged = () => fn({ project: { root: "/p" } }, { project: null });
+      state.trustChanged = () =>
+        fn({ project: { root: "/p", trusted: true } }, { project: { root: "/p", trusted: false } });
       return () => {};
     },
   },
@@ -58,6 +62,7 @@ describe("reportProblems", () => {
     clearProblems();
     reports.length = 0;
     state.report.mockReset();
+    state.trusted = true;
     applyDiagnosticsEvent("/p/a.rs", "ra", [d(1), d(2)]);
     stop = reportProblems();
   });
@@ -74,6 +79,20 @@ describe("reportProblems", () => {
       [true, [["/p/a.rs", 2]]],
       [true, [["/p/a.rs", 2]]],
     ]);
+  });
+
+  it("reports nothing without a retry timer in a restricted project, then once when trusted", async () => {
+    stop();
+    state.trusted = false;
+    reports.length = 0;
+    stop = reportProblems();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(reports).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+    state.trusted = true;
+    state.trustChanged();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(summary()).toEqual([[true, [["/p/a.rs", 2]]]]);
   });
 
   it("retries a failed delta with the full snapshot", async () => {

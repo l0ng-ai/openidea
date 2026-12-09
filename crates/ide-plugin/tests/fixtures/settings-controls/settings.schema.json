@@ -1,0 +1,89 @@
+{
+  "properties": {
+    "density": {
+      "type": "string",
+      "title": "Density",
+      "presentation": "segmented",
+      "enum": ["compact", "comfortable", "custom"],
+      "default": "comfortable",
+      "enumOptions": [
+        {
+          "value": "compact",
+          "label": "Compact",
+          "description": "Smaller rows",
+          "icon": "icons/compact.svg",
+          "iconDark": "icons/compact_dark.svg"
+        },
+        { "value": "comfortable", "label": "Comfortable", "icon": "icons/comfortable.svg" },
+        { "value": "custom", "label": "Custom", "description": "Choose the row height" }
+      ]
+    },
+    "rowHeight": {
+      "type": "integer",
+      "title": "Row height",
+      "presentation": "slider",
+      "minimum": 16,
+      "maximum": 40,
+      "step": 2,
+      "default": 24,
+      "when": { "key": "density", "equals": "custom" }
+    },
+    "folders": {
+      "type": "string",
+      "title": "Folder icons",
+      "group": "Icons",
+      "presentation": "radio",
+      "enum": ["specific", "classic", "none"],
+      "default": "specific",
+      "enumOptions": [
+        { "value": "specific", "label": "Specific", "description": "An icon for each known folder name" },
+        { "value": "classic", "label": "Classic", "description": "One folder icon for every folder" },
+        { "value": "none", "label": "None" }
+      ]
+    },
+    "folderColor": {
+      "type": "string",
+      "title": "Folder colour",
+      "group": "Icons",
+      "presentation": "color",
+      "default": "#3574f0",
+      "when": { "key": "folders", "in": ["specific", "classic"] }
+    },
+    "packs": {
+      "type": "array",
+      "title": "Icon packs",
+      "group": "Icons",
+      "presentation": "checkbox-list",
+      "items": {
+        "type": "string",
+        "enum": ["react", "angular", "rust"],
+        "enumOptions": [
+          { "value": "react", "label": "React", "icon": "icons/react.svg" },
+          { "value": "angular", "label": "Angular" },
+          { "value": "rust", "label": "Rust", "description": "Cargo and rustfmt files" }
+        ]
+      },
+      "default": ["rust"]
+    },
+    "opacity": {
+      "type": "number",
+      "title": "Icon opacity",
+      "group": "Icons",
+      "presentation": "slider",
+      "minimum": 0.2,
+      "maximum": 1,
+      "step": 0.05,
+      "default": 0.8
+    },
+    "arrows": {
+      "type": "string",
+      "title": "Tree arrows",
+      "group": "Icons",
+      "enum": ["chevron", "triangle"],
+      "enumOptions": [
+        { "value": "chevron", "label": "Chevrons" },
+        { "value": "triangle", "label": "Triangles", "description": "As in older IDEs" }
+      ]
+    }
+  }
+}

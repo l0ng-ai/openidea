@@ -20,12 +20,15 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import styles from "../GitLog.module.css";
+import { useDiffSource } from "../diffSource";
 import { reachableFrom } from "../graph";
 import { LogIdContext } from "../logContext";
 import { loadLogDetails } from "../logDetails";
 import { useLogOptions } from "../logOptions";
 import { presentLogGraph } from "../logPresentation";
+import { survivingRowShift } from "../logScrollAnchor";
 import { nextSpeedMatch } from "../logSearch";
+import { changesDiffData, showChangesDiff, useLogChanges } from "../logChanges";
 import {
   PAGE,
   extendCommitSelection,
@@ -95,7 +98,14 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
   const speedGeneration = useRef(0);
   const speedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(speedTimer.current), []);
-  useEffect(() => () => setContext("vcsLogRevisionFocus", false), []);
+  // React reports no blur for a focused list it removes.
+  useEffect(
+    () => () => {
+      setContext("vcsLogRevisionFocus", false);
+      setContext("vcsLogCommitsFocus", false);
+    },
+    [],
+  );
   const columns = useMemo(() => {
     const builtins: LogColumn[] = [
       ...(opts.showAuthor ? [{ id: "author", title: "Author", width: 130, render: (c: Commit) => c.author }] : []),
@@ -232,6 +242,24 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
   const selectedSet = useMemo(() => new Set(selection), [selection]);
   const revealTick = useGitLog((s) => s.revealTick);
   const scrollRef = useRef<HTMLDivElement>(null);
+  // Show Diff with focus in the list diffs the selected commit's changes (#7810): the changes
+  // pane's file selection when it has one, else the commit's first file with every file in the
+  // chain (F7). A file-history list keeps its own diff: its context routes Show Diff to the
+  // target file's history (vcsLogRevisionFocus).
+  const commitListDiff = useMemo(
+    () => ({
+      diff: () => {
+        const changes = useLogChanges.getState();
+        return changesDiffData(changes.selected.length ? changes.selected : changes.all, changes.all);
+      },
+      show: () => {
+        const changes = useLogChanges.getState();
+        void showChangesDiff(changes.selected.length ? changes.selected : changes.all, false, changes.all);
+      },
+    }),
+    [],
+  );
+  useDiffSource(scrollRef, fileHistoryTarget ? null : commitListDiff);
   // While a speed search is active, F3 moves between its matches instead of toggling a bookmark.
   const speedSearchRef = useRef(speedSearch);
   speedSearchRef.current = speedSearch;
@@ -262,12 +290,8 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
     if (!element || previous === commits || (revealTick !== lastRevealed.current && selectedIndex >= 0)) return;
     const top = Math.max(0, Math.floor((element.scrollTop - ROW) / row));
     // Preserve the first surviving visible commit and its pixel offset.
-    for (let i = top; i < previous.length; i++) {
-      const next = commits.findIndex((c) => commitKey(c) === commitKey(previous[i]!));
-      if (next < 0) continue;
-      element.scrollTop += (next - i) * row;
-      break;
-    }
+    const shift = survivingRowShift(previous, commits, top);
+    if (shift !== null) element.scrollTop += shift * row;
   }, [commits, revealTick, selectedIndex, row]);
   const finished = done;
   const virtualizer = useVirtualizer({
@@ -557,6 +581,8 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
         role="listbox"
         aria-label={tx("Commits")}
         aria-multiselectable
+        data-vcs-log-commits
+        data-active={active ? "" : undefined}
         aria-activedescendant={selectedIndex >= 0 ? `commit-${scope ?? "log"}-${selectedIndex}` : undefined}
         tabIndex={0}
         onFocusCapture={() => {

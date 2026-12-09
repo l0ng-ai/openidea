@@ -21,7 +21,7 @@ const CONDA_ENV_LIST_TIMEOUT: Duration = Duration::from_secs(12);
 pub fn detect(kind: SdkKind, root: Option<&Path>) -> Vec<Sdk> {
     let mut out = match kind {
         SdkKind::Python => python(root, which),
-        SdkKind::Node => node(),
+        SdkKind::Node => detect_node(None),
         SdkKind::Php => php(),
         SdkKind::PackageManager => package_managers(),
         SdkKind::Rust => rust(),
@@ -33,6 +33,7 @@ pub fn detect(kind: SdkKind, root: Option<&Path>) -> Vec<Sdk> {
         SdkKind::Zig => zig(),
         SdkKind::Dotnet => dotnet(),
         SdkKind::Flutter => crate::flutter::detect(),
+        SdkKind::Xcode => xcode(),
     };
     if let Some(root) = root {
         pinned_first(&mut out, kind, root);
@@ -54,7 +55,8 @@ fn tool_of(kind: SdkKind) -> Option<Tool> {
         | SdkKind::Rust
         | SdkKind::TypeScript
         | SdkKind::Dotnet
-        | SdkKind::Flutter => None,
+        | SdkKind::Flutter
+        | SdkKind::Xcode => None,
     }
 }
 
@@ -249,6 +251,99 @@ pub(crate) fn conda_env_list_prefixes(output: &str) -> Vec<PathBuf> {
 /// line, blanks and `#` comments skipped (#3729).
 fn conda_environments_txt_prefixes(output: &str) -> Vec<PathBuf> {
     output.lines().map(|l| l.trim()).filter(|l| !l.is_empty() && !l.starts_with('#')).map(PathBuf::from).collect()
+}
+
+/// Default conda installation folders: per-user ones in the home directory, Homebrew's and
+/// `/opt`'s, and the all-users install in `%ProgramData%` on Windows.
+fn conda_install_guesses(home: &Path, env: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
+    const NAMES: [&str; 5] = ["miniconda3", "anaconda3", "miniforge3", "mambaforge", "micromamba"];
+    let mut roots: Vec<PathBuf> = NAMES.iter().chain(&["opt/miniconda3"]).map(|d| home.join(d)).collect();
+    roots.push(PathBuf::from("/opt/homebrew/Caskroom/miniconda/base"));
+    roots.push(PathBuf::from("/opt/miniconda3"));
+    roots.push(PathBuf::from("/opt/anaconda3"));
+    if let Some(data) = env("ProgramData").filter(|d| !d.is_empty()) {
+        roots.extend(NAMES.iter().map(|d| Path::new(&data).join(d)));
+    }
+    roots
+}
+
+/// The `conda` executable of the installation at `root`: `Scripts\conda.exe` on Windows,
+/// `bin/conda` elsewhere.
+fn conda_of_install(root: &Path) -> Option<PathBuf> {
+    let conda = if cfg!(windows) { root.join("Scripts").join("conda.exe") } else { root.join("bin").join("conda") };
+    conda.is_file().then_some(conda)
+}
+
+/// The conda installation a conda interpreter belongs to: its own prefix for `base`
+/// (it holds `condabin/`), else the installation whose `envs/` holds it.
+fn conda_install_of(python: &Path) -> Option<PathBuf> {
+    let env = conda_env_home(python)?;
+    if env.join("condabin").is_dir() {
+        return Some(env);
+    }
+    env.parent().filter(|p| p.file_name().is_some_and(|n| n == "envs")).and_then(Path::parent).map(Path::to_path_buf)
+}
+
+/// The conda to create an environment with when `base` is the interpreter picked for its
+/// Python version: the conda of `base`'s own installation, else [`conda_exe`].
+pub(crate) fn conda_exe_for(base: &Path) -> Option<PathBuf> {
+    // A bare version (`3.12`) names no installation.
+    if crate::python::bare_version(base).is_some() {
+        return conda_exe();
+    }
+    conda_install_of(base).and_then(|root| conda_of_install(&root)).or_else(conda_exe)
+}
+
+/// The conda to run: the one on PATH, else `CONDA_EXE`, else the conda of an installation
+/// in a default folder or behind a prefix in `~/.conda/environments.txt`. The Windows
+/// installers leave conda off PATH by default, while its environments are still listed.
+pub(crate) fn conda_exe() -> Option<PathBuf> {
+    which("conda").or_else(|| {
+        let home = home_dir()?;
+        let var = |key: &str| host_var_os(key);
+        conda_exe_off_path(&home, var, conda_install_guesses(&home, var))
+    })
+}
+
+/// [`conda_exe`] past PATH, with the default folders (`guesses`) passed in.
+fn conda_exe_off_path(home: &Path, env: impl Fn(&str) -> Option<OsString>, guesses: Vec<PathBuf>) -> Option<PathBuf> {
+    if let Some(exe) = env("CONDA_EXE").map(PathBuf::from).filter(|p| p.is_file()) {
+        return Some(exe);
+    }
+    let registered = std::fs::read_to_string(home.join(".conda").join("environments.txt"))
+        .map(|text| conda_environments_txt_prefixes(&text))
+        .unwrap_or_default();
+    // A registered prefix is an installation itself (`base`) or `<installation>/envs/<name>`.
+    let roots = registered.into_iter().flat_map(|prefix| {
+        let install = prefix.parent().filter(|p| p.ends_with("envs")).and_then(Path::parent).map(Path::to_path_buf);
+        [Some(prefix), install].into_iter().flatten()
+    });
+    guesses.into_iter().chain(roots).find_map(|root| conda_of_install(&root))
+}
+
+/// Environment for running an installation's conda without activating it: on Windows its
+/// DLLs (`Library\bin`, which holds OpenSSL) must be on PATH, as activation would put them.
+pub(crate) fn conda_run_env(conda: &Path) -> Vec<(String, String)> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    conda_windows_path(conda, host_var_os("PATH")).map(|path| vec![("PATH".to_owned(), path)]).unwrap_or_default()
+}
+
+/// The PATH conda's activation puts in front for the installation of `conda`
+/// (`<root>\Scripts\conda.exe` or `<root>\condabin\conda.bat`), then `current`.
+fn conda_windows_path(conda: &Path, current: Option<OsString>) -> Option<String> {
+    let root = conda.parent()?.parent()?;
+    let dirs = [
+        root.to_path_buf(),
+        root.join("Library").join("mingw-w64").join("bin"),
+        root.join("Library").join("usr").join("bin"),
+        root.join("Library").join("bin"),
+        root.join("Scripts"),
+        root.join("bin"),
+    ];
+    let path = std::env::join_paths(dirs.into_iter().chain(current.iter().flat_map(std::env::split_paths))).ok()?;
+    path.into_string().ok()
 }
 
 /// The host's directory conventions; a parameter so tests cover every platform.
@@ -508,14 +603,7 @@ fn python(root: Option<&Path>, which_hatch: impl Fn(&str) -> Option<PathBuf>) ->
         for (v, manager) in version_managers::installs(Tool::Python) {
             found.extend(pinned::python_in_install(&v).map(|p| (p, manager)));
         }
-        let mut conda_roots: Vec<PathBuf> =
-            ["miniconda3", "anaconda3", "miniforge3", "mambaforge", "micromamba", "opt/miniconda3"]
-                .iter()
-                .map(|d| home.join(d))
-                .collect();
-        conda_roots.push(PathBuf::from("/opt/homebrew/Caskroom/miniconda/base"));
-        conda_roots.push(PathBuf::from("/opt/miniconda3"));
-        conda_roots.push(PathBuf::from("/opt/anaconda3"));
+        let mut conda_roots = conda_install_guesses(&home, |key| host_var_os(key));
         if let Some(prefix) = std::env::var_os("CONDA_PREFIX") {
             conda_roots.push(PathBuf::from(prefix));
         }
@@ -531,13 +619,15 @@ fn python(root: Option<&Path>, which_hatch: impl Fn(&str) -> Option<PathBuf>) ->
         // in ProgramData): the binary lives at <root>/Scripts/conda.exe (Windows) or
         // <root>/bin/conda. Without this, an install outside the home-dir guesses keeps
         // every `envs/` environment invisible (#2240).
-        if let Some(conda) = which("conda") {
+        if let Some(conda) = conda_exe() {
             if let Some(root) = conda.parent().and_then(Path::parent) {
                 conda_roots.push(root.to_path_buf());
             }
             // `conda env list` also names `--prefix` envs kept outside `envs/` and envs_dirs
             // configured in .condarc — every env the user sees on the CLI shows up here.
-            if let Some(list) = query(&conda, &["env", "list"], CONDA_ENV_LIST_TIMEOUT) {
+            let env = conda_run_env(&conda);
+            let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            if let Some(list) = crate::exec::query_in(&conda, &["env", "list"], None, &env, CONDA_ENV_LIST_TIMEOUT) {
                 conda_roots.extend(conda_env_list_prefixes(&list));
             }
         }
@@ -915,14 +1005,31 @@ pub(crate) fn newest_first(sdks: &mut [Sdk]) {
     sdks.sort_by_key(|s| std::cmp::Reverse(key(s)));
 }
 
-fn node() -> Vec<Sdk> {
+/// Installed Node SDKs, optionally including directories from a child's PATH.
+pub fn detect_node(child_path: Option<&OsStr>) -> Vec<Sdk> {
     let mut found: Vec<(PathBuf, &'static str)> = Vec::new();
+    #[cfg(windows)]
+    let nvm = {
+        let home = host_var_os("NVM_HOME").map(PathBuf::from);
+        let link = host_var_os("NVM_SYMLINK").map(PathBuf::from);
+        let appdata = host_var_os("APPDATA").map(PathBuf::from);
+        nvm_windows_nodes(home.as_deref(), link.as_deref(), appdata.as_deref())
+    };
     // Every Node on the search path, not only the first one `which` finds: an SSH
     // session's minimal PATH puts /usr/bin ahead of the user's own ~/.local/bin, so
     // /usr/bin/node would be the only install listed (#440).
-    for p in executables_in("node", std::env::split_paths(&search_path())) {
+    let search = search_path();
+    let dirs = child_path.into_iter().flat_map(std::env::split_paths).chain(std::env::split_paths(&search));
+    for p in executables_in("node", dirs.filter(|dir| dir.is_absolute())) {
         // A mise / asdf shim picks the version by directory: its installs are listed instead.
         if version_managers::is_shim(&p) {
+            continue;
+        }
+        #[cfg(windows)]
+        if let Ok(real) = dunce::canonicalize(&p)
+            && nvm.iter().any(|node| dunce::canonicalize(node).is_ok_and(|node| node == real))
+        {
+            found.push((real, "nvm"));
             continue;
         }
         let source = node_source(&p, home_dir().as_deref());
@@ -942,18 +1049,78 @@ fn node() -> Vec<Sdk> {
     for (v, manager) in version_managers::installs(Tool::Node).into_iter().rev() {
         found.push((v.join("bin").join(exe("node")), manager));
     }
+    #[cfg(windows)]
+    found.extend(nvm.into_iter().map(|p| (p, "nvm")));
     let found = dedupe_by_real_path(found);
     par_map(&found, |(path, source)| {
-        let version = query(path, &["--version"], VERSION_TIMEOUT)?;
-        let version = version.trim_start_matches('v').to_owned();
+        let version = node_version(path, None, &[])?;
         Some(Sdk {
             path: path.clone().into(),
             name: format!("Node.js {version}"),
             version: Some(version),
             source: (*source).to_owned(),
-            home: path.parent().and_then(Path::parent).map(Into::into),
+            home: path
+                .parent()
+                .and_then(|bin| if cfg!(windows) && *source == "nvm" { Some(bin) } else { bin.parent() })
+                .map(Into::into),
             extra: None,
         })
+    })
+}
+
+/// Queries a resolved Node executable with the same timeout as SDK discovery.
+pub fn node_version(program: &Path, cwd: Option<&Path>, env: &[(String, String)]) -> Option<String> {
+    let mut command = std::process::Command::new(program);
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    command.args(["--version"]).envs(env.iter().map(|(key, value)| {
+        (if cfg!(windows) && key.eq_ignore_ascii_case("PATH") { "PATH" } else { key.as_str() }, value)
+    }));
+    crate::exec::query_command(command, VERSION_TIMEOUT).map(|version| version.trim_start_matches('v').to_owned())
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn nvm_windows_nodes(home: Option<&Path>, link: Option<&Path>, appdata: Option<&Path>) -> Vec<PathBuf> {
+    let default_home = appdata.map(|dir| dir.join("nvm"));
+    let active_root = link
+        .and_then(|link| dunce::canonicalize(link).ok())
+        .filter(|real| real.file_name().and_then(OsStr::to_str).is_some_and(is_nvm_version));
+    let mut roots = [home, default_home.as_deref(), active_root.as_deref().and_then(Path::parent)]
+        .into_iter()
+        .flatten()
+        .map(Path::to_path_buf)
+        .collect::<Vec<_>>();
+    let settings_roots = roots.iter().map(PathBuf::as_path).chain(link).chain(link.and_then(Path::parent));
+    let configured = settings_roots
+        .filter_map(|dir| {
+            let settings = std::fs::read_to_string(dir.join("settings.txt")).ok()?;
+            settings.trim_start_matches('\u{feff}').lines().find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                (key.trim().eq_ignore_ascii_case("root") && !value.trim().is_empty())
+                    .then(|| PathBuf::from(value.trim()))
+            })
+        })
+        .collect::<Vec<_>>();
+    roots.extend(configured);
+    let mut seen = HashSet::new();
+    roots
+        .into_iter()
+        .filter(|root| root.is_absolute() && seen.insert(root.clone()))
+        .flat_map(|root| subdirs(&root))
+        .filter(|dir| dir.file_name().and_then(OsStr::to_str).is_some_and(is_nvm_version))
+        .map(|dir| dir.join("node.exe"))
+        .filter(|program| program.is_file())
+        .collect()
+}
+
+#[cfg(any(windows, test))]
+fn is_nvm_version(name: &str) -> bool {
+    name.strip_prefix('v').is_some_and(|version| {
+        let mut parts = version.split('.');
+        (0..3).all(|_| {
+            parts.next().is_some_and(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        }) && parts.next().is_none()
     })
 }
 
@@ -1131,6 +1298,56 @@ fn zig() -> Vec<Sdk> {
     })
 }
 
+/// Xcodes in `/Applications` and `~/Applications` (any name: `Xcode-beta.app`, `Xcode_16.4.app`),
+/// for `languages.swift.xcode`; `path` is the `.app`.
+fn xcode() -> Vec<Sdk> {
+    if !cfg!(target_os = "macos") {
+        return Vec::new();
+    }
+    let dirs = [Some(PathBuf::from("/Applications")), home_dir().map(|h| h.join("Applications"))];
+    let mut apps: Vec<PathBuf> = dirs
+        .into_iter()
+        .flatten()
+        .flat_map(|d| subdirs(&d))
+        .filter(|app| app.extension() == Some(OsStr::new("app")))
+        .filter(|app| app.join("Contents/Developer/usr/bin/xcodebuild").is_file())
+        .collect();
+    apps.sort();
+    apps.into_iter()
+        .map(|app| {
+            let version = std::fs::read_to_string(app.join("Contents/version.plist"))
+                .ok()
+                .and_then(|plist| plist_string(&plist, "CFBundleShortVersionString"));
+            let stem = app.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            Sdk {
+                name: match &version {
+                    Some(v) => format!("{stem} {v}"),
+                    None => stem,
+                },
+                path: app.clone().into(),
+                version,
+                source: "system".to_owned(),
+                home: Some(app.join("Contents/Developer").into()),
+                extra: None,
+            }
+        })
+        .collect()
+}
+
+/// The `<string>` after `<key>key</key>` of an XML property list.
+fn plist_string(plist: &str, key: &str) -> Option<String> {
+    let rest = &plist[plist.find(&format!("<key>{key}</key>"))?..];
+    let value = &rest[rest.find("<string>")? + "<string>".len()..];
+    Some(value[..value.find("</string>")?].trim().to_owned()).filter(|v| !v.is_empty())
+}
+
+#[test]
+fn reads_xcodes_version_plist() {
+    let plist = "<dict>\n\t<key>BuildVersion</key>\n\t<string>7</string>\n\t<key>CFBundleShortVersionString</key>\n\t<string>26.1</string>\n</dict>";
+    assert_eq!(plist_string(plist, "CFBundleShortVersionString").as_deref(), Some("26.1"));
+    assert_eq!(plist_string(plist, "CFBundleVersion"), None);
+}
+
 /// The SDKs `dotnet --list-sdks` reports, newest first: only the `dotnet` that runs
 /// `dotnet new` can use them.
 fn dotnet() -> Vec<Sdk> {
@@ -1139,7 +1356,7 @@ fn dotnet() -> Vec<Sdk> {
 }
 
 /// `10.0.401 [/usr/local/share/dotnet/sdk]` lines, oldest first, as SDKs newest first.
-fn dotnet_sdks(list: &str) -> Vec<Sdk> {
+pub(crate) fn dotnet_sdks(list: &str) -> Vec<Sdk> {
     list.lines()
         .filter_map(|line| {
             let (version, root) = line.trim().split_once(" [")?;
@@ -1939,5 +2156,77 @@ mod env_manager_dir_tests {
         let temp = tmp.path().join(".temp");
         std::fs::create_dir_all(&temp).unwrap();
         assert_eq!(uv_python(&temp), None);
+    }
+}
+
+#[cfg(test)]
+mod conda_exe_tests {
+    use super::*;
+
+    /// A conda installation at `root`, its executable where conda puts it on this OS.
+    fn install(root: &Path) -> PathBuf {
+        let conda = if cfg!(windows) { root.join("Scripts").join("conda.exe") } else { root.join("bin").join("conda") };
+        std::fs::create_dir_all(conda.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(root.join("condabin")).unwrap();
+        std::fs::write(&conda, "").unwrap();
+        conda
+    }
+
+    #[test]
+    fn conda_off_path_is_found_through_its_registered_environments() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let none = |_: &str| None;
+        let guesses = || vec![home.join("miniconda3")];
+        assert_eq!(conda_exe_off_path(&home, none, guesses()), None);
+        // Anaconda on another drive, known only because one of its environments is registered.
+        let conda = install(&tmp.path().join("D/Anaconda3"));
+        std::fs::create_dir_all(home.join(".conda")).unwrap();
+        let env = tmp.path().join("D/Anaconda3/envs/demo");
+        std::fs::write(home.join(".conda/environments.txt"), format!("{}\n", env.display())).unwrap();
+        assert_eq!(conda_exe_off_path(&home, none, guesses()), Some(conda.clone()));
+        // A default install wins over the registry; CONDA_EXE wins over both.
+        let own = install(&home.join("miniconda3"));
+        assert_eq!(conda_exe_off_path(&home, none, guesses()), Some(own));
+        let var = |key: &str| (key == "CONDA_EXE").then(|| conda.clone().into_os_string());
+        assert_eq!(conda_exe_off_path(&home, var, guesses()), Some(conda));
+    }
+
+    #[test]
+    fn all_users_installs_are_guessed_in_program_data() {
+        let data = OsString::from("C:\\ProgramData");
+        let guesses = conda_install_guesses(Path::new("/home/u"), |key| (key == "ProgramData").then(|| data.clone()));
+        assert!(guesses.contains(&Path::new("C:\\ProgramData").join("anaconda3")), "{guesses:?}");
+        assert!(
+            conda_install_guesses(Path::new("/home/u"), |_| None).iter().all(|g| !g.starts_with("C:\\ProgramData"))
+        );
+    }
+
+    #[test]
+    fn a_conda_interpreter_is_created_with_its_own_installations_conda() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("D/Anaconda3");
+        let conda = install(&root);
+        let python = |prefix: &Path| {
+            let dir = if cfg!(windows) { prefix.to_path_buf() } else { prefix.join("bin") };
+            dir.join(exe("python"))
+        };
+        assert_eq!(conda_install_of(&python(&root)), Some(root.clone()));
+        assert_eq!(conda_install_of(&python(&root.join("envs/py312"))), Some(root.clone()));
+        assert_eq!(conda_install_of(&python(&tmp.path().join("venv"))), None);
+        assert_eq!(conda_install_of(&python(&root.join("envs/py312"))).and_then(|r| conda_of_install(&r)), Some(conda));
+    }
+
+    #[test]
+    fn conda_runs_with_its_installations_dlls_on_path() {
+        // Native paths: the PATH logic only runs on Windows, but is checked everywhere.
+        let (root, system) =
+            if cfg!(windows) { ("C:\\Anaconda3", "C:\\Windows") } else { ("/opt/Anaconda3", "/usr/bin") };
+        let root = Path::new(root);
+        let path = conda_windows_path(&root.join("Scripts").join("conda.exe"), Some(system.into())).unwrap();
+        let dirs: Vec<_> = std::env::split_paths(&path).collect();
+        assert_eq!(dirs.first(), Some(&root.to_path_buf()));
+        assert!(dirs.contains(&root.join("Library").join("bin")), "{dirs:?}");
+        assert_eq!(dirs.last(), Some(&PathBuf::from(system)));
     }
 }

@@ -22,14 +22,19 @@ def tool(name):
 
 
 jars = []
+api = []
+junit4 = []
 for line in (root / "build-dependencies.sha256").read_text().splitlines():
     digest, path = line.split()
     jar = repo / path
     if hashlib.sha256(jar.read_bytes()).hexdigest() != digest:
         sys.exit(f"{jar}: SHA-256 mismatch")
     jars.append(str(jar))
-# The launcher API and JUnit 4 only: the runner must not depend on an engine.
-api = [j for j in jars if "/junit-platform-" in j or "apiguardian" in j or "/junit/junit/" in j]
+    # Select by the pinned Maven path, independent of the local repository and OS.
+    if path.startswith(("org/junit/platform/", "org/apiguardian/", "junit/junit/")):
+        api.append(str(jar))
+    if path.startswith(("junit/junit/", "org/hamcrest/")):
+        junit4.append(str(jar))
 
 with tempfile.TemporaryDirectory() as scratch:
     classes = Path(scratch) / "classes"
@@ -40,29 +45,43 @@ with tempfile.TemporaryDirectory() as scratch:
         sample = Path(scratch) / "sample"
         cp = os.pathsep.join(jars)
         subprocess.run([tool("javac"), "-encoding", "UTF-8", "-cp", cp, "-d", str(sample),
-                        str(root / "tests" / "SampleTest.java"), str(root / "tests" / "Junit4SampleTest.java")], check=True)
+                        *(str(root / "tests" / t) for t in ("SampleTest.java", "Junit4SampleTest.java", "ParallelSampleTest.java"))], check=True)
         run = subprocess.run([tool("java"), "-cp", os.pathsep.join([str(classes), str(sample), cp]),
                               "ai.openidea.junit.Runner", "sample.SampleTest"], capture_output=True)
         out = run.stdout.decode("utf-8")
         print(out)
+        message_eol = os.linesep.replace("\r", "|r").replace("\n", "|n")
         expected = [
             "##teamcity[testStarted name='passes' className='sample.SampleTest']",
-            "##teamcity[testStdOut name='passes' className='sample.SampleTest' out='hello |[ünï|]|n']",
+            f"##teamcity[testStdOut name='passes' className='sample.SampleTest' out='hello |[ünï|]{message_eol}']",
             "##teamcity[testFailed name='fails' className='sample.SampleTest' message='org.opentest4j.AssertionFailedError: it|'s wrong ==> expected: <1> but was: <2>'",
             "##teamcity[testIgnored name='disabled' className='sample.SampleTest'",
             "##teamcity[testIgnored name='aborted' className='sample.SampleTest']",
-            "##teamcity[testFailed name='parameterized' className='sample.SampleTest'",
+            "##teamcity[testStarted name='parameterized' className='sample.SampleTest' invocation='|[1|] 1']",
+            "##teamcity[testFailed name='parameterized' className='sample.SampleTest' invocation='|[2|] 2'",
             "##teamcity[testFinished name='nested' className='sample.SampleTest$Inner' duration=",
             "7 tests completed, 2 failed, 2 skipped",
         ]
         missing = [e for e in expected if e not in out]
         assert not missing, missing
         assert run.returncode == 1, run.returncode
+        # Each line once: a test's output only in its messages, a thread outside any test's as is.
+        assert f"##teamcity[testStdErr name='passes' className='sample.SampleTest' out='to stderr{message_eol}']" in out, out
+        assert f"##teamcity[testStdOut className='sample.SampleTest' out='class set-up{message_eol}']" in out, out
+        assert all(out.count(text) == 1 for text in ("hello", "to stderr", "loaded", "class set-up")), out
+        assert "from a thread" in out.splitlines() and out.count("from a thread") == 1, out
         method = subprocess.run([tool("java"), "-cp", os.pathsep.join([str(classes), str(sample), cp]),
                                  "ai.openidea.junit.Runner", "sample.SampleTest#parameterized"], capture_output=True)
         assert method.stdout.decode().count("testStarted") == 2, method.stdout
+        # Tests JUnit runs in parallel report from several threads at once: none may be lost.
+        parallel = subprocess.run([tool("java"), "-Djunit.jupiter.execution.parallel.enabled=true",
+                                   "-Djunit.jupiter.execution.parallel.mode.default=concurrent",
+                                   "-cp", os.pathsep.join([str(classes), str(sample), cp]),
+                                   "ai.openidea.junit.Runner", "sample.ParallelSampleTest"], capture_output=True)
+        summary = parallel.stdout.decode().splitlines()[-1]
+        assert summary == "4000 tests completed, 2000 failed", summary
+        assert parallel.returncode == 1, parallel.returncode
         # JUnit 4 runs on JUnitCore, with the JUnit Platform on the classpath (no Vintage engine) and without it.
-        junit4 = [j for j in jars if "/junit/junit/" in j or "hamcrest" in j]
         for classpath in (cp, os.pathsep.join(junit4)):
             run4 = lambda *tests: subprocess.run([tool("java"), "-cp", os.pathsep.join([str(classes), str(sample), classpath]),
                                                   "ai.openidea.junit.Runner", *tests], capture_output=True)
@@ -71,7 +90,7 @@ with tempfile.TemporaryDirectory() as scratch:
             print(out)
             expected = [
                 "##teamcity[testStarted name='passes' className='sample.Junit4SampleTest']",
-                "##teamcity[testStdOut name='passes' className='sample.Junit4SampleTest' out='hello |[ünï|]|n']",
+                f"##teamcity[testStdOut name='passes' className='sample.Junit4SampleTest' out='hello |[ünï|]{message_eol}']",
                 "##teamcity[testFailed name='fails' className='sample.Junit4SampleTest' message='java.lang.AssertionError: it|'s wrong expected:<1> but was:<2>'",
                 "##teamcity[testIgnored name='ignored' className='sample.Junit4SampleTest' message='later']",
                 "##teamcity[testIgnored name='assumed' className='sample.Junit4SampleTest'",

@@ -871,3 +871,29 @@ describe("remember size for each tool window", () => {
     expect(useToolWindowLayout.getState().windowSizes).toEqual({});
   });
 });
+
+describe("hide open tool windows on shortcut", () => {
+  const setToggleOnShortcut = (on: boolean) =>
+    useProject.setState({ settings: { appearance: { toggleToolWindowsOnShortcut: on } } } as never);
+  afterEach(() => setToggleOnShortcut(false));
+
+  it("hides a visible unfocused tool window in one stroke without stealing focus when enabled", () => {
+    setToggleOnShortcut(true);
+    activateToolWindow("terminal");
+    expect(isToolWindowVisible("terminal")).toBe(true);
+    expect(useToolWindowLayout.getState().focusRequest?.id).toBe("terminal");
+
+    // Focus moves to another tool window (e.g. Project); activating Terminal hides it immediately.
+    setFocusedToolWindow("project");
+    const seqBefore = useToolWindowLayout.getState().focusRequest!.seq;
+    activateToolWindow("terminal");
+    expect(isToolWindowVisible("terminal")).toBe(false);
+    expect(useToolWindowLayout.getState().focused).toBe("project");
+    expect(useToolWindowLayout.getState().focusRequest!.seq).toBe(seqBefore);
+
+    // Activating again reopens and focuses Terminal.
+    activateToolWindow("terminal");
+    expect(isToolWindowVisible("terminal")).toBe(true);
+    expect(useToolWindowLayout.getState().focusRequest?.id).toBe("terminal");
+  });
+});

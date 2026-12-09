@@ -28,9 +28,15 @@ it("retargets one animation, settles exactly, and yields to manual scrolling", (
     now += dt;
     cb?.(now);
   };
-  const move = (topLine: number, sourceAtEnd = false) =>
+  const move = (topLine: number, sourceAtEnd = false, navigate = false) =>
     useLiveMarkdown.setState((s) => ({
-      doc: { ...s.doc!, topLine, sourceAtEnd, scrollSeq: (s.doc?.scrollSeq ?? 0) + 1 },
+      doc: {
+        ...s.doc!,
+        topLine,
+        sourceAtEnd,
+        scrollSeq: (s.doc?.scrollSeq ?? 0) + 1,
+        caretSeq: (s.doc?.caretSeq ?? 0) + Number(navigate),
+      },
     }));
   const follow = followMarkdownSource("doc", root, (line) => line * 10);
   try {
@@ -52,6 +58,32 @@ it("retargets one animation, settles exactly, and yields to manual scrolling", (
     move(20);
     root.dispatchEvent(new Event("wheel"));
     expect(callback).toBeUndefined();
+
+    follow.pause();
+    move(30);
+    expect(callback).toBeUndefined();
+    follow.resume();
+    expect(root.scrollTop).toBe(350);
+    follow.pause();
+    move(15, false, true);
+    expect(root.scrollTop).toBe(350);
+    follow.resume();
+    expect(root.scrollTop).toBe(150);
+
+    // Editor scrolls caused by a preview click do not bounce back to the preview.
+    useLiveMarkdown.setState((s) => ({
+      doc: { ...s.doc!, topLine: 45, scrollFromPreview: true },
+    }));
+    expect(callback).toBeUndefined();
+    expect(root.scrollTop).toBe(150);
+
+    // Explicit editor navigation (Back/Forward) realigns the preview even if topLine did not change.
+    useLiveMarkdown.setState((s) => ({
+      doc: { ...s.doc!, topLine: 45, scrollFromPreview: false, navSeq: (s.doc?.navSeq ?? 0) + 1 },
+    }));
+    expect(callback).toBeDefined();
+    for (let i = 0; i < 15; i++) tick(40);
+    expect(root.scrollTop).toBe(450);
   } finally {
     follow.dispose();
   }

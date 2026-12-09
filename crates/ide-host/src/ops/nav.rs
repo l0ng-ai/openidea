@@ -1,13 +1,19 @@
 use super::blocking;
+use super::pytest_fixtures::{
+    PytestFixtureAt, PytestFixtureRename, PytestFixtureTarget, PytestFixtureUsages, fixture_at, fixture_target,
+    fixture_usages, rename_fixture,
+};
 use super::python_stubs::{
-    PythonStubLinks, counterpart_candidates, match_declarations, module_name, site_packages, stub_path,
+    PythonStubLinks, counterpart_candidates, interpreter_site_packages, match_declarations, module_name, site_packages,
+    stub_path,
 };
 use crate::Host;
 use crate::Project;
 use ide_command::command;
-use ide_core::{DocId, IdeResult, IpcPath, LanguageId, Location, Pos};
+use ide_core::{DocId, IdeResult, IpcPath, LanguageId, Location, Pos, RequestId};
+use ide_index::python_library::{PythonImportCandidate, PythonLibraries};
 use ide_index::{ExtensionCount, FileMatch, IndexStatus, SymbolFilter, SymbolMatch};
-use ide_language::{FileReference, WebReference};
+use ide_language::{CSS_VARIABLE, FileReference, WebReference};
 use ide_workspace::file_refs::{self, PathCompletion};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -24,6 +30,18 @@ pub struct WebGoto {
 }
 
 const MAX_WEB_TARGETS: usize = 200;
+
+/// A custom property declaration (`--accent: #3b82f6`), for `var(--…)` completion and hover.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CssVariable {
+    pub name: String,
+    /// The declared value, whitespace collapsed.
+    pub value: Option<String>,
+    pub location: Location,
+}
+
+const MAX_CSS_VARIABLES: usize = 5000;
 
 /// A Python class definition and the base names written in its source. The UI builds a
 /// name → locations index from every class in the project (attached dependency roots
@@ -46,6 +64,26 @@ pub struct ClassInheritance {
 fn reference_roots(project: &Project) -> (PathBuf, Vec<PathBuf>) {
     let resources = project.roots().resource_dirs().iter().map(|d| project.root.join(d)).collect();
     (project.root.clone(), resources)
+}
+
+/// The folders a web server answers `/` with: the Web facets' content folders, else the one
+/// Eclipse's deployment assembly or a `WEB-INF/web.xml` marks.
+fn web_content_roots(project: &Project) -> Vec<PathBuf> {
+    let configured: Vec<String> = project.settings.read_effective(|s| {
+        s.project_structure
+            .facets
+            .iter()
+            .filter(|f| f.kind == "web")
+            .map(ide_core::settings::FacetConfig::web_dir)
+            .filter(|d| !d.trim().is_empty())
+            .collect()
+    });
+    if configured.is_empty() {
+        return ide_workspace::roots::eclipse::web_root(&project.root)
+            .map(|web| vec![project.root.join(web)])
+            .unwrap_or_default();
+    }
+    configured.iter().map(|d| project.root.join(d)).collect()
 }
 
 #[command(trust = always)]
@@ -181,6 +219,41 @@ pub async fn web_goto(host: &Host, window: &str, doc: DocId, pos: Pos) -> IdeRes
             }
         };
         Ok(Some(WebGoto { reference, targets }))
+    })
+    .await
+}
+
+/// Custom properties declared in `doc` (from its current text, first) and in the project's
+/// other stylesheets (from the index, so kept up to date as files change).
+#[command(trust = always)]
+pub async fn web_css_variables(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<CssVariable>> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    blocking(move || {
+        let snap = project.documents.snapshot(doc)?;
+        let own = if snap.large { Vec::new() } else { syntax.web_definitions(&snap.language, &snap.text) };
+        let mut out: Vec<CssVariable> = own
+            .into_iter()
+            .filter(|t| t.kind == CSS_VARIABLE)
+            .map(|t| CssVariable {
+                name: t.name,
+                value: t.container,
+                location: Location { path: snap.path.clone(), range: t.range, uri: None },
+            })
+            .collect();
+        out.extend(
+            project
+                .index
+                .symbols_prefixed("--", CSS_VARIABLE, MAX_CSS_VARIABLES)
+                .into_iter()
+                .filter(|m| *m.path != *snap.path)
+                .map(|m| CssVariable {
+                    name: m.name,
+                    value: m.container,
+                    location: Location { path: m.path, range: m.range, uri: None },
+                }),
+        );
+        Ok(out)
     })
     .await
 }
@@ -338,9 +411,53 @@ pub async fn fs_resolve_reference(
 ) -> IdeResult<Option<IpcPath>> {
     let project = host.project(window).ok();
     blocking(move || {
+        // A `/`-rooted path is what the server serves: in a web project that is the web content
+        // folder, before the project root and the resource folders (#8975: a JSP
+        // `<jsp:include page="/jsp/a.jsp"/>` names a file under `WebRoot/`).
+        if value.starts_with('/')
+            && let Some(project) = project.as_deref()
+            && let Some(path) =
+                web_content_roots(project).iter().find_map(|web| file_refs::resolve_served(&value, web, &from))
+        {
+            return Ok(Some(path.into()));
+        }
         let (root, resources) = project.as_deref().map(reference_roots).unzip();
         let resources = resources.unwrap_or_default();
         Ok(file_refs::resolve(&value, &from, root.as_deref(), &resources).map(Into::into))
+    })
+    .await
+}
+
+/// The file `path` names elsewhere in the project when it reaches it through a symlink: a
+/// workspace package a language server links through `node_modules`. `None` for other paths.
+#[command(trust = always)]
+pub async fn fs_real_project_path(host: &Host, window: &str, path: IpcPath) -> IdeResult<Option<IpcPath>> {
+    let Ok(project) = host.project(window) else { return Ok(None) };
+    let root = project.root.clone();
+    blocking(move || Ok(real_project_path(&path, &root).map(Into::into))).await
+}
+
+/// Only for paths spelled under the (canonical) project `root`: shares and other paths are not probed.
+fn real_project_path(path: &Path, root: &Path) -> Option<PathBuf> {
+    if !path.starts_with(root) || ide_core::network_path::is_network_path(path) {
+        return None;
+    }
+    let real = dunce::canonicalize(path).ok()?;
+    (real != path && real.starts_with(root)).then_some(real)
+}
+
+/// The file whose folder a path typed in `doc` resolves against.
+///
+/// A notebook's cell is a document of the language servers only, and its own uri names no file:
+/// a relative path typed there has to resolve from the notebook, as it does from a text file.
+#[command(trust = always)]
+pub async fn nav_document_file(host: &Host, window: &str, doc: DocId) -> IdeResult<Option<IpcPath>> {
+    let project = host.project(window)?;
+    blocking(move || {
+        if let Ok(snap) = project.documents.snapshot(doc) {
+            return Ok(Some(snap.path));
+        }
+        Ok(project.lsp.cell_text(doc).map(|cell| IpcPath::from(cell.path)))
     })
     .await
 }
@@ -414,10 +531,11 @@ pub async fn nav_python_stubs(host: &Host, window: &str, doc: DocId) -> IdeResul
             return Ok(PythonStubLinks { candidates: watched, ..Default::default() });
         };
         // A counterpart too large to parse still opens; it just gets no markers.
+        let limit = project.documents.max_code_insight_bytes();
         let other = match project.documents.text_of(&counterpart) {
-            Some(text) => Some(text).filter(|t| t.len() as u64 <= ide_vfs::LARGE_FILE_THRESHOLD),
+            Some(text) => Some(text).filter(|t| t.len() as u64 <= limit),
             None => std::fs::metadata(&counterpart)
-                .is_ok_and(|m| m.len() <= ide_vfs::LARGE_FILE_THRESHOLD)
+                .is_ok_and(|m| m.len() <= limit)
                 .then(|| project.text_of(&counterpart))
                 .transpose()?,
         };
@@ -431,6 +549,143 @@ pub async fn nav_python_stubs(host: &Host, window: &str, doc: DocId) -> IdeResul
     .await
 }
 
+/// pytest fixtures at `pos` of a Python document: the definition pytest uses for the fixture
+/// named there (a test's parameter, a `usefixtures` / `getfixturevalue` string), and the
+/// fixtures visible where a fixture name goes, for completion.
+#[command(trust = always)]
+pub async fn nav_pytest_fixtures(host: &Host, window: &str, doc: DocId, pos: Pos) -> IdeResult<PytestFixtureAt> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    blocking(move || {
+        let snap = project.documents.snapshot(doc)?;
+        if snap.large || snap.language.as_str() != "python" {
+            return Ok(Default::default());
+        }
+        Ok(fixture_at(&project, &syntax, &snap.path, &snap.text, pos))
+    })
+    .await
+}
+
+static PYTHON_LIBRARIES: std::sync::LazyLock<PythonLibraries> = std::sync::LazyLock::new(Default::default);
+
+/// Imports that bind `name` from the packages installed in the interpreter of the Python document
+/// `doc` (its workspace member's, else the project's): PyCharm's "Import this name" for library
+/// symbols, which basedpyright offers for the project and the standard library only. The first
+/// request indexes the interpreter's `site-packages` in the background, and a change there
+/// re-indexes it; a request waits for the index until cancelled.
+#[command(trust = always)]
+pub async fn nav_python_library_imports(
+    host: &Host,
+    window: &str,
+    doc: DocId,
+    name: String,
+    request: RequestId,
+) -> IdeResult<Vec<PythonImportCandidate>> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    let config_dir = host.config_dir.clone();
+    let token = host.begin_request(request);
+    let result = blocking(move || {
+        // A notebook cell is a document of the language servers only: `documents` holds what the
+        // editor opened, so ⌥↵ on a cell's unresolved name used to answer nothing.
+        let (language, path) = match project.documents.snapshot(doc) {
+            Ok(snap) => (snap.language, snap.path.0),
+            Err(e) => match project.lsp.cell_text(doc) {
+                Some(cell) => (cell.language, cell.path),
+                None => return Err(e),
+            },
+        };
+        if language.as_str() != "python" {
+            return Ok(Vec::new());
+        }
+        let Some(python) = super::sdk::effective_python(&config_dir, &project, Some(&path)) else {
+            return Ok(Vec::new());
+        };
+        let roots = interpreter_site_packages(&python);
+        Ok(PYTHON_LIBRARIES.index(&roots, &syntax, &token).map(|index| index.candidates(&name)).unwrap_or_default())
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// Find Usages of the pytest fixture at `pos` (its definition, or a place asking for it): every
+/// test and fixture parameter, `usefixtures` and `getfixturevalue` string that gets it.
+/// None when `pos` names no fixture. Cancellable.
+#[command(trust = always)]
+pub async fn nav_pytest_fixture_usages(
+    host: &Host,
+    window: &str,
+    doc: DocId,
+    pos: Pos,
+    request: RequestId,
+) -> IdeResult<Option<PytestFixtureUsages>> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    let token = host.begin_request(request);
+    let result = blocking(move || {
+        let snap = project.documents.snapshot(doc)?;
+        if snap.large || snap.language.as_str() != "python" {
+            return Ok(None);
+        }
+        fixture_usages(&project, &syntax, &snap.path, &snap.text, pos, &|| token.is_cancelled())
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// The pytest fixture at `pos` (its definition, a place asking for it, or a read of such a
+/// parameter in a function body), without searching the project: what Rename renames.
+#[command(trust = always)]
+pub async fn nav_pytest_fixture_target(
+    host: &Host,
+    window: &str,
+    doc: DocId,
+    pos: Pos,
+) -> IdeResult<Option<PytestFixtureTarget>> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    blocking(move || {
+        let snap = project.documents.snapshot(doc)?;
+        if snap.large || snap.language.as_str() != "python" {
+            return Ok(None);
+        }
+        Ok(fixture_target(&project, &syntax, &snap.path, &snap.text, pos))
+    })
+    .await
+}
+
+/// Rename of the pytest fixture at `pos`: its definition, every place that gets it and the
+/// reads of those parameters in their functions; or the parameter or fixture the new name
+/// would clash with. Cancellable.
+#[command(trust = always)]
+pub async fn nav_pytest_fixture_rename(
+    host: &Host,
+    window: &str,
+    doc: DocId,
+    pos: Pos,
+    new_name: String,
+    request: RequestId,
+) -> IdeResult<PytestFixtureRename> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    let token = host.begin_request(request);
+    let result = blocking(move || {
+        let snap = project.documents.snapshot(doc)?;
+        let mut renamed =
+            rename_fixture(&project, &syntax, &snap.path, &snap.text, pos, &new_name, &|| token.is_cancelled())?;
+        if token.is_cancelled() {
+            return Err(ide_core::IdeError::cancelled());
+        }
+        project.documents.prepare_workspace_edit(&mut renamed.edit)?;
+        Ok(renamed)
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
 ide_command::domain!(
     nav:
     find_dirs,
@@ -438,18 +693,56 @@ ide_command::domain!(
     find_files_named,
     find_symbols,
     find_symbols_named,
+    fs_real_project_path,
     fs_resolve_reference,
     index_file_extensions,
     index_status,
     mark_recent,
+    nav_document_file,
     nav_index_definitions,
     nav_inheritance,
+    nav_pytest_fixture_rename,
+    nav_pytest_fixture_target,
+    nav_pytest_fixture_usages,
+    nav_pytest_fixtures,
+    nav_python_library_imports,
     nav_python_stubs,
     nav_resolve_module,
     path_completions,
     recent_files,
     remove_recent,
     scope_files,
+    web_css_variables,
     web_goto,
     web_unresolved_references,
 );
+
+#[cfg(all(test, unix))]
+mod real_project_path_tests {
+    use super::*;
+
+    #[test]
+    fn links_through_symlinks_resolve_to_the_file_in_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap().join("repo");
+        let core = root.join("packages/core");
+        std::fs::create_dir_all(&core).unwrap();
+        std::fs::write(core.join("_colors.scss"), "").unwrap();
+        std::fs::create_dir_all(root.join("node_modules/@scope")).unwrap();
+        std::os::unix::fs::symlink(&core, root.join("node_modules/@scope/core")).unwrap();
+        std::os::unix::fs::symlink(root.join("node_modules/@scope/core"), root.join("node_modules/again")).unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("a.scss"), "").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("node_modules/ext")).unwrap();
+
+        let real = |p: &Path| real_project_path(p, &root);
+        let colors = Some(core.join("_colors.scss"));
+        assert_eq!(real(&root.join("node_modules/@scope/core/_colors.scss")), colors);
+        assert_eq!(real(&root.join("node_modules/again/_colors.scss")), colors, "nested links");
+        assert_eq!(real(&core.join("_colors.scss")), None, "already the file itself");
+        assert_eq!(real(&root.join("node_modules/ext/a.scss")), None, "resolves outside the project");
+        assert_eq!(real(&root.join("node_modules/@scope/core/missing.scss")), None);
+        assert_eq!(real(&outside.join("a.scss")), None, "outside the project");
+    }
+}

@@ -9,34 +9,50 @@
 
 mod acp;
 mod async_questions;
+pub mod automation;
 mod catalogs;
 mod cli_update;
 mod config;
 mod conversation;
 mod elicitation;
 mod external;
+mod handoff;
 pub mod hermes;
 mod images;
+pub mod machines;
 pub mod mcp;
+pub mod mcp_registry;
+pub mod memory;
 mod model;
 mod native;
+mod node_runtime;
+pub mod plugins;
 mod provider;
 pub mod registry;
 pub mod security;
 mod shell;
 pub mod skill_installer;
 pub mod skills;
+pub mod swarm;
+mod swarm_mcp;
 mod timeline;
 mod worktree;
 
+pub use automation::*;
 pub use catalogs::AgentCatalogs;
-pub use cli_update::{AgentCliOffer, AgentCliUpdateResult};
+pub use cli_update::{AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult};
 pub use external::ExternalSession;
+pub use mcp_registry::{
+    DEFAULT_MCP_REGISTRY_URL, McpRegistryInputField, McpRegistryInputKind, McpRegistryInstallOption, McpRegistryPage,
+    McpRegistryServer, OFFICIAL_MCP_REGISTRY_URL,
+};
 pub use model::*;
+pub use provider::{LoginLaunch, gh_authenticated_accounts, gh_login_launch};
 pub use skill_installer::{
     InstallRemoteSkillRequest, RemoteSkillBrowseResult, RemoteSkillCandidate, RemoteSkillFile, RemoteSkillPreview,
     SkillScanWarning, SkillScanWarningKind,
 };
+pub use worktree::canonical_repo_root;
 
 use conversation::{Conversation, SavedSubagent, Session};
 use ide_core::{IdeError, IdeResult, IpcPath, error::ErrorKind};
@@ -53,6 +69,58 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+/// Resolves agent `id`'s interactive sign-in command without an open project.
+pub fn login_launch_without_project(
+    custom_agents_dir: Option<&Path>,
+    secrets: Option<&dyn EnvSecrets>,
+    cwd: &Path,
+    id: &str,
+) -> IdeResult<LoginLaunch> {
+    let spec = provider::load(custom_agents_dir, secrets)
+        .into_iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| IdeError::not_found(format!("unknown agent '{id}'")))?;
+    spec.login_launch(cwd, None)
+}
+
+/// The built-in agent `id` is an instance of, or `id` itself, outside a project.
+pub fn base_provider_id_without_project(custom_agents_dir: Option<&Path>, id: &str) -> String {
+    let specs = provider::load(custom_agents_dir, None);
+    specs.iter().find(|p| p.id == id).map_or(id, |p| p.base_id()).to_owned()
+}
+
+/// Queries Copilot's default CLI sign-in status alongside authenticated `gh` accounts.
+pub async fn copilot_auth_status_with(
+    custom_agents_dir: Option<&Path>,
+    secrets: Option<&dyn EnvSecrets>,
+    cwd: &Path,
+) -> CopilotAuthStatus {
+    let copilot_spec = provider::load(custom_agents_dir, secrets).into_iter().find(|p| p.id == "copilot");
+    copilot_auth_status_for(copilot_spec, cwd).await
+}
+
+async fn copilot_auth_status_for(copilot_spec: Option<provider::ProviderSpec>, cwd: &Path) -> CopilotAuthStatus {
+    let cwd_buf = cwd.to_path_buf();
+    let cli_fut = async move {
+        let spec = copilot_spec?;
+        native::copilot::probe_auth_status(spec, cwd_buf).await
+    };
+    let gh_fut = tokio::task::spawn_blocking(provider::gh_authenticated_accounts);
+    let (cli, gh) = tokio::join!(cli_fut, gh_fut);
+    let (gh_installed, gh_accounts) = gh.unwrap_or((false, Vec::new()));
+    match cli {
+        Some(cli) => CopilotAuthStatus {
+            authenticated: cli.authenticated,
+            login: cli.login,
+            auth_type: cli.auth_type,
+            status_message: cli.status_message,
+            gh_installed,
+            gh_accounts,
+        },
+        None => CopilotAuthStatus { gh_installed, gh_accounts, ..CopilotAuthStatus::default() },
+    }
+}
+
 /// Receives the events of one project's tasks.
 pub type AgentSink = Arc<dyn Fn(AgentEvent) + Send + Sync>;
 
@@ -62,12 +130,39 @@ pub type SecurityHook = Arc<dyn Fn() -> ide_core::settings::AgentSecuritySetting
 /// Returns the user's choice of the approvals new tasks start with.
 pub type NewTaskApprovalsHook = Arc<dyn Fn() -> ide_core::settings::NewTaskApprovals + Send + Sync>;
 
+/// Checks whether a canonical Git repository root is trusted before creating a worktree in it.
+pub type RepoTrustHook = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+
+/// Re-checks persisted workspace/repo trust right before a scheduled turn dispatches (including
+/// when popped from `AgentTask::queue` after waiting behind an active turn).
+pub type DispatchTrustHook = Arc<dyn Fn(&Path, Isolation) -> Result<(), String> + Send + Sync>;
+
+/// Notified when a queued scheduled turn is blocked at dispatch time (e.g. Restricted Mode or
+/// unconfirmed approval ceiling) so the host can pause the owning schedule and surface why.
+pub type ScheduledBlockedHook = Arc<dyn Fn(&ScheduledTurnMeta, &str) + Send + Sync>;
+
 /// Returns the roots of the project's workspace an agent may work in: the project and the
 /// attached projects the user trusts.
 pub type WorkspaceRootsHook = Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>;
 
 /// Returns the project's git executable (`None`: the default), which the tasks' git runs.
 pub type GitExecutableHook = Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>;
+/// Whether the project's Git integration is on (Settings › Version Control › Git).
+pub type GitEnabledHook = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Returns the user's transient network retry window and cold-reopen recovery policy.
+pub type RecoverySettingsHook = Arc<
+    dyn Fn() -> (ide_core::settings::NetworkRetryWindow, ide_core::settings::ResumeInterruptedPolicy) + Send + Sync,
+>;
+
+type NetworkProbeFn = dyn Fn(&str) -> bool + Send + Sync;
+
+const NETWORK_PROBE_INITIAL_MS: u64 = 5_000;
+const NETWORK_PROBE_MAX_MS: u64 = 60_000;
+const MAX_NETWORK_RESUMES_PER_TURN: u32 = 2;
+const MAX_AUTO_RESUMES_PER_WINDOW: usize = 3;
+const AUTO_RESUME_SLIDING_WINDOW_MS: f64 = 5.0 * 60_000.0;
+const MAX_CONCURRENT_AUTO_RESUMES: usize = 3;
 
 /// Entry changes are batched for this long before they are sent.
 const FLUSH_DELAY: Duration = Duration::from_millis(40);
@@ -75,16 +170,35 @@ const FLUSH_DELAY: Duration = Duration::from_millis(40);
 const SAVE_DELAY: Duration = Duration::from_millis(250);
 /// Updates that arrive this late after `session/load` returns are still replayed history.
 const REPLAY_GRACE: Duration = Duration::from_millis(300);
+/// Agents whose recorded sessions can become tasks (import, fork).
+const RECORDED_SESSION_AGENTS: [&str; 4] = ["claude", "codex", "copilot", "jcode"];
 /// Notifications are delivered on their own thread: the last `session/update`s of a turn
 /// can trail its `session/prompt` response by this much.
 const TURN_GRACE: Duration = Duration::from_millis(100);
+
+const CURSOR_CAPACITY_MESSAGE: &str = "Error: RetriableError: [resource_exhausted] Error";
+const CURSOR_RETRY_DELAYS: [Duration; 3] = [Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(30)];
+/// A session open can arrive before the agent finishes activating its plugins and MCP
+/// servers (OpenCode: "Location plugins did not finish activating"). That is a transient
+/// startup race. The window bounds the session-open requests and the waits between them.
+const WARMUP_WINDOW: Duration = Duration::from_secs(30);
+/// First wait before retrying a session open the agent answered with "still starting up".
+const WARMUP_DELAY: Duration = Duration::from_millis(500);
+/// Backoff cap between those startup retries.
+const WARMUP_MAX_DELAY: Duration = Duration::from_secs(4);
 const STDERR_LINES: usize = 20;
 /// An agent idle this long after its turn is stopped when it can reload its session
 /// (`session/load`): the next message starts it again where it left off.
 const IDLE_RELEASE: Duration = Duration::from_secs(5 * 60);
 /// Updates of a session's state rather than its conversation.
-const SESSION_STATE: [&str; 5] =
-    ["session_info_update", "config_option_update", "current_mode_update", "available_commands_update", "usage_update"];
+const SESSION_STATE: [&str; 6] = [
+    "session_info_update",
+    "config_option_update",
+    "current_mode_update",
+    "available_commands_update",
+    "usage_update",
+    "prompt_suggestions_update",
+];
 /// A native agent's own update: it is about to retry a failed API request (see [`AgentRetry`]).
 pub(crate) const RETRY_UPDATE: &str = "openidea_retry";
 /// A native agent's own update: the usage limits of its account (see [`AgentLimit`]).
@@ -107,6 +221,7 @@ const MAX_CHANGE_READS: usize = 4;
 pub struct AgentManager {
     shared: Arc<Shared>,
     tasks: RwLock<HashMap<String, Arc<Task>>>,
+    swarms: swarm::Swarms,
 }
 
 pub struct AgentPaths {
@@ -117,6 +232,8 @@ pub struct AgentPaths {
     pub worktrees_dir: PathBuf,
     /// Settings each agent offered last time (shared by all projects), and its commands per project.
     pub models_file: PathBuf,
+    /// Host-local npm prefixes for the IDE's built-in agent CLI installs.
+    pub cli_dir: PathBuf,
     /// Shared by every project/window on this backend.
     pub catalogs: Arc<AgentCatalogs>,
     /// User-defined agents, one `<id>.toml` each (`name`, `command`, `args`, `env`).
@@ -125,6 +242,25 @@ pub struct AgentPaths {
     pub home_dir: Option<PathBuf>,
     /// Where the values of the agent files' environment variables are kept; without it they stay in the files.
     pub env_secrets: Option<Arc<dyn EnvSecrets>>,
+}
+
+impl AgentPaths {
+    pub(crate) fn provider_specs(&self) -> Vec<provider::ProviderSpec> {
+        let mut specs = provider::load(self.custom_agents_dir.as_deref(), self.env_secrets.as_deref());
+        for spec in &mut specs {
+            // An instance launching its base's command shares the base's managed install.
+            let base = spec.base_id().to_owned();
+            if (spec.source == AgentSource::Builtin || spec.base.is_some())
+                && let Some(pkg) = cli_update::package(&base)
+                && let Some(builtin) = provider::builtin_spec(&base)
+                && spec.command == builtin.command
+                && let Some(link) = cli_update::managed_cli(&self.cli_dir.join(&base), pkg, &spec.command)
+            {
+                spec.managed_cli = link.to_str().map(str::to_owned);
+            }
+        }
+        specs
+    }
 }
 
 /// Keeps the values of agent files' environment variables (`agent/<id>/env/<name>`) out of
@@ -162,6 +298,9 @@ pub struct SkillsPolicy {
     pub workspace_roots: Vec<PathBuf>,
     /// Validated `<dir>` folders contributed by live OpenIDEA plugins (`[[contributes.skills]]`).
     pub plugin_dirs: Vec<PathBuf>,
+    /// Non-ignored `SKILL.md` file paths surfaced by the project file index, enabling discovery
+    /// of deeply nested workspace skills beyond the 2-level direct directory walk.
+    pub indexed_skill_files: Vec<PathBuf>,
 }
 
 impl Default for SkillsPolicy {
@@ -172,12 +311,19 @@ impl Default for SkillsPolicy {
             workspace_trusted: true,
             workspace_roots: Vec::new(),
             plugin_dirs: Vec::new(),
+            indexed_skill_files: Vec::new(),
         }
     }
 }
 
 /// Returns the skill policies for this project.
 pub type SkillsPolicyFn = dyn Fn() -> SkillsPolicy + Send + Sync;
+
+/// Returns the memory policies for this project.
+pub type MemoryPolicyFn = dyn Fn() -> memory::MemoryPolicy + Send + Sync;
+
+/// Returns the agent plugin policies for this project.
+pub type PluginsPolicyFn = dyn Fn() -> plugins::PluginsPolicy + Send + Sync;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct CopilotBinaryKey {
@@ -194,22 +340,53 @@ struct Shared {
     sinks: RwLock<HashMap<String, AgentSink>>,
     security: RwLock<Option<SecurityHook>>,
     new_task_approvals: RwLock<Option<NewTaskApprovalsHook>>,
+    repo_trust: RwLock<Option<RepoTrustHook>>,
+    dispatch_trust: RwLock<Option<DispatchTrustHook>>,
+    scheduled_blocked: RwLock<Option<ScheduledBlockedHook>>,
+    externally_live_tasks: Mutex<HashSet<String>>,
+    /// Per-session capability nonces (`nonce -> task_id`) minted for built-in MCP stdio entries;
+    /// each entry is automatically dropped when its owning [`Live`] session closes.
+    mcp_session_nonces: Arc<Mutex<HashMap<String, McpNonceOwner>>>,
+    swarm_mcp: swarm_mcp::SwarmMcp,
+    recovery_settings: RwLock<Option<RecoverySettingsHook>>,
+    network_probe_hook: RwLock<Option<Arc<NetworkProbeFn>>>,
+    network_probe_initial_ms: AtomicU64,
+    network_probe_max_ms: AtomicU64,
+    instance_id: String,
+    reconciled: AtomicBool,
     workspace_roots: RwLock<Option<WorkspaceRootsHook>>,
     git_executable: RwLock<Option<GitExecutableHook>>,
+    git_enabled: RwLock<Option<GitEnabledHook>>,
     change_reads: Arc<tokio::sync::Semaphore>,
+    /// Change reads of the same task and view in progress: one runs at a time, and the
+    /// requests that wait for it share the next one (`ReadFlights`).
+    change_flights: ReadFlights<Vec<AgentChange>>,
+    grouped_flights: ReadFlights<AgentChanges>,
+    turn_flights: ReadFlights<Vec<AgentChange>>,
     known: Arc<Mutex<HashMap<String, Known>>>,
     providers: RwLock<Vec<provider::ProviderSpec>>,
     /// Last probe of each provider.
     probes: Mutex<HashMap<String, AgentProbe>>,
+    /// `type: "terminal"` login arguments reported during `initialize`, by provider id.
+    terminal_auth_args: RwLock<HashMap<String, Vec<String>>>,
     /// Copilot CLI installs where `--headless` failed and fell back to `--acp`.
     copilot_acp_fallback: Mutex<HashSet<CopilotBinaryKey>>,
     /// [`IDLE_RELEASE`], in milliseconds (shorter in tests).
     idle_release_ms: AtomicU64,
     mcp_servers_hook: RwLock<Option<Arc<McpServersFn>>>,
     mcp_executable_hook: RwLock<Option<Arc<McpExecutableFn>>>,
+    /// Other machines swarm members can run on.
+    machines: RwLock<Option<Arc<dyn machines::Machines>>>,
     skills_policy_hook: RwLock<Option<Arc<SkillsPolicyFn>>>,
+    memory_policy_hook: RwLock<Option<Arc<MemoryPolicyFn>>>,
+    plugins_policy_hook: RwLock<Option<Arc<PluginsPolicyFn>>>,
     /// Monotonic id for [`AgentEvent::Attention`] episodes.
     attention_seq: AtomicU64,
+    /// Bumped on every [`AgentManager::shutdown`]: in-flight turns, session opens,
+    /// permissions, notifications and delayed saves started before a shutdown check
+    /// their captured epoch and exit quietly instead of failing the task or overwriting
+    /// what shutdown persisted.
+    shutdown_epoch: AtomicU64,
 }
 
 /// What an agent offered, for the New Task page.
@@ -246,8 +423,41 @@ impl Shared {
         self.providers.read().iter().find(|p| p.id == id).cloned()
     }
 
+    /// The built-in id agent `id` is an instance of, or else `id` itself.
+    fn base_id(&self, id: &str) -> String {
+        self.providers.read().iter().find(|p| p.id == id).map_or(id, |p| p.base_id()).to_owned()
+    }
+
     fn env_secrets(&self) -> Option<&dyn EnvSecrets> {
         self.paths.env_secrets.as_deref()
+    }
+
+    fn shutdown_epoch(&self) -> u64 {
+        self.shutdown_epoch.load(Ordering::Acquire)
+    }
+
+    fn shut_down_since(&self, epoch: u64) -> bool {
+        self.shutdown_epoch.load(Ordering::Acquire) != epoch
+    }
+
+    fn recovery_settings(
+        &self,
+    ) -> (ide_core::settings::NetworkRetryWindow, ide_core::settings::ResumeInterruptedPolicy) {
+        self.recovery_settings.read().as_ref().map(|hook| hook()).unwrap_or((
+            ide_core::settings::NetworkRetryWindow::Hour1,
+            ide_core::settings::ResumeInterruptedPolicy::Ask,
+        ))
+    }
+
+    async fn probe_network(&self, provider: &str) -> bool {
+        let hook = self.network_probe_hook.read().clone();
+        let provider = self.base_id(provider);
+        tokio::task::spawn_blocking(move || match hook {
+            Some(hook) => hook(&provider),
+            None => default_network_probe(&provider),
+        })
+        .await
+        .unwrap_or(false)
     }
 
     fn copilot_binary_key(&self, spec: &provider::ProviderSpec) -> CopilotBinaryKey {
@@ -289,23 +499,28 @@ impl Shared {
         provider: &str,
         init: &acp::Negotiated,
         overrides: &BTreeMap<String, bool>,
+        session_nonce: Option<&str>,
     ) -> McpForSession {
         let builtin_off = overrides.get(mcp::BUILTIN_MCP_NAME) == Some(&false);
         let mut servers = if builtin_off {
             Vec::new()
         } else {
             let exe = self.mcp_executable_hook.read().as_ref().and_then(|hook| hook());
-            stdio_mcp_servers(exe.as_deref(), init.mcp_stdio(), &self.paths.project_root)
+            stdio_mcp_servers(exe.as_deref(), init.mcp_stdio(), &self.paths.project_root, session_nonce)
         };
-        let configured = self.mcp_servers_hook.read().as_ref().map(|hook| hook()).unwrap_or_default();
+        let configured = self.effective_mcp_servers();
         servers.extend(mcp::acp_mcp_servers(&configured, provider, init, overrides));
         let off = Self::mcp_off(&configured, provider, overrides);
         McpForSession { servers, off }
     }
 
     fn mcp_servers_off_for_session(&self, provider: &str, overrides: &BTreeMap<String, bool>) -> Vec<String> {
-        let configured = self.mcp_servers_hook.read().as_ref().map(|hook| hook()).unwrap_or_default();
+        let configured = self.effective_mcp_servers();
         Self::mcp_off(&configured, provider, overrides)
+    }
+
+    fn effective_mcp_servers(&self) -> Vec<McpServer> {
+        self.mcp_servers_hook.read().as_ref().map(|hook| hook()).unwrap_or_default()
     }
 
     fn mcp_off(configured: &[McpServer], provider: &str, overrides: &BTreeMap<String, bool>) -> Vec<String> {
@@ -324,10 +539,34 @@ impl Shared {
         self.config_for_new_task(config, provider)
     }
 
+    fn session_config(&self, provider: &str, wanted: &[AgentConfigChoice]) -> Vec<AgentConfigOption> {
+        let catalog = self.paths.catalogs.cached(self, provider);
+        let mut levels = self.thought_levels_for_new_task(catalog.thought_levels, provider);
+        let mut config = self.config_for_new_task(catalog.config, provider);
+        for choice in wanted {
+            if let Some(o) = config.iter_mut().find(|o| o.id == choice.id) {
+                o.current = Some(choice.value.clone());
+            }
+        }
+        if let Some(model) = model_of(&config)
+            && let Some(levels) = levels.remove(&model)
+        {
+            config.extend(levels.into_iter().map(|mut o| {
+                if let Some(choice) =
+                    wanted.iter().find(|c| c.id == o.id && o.values.iter().any(|v| v.value == c.value))
+                {
+                    o.current = Some(choice.value.clone());
+                }
+                o
+            }));
+        }
+        config
+    }
+
     fn config_for_new_task(&self, mut config: Vec<AgentConfigOption>, provider: &str) -> Vec<AgentConfigOption> {
         // Model-specific options are offered separately, never as provider-wide defaults.
         config.retain(|o| !config::is_per_model_option(o));
-        config::add_client_options(provider, &mut config);
+        config::add_client_options(&self.base_id(provider), &mut config);
         let hook = self.new_task_approvals.read().clone();
         if hook.is_some_and(|ask| ask() == ide_core::settings::NewTaskApprovals::Ask) {
             config::ask_for_approvals(&mut config);
@@ -342,8 +581,9 @@ impl Shared {
         mut levels: BTreeMap<String, Vec<AgentConfigOption>>,
         provider: &str,
     ) -> BTreeMap<String, Vec<AgentConfigOption>> {
+        let base = self.base_id(provider);
         for options in levels.values_mut() {
-            config::apply_model_defaults(provider, options);
+            config::apply_model_defaults(&base, options);
         }
         levels
     }
@@ -450,10 +690,128 @@ struct TaskFile {
     /// The user named the task: its agent's own title updates no longer replace it.
     #[serde(default, skip_serializing_if = "is_false")]
     title_renamed: bool,
+    /// Title showing before the user named the task, so a blank rename can restore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auto_title: Option<String>,
+    /// [`NewAgentTask::ephemeral`]: the task file is never written, and new sessions ask the
+    /// agent not to save their history.
+    #[serde(default, skip_serializing_if = "is_false")]
+    ephemeral: bool,
+    /// Start the first session as a fork of a recorded native one (once).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_native_fork: Option<ForkStart>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    needs_handoff: bool,
+}
+
+/// A task file with its history left unread: what is decoded for every task at startup.
+#[derive(Deserialize)]
+struct SavedHead {
+    entries: Counted,
+    #[serde(default, rename = "subagents")]
+    _subagents: serde::de::IgnoredAny,
+    #[serde(default, rename = "turn")]
+    _turn: serde::de::IgnoredAny,
+    #[serde(default, rename = "turns")]
+    _turns: serde::de::IgnoredAny,
+    #[serde(flatten)]
+    rest: serde_json::Map<String, Value>,
+}
+
+/// The history in a task file, the rest left unread.
+#[derive(Deserialize)]
+struct SavedBody {
+    entries: Vec<Value>,
+    #[serde(default)]
+    subagents: Vec<SavedSubagent>,
+    #[serde(default)]
+    turn: Option<worktree::TurnStart>,
+    #[serde(default)]
+    turns: Vec<Option<worktree::TurnStart>>,
+}
+
+/// The length of a JSON array, its items skipped.
+struct Counted(usize);
+
+impl<'de> Deserialize<'de> for Counted {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Counted;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an array")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Counted, A::Error> {
+                let mut n = 0;
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                    n += 1;
+                }
+                Ok(Counted(n))
+            }
+        }
+        deserializer.deserialize_seq(Visitor)
+    }
+}
+
+/// A task file without its history (empty in the result), and how many entries its
+/// conversation has.
+fn read_head(bytes: &[u8]) -> Result<(TaskFile, usize), String> {
+    let head: SavedHead = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let mut rest = head.rest;
+    rest.insert("entries".into(), json!([]));
+    let file = serde_json::from_value::<TaskFile>(upgrade(Value::Object(rest))).map_err(|e| e.to_string())?;
+    Ok((file, head.entries.0))
+}
+
+/// The history saved in the task file at `path`.
+fn read_body(path: &Path) -> Result<History, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let body: SavedBody = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    drop(bytes);
+    let entries = body
+        .entries
+        .into_iter()
+        .map(|mut entry| {
+            upgrade_entry(&mut entry);
+            serde_json::from_value::<AgentEntry>(entry)
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    Ok(History::new(entries, body.subagents, body.turn, body.turns))
+}
+
+/// A session to start as a fork of the recorded one: its source, and the id the host
+/// chooses for the fork (claude); codex assigns its own.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ForkStart {
+    source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
+    /// The source's turns the fork keeps; the agent drops the rest as it forks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turns: Option<u32>,
+}
+
+/// A canonical lowercase UUID, the only session id shape either native agent writes.
+fn canonical_uuid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+            }
+        })
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct PendingModel {
+    /// Native Codex intent, including when this model cannot expose a Fast control.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retained_service_tier: Option<AgentConfigChoice>,
     model: AgentConfigChoice,
     candidate: Option<AgentConfigValue>,
     options: Vec<AgentConfigOption>,
@@ -469,6 +827,11 @@ impl PendingModel {
         });
         wanted.push(self.model.clone());
         wanted.extend(self.choices.iter().cloned());
+        if let Some(choice) = &self.retained_service_tier
+            && !wanted.iter().any(|c| c.id == choice.id)
+        {
+            wanted.push(choice.clone());
+        }
     }
 }
 
@@ -485,10 +848,96 @@ impl Drop for BusyGuard {
     }
 }
 
+/// A task's conversation and the checkout as each of its turns started.
+#[derive(Default)]
+struct History {
+    conversation: Conversation,
+    /// See `TaskFile::turns`.
+    turns: Vec<Option<Arc<worktree::TurnStart>>>,
+    /// The task file's conversation couldn't be read: the task shows an empty one, and saving
+    /// it is refused so the file keeps what it has.
+    unreadable: bool,
+}
+
+impl History {
+    fn new(
+        entries: Vec<AgentEntry>,
+        subagents: Vec<SavedSubagent>,
+        turn: Option<worktree::TurnStart>,
+        turns: Vec<Option<worktree::TurnStart>>,
+    ) -> Self {
+        let conversation = Conversation::restore(entries, subagents);
+        let mut turns: Vec<_> = turns.into_iter().map(|t| t.map(Arc::new)).collect();
+        // Saved with the last turn's only: the turns before it have none.
+        if turns.is_empty()
+            && let Some(last) = turn
+        {
+            turns.resize(turn_starts(&conversation.main.entries).len().saturating_sub(1), None);
+            turns.push(Some(Arc::new(last)));
+        }
+        Self { conversation, turns, unreadable: false }
+    }
+
+    /// The history saved in the task file at `path`, settled: the agent that was running
+    /// when it was saved did not survive the restart.
+    fn read(path: &Path) -> Self {
+        match read_body(path) {
+            Ok(mut history) => {
+                history.conversation.settle(now_ms());
+                history
+            }
+            Err(e) => {
+                tracing::warn!("reading the conversation of agent task {}: {e}", path.display());
+                Self { unreadable: true, ..Self::default() }
+            }
+        }
+    }
+}
+
+/// A task's [`History`], read from its file the first time anything needs it: most tasks of
+/// a project aren't opened between two starts, and their conversations are most of what the
+/// task store holds.
+struct StoredHistory {
+    /// The task file, for a history not read yet.
+    file: Option<PathBuf>,
+    history: std::cell::OnceCell<History>,
+}
+
+impl StoredHistory {
+    fn loaded(history: History) -> Self {
+        Self { file: None, history: std::cell::OnceCell::from(history) }
+    }
+
+    fn on_disk(file: PathBuf) -> Self {
+        Self { file: Some(file), history: std::cell::OnceCell::new() }
+    }
+
+    /// Whether the history is already loaded in memory.
+    fn is_loaded(&self) -> bool {
+        self.history.get().is_some()
+    }
+}
+
+impl std::ops::Deref for StoredHistory {
+    type Target = History;
+
+    fn deref(&self) -> &History {
+        self.history.get_or_init(|| self.file.as_deref().map(History::read).unwrap_or_default())
+    }
+}
+
+impl std::ops::DerefMut for StoredHistory {
+    fn deref_mut(&mut self) -> &mut History {
+        let _ = &**self;
+        self.history.get_mut().expect("the history was just read")
+    }
+}
+
 struct TaskState {
     task: AgentTask,
     session_id: Option<String>,
-    conversation: Conversation,
+    /// The conversation and its turns' checkouts, read from the task file on first use.
+    history: StoredHistory,
     wanted: Vec<AgentConfigChoice>,
     pending_model: Option<PendingModel>,
     model_choice: u64,
@@ -497,13 +946,23 @@ struct TaskState {
     saved: Option<String>,
     /// See `TaskFile::touched`.
     touched: Option<Arc<BTreeSet<String>>>,
-    /// See `TaskFile::turns`.
-    turns: Vec<Option<Arc<worktree::TurnStart>>>,
     pending_rollback: u32,
     /// The user named the task; see `TaskFile::title_renamed`.
     title_renamed: bool,
+    /// See `TaskFile::auto_title`.
+    auto_title: Option<String>,
+    /// [`NewAgentTask::ephemeral`].
+    ephemeral: bool,
+    /// See `TaskFile::pending_native_fork`: cleared once a session is established.
+    pending_native_fork: Option<ForkStart>,
+    needs_handoff: bool,
     /// A turn is running or about to (prompts arriving now are queued).
     busy: bool,
+    /// Prompt handed to a spawned `run()` before `show_prompt` has appended it to `entries`,
+    /// so a shutdown landing in between still preserves it.
+    pending_prompt: Option<AgentPrompt>,
+    /// Scheduled-turn provenance active during the current turn (checked on `open_session` too).
+    active_scheduled_turn: Option<ScheduledTurnMeta>,
     /// Background tasks the agent reported as running (`run_in_background` commands and
     /// the like), as it sent them: unlike a turn they outlive it, so an idle release
     /// waits for the last one. A (re)started process runs nothing yet.
@@ -514,6 +973,19 @@ struct TaskState {
 }
 
 impl TaskState {
+    fn change_status(&mut self, status: AgentStatus, error: Option<String>) {
+        self.task.retry = None;
+        if matches!(status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::Archived) {
+            self.task.interrupted = None;
+            self.task.unread = false;
+        } else if matches!(status, AgentStatus::Failed | AgentStatus::Limited | AgentStatus::NeedsInput) {
+            self.task.interrupted = None;
+        }
+        self.task.status = status;
+        self.task.error = error;
+        self.task.updated_ms = now_ms();
+    }
+
     fn snapshot(&self) -> AgentTask {
         let mut task = self.task.clone();
         if let Some(pending) = &self.pending_model
@@ -527,7 +999,12 @@ impl TaskState {
             }
             task.config.retain(|o| !config::is_per_model_option(o));
             task.config.extend(pending.options.iter().cloned().map(|mut option| {
-                if let Some(choice) = pending.choices.iter().find(|choice| choice.id == option.id) {
+                if let Some(choice) = pending
+                    .choices
+                    .iter()
+                    .chain(pending.retained_service_tier.iter())
+                    .find(|choice| choice.id == option.id)
+                {
                     option.current = Some(choice.value.clone());
                 }
                 option
@@ -551,6 +1028,46 @@ impl Drop for DiscoveringModel<'_> {
     }
 }
 
+/// Verified caller identity resolved from a live per-session MCP capability nonce.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpCallerSession {
+    pub is_automation_session: bool,
+    /// `true` while the task is actively executing an unattended scheduled turn
+    /// (`AgentAutomation`, `Send Later`, or `/loop`).
+    pub in_scheduled_turn: bool,
+    /// Set ONLY while the task is actively executing a scheduled turn of an [`AgentAutomation`].
+    /// `None` during interactive user turns, idle sessions, forks, or `Send Later` / `/loop` turns.
+    pub active_automation_id: Option<String>,
+}
+
+struct McpNonceOwner {
+    task_id: String,
+    peer: Peer,
+}
+
+struct McpSessionNonceGuard {
+    nonces: Arc<Mutex<HashMap<String, McpNonceOwner>>>,
+    nonce: String,
+}
+
+impl McpSessionNonceGuard {
+    fn issue(
+        nonces: &Arc<Mutex<HashMap<String, McpNonceOwner>>>,
+        task: &str,
+        peer: &Peer,
+    ) -> std::io::Result<Arc<Self>> {
+        let nonce = ide_mcp::mint_session_nonce()?;
+        nonces.lock().insert(nonce.clone(), McpNonceOwner { task_id: task.into(), peer: peer.clone() });
+        Ok(Arc::new(Self { nonces: nonces.clone(), nonce }))
+    }
+}
+
+impl Drop for McpSessionNonceGuard {
+    fn drop(&mut self) {
+        self.nonces.lock().remove(&self.nonce);
+    }
+}
+
 /// A running agent and its session.
 #[derive(Clone)]
 struct Live {
@@ -565,6 +1082,8 @@ struct Live {
     /// `session/load`: the process can be stopped between turns and the session reloaded.
     resumable: bool,
     init: acp::Negotiated,
+    mcp_nonce: Option<Arc<McpSessionNonceGuard>>,
+    _swarm_session: Option<Arc<swarm_mcp::SwarmSession>>,
 }
 
 struct Task {
@@ -572,18 +1091,25 @@ struct Task {
     shared: Arc<Shared>,
     state: Mutex<TaskState>,
     live: Mutex<Option<Live>>,
+    /// Peer currently running `open_session` before it is published to `live`, so `kill()`
+    /// can terminate it immediately during shutdown, archive or delete.
+    connecting_peer: Mutex<Option<Peer>>,
+    /// Rejects late messages from the previous provider after a handoff.
+    provider_generation: AtomicU64,
     /// Serializes starting the agent.
     connecting: tokio::sync::Mutex<()>,
     /// Serializes replies from multiple windows to the same async question.
     answering_questions: tokio::sync::Mutex<()>,
-    /// Unanswered permission requests: where to send the chosen option id.
-    permissions: Mutex<HashMap<u32, std::sync::mpsc::Sender<Option<String>>>>,
+    /// Unanswered permission requests and forms, by the `id` of their `AgentEntry::Permission`.
+    permissions: Mutex<HashMap<u32, PendingRequest>>,
     next_permission: AtomicU32,
     /// Set while `session/load` replays the session's history.
     replaying: AtomicBool,
     /// The task has a session but none of its history (an imported session): the next load's
     /// replay becomes the task's history instead of being dropped.
     adopting_replay: AtomicBool,
+    /// A background load of the recorded session started in this run (see `load_recorded_session`).
+    recorded_load_started: AtomicBool,
     /// The saved session failed to load and the user was told: the next start opens a new one.
     start_fresh: AtomicBool,
     /// The current turn is being cancelled to send the first queued message right away.
@@ -591,6 +1117,18 @@ struct Task {
     /// The user stopped the current turn. A stop that reaches the agent before it took the
     /// prompt can be ignored, so it is sent again once the turn shows signs of life.
     cancel_pending: AtomicBool,
+    /// Set when the user explicitly clicked Stop (rather than steering/shutting down), so an
+    /// active turn or network retry wait settles to plain `Ready` instead of `Failed`/`Interrupted`.
+    explicit_stop: AtomicBool,
+    /// One-shot flag armed from the Close/Quit guard dialog so `finish_shutdown` records
+    /// `auto_resume_once: true` on the interrupted task.
+    auto_resume_on_close: AtomicBool,
+    /// Wakes `wait_for_network` immediately for an explicit user "Resume Now".
+    force_resume_now: AtomicBool,
+    /// Notified on browser `online`, explicit Stop, Resume Now, or recovery window edits.
+    network_poke: tokio::sync::Notify,
+    /// Sliding-window timestamps of automatic resumes to guard against crash/retry loops.
+    auto_resume_times: Mutex<VecDeque<f64>>,
     /// The agent reported something for the current turn.
     turn_started: AtomicBool,
     /// Turns sent so far: an idle release scheduled before the latest one is void.
@@ -602,6 +1140,8 @@ struct Task {
     mcp_reload_pending: AtomicBool,
     /// Turned on when per-session skill overrides changed while a turn was busy; dropped once idle.
     skills_reload_pending: AtomicBool,
+    /// Turned on when per-session memory overrides changed while a turn was busy; dropped once idle.
+    memory_reload_pending: AtomicBool,
     /// Settings already sent this session (`(option, value)`), so a refusal is not retried.
     config_sent: Mutex<HashSet<(String, String)>>,
     dirty: Mutex<BTreeSet<(Session, usize)>>,
@@ -614,6 +1154,16 @@ struct Task {
     save_scheduled: AtomicBool,
     /// Held while the file is written, so saves land in order and none follows a delete.
     file: Mutex<SavedFile>,
+}
+
+/// A request of the agent that waits for the user.
+struct PendingRequest {
+    /// The session it was asked for: the task's own (`None`) or a subagent's.
+    session: Session,
+    /// Its JSON-RPC id, which the agent names to withdraw it.
+    rpc_id: Option<Value>,
+    /// Where to send the chosen option id; `None` cancels the request.
+    reply: std::sync::mpsc::Sender<Option<String>>,
 }
 
 /// What the task's file on disk holds.
@@ -631,22 +1181,53 @@ impl AgentManager {
         self.shared.idle_release_ms.store(delay.as_millis() as u64, Ordering::Relaxed);
     }
 
+    #[cfg(test)]
+    fn set_network_probe(&self, probe: impl Fn(&str) -> bool + Send + Sync + 'static) {
+        *self.shared.network_probe_hook.write() = Some(Arc::new(probe));
+    }
+
+    #[cfg(test)]
+    fn set_network_probe_delays(&self, initial_ms: u64, max_ms: u64) {
+        self.shared.network_probe_initial_ms.store(initial_ms, Ordering::Relaxed);
+        self.shared.network_probe_max_ms.store(max_ms, Ordering::Relaxed);
+    }
+
     /// Loads the project's saved tasks. Spawned work runs on `runtime`.
     pub fn new(paths: AgentPaths, runtime: tokio::runtime::Handle) -> Self {
+        Self::new_with_live_tasks(paths, runtime, &HashSet::new())
+    }
+
+    /// Loads the project's saved tasks, leaving `externally_live` tasks (currently running in
+    /// another OpenIDEA worker process) untouched instead of marking them interrupted.
+    pub fn new_with_live_tasks(
+        paths: AgentPaths,
+        runtime: tokio::runtime::Handle,
+        externally_live: &HashSet<String>,
+    ) -> Self {
         let connector: Connector = Arc::new(|spec, cwd, client, on_stderr| match spec.driver {
             provider::Driver::Acp => {
-                Peer::spawn_framed(&spec.command, &spec.args, cwd, &spec.env, client, on_stderr, Framing::Lines)
+                Peer::spawn_framed(spec.executable(), &spec.args, cwd, &spec.env, client, on_stderr, Framing::Lines)
             }
             provider::Driver::Codex => native::codex::connect(spec, cwd, client, on_stderr),
             provider::Driver::Claude => native::claude::connect(spec, cwd, client, on_stderr),
             provider::Driver::Copilot => native::copilot::connect(spec, cwd, client, on_stderr),
         });
-        Self::with_connector(paths, runtime, connector)
+        Self::with_connector_and_live(paths, runtime, connector, externally_live)
     }
 
+    #[cfg(test)]
     fn with_connector(paths: AgentPaths, runtime: tokio::runtime::Handle, connector: Connector) -> Self {
+        Self::with_connector_and_live(paths, runtime, connector, &HashSet::new())
+    }
+
+    fn with_connector_and_live(
+        paths: AgentPaths,
+        runtime: tokio::runtime::Handle,
+        connector: Connector,
+        externally_live: &HashSet<String>,
+    ) -> Self {
         let known = paths.catalogs.store(&paths.models_file);
-        let providers = RwLock::new(provider::load(paths.custom_agents_dir.as_deref(), paths.env_secrets.as_deref()));
+        let providers = RwLock::new(paths.provider_specs());
         let shared = Arc::new(Shared {
             paths,
             runtime,
@@ -654,18 +1235,39 @@ impl AgentManager {
             sinks: RwLock::new(HashMap::new()),
             security: RwLock::new(None),
             new_task_approvals: RwLock::new(None),
+            repo_trust: RwLock::new(None),
+            dispatch_trust: RwLock::new(None),
+            scheduled_blocked: RwLock::new(None),
+            externally_live_tasks: Mutex::new(externally_live.clone()),
+            mcp_session_nonces: Arc::new(Mutex::new(HashMap::new())),
+            swarm_mcp: Default::default(),
+            recovery_settings: RwLock::new(None),
+            network_probe_hook: RwLock::new(None),
+            network_probe_initial_ms: AtomicU64::new(NETWORK_PROBE_INITIAL_MS),
+            network_probe_max_ms: AtomicU64::new(NETWORK_PROBE_MAX_MS),
+            instance_id: uuid::Uuid::new_v4().simple().to_string(),
+            reconciled: AtomicBool::new(false),
             workspace_roots: RwLock::new(None),
             git_executable: RwLock::new(None),
+            git_enabled: RwLock::new(None),
             change_reads: Arc::new(tokio::sync::Semaphore::new(MAX_CHANGE_READS)),
+            change_flights: ReadFlights::default(),
+            grouped_flights: ReadFlights::default(),
+            turn_flights: ReadFlights::default(),
             known,
             providers,
             probes: Mutex::new(HashMap::new()),
+            terminal_auth_args: RwLock::new(HashMap::new()),
             copilot_acp_fallback: Mutex::new(HashSet::new()),
             idle_release_ms: AtomicU64::new(IDLE_RELEASE.as_millis() as u64),
             mcp_servers_hook: RwLock::new(None),
             mcp_executable_hook: RwLock::new(None),
+            machines: RwLock::new(None),
             skills_policy_hook: RwLock::new(None),
+            memory_policy_hook: RwLock::new(None),
+            plugins_policy_hook: RwLock::new(None),
             attention_seq: AtomicU64::new(0),
+            shutdown_epoch: AtomicU64::new(0),
         });
         shared.paths.catalogs.subscribe(&shared);
         let mut tasks = HashMap::new();
@@ -674,26 +1276,47 @@ impl AgentManager {
             if path.extension().is_none_or(|e| e != "json") {
                 continue;
             }
-            match std::fs::read(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string()))
-                .and_then(|v| serde_json::from_value::<TaskFile>(upgrade(v)).map_err(|e| e.to_string()))
-            {
-                Ok(mut f) => {
-                    // The agent process did not survive the restart: whatever was in flight is over.
-                    if matches!(f.task.status, AgentStatus::Running | AgentStatus::NeedsInput | AgentStatus::Starting) {
+            // Only the task's own fields: its conversation is read when something needs it.
+            match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| read_head(&b)) {
+                Ok((mut f, entries)) => {
+                    let is_remote_live = externally_live.contains(&f.task.id);
+                    // The agent process did not survive the restart unless another live worker owns it.
+                    if !is_remote_live
+                        && matches!(
+                            f.task.status,
+                            AgentStatus::Running | AgentStatus::NeedsInput | AgentStatus::Starting
+                        )
+                    {
+                        let was_waiting_for_input = f.task.status == AgentStatus::NeedsInput;
+                        let approval_mode = config::approval_fingerprint(&f.task.config);
                         f.task.status = AgentStatus::Ready;
+                        f.task.error = None;
+                        f.task.unread = true;
+                        f.task.interrupted = Some(Box::new(AgentInterrupted {
+                            reason: InterruptionReason::UnexpectedExit,
+                            at_ms: f.task.updated_ms,
+                            was_waiting_for_input,
+                            approval_mode,
+                            auto_resume_once: false,
+                        }));
                     }
-                    f.task.retry = None;
-                    f.task.background.clear();
-                    let task = Task::restore(f, shared.clone());
-                    task.state.lock().conversation.settle(now_ms());
+                    if !is_remote_live {
+                        f.task.retry = None;
+                        f.task.background.clear();
+                    }
+                    // What an archived task's agent offered is only a cache, and a long list
+                    // repeated in every archived task: its next session reports its own.
+                    if f.task.status == AgentStatus::Archived {
+                        f.task.commands = Vec::new();
+                    }
+                    let task = Task::restore_saved(f, entries, path, shared.clone());
                     tasks.insert(task.id.clone(), task);
                 }
                 Err(e) => tracing::warn!("skipping agent task {}: {e}", path.display()),
             }
         }
-        Self { shared, tasks: RwLock::new(tasks) }
+        let swarms = swarm::Swarms::load(swarm::dir_for(&shared.paths.store_dir));
+        Self { shared, tasks: RwLock::new(tasks), swarms }
     }
 
     /// Routes events to `sink`, replacing only the sink `subscriber` (a view of the project) had;
@@ -729,6 +1352,32 @@ impl AgentManager {
         *self.shared.new_task_approvals.write() = Some(hook);
     }
 
+    /// Sets the callback that verifies whether a canonical Git repository root is trusted
+    /// before creating a worktree in it.
+    pub fn set_repo_trust_hook(&self, hook: RepoTrustHook) {
+        *self.shared.repo_trust.write() = Some(hook);
+    }
+
+    /// Sets the callback that re-checks persisted trust right before dispatching a scheduled turn.
+    pub fn set_dispatch_trust_hook(&self, hook: DispatchTrustHook) {
+        *self.shared.dispatch_trust.write() = Some(hook);
+    }
+
+    /// Sets the callback invoked when a queued scheduled turn is blocked at dispatch time.
+    pub fn set_scheduled_blocked_hook(&self, hook: ScheduledBlockedHook) {
+        *self.shared.scheduled_blocked.write() = Some(hook);
+    }
+
+    /// Sets the callback that reads session recovery and transient network retry settings.
+    pub fn set_recovery_settings_hook(&self, hook: RecoverySettingsHook) {
+        *self.shared.recovery_settings.write() = Some(hook);
+    }
+
+    /// Unique identifier for this `AgentManager` process incarnation.
+    pub fn instance_id(&self) -> &str {
+        &self.shared.instance_id
+    }
+
     /// Sets the callback that lists the workspace roots offered to agents besides a task's own.
     pub fn set_workspace_roots_hook(&self, hook: WorkspaceRootsHook) {
         *self.shared.workspace_roots.write() = Some(hook);
@@ -739,34 +1388,81 @@ impl AgentManager {
         *self.shared.git_executable.write() = Some(hook);
     }
 
+    /// Sets the callback that tells whether Git integration is on; off, tasks run no git.
+    pub fn set_git_enabled_hook(&self, hook: GitEnabledHook) {
+        *self.shared.git_enabled.write() = Some(hook);
+    }
+
+    /// Directory holding linked Git worktrees created for agent tasks of this project.
+    pub fn worktrees_dir(&self) -> &Path {
+        &self.shared.paths.worktrees_dir
+    }
+
     /// The agents (custom ones re-read), whether each is installed, and what they offered last time.
     pub fn providers(&self) -> Vec<AgentProvider> {
-        let specs = provider::load(self.shared.paths.custom_agents_dir.as_deref(), self.shared.env_secrets());
+        let specs = self.shared.paths.provider_specs();
+        {
+            let mut prev = self.shared.providers.write();
+            let mut probes = self.shared.probes.lock();
+            probes.retain(|id, _| {
+                let old = prev.iter().find(|p| &p.id == id);
+                let new = specs.iter().find(|p| &p.id == id);
+                matches!((old, new), (Some(a), Some(b)) if a.executable() == b.executable() && a.args == b.args && a.env == b.env)
+            });
+            *prev = specs.clone();
+        }
         let in_use: std::collections::HashSet<String> =
             self.tasks.read().values().map(|t| t.state.lock().task.provider.clone()).collect();
-        let list = specs
+        let terminal_auth = self.shared.terminal_auth_args.read();
+        specs
             .iter()
             .filter(|p| !provider::is_unlisted(p) || in_use.contains(&p.id))
             .map(|p| {
                 let mut info = provider::describe(p);
+                if !info.installed
+                    && !info.command_overridden
+                    && info.can_check_cli_update
+                    && let Some(pkg) = cli_update::package(&p.id)
+                {
+                    info.cli_install_command = cli_update::install_command(&self.shared.paths.cli_dir.join(&p.id), pkg);
+                }
+                info.can_sign_in =
+                    p.can_sign_in(&self.shared.paths.project_root, terminal_auth.get(&p.id).map(Vec::as_slice));
                 let catalog = self.shared.paths.catalogs.cached(&self.shared, &p.id);
                 info.config = self.shared.config_for_new_task(catalog.config, &p.id);
                 info.thought_levels = self.shared.thought_levels_for_new_task(catalog.thought_levels, &p.id);
                 info.commands = self.shared.known_commands(&p.id);
                 info
             })
-            .collect();
-        let mut prev = self.shared.providers.write();
-        let mut probes = self.shared.probes.lock();
-        probes.retain(|id, _| {
-            let old = prev.iter().find(|p| &p.id == id);
-            let new = specs.iter().find(|p| &p.id == id);
-            matches!((old, new), (Some(a), Some(b)) if a.command == b.command && a.args == b.args && a.env == b.env)
-        });
-        *prev = specs.clone();
-        drop(probes);
-        drop(prev);
-        list
+            .collect()
+    }
+
+    /// The built-in id agent `id` is an instance of, or else `id` itself.
+    pub fn base_provider_id(&self, id: &str) -> String {
+        self.shared.base_id(id)
+    }
+
+    /// Resolves the interactive sign-in command for agent `id`.
+    pub fn login_launch(&self, id: &str) -> IdeResult<LoginLaunch> {
+        let specs = self.shared.paths.provider_specs();
+        let spec = specs
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| IdeError::not_found(format!("unknown agent '{id}'")))?;
+        let terminal_args = self.shared.terminal_auth_args.read().get(id).cloned();
+        let launch = spec.login_launch(&self.shared.paths.project_root, terminal_args.as_deref())?;
+        self.shared.paths.catalogs.clear_failed_cooldown(&self.shared, id);
+        Ok(launch)
+    }
+
+    /// Queries Copilot's default CLI sign-in status alongside authenticated `gh` accounts.
+    pub async fn copilot_auth_status(&self) -> CopilotAuthStatus {
+        let spec = self.shared.paths.provider_specs().into_iter().find(|p| p.id == "copilot");
+        let status = copilot_auth_status_for(spec, &self.shared.paths.project_root).await;
+        if status.authenticated || !status.gh_accounts.is_empty() {
+            self.shared.paths.catalogs.clear_failed_cooldown(&self.shared, "copilot");
+        }
+        status
     }
 
     /// Overrides built-in `id`'s command with `command` (the driver and arguments stay
@@ -778,20 +1474,32 @@ impl AgentManager {
         provider::set_builtin_command(&dir, self.shared.env_secrets(), id, command.as_deref())
     }
 
-    /// Sets the environment variables built-in `id` starts with; empty clears them.
+    /// Sets the extra arguments of a directly launched built-in ACP agent; empty resets them.
+    pub fn set_builtin_additional_args(&self, id: &str, args: Vec<String>) -> IdeResult<()> {
+        let Some(dir) = self.shared.paths.custom_agents_dir.as_deref() else {
+            return Err(IdeError::unavailable("there is no custom agents directory"));
+        };
+        provider::set_builtin_additional_args(dir, self.shared.env_secrets(), id, args)
+    }
+
+    /// Sets the environment variables built-in `id` (or an instance of one) starts with; empty clears them.
     pub fn set_builtin_env(&self, id: &str, env: std::collections::BTreeMap<String, String>) -> IdeResult<()> {
         let Some(dir) = self.shared.paths.custom_agents_dir.clone() else {
             return Err(IdeError::unavailable("there is no custom agents directory"));
         };
-        provider::set_builtin_env(&dir, self.shared.env_secrets(), id, env)
+        provider::set_builtin_env(&dir, self.shared.env_secrets(), id, env)?;
+        self.shared.paths.catalogs.evict_if_idle(&self.shared, id);
+        Ok(())
     }
 
-    /// Saves a new custom ACP agent through its agent file.
+    /// Saves a new custom ACP agent, or an instance of a built-in agent, through its agent file.
     pub fn save_custom_agent(&self, input: CustomAgentInput) -> IdeResult<()> {
         let Some(dir) = self.shared.paths.custom_agents_dir.clone() else {
             return Err(IdeError::unavailable("there is no custom agents directory"));
         };
-        provider::save_custom(&dir, self.shared.env_secrets(), &input)
+        provider::save_custom(&dir, self.shared.env_secrets(), &input)?;
+        *self.shared.providers.write() = self.shared.paths.provider_specs();
+        Ok(())
     }
 
     /// Removes a custom agent's file (registry installs go through `registry_remove`).
@@ -799,7 +1507,10 @@ impl AgentManager {
         let Some(dir) = self.shared.paths.custom_agents_dir.clone() else {
             return Err(IdeError::unavailable("there is no custom agents directory"));
         };
-        provider::remove_custom(&dir, self.shared.env_secrets(), id)
+        provider::remove_custom(&dir, self.shared.env_secrets(), id)?;
+        *self.shared.providers.write() = self.shared.paths.provider_specs();
+        self.shared.paths.catalogs.evict_if_idle(&self.shared, id);
+        Ok(())
     }
 
     /// Imports a JetBrains `acp.json` file's `agent_servers` entries as custom agents.
@@ -812,7 +1523,7 @@ impl AgentManager {
 
     /// Re-reads configured/installed agents, drops cached probes, and notifies subscribers.
     pub fn reload_providers(&self) {
-        let specs = provider::load(self.shared.paths.custom_agents_dir.as_deref(), self.shared.env_secrets());
+        let specs = self.shared.paths.provider_specs();
         *self.shared.providers.write() = specs;
         self.shared.probes.lock().clear();
         self.shared.copilot_acp_fallback.lock().clear();
@@ -829,9 +1540,24 @@ impl AgentManager {
         *self.shared.mcp_executable_hook.write() = Some(Arc::from(hook));
     }
 
+    /// Lets swarm members run on other machines.
+    pub fn set_machines(&self, machines: Arc<dyn machines::Machines>) {
+        *self.shared.machines.write() = Some(machines);
+    }
+
     /// Provides the user and workspace skill policies and the workspace's trust.
     pub fn set_skills_policy_hook(&self, hook: Box<SkillsPolicyFn>) {
         *self.shared.skills_policy_hook.write() = Some(Arc::from(hook));
+    }
+
+    /// Provides the user and workspace memory policies and the workspace's trust.
+    pub fn set_memory_policy_hook(&self, hook: Box<MemoryPolicyFn>) {
+        *self.shared.memory_policy_hook.write() = Some(Arc::from(hook));
+    }
+
+    /// Provides the user and workspace agent plugin policies and the workspace's trust.
+    pub fn set_plugins_policy_hook(&self, hook: Box<PluginsPolicyFn>) {
+        *self.shared.plugins_policy_hook.write() = Some(Arc::from(hook));
     }
 
     /// The slash commands to complete for `provider`, in `task`'s directory or (without one)
@@ -843,20 +1569,32 @@ impl AgentManager {
             Some(id) => {
                 let task = self.task(id)?;
                 let s = task.state.lock();
-                (s.task.provider.clone(), s.task.commands.clone(), s.task.cwd.0.clone())
+                // A task without a session's list yet (archived, or just unarchived) offers
+                // what its agent offered last time in the project.
+                let offered = if s.task.commands.is_empty() {
+                    self.shared.known_commands(&s.task.provider)
+                } else {
+                    s.task.commands.clone()
+                };
+                (s.task.provider.clone(), offered, s.task.cwd.0.clone())
             }
             None => (provider.to_owned(), self.shared.known_commands(provider), self.shared.paths.project_root.clone()),
         };
         // Commands the agent implements itself and never lists (its CLI builtins):
         // merged without duplicating what `availableCommands` or the disk offer.
         let mut offered = offered;
-        if task.is_none()
-            && let Some(spec) =
-                provider::load(self.shared.paths.custom_agents_dir.as_deref(), self.shared.env_secrets())
+        if task.is_none() {
+            let shared = self.shared.clone();
+            let provider_id = provider.clone();
+            let flight = blocking(move || {
+                Ok(shared
+                    .paths
+                    .provider_specs()
                     .into_iter()
-                    .find(|spec| spec.id == provider)
-        {
-            let (_, flight) = self.shared.paths.catalogs.request(&self.shared, spec, false, None);
+                    .find(|spec| spec.id == provider_id)
+                    .and_then(|spec| shared.paths.catalogs.request(&shared, spec, false, None).1))
+            })
+            .await?;
             if let Some(mut ready) = flight {
                 while !*ready.borrow_and_update() {
                     if ready.changed().await.is_err() {
@@ -866,23 +1604,26 @@ impl AgentManager {
             }
             offered = self.shared.known_commands(&provider);
         }
-        for command in builtin_commands(&provider) {
+        let base_id = self.shared.base_id(&provider);
+        for command in builtin_commands(&base_id) {
             if !offered.iter().any(|c| c.name == command.name) {
                 offered.push(command);
             }
         }
         let home = self.shared.paths.home_dir.clone();
-        if provider == "hermes" || provider.starts_with("hermes-") {
+        if base_id == "hermes" || provider.starts_with("hermes-") {
             let hermes_home = home.clone();
             let hermes_provider = provider.clone();
+            let hermes_base = base_id.clone();
             let found = blocking(move || {
-                let profile =
-                    hermes::root(hermes_home.as_deref()).and_then(|root| hermes::profile_home(&root, &hermes_provider));
+                let profile = hermes::root(hermes_home.as_deref()).and_then(|root| {
+                    hermes::profile_home(&root, &hermes_provider).or_else(|| hermes::profile_home(&root, &hermes_base))
+                });
                 Ok(profile.map(|p| skills::hermes(&p)).unwrap_or_default())
             })
             .await?;
             offered = skills::merge(offered, found);
-        } else if provider == "claude" || provider == "claude-acp" {
+        } else if base_id == "claude" || base_id == "claude-acp" {
             let claude_cwd = cwd.clone();
             let found = blocking(move || Ok(skills::discover(&claude_cwd, home.as_deref()))).await?;
             offered = skills::merge(offered, found);
@@ -893,17 +1634,33 @@ impl AgentManager {
         let states = match holder {
             Some(holder) => holder.skill_states().await,
             None => {
-                let (policy, root) = {
+                let (policy, root, plug_policy) = {
                     let shared = &self.shared;
                     let policy = shared.skills_policy_hook.read().as_ref().map(|hook| hook()).unwrap_or_default();
-                    (policy, shared.paths.project_root.clone())
+                    let plug_policy = shared.plugins_policy_hook.read().as_ref().map(|hook| hook()).unwrap_or_default();
+                    (policy, shared.paths.project_root.clone(), plug_policy)
                 };
                 let roots = if policy.workspace_roots.is_empty() { vec![root] } else { policy.workspace_roots };
                 let plugin_dirs = policy.plugin_dirs;
+                let indexed_skill_files = policy.indexed_skill_files;
                 let home = self.shared.paths.home_dir.clone();
+                let cmd_provider = base_id.clone();
                 blocking(move || {
+                    let mut p_pol = plug_policy;
+                    if p_pol.workspace_roots.is_empty() {
+                        p_pol.workspace_roots = roots.clone();
+                    }
+                    let p_states =
+                        plugins::resolve_plugins(plugins::discover_plugins(&roots, home.as_deref()), &p_pol, None);
+                    let projected = plugins::projected_skill_roots(&p_states, Some(&cmd_provider));
                     Ok(skills::resolve(
-                        skills::discover_skills_with_plugins(&roots, home.as_deref(), &plugin_dirs),
+                        skills::discover_skills_with_indexed_files(
+                            &roots,
+                            home.as_deref(),
+                            &plugin_dirs,
+                            &projected,
+                            &indexed_skill_files,
+                        ),
                         None,
                         &policy.workspace,
                         &policy.user,
@@ -928,11 +1685,16 @@ impl AgentManager {
         self.tasks.read().get(id).cloned().ok_or_else(|| IdeError::not_found(format!("no agent task {id}")))
     }
 
-    /// The entries of the task's conversation, or of its subagent `subagent`'s.
+    /// The entries of the task's conversation, or of its subagent `subagent`'s. A task that
+    /// holds a recorded session without its history starts loading it.
     pub fn entries(&self, id: &str, subagent: Option<String>) -> IdeResult<Vec<AgentEntry>> {
         let task = self.task(id)?;
+        if subagent.is_none() && task.awaits_recorded_history() {
+            task.load_recorded_session(self.shared.shutdown_epoch());
+        }
         let s = task.state.lock();
-        let timeline = s.conversation.timeline(&subagent).ok_or_else(|| IdeError::not_found("no such subagent"))?;
+        let timeline =
+            s.history.conversation.timeline(&subagent).ok_or_else(|| IdeError::not_found("no such subagent"))?;
         Ok(timeline.entries.clone())
     }
 
@@ -952,19 +1714,43 @@ impl AgentManager {
             out.extend(external::claude_sessions(&dir, &root));
         }
         let home = self.shared.paths.home_dir.clone().or_else(home_dir);
-        if let Some(home) = home {
+        if let Some(home) = home.as_deref() {
             out.extend(external::codex_sessions(&home.join(".codex"), &root));
+        }
+        if let Some(spec) = self.shared.spec("copilot")
+            && let Some(dir) = native::copilot::config_dir(&spec.env, home.as_deref())
+        {
+            out.extend(external::copilot_sessions(&dir, home.as_deref(), &root));
+        }
+        if let Some(home) = home.as_deref() {
+            out.extend(external::jcode_sessions(&home.join(".jcode"), &root));
         }
         let known = self.imported_session_ids();
         out.retain(|s| !known.contains(&s.session_id));
         out.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
-        out.truncate(50);
         out
+    }
+
+    /// The files the CLI of `provider` (or of the built-in agent it is an instance of) keeps of
+    /// `session`; none for agents whose sessions live elsewhere.
+    fn agent_session_files(&self, provider: &str, session: &str, cwd: &Path) -> Vec<PathBuf> {
+        let env = self.shared.spec(provider).map(|s| s.env).unwrap_or_default();
+        let home = self.shared.paths.home_dir.clone().or_else(home_dir);
+        match self.shared.base_id(provider).as_str() {
+            "claude" => native::claude::cli::config_dir(&env)
+                .map(|dir| external::claude_session_files(&dir, cwd, session))
+                .unwrap_or_default(),
+            "codex" => home.map(|h| external::codex_session_files(&h.join(".codex"), session)).unwrap_or_default(),
+            "copilot" => native::copilot::config_dir(&env, home.as_deref())
+                .map(|dir| external::copilot_session_files(&dir, session))
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
     }
 
     /// Imports an external session as a task, loading it in the background to show its history (#312).
     pub fn import_session(&self, provider: &str, session_id: &str) -> IdeResult<AgentTask> {
-        if !matches!(provider, "claude" | "codex") {
+        if !RECORDED_SESSION_AGENTS.contains(&provider) {
             return Err(IdeError::invalid(format!("cannot import {provider} sessions")));
         }
         let spec = self.shared.spec(provider).ok_or_else(|| IdeError::invalid(format!("unknown agent {provider}")))?;
@@ -982,6 +1768,7 @@ impl AgentManager {
         let now = now_ms();
         let id = uuid::Uuid::new_v4().simple().to_string();
         let task = AgentTask {
+            previous_agents: Box::default(),
             project_root: Some(IpcPath(root)),
             id,
             title: found.title,
@@ -1006,7 +1793,15 @@ impl AgentManager {
             background: Box::default(),
             mcp_overrides: BTreeMap::new(),
             skill_overrides: BTreeMap::new(),
+            memory_overrides: None,
             stats: Box::default(),
+            interrupted: None,
+            unread: false,
+            recovery_window_mins: None,
+            automation: None,
+            prompt_suggestions: Box::default(),
+            swarm: None,
+            remote: None,
         };
         let file = TaskFile {
             task: task.clone(),
@@ -1023,78 +1818,288 @@ impl AgentManager {
             subagents: Vec::new(),
             pending_rollback: 0,
             title_renamed: true,
+            auto_title: None,
+            ephemeral: false,
+            pending_native_fork: None,
+            needs_handoff: false,
         };
         let handle = Task::restore(file, self.shared.clone());
-        self.tasks.write().insert(task.id.clone(), handle.clone());
+        let epoch = {
+            let mut tasks = self.tasks.write();
+            let epoch = self.shared.shutdown_epoch();
+            tasks.insert(task.id.clone(), handle.clone());
+            epoch
+        };
         handle.emit_task();
         handle.persist();
-        // Loading the session replays its history into the task, so it shows before a first message.
-        self.shared.runtime.spawn(async move {
-            match handle.ensure_session().await {
-                Ok(_) => handle.release_when_idle(),
-                Err(e) => tracing::info!("agent task {}: loading the imported session failed: {e}", handle.id),
-            }
-        });
+        handle.load_recorded_session(epoch);
+        Ok(task)
+    }
+
+    /// Forks a recorded external session into a new task: its first turn continues the
+    /// recording as the agent's own fork, under an id the host chooses. The session must
+    /// belong to this project and have been recorded in `cwd`.
+    pub fn fork_session(&self, provider: &str, session_id: &str, cwd: &Path) -> IdeResult<AgentTask> {
+        if !RECORDED_SESSION_AGENTS.contains(&provider) {
+            return Err(IdeError::invalid(format!("cannot fork {provider} sessions")));
+        }
+        if !canonical_uuid(session_id) {
+            return Err(IdeError::invalid("the recorded session has no canonical id"));
+        }
+        let spec = self.shared.spec(provider).ok_or_else(|| IdeError::invalid(format!("unknown agent {provider}")))?;
+        if self.imported_session_ids().contains(session_id) {
+            return Err(IdeError::invalid("that session is already a task"));
+        }
+        let found = self
+            .external_sessions()
+            .into_iter()
+            .find(|s| s.provider == provider && s.session_id == session_id)
+            .ok_or_else(|| IdeError::not_found(format!("unknown {provider} session {session_id}")))?;
+        let recorded = found
+            .cwd
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .ok_or_else(|| IdeError::invalid("the recorded session has no working directory"))?;
+        let canonical = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        if canonical(cwd) != canonical(&recorded) {
+            return Err(IdeError::invalid("the session was recorded in another directory"));
+        }
+        let root = self.shared.paths.project_root.clone();
+        let config = self.shared.known_config(&spec.id);
+        let now = now_ms();
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        // The host names the fork's session id for claude; codex and Copilot assign their own.
+        let target = (provider == "claude").then(|| uuid::Uuid::new_v4().to_string());
+        let task = AgentTask {
+            previous_agents: Box::default(),
+            project_root: Some(IpcPath(root)),
+            id,
+            title: found.title,
+            provider: spec.id.clone(),
+            model: model_of(&config),
+            status: AgentStatus::Ready,
+            isolation: Isolation::Local,
+            cwd: IpcPath(recorded),
+            branch: None,
+            base: None,
+            base_commit: None,
+            error: None,
+            created_ms: now,
+            updated_ms: now,
+            config,
+            commands: self.shared.known_commands(&spec.id),
+            usage: None,
+            queue: Vec::new(),
+            capabilities: self.shared.probes.lock().get(&spec.id).map(|p| p.capabilities).unwrap_or_default(),
+            resets_ms: None,
+            retry: None,
+            background: Box::default(),
+            mcp_overrides: BTreeMap::new(),
+            skill_overrides: BTreeMap::new(),
+            memory_overrides: None,
+            stats: Box::default(),
+            interrupted: None,
+            unread: false,
+            recovery_window_mins: None,
+            automation: None,
+            prompt_suggestions: Box::default(),
+            swarm: None,
+            remote: None,
+        };
+        let file = TaskFile {
+            task: task.clone(),
+            session_id: target.clone(),
+            entries: Vec::new(),
+            wanted: Vec::new(),
+            pending_model: None,
+            pending_switch: None,
+            before: BTreeMap::new(),
+            saved: None,
+            touched: Some(BTreeSet::new()),
+            turn: None,
+            turns: Vec::new(),
+            subagents: Vec::new(),
+            pending_rollback: 0,
+            title_renamed: true,
+            auto_title: None,
+            ephemeral: false,
+            pending_native_fork: Some(ForkStart { source: session_id.to_owned(), target, turns: None }),
+            needs_handoff: false,
+        };
+        let handle = Task::restore(file, self.shared.clone());
+        let epoch = {
+            let mut tasks = self.tasks.write();
+            let epoch = self.shared.shutdown_epoch();
+            tasks.insert(task.id.clone(), handle.clone());
+            epoch
+        };
+        handle.emit_task();
+        handle.persist();
+        handle.load_recorded_session(epoch);
         Ok(task)
     }
 
     /// Creates the task (and its worktree) and sends `req.prompt` as its first message, unless
     /// `req.idle`.
     pub async fn create(&self, req: NewAgentTask) -> IdeResult<AgentTask> {
+        if req.swarm {
+            return self.create_swarm_coordinator(req).await;
+        }
+        self.create_with_meta(req, None, None, None).await
+    }
+
+    /// Creates an automated task with an explicit display title and [`automation::AgentTaskAutomation`] provenance.
+    pub async fn create_automated(
+        &self,
+        req: NewAgentTask,
+        title: String,
+        automation: automation::AgentTaskAutomation,
+    ) -> IdeResult<AgentTask> {
+        self.create_with_meta(req, Some(title), Some(automation), None).await
+    }
+
+    async fn create_with_meta(
+        &self,
+        req: NewAgentTask,
+        explicit_title: Option<String>,
+        automation_meta: Option<automation::AgentTaskAutomation>,
+        seat: Option<swarm::Seat>,
+    ) -> IdeResult<AgentTask> {
         let spec = self
             .shared
             .spec(&req.provider)
             .ok_or_else(|| IdeError::invalid(format!("unknown agent {}", req.provider)))?;
-        let prompt = clean(req.prompt).ok_or_else(|| IdeError::invalid("describe the task first"))?;
-        let title = title_of(&prompt);
+        let mut prompt = clean(req.prompt).ok_or_else(|| IdeError::invalid("describe the task first"))?;
+        prompt.target_config.clear();
+        prompt.target_provider = None; // The new task's provider is selected by the create request.
+        let custom_title = explicit_title.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let title_renamed = custom_title.is_some();
+        let title = custom_title.unwrap_or_else(|| title_of(&prompt));
         let root = req.project_root.clone().map(|p| p.0).unwrap_or_else(|| self.shared.paths.project_root.clone());
         let project_root = Some(IpcPath(root.clone()));
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let scratch = seat.as_ref().is_some_and(|s| s.workspace == swarm::SwarmWorkspace::Scratch);
         let (cwd, branch, base, base_commit, before) = match req.isolation {
+            Isolation::Local if scratch => {
+                let cwd = self.shared.paths.store_dir.join("scratch").join(&id);
+                tokio::fs::create_dir_all(&cwd).await?;
+                (cwd, None, None, None, BTreeMap::new())
+            }
             Isolation::Worktree => {
+                if !git_enabled(&self.shared) {
+                    return Err(IdeError::invalid(
+                        "worktrees need Git, which is disabled: run the task in the local checkout",
+                    ));
+                }
                 // The UI offers worktrees for git projects only; state it when it isn't one.
-                if Repo::discover(&root)?.is_none() {
+                let Some(repo) = Repo::discover(&root)? else {
                     return Err(IdeError::invalid(
                         "worktrees need a git repository: run the task in the local checkout",
                     ));
+                };
+                let canon_repo = dunce::canonicalize(repo.root())?;
+                if let Some(check) = self.shared.repo_trust.read().clone()
+                    && !check(&canon_repo)
+                {
+                    return Err(IdeError::invalid(format!(
+                        "Git repository {} is not trusted: trust the repository root before creating a worktree",
+                        canon_repo.display()
+                    )));
                 }
                 let dir = self.shared.paths.worktrees_dir.clone();
-                let (t, b) = (title.clone(), req.base.clone());
-                let c = vcs(&self.shared, move || worktree::create(&root, &dir, &t, b.as_deref())).await?;
-                (c.path, Some(c.branch), Some(c.base), Some(c.base_commit), BTreeMap::new())
+                if let Some(wt_path) = req.worktree_path.map(|p| p.0) {
+                    let (c, before) = vcs(&self.shared, move || {
+                        let c = worktree::reuse_for_task(&root, &dir, &wt_path)?;
+                        let before = worktree::snapshot(&c.cwd).unwrap_or_default();
+                        Ok((c, before))
+                    })
+                    .await?;
+                    (c.cwd, Some(c.branch), Some(c.base), Some(c.base_commit), before)
+                } else {
+                    let (t, b, task_id) = (title.clone(), req.base.clone(), id.clone());
+                    let c =
+                        vcs(&self.shared, move || worktree::create_for_task(&root, &dir, &task_id, &t, b.as_deref()))
+                            .await?;
+                    (c.cwd, Some(c.branch), Some(c.base), Some(c.base_commit), BTreeMap::new())
+                }
             }
             Isolation::Local => {
                 let r = root.clone();
-                let (head, before) = vcs(&self.shared, move || {
-                    Ok((worktree::head_of(&r).ok(), worktree::snapshot(&r).unwrap_or_default()))
-                })
-                .await?;
+                let (head, before) = if git_enabled(&self.shared) {
+                    vcs(&self.shared, move || {
+                        Ok((worktree::head_of(&r).ok(), worktree::snapshot(&r).unwrap_or_default()))
+                    })
+                    .await?
+                } else {
+                    (None, BTreeMap::new())
+                };
                 let (base, commit) = head.unzip();
                 (root, None, base, commit, before)
             }
         };
-        // Until the session reports its own, show what the agent offered last time with the choices applied.
-        let catalog = self.shared.paths.catalogs.cached(&self.shared, &spec.id);
-        let mut levels = self.shared.thought_levels_for_new_task(catalog.thought_levels, &spec.id);
-        let mut config = self.shared.config_for_new_task(catalog.config, &spec.id);
-        for choice in &req.config {
-            if let Some(o) = config.iter_mut().find(|o| o.id == choice.id) {
-                o.current = Some(choice.value.clone());
+        // A member on another machine works in a checkout of its branch there.
+        let remote = match seat.as_ref().and_then(|seat| seat.machine.clone()) {
+            Some(machine) => {
+                let machines = self
+                    .shared
+                    .machines
+                    .read()
+                    .clone()
+                    .ok_or_else(|| IdeError::unavailable("other machines can't be reached from here"))?;
+                let remote_cwd = if scratch {
+                    match machines.scratch_dir(&machine.id, &id).await {
+                        Ok(dir) => dir,
+                        Err(e) => {
+                            let _ = tokio::fs::remove_dir(&cwd).await;
+                            return Err(e);
+                        }
+                    }
+                } else {
+                    let branch = branch
+                        .clone()
+                        .ok_or_else(|| IdeError::invalid("an agent on another machine needs a branch of its own"))?;
+                    match machines.checkout(&machine.id, &cwd, &branch).await {
+                        Ok(dir) => dir,
+                        Err(e) => {
+                            // Nothing was done in the worktree made for it: it goes, with its branch.
+                            let root = project_root
+                                .as_ref()
+                                .map_or_else(|| self.shared.paths.project_root.clone(), |p| p.0.clone());
+                            let (dir, at) = (self.shared.paths.worktrees_dir.clone(), cwd.clone());
+                            let cleaned = vcs(&self.shared, move || {
+                                worktree::remove(&root, &dir, &at)?;
+                                match Repo::discover(&root)? {
+                                    Some(repo) => repo.delete_branch(&branch, true),
+                                    None => Ok(()),
+                                }
+                            })
+                            .await;
+                            if let Err(cleanup) = cleaned {
+                                tracing::warn!("removing the worktree of a member that didn't start: {cleanup}");
+                            }
+                            return Err(e);
+                        }
+                    }
+                };
+                Some(Box::new(TaskRemote { machine: machine.id, label: machine.label, cwd: remote_cwd }))
             }
-        }
-        if let Some(model) = model_of(&config)
-            && let Some(levels) = levels.remove(&model)
-        {
-            config.extend(levels.into_iter().map(|mut o| {
-                if let Some(choice) =
-                    req.config.iter().find(|c| c.id == o.id && o.values.iter().any(|v| v.value == c.value))
-                {
-                    o.current = Some(choice.value.clone());
-                }
-                o
-            }));
+            None => None,
+        };
+        // Until the session reports its own, show what the agent offered last time with the choices applied.
+        let mut wanted = req.config;
+        let mut config = self.shared.session_config(&spec.id, &wanted);
+        if let Some(meta) = &automation_meta {
+            let interactive = self
+                .shared
+                .new_task_approvals
+                .read()
+                .as_ref()
+                .map(|h| h())
+                .unwrap_or(ide_core::settings::NewTaskApprovals::Bypass);
+            let mode = Some(meta.permissions.unwrap_or_default());
+            config::clamp_automation_permissions(spec.base_id(), mode, interactive, &mut config, &mut wanted);
         }
         let now = now_ms();
-        let id = uuid::Uuid::new_v4().simple().to_string();
         // Copies of the files the user had changed already, for rolling back the task's changes to them.
         let saved = if before.is_empty() {
             None
@@ -1110,6 +2115,7 @@ impl AgentManager {
             }
         };
         let task = AgentTask {
+            previous_agents: Box::default(),
             project_root,
             id,
             title,
@@ -1134,13 +2140,27 @@ impl AgentManager {
             background: Box::default(),
             mcp_overrides: req.mcp_overrides,
             skill_overrides: req.skill_overrides,
+            memory_overrides: req.memory_overrides.filter(|m| !m.is_empty()).map(Box::new),
             stats: Box::default(),
+            interrupted: None,
+            unread: false,
+            recovery_window_mins: None,
+            automation: automation_meta.clone().map(Box::new),
+            prompt_suggestions: Box::default(),
+            swarm: seat.as_ref().map(|seat| Box::new(seat.meta.clone())),
+            remote,
         };
+        let initial_scheduled = automation_meta.as_ref().map(|m| ScheduledTurnMeta {
+            permissions: m.permissions,
+            extra_choices: wanted.clone(),
+            automation_id: Some(m.automation_id.clone()),
+            session_schedule_id: None,
+        });
         let file = TaskFile {
             task: task.clone(),
             session_id: None,
             entries: Vec::new(),
-            wanted: req.config,
+            wanted,
             pending_model: None,
             pending_switch: None,
             before,
@@ -1150,15 +2170,34 @@ impl AgentManager {
             turns: Vec::new(),
             subagents: Vec::new(),
             pending_rollback: 0,
-            title_renamed: false,
+            title_renamed,
+            auto_title: None,
+            ephemeral: req.ephemeral,
+            pending_native_fork: None,
+            needs_handoff: false,
         };
         let handle = Task::restore(file, self.shared.clone());
-        handle.state.lock().busy = !req.idle;
-        self.tasks.write().insert(task.id.clone(), handle.clone());
+        {
+            let mut s = handle.state.lock();
+            s.busy = !req.idle;
+            if !req.idle {
+                s.pending_prompt = Some(prompt.clone());
+                s.active_scheduled_turn = initial_scheduled.clone();
+            }
+            if let Some(seat) = seat {
+                s.shell_context.push(swarm::fill_branch(&seat.preface, task.branch.as_deref()));
+            }
+        }
+        let epoch = {
+            let mut tasks = self.tasks.write();
+            let epoch = self.shared.shutdown_epoch();
+            tasks.insert(task.id.clone(), handle.clone());
+            epoch
+        };
         handle.emit_task();
         handle.persist();
         if !req.idle {
-            self.shared.runtime.spawn(async move { handle.run(prompt).await });
+            self.shared.runtime.spawn(async move { handle.run_scheduled(prompt, initial_scheduled, epoch).await });
         }
         Ok(task)
     }
@@ -1166,10 +2205,46 @@ impl AgentManager {
     /// Sends a message. While the agent works it is queued, or with `now` the current turn
     /// is cancelled and the message goes next.
     pub async fn prompt(&self, id: &str, prompt: AgentPrompt, now: bool) -> IdeResult<()> {
+        self.prompt_inner(id, prompt, now, None).await
+    }
+
+    /// Sends or queues a scheduled turn (`SameTask`, `Send Later`, or `/loop`), carrying its
+    /// provenance through `AgentTask::queue` so trust, worktree confinement, and the interactive
+    /// approval ceiling are re-verified right before dispatch.
+    pub async fn prompt_scheduled(&self, id: &str, prompt: AgentPrompt, mut meta: ScheduledTurnMeta) -> IdeResult<()> {
         let task = self.task(id)?;
+        task.verify_worktree_cwd_confined()?;
+        if prompt.target_provider.is_some() {
+            meta.extra_choices.extend(prompt.target_config.iter().cloned());
+        }
+        let check_current = {
+            let s = task.state.lock();
+            !s.busy && prompt.target_provider.as_ref().is_none_or(|target| target == &s.task.provider)
+        };
+        if check_current {
+            self.enforce_scheduled_turn_permissions(id, meta.permissions, &meta.extra_choices).await?;
+        }
+        self.prompt_inner(id, prompt, false, Some(meta)).await
+    }
+
+    async fn prompt_inner(
+        &self,
+        id: &str,
+        prompt: AgentPrompt,
+        now: bool,
+        scheduled: Option<ScheduledTurnMeta>,
+    ) -> IdeResult<()> {
+        let task = self.task(id)?;
+        task.verify_worktree_cwd_confined()?;
         let prompt = clean(prompt).ok_or_else(|| IdeError::invalid("empty message"))?;
-        // An agent that takes messages mid-turn gets it right away.
-        let prompt = match now {
+        if let Some(provider) = &prompt.target_provider
+            && self.shared.spec(provider).is_none()
+        {
+            return Err(IdeError::invalid(format!("unknown agent {provider}")));
+        }
+        // An agent that takes messages mid-turn gets it right away (never for scheduled turns,
+        // which must run their own dispatch trust and permission checks).
+        let prompt = match now && scheduled.is_none() {
             true => match task.steer(prompt).await {
                 Ok(()) => return Ok(()),
                 Err(prompt) => prompt,
@@ -1185,7 +2260,9 @@ impl AgentManager {
                 return Err(IdeError::unavailable("Model settings are still loading"));
             }
             if s.busy {
-                let item = AgentQueued { id: uuid::Uuid::new_v4().simple().to_string(), prompt };
+                let mut prompt = prompt;
+                prompt.target_provider.get_or_insert_with(|| s.task.provider.clone());
+                let item = AgentQueued { id: uuid::Uuid::new_v4().simple().to_string(), prompt, scheduled };
                 if now {
                     s.task.queue.insert(0, item);
                 } else {
@@ -1193,13 +2270,22 @@ impl AgentManager {
                 }
                 None
             } else {
+                let epoch = self.shared.shutdown_epoch();
                 s.busy = true;
-                Some(prompt)
+                s.task.prompt_suggestions.clear();
+                s.pending_prompt = Some(prompt.clone());
+                s.active_scheduled_turn = scheduled.clone();
+                // A run watcher reads the status before the spawned turn shows its prompt, and
+                // would take the previous turn's `Ready` for the end of this one.
+                if scheduled.is_some() {
+                    s.change_status(AgentStatus::Starting, None);
+                }
+                Some((prompt, scheduled, epoch))
             }
         };
         match start {
-            Some(prompt) => {
-                self.shared.runtime.spawn(async move { task.run(prompt).await });
+            Some((prompt, sched, epoch)) => {
+                self.shared.runtime.spawn(async move { task.run_scheduled(prompt, sched, epoch).await });
             }
             None => {
                 task.persist();
@@ -1235,37 +2321,46 @@ impl AgentManager {
 
     /// Drops a queued message.
     pub fn unqueue(&self, id: &str, queued: &str) -> IdeResult<AgentQueued> {
-        self.task(id)?.take_queued(queued, false).map(|(item, _)| item)
+        self.task(id)?.take_queued(queued, false).map(|(item, _, _)| item)
     }
 
     /// Sends queued message `queued` now: into the running turn when the agent takes
     /// messages mid-turn, else next, cancelling the current turn if there is one.
     pub async fn send_queued_now(&self, id: &str, queued: &str) -> IdeResult<()> {
         let task = self.task(id)?;
-        let (item, busy) = task.take_queued(queued, true)?;
+        let (item, busy, epoch) = task.take_queued(queued, true)?;
+        let scheduled = item.scheduled;
         if !busy {
-            self.shared.runtime.spawn(async move { task.run(item.prompt).await });
+            task.state.lock().active_scheduled_turn = scheduled.clone();
+            self.shared.runtime.spawn(async move { task.run_scheduled(item.prompt, scheduled, epoch).await });
             return Ok(());
         }
         // Out of the queue while it is steered, so the turn ending meanwhile doesn't send it twice.
-        let prompt = match task.steer(item.prompt).await {
-            Ok(()) => return Ok(()),
-            Err(prompt) => prompt,
+        // Scheduled items never steer mid-turn so their dispatch trust & ceiling checks run first.
+        let prompt = if scheduled.is_none() {
+            match task.steer(item.prompt).await {
+                Ok(()) => return Ok(()),
+                Err(prompt) => prompt,
+            }
+        } else {
+            item.prompt
         };
         let start = {
             let mut s = task.state.lock();
             if s.busy {
-                s.task.queue.insert(0, AgentQueued { id: item.id, prompt });
+                s.task.queue.insert(0, AgentQueued { id: item.id, prompt, scheduled });
                 None
             } else {
                 // The turn ended while steering was tried: nothing is left to interrupt.
+                let epoch = self.shared.shutdown_epoch();
                 s.busy = true;
-                Some(prompt)
+                s.active_scheduled_turn = scheduled.clone();
+                Some((prompt, scheduled, epoch))
             }
         };
         match start {
-            Some(prompt) => {
-                self.shared.runtime.spawn(async move { task.run(prompt).await });
+            Some((prompt, sched, epoch)) => {
+                self.shared.runtime.spawn(async move { task.run_scheduled(prompt, sched, epoch).await });
             }
             None => {
                 task.persist();
@@ -1279,13 +2374,16 @@ impl AgentManager {
 
     /// Changes a session setting (model, mode…): right away when the agent runs, else when it next starts.
     pub async fn set_config(&self, id: &str, option: &str, value: String) -> IdeResult<()> {
-        let task = self.task(id)?;
+        Self::set_task_config(self.task(id)?, option, value).await
+    }
+
+    async fn set_task_config(task: Arc<Task>, option: &str, value: String) -> IdeResult<()> {
         let provider = task.state.lock().task.provider.clone();
-        let discovered = self
+        let discovered = task
             .shared
             .paths
             .catalogs
-            .cached(&self.shared, &provider)
+            .cached(&task.shared, &provider)
             .config
             .iter()
             .find(|o| o.id == option && o.category.as_deref() == Some("model"))
@@ -1367,7 +2465,7 @@ impl AgentManager {
             && (previous.as_deref() != Some(value.as_str()) || !model_options)
         {
             let provider = task.state.lock().task.provider.clone();
-            let levels = self.shared.paths.catalogs.load_levels(&self.shared, &provider, &value).await;
+            let levels = task.shared.paths.catalogs.load_levels(&task.shared, &provider, &value).await;
             // Another selection may have superseded this discovery while it was waiting.
             if task.state.lock().model_choice != model_choice {
                 return Ok(());
@@ -1389,6 +2487,7 @@ impl AgentManager {
             s.task.config.extend(levels);
             model_options = true;
         }
+        let mut fresh_reported = false;
         if let Some(live) = live.filter(|_| option != config::CURSOR_APPROVAL) {
             let (method, mut params) = config::set_request(&target, &value);
             params["sessionId"] = json!(live.session);
@@ -1401,12 +2500,15 @@ impl AgentManager {
                     return Err(IdeError::internal(task.describe(e)));
                 }
             };
-            if target.category.as_deref() == Some("model") && task.state.lock().model_choice != model_choice {
+            if task.state.lock().task.provider != provider
+                || (target.category.as_deref() == Some("model") && task.state.lock().model_choice != model_choice)
+            {
                 return Ok(());
             }
             if let Some(options) = reply.get("configOptions") {
                 config::merge_update(&mut task.state.lock().task.config, options);
                 model_options = true;
+                fresh_reported = true;
             } else if target.category.as_deref() == Some("model") {
                 // Old model controls were removed above, so these came from an update
                 // that preceded the response.
@@ -1415,13 +2517,15 @@ impl AgentManager {
         }
         {
             let mut s = task.state.lock();
-            if target.category.as_deref() == Some("model") && s.model_choice != model_choice {
+            if s.task.provider != provider
+                || (target.category.as_deref() == Some("model") && s.model_choice != model_choice)
+            {
                 return Ok(());
             }
             if !model_options && target.category.as_deref() == Some("model") {
                 s.task.config.retain(|o| !config::is_per_model_option(o));
             }
-            if let Some(o) = s.task.config.iter_mut().find(|o| o.id == option) {
+            if !fresh_reported && let Some(o) = s.task.config.iter_mut().find(|o| o.id == option) {
                 o.current = Some(value);
             }
             s.task.model = model_of(&s.task.config).or(s.task.model.take());
@@ -1443,50 +2547,99 @@ impl AgentManager {
     /// its first message.
     pub async fn fork(&self, id: &str, turns: Option<u32>) -> IdeResult<AgentTask> {
         let source = self.task(id)?;
-        if source.state.lock().busy {
-            return Err(IdeError::invalid("wait until the agent is done"));
-        }
-        let live = source.ensure_session().await.map_err(IdeError::internal)?;
-        let total = turn_starts(&source.state.lock().conversation.main.entries).len() as u32;
-        let keep = turns.unwrap_or(total).min(total);
-        if !live.capabilities.fork || (keep < total && !live.capabilities.rollback) {
+        // While a turn runs, the copy stops before it.
+        let running = {
+            let s = source.state.lock();
+            let turn_runs =
+                matches!(s.task.status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::NeedsInput)
+                    && running_turn(&s.history.conversation.main.entries).is_some();
+            if s.busy && !turn_runs {
+                return Err(IdeError::invalid("wait until the agent is done"));
+            }
+            s.busy
+        };
+        let epoch = self.shared.shutdown_epoch();
+        // A Codex fork must be opened by its own task: the creating app-server owns its writer.
+        // It can also fork a recorded thread whose writer is held by another process.
+        let (source_provider, source_session, portable) = {
+            let s = source.state.lock();
+            (s.task.provider.clone(), s.session_id.clone(), !s.task.previous_agents.is_empty())
+        };
+        let codex_source = source
+            .shared
+            .spec(&source_provider)
+            .is_some_and(|spec| spec.driver == provider::Driver::Codex)
+            .then_some(source_session)
+            .flatten();
+        let live = if !portable && codex_source.is_none() {
+            Some(source.ensure_session(epoch).await.map_err(IdeError::internal)?)
+        } else {
+            None
+        };
+        let total = turn_starts(&source.state.lock().history.conversation.main.entries).len() as u32;
+        let done = total - u32::from(running);
+        let keep = turns.unwrap_or(done).min(done);
+        let capabilities = live.as_ref().map(|l| l.capabilities).unwrap_or(source.state.lock().task.capabilities);
+        if !portable && (!capabilities.fork || (keep < total && !capabilities.rollback)) {
             return Err(IdeError::invalid("this agent can't copy a conversation from there"));
         }
-        let (cwd, provider_id, mcp_overrides, project_root) = {
-            let s = source.state.lock();
-            let t = &s.task;
-            (t.cwd.0.clone(), t.provider.clone(), t.mcp_overrides.clone(), t.project_root.clone().map(|p| p.0))
+        if keep == 0 && running {
+            return Err(IdeError::invalid("wait until the agent finishes its first turn"));
+        }
+        let session = if let Some(live) = &live {
+            let (cwd, provider_id, mcp_overrides, project_root) = {
+                let s = source.state.lock();
+                let t = &s.task;
+                (t.cwd.0.clone(), t.provider.clone(), t.mcp_overrides.clone(), t.project_root.clone().map(|p| p.0))
+            };
+            let base_id = source.shared.base_id(&provider_id);
+            let mcp_servers = source.shared.mcp_servers_for_session(&base_id, &live.init, &mcp_overrides, None);
+            let roots = source.shared.additional_directories(&live.init, &cwd, project_root.as_deref());
+            let skills_delivery = source.stage_skills(stage_key(live.driver), &cwd).await;
+            let memory_delivery = source.memory_delivery(live.driver, &base_id);
+            let cwd_s = dunce::canonicalize(&cwd).unwrap_or(cwd).to_string_lossy().into_owned();
+            let reply: Value = live
+                .peer
+                .request(
+                    "session/fork",
+                    {
+                        let mut params = session_params(
+                            &cwd_s,
+                            &mcp_servers,
+                            skills_delivery.as_ref(),
+                            memory_delivery.as_ref(),
+                            &roots,
+                        );
+                        params["sessionId"] = json!(live.session);
+                        set_openidea_meta(&mut params, "forkTurns", json!(keep));
+                        params
+                    },
+                    None,
+                )
+                .await
+                .map_err(|e| IdeError::internal(source.describe(e)))?;
+            let id = reply
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| IdeError::internal("the agent returned no session"))?
+                .to_owned();
+            Some((id, forked_turns(&reply) == Some(keep)))
+        } else {
+            None
         };
-        let mcp_servers = source.shared.mcp_servers_for_session(&provider_id, &live.init, &mcp_overrides);
-        let roots = source.shared.additional_directories(&live.init, &cwd, project_root.as_deref());
-        let skills_delivery = source.stage_skills(stage_key(live.driver), &cwd).await;
-        let cwd_s = dunce::canonicalize(&cwd).unwrap_or(cwd).to_string_lossy().into_owned();
-        let reply: Value = live
-            .peer
-            .request(
-                "session/fork",
-                {
-                    let mut params = session_params(&cwd_s, &mcp_servers, skills_delivery.as_ref(), &roots);
-                    params["sessionId"] = json!(live.session);
-                    params
-                },
-                None,
-            )
-            .await
-            .map_err(|e| IdeError::internal(source.describe(e)))?;
-        let session = reply
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| IdeError::internal("the agent returned no session"))?
-            .to_owned();
         let file = {
             let s = source.state.lock();
-            let mut entries = s.conversation.main.entries.clone();
+            let mut entries = s.history.conversation.main.entries.clone();
             if let Some(&cut) = turn_starts(&entries).get(keep as usize) {
                 entries.truncate(cut);
             }
             let now = now_ms();
+            let mut previous_agents = s.task.previous_agents.clone();
+            if portable {
+                handoff::retain_history(&mut previous_agents, &s.task.provider, entries.len());
+            }
             let task = AgentTask {
+                previous_agents,
                 id: uuid::Uuid::new_v4().simple().to_string(),
                 status: AgentStatus::Ready,
                 error: None,
@@ -1498,11 +2651,21 @@ impl AgentManager {
                 retry: None,
                 background: Box::default(),
                 stats: Box::default(),
+                interrupted: None,
+                unread: false,
+                automation: None,
+                prompt_suggestions: Box::default(),
+                swarm: None,
+                remote: None,
                 ..s.task.clone()
+            };
+            let (session, cut) = match session {
+                Some((id, cut)) => (Some(id), cut),
+                None => (None, false),
             };
             TaskFile {
                 task,
-                session_id: Some(session),
+                session_id: session,
                 entries,
                 wanted: s.wanted.clone(),
                 pending_model: None,
@@ -1513,14 +2676,31 @@ impl AgentManager {
                 // The copies are the source's: the fork's turns are recorded as it runs them.
                 turn: None,
                 turns: Vec::new(),
-                subagents: s.conversation.saved_subagents(),
-                pending_rollback: total - keep,
+                subagents: s.history.conversation.saved_subagents(),
+                pending_rollback: if cut || portable { 0 } else { total - keep },
                 title_renamed: s.title_renamed,
+                auto_title: s.auto_title.clone(),
+                ephemeral: s.ephemeral,
+                needs_handoff: portable,
+                pending_native_fork: codex_source.filter(|_| !portable).map(|source| ForkStart {
+                    source,
+                    target: None,
+                    turns: Some(keep),
+                }),
             }
         };
         // Copying may have started the source's agent: it stops again once idle.
-        source.release_when_idle();
+        if live.is_some() {
+            source.release_when_idle();
+        }
         let task = Task::restore(file, self.shared.clone());
+        if portable {
+            task.state.lock().history.conversation.archive_session();
+        } else if live.is_none() {
+            // Establish the fork before returning so its snapshot cannot drift while the source continues.
+            task.ensure_session(epoch).await.map_err(IdeError::internal)?;
+            task.release_when_idle();
+        }
         self.tasks.write().insert(task.id.clone(), task.clone());
         task.persist();
         task.emit_task();
@@ -1539,7 +2719,7 @@ impl AgentManager {
             if s.busy {
                 return Err(IdeError::invalid("wait until the agent is done"));
             }
-            let starts = turn_starts(&s.conversation.main.entries);
+            let starts = turn_starts(&s.history.conversation.main.entries);
             let Some(&cut) = starts.get(turns as usize) else { return Ok(None) };
             s.busy = true;
             (starts, cut)
@@ -1550,12 +2730,12 @@ impl AgentManager {
         // Dropping every turn starts the conversation over, which needs no agent-side
         // rewind — and some agents cannot rewind past their first turn (a resumed
         // Claude Code session). A fresh session avoids both.
-        if turns == 0 {
+        if turns == 0 || !task.state.lock().task.previous_agents.is_empty() {
             task.kill();
             let restamped = self.write_rewind(&task, planned).await?;
-            let (first, dir, kept) = {
+            let (first, dir, kept, dirty) = {
                 let mut s = task.state.lock();
-                let first = match s.conversation.main.entries.get(cut) {
+                let first = match s.history.conversation.main.entries.get(cut) {
                     Some(AgentEntry::User { text, .. }) => {
                         Some(AgentPrompt { text: text.clone(), ..Default::default() })
                     }
@@ -1565,23 +2745,37 @@ impl AgentManager {
                 s.pending_model = None;
                 s.model_choice += 1;
                 s.discovering_model = None;
-                s.conversation = Conversation::default();
+                let dirty = if turns == 0 {
+                    s.history.conversation = Conversation::default();
+                    s.task.previous_agents.clear();
+                    Vec::new()
+                } else {
+                    s.history.conversation.truncate(cut);
+                    let current = s.task.provider.clone();
+                    handoff::retain_history(&mut s.task.previous_agents, &current, cut);
+                    s.history.conversation.archive_session()
+                };
+                s.needs_handoff = turns != 0;
                 // The fresh session reports its own usage; nothing carries over.
                 s.task.usage = None;
+                s.task.prompt_suggestions.clear();
                 s.pending_rollback = 0;
                 s.task.updated_ms = now_ms();
-                Self::finish_rewind(&mut s, 0, restamped);
-                (first, task.turn_dir(), s.turns.clone())
+                Self::finish_rewind(&mut s, turns as usize, restamped);
+                (first, task.turn_dir(), s.history.turns.clone(), dirty)
             };
             drop(guard);
             task.streamed.lock().clear();
             task.persist();
-            self.shared.emit(AgentEvent::Truncated { task: id.to_owned(), length: 0 });
+            self.shared
+                .emit(AgentEvent::Truncated { task: id.to_owned(), length: if turns == 0 { 0 } else { cut as u32 } });
+            task.mark_dirty(dirty);
             task.emit_task();
             self.prune_turn_copies(dir, kept).await;
             return Ok(first);
         }
-        let live = task.ensure_session().await.map_err(IdeError::internal)?;
+        let epoch = self.shared.shutdown_epoch();
+        let live = task.ensure_session(epoch).await.map_err(IdeError::internal)?;
         if !live.capabilities.rollback {
             return Err(IdeError::invalid("this agent can't undo turns"));
         }
@@ -1594,14 +2788,15 @@ impl AgentManager {
         let restamped = self.write_rewind(&task, planned).await?;
         let (first, dir, kept) = {
             let mut s = task.state.lock();
-            let first = match s.conversation.main.entries.get(cut) {
+            let first = match s.history.conversation.main.entries.get(cut) {
                 Some(AgentEntry::User { text, .. }) => Some(AgentPrompt { text: text.clone(), ..Default::default() }),
                 _ => None,
             };
-            s.conversation.truncate(cut);
+            s.history.conversation.truncate(cut);
+            s.task.prompt_suggestions.clear();
             s.task.updated_ms = now_ms();
             Self::finish_rewind(&mut s, turns as usize, restamped);
-            (first, task.turn_dir(), s.turns.clone())
+            (first, task.turn_dir(), s.history.turns.clone())
         };
         drop(guard);
         task.streamed.lock().clear();
@@ -1680,11 +2875,25 @@ impl AgentManager {
     }
 
     async fn probe_once(&self, spec: &provider::ProviderSpec) -> Result<Value, (String, bool)> {
-        let stderr: Arc<Mutex<Vec<String>>> = Arc::default();
+        let spec = {
+            let spec = spec.clone();
+            let cwd = self.shared.paths.project_root.clone();
+            tokio::task::spawn_blocking(move || spec.resolve_for_launch(&cwd).prepare_node(&cwd))
+                .await
+                .map_err(|e| (e.to_string(), false))?
+                .map_err(|e| (e.message, false))?
+        };
+        let stderr: Arc<Mutex<VecDeque<String>>> = Arc::default();
         let lines = stderr.clone();
-        let on_stderr: Box<dyn Fn(String) + Send + Sync> = Box::new(move |l| lines.lock().push(l));
+        let on_stderr: Box<dyn Fn(String) + Send + Sync> = Box::new(move |l| {
+            let mut buf = lines.lock();
+            if buf.len() == STDERR_LINES {
+                buf.pop_front();
+            }
+            buf.push_back(l);
+        });
         let started = (self.shared.connector)(
-            spec,
+            &spec,
             &self.shared.paths.project_root,
             Arc::new(ide_jsonrpc::NoopHandler),
             on_stderr,
@@ -1703,11 +2912,7 @@ impl AgentManager {
                     Ok(Err(e)) => {
                         let is_auth =
                             matches!(&e, RpcError::Server { code, message, .. } if acp::auth_required(*code, message));
-                        let msg = match stderr.lock().last() {
-                            Some(line) => format!("{e}: {line}"),
-                            None => e.to_string(),
-                        };
-                        Err((msg, !is_auth))
+                        Err((Self::probe_failure(&e, &spec, &stderr), !is_auth))
                     }
                     Err(_) => Err(("the agent did not answer".into(), true)),
                 }
@@ -1715,19 +2920,336 @@ impl AgentManager {
         }
     }
 
-    /// Stops the current turn (`session/cancel`); pending permission requests are cancelled.
+    /// Why a probe failed, as the new-task page reads it: the error, the command that ran (a shim
+    /// or a workspace-local toolchain shows up in that path), and every stderr line the process
+    /// wrote. Its first line usually names the problem and the last only points at a site
+    /// (`mise-shim: failed to execute mise …` / `See https://mise.jdx.dev …`), so a tail says more
+    /// than its last line.
+    fn probe_failure(e: &RpcError, spec: &provider::ProviderSpec, stderr: &Mutex<VecDeque<String>>) -> String {
+        let mut text = format!("{e} (`{}`)", spec.command);
+        let buf = stderr.lock();
+        let tail: Vec<&str> = buf.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+        if !tail.is_empty() {
+            text.push_str(":\n");
+            text.push_str(&tail.join("\n"));
+        }
+        text
+    }
+
+    /// Stops the current turn (`session/cancel`); its pending requests are cancelled.
     /// Queued messages stay queued. With `subagent`, stops only that subagent's work.
     pub fn cancel(&self, id: &str, subagent: Option<String>) -> IdeResult<()> {
         let task = self.task(id)?;
         match subagent {
-            None => task.cancel(),
+            None => task.cancel_explicit(),
             Some(sub) => {
                 if let Some(live) = task.live.lock().clone() {
                     let _ = live.peer.notify("session/cancel", json!({ "sessionId": sub }));
                 }
+                task.cancel_requests_of(&Some(sub));
             }
         }
         Ok(())
+    }
+
+    /// Resumes an interrupted task with a continuation turn (or immediately wakes a task
+    /// waiting in the transient network outage loop).
+    pub fn resume(&self, id: &str) -> IdeResult<()> {
+        let task = self.task(id)?;
+        enum Action {
+            WakeNetwork,
+            Run { prompt: AgentPrompt, recovery: Option<InterruptionReason>, truncated: bool, epoch: u64 },
+        }
+        let action = {
+            let mut s = task.state.lock();
+            if s.task.status == AgentStatus::Archived {
+                return Err(IdeError::invalid("the task is archived"));
+            }
+            if s.discovering_model.is_some() {
+                return Err(IdeError::unavailable("Model settings are still loading"));
+            }
+            if s.busy {
+                if s.task.retry.as_ref().is_some_and(|r| r.deadline_ms.is_some()) {
+                    Action::WakeNetwork
+                } else {
+                    return Err(IdeError::invalid("the agent is already running"));
+                }
+            } else {
+                let Some(interrupted) = s.task.interrupted.take() else {
+                    return Err(IdeError::invalid("the task is not interrupted"));
+                };
+                s.task.unread = false;
+                let unsent_initial = s.session_id.is_none()
+                    && s.history.conversation.main.entries.len() == 1
+                    && matches!(&s.history.conversation.main.entries[0], AgentEntry::User { steered: false, .. });
+                let (prompt, recovery, truncated) = if unsent_initial {
+                    let popped = s.history.conversation.main.entries.pop();
+                    s.history.conversation.truncate(0);
+                    s.history.turns.clear();
+                    match popped {
+                        Some(AgentEntry::User { text, images, .. }) => {
+                            (AgentPrompt { text, images, ..Default::default() }, None, true)
+                        }
+                        _ => (continuation_prompt_for(interrupted.reason), Some(interrupted.reason), false),
+                    }
+                } else {
+                    (continuation_prompt_for(interrupted.reason), Some(interrupted.reason), false)
+                };
+                let epoch = self.shared.shutdown_epoch();
+                s.busy = true;
+                Action::Run { prompt, recovery, truncated, epoch }
+            }
+        };
+        match action {
+            Action::WakeNetwork => {
+                task.force_resume_now.store(true, Ordering::Release);
+                task.network_poke.notify_waiters();
+            }
+            Action::Run { prompt, recovery, truncated, epoch } => {
+                if truncated {
+                    task.streamed.lock().clear();
+                    self.shared.emit(AgentEvent::Truncated { task: id.to_owned(), length: 0 });
+                }
+                self.shared.runtime.spawn(async move { task.run_with_recovery(prompt, None, recovery, epoch).await });
+            }
+        }
+        Ok(())
+    }
+
+    /// Resumes every currently interrupted task and returns their IDs.
+    pub fn resume_all_interrupted(&self) -> IdeResult<Vec<String>> {
+        let mut candidates: Vec<(String, f64)> = self
+            .tasks
+            .read()
+            .values()
+            .filter_map(|task| {
+                let s = task.state.lock();
+                if s.task.status == AgentStatus::Archived || s.busy {
+                    return None;
+                }
+                Some((task.id.clone(), s.task.interrupted.as_ref()?.at_ms))
+            })
+            .collect();
+        candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let mut resumed = Vec::new();
+        for (id, _) in candidates {
+            if self.resume(&id).is_ok() {
+                resumed.push(id);
+            }
+        }
+        Ok(resumed)
+    }
+
+    /// Clears a task's interrupted state without sending a continuation prompt.
+    pub fn dismiss_interrupted(&self, id: &str) -> IdeResult<()> {
+        let task = self.task(id)?;
+        let changed = {
+            let mut s = task.state.lock();
+            let had_interrupted = s.task.interrupted.take().is_some();
+            let had_unread = std::mem::replace(&mut s.task.unread, false);
+            had_interrupted || had_unread
+        };
+        if changed {
+            task.persist();
+            task.emit_task();
+        }
+        Ok(())
+    }
+
+    /// Marks a task as read (`unread = false`) when the user opens or focuses it.
+    pub fn mark_read(&self, id: &str) -> IdeResult<()> {
+        let task = self.task(id)?;
+        let changed = {
+            let mut s = task.state.lock();
+            std::mem::replace(&mut s.task.unread, false)
+        };
+        if changed {
+            task.persist();
+            task.emit_task();
+        }
+        Ok(())
+    }
+
+    /// Overrides the recovery / network auto-retry window (`None` = global default,
+    /// `Some(0)` = Off / Ask, `Some(m)` = `m` minutes) for task `id`.
+    pub fn set_recovery_window(&self, id: &str, minutes: Option<u32>) -> IdeResult<()> {
+        if let Some(m) = minutes
+            && m > 7 * 24 * 60
+        {
+            return Err(IdeError::invalid("recovery window exceeds maximum"));
+        }
+        let task = self.task(id)?;
+        let changed = {
+            let mut s = task.state.lock();
+            if s.task.recovery_window_mins == minutes {
+                false
+            } else {
+                s.task.recovery_window_mins = minutes;
+                true
+            }
+        };
+        if changed {
+            task.persist();
+            task.emit_task();
+            task.network_poke.notify_waiters();
+        }
+        Ok(())
+    }
+
+    /// Arms or clears the one-shot auto-resume flag on active/interrupted tasks before
+    /// closing the project window or quitting OpenIDEA.
+    pub fn set_auto_resume_once(&self, ids: &[String], enabled: bool) {
+        for id in ids {
+            let Ok(task) = self.task(id) else { continue };
+            task.auto_resume_on_close.store(enabled, Ordering::Release);
+            let changed = {
+                let mut s = task.state.lock();
+                if let Some(intr) = s.task.interrupted.as_deref_mut()
+                    && intr.auto_resume_once != enabled
+                {
+                    intr.auto_resume_once = enabled && !intr.was_waiting_for_input;
+                    true
+                } else {
+                    false
+                }
+            };
+            if changed {
+                task.persist();
+                task.emit_task();
+            }
+        }
+    }
+
+    /// Wakes any task waiting in the transient network outage retry loop (e.g. when the
+    /// frontend receives a browser `online` event) so reachability is probed immediately.
+    pub fn poke_network(&self) {
+        let tasks: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
+        for task in tasks {
+            task.network_poke.notify_waiters();
+        }
+    }
+
+    /// Reconciles interrupted tasks once per `AgentManager` incarnation according to the
+    /// user's recovery policy and safety guardrails, returning what was auto-resumed vs left
+    /// waiting for manual confirmation.
+    pub fn reconcile_interrupted(&self) -> AgentRecoveryReport {
+        let first_reconcile = !self.shared.reconciled.swap(true, Ordering::AcqRel);
+        let (default_window, policy) = self.shared.recovery_settings();
+        let now = now_ms();
+
+        struct ReconcileCandidate {
+            handle: Arc<Task>,
+            intr: AgentInterrupted,
+            isolation: Isolation,
+            cwd: PathBuf,
+            override_mins: Option<u32>,
+            safe_session: bool,
+            current_fp: Option<String>,
+        }
+
+        let handles: Vec<Arc<Task>> = self.tasks.read().values().cloned().collect();
+        let mut active_local_cwds: HashSet<PathBuf> = HashSet::new();
+        let mut interrupted_local_counts: HashMap<PathBuf, usize> = HashMap::new();
+        let mut candidates: Vec<ReconcileCandidate> = Vec::new();
+
+        let canon = |p: &Path| dunce::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        for handle in &handles {
+            let s = handle.state.lock();
+            if s.task.status == AgentStatus::Archived {
+                continue;
+            }
+            let cwd = canon(&s.task.cwd.0);
+            if s.busy || matches!(s.task.status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::NeedsInput)
+            {
+                if s.task.isolation == Isolation::Local {
+                    active_local_cwds.insert(cwd);
+                }
+                continue;
+            }
+            if let Some(intr) = s.task.interrupted.as_deref() {
+                if s.task.isolation == Isolation::Local {
+                    *interrupted_local_counts.entry(cwd.clone()).or_insert(0) += 1;
+                }
+                let current_fp = config::approval_fingerprint(&s.task.config);
+                let safe_session = !s.ephemeral;
+                candidates.push(ReconcileCandidate {
+                    handle: handle.clone(),
+                    intr: intr.clone(),
+                    isolation: s.task.isolation,
+                    cwd,
+                    override_mins: s.task.recovery_window_mins,
+                    safe_session,
+                    current_fp,
+                });
+            }
+        }
+
+        candidates.sort_by(|a, b| b.intr.at_ms.total_cmp(&a.intr.at_ms));
+
+        let mut auto_resumed = Vec::new();
+        let mut remaining = Vec::new();
+
+        for ReconcileCandidate { handle, intr, isolation, cwd, override_mins, safe_session, current_fp } in candidates {
+            let window_mins = override_mins.unwrap_or_else(|| default_window.minutes());
+            let within_window = window_mins > 0 && (now - intr.at_ms) <= (window_mins as f64) * 60_000.0;
+            let policy_allows = if intr.auto_resume_once {
+                true
+            } else {
+                match policy {
+                    ide_core::settings::ResumeInterruptedPolicy::Off
+                    | ide_core::settings::ResumeInterruptedPolicy::Ask => false,
+                    ide_core::settings::ResumeInterruptedPolicy::Restart => {
+                        matches!(intr.reason, InterruptionReason::Restart | InterruptionReason::BackendUpgrade)
+                    }
+                    ide_core::settings::ResumeInterruptedPolicy::Window => within_window,
+                }
+            };
+            let local_conflict = isolation == Isolation::Local
+                && (active_local_cwds.contains(&cwd) || interrupted_local_counts.get(&cwd).copied().unwrap_or(0) > 1);
+            let approval_drifted = intr.approval_mode != current_fp;
+            let eligible = first_reconcile
+                && policy_allows
+                && intr.reason != InterruptionReason::CursorCapacity
+                && safe_session
+                && !intr.was_waiting_for_input
+                && !approval_drifted
+                && !local_conflict
+                && auto_resumed.len() < MAX_CONCURRENT_AUTO_RESUMES
+                && handle.record_auto_resume_attempt(now);
+
+            if eligible && self.resume(&handle.id).is_ok() {
+                if isolation == Isolation::Local {
+                    active_local_cwds.insert(cwd);
+                }
+                auto_resumed.push(handle.id.clone());
+            } else {
+                if first_reconcile && intr.auto_resume_once {
+                    let cleared = {
+                        let mut s = handle.state.lock();
+                        if let Some(cur) = s.task.interrupted.as_deref_mut()
+                            && cur.auto_resume_once
+                        {
+                            cur.auto_resume_once = false;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if cleared {
+                        handle.persist();
+                        handle.emit_task();
+                    }
+                }
+                remaining.push(handle.id.clone());
+            }
+        }
+
+        AgentRecoveryReport {
+            instance_id: self.shared.instance_id.clone(),
+            first_reconcile,
+            auto_resumed,
+            interrupted: remaining,
+        }
     }
 
     pub async fn context_usage(&self, id: &str) -> IdeResult<AgentContextUsage> {
@@ -1762,8 +3284,8 @@ impl AgentManager {
         let task = self.task(id)?;
         let pending = task.permissions.lock().remove(&permission);
         match pending {
-            Some(reply) => {
-                let _ = reply.send(option);
+            Some(request) => {
+                let _ = request.reply.send(option);
                 Ok(())
             }
             None => Err(IdeError::not_found("the request was already answered")),
@@ -1776,7 +3298,8 @@ impl AgentManager {
         let _answering = task.answering_questions.lock().await;
         let questions = {
             let s = task.state.lock();
-            s.conversation
+            s.history
+                .conversation
                 .main
                 .entries
                 .iter()
@@ -1792,7 +3315,7 @@ impl AgentManager {
             None => "Skipped".to_owned(),
             Some(answer) => {
                 let (text, record) = async_questions::reply(&questions, &answer)?;
-                let prompt = AgentPrompt { text, files: Vec::new(), images: Vec::new() };
+                let prompt = AgentPrompt { text, ..Default::default() };
                 if let Err(prompt) = task.steer(prompt).await {
                     if task.state.lock().busy {
                         return Err(IdeError::unavailable("the reply could not join the running turn; try again"));
@@ -1804,7 +3327,7 @@ impl AgentManager {
         };
         let changed = {
             let mut s = task.state.lock();
-            s.conversation.main.entries.iter_mut().enumerate().find_map(|(index, entry)| match entry {
+            s.history.conversation.main.entries.iter_mut().enumerate().find_map(|(index, entry)| match entry {
                 AgentEntry::Question { id, chosen: current, .. } if id == question => {
                     *current = Some(chosen.clone());
                     Some((None, index))
@@ -1821,6 +3344,8 @@ impl AgentManager {
     pub fn archive(&self, id: &str) -> IdeResult<()> {
         let task = self.task(id)?;
         task.kill();
+        // Not kept while archived; see `AgentManager::new`.
+        task.state.lock().task.commands = Vec::new();
         task.set_status(AgentStatus::Archived, None);
         Ok(())
     }
@@ -1845,21 +3370,170 @@ impl AgentManager {
         Ok(())
     }
 
-    /// Renames the task; the agent's own later title updates keep the user's choice.
+    /// Renames the task. A blank title clears the custom name: the title from before
+    /// the user named it comes back, and the agent's own later titles apply again.
     pub fn rename(&self, id: &str, title: &str) -> IdeResult<()> {
         let title = title.trim();
+        let task = self.task(id)?;
         if title.is_empty() {
-            return Err(IdeError::invalid("the title is empty"));
+            let changed = {
+                let mut s = task.state.lock();
+                if !s.title_renamed {
+                    false
+                } else if let Some(restored) = automatic_title(&s) {
+                    let changed = s.task.title != restored || s.title_renamed;
+                    s.task.title = restored;
+                    s.title_renamed = false;
+                    s.auto_title = None;
+                    changed
+                } else {
+                    false
+                }
+            };
+            if changed {
+                task.persist();
+                task.emit_task();
+            }
+            return Ok(());
         }
         let title: String = title.chars().take(200).collect();
-        let task = self.task(id)?;
         {
             let mut s = task.state.lock();
             if s.task.title == title && s.title_renamed {
                 return Ok(());
             }
+            // The title on screen is the automatic one until the user names the task.
+            if !s.title_renamed {
+                s.auto_title = Some(s.task.title.clone());
+            }
             s.task.title = title;
             s.title_renamed = true;
+        }
+        task.persist();
+        task.emit_task();
+        Ok(())
+    }
+
+    /// Returns `true` if task `id` is tracked by this `AgentManager`.
+    pub fn has_task(&self, id: &str) -> bool {
+        self.tasks.read().contains_key(id)
+    }
+
+    /// Listed agent provider IDs configured on this host (no subprocess probing).
+    pub fn known_provider_ids(&self) -> Vec<String> {
+        self.shared.providers.read().iter().filter(|p| !provider::is_unlisted(p)).map(|p| p.id.clone()).collect()
+    }
+
+    /// Returns `true` if `id` matches a built-in or custom agent provider (reloading custom agent
+    /// definitions on miss so newly added custom agents are recognized).
+    pub fn has_provider(&self, id: &str) -> bool {
+        if self.shared.providers.read().iter().any(|p| p.id == id) {
+            return true;
+        }
+        self.reload_providers();
+        self.shared.providers.read().iter().any(|p| p.id == id)
+    }
+
+    /// Resolves a live per-session MCP capability nonce in memory without touching disk.
+    /// Returns `None` if the nonce is unknown, spoofed, or its owning [`Live`] session has closed.
+    pub fn resolve_mcp_session_nonce(&self, nonce: &str) -> Option<McpCallerSession> {
+        let task_id = {
+            let nonces = self.shared.mcp_session_nonces.lock();
+            let owner = nonces.get(nonce)?;
+            if owner.peer.is_closed() {
+                return None;
+            }
+            owner.task_id.clone()
+        };
+        let task = self.tasks.read().get(&task_id).cloned()?;
+        let live = task.live.lock();
+        let ready = live
+            .as_ref()
+            .is_some_and(|l| !l.peer.is_closed() && l.mcp_nonce.as_ref().is_some_and(|guard| guard.nonce == nonce));
+        let s = task.state.lock();
+        let is_automation_session = s.task.automation.is_some();
+        let in_scheduled_turn = s.active_scheduled_turn.is_some();
+        let active_automation_id =
+            if ready { s.active_scheduled_turn.as_ref().and_then(|m| m.automation_id.clone()) } else { None };
+        Some(McpCallerSession { is_automation_session, in_scheduled_turn, active_automation_id })
+    }
+
+    /// Returns `true` if task `id` has an active in-memory turn, live session peer, or pending
+    /// permission channel in THIS `AgentManager` process (as opposed to a mirrored external task).
+    pub fn has_live_session_or_permission(&self, id: &str) -> bool {
+        let Some(task) = self.tasks.read().get(id).cloned() else {
+            return false;
+        };
+        if !task.permissions.lock().is_empty() {
+            return true;
+        }
+        if task.live.lock().as_ref().is_some_and(|l| !l.peer.is_closed()) {
+            return true;
+        }
+        task.state.lock().busy
+    }
+
+    /// Mirrors a live task snapshot received from an external worker process into this manager
+    /// without persisting over the worker's own task file.
+    pub fn sync_external_task(&self, snap: AgentTask) {
+        self.shared.externally_live_tasks.lock().insert(snap.id.clone());
+        if let Some(existing) = self.tasks.read().get(&snap.id).cloned() {
+            existing.state.lock().task = snap;
+            existing.emit_task();
+            return;
+        }
+        let path = self.shared.paths.store_dir.join(format!("{}.json", snap.id));
+        if let Ok(bytes) = std::fs::read(&path)
+            && let Ok((mut f, entries)) = read_head(&bytes)
+        {
+            f.task = snap;
+            let restored = Task::restore_saved(f, entries, path, self.shared.clone());
+            let emit = restored.clone();
+            self.tasks.write().insert(restored.id.clone(), restored);
+            emit.emit_task();
+        }
+    }
+
+    /// Reloads task `id`'s persisted `TaskFile` from disk after an external worker run finishes
+    /// so subsequent interactive turns in this process see the latest `session_id` and history.
+    pub fn reload_task_from_disk(&self, id: &str) {
+        self.shared.externally_live_tasks.lock().remove(id);
+        let path = self.shared.paths.store_dir.join(format!("{id}.json"));
+        let Ok(bytes) = std::fs::read(&path) else { return };
+        let Ok((f, entries)) = read_head(&bytes) else { return };
+        if self.has_live_session_or_permission(id) {
+            return;
+        }
+        let restored = Task::restore_saved(f, entries, path, self.shared.clone());
+        let emit = restored.clone();
+        self.tasks.write().insert(id.to_owned(), restored);
+        emit.emit_task();
+    }
+
+    /// Returns a snapshot of task `id` if it exists.
+    pub fn task_snapshot(&self, id: &str) -> Option<AgentTask> {
+        self.tasks.read().get(id).map(|t| t.state.lock().snapshot())
+    }
+
+    /// Re-applies the automation approval policy (`mode`, or interactive ceiling when `None` for
+    /// `/loop` / `Send Later`) to an existing session before sending a scheduled turn, failing if
+    /// a live session rejects or fails to confirm the required approval ceiling.
+    pub async fn enforce_scheduled_turn_permissions(
+        &self,
+        id: &str,
+        mode: Option<automation::AutomationPermissionMode>,
+        extra_choices: &[AgentConfigChoice],
+    ) -> IdeResult<()> {
+        let task = self.task(id)?;
+        task.enforce_scheduled_permissions_inner(mode, extra_choices).await
+    }
+
+    /// Updates the automation provenance recorded on task `id` (e.g. when `SameTask` starts a new scheduled run).
+    pub fn set_task_automation(&self, id: &str, meta: Option<automation::AgentTaskAutomation>) -> IdeResult<()> {
+        let task = self.task(id)?;
+        {
+            let mut s = task.state.lock();
+            s.task.automation = meta.map(Box::new);
             s.task.updated_ms = now_ms();
         }
         task.persist();
@@ -1867,80 +3541,355 @@ impl AgentManager {
         Ok(())
     }
 
-    /// Forgets the task; with `remove_worktree` also deletes its worktree (the branch stays).
-    pub async fn delete(&self, id: &str, remove_worktree: bool) -> IdeResult<()> {
+    /// Removes an idle automation worktree task's temporary Git worktree directory while
+    /// preserving the task and its conversation history.
+    ///
+    /// Verifies the worktree's private `git_dir` ownership marker first, checks index + working
+    /// tree + commit cleanliness right before non-forced `git worktree remove` when `require_clean`
+    /// is `true`, and keeps the checkout untouched on any ownership or Git error.
+    pub async fn clean_task_worktree(&self, id: &str, require_clean: bool) -> IdeResult<bool> {
         let task = self.task(id)?;
+        let (isolation, busy, cwd, root, base_commit) = {
+            let s = task.state.lock();
+            (
+                s.task.isolation,
+                s.busy
+                    || matches!(s.task.status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::NeedsInput),
+                s.task.cwd.0.clone(),
+                s.task.project_root.clone().map(|p| p.0).unwrap_or_else(|| self.shared.paths.project_root.clone()),
+                s.task.base_commit.clone(),
+            )
+        };
+        if isolation != Isolation::Worktree || busy || !cwd.exists() {
+            return Ok(false);
+        }
+        let target_root = worktree::shared_worktree_root(&self.shared.paths.worktrees_dir, &cwd);
+        let shared = self.tasks.read().values().any(|t| {
+            t.id != id
+                && worktree::shared_worktree_root(&self.shared.paths.worktrees_dir, &t.state.lock().task.cwd.0)
+                    == target_root
+        });
+        if shared {
+            return Ok(false);
+        }
         let live = task.kill();
-        let (isolation, cwd, root) = {
+        if let Some(peer) = live {
+            let _ = tokio::time::timeout(EXIT_WAIT, peer.exited()).await;
+        }
+        let worktrees = self.shared.paths.worktrees_dir.clone();
+        let root_clone = root.clone();
+        let cwd_clone = cwd.clone();
+        let task_id = id.to_owned();
+        let removed = vcs(&self.shared, move || {
+            worktree::remove_owned_automation_worktree(
+                &root_clone,
+                &worktrees,
+                &cwd_clone,
+                &task_id,
+                base_commit.as_deref(),
+                require_clean,
+            )
+        })
+        .await?;
+        if !removed {
+            return Ok(false);
+        }
+        {
+            let mut s = task.state.lock();
+            s.task.isolation = Isolation::Local;
+            s.task.cwd = IpcPath(root);
+        }
+        task.persist();
+        task.emit_task();
+        Ok(true)
+    }
+
+    /// Checks out (or creates and checks out) a Git branch in an idle task's working directory.
+    /// Rejects archived tasks, untrusted local repos, or checkouts where this task or any sibling
+    /// sharing the same worktree/repo is busy. Holds `BusyGuard` across the checkout to prevent
+    /// concurrent turns/checkouts, and updates `task.branch` (plus `base`/`base_commit` when
+    /// switching to an existing branch) for all worktree tasks sharing the checkout.
+    pub async fn checkout_branch(&self, id: &str, branch: &str, create: bool) -> IdeResult<ide_vcs::CheckoutOutcome> {
+        if !git_enabled(&self.shared) {
+            return Err(IdeError::invalid("Git is disabled for this project"));
+        }
+        let task = self.task(id)?;
+        let (isolation, raw_cwd) = {
+            let s = task.state.lock();
+            if s.task.status == AgentStatus::Archived {
+                return Err(IdeError::invalid("cannot switch branches on an archived task"));
+            }
+            if s.busy || matches!(s.task.status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::NeedsInput)
+            {
+                return Err(IdeError::invalid("stop the current turn before switching branches"));
+            }
+            (s.task.isolation, s.task.cwd.0.clone())
+        };
+        let cwd = if isolation == Isolation::Worktree {
+            task.verify_worktree_cwd_confined()?
+        } else {
+            if let Some(repo) = Repo::discover(&raw_cwd)? {
+                let canon_repo = dunce::canonicalize(repo.root())?;
+                if let Some(check) = self.shared.repo_trust.read().clone()
+                    && !check(&canon_repo)
+                {
+                    return Err(IdeError::invalid(format!(
+                        "Git repository {} is not trusted: trust the repository root before switching branches",
+                        canon_repo.display()
+                    )));
+                }
+            }
+            raw_cwd
+        };
+        let local_repo_key = if isolation == Isolation::Local {
+            Repo::discover(&cwd)?.and_then(|r| dunce::canonicalize(r.root()).ok()).map(worktree::normalize_path_key)
+        } else {
+            None
+        };
+        let wt_root_key = if isolation == Isolation::Worktree {
+            Some(worktree::shared_worktree_root(&self.shared.paths.worktrees_dir, &cwd))
+        } else {
+            None
+        };
+        // Collect all tasks sharing this checkout in deterministic BTreeMap ID order and acquire
+        // BusyGuard on every one so concurrent turns, rollbacks, or checkouts cannot race.
+        let (group, guards) = {
+            let tasks = self.tasks.read();
+            let mut group = Vec::new();
+            let mut guards = Vec::new();
+            for other in tasks.values() {
+                let matches = if other.id == id {
+                    true
+                } else {
+                    let (other_iso, other_cwd) = {
+                        let s = other.state.lock();
+                        (s.task.isolation, s.task.cwd.0.clone())
+                    };
+                    if let Some(ref target_wt) = wt_root_key {
+                        worktree::shared_worktree_root(&self.shared.paths.worktrees_dir, &other_cwd) == *target_wt
+                    } else if other_iso == Isolation::Local
+                        && let Some(ref target_repo) = local_repo_key
+                    {
+                        Repo::discover(&other_cwd)
+                            .ok()
+                            .flatten()
+                            .and_then(|r| dunce::canonicalize(r.root()).ok())
+                            .map(worktree::normalize_path_key)
+                            .as_ref()
+                            == Some(target_repo)
+                    } else {
+                        false
+                    }
+                };
+                if !matches {
+                    continue;
+                }
+                let mut s = other.state.lock();
+                if other.id == id && s.task.status == AgentStatus::Archived {
+                    return Err(IdeError::invalid("cannot switch branches on an archived task"));
+                }
+                if s.busy
+                    || matches!(s.task.status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::NeedsInput)
+                {
+                    return Err(IdeError::invalid(if other.id == id {
+                        "stop the current turn before switching branches"
+                    } else {
+                        "another task sharing this checkout is currently running"
+                    }));
+                }
+                s.busy = true;
+                guards.push(BusyGuard(other.clone()));
+                group.push(other.clone());
+            }
+            (group, guards)
+        };
+        let branch = branch.to_owned();
+        let (current, head_commit, outcome) =
+            vcs(&self.shared, move || worktree::checkout_branch(&cwd, &branch, create)).await?;
+        let switched = matches!(
+            outcome,
+            ide_vcs::CheckoutOutcome::Done
+                | ide_vcs::CheckoutOutcome::Conflicts { .. }
+                | ide_vcs::CheckoutOutcome::RestoreFailed { .. }
+        );
+        let mut updated = Vec::new();
+        if switched && isolation == Isolation::Worktree {
+            for member in &group {
+                let mut s = member.state.lock();
+                if s.task.isolation != Isolation::Worktree {
+                    continue;
+                }
+                s.task.branch = Some(current.clone());
+                if !create {
+                    s.task.base = Some(current.clone());
+                    if let Some(ref commit) = head_commit {
+                        s.task.base_commit = Some(commit.clone());
+                    }
+                }
+                updated.push(member.clone());
+            }
+        }
+        drop(guards);
+        for member in updated {
+            member.persist();
+            member.emit_task();
+        }
+        Ok(outcome)
+    }
+
+    /// Forgets the task; with `remove_worktree` also deletes its worktree (the branch stays).
+    /// `delete_session`: also moves what the agent's own CLI keeps of the session (Claude Code,
+    /// Codex and Copilot transcripts) to the trash, unless another task holds the same session.
+    pub async fn delete(&self, id: &str, remove_worktree: bool, delete_session: bool) -> IdeResult<()> {
+        if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) {
+            return Err(IdeError::invalid("invalid agent task id"));
+        }
+        // A store file `restore` skipped (unreadable, or written by a newer build) leaves its id in
+        // the views with no task behind it. Deleting it is the only way out, so it succeeds and drops
+        // the record: nothing is left to kill or to unwatch, and there is no worktree to remove.
+        let existing = self.tasks.read().get(id).cloned();
+        let Some(task) = existing else {
+            self.forget(id);
+            return Ok(());
+        };
+        let live = task.kill();
+        let (isolation, cwd, root, provider, session) = {
             let s = task.state.lock();
             (
                 s.task.isolation,
                 s.task.cwd.0.clone(),
                 s.task.project_root.clone().map(|p| p.0).unwrap_or_else(|| self.shared.paths.project_root.clone()),
+                s.task.provider.clone(),
+                s.session_id.clone(),
             )
         };
-        // A copy of the task (a fork) may work in the same worktree.
-        let shared = self.tasks.read().values().any(|t| t.id != id && t.state.lock().task.cwd.0 == cwd);
+        // A copy of the task (a fork) or a task reusing the worktree (even from a subdir) may
+        // work in the same physical worktree checkout root.
+        let target_root = worktree::shared_worktree_root(&self.shared.paths.worktrees_dir, &cwd);
+        let shared = self.tasks.read().values().any(|t| {
+            t.id != id
+                && worktree::shared_worktree_root(&self.shared.paths.worktrees_dir, &t.state.lock().task.cwd.0)
+                    == target_root
+        });
         self.tasks.write().remove(id);
         task.file.lock().deleted = true;
-        let _ = std::fs::remove_file(self.shared.paths.store_dir.join(format!("{id}.json")));
-        let _ = std::fs::remove_dir_all(task.turn_dir());
-        skills::remove_farm(&self.shared.paths.store_dir, id);
+        let snapshot = task.state.lock().task.clone();
+        self.forget_swarm_of(&snapshot);
         let saved = task.state.lock().saved.clone();
         if let Some(saved) = saved
             && !self.tasks.read().values().any(|t| t.state.lock().saved.as_ref() == Some(&saved))
+            && let Ok(store) = dunce::canonicalize(&self.shared.paths.store_dir)
         {
-            let _ = std::fs::remove_dir_all(self.shared.paths.store_dir.join(saved));
-        }
-        // The list drops the task now; removing a large worktree's folder can take a while.
-        self.shared.emit(AgentEvent::Removed { id: id.to_owned() });
-        if remove_worktree && !shared && isolation == Isolation::Worktree && cwd.exists() {
-            // On Windows the agent's processes lock the folder (their working directory,
-            // open files) until they have exited.
-            if let Some(peer) = live {
-                let _ = tokio::time::timeout(EXIT_WAIT, peer.exited()).await;
+            let path = store.join(saved);
+            if Self::store_contains(&store, &path) {
+                let _ = std::fs::remove_dir_all(path);
             }
+        }
+        self.forget(id);
+        let session = session.filter(|s| delete_session && !self.imported_session_ids().contains(s));
+        let remove_worktree = remove_worktree && !shared && isolation == Isolation::Worktree && cwd.exists();
+        // On Windows the agent's processes lock the folder (their working directory, open
+        // files) until they have exited, and a CLI still running would write its transcript again.
+        if (remove_worktree || session.is_some())
+            && let Some(peer) = live
+        {
+            let _ = tokio::time::timeout(EXIT_WAIT, peer.exited()).await;
+        }
+        if let Some(session) = session {
+            let files = self.agent_session_files(&provider, &session, &cwd);
+            let trashed = tokio::task::spawn_blocking(move || {
+                // To the trash: the CLI's history can be brought back from there.
+                let remove = if cfg!(test) { ide_vfs::delete_permanently } else { ide_vfs::delete };
+                files.iter().try_for_each(|file| remove(file))
+            })
+            .await;
+            match trashed {
+                Ok(result) => result?,
+                Err(e) => return Err(IdeError::internal(format!("deleting the agent's session: {e}"))),
+            }
+        }
+        if remove_worktree {
             let worktrees = self.shared.paths.worktrees_dir.clone();
             vcs(&self.shared, move || worktree::remove(&root, &worktrees, &cwd)).await?;
         }
         Ok(())
     }
 
+    /// Drops what the store keeps for `id` and tells the views: the record, its turn directory and
+    /// the skills farm it was given. Only the id is needed, so it also clears a task that
+    /// [`Self::delete`] was handed without a task behind it.
+    fn forget(&self, id: &str) {
+        if let Ok(store) = dunce::canonicalize(&self.shared.paths.store_dir) {
+            let record = store.join(format!("{id}.json"));
+            if Self::store_contains(&store, &record) {
+                let _ = std::fs::remove_file(record);
+            }
+            let turn = store.join(format!("{id}.turn"));
+            if Self::store_contains(&store, &turn) {
+                let _ = std::fs::remove_dir_all(turn);
+            }
+            if Self::store_contains(&store, &skills::farm_dir(&store, id)) {
+                skills::remove_farm(&store, id);
+            }
+        }
+        // The list drops the task now; removing a large worktree's folder can take a while.
+        self.shared.emit(AgentEvent::Removed { id: id.to_owned() });
+    }
+
+    fn store_contains(store: &Path, path: &Path) -> bool {
+        dunce::canonicalize(path).is_ok_and(|resolved| resolved != store && resolved.starts_with(store))
+    }
+
     /// Files the task changed since it started.
     pub async fn changes(&self, id: &str) -> IdeResult<Vec<AgentChange>> {
-        let task = self.task(id)?;
-        let at = task.base();
-        let (before, touched) = task.attribution();
-        read_changes(&self.shared, move || at.changes(&before, touched.as_deref())).await
+        self.shared
+            .change_flights
+            .read(id, async {
+                let task = self.task(id)?;
+                let at = task.base();
+                let (before, touched) = task.attribution();
+                read_changes(&self.shared, move || at.changes(&before, touched.as_deref())).await
+            })
+            .await
     }
 
     /// The task's uncommitted changes and, for a worktree task, the commits made since it
     /// started (newest first). Both are read against the same `HEAD`.
     pub async fn grouped_changes(&self, id: &str) -> IdeResult<AgentChanges> {
-        let task = self.task(id)?;
-        let at = task.base();
-        let (before, touched) = task.attribution();
-        read_changes(&self.shared, move || {
-            let mut grouped = at.grouped_changes(&before)?;
-            grouped.uncommitted = worktree::made_by_task(grouped.uncommitted, touched.as_deref());
-            Ok(grouped)
-        })
-        .await
+        self.shared
+            .grouped_flights
+            .read(id, async {
+                let task = self.task(id)?;
+                let at = task.base();
+                let (before, touched) = task.attribution();
+                read_changes(&self.shared, move || {
+                    let mut grouped = at.grouped_changes(&before)?;
+                    grouped.uncommitted = worktree::made_by_task(grouped.uncommitted, touched.as_deref());
+                    Ok(grouped)
+                })
+                .await
+            })
+            .await
     }
 
     /// The files the task's last turn changed, against the checkout as it started (while a
     /// turn runs: that turn's so far). None before the task's first turn.
     pub async fn turn_changes(&self, id: &str) -> IdeResult<Vec<AgentChange>> {
-        let (cwd, turn, dir) = self.task(id)?.last_turn();
-        let Some(turn) = turn else { return Ok(Vec::new()) };
-        read_changes(&self.shared, move || {
-            let changed = match &turn.changed {
-                Some(changed) => changed.clone(),
-                None => worktree::changed_in_turn(&cwd, &turn)?.1,
-            };
-            worktree::turn_changes(&cwd, &turn, &dir, &changed)
-        })
-        .await
+        self.shared
+            .turn_flights
+            .read(id, async {
+                let (cwd, turn, dir) = self.task(id)?.last_turn();
+                let Some(turn) = turn else { return Ok(Vec::new()) };
+                read_changes(&self.shared, move || {
+                    let changed = match &turn.changed {
+                        Some(changed) => changed.clone(),
+                        None => worktree::changed_in_turn(&cwd, &turn)?.1,
+                    };
+                    worktree::turn_changes(&cwd, &turn, &dir, &changed)
+                })
+                .await
+            })
+            .await
     }
 
     /// Content of `path` (in the task's directory) as `view` compares it: when the task
@@ -1975,8 +3924,8 @@ impl AgentManager {
     ) -> IdeResult<Vec<worktree::PutBack>> {
         let (cwd, start, before, saved, touched, dropped_changed) = {
             let s = task.state.lock();
-            let start = s.turns.get(turn).cloned().flatten();
-            let dropped = s.turns.get(turn..).unwrap_or(&[]);
+            let start = s.history.turns.get(turn).cloned().flatten();
+            let dropped = s.history.turns.get(turn..).unwrap_or(&[]);
             let dropped_changed = (dropped.len() == total_turns - turn
                 && dropped.iter().all(|t| t.as_ref().is_some_and(|t| t.changed.is_some())))
             .then(|| {
@@ -2042,7 +3991,7 @@ impl AgentManager {
 
     /// Drops the records of the turns from `turn` on and applies any restamps to `before`.
     fn finish_rewind(s: &mut TaskState, turn: usize, restamped: Vec<(String, worktree::Stamp)>) {
-        s.turns.truncate(turn);
+        s.history.turns.truncate(turn);
         if !restamped.is_empty() {
             let mut before = (*s.before).clone();
             before.extend(restamped);
@@ -2114,7 +4063,7 @@ impl AgentManager {
                 s.before = Arc::new(before);
             }
             // Rolled back further than the last turn: what it changed there is gone, not the turn's to list.
-            if let Some(Some(turn)) = s.turns.last_mut()
+            if let Some(Some(turn)) = s.history.turns.last_mut()
                 && let Some(changed) = &turn.changed
                 && restored.iter().any(|rel| changed.contains(rel))
             {
@@ -2223,7 +4172,6 @@ impl AgentManager {
             let changed = s.task.mcp_overrides != cleaned;
             if changed {
                 s.task.mcp_overrides = cleaned;
-                s.task.updated_ms = now_ms();
             }
             (changed, s.busy, !s.background_tasks.is_empty(), s.snapshot())
         };
@@ -2255,7 +4203,6 @@ impl AgentManager {
             let changed = s.task.skill_overrides != cleaned;
             if changed {
                 s.task.skill_overrides = cleaned;
-                s.task.updated_ms = now_ms();
             }
             (changed, s.busy, !s.background_tasks.is_empty(), s.task.clone())
         };
@@ -2264,6 +4211,35 @@ impl AgentManager {
             task.emit_task();
             if busy || has_bg || !task.permissions.lock().is_empty() {
                 task.skills_reload_pending.store(true, Ordering::Release);
+            } else {
+                task.recycle_resumable_session();
+            }
+        }
+        Ok(out)
+    }
+
+    /// Sets the session's auto-memory override; like MCP and skill overrides, an idle resumable
+    /// session recycles so the next turn starts with the updated delivery.
+    pub fn set_memory_overrides(&self, id: &str, overrides: AgentMemoryOverrides) -> IdeResult<AgentTask> {
+        let task = self.task(id)?;
+        let cleaned = AgentMemoryOverrides { auto_memory: overrides.auto_memory };
+        let next_boxed = (!cleaned.is_empty()).then(|| Box::new(cleaned));
+        let (changed, busy, has_bg, out) = {
+            let mut s = task.state.lock();
+            if s.task.status == AgentStatus::Archived {
+                return Err(IdeError::invalid("the task is archived"));
+            }
+            let changed = s.task.memory_overrides != next_boxed;
+            if changed {
+                s.task.memory_overrides = next_boxed;
+            }
+            (changed, s.busy, !s.background_tasks.is_empty(), s.task.clone())
+        };
+        if changed {
+            task.persist();
+            task.emit_task();
+            if busy || has_bg || !task.permissions.lock().is_empty() {
+                task.memory_reload_pending.store(true, Ordering::Release);
             } else {
                 task.recycle_resumable_session();
             }
@@ -2296,20 +4272,43 @@ impl AgentManager {
         self.shared.sinks.write().clear();
     }
 
-    /// Stops every agent (project closed).
+    /// Stops sending events to UI sinks while keeping internal host subscribers (`__`-prefixed,
+    /// such as automation run watchers and peer bridges) attached when retaining an `AgentManager`
+    /// headlessly across window close.
+    pub fn detach_ui_sinks(&self) {
+        self.shared.sinks.write().retain(|key, _| key.starts_with("__"));
+    }
+
+    /// Stops every agent (project closed or trust revoked).
     pub fn shutdown(&self) {
+        self.shutdown_with(AgentShutdownReason::default());
+    }
+
+    /// Stops every agent and records `reason` on any turn that was still in flight.
+    pub fn shutdown_with(&self, reason: AgentShutdownReason) {
+        let tasks: Vec<_> = {
+            let tasks = self.tasks.read();
+            self.shared.shutdown_epoch.fetch_add(1, Ordering::AcqRel);
+            tasks.values().cloned().collect()
+        };
+        self.shared.mcp_session_nonces.lock().clear();
+        self.shared.swarm_mcp.clear();
         self.detach_sinks();
-        let tasks: Vec<_> = self.tasks.read().values().cloned().collect();
         for task in tasks {
+            task.network_poke.notify_waiters();
             let was_live = task.kill().is_some();
-            if was_live {
-                // Persist late subagent updates and cleared live background state.
-                task.persist();
-            } else {
-                // Flush pending delayed saves without rewriting untouched or archived tasks.
-                task.save();
-            }
+            task.finish_shutdown(was_live, reason);
         }
+    }
+}
+
+impl AgentTask {
+    fn session_mcp_overrides(&self) -> BTreeMap<String, bool> {
+        let mut overrides = self.mcp_overrides.clone();
+        if self.swarm.is_some() {
+            overrides.entry(mcp::BUILTIN_MCP_NAME.to_owned()).or_insert(false);
+        }
+        overrides
     }
 }
 
@@ -2334,7 +4333,13 @@ impl Task {
         };
         blocking(move || {
             Ok(skills::resolve(
-                skills::discover_skills_with_plugins(&roots, home.as_deref(), &policy.plugin_dirs),
+                skills::discover_skills_with_indexed_files(
+                    &roots,
+                    home.as_deref(),
+                    &policy.plugin_dirs,
+                    &[],
+                    &policy.indexed_skill_files,
+                ),
                 Some(&overrides),
                 &policy.workspace,
                 &policy.user,
@@ -2372,21 +4377,49 @@ impl Task {
         }
     }
 
-    fn restore(file: TaskFile, shared: Arc<Shared>) -> Arc<Self> {
-        let mut task = file.task;
-        config::add_client_options(&task.provider, &mut task.config);
-        let adopt = file.entries.is_empty() && file.session_id.is_some();
-        let conversation = Conversation::restore(file.entries, file.subagents);
-        let mut turns: Vec<_> = file.turns.into_iter().map(|t| t.map(Arc::new)).collect();
-        // Saved with the last turn's only: the turns before it have none.
-        if turns.is_empty()
-            && let Some(last) = file.turn
-        {
-            turns.resize(turn_starts(&conversation.main.entries).len().saturating_sub(1), None);
-            turns.push(Some(Arc::new(last)));
+    /// Resolves the session's auto-memory delivery (`_meta.openidea.memory`) for native drivers
+    /// that enforce it (`claude`, `codex`).
+    fn memory_delivery(&self, driver: provider::Driver, provider: &str) -> Option<memory::Delivery> {
+        let driver_key = stage_key(driver);
+        if !matches!(driver_key, "claude" | "codex") {
+            return None;
         }
+        let policy = self.shared.memory_policy_hook.read().as_ref().map(|hook| hook()).unwrap_or_default();
+        let overrides = self.state.lock().task.memory_overrides.as_deref().cloned();
+        let (auto_mode, _) = memory::resolve_provider_auto_memory(provider, overrides.as_ref(), &policy);
+        memory::build_delivery(driver_key, auto_mode)
+    }
+
+    /// A task whose conversation is at hand (a new task, a copy).
+    fn restore(mut file: TaskFile, shared: Arc<Shared>) -> Arc<Self> {
+        let adopt = file.entries.is_empty() && file.session_id.is_some();
+        let history = History::new(
+            std::mem::take(&mut file.entries),
+            std::mem::take(&mut file.subagents),
+            file.turn.take(),
+            std::mem::take(&mut file.turns),
+        );
+        Self::assemble(file, StoredHistory::loaded(history), adopt, shared)
+    }
+
+    /// A task read from the store without its conversation (`head`, see [`read_head`]): the
+    /// conversation is read from `path` once something needs it.
+    fn restore_saved(head: TaskFile, entries: usize, path: PathBuf, shared: Arc<Shared>) -> Arc<Self> {
+        let adopt = entries == 0 && head.session_id.is_some();
+        Self::assemble(head, StoredHistory::on_disk(path), adopt, shared)
+    }
+
+    /// The task from the parts of `file` other than its history, which `history` holds.
+    fn assemble(file: TaskFile, history: StoredHistory, adopt: bool, shared: Arc<Shared>) -> Arc<Self> {
+        let mut task = file.task;
+        let mut recipient = &task.provider;
+        for item in &mut task.queue {
+            recipient = item.prompt.target_provider.get_or_insert_with(|| recipient.clone());
+        }
+        task.prompt_suggestions.clear();
+        config::add_client_options(&shared.base_id(&task.provider), &mut task.config);
         let mut wanted = file.wanted;
-        let pending_model = file.pending_switch.or_else(|| {
+        let mut pending_model = file.pending_switch.or_else(|| {
             let id = file.pending_model?;
             let index = wanted.iter().position(|choice| choice.id == id)?;
             let model = wanted.remove(index);
@@ -2401,15 +4434,21 @@ impl Task {
                 .and_then(|o| o.values.iter().find(|v| v.value == model.value))
                 .cloned();
             let options = catalog.thought_levels.get(&model.value).cloned().unwrap_or_default();
-            Some(PendingModel { model, candidate, options, choices: Vec::new() })
+            Some(PendingModel { model, candidate, options, choices: Vec::new(), retained_service_tier: None })
         });
+        if let Some(pending) = &mut pending_model
+            && pending.retained_service_tier.is_none()
+            && shared.spec(&task.provider).is_some_and(|spec| spec.driver == provider::Driver::Codex)
+        {
+            pending.retained_service_tier = wanted.iter().find(|c| c.id == "service_tier").cloned();
+        }
         Arc::new(Self {
             id: task.id.clone(),
             shared,
             state: Mutex::new(TaskState {
                 task,
                 session_id: file.session_id,
-                conversation,
+                history,
                 wanted,
                 pending_model,
                 model_choice: 0,
@@ -2417,28 +4456,42 @@ impl Task {
                 before: Arc::new(file.before),
                 saved: file.saved,
                 touched: file.touched.map(Arc::new),
-                turns,
                 pending_rollback: file.pending_rollback,
                 title_renamed: file.title_renamed,
+                auto_title: file.auto_title,
+                ephemeral: file.ephemeral,
+                pending_native_fork: file.pending_native_fork,
+                needs_handoff: file.needs_handoff,
                 busy: false,
+                pending_prompt: None,
+                active_scheduled_turn: None,
                 background_tasks: Vec::new(),
                 shell_context: Vec::new(),
             }),
             live: Mutex::new(None),
+            connecting_peer: Mutex::new(None),
+            provider_generation: AtomicU64::new(0),
             connecting: tokio::sync::Mutex::new(()),
             answering_questions: tokio::sync::Mutex::new(()),
             permissions: Mutex::new(HashMap::new()),
             next_permission: AtomicU32::new(1),
             replaying: AtomicBool::new(false),
             adopting_replay: AtomicBool::new(adopt),
+            recorded_load_started: AtomicBool::new(false),
             start_fresh: AtomicBool::new(false),
             send_now: AtomicBool::new(false),
             cancel_pending: AtomicBool::new(false),
+            explicit_stop: AtomicBool::new(false),
+            auto_resume_on_close: AtomicBool::new(false),
+            force_resume_now: AtomicBool::new(false),
+            network_poke: tokio::sync::Notify::new(),
+            auto_resume_times: Mutex::new(VecDeque::new()),
             turn_started: AtomicBool::new(false),
             turns: AtomicU64::new(0),
             idle_epoch: AtomicU64::new(0),
             mcp_reload_pending: AtomicBool::new(false),
             skills_reload_pending: AtomicBool::new(false),
+            memory_reload_pending: AtomicBool::new(false),
             config_sent: Mutex::new(HashSet::new()),
             dirty: Mutex::new(BTreeSet::new()),
             streamed: Mutex::new(Streamed::default()),
@@ -2464,16 +4517,16 @@ impl Task {
     /// The checkout as the last turn started, with the folder of its copies.
     fn last_turn(&self) -> (PathBuf, Option<Arc<worktree::TurnStart>>, PathBuf) {
         let s = self.state.lock();
-        (s.task.cwd.0.clone(), s.turns.last().cloned().flatten(), self.turn_dir())
+        (s.task.cwd.0.clone(), s.history.turns.last().cloned().flatten(), self.turn_dir())
     }
 
     /// Records the checkout as a turn starts (its message shown): what the turn's changes are
     /// compared with, and what rolling back to its message puts back.
-    async fn checkout_before_turn(self: &Arc<Self>) {
+    async fn checkout_before_turn(self: &Arc<Self>, epoch: u64) {
         let (cwd, dir, index, earlier) = {
             let s = self.state.lock();
-            let index = turn_starts(&s.conversation.main.entries).len().saturating_sub(1);
-            let earlier: Vec<_> = s.turns.iter().take(index).cloned().collect();
+            let index = turn_starts(&s.history.conversation.main.entries).len().saturating_sub(1);
+            let earlier: Vec<_> = s.history.turns.iter().take(index).cloned().collect();
             (s.task.cwd.0.clone(), self.turn_dir(), index, earlier)
         };
         let kept = earlier.clone();
@@ -2492,16 +4545,19 @@ impl Task {
         };
         {
             let mut s = self.state.lock();
-            s.turns = earlier;
-            s.turns.resize(index, None);
-            s.turns.push(turn);
+            if self.shared.shut_down_since(epoch) {
+                return;
+            }
+            s.history.turns = earlier;
+            s.history.turns.resize(index, None);
+            s.history.turns.push(turn);
         }
-        self.persist_soon();
+        self.persist_soon_for_epoch(epoch);
     }
 
     /// Records the files that changed in the checkout while the turn ran: the turn's, and in
     /// the project's own checkout also the task's.
-    async fn record_turn_changes(self: &Arc<Self>) {
+    async fn record_turn_changes(self: &Arc<Self>, epoch: u64) {
         let (cwd, turn, _) = self.last_turn();
         let Some(turn) = turn else { return };
         let start = turn.clone();
@@ -2510,6 +4566,9 @@ impl Task {
         };
         {
             let mut s = self.state.lock();
+            if self.shared.shut_down_since(epoch) {
+                return;
+            }
             if !in_worktree.is_empty()
                 && let Some(touched) = &s.touched
             {
@@ -2517,11 +4576,11 @@ impl Task {
                 touched.extend(in_worktree);
                 s.touched = Some(Arc::new(touched));
             }
-            if let Some(last) = s.turns.last_mut() {
+            if let Some(last) = s.history.turns.last_mut() {
                 *last = Some(Arc::new(worktree::TurnStart { changed: Some(all), ..(*turn).clone() }));
             }
         }
-        self.persist_soon();
+        self.persist_soon_for_epoch(epoch);
     }
 
     fn base(&self) -> worktree::TaskBase {
@@ -2541,7 +4600,7 @@ impl Task {
     }
 
     /// Takes the item and, for Send now, claims an idle turn under the same lock.
-    fn take_queued(&self, id: &str, for_send: bool) -> IdeResult<(AgentQueued, bool)> {
+    fn take_queued(&self, id: &str, for_send: bool) -> IdeResult<(AgentQueued, bool, u64)> {
         let mut s = self.state.lock();
         let Some(index) = s.task.queue.iter().position(|item| item.id == id) else {
             drop(s);
@@ -2550,11 +4609,12 @@ impl Task {
         };
         let item = s.task.queue.remove(index);
         let was_busy = s.busy;
+        let epoch = self.shared.shutdown_epoch();
         s.busy |= for_send;
         drop(s);
         self.persist();
         self.emit_task();
-        Ok((item, was_busy))
+        Ok((item, was_busy, epoch))
     }
 
     /// Shows (or clears) the agent's pending retry; emitted only when it changes.
@@ -2602,26 +4662,51 @@ impl Task {
         }
     }
 
-    fn change_status(&self, status: AgentStatus, error: Option<String>) {
-        let mut s = self.state.lock();
-        s.task.retry = None;
-        s.task.status = status;
-        s.task.error = error;
-        s.task.updated_ms = now_ms();
-    }
-
     fn set_status(&self, status: AgentStatus, error: Option<String>) {
-        self.change_status(status, error);
+        self.state.lock().change_status(status, error);
         // Saved first: whoever reacts to the status change finds it on disk.
         self.persist();
         self.emit_task();
     }
 
+    /// Like [`Self::set_status`], but drops the update if `shutdown()` ran since `epoch`.
+    fn finish_status_for_epoch(
+        &self,
+        status: AgentStatus,
+        error: Option<String>,
+        mark_unread: bool,
+        epoch: u64,
+    ) -> bool {
+        let mut file = self.file.lock();
+        if self.shared.shut_down_since(epoch) {
+            return false;
+        }
+        {
+            let mut s = self.state.lock();
+            s.change_status(status, error);
+            if mark_unread {
+                s.task.unread = true;
+            }
+        }
+        // Saved first: whoever reacts to the status change finds it on disk.
+        self.saves_asked.fetch_add(1, Ordering::AcqRel);
+        self.save_locked(&mut file);
+        drop(file);
+        self.emit_task();
+        true
+    }
+
     /// `Running` again after the agent started or a request was answered: the turn's next stop
     /// saves what changed, and the turn start saved the message that began it.
-    fn resume_running(self: &Arc<Self>) {
-        self.change_status(AgentStatus::Running, None);
-        self.persist_soon();
+    fn resume_running(self: &Arc<Self>, epoch: u64) {
+        {
+            let mut s = self.state.lock();
+            if self.shared.shut_down_since(epoch) {
+                return;
+            }
+            s.change_status(AgentStatus::Running, None);
+        }
+        self.persist_soon_for_epoch(epoch);
         self.emit_task();
     }
 
@@ -2640,8 +4725,26 @@ impl Task {
     }
 
     /// After NeedsInput + optional auto-approve: notify only when the user must still answer.
-    fn emit_attention_if_input_pending(&self) {
-        let waiting = !self.permissions.lock().is_empty() && self.state.lock().task.status == AgentStatus::NeedsInput;
+    fn emit_attention_if_input_pending(self: &Arc<Self>, epoch: u64) {
+        // One lock at a time: `approve_pending` takes state then permissions, so holding the
+        // permissions guard (a temporary that lives to the end of the statement) while taking
+        // state could deadlock against it.
+        let pending = !self.permissions.lock().is_empty();
+        let (waiting, marked_unread) = {
+            let mut s = self.state.lock();
+            let waiting = pending && s.task.status == AgentStatus::NeedsInput;
+            let marked_unread = if waiting && !s.task.unread {
+                s.task.unread = true;
+                true
+            } else {
+                false
+            };
+            (waiting, marked_unread)
+        };
+        if marked_unread {
+            self.persist_soon_for_epoch(epoch);
+            self.emit_task();
+        }
         if waiting {
             self.emit_attention(AgentAttentionReason::Input);
         }
@@ -2653,17 +4756,38 @@ impl Task {
         self.save();
     }
 
+    fn persist_for_epoch(&self, epoch: u64) {
+        let mut file = self.file.lock();
+        if self.shared.shut_down_since(epoch) {
+            return;
+        }
+        self.saves_asked.fetch_add(1, Ordering::AcqRel);
+        self.save_locked(&mut file);
+    }
+
     /// Has the task file written within `SAVE_DELAY`, once for every change asked for by then:
     /// for what the next `persist` (the turn's next stop, shutdown) saves anyway, and a crash
     /// before it costs at most what changed in this window.
+    #[cfg(test)]
     fn persist_soon(self: &Arc<Self>) {
+        let epoch = self.shared.shutdown_epoch();
+        self.persist_soon_for_epoch(epoch);
+    }
+
+    fn persist_soon_for_epoch(self: &Arc<Self>, epoch: u64) {
+        if self.shared.shut_down_since(epoch) {
+            return;
+        }
         self.saves_asked.fetch_add(1, Ordering::AcqRel);
         if !self.save_scheduled.swap(true, Ordering::AcqRel) {
             let task = self.clone();
             self.shared.runtime.spawn(async move {
                 tokio::time::sleep(SAVE_DELAY).await;
+                if task.shared.shut_down_since(epoch) {
+                    return;
+                }
                 task.save_scheduled.store(false, Ordering::Release);
-                let _ = tokio::task::spawn_blocking(move || task.save()).await;
+                let _ = tokio::task::spawn_blocking(move || task.save_for_epoch(epoch)).await;
             });
         }
     }
@@ -2673,17 +4797,35 @@ impl Task {
     fn save(&self) {
         // Held from the copy to the rename, so saves land in order and none follows a delete.
         let mut file = self.file.lock();
+        self.save_locked(&mut file);
+    }
+
+    fn save_for_epoch(&self, epoch: u64) {
+        let mut file = self.file.lock();
+        if self.shared.shut_down_since(epoch) {
+            return;
+        }
+        self.save_locked(&mut file);
+    }
+
+    fn save_locked(&self, file: &mut SavedFile) {
         // Read before the copy: whatever was asked for up to now is in it.
         let asked = self.saves_asked.load(Ordering::Acquire);
-        if file.deleted || file.saved >= asked {
+        // A throwaway task is never written: one its caller couldn't delete (a window closed
+        // while it ran) is gone after a restart.
+        if file.deleted || file.saved >= asked || self.state.lock().ephemeral {
             return;
         }
         let copy = {
             let s = self.state.lock();
+            if s.history.unreadable {
+                tracing::warn!("not saving agent task {}: its conversation couldn't be read", self.id);
+                return;
+            }
             TaskFile {
                 task: s.task.clone(),
                 session_id: s.session_id.clone(),
-                entries: s.conversation.main.entries.clone(),
+                entries: s.history.conversation.main.entries.clone(),
                 wanted: s.wanted.clone(),
                 pending_model: None,
                 pending_switch: s.pending_model.clone(),
@@ -2691,10 +4833,14 @@ impl Task {
                 saved: s.saved.clone(),
                 touched: s.touched.as_deref().cloned(),
                 turn: None,
-                turns: s.turns.iter().map(|t| t.as_deref().cloned()).collect(),
-                subagents: s.conversation.saved_subagents(),
+                turns: s.history.turns.iter().map(|t| t.as_deref().cloned()).collect(),
+                subagents: s.history.conversation.saved_subagents(),
                 pending_rollback: s.pending_rollback,
                 title_renamed: s.title_renamed,
+                auto_title: s.auto_title.clone(),
+                ephemeral: s.ephemeral,
+                pending_native_fork: s.pending_native_fork.clone(),
+                needs_handoff: s.needs_handoff,
             }
         };
         let bytes = serde_json::to_vec(&copy);
@@ -2704,6 +4850,74 @@ impl Task {
             Ok(()) => file.saved = asked,
             Err(e) => tracing::warn!("saving agent task {}: {e}", self.id),
         }
+    }
+
+    /// Settles any turn interrupted by `shutdown()` and flushes unsaved state without
+    /// rewriting untouched or archived tasks.
+    fn finish_shutdown(&self, was_live: bool, reason: AgentShutdownReason) {
+        let mut file = self.file.lock();
+        let auto_resume_once = self.auto_resume_on_close.swap(false, Ordering::AcqRel);
+        let settled = {
+            let mut s = self.state.lock();
+            let archived = s.task.status == AgentStatus::Archived;
+            let in_flight = !archived
+                && (s.busy
+                    || matches!(s.task.status, AgentStatus::Running | AgentStatus::NeedsInput | AgentStatus::Starting));
+            if was_live || s.busy || in_flight {
+                let was_waiting_for_input = s.task.status == AgentStatus::NeedsInput;
+                s.busy = false;
+                if let Some(unsent) = s.pending_prompt.take()
+                    && !archived
+                {
+                    let attachments = unsent
+                        .files
+                        .iter()
+                        .map(|f| file_name(&f.0))
+                        .chain(unsent.images.iter().map(|i| i.name.clone().unwrap_or_else(|| "image".into())))
+                        .collect();
+                    s.history.conversation.main.push(AgentEntry::User {
+                        text: unsent.text,
+                        attachments,
+                        images: unsent.images,
+                        sent_ms: Some(now_ms()),
+                        done_ms: None,
+                        steered: false,
+                        recovery: None,
+                        retry_attempt: None,
+                    });
+                }
+                if in_flight {
+                    let approval_mode = config::approval_fingerprint(&s.task.config);
+                    s.task.status = AgentStatus::Ready;
+                    s.task.error = None;
+                    s.task.unread = true;
+                    s.task.interrupted = Some(Box::new(AgentInterrupted {
+                        reason: reason.into(),
+                        at_ms: now_ms(),
+                        was_waiting_for_input,
+                        approval_mode,
+                        auto_resume_once: auto_resume_once && !was_waiting_for_input,
+                    }));
+                }
+                s.task.retry = None;
+                s.task.background.clear();
+                s.background_tasks.clear();
+                if s.history.is_loaded() {
+                    s.history.conversation.settle(now_ms());
+                }
+                true
+            } else {
+                false
+            }
+        };
+        if settled {
+            self.cancel_pending.store(false, Ordering::Release);
+            self.explicit_stop.store(false, Ordering::Release);
+            self.send_now.store(false, Ordering::Release);
+            self.saves_asked.fetch_add(1, Ordering::AcqRel);
+        }
+        self.save_locked(&mut file);
+        self.save_scheduled.store(false, Ordering::Release);
     }
 
     fn mark_dirty(self: &Arc<Self>, indices: impl IntoIterator<Item = (Session, usize)>) {
@@ -2726,7 +4940,7 @@ impl Task {
             indices
                 .into_iter()
                 .filter_map(|(subagent, i)| {
-                    let entry = s.conversation.timeline(&subagent)?.entries.get(i)?;
+                    let entry = s.history.conversation.timeline(&subagent)?.entries.get(i)?;
                     entry_event(&self.id, &mut streamed, subagent, i, entry)
                 })
                 .collect()
@@ -2738,7 +4952,7 @@ impl Task {
 
     /// Folds an update made here (not by the agent) into the main conversation.
     fn apply_local(self: &Arc<Self>, update: &Value) {
-        let changed = self.state.lock().conversation.apply(None, update, now_ms());
+        let changed = self.state.lock().history.conversation.apply(None, update, now_ms());
         self.mark_dirty(changed);
     }
 
@@ -2767,8 +4981,8 @@ impl Task {
     fn take_entries(self: &Arc<Self>) -> Vec<AgentEntry> {
         let entries = {
             let mut s = self.state.lock();
-            let entries = s.conversation.main.entries.clone();
-            s.conversation.truncate(0);
+            let entries = s.history.conversation.main.entries.clone();
+            s.history.conversation.truncate(0);
             entries
         };
         self.streamed.lock().clear();
@@ -2777,28 +4991,384 @@ impl Task {
     }
 
     fn push_entry(self: &Arc<Self>, entry: AgentEntry) -> usize {
-        let i = self.state.lock().conversation.main.push(entry);
+        let i = self.state.lock().history.conversation.main.push(entry);
         self.mark_dirty([(None, i)]);
         i
     }
 
+    /// Verifies that a worktree task's `cwd` still resolves strictly inside its own worktree
+    /// checkout root under `worktrees_dir`, canonicalizing `s.task.cwd` in place.
+    fn verify_worktree_cwd_confined(&self) -> IdeResult<PathBuf> {
+        let (isolation, cwd) = {
+            let s = self.state.lock();
+            (s.task.isolation, s.task.cwd.0.clone())
+        };
+        if isolation != Isolation::Worktree {
+            return Ok(cwd);
+        }
+        let canon_cwd = worktree::verify_confined_worktree_cwd(&self.shared.paths.worktrees_dir, &cwd)?;
+        if canon_cwd != cwd {
+            self.state.lock().task.cwd = IpcPath(canon_cwd.clone());
+        }
+        Ok(canon_cwd)
+    }
+
+    async fn enforce_scheduled_permissions_inner(
+        self: &Arc<Self>,
+        mode: Option<automation::AutomationPermissionMode>,
+        extra_choices: &[AgentConfigChoice],
+    ) -> IdeResult<()> {
+        let interactive = self
+            .shared
+            .new_task_approvals
+            .read()
+            .as_ref()
+            .map(|h| h())
+            .unwrap_or(ide_core::settings::NewTaskApprovals::Bypass);
+        let base = {
+            let provider = self.state.lock().task.provider.clone();
+            self.shared.base_id(&provider)
+        };
+        let mut non_approval_choices = {
+            let mut s = self.state.lock();
+            let model_opt_id =
+                s.task.config.iter().find(|o| o.category.as_deref() == Some("model")).map(|o| o.id.clone());
+            let current_model = model_of(&s.task.config);
+            let switching_model = extra_choices.iter().any(|c| {
+                (model_opt_id.as_deref() == Some(c.id.as_str()) || c.id == "model")
+                    && current_model.as_deref() != Some(c.value.as_str())
+            });
+            if switching_model {
+                let per_model_ids: HashSet<String> =
+                    s.task.config.iter().filter(|o| config::is_per_model_option(o)).map(|o| o.id.clone()).collect();
+                s.wanted.retain(|c| !per_model_ids.contains(&c.id) && !config::is_per_model_option_id(&c.id));
+            }
+            for choice in extra_choices {
+                if let Some(existing) = s.wanted.iter_mut().find(|c| c.id == choice.id) {
+                    existing.value = choice.value.clone();
+                } else {
+                    s.wanted.push(choice.clone());
+                }
+            }
+            let mut target_config = s.task.config.clone();
+            let mut target_wanted = s.wanted.clone();
+            config::clamp_automation_permissions(&base, mode, interactive, &mut target_config, &mut target_wanted);
+            s.wanted = target_wanted;
+            let non_approval: Vec<AgentConfigChoice> = extra_choices
+                .iter()
+                .filter(|c| {
+                    let known_approval =
+                        s.task.config.iter().find(|o| o.id == c.id).is_some_and(config::is_approval_option);
+                    !known_approval && !config::is_approval_option_id(&c.id)
+                })
+                .cloned()
+                .collect();
+            non_approval
+        };
+        self.persist();
+
+        let live = self.live.lock().clone().filter(|l| !l.peer.is_closed());
+        if let Some(live) = live {
+            // Apply model first so updated per-model configOptions (effort, context_tier, fast…)
+            // are merged before applying per-model choices.
+            {
+                let s = self.state.lock();
+                non_approval_choices.sort_by_key(|c| match s.task.config.iter().find(|o| o.id == c.id) {
+                    Some(o) if o.category.as_deref() == Some("model") => 0,
+                    Some(o) if config::is_per_model_option(o) => 2,
+                    None if c.id == "model" => 0,
+                    None if config::is_per_model_option_id(&c.id) => 2,
+                    _ => 1,
+                });
+            }
+
+            for choice in non_approval_choices {
+                let Some(target_opt) = self.state.lock().task.config.iter().find(|o| o.id == choice.id).cloned() else {
+                    continue;
+                };
+                if config::is_approval_option(&target_opt) {
+                    continue;
+                }
+                let already =
+                    target_opt.id != "service_tier" && target_opt.current.as_deref() == Some(choice.value.as_str());
+                if already || !target_opt.values.iter().any(|v| v.value == choice.value) {
+                    continue;
+                }
+                {
+                    let mut sent = self.config_sent.lock();
+                    sent.retain(|(id, _)| id != &choice.id);
+                    sent.insert((choice.id.clone(), choice.value.clone()));
+                }
+                let (method, mut params) = config::set_request(&target_opt, &choice.value);
+                params["sessionId"] = json!(live.session);
+                match live.peer.request::<_, Value>(method, params, None).await {
+                    Ok(reply) => {
+                        let mut s = self.state.lock();
+                        if let Some(options) = reply.get("configOptions") {
+                            config::merge_update(&mut s.task.config, options);
+                        } else {
+                            if target_opt.category.as_deref() == Some("model")
+                                && target_opt.current.as_deref() != Some(choice.value.as_str())
+                            {
+                                s.task.config.retain(|o| !config::is_per_model_option(o));
+                            }
+                            if let Some(o) = s.task.config.iter_mut().find(|o| o.id == choice.id) {
+                                o.current = Some(choice.value.clone());
+                            }
+                        }
+                        s.task.model = model_of(&s.task.config).or(s.task.model.take());
+                        sync_usage_context_size(&mut s.task);
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            "agent task {}: setting automation config {} to {} failed: {}",
+                            self.id,
+                            choice.id,
+                            choice.value,
+                            self.describe(e)
+                        );
+                    }
+                }
+            }
+
+            // Recompute approval diffs against the post-model-switch config and enforce strictly.
+            let to_apply = {
+                let mut s = self.state.lock();
+                let mut target_config = s.task.config.clone();
+                let mut target_wanted = s.wanted.clone();
+                config::clamp_automation_permissions(&base, mode, interactive, &mut target_config, &mut target_wanted);
+                let mut diffs = Vec::new();
+                for next_opt in &target_config {
+                    let prev_cur =
+                        s.task.config.iter().find(|o| o.id == next_opt.id).and_then(|o| o.current.as_deref());
+                    if let Some(next_val) = next_opt.current.as_deref()
+                        && prev_cur != Some(next_val)
+                        && next_opt.values.iter().any(|v| v.value == next_val)
+                    {
+                        diffs.push((next_opt.id.clone(), next_val.to_owned()));
+                    }
+                }
+                s.wanted = target_wanted;
+                diffs
+            };
+
+            for (opt_id, val) in to_apply {
+                let Some(target_opt) = self.state.lock().task.config.iter().find(|o| o.id == opt_id).cloned() else {
+                    continue;
+                };
+                if opt_id == config::CURSOR_APPROVAL {
+                    if let Some(o) = self.state.lock().task.config.iter_mut().find(|o| o.id == opt_id) {
+                        o.current = Some(val);
+                    }
+                    continue;
+                }
+                let (method, mut params) = config::set_request(&target_opt, &val);
+                params["sessionId"] = json!(live.session);
+                let reply: Value = live.peer.request(method, params, None).await.map_err(|e| {
+                    IdeError::internal(format!(
+                        "Agent rejected required approval setting ({opt_id}={val}): {}",
+                        self.describe(e)
+                    ))
+                })?;
+                if let Some(options) = reply.get("configOptions") {
+                    config::merge_update(&mut self.state.lock().task.config, options);
+                } else if let Some(o) = self.state.lock().task.config.iter_mut().find(|o| o.id == opt_id) {
+                    o.current = Some(val);
+                }
+            }
+            let current_cfg = self.state.lock().task.config.clone();
+            config::verify_automation_ceiling(&base, mode, interactive, &current_cfg).map_err(IdeError::invalid)?;
+            self.approve_pending();
+            self.persist();
+            self.emit_task();
+        }
+        Ok(())
+    }
+
+    async fn check_scheduled_dispatch_guard(self: &Arc<Self>, meta: &ScheduledTurnMeta) -> Result<(), String> {
+        self.verify_worktree_cwd_confined().map_err(|e| e.to_string())?;
+        let (project_root, isolation) = {
+            let s = self.state.lock();
+            (
+                s.task
+                    .project_root
+                    .as_ref()
+                    .map(|p| p.0.clone())
+                    .unwrap_or_else(|| self.shared.paths.project_root.clone()),
+                s.task.isolation,
+            )
+        };
+        if let Some(check) = self.shared.dispatch_trust.read().clone() {
+            check(&project_root, isolation)?;
+        }
+        self.enforce_scheduled_permissions_inner(meta.permissions, &meta.extra_choices).await.map_err(|e| e.to_string())
+    }
+
     /// Runs `prompt`, then the queued messages, until the queue is empty, a turn fails, or
     /// the user stops one. The caller set `busy`.
-    async fn run(self: Arc<Self>, mut prompt: AgentPrompt) {
+    async fn run_scheduled(self: Arc<Self>, prompt: AgentPrompt, scheduled: Option<ScheduledTurnMeta>, epoch: u64) {
+        self.run_with_recovery(prompt, scheduled, None, epoch).await;
+    }
+
+    async fn run_with_recovery(
+        self: Arc<Self>,
+        mut prompt: AgentPrompt,
+        mut scheduled: Option<ScheduledTurnMeta>,
+        mut recovery: Option<InterruptionReason>,
+        epoch: u64,
+    ) {
+        self.explicit_stop.store(false, Ordering::Release);
+        self.force_resume_now.store(false, Ordering::Release);
+        let mut network_resumes_this_turn: u32 = 0;
+        let mut capacity_retries = 0;
         loop {
+            if self.shared.shut_down_since(epoch) {
+                return;
+            }
+            self.state.lock().active_scheduled_turn = scheduled.clone();
+            // Scheduled choices are applied by the dispatch guard with the approval ceiling.
+            let choices = if scheduled.is_some() { &[][..] } else { prompt.target_config.as_slice() };
+            if let Some(target) = &prompt.target_provider
+                && let Err(reason) = self.prepare_handoff(target, choices, epoch).await
+            {
+                if self.shared.shut_down_since(epoch) {
+                    return;
+                }
+                {
+                    let mut s = self.state.lock();
+                    s.busy = false;
+                    s.active_scheduled_turn = None;
+                    s.pending_prompt = None;
+                    s.task
+                        .queue
+                        .insert(0, AgentQueued { id: uuid::Uuid::new_v4().simple().to_string(), prompt, scheduled });
+                    s.change_status(AgentStatus::Failed, Some(reason.clone()));
+                }
+                self.push_entry(AgentEntry::Error { message: reason });
+                self.persist_for_epoch(epoch);
+                self.emit_task();
+                return;
+            }
+            if recovery.is_none() || recovery == Some(InterruptionReason::CursorCapacity) {
+                if let Err(err) = self.verify_worktree_cwd_confined() {
+                    self.state.lock().active_scheduled_turn = None;
+                    return self.fail(Failure::from(err.to_string()), epoch);
+                }
+                if let Some(ref meta) = scheduled
+                    && let Err(reason) = self.check_scheduled_dispatch_guard(meta).await
+                {
+                    if let Some(on_blocked) = self.shared.scheduled_blocked.read().clone() {
+                        on_blocked(meta, &reason);
+                    }
+                    {
+                        let mut s = self.state.lock();
+                        s.active_scheduled_turn = None;
+                        s.pending_prompt = None;
+                        s.task.queue.retain(|q| q.scheduled.is_none());
+                    }
+                    return self.fail(Failure::from(reason), epoch);
+                }
+            }
             // The message shows before the checkout is recorded, which can take a while in a large repository.
-            self.show_prompt(&prompt);
-            self.checkout_before_turn().await;
-            let result = self.turn(&prompt).await;
-            self.cancel_pending.store(false, Ordering::Release);
+            let retry_attempt = (recovery == Some(InterruptionReason::CursorCapacity) && capacity_retries > 0)
+                .then_some(capacity_retries as u32);
+            if !self.show_prompt(&prompt, recovery.take(), retry_attempt, epoch) {
+                self.state.lock().active_scheduled_turn = None;
+                return;
+            }
+            self.checkout_before_turn(epoch).await;
+            if self.shared.shut_down_since(epoch) {
+                return;
+            }
+            let mut result = self.turn(&prompt, epoch).await;
+            if self.shared.shut_down_since(epoch) {
+                return;
+            }
             tokio::time::sleep(TURN_GRACE).await;
-            self.record_turn_changes().await;
-            let changed = self.state.lock().conversation.end_turn(Some(now_ms()));
-            self.mark_dirty(changed);
+            if self.shared.shut_down_since(epoch) {
+                return;
+            }
+            self.record_turn_changes(epoch).await;
+            if self.shared.shut_down_since(epoch) {
+                return;
+            }
+            // Cursor ACP ends the turn successfully even when its final response is a
+            // capacity error. Check after TURN_GRACE so trailing chunks have arrived.
+            if self.cursor_at_capacity(&result) {
+                if self.cancel_pending.load(Ordering::Acquire) || self.send_now.load(Ordering::Acquire) {
+                    result = Ok("cancelled".into());
+                } else if let Some(&delay) = CURSOR_RETRY_DELAYS.get(capacity_retries) {
+                    capacity_retries += 1;
+                    if self.wait_for_cursor_retry(capacity_retries, delay, epoch).await {
+                        let changed = self.end_turn(&mut self.state.lock(), Some(now_ms()));
+                        self.mark_dirty(changed);
+                        recovery = Some(InterruptionReason::CursorCapacity);
+                        prompt = continuation_prompt_for(InterruptionReason::CursorCapacity);
+                        continue;
+                    }
+                    if self.shared.shut_down_since(epoch) {
+                        return;
+                    }
+                    result = Ok("cancelled".into());
+                } else {
+                    self.settle_interrupted(InterruptionReason::CursorCapacity, epoch);
+                    return;
+                }
+            }
+            let explicit_stop = self.explicit_stop.swap(false, Ordering::AcqRel);
+            if explicit_stop && result.is_err() {
+                result = Ok("cancelled".into());
+            }
+            self.cancel_pending.store(false, Ordering::Release);
+            if let Err(ref failure) = result
+                && failure.network
+                && !explicit_stop
+            {
+                let window_mins = self.effective_recovery_window_mins();
+                if window_mins == 0 {
+                    self.settle_interrupted(InterruptionReason::NetworkTimeout, epoch);
+                    return;
+                }
+                if network_resumes_this_turn < MAX_NETWORK_RESUMES_PER_TURN {
+                    // Kill any broken child session before waiting for network to return.
+                    if let Some(live) = self.live.lock().take() {
+                        live.peer.kill();
+                        self.cancel_permissions();
+                    }
+                    match self.wait_for_network(&failure.message, now_ms(), epoch).await {
+                        NetworkWaitOutcome::ShutDown => return,
+                        NetworkWaitOutcome::Cancelled => {
+                            result = Ok("cancelled".into());
+                        }
+                        NetworkWaitOutcome::Expired => {
+                            self.settle_interrupted(InterruptionReason::NetworkTimeout, epoch);
+                            return;
+                        }
+                        NetworkWaitOutcome::Recovered { forced } => {
+                            if forced || self.record_auto_resume_attempt(now_ms()) {
+                                let changed = self.end_turn(&mut self.state.lock(), Some(now_ms()));
+                                self.mark_dirty(changed);
+                                network_resumes_this_turn += 1;
+                                prompt = continuation_prompt_for(InterruptionReason::NetworkTimeout);
+                                recovery = Some(InterruptionReason::NetworkTimeout);
+                                continue;
+                            } else {
+                                self.settle_interrupted(InterruptionReason::NetworkTimeout, epoch);
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
             let send_now = self.send_now.swap(false, Ordering::AcqRel);
-            let next = {
+            let (changed, next, archived) = {
                 let mut s = self.state.lock();
-                let go_on = s.task.status != AgentStatus::Archived
+                if self.shared.shut_down_since(epoch) {
+                    return;
+                }
+                let changed = self.end_turn(&mut s, Some(now_ms()));
+                let archived = s.task.status == AgentStatus::Archived;
+                let go_on = !archived
                     && match &result {
                         Ok(stop) => stop != "cancelled" || send_now,
                         Err(_) => false,
@@ -2806,30 +5376,54 @@ impl Task {
                 let next = (go_on && !s.task.queue.is_empty()).then(|| s.task.queue.remove(0));
                 if next.is_none() {
                     s.busy = false;
+                    s.active_scheduled_turn = None;
                 }
-                next
+                (changed, next, archived)
             };
-            if self.state.lock().task.status == AgentStatus::Archived {
-                self.persist();
+            self.mark_dirty(changed);
+            if archived {
+                self.persist_for_epoch(epoch);
                 return;
             }
-            if let Ok(stop) = &result
-                && stop == "refusal"
-            {
-                self.push_entry(AgentEntry::Error { message: "The agent declined to continue.".into() });
+            let stopped_early = match &result {
+                Ok(stop) if stop == "refusal" => Some("The agent declined to continue."),
+                Ok(stop) if stop == "max_tokens" => {
+                    Some("The reply was cut off: the agent reached its output token limit.")
+                }
+                Ok(stop) if stop == "max_turn_requests" => {
+                    Some("The turn stopped: the agent reached its limit of model requests per turn.")
+                }
+                _ => None,
+            };
+            if let Some(message) = stopped_early {
+                if self.shared.shut_down_since(epoch) {
+                    return;
+                }
+                self.push_entry(AgentEntry::Error { message: message.into() });
             }
             match (next, result) {
                 (Some(queued), _) => {
+                    if self.shared.shut_down_since(epoch) {
+                        return;
+                    }
                     self.emit_task();
+                    network_resumes_this_turn = 0;
+                    capacity_retries = 0;
                     prompt = queued.prompt;
+                    scheduled = queued.scheduled;
+                    recovery = None;
                 }
                 (None, Ok(stop)) => {
-                    self.set_status(AgentStatus::Ready, None);
-                    if stop != "cancelled" {
+                    let completed = stop != "cancelled";
+                    if !self.finish_status_for_epoch(AgentStatus::Ready, None, completed, epoch) {
+                        return;
+                    }
+                    if completed {
                         self.emit_attention(AgentAttentionReason::Finished);
                     }
                     if (self.mcp_reload_pending.swap(false, Ordering::AcqRel)
-                        || self.skills_reload_pending.swap(false, Ordering::AcqRel))
+                        || self.skills_reload_pending.swap(false, Ordering::AcqRel)
+                        || self.memory_reload_pending.swap(false, Ordering::AcqRel))
                         && self.state.lock().background_tasks.is_empty()
                     {
                         self.recycle_resumable_session();
@@ -2837,14 +5431,202 @@ impl Task {
                     }
                     return self.release_when_idle();
                 }
-                (None, Err(failure)) => return self.fail(failure),
+                (None, Err(failure)) => return self.fail(failure, epoch),
             }
+        }
+    }
+
+    fn effective_recovery_window_mins(&self) -> u32 {
+        let override_mins = self.state.lock().task.recovery_window_mins;
+        override_mins.unwrap_or_else(|| self.shared.recovery_settings().0.minutes())
+    }
+
+    fn record_auto_resume_attempt(&self, now: f64) -> bool {
+        let mut times = self.auto_resume_times.lock();
+        while times.front().is_some_and(|&t| now - t > AUTO_RESUME_SLIDING_WINDOW_MS) {
+            times.pop_front();
+        }
+        if times.len() >= MAX_AUTO_RESUMES_PER_WINDOW {
+            return false;
+        }
+        times.push_back(now);
+        true
+    }
+
+    async fn wait_for_network(&self, error_msg: &str, outage_started_ms: f64, epoch: u64) -> NetworkWaitOutcome {
+        // Ensure status shows Running while holding the outage retry state.
+        {
+            let mut s = self.state.lock();
+            if self.shared.shut_down_since(epoch) {
+                return NetworkWaitOutcome::ShutDown;
+            }
+            if s.task.status == AgentStatus::Starting {
+                s.task.status = AgentStatus::Running;
+            }
+        }
+        let provider = self.state.lock().task.provider.clone();
+        let mut attempt: u32 = 1;
+        let mut delay_ms = self.shared.network_probe_initial_ms.load(Ordering::Relaxed).max(10);
+        let max_delay_ms = self.shared.network_probe_max_ms.load(Ordering::Relaxed).max(delay_ms);
+
+        loop {
+            if self.shared.shut_down_since(epoch) {
+                return NetworkWaitOutcome::ShutDown;
+            }
+            if self.cancel_pending.load(Ordering::Acquire)
+                || self.explicit_stop.load(Ordering::Acquire)
+                || self.send_now.load(Ordering::Acquire)
+            {
+                self.set_retry(None);
+                return NetworkWaitOutcome::Cancelled;
+            }
+            if self.force_resume_now.swap(false, Ordering::AcqRel) {
+                self.set_retry(None);
+                return NetworkWaitOutcome::Recovered { forced: true };
+            }
+            let window_mins = self.effective_recovery_window_mins();
+            let deadline_ms = outage_started_ms + (window_mins as f64) * 60_000.0;
+            let now = now_ms();
+            if window_mins == 0 || now >= deadline_ms {
+                self.set_retry(None);
+                return NetworkWaitOutcome::Expired;
+            }
+            let wait_ms = delay_ms.min((deadline_ms - now).ceil().max(1.0) as u64);
+            self.set_retry(Some(AgentRetry {
+                attempt,
+                max_retries: None,
+                retry_at_ms: now + wait_ms as f64,
+                error: Some(error_msg.to_owned()),
+                deadline_ms: Some(deadline_ms),
+            }));
+
+            let notified = self.network_poke.notified();
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(wait_ms)) => {}
+                _ = notified => {}
+            }
+
+            if self.shared.shut_down_since(epoch) {
+                return NetworkWaitOutcome::ShutDown;
+            }
+            if self.cancel_pending.load(Ordering::Acquire)
+                || self.explicit_stop.load(Ordering::Acquire)
+                || self.send_now.load(Ordering::Acquire)
+            {
+                self.set_retry(None);
+                return NetworkWaitOutcome::Cancelled;
+            }
+            if self.force_resume_now.swap(false, Ordering::AcqRel) {
+                self.set_retry(None);
+                return NetworkWaitOutcome::Recovered { forced: true };
+            }
+            let window_mins = self.effective_recovery_window_mins();
+            let deadline_ms = outage_started_ms + (window_mins as f64) * 60_000.0;
+            if window_mins == 0 || now_ms() >= deadline_ms {
+                self.set_retry(None);
+                return NetworkWaitOutcome::Expired;
+            }
+            if self.shared.probe_network(&provider).await {
+                self.set_retry(None);
+                return NetworkWaitOutcome::Recovered { forced: false };
+            }
+            attempt = attempt.saturating_add(1);
+            delay_ms = (delay_ms.saturating_mul(2)).min(max_delay_ms);
+        }
+    }
+
+    fn cursor_at_capacity(&self, result: &Result<String, Failure>) -> bool {
+        let provider = self.state.lock().task.provider.clone();
+        if self.shared.base_id(&provider) != "cursor" {
+            return false;
+        }
+        let s = self.state.lock();
+        matches!(result, Ok(stop) if stop == "end_turn")
+            && matches!(
+                s.history.conversation.main.entries.last(),
+                Some(AgentEntry::Agent { text }) if text.trim() == CURSOR_CAPACITY_MESSAGE
+            )
+    }
+
+    async fn wait_for_cursor_retry(&self, attempt: usize, delay: Duration, epoch: u64) -> bool {
+        #[cfg(test)]
+        let delay = delay.min(Duration::from_millis(150));
+        let until = tokio::time::Instant::now() + delay;
+        self.set_retry(Some(AgentRetry {
+            attempt: attempt as u32,
+            max_retries: Some(CURSOR_RETRY_DELAYS.len() as u32),
+            retry_at_ms: now_ms() + delay.as_secs_f64() * 1000.0,
+            error: Some(CURSOR_CAPACITY_MESSAGE.into()),
+            deadline_ms: None,
+        }));
+        loop {
+            let notified = self.network_poke.notified();
+            if self.shared.shut_down_since(epoch)
+                || self.cancel_pending.load(Ordering::Acquire)
+                || self.explicit_stop.load(Ordering::Acquire)
+                || self.send_now.load(Ordering::Acquire)
+            {
+                return false;
+            }
+            if tokio::time::Instant::now() >= until {
+                return true;
+            }
+            tokio::select! {
+                _ = tokio::time::sleep_until(until) => {}
+                _ = notified => {}
+            }
+        }
+    }
+
+    fn settle_interrupted(self: &Arc<Self>, reason: InterruptionReason, epoch: u64) {
+        self.cancel_permissions();
+        if reason == InterruptionReason::NetworkTimeout
+            && let Some(live) = self.live.lock().take()
+        {
+            live.peer.kill();
+        }
+        let mut file = self.file.lock();
+        if self.shared.shut_down_since(epoch) {
+            return;
+        }
+        let dirty = {
+            let mut s = self.state.lock();
+            let now = now_ms();
+            let dirty = s.history.conversation.settle(now);
+            let approval_mode = config::approval_fingerprint(&s.task.config);
+            s.busy = false;
+            s.active_scheduled_turn = None;
+            if reason == InterruptionReason::NetworkTimeout {
+                s.task.background.clear();
+                s.background_tasks.clear();
+            }
+            s.change_status(AgentStatus::Ready, None);
+            s.task.unread = true;
+            s.task.interrupted = Some(Box::new(AgentInterrupted {
+                reason,
+                at_ms: now,
+                was_waiting_for_input: false,
+                approval_mode,
+                auto_resume_once: false,
+            }));
+            dirty
+        };
+        self.saves_asked.fetch_add(1, Ordering::AcqRel);
+        self.save_locked(&mut file);
+        drop(file);
+        self.mark_dirty(dirty);
+        self.emit_task();
+        self.emit_attention(AgentAttentionReason::Failed);
+        if reason == InterruptionReason::CursorCapacity {
+            self.release_when_idle();
         }
     }
 
     /// Drops an idle resumable live session so the next turn reloads it.
     fn recycle_resumable_session(&self) {
         self.mcp_reload_pending.store(false, Ordering::Release);
+        self.skills_reload_pending.store(false, Ordering::Release);
+        self.memory_reload_pending.store(false, Ordering::Release);
         let live = {
             let mut live = self.live.lock();
             if live.as_ref().is_some_and(|l| l.resumable && !l.peer.is_closed()) { live.take() } else { None }
@@ -2852,6 +5634,7 @@ impl Task {
         if let Some(live) = live {
             tracing::debug!("agent task {}: recycling idle resumable session", self.id);
             live.peer.kill();
+            self.cancel_permissions();
             self.clear_shown_background();
         }
     }
@@ -2975,7 +5758,13 @@ impl Task {
                 .filter(|pending| pending.model.value == value)
                 .map(|pending| pending.choices)
                 .unwrap_or_default();
+            let retained_service_tier = self
+                .shared
+                .spec(&provider)
+                .filter(|spec| spec.driver == provider::Driver::Codex)
+                .and_then(|_| s.wanted.iter().find(|c| c.id == "service_tier").cloned());
             s.pending_model = Some(PendingModel {
+                retained_service_tier,
                 model: AgentConfigChoice { id: target.id, value },
                 candidate: Some(candidate),
                 options,
@@ -2993,15 +5782,37 @@ impl Task {
     /// reloads its session: the next message starts it again with the conversation intact.
     /// A turn's background tasks outlive it: the release waits for the last one, and the
     /// delay runs again once the agent reports it done.
+    /// Runs the agent on another machine from now on (`None`: this computer). The session there
+    /// starts fresh with the conversation handed over.
+    pub(crate) fn move_to(self: &Arc<Self>, remote: Option<Box<TaskRemote>>) {
+        self.kill();
+        let dirty = {
+            let mut s = self.state.lock();
+            s.task.remote = remote;
+            s.session_id = None;
+            s.pending_model = None;
+            s.needs_handoff = !s.history.conversation.main.entries.is_empty();
+            s.task.usage = None;
+            s.task.updated_ms = now_ms();
+            s.history.conversation.archive_session()
+        };
+        self.streamed.lock().clear();
+        self.persist();
+        self.mark_dirty(dirty);
+        self.emit_task();
+    }
+
     fn release_when_idle(self: &Arc<Self>) {
         let turn = self.turns.load(Ordering::Acquire);
         let epoch = self.idle_epoch.load(Ordering::Acquire);
+        let shutdown = self.shared.shutdown_epoch();
         let delay = Duration::from_millis(self.shared.idle_release_ms.load(Ordering::Relaxed));
         let task = Arc::downgrade(self);
         self.shared.runtime.spawn(async move {
             tokio::time::sleep(delay).await;
             let Some(task) = task.upgrade() else { return };
-            if task.turns.load(Ordering::Acquire) != turn
+            if task.shared.shut_down_since(shutdown)
+                || task.turns.load(Ordering::Acquire) != turn
                 || task.idle_epoch.load(Ordering::Acquire) != epoch
                 || task.state.lock().busy
                 || !task.permissions.lock().is_empty()
@@ -3030,36 +5841,61 @@ impl Task {
     }
 
     /// Ends a turn that failed: nothing it started stays open.
-    fn fail(self: &Arc<Self>, failure: Failure) {
+    fn fail(self: &Arc<Self>, failure: Failure, epoch: u64) {
+        if self.shared.shut_down_since(epoch) {
+            return;
+        }
         self.cancel_permissions();
         let gone = self.live.lock().as_ref().is_none_or(|l| l.peer.is_closed());
-        if gone {
-            let changed = self.state.lock().conversation.settle(now_ms());
-            self.mark_dirty(changed);
-        }
-        self.push_entry(AgentEntry::Error { message: failure.message.clone() });
         // The next message starts the agent again (loading the session): what failed may
         // be fixed outside it meanwhile (signed in, updated, another model chosen).
         if !gone && let Some(live) = self.live.lock().take() {
             live.peer.kill();
         }
-        self.clear_shown_background();
-        match failure.limit {
-            Some(resets) => {
-                self.state.lock().task.resets_ms = resets;
-                self.set_status(AgentStatus::Limited, Some(failure.message));
-            }
-            None => self.set_status(AgentStatus::Failed, Some(failure.message)),
+        let mut file = self.file.lock();
+        if self.shared.shut_down_since(epoch) {
+            return;
         }
+        let dirty = {
+            let mut s = self.state.lock();
+            let mut dirty = if gone { s.history.conversation.settle(now_ms()) } else { Vec::new() };
+            let i = s.history.conversation.main.push(AgentEntry::Error { message: failure.message.clone() });
+            dirty.push((None, i));
+            s.task.background.clear();
+            s.busy = false;
+            s.active_scheduled_turn = None;
+            match failure.limit {
+                Some(resets) => {
+                    s.task.resets_ms = resets;
+                    s.change_status(AgentStatus::Limited, Some(failure.message));
+                }
+                None => s.change_status(AgentStatus::Failed, Some(failure.message)),
+            }
+            s.task.unread = true;
+            dirty
+        };
+        self.saves_asked.fetch_add(1, Ordering::AcqRel);
+        self.save_locked(&mut file);
+        drop(file);
+        self.mark_dirty(dirty);
+        self.emit_task();
         self.emit_attention(AgentAttentionReason::Failed);
     }
 
     /// Adds `prompt` to the running turn when the agent takes that; gives it back otherwise.
     async fn steer(self: &Arc<Self>, prompt: AgentPrompt) -> Result<(), AgentPrompt> {
         let live = self.live.lock().clone().filter(|l| l.capabilities.steer && !l.peer.is_closed());
+        let provider = self.state.lock().task.provider.clone();
+        if !prompt.target_config.is_empty() || prompt.target_provider.as_ref().is_some_and(|target| target != &provider)
+        {
+            return Err(prompt);
+        }
+        let cursor = self.shared.base_id(&provider) == "cursor";
         let running = {
             let s = self.state.lock();
-            s.busy && s.task.status == AgentStatus::Running
+            // During Cursor backoff the ACP turn has already ended. Send Now must
+            // cancel the wait and dispatch the new prompt as a turn of its own.
+            s.busy && s.task.status == AgentStatus::Running && !(cursor && s.task.retry.is_some())
         };
         let Some((live, method)) = live
             .filter(|l| running && (prompt.images.is_empty() || l.capabilities.images))
@@ -3097,56 +5933,98 @@ impl Task {
             sent_ms: Some(now_ms()),
             done_ms: None,
             steered: true,
+            recovery: None,
+            retry_attempt: None,
         });
         Ok(())
     }
 
     /// Adds the user's message to the conversation and shows the task starting.
-    fn show_prompt(self: &Arc<Self>, prompt: &AgentPrompt) {
+    fn show_prompt(
+        self: &Arc<Self>,
+        prompt: &AgentPrompt,
+        recovery: Option<InterruptionReason>,
+        retry_attempt: Option<u32>,
+        epoch: u64,
+    ) -> bool {
         let attachments = prompt
             .files
             .iter()
             .map(|f| file_name(&f.0))
             .chain(prompt.images.iter().map(|i| i.name.clone().unwrap_or_else(|| "image".into())))
             .collect();
-        self.push_entry(AgentEntry::User {
-            text: prompt.text.clone(),
-            attachments,
-            images: prompt.images.clone(),
-            sent_ms: Some(now_ms()),
-            done_ms: None,
-            steered: false,
-        });
         // Launching the agent can take a while (`npx` fetches its adapter on first use).
         let starting = self.live.lock().as_ref().is_none_or(|l| l.peer.is_closed());
-        self.set_status(if starting { AgentStatus::Starting } else { AgentStatus::Running }, None);
+        let mut file = self.file.lock();
+        if self.shared.shut_down_since(epoch) {
+            return false;
+        }
+        let i = {
+            let mut s = self.state.lock();
+            s.pending_prompt = None;
+            let i = s.history.conversation.main.push(AgentEntry::User {
+                text: prompt.text.clone(),
+                attachments,
+                images: prompt.images.clone(),
+                sent_ms: Some(now_ms()),
+                done_ms: None,
+                steered: false,
+                recovery,
+                retry_attempt,
+            });
+            s.change_status(if starting { AgentStatus::Starting } else { AgentStatus::Running }, None);
+            i
+        };
+        self.saves_asked.fetch_add(1, Ordering::AcqRel);
+        self.save_locked(&mut file);
+        drop(file);
+        self.mark_dirty([(None, i)]);
+        self.emit_task();
+        true
     }
 
     /// Sends one prompt, starting the agent first if needed; returns the stop reason.
-    async fn turn(self: &Arc<Self>, prompt: &AgentPrompt) -> Result<String, Failure> {
+    async fn turn(self: &Arc<Self>, prompt: &AgentPrompt, epoch: u64) -> Result<String, Failure> {
         self.turns.fetch_add(1, Ordering::AcqRel);
         self.turn_started.store(false, Ordering::Release);
         self.state.lock().task.resets_ms = None;
-        let mut live = self.ensure_session().await.map_err(Failure::from)?;
+        let mut live = self.ensure_session(epoch).await.map_err(Failure::from)?;
+        if self.shared.shut_down_since(epoch) {
+            return Ok("cancelled".into());
+        }
         // Stopped while the agent started: the prompt is never sent.
         if self.cancel_pending.load(Ordering::Acquire) {
             return Ok("cancelled".into());
         }
-        self.resume_running();
+        self.resume_running(epoch);
         if !prompt.images.is_empty() && !live.capabilities.images {
             return Err(Failure::from("This agent can't read images.".to_owned()));
         }
         let shell = std::mem::take(&mut self.state.lock().shell_context);
+        let history = {
+            let s = self.state.lock();
+            s.needs_handoff.then(|| {
+                let entries = &s.history.conversation.main.entries;
+                let end =
+                    entries.iter().rposition(|e| matches!(e, AgentEntry::User { steered: false, .. })).unwrap_or(0);
+                handoff::context(&entries[..end], &s.task.previous_agents, &s.task.provider)
+            })
+        };
         let with_shell = |mut content: Vec<Value>| {
             if !shell.is_empty() {
                 content.insert(0, json!({ "type": "text", "text": shell.join("\n") }));
             }
+            if let Some(history) = history.as_ref().filter(|s| !s.is_empty()) {
+                content.insert(0, json!({"type": "text", "text": history}));
+            }
             content
         };
         let mut content = with_shell(self.content(&live, prompt).await);
+        self.state.lock().history.conversation.main.seal();
         let mut result: Result<Value, RpcError> =
             live.peer.request("session/prompt", json!({ "sessionId": live.session, "prompt": content }), None).await;
         if live.driver == provider::Driver::Copilot
+            && !self.shared.shut_down_since(epoch)
             && !self.turn_started.load(Ordering::Acquire)
             && let Err(RpcError::Server { code, ref message, .. }) = result
             && is_headless_protocol_error(code)
@@ -3161,7 +6039,10 @@ impl Task {
             }
             live.peer.kill();
             *self.live.lock() = None;
-            live = self.ensure_session().await.map_err(Failure::from)?;
+            live = self.ensure_session(epoch).await.map_err(Failure::from)?;
+            if self.shared.shut_down_since(epoch) {
+                return Ok("cancelled".into());
+            }
             if !prompt.images.is_empty() && !live.capabilities.images {
                 return Err(Failure::from("This agent can't read images.".to_owned()));
             }
@@ -3171,8 +6052,12 @@ impl Task {
                 .request("session/prompt", json!({ "sessionId": live.session, "prompt": content }), None)
                 .await;
         }
+        if self.shared.shut_down_since(epoch) {
+            return Ok("cancelled".into());
+        }
         match result {
             Ok(v) => {
+                self.state.lock().needs_handoff = false;
                 if let Some(tokens) = config::tokens_of(&v) {
                     self.state.lock().task.stats.tokens = Some(tokens);
                     self.emit_task();
@@ -3201,10 +6086,12 @@ impl Task {
                 RpcError::Server { message, .. } if !message.is_empty() => message.clone(),
                 _ => "The usage limit was reached.".into(),
             };
-            return Failure { message, limit: Some(resets) };
+            return Failure { message, limit: Some(resets), network: false };
         }
+        let network = is_transient_network_error(&e);
         let guidance = self.live.lock().as_ref().map(|live| live.sign_in_message.clone());
-        Failure::from(self.sign_in_error(&e, guidance.as_deref()).unwrap_or_else(|| self.describe(e)))
+        let message = self.sign_in_error(&e, guidance.as_deref()).unwrap_or_else(|| self.describe(e));
+        Failure { message, limit: None, network }
     }
 
     fn sign_in_error(&self, e: &RpcError, guidance: Option<&str>) -> Option<String> {
@@ -3222,6 +6109,9 @@ impl Task {
     }
 
     /// Runs `method` and, on an auth error, tries the agent's own ACP `authenticate` once before retrying.
+    /// A session open that lands while the agent is still activating its plugins fails with a
+    /// retryable "service unavailable" (see [`acp::service_warming_up`]); waits that out with
+    /// backoff rather than failing the task over a startup race.
     async fn request_with_auth(
         &self,
         peer: &acp::Conn,
@@ -3230,31 +6120,88 @@ impl Task {
         method: &str,
         params: Value,
     ) -> Result<Value, RpcError> {
-        let first = peer.request(method, params.clone(), None).await;
-        if !*tried_auth
-            && let Err(RpcError::Server { code, ref message, .. }) = first
-            && acp::auth_required(code, message)
-            && let Some(method_id) = init.agent_auth_method()
-        {
-            *tried_auth = true;
-            match peer.request::<_, Value>("authenticate", json!({ "methodId": method_id }), None).await {
-                Ok(_) => return peer.request(method, params, None).await,
-                Err(e) => tracing::debug!(task = %self.id, method_id, error = %e, "agent authenticate failed"),
+        let mut deadline = tokio::time::Instant::now() + WARMUP_WINDOW;
+        let mut delay = WARMUP_DELAY;
+        loop {
+            let result = tokio::time::timeout_at(deadline, peer.request(method, &params, None))
+                .await
+                .unwrap_or(Err(RpcError::Timeout));
+            let Err(error) = &result else {
+                return result;
+            };
+            if !*tried_auth
+                && let RpcError::Server { code, message, .. } = error
+                && acp::auth_required(*code, message)
+                && let Some(method_id) = init.agent_auth_method()
+            {
+                *tried_auth = true;
+                let auth = peer.request::<_, Value>("authenticate", json!({ "methodId": method_id }), None);
+                match tokio::time::timeout(WARMUP_WINDOW, auth).await.unwrap_or(Err(RpcError::Timeout)) {
+                    Ok(_) => {
+                        deadline = tokio::time::Instant::now() + WARMUP_WINDOW;
+                        delay = WARMUP_DELAY;
+                        continue;
+                    }
+                    Err(e) => tracing::debug!(task = %self.id, method_id, error = %e, "agent authenticate failed"),
+                }
+                return result;
             }
+            if !acp::service_warming_up(error) || peer.is_closed() || tokio::time::Instant::now() + delay >= deadline {
+                return result;
+            }
+            tracing::info!(task = %self.id, method, "agent still starting up; retrying session open in {delay:?}");
+            tokio::time::sleep(delay).await;
+            delay = (delay * 2).min(WARMUP_MAX_DELAY);
         }
-        first
     }
 
-    async fn ensure_session(self: &Arc<Self>) -> Result<Live, String> {
+    /// A task holding a recorded session but none of its history (an import whose load failed or
+    /// was cut short) that is idle and not yet loading it in this run.
+    fn awaits_recorded_history(&self) -> bool {
+        if self.recorded_load_started.load(Ordering::Acquire) || !self.adopts_replay() || self.live.lock().is_some() {
+            return false;
+        }
+        let provider = self.state.lock().task.provider.clone();
+        let base = self.shared.base_id(&provider);
+        let s = self.state.lock();
+        !s.busy
+            && s.session_id.is_some()
+            && s.pending_native_fork.is_none()
+            && RECORDED_SESSION_AGENTS.contains(&base.as_str())
+    }
+
+    /// Opens the recorded session in the background, once per run: its replay shows the history
+    /// before a first message (#312).
+    fn load_recorded_session(self: &Arc<Self>, epoch: u64) {
+        if self.recorded_load_started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let task = self.clone();
+        self.shared.runtime.spawn(async move {
+            match task.ensure_session_for(epoch, OpenFor::History).await {
+                Ok(_) => task.release_when_idle(),
+                Err(e) => tracing::warn!("agent task {}: loading its recorded session failed: {e}", task.id),
+            }
+        });
+    }
+
+    async fn ensure_session(self: &Arc<Self>, epoch: u64) -> Result<Live, String> {
+        self.ensure_session_for(epoch, OpenFor::Message).await
+    }
+
+    async fn ensure_session_for(self: &Arc<Self>, epoch: u64, open_for: OpenFor) -> Result<Live, String> {
         let _guard = self.connecting.lock().await;
+        if self.shared.shut_down_since(epoch) {
+            return Err("The agent manager shut down.".into());
+        }
         if let Some(live) = self.live.lock().clone()
             && !live.peer.is_closed()
         {
             return Ok(live);
         }
-        let (provider_id, cwd, saved, pending) = {
+        let (provider_id, saved, pending) = {
             let s = self.state.lock();
-            (s.task.provider.clone(), s.task.cwd.0.clone(), s.session_id.clone(), s.pending_model.clone())
+            (s.task.provider.clone(), s.session_id.clone(), s.pending_model.clone())
         };
         let pending_model = pending.as_ref();
         let raw_spec = self.shared.spec(&provider_id).ok_or_else(|| format!("unknown agent {provider_id}"))?;
@@ -3265,34 +6212,46 @@ impl Task {
         } else {
             raw_spec.clone()
         };
-        let opened = match self.open_session(&provider_id, primary_spec, &cwd, saved.clone(), pending_model).await {
-            Ok(live) => Ok(live),
-            Err(err) if can_fallback && err.allow_acp_fallback => {
-                tracing::warn!(
-                    "agent task {}: Copilot headless session setup failed ({}); falling back to `copilot --acp`",
-                    self.id,
-                    err.message
-                );
-                self.shared.mark_copilot_acp_fallback(&raw_spec);
-                let acp_spec = native::copilot::acp_fallback_spec(&raw_spec);
-                self.open_session(&provider_id, acp_spec, &cwd, saved, pending_model).await
-            }
-            Err(err) => Err(err),
-        };
+        let opened =
+            match self.open_session(&provider_id, primary_spec, open_for, saved.clone(), pending_model, epoch).await {
+                Ok(live) => Ok(live),
+                Err(err) if can_fallback && err.allow_acp_fallback && !self.shared.shut_down_since(epoch) => {
+                    tracing::warn!(
+                        "agent task {}: Copilot headless session setup failed ({}); falling back to `copilot --acp`",
+                        self.id,
+                        err.message
+                    );
+                    self.shared.mark_copilot_acp_fallback(&raw_spec);
+                    let acp_spec = native::copilot::acp_fallback_spec(&raw_spec);
+                    self.open_session(&provider_id, acp_spec, open_for, saved, pending_model, epoch).await
+                }
+                Err(err) => Err(err),
+            };
         let live = match opened {
             Ok(live) => live,
             Err(err) => {
-                let mut s = self.state.lock();
-                if pending.is_some() && s.pending_model == pending {
-                    s.pending_model = None;
-                    drop(s);
-                    self.persist();
-                    self.emit_task();
+                if !self.shared.shut_down_since(epoch) {
+                    let mut s = self.state.lock();
+                    if pending.is_some() && s.pending_model == pending {
+                        s.pending_model = None;
+                        drop(s);
+                        self.persist_for_epoch(epoch);
+                        self.emit_task();
+                    }
                 }
                 return Err(err.message);
             }
         };
-        *self.live.lock() = Some(live.clone());
+        let mut slot = self.live.lock();
+        if self.shared.shut_down_since(epoch) || live.peer.is_closed() {
+            drop(slot);
+            *self.connecting_peer.lock() = None;
+            live.peer.kill();
+            return Err("The agent manager shut down.".into());
+        }
+        *slot = Some(live.clone());
+        drop(slot);
+        *self.connecting_peer.lock() = None;
         Ok(live)
     }
 
@@ -3300,20 +6259,39 @@ impl Task {
         self: &Arc<Self>,
         provider_id: &str,
         spec: provider::ProviderSpec,
-        cwd: &Path,
+        open_for: OpenFor,
         saved: Option<String>,
         pending_model: Option<&PendingModel>,
+        epoch: u64,
     ) -> Result<Live, SessionOpenError> {
+        let verified_cwd = self
+            .verify_worktree_cwd_confined()
+            .map_err(|e| SessionOpenError { message: e.to_string(), allow_acp_fallback: false })?;
+        let cwd = verified_cwd.as_path();
         let launch_cwd = cwd.to_path_buf();
-        let mut spec = tokio::task::spawn_blocking(move || {
-            spec.resolve_for_launch_with_copilot_env(&launch_cwd, provider::prefer_stored_copilot_auth())
-        })
-        .await
-        .map_err(|e| SessionOpenError { message: e.to_string(), allow_acp_fallback: false })?
-        .map_err(|e| SessionOpenError { message: e, allow_acp_fallback: false })?;
-        if spec.driver == provider::Driver::Acp && provider::is_copilot_provider(provider_id) {
-            let mcp_overrides = self.state.lock().task.mcp_overrides.clone();
-            for name in self.shared.mcp_servers_off_for_session(provider_id, &mcp_overrides) {
+        let base_id = spec.base_id().to_owned();
+        // An agent on another machine is found on that machine's `PATH`, as configured.
+        let remote = self.state.lock().task.remote.as_deref().cloned();
+        let (mut spec, login_spec) = if remote.is_some() {
+            (spec.clone(), spec)
+        } else {
+            tokio::task::spawn_blocking(move || {
+                let spec =
+                    spec.resolve_for_launch_with_copilot_env(&launch_cwd, provider::prefer_stored_copilot_auth())?;
+                let launch = spec.clone().prepare_node(&launch_cwd).map_err(|error| error.message)?;
+                Ok::<_, String>((launch, spec))
+            })
+            .await
+            .map_err(|e| SessionOpenError { message: e.to_string(), allow_acp_fallback: false })?
+            .map_err(|e| SessionOpenError { message: e, allow_acp_fallback: false })?
+        };
+        if self.shared.shut_down_since(epoch) {
+            return Err(SessionOpenError { message: "The agent manager shut down.".into(), allow_acp_fallback: false });
+        }
+        let memory_delivery = self.memory_delivery(spec.driver, &base_id);
+        if spec.driver == provider::Driver::Acp && provider::is_copilot_provider(&base_id) {
+            let mcp_overrides = self.state.lock().task.session_mcp_overrides();
+            for name in self.shared.mcp_servers_off_for_session(&base_id, &mcp_overrides) {
                 spec.args.push("--disable-mcp-server".into());
                 spec.args.push(name);
             }
@@ -3322,7 +6300,9 @@ impl Task {
         self.config_sent.lock().clear();
         let weak = Arc::downgrade(self);
         let on_stderr: Box<dyn Fn(String) + Send + Sync> = Box::new(move |line| {
-            if let Some(t) = weak.upgrade() {
+            if let Some(t) = weak.upgrade()
+                && !t.shared.shut_down_since(epoch)
+            {
                 let mut buf = t.stderr.lock();
                 if buf.len() == STDERR_LINES {
                     buf.pop_front();
@@ -3331,92 +6311,208 @@ impl Task {
             }
         });
         // Speaks ACP v1 or v2, whichever the agent chooses; the task sees v1 either way.
-        let client = Client::new(self, saved.as_deref().filter(|_| pending_model.is_some()));
+        {
+            let mut s = self.state.lock();
+            if let Some(start) = s.task.previous_agents.last().map(|segment| segment.end_entry) {
+                s.history.conversation.main.isolate_session(start as usize);
+            }
+        }
+        let client = Client::new(self, epoch, saved.as_deref().filter(|_| pending_model.is_some()));
         let handler = acp::Dialect::wrap(client.clone());
-        let raw_peer =
-            (self.shared.connector)(&spec, cwd, handler.clone(), on_stderr).map_err(|e| SessionOpenError {
-                message: format!("Couldn't start {} (`{}`): {e}", spec.name, spec.command),
-                allow_acp_fallback: !native::copilot::is_missing_binary_error(&e),
-            })?;
-        let mut stop_on_err = KillOnDrop(Some(raw_peer.clone()));
-        let peer = acp::Conn::new(raw_peer, handler);
+        let started = match &remote {
+            Some(remote) => self.connect_remote(&spec, remote, handler.clone(), on_stderr),
+            None => (self.shared.connector)(&spec, cwd, handler.clone(), on_stderr),
+        };
+        let raw_peer = started.map_err(|e| SessionOpenError {
+            message: format!("Couldn't start {} (`{}`): {e}", spec.name, spec.command),
+            allow_acp_fallback: remote.is_none() && !native::copilot::is_missing_binary_error(&e),
+        })?;
+        let mut stop_on_err = OpeningPeer::register(self, raw_peer.clone(), epoch).ok_or_else(|| SessionOpenError {
+            message: "The agent manager shut down.".into(),
+            allow_acp_fallback: false,
+        })?;
+        let peer = acp::Conn::new(raw_peer.clone(), handler);
 
         let init = peer.initialize(&client_info()).await.map_err(|e| {
             let is_auth = matches!(&e, RpcError::Server { code, message, .. } if acp::auth_required(*code, message));
             SessionOpenError { message: self.describe(e), allow_acp_fallback: !is_auth }
         })?;
-        let sign_in_message = spec.sign_in_message(&init.auth_methods);
+        if let Some(args) = init.auth_methods.iter().find_map(|method| {
+            if method.get("type").and_then(Value::as_str) != Some("terminal") {
+                return None;
+            }
+            method.get("args")?.as_array()?.iter().map(|v| v.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>()
+        }) {
+            self.shared.terminal_auth_args.write().insert(provider_id.to_owned(), args);
+        }
+        let sign_in_message = login_spec.sign_in_message(&init.auth_methods);
         let can_load = init.load_session();
         let (capabilities, embedded) = capabilities_of(&init);
         let (mcp_overrides, project_root) = {
             let s = self.state.lock();
-            (s.task.mcp_overrides.clone(), s.task.project_root.clone().map(|p| p.0))
+            (s.task.session_mcp_overrides(), s.task.project_root.clone().map(|p| p.0))
         };
-        let mcp_servers = self.shared.mcp_servers_for_session(provider_id, &init, &mcp_overrides);
-        let roots = self.shared.additional_directories(&init, cwd, project_root.as_deref());
-        let skills_delivery = self.stage_skills(stage_key(spec.driver), cwd).await;
-        // Agents that compare canonical paths fail in a symlinked directory (macOS `/tmp`).
-        let cwd_s = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).to_string_lossy().into_owned();
+        let mcp_nonce = if remote.is_some() || mcp_overrides.get(mcp::BUILTIN_MCP_NAME) == Some(&false) {
+            None
+        } else {
+            McpSessionNonceGuard::issue(&self.shared.mcp_session_nonces, &self.id, &raw_peer).ok()
+        };
+        let (mut mcp_servers, roots, skills_delivery, memory_delivery, cwd_s) = match &remote {
+            Some(remote) => {
+                (McpForSession { servers: Vec::new(), off: Vec::new() }, Vec::new(), None, None, remote.cwd.clone())
+            }
+            None => {
+                let mcp_servers = self.shared.mcp_servers_for_session(
+                    &base_id,
+                    &init,
+                    &mcp_overrides,
+                    mcp_nonce.as_ref().map(|g| g.nonce.as_str()),
+                );
+                let roots = self.shared.additional_directories(&init, cwd, project_root.as_deref());
+                let skills_delivery = self.stage_skills(stage_key(spec.driver), cwd).await;
+                // Agents that compare canonical paths fail in a symlinked directory (macOS `/tmp`).
+                let cwd_s =
+                    dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).to_string_lossy().into_owned();
+                (mcp_servers, roots, skills_delivery, memory_delivery, cwd_s)
+            }
+        };
+        let swarm_session = if self.state.lock().task.swarm.is_some() {
+            let (entry, session) = self
+                .open_swarm_mcp(&raw_peer, remote.as_ref(), &init, spec.driver)
+                .await
+                .map_err(|e| SessionOpenError { message: e.message, allow_acp_fallback: false })?;
+            mcp_servers.servers.retain(|s| s["name"] != swarm_mcp::NAME);
+            mcp_servers.off.retain(|s| s != swarm_mcp::NAME);
+            mcp_servers.servers.push(entry);
+            Some(Arc::new(session))
+        } else {
+            None
+        };
+        let pending_native_fork = self.state.lock().pending_native_fork.clone();
+
+        let mut opening_params =
+            session_params(&cwd_s, &mcp_servers, skills_delivery.as_ref(), memory_delivery.as_ref(), &roots);
+        if spec.driver == provider::Driver::Codex {
+            let s = self.state.lock();
+            let mut wanted = s.wanted.clone();
+            if let Some(pending) = pending_model {
+                pending.apply(&mut wanted, &s.task.config);
+            }
+            // Restore intent even when the resumed model cannot expose the Fast control.
+            if let Some(fast) =
+                wanted.iter().find(|c| c.id == "service_tier").and_then(|c| c.value.parse::<bool>().ok())
+            {
+                opening_params["_meta"]["openidea"]["codexFast"] = json!(fast);
+            }
+        }
 
         let mut tried_auth = false;
         let mut session = None;
-        let start_fresh = self.start_fresh.load(Ordering::Acquire);
-        if pending_model.is_some() && (saved.is_none() || !can_load || start_fresh) {
-            return Err(SessionOpenError {
-                message: "The agent does not support resuming this session.".into(),
-                allow_acp_fallback: false,
-            });
-        }
-        if let (Some(id), true, false) = (saved, can_load, start_fresh) {
-            // The replay goes before what this turn already showed (the user's message).
-            let shown = self.adopts_replay().then(|| self.take_entries());
-            self.replaying.store(true, Ordering::Release);
-            let mut params = session_params(&cwd_s, &mcp_servers, skills_delivery.as_ref(), &roots);
-            params["sessionId"] = json!(&id);
-            let loaded = self.request_with_auth(&peer, &init, &mut tried_auth, "session/load", params).await;
-            tokio::time::sleep(REPLAY_GRACE).await;
-            self.replaying.store(false, Ordering::Release);
-            if let Some(shown) = shown {
-                if loaded.is_ok() {
-                    self.adopting_replay.store(false, Ordering::Release);
-                    let changed = self.state.lock().conversation.end_turn(None);
-                    self.mark_dirty(changed);
-                } else {
-                    // A failed load may still have replayed part of it.
-                    self.take_entries();
-                }
-                for entry in shown {
-                    self.push_entry(entry);
-                }
+        if let Some(fork) = pending_native_fork {
+            if !capabilities.fork {
+                return Err(SessionOpenError {
+                    message: "the agent can't continue a recorded session".into(),
+                    allow_acp_fallback: false,
+                });
             }
-            match loaded {
-                Ok(v) => session = Some((id, v)),
-                // Not silently: a new session would lose the conversation and replace the saved id.
-                Err(e) => {
-                    tracing::info!("agent task {}: session/load failed: {e}", self.id);
-                    if let Some(message) = self.sign_in_error(&e, Some(&sign_in_message)) {
-                        return Err(SessionOpenError { message, allow_acp_fallback: false });
+            let mut params = opening_params.clone();
+            params["sessionId"] = json!(&fork.source);
+            if let Some(target) = &fork.target {
+                set_openidea_meta(&mut params, "forkSessionId", json!(target));
+            }
+            if let Some(turns) = fork.turns {
+                set_openidea_meta(&mut params, "forkTurns", json!(turns));
+            }
+            let reply = self
+                .request_with_auth(&peer, &init, &mut tried_auth, "session/fork", params)
+                .await
+                .map_err(|e| SessionOpenError { message: self.describe(e), allow_acp_fallback: false })?;
+            let id = reply
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| SessionOpenError {
+                    message: "the agent returned no session".into(),
+                    allow_acp_fallback: false,
+                })?
+                .to_owned();
+            if fork.turns.is_some() && forked_turns(&reply) == fork.turns {
+                self.state.lock().pending_rollback = 0;
+            }
+            session = Some((id, reply));
+        } else {
+            let start_fresh = self.start_fresh.load(Ordering::Acquire);
+            if pending_model.is_some() && (saved.is_none() || !can_load || start_fresh) {
+                return Err(SessionOpenError {
+                    message: "The agent does not support resuming this session.".into(),
+                    allow_acp_fallback: false,
+                });
+            }
+            if let (Some(id), true, false) = (saved, can_load, start_fresh) {
+                // The replay goes before what this turn already showed (the user's message).
+                let shown = self.adopts_replay().then(|| self.take_entries());
+                self.replaying.store(true, Ordering::Release);
+                let mut params = opening_params.clone();
+                params["sessionId"] = json!(&id);
+                let loaded = self.request_with_auth(&peer, &init, &mut tried_auth, "session/load", params).await;
+                tokio::time::sleep(REPLAY_GRACE).await;
+                self.replaying.store(false, Ordering::Release);
+                if let Some(shown) = shown {
+                    if loaded.is_ok() {
+                        self.adopting_replay.store(false, Ordering::Release);
+                        let changed = self.end_turn(&mut self.state.lock(), None);
+                        self.mark_dirty(changed);
+                    } else {
+                        // A failed load may still have replayed part of it.
+                        self.take_entries();
                     }
-                    if pending_model.is_some() {
+                    for entry in shown {
+                        self.push_entry(entry);
+                    }
+                }
+                match loaded {
+                    Ok(v) => session = Some((id, v)),
+                    // Not silently: a new session would lose the conversation and replace the saved id.
+                    Err(e) => {
+                        if self.shared.shut_down_since(epoch) {
+                            return Err(SessionOpenError {
+                                message: "The agent manager shut down.".into(),
+                                allow_acp_fallback: false,
+                            });
+                        }
+                        tracing::info!("agent task {}: session/load failed: {e}", self.id);
+                        if let Some(message) = self.sign_in_error(&e, Some(&sign_in_message)) {
+                            return Err(SessionOpenError { message, allow_acp_fallback: false });
+                        }
+                        // Warm-up, timeouts and writer conflicts can clear before the next attempt,
+                        // and only a message whose failure the user sees may give up the session.
+                        let writer_conflict = spec.driver == provider::Driver::Codex
+                            && matches!(&e, RpcError::Server { message, .. } if message.contains("already has an active writer"));
+                        if acp::service_warming_up(&e)
+                            || matches!(e, RpcError::Timeout)
+                            || writer_conflict
+                            || pending_model.is_some()
+                            || open_for == OpenFor::History
+                        {
+                            return Err(SessionOpenError {
+                                message: format!(
+                                    "Couldn't reopen this conversation's {} session: {}",
+                                    spec.name,
+                                    self.describe(e)
+                                ),
+                                allow_acp_fallback: false,
+                            });
+                        }
+                        self.start_fresh.store(true, Ordering::Release);
                         return Err(SessionOpenError {
                             message: format!(
-                                "Couldn't reopen this conversation's {} session: {}",
+                                "Couldn't reopen this conversation's {} session: {}\n\nSend the message again to \
+                                 continue in a new session. The agent won't see the earlier conversation.",
                                 spec.name,
                                 self.describe(e)
                             ),
                             allow_acp_fallback: false,
                         });
                     }
-                    self.start_fresh.store(true, Ordering::Release);
-                    return Err(SessionOpenError {
-                        message: format!(
-                            "Couldn't reopen this conversation's {} session: {}\n\nSend the message again to \
-                             continue in a new session. The agent won't see the earlier conversation.",
-                            spec.name,
-                            self.describe(e)
-                        ),
-                        allow_acp_fallback: false,
-                    });
                 }
             }
         }
@@ -3424,7 +6520,10 @@ impl Task {
         let (session_id, result) = match session {
             Some(s) => s,
             None => {
-                let params = session_params(&cwd_s, &mcp_servers, skills_delivery.as_ref(), &roots);
+                let mut params = opening_params;
+                if self.state.lock().ephemeral {
+                    mark_ephemeral(&mut params);
+                }
                 let v = self.request_with_auth(&peer, &init, &mut tried_auth, "session/new", params).await.map_err(
                     |e| match self.sign_in_error(&e, Some(&sign_in_message)) {
                         Some(msg) => SessionOpenError { message: msg, allow_acp_fallback: false },
@@ -3469,16 +6568,33 @@ impl Task {
         if known {
             self.shared.remember(provider_id, Some(&reported), None, model_of(&reported).as_deref());
         }
-        let (mut options, mut wanted) = {
+        let (mut options, mut wanted, ceiling_active, effective_perm_mode) = {
             let s = self.state.lock();
             let options = if known { reported } else { s.task.config.clone() };
             let mut wanted = s.wanted.clone();
             if let Some(pending) = pending_model {
                 pending.apply(&mut wanted, &s.task.config);
             }
-            (options, wanted)
+            let auto_perm = s.task.automation.as_ref().map(|a| a.permissions.unwrap_or_default());
+            let sched_perm = s.active_scheduled_turn.as_ref().map(|m| m.permissions);
+            let ceiling_active = auto_perm.is_some() || sched_perm.is_some();
+            let effective_perm_mode = sched_perm.unwrap_or(auto_perm);
+            (options, wanted, ceiling_active, effective_perm_mode)
         };
-        config::add_client_options(provider_id, &mut options);
+        config::add_client_options(&base_id, &mut options);
+        let interactive = self
+            .shared
+            .new_task_approvals
+            .read()
+            .as_ref()
+            .map(|h| h())
+            .unwrap_or(ide_core::settings::NewTaskApprovals::Bypass);
+        if ceiling_active {
+            // Compute clamped choices on a scratch copy of `options` so `options[i].current` still
+            // reflects what the CLI reported and the `wanted` loop below sends any needed downgrade!
+            let mut scratch = options.clone();
+            config::clamp_automation_permissions(&base_id, effective_perm_mode, interactive, &mut scratch, &mut wanted);
+        }
         // Changing model can replace the effort / context-tier choices; validate those only afterwards.
         wanted.sort_by_key(|c| {
             if let Some(pending) = pending_model {
@@ -3492,9 +6608,12 @@ impl Task {
             match options.iter().find(|o| o.id == c.id) {
                 Some(o) if o.category.as_deref() == Some("model") => 0,
                 Some(o) if config::is_per_model_option(o) => 2,
+                None if c.id == "model" => 0,
+                None if config::is_per_model_option_id(&c.id) => 2,
                 _ => 1,
             }
         });
+        let handoff = self.state.lock().needs_handoff && !resumed;
         let mut model_options = known;
         for choice in &wanted {
             let pending = pending_model.is_some_and(|p| &p.model == choice);
@@ -3532,13 +6651,17 @@ impl Task {
                 }
                 continue;
             }
-            if config::is_per_model_option(&o) && !model_options {
+            if config::is_per_model_option(&o) && !model_options && !handoff {
                 continue;
             }
-            let already = (known || explicit) && o.current.as_deref() == Some(choice.value.as_str());
+            // A displayed tier can be inherited. Preserve an explicit Fast/Standard choice
+            // even when it currently looks the same, so subsequent turns receive the override.
+            let already =
+                o.id != "service_tier" && (known || explicit) && o.current.as_deref() == Some(choice.value.as_str());
             if already || !o.values.iter().any(|v| v.value == choice.value) {
                 continue;
             }
+            let required_ceiling_opt = ceiling_active && config::is_approval_option(&o);
             self.config_sent.lock().insert((choice.id.clone(), choice.value.clone()));
             let (method, mut params) = config::set_request(&o, &choice.value);
             params["sessionId"] = json!(session_id);
@@ -3569,26 +6692,49 @@ impl Task {
                             });
                         }
                         model_options = true;
-                    } else if o.category.as_deref() == Some("model") {
-                        if o.current.as_deref() != Some(choice.value.as_str()) {
-                            options.retain(|o| !config::is_per_model_option(o));
+                    } else {
+                        if o.category.as_deref() == Some("model") {
+                            if o.current.as_deref() != Some(choice.value.as_str()) {
+                                // Some agents acknowledge the model switch without listing settings.
+                                // Ask the agent to apply the handoff's explicit choices on the new model.
+                                options.retain_mut(|option| {
+                                    if !config::is_per_model_option(option) {
+                                        return true;
+                                    }
+                                    option.current = None;
+                                    handoff && wanted.iter().any(|choice| choice.id == option.id)
+                                });
+                            }
+                            model_options = false;
                         }
-                        model_options = false;
-                    }
-                    if let Some(o) = options.iter_mut().find(|o| o.id == choice.id) {
-                        o.current = Some(choice.value.clone());
+                        if let Some(o) = options.iter_mut().find(|o| o.id == choice.id) {
+                            o.current = Some(choice.value.clone());
+                        }
                     }
                 }
-                Err(e) if pending || explicit => {
+                Err(e) if pending || explicit || handoff || required_ceiling_opt => {
                     return Err(SessionOpenError { message: self.describe(e), allow_acp_fallback: false });
                 }
                 Err(e) => tracing::warn!("agent task {}: setting {} to {} failed: {e}", self.id, o.id, choice.value),
             }
         }
+        if ceiling_active {
+            config::verify_automation_ceiling(&base_id, effective_perm_mode, interactive, &options)
+                .map_err(|message| SessionOpenError { message, allow_acp_fallback: false })?;
+        }
+        if self.shared.shut_down_since(epoch) {
+            return Err(SessionOpenError { message: "The agent manager shut down.".into(), allow_acp_fallback: false });
+        }
         let model = model_of(&options).filter(|_| model_options);
         self.shared.remember(provider_id, Some(&options), None, model.as_deref());
         {
             let mut s = self.state.lock();
+            if self.shared.shut_down_since(epoch) {
+                return Err(SessionOpenError {
+                    message: "The agent manager shut down.".into(),
+                    allow_acp_fallback: false,
+                });
+            }
             if let Some(pending) = pending_model {
                 if s.pending_model.as_ref() != Some(pending) {
                     return Err(SessionOpenError {
@@ -3603,16 +6749,21 @@ impl Task {
             s.task.config = options;
             s.pending_model = None;
             s.task.capabilities = capabilities;
+            if !resumed && !s.task.previous_agents.is_empty() {
+                s.needs_handoff = true;
+            }
             s.session_id = Some(session_id.clone());
+            // The recorded session is forked (or the fork resumed): the one-shot intent is spent.
+            s.pending_native_fork = None;
             self.start_fresh.store(false, Ordering::Release);
             // The (re)started process runs nothing yet: whatever it reports next is all of it.
             s.background_tasks = Vec::new();
             s.task.background.clear();
             *client.opening_config.lock() = None;
         }
-        self.persist_soon();
+        self.persist_soon_for_epoch(epoch);
         self.emit_task();
-        stop_on_err.0 = None;
+        stop_on_err.hand_off();
         Ok(Live {
             provider: provider_id.to_owned(),
             driver: spec.driver,
@@ -3623,6 +6774,8 @@ impl Task {
             embedded,
             resumable: can_load,
             init,
+            mcp_nonce,
+            _swarm_session: swarm_session,
         })
     }
 
@@ -3649,13 +6802,20 @@ impl Task {
             return;
         }
         let task = self.clone();
+        let epoch = self.shared.shutdown_epoch();
         self.shared.runtime.spawn(async move {
             for (option, value) in due {
+                if task.shared.shut_down_since(epoch) {
+                    return;
+                }
                 let (method, mut params) = config::set_request(&option, &value);
                 params["sessionId"] = json!(live.session);
                 match live.peer.request::<_, Value>(method, params, None).await {
                     Ok(reply) => {
                         let mut s = task.state.lock();
+                        if task.shared.shut_down_since(epoch) {
+                            return;
+                        }
                         if let Some(fresh) = reply.get("configOptions") {
                             config::merge_update(&mut s.task.config, fresh);
                         } else if option.category.as_deref() == Some("model") {
@@ -3676,17 +6836,25 @@ impl Task {
                         drop(s);
                         task.shared.remember(&provider, Some(&options), None, model.as_deref());
                     }
+                    Err(e) if task.shared.shut_down_since(epoch) => {
+                        let _ = e;
+                        return;
+                    }
                     Err(e) => tracing::warn!("agent task {}: setting {} to {value} failed: {e}", task.id, option.id),
                 }
             }
+            if task.shared.shut_down_since(epoch) {
+                return;
+            }
             task.approve_pending();
-            task.persist_soon();
+            task.persist_soon_for_epoch(epoch);
             task.emit_task();
         });
     }
 
     /// A user-facing message for a failed request, with the agent's last stderr lines when it died.
     fn describe(&self, e: RpcError) -> String {
+        let warming = acp::service_warming_up(&e);
         match e {
             RpcError::Closed => {
                 let tail: Vec<String> = self.stderr.lock().iter().cloned().collect();
@@ -3696,18 +6864,34 @@ impl Task {
                     format!("The agent process exited:\n{}", tail.join("\n"))
                 }
             }
-            RpcError::Server { message, data, .. } => with_details(message, data.as_ref()),
+            RpcError::Server { message, data, .. } => {
+                let text = with_details(message, data.as_ref());
+                if warming {
+                    format!("{text}\n\nThe agent hasn't finished starting up. Try again in a moment.")
+                } else {
+                    text
+                }
+            }
+            RpcError::Timeout => "The agent timed out. Try again in a moment.".into(),
             e => e.to_string(),
         }
     }
 
     /// Applies a `session/update` of session `session` (the task's, or one of its subagents').
+    #[cfg(test)]
     fn on_update(self: &Arc<Self>, session: Option<&str>, update: &Value) {
+        self.on_update_for_epoch(session, update, self.shared.shutdown_epoch());
+    }
+
+    fn on_update_for_epoch(self: &Arc<Self>, session: Option<&str>, update: &Value, epoch: u64) {
+        if self.shared.shut_down_since(epoch) {
+            return;
+        }
         let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default();
         // A subagent's title, settings and usage are its own, not the task's.
-        if self.state.lock().conversation.owner(session).is_some() {
+        if self.state.lock().history.conversation.owner(session).is_some() {
             if !SESSION_STATE.contains(&kind) && (!self.replaying.load(Ordering::Acquire) || self.adopts_replay()) {
-                self.apply(session, kind, update);
+                self.apply(session, kind, update, epoch);
             }
             return;
         }
@@ -3742,7 +6926,7 @@ impl Task {
                     std::mem::replace(&mut s.task.stats.compressions, depth) != depth
                 };
                 if changed {
-                    self.persist_soon();
+                    self.persist_soon_for_epoch(epoch);
                     self.emit_task();
                 }
             }
@@ -3754,17 +6938,21 @@ impl Task {
                 let mut s = self.state.lock();
                 let user_named = update.get("userNamed").and_then(Value::as_bool) == Some(true);
                 let flag_changed = user_named && !s.title_renamed;
+                // `/rename` names the task the same way the tab does: keep what was showing.
+                if user_named && !s.title_renamed && s.auto_title.is_none() {
+                    s.auto_title = Some(s.task.title.clone());
+                }
                 if user_named {
                     s.title_renamed = true;
                 }
                 if (user_named || !s.title_renamed) && s.task.title != title {
                     s.task.title = title.to_owned();
                     drop(s);
-                    self.persist_soon();
+                    self.persist_soon_for_epoch(epoch);
                     self.emit_task();
                 } else if flag_changed {
                     drop(s);
-                    self.persist_soon();
+                    self.persist_soon_for_epoch(epoch);
                     self.emit_task();
                 }
             }
@@ -3772,6 +6960,7 @@ impl Task {
         }
         // Session state (also while `session/load` replays history).
         let provider = self.state.lock().task.provider.clone();
+        let base = self.shared.base_id(&provider);
         let task_changed = {
             let mut s = self.state.lock();
             match kind {
@@ -3789,17 +6978,39 @@ impl Task {
                     true
                 }
                 "available_commands_update" => {
-                    s.task.commands = config::commands_of(update, &provider);
+                    s.task.commands = config::commands_of(update, &base);
                     true
                 }
                 "usage_update" => {
-                    s.task.usage = config::usage_of(update).or(s.task.usage.take());
+                    let prev_cost = s.task.usage.as_ref().and_then(|u| u.cost.clone());
+                    s.task.usage = config::usage_of(update)
+                        .map(|mut u| {
+                            if u.cost.is_none() {
+                                u.cost = prev_cost;
+                            }
+                            u
+                        })
+                        .or(s.task.usage.take());
                     true
+                }
+                "prompt_suggestions_update" => {
+                    if self.replaying.load(Ordering::Acquire) {
+                        false
+                    } else {
+                        let next = prompt_suggestions_of(update);
+                        let changed = *s.task.prompt_suggestions != next;
+                        *s.task.prompt_suggestions = next;
+                        changed
+                    }
                 }
                 _ => false,
             }
         };
         if task_changed {
+            if kind == "prompt_suggestions_update" {
+                self.emit_task();
+                return;
+            }
             let (config, commands, model) = {
                 let s = self.state.lock();
                 (
@@ -3810,7 +7021,7 @@ impl Task {
             };
             self.shared.remember(&provider, Some(&config), Some(&commands), model.as_deref());
             if kind != "usage_update" {
-                self.persist_soon();
+                self.persist_soon_for_epoch(epoch);
             }
             self.emit_task();
             if kind == "config_option_update" && !self.replaying.load(Ordering::Acquire) {
@@ -3826,7 +7037,7 @@ impl Task {
                 if kind == "user_message_chunk" {
                     self.adopt_user_chunk(update);
                 } else {
-                    self.apply(session, kind, update);
+                    self.apply(session, kind, update, epoch);
                 }
             }
             return;
@@ -3838,7 +7049,7 @@ impl Task {
         {
             let _ = live.peer.notify("session/cancel", json!({ "sessionId": live.session }));
         }
-        self.apply(session, kind, update);
+        self.apply(session, kind, update, epoch);
     }
 
     fn adopts_replay(&self) -> bool {
@@ -3855,39 +7066,52 @@ impl Task {
         }
         let changed = {
             let mut s = self.state.lock();
-            let entries = &mut s.conversation.main.entries;
+            let entries = &mut s.history.conversation.main.entries;
             // The chunks of one message arrive in a row.
             if let Some(AgentEntry::User { text: shown, images, .. }) = entries.last_mut() {
                 shown.push_str(&text);
                 images.extend(image);
                 entries.len() - 1
             } else {
-                s.conversation.main.push(AgentEntry::User {
+                s.history.conversation.main.push(AgentEntry::User {
                     text,
                     attachments: Vec::new(),
                     images: image.into_iter().collect(),
                     sent_ms: None,
                     done_ms: None,
                     steered: false,
+                    recovery: None,
+                    retry_attempt: None,
                 })
             }
         };
         self.mark_dirty([(None, changed)]);
     }
 
-    fn apply(self: &Arc<Self>, session: Option<&str>, kind: &str, update: &Value) {
+    fn apply(self: &Arc<Self>, session: Option<&str>, kind: &str, update: &Value, epoch: u64) {
         // Output again: the retried request went through.
         self.set_retry(None);
-        let applied = self.state.lock().conversation.apply(session, update, now_ms());
+        let applied = self.state.lock().history.conversation.apply(session, update, now_ms());
         self.mark_dirty(applied);
+        // A subagent that stopped working no longer waits for what it asked.
+        if kind == "subagent_update"
+            && update.pointer("/state/state").and_then(Value::as_str) == Some("idle")
+            && let Some(child) = update.get("sessionId").and_then(Value::as_str)
+        {
+            self.cancel_requests_of(&Some(child.to_owned()));
+        }
         // A subagent can start or finish after the turn that started it: nothing else saves it then.
         if matches!(kind, "subagent_update" | "user_question") {
-            self.persist_soon();
+            self.persist_soon_for_epoch(epoch);
         }
     }
 
-    /// Blocks the calling (blocking-pool) thread until the user answers.
-    fn ask_permission(self: &Arc<Self>, params: &Value) -> Value {
+    /// Blocks the calling (blocking-pool) thread until the user answers. `rpc_id` is the
+    /// request's JSON-RPC id.
+    fn ask_permission(self: &Arc<Self>, params: &Value, rpc_id: Option<Value>, epoch: u64) -> Value {
+        if self.shared.shut_down_since(epoch) {
+            return json!({ "outcome": { "outcome": "cancelled" } });
+        }
         let id = self.next_permission.fetch_add(1, Ordering::Relaxed);
         let (questions, by_index) = asked_questions(params);
         let title = permission_title(params);
@@ -3961,21 +7185,40 @@ impl Task {
             }
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        let entry = self.push_entry(AgentEntry::Permission {
-            id,
-            title,
-            command: shown,
-            options: options.clone(),
-            questions,
-            form: None,
-            chosen: None,
-        });
-        self.permissions.lock().insert(id, tx);
-        self.set_status(AgentStatus::NeedsInput, None);
+        let entry = {
+            let mut file = self.file.lock();
+            if self.shared.shut_down_since(epoch) {
+                return json!({ "outcome": { "outcome": "cancelled" } });
+            }
+            let entry = {
+                let mut s = self.state.lock();
+                let entry = s.history.conversation.main.push(AgentEntry::Permission {
+                    id,
+                    title,
+                    command: shown,
+                    options: options.clone(),
+                    questions,
+                    form: None,
+                    chosen: None,
+                });
+                let session = s.history.conversation.owner(params.get("sessionId").and_then(Value::as_str));
+                self.permissions.lock().insert(id, PendingRequest { session, rpc_id, reply: tx });
+                s.change_status(AgentStatus::NeedsInput, None);
+                entry
+            };
+            self.saves_asked.fetch_add(1, Ordering::AcqRel);
+            self.save_locked(&mut file);
+            entry
+        };
+        self.mark_dirty([(None, entry)]);
+        self.emit_task();
         self.approve_pending();
-        self.emit_attention_if_input_pending();
+        self.emit_attention_if_input_pending(epoch);
 
         let answer = rx.recv().ok().flatten();
+        if self.shared.shut_down_since(epoch) {
+            return json!({ "outcome": { "outcome": "cancelled" } });
+        }
         let answers = answer
             .as_deref()
             .filter(|_| !asked.is_empty())
@@ -3995,7 +7238,7 @@ impl Task {
                 .and_then(|reply| options.iter().find(|option| &option.id == reply))
                 .map_or_else(|| "Cancelled".to_owned(), |option| option.name.clone()),
         };
-        self.settle(entry, name);
+        self.settle(entry, name, epoch);
         // An agent that answers by index reads the answers beside the outcome, keyed by
         // question index, with its Submit option chosen; anything less cancels the request.
         if by_index {
@@ -4030,7 +7273,7 @@ impl Task {
     /// A request from a subagent is answered in the task's conversation, named after the subagent.
     fn labelled(&self, params: &Value, title: String) -> String {
         let session = params.get("sessionId").and_then(Value::as_str);
-        match session.and_then(|s| self.state.lock().conversation.label(s)) {
+        match session.and_then(|s| self.state.lock().history.conversation.label(s)) {
             Some(label) => format!("{label}: {title}"),
             None => title,
         }
@@ -4038,48 +7281,91 @@ impl Task {
 
     /// An agent's form (`elicitation/create`): asked in the conversation like a permission
     /// request, and answered with its values, declined or cancelled. Blocks like `ask_permission`.
-    fn elicit(self: &Arc<Self>, params: &Value, raw: Option<&[u8]>) -> Result<Value, String> {
+    fn elicit(
+        self: &Arc<Self>,
+        params: &Value,
+        raw: Option<&[u8]>,
+        rpc_id: Option<Value>,
+        epoch: u64,
+    ) -> Result<Value, String> {
         let mut form = elicitation::form_of(params)?;
         if let Some(raw) = raw {
             elicitation::in_schema_order(&mut form, raw);
         }
+        if self.shared.shut_down_since(epoch) {
+            return Ok(elicitation::answer(&form, None).0);
+        }
         let id = self.next_permission.fetch_add(1, Ordering::Relaxed);
         let message = params.get("message").and_then(Value::as_str).unwrap_or_default().trim().to_owned();
+        let questions = elicitation::questions_of(&form, params, &message);
         let (tx, rx) = std::sync::mpsc::channel();
-        let entry = self.push_entry(AgentEntry::Permission {
-            id,
-            title: self.labelled(params, message),
-            command: None,
-            options: elicitation::options(),
-            questions: Vec::new(),
-            form: Some(form.clone()),
-            chosen: None,
-        });
-        self.permissions.lock().insert(id, tx);
-        self.set_status(AgentStatus::NeedsInput, None);
-        self.emit_attention_if_input_pending();
-        let reply = rx.recv().ok().flatten();
+        let entry = {
+            let mut file = self.file.lock();
+            if self.shared.shut_down_since(epoch) {
+                return Ok(elicitation::answer(&form, None).0);
+            }
+            let title = self.labelled(params, message);
+            let entry = {
+                let mut s = self.state.lock();
+                let entry = s.history.conversation.main.push(AgentEntry::Permission {
+                    id,
+                    title,
+                    command: None,
+                    options: elicitation::options(),
+                    questions: questions.clone().unwrap_or_default(),
+                    form: if questions.is_some() { None } else { Some(form.clone()) },
+                    chosen: None,
+                });
+                let session = s.history.conversation.owner(params.get("sessionId").and_then(Value::as_str));
+                self.permissions.lock().insert(id, PendingRequest { session, rpc_id, reply: tx });
+                s.change_status(AgentStatus::NeedsInput, None);
+                entry
+            };
+            self.saves_asked.fetch_add(1, Ordering::AcqRel);
+            self.save_locked(&mut file);
+            entry
+        };
+        self.mark_dirty([(None, entry)]);
+        self.emit_task();
+        self.emit_attention_if_input_pending(epoch);
+        let mut reply = rx.recv().ok().flatten();
+        if questions.is_some() {
+            reply = elicitation::answer_questions(&form, reply.as_deref());
+        }
         let (response, chosen) = elicitation::answer(&form, reply.as_deref());
-        self.settle(entry, chosen);
+        if self.shared.shut_down_since(epoch) {
+            return Ok(response);
+        }
+        self.settle(entry, chosen, epoch);
         Ok(response)
     }
 
     /// Records the answer to the request at `entry`; the turn runs on once nothing else waits.
     /// Saved before it returns, which is before the agent is told: a restart after that keeps the answer.
-    fn settle(self: &Arc<Self>, entry: usize, chosen: String) {
-        {
+    fn settle(self: &Arc<Self>, entry: usize, chosen: String, epoch: u64) {
+        let mut file = self.file.lock();
+        if self.shared.shut_down_since(epoch) {
+            return;
+        }
+        let resumed = {
             let mut s = self.state.lock();
-            if let Some(AgentEntry::Permission { chosen: answer, .. }) = s.conversation.main.entries.get_mut(entry) {
+            if let Some(AgentEntry::Permission { chosen: answer, .. }) =
+                s.history.conversation.main.entries.get_mut(entry)
+            {
                 *answer = Some(chosen);
             }
-        }
+            let resumed = s.task.status == AgentStatus::NeedsInput && self.permissions.lock().is_empty();
+            if resumed {
+                // A subagent can still ask after the turn that started it ended.
+                let status = if s.busy { AgentStatus::Running } else { AgentStatus::Ready };
+                s.change_status(status, None);
+            }
+            resumed
+        };
+        self.saves_asked.fetch_add(1, Ordering::AcqRel);
+        self.save_locked(&mut file);
+        drop(file);
         self.mark_dirty([(None, entry)]);
-        let still_asking = !self.permissions.lock().is_empty();
-        let resumed = !still_asking && self.state.lock().task.status == AgentStatus::NeedsInput;
-        if resumed {
-            self.change_status(AgentStatus::Running, None);
-        }
-        self.persist();
         if resumed {
             self.emit_task();
         }
@@ -4091,23 +7377,56 @@ impl Task {
             return;
         }
         let mut pending = self.permissions.lock();
-        for entry in s.conversation.main.entries.iter().rev() {
+        for entry in s.history.conversation.main.entries.iter().rev() {
             // A request with questions is never satisfied by a bypass: its Submit option
             // would answer with no answers.
             if let AgentEntry::Permission { id, options, questions, chosen: None, .. } = entry
                 && questions.is_empty()
                 && let Some(option) = options.iter().find(|o| o.kind == "allow_once")
-                && let Some(reply) = pending.remove(id)
+                && let Some(request) = pending.remove(id)
             {
-                let _ = reply.send(Some(option.id.clone()));
+                let _ = request.reply.send(Some(option.id.clone()));
             }
         }
     }
 
     fn cancel_permissions(&self) {
-        for (_, reply) in self.permissions.lock().drain() {
-            let _ = reply.send(None);
+        for (_, request) in self.permissions.lock().drain() {
+            let _ = request.reply.send(None);
         }
+    }
+
+    /// Answers the open requests of session `session` as cancelled: its work was stopped or ended.
+    fn cancel_requests_of(&self, session: &Session) {
+        for (_, request) in self.permissions.lock().extract_if(|_, r| &r.session == session) {
+            let _ = request.reply.send(None);
+        }
+    }
+
+    /// Answers the open request the agent sent with JSON-RPC id `rpc_id` as cancelled: the agent withdrew it.
+    fn withdraw(&self, rpc_id: &Value) {
+        for (_, request) in self.permissions.lock().extract_if(|_, r| r.rpc_id.as_ref() == Some(rpc_id)) {
+            let _ = request.reply.send(None);
+        }
+    }
+
+    /// Settles what the task's ended turn left open (see [`Conversation::end_turn`]). Its own
+    /// requests are answered as cancelled; a subagent's stay open while the subagent works.
+    fn end_turn(&self, s: &mut TaskState, done: Option<f64>) -> Vec<(Session, usize)> {
+        let mut pending = self.permissions.lock();
+        for (_, request) in pending.extract_if(|_, r| r.session.is_none()) {
+            let _ = request.reply.send(None);
+        }
+        let open: HashSet<u32> = pending.keys().copied().collect();
+        drop(pending);
+        s.history.conversation.end_turn(done, &open)
+    }
+
+    fn cancel_explicit(&self) {
+        if self.state.lock().busy {
+            self.explicit_stop.store(true, Ordering::Release);
+        }
+        self.cancel();
     }
 
     fn cancel(&self) {
@@ -4115,7 +7434,9 @@ impl Task {
         if self.state.lock().busy {
             self.cancel_pending.store(true, Ordering::Release);
         }
-        self.cancel_permissions();
+        self.network_poke.notify_waiters();
+        // A subagent that works on keeps its requests until it stops.
+        self.cancel_requests_of(&None);
         if let Some(live) = self.live.lock().clone() {
             let _ = live.peer.notify("session/cancel", json!({ "sessionId": live.session }));
         }
@@ -4124,6 +7445,9 @@ impl Task {
     /// Stops the agent; returns its connection, to wait for its process to exit.
     fn kill(&self) -> Option<acp::Conn> {
         self.cancel_permissions();
+        if let Some(peer) = self.connecting_peer.lock().take() {
+            peer.kill();
+        }
         let live = self.live.lock().take()?;
         live.peer.kill();
         self.clear_shown_background();
@@ -4134,6 +7458,8 @@ impl Task {
 /// Answers the agent's requests on behalf of one task.
 struct Client {
     task: Weak<Task>,
+    provider_generation: u64,
+    epoch: u64,
     opening_config: Mutex<Option<OpeningConfig>>,
 }
 
@@ -4144,13 +7470,19 @@ struct OpeningConfig {
 }
 
 impl Client {
-    fn new(task: &Arc<Task>, opening_session: Option<&str>) -> Arc<Self> {
+    fn new(task: &Arc<Task>, epoch: u64, opening_session: Option<&str>) -> Arc<Self> {
         Arc::new(Self {
             task: Arc::downgrade(task),
+            provider_generation: task.provider_generation.load(Ordering::Acquire),
+            epoch,
             opening_config: Mutex::new(
                 opening_session.map(|id| OpeningConfig { session: id.to_owned(), options: None }),
             ),
         })
+    }
+
+    fn active_task(&self) -> Option<Arc<Task>> {
+        self.task.upgrade().filter(|task| task.provider_generation.load(Ordering::Acquire) == self.provider_generation)
     }
 
     fn take_opening_config(&self) -> Option<Value> {
@@ -4161,17 +7493,34 @@ impl Client {
 impl Handler for Client {
     fn on_notification(&self, method: &str, params: Value) {
         if method == WARNING_NOTIFICATION {
-            if let Some(task) = self.task.upgrade()
+            if let Some(task) = self.active_task()
+                && !task.shared.shut_down_since(self.epoch)
                 && let Some(message) = params.get("message").and_then(Value::as_str).filter(|s| !s.trim().is_empty())
             {
                 task.push_entry(AgentEntry::Error { message: message.to_owned() });
-                task.persist_soon();
+                task.persist_soon_for_epoch(self.epoch);
+            }
+            return;
+        }
+        // The agent took a request back: ACP's `$/cancel_request`, or `$/cancelRequest` as a
+        // `Peer` sends it (the native drivers' side of their connection).
+        let withdrawn = match method {
+            "$/cancel_request" => params.get("requestId"),
+            "$/cancelRequest" => params.get("id"),
+            _ => None,
+        };
+        if let Some(rpc_id) = withdrawn {
+            if let Some(task) = self.active_task() {
+                task.withdraw(rpc_id);
             }
             return;
         }
         if method == "session/update"
-            && let (Some(task), Some(update)) = (self.task.upgrade(), params.get("update"))
+            && let (Some(task), Some(update)) = (self.active_task(), params.get("update"))
         {
+            if task.shared.shut_down_since(self.epoch) {
+                return;
+            }
             if update.get("sessionUpdate").and_then(Value::as_str) == Some("config_option_update")
                 && let Some(opening) = self.opening_config.lock().as_mut()
             {
@@ -4180,26 +7529,41 @@ impl Handler for Client {
                 }
                 return;
             }
-            task.on_update(params.get("sessionId").and_then(Value::as_str), update);
+            task.on_update_for_epoch(params.get("sessionId").and_then(Value::as_str), update, self.epoch);
         }
     }
 
     fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
-        let task = self.task.upgrade().ok_or((codes::INTERNAL_ERROR, "task closed".to_owned()))?;
+        let task = self.active_task().ok_or((codes::INTERNAL_ERROR, "task closed".to_owned()))?;
         match method {
-            "session/request_permission" => Ok(task.ask_permission(&params)),
-            "elicitation/create" => task.elicit(&params, None).map_err(|e| (codes::INVALID_PARAMS, e)),
+            "session/request_permission" => Ok(task.ask_permission(&params, None, self.epoch)),
+            "elicitation/create" => {
+                task.elicit(&params, None, None, self.epoch).map_err(|e| (codes::INVALID_PARAMS, e))
+            }
             _ => Err((codes::METHOD_NOT_FOUND, format!("unsupported method {method}"))),
         }
     }
 
     fn on_request_raw(&self, method: &str, params: Value, raw: &[u8]) -> Result<Value, (i64, String, Option<Value>)> {
-        if method != "elicitation/create" {
+        if !matches!(method, "session/request_permission" | "elicitation/create") {
             return self.on_request_with_data(method, params);
         }
-        let task = self.task.upgrade().ok_or((codes::INTERNAL_ERROR, "task closed".to_owned(), None))?;
-        task.elicit(&params, Some(raw)).map_err(|e| (codes::INVALID_PARAMS, e, None))
+        let task = self.active_task().ok_or((codes::INTERNAL_ERROR, "task closed".to_owned(), None))?;
+        let rpc_id = request_id(raw);
+        if method == "session/request_permission" {
+            return Ok(task.ask_permission(&params, rpc_id, self.epoch));
+        }
+        task.elicit(&params, Some(raw), rpc_id, self.epoch).map_err(|e| (codes::INVALID_PARAMS, e, None))
     }
+}
+
+/// The JSON-RPC id of request `raw`, as the agent sent it.
+fn request_id(raw: &[u8]) -> Option<Value> {
+    #[derive(Deserialize)]
+    struct Request {
+        id: Value,
+    }
+    serde_json::from_slice::<Request>(raw).ok().map(|request| request.id)
 }
 
 /// The prompt trimmed, or `None` when there is nothing to send.
@@ -4289,12 +7653,35 @@ fn asked_questions(params: &Value) -> (Vec<AgentQuestion>, bool) {
     (Vec::new(), false)
 }
 
-/// ACP content blocks: the text, each file (embedded when its text is in `contents`, else
-/// a `resource_link`), then the images.
+/// ACP content blocks, with text and inline images in prompt order. File references and
+/// attachments without an inline label follow the prompt.
 fn blocks(prompt: &AgentPrompt, contents: &[Option<String>]) -> Vec<Value> {
     let mut out = Vec::new();
-    if !prompt.text.is_empty() {
-        out.push(json!({ "type": "text", "text": prompt.text }));
+    let mut inline: HashMap<_, _> =
+        prompt.images.iter().filter_map(|image| Some((image.inline_number?, image))).collect();
+    let mut start = 0;
+    const LABEL: &str = "[Image #";
+    if !inline.is_empty() {
+        for (at, _) in prompt.text.match_indices(LABEL) {
+            let digits_start = at + LABEL.len();
+            let tail = &prompt.text[digits_start..];
+            let count = tail.bytes().take(10).take_while(u8::is_ascii_digit).count();
+            if tail.starts_with('0') || tail.as_bytes().get(count) != Some(&b']') {
+                continue;
+            }
+            let Ok(number) = tail[..count].parse::<u32>() else { continue };
+            let Some(image) = inline.remove(&number) else { continue };
+            if at > start {
+                out.push(json!({ "type": "text", "text": &prompt.text[start..at] }));
+            }
+            let mut block = images::content(image);
+            block["_meta"] = json!({ "openideaImageNumber": number });
+            out.push(block);
+            start = digits_start + count + 1;
+        }
+    }
+    if start < prompt.text.len() {
+        out.push(json!({ "type": "text", "text": &prompt.text[start..] }));
     }
     for (i, f) in prompt.files.iter().enumerate() {
         let uri = file_uri(&f.0);
@@ -4303,9 +7690,7 @@ fn blocks(prompt: &AgentPrompt, contents: &[Option<String>]) -> Vec<Value> {
             None => json!({ "type": "resource_link", "uri": uri, "name": file_name(&f.0) }),
         });
     }
-    for i in &prompt.images {
-        out.push(json!({ "type": "image", "mimeType": i.media_type(), "data": i.data }));
-    }
+    out.extend(prompt.images.iter().filter(|i| i.inline_number.is_none()).map(images::content));
     out
 }
 
@@ -4332,13 +7717,25 @@ fn upgrade(mut file: Value) -> Value {
         }
     }
     for entry in file.get_mut("entries").and_then(Value::as_array_mut).into_iter().flatten() {
-        if entry.get("type").and_then(Value::as_str) == Some("user")
-            && let Some(e) = entry.as_object_mut()
-        {
-            e.entry("attachments").or_insert(json!([]));
-        }
+        upgrade_entry(entry);
     }
     file
+}
+
+/// Fills in what an entry saved by an earlier version leaves out.
+fn upgrade_entry(entry: &mut Value) {
+    if entry.get("type").and_then(Value::as_str) == Some("user")
+        && let Some(e) = entry.as_object_mut()
+    {
+        e.entry("attachments").or_insert(json!([]));
+    }
+}
+
+enum NetworkWaitOutcome {
+    Recovered { forced: bool },
+    Expired,
+    Cancelled,
+    ShutDown,
 }
 
 /// Why a turn failed.
@@ -4346,11 +7743,129 @@ struct Failure {
     message: String,
     /// The usage limit was reached: `Some(when it resets, if known)`.
     limit: Option<Option<f64>>,
+    /// Failed due to a transient outbound network / transport error.
+    network: bool,
 }
 
 impl From<String> for Failure {
     fn from(message: String) -> Self {
-        Self { message, limit: None }
+        let lower = message.to_lowercase();
+        let network = is_transient_network_text(&lower);
+        Self { message, limit: None, network }
+    }
+}
+
+fn is_transient_network_error(e: &RpcError) -> bool {
+    let RpcError::Server { code, message, data } = e else { return false };
+    if acp::auth_required(*code, message) || usage_limit(e).is_some() {
+        return false;
+    }
+    if let Some(d) = data.as_ref()
+        && (d.pointer("/openidea/network").and_then(Value::as_bool) == Some(true)
+            || d.get("failureKind").and_then(Value::as_str) == Some("transport"))
+    {
+        return true;
+    }
+    let full = with_details(message.clone(), data.as_ref()).to_lowercase();
+    is_transient_network_text(&full)
+}
+
+fn is_transient_network_text(lower: &str) -> bool {
+    if ["400", "401", "403", "404", "422", "bad request", "unauthorized", "forbidden", "invalid model"]
+        .iter()
+        .any(|k| lower.contains(k))
+    {
+        return false;
+    }
+    [
+        "network error",
+        "network is unreachable",
+        "connection reset",
+        "connection refused",
+        "connection closed",
+        "connection timed out",
+        "tls handshake",
+        "enotfound",
+        "eai_again",
+        "econnreset",
+        "econnrefused",
+        "etimedout",
+        "ehostunreach",
+        "enetunreach",
+        "temporary failure in name resolution",
+        "failed to lookup address",
+        "failed to connect",
+        "transport error",
+        "502 bad gateway",
+        "503 service unavailable",
+        "504 gateway timeout",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+}
+
+fn default_network_probe(provider: &str) -> bool {
+    use std::net::{TcpStream, ToSocketAddrs};
+
+    let timeout = Duration::from_secs(3);
+    for key in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy"] {
+        if let Ok(raw) = std::env::var(key)
+            && let Some(host_port) = proxy_host_port(&raw)
+        {
+            return tcp_reachable(&host_port, timeout);
+        }
+    }
+    let targets: &[&str] = match provider {
+        "copilot" => &["api.githubcopilot.com:443", "github.com:443"],
+        "claude" | "claude-acp" => &["api.anthropic.com:443"],
+        "codex" | "codex-acp" => &["api.openai.com:443"],
+        _ => &["github.com:443", "1.1.1.1:443"],
+    };
+    fn tcp_reachable(target: &str, timeout: Duration) -> bool {
+        let Ok(addrs) = target.to_socket_addrs() else { return false };
+        for addr in addrs.take(3) {
+            if TcpStream::connect_timeout(&addr, timeout).is_ok() {
+                return true;
+            }
+        }
+        false
+    }
+    targets.iter().any(|t| tcp_reachable(t, timeout))
+}
+
+fn proxy_host_port(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_scheme = trimmed.split_once("://").map_or(trimmed, |(_, rest)| rest);
+    let authority = without_scheme.split('/').next()?;
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    if host_port.is_empty() {
+        return None;
+    }
+    if host_port.contains(':') { Some(host_port.to_owned()) } else { Some(format!("{host_port}:80")) }
+}
+
+fn continuation_prompt_for(reason: InterruptionReason) -> AgentPrompt {
+    let cause = match reason {
+        InterruptionReason::WindowClose => "the project window was closed",
+        InterruptionReason::Quit => "OpenIDEA quit",
+        InterruptionReason::Restart => "OpenIDEA restarted",
+        InterruptionReason::BackendUpgrade => "the OpenIDEA backend upgraded",
+        InterruptionReason::BackendStop => "the OpenIDEA backend stopped",
+        InterruptionReason::UnexpectedExit => "OpenIDEA exited unexpectedly",
+        InterruptionReason::NetworkTimeout => "the network connection dropped",
+        InterruptionReason::CursorCapacity => "Cursor reported a capacity limit",
+    };
+    AgentPrompt {
+        target_provider: None,
+        target_config: Vec::new(),
+        text: format!(
+            "The previous turn was interrupted because {cause}. Inspect the current workspace and git state before repeating any side-effecting commands, then continue from where you left off."
+        ),
+        files: Vec::new(),
+        images: Vec::new(),
     }
 }
 
@@ -4441,6 +7956,28 @@ fn turn_starts(entries: &[AgentEntry]) -> Vec<usize> {
         .collect()
 }
 
+/// The turn running now: the last message that started one, until the turn ends.
+fn running_turn(entries: &[AgentEntry]) -> Option<usize> {
+    let last = *turn_starts(entries).last()?;
+    matches!(entries[last], AgentEntry::User { done_ms: None, .. }).then_some(last)
+}
+
+/// The source turns a `session/fork` kept, when the agent cut the copy itself.
+fn forked_turns(reply: &Value) -> Option<u32> {
+    reply.pointer("/_meta/openidea/forkTurns").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok())
+}
+
+/// Sets `_meta.openidea.<key>` on request params.
+fn set_openidea_meta(params: &mut Value, key: &str, value: Value) {
+    if !params["_meta"].is_object() {
+        params["_meta"] = json!({});
+    }
+    if !params["_meta"]["openidea"].is_object() {
+        params["_meta"]["openidea"] = json!({});
+    }
+    params["_meta"]["openidea"][key] = value;
+}
+
 /// The MCP servers of a session, and the names of the ones off for it.
 struct McpForSession {
     servers: Vec<Value>,
@@ -4462,7 +7999,13 @@ fn stage_key(driver: provider::Driver) -> &'static str {
 /// servers, and the ones off for this session, so an agent that also loads its own
 /// configuration (Claude Code) can keep a same-named server of it off too — plus the
 /// session's staged skills for the drivers that take them, and the workspace's other roots.
-fn session_params(cwd: &str, mcp: &McpForSession, skills: Option<&skills::Delivery>, roots: &[String]) -> Value {
+fn session_params(
+    cwd: &str,
+    mcp: &McpForSession,
+    skills: Option<&skills::Delivery>,
+    memory: Option<&memory::Delivery>,
+    roots: &[String],
+) -> Value {
     let mut params = json!({ "cwd": cwd, "mcpServers": mcp.servers });
     if !roots.is_empty() {
         params["additionalDirectories"] = json!(roots);
@@ -4476,10 +8019,25 @@ fn session_params(cwd: &str, mcp: &McpForSession, skills: Option<&skills::Delive
     {
         meta["skills"] = v;
     }
+    if let Some(memory) = memory
+        && let Ok(v) = serde_json::to_value(memory)
+        && v.as_object().is_some_and(|m| !m.is_empty())
+    {
+        meta["memory"] = v;
+    }
     if !meta.is_null() && meta.as_object().is_some_and(|m| !m.is_empty()) {
         params["_meta"] = json!({ "openidea": meta });
     }
     params
+}
+
+/// `_meta.openidea.ephemeral` of `session/new`: the native drivers start the session without
+/// saving it (Claude Code `--no-session-persistence`, Codex `ephemeral` threads).
+fn mark_ephemeral(params: &mut Value) {
+    if !params["_meta"]["openidea"].is_object() {
+        params["_meta"]["openidea"] = json!({});
+    }
+    params["_meta"]["openidea"]["ephemeral"] = json!(true);
 }
 
 fn is_false(b: &bool) -> bool {
@@ -4498,6 +8056,7 @@ fn retry_of(update: &Value, now: f64) -> Option<AgentRetry> {
         max_retries: n("maxRetries").and_then(|m| u32::try_from(m).ok()),
         retry_at_ms: now + n("retryDelayMs").unwrap_or(0) as f64,
         error: update.get("error").and_then(Value::as_str).filter(|e| !e.is_empty()).map(str::to_owned),
+        deadline_ms: None,
     })
 }
 
@@ -4547,6 +8106,7 @@ fn builtin_commands(provider: &str) -> Vec<AgentCommand> {
             description: "compact the conversation".into(),
             hint: None,
             source: AgentCommandSource::Command,
+            choices: Vec::new(),
         }],
         _ => Vec::new(),
     }
@@ -4568,6 +8128,29 @@ fn file_uri(path: &Path) -> String {
         }
     }
     out
+}
+
+/// Title to show once a custom name is cleared: the one captured when the user named the
+/// task, else the first question.
+fn automatic_title(s: &TaskState) -> Option<String> {
+    if let Some(title) = s.auto_title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        return Some(title.to_owned());
+    }
+    let text = s.history.conversation.main.entries.iter().find_map(|entry| match entry {
+        AgentEntry::User { text, steered: false, .. } if !text.trim().is_empty() => Some(text.as_str()),
+        _ => None,
+    })?;
+    Some(title_of_text(text))
+}
+
+fn title_of_text(text: &str) -> String {
+    title_of(&AgentPrompt {
+        target_provider: None,
+        target_config: Vec::new(),
+        text: text.to_owned(),
+        files: Vec::new(),
+        images: Vec::new(),
+    })
 }
 
 /// The title of a task: the first line of the prompt that says something. Text inside a code
@@ -4628,10 +8211,61 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> IdeResult<T> + Send + '
     tokio::task::spawn_blocking(f).await.map_err(|e| IdeError::internal(e.to_string()))?
 }
 
+fn git_enabled(shared: &Shared) -> bool {
+    shared.git_enabled.read().as_ref().is_none_or(|hook| hook())
+}
+
 /// [`blocking`] for work that runs git: the repositories it opens run the project's git.
+/// Fails without running it while Git integration is off.
 async fn vcs<T: Send + 'static>(shared: &Shared, f: impl FnOnce() -> IdeResult<T> + Send + 'static) -> IdeResult<T> {
+    if !git_enabled(shared) {
+        return Err(IdeError::unavailable("Git integration is disabled"));
+    }
     let git = shared.git_executable.read().as_ref().and_then(|hook| hook());
     blocking(move || ide_vcs::with_git_executable(git.as_deref(), f)).await
+}
+
+/// Reads of one kind (a task's changes, say) keyed by task. Reading a large project's
+/// repositories takes a while, and the panels showing a task's changes ask again as events
+/// arrive: the reads of one task run one at a time, and a request that waited for one to
+/// finish takes the result of a read that started after it was made rather than reading again.
+/// So a burst of requests costs at most two reads, and none gets a result older than itself.
+struct ReadFlights<T> {
+    started: AtomicU64,
+    flights: Mutex<HashMap<String, Arc<Flight<T>>>>,
+}
+
+/// The last read of one key, with the number it started as.
+type Flight<T> = tokio::sync::Mutex<Option<(u64, IdeResult<T>)>>;
+
+impl<T> Default for ReadFlights<T> {
+    fn default() -> Self {
+        Self { started: AtomicU64::new(0), flights: Mutex::new(HashMap::new()) }
+    }
+}
+
+impl<T: Clone> ReadFlights<T> {
+    async fn read(&self, key: &str, read: impl std::future::Future<Output = IdeResult<T>>) -> IdeResult<T> {
+        let asked = self.started.load(Ordering::SeqCst);
+        let flight = self.flights.lock().entry(key.to_owned()).or_default().clone();
+        let mut last = flight.lock().await;
+        let out = match &*last {
+            Some((started, result)) if *started > asked => result.clone(),
+            _ => {
+                let started = self.started.fetch_add(1, Ordering::SeqCst) + 1;
+                let result = read.await;
+                *last = Some((started, result.clone()));
+                result
+            }
+        };
+        drop(last);
+        // Nobody else waits on it: drop the kept result with the entry.
+        let mut flights = self.flights.lock();
+        if flights.get(key).is_some_and(|f| Arc::ptr_eq(f, &flight) && Arc::strong_count(f) == 2) {
+            flights.remove(key);
+        }
+        out
+    }
 }
 
 async fn read_changes<T: Send + 'static>(
@@ -4657,13 +8291,21 @@ mod tests;
 /// The name agents know the built-in server by (its tools are `mcp__OpenIDEA__…` in Claude Code).
 const BUILTIN_SERVER: &str = "OpenIDEA";
 
-fn stdio_mcp_servers(executable: Option<&std::path::Path>, supported: bool, root: &std::path::Path) -> Vec<Value> {
+fn stdio_mcp_servers(
+    executable: Option<&std::path::Path>,
+    supported: bool,
+    root: &std::path::Path,
+    session_nonce: Option<&str>,
+) -> Vec<Value> {
     let Some(executable) = executable.filter(|_| supported) else { return Vec::new() };
     let command = ide_mcp::stdio_command(executable, root);
-    let env: Vec<Value> = ["OPENIDEA_SERVER_HOME", "OPENIDEA_DATA_DIR"]
+    let mut env: Vec<Value> = ["OPENIDEA_SERVER_HOME", "OPENIDEA_DATA_DIR"]
         .into_iter()
         .filter_map(|name| std::env::var(name).ok().map(|value| json!({ "name": name, "value": value })))
         .collect();
+    if let Some(nonce) = session_nonce.filter(|s| !s.is_empty()) {
+        env.push(json!({ "name": ide_mcp::SESSION_NONCE_ENV, "value": nonce }));
+    }
     vec![json!({ "name": BUILTIN_SERVER, "command": command[0], "args": command[1..], "env": env })]
 }
 
@@ -4779,7 +8421,8 @@ fn tool_event(
     i: usize,
     entry: &AgentEntry,
 ) -> Option<AgentEvent> {
-    let AgentEntry::Tool { id, title, kind, status, locations, images, output, diffs, started_ms, ended_ms } = entry
+    let AgentEntry::Tool { id, title, kind, status, locations, images, output, diffs, started_ms, ended_ms, command } =
+        entry
     else {
         return None;
     };
@@ -4794,6 +8437,7 @@ fn tool_event(
         diffs: diffs.clone(),
         started_ms: *started_ms,
         ended_ms: *ended_ms,
+        command: command.clone(),
     };
     let text = output.as_deref().unwrap_or_default();
     let key = (subagent, i);
@@ -4826,11 +8470,43 @@ struct SessionOpenError {
     allow_acp_fallback: bool,
 }
 
-struct KillOnDrop(Option<Peer>);
+/// Why a session opens: for a message, whose failure the user sees, or to show the recorded history.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OpenFor {
+    Message,
+    History,
+}
 
-impl Drop for KillOnDrop {
+/// Registers an opening peer on `task.connecting_peer` so `kill()` can terminate it
+/// mid-handshake, and kills it on early error return.
+struct OpeningPeer<'a> {
+    task: &'a Task,
+    peer: Option<Peer>,
+}
+
+impl<'a> OpeningPeer<'a> {
+    fn register(task: &'a Task, peer: Peer, epoch: u64) -> Option<Self> {
+        let mut slot = task.connecting_peer.lock();
+        if task.shared.shut_down_since(epoch) {
+            drop(slot);
+            peer.kill();
+            return None;
+        }
+        *slot = Some(peer.clone());
+        Some(Self { task, peer: Some(peer) })
+    }
+
+    /// Hands ownership to `ensure_session`, which clears `connecting_peer` right after
+    /// publishing `live` so there is no gap where `kill()` could miss the peer.
+    fn hand_off(&mut self) {
+        self.peer = None;
+    }
+}
+
+impl Drop for OpeningPeer<'_> {
     fn drop(&mut self) {
-        if let Some(peer) = self.0.take() {
+        if let Some(peer) = self.peer.take() {
+            *self.task.connecting_peer.lock() = None;
             peer.kill();
         }
     }
@@ -4870,5 +8546,79 @@ fn sync_usage_context_size(task: &mut AgentTask) {
         .filter(|&n| n > 0)
     {
         usage.size = tokens;
+    }
+}
+
+const MAX_PROMPT_SUGGESTIONS: usize = 5;
+
+/// Extracts plain-text prompt suggestions from an ACP `prompt_suggestions_update` payload.
+fn prompt_suggestions_of(update: &Value) -> Vec<String> {
+    let Some(items) = update.get("suggestions").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Some(blocks) = item.get("prompt").and_then(Value::as_array) else {
+            continue;
+        };
+        let mut text = String::new();
+        for block in blocks {
+            match block.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    if let Some(s) = block.get("text").and_then(Value::as_str) {
+                        text.push_str(s);
+                    }
+                }
+                Some("resource_link") => {
+                    let label = block
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| block.get("uri").and_then(Value::as_str).and_then(|u| u.rsplit('/').next()));
+                    if let Some(label) = label {
+                        if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+                            text.push(' ');
+                        }
+                        text.push('@');
+                        text.push_str(label.trim());
+                    }
+                }
+                _ => {}
+            }
+        }
+        let trimmed = text.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+            out.push(trimmed.to_owned());
+            if out.len() >= MAX_PROMPT_SUGGESTIONS {
+                break;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod prompt_suggestion_tests {
+    use super::prompt_suggestions_of;
+    use serde_json::json;
+
+    #[test]
+    fn parses_text_and_resource_link_prompt_suggestions() {
+        let update = json!({
+            "sessionUpdate": "prompt_suggestions_update",
+            "suggestions": [
+                { "prompt": [{ "type": "text", "text": "Run the unit tests" }] },
+                {
+                    "prompt": [
+                        { "type": "text", "text": "Explain " },
+                        { "type": "resource_link", "uri": "file:///repo/src/lib.rs", "name": "src/lib.rs" }
+                    ]
+                },
+                { "prompt": [{ "type": "text", "text": "   " }] },
+                { "prompt": [{ "type": "text", "text": "Run the unit tests" }] }
+            ]
+        });
+        assert_eq!(prompt_suggestions_of(&update), vec!["Run the unit tests", "Explain @src/lib.rs"]);
+        assert!(prompt_suggestions_of(&json!({ "suggestions": [] })).is_empty());
     }
 }

@@ -170,9 +170,9 @@ async fn webview_processes(app: &AppHandle, state: &AppState) -> Vec<MemoryRoot>
     let mut pending = Vec::new();
     for (label, w) in app.webview_windows() {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let sent = w.with_webview(move |pv| {
-            // SAFETY: `with_webview` runs on the main thread with the live WKWebView.
-            let _ = tx.send(unsafe { memory::webkit_process_ids(pv.inner()) });
+        let sent = w.with_webview(move |view| {
+            // SAFETY: runs on the main thread with the live WKWebView.
+            let _ = tx.send(unsafe { memory::webkit_process_ids(view.inner()) });
         });
         if sent.is_ok() {
             pending.push((label, rx));

@@ -2,9 +2,11 @@
 import type { Branch } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { showContextMenu, useContextMenuStore, type MenuItem } from "@/ui";
+import { isGitActionArgument } from "@/workbench/gitActions";
 import { isFavoriteBranch } from "./branches";
 import {
   branchRef,
+  checkoutAndUpdate,
   checkoutBranch,
   checkoutDetached,
   checkoutInRepos,
@@ -15,18 +17,18 @@ import {
   mergeInRepos,
   newBranchInRepos,
   renameInRepos,
-  loadFavoriteBranches,
+  favoriteBranches,
   mergeIntoCurrent,
   newBranch,
   renameBranch,
-  toggleFavoriteBranch,
+  setFavoriteBranch,
   configuredRemoteNames,
   type BranchUpdateTarget,
-  useFavoriteBranches,
 } from "./branchOps";
 import { branchRebaseProblem } from "./branchRebase";
+import { gitBranchContextActions } from "./gitPluginActions";
 import type { CommonBranch } from "./repoBranches";
-import { currentRepo, currentRepoRoot, focusRepo, useVcs } from "./store";
+import { currentRepo, currentRepoRoot, focusRepo, useVcs, vcsKindOf } from "./store";
 import { openWorktree } from "./openWorktree";
 import { tx } from "@/platform/i18n";
 
@@ -62,13 +64,18 @@ function updateSelection(targets: readonly BranchUpdateTarget[]) {
   );
 }
 
-function favoriteMenuItem(b: Branch, run: Run): MenuItem {
-  loadFavoriteBranches();
-  const favorite = isFavoriteBranch(b, useFavoriteBranches.getState().names);
+/** `b` in each of `repos`: a favorite when it is one in any of them, and set in all of them (IDEA). */
+function favoriteMenuItem(
+  b: Branch,
+  run: Run,
+  repos: readonly (string | null)[],
+  branches?: readonly Branch[],
+): MenuItem {
+  const favorite = repos.some((repo) => isFavoriteBranch(b, favoriteBranches(repo)));
   return {
     label: favorite ? "Remove from Favorites" : "Add to Favorites",
     icon: "star",
-    run: run(() => toggleFavoriteBranch(b)),
+    run: run(() => Promise.all(repos.map((repo) => setFavoriteBranch(b, !favorite, repo, branches)))),
   };
 }
 
@@ -101,12 +108,16 @@ export function branchMenu(
   {
     selected = [],
     existingWorktree,
-    branches = useVcs.getState().branches,
+    branches: repoBranches,
+    repo = currentRepoRoot(),
     headCommit = useVcs.getState().branch?.headCommit,
   }: {
     selected?: readonly { repo?: string; branch?: Branch }[];
     existingWorktree?: string;
+    /** The branches of `repo`. */
     branches?: readonly Branch[];
+    /** The repository of `b`, whose favorites the menu reads and edits. */
+    repo?: string | null;
     headCommit?: string | null;
   } = {},
 ): MenuItem[] {
@@ -116,7 +127,13 @@ export function branchMenu(
   };
   const cur = current ?? "HEAD";
   const rebaseBase = current ?? headCommit?.slice(0, 8);
-  const favoriteItem = favoriteMenuItem(b, run);
+  const branches = repoBranches ?? useVcs.getState().branches;
+  const favoriteItem = favoriteMenuItem(b, run, [repo], repoBranches);
+  // A Subversion line of development: switch to it; nothing to merge, rebase, rename or push.
+  if (vcsKindOf(repo) !== "git") {
+    return b.current ? [favoriteItem] : [{ label: "Switch", run: run(() => checkoutBranch(b)) }, favoriteItem];
+  }
+  const extensionItems = gitBranchContextActions(b, repo ? [repo] : [], done);
   const newWorktree = worktreeMenuItem(b, run);
   // Update Selected acts on every selected local branch, each in its own repository.
   const updating = !!useVcs.getState().remoteBusy;
@@ -138,7 +155,12 @@ export function branchMenu(
   const worktreeDiff = worktreeDiffItem(branchRef(b.name, b.remote), b.name, run);
   const upstream = !b.remote && b.upstream ? branches.find((ref) => ref.remote && ref.name === b.upstream) : undefined;
   const trackedActions: MenuItem[] = upstream
-    ? [{ label: tx`Tracked Branch '${upstream.name}'`, submenu: branchMenu(upstream, current, done, { branches }) }]
+    ? [
+        {
+          label: tx`Tracked Branch '${upstream.name}'`,
+          submenu: branchMenu(upstream, current, done, { branches: repoBranches, repo }),
+        },
+      ]
     : [];
   if (b.current) {
     return [
@@ -154,12 +176,22 @@ export function branchMenu(
       { label: "Rename…", run: run(() => renameBranch(b)) },
       favoriteItem,
       history,
+      ...extensionItems,
     ];
   }
   const items: MenuItem[] = [
     { label: "Checkout", run: run(() => checkoutBranch(b)) },
+    ...(b.remote
+      ? []
+      : [
+          {
+            label: "Checkout and Update",
+            disabled: !b.upstream || updating || !!existingWorktree,
+            run: run(() => checkoutAndUpdate(b)),
+          },
+        ]),
     ...(existingWorktree && !b.remote
-      ? [{ label: "Open Existing Worktree", icon: "folder", run: run(() => openWorktree(existingWorktree, true)) }]
+      ? [{ label: "Open Existing Worktree", icon: "folder", run: run(() => openWorktree(existingWorktree)) }]
       : []),
     { label: tx`New Branch from '${b.name}'…`, icon: "branch", run: run(() => newBranch(b)) },
     newWorktree,
@@ -207,7 +239,7 @@ export function branchMenu(
       ),
     },
   );
-  return items;
+  return [...items, ...extensionItems];
 }
 
 /** Tag entries of the Branches popup. */
@@ -282,11 +314,14 @@ export function showTagContextMenu(at: { clientX: number; clientY: number }, tag
  */
 export function commonBranchMenu(
   b: CommonBranch,
-  roots: readonly string[],
+  all: readonly string[],
   current: string | null = null,
   done: () => void = () => {},
   checkedOutInWorktree = false,
 ): MenuItem[] {
+  // A Git branch: a working copy among the roots takes no part.
+  const roots = all.filter((root) => vcsKindOf(root) === "git");
+  const extensionItems = gitBranchContextActions(b, roots, done);
   const run = (fn: () => unknown) => () => {
     done();
     void fn();
@@ -317,6 +352,7 @@ export function commonBranchMenu(
       pushBranchItem(b.name, run, roots),
       { kind: "separator" },
       rename,
+      ...extensionItems,
     ];
   const { heads } = useVcs.getState();
   const selectedHeads = roots.map((root) => heads[root]);
@@ -327,6 +363,15 @@ export function commonBranchMenu(
   const base = bases[0];
   const items: MenuItem[] = [
     { label: "Checkout", run: run(() => checkoutInRepos(b, roots)) },
+    ...(b.remote
+      ? []
+      : [
+          {
+            label: "Checkout and Update",
+            disabled: !b.upstream || !!useVcs.getState().remoteBusy || checkedOutInWorktree,
+            run: run(() => checkoutAndUpdate(b, roots)),
+          },
+        ]),
     newFrom,
     worktree,
     ...(bases.every(Boolean)
@@ -385,7 +430,7 @@ export function commonBranchMenu(
         run: run(() => deleteBranches(roots.map((repo) => ({ repo, branch: b })))),
       },
     );
-  return items;
+  return [...items, ...extensionItems];
 }
 
 /** `items` acting on repository `root`: it is selected (with its branches loaded) before each entry runs. */
@@ -396,13 +441,15 @@ export function inRepo(root: string, items: MenuItem[]): MenuItem[] {
     });
   return items.map((item): MenuItem => {
     if (item.kind === "separator" || item.kind === "header") return item;
-    if (item.kind === "action")
+    if (item.kind === "action") {
+      if (isGitActionArgument(item.arg)) return item;
       return {
         label: item.label ?? item.action,
         icon: item.icon ?? undefined,
         disabled: item.disabled,
         run: runInRepo(() => executeAction(item.action, item.arg)),
       };
+    }
     const run = item.run;
     return {
       ...item,
@@ -433,7 +480,8 @@ export function mergedBranchMenu(
   };
   const several = new Set(selected.map((t) => t.branch?.name)).size > 1;
   const own = commonBranchMenu(common, roots, current, done, checkedOutInWorktree).filter(
-    (item) => !several || !("label" in item) || (item.label !== "Update" && item.label !== "Delete"),
+    (item) =>
+      !several || item.kind === "action" || !("label" in item) || (item.label !== "Update" && item.label !== "Delete"),
   );
   const selection: MenuItem[] = several
     ? [
@@ -455,7 +503,7 @@ export function mergedBranchMenu(
   return tidySeparators([
     ...own,
     { kind: "separator" },
-    favoriteMenuItem(b, run),
+    favoriteMenuItem(b, run, roots),
     historyMenuItem(b.name, run),
     { kind: "separator" },
     ...selection,

@@ -4,8 +4,9 @@
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -97,6 +98,35 @@ fn push_text(buf: &mut Option<String>, text: &str) {
     }
 }
 
+/// The method a JUnit test name stands for, as the Run window's test tree names it (`jvmMethodName`): a JUnit
+/// display name may carry the parameter types after the method (`shouldX()`, `parse (empty input)()`) and an
+/// invocation's indexes (`add(int, int)[1]`). The parentheses of a Kotlin or Spock name such as
+/// `parse (empty input)` are part of it.
+fn method_name(name: &str) -> &str {
+    let mut end = name.len();
+    while let Some(open) = name[..end].strip_suffix(']').and_then(|rest| rest.rfind('[')) {
+        let index = &name[open + 1..end - 1];
+        if index.is_empty() || !index.bytes().all(|b| b.is_ascii_digit()) {
+            break;
+        }
+        end = open;
+    }
+    let Some((method, types)) = name[..end].strip_suffix(')').and_then(|rest| rest.rsplit_once('(')) else {
+        return name;
+    };
+    let is_type = |t: &str| {
+        let t = t.strip_suffix("...").unwrap_or(t).trim_end_matches("[]");
+        !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'.'))
+    };
+    let types_only = types.is_empty()
+        || types
+            .split(',')
+            .enumerate()
+            .all(|(i, t)| is_type(if i == 0 { t } else { t.strip_prefix(char::is_whitespace).unwrap_or(t) }));
+    let after_method = method.chars().next_back().is_some_and(|c| !c.is_whitespace() && c != '(');
+    if types_only && after_method { method } else { name }
+}
+
 /// Test cases of one report file.
 pub fn parse_report(xml: &str) -> Vec<TestCaseReport> {
     let mut out = Vec::new();
@@ -153,13 +183,11 @@ pub fn parse_report(xml: &str) -> Vec<TestCaseReport> {
                 out.extend(current.take());
                 let class_name = attr(&a, "classname").unwrap_or_default().to_owned();
                 let test = attr(&a, "name").unwrap_or_default();
-                // JUnit 5 display names may carry the signature: `shouldX()`, `add(int, int)[1]`.
-                let base = test.split('(').next().unwrap_or(test).trim().to_owned();
                 let duration_ms =
                     attr(&a, "time").and_then(|t| t.replace(',', "").parse::<f64>().ok()).map(|s| s * 1000.0);
                 let case = TestCaseReport {
                     class_name,
-                    name: if base.is_empty() { test.to_owned() } else { base },
+                    name: method_name(test).to_owned(),
                     status: TestCaseStatus::Passed,
                     duration_ms,
                     message: None,
@@ -203,26 +231,105 @@ pub fn report_dirs(module_dir: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-/// Test cases from every `TEST-*.xml` in `dirs` written at or after `since`
-/// (reports of earlier runs are ignored).
-pub fn read_reports(dirs: &[PathBuf], since: SystemTime) -> Vec<TestCaseReport> {
-    let mut files: Vec<PathBuf> = Vec::new();
+fn module_report_dirs(modules: &[PathBuf]) -> Vec<PathBuf> {
+    let mut dirs: Vec<_> = modules.iter().flat_map(|module| report_dirs(module)).collect();
+    dirs.sort();
+    dirs.dedup();
+    dirs
+}
+
+fn recent_reports(dirs: &[PathBuf], since: SystemTime) -> Vec<(PathBuf, SystemTime)> {
+    let mut files = Vec::new();
     for dir in dirs {
-        let Ok(rd) = std::fs::read_dir(dir) else { continue };
-        for e in rd.flatten() {
-            let path = e.path();
-            let name = e.file_name().to_string_lossy().into_owned();
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
             if !(name.starts_with("TEST-") && name.ends_with(".xml")) {
                 continue;
             }
-            let fresh = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t >= since);
-            if fresh {
-                files.push(path);
+            let path = entry.path();
+            if let Ok(metadata) = std::fs::metadata(&path)
+                && metadata.is_file()
+                && let Ok(modified) = metadata.modified()
+                && modified >= since
+            {
+                files.push((path, modified));
             }
         }
     }
     files.sort();
-    files.iter().filter_map(|f| std::fs::read_to_string(f).ok()).flat_map(|xml| parse_report(&xml)).collect()
+    files
+}
+
+fn read_matching_reports(
+    dirs: &[PathBuf],
+    since: SystemTime,
+    include: impl Fn(&Path, SystemTime, &str) -> bool,
+) -> Vec<TestCaseReport> {
+    recent_reports(dirs, since)
+        .into_iter()
+        .filter_map(|(path, modified)| {
+            let xml = std::fs::read_to_string(&path).ok()?;
+            include(&path, modified, &xml).then_some(xml)
+        })
+        .flat_map(|xml| parse_report(&xml))
+        .collect()
+}
+
+/// Test cases from every `TEST-*.xml` in `dirs` written at or after `since`.
+pub fn read_reports(dirs: &[PathBuf], since: SystemTime) -> Vec<TestCaseReport> {
+    read_matching_reports(dirs, since, |_, _, _| true)
+}
+
+/// Recent reports already present when a build-tool test process starts.
+#[derive(Debug)]
+pub struct ReportSnapshot {
+    module_dirs: Vec<PathBuf>,
+    since: SystemTime,
+    existing: BTreeMap<PathBuf, (SystemTime, Option<blake3::Hash>)>,
+}
+
+impl ReportSnapshot {
+    /// Capture recent XML in the cwd and the selected build's modules, before launch.
+    pub fn capture(cwd: &Path, modules: &[PathBuf]) -> Self {
+        Self::capture_at(cwd, modules, SystemTime::now())
+    }
+
+    fn capture_at(cwd: &Path, modules: &[PathBuf], started: SystemTime) -> Self {
+        let mut module_dirs: Vec<_> = std::iter::once(cwd)
+            .chain(modules.iter().map(PathBuf::as_path))
+            .map(|dir| dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()))
+            .collect();
+        module_dirs.sort();
+        module_dirs.dedup();
+        // Keep the filesystem tolerance, but distinguish changes to recent files from leftovers.
+        let since = started.checked_sub(Duration::from_secs(2)).unwrap_or(SystemTime::UNIX_EPOCH);
+        let existing = recent_reports(&module_report_dirs(&module_dirs), since)
+            .into_iter()
+            .map(|(path, modified)| {
+                let digest = (|| {
+                    let mut hasher = blake3::Hasher::new();
+                    hasher.update_reader(std::fs::File::open(&path)?).map(|h| h.finalize())
+                })()
+                .ok();
+                (path, (modified, digest))
+            })
+            .collect();
+        Self { module_dirs, since, existing }
+    }
+
+    pub(crate) fn read(&self) -> Vec<TestCaseReport> {
+        // Rediscover directories since the run can create a Gradle task's first report directory.
+        read_matching_reports(&module_report_dirs(&self.module_dirs), self.since, |path, modified, xml| {
+            match self.existing.get(path) {
+                Some((before, digest)) if *before == modified => {
+                    digest.is_some_and(|digest| digest != blake3::hash(xml.as_bytes()))
+                }
+                _ => true,
+            }
+        })
+    }
 }
 
 #[cfg(test)]
@@ -287,6 +394,63 @@ mod tests {
         assert_eq!(cases[0].output.as_deref(), Some("trace AB"));
         assert_eq!(cases[1].status, TestCaseStatus::Passed, "passed on rerun");
         assert!(parse_report("not xml").is_empty());
+    }
+
+    #[test]
+    fn keeps_the_parentheses_of_a_test_name() {
+        // Gradle's report of Kotlin tests named in backticks, Surefire's and Spock features keep
+        // them; a JUnit signature (and an invocation's index) goes, a JUnit 4 parameter set stays.
+        let xml = r#"<testsuite>
+<testcase name="parse (empty input)()" classname="a.ParserTest" time="0.012"><failure message="no">trace</failure></testcase>
+<testcase name="parse (valid input)()" classname="a.ParserTest" time="0"/>
+<testcase name="parse (empty input)" classname="a.SurefireTest" time="0"/>
+<testcase name="adds 2 and 2 (unrolled)" classname="a.ParserSpec" time="0"/>
+<testcase name="check(String, int[])" classname="a.B" time="0"/>
+<testcase name="check(String)[2]" classname="a.B" time="0"/>
+<testcase name="check(x y)" classname="a.B" time="0"/>
+<testcase name="adds[1 plus 2]" classname="a.B" time="0"/>
+</testsuite>"#;
+        let names: Vec<_> = parse_report(xml).into_iter().map(|c| c.name).collect();
+        assert_eq!(
+            names,
+            [
+                "parse (empty input)",
+                "parse (valid input)",
+                "parse (empty input)",
+                "adds 2 and 2 (unrolled)",
+                "check",
+                "check",
+                "check(x y)",
+                "adds[1 plus 2]"
+            ]
+        );
+    }
+
+    #[test]
+    fn reads_only_reports_changed_by_the_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let module = tmp.path();
+        let coarse = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let started = coarse + std::time::Duration::from_millis(500);
+        let write = |rel: &str, name: &str| {
+            let path = module.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let mut file = std::fs::File::create(path).unwrap();
+            use std::io::Write;
+            write!(file, r#"<testcase classname="a.A" name="{name}"/>"#).unwrap();
+            file.set_times(std::fs::FileTimes::new().set_modified(coarse)).unwrap();
+        };
+        let read = |snapshot: &ReportSnapshot| snapshot.read().into_iter().map(|r| r.name).collect::<Vec<_>>();
+        let first = ReportSnapshot::capture_at(module, &[], started);
+        let selected = "target/surefire-reports/TEST-a.A.xml";
+        write(selected, "old");
+        assert_eq!(read(&first), ["old"], "the initial run produced a report");
+        write("target/surefire-reports/TEST-other.xml", "neighbor");
+        let rerun = ReportSnapshot::capture_at(module, &[], started);
+        assert!(read(&rerun).is_empty(), "an early exit without a new report has no results");
+        write(selected, "new");
+        write("build/test-results/test/TEST-added.xml", "added");
+        assert_eq!(read(&rerun), ["added", "new"], "accept a new file and changed XML at the same mtime and size");
     }
 
     #[test]

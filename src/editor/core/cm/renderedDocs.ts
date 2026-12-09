@@ -325,8 +325,9 @@ class DocWidget extends WidgetType {
     // size change or zoom, which does not draw the widget again.
     const left = `(${this.indent} * ${SPACE} + ${LINE_INSET}px)`;
     dom.style.marginLeft = `calc${left}`;
-    // The content is as wide as its longest line; the comment wraps at the visible width instead.
-    dom.style.maxWidth = `calc(var(--openidea-doc-width, 100%) - ${left} - ${DOC_RIGHT_GAP}px)`;
+    // The content is as wide as its longest line; the comment wraps at `docBlockWidth` instead,
+    // which its indent is part of, as in IDEA. The widest one until the editor is measured.
+    dom.style.maxWidth = `calc(var(--openidea-doc-width, ${DOC_MAX_WIDTH}px) - ${left})`;
     dom.setAttribute("role", "note");
     if (doc.description) {
       const body = document.createElement("div");
@@ -824,13 +825,24 @@ export function toggleRenderedViewAtCaret(view: EditorView): boolean {
  * are a tag value's (`--syn-doc-comment-tag-value`). So the rendered comment reads like
  * the source one, and follows the theme and any Color Scheme edit.
  */
-/** Space kept right of a rendered comment, before the visible edge. */
-const DOC_RIGHT_GAP = 24;
+/** IDEA's narrowest and (by default) widest rendered comment, DocRendererAppearanceSettings MIN_WIDTH / DEFAULT_MAX_WIDTH. */
+const DOC_MIN_WIDTH = 350;
+const DOC_MAX_WIDTH = 680;
 
 /**
- * Publishes on the content the visible width of the text area, `--openidea-doc-width`.
- * A block widget is as wide as the content, which without soft wraps is as wide as the
- * longest line, so a rendered comment needs it to wrap where the reader can see.
+ * How wide a rendered comment is, its indent included, in a text area `visible` pixels
+ * wide: IDEA's DocRenderer.calcWidth. Prose is read best in a column, so a wide editor
+ * doesn't stretch it to the edge; a narrow one doesn't squeeze it below 350.
+ */
+export function docBlockWidth(visible: number): number {
+  return Math.min(Math.max(visible, DOC_MIN_WIDTH), DOC_MAX_WIDTH);
+}
+
+/**
+ * Publishes on the content the width of a rendered comment, `--openidea-doc-width`, from
+ * the visible width of the text area (`docBlockWidth`). A block widget is as wide as the
+ * content, which without soft wraps is as wide as the longest line, so a rendered comment
+ * needs it to wrap where the reader can see.
  * Scrolling leaves it unchanged, so lines are not restyled while scrolling.
  */
 const docMetrics = ViewPlugin.fromClass(
@@ -847,7 +859,7 @@ const docMetrics = ViewPlugin.fromClass(
         read: (view) => view.scrollDOM.clientWidth - view.contentDOM.offsetLeft,
         write: (width, view) => {
           const style = view.contentDOM.style;
-          const value = `${Math.max(0, Math.floor(width))}px`;
+          const value = `${docBlockWidth(Math.floor(width))}px`;
           if (style.getPropertyValue("--openidea-doc-width") !== value)
             style.setProperty("--openidea-doc-width", value);
         },
@@ -862,11 +874,16 @@ const docsTheme = EditorView.theme({
     // margin would push every line below it away from its line number.
     margin: "0",
     // The content keeps its whitespace (`pre`); prose reflows instead, so the comment's
-    // own line breaks do not carry over and its paragraphs wrap at the visible width.
+    // own line breaks do not carry over and its paragraphs wrap at the comment's width.
     whiteSpace: "normal",
     overflowWrap: "break-word",
-    padding: "4px 0 6px 12px",
-    borderLeft: "2px solid var(--border)",
+    // IDEA's insets: the text starts 14px from the guide's left edge (the 2px guide and 12)
+    // and ends 12px before the comment's right edge.
+    padding: "4px 12px 6px 12px",
+    // The colour scheme's Doc comment guide (DOC_COMMENT_GUIDE).
+    borderLeftWidth: "2px",
+    borderLeftStyle: "solid",
+    borderLeftColor: "var(--border-doc-comment-guide, var(--border))",
     color: "var(--syn-doc-comment)",
     fontFamily: "var(--font-ui)",
     fontSize: "var(--fs-ui)",
@@ -916,7 +933,7 @@ const docsTheme = EditorView.theme({
     alignItems: "center",
     justifyContent: "center",
     // An icon's width, like the other icons of the area, so showing it doesn't widen the area.
-    width: "14px",
+    width: "var(--openidea-gutter-icon-size, 14px)",
     height: "var(--openidea-editor-line-height, var(--lh-code))",
     padding: "0",
     border: "none",

@@ -1,6 +1,6 @@
-import { useId } from "react";
+import { useId, type ReactNode } from "react";
 import type { ExternalFormatter } from "@/bindings";
-import { IconButton, Input } from "@/ui";
+import { IconButton, Input, T } from "@/ui";
 import { Row, Section, Select, Toggle } from "../components/Form";
 import { useSetting } from "../components/context";
 import { DEFAULT_LANGUAGES } from "@/platform/languageSettings";
@@ -8,7 +8,7 @@ import { choosePath } from "@/platform/choosePath";
 import styles from "./Sdk.module.css";
 
 const names: Record<string, string> = {
-  markdown: "Markdown",
+  markdown: "Markdown, MDX",
   yaml: "YAML",
   css: "CSS",
   scss: "SCSS",
@@ -33,7 +33,9 @@ interface FormatterPageProps {
   configurationDirectory?: boolean;
   autoLabel?: string;
   providerHint?: string;
+  saveLabel?: string;
   saveHint: string;
+  children?: ReactNode;
 }
 
 function FormatterPage({
@@ -44,13 +46,22 @@ function FormatterPage({
   configurationDirectory = false,
   autoLabel = "Automatic (language server first)",
   providerHint,
+  saveLabel = "Run on save",
   saveHint,
+  children,
 }: FormatterPageProps) {
   const id = useId();
   const [path, setPath] = useSetting<string>(`languages.${tool}.path`);
   const [languages, setLanguages] = useSetting<string[]>(`languages.${tool}.languages`);
   const [prefer, setPrefer] = useSetting<boolean>(`languages.${tool}.prefer`);
   const [save, setSave] = useSetting<boolean>(`languages.${tool}.runOnSave`);
+  // Ruff and Black format the same language: when both are selected, Black wins
+  // (external_tool's explicit-selection order). Only these two pages have a peer
+  // that can shadow them, and only the losing page needs to say so.
+  const blackPrefer = useSetting<boolean>("languages.black.prefer")[0];
+  const ruffPrefer = useSetting<boolean>("languages.ruff.prefer")[0];
+  const otherSelected = tool === "ruff" ? blackPrefer : tool === "black" ? ruffPrefer : false;
+  const bothSelected = prefer && otherSelected;
   return (
     <>
       <Section title={name}>
@@ -69,20 +80,38 @@ function FormatterPage({
             ]}
           />
         </Row>
-        <Toggle label="Run on save" checked={save} onChange={setSave} hint={saveHint} />
+        {bothSelected && (
+          <div className={styles.note} role="note">
+            {tool === "black" ? (
+              <T>
+                Black is selected here and Ruff is selected on its page too. When both are selected, Black formats
+                Python.
+              </T>
+            ) : (
+              <T>
+                Ruff is selected here and Black is selected on its page too. When both are selected, Black formats
+                Python; switch Black's formatting provider back to Automatic to format with Ruff.
+              </T>
+            )}
+          </div>
+        )}
+        <Toggle label={saveLabel} checked={save} onChange={setSave} hint={saveHint} />
+        {children}
       </Section>
-      <Section title="Enabled languages">
-        {DEFAULT_LANGUAGES[tool].languages.map((language) => (
-          <Toggle
-            key={language}
-            label={names[language]!}
-            checked={languages.includes(language)}
-            onChange={(checked) =>
-              setLanguages(checked ? [...languages, language] : languages.filter((l) => l !== language))
-            }
-          />
-        ))}
-      </Section>
+      {DEFAULT_LANGUAGES[tool].languages.length > 0 && (
+        <Section title="Enabled languages">
+          {DEFAULT_LANGUAGES[tool].languages.map((language) => (
+            <Toggle
+              key={language}
+              label={names[language]!}
+              checked={languages.includes(language)}
+              onChange={(checked) =>
+                setLanguages(checked ? [...languages, language] : languages.filter((l) => l !== language))
+              }
+            />
+          ))}
+        </Section>
+      )}
     </>
   );
 }
@@ -159,6 +188,31 @@ export function BiomePage() {
   );
 }
 
+export function DprintPage() {
+  return (
+    <FormatterPage
+      tool="dprint"
+      name="dprint"
+      pathLabel="dprint path"
+      autoLabel="Automatic (projects with dprint)"
+      providerHint="dprint formats every file its plugins cover, before the other formatters, below a dprint configuration file (dprint.json, .dprint.json, dprint.jsonc) or installation, or when it is the selected provider. Other files keep their usual formatter."
+      saveHint="Run dprint on save for the files it formats. Format on save also runs it."
+    />
+  );
+}
+
+function RuffFixOnSave() {
+  const [fix, setFix] = useSetting<boolean>("languages.ruff.fixOnSave");
+  return (
+    <Toggle
+      label="Fix safe lint issues on save"
+      checked={fix}
+      onChange={setFix}
+      hint="Runs ruff check --fix-only on Python files when saving. This is separate from formatting and from Format on save."
+    />
+  );
+}
+
 export function RuffPage() {
   return (
     <FormatterPage
@@ -167,9 +221,12 @@ export function RuffPage() {
       pathLabel="Ruff path"
       pathHint="Auto: managed installation, then PATH. An explicit path overrides auto detection."
       configurationDirectory
-      providerHint="Ruff reads the nearest pyproject.toml ([tool.ruff]), ruff.toml, or .ruff.toml. Use it before the language server when preferred."
-      saveHint="Run Ruff on save for enabled languages when it is the selected formatting provider."
-    />
+      providerHint="Ruff reads the nearest pyproject.toml ([tool.ruff]), ruff.toml, or .ruff.toml. When selected, Ruff formats Python before the language server, even below a pyproject.toml with [tool.black]."
+      saveLabel="Format on save"
+      saveHint="Run Ruff formatting on save for enabled languages when it is the selected formatting provider."
+    >
+      <RuffFixOnSave />
+    </FormatterPage>
   );
 }
 
@@ -181,7 +238,7 @@ export function BlackPage() {
       pathLabel="Black path"
       pathHint="Auto: the project interpreter's environment, managed installation, then PATH. An explicit path overrides auto detection."
       autoLabel="Automatic (projects with [tool.black])"
-      providerHint="Black formats Python instead of Ruff below a pyproject.toml with [tool.black], or when it is the selected provider."
+      providerHint="Black formats Python instead of Ruff below a pyproject.toml with [tool.black]. When selected, Black formats Python without [tool.black] too, and before a selected Ruff."
       saveHint="Run Black on save for enabled languages when it is the selected formatting provider. Reformat code in Actions on Save also runs it."
     />
   );

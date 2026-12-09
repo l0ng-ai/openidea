@@ -50,6 +50,7 @@ OpenIDEA 的应用 id 是 `ai.l0ng.openidea`，下面所有目录都以它命名
 - `settings.toml`：选中 **此项目** 时保存的设置。
 - `run.toml`：作为项目文件保存的运行配置，适合提交到版本库。
 - `run.local.toml`：只给自己用的运行配置，OpenIDEA 会把它加入 `.openidea/.gitignore`。
+- `data-source-folders.toml`：随项目保存的数据库数据源文件夹。
 - `workspace.json`：工作区包含的项目。
 
 ## 移动本地数据
@@ -81,6 +82,20 @@ setx OPENIDEA_LOCAL_DATA_DIR "E:\OpenIDEA"
 - 只设置想移动的那几个，其余仍在默认位置。几个变量指向同一路径也可以。
 - 如果配置或用户数据的路径是相对路径或不可用，OpenIDEA 会显示错误并退出，而不会退回默认位置；日志路径有误只会不写日志文件。
 - 已有文件不会自动迁移。想保留设置、插件和历史记录，先退出 OpenIDEA，把原文件夹里的内容复制到新位置。
+
+## 便携安装
+
+不想设置环境变量时，可以在 OpenIDEA 可执行文件旁边放一个 `openidea.properties` 文件（Linux 上放在 AppImage 文件旁边；macOS 上放在 `OpenIDEA.app` 所在的文件夹）。每行设置上面四个变量中的一个；`#` 开头是注释，相对路径按该文件所在的文件夹计算。例如把所有数据放在 U 盘上可执行文件旁的 `data` 文件夹里：
+
+```properties
+OPENIDEA_CONFIG_DIR=data
+OPENIDEA_DATA_DIR=data
+OPENIDEA_LOCAL_DATA_DIR=data
+```
+
+- 环境变量里已设置的变量优先于文件。
+- 文件只在启动时读取一次；IDE 会把这些位置传给它启动的进程（如终端）。
+- 其他行会被忽略。
 
 ## 日志
 

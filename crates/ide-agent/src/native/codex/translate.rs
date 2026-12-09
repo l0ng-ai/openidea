@@ -97,6 +97,8 @@ pub(super) struct ModelInfo {
     /// `(effort, description)`.
     pub efforts: Vec<(String, String)>,
     pub default_effort: Option<String>,
+    pub fast_tier: Option<String>,
+    pub default_service_tier: Option<String>,
     pub is_default: bool,
     pub hidden: bool,
 }
@@ -123,6 +125,22 @@ pub(super) fn models_of(list: &Value) -> Vec<ModelInfo> {
                     })
                     .collect(),
                 default_effort: str_of(m, "defaultReasoningEffort"),
+                fast_tier: m
+                    .get("serviceTiers")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|tier| tier.get("id").and_then(Value::as_str))
+                    .chain(
+                        m.get("additionalSpeedTiers")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str),
+                    )
+                    .find(|tier| is_fast_tier(tier))
+                    .map(str::to_owned),
+                default_service_tier: str_of(m, "defaultServiceTier"),
                 is_default: m.get("isDefault").and_then(Value::as_bool) == Some(true),
                 hidden: m.get("hidden").and_then(Value::as_bool) == Some(true),
                 id,
@@ -137,6 +155,9 @@ pub(super) struct Settings {
     /// A model id from `model/list`, or the one the thread reported.
     pub model: String,
     pub effort: Option<String>,
+    pub service_tier: Option<String>,
+    /// No choice preserves the runtime's default; false explicitly selects Standard.
+    pub fast_override: Option<bool>,
     pub mode: Mode,
     /// Codex's Default/Plan collaboration mode. It is sent with each turn because it is
     /// part of the turn contract rather than the sandbox permission mode above.
@@ -158,6 +179,12 @@ impl Settings {
         let mut s = Settings {
             model,
             effort: str_of(result, "reasoningEffort"),
+            service_tier: match result.get("serviceTier") {
+                // A live thread can explicitly report Standard even when the catalog defaults to Fast.
+                Some(Value::Null) => Some("default".into()),
+                _ => str_of(result, "serviceTier"),
+            },
+            fast_override: None,
             mode: Mode::of(
                 result.get("approvalPolicy").unwrap_or(&Value::Null),
                 result.get("sandbox").unwrap_or(&Value::Null),
@@ -205,6 +232,16 @@ impl Settings {
                 }
                 self.effort = Some(value.to_owned());
             }
+            SERVICE_TIER => {
+                if !models.iter().any(|m| m.id == self.model && m.fast_tier.is_some()) {
+                    return Err(format!("{} has no Fast mode", self.model));
+                }
+                self.fast_override = Some(match value {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err(format!("unknown Fast mode {value}")),
+                });
+            }
             MODE => self.mode = Mode::parse(value).ok_or_else(|| format!("unknown mode {value}"))?,
             COLLABORATION_MODE => {
                 if !matches!(value, DEFAULT_COLLABORATION_MODE | PLAN_COLLABORATION_MODE) {
@@ -217,16 +254,32 @@ impl Settings {
         }
         Ok(())
     }
+
+    /// `turn/start.serviceTier`: omission inherits; "default" explicitly resets Fast.
+    pub fn service_tier_override<'a>(&self, models: &'a [ModelInfo]) -> Option<&'a str> {
+        match self.fast_override {
+            Some(true) => Some(
+                models.iter().find(|m| m.id == self.model).and_then(|m| m.fast_tier.as_deref()).unwrap_or("default"),
+            ),
+            Some(false) => Some("default"),
+            None => None,
+        }
+    }
 }
 
 pub(super) const MODEL: &str = "model";
 pub(super) const EFFORT: &str = "reasoning_effort";
+pub(super) const SERVICE_TIER: &str = "service_tier";
 pub(super) const MODE: &str = "mode";
 pub(super) const COLLABORATION_MODE: &str = "collaboration_mode";
 pub(super) const DEFAULT_COLLABORATION_MODE: &str = "default";
 pub(super) const PLAN_COLLABORATION_MODE: &str = "plan";
 
-/// ACP `configOptions`: model, reasoning effort (for models that have it) and mode.
+fn is_fast_tier(tier: &str) -> bool {
+    matches!(tier, "fast" | "priority")
+}
+
+/// ACP `configOptions`: model, its supported settings and session modes.
 pub(super) fn config_options(models: &[ModelInfo], s: &Settings) -> Value {
     let mut model_values: Vec<Value> = models
         .iter()
@@ -251,6 +304,16 @@ pub(super) fn config_options(models: &[ModelInfo], s: &Settings) -> Value {
         out.push(json!({
             "id": EFFORT, "name": "Reasoning", "category": "thought_level", "type": "select",
             "currentValue": effort, "options": values,
+        }));
+    }
+    if let Some(model) = models.iter().find(|m| m.id == s.model && m.fast_tier.is_some()) {
+        let fast = s.fast_override.unwrap_or_else(|| {
+            s.service_tier.as_deref().or(model.default_service_tier.as_deref()).is_some_and(is_fast_tier)
+        });
+        out.push(json!({
+            "id": SERVICE_TIER, "name": "Fast", "category": "model_config", "type": "select",
+            "currentValue": if fast { "true" } else { "false" },
+            "options": [select_value("false", "Standard", None), select_value("true", "Fast", None)],
         }));
     }
     out.push(json!({
@@ -490,7 +553,12 @@ fn image_content(image: &crate::model::AgentImage) -> Value {
 /// A generated image: inline (base64 PNG) or, when codex saved it, the file.
 fn generated_image(item: &Value) -> Option<crate::model::AgentImage> {
     if let Some(data) = item.get("result").and_then(Value::as_str).filter(|d| !d.is_empty()) {
-        let image = crate::model::AgentImage { mime_type: "image/png".into(), data: data.into(), name: None };
+        let image = crate::model::AgentImage {
+            mime_type: "image/png".into(),
+            data: data.into(),
+            name: None,
+            inline_number: None,
+        };
         return Some(crate::model::AgentImage { mime_type: image.media_type().into(), ..image });
     }
     crate::images::from_file(std::path::Path::new(item.get("savedPath")?.as_str()?))
@@ -677,7 +745,7 @@ pub(super) enum Failure {
     UsageLimit(Option<f64>),
     /// Signed out or refused.
     Auth,
-    /// The model declined.
+    /// The server blocked the turn under a safety policy.
     Refusal,
     Other,
 }
@@ -717,13 +785,27 @@ fn resets_at(rate_limits: Option<&Value>) -> Option<f64> {
     exhausted.map(|s| s * 1000.0)
 }
 
-/// The text a failed turn reports: codex's message, with its details.
+/// The text a failed turn reports: Codex's message, details and diagnostic code.
 pub(super) fn error_message(error: &Value) -> String {
-    let message = error.get("message").and_then(Value::as_str).unwrap_or("Codex failed").trim();
-    match error.get("additionalDetails").and_then(Value::as_str).map(str::trim).filter(|d| !d.is_empty()) {
-        Some(details) if !message.contains(details) => format!("{message}\n{details}"),
-        _ => message.to_owned(),
+    let original =
+        error.get("message").and_then(Value::as_str).map(str::trim).filter(|m| !m.is_empty()).unwrap_or("Codex failed");
+    let mut message = original.to_owned();
+    if let Some(details) =
+        error.get("additionalDetails").and_then(Value::as_str).map(str::trim).filter(|d| !d.is_empty())
+        && !original.contains(details)
+    {
+        message.push('\n');
+        message.push_str(details);
     }
+    let info = error.get("codexErrorInfo").unwrap_or(&Value::Null);
+    let code = info.as_str().or_else(|| info.as_object()?.keys().next().map(String::as_str));
+    if let Some(code) = code.map(str::trim).filter(|c| !c.is_empty()) {
+        message.push_str(&format!("\nCodex error: {code}"));
+        if let Some(status) = info.get(code).and_then(|details| details.get("httpStatusCode")).and_then(Value::as_u64) {
+            message.push_str(&format!(" (HTTP {status})"));
+        }
+    }
+    message
 }
 
 /// One choice of an approval: what ACP shows and what codex gets back.
@@ -797,6 +879,20 @@ pub(super) fn decisions(params: &Value, command: bool) -> Vec<Choice> {
         });
     }
     out
+}
+
+/// One page of `thread/backgroundTerminals/list`: the running terminals as
+/// `(processId, description)`.
+pub(super) fn background_terminals(page: &Value) -> Vec<(String, String)> {
+    let data = page.get("data").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    data.iter()
+        .filter_map(|t| {
+            let process = t.get("processId").and_then(Value::as_str).filter(|p| !p.is_empty())?;
+            let command = t.get("command").and_then(Value::as_str).unwrap_or_default();
+            let description = crate::shell_script(command).unwrap_or_else(|| command.to_owned());
+            Some((process.to_owned(), description))
+        })
+        .collect()
 }
 
 /// A command prefix as typed: the script of a `<shell> -lc <script>` wrapper, else the words.
@@ -983,6 +1079,23 @@ pub(super) fn mcp_config_with_external(
 ) -> Option<Value> {
     let mut servers = serde_json::Map::new();
     for server in params.get("mcpServers").and_then(Value::as_array).into_iter().flatten() {
+        if server.get("type").and_then(Value::as_str) == Some("http") {
+            // Streamable HTTP: the built-in server for an agent on another machine.
+            let (Some(name), Some(url)) =
+                (server.get("name").and_then(Value::as_str), server.get("url").and_then(Value::as_str))
+            else {
+                continue;
+            };
+            let headers: serde_json::Map<String, Value> = server
+                .get("headers")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|v| Some((v.get("name")?.as_str()?.to_owned(), v.get("value")?.clone())))
+                .collect();
+            servers.insert(name.into(), json!({ "url": url, "http_headers": headers }));
+            continue;
+        }
         if server.get("type").and_then(Value::as_str).is_some_and(|t| t != "stdio") {
             continue;
         }

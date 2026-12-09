@@ -12,6 +12,7 @@
   padding: 24px 24px 12vh;
   background: var(--bg-editor);
   color: var(--fg);
+  font-family: var(--agent-font-ui, var(--font-ui));
 }
 .inner {
   /* A compact block in the middle of the page: narrower than a session's conversation. */
@@ -45,7 +46,7 @@
   align-items: center;
   gap: var(--space-1);
   min-width: 0;
-  padding: 0 6px;
+  padding: 0 8px;
   color: var(--fg-subtle);
   font-size: var(--fs-small);
 }

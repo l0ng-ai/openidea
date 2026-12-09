@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { RootFolder } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
+import { useBuildPresentation } from "@/platform/projectPresentation";
 import { useProjectRoots } from "@/platform/projectRoots";
 import type { MenuItem } from "@/ui";
 import { newMenuItems } from "./contextMenu";
@@ -56,6 +57,24 @@ describe("New › Package", () => {
     expect(packageKindAt("py/src", [], py)).toBe("python");
   });
 
+  it("is offered inside a root marked by hand in a Maven or Gradle module", () => {
+    const marked = [...MAVEN, root("src", "source", null), root("tools/gen", "test", null)];
+    expect(packageKindAt("src/com", marked)).toBeNull();
+    try {
+      useBuildPresentation.setState({ modules: new Map([["", "maven"]]) });
+      expect(packageKindAt("src", marked)).toBe("jvm");
+      expect(packageKindAt("src/com/wyh", marked)).toBe("jvm");
+      expect(packageKindAt("tools/gen", marked)).toBe("jvm");
+      useBuildPresentation.setState({ modules: new Map([["app", "gradle"]]) });
+      expect(packageKindAt("src", marked)).toBeNull();
+      expect(packageKindAt("app/src", [root("app/src", "source", null)])).toBe("jvm");
+      // Resources roots stay plain directories.
+      expect(packageKindAt("app/res", [root("app/res", "resources", null)])).toBeNull();
+    } finally {
+      useBuildPresentation.setState({ modules: new Map() });
+    }
+  });
+
   it("keeps the default layout a Gradle sync reports", () => {
     // Package in java roots, Directory in resources, as before.
     const synced = [
@@ -70,6 +89,25 @@ describe("New › Package", () => {
     expect(packageKindAt("src/main/resources/com", synced)).toBeNull();
     expect(packageKindAt("src/test/resources/com", synced)).toBeNull();
     expect(packageKindAt("build/classes", synced)).toBeNull();
+  });
+
+  it("keeps a nested non-Python module out of a root-level Python project", () => {
+    // The roots detection reports for a root `pyproject.toml` next to `frontend/package.json`.
+    const mixed = [
+      root("src", "source", "pyproject.toml"),
+      root("frontend/src", "source", "frontend/package.json"),
+      root("frontend/node_modules", "excluded", "frontend/package.json"),
+    ];
+    expect(packageKindAt("frontend/src/components", mixed)).toBeNull();
+    expect(packageKindAt("src/app", mixed)).toBe("python");
+    expect(packageKindAt("scripts", mixed)).toBe("python");
+  });
+
+  it("keeps Python packages next to a nested package.json outside its roots", () => {
+    // A Django app folder with its own `package.json` for front-end tooling.
+    const django = [root("", "source", "pyproject.toml"), root("web/node_modules", "excluded", "web/package.json")];
+    expect(packageKindAt("web/blog", django)).toBe("python");
+    expect(packageKindAt("web", django)).toBe("python");
   });
 
   it("validates dotted package names", () => {

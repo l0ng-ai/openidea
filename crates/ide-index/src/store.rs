@@ -11,8 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
-/// Bump when [`FileRecord`] or its encoding changes. 4: a symbol's base names.
-const SCHEMA: &str = "openidea-index-4";
+/// Bump when [`FileRecord`] or its encoding changes. 5: a symbol's definition flag.
+const SCHEMA: &str = "openidea-index-5";
 /// redb's page cache, which otherwise grows to 1 GiB. Queries run on the in-memory snapshot;
 /// the database is read once at startup and written incrementally.
 const DB_CACHE_BYTES: usize = 64 * 1024 * 1024;
@@ -121,6 +121,7 @@ struct FlatSymbol {
     bases_len: u32,
     kind: SymbolKind,
     range: Range,
+    definition: bool,
 }
 
 /// A columnar copy of the index for fast start-up: a handful of contiguous
@@ -337,6 +338,7 @@ impl Snapshot {
                     kind: s.kind,
                     container: container.map(str::to_owned),
                     range: s.range,
+                    definition: s.definition,
                     bases: bases.split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
                 }
             })
@@ -388,6 +390,10 @@ impl Store {
             recent_file: cache_dir.join("recent.snapshot"),
             stamp,
         })
+    }
+
+    pub(crate) fn snapshot_exists(&self) -> bool {
+        self.snapshot.is_file()
     }
 
     fn open_db(&self) -> Result<Database> {
@@ -493,7 +499,11 @@ impl Store {
             }
         }
         for e in data.files.iter().flatten().filter(|e| e.path.starts_with(root)) {
-            dirs.insert(e.dir().trim_end_matches('/').to_owned());
+            // Siblings share a directory: allocate only when it is not already known.
+            let dir = e.dir().trim_end_matches('/');
+            if !dirs.contains(dir) {
+                dirs.insert(dir.to_owned());
+            }
             snap.rels.push_str(&e.rel);
             snap.rel_ends.push(fit(snap.rels.len())?);
             for s in data.symbols_of(e) {
@@ -518,6 +528,7 @@ impl Store {
                     bases_len: fit(s.bases.len())?,
                     kind: s.kind,
                     range: s.range,
+                    definition: s.definition,
                 });
             }
             snap.meta.push(FileMeta {
@@ -730,6 +741,7 @@ mod tests {
                 kind: SymbolKind::Class,
                 container: Some("Order".into()),
                 range: Range::default(),
+                definition: true,
                 bases: vec!["Base".into()],
             }],
             ..Default::default()
@@ -754,6 +766,7 @@ mod tests {
         assert_eq!(symbols.len(), 1);
         assert_eq!(symbols[0].name, "OrderController");
         assert_eq!(symbols[0].container.as_deref(), Some("Order"));
+        assert!(symbols[0].definition, "the definition flag survives the snapshot");
         assert_eq!(symbols[0].bases, vec!["Base".to_string()], "bases survive the snapshot");
 
         store.apply(&[], &[], false).unwrap();

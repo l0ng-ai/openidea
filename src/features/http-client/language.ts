@@ -16,6 +16,8 @@ interface State {
   string: "propertyName" | "string" | null;
   /** Position within the current line's structure. */
   part: "start" | "url" | "headerValue" | "rest";
+  /** The request target so far ends in `?` or `&`: an indented line continues it (as `ide-http::parse` reads it). */
+  urlOpen: boolean;
 }
 
 function variable(stream: Parameters<StreamParser<State>["token"]>[0]): string | null {
@@ -27,9 +29,18 @@ function variable(stream: Parameters<StreamParser<State>["token"]>[0]): string |
   return null;
 }
 
+/** A piece of the request target, on the request line or a line continuing it; a version may end it. */
+function urlToken(stream: Parameters<StreamParser<State>["token"]>[0], state: State): string | null {
+  if (stream.match(/^\s+HTTP\/[\d.]+\s*$/)) return "meta";
+  if (stream.eatSpace()) return null;
+  if (!stream.match(/^[^\s{]+/)) stream.next();
+  state.urlOpen = /[?&]$/.test(stream.current());
+  return "link";
+}
+
 export const httpParser: StreamParser<State> = {
   name: "http",
-  startState: () => ({ phase: "preamble", handler: false, json: null, string: null, part: "start" }),
+  startState: () => ({ phase: "preamble", handler: false, json: null, string: null, part: "start", urlOpen: false }),
   copyState: (s) => ({ ...s }),
   blankLine(state) {
     if (state.phase === "headers" || (state.phase === "preamble" && state.part === "url")) state.phase = "body";
@@ -59,6 +70,7 @@ export const httpParser: StreamParser<State> = {
     const v = variable(stream);
     if (v) {
       if (state.phase === "preamble" && state.part === "start") state.part = "url";
+      if (state.part === "url") state.urlOpen = false;
       return v;
     }
 
@@ -90,12 +102,7 @@ export const httpParser: StreamParser<State> = {
           return null;
         }
       }
-      if (state.part === "url") {
-        if (stream.match(/^\s+HTTP\/[\d.]+\s*$/)) return "meta";
-        if (stream.eatSpace()) return null;
-        if (!stream.match(/^[^\s{]+/)) stream.next();
-        return "link";
-      }
+      if (state.part === "url") return urlToken(stream, state);
       // `@name` / `@var` remainder.
       if (stream.match(/^\s*=\s*/)) return "operator";
       if (!stream.match(/^[^{]+/)) stream.next();
@@ -104,10 +111,11 @@ export const httpParser: StreamParser<State> = {
 
     if (state.phase === "headers") {
       if (state.part === "start") {
-        if (stream.match(/^\s+[?&/]/)) {
+        if (stream.match(/^\s+[?&/]/) || (state.urlOpen && stream.match(/^\s+(?=\S)/))) {
           state.part = "url";
           return "link";
         }
+        state.urlOpen = false;
         if (stream.match(/^(#|\/\/)/)) {
           stream.skipToEnd();
           return "comment";
@@ -121,10 +129,7 @@ export const httpParser: StreamParser<State> = {
         stream.skipToEnd();
         return null;
       }
-      if (state.part === "url") {
-        if (!stream.match(/^[^\s{]+/)) stream.next();
-        return "link";
-      }
+      if (state.part === "url") return urlToken(stream, state);
       if (stream.eat(":")) return "punctuation";
       if (!stream.match(/^[^{]+/)) stream.next();
       return "string";

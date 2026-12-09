@@ -81,11 +81,11 @@ describe("rerunFailedConfig", () => {
     expect(c.name).toBe("Failed: cargo test");
   });
 
-  it("cargo: merges an existing -- section without duplicating --exact", async () => {
+  it("cargo: replaces the names of an existing -- section, keeping its options", async () => {
     const c = (await rerunFailedConfig(cfg("cargo", "cargo", ["test", "--", "--nocapture", "--exact", "old"]), [
       ["src/lib.rs", "a"],
     ]))!;
-    expect(c.args).toEqual(["test", "--", "--nocapture", "old", "a", "--exact"]);
+    expect(c.args).toEqual(["test", "--", "--nocapture", "a", "--exact"]);
   });
 
   it.each([
@@ -108,7 +108,7 @@ describe("rerunFailedConfig", () => {
       "src/a.test.ts",
       "src/b.test.ts",
       "-t",
-      "^(?:math adds \\(1\\+1\\))$",
+      "^(?:math (?:[>\\u203a] )?adds \\(1\\+1\\))$",
     ]);
   });
 
@@ -122,10 +122,18 @@ describe("rerunFailedConfig", () => {
 
   it("pytest: node ids replace explicit paths", async () => {
     const c = (await rerunFailedConfig(cfg("pytest", ".venv/bin/pytest", ["-q", "tests/", "-k", "slow"]), [
-      ["tests/test_x.py", "TestC", "test_y[1]"],
+      ["tests/test_x.py", "TestC", "test_y", "[1]"],
       ["tests/test_z.py", "test_a"],
     ]))!;
     expect(c.args).toEqual(["-q", "tests/test_x.py::TestC::test_y[1]", "tests/test_z.py::test_a"]);
+  });
+
+  it("pytest: a parametrized test reruns all of its cases, a case only itself", async () => {
+    const c = (await rerunFailedConfig(cfg("pytest", "pytest", []), [
+      ["tests/test_x.py", "test_div"],
+      ["tests/test_x.py", "test_div", "[a::b.c]"],
+    ]))!;
+    expect(c.args).toEqual(["tests/test_x.py::test_div", "tests/test_x.py::test_div[a::b.c]"]);
   });
 
   it("django: dotted labels in place of the run's target, options kept", async () => {
@@ -165,6 +173,21 @@ describe("rerunFailedConfig", () => {
       ["test", "-v", "-run", "^TestX$", "example.com/m/other"],
     ]);
     expect(new Set(configs.map((config) => config.id)).size).toBe(2);
+  });
+
+  it("swift: a --filter per failed test, replacing the run's own", async () => {
+    expect(
+      (await rerunFailedConfig(cfg("swift", "swift", ["test", "--filter", "Old"]), [
+        ["TallyTests", "TallyXCTests", "testDeliberatelyFails"],
+        ["TallyTests", "TallySuite", "deliberatelyFails()"],
+      ]))!.args,
+    ).toEqual([
+      "test",
+      "--filter",
+      String.raw`\bTallyTests[./]TallyXCTests[./]testDeliberatelyFails\b`,
+      "--filter",
+      String.raw`\bTallyTests[./]TallySuite[./]deliberatelyFails\b`,
+    ]);
   });
 
   it("zig: --test-filter per failed test, straight for `zig test` and via the module root for `zig build`", async () => {
@@ -218,6 +241,42 @@ describe("rerunFailedConfig", () => {
       "-Dsurefire.failIfNoSpecifiedTests=false",
       "-DskipTests=false",
       "-Dmaven.test.skip=false",
+    ]);
+  });
+
+  it("jvm: a failed invocation of a parameterized test reruns its method", async () => {
+    expect(
+      (await rerunFailedConfig(cfg("gradle", "./gradlew", ["test"]), [
+        ["com.a.FooTest", "add", "[2] b"],
+        ["com.a.FooTest", "add", "[3] c"],
+      ]))!.args,
+    ).toEqual(["test", "--tests", "com.a.FooTest.add"]);
+  });
+
+  it("jvm: reruns a Kotlin or Spock test named with parentheses by its whole name", async () => {
+    const paths = [
+      ["a.ParserTest", "parse (empty input)"],
+      ["a.ParserTest", "add(int, int)"],
+      ["a.ParserTest", "check", "[1] a (b)"],
+    ];
+    expect((await rerunFailedConfig(cfg("gradle", "./gradlew", ["test"]), paths))!.args).toEqual([
+      "test",
+      "--tests",
+      "a.ParserTest.parse (empty input)",
+      "--tests",
+      "a.ParserTest.add",
+      "--tests",
+      "a.ParserTest.check",
+    ]);
+    expect((await rerunFailedConfig(cfg("maven", "mvn", ["test"]), paths))!.args.slice(0, 2)).toEqual([
+      "test",
+      "-Dtest=a.ParserTest#parse (empty input)+add+check",
+    ]);
+    const runner = cfg("application", "java", ["-ea", "-cp", "${testClasspath}", "ai.openidea.junit.Runner", "a.X"]);
+    expect((await rerunFailedConfig(runner, paths))!.args.slice(4)).toEqual([
+      "a.ParserTest#parse (empty input)",
+      "a.ParserTest#add",
+      "a.ParserTest#check",
     ]);
   });
 

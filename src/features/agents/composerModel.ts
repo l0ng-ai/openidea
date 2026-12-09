@@ -1,7 +1,9 @@
 /** Pure composer helpers: `@` / `/` completion, attachments, history recall, settings. */
 import type {
   AgentCommand,
+  AgentCommandChoice,
   AgentConfigOption,
+  AgentContextCategory,
   AgentCost,
   AgentEntry,
   AgentImage,
@@ -12,6 +14,7 @@ import type {
   AgentUsage,
 } from "@/bindings";
 import { tx, txPart } from "@/platform/i18n";
+import { imagesInPromptOrder } from "./composerImages";
 
 export interface FileRef {
   /** Absolute path (in the task's directory). */
@@ -23,12 +26,18 @@ export interface FileRef {
 }
 
 export interface ComposerDraft {
+  targetProvider?: string;
+  targetConfig?: AgentPrompt["targetConfig"];
   text: string;
   files: FileRef[];
   images: AgentImage[];
+  /** The highest label allocated in this draft, including images removed since. */
+  imageSequence?: number;
 }
 
 export const emptyDraft = (): ComposerDraft => ({
+  targetProvider: undefined,
+  targetConfig: undefined,
   text: "",
   files: [],
   images: [],
@@ -62,12 +71,17 @@ export function messageTokens(text: string): MessageToken[] {
 export type Completion =
   | { kind: "file"; query: string; from: number; to: number }
   | { kind: "command"; query: string; from: number; to: number }
-  /** A word of a `!` command line: its first word (`command`) or an argument. */
-  | { kind: "shell"; query: string; from: number; to: number; command: boolean };
+  /** First (or second) argument of a leading `/command …` at `caret`. */
+  | { kind: "commandArg"; command: string; subcommand?: string; query: string; from: number; to: number }
+  /** A `!` command line's completion: an earlier command, or a path for the word at the caret. */
+  | { kind: "shell"; query: string; from: number; to: number; command: boolean }
+  /** A `#` pull request reference (`#123` or `#auth`). */
+  | { kind: "pr"; query: string; from: number; to: number };
 
 /**
  * The `@file` or `/command` being typed at `caret`, if any; both may follow other text. In a
- * `!` command line, the word at `caret` instead.
+ * `!` command line, the word at `caret` instead. After a leading `/command `, completes the
+ * command's first (or second) argument.
  */
 export function completionAt(text: string, caret: number): Completion | null {
   const before = text.slice(0, caret);
@@ -78,14 +92,50 @@ export function completionAt(text: string, caret: number): Completion | null {
     return { kind: "shell", query, from, to: caret, command: !before.slice(1, from).trim() };
   }
   const word = /(^|\s)([@/])([^\s@]*)$/.exec(before);
-  if (!word) return null;
-  const from = caret - word[3]!.length - 1;
-  return {
-    kind: word[2] === "/" ? "command" : "file",
-    query: word[3]!,
-    from,
-    to: caret,
-  };
+  if (word) {
+    const from = caret - word[3]!.length - 1;
+    return {
+      kind: word[2] === "/" ? "command" : "file",
+      query: word[3]!,
+      from,
+      to: caret,
+    };
+  }
+  const pr = /(^|\s)#([^\s#@]*)$/.exec(before);
+  if (pr) {
+    const query = pr[2]!;
+    return {
+      kind: "pr",
+      query,
+      from: caret - query.length - 1,
+      to: caret,
+    };
+  }
+  if (before.includes("\n")) return null;
+  const firstArg = /^\s*\/([A-Za-z][\w:.-]*)\s+([^\s]*)$/.exec(before);
+  if (firstArg) {
+    const query = firstArg[2]!;
+    return {
+      kind: "commandArg",
+      command: firstArg[1]!,
+      query,
+      from: caret - query.length,
+      to: caret,
+    };
+  }
+  const secondArg = /^\s*\/([A-Za-z][\w:.-]*)\s+([^\s]+)\s+([^\s]*)$/.exec(before);
+  if (secondArg) {
+    const query = secondArg[3]!;
+    return {
+      kind: "commandArg",
+      command: secondArg[1]!,
+      subcommand: secondArg[2]!,
+      query,
+      from: caret - query.length,
+      to: caret,
+    };
+  }
+  return null;
 }
 
 /**
@@ -133,6 +183,105 @@ function inOrder(text: string, query: string): boolean {
   let i = 0;
   for (const ch of text) if (ch === query[i]) i++;
   return i >= query.length;
+}
+
+const LITERAL_CHOICE = /^[a-z][a-z0-9_-]*$/;
+
+/**
+ * Fixed first-argument choices for `command`: structured `choices` reported by the agent, or
+ * literal pipe-separated options parsed from a leading `[a|b|c]` / `(a|b|c)` hint (skipping
+ * `<placeholder>` tokens and prose).
+ */
+export function commandChoices(command: AgentCommand): readonly AgentCommandChoice[] {
+  if (command.choices && command.choices.length > 0) return command.choices;
+  const hint = command.hint?.trim();
+  if (!hint) return [];
+  const group = /^[[(]([^\]()]+)[\])]/.exec(hint);
+  if (!group || !group[1]!.includes("|")) return [];
+  const seen = new Set<string>();
+  const out: AgentCommandChoice[] = [];
+  for (const raw of group[1]!.split("|")) {
+    const parts = raw.trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) continue;
+    const head = parts[0]!;
+    if (!LITERAL_CHOICE.test(head)) continue;
+    // Allow a literal subcommand followed by flags/placeholders (`collect --run`, `advance <commit>`),
+    // but skip multi-word prose (`pull request`).
+    if (parts.length > 1 && !/^[-<[]/.test(parts[1]!)) continue;
+    const key = head.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ name: head, description: "" });
+  }
+  return out;
+}
+
+/** Matches argument choices: prefix first, then segment prefix (`-`, `_`, `:`), then substring (2+ chars). */
+export function matchCommandChoices(choices: readonly AgentCommandChoice[], query: string): AgentCommandChoice[] {
+  if (!query) return [...choices];
+  const q = query.toLowerCase();
+  const rank = (name: string) => {
+    const n = name.toLowerCase();
+    if (n.startsWith(q)) return 0;
+    if (n.split(/[-_:]/).some((part) => part.startsWith(q))) return 1;
+    if (q.length >= 2 && n.includes(q)) return 2;
+    return -1;
+  };
+  return choices
+    .map((choice) => ({ choice, rank: rank(choice.name) }))
+    .filter((m) => m.rank >= 0)
+    .sort((a, b) => a.rank - b.rank)
+    .map((m) => m.choice);
+}
+
+function findCommand(commands: readonly AgentCommand[], name: string): AgentCommand | undefined {
+  const lower = name.toLowerCase();
+  return (
+    commands.find((c) => c.source !== "skill" && c.name.toLowerCase() === lower) ??
+    commands.find((c) => c.name.toLowerCase() === lower)
+  );
+}
+
+/**
+ * Suggestions for the first or second argument of a leading `/command …`.
+ * First-arg suggestions come from `commandChoices`; second-arg suggestions complete active
+ * skills for `/skills info <skill>` and `/skills remove <skill>` when supported by the command.
+ */
+export function commandArgSuggestions(
+  commands: readonly AgentCommand[],
+  commandName: string,
+  subcommand: string | undefined,
+  query: string,
+): AgentCommandChoice[] {
+  const cmd = findCommand(commands, commandName);
+  if (!cmd) return [];
+  const choices = commandChoices(cmd);
+  if (subcommand === undefined) return matchCommandChoices(choices, query);
+  const sub = subcommand.toLowerCase();
+  if (!choices.some((c) => c.name.toLowerCase() === sub)) return [];
+  if (cmd.name.toLowerCase() === "skills" && (sub === "info" || sub === "remove")) {
+    const seen = new Set<string>();
+    const skills: AgentCommandChoice[] = [];
+    for (const c of commands) {
+      if (c.source !== "skill") continue;
+      const name = c.name.replace(/^\$/, "");
+      const key = name.toLowerCase();
+      if (!name || seen.has(key)) continue;
+      seen.add(key);
+      skills.push({ name, description: c.description });
+    }
+    return matchCommandChoices(skills, query);
+  }
+  return [];
+}
+
+/** Inline argument hint shown after a leading `/command ` when the caret sits at the end. */
+export function commandArgHintAt(text: string, caret: number, commands: readonly AgentCommand[]): string | null {
+  if (caret !== text.length || text.includes("\n")) return null;
+  const match = /^\s*\/([A-Za-z][\w:.-]*)\s+$/.exec(text);
+  if (!match) return null;
+  const hint = findCommand(commands, match[1]!)?.hint?.trim();
+  return hint || null;
 }
 
 /** Whether an `@` query is a typed-out path (`../x`, `./x`, `/x`) rather than a project file search. */
@@ -278,6 +427,89 @@ export function fencedBlocks(lines: readonly string[]): Fence[] {
   return out;
 }
 
+/** Whether `pos` sits inside a fenced code block (including an unclosed fence being typed). */
+export function insideFencedBlock(text: string, pos: number): boolean {
+  const lines = text.slice(0, pos).split("\n");
+  let openTicks = 0;
+  for (let i = 0; i < lines.length - 1; i++) {
+    const line = lines[i]!;
+    if (openTicks === 0) {
+      const m = /^(`{3,})[^`]*$/.exec(line);
+      if (m) openTicks = m[1]!.length;
+    } else if (new RegExp(`^\`{${openTicks},}\\s*$`).test(line)) {
+      openTicks = 0;
+    }
+  }
+  return openTicks > 0;
+}
+
+const UNORDERED_LIST_LINE = /^([ \t]*)([-*+])( \[[ xX]\])? (.*)$/;
+const ORDERED_LIST_LINE = /^([ \t]*)(\d+)([.)]) (.*)$/;
+
+function lineBoundsAt(text: string, pos: number): { start: number; end: number; line: string } {
+  const start = text.lastIndexOf("\n", Math.max(0, pos - 1)) + 1;
+  const nextNl = text.indexOf("\n", pos);
+  const end = nextNl < 0 ? text.length : nextNl;
+  return { start, end, line: text.slice(start, end) };
+}
+
+/**
+ * Markdown list continuation for a newline at `pos`: continues `- `, `* `, `- [ ] `, `1. ` on the
+ * next line, or exits the list by clearing the marker when the current item is empty.
+ */
+export function listContinuationAt(
+  text: string,
+  pos: number,
+): { from: number; to: number; insert: string; caret: number } | null {
+  if (insideFencedBlock(text, pos)) return null;
+  const { start, line } = lineBoundsAt(text, pos);
+  const before = text.slice(start, pos);
+  const unordered = UNORDERED_LIST_LINE.exec(before);
+  if (unordered) {
+    const [, indent = "", bullet = "-", checkbox, body = ""] = unordered;
+    const after = text.slice(pos, lineBoundsAt(text, pos).end);
+    if (!body.trim() && !after.trim()) {
+      return { from: start, to: pos, insert: "", caret: start };
+    }
+    const prefix = checkbox ? `${indent}${bullet} [ ] ` : `${indent}${bullet} `;
+    const insert = `\n${prefix}`;
+    return { from: pos, to: pos, insert, caret: pos + insert.length };
+  }
+  const ordered = ORDERED_LIST_LINE.exec(before);
+  if (ordered) {
+    const [, indent = "", digits = "1", delim = ".", body = ""] = ordered;
+    const after = line.slice(pos - start);
+    if (!body.trim() && !after.trim()) {
+      return { from: start, to: pos, insert: "", caret: start };
+    }
+    const next = Number(digits) + 1;
+    const insert = `\n${indent}${next}${delim} `;
+    return { from: pos, to: pos, insert, caret: pos + insert.length };
+  }
+  return null;
+}
+
+/**
+ * Indents or outdents the line at `pos` when inside a fenced code block or on a Markdown list line.
+ * Returns `null` elsewhere so `Shift+Tab` keeps cycling the agent's mode.
+ */
+export function indentLineChange(
+  text: string,
+  pos: number,
+  outdent: boolean,
+): { from: number; to: number; insert: string; caret: number } | null {
+  const { start, line } = lineBoundsAt(text, pos);
+  const inList = UNORDERED_LIST_LINE.test(line) || ORDERED_LIST_LINE.test(line);
+  if (!inList && !insideFencedBlock(text, pos)) return null;
+  if (!outdent) {
+    return { from: start, to: start, insert: "  ", caret: pos + 2 };
+  }
+  const leading = /^( {2}|\t| )/.exec(line)?.[0];
+  if (!leading) return { from: start, to: start, insert: "", caret: pos };
+  const removed = leading.length;
+  return { from: start, to: start + removed, insert: "", caret: Math.max(start, pos - removed) };
+}
+
 /** `text` as a ``` block on its own lines, fenced longer than any run of backticks in it. */
 export function fenced(text: string, info: string): string {
   const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
@@ -381,36 +613,6 @@ export const hasMention = (text: string, mention: string) =>
 export const isMentioned = (text: string, rel: string) =>
   new RegExp(`@${escapeRe(rel)}(?![\\w./-])|@${escapeRe(rel)}:`).test(text);
 
-/** The file in the focused editor and the lines selected in it, for IDE context. */
-export interface IdeContext {
-  path: string;
-  rel: string;
-  /** 1-based lines of a non-empty selection. */
-  lines?: { from: number; to: number };
-}
-
-/**
- * `draft` with the editor's current file added (as an attachment), or its selection as a
- * line-range mention after the text; unchanged when the draft already references the file.
- */
-export function withIdeContext(draft: ComposerDraft, context: IdeContext | null): ComposerDraft {
-  if (
-    !context ||
-    isMentioned(draft.text, context.rel) ||
-    draft.files.some((f) => f.path === context.path && f.attached)
-  )
-    return draft;
-  if (!context.lines)
-    return { ...draft, files: [...draft.files, { path: context.path, rel: context.rel, attached: true }] };
-  const mention = mentionOf(context.rel, context.lines);
-  const text = draft.text.trim();
-  return {
-    ...draft,
-    text: text ? `${text}\n\n${mention}` : mention,
-    files: [...draft.files, { path: context.path, rel: context.rel }],
-  };
-}
-
 /** The prompt to send: attached files, files still mentioned in the text (each once), and the images. */
 export function toPrompt(draft: ComposerDraft): AgentPrompt {
   const seen = new Set<string>();
@@ -420,9 +622,10 @@ export function toPrompt(draft: ComposerDraft): AgentPrompt {
     return true;
   });
   return {
+    ...(draft.targetProvider && { targetProvider: draft.targetProvider }),
     text: draft.text.trim(),
     files: files.map((f) => f.path),
-    images: draft.images,
+    images: imagesInPromptOrder(draft.text, draft.images),
   };
 }
 
@@ -456,34 +659,40 @@ export const isContextOption = (id: string) => /^(context|context_tier|contextTi
 
 export const isFastOption = (id: string) => id === "fast";
 
+/** Whether a raw config option id belongs to the selected model rather than the provider. */
+export const isPerModelOptionId = (id: string) =>
+  /^(effort|reasoning_effort|thinking|reasoning|service_tier)$/.test(id) || isFastOption(id) || isContextOption(id);
+
 /** Whether an option's available values and default belong to the selected model rather than the provider. */
 export const isPerModelOption = (o: AgentConfigOption) =>
   o.category === "thought_level" ||
   o.category === "context_tier" ||
   o.category === "model_config" ||
   isFastOption(o.id) ||
-  isContextOption(o.id);
+  isContextOption(o.id) ||
+  o.id === "service_tier";
 
-const matchesCategory = (o: AgentConfigOption, category: string) =>
-  o.category === category ||
-  (category === "model_config" &&
-    (o.category === "model_config" || o.category === "context_tier" || isFastOption(o.id) || isContextOption(o.id)));
+const isModelConfig = (o: AgentConfigOption) =>
+  o.category === "model_config" || o.category === "context_tier" || isFastOption(o.id) || isContextOption(o.id);
+
+const composerCategories = ["model", "mode", "collaboration_mode", "permissions", "approval", "thought_level"];
+
+export function isUncategorizedBooleanOption(o: AgentConfigOption): boolean {
+  return !!o.boolean && !isModelConfig(o) && !composerCategories.includes(o.category ?? "");
+}
 
 /** Cursor / ACP model parameters (`fast`, `context`, `contextTier`…), separate from the model id itself. */
 export function modelConfigOptions(config: readonly AgentConfigOption[]): AgentConfigOption[] {
-  return config.filter(
-    (o) =>
-      o.category === "model_config" || o.category === "context_tier" || isFastOption(o.id) || isContextOption(o.id),
-  );
+  return config.filter(isModelConfig);
 }
 
-/** The settings shown in the composer: model, mode, collaboration mode, permissions, approvals, effort, fast. */
+/** The settings shown in the composer, in toolbar order. */
 export function mainOptions(config: readonly AgentConfigOption[]): AgentConfigOption[] {
-  const order = ["model", "mode", "collaboration_mode", "permissions", "approval", "thought_level", "model_config"];
-  return order.flatMap((c) => {
-    const matched = config.filter((o) => matchesCategory(o, c));
-    return c === "model_config" ? matched : matched.slice(0, 1);
-  });
+  return [
+    ...composerCategories.flatMap((category) => config.filter((o) => o.category === category).slice(0, 1)),
+    ...modelConfigOptions(config),
+    ...config.filter(isUncategorizedBooleanOption),
+  ];
 }
 
 /** Cursor defaults to Fast; prefer standard speed unless the user chose otherwise. */
@@ -597,7 +806,78 @@ const LIMIT_WINDOWS: Record<string, { short: string; name: string }> = {
   seven_day: { short: "7d", name: "Weekly limit" },
   seven_day_opus: { short: "7d Opus", name: "Weekly Opus limit" },
   seven_day_sonnet: { short: "7d Sonnet", name: "Weekly Sonnet limit" },
+  chat: { short: "Chat", name: "Chat" },
+  completions: { short: "Completions", name: "Completions" },
+  premium_interactions: { short: "Premium", name: "Premium requests" },
 };
+
+const SYSTEM_CATEGORY_NAMES = new Set([
+  "System prompt",
+  "Custom instructions",
+  "Tool Definitions",
+  "System tools",
+  "System tools (deferred)",
+  "MCP tools",
+  "MCP tools (deferred)",
+  "MCP server instructions",
+  "Custom agents",
+]);
+
+/** Known user-context categories from Claude Code and Copilot (kept explicit so translations stay active). */
+const USER_CONTEXT_CATEGORY_NAMES = new Set([
+  "Tool Results",
+  "Messages",
+  "Memory files",
+  "Skills",
+  "Sub-agents",
+  "Plugins",
+]);
+
+const FREE_CATEGORY_NAMES = new Set(["Free space"]);
+
+/** Splits context categories into `System` and `User Context` sections plus any buffer tokens. */
+export function groupContextCategories(categories: readonly AgentContextCategory[]): {
+  system: AgentContextCategory[];
+  userContext: AgentContextCategory[];
+  bufferTokens: number;
+} {
+  const system: AgentContextCategory[] = [];
+  const userContext: AgentContextCategory[] = [];
+  let bufferTokens = 0;
+  for (const c of categories) {
+    if (
+      c.tokens <= 0 ||
+      c.kind === "free" ||
+      c.kind === "deferred" ||
+      FREE_CATEGORY_NAMES.has(c.name) ||
+      c.name.endsWith(" (deferred)")
+    ) {
+      continue;
+    }
+    if (c.name === "Autocompact buffer") {
+      bufferTokens += c.tokens;
+      continue;
+    }
+    const group =
+      c.group ??
+      (SYSTEM_CATEGORY_NAMES.has(c.name)
+        ? "System"
+        : USER_CONTEXT_CATEGORY_NAMES.has(c.name)
+          ? "User Context"
+          : "User Context");
+    if (group === "System") system.push(c);
+    else userContext.push(c);
+  }
+  return { system, userContext, bufferTokens };
+}
+
+/** Share of the context window as a compact percentage ("2.0%", "20.3%", "<0.1%"). */
+export function contextShareLabel(used: number, max: number): string {
+  if (max <= 0 || used <= 0) return "0.0%";
+  const pct = (used / max) * 100;
+  if (pct < 0.05) return "<0.1%";
+  return `${pct.toFixed(1)}%`;
+}
 
 /** Visual severity for a usage percentage meter: quiet until nearing the cap. */
 export type MeterTone = "warning" | "danger";
@@ -656,8 +936,16 @@ function untilReset(ms: number): string {
   return `${Math.floor(h / 24)}d ${h % 24}h`;
 }
 
-/** "$0.42": what the session has cost so far. */
+/** "$0.42" or "4,211.4 credits": what the session has cost so far. */
 export function costLabel(c: AgentCost): string {
+  if (c.currency === "credits") {
+    const amount = c.amount ?? 0;
+    const formatted = new Intl.NumberFormat("en-US", {
+      minimumFractionDigits: amount > 0 && amount < 10 ? 1 : 0,
+      maximumFractionDigits: 1,
+    }).format(amount);
+    return tx`${formatted} credits`;
+  }
   try {
     return new Intl.NumberFormat("en-US", {
       style: "currency",

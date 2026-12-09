@@ -12,9 +12,11 @@ import {
   registerOverlay,
   registerStatusItem,
   registerToolWindow,
+  registerWorkbenchBanner,
 } from "./contributions";
 import { installBrowserGuards } from "./browserGuards";
 import { installDistractionFree } from "./distractionFree";
+import { installZenMode } from "./zenMode";
 import { installNarrowWindow } from "./narrowWindow";
 import { installFileDrop } from "./fileDrop";
 import { installFocusTracking } from "./focus";
@@ -27,13 +29,11 @@ import { MainToolbarDialogHost } from "./MainToolbarDialog";
 import { BackgroundTasksHost, StatusInfo, TaskStatus } from "./StatusBar";
 import { installTaskEvents } from "./tasks";
 import { installToolWindowActions } from "./toolwindows/actions";
-import {
-  installToolWindowLayoutSync,
-  loadToolWindowLayout,
-  setFocusedToolWindow,
-  toolWindowServiceImpl,
-} from "./toolwindows/store";
+import { installToolWindowLayoutsSync, loadProjectToolWindowLayout } from "./toolwindows/layouts";
+import { installToolWindowLayoutSync, setFocusedToolWindow, toolWindowServiceImpl } from "./toolwindows/store";
 import { TabColorPicker } from "./TabColorPicker";
+import { WebConnectionBanner } from "./WebConnectionBanner";
+import { installWebSessionGuard } from "./webSessionGuard";
 
 export function activateWorkbench(): () => void {
   provideToolWindowService(toolWindowServiceImpl);
@@ -55,7 +55,7 @@ export function activateWorkbench(): () => void {
     setContext("projectOpen", scope !== null);
     syncProjectContext();
     setContext("lightEdit", useProject.getState().lightEdit);
-    if (scope !== null) loadToolWindowLayout(scope);
+    if (scope !== null) loadProjectToolWindowLayout(scope);
   };
   onProject(prevLocation);
   const unsubProject = useProject.subscribe((s, prev) => {
@@ -73,15 +73,19 @@ export function activateWorkbench(): () => void {
     useRemote.subscribe(syncProjectContext),
     registerShellActions(),
     installToolWindowActions(),
+    installToolWindowLayoutsSync(),
     installToolWindowLayoutSync(),
     installDistractionFree(),
+    installZenMode(),
     installNarrowWindow(),
     installFocusTracking(setFocusedToolWindow),
     installFocusScopeTracking(),
     installTaskEvents(),
     installNotifyEvents(),
     installBrowserGuards(),
+    installWebSessionGuard(),
     installFileDrop(),
+    registerWorkbenchBanner({ id: "workbench.webConnection", component: WebConnectionBanner }),
     registerOverlay({ id: "workbench.customizeToolbar", component: MainToolbarDialogHost }),
     registerOverlay({ id: "workbench.backgroundTasks", component: BackgroundTasksHost }),
     registerOverlay({ id: "workbench.projectColor", component: TabColorPicker }),

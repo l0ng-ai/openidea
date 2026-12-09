@@ -10,7 +10,7 @@ use super::icons::{MAX_PLUGIN_ICON, sanitize_svg};
 use super::{PackageFile, PluginEvent, PluginHost, PluginSource, PluginStatus, PluginUpdate, install};
 use ide_core::{IdeError, IdeResult};
 use ide_extension::package::{self, Index, IndexEntry, PackageSignature, PluginIcon, SIGNATURE_FILE};
-use ide_extension::{MANIFEST_FILE, Manifest};
+use ide_extension::{Capability, MANIFEST_FILE, Manifest, Package};
 use ide_tools::mirror;
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -520,9 +520,19 @@ impl PluginHost {
 
     pub(super) fn package_files_in(&self, dir: &Path) -> IdeResult<Vec<PathBuf>> {
         let manifest = Manifest::load(dir).map_err(IdeError::invalid)?;
-        let pkg = ide_extension::Package::new(manifest, dir.to_path_buf());
-        let set = self.prepare(&pkg).map_err(IdeError::invalid)?;
-        Ok(set.files.into_iter().chain(pkg.manifest.wasm.clone()).collect())
+        let pkg = Package::new(manifest, dir.to_path_buf());
+        self.package_files_and_contribution_capabilities(&pkg).map(|(files, _)| files)
+    }
+
+    /// Validates package contributions and returns the package files and the
+    /// capabilities those contributions bring.
+    pub fn package_files_and_contribution_capabilities(
+        &self,
+        pkg: &Package,
+    ) -> IdeResult<(Vec<PathBuf>, Vec<Capability>)> {
+        let set = self.prepare(pkg).map_err(IdeError::invalid)?;
+        let files = set.files.into_iter().chain(pkg.manifest.wasm.clone()).collect();
+        Ok((files, set.capabilities))
     }
 
     /// The publisher whose valid, trusted signature the package in `dir` carries.
@@ -700,7 +710,10 @@ mod tests {
         // tampered package — and the official host must still be asked.
         let candidates = mirror::candidates(
             "https://github.com/acme/hello/releases/download/v1/acme.hello-1.0.0.oiplugin",
-            &ide_core::settings::ToolDownloadSettings { github_mirror: "https://gh-proxy.com/".into() },
+            &ide_core::settings::ToolDownloadSettings {
+                github_mirror: "https://gh-proxy.com/".into(),
+                ..Default::default()
+            },
         );
         let asked: std::cell::RefCell<Vec<usize>> = std::cell::RefCell::new(Vec::new());
         let picked = try_sources(&candidates, |index, candidate| {
@@ -731,7 +744,10 @@ mod tests {
         let url = "https://github.com/acme/hello/releases/download/v1/acme.hello-1.0.0.oiplugin";
         let through = mirror::candidates(
             url,
-            &ide_core::settings::ToolDownloadSettings { github_mirror: "https://gh-proxy.com/".into() },
+            &ide_core::settings::ToolDownloadSettings {
+                github_mirror: "https://gh-proxy.com/".into(),
+                ..Default::default()
+            },
         );
         assert_eq!(through.len(), 2);
         assert_eq!(through[0].url, format!("https://gh-proxy.com/{url}"));
@@ -741,7 +757,10 @@ mod tests {
         // A local index's own package is not on GitHub: no prefix may carry it.
         let local = mirror::candidates(
             "/srv/market/a.oiplugin",
-            &ide_core::settings::ToolDownloadSettings { github_mirror: "https://gh-proxy.com/".into() },
+            &ide_core::settings::ToolDownloadSettings {
+                github_mirror: "https://gh-proxy.com/".into(),
+                ..Default::default()
+            },
         );
         assert_eq!(local.len(), 1);
         assert_eq!(local[0].url, "/srv/market/a.oiplugin");

@@ -4,7 +4,9 @@ import { _resetI18nForTests, setLocale } from "@/platform/i18n";
 import { useKeymap } from "@/platform/keymap";
 import * as ipc from "@/platform/ipc";
 import { resetDistractionFree, setDistractionFree } from "@/workbench/distractionFree";
+import { useFullscreen } from "@/workbench/zenMode";
 import { registerStatusItem, registerToolWindow } from "@/workbench/contributions";
+import { setOtherVcsRoots } from "@/platform/gitEnabled";
 import { useProject } from "@/platform/project";
 import { _reloadLayouts, saveLayout } from "@/workbench/toolwindows/layouts";
 import { clearContext, setContext } from "@/platform/context";
@@ -177,6 +179,8 @@ describe("menu state from the frontend", () => {
     expect([...ids].sort()).toEqual(["not.registered", "test.menu.always", "test.menu.whenEditor"]);
     // Unregistered ids stay enabled: the action may register later (lazy features).
     expect(disabledMenuActions(ids)).toEqual(["test.menu.whenEditor"]);
+    // An auxiliary window (a diff window) greys them out: chosen there, they would do nothing.
+    expect(disabledMenuActions(ids, true)).toEqual(["not.registered", "test.menu.whenEditor"]);
     setContext("testMenuEditor", true);
     expect(disabledMenuActions(ids)).toEqual([]);
     setContext("testMenuEditor", false);
@@ -264,6 +268,7 @@ describe("menu config", () => {
   it("carries keymap shortcuts as native accelerators", () => {
     const mac = buildMenuConfig("macos");
     expect(mac.accelerators["file.save"]).toBe("Meta+S");
+    expect(mac.accelerators["file.saveAs"]).toBe("Shift+Meta+S");
     expect(mac.accelerators["navigate.gotoFile"]).toBe("Shift+Meta+O");
     expect(mac.accelerators["build.compileFile"]).toBe("Shift+Meta+F9");
     expect(mac.accelerators["navigate.searchEverywhere"]).toBeUndefined();
@@ -325,11 +330,37 @@ describe("menu config", () => {
 });
 
 describe("window-scoped menu labels", () => {
+  // Issue #7433: a Subversion project's menu bar said Git. IDEA names the menu after the
+  // project's one system, and VCS for several.
+  it("names the version control menu after the project's systems", () => {
+    const label = () => buildMenuConfig("macos").labels["menu.git"];
+    expect(label()).toBe("Git");
+    setOtherVcsRoots(true, "svn");
+    expect(label()).toBe("SVN");
+    setOtherVcsRoots(true, "vcs");
+    expect(label()).toBe("VCS");
+    setOtherVcsRoots(false);
+    expect(label()).toBe("Git");
+  });
+
   it("flips Enter / Exit Distraction Free Mode with the window's mode", () => {
     expect(buildMenuConfig("macos").labels["menu.editor.toggleZen"]).toBe("Enter Distraction Free Mode");
     expect(buildMenuConfig("macos").accelerators["editor.toggleZen"]).toBeUndefined();
     setDistractionFree(true);
     expect(buildMenuConfig("macos").labels["menu.editor.toggleZen"]).toBe("Exit Distraction Free Mode");
+    resetDistractionFree();
+  });
+
+  it("flips Enter / Exit Zen Mode only while Distraction Free Mode and full screen are both on", () => {
+    const label = () => buildMenuConfig("macos").labels["menu.view.toggleZenMode"];
+    expect(label()).toBe("Enter Zen Mode");
+    setDistractionFree(true);
+    expect(label()).toBe("Enter Zen Mode");
+    useFullscreen.setState({ on: true });
+    expect(label()).toBe("Exit Zen Mode");
+    setDistractionFree(false);
+    expect(label()).toBe("Enter Zen Mode");
+    useFullscreen.setState({ on: false });
     resetDistractionFree();
   });
 

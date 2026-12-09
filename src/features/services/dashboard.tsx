@@ -20,10 +20,10 @@ import type {
   DockerVolume,
 } from "@/platform/ipc";
 import { call, commands, isTauri } from "@/platform/ipc";
-import { useTx, useTxTemplate } from "@/platform/i18n";
+import { tx, useTx, useTxTemplate } from "@/platform/i18n";
 import { Button, EmptyState, Icon, IconButton, Spinner, T } from "@/ui";
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
-import { notifications, useToolWindowShown } from "@/workbench/contributions";
+import { notifications, usePaneShown } from "@/workbench/contributions";
 import {
   containersInNetwork,
   containersUsingImage,
@@ -53,6 +53,28 @@ import {
 } from "./ops";
 import { openContainerLogInEditor } from "./logEditor";
 import { hasComposeSource, jumpToContainerComposeSource, openComposeFile } from "./composeSource";
+import {
+  ContainerOomBanner,
+  ContainerResourcesSection,
+  devContainerFolderOf,
+  isContainerOomKilled,
+  openServiceDevContainerLimitsDialog,
+  useDevContainerResourceStatus,
+} from "./containerResources";
+import { ContainerStatsCharts } from "./ContainerStatsCharts";
+import {
+  clearComposeStatsHistory,
+  composeStatsScope,
+  pushComposeStatsTick,
+  useComposeStatsStore,
+  type ComposeStatsTick,
+} from "./composeStats";
+import {
+  clearContainerStatsHistory,
+  containerStatsScope,
+  formatLocalClock,
+  useLiveContainerStatsHistory,
+} from "./containerStats";
 import { containerOp, endpointOf, errorMessage, useServices } from "./store";
 import { useServicesTree } from "./tree";
 import styles from "./Services.module.css";
@@ -335,6 +357,10 @@ export interface ParsedContainerInspect {
   privileged: boolean;
   pid: number | null;
   exitCode: number | null;
+  oomKilled: boolean;
+  cpuLimit: number | null;
+  memoryLimitBytes: number | null;
+  memorySwapBytes: number | null;
   startedAt: string;
   finishedAt: string;
   healthStatus: string | null;
@@ -416,6 +442,15 @@ export function parseContainerInspect(raw: string | null, fallbackPorts = ""): P
       (hostConfig.PortBindings as Record<string, unknown> | undefined) ??
       null;
 
+    const nanoCpus = typeof hostConfig.NanoCpus === "number" ? hostConfig.NanoCpus : 0;
+    const cpuQuota = typeof hostConfig.CpuQuota === "number" ? hostConfig.CpuQuota : 0;
+    const cpuPeriod =
+      typeof hostConfig.CpuPeriod === "number" && hostConfig.CpuPeriod > 0 ? hostConfig.CpuPeriod : 100_000;
+    const cpuLimit = nanoCpus > 0 ? nanoCpus / 1_000_000_000 : cpuQuota > 0 ? cpuQuota / cpuPeriod : null;
+    const memoryLimitBytes = typeof hostConfig.Memory === "number" && hostConfig.Memory > 0 ? hostConfig.Memory : null;
+    const memorySwapBytes =
+      typeof hostConfig.MemorySwap === "number" && hostConfig.MemorySwap > 0 ? hostConfig.MemorySwap : null;
+
     return {
       created: typeof obj.Created === "string" ? obj.Created : "",
       imageId: typeof obj.Image === "string" ? obj.Image : "",
@@ -424,6 +459,10 @@ export function parseContainerInspect(raw: string | null, fallbackPorts = ""): P
       privileged: hostConfig.Privileged === true,
       pid: typeof state.Pid === "number" && state.Pid > 0 ? state.Pid : null,
       exitCode: typeof state.ExitCode === "number" ? state.ExitCode : null,
+      oomKilled: state.OOMKilled === true,
+      cpuLimit,
+      memoryLimitBytes,
+      memorySwapBytes,
       startedAt: typeof state.StartedAt === "string" ? state.StartedAt : "",
       finishedAt: typeof state.FinishedAt === "string" ? state.FinishedAt : "",
       healthStatus: typeof health.Status === "string" ? health.Status : null,
@@ -757,13 +796,20 @@ function PropRow({ label, children, hidden }: { label: ReactNode; children: Reac
   );
 }
 
-function LineProgress({ percent }: { percent: number }) {
+function LineProgress({ percent, tone = "auto" }: { percent: number; tone?: "auto" | "normal" }) {
   const clamped = Math.min(100, Math.max(0, percent));
-  const tone = clamped >= 90 ? styles.progressDanger : clamped >= 75 ? styles.progressWarning : styles.progressNormal;
+  const toneClass =
+    tone === "normal"
+      ? styles.progressNormal
+      : clamped >= 90
+        ? styles.progressDanger
+        : clamped >= 75
+          ? styles.progressWarning
+          : styles.progressNormal;
   return (
     <div className={styles.lineProgress}>
       <div
-        className={clsx(styles.lineProgressFill, tone)}
+        className={clsx(styles.lineProgressFill, toneClass)}
         style={{ width: `${clamped > 0 ? Math.max(2, clamped) : 0}%` }}
       />
     </div>
@@ -885,21 +931,27 @@ async function fetchContainerStatsMap(
 function useLiveContainerStats(
   conn: string,
   runningIdsKey: string,
+  paused = false,
+  onSample?: (byId: Record<string, DockerContainerStats>, timestampMs: number) => void,
 ): {
   byId: Record<string, DockerContainerStats>;
   loading: boolean;
 } {
-  const shown = useToolWindowShown();
+  const shown = usePaneShown();
   const statsScope = `${conn}\0${runningIdsKey}`;
   const [statsState, setStatsState] = useState<{
     conn: string;
     byId: Record<string, DockerContainerStats>;
     settledScope: string;
   }>({ conn: "", byId: {}, settledScope: "" });
+  const onSampleRef = useRef(onSample);
+  useEffect(() => {
+    onSampleRef.current = onSample;
+  }, [onSample]);
 
   useEffect(() => {
     const ids = runningIdsKey ? runningIdsKey.split("\0") : [];
-    if (!ids.length || !shown || !isTauri()) return;
+    if (!ids.length || paused || !shown || !isTauri()) return;
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let inFlight = false;
@@ -921,6 +973,9 @@ function useLiveContainerStats(
         const byId = await fetchContainerStatsMap(conn, ids);
         if (alive) {
           setStatsState({ conn, byId, settledScope: statsScope });
+          if (Object.keys(byId).length > 0) {
+            onSampleRef.current?.(byId, Date.now());
+          }
         }
       } finally {
         inFlight = false;
@@ -943,9 +998,9 @@ function useLiveContainerStats(
       clearTimer();
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [conn, runningIdsKey, shown, statsScope]);
+  }, [conn, runningIdsKey, paused, shown, statsScope]);
 
-  const active = Boolean(runningIdsKey) && shown && isTauri();
+  const active = Boolean(runningIdsKey) && !paused && shown && isTauri();
   return {
     byId: statsState.conn === conn ? statsState.byId : {},
     loading: active && statsState.settledScope !== statsScope,
@@ -960,7 +1015,7 @@ function useLiveVolumeSizes(
   byName: Record<string, string>;
   loading: boolean;
 } {
-  const shown = useToolWindowShown();
+  const shown = usePaneShown();
   const fullScope = `${conn}\0${scopeKey}`;
   const [sizeState, setSizeState] = useState<{
     conn: string;
@@ -1078,8 +1133,16 @@ export function ContainerDashboard({
   const ports = useMemo(() => inspect?.ports ?? parsePortMappings(container.ports), [inspect, container.ports]);
   const matchedImage = useMemo(() => findImageForContainer(snapshot, container), [snapshot, container]);
 
-  const { byId: statsById, loading: statsLoading } = useLiveContainerStats(conn, running ? container.id : "");
-  const stats = running ? (statsById[container.id] ?? null) : null;
+  const [statsPaused, setStatsPaused] = useState(false);
+  const statsScope = containerStatsScope(conn, container.id);
+  const { samples: statsSamples, loading: statsLoading } = useLiveContainerStatsHistory(
+    conn,
+    container.id,
+    running,
+    statsPaused,
+  );
+  const devStatus = useDevContainerResourceStatus(conn, container);
+  const oomKilled = isContainerOomKilled(running, inspect, devStatus);
 
   const mountedVolumesKey = useMemo(() => {
     const names = inspect?.mounts.length
@@ -1093,8 +1156,6 @@ export function ContainerDashboard({
     Boolean(mountedVolumesKey),
   );
 
-  const cpuPct = stats ? parsePercent(stats.cpuPerc) : 0;
-  const memPair = stats ? parseUsagePair(stats.memUsage) : null;
   const labels = inspect?.labels.length ? inspect.labels : Object.entries(container.labels ?? {});
   const command = useMemo(
     () => formatDockerCommand(inspect?.entrypoint ?? [], inspect?.cmd ?? [], container.command),
@@ -1144,6 +1205,8 @@ export function ContainerDashboard({
         </OpButton>
       </div>
 
+      <ContainerOomBanner container={container} running={running} inspect={inspect} devStatus={devStatus} />
+
       <SectionBanner>
         <T>Container Overview</T>
       </SectionBanner>
@@ -1162,6 +1225,7 @@ export function ContainerDashboard({
         <PropRow label={<T>Status</T>}>
           <span className={styles.inlineRow}>
             <StatusBadge state={container.state} text={container.status || container.state} />
+            {oomKilled && <StatusBadge state="dead" text="OOM killed" />}
             {inspect?.healthStatus && <StatusBadge state={inspect.healthStatus} text={inspect.healthStatus} />}
             {inspect?.exitCode !== null && inspect?.exitCode !== undefined && !running && (
               <span className={styles.mutedMeta}>Exit code {inspect.exitCode}</span>
@@ -1245,50 +1309,32 @@ export function ContainerDashboard({
         </PropRow>
       </div>
 
-      {running && (
-        <>
-          <SectionBanner>
-            <T>Resource Usage</T>
-          </SectionBanner>
-          {stats ? (
-            <div className={styles.propList}>
-              <PropRow label={<T>CPU</T>}>
-                <div className={styles.metricBlock}>
-                  <span className={styles.mono}>{stats.cpuPerc}</span>
-                  <LineProgress percent={cpuPct} />
-                </div>
-              </PropRow>
-              <PropRow label={<T>Memory</T>}>
-                <div className={styles.metricBlock}>
-                  <span className={styles.mono}>
-                    {stats.memUsage} ({stats.memPerc})
-                  </span>
-                  <LineProgress percent={memPair?.percent ?? parsePercent(stats.memPerc)} />
-                </div>
-              </PropRow>
-              <PropRow label={<T>Network I/O</T>} hidden={!stats.netIo}>
-                <span className={styles.mono}>{stats.netIo}</span>
-              </PropRow>
-              <PropRow label={<T>Block I/O</T>} hidden={!stats.blockIo}>
-                <span className={styles.mono}>{stats.blockIo}</span>
-              </PropRow>
-              <PropRow label={<T>PIDs</T>} hidden={!stats.pids}>
-                <span className={styles.mono}>{stats.pids}</span>
-              </PropRow>
-            </div>
-          ) : (
-            <div className={styles.emptySection}>
-              {statsLoading ? (
-                <>
-                  <Spinner size={12} /> <T>Loading…</T>
-                </>
-              ) : (
-                <T>Metrics unavailable</T>
-              )}
-            </div>
-          )}
-        </>
-      )}
+      <ContainerResourcesSection
+        container={container}
+        running={running}
+        samples={statsSamples}
+        statsLoading={statsLoading}
+        paused={statsPaused}
+        onTogglePause={() => setStatsPaused((p) => !p)}
+        onClearHistory={() => clearContainerStatsHistory(statsScope)}
+        inspect={inspect}
+        devStatus={devStatus}
+        extraLimitActions={
+          isDevContainer(container) && running && devContainerFolderOf(container)
+            ? [
+                {
+                  id: "changeLimits",
+                  label: tx("Change Limits…"),
+                  run: () => {
+                    const latestMem =
+                      statsSamples.length > 0 ? statsSamples[statsSamples.length - 1]!.memUsedBytes : null;
+                    void openServiceDevContainerLimitsDialog(conn, container, devStatus, latestMem);
+                  },
+                },
+              ]
+            : undefined
+        }
+      />
 
       <SectionBanner>
         <T>Port Bindings</T>
@@ -1984,6 +2030,8 @@ export function NetworkDashboard({
   );
 }
 
+const EMPTY_COMPOSE_TICKS: readonly ComposeStatsTick[] = [];
+
 export function ComposeProjectDashboard({
   conn,
   project,
@@ -1995,6 +2043,7 @@ export function ComposeProjectDashboard({
   containers: DockerContainer[];
   snapshot: DockerSnapshot;
 }) {
+  const tx = useTx();
   const txTemplate = useTxTemplate();
   const target: DockerTarget = {
     conn,
@@ -2029,7 +2078,34 @@ export function ComposeProjectDashboard({
         .join("\0"),
     [containers],
   );
-  const { byId: activeStats, loading: statsLoading } = useLiveContainerStats(conn, runningIdsKey);
+  const [statsPaused, setStatsPaused] = useState(false);
+  const [scrubbedTs, setScrubbedTs] = useState<number | null>(null);
+  const composeScope = composeStatsScope(conn, project);
+  const composeTicks = useComposeStatsStore((s) => s.byScope[composeScope] ?? EMPTY_COMPOSE_TICKS);
+  const { byId: activeStats, loading: statsLoading } = useLiveContainerStats(
+    conn,
+    runningIdsKey,
+    statsPaused,
+    (byId, ts) => pushComposeStatsTick(composeScope, byId, ts),
+  );
+
+  const aggregateSamples = useMemo(() => composeTicks.map((tick) => tick.aggregate), [composeTicks]);
+  const scrubbedTick = useMemo(
+    () => (scrubbedTs !== null ? (composeTicks.find((tick) => tick.timestampMs === scrubbedTs) ?? null) : null),
+    [composeTicks, scrubbedTs],
+  );
+  const tableStats = scrubbedTick ? scrubbedTick.byId : activeStats;
+  const totalTableMemBytes = useMemo(() => {
+    let sum = 0;
+    for (const c of containers) {
+      const s = tableStats[c.id];
+      if (s) sum += parseUsagePair(s.memUsage).usedBytes;
+    }
+    return sum;
+  }, [containers, tableStats]);
+  const count = runningCount;
+  const clock = scrubbedTick ? formatLocalClock(scrubbedTick.timestampMs) : null;
+  const showProjectCharts = runningCount > 0 || aggregateSamples.length > 0;
 
   return (
     <div className={styles.detailBody}>
@@ -2078,7 +2154,15 @@ export function ComposeProjectDashboard({
           </PropRow>
         </div>
 
-        <SectionBanner>
+        <SectionBanner
+          action={
+            clock ? (
+              <span className={styles.statsScrubTime} aria-live="polite">
+                {tx`Snapshot ${clock}`}
+              </span>
+            ) : undefined
+          }
+        >
           <T>Services</T>
         </SectionBanner>
         <div className={styles.composeTableWrap}>
@@ -2098,10 +2182,10 @@ export function ComposeProjectDashboard({
                   <T>Memory</T>
                 </th>
                 <th>
-                  <T>Network I/O</T>
+                  <T>Disk I/O</T>
                 </th>
                 <th>
-                  <T>Block I/O</T>
+                  <T>Network I/O</T>
                 </th>
                 <th>
                   <T>PIDs</T>
@@ -2111,10 +2195,15 @@ export function ComposeProjectDashboard({
             <tbody>
               {containers.map((c) => {
                 const running = isRunning(c);
-                const stats = running ? activeStats[c.id] : undefined;
+                const stats = scrubbedTick ? tableStats[c.id] : running ? tableStats[c.id] : undefined;
                 const cpuPct = stats ? parsePercent(stats.cpuPerc) : 0;
                 const memPair = stats ? parseUsagePair(stats.memUsage) : null;
                 const memPct = memPair ? memPair.percent : stats ? parsePercent(stats.memPerc) : 0;
+                // When multiple uncapped replicas share a large VM (memPct < 10%), scale the
+                // table bar by each service's share of total stack memory so hotspots stand out.
+                const useStackShare =
+                  runningCount > 1 && memPct < 10 && totalTableMemBytes > 0 && (memPair?.usedBytes ?? 0) > 0;
+                const memBarPct = useStackShare ? ((memPair?.usedBytes ?? 0) / totalTableMemBytes) * 100 : memPct;
                 return (
                   <tr key={c.id}>
                     <td className={styles.composeServiceCell}>
@@ -2147,7 +2236,7 @@ export function ComposeProjectDashboard({
                           <span className={styles.mono}>
                             {stats.memUsage} ({stats.memPerc})
                           </span>
-                          <LineProgress percent={memPct} />
+                          <LineProgress percent={memBarPct} tone={useStackShare ? "normal" : "auto"} />
                         </div>
                       ) : running && statsLoading ? (
                         <span className={styles.mutedMeta}>
@@ -2158,10 +2247,10 @@ export function ComposeProjectDashboard({
                       )}
                     </td>
                     <td className={clsx(styles.mono, styles.nowrapCell)}>
-                      {stats?.netIo || <span className={styles.mutedMeta}>—</span>}
+                      {stats?.blockIo || <span className={styles.mutedMeta}>—</span>}
                     </td>
                     <td className={clsx(styles.mono, styles.nowrapCell)}>
-                      {stats?.blockIo || <span className={styles.mutedMeta}>—</span>}
+                      {stats?.netIo || <span className={styles.mutedMeta}>—</span>}
                     </td>
                     <td className={clsx(styles.mono, styles.nowrapCell)}>
                       {stats?.pids || <span className={styles.mutedMeta}>—</span>}
@@ -2172,6 +2261,31 @@ export function ComposeProjectDashboard({
             </tbody>
           </table>
         </div>
+
+        {showProjectCharts && (
+          <ContainerStatsCharts
+            bannerTitle={<T>Project Resource Usage</T>}
+            statusMeta={count > 0 ? tx`${count} running` : null}
+            multiContainer={containers.length > 1}
+            samples={aggregateSamples}
+            running={runningCount > 0}
+            paused={statsPaused}
+            statsLoading={statsLoading}
+            onTogglePause={() => setStatsPaused((p) => !p)}
+            onClear={() => {
+              setScrubbedTs(null);
+              clearComposeStatsHistory(composeScope);
+            }}
+            onActiveTimestampChange={setScrubbedTs}
+            cpuLimit={null}
+            cpuLimitText={null}
+            vmCpuText={null}
+            memoryLimitBytes={null}
+            memLimitText={null}
+            vmMemText={null}
+            sourceLabel={null}
+          />
+        )}
 
         <SectionBanner
           action={

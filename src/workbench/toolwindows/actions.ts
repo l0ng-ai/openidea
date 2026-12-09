@@ -2,9 +2,11 @@ import { registerAction, registerActions, retitleAction, type Action } from "@/p
 import { setContext } from "@/platform/context";
 import { formatMessage, tx } from "@/platform/i18n";
 import { occurrenceNavigator, showStatusInfo, useContributions } from "../contributions";
+import { scrollFocusedTreeToCenter } from "@/ui/Tree";
 import { isDistractionFree, setDistractionFree } from "../distractionFree";
 import { focusEditor } from "../focus";
 import { chooseItem, promptInput } from "../inputDialogs";
+import { toggleMaximizeActiveView } from "../maximizeActiveView";
 import { confirm } from "../messages";
 import {
   deleteLayout,
@@ -277,6 +279,14 @@ export function installToolWindowActions(): () => void {
       run: () => focusEditor(),
     },
     {
+      id: "tree.scrollToCenter",
+      title: "Scroll Tree to Center",
+      category: "Navigate",
+      keywords: ["tree", "selection", "scroll to center"],
+      when: "treeFocus && !popupOpen",
+      run: () => scrollFocusedTreeToCenter(),
+    },
+    {
       id: "navigate.nextOccurrence",
       title: "Next Occurrence",
       category: "Navigate",
@@ -305,6 +315,15 @@ export function installToolWindowActions(): () => void {
         const id = s.focused ?? s.lastActive;
         if (id) toggleMaximizeToolWindow(id);
       },
+    },
+    {
+      id: "window.maximizeActiveView",
+      title: "Maximize Active View",
+      description:
+        "Maximizes or restores the focused tool window, or hides all tool windows and squeezes other split editors to maximize the active editor tab.",
+      category: "Window",
+      keywords: ["maximize", "restore", "editor", "tool window", "split", "toggle", "squeeze", "pane"],
+      run: toggleMaximizeActiveView,
     },
     // IDEA's DockPinnedMode / DockUnpinnedMode / UndockMode (Float and Window are separate OS windows, not here).
     ...(

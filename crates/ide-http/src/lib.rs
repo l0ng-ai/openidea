@@ -5,13 +5,21 @@
 //! timed) and [`history`] keeps the responses. [`client`] builds every HTTP client
 //! of the backend, with the proxy of System Settings › HTTP Proxy.
 
+mod body;
+mod charset;
 pub mod client;
 pub mod curl;
 pub mod env;
 pub mod exec;
 pub mod history;
+#[cfg(target_os = "macos")]
+mod pac;
+#[cfg(target_os = "macos")]
+pub use pac::system_pac_route;
 pub mod parse;
+pub mod tunnel;
 
+pub use body::RequestBody;
 pub use env::Environments;
 pub use exec::{HttpResponse, PreparedRequest};
 pub use history::{History, HistoryEntry, HttpExchange};
@@ -84,6 +92,24 @@ pub fn prepare(input: &RunInput<'_>) -> IdeResult<PreparedRequest> {
         .ok_or_else(|| IdeError::not_found(format!("no request #{}", input.index + 1)))?;
     let envs = Environments::load(input.file, input.root)?;
     exec::prepare(raw, &parsed.variables, &envs, input.env, input.file.and_then(Path::parent))
+}
+
+/// Raw `< file` include paths of request `index` of `text`, as written (unsubstituted).
+pub fn body_files(text: &str, index: u32) -> Vec<String> {
+    let parsed = parse::parse(text);
+    parsed
+        .requests
+        .get(index as usize)
+        .map(|r| {
+            r.body
+                .iter()
+                .filter_map(|p| match p {
+                    parse::BodyPart::File(f) => Some(f.clone()),
+                    parse::BodyPart::Text(_) => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Convert to cURL and Copy: request `index` of `text`, resolved, as a cURL command.

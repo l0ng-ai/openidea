@@ -246,6 +246,32 @@ pub fn mcp_server_status(host: &Host, window: &str) -> IdeResult<McpServerStatus
     })
 }
 
+/// Lists the tools advertised by OpenIDEA's built-in MCP server (core IDE tools plus
+/// enabled plugin-contributed `mcpTools`) for the window's project.
+#[command(trust = always)]
+pub fn mcp_server_tools(host: &Host, window: &str) -> IdeResult<ide_agent::McpProbeResult> {
+    let started = Instant::now();
+    let disabled = super::disabled_tools(host);
+    let tools = super::list_tools_for_window(host, window)
+        .into_iter()
+        .map(|(group, tool)| ide_agent::McpToolSummary {
+            disabled: disabled.contains(&tool.name),
+            name: tool.name,
+            description: (!tool.description.trim().is_empty()).then_some(tool.description),
+            category: Some(group.to_owned()),
+        })
+        .collect();
+    Ok(ide_agent::McpProbeResult {
+        ok: true,
+        server_name: Some("OpenIDEA".into()),
+        server_version: Some(env!("CARGO_PKG_VERSION").into()),
+        protocol_version: Some(ide_mcp::PROTOCOL_VERSION.into()),
+        tools,
+        duration_ms: u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX),
+        error: None,
+    })
+}
+
 /// Settings › Agents › IDE MCP Server › Regenerate Token: forgets the kept token, and restarts the
 /// server with a new one. Clients configured with the old token stop working.
 #[command(trust = outside_restricted)]
@@ -299,6 +325,19 @@ pub fn mcp_respond(host: &Host, window: &str, id: u32, allow: bool, error: Optio
     host.mcp_requests.answer(host.owner_window(window), id, allow, error)
 }
 
+/// Like `mcp_respond`, with a value for requests that ask for one (the started debug session id).
+#[command(trust = trusted)]
+pub fn mcp_respond_with(
+    host: &Host,
+    window: &str,
+    id: u32,
+    allow: bool,
+    error: Option<String>,
+    value: Option<String>,
+) -> IdeResult<()> {
+    host.mcp_requests.answer_with(host.owner_window(window), id, allow, error, value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,6 +354,59 @@ mod tests {
         assert_eq!(port_to_wait_for((local, 51234), Some(64342)), None);
         assert_eq!(port_to_wait_for((local, 64342), None), None);
     }
+
+    #[tokio::test]
+    async fn mcp_server_tools_lists_core_tools_and_respects_restricted_mode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let project_dir = base.join("sample");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        let host = Arc::new(Host::new(crate::HostConfig::for_test(&base)));
+
+        // Without an open project (e.g. Welcome screen Settings), all built-in tools are listed.
+        let without_project = mcp_server_tools(&host, "welcome").unwrap();
+        assert!(without_project.ok);
+        assert_eq!(without_project.server_name.as_deref(), Some("OpenIDEA"));
+        assert!(without_project.tools.iter().any(|t| t.name == "search_text"));
+        assert!(without_project.tools.iter().any(|t| t.name == "run_command"));
+
+        // Opening an untrusted project filters out write/run tools, matching Registry::tools.
+        host.open_project("main", &project_dir).unwrap();
+        let restricted = mcp_server_tools(&host, "main").unwrap();
+        assert!(restricted.ok);
+        assert!(restricted.tools.iter().any(|t| t.name == "search_text"));
+        assert!(!restricted.tools.iter().any(|t| t.name == "run_command"));
+        assert!(restricted.tools.len() < without_project.tools.len());
+
+        // Trusting the project restores the full tool set.
+        host.set_project_trust(&project_dir, true, false).await.unwrap();
+        let trusted = mcp_server_tools(&host, "main").unwrap();
+        assert_eq!(trusted.tools.len(), without_project.tools.len());
+        assert!(trusted.tools.iter().any(|t| t.name == "run_command"));
+
+        // A tool turned off in the settings is still shown there, by its group, but clients
+        // neither see nor run it.
+        host.global_settings
+            .set(
+                ide_workspace::settings::SettingsScope::Global,
+                "mcpServer.disabledTools",
+                serde_json::json!(["run_command"]),
+            )
+            .unwrap();
+        let listed = mcp_server_tools(&host, "main").unwrap();
+        let run = listed.tools.iter().find(|t| t.name == "run_command").unwrap();
+        assert!(run.disabled);
+        assert_eq!(run.category.as_deref(), Some("Run"));
+        assert!(!listed.tools.iter().find(|t| t.name == "search_text").unwrap().disabled);
+        let registry = super::super::Registry::new(host.clone());
+        use ide_mcp::ToolRegistry;
+        let offered = registry.tools(&project_dir).unwrap();
+        assert!(!offered.iter().any(|t| t.name == "run_command"));
+        assert!(offered.iter().any(|t| t.name == "search_text"));
+        let refused =
+            registry.call(&project_dir, "run_command", r#"{"command":"true"}"#, ide_core::CancellationToken::new());
+        assert!(matches!(refused, Err(ide_mcp::ToolCallError::Failed(m)) if m.contains("turned off")));
+    }
 }
 
 ide_command::domain!(
@@ -323,7 +415,9 @@ ide_command::domain!(
     mcp_background_projects,
     mcp_regenerate_token,
     mcp_respond,
+    mcp_respond_with,
     mcp_server_status,
+    mcp_server_tools,
     mcp_ui_ready,
     mcp_unload_background_project,
 );

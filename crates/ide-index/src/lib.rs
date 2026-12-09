@@ -19,6 +19,7 @@ use std::time::Duration;
 mod data;
 mod filter;
 mod matching;
+pub mod python_library;
 mod store;
 mod worker;
 
@@ -52,6 +53,8 @@ pub struct SymbolMatch {
     pub path: ide_core::IpcPath,
     pub rel_path: String,
     pub range: Range,
+    /// Whether the declaration carries its implementation (not a C/C++ prototype).
+    pub definition: bool,
     pub score: u32,
     /// Matched char indices within `name`.
     pub indices: MatchIndices,
@@ -90,6 +93,18 @@ pub struct IndexStatus {
 pub struct ExtensionCount {
     pub extension: String,
     pub files: u32,
+}
+
+/// Outcome of a cooperatively interruptible [`ProjectIndex::files_matching_until`] query.
+#[derive(Debug, PartialEq, Eq)]
+pub enum FilesMatch {
+    /// Matching files (up to `limit`).
+    Found(Vec<PathBuf>),
+    /// The index currently holds no files (`file_count == 0`, either before initial indexing or in
+    /// an empty project); callers may fall back to walking the disk.
+    Empty,
+    /// Cooperative `stopped` predicate tripped before completion.
+    Interrupted,
 }
 
 pub struct ProjectIndex {
@@ -165,14 +180,18 @@ impl ProjectIndex {
 
     /// Changes what is indexed besides the root (content roots) and the exclude
     /// globs, rescanning in the background (unchanged files are not re-read).
+    /// When exclusions only tighten without changing roots, already-indexed
+    /// paths are pruned in place instead of re-walking the whole project.
     /// Returns whether anything changed.
     pub fn set_scope(&self, content_roots: impl Into<IndexRoots>, excludes: Vec<String>) -> bool {
         let content_roots = content_roots.into();
-        if self.shared.filter().same_config(&content_roots, &excludes) {
+        let current = self.shared.filter();
+        if current.same_config(&content_roots, &excludes) {
             return false;
         }
+        let prune_only = current.strictly_narrowed(&content_roots, &excludes);
         self.shared.set_filter(filter::PathFilter::new(&self.root, &content_roots, &excludes));
-        self.shared.enqueue(Job::Rescan);
+        self.shared.enqueue(if prune_only { Job::PruneExcluded } else { Job::Rescan });
         true
     }
 
@@ -228,6 +247,7 @@ impl ProjectIndex {
                     kind: s.kind,
                     container: s.container.map(ToString::to_string),
                     range: s.range,
+                    definition: s.definition,
                     bases: s.bases.split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
                 })
                 .collect(),
@@ -239,17 +259,23 @@ impl ProjectIndex {
     /// graph from it, so it needs no language server's type hierarchy.
     pub fn inheritance(&self) -> Vec<ClassDecl> {
         let data = self.shared.data.read();
-        let mut out = Vec::new();
+        let classes: usize = data
+            .files
+            .iter()
+            .flatten()
+            .map(|e| (e.sym_start..e.sym_start + e.sym_len).filter(|&i| data.syms.kind(i) == SymbolKind::Class).count())
+            .sum();
+        let mut out = Vec::with_capacity(classes);
         for entry in data.files.iter().flatten() {
-            for s in data.symbols_of(entry) {
-                if s.kind != SymbolKind::Class {
+            for i in entry.sym_start..entry.sym_start + entry.sym_len {
+                if data.syms.kind(i) != SymbolKind::Class {
                     continue;
                 }
                 out.push(ClassDecl {
                     path: entry.path.clone(),
-                    name: s.name.to_owned(),
-                    range: s.range,
-                    bases: s.bases.split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
+                    name: data.syms.name(i).to_owned(),
+                    range: data.syms.range(i),
+                    bases: data.syms.bases(i).split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
                 });
             }
         }
@@ -257,7 +283,8 @@ impl ProjectIndex {
     }
 
     /// Bounded file inventory for background plugin indexers; honors the same
-    /// project/exclude scope as search and never walks the filesystem.
+    /// project/exclude scope as search, leaves VCS-ignored files out and never
+    /// walks the filesystem.
     pub fn files_with_extensions(&self, extensions: &[String], limit: usize) -> Vec<PathBuf> {
         self.shared
             .data
@@ -265,6 +292,7 @@ impl ProjectIndex {
             .files
             .iter()
             .flatten()
+            .filter(|f| !f.ignored)
             .filter(|f| f.path.extension().and_then(|e| e.to_str()).is_some_and(|e| extensions.iter().any(|x| x == e)))
             .take(limit)
             .map(|f| f.path.clone())
@@ -314,22 +342,70 @@ impl ProjectIndex {
     /// `dir` satisfies `matches`: a file list without walking the disk. `None` while nothing is
     /// indexed yet (first scan without a cache).
     pub fn files_matching(&self, dir: &Path, matches: impl Fn(&Path) -> bool, limit: usize) -> Option<Vec<PathBuf>> {
-        let d = self.shared.data.read();
-        if d.file_count == 0 {
-            return None;
+        match self.files_matching_until(dir, |_| true, matches, limit, &|| false) {
+            FilesMatch::Found(files) => Some(files),
+            FilesMatch::Empty | FilesMatch::Interrupted => None,
         }
+    }
+
+    /// Like [`Self::files_matching`], scanning contiguous [`HotFiles`] with an optional basename
+    /// pre-filter for UTF-8 names and cooperative interruption (`stopped`), including lock waits.
+    pub fn files_matching_until(
+        &self,
+        dir: &Path,
+        name_matches: impl Fn(&str) -> bool,
+        matches: impl Fn(&Path) -> bool,
+        limit: usize,
+        stopped: &impl Fn() -> bool,
+    ) -> FilesMatch {
+        let d = loop {
+            if stopped() {
+                return FilesMatch::Interrupted;
+            }
+            if let Some(data) = self.shared.data.try_read_for(Duration::from_millis(1)) {
+                break data;
+            }
+        };
+        if d.file_count == 0 {
+            return FilesMatch::Empty;
+        }
+        if limit == 0 {
+            return FilesMatch::Found(Vec::new());
+        }
+
+        let arena = d.hot.text();
         let mut out = Vec::new();
-        for file in d.files.iter().flatten().filter(|f| !f.ignored) {
-            if out.len() >= limit {
-                break;
+        for (slot, row) in d.hot.rows.iter().enumerate() {
+            if slot & 0xfff == 0 && stopped() {
+                return FilesMatch::Interrupted;
+            }
+            if !row.live || row.ignored {
+                continue;
+            }
+            let name = row.name(arena);
+            let name_matched = name_matches(name);
+            // A rejected display name might contain replacement characters for invalid UTF-8.
+            if !name_matched && (row.ascii || !name.contains('\u{fffd}')) {
+                continue;
+            }
+            let Some(file) = &d.files[slot] else { continue };
+            debug_assert_eq!(file.ignored, row.ignored);
+            if !name_matched && file.path.file_name().and_then(OsStr::to_str).is_some() {
+                continue;
             }
             if let Ok(rel) = file.path.strip_prefix(dir)
                 && matches(rel)
             {
                 out.push(file.path.clone());
+                if out.len() >= limit {
+                    break;
+                }
             }
         }
-        Some(out)
+        if stopped() {
+            return FilesMatch::Interrupted;
+        }
+        FilesMatch::Found(out)
     }
 
     /// Fuzzy search for folders that hold indexed files; `rel_path` ends in `/`.
@@ -389,6 +465,11 @@ impl ProjectIndex {
         limit: usize,
     ) -> Vec<SymbolMatch> {
         matching::symbols_named_within(&self.shared.data.read(), name, kind, roots, limit)
+    }
+
+    /// Symbols of `kind` whose name starts with `prefix`, by path then position.
+    pub fn symbols_prefixed(&self, prefix: &str, kind: SymbolKind, limit: usize) -> Vec<SymbolMatch> {
+        matching::symbols_prefixed(&self.shared.data.read(), prefix, kind, limit)
     }
 
     /// Symbols named exactly one of `names` whose file is inside `root`, at most `limit` per name.
@@ -587,6 +668,7 @@ pub mod bench_support {
                         kind: if k % 3 == 0 { SymbolKind::Class } else { SymbolKind::Method },
                         container: (k % 3 != 0).then(|| format!("{w}{s}")),
                         range: Range::default(),
+                        definition: true,
                         bases: Vec::new(),
                     })
                     .collect();

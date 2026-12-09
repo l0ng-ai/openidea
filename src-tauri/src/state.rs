@@ -23,6 +23,8 @@ pub struct AppState {
     pub askpass: Option<ide_ssh::askpass::AskpassServer>,
     /// Remote development connections, by window label.
     pub remote_dev: crate::remote_dev::Connections,
+    /// Built-in loopback HTTP `/api/file/<path>:<line>` server.
+    pub built_in_server: crate::built_in_server::BuiltInServer,
     /// Broadcasts to every window.
     pub sink: SharedSink,
 }
@@ -112,11 +114,15 @@ impl AppState {
                 runtime,
                 project_environment: false,
             })
-            .with_local_database_tunnels(),
+            .with_local_desktop()
+            .with_local_database_tunnels()
+            .with_subversion(true)
+            .with_global_sink(global_sink.clone()),
         );
         let announce = global_sink.clone();
         host.set_background_projects_observer(Arc::new(move || announce.emit(IdeEvent::McpBackgroundProjectsChanged)));
         host.start_background_sweeper();
+        host.automations.start(&host);
         Ok(Self {
             recent: RecentProjects::load(&config_dir),
             updates: Default::default(),
@@ -124,6 +130,7 @@ impl AppState {
             sink: global_sink,
             plugins: crate::commands::plugin::create_host(&app, &data_dir, &host)?,
             remote_dev: crate::remote_dev::Connections::default(),
+            built_in_server: crate::built_in_server::BuiltInServer::default(),
             host,
             startup: Startup {
                 process_to_main,
@@ -167,15 +174,7 @@ impl AppState {
     }
 
     pub fn record_project(&self, project: &Project) -> IdeResult<()> {
-        let info = ide_host::ops::project::info(project);
-        let attached = info.workspace.as_ref().is_some_and(|w| !w.is_container(&project.root));
-        let branch = if attached {
-            None
-        } else {
-            project.repos.read().primary().and_then(|r| r.branch_info().ok()).and_then(|b| b.head)
-        };
-        self.recent.touch(&project.root, branch)?;
-        self.recent.rename(&project.root, Some(&info.display_name))?;
+        ide_host::ops::project::record_recent(&self.recent, project)?;
         crate::jump_list::refresh(&self.app, self.recent.list());
         Ok(())
     }
@@ -197,9 +196,13 @@ impl AppState {
     /// Called on the event-loop thread (window destruction, the `close_project`
     /// command), so it must not wait for the project's workers to shut down.
     pub fn close_project(&self, window: &str) {
+        self.close_project_with(window, ide_agent::AgentShutdownReason::WindowClose);
+    }
+
+    pub fn close_project_with(&self, window: &str, reason: ide_agent::AgentShutdownReason) {
         crate::system_notifications::clear_window(window);
         self.remote_dev.disconnect(window);
-        self.host.close_project_detached(window);
+        self.host.close_project_detached_with(window, reason);
     }
 }
 
@@ -242,12 +245,11 @@ fn start_askpass(app: &AppHandle) -> Option<ide_ssh::askpass::AskpassServer> {
     let on_prompt = Arc::new(move |p: ide_ssh::askpass::AskpassPrompt| {
         // A focused Settings window hands the prompt to its project window.
         let window = crate::windows::target_window(&handle).map(|w| AppState::owner_window(w.label()).to_owned());
-        let remember = ide_ssh::askpass::remembers(&p.prompt);
         TauriSink { app: handle.clone(), window }.emit(IdeEvent::Askpass {
             id: p.id,
             prompt: p.prompt,
             kind: p.kind,
-            remember,
+            remember: p.remember,
         });
     });
     match ide_ssh::askpass::AskpassServer::start(exe, on_prompt) {

@@ -35,17 +35,26 @@ pub(crate) const SOURCES: &[(&str, &str)] = generators![
     "astro",
     "nestjs",
     "express",
+    "fastify",
+    "hono",
+    "elysia",
+    "vue",
+    "expo",
+    "electron",
     // Systems
     "go",
     "rust",
     "cpp",
     "zig",
+    "odin",
     // .NET
     "dotnet",
     // PHP
     "php",
     "laravel",
     "symfony",
+    "codeigniter",
+    "cakephp",
     // Ruby
     "ruby",
     "rails",
@@ -53,6 +62,8 @@ pub(crate) const SOURCES: &[(&str, &str)] = generators![
     "dart",
     "flutter",
     "swift",
+    "apple-app",
+    "apple-framework",
     "elixir",
     "phoenix",
     "haskell",
@@ -89,8 +100,8 @@ pub(crate) fn when_map(when: &When) -> BTreeMap<String, Vec<String>> {
 
 pub(crate) fn field(def: &FieldDef) -> Field {
     let kind = match &def.kind {
-        FieldKindDef::Text { pattern, placeholder } => {
-            FieldKind::Text { pattern: pattern.clone(), placeholder: placeholder.clone() }
+        FieldKindDef::Text { pattern, placeholder, readonly } => {
+            FieldKind::Text { pattern: pattern.clone(), placeholder: placeholder.clone(), readonly: *readonly }
         }
         FieldKindDef::Choice { options, segmented } => FieldKind::Choice {
             options: options
@@ -114,6 +125,7 @@ pub(crate) fn field(def: &FieldDef) -> Field {
         default: def.default.clone(),
         visible: when_map(&def.visible),
         hint: def.hint.clone(),
+        remember: def.remember,
     }
 }
 
@@ -125,6 +137,9 @@ pub(crate) fn info(def: &Def) -> GeneratorInfo {
         icon: def.icon.clone(),
         order: def.order,
         description: def.description.clone(),
+        platforms: def.platforms.clone(),
+        section: def.section.clone(),
+        name_pattern: def.name_pattern.clone(),
         git: def.git,
         fields: def.fields.iter().map(field).collect(),
         directory: def.directory.clone(),
@@ -167,6 +182,7 @@ mod tests {
             match arg {
                 ArgDef::Plain(a) => out.push(a),
                 ArgDef::When { args, .. } => out.extend(args.iter().map(String::as_str)),
+                ArgDef::Options { .. } => {}
             }
         }
         out.extend(step.env.values().map(String::as_str));
@@ -229,6 +245,9 @@ mod tests {
         for def in all() {
             let mut known: BTreeSet<&str> = def.fields.iter().map(|f| f.id.as_str()).collect();
             known.insert("name");
+            if !def.platforms.is_empty() {
+                known.insert("platform");
+            }
             let mut ids = BTreeSet::new();
             for f in &def.fields {
                 assert!(ids.insert(&f.id), "{}: field `{}` twice", def.id, f.id);
@@ -304,6 +323,11 @@ mod tests {
         let mut out = Vec::new();
         if !def.description.is_empty() {
             out.push(def.description.clone());
+        }
+        if !def.platforms.is_empty() {
+            // The Xcode Project chooser's tiles and sections.
+            out.push(def.name.clone());
+            out.push(def.section.clone());
         }
         for f in &def.fields {
             out.push(f.label.clone());

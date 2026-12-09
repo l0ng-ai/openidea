@@ -2,7 +2,7 @@
 //! definition, Find Usages, hover, diagnostics with a quick fix, an intention, rename,
 //! formatting, parameter info, the Structure view, auto-import, Optimize Imports and moving a
 //! file — on its `fixtures/` project, through the `ops` the app's commands call and the
-//! language server the app starts by default.
+//! language server installed by CI (jdtls for Java).
 //!
 //! `#[ignore]`d because they need the servers installed. CI's `Language smoke` job installs
 //! pinned versions and runs one language per job:
@@ -124,6 +124,8 @@ struct Smoke {
     root: PathBuf,
     events: Events,
     warm_up: Duration,
+    /// The test's name: its log file under `OPENIDEA_SMOKE_LOG_DIR`.
+    test: String,
     _tmp: tempfile::TempDir,
 }
 
@@ -154,6 +156,29 @@ fn utf16_len(s: &str) -> u32 {
     s.encode_utf16().count() as u32
 }
 
+/// Copies the log files below `from` (up to 8 MiB each) into `to`, named by their path below `base`.
+fn collect_logs(base: &Path, from: &Path, to: &Path, depth: usize) {
+    let Ok(entries) = std::fs::read_dir(from) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() {
+            if depth < 12 {
+                collect_logs(base, &path, to, depth + 1);
+            }
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_log = name.ends_with(".log") || name.ends_with(".out");
+        if !is_log || entry.metadata().is_ok_and(|m| m.len() > 8 << 20) {
+            continue;
+        }
+        let flat = path.strip_prefix(base).unwrap_or(&path).to_string_lossy().replace(['/', '\\'], "__");
+        let _ = std::fs::create_dir_all(to);
+        let _ = std::fs::copy(&path, to.join(flat));
+    }
+}
+
 /// The 0-based line index and text of the first line containing `needle`.
 fn find_line<'a>(text: &'a str, needle: &str, what: &str) -> (u32, &'a str) {
     text.lines()
@@ -175,10 +200,25 @@ fn find_word(line: &str, word: &str) -> Option<usize> {
 
 impl Smoke {
     async fn start(language: &'static str, checks: &Checks) -> Self {
+        Self::open(language, checks.fixture, checks.files, checks.warm_up).await
+    }
+
+    /// Names the test, for its log.
+    fn named(mut self, test: &str) -> Self {
+        self.test = test.to_owned();
+        self
+    }
+
+    async fn open(
+        language: &'static str,
+        fixture: &'static str,
+        files: &'static [(&'static str, &'static str)],
+        warm_up: Duration,
+    ) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join(checks.fixture);
-        copy_dir(&fixture_dir(checks.fixture), &root);
-        for (path, text) in checks.files {
+        let root = dunce::canonicalize(tmp.path()).unwrap().join(fixture);
+        copy_dir(&fixture_dir(fixture), &root);
+        for (path, text) in files {
             let path = root.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
@@ -195,9 +235,57 @@ impl Smoke {
             }),
             ..common::host_config(&app)
         }));
+        if language == "java" {
+            // The Java checks assert jdtls diagnostics, actions and restart events.
+            host.global_settings
+                .set(
+                    ide_workspace::settings::SettingsScope::Global,
+                    "languageServers.java-analyzer.enabled",
+                    false.into(),
+                )
+                .unwrap();
+        }
         host.trust.decide(&root, true, false).unwrap();
         host.open_project(WINDOW, &root).unwrap();
-        Smoke { language, host, root, events, warm_up: checks.warm_up, _tmp: tmp }
+        Smoke { language, host, root, events, warm_up, test: language.to_owned(), _tmp: tmp }
+    }
+
+    /// Writes what happened to `OPENIDEA_SMOKE_LOG_DIR/<test>.log` (CI uploads it when a leg fails).
+    fn write_log(&self) {
+        let Some(dir) = std::env::var_os("OPENIDEA_SMOKE_LOG_DIR") else { return };
+        let dir = PathBuf::from(dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let mut out = format!(
+            "test: {}\nlanguage: {}\nproject: {}\npanicking: {}\n\nlanguage server events:\n",
+            self.test,
+            self.language,
+            self.root.display(),
+            std::thread::panicking()
+        );
+        // A panic in another task may have poisoned the lock: the events are still worth writing.
+        // Keep the newest events and cap the artifact: a long import can produce very many.
+        let events = self.events.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        for event in events.iter().rev().take(500).rev() {
+            if let IdeEvent::LanguageServer { name, status, message, .. } = event {
+                let detail = message.as_deref().map(|m| format!(" - {}", m.replace('\n', " | "))).unwrap_or_default();
+                out.push_str(&format!("  {name}: {status:?}{detail}\n"));
+            }
+        }
+        const MAX_LOG_BYTES: usize = 512 * 1024;
+        if out.len() > MAX_LOG_BYTES {
+            let mut start = out.len() - MAX_LOG_BYTES;
+            while !out.is_char_boundary(start) {
+                start += 1;
+            }
+            out =
+                format!("test: {}\nlanguage: {}\n[older events omitted]\n{}", self.test, self.language, &out[start..]);
+        }
+        let _ = std::fs::write(dir.join(format!("{}.log", self.test)), out);
+        if std::thread::panicking() {
+            // What the servers wrote themselves (jdtls's `.metadata/.log`, logs of the IDE's own).
+            let base = self._tmp.path().join("app");
+            collect_logs(&base, &base, &dir.join(format!("{}-server-logs", self.test)), 0);
+        }
     }
 
     fn fail(&self, check: &str, message: impl std::fmt::Display) -> ! {
@@ -350,10 +438,16 @@ impl Smoke {
     }
 
     async fn diagnostic(&self, file: &str, message: &str) -> Range {
+        self.diagnostic_since(file, message, 0).await
+    }
+
+    /// The range of the diagnostic `message` in `file`, from the events after the first `since`
+    /// (a restart's new instance, not the one before it).
+    async fn diagnostic_since(&self, file: &str, message: &str, since: usize) -> Range {
         let path = self.path(file);
         self.retry("diagnostics", self.warm_up, || async {
             let events = self.events.lock().unwrap();
-            let latest = events.iter().rev().filter_map(|e| match e {
+            let latest = events[since.min(events.len())..].iter().rev().filter_map(|e| match e {
                 IdeEvent::Diagnostics { path: p, items, source } if **p == *path => Some((source, items)),
                 _ => None,
             });
@@ -367,6 +461,27 @@ impl Smoke {
             Err(seen.into_iter().take(4).collect::<Vec<_>>())
         })
         .await
+    }
+
+    /// Waits until no server reports `message` for `file` any more.
+    async fn diagnostic_gone(&self, file: &str, message: &str) {
+        let path = self.path(file);
+        self.retry("diagnostics clear", self.warm_up, || async {
+            let events = self.events.lock().unwrap();
+            let mut sources = BTreeSet::new();
+            for e in events.iter().rev() {
+                // Each source's latest report is what the editor shows.
+                if let IdeEvent::Diagnostics { path: p, items, source } = e
+                    && **p == *path
+                    && sources.insert(source.clone())
+                    && items.iter().any(|d| d.message.contains(message))
+                {
+                    return Err(format!("{source} still reports {message:?}"));
+                }
+            }
+            Ok(())
+        })
+        .await;
     }
 
     /// The code actions over `range` (all kinds, as the ⌥⏎ popup asks), the one titled `title`.
@@ -542,6 +657,23 @@ impl Smoke {
         self.restore(doc, &before).await;
     }
 
+    /// Completion at the end of the typed line, once it offers the auto-import `control`, has
+    /// none labelled `label`.
+    async fn not_offered(&self, typed: Typed, label: &str, control: &str) {
+        let (doc, pos, before) = self.type_line(typed).await;
+        self.retry("completion without the item", self.warm_up, || async {
+            let list = ops::lsp::lsp_completion(&self.host, WINDOW, RequestId(7), doc, pos, None).await;
+            let labels: Vec<String> = match list {
+                Ok(l) => l.items.into_iter().map(|i| i.label).collect(),
+                Err(e) => vec![e.to_string()],
+            };
+            let has = |name: &str| labels.iter().any(|l| l == name);
+            if has(control) && !has(label) { Ok(()) } else { Err(labels) }
+        })
+        .await;
+        self.restore(doc, &before).await;
+    }
+
     async fn organize_imports(&self, import: Typed, expect: Imports) {
         let (doc, _, before) = self.type_line(import).await;
         let typed = import.text.trim();
@@ -634,14 +766,171 @@ impl Smoke {
         if let Some((from, to, referencing, result)) = c.file_move {
             self.file_move(from, to, referencing, result).await;
         }
+        self.shutdown().await;
+    }
+
+    async fn shutdown(&self) {
         let shutdown = self.host.project(WINDOW).unwrap().lsp.clone();
         let _ = tokio::time::timeout(Duration::from_secs(20), shutdown.shutdown_all()).await;
+    }
+
+    /// Runs the project's build tool in the project folder; fails with the end of its output.
+    async fn build(&self, build: (&'static str, &'static [&'static str]), when: &str) {
+        let (program, args) = build;
+        let program = if cfg!(windows) {
+            match program {
+                "mvn" => "mvn.cmd",
+                "gradle" => "gradle.bat",
+                other => other,
+            }
+        } else {
+            program
+        };
+        let (root, args) = (self.root.clone(), args);
+        let output = tokio::task::spawn_blocking(move || {
+            std::process::Command::new(program).args(args).current_dir(root).output()
+        })
+        .await
+        .unwrap_or_else(|e| self.fail("build", format_args!("the build task failed to finish: {e}")))
+        .unwrap_or_else(|e| self.fail("build", format_args!("cannot run {program}: {e}")));
+        if !output.status.success() {
+            let text =
+                format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            let tail: Vec<&str> = text.lines().rev().take(60).collect::<Vec<_>>().into_iter().rev().collect();
+            self.fail("build", format_args!("{program} {args:?} failed {when}:\n{}", tail.join("\n")));
+        }
+    }
+
+    /// Go to definition from `from` lands outside the project (a library's class).
+    async fn library_definition(&self, from: At) {
+        let (doc, pos) = self.locate(from).await;
+        self.retry("go to a library's definition", self.warm_up, || async {
+            let found = ops::lsp::lsp_goto(&self.host, WINDOW, doc, pos, GotoKind::Definition).await;
+            match &found {
+                Ok(locs) if !locs.is_empty() && locs.iter().all(|l| !l.path.starts_with(&self.root)) => Ok(()),
+                _ => Err(found.map(|l| l.into_iter().map(|l| l.path).collect::<Vec<_>>())),
+            }
+        })
+        .await;
+    }
+}
+
+impl Drop for Smoke {
+    fn drop(&mut self) {
+        self.write_log();
     }
 }
 
 async fn smoke(language: &'static str, checks: Checks) {
     let smoke = Smoke::start(language, &checks).await;
     smoke.run(&checks).await;
+}
+
+/// Restarting a language server keeps the editor and the server in step: the text typed but not
+/// saved reaches the new instance (it reports the same problem again), and navigation answers.
+async fn restart_recovers(language: &'static str, checks: Checks, server: &'static str, test: &'static str) {
+    let smoke = Smoke::start(language, &checks).await.named(test);
+    smoke.definition(checks.definition.0, checks.definition.1).await;
+    let q = checks.quick_fix;
+    let (doc, _, before) = smoke.type_line(q.typed).await;
+    smoke.diagnostic(q.typed.file, q.diagnostic).await;
+    let since = smoke.events.lock().unwrap().len();
+    let id = ops::lsp::lsp_servers(&smoke.host, WINDOW)
+        .unwrap()
+        .into_iter()
+        .find(|s| s.name == server)
+        .unwrap_or_else(|| smoke.fail("restart", format_args!("no {server} server is running")))
+        .id;
+    // A server that is still importing when the call gives up is not a failure: what counts is
+    // that it recovers, below.
+    let restarted = ops::lsp::lsp_restart(&smoke.host, WINDOW, id).await;
+    eprintln!("{test}: restart returned {restarted:?}");
+    smoke.diagnostic_since(q.typed.file, q.diagnostic, since).await;
+    smoke.definition(checks.definition.0, checks.definition.1).await;
+    let text = smoke.doc(q.typed.file).await.1;
+    if !text.contains(q.typed.text) {
+        smoke.fail("restart", format_args!("the unsaved line {:?} is gone from the buffer", q.typed.text));
+    }
+    smoke.restore(doc, &before).await;
+    smoke.shutdown().await;
+}
+
+/// Another program edits a file that is open and unmodified: the buffer follows the disk, the
+/// server learns of the new text (it reports a problem), and again when the file is restored.
+async fn external_change(language: &'static str, checks: Checks, test: &'static str) {
+    let smoke = Smoke::start(language, &checks).await.named(test);
+    smoke.definition(checks.definition.0, checks.definition.1).await;
+    let q = checks.quick_fix;
+    let path = smoke.path(q.typed.file);
+    // Open, and not modified.
+    let opened = ops::doc::doc_open(&smoke.host, WINDOW, path.clone()).await.unwrap();
+    if opened.dirty {
+        smoke.fail("external change", format_args!("{} is already modified", q.typed.file));
+    }
+    let original = std::fs::read_to_string(&path).unwrap();
+    let newline = if original.contains("\r\n") { "\r\n" } else { "\n" };
+    let after = original.find(q.typed.after).unwrap_or_else(|| panic!("{test}: no {:?}", q.typed.after));
+    let mut at = original[after..].find('\n').map_or(original.len(), |i| after + i);
+    if original[..at].ends_with('\r') {
+        at -= 1;
+    }
+    let edited = format!("{}{newline}{}{}", &original[..at], q.typed.text, &original[at..]);
+
+    std::fs::write(&path, &edited).unwrap();
+    smoke
+        .retry("the buffer follows the file on disk", Duration::from_secs(60), || async {
+            let text = smoke.doc(q.typed.file).await.1;
+            if text.contains(q.typed.text) { Ok(()) } else { Err(text.len()) }
+        })
+        .await;
+    smoke.diagnostic(q.typed.file, q.diagnostic).await;
+
+    std::fs::write(&path, &original).unwrap();
+    smoke
+        .retry("the buffer follows the restored file", Duration::from_secs(60), || async {
+            let text = smoke.doc(q.typed.file).await.1;
+            if text.contains(q.typed.text) { Err(text.len()) } else { Ok(()) }
+        })
+        .await;
+    smoke.diagnostic_gone(q.typed.file, q.diagnostic).await;
+    smoke.shutdown().await;
+}
+
+/// A project of two modules, one depending on the other and on a library.
+struct Modules {
+    fixture: &'static str,
+    warm_up: Duration,
+    /// Go to definition from a use in one module lands in the other.
+    across_modules: (At, At),
+    /// Go to definition from a library's class lands outside the project.
+    library: At,
+    /// Renaming this declaration edits these files of both modules.
+    rename: (At, &'static str, &'static [&'static str]),
+    /// The project's build tool compiles the project (program, arguments).
+    build: (&'static str, &'static [&'static str]),
+}
+
+/// Imports the project, resolves symbols across modules and in a library, renames across the
+/// modules, and the build tool still compiles the result.
+async fn multimodule(language: &'static str, m: Modules, test: &'static str) {
+    let smoke = Smoke::open(language, m.fixture, &[], m.warm_up).await.named(test);
+    // No server has a document yet: the baseline build does not compete with an import.
+    smoke.build(m.build, "before the rename").await;
+    smoke.definition(m.across_modules.0, m.across_modules.1).await;
+    smoke.library_definition(m.library).await;
+    let (symbol, to, files) = m.rename;
+    smoke.rename(symbol, to, files).await;
+    ops::doc::doc_save_all(&smoke.host, WINDOW)
+        .await
+        .unwrap_or_else(|e| smoke.fail("rename", format_args!("saving: {e}")));
+    for file in files {
+        let on_disk = std::fs::read_to_string(smoke.path(file)).unwrap();
+        if !on_disk.contains(to) {
+            smoke.fail("rename", format_args!("{file} on disk has no {to:?} after saving"));
+        }
+    }
+    smoke.build(m.build, "after the rename").await;
+    smoke.shutdown().await;
 }
 
 const TYPESCRIPT: Checks = Checks {
@@ -694,6 +983,202 @@ const TYPESCRIPT: Checks = Checks {
 #[ignore = "language smoke: needs vtsls"]
 async fn typescript() {
     smoke("typescript", TYPESCRIPT).await;
+}
+
+/// Code Style › TypeScript › Imports (#6072): each change reaches the running vtsls, and its
+/// auto-imports follow it: relative or path alias, `/index` or not, and excluded files and
+/// specifiers left out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs vtsls"]
+async fn typescript_import_style() {
+    let checks = Checks {
+        files: &[
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions": {"module": "ESNext", "moduleResolution": "Bundler", "strict": true,
+                    "noEmit": true, "allowImportingTsExtensions": true, "paths": {"@/*": ["./src/*"]}},
+                    "include": ["src"]}"#,
+            ),
+            ("src/lib/alpha.ts", "export function alphaHelper(): number {\n  return 1;\n}\n"),
+            // Never excluded, and matching what is typed (tsserver offers only those): the
+            // auto-import candidates are in the completion list.
+            ("src/lib/betaWord.ts", "export function betaWord(): number {\n  return 3;\n}\n"),
+            ("src/lib/hints.ts", "export function alphaHint(): number {\n  return 4;\n}\n"),
+            ("src/app/components/index.ts", "export function betaWidget(): number {\n  return 2;\n}\n"),
+            ("src/app/main.ts", "export const ready = true;\n"),
+            ("src/app/other.ts", "export const other = true;\n"),
+            ("src/app/third.ts", "export const third = true;\n"),
+            ("src/app/fourth.ts", "export const fourth = true;\n"),
+            ("src/app/fifth.ts", "export const fifth = true;\n"),
+        ],
+        ..TYPESCRIPT
+    };
+    let smoke = Smoke::start("typescript", &checks).await;
+    let lsp = smoke.host.project(WINDOW).unwrap().lsp.clone();
+    // Returns once vtsls has the change. A completion that runs before it fills tsserver's
+    // module specifier cache for that file under the old preferences, and that cache is keyed
+    // without `autoImportSpecifierExcludeRegexes`, so the file keeps the old answer.
+    let set = async |key: &str, value: &str| {
+        let scope = ide_workspace::settings::SettingsScope::Project;
+        let key = format!("editor.codeStyle.languages.typescript.{key}");
+        ops::project::settings_set(&smoke.host, WINDOW, scope, key, value.into()).unwrap();
+        lsp.reconfigure().await;
+    };
+    let alpha = typed("src/app/main.ts", "export const ready", "alphaH");
+    let beta = typed("src/app/main.ts", "export const ready", "betaW");
+    let import = |typed, label, result| AutoImport { typed, label, result };
+
+    set("importModuleSpecifier", r#""relative""#).await;
+    smoke.auto_import(import(alpha, "alphaHelper", r#"from "../lib/alpha""#)).await;
+    set("importModuleSpecifier", r#""non-relative""#).await;
+    smoke.auto_import(import(alpha, "alphaHelper", r#"from "@/lib/alpha""#)).await;
+
+    set("importModuleSpecifier", r#""relative""#).await;
+    set("importModuleSpecifierEnding", r#""index""#).await;
+    smoke.auto_import(import(beta, "betaWidget", r#"from "./components/index""#)).await;
+    set("importModuleSpecifierEnding", r#""minimal""#).await;
+    smoke.auto_import(import(beta, "betaWidget", r#"from "./components""#)).await;
+
+    // tsserver keeps the auto-import candidates of the file it last completed in until the
+    // program changes; other files see an exclusion at once.
+    set("autoImportFileExcludePatterns", r#"["**/index.ts"]"#).await;
+    smoke.not_offered(typed("src/app/other.ts", "export const other", "betaW"), "betaWidget", "betaWord").await;
+    set("autoImportSpecifierExcludeRegexes", r#"["lib/alpha$"]"#).await;
+    smoke.not_offered(typed("src/app/third.ts", "export const third", "alphaH"), "alphaHelper", "alphaHint").await;
+
+    // Emptied lists reach the server too: the symbols are offered again.
+    set("autoImportFileExcludePatterns", "[]").await;
+    let beta = typed("src/app/fourth.ts", "export const fourth", "betaW");
+    smoke.auto_import(import(beta, "betaWidget", r#"from "./components""#)).await;
+    set("autoImportSpecifierExcludeRegexes", "[]").await;
+    let alpha = typed("src/app/fifth.ts", "export const fifth", "alphaH");
+    smoke.auto_import(import(alpha, "alphaHelper", r#"from "../lib/alpha""#)).await;
+}
+
+/// The latest `tsc` diagnostics of `path` (Problems › TypeScript Project Errors), `None` before any.
+#[cfg(unix)]
+fn tsc_errors(events: &Events, path: &Path) -> Option<Vec<String>> {
+    events.lock().unwrap().iter().rev().find_map(|e| match e {
+        IdeEvent::Diagnostics { path: p, source, items } if source == "tsc" && **p == *path => {
+            Some(items.iter().map(|d| d.message.clone()).collect())
+        }
+        _ => None,
+    })
+}
+
+/// Problems › TypeScript Project Errors (#6073): the project's own `tsc --watch` reports the error
+/// an edit of one file causes in another that is not open, holds it back while that file is open,
+/// clears it once fixed, checks a solution with project references as well, and writes nothing
+/// into the project. TypeScript comes from `OPENIDEA_SMOKE_TYPESCRIPT` (a `typescript` package
+/// folder), else the global npm install.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs typescript"]
+async fn typescript_project_errors() {
+    let typescript = std::env::var_os("OPENIDEA_SMOKE_TYPESCRIPT").map_or_else(
+        || {
+            let out = std::process::Command::new("npm").args(["root", "-g"]).output().expect("npm root -g");
+            PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()).join("typescript")
+        },
+        PathBuf::from,
+    );
+    assert!(typescript.join("bin/tsc").is_file(), "no TypeScript in {}", typescript.display());
+    let checks = Checks {
+        files: &[
+            // Fails from the start: its error marks the end of the first compilation.
+            ("src/probe.ts", "export const probe: number = \"x\";\n"),
+            ("packages/tsconfig.json", r#"{"files": [], "references": [{"path": "./core"}, {"path": "./app"}]}"#),
+            (
+                "packages/core/tsconfig.json",
+                r#"{"compilerOptions": {"composite": true, "strict": true, "outDir": "out"}}"#,
+            ),
+            ("packages/core/index.ts", "export const version: number = 1;\n"),
+            (
+                "packages/app/tsconfig.json",
+                r#"{"compilerOptions": {"composite": true, "strict": true, "outDir": "out"}, "references": [{"path": "../core"}]}"#,
+            ),
+            (
+                "packages/app/index.ts",
+                "import { version } from \"../core/index\";\nexport const label: string = version;\n",
+            ),
+        ],
+        ..TYPESCRIPT
+    };
+    let smoke = Smoke::start("typescript", &checks).await;
+    let root = smoke.root.clone();
+    std::fs::create_dir_all(root.join("node_modules/.bin")).unwrap();
+    std::os::unix::fs::symlink(&typescript, root.join("node_modules/typescript")).unwrap();
+    std::os::unix::fs::symlink("../typescript/bin/tsc", root.join("node_modules/.bin/tsc")).unwrap();
+    async fn wait(what: &str, ok: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !ok() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+    let errors = |file: &str| tsc_errors(&smoke.events, &root.join(file));
+    let has = |file: &'static str, text: &'static str| {
+        move || errors(file).is_some_and(|e| e.iter().any(|m| m.contains(text)))
+    };
+    let clear = |file: &'static str| move || errors(file).is_some_and(|e| e.is_empty());
+    let set = |on: bool| {
+        let scope = ide_workspace::settings::SettingsScope::Project;
+        ops::project::settings_set(
+            &smoke.host,
+            WINDOW,
+            scope,
+            "languages.typescript.watchProblems".into(),
+            on.to_string(),
+        )
+        .unwrap();
+    };
+
+    set(true);
+    wait("the first compilation", has("src/probe.ts", "not assignable")).await;
+    wait("the solution's error", has("packages/app/index.ts", "not assignable to type 'string'")).await;
+
+    // Renaming an export in money.ts breaks index.ts, which is not open.
+    let money = root.join("src/money.ts");
+    let original = std::fs::read_to_string(&money).unwrap();
+    std::fs::write(&money, original.replace("export function formatMoney", "export function formatPrice")).unwrap();
+    wait("index.ts to break", has("src/index.ts", "formatMoney")).await;
+    assert_eq!(errors("src/money.ts"), None, "the edited file itself is fine");
+
+    // Open, it shows the language server's errors only; closed again, the watcher's.
+    let doc = ops::doc::doc_open(&smoke.host, WINDOW, root.join("src/index.ts")).await.unwrap();
+    wait("index.ts held back while open", clear("src/index.ts")).await;
+    ops::doc::doc_close(&smoke.host, WINDOW, doc.id).await.unwrap();
+    wait("index.ts back once closed", has("src/index.ts", "formatMoney")).await;
+
+    std::fs::write(&money, &original).unwrap();
+    // The fixture's own error (an unused function) stays.
+    let fixed =
+        move || errors("src/index.ts").is_some_and(|e| !e.is_empty() && !e.iter().any(|m| m.contains("formatMoney")));
+    wait("index.ts fixed", fixed).await;
+
+    set(false);
+    wait("every error cleared", || {
+        ["src/probe.ts", "src/index.ts", "packages/app/index.ts"].into_iter().all(|f| clear(f)())
+    })
+    .await;
+
+    // A background check writes nothing into the project: no `.js`, `.d.ts` or `.tsbuildinfo`.
+    fn outputs(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if entry.file_name() == "node_modules" {
+                continue;
+            }
+            if path.is_dir() {
+                outputs(&path, out);
+            } else if [".js", ".d.ts", ".tsbuildinfo"].iter().any(|ext| path.to_string_lossy().ends_with(ext)) {
+                out.push(path);
+            }
+        }
+    }
+    let mut written = Vec::new();
+    outputs(&root, &mut written);
+    assert_eq!(written, Vec::<PathBuf>::new());
 }
 
 const PYTHON: Checks = Checks {
@@ -1053,4 +1538,130 @@ const PHP: Checks = Checks {
 #[ignore = "language smoke: needs intelephense"]
 async fn php() {
     smoke("php", PHP).await;
+}
+
+// ---- Restart, external changes and multi-module projects (the required `Real servers` legs) ----
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs vtsls"]
+async fn typescript_restart() {
+    restart_recovers("typescript", TYPESCRIPT, "vtsls", "typescript_restart").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs vtsls"]
+async fn typescript_external_change() {
+    external_change("typescript", TYPESCRIPT, "typescript_external_change").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs jdtls and JDK 21"]
+async fn java_restart() {
+    restart_recovers("java", JAVA, "jdtls", "java_restart").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs jdtls and JDK 21"]
+async fn java_external_change() {
+    external_change("java", JAVA, "java_external_change").await;
+}
+
+const JAVA_MODULES: Modules = Modules {
+    fixture: "java-multimodule",
+    warm_up: Duration::from_secs(300),
+    across_modules: (
+        at("app/src/main/java/com/example/app/Main.java", "Greeter greeter = new Greeter();", "Greeter"),
+        at("core/src/main/java/com/example/core/Greeter.java", "public class Greeter", "Greeter"),
+    ),
+    library: at("app/src/main/java/com/example/app/Main.java", "StringUtils.capitalize(\"world\")", "capitalize"),
+    rename: (
+        at("core/src/main/java/com/example/core/Greeter.java", "public String greet(String name)", "greet"),
+        "welcome",
+        &["core/src/main/java/com/example/core/Greeter.java", "app/src/main/java/com/example/app/Main.java"],
+    ),
+    build: ("mvn", &["-q", "-B", "compile"]),
+};
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs jdtls, JDK 21 and Maven"]
+async fn java_multimodule() {
+    multimodule("java", JAVA_MODULES, "java_multimodule").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs jdtls, JDK 21 and Maven"]
+async fn java_overlapping_windows() {
+    const CHILD: &str = "child";
+    let smoke =
+        Smoke::open("java", "java-multimodule", &[], Duration::from_secs(300)).await.named("java_overlapping_windows");
+    let core = smoke.root.join("core");
+    let file = core.join("src/main/java/com/example/core/Greeter.java");
+    let class = core.join("target/classes/com/example/core/Greeter.class");
+    let cancel = ide_core::CancellationToken::new();
+    ops::doc::doc_open(&smoke.host, WINDOW, file.clone()).await.unwrap();
+    let parent = smoke.host.project(WINDOW).unwrap();
+    parent.lsp.wait_jdtls_imported(&file, tokio::time::Instant::now() + smoke.warm_up, &cancel).await.unwrap();
+    assert_eq!(
+        ops::java::java_build_workspace(&smoke.host, WINDOW, core.clone(), None).await.unwrap(),
+        ide_lsp::jdtls::JavaBuildStatus::Succeeded
+    );
+    let written = std::fs::metadata(&class).unwrap().modified().unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    smoke.host.trust.decide(&core, true, false).unwrap();
+    smoke.host.open_project(CHILD, &core).unwrap();
+    ops::doc::doc_open(&smoke.host, CHILD, file.clone()).await.unwrap();
+    let child = smoke.host.project(CHILD).unwrap();
+    child.lsp.wait_jdtls_imported(&file, tokio::time::Instant::now() + smoke.warm_up, &cancel).await.unwrap();
+    child.lsp.java_classpath(&core, false, &cancel).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        std::fs::metadata(&class).unwrap().modified().unwrap(),
+        written,
+        "the child window rebuilt the same output"
+    );
+    eprintln!("Maven parent and child windows imported; no second automatic write to Greeter.class");
+
+    let (a, b) = tokio::join!(
+        ops::java::java_build_workspace(&smoke.host, WINDOW, core.clone(), None),
+        ops::java::java_build_workspace(&smoke.host, CHILD, core.clone(), None),
+    );
+    assert_eq!(a.unwrap(), ide_lsp::jdtls::JavaBuildStatus::Succeeded);
+    assert_eq!(b.unwrap(), ide_lsp::jdtls::JavaBuildStatus::Succeeded);
+    eprintln!("both explicit builds succeeded without competing automatic writers");
+    smoke.host.close_project(CHILD);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs kotlin-lsp, a JDK and Gradle"]
+async fn kotlin_restart() {
+    restart_recovers("kotlin", KOTLIN, "kotlin-lsp", "kotlin_restart").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs kotlin-lsp, a JDK and Gradle"]
+async fn kotlin_external_change() {
+    external_change("kotlin", KOTLIN, "kotlin_external_change").await;
+}
+
+const KOTLIN_MODULES: Modules = Modules {
+    fixture: "kotlin-gradle-multi",
+    warm_up: Duration::from_secs(480),
+    across_modules: (
+        at("app/src/main/kotlin/com/example/app/Main.kt", "val greeter = Greeter()", "Greeter"),
+        at("lib/src/main/kotlin/com/example/lib/Greeter.kt", "class Greeter {", "Greeter"),
+    ),
+    library: at("app/src/main/kotlin/com/example/app/Main.kt", "StringUtils.capitalize(\"world\")", "capitalize"),
+    rename: (
+        at("lib/src/main/kotlin/com/example/lib/Greeter.kt", "fun greet(name: String)", "greet"),
+        "welcome",
+        &["lib/src/main/kotlin/com/example/lib/Greeter.kt", "app/src/main/kotlin/com/example/app/Main.kt"],
+    ),
+    build: ("gradle", &["--no-daemon", "-q", "compileKotlin"]),
+};
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs kotlin-lsp, a JDK and Gradle"]
+async fn kotlin_multimodule() {
+    multimodule("kotlin", KOTLIN_MODULES, "kotlin_multimodule").await;
 }

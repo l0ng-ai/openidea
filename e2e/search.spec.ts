@@ -47,6 +47,46 @@ test("Search Everywhere finds a file and opens it", async ({ workbench: page }) 
   await expect(page.getByRole("textbox", { name: `Editor for ${SERVICE}` })).toBeVisible();
 });
 
+test("a trailing slash narrows All and Files to folders and Enter selects the folder", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate((root) => {
+    const folder = "src/commission";
+    const file = `${folder}/LICENSE`;
+    const hit = (rel: string) => ({ path: `${root}/${rel}`, relPath: rel, score: 100, indices: [] });
+    window.__ipc.handlers.find_files = ({ query }) => (file.includes(String(query)) ? [hit(file)] : []);
+    window.__ipc.handlers.find_dirs = ({ query }) =>
+      `${folder}/`.includes(String(query)) ? [{ ...hit(folder), relPath: `${folder}/` }] : [];
+    window.__ipc.handlers.fs_read_dir = ({ path }) =>
+      path === `${root}/src` ? [{ name: "commission", path: `${root}/${folder}`, kind: "dir" }] : [];
+  }, ROOT);
+  await doubleShift(page);
+  const dialog = page.getByRole("dialog", { name: "Search Everywhere" });
+  const input = dialog.getByRole("combobox");
+  const rows = dialog.getByRole("option");
+  await input.fill("/");
+  await expect(rows.filter({ hasText: "/files" })).toBeVisible();
+  await input.fill("commission/");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.getByText("commission", { exact: true })).toBeVisible();
+  await input.press("Backspace");
+  await expect(rows.filter({ hasText: "LICENSE" })).toBeVisible();
+  await input.fill("commission/LIC");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("LICENSE");
+  await dialog.getByRole("tab", { name: "Files", exact: true }).click();
+  await input.fill("src/commission/");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.getByText("commission", { exact: true })).toBeVisible();
+  await dialog.getByRole("tab", { name: "All", exact: true }).click();
+  await input.fill("commission/");
+  await input.press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("treeitem", { name: "commission", exact: true })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+});
+
 test("Find in Files streams matches by file and opens the chosen one at its line", async ({ workbench: page }) => {
   const other = await openFromTree(page, "settings.gradle.kts");
   const originalOther = await other.locator(".cm-content").textContent();
@@ -161,6 +201,35 @@ test("Find in Files streams matches by file and opens the chosen one at its line
       return state.doc.lineAt(state.selection.main.head).text;
     }, `Editor for ${ROOT}/build.gradle.kts`);
   await expect.poll(caretLine).toBe("import com.acme.orders.service.OrderService");
+});
+
+test("Find in Files rows tell files of the same name apart by their directory", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate((root) => {
+    const file = (relPath: string) => ({
+      path: `${root}/${relPath}`,
+      relPath,
+      matches: [{ line: 0, text: "<template>repeat</template>", ranges: [[10, 16]], textOffset: 0 }],
+    });
+    window.__ipc.handlers.search_validate = () => null;
+    window.__ipc.handlers.search_start = (args) => {
+      const send = (event: unknown) => window.__ipc.send(args.onEvent, event);
+      setTimeout(() => {
+        for (const relPath of ["src/ward/EnterRegion/index.vue", "src/ward/LeaveRegion/index.vue", "src/App.vue"]) {
+          send({ type: "file", file: file(relPath) });
+        }
+        send({ type: "done", summary: { files: 3, matches: 3, limitHit: false, cancelled: false, elapsedMs: 4 } });
+      }, 20);
+      return null;
+    };
+  }, ROOT);
+  await page.keyboard.press("Meta+Shift+f");
+  const dialog = page.getByRole("dialog", { name: "Find in Files" });
+  await dialog.getByRole("textbox", { name: "Text to find" }).fill("repeat");
+  const rows = dialog.getByRole("listbox", { name: "Matches" }).getByRole("option");
+  await expect(rows).toHaveCount(3);
+  const files = rows.locator("[title$='.vue']");
+  await expect(files).toHaveText(["index.vue EnterRegion", "index.vue LeaveRegion", "App.vue"]);
 });
 
 test("the Find tool window keeps the selected preview and replacement actions when narrowed", async ({

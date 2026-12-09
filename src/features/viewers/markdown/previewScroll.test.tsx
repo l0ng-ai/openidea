@@ -12,6 +12,7 @@ vi.mock("@/editor/core/controller", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   editorController: () => ({
     slotFor: () => activeSlot,
+    ensureSlot: async () => null,
     get activeSlot() {
       return activeSlot;
     },
@@ -81,7 +82,7 @@ describe("preview-only scroll position", () => {
     second.unmount();
   });
 
-  it("handles a long preview gesture from its first pixel and leaves nested scrolling native", () => {
+  it("handles a long preview gesture from its first pixel and leaves nested scrolling native while it can move", () => {
     open(mdCtx);
     act(() => useMarkdownModes.setState((s) => ({ byTab: { ...s.byTab, t: "preview" } })));
     render(
@@ -96,10 +97,36 @@ describe("preview-only scroll position", () => {
     });
     const scrollBy = vi.fn();
     preview.scrollBy = scrollBy;
+    const scrolled: [number, number][] = [];
+    let left = 0;
+    let top = 0;
+    Object.defineProperties(preview, {
+      scrollLeft: { configurable: true, get: () => left, set: (v: number) => void (left = v) },
+      scrollTop: {
+        configurable: true,
+        get: () => top,
+        set: (v: number) => {
+          scrolled.push([left, v]);
+          top = v;
+        },
+      },
+    });
     const nested = document.createElement("pre");
     nested.style.overflowY = "auto";
     Object.defineProperties(nested, { clientHeight: { value: 30 }, scrollHeight: { value: 120 } });
     preview.appendChild(nested);
+    const snug = document.createElement("pre");
+    snug.style.overflowY = "auto";
+    Object.defineProperties(snug, { clientHeight: { value: 75 }, scrollHeight: { value: 76 } });
+    preview.appendChild(snug);
+    const scrolledDown = document.createElement("pre");
+    scrolledDown.style.overflowY = "auto";
+    Object.defineProperties(scrolledDown, {
+      clientHeight: { value: 30 },
+      scrollHeight: { value: 120 },
+      scrollTop: { value: 90 },
+    });
+    preview.appendChild(scrolledDown);
     const wheel = (target: Element, init: WheelEventInit) =>
       target.dispatchEvent(
         new WheelEvent("wheel", {
@@ -108,18 +135,46 @@ describe("preview-only scroll position", () => {
           ...init,
         }),
       );
-    expect(wheel(preview, { deltaY: 1 })).toBe(false);
     expect(wheel(preview, { deltaY: -300 })).toBe(true);
+    expect(wheel(preview, { deltaY: 1 })).toBe(false);
     expect(wheel(preview, { deltaY: 300, deltaMode: 1 })).toBe(true);
     expect(wheel(preview, { deltaY: 300, deltaX: 400 })).toBe(true);
     expect(wheel(nested, { deltaY: 300 })).toBe(true);
     expect(wheel(preview, { deltaY: 300, deltaX: 1 })).toBe(false);
+    expect(wheel(snug, { deltaY: 10 })).toBe(false);
+    expect(wheel(scrolledDown, { deltaY: 10 })).toBe(false);
+    expect(wheel(scrolledDown, { deltaY: -10 })).toBe(true);
     Object.defineProperty(preview, "scrollHeight", { value: 650 });
     expect(wheel(preview, { deltaY: 1 })).toBe(true);
-    expect(scrollBy.mock.calls).toEqual([
+    expect(scrollBy).not.toHaveBeenCalled();
+    expect(scrolled).toEqual([
       [0, 1],
-      [1, 300],
+      [1, 301],
+      [1, 311],
+      [1, 321],
     ]);
+  });
+
+  it("renders equations in raw HTML table cells and preserves code and attributes", async () => {
+    const view = open(mdCtx);
+    activate(view);
+    const source = String.raw`<TABLE><tr><th>Colour Set</th><td title="$a$"><b>$\mathbb{N}^{+}$</b> \(\theta\) <code>$literal$</code> \$5</td></tr></TABLE>`;
+    act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: source } }));
+    render(
+      <MarkdownEditor path={mdCtx.path} tabId="table">
+        <div />
+      </MarkdownEditor>,
+    );
+    await vi.waitFor(() => {
+      const cell = screen.getByRole("document").querySelector("td")!;
+      expect([...cell.querySelectorAll("[data-math-svg] svg")].map((svg) => svg.getAttribute("aria-label"))).toEqual([
+        String.raw`\mathbb{N}^{+}`,
+        String.raw`\theta`,
+      ]);
+      expect(cell.querySelector("code")?.textContent).toBe("$literal$");
+      expect(cell.getAttribute("title")).toBe("$a$");
+      expect(cell.lastChild?.textContent).toBe(String.raw` \$5`);
+    });
   });
 
   it("keeps unchanged equations across edits and tab switches", async () => {

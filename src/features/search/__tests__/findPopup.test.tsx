@@ -41,8 +41,10 @@ vi.mock("../find/windowStore", async (orig) => ({
     nextRequestId: () => 1,
   }),
 }));
+const validateReplacement = vi.hoisted(() => vi.fn(async (_query: SearchQuery, _replacement: string) => {}));
 vi.mock("../find/replaceFlow", async (orig) => ({
   ...(await orig<typeof import("../find/replaceFlow")>()),
+  validateReplacement,
   startReplace: (r: ReplaceRequest) => {
     replaced.push(r);
     const replacements = r.targets.reduce((n, t) => n + (t.only?.length ?? 0), 0);
@@ -97,6 +99,8 @@ beforeEach(() => {
   validation = null;
   search = null;
   confirmation = null;
+  validateReplacement.mockReset();
+  validateReplacement.mockResolvedValue(undefined);
   useFindPopup.setState({
     pattern: "",
     caseSensitive: false,
@@ -472,6 +476,40 @@ describe("outdated popup results", () => {
     expect(replaced).toHaveLength(0);
   });
 
+  it("reports an invalid regex replacement at the field and replaces nothing until it is fixed", async () => {
+    const message = "Invalid replacement: the pattern has no group 2";
+    validateReplacement.mockImplementation(async (_query, replacement) => {
+      if (replacement === "$2") throw new Error(message);
+    });
+    render(<FindInFilesOverlay />);
+    act(() => showFindPopup(true, { query: "(order)" }));
+    act(() => useFindPopup.setState({ replacement: "$2" }));
+    await settle();
+    await settle();
+    expect(validateReplacement).not.toHaveBeenCalled();
+
+    act(() => useFindPopup.setState({ isRegex: true }));
+    await settle();
+    await settle();
+    const replace = screen.getByLabelText("Replace with");
+    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(replace).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByRole("button", { name: "Replace All" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Replace" })).toBeDisabled();
+    fireEvent.keyDown(field(), { key: "Enter" });
+    fireEvent.keyDown(field(), { key: "a", code: "KeyA", altKey: true });
+    await settle();
+    expect([replaced, confirms]).toEqual([[], []]);
+
+    fireEvent.change(replace, { target: { value: "$1_new" } });
+    await settle();
+    expect(screen.queryByText(message)).not.toBeInTheDocument();
+    expect(replace).not.toHaveAttribute("aria-invalid");
+    fireEvent.click(screen.getByRole("button", { name: "Replace All" }));
+    await settle();
+    expect(replaced).toHaveLength(1);
+  });
+
   it("rejects Replace All if the query changes while confirmation is open", async () => {
     render(<FindInFilesOverlay />);
     act(() => showFindPopup(true, { query: "order" }));
@@ -632,6 +670,32 @@ describe("empty results, as IDEA", () => {
 });
 
 describe("Find in Files module picker", () => {
+  it("filters the modules by what is typed in the list", async () => {
+    useProject.setState({
+      project: {
+        root: "/ws",
+        name: "Workspace",
+        trusted: true,
+        isGit: false,
+        workspace: { version: 1, name: "Workspace", projects: ["/ws/nb-api", "/ws/nb-core", "/ws/web"] },
+      } as ProjectInfo,
+    });
+    useFindPopup.setState({ scopeTab: "module", module: "/ws/nb-api" });
+    render(<FindInFilesOverlay />);
+    act(() => showFindPopup(false, { query: "order" }));
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Module" }));
+    const list = screen.getByRole("listbox", { name: "Module" });
+    fireEvent.change(screen.getByPlaceholderText("Search…"), { target: { value: "core" } });
+    expect(
+      within(list)
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toEqual(["nb-core/ws/nb-core"]);
+    fireEvent.keyDown(list, { key: "Escape" });
+    useProject.setState({ project: null });
+  });
+
   it("shows module names as written in Chinese and translates only the unnamed project", async () => {
     const { _resetI18nForTests, setLocale, tx } = await import("@/platform/i18n");
     await setLocale("zh");

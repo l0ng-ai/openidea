@@ -1,11 +1,12 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentConfigOption } from "@/bindings";
-import { ConfigPickers, computeOverflowLayout, configPickerOptions } from "./ConfigPickers";
+import { useI18n } from "@/platform/i18n";
+import { ConfigPickers, computeOverflowLayout, configPickerOptions, isLongModelList } from "./ConfigPickers";
 import { useAgents } from "./store";
 
 beforeEach(() => {
-  useAgents.setState({ pinnedModels: [] });
+  useAgents.setState({ pinnedModels: [], limits: new Map() });
 });
 
 const config = (values: AgentConfigOption["values"], category = "model"): AgentConfigOption => ({
@@ -22,8 +23,15 @@ const value = (id: string, name = id, description: string | null = null) => ({ v
 describe("configPickerOptions", () => {
   it("groups nested paths by their first provider and preserves the full value and description", () => {
     expect(configPickerOptions(config([value("9router/cmc/Beam", "Beam display", "Fast")]))).toEqual([
-      { value: "9router", label: "9router", section: true },
-      { value: "9router/cmc/Beam", label: "Beam display", detail: "cmc/Beam · Fast", keywords: "9router" },
+      { value: "9router", label: "9router", verbatim: true, section: true },
+      {
+        value: "9router/cmc/Beam",
+        label: "Beam display",
+        verbatim: true,
+        detail: "cmc/Beam · Fast",
+        verbatimDetail: true,
+        keywords: "9router",
+      },
     ]);
   });
   it("shows the agent-reported model name without the repeated provider prefix and keeps the id as the detail", () => {
@@ -36,21 +44,49 @@ describe("configPickerOptions", () => {
         ]),
       ),
     ).toEqual([
-      { value: "opencode", label: "opencode", section: true },
-      { value: "opencode/beam-free", label: "Beam Free", detail: "beam-free", keywords: "opencode" },
-      { value: "opencode/big-pickle", label: "Big Pickle", detail: "big-pickle", keywords: "opencode" },
-      { value: "opencode/hy4-flash-free", label: "hy4 flash Free", detail: "hy4-flash-free", keywords: "opencode" },
+      { value: "opencode", label: "opencode", verbatim: true, section: true },
+      {
+        value: "opencode/beam-free",
+        label: "Beam Free",
+        verbatim: true,
+        detail: "beam-free",
+        verbatimDetail: true,
+        keywords: "opencode",
+      },
+      {
+        value: "opencode/big-pickle",
+        label: "Big Pickle",
+        verbatim: true,
+        detail: "big-pickle",
+        verbatimDetail: true,
+        keywords: "opencode",
+      },
+      {
+        value: "opencode/hy4-flash-free",
+        label: "hy4 flash Free",
+        verbatim: true,
+        detail: "hy4-flash-free",
+        verbatimDetail: true,
+        keywords: "opencode",
+      },
     ]);
   });
   it("falls back to the compact id tail when the agent echoes the id as its name", () => {
     expect(configPickerOptions(config([value("acme/ctx/big")]))).toEqual([
-      { value: "acme", label: "acme", section: true },
-      { value: "acme/ctx/big", label: "big", detail: "ctx/big", keywords: "acme" },
+      { value: "acme", label: "acme", verbatim: true, section: true },
+      {
+        value: "acme/ctx/big",
+        label: "big",
+        verbatim: true,
+        detail: "ctx/big",
+        verbatimDetail: true,
+        keywords: "acme",
+      },
     ]);
   });
   it("keeps plain ids ungrouped even when the display name contains a slash", () => {
     expect(configPickerOptions(config([value("plain", "Local / Beam", "Offline")]))).toEqual([
-      { value: "plain", label: "Local / Beam", detail: "Offline", keywords: "" },
+      { value: "plain", label: "Local / Beam", verbatim: true, detail: "Offline", verbatimDetail: true, keywords: "" },
     ]);
   });
   it("collects several providers in encounter order and preserves order inside each group", () => {
@@ -70,7 +106,7 @@ describe("configPickerOptions", () => {
   });
   it("leaves non-model option labels and descriptions intact", () => {
     expect(configPickerOptions(config([value("a/One", "Custom", "Description")], "mode"))).toEqual([
-      { value: "a/One", label: "Custom", detail: "Description" },
+      { value: "a/One", label: "Custom", verbatim: true, detail: "Description", verbatimDetail: true },
     ]);
   });
   it("places pinned models in a top Pinned section and prepends usageMultiplier to detail", () => {
@@ -88,10 +124,75 @@ describe("configPickerOptions", () => {
     );
     expect(options).toEqual([
       { value: "__pinned__", label: "Pinned", section: true },
-      { value: "gemini-4-carbon", label: "Gemini 4 Carbon", detail: "1x · Powerful · Medium cost", keywords: "" },
+      {
+        value: "gemini-4-carbon",
+        label: "Gemini 4 Carbon",
+        verbatim: true,
+        detail: "1x · Powerful · Medium cost",
+        verbatimDetail: true,
+        keywords: "",
+      },
       { value: "__models__", label: "Models", section: true },
-      { value: "gpt-6-sol", label: "GPT-6 Sol", detail: "1x · Medium cost", keywords: "" },
+      {
+        value: "gpt-6-sol",
+        label: "GPT-6 Sol",
+        verbatim: true,
+        detail: "1x · Medium cost",
+        verbatimDetail: true,
+        keywords: "",
+      },
     ]);
+  });
+  it("disambiguates colliding model names even when descriptions are suppressed", () => {
+    const options = configPickerOptions(
+      config([
+        { value: "claude-opus-5-5", name: "Opus 5.5", description: "200K context" },
+        { value: "claude-opus-5-5-1m", name: "Opus 5.5", description: "1M context" },
+        { value: "claude-opus-5-5-fast", name: "Opus 5.5", description: null },
+        { value: "claude-fable", name: "Fable", description: "Everyday tasks" },
+      ]),
+      [],
+      false,
+    );
+    expect(options).toEqual([
+      {
+        value: "claude-opus-5-5",
+        label: "Opus 5.5",
+        verbatim: true,
+        detail: "200K context",
+        verbatimDetail: true,
+        keywords: "",
+      },
+      {
+        value: "claude-opus-5-5-1m",
+        label: "Opus 5.5",
+        verbatim: true,
+        detail: "1M context",
+        verbatimDetail: true,
+        keywords: "",
+      },
+      {
+        value: "claude-opus-5-5-fast",
+        label: "Opus 5.5",
+        verbatim: true,
+        detail: "claude-opus-5-5-fast",
+        verbatimDetail: true,
+        keywords: "",
+      },
+      {
+        value: "claude-fable",
+        label: "Fable",
+        verbatim: true,
+        detail: undefined,
+        verbatimDetail: true,
+        keywords: "",
+      },
+    ]);
+  });
+  it("treats >8 models or multi-provider catalogs as long model lists", () => {
+    expect(isLongModelList(config([value("a"), value("b")]))).toBe(false);
+    expect(isLongModelList(config([value("openai/gpt-5")]))).toBe(true);
+    expect(isLongModelList(config(Array.from({ length: 9 }, (_, i) => value(`m${i}`))))).toBe(true);
   });
 });
 
@@ -385,6 +486,33 @@ describe("model settings", () => {
     expect(screen.queryByRole("dialog", { name: "Model settings" })).not.toBeInTheDocument();
   });
 
+  it("keeps agent effort labels as written in every UI language", () => {
+    const previous = useI18n.getState().texts;
+    useI18n.setState({ texts: { ...previous, Low: "低", High: "高", Max: "最大值", "Effort Level": "推理强度" } });
+    try {
+      const config = copilotConfig().map((o) =>
+        o.category === "thought_level"
+          ? {
+              ...o,
+              values: ["Low", "Medium", "High", "Extra high", "Max", "Ultra"].map((name) =>
+                value(name.toLowerCase().replace(" ", "-"), name),
+              ),
+              current: "high",
+            }
+          : o,
+      );
+      render(<ConfigPickers config={config} onChange={vi.fn()} />);
+      fireEvent.click(screen.getByRole("button", { name: /: High$/ }));
+      const levels = within(screen.getByRole("dialog")).getByRole("listbox", { name: "推理强度" });
+      expect(within(levels).getByRole("option", { name: "High" })).toHaveAttribute("aria-selected", "true");
+      for (const name of ["Low", "Medium", "Extra high", "Max", "Ultra"])
+        expect(within(levels).getByRole("option", { name })).toBeInTheDocument();
+      expect(within(levels).queryByText(/低|高|最大值/)).not.toBeInTheDocument();
+    } finally {
+      useI18n.setState({ texts: previous });
+    }
+  });
+
   it("tucks Fast into the model popup", () => {
     const config = [
       ...copilotConfig().filter((o) => o.category !== "thought_level"),
@@ -403,6 +531,31 @@ describe("model settings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Model settings: Fast: Off" }));
     const dialog = screen.getByRole("dialog", { name: "Model settings" });
     expect(within(dialog).getByRole("switch", { name: "Fast" })).toHaveAttribute("aria-checked", "false");
+  });
+
+  it.each([null, "custom"])("shows a boolean session option with category %s as a toggle", (category) => {
+    const option: AgentConfigOption = {
+      id: "show_thinking",
+      name: "Show thinking",
+      category,
+      description: null,
+      current: "false",
+      via: "option",
+      boolean: true,
+      values: [value("false", "Off"), value("true", "On")],
+    };
+    const cfg = [...copilotConfig(null), option];
+    const onChange = vi.fn();
+    const { rerender } = render(<ConfigPickers config={cfg} onChange={onChange} />);
+    const toggle = screen.getByRole("switch", { name: option.name });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(toggle);
+    expect(onChange).toHaveBeenLastCalledWith(option.id, "true");
+
+    rerender(<ConfigPickers config={cfg} values={{ [option.id]: "true" }} onChange={onChange} />);
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(toggle);
+    expect(onChange).toHaveBeenLastCalledWith(option.id, "false");
   });
 
   it("keeps the model list to models and the settings chip to every model setting", () => {
@@ -439,10 +592,9 @@ describe("model settings", () => {
     expect(within(models).getByText("Medium cost")).toBeVisible();
     expect(within(models).queryByRole("radio")).not.toBeInTheDocument();
     expect(within(models).queryByRole("button", { name: /^Configure/ })).not.toBeInTheDocument();
-    fireEvent.click(within(models).getAllByRole("button", { name: "Pin model" })[0]!);
-    const listbox = within(models).getByRole("listbox", { name: "Model" });
-    expect(within(listbox).getByText("Pinned")).toBeVisible();
-    expect(within(listbox).getByText("Models")).toBeVisible();
+    // Short model lists omit search and pin clutter.
+    expect(within(models).queryByPlaceholderText("Search…")).not.toBeInTheDocument();
+    expect(within(models).queryByRole("button", { name: "Pin model" })).not.toBeInTheDocument();
     fireEvent.click(within(models).getByRole("option", { name: /GPT-6 Sol/ }));
     expect(onChange).toHaveBeenCalledExactlyOnceWith("model", "gpt-6-sol");
     expect(screen.queryByRole("dialog", { name: "Model" })).not.toBeInTheDocument();
@@ -461,10 +613,23 @@ describe("model settings", () => {
     expect(screen.getByRole("dialog", { name: "Model settings" })).toBeInTheDocument();
   });
 
-  it("filters the model list and picks the highlighted model with the keyboard", () => {
+  it("shows search and pin on long model lists and filters with the keyboard", () => {
     const onChange = vi.fn();
-    render(<ConfigPickers config={copilotConfig()} onChange={onChange} />);
+    const longCfg = copilotConfig().map((o) =>
+      o.category === "model"
+        ? {
+            ...o,
+            values: [...o.values, ...Array.from({ length: 8 }, (_, i) => value(`extra-${i}`, `Extra Model ${i}`))],
+          }
+        : o,
+    );
+    render(<ConfigPickers config={longCfg} onChange={onChange} />);
     fireEvent.click(screen.getByRole("button", { name: "Model" }));
+    const models = screen.getByRole("dialog", { name: "Model" });
+    fireEvent.click(within(models).getAllByRole("button", { name: "Pin model" })[0]!);
+    const listbox = within(models).getByRole("listbox", { name: "Model" });
+    expect(within(listbox).getByText("Pinned")).toBeVisible();
+    expect(within(listbox).getByText("Models")).toBeVisible();
     const search = screen.getByPlaceholderText("Search…");
     expect(search).toHaveFocus();
     fireEvent.change(search, { target: { value: "sol" } });
@@ -472,6 +637,25 @@ describe("model settings", () => {
     fireEvent.keyDown(search, { key: "ArrowDown" });
     fireEvent.keyDown(search, { key: "Enter" });
     expect(onChange).toHaveBeenLastCalledWith("model", "gpt-6-sol");
+  });
+
+  it("shows compact subscription usage limits inside the model popup when reported", () => {
+    useAgents.setState({
+      limits: new Map([
+        [
+          "claude",
+          [
+            { window: "5h", usedPercent: 42, resetsMs: null },
+            { window: "7d", usedPercent: 85, resetsMs: null },
+          ],
+        ],
+      ]),
+    });
+    render(<ConfigPickers config={copilotConfig()} provider="claude" onChange={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Model" }));
+    const limits = screen.getByLabelText("Usage limits");
+    expect(within(limits).getByText("42%")).toBeVisible();
+    expect(within(limits).getByText("85%")).toBeVisible();
   });
 
   it("treats Cursor context option id as Context Size in chip summary and popup", () => {

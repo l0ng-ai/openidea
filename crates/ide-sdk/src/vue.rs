@@ -14,7 +14,7 @@ const PACKAGE: &str = "@vue/language-server";
 pub(crate) const PLUGIN: &str = "@vue/typescript-plugin";
 /// The companion plugin's package name under the IDE's data dir.
 pub(crate) const MODULE_RESOLUTION_PLUGIN: &str = "openidea-vue-module-resolution";
-/// The TS plugin shipped as an asset: retries extension-less relative imports with `.vue`.
+/// The TS plugin shipped as an asset: retries extension-less imports with `.vue`.
 const MODULE_RESOLUTION_JS: &str = include_str!("vue-module-resolution.js");
 /// The file extension the plugin adds to tsserver.
 pub(crate) const EXTENSION: &str = "vue";
@@ -152,9 +152,11 @@ fn webpack_aliases(root: &Path, config: &Path, node: &Path) -> Option<Vec<(Strin
 }
 
 /// Directory aliases as `paths`; `name$` (exact module) and file aliases have no equivalent.
-fn alias_paths(aliases: &[(String, String)]) -> Paths {
+pub(crate) fn alias_paths(aliases: &[(String, String)]) -> Paths {
     let mut paths = Paths::new();
     for (name, target) in aliases {
+        // `'@/': '/src/'` is the `@` alias too.
+        let name = name.trim_end_matches('/');
         let dir = Path::new(target);
         if name.is_empty() || name.ends_with('$') || name.contains('*') || !dir.is_absolute() || !dir.is_dir() {
             continue;
@@ -162,7 +164,7 @@ fn alias_paths(aliases: &[(String, String)]) -> Paths {
         let dir = target.replace('\\', "/");
         let dir = dir.trim_end_matches('/');
         paths.insert(format!("{name}/*"), vec![format!("{dir}/*")]);
-        paths.insert(name.clone(), vec![dir.to_owned()]);
+        paths.insert(name.to_owned(), vec![dir.to_owned()]);
     }
     paths
 }
@@ -349,5 +351,30 @@ module.exports = { resolve: { alias: {
             std::time::Duration::from_secs(30),
         );
         assert_eq!(out.as_deref(), Some("factory"));
+    }
+
+    #[test]
+    fn the_module_resolution_plugin_resolves_a_directorys_index_vue() {
+        // The full harness (a temp Vue project, a decorated host) lives next to the plugin;
+        // it prints SKIP when TypeScript is missing, and the Rust side skips when Node is.
+        let Some(node) = crate::exec::which("node") else { return };
+        let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../node_modules/typescript/lib");
+        if !crate::npm::has_ts_api(&lib) {
+            return;
+        }
+        let harness = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/vue_module_resolution.test.cjs");
+        let (harness, lib) = (harness.to_string_lossy().into_owned(), lib.to_string_lossy().into_owned());
+        let out = crate::exec::query_in(
+            &node,
+            [harness.as_str()].as_slice(),
+            None,
+            &[("OPENIDEA_TYPESCRIPT_LIB", lib.as_str())],
+            std::time::Duration::from_secs(60),
+        )
+        .unwrap_or_default();
+        assert!(
+            out.trim_end().ends_with("PASS") && !out.contains("FAIL") && !out.contains("SKIP"),
+            "harness output: {out:?}"
+        );
     }
 }

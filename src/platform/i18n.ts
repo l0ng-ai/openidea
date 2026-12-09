@@ -111,17 +111,36 @@ async function loadTexts(locale: string): Promise<Catalog> {
   return catalog;
 }
 
+/** English source texts, loaded with any other locale (see `translateText`). */
+let sources: Catalog | undefined;
+
+async function loadSources(): Promise<void> {
+  try {
+    sources ??= await textLoaders["./locales/text/en.json"]!();
+  } catch (e) {
+    console.warn("cannot load the English source texts", e);
+  }
+}
+
+/**
+ * Known text the locale lacks stays in English: a template, or a `tx` tag that built the same
+ * text, would translate only part of it ("…could change the class" → "…could change the 個類別").
+ */
+const keptInEnglish = (text: string) => sources !== undefined && Object.hasOwn(sources, text);
+
 let switchToken = 0;
 
 /** Switches the UI locale (loading its catalog on first use). Unsupported tags fall back to English. */
 export async function setLocale(input: string | null | undefined): Promise<Locale> {
   const locale = resolveLocale(input);
   const token = ++switchToken;
+  const sourcesLoaded = locale !== DEFAULT_LOCALE && loadSources();
   try {
     await Promise.all([loadCatalog(locale), loadTexts(locale)]);
   } catch (e) {
     console.warn(`cannot load locale ${locale}`, e);
   }
+  await sourcesLoaded;
   if (token === switchToken) {
     useI18n.setState({ locale, messages: merged(locale), texts: textCatalogs.get(locale) ?? {} });
     if (typeof document !== "undefined") document.documentElement.lang = LOCALES[locale].tag;
@@ -237,7 +256,8 @@ export const txPart = (text: string): unknown => new TxPart(text);
 function translateSource(texts: Catalog, text: string | TemplateStringsArray | undefined, values: unknown[]) {
   // A tag without `${}` spells out its whole text, which is looked up as written.
   if (text !== undefined && typeof text !== "string" && !values.length) text = text[0]!;
-  if (text === undefined || typeof text === "string") return text && (texts[text] ?? rebuild(texts, text) ?? text);
+  if (text === undefined || typeof text === "string")
+    return text && (texts[text] ?? (keptInEnglish(text) ? text : (rebuild(texts, text) ?? text)));
   return buildText(texts, { strings: text, values });
 }
 
@@ -302,6 +322,12 @@ function rebuild(texts: Catalog, text: string): string | undefined {
 
 type Template = { pattern: RegExp; names: string[]; translation: string; literal: number };
 
+/**
+ * Placeholders that only ever hold a number: they match digits, so `"{total} found"` doesn't
+ * turn an uncatalogued "No implementations found" into "找到 No implementations 项".
+ */
+const NUMERIC_PLACEHOLDERS = new Set(["count", "n", "total", "shown", "done", "limit", "max"]);
+
 const templateCache = new WeakMap<Catalog, Template[]>();
 
 /** Source-text entries with `{name}` placeholders, e.g. `"{name} is not installed"`. */
@@ -314,7 +340,11 @@ function templatesOf(texts: Catalog): Template[] {
     const parts = source.split(/\{(\w+)\}/);
     if (parts.length < 2) continue;
     const pattern = parts
-      .map((part, i) => (i % 2 ? (names.push(part), "(.+?)") : part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
+      .map((part, i) =>
+        i % 2
+          ? (names.push(part), NUMERIC_PLACEHOLDERS.has(part) ? "(\\d[\\d,.\\s]*?)" : "(.+?)")
+          : part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+      )
       .join("");
     templates.push({
       pattern: new RegExp(`^${pattern}$`),
@@ -330,8 +360,11 @@ function templatesOf(texts: Catalog): Template[] {
 }
 
 function translateText(texts: Catalog, text: string): string {
-  const exact = texts[text] ?? rebuild(texts, text);
+  const exact = texts[text];
   if (exact !== undefined) return exact;
+  if (keptInEnglish(text)) return text;
+  const rebuilt = rebuild(texts, text);
+  if (rebuilt !== undefined) return rebuilt;
   for (const { pattern, names, translation } of templatesOf(texts)) {
     const m = pattern.exec(text);
     if (!m) continue;

@@ -27,16 +27,22 @@ import {
   documentSynced,
   viewShown,
   isExternalChange,
+  vimJumpOrigin,
   transientChange,
   type EditorDocContext,
   type TextEditorHandle,
 } from "@/editor/api";
 import { showContextMenu } from "@/ui";
-import { baseExtensions, compartments, contributionExtensions } from "../cm/setup";
+import { appearanceEffects, baseExtensions, compartments, contributionExtensions, prefsOf } from "../cm/setup";
+import { effectiveAppearance, localAppearanceField, setLocalAppearance, type LocalAppearanceKey } from "../cm/prefs";
+import { highlightingLevelOf, setHighlightingLevel, type HighlightingLevel } from "../cm/localAppearance";
+import { openideaHighlightStyle } from "../cm/highlight";
+import { syntaxHighlighting } from "@codemirror/language";
 import { markdownImageFolds } from "../cm/folding";
+import { keepRevealed, revealAnchor } from "../cm/revealAnchor";
 import { gutterMenuItems, inGutterMenuArea } from "../gutterMenu";
 import { offerMakeWritable } from "../fileAttributes";
-import type { DocModel } from "./document";
+import { restoresVcsText, type DocModel } from "./document";
 import type { WorkspaceHistoryTarget } from "./workspaceHistory";
 import { isNavigation } from "./navHistory";
 
@@ -44,7 +50,7 @@ export interface SlotHost {
   onFocus(slot: EditorSlot): void;
   onBlur(slot: EditorSlot): void;
   /** `navigatedFrom`: the caret before a navigation transaction (mouse click, find, jump…). */
-  onSelection(slot: EditorSlot, navigatedFrom?: { line: number; col: number }): void;
+  onSelection(slot: EditorSlot, navigatedFrom?: { line: number; col: number }, vimOnlyJump?: boolean): void;
   onUserEdit(slot: EditorSlot, tr: Transaction): void;
   onContextMenu(slot: EditorSlot, e: MouseEvent): void;
   /** Escape in the editor (close the find bar…); return true when handled. */
@@ -54,8 +60,23 @@ export interface SlotHost {
 export interface Reveal {
   anchor: number;
   head?: number;
-  /** Scroll so the target is centred (IDEA navigation) instead of minimally. */
-  center?: boolean;
+  /**
+   * Scroll so the target is centred (IDEA navigation) instead of minimally; `"ifHidden"` leaves
+   * a target already on screen where it is and centres one that is not.
+   */
+  center?: boolean | "ifHidden";
+}
+
+/** Whether the line of `pos` (and, `horizontally`, its column too) is fully inside the editor's visible area. */
+function visibleOnScreen(view: EditorView, pos: number, horizontally = false): boolean {
+  const at = view.coordsAtPos(pos);
+  if (!at) return false;
+  const area = view.scrollDOM.getBoundingClientRect();
+  return (
+    at.top >= area.top &&
+    at.bottom <= area.bottom &&
+    (!horizontally || (at.left >= area.left && at.right <= area.right))
+  );
 }
 
 /** Reformat Code and Convert Indents rewrite the file's indents, which are then detected again. */
@@ -98,6 +119,8 @@ export class EditorSlot {
   handle: TextEditorHandle | null = null;
   private scroll: StateEffect<unknown> | null = null;
   private pendingReveal: Reveal | null = null;
+  /** `restoreView` scrolled the view (a reopened tab); a navigation may still reveal its target after. */
+  private restoredScroll = false;
   /** First visible line (0-based) when the view was last unmounted. */
   private savedTopLine: number | undefined;
   private contributionsVersion: number;
@@ -147,7 +170,7 @@ export class EditorSlot {
         }),
       ],
     });
-    if (model.ctx().language === "markdown") {
+    if (model.ctx().language === "markdown" || model.ctx().language === "mdx") {
       const effects = markdownImageFolds(this.stored);
       if (effects.length) this.stored = this.stored.update({ effects }).state;
     }
@@ -163,9 +186,50 @@ export class EditorSlot {
     return this.model.ctx();
   }
 
+  /** Effective state of one IDEA decoration switch on this editor, not its split siblings. */
+  appearanceOn(key: LocalAppearanceKey): boolean {
+    const settings = this.model.settings();
+    return effectiveAppearance(
+      prefsOf(settings),
+      settings?.showWhitespace,
+      this.currentState().field(localAppearanceField, false),
+    )[key];
+  }
+
+  /** Toggle one decoration on this editor and rebuild all appearance compartments together. */
+  toggleLocalAppearance(key: LocalAppearanceKey): void {
+    const previous = this.currentState().field(localAppearanceField, false);
+    const next = { ...(previous ?? {}), [key]: !this.appearanceOn(key) };
+    this.reconfigure([
+      setLocalAppearance.of(next),
+      ...appearanceEffects({
+        settings: this.model.settings(),
+        path: this.model.path,
+        info: this.model.info,
+        readOnly: this.model.getMeta().readOnly,
+        docLength: this.model.sync.localText.length,
+        appearanceOverride: next,
+        renderedDocsOverride: this.model.renderedDocsOverride,
+      }),
+    ]);
+  }
+
   /** The visible or kept view: the one holding the tab's state. */
   get live(): EditorView | null {
     return this.view ?? this.kept;
+  }
+
+  /** The per-editor highlighting level (IDEA's HighlightingLevelManager), defaulting to All Problems. */
+  highlightingLevel(): HighlightingLevel {
+    return highlightingLevelOf(this.currentState());
+  }
+
+  /** Switch the highlighting level and take the lezer highlighter out at None. */
+  setHighlightingLevel(level: HighlightingLevel): void {
+    this.reconfigure([
+      setHighlightingLevel.of(level),
+      compartments.highlighting.reconfigure(level === "none" ? [] : syntaxHighlighting(openideaHighlightStyle)),
+    ]);
   }
 
   get state(): EditorState {
@@ -194,6 +258,7 @@ export class EditorSlot {
         }
       }),
       Prec.highest(keymap.of([{ key: "Escape", run: () => this.host.onEscape?.(this) ?? false }])),
+      revealAnchor,
       // Ahead of the shared `document.body` parent (the tooltip space still comes from it).
       this.tooltipLayer ? Prec.highest(tooltips({ parent: this.tooltipLayer })) : [],
       EditorView.domEventObservers({
@@ -315,18 +380,24 @@ export class EditorSlot {
   // --- transactions ---------------------------------------------------------
 
   private onTransactions(trs: readonly Transaction[], view: EditorView) {
-    view.update(trs);
+    if (view === this.kept) updateDetached(view, trs);
+    else view.update(trs);
     let selection = false;
     let reindented = false;
     let navigatedFrom: { line: number; col: number } | undefined;
+    let vimOnlyJump = false;
     for (const tr of trs) {
-      if (!navigatedFrom && tr.selection && isNavigation(tr)) {
-        const head = tr.startState.selection.main.head;
-        const line = tr.startState.doc.lineAt(head);
-        navigatedFrom = { line: line.number - 1, col: head - line.from };
+      if (!navigatedFrom && tr.selection) {
+        navigatedFrom = tr.annotation(vimJumpOrigin);
+        vimOnlyJump = navigatedFrom !== undefined;
+        if (!navigatedFrom && isNavigation(tr)) {
+          const head = tr.startState.selection.main.head;
+          const line = tr.startState.doc.lineAt(head);
+          navigatedFrom = { line: line.number - 1, col: head - line.from };
+        }
       }
       if (tr.docChanged && !isExternalChange(tr) && !tr.annotation(transientChange)) {
-        this.model.onLocal(tr.changes, this);
+        this.model.onLocal(tr.changes, this, restoresVcsText(tr));
         if (
           tr.isUserEvent("input") ||
           tr.isUserEvent("delete") ||
@@ -340,7 +411,7 @@ export class EditorSlot {
       if (tr.selection || tr.docChanged) selection = true;
     }
     if (reindented) this.model.redetectIndent();
-    if (selection) this.host.onSelection(this, navigatedFrom);
+    if (selection) this.host.onSelection(this, navigatedFrom, vimOnlyJump);
   }
 
   /** Applies a transaction as if the user made it (synced, undoable). */
@@ -351,7 +422,7 @@ export class EditorSlot {
     }
     const tr = "startState" in spec ? spec : this.stored.update(spec);
     this.stored = tr.state;
-    if (tr.docChanged) this.model.onLocal(tr.changes, this);
+    if (tr.docChanged) this.model.onLocal(tr.changes, this, restoresVcsText(tr));
     if (rewritesIndents(tr)) this.model.redetectIndent();
   }
 
@@ -389,11 +460,14 @@ export class EditorSlot {
       this.pendingReveal = r;
       return;
     }
+    const onScreen = r.center === "ifHidden" && visibleOnScreen(this.view, anchor);
+    const y = r.center === false ? "nearest" : "center";
     this.view.dispatch({
       selection: EditorSelection.single(anchor, head),
-      effects: EditorView.scrollIntoView(EditorSelection.range(anchor, head), {
-        y: r.center === false ? "nearest" : "center",
-      }),
+      // The line stays there while inlays, code vision and rendered docs arrive (`revealAnchor`).
+      effects: onScreen
+        ? []
+        : [EditorView.scrollIntoView(EditorSelection.range(anchor, head), { y }), keepRevealed.of({ pos: head, y })],
       userEvent: "select.reveal",
     });
   }
@@ -420,6 +494,7 @@ export class EditorSlot {
       v.topLine !== undefined
         ? EditorView.scrollIntoView(doc.line(Math.min(v.topLine + 1, doc.lines)).from, { y: "start" })
         : null;
+    this.restoredScroll = !!scroll;
     if (this.view) {
       this.view.dispatch({ selection, effects: scroll ? [scroll] : [] });
       return;
@@ -429,6 +504,15 @@ export class EditorSlot {
       this.scroll = scroll;
       this.savedTopLine = v.topLine;
     }
+  }
+
+  /**
+   * Keeps a restored scroll position through a layout change above it, while the caret is on screen
+   * (reading the caret's coordinates first applies any scroll CodeMirror hasn't measured yet).
+   */
+  keepRestoredScroll(head: number): StateEffect<unknown> | null {
+    const view = this.view;
+    return this.restoredScroll && view && visibleOnScreen(view, head, true) ? view.scrollSnapshot() : null;
   }
 
   /** Updates the state of a hidden tab (its kept view, if any). */
@@ -442,6 +526,35 @@ export class EditorSlot {
     const head = s.selection.main.head;
     const line = s.doc.lineAt(head);
     return { line: line.number - 1, col: head - line.from, offset: head };
+  }
+}
+
+/** Lines a kept view may draw for changes before it is fitted to its (empty) visible range instead. */
+const DETACHED_LINES = 1000;
+
+/**
+ * Updates a kept view. Measured while detached, it is out of view, and CodeMirror then maps
+ * its viewport through changes instead of fitting it: a reload that replaces most of the text
+ * (a checkout) would draw every new line. When the mapped viewport would be that large, the
+ * update runs as if in view so CodeMirror fits the viewport; showing the view re-measures it.
+ */
+function updateDetached(view: EditorView, trs: readonly Transaction[]) {
+  // Private CodeMirror state, checked against @codemirror/view 6.43.14: no public API sets it.
+  // If an upgrade renames it, this falls back to a plain update (keptView.test.ts flags it).
+  const viewState = (view as unknown as { viewState?: { inView?: unknown } }).viewState;
+  const doc = trs[trs.length - 1]?.state.doc;
+  if (view.inView || !doc || typeof viewState?.inView !== "boolean") return view.update(trs);
+  // Compose first: CodeMirror maps the viewport through all changes of a batch at once.
+  const changes = trs.map((tr) => tr.changes).reduce((a, b) => a.compose(b));
+  const from = changes.mapPos(view.viewport.from, -1);
+  const to = changes.mapPos(view.viewport.to, 1);
+  if (doc.lineAt(to).number - doc.lineAt(from).number <= DETACHED_LINES) return view.update(trs);
+  const was = viewState.inView;
+  viewState.inView = true;
+  try {
+    view.update(trs);
+  } finally {
+    viewState.inView = was;
   }
 }
 

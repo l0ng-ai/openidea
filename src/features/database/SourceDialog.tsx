@@ -25,7 +25,7 @@ import {
   type RequestId,
 } from "@/platform/ipc";
 import { executeAction } from "@/platform/actions";
-import { choosePath } from "@/platform/choosePath";
+import { choosePath, chooseSavePath } from "@/platform/choosePath";
 import { tx, txPart, useTx, useTxTemplate } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
@@ -44,13 +44,28 @@ import {
   sshTunnelReady,
 } from "./model";
 import { closeDialog, loadDatabases, loadSchemas, saveSource, useDatabase } from "./store";
-import { VENDORS, blankSnowflake, sourceUrl, vendorById, vendorOf } from "./vendors";
-import { JdbcDriverProfiles, useJdbcDrivers } from "./JdbcDriverProfiles";
+import { DUCKDB_JDBC_PREFIX, VENDORS, blankSnowflake, sourceUrl, vendorById, vendorOf, vendorPreset } from "./vendors";
+import { JdbcDriverProfiles, jdbcProfileOption, useJdbcDrivers } from "./JdbcDriverProfiles";
 import styles from "./Database.module.css";
 import { isImeKey } from "@/platform/ime";
+import { confirm } from "@/workbench/messages";
 
 type Tab = "general" | "options" | "ssh" | "schemas" | "advanced";
 type ConnectionMethod = "direct" | "ssh" | "external";
+type DuckDbMode = "file" | "memory" | "url" | "ducklake";
+type DuckLake = NonNullable<DataSource["duckLake"]>;
+
+const DUCKDB_MODES: Array<{ id: DuckDbMode; label: string }> = [
+  { id: "file", label: "File" },
+  { id: "memory", label: "In memory" },
+  { id: "ducklake", label: "DuckLake" },
+  { id: "url", label: "JDBC URL" },
+];
+
+const DUCKLAKE_CATALOGS: Array<SelectOption<DuckLake["kind"]>> = [
+  { value: "file", label: "Catalog file" },
+  { value: "secret", label: "DuckDB secret" },
+];
 
 const TYPES: SelectOption[] = VENDORS.map((v) => ({ value: v.id, label: v.label, icon: v.icon }));
 
@@ -111,8 +126,8 @@ const PROPERTIES: Record<string, { names: string[]; hint: string }> = {
     hint: "Passed to the JDBC driver as connection properties. Configure TLS and other driver-specific settings here or in the JDBC URL. Use the User and Password fields for credentials.",
   },
   clickhouse: {
-    names: ["max_execution_time", "max_threads", "connect_timeout"],
-    hint: "ClickHouse settings sent with each HTTP request. connect_timeout is in seconds.",
+    names: ["max_execution_time", "max_threads", "connect_timeout", "http_read_timeout"],
+    hint: "Query settings are sent with each request. connect_timeout and http_read_timeout are in seconds. The default wait for response data is 600 seconds.",
   },
   postgres: {
     names: [
@@ -204,7 +219,7 @@ function absoluteDatabaseFile(path: string, root: string | undefined): boolean {
     : path.startsWith("/") || (!root && windowsAbsolutePath.test(path));
 }
 
-function sqliteJdbcFile(file: string | null | undefined, root: string | undefined): string | null {
+function jdbcDatabaseFile(file: string | null | undefined, root: string | undefined): string | null {
   if (!file) return null;
   const windows = !!root && windowsAbsolutePath.test(root);
   const path = windows ? file.replace(/\\/g, "/") : file;
@@ -213,6 +228,13 @@ function sqliteJdbcFile(file: string | null | undefined, root: string | undefine
   if (!root || (windows && /^(?:[A-Za-z]:|\/)/.test(path))) return null;
   const directory = windows ? root.replace(/\\/g, "/") : root;
   return `${directory.replace(/\/+$/, "")}/${path}`;
+}
+
+function duckLakePath(path: string, root: string | undefined, projectRelative = false): string | null {
+  if (!path.trim() || /[\0\r\n]/.test(path) || path.startsWith("//") || path.startsWith("\\")) return null;
+  return absoluteDatabaseFile(path, root) || (projectRelative && root && !path.includes(":"))
+    ? jdbcDatabaseFile(path, root)
+    : null;
 }
 
 function builtInTarget(s: DataSource, driver: DataSource["driver"], root: string | undefined): Partial<DataSource> {
@@ -271,6 +293,11 @@ function blank(): DataSource {
   };
 }
 
+function initialSource(initial: DataSource | null, preset: Partial<DataSource> | undefined): DataSource {
+  const defaults = initial || preset ? {} : vendorPreset(vendorById("postgres")!);
+  return { ...blank(), ...defaults, ...preset, ...initial };
+}
+
 async function pickFile(title: string): Promise<string | null> {
   return choosePath({ directory: false, title });
 }
@@ -282,6 +309,9 @@ function FileField({
   value,
   placeholder,
   disabled,
+  invalid,
+  browseLabel,
+  directory = false,
   title,
   onChange,
 }: {
@@ -290,6 +320,9 @@ function FileField({
   value: string;
   placeholder?: string;
   disabled?: boolean;
+  invalid?: boolean;
+  browseLabel?: string;
+  directory?: boolean;
   title: string;
   onChange: (v: string) => void;
 }) {
@@ -303,14 +336,16 @@ function FileField({
           id={id}
           className={styles.fill}
           disabled={disabled}
+          invalid={invalid}
           value={value}
           placeholder={placeholder}
           onChange={(e) => onChange(e.target.value)}
         />
         <Button
           disabled={disabled}
+          aria-label={browseLabel && tx(browseLabel)}
           onClick={() =>
-            void pickFile(title).then((f) => {
+            void choosePath({ directory, title: tx(title) }).then((f) => {
               if (f) onChange(f);
             })
           }
@@ -474,7 +509,7 @@ export function SourceDialog({
   const tx = useTx();
   const txTemplate = useTxTemplate();
   const [{ source: s, password, reviewedTunnel }, setDraft] = useState(() => ({
-    source: { ...blank(), ...preset, ...initial },
+    source: initialSource(initial, preset),
     // `undefined`: unchanged (editing keeps the stored password).
     password: presetPassword ?? undefined,
     reviewedTunnel: false,
@@ -491,7 +526,7 @@ export function SourceDialog({
   const [sshSecret, setSshSecret] = useState<string | undefined>(undefined);
   const [tab, setTab] = useState<Tab>("general");
   const [test, setTest] = useState<{ ok: boolean; text: string; trust?: boolean; tunnel?: boolean } | null>(null);
-  const [busyKind, setBusy] = useState<"connecting" | "external" | null>(null);
+  const [busyKind, setBusy] = useState<"connecting" | "external" | "creatingLake" | null>(null);
   const busy = busyKind !== null;
   const [reviewRequest, setReviewRequest] = useState(0);
   const reviewPanel = useRef<HTMLDivElement>(null);
@@ -507,8 +542,8 @@ export function SourceDialog({
   }, []);
   useEffect(() => cancelExternalTest, [cancelExternalTest]);
   const [showComment, setShowComment] = useState(!!s.comment);
-  // The URL being typed in default mode (null: show the fields' URL).
-  const [urlDraft, setUrlDraft] = useState<string | null>(null);
+  // URL text being edited in native default mode or DuckDB's explicit URL mode.
+  const [urlDraft, setUrlDraft] = useState<string | null>(s.vendor === "duckdb" && s.urlOnly ? (s.url ?? "") : null);
   const [showJdbcProfiles, setShowJdbcProfiles] = useState(false);
   const [nativeDraft, setNativeDraft] = useState<{
     source: DataSource;
@@ -521,12 +556,29 @@ export function SourceDialog({
   const jdbc = s.driver === "jdbc";
   const vendor = vendorOf(s);
   const genericJdbc = vendor.id === "jdbc";
+  const duckdb = vendor.id === "duckdb";
+  const jdbcOnly = vendor.driver === "jdbc";
+  const [duckDbMode, setDuckDbMode] = useState<DuckDbMode>(() => {
+    if (s.duckLake) return "ducklake";
+    if (s.urlOnly) return "url";
+    return !s.file && s.url === DUCKDB_JDBC_PREFIX ? "memory" : "file";
+  });
+  const lakeMode = duckdb && duckDbMode === "ducklake";
+  const lake: DuckLake = s.duckLake ?? { kind: "file", value: "", dataPath: null };
   const savedJdbcWithPreset = initial?.driver === "jdbc" && (!genericJdbc || vendorOf(initial).driver !== "jdbc");
   const jdbcProfiles = useJdbcDrivers();
   const availableProfiles = jdbcProfiles.drivers?.filter((d) => genericJdbc || d.vendor === vendor.id);
-  const jdbcProfile = availableProfiles?.find((d) => d.id === s.jdbcDriver);
+  const selectedProfileId = s.jdbcDriver || (duckdb && availableProfiles?.length === 1 ? availableProfiles[0]!.id : "");
+  const jdbcProfile = availableProfiles?.find((d) => d.id === selectedProfileId);
   const installedJdbcProfile = jdbcProfiles.drivers?.find((d) => d.id === s.jdbcDriver);
   const projectRoot = useProject((st) => st.project?.root);
+  const lakeValue =
+    lake.kind === "file"
+      ? duckLakePath(lake.value, projectRoot, true)
+      : /^[A-Za-z_][A-Za-z0-9_]*$/.test(lake.value)
+        ? lake.value
+        : null;
+  const lakeDataPath = lake.dataPath ? duckLakePath(lake.dataPath, projectRoot) : null;
   const remote = useRemote((st) => st.session !== null);
   const nativeUrl = nativeSource?.urlOnly ? parseSourceUrl(nativeSource.url ?? "") : null;
   const nativeOptions = nativeSource?.options;
@@ -541,7 +593,7 @@ export function SourceDialog({
     ((savedJdbcWithPreset &&
       (initial.jdbcDriver !== s.jdbcDriver ||
         nativeSource ||
-        (s.url && s.url === jdbcProfile?.urlTemplate && s.url !== initial.url))) ||
+        (!duckdb && s.url && s.url === jdbcProfile?.urlTemplate && s.url !== initial.url))) ||
       (nativeSource &&
         (!!initial ||
           nativeSource.driver === "clickhouse" ||
@@ -561,6 +613,10 @@ export function SourceDialog({
   const loadedSchemas = useDatabase((st) => (initial?.id ? st.schemas[initial.id] : undefined));
 
   const set = (patch: Partial<DataSource>) => setS((x) => ({ ...x, ...patch }));
+  const setLake = (patch: Partial<DuckLake>) => {
+    set({ duckLake: { ...lake, ...patch } });
+    setTest(null);
+  };
   const ssh: DbSsh = { ...blankSsh(), ...s.ssh };
   const sshConfigs = useWorkflowSettings((w) => w.ssh.configs);
   const sshConfigId = ssh.config?.trim() ?? "";
@@ -584,15 +640,16 @@ export function SourceDialog({
 
   const sqlite = s.driver === "sqlite";
   const postgres = s.driver === "postgres";
-  const externalTunnel = s.externalTunnel;
+  const externalTunnel = lakeMode ? null : s.externalTunnel;
   const setExternalTunnel = (patch: Partial<DbExternalTunnel>) =>
     setS((x) => (x.externalTunnel ? { ...x, externalTunnel: { ...x.externalTunnel, ...patch } } : x));
-  const externalAvailable = postgres && isTauri() && !remote && !s.pluginOwner;
   /** Drivers that can list every database on the host (tree level + Schemas tab). */
   const serverDatabases = postgres || s.driver === "sqlServer" || s.driver === "snowflake";
   const clickhouse = s.driver === "clickhouse";
   const oracle = s.driver === "oracle";
   const snowflake = s.driver === "snowflake";
+  // Same drivers an SSH tunnel carries: a helper such as `kubectl port-forward` forwards a TCP port.
+  const externalAvailable = !sqlite && !snowflake && !jdbc && isTauri() && !remote && !s.pluginOwner;
   const sf: DbSnowflake = { ...blankSnowflake(), ...s.snowflake };
   const urlOnly = !sqlite && !jdbc && !!s.urlOnly;
   const parsedUrl = urlOnly ? parseSourceUrl(s.url ?? "") : null;
@@ -609,9 +666,11 @@ export function SourceDialog({
     s.name?.trim() ||
     (genericJdbc
       ? (jdbcProfile?.name ?? tx("Custom JDBC"))
-      : vendor.driver === "sqlite"
-        ? fileSourceName(s.file ?? "")
-        : `${database || s.user || "db"}@${host || "localhost"}`);
+      : duckdb
+        ? (lakeMode && tx("DuckLake")) || (duckDbMode === "file" && fileSourceName(s.file ?? "")) || vendor.label
+        : vendor.driver === "sqlite"
+          ? fileSourceName(s.file ?? "")
+          : `${database || s.user || "db"}@${host || "localhost"}`);
   // Snowflake is reached over HTTPS, where a tunnel to another host name cannot pass certificate checks.
   const sshOn = !sqlite && !snowflake && !jdbc && !externalTunnel && !!ssh.enabled;
   const connectionMethod = externalTunnel ? "external" : sshOn ? "ssh" : "direct";
@@ -624,7 +683,7 @@ export function SourceDialog({
   };
   const externalError = externalTunnel
     ? !externalAvailable
-      ? tx("External TCP tunnels require a local desktop window and a user-managed PostgreSQL source.")
+      ? tx("External TCP tunnels require a local desktop window and a user-managed network database source.")
       : urlOnly
         ? tx("External TCP tunnels use the host and port from the default connection type.")
         : s.ssl === "verifyFull"
@@ -637,11 +696,41 @@ export function SourceDialog({
     /\{(host|port|database|file)\}/g,
     (token, key: "host" | "port" | "database" | "file") => String(s[key] || token),
   );
-  const fromTemplate = !!templateFields.length && (s.url === template || s.url === renderedUrl);
-  const jdbcUrl = fromTemplate ? renderedUrl : (s.url ?? "");
+  const fromTemplate = !duckdb && !!templateFields.length && (s.url === template || s.url === renderedUrl);
+  const duckDbFile = duckdb && duckDbMode === "file" ? jdbcDatabaseFile(s.file, projectRoot) : null;
+  const duckDbFileError =
+    !duckDbFile || !s.file?.trim() || /[\r\n]/.test(duckDbFile)
+      ? tx("Enter an absolute database path or a path relative to the open project.")
+      : duckDbFile.includes(";")
+        ? tx("DuckDB database paths cannot contain semicolons.")
+        : null;
+  const jdbcUrl =
+    duckdb && duckDbMode === "file"
+      ? duckDbFileError
+        ? ""
+        : DUCKDB_JDBC_PREFIX + duckDbFile
+      : duckdb
+        ? duckDbMode === "memory" || lakeMode
+          ? DUCKDB_JDBC_PREFIX
+          : (urlDraft ?? s.url ?? "")
+        : fromTemplate
+          ? renderedUrl
+          : (s.url ?? "");
+  const duckDbTarget = jdbcUrl.split(";", 1)[0]!;
+  const duckDbMemory =
+    duckdb &&
+    (duckDbMode === "memory" ||
+      (duckDbMode === "url" &&
+        (duckDbTarget === DUCKDB_JDBC_PREFIX ||
+          duckDbTarget.startsWith(DUCKDB_JDBC_PREFIX + "memory:") ||
+          duckDbTarget.startsWith(DUCKDB_JDBC_PREFIX + ":memory:"))));
   const chooseProfile = (profile?: DbJdbcDriver, type = vendor) => {
     setTest(null);
     setConnectionSecurityConfirmed(false);
+    if (duckdb) {
+      set({ jdbcDriver: profile?.id ?? "" });
+      return;
+    }
     if (jdbc) {
       const wasDefault = !s.url || (!savedJdbcWithPreset && (fromTemplate || s.url === jdbcProfile?.urlTemplate));
       set({ jdbcDriver: profile?.id ?? "", url: wasDefault ? (profile?.urlTemplate ?? "") : s.url });
@@ -655,7 +744,7 @@ export function SourceDialog({
       port: (parsed ? parsed.port : s.port) ?? (clickhouse && secure ? 8443 : vendor.port),
       database: parsed?.database ?? s.database,
       user: parsed?.user || s.user,
-      file: sqlite ? sqliteJdbcFile(file, projectRoot) : file,
+      file: sqlite ? jdbcDatabaseFile(file, projectRoot) : file,
     };
     setNativeDraft({ source: s, password, endpoint });
     const snowflakeOptions = { ...sf, ...parsed?.snowflake };
@@ -664,7 +753,7 @@ export function SourceDialog({
     set({
       ...endpoint,
       driver: "jdbc",
-      vendor: type.driver === "jdbc" ? "" : type.id,
+      vendor: type.id === "jdbc" ? "" : type.id,
       ...(snowflake ? { snowflake: snowflakeOptions } : {}),
       ...(needsJdbcPassword ? { savePassword: false } : {}),
       urlOnly: true,
@@ -680,14 +769,24 @@ export function SourceDialog({
       sslKeyFile: "",
     });
   };
-  const jdbcUrlValid = /^jdbc:[^\s:]+:[^\r\n]*$/.test(jdbcUrl) && !jdbcUrlPlaceholder.test(jdbcUrl);
+  const jdbcUrlValid =
+    duckdb && duckDbMode === "file"
+      ? duckDbFileError === null
+      : /^jdbc:[^\s:]+:[^\r\n]*$/.test(jdbcUrl) &&
+        !jdbcUrlPlaceholder.test(jdbcUrl) &&
+        (!duckdb || jdbcUrl.startsWith(DUCKDB_JDBC_PREFIX));
+  const lakeDriver = jdbcProfile?.className === "org.duckdb.DuckDBDriver";
   const valid =
     (!externalTunnel ||
       (!externalError &&
         !!externalTunnel.executable.trim() &&
         externalTunnel.arguments.some((argument) => argument.includes("{localPort}")))) &&
     (jdbc
-      ? !!jdbcProfile && jdbcUrlValid && (!reviewJdbcSecurity || connectionSecurityConfirmed)
+      ? !!jdbcProfile &&
+        jdbcUrlValid &&
+        !(duckDbMemory && s.readOnly) &&
+        (!lakeMode || (lakeDriver && !!lakeValue && (!lake.dataPath || !!lakeDataPath))) &&
+        (!reviewJdbcSecurity || connectionSecurityConfirmed)
       : (!reviewBuiltinSecurity || connectionSecurityConfirmed) &&
         (sqlite
           ? !!s.file?.trim()
@@ -704,13 +803,20 @@ export function SourceDialog({
     ...(externalTunnel ? { ssh: null } : {}),
     ...(jdbc
       ? {
-          jdbcDriver: s.jdbcDriver ?? "",
+          jdbcDriver: jdbcProfile?.id ?? "",
           url: jdbcUrl,
-          urlOnly: true,
+          urlOnly: !duckdb || duckDbMode === "url",
+          ...(duckdb && { file: duckDbFile }),
+          duckLake: lakeMode ? { kind: lake.kind, value: lakeValue ?? "", dataPath: lakeDataPath } : null,
+          ...(lakeMode && { readOnly: true, user: "", savePassword: false, properties: [], externalTunnel: null }),
           ssh: null,
-          options: { ...options, transaction: "auto" as const },
+          options: {
+            ...options,
+            transaction: "auto" as const,
+            ...(lakeMode && { startupScript: "", defaultSchema: "", timeZone: "" }),
+          },
         }
-      : {}),
+      : { duckLake: null }),
   });
 
   const setType = (id: string, builtIn = false) => {
@@ -719,8 +825,18 @@ export function SourceDialog({
     setTest(null);
     setUrlDraft(null);
     setConnectionSecurityConfirmed(false);
-    if (v.driver === "jdbc") {
-      if (jdbc) set({ vendor: "" });
+    if (v.id === "duckdb") {
+      const sameDriver = installedJdbcProfile?.vendor === v.id;
+      const existingDuckUrl = jdbc && jdbcUrl.startsWith(DUCKDB_JDBC_PREFIX);
+      if (!jdbc) chooseProfile(undefined, v);
+      setDuckDbMode(existingDuckUrl ? "url" : "file");
+      setUrlDraft(existingDuckUrl ? jdbcUrl : null);
+      set({ vendor: v.id, file: null, url: "", jdbcDriver: sameDriver ? s.jdbcDriver : "" });
+      return;
+    }
+    if (v.id === "jdbc") {
+      if (duckdb) set({ vendor: "", jdbcDriver: selectedProfileId, file: duckDbFile, url: jdbcUrl });
+      else if (jdbc) set({ vendor: "" });
       else chooseProfile(undefined, v);
       return;
     }
@@ -761,11 +877,18 @@ export function SourceDialog({
       const x = previous;
       const old = vendorOf(x);
       const port = x.port == null || x.port === old.port ? v.port : x.port;
+      const database =
+        !initial && v.id === "postgres" && !x.database
+          ? "postgres"
+          : !initial && vendor.id === "postgres" && x.database === "postgres" && v.id !== "postgres"
+            ? ""
+            : x.database;
       return {
         ...x,
         driver: v.driver,
         vendor: v.id === v.driver ? "" : v.id,
         port,
+        database,
         ...(v.driver !== "postgres" && x.externalTunnel ? { externalTunnel: null } : {}),
         ssl: v.ssl ?? (v.driver === "clickhouse" ? "disable" : x.ssl),
         ...(v.driver === "sqlite" && x.driver !== "jdbc" ? { options: { ...x.options, keepAliveSecs: null } } : {}),
@@ -775,7 +898,7 @@ export function SourceDialog({
         ...(v.driver === "clickhouse"
           ? {
               user: x.user || "default",
-              database: x.database || "default",
+              database: database || "default",
               options: { ...blankOptions(), ...x.options, transaction: "auto" as const },
             }
           : {}),
@@ -849,7 +972,7 @@ export function SourceDialog({
       } else {
         const v = await call(
           request === null
-            ? commands.dbTest(source, password ?? null, secret)
+            ? commands.dbTest(source, lakeMode ? null : (password ?? null), secret)
             : commands.dbTestExternalTunnel(request, source, password ?? null),
         );
         if (stillTesting()) setTest({ ok: true, text: tx`Succeeded: ${v}` });
@@ -884,16 +1007,28 @@ export function SourceDialog({
     setBusy("connecting");
     try {
       const source = { ...draft, properties: draft.properties?.filter((p) => p.name?.trim()) ?? [] };
-      if (jdbc && !source.global) await call(commands.dbApproveJdbcSource(source));
+      // An older host can discard DuckLake settings when saving a regular source.
+      if (source.duckLake) await call(commands.dbApproveDucklakeSource(source));
+      else if (jdbc && !source.global) await call(commands.dbApproveJdbcSource(source));
       if (source.externalTunnel) await call(commands.dbApproveExternalTunnel(source));
       await saveSource(
         source,
-        sqlite ? undefined : password === undefined ? undefined : password || null,
+        lakeMode ? null : sqlite || password === undefined ? undefined : password || null,
         !sshOn || sshSecret === undefined || sshUsed.auth === "openSsh" ? undefined : sshSecret || null,
       );
       if (useDatabase.getState().dialog === dialog) closeDialog();
     } catch (e) {
-      setTest({ ok: false, text: e instanceof Error ? e.message : String(e) });
+      const unsupported =
+        draft.duckLake &&
+        e instanceof IpcError &&
+        e.kind === "protocol" &&
+        e.message === "command db_approve_ducklake_source is not available remotely";
+      const text = unsupported
+        ? tx("Update the remote OpenIDEA server to save DuckLake data sources.")
+        : e instanceof Error
+          ? e.message
+          : String(e);
+      setTest({ ok: false, text });
     } finally {
       setBusy(null);
     }
@@ -910,10 +1045,58 @@ export function SourceDialog({
     { id: "options", label: "Options" },
     ...(sqlite || snowflake || jdbc ? [] : [{ id: "ssh" as const, label: "SSH/SSL" }]),
     ...(sqlite ? [] : [{ id: "schemas" as const, label: "Schemas" }]),
-    { id: "advanced", label: "Advanced" },
+    ...(lakeMode ? [] : [{ id: "advanced" as const, label: "Advanced" }]),
   ];
   const current = tabs.some((t) => t.id === tab) ? tab : "general";
-  const props = PROPERTIES[s.driver ?? "sqlite"]!;
+  const props = duckdb
+    ? { names: [], hint: "Passed to the DuckDB JDBC driver as connection properties." }
+    : PROPERTIES[s.driver ?? "sqlite"]!;
+
+  const pickDuckDbFile = async (create: boolean) => {
+    const filters = [{ name: "DuckDB", extensions: ["duckdb", "db"] }];
+    const defaultPath = duckDbFile ?? projectRoot;
+    const file = create
+      ? await chooseSavePath({
+          title: tx("New DuckDB Database"),
+          filters,
+          defaultPath: jdbcDatabaseFile("database.duckdb", projectRoot) ?? "database.duckdb",
+        })
+      : await choosePath({ directory: false, title: tx("Open DuckDB Database"), filters, defaultPath });
+    if (file) {
+      set({ file });
+      setTest(null);
+    }
+  };
+
+  const createLake = async () => {
+    if (busy || !lakeDriver || (reviewJdbcSecurity && !connectionSecurityConfirmed)) return;
+    setBusy("creatingLake");
+    setTest(null);
+    try {
+      const picked = await chooseSavePath({
+        title: tx("Choose a new DuckLake directory"),
+        defaultPath: jdbcDatabaseFile("ducklake", projectRoot) ?? "ducklake",
+      });
+      if (!picked) return;
+      const directory = duckLakePath(picked, projectRoot);
+      if (!directory) throw new Error(tx("Choose an absolute directory on the database host."));
+      const approved = await confirm({
+        title: "Create New DuckLake",
+        message: tx`Create a DuckLake in '${directory}'? The directory must not already exist.`,
+        ok: "Create",
+      });
+      if (!approved) return;
+      const path = `${directory.replace(/\/+$/, "")}/catalog.ducklake`;
+      const duckLake = { kind: "file" as const, value: path, dataPath: null };
+      await call(commands.dbCreateDucklake(selectedProfileId, directory));
+      set({ duckLake });
+      setTest({ ok: true, text: tx("DuckLake created. The data source opens it read-only.") });
+    } catch (e) {
+      setTest({ ok: false, text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const general = (
     <>
@@ -926,15 +1109,19 @@ export function SourceDialog({
         <Select
           className={styles.fill}
           aria-label={genericJdbc ? "JDBC driver profile" : "Connection driver"}
-          value={jdbc ? (s.jdbcDriver ?? "") : ""}
-          disabled={genericJdbc && !jdbcProfiles.drivers}
+          value={jdbc ? selectedProfileId : ""}
+          disabled={jdbcOnly && !jdbcProfiles.drivers}
           onChange={(id) => {
-            if (!id && !genericJdbc) setType(vendor.id, true);
+            if (!id && !jdbcOnly) setType(vendor.id, true);
             else chooseProfile(availableProfiles?.find((d) => d.id === id));
           }}
           options={[
-            { value: "", label: genericJdbc ? "Choose a JDBC driver profile" : "Built-in" },
-            ...(availableProfiles ?? []).map((d) => ({ value: d.id, label: d.name, verbatim: true })),
+            {
+              value: "",
+              label: jdbcOnly ? "Choose a JDBC driver profile" : "Built-in",
+              disabled: duckdb,
+            },
+            ...(availableProfiles ?? []).map(jdbcProfileOption),
             ...(jdbc && s.jdbcDriver && !jdbcProfile
               ? [
                   {
@@ -962,16 +1149,193 @@ export function SourceDialog({
         <span className={styles.formFull} role="status">
           <T>Loading JDBC driver profiles…</T>
         </span>
+      ) : duckdb && !jdbcProfile && !availableProfiles?.length ? (
+        <span className={styles.formFull} role="status">
+          <T>Add the official DuckDB JDBC JAR in Manage Drivers… to connect.</T>
+        </span>
       ) : jdbc && s.jdbcDriver && !jdbcProfile && jdbcProfiles.drivers ? (
         <span className={`${styles.formFull} ${styles.bad}`} role="alert">
           {tx(
-            installedJdbcProfile
-              ? "The JDBC driver profile is assigned to a different data source type. Select a matching profile or update its type in Custom JDBC."
-              : "The JDBC driver profile is missing. Select or add a profile before connecting.",
+            duckdb
+              ? "Select a DuckDB driver profile or add the official DuckDB JDBC JAR in Manage Drivers…"
+              : installedJdbcProfile
+                ? "The JDBC driver profile is assigned to a different data source type. Select a matching profile or update its type in Custom JDBC."
+                : "The JDBC driver profile is missing. Select or add a profile before connecting.",
           )}
         </span>
       ) : null}
-      {sqlite ? (
+      {duckdb ? (
+        <>
+          <span className={styles.formLabel}>
+            <T>Connection type:</T>
+          </span>
+          <div className={styles.segmented} role="group" aria-label={tx("Connection type")}>
+            {DUCKDB_MODES.map(({ id, label }) => (
+              <button
+                type="button"
+                key={id}
+                aria-pressed={id === duckDbMode}
+                disabled={busy}
+                onClick={() => {
+                  setDuckDbMode(id);
+                  if (id === "url" && duckDbMode !== "url" && urlDraft === null) set({ url: jdbcUrl });
+                  setTest(null);
+                }}
+              >
+                <T>{label}</T>
+              </button>
+            ))}
+          </div>
+          {duckDbMode === "file" && (
+            <>
+              <label className={styles.formLabel} htmlFor="db-duckdb-file">
+                <T>File:</T>
+              </label>
+              <div className={styles.formRow}>
+                <Input
+                  id="db-duckdb-file"
+                  className={styles.fill}
+                  value={s.file ?? ""}
+                  invalid={!!s.file && !!duckDbFileError}
+                  placeholder="path/to/database.duckdb"
+                  onChange={(e) => {
+                    set({ file: e.target.value });
+                    setTest(null);
+                  }}
+                />
+                <Button onClick={() => void pickDuckDbFile(false)}>
+                  <T>Browse…</T>
+                </Button>
+                <Button disabled={!!s.readOnly} onClick={() => void pickDuckDbFile(true)}>
+                  <T>New File…</T>
+                </Button>
+              </div>
+              <span />
+              {s.file && duckDbFileError ? (
+                <span className={styles.bad} role="alert">
+                  {duckDbFileError}
+                </span>
+              ) : (
+                <span className={styles.formHint}>
+                  {s.readOnly ? (
+                    <T>Read-only requires an existing database file.</T>
+                  ) : (
+                    <T>Creates the database on first connection if the file does not exist.</T>
+                  )}
+                </span>
+              )}
+            </>
+          )}
+          {lakeMode ? (
+            <>
+              <span className={styles.formLabel}>
+                <T>Catalog type:</T>
+              </span>
+              <Select
+                aria-label={tx("Catalog type")}
+                options={DUCKLAKE_CATALOGS}
+                value={lake.kind}
+                disabled={busy}
+                onChange={(kind) => setLake({ kind, value: "" })}
+              />
+              {lake.kind === "file" ? (
+                <FileField
+                  id="db-ducklake-file"
+                  label="Catalog file:"
+                  title="Open DuckLake Catalog"
+                  browseLabel="Browse for DuckLake catalog"
+                  disabled={busy}
+                  invalid={!!lake.value && !lakeValue}
+                  value={lake.value}
+                  onChange={(value) => setLake({ value })}
+                />
+              ) : (
+                <>
+                  <label className={styles.formLabel} htmlFor="db-ducklake-secret">
+                    <T>Secret name:</T>
+                  </label>
+                  <Input
+                    id="db-ducklake-secret"
+                    disabled={busy}
+                    invalid={!!lake.value && !lakeValue}
+                    value={lake.value}
+                    onChange={(e) => setLake({ value: e.target.value })}
+                  />
+                </>
+              )}
+              <span />
+              <span className={styles.formHint}>
+                {lake.kind === "file" ? (
+                  <T>Choose an existing catalog file on the database host.</T>
+                ) : (
+                  <T>Use the name of an existing DuckDB secret of type ducklake.</T>
+                )}
+              </span>
+              <FileField
+                id="db-ducklake-data"
+                label="Data directory:"
+                title="Choose DuckLake Data Directory"
+                browseLabel="Browse for DuckLake data directory"
+                value={lake.dataPath ?? ""}
+                disabled={busy}
+                invalid={!!lake.dataPath && !lakeDataPath}
+                directory
+                onChange={(dataPath) => setLake({ dataPath })}
+              />
+              <span />
+              <span className={styles.formHint}>
+                <T>
+                  Optional absolute directory on the database host. Leave empty to use the catalog’s stored location.
+                </T>
+              </span>
+              <span />
+              <div className={styles.formRow}>
+                <Button
+                  disabled={busy || !lakeDriver || !!(reviewJdbcSecurity && !connectionSecurityConfirmed)}
+                  onClick={() => void createLake()}
+                >
+                  <T>Create New DuckLake…</T>
+                </Button>
+              </div>
+              {jdbcProfile && !lakeDriver && (
+                <span className={styles.formFull} role="alert">
+                  <T>DuckLake requires the official DuckDB JDBC driver.</T>
+                </span>
+              )}
+            </>
+          ) : (
+            <>
+              <label className={styles.formLabel} htmlFor="db-url">
+                <T>URL:</T>
+              </label>
+              <Input
+                id="db-url"
+                mono
+                value={jdbcUrl}
+                readOnly={duckDbMode !== "url"}
+                invalid={duckDbMode === "url" && !!jdbcUrl && !jdbcUrlValid}
+                placeholder={DUCKDB_JDBC_PREFIX}
+                onChange={(e) => {
+                  setUrlDraft(e.target.value);
+                  setTest(null);
+                }}
+              />
+            </>
+          )}
+          {duckDbMemory && (
+            <>
+              <span />
+              <span className={styles.formHint}>
+                {s.readOnly ? (
+                  <T>Turn off Read-only in Options to use an in-memory DuckDB database.</T>
+                ) : (
+                  <T>Data is discarded when the connection closes.</T>
+                )}
+              </span>
+            </>
+          )}
+        </>
+      ) : sqlite ? (
         <FileField
           id="db-file"
           label="File:"
@@ -1278,12 +1642,21 @@ export function SourceDialog({
     <>
       <Section title="Connection" />
       <span />
-      <Checkbox checked={!!s.readOnly} onChange={(readOnly) => set({ readOnly })} label="Read-only" />
-      {jdbc && (
+      <Checkbox
+        checked={lakeMode || !!s.readOnly}
+        disabled={lakeMode || (duckDbMemory && !s.readOnly)}
+        onChange={(readOnly) => set({ readOnly })}
+        label="Read-only"
+      />
+      {duckDbMemory ? (
+        <span className={styles.formWide}>
+          <T>In-memory DuckDB databases require write access.</T>
+        </span>
+      ) : jdbc && !duckdb ? (
         <span className={styles.formWide}>
           <T>For read-only access, use a database account with read-only privileges.</T>
         </span>
-      )}
+      ) : null}
       {!jdbc && (
         <>
           <span className={styles.formLabel}>
@@ -1402,8 +1775,14 @@ export function SourceDialog({
 
   const sshConfigOptions: SelectOption[] = [
     { value: "", label: "Custom (fields below)" },
-    ...sshConfigs.map((c) => ({ value: c.id, label: c.name.trim() || configLabel(c) || c.id, detail: configLabel(c) })),
-    ...(sshConfigId && !sshConfig ? [{ value: sshConfigId, label: tx`${sshConfigId} (missing)` }] : []),
+    ...sshConfigs.map((c) => ({
+      value: c.id,
+      verbatim: true,
+      verbatimDetail: true,
+      label: c.name.trim() || configLabel(c) || c.id,
+      detail: configLabel(c),
+    })),
+    ...(sshConfigId && !sshConfig ? [{ value: sshConfigId, verbatim: true, label: tx`${sshConfigId} (missing)` }] : []),
   ];
   const targetHost = s.host?.trim() ?? "";
   const targetPort = s.port ?? vendor.port ?? 5432;
@@ -1619,7 +1998,7 @@ export function SourceDialog({
                 <span className={styles.formHint}>
                   <T>
                     {
-                      "Use one field per argument. Include {localPort} for the loopback port. {host} and {port} use the PostgreSQL destination."
+                      "Use one field per argument. Include {localPort} for the loopback port. {host} and {port} use the database destination."
                     }
                   </T>
                 </span>
@@ -1968,8 +2347,10 @@ export function SourceDialog({
         >
           {busy && !shownTest
             ? busyKind === "external"
-              ? tx("Testing external TCP tunnel and PostgreSQL connection…")
-              : tx("Connecting…")
+              ? tx("Testing external TCP tunnel and database connection…")
+              : busyKind === "creatingLake"
+                ? tx("Creating DuckLake…")
+                : tx("Connecting…")
             : (externalError ?? shownTest?.text)}
           {shownTest?.trust && (
             <>

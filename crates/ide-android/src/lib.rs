@@ -7,9 +7,11 @@
 //!
 //! Every function blocks; callers run them off the UI / command threads.
 
+mod ios;
 mod model;
 mod process;
 
+pub use ios::{BootedSimulator, booted_simulators, parse_ndjson, parse_simulators, simulator_log};
 pub use model::*;
 
 use ide_core::process::{own_group, prepare};
@@ -114,7 +116,7 @@ pub fn launch_emulator(avd: &str) -> IdeResult<()> {
 
 fn start_emulator(emulator: &Path, avd: &str) -> IdeResult<()> {
     let name: String = avd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-    let log_path = std::env::temp_dir().join(format!("openidea-emulator-{name}.log"));
+    let log_path = ide_core::private_temp::dir("android")?.join(format!("emulator-{name}.log"));
     let log = std::fs::File::create(&log_path)?;
     let mut cmd = Command::new(emulator);
     cmd.arg("-avd").arg(avd);

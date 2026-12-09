@@ -26,7 +26,15 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import { highlightTree } from "@lezer/highlight";
-import { getIndentUnit, getIndentation, indentRange, indentString, indentUnit, syntaxTree } from "@codemirror/language";
+import {
+  getIndentUnit,
+  getIndentation,
+  indentRange,
+  indentString,
+  indentUnit,
+  language,
+  syntaxTree,
+} from "@codemirror/language";
 import {
   cursorLineStart,
   deleteCharBackwardStrict,
@@ -36,7 +44,7 @@ import {
 import { markdownImages } from "./markdownImages";
 import { selectionMarks } from "./selectionMarks";
 import { seamlessSelection } from "./selectionLayer";
-import { useEditorRegistry } from "@/editor/api";
+import { changeMarkerDisplay, useEditorRegistry } from "@/editor/api";
 import { editorPrefs, type EditorExtras } from "@/platform/editorSettings";
 import { openideaHighlightStyle } from "./highlight";
 import {
@@ -57,6 +65,7 @@ import {
   enterInStringLiteral,
   semicolonAtStatementEnd,
   skipClosingQuote,
+  tripleQuotePairs,
   smartAngleBrackets,
   smartBackspace,
   smartBackspaceApplies,
@@ -67,9 +76,22 @@ import { linkedTags } from "./linkedTags";
 import { textDrag } from "./textDrag";
 import { stringClipboard } from "./stringClipboard";
 import { filterCopiedText } from "./clipboard";
-import { LINE_INSET } from "./lineInset";
+import { clipboardHistoryExtension } from "../clipboardHistory";
+import { hangingIndentStyle, hangsWrappedLines, LINE_INSET } from "./lineInset";
 import { codeLensPositions } from "./codeLens";
+import { stickyMove } from "./stickySelection";
 import { wheelZoomStep } from "@/platform/wheelZoom";
+export {
+  gutterIconsOn,
+  localAppearanceField,
+  setLocalAppearance,
+  type EffectiveAppearance,
+  type LocalAppearanceKey,
+  type LocalAppearanceOverride,
+} from "./localAppearance";
+import { GUTTER_ICON_GROUPS, type EffectiveAppearance, type LocalAppearanceOverride } from "./localAppearance";
+import { shownLineNumbers } from "./lineNumberOptions";
+import { languageInfo } from "./languages";
 
 // --- soft wraps ---------------------------------------------------------------
 
@@ -96,14 +118,12 @@ export function softWrapActive(softWrap: boolean | undefined, prefs: EditorExtra
   return (softWrap ?? true) && matchesFilePatterns(prefs.general.softWrapFiles || "*", path);
 }
 
-const wrapIndentCache = new Map<number, Decoration>();
-function wrapIndentDeco(cols: number) {
-  let d = wrapIndentCache.get(cols);
+const wrapIndentCache = new Map<string, Decoration>();
+function wrapIndentDeco(style: string) {
+  let d = wrapIndentCache.get(style);
   if (!d) {
-    d = Decoration.line({
-      attributes: { style: `padding-left: calc(${LINE_INSET}px + ${cols}ch); text-indent: -${cols}ch` },
-    });
-    wrapIndentCache.set(cols, d);
+    d = Decoration.line({ attributes: { style } });
+    wrapIndentCache.set(style, d);
   }
   return d;
 }
@@ -124,14 +144,8 @@ const wrapIndent = ViewPlugin.fromClass(
       for (const { from, to } of view.visibleRanges) {
         for (let pos = from; pos <= to;) {
           const line = view.state.doc.lineAt(pos);
-          let cols = 0;
-          for (let i = 0; i < line.length; i++) {
-            const ch = line.text.charCodeAt(i);
-            if (ch === 32) cols++;
-            else if (ch === 9) cols += tab - (cols % tab);
-            else break;
-          }
-          if (cols > 0 && cols < line.length + tab) b.add(line.from, line.from, wrapIndentDeco(cols));
+          const style = hangingIndentStyle(line.text, tab);
+          if (style) b.add(line.from, line.from, wrapIndentDeco(style));
           pos = line.to + 1;
         }
       }
@@ -140,6 +154,26 @@ const wrapIndent = ViewPlugin.fromClass(
   },
   { decorations: (v) => v.decorations },
 );
+
+/**
+ * Soft wraps of a code view (the editor, diff panes, notebook cells): the one place wrapping is
+ * built, so every code view gets "Use original line's indent for wrapped parts" (`indent`).
+ * Plain-text views (logs, prompts, fields) use `EditorView.lineWrapping`; `softWrapGuard.test.ts`
+ * keeps it out of code views.
+ */
+export function codeSoftWraps(on: boolean, indent: boolean): Extension {
+  return on ? (indent ? WRAPS_INDENTED : WRAPS) : [];
+}
+// One value per state, so reconfiguring to the same wraps is a no-op.
+const WRAPS: Extension = [EditorView.lineWrapping];
+const WRAPS_INDENTED: Extension = [
+  EditorView.lineWrapping,
+  wrapIndent,
+  hangsWrappedLines.of(true),
+  // An inline-block inherits the line's negative `text-indent` and would draw its text left of
+  // its box (diff word highlights, inlay hints); only the line itself hangs.
+  EditorView.baseTheme({ ".cm-line *": { textIndent: "0" } }),
+];
 
 // --- whitespace ---------------------------------------------------------------
 
@@ -243,6 +277,71 @@ function previousLineIndent(state: EditorState, line: number): number | null {
   return null;
 }
 
+/**
+ * 1-based line number whose column-0 position the user explicitly chose by removing
+ * leading indentation (or by pressing Enter from such a line). Cleared as soon as the
+ * caret leaves the line or the line stops being empty, so clicking onto a pre-existing
+ * blank line still inherits the previous line's indent (#4474) while clearing auto-indent
+ * before pasting keeps column 0 (#7388).
+ */
+const explicitZeroIndentLine = StateField.define<number | null>({
+  create: () => null,
+  update(value, tr) {
+    const sel = tr.state.selection;
+    if (sel.ranges.length !== 1 || !sel.main.empty) return null;
+    const line = tr.state.doc.lineAt(sel.main.head);
+    if (!tr.docChanged) {
+      return value !== null && line.number === value && line.text.length === 0 ? value : null;
+    }
+    if (line.text.length !== 0) return null;
+
+    if (tr.isUserEvent("delete")) {
+      let clearedIndent = false;
+      let valid = true;
+      tr.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
+        if (inserted.length > 0) {
+          valid = false;
+          return;
+        }
+        const oldLine = tr.startState.doc.lineAt(fromA);
+        if (
+          toA <= oldLine.to &&
+          oldLine.text.length > 0 &&
+          /^[ \t]+$/.test(oldLine.text) &&
+          fromB === line.from &&
+          toB === line.from
+        ) {
+          clearedIndent = true;
+        } else {
+          valid = false;
+        }
+      });
+      return valid && clearedIndent ? line.number : null;
+    }
+
+    if (value !== null && tr.isUserEvent("input") && !tr.isUserEvent("input.paste")) {
+      const oldSel = tr.startState.selection;
+      if (oldSel.ranges.length === 1 && oldSel.main.empty) {
+        const oldLine = tr.startState.doc.lineAt(oldSel.main.head);
+        if (oldLine.number === value && oldLine.text.length === 0) {
+          let onlyNewline = false;
+          let valid = true;
+          tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+            if (fromA === oldLine.from && toA === oldLine.to && inserted.toString() === "\n") {
+              onlyNewline = true;
+            } else {
+              valid = false;
+            }
+          });
+          if (valid && onlyNewline) return line.number;
+        }
+      }
+    }
+
+    return null;
+  },
+});
+
 /** Reformat on paste › Indent Block: re-indents a pasted block to the caret's indentation. */
 export function indentPastedText(
   text: string,
@@ -279,59 +378,67 @@ export function indentPastedText(
  * language's indentation, where the language can compute one. A paste
  * after nothing but whitespace starts at the line's proper indentation.
  */
-export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine") {
-  return EditorState.transactionFilter.of((tr: Transaction) => {
-    if (!tr.isUserEvent("input.paste") || !tr.docChanged) return tr;
-    const start = tr.startState;
-    const changes: Array<{ from: number; to: number; text: string }> = [];
-    tr.changes.iterChanges((from, to, _fb, _tb, inserted) => changes.push({ from, to, text: inserted.toString() }));
-    if (changes.length !== 1) return tr;
-    let { from } = changes[0]!;
-    const { to, text } = changes[0]!;
-    if (!text.trim()) return tr;
-    const line = start.doc.lineAt(from);
-    const before = start.doc.sliceString(line.from, from);
-    const atIndent = /^\s*$/.test(before);
-    const tabSize = start.tabSize;
-    const unitCols = getIndentUnit(start) || tabSize;
-    const useTabs = start.facet(indentUnit)[0] === "\t";
-    let targetCol = leadingColumns(atIndent ? before : line.text, tabSize);
-    let prefix = "";
-    if (atIndent) {
-      let proper = getIndentation(start, line.from);
-      if (!targetCol && !proper) {
-        const above = previousLineIndent(start, line.number);
-        if (above) proper = above;
+export function pasteReindentFilter(mode: "indentBlock" | "indentEachLine"): Extension {
+  return [
+    explicitZeroIndentLine,
+    EditorState.transactionFilter.of((tr: Transaction) => {
+      if (!tr.isUserEvent("input.paste") || !tr.docChanged) return tr;
+      const start = tr.startState;
+      const changes: Array<{ from: number; to: number; text: string }> = [];
+      tr.changes.iterChanges((from, to, _fb, _tb, inserted) => changes.push({ from, to, text: inserted.toString() }));
+      if (changes.length !== 1) return tr;
+      let { from } = changes[0]!;
+      const { to, text } = changes[0]!;
+      if (!text.trim()) return tr;
+      const line = start.doc.lineAt(from);
+      const before = start.doc.sliceString(line.from, from);
+      const atIndent = /^\s*$/.test(before);
+      const tabSize = start.tabSize;
+      const unitCols = getIndentUnit(start) || tabSize;
+      const useTabs = start.facet(indentUnit)[0] === "\t";
+      let targetCol = leadingColumns(atIndent ? before : line.text, tabSize);
+      let prefix = "";
+      if (atIndent) {
+        let proper = getIndentation(start, line.from);
+        const clearedZero = start.field(explicitZeroIndentLine, false) === line.number;
+        if (!targetCol && !proper && !clearedZero) {
+          const above = previousLineIndent(start, line.number);
+          if (above) proper = above;
+        }
+        if (
+          proper !== null &&
+          proper !== targetCol &&
+          !(targetCol > 0 && proper === 0 && start.facet(language)?.name === "yaml")
+        ) {
+          targetCol = proper;
+          prefix = indentString(start, proper);
+          from = line.from;
+        }
       }
-      if (proper !== null && proper !== targetCol) {
-        targetCol = proper;
-        prefix = indentString(start, proper);
-        from = line.from;
-      }
-    }
-    const block = indentPastedText(text, targetCol, useTabs ? "\t" : " ", tabSize, unitCols);
-    const out = prefix + (prefix ? block.trimStart() : block);
-    const formatted = start.changes({ from, to, insert: out });
-    const first: TransactionSpec = {
-      changes: formatted,
-      // Keep line-wise paste carets on their original text after reformatting.
-      selection: tr.newSelection.map(tr.changes.invertedDesc, 1).map(formatted, 1),
-      userEvent: "input.paste",
-      scrollIntoView: true,
-    };
-    if (mode !== "indentEachLine") return out === text && from === changes[0]!.from ? tr : first;
-    // Lines whose start lies in the pasted text, plus the paste line when it was pasted at its indentation.
-    const pasted = start.update({ ...first, filter: false }).state;
-    const end = from + out.length;
-    const firstLine = pasted.doc.lineAt(from);
-    const lineStart = atIndent ? firstLine.from : firstLine.to + 1;
-    const lastLine = pasted.doc.lineAt(end);
-    const lineEnd = lastLine.from === end && end > from ? end - 1 : end;
-    if (lineStart > lineEnd) return first;
-    const reindent = indentRange(pasted, lineStart, lineEnd);
-    if (reindent.empty) return first;
-    return [first, { changes: reindent, selection: pasted.selection.map(reindent, 1), sequential: true }];
-  });
+      const block = indentPastedText(text, targetCol, useTabs ? "\t" : " ", tabSize, unitCols);
+      const out = prefix + (prefix ? block.trimStart() : block);
+      const formatted = start.changes({ from, to, insert: out });
+      const first: TransactionSpec = {
+        changes: formatted,
+        // Keep line-wise paste carets on their original text after reformatting.
+        selection: tr.newSelection.map(tr.changes.invertedDesc, 1).map(formatted, 1),
+        userEvent: "input.paste",
+        scrollIntoView: true,
+      };
+      if (mode !== "indentEachLine") return out === text && from === changes[0]!.from ? tr : first;
+      // Lines whose start lies in the pasted text, plus the paste line when it was pasted at its indentation.
+      const pasted = start.update({ ...first, filter: false }).state;
+      const end = from + out.length;
+      const firstLine = pasted.doc.lineAt(from);
+      const lineStart = atIndent ? firstLine.from : firstLine.to + 1;
+      const lastLine = pasted.doc.lineAt(end);
+      const lineEnd = lastLine.from === end && end > from ? end - 1 : end;
+      if (lineStart > lineEnd) return first;
+      const reindent = indentRange(pasted, lineStart, lineEnd);
+      if (reindent.empty) return first;
+      return [first, { changes: reindent, selection: pasted.selection.map(reindent, 1), sequential: true }];
+    }),
+  ];
 }
 
 // --- rich-text copy -----------------------------------------------------------
@@ -420,6 +527,10 @@ const richCopy = (byDefault: boolean) =>
 const richCopyByDefault = richCopy(true);
 const plainCopyByDefault = richCopy(false);
 
+export function richTextCopyExtension(byDefault: boolean): Extension {
+  return byDefault ? richCopyByDefault : plainCopyByDefault;
+}
+
 // --- caret / scrolling / mouse ----------------------------------------------
 
 /**
@@ -427,6 +538,28 @@ const plainCopyByDefault = richCopy(false);
  * same value (#2480), so editors opened afterwards match the others.
  */
 let sharedFontZoom = 0;
+const sharedFontZoomListeners = new Set<(zoom: number, reset: boolean) => void>();
+
+export function getSharedFontZoom(): number {
+  return sharedFontZoom;
+}
+
+export function subscribeSharedFontZoom(listener: (zoom: number, reset: boolean) => void): () => void {
+  sharedFontZoomListeners.add(listener);
+  return () => void sharedFontZoomListeners.delete(listener);
+}
+
+/** Updates the shared font zoom (for `wheelZoomScope === "all"`) across all open editors and listeners. */
+export function setSharedFontZoom(value: number): void {
+  const next = Math.max(-6, Math.min(36, value));
+  const changed = next !== sharedFontZoom;
+  sharedFontZoom = next;
+  for (const ed of useEditorRegistry.getState().editors) {
+    if (ed.view.state.field(fontZoom, false) === undefined) continue;
+    if (ed.view.state.field(fontZoom) !== next) ed.view.dispatch({ effects: setFontZoom.of(next) });
+  }
+  if (changed) for (const listener of sharedFontZoomListeners) listener(next, false);
+}
 
 const fontZoomListeners = new WeakMap<EditorView, (zoom: number | null) => void>();
 let activeFontZoomListener: ((zoom: number | null) => void) | undefined;
@@ -474,11 +607,12 @@ export function stepAllEditorsFontZoom(origin: EditorView, delta: number): void 
   if (current === undefined) return;
   const next = Math.max(-6, Math.min(36, current + delta));
   if (next === current) return;
-  sharedFontZoom = next;
-  for (const ed of useEditorRegistry.getState().editors) {
-    if (ed.view.state.field(fontZoom, false) === undefined) continue;
-    if (ed.view.state.field(fontZoom) !== next) ed.view.dispatch({ effects: setFontZoom.of(next) });
-  }
+  setSharedFontZoom(next);
+}
+
+/** Sets the font zoom of every open editor, and the value new editors start from. */
+function setEveryEditorFontZoom(zoom: number): void {
+  setSharedFontZoom(zoom);
 }
 
 /** Resets one editor's font zoom to 0. */
@@ -495,6 +629,7 @@ export function resetEditorFontZoom(view: EditorView): void {
 export function resetAllEditorsFontZoom(): void {
   sharedFontZoom = 0;
   for (const ed of useEditorRegistry.getState().editors) resetEditorFontZoom(ed.view);
+  for (const listener of sharedFontZoomListeners) listener(0, true);
 }
 
 /** Steps font zoom according to `editor.general.wheelZoomScope` (`active` editor by default, or `all` editors). */
@@ -502,6 +637,29 @@ export function stepConfiguredEditorsFontZoom(origin: EditorView, delta: number)
   const before = origin.state.field(fontZoom, false);
   if (editorPrefs().general.wheelZoomScope === "all") stepAllEditorsFontZoom(origin, delta);
   else stepFontZoom(origin, delta);
+  showFontZoom(origin, before);
+}
+
+/**
+ * Increase / Decrease Font Size in All Editors: sets every open editor, whatever `wheelZoomScope`
+ * says, to `origin`'s zoom stepped by `delta`, or to the zoom new editors start with stepped by
+ * `delta` when `origin` has none.
+ */
+export function stepEveryEditorFontZoom(origin: EditorView | null, delta: number): void {
+  const before = origin?.state.field(fontZoom, false);
+  const next = Math.max(-6, Math.min(36, (before ?? sharedFontZoom) + delta));
+  // A notebook cell is not in the registry.
+  if (before !== undefined && before !== next) origin!.dispatch({ effects: setFontZoom.of(next) });
+  setEveryEditorFontZoom(next);
+  if (origin && before !== undefined && fontZoomListeners.has(origin)) showFontZoom(origin, before);
+  else {
+    activeFontZoomListener?.(null);
+    activeFontZoomListener = undefined;
+  }
+}
+
+/** Shows `origin`'s zoom in its indicator after a step from `before`, hiding the one shown elsewhere. */
+function showFontZoom(origin: EditorView, before: number | undefined): void {
   const zoom = origin.state.field(fontZoom, false);
   const listener = fontZoomListeners.get(origin);
   if (zoom === undefined || zoom === before || !listener) return;
@@ -557,20 +715,6 @@ const noSurround = EditorView.inputHandler.of((view, from, to, text) => {
 });
 
 /**
- * Gutter icon groups of Settings › Editor › General › Gutter Icons. A hidden group sets
- * `cm-openidea-hideGutter-<id>` on the editor (the theme hides the bookmark, color and
- * script/compose run columns by it); the icon area's run and inheritance icons read the
- * setting themselves.
- */
-export const GUTTER_ICON_GROUPS = [
-  { id: "run" },
-  { id: "bookmarks" },
-  { id: "inheritors" },
-  { id: "supers" },
-  { id: "colors" },
-] as const;
-
-/**
  * Languages whose outer parser is `@lezer/html`, plus JSX / TSX, where
  * simultaneous `<tag></tag>` editing works from the syntax tree. Angular
  * templates carry the `html` backend id (the Angular mode is picked per
@@ -581,19 +725,34 @@ const LINKED_TAG_LANGUAGES = new Set([
   "vue",
   "jsp",
   "django-html",
+  "jinja-html",
   "astro",
+  "razor",
   "typescriptreact",
   "javascriptreact",
 ]);
 
+/** Editor settings values after applying this editor's optional local overrides. */
+export function effectiveAppearance(
+  prefs: EditorExtras,
+  showWhitespace: boolean | undefined,
+  override?: LocalAppearanceOverride | null,
+): EffectiveAppearance {
+  return {
+    lineNumbers: override?.lineNumbers ?? shownLineNumbers(prefs.appearance).lineNumbers,
+    whitespaces: override?.whitespaces ?? !!showWhitespace,
+    gutterIcons: override?.gutterIcons ?? prefs.showGutterIcons,
+    indentGuides: override?.indentGuides ?? prefs.appearance.indentGuides,
+  };
+}
+
 export interface PrefsOptions {
   prefs: EditorExtras;
   path: string;
-  softWrap: boolean | undefined;
-  /** Soft wraps toggled for the file, overriding `softWrap` and the file patterns. */
-  wrapOverride?: boolean | null;
   /** Rendered doc comments toggled for the file, overriding `appearance.renderDocComments`. */
   renderedDocsOverride?: boolean | null;
+  /** Decoration switches toggled on this editor only; unset keys follow the global settings. */
+  appearanceOverride?: LocalAppearanceOverride | null;
   showWhitespace: boolean | undefined;
   /** Hard wrap column for this file's language. */
   hardWrapAt: number;
@@ -614,7 +773,7 @@ function caretOnScreen(view: EditorView, pos: number): boolean {
 }
 
 /** Movement in px that turns an editor press into a drag rather than a click. */
-const POINTER_DRAG_SLOP = 4;
+export const POINTER_DRAG_SLOP = 4;
 
 /** The caret position transitions the glide adds; nothing else on a caret is ours to cancel. */
 const CARET_MOVE_PROPERTIES = new Set(["left", "top", "width", "height"]);
@@ -750,13 +909,20 @@ const PYTHON_PREFIXES = ["f", "r", "u", "b", "fr", "rf", "br", "rb"].flatMap((p)
 /** The quotes that pair in `language`, and the string prefixes that may come before them. */
 function languageQuotes(language: string | undefined): { quotes: string[]; prefixes?: string[] } {
   if (language === "python") return { quotes: ["'", '"', "'''", '"""'], prefixes: PYTHON_PREFIXES };
-  return { quotes: BACKTICK_LANGS.has(language ?? "") ? ["'", '"', "`"] : ["'", '"'] };
+  const quotes = BACKTICK_LANGS.has(language ?? "") ? ["'", '"', "`"] : ["'", '"'];
+  // A definition's `[editing]` pairs (plugin languages): triple quotes and string prefixes.
+  const editing = language ? languageInfo(language)?.editing : undefined;
+  if (!editing?.pairs?.length && !editing?.stringPrefixes?.length) return { quotes };
+  const extra = (editing.pairs ?? []).filter((q) => !quotes.includes(q));
+  const prefixes = editing.stringPrefixes?.length ? editing.stringPrefixes : undefined;
+  return { quotes: [...quotes, ...extra], prefixes };
 }
 
 export function prefsExtension(o: PrefsOptions): Extension {
   const { prefs } = o;
   const g = prefs.general;
   const k = prefs.smartKeys;
+  const appearance = effectiveAppearance(prefs, o.showWhitespace, o.appearanceOverride);
   const out: Extension[] = [
     codeLensPositions.of({
       usages: prefs.inlay.codeVisionUsagesPosition,
@@ -766,8 +932,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (!o.readOnly)
     out.push(markdownImages({ path: o.path, folder: g.markdownImageFolder, pattern: g.markdownImageNamePattern }));
   if (g.scrollPastEnd) out.push(scrollPastEnd());
-  if ((o.wrapOverride ?? softWrapActive(o.softWrap, prefs, o.path)) && g.softWrapIndent) out.push(wrapIndent);
-  if (o.showWhitespace) {
+  if (appearance.whitespaces) {
     const a = prefs.appearance;
     out.push(
       whitespaceMarks({ leading: a.whitespaceLeading, inner: a.whitespaceInner, trailing: a.whitespaceTrailing }),
@@ -779,7 +944,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
     out.push(EditorView.editorAttributes.of({ class: "cm-openidea-methodSeparators" }));
   if (o.renderedDocsOverride ?? prefs.appearance.renderDocComments) out.push(renderDocComments.of(true));
   const hidden = GUTTER_ICON_GROUPS.filter(
-    (grp) => !prefs.showGutterIcons || prefs.gutterIconsDisabled.includes(grp.id),
+    (grp) => !appearance.gutterIcons || prefs.gutterIconsDisabled.includes(grp.id),
   );
   if (hidden.length)
     out.push(
@@ -788,7 +953,16 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (g.wheelZoom) out.push(wheelZoom);
   out.push(g.dragAndDrop ? textDrag : noTextDrag);
   if (g.caretScroll === "center") out.push(centerCaret);
-  out.push(g.richTextCopy ? richCopyByDefault : plainCopyByDefault);
+  // Before rich-text copy: record selections, but own no-selection line copies and cuts.
+  out.push(clipboardHistoryExtension(k));
+  out.push(richTextCopyExtension(g.richTextCopy));
+  if (!g.highlightModifiedLines || !g.highlightModifiedLinesInScrollbar)
+    out.push(
+      changeMarkerDisplay.of({
+        gutter: g.highlightModifiedLines,
+        scrollbar: g.highlightModifiedLines && g.highlightModifiedLinesInScrollbar,
+      }),
+    );
   if (k.escapeOnPaste) out.push(stringClipboard(o.language));
   if (!o.readOnly && (k.reformatOnPaste === "indentBlock" || k.reformatOnPaste === "indentEachLine"))
     out.push(pasteReindentFilter(k.reformatOnPaste));
@@ -803,13 +977,15 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(templateBrace(o.language ?? "")));
   if (!k.surroundSelection) out.push(Prec.highest(noSurround));
   if (k.pairQuotes) out.push(Prec.highest(skipClosingQuote));
+  if (k.pairQuotes && !o.readOnly && o.language)
+    out.push(Prec.highest(tripleQuotePairs(languageInfo(o.language)?.editing?.pairs ?? [])));
   if (k.pairQuotes && !o.readOnly && o.language === "rust") out.push(Prec.highest(rustLifetimeQuote));
   if (k.pairBrackets && !o.readOnly) out.push(Prec.highest(skipClosingBracket));
   if (k.tabOutOfPair) out.push(tabOut);
   if (!o.readOnly && k.semicolonAtStatementEnd) out.push(semicolonAtStatementEnd(o.language));
   // Simultaneous `<tag></tag>` editing, from the syntax tree: every mode whose outer
   // parser is `@lezer/html` — plain HTML plus the HTML-based modes (Vue SFCs, Angular
-  // templates, JSP, Django and Astro; Angular templates carry the `html` backend id),
+  // templates, JSP, Django, Razor and Astro; Angular templates carry the `html` backend id),
   // and JSX / TSX. ERB is token-based (no syntax tree), so it stays out.
   if (!o.readOnly && k.simultaneousTagEditing && LINKED_TAG_LANGUAGES.has(o.language ?? "")) out.push(linkedTags);
   if (o.commentStyle) out.push(lineCommentStyle.of(o.commentStyle));
@@ -838,13 +1014,14 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (!o.readOnly)
     keys.push(
       { key: "Enter", run: enterInBlockComment },
-      { key: "Enter", run: enterInLineComment },
+      // Before the plain line comment, which would continue a split C# `///` line as `//`.
       { key: "Enter", run: enterAfterDocLineComment(o.language ?? "") },
+      { key: "Enter", run: enterInLineComment },
       { key: "Enter", run: enterInStringLiteral(o.language ?? "") },
     );
   if (!k.smartIndent) keys.push({ key: "Enter", run: insertNewlineKeepIndent });
   if (k.backspaceUnindent === "none") keys.push({ key: "Backspace", run: deleteCharBackwardStrict });
   else if (smartBackspaceApplies(k.backspaceUnindent, o.language)) keys.push({ key: "Backspace", run: smartBackspace });
-  if (keys.length) out.push(Prec.high(keymap.of(keys)));
+  if (keys.length) out.push(Prec.high(keymap.of(keys.map(stickyMove))));
   return out;
 }

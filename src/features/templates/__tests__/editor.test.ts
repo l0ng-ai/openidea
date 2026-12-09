@@ -1,5 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerAction } from "@/platform/actions";
+import { hoistRefusal } from "@/editor/refactor/introduce";
+import { activeEditor } from "@/editor/api";
+
+vi.mock("@/editor/api", async (original) => ({
+  ...(await original<typeof import("@/editor/api")>()),
+  activeEditor: vi.fn(() => null),
+}));
+vi.mock("@/editor/refactor/introduce", async (original) => ({
+  ...(await original<typeof import("@/editor/refactor/introduce")>()),
+  hoistRefusal: vi.fn(async () => null),
+}));
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap, runScopeHandlers } from "@codemirror/view";
 import { cursorCharRight, history, redo, standardKeymap, undo } from "@codemirror/commands";
@@ -11,6 +22,7 @@ import {
   CompletionContext,
   autocompletion,
   completionStatus,
+  currentCompletions,
   hasNextSnippetField,
   snippet,
 } from "@codemirror/autocomplete";
@@ -19,14 +31,23 @@ import {
   expandLiveTemplateAtCaret,
   insertLiveTemplate,
   expandPostfixAtCaret,
+  saveAsLiveTemplate,
   surroundWith,
   templateCompletionSource,
   templateEditorExtension,
 } from "../editor";
 import { closeChooser, useChooser } from "../popup/store";
-import { removeTemplate, saveTemplate } from "../live/store";
+import { completionExtension } from "@/editor/lsp/completion";
+import { tabKeymap } from "@/editor/core/cm/smartKeys";
+import { liveTemplates, removeTemplate, saveTemplate } from "../live/store";
 
-const MODES: Record<string, string> = { typescript: "TypeScript", rust: "Rust", python: "Python", java: "Java" };
+const MODES: Record<string, string> = {
+  typescript: "TypeScript",
+  rust: "Rust",
+  python: "Python",
+  java: "Java",
+  php: "PHP",
+};
 
 let view: EditorView | null = null;
 afterEach(() => {
@@ -77,6 +98,47 @@ describe("Tab expansion", () => {
     await tick();
     expect(v.state.doc.toString()).toBe("function f() {\n  console.log();");
     expect(v.state.selection.main.head).toBe("function f() {\n  console.log(".length);
+  });
+
+  it("expands an abbreviation when Tab comes right after the lookup opens", async () => {
+    // CodeMirror refuses to accept a completion for 75 ms after the lookup opens; a quick Tab
+    // used to fall through to a literal tab character instead of expanding.
+    const v = await editor("typescript", "function f() {\n  for", undefined, [completionExtension(), tabKeymap]);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    try {
+      const end = v.state.doc.length;
+      v.dispatch({ changes: { from: end, insert: "i" }, selection: { anchor: end + 1 }, userEvent: "input.type" });
+      await vi.waitFor(() => expect(currentCompletions(v.state).length).toBeGreaterThan(0));
+      expect(tab(v)).toBe(true);
+    } finally {
+      now.mockRestore();
+    }
+    expect(completionStatus(v.state)).toBeNull();
+    expect(v.state.doc.toString()).toContain("for (let i = 0; i < ");
+    const field = v.state.selection.main.from;
+    expect(tab(v)).toBe(true);
+    expect(v.state.selection.main.from).toBeGreaterThan(field);
+  });
+
+  it("leaves a lookup opened with Insert Live Template to Tab inside the interaction delay", async () => {
+    const v = await editor("typescript", "items.for", undefined, [completionExtension(), tabKeymap]);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    try {
+      insertLiveTemplate(v);
+      await vi.waitFor(() => expect(currentCompletions(v.state).length).toBeGreaterThan(0));
+      tab(v);
+    } finally {
+      now.mockRestore();
+    }
+    expect(v.state.doc.toString()).toMatch(/^items\.for/);
+  });
+
+  it("expands a PHP template in a class body", async () => {
+    // The PHP grammar's document node is named `Template`: it is code, not a template string.
+    const v = await editor("php", "<?php\n\nfinal class A\n{\n    pubsf");
+    expect(tab(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.line(5).text).toBe("    public static function ()");
   });
 
   it("expands both occurrences selected with Alt+J twice and Right, then undoes them together", async () => {
@@ -233,6 +295,154 @@ describe("Java .var", () => {
       );
     await vi.waitFor(() => expect(v.state.doc.toString()).toContain("var name = name();"));
     expect(v.state.doc.toString()).toBe("class A { void f() {\n  var name = name();\n} }");
+  });
+
+  it("introduces a variable for an expression nested in a call (#8517)", async () => {
+    let seen: { doc: string; selected: string } | null = null;
+    const dispose = registerAction({
+      id: "refactor.extractVariable",
+      title: "Introduce Variable…",
+      run: () => {
+        const sel = view!.state.selection.main;
+        seen = { doc: view!.state.doc.toString(), selected: view!.state.sliceDoc(sel.from, sel.to) };
+      },
+    });
+    try {
+      const v = await editor(
+        "java",
+        "class A { void f() {\n  a.setName(b.getName().var);\n} }",
+        "class A { void f() {\n  a.setName(b.getName().var".length,
+      );
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      await vi.waitFor(() => expect(seen).not.toBeNull());
+      expect(seen).toEqual({ doc: "class A { void f() {\n  a.setName(b.getName());\n} }", selected: "b.getName()" });
+    } finally {
+      dispose();
+    }
+  });
+
+  it("doesn't run Introduce Variable where the declaration would change evaluation", async () => {
+    // A server (JDT LS) would move `check()` before the statement, out of the `&&`.
+    const run = vi.fn();
+    const dispose = registerAction({ id: "refactor.extractVariable", title: "Introduce Variable…", run });
+    vi.mocked(hoistRefusal).mockResolvedValueOnce(
+      "the expression is evaluated conditionally or repeatedly by its statement",
+    );
+    try {
+      const doc = "class A { void f() {\n  sink(ready && check().var);\n} }";
+      const v = await editor("java", doc, doc.indexOf(".var") + 4);
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      const req = useChooser.getState().request;
+      if (req)
+        req.onPick(
+          req.items.find((i) => i.label === "check()")!,
+          "",
+        );
+      await vi.waitFor(() => expect(hoistRefusal).toHaveBeenCalled());
+      await new Promise((r) => setTimeout(r, 0));
+      expect(run).not.toHaveBeenCalled();
+      expect(v.state.doc.toString()).toBe(doc);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("doesn't run Introduce Variable when the syntax can't be checked", async () => {
+    const run = vi.fn();
+    const dispose = registerAction({ id: "refactor.extractVariable", title: "Introduce Variable…", run });
+    vi.mocked(hoistRefusal).mockRejectedValueOnce(new Error("syntax service down"));
+    try {
+      const doc = "class A { void f() {\n  a.setName(b.getName().var);\n} }";
+      const v = await editor("java", doc, doc.indexOf(".var") + 4);
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      await vi.waitFor(() => expect(hoistRefusal).toHaveBeenCalled());
+      await new Promise((r) => setTimeout(r, 0));
+      expect(run).not.toHaveBeenCalled();
+      expect(v.state.doc.toString()).toBe(doc);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("doesn't run Introduce Variable once another editor became active", async () => {
+    const run = vi.fn();
+    const dispose = registerAction({ id: "refactor.extractVariable", title: "Introduce Variable…", run });
+    let answer!: (why: string | null) => void;
+    vi.mocked(hoistRefusal).mockReturnValueOnce(new Promise((r) => (answer = r)));
+    try {
+      const doc = "class A { void f() {\n  a.setName(b.getName().var);\n} }";
+      const v = await editor("java", doc, doc.indexOf(".var") + 4);
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      await vi.waitFor(() => expect(hoistRefusal).toHaveBeenCalled());
+      vi.mocked(activeEditor).mockReturnValueOnce({ view: new EditorView() } as ReturnType<typeof activeEditor>);
+      answer(null);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(run).not.toHaveBeenCalled();
+      expect(v.state.doc.toString()).toBe(doc);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("is listed in completion inside a call, so the server's own var isn't used (#8517)", async () => {
+    const dispose = registerAction({ id: "refactor.extractVariable", title: "Introduce Variable…", run: () => {} });
+    try {
+      const doc = "class A { void f() {\n  a.setName(b.getName().var);\n} }";
+      const pos = "class A { void f() {\n  a.setName(b.getName().var".length;
+      const v = await editor("java", doc, pos);
+      const r = await templateCompletionSource(new CompletionContext(v.state, pos, false));
+      expect(r?.options.map((o) => o.label)).toContain("var");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("ends the statement when an inner operand is picked", async () => {
+    let seen: { doc: string; selected: string } | null = null;
+    const dispose = registerAction({
+      id: "refactor.extractVariable",
+      title: "Introduce Variable…",
+      run: () => {
+        const sel = view!.state.selection.main;
+        seen = { doc: view!.state.doc.toString(), selected: view!.state.sliceDoc(sel.from, sel.to) };
+      },
+    });
+    try {
+      const v = await editor(
+        "java",
+        "class A { void f() {\n  a + b.var\n} }",
+        "class A { void f() {\n  a + b.var".length,
+      );
+      expect(expandPostfixAtCaret(v)).toBe(true);
+      const req = useChooser.getState().request!;
+      expect(req.items.map((i) => i.label)).toEqual(["b", "a + b"]);
+      req.onPick(req.items[0]!, "");
+      await vi.waitFor(() => expect(seen).not.toBeNull());
+      expect(seen).toEqual({ doc: "class A { void f() {\n  a + b;\n} }", selected: "b" });
+    } finally {
+      dispose();
+    }
+  });
+
+  it("doesn't expand with the caret inside a longer name", async () => {
+    const dispose = registerAction({ id: "refactor.extractVariable", title: "Introduce Variable…", run: () => {} });
+    try {
+      const doc = "class A { void f() {\n  sink(obj.variant);\n} }";
+      const v = await editor("java", doc, doc.indexOf("iant"));
+      expect(expandPostfixAtCaret(v)).toBe(false);
+      expect(v.state.doc.toString()).toBe(doc);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("isn't offered inside an expression without Introduce Variable", async () => {
+    const v = await editor(
+      "java",
+      "class A { void f() {\n  a.setName(b.getName().var);\n} }",
+      "class A { void f() {\n  a.setName(b.getName().var".length,
+    );
+    expect(expandPostfixAtCaret(v)).toBe(false);
   });
 });
 
@@ -482,5 +692,55 @@ describe("completion source", () => {
     option.apply(v, option, r!.from, 5);
     expect(v.state.doc.toString()).toBe("console.log();\nconsole.log();");
     expect(v.state.selection.ranges).toHaveLength(2);
+  });
+});
+
+describe("Save as Live Template", () => {
+  /** Runs the action with `file.settings` stubbed; returns the added templates and the Settings targets. */
+  function save(v: EditorView) {
+    const run = vi.fn();
+    const dispose = registerAction({ id: "file.settings", title: "Settings…", run });
+    const before = new Set(liveTemplates().map((t) => t.id));
+    try {
+      saveAsLiveTemplate(v);
+      const added = liveTemplates().filter((t) => !before.has(t.id));
+      return { added, opened: run.mock.calls.map(([ctx]) => ctx.arg) };
+    } finally {
+      dispose();
+      for (const t of liveTemplates()) if (!before.has(t.id)) removeTemplate(t.id);
+    }
+  }
+
+  it("adds a User template with the selection in the file's language and opens it in Settings", async () => {
+    const doc = "class A {\n  run() {\n    if (ok) {\n      go($x);\n    }\n  }\n}";
+    const v = await editor("typescript", doc, 0);
+    v.dispatch({ selection: EditorSelection.range(doc.indexOf("if (ok)"), doc.indexOf("  }\n}") - 1) });
+    const { added, opened } = save(v);
+    expect(added).toEqual([
+      expect.objectContaining({
+        group: "User",
+        abbrev: "abbr",
+        description: "",
+        body: "if (ok) {\n  go($$x);\n}",
+        contexts: ["typescript"],
+      }),
+    ]);
+    expect(opened).toEqual([`editor.liveTemplates#${added[0]!.id}`]);
+    expect(v.state.doc.toString()).toBe(doc);
+  });
+
+  it("uses the primary selection, or the first non-empty one when the primary caret has none", async () => {
+    const v = await editor("python", "alpha\nbeta\ngamma", 0);
+    v.dispatch({ selection: EditorSelection.create([EditorSelection.range(0, 5), EditorSelection.range(6, 10)], 1) });
+    expect(save(v).added.map((t) => [t.body, t.contexts])).toEqual([["beta", ["python"]]]);
+    v.dispatch({ selection: EditorSelection.create([EditorSelection.range(0, 5), EditorSelection.cursor(8)], 1) });
+    expect(save(v).added.map((t) => t.body)).toEqual(["alpha"]);
+  });
+
+  it("does nothing without a selection or with only whitespace selected", async () => {
+    const v = await editor("typescript", "const a = 1;\n    \nlet b;", 3);
+    expect(save(v)).toEqual({ added: [], opened: [] });
+    v.dispatch({ selection: EditorSelection.range(12, 18) });
+    expect(save(v)).toEqual({ added: [], opened: [] });
   });
 });

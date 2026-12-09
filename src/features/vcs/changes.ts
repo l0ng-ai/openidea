@@ -1,7 +1,16 @@
 /** Commit tool window model: change groups, directory tree, inclusion (pure). */
 import type { ChangelistState, FileStatus, StagingPatchEntry } from "@/bindings";
-import { baseName, dirName, effectiveKind, relTo, repoLabel, rootOf, stripSlash, type EffectiveKind } from "./model";
-import { tx } from "@/platform/i18n";
+import {
+  baseName,
+  dirName,
+  effectiveKind,
+  relTo,
+  renameFrom,
+  repoLabel,
+  rootOf,
+  stripSlash,
+  type EffectiveKind,
+} from "./model";
 import type { ChangeModule } from "./changeModules";
 import type { DiffData } from "./diffInput";
 import type { RepoHead } from "./store";
@@ -51,8 +60,12 @@ export interface ChangeNode {
   repository?: string;
   /** Module root path of a module grouping node. */
   module?: string;
-  /** Detail text: the relative directory (flat mode), the old name or a repository's branch. */
+  /** A renamed file's origin, after its name: `- moved from ../old/`. */
+  origin?: string;
+  /** Detail text: the relative directory (flat mode) or a repository's branch. */
   detail?: string;
+  /** A file's path relative to its root, shown when its row is cut off. */
+  relPath?: string;
   /** Icon before the detail: a repository's branch, or its HEAD commit when detached. */
   detailIcon?: "branch" | "commit";
   /** Change list id (change list groups and their descendants). */
@@ -145,13 +158,9 @@ function fileNode(fs: FileStatus, root: string, group: GroupId, flat: boolean, s
     files: [fs],
     kind,
     path,
-    detail: !fs.renamedFrom
-      ? flat
-        ? dir
-        : undefined
-      : flat && dir
-        ? tx`${dir} · from ${fs.renamedFrom}`
-        : tx`from ${fs.renamedFrom}`,
+    relPath: rel,
+    origin: fs.renamedFrom ? renameFrom(fs.relPath, fs.renamedFrom) : undefined,
+    detail: flat ? dir : undefined,
   };
 }
 
@@ -345,7 +354,8 @@ function tagList(nodes: ChangeNode[], id: string): ChangeNode[] {
  * (`ChangelistState.files` keys are project-relative paths). With several
  * repositories (`repos`), each group's files are grouped by repository first, with
  * each repository's branch (`heads`) beside its name, unless `byRepo` is off. With
- * `byStaging`, "Changes" becomes "Staged Changes" and "Unstaged Changes" instead.
+ * `byStaging`, "Changes" becomes "Staged Changes" and "Unstaged Changes" instead, for the files
+ * `indexed` says have an index (Git's); the others stay under "Changes", with their checkboxes.
  * Without `showUnversionedSeparately`, untracked files join Changes (the active list)
  * or Unstaged Changes; their Git status and default commit inclusion stay unchanged.
  */
@@ -362,6 +372,7 @@ export function buildChangeTree(
   ignored: FileStatus[] = [],
   modules: readonly ChangeModule[] = [],
   byModule = false,
+  indexed: (path: string) => boolean = () => true,
 ): ChangeNode[] {
   const repoRoots = byRepo ? repos : [];
   const moduleList = byModule ? modules : [];
@@ -379,9 +390,10 @@ export function buildChangeTree(
     const files = byGroup.get(g) ?? [];
     if (g === "changes" && byStaging) {
       // A partially staged file is listed under both, each opening its own side of the index.
+      const index = files.filter((f) => indexed(f.path));
       const sides: Array<["staged" | "unstaged", FileStatus[]]> = [
-        ["staged", files.filter((f) => !!f.staged)],
-        ["unstaged", files.filter((f) => !!f.unstaged)],
+        ["staged", index.filter((f) => !!f.staged)],
+        ["unstaged", index.filter((f) => !!f.unstaged)],
       ];
       for (const [side, own] of sides) {
         if (!own.length) continue;
@@ -395,6 +407,17 @@ export function buildChangeTree(
           files: own,
         });
       }
+      const others = files.filter((f) => !indexed(f.path));
+      if (others.length) {
+        roots.push({
+          key: "group:changes",
+          type: "group",
+          label: GROUP_LABEL.changes,
+          group: g,
+          children: repoNodes(others, root, g, groupByDir, g, repoRoots, heads, moduleList),
+          files: others,
+        });
+      }
       continue;
     }
     if (g === "changes" && lists) {
@@ -403,7 +426,13 @@ export function buildChangeTree(
         const id = groupOf(f) === "unversioned" ? lists.active : lists.files?.[relTo(root, stripSlash(f.path))];
         byList.get(id && byList.has(id) ? id : lists.active)?.push(f);
       }
-      for (const l of lists.lists) {
+      // The active list first, the others by name, as IDEA sorts them (ChangesBrowserChangeListNode).
+      const ordered = [...lists.lists].sort(
+        (a, b) =>
+          Number(b.id === lists.active) - Number(a.id === lists.active) ||
+          a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }),
+      );
+      for (const l of ordered) {
         const own = byList.get(l.id) ?? [];
         // Empty lists are shown once the user has more than the default one.
         if (!own.length && lists.lists.length < 2) continue;
@@ -538,9 +567,16 @@ export function commitRepos(
 /** Absolute path of the source of a staged rename (`renamedFrom` is repository-relative). */
 export function renamedFromPath(fs: FileStatus): string | null {
   if (!fs.renamedFrom) return null;
-  const path = stripSlash(fs.path);
-  const root = path.endsWith(fs.relPath) ? path.slice(0, path.length - fs.relPath.length) : null;
-  return root === null ? null : `${root}${fs.renamedFrom}`;
+  // `path` spells names like the disk, which can differ from Git's `relPath` in letter case or
+  // Unicode composition, so the root is found by segment count.
+  const segments = stripSlash(fs.path).split("/");
+  const depth = stripSlash(fs.relPath).split("/").length;
+  return segments.length > depth ? `${segments.slice(0, -depth).join("/")}/${fs.renamedFrom}` : null;
+}
+
+/** The path HEAD has the file at `path` under: the source of its staged rename, else `path`. */
+export function committedPath(fs: FileStatus | undefined, path: string): string {
+  return (fs?.staged === "renamed" && renamedFromPath(fs)) || path;
 }
 
 /** What the commit takes beyond the index, and what staged changes it leaves out. */

@@ -15,19 +15,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import {
-  Button,
-  Checkbox,
-  Icon,
-  Input,
-  SplitGroup,
-  SplitHandle,
-  SplitPanel,
-  Tree,
-  type SelectOption,
-  type TreeHandle,
-  T,
-} from "@/ui";
+import { Button, Checkbox, Icon, Input, SplitGroup, SplitHandle, SplitPanel, Tree, type TreeHandle, T } from "@/ui";
 import { fontWeightVars, type CustomColorSchemes, type TextAttributesOverride } from "@/platform/editorSettings";
 import {
   ATTRIBUTES,
@@ -37,8 +25,10 @@ import {
   resolvedSchemeTokens,
   resolvedAttribute,
   CLEAR_COLOR,
+  SCHEMES,
   listSchemes,
   customSchemes,
+  inheritChain,
   type AttributeDef,
 } from "@/platform/colorScheme";
 import { HEX_COLOR } from "../../model/schema";
@@ -52,6 +42,9 @@ import { useContributions } from "@/workbench/contributions";
 import { parseIcls, SchemeParseError, importScheme, deleteScheme, exportIcls } from "@/platform/icls";
 import { tx, txPart, useTx } from "@/platform/i18n";
 import { selectPage } from "../../model/staging";
+import { usePlugins } from "@/features/plugins/store";
+import { useContributedSchemes } from "@/platform/themes";
+import { schemeSelectOptions } from "@/workbench/theme";
 
 type Overrides = Record<string, Record<string, TextAttributesOverride>>;
 
@@ -134,9 +127,10 @@ function previewVars(
   customs: CustomColorSchemes,
   language?: string,
   redGreen = false,
+  themeTokens?: Record<string, string>,
 ): CSSProperties {
   const vars: Record<string, string> = {};
-  const tokens = resolvedSchemeTokens(id, customs, redGreen, o);
+  const tokens = resolvedSchemeTokens(id, customs, redGreen, o, themeTokens);
   for (const [k, v] of tokens)
     if (
       k.startsWith("--syn-") ||
@@ -194,11 +188,13 @@ function tokenStyle(attr: AttributeDef | undefined): CSSProperties {
   const italic = t === "comment" ? "var(--syn-comment-style)" : attr.defaultItalic ? "italic" : "inherit";
   const bold = attr.defaultBold ? "var(--fw-code-bold, 700)" : "inherit";
   const effect = attr.defaultEffect === "underline" ? "underline" : "none";
-  // An inheriting token shows its parent's values while its own are unset.
+  // An inheriting token shows its parent's values while its own are unset, and so on up the chain.
+  const chain = inheritChain(attr);
   const v = (suffix: string, fallback?: string) =>
-    attr.inherit
-      ? `var(--syn-${t}${suffix}, var(--syn-${attr.inherit}${suffix}${fallback ? `, ${fallback}` : ""}))`
-      : `var(--syn-${t}${suffix}${fallback ? `, ${fallback}` : ""})`;
+    chain.reduceRight<string | undefined>(
+      (inner, name) => `var(--syn-${name}${suffix}${inner ? `, ${inner}` : ""})`,
+      fallback,
+    )!;
   return {
     color: v(""),
     fontWeight: v("-bold", bold) as CSSProperties["fontWeight"],
@@ -358,6 +354,11 @@ const SAMPLES: Record<string, CodeSample> = {
         [" MAX", "constant"],
         [" = ", "operator"],
         ["0xff", "number"],
+        [";", "operator"],
+      ],
+      [
+        ["  static", "staticSymbol"],
+        [" counter", "staticField"],
         [";", "operator"],
       ],
       [
@@ -630,7 +631,7 @@ const SAMPLES: Record<string, CodeSample> = {
         [")", "pyParentheses"],
       ],
       [],
-      [["@property", "pyDecorator"]],
+      [["    @property", "pyDecorator"]],
       [
         ["    def ", "pyKeyword"],
         ["alias", "pyProperty"],
@@ -752,20 +753,39 @@ const SAMPLES: Record<string, CodeSample> = {
       [
         ["public class ", "java.keyword"],
         ["Greeter", "java.className"],
+        ["<", "java.operator"],
+        ["T", "java.typeParameter"],
+        ["> ", "java.operator"],
+        ["extends ", "java.keyword"],
+        ["Shape", "java.abstractClass"],
+        [" implements ", "java.keyword"],
+        ["Named", "java.interface"],
         [" {", "java.operator"],
+      ],
+      [
+        ["    private ", "java.keyword"],
+        ["Mode", "java.enum"],
+        [" mode", "java.instanceField"],
+        [";", "java.operator"],
+      ],
+      [
+        ["    private static ", "java.keyword"],
+        ["int", "java.keyword"],
+        [" count", "java.staticField"],
+        [";", "java.operator"],
       ],
       [
         ["    private static final ", "java.keyword"],
         ["int", "java.keyword"],
-        [" MAX", "java.constant"],
+        [" MAX", "java.staticFinalField"],
         [" = ", "java.operator"],
         ["3", "java.number"],
         [";", "java.operator"],
       ],
       [
-        ["    private ", "java.keyword"],
+        ["    private final ", "java.keyword"],
         ["String", "java.className"],
-        [" name", "java.field"],
+        [" name", "java.instanceFinalField"],
         [" = ", "java.operator"],
         ['"a', "java.string"],
         ["\\n", "java.escape"],
@@ -775,19 +795,47 @@ const SAMPLES: Record<string, CodeSample> = {
       [["    /** doc comment */", "java.docComment"]],
       [
         ["    public ", "java.keyword"],
-        ["void", "java.keyword"],
+        ["void ", "java.keyword"],
         ["greet", "java.functionDeclaration"],
         ["(", "java.operator"],
         ["String", "java.className"],
         [" name", "java.parameter"],
+        [", ", "java.operator"],
+        ["String", "java.className"],
+        [" ", "text"],
+        ["title", "java.reassignedParameter"],
         [")", "java.operator"],
         [" {", "java.operator"],
       ],
       [
         ["        ", "text"],
+        ["title", "java.reassignedParameter"],
+        [" = ", "java.operator"],
+        ["title", "java.reassignedParameter"],
+        [".", "java.operator"],
+        ["trim", "java.functionCall"],
+        ["();", "java.operator"],
+      ],
+      [
+        ["        ", "text"],
+        ["int ", "java.keyword"],
+        ["times", "java.reassignedLocal"],
+        [" = ", "java.operator"],
+        ["0", "java.number"],
+        [";", "java.operator"],
+      ],
+      [
+        ["        ", "text"],
+        ["times", "java.reassignedLocal"],
+        [" += ", "java.operator"],
+        ["count", "java.staticField"],
+        [";", "java.operator"],
+      ],
+      [
+        ["        ", "text"],
         ["System", "java.predefined"],
         [".", "java.operator"],
-        ["out", "java.field"],
+        ["out", "java.staticFinalField"],
         [".", "java.operator"],
         ["println", "java.functionCall"],
         ["(", "java.operator"],
@@ -799,7 +847,7 @@ const SAMPLES: Record<string, CodeSample> = {
         ["        ", "text"],
         ["Greeter", "java.className"],
         [".", "java.operator"],
-        ["MAX", "java.staticSymbol"],
+        ["MAX", "java.staticFinalField"],
       ],
       [["    }", "java.operator"]],
       [["}", "java.operator"]],
@@ -1081,27 +1129,50 @@ const SAMPLES: Record<string, CodeSample> = {
       [
         ["public class ", "csharp.keyword"],
         ["Greeter", "csharp.className"],
+        ["<", "csharp.operator"],
+        ["T", "csharp.typeParameter"],
+        ["> : ", "csharp.operator"],
+        ["IGreeter", "csharp.interface"],
       ],
       [["{", "csharp.operator"]],
       [
-        ["    private const int ", "csharp.keyword"],
+        ["    private ", "csharp.keyword"],
+        ["Mode", "csharp.enum"],
+        [" mode", "csharp.field"],
+        [";", "csharp.operator"],
+      ],
+      [
+        ["    private ", "csharp.keyword"],
+        ["Point", "csharp.struct"],
+        [" origin", "csharp.field"],
+        [";", "csharp.operator"],
+      ],
+      [
+        ["    private const ", "csharp.keyword"],
+        ["int", "csharp.predefinedKeyword"],
+        [" ", "csharp.operator"],
         ["MaxRetries", "csharp.constant"],
         [" = ", "csharp.operator"],
         ["3", "csharp.number"],
         [";", "csharp.operator"],
       ],
       [
-        ["    public string ", "csharp.keyword"],
+        ["    public ", "csharp.keyword"],
+        ["string", "csharp.predefinedKeyword"],
+        [" ", "csharp.operator"],
         ["Name", "csharp.field"],
         [" { ", "csharp.operator"],
         ["get", "csharp.keyword"],
         ["; }", "csharp.operator"],
       ],
       [
-        ["    public string ", "csharp.keyword"],
+        ["    public ", "csharp.keyword"],
+        ["string", "csharp.predefinedKeyword"],
+        [" ", "csharp.operator"],
         ["Greet", "csharp.functionDeclaration"],
         ["(", "csharp.operator"],
-        ["int ", "csharp.keyword"],
+        ["int", "csharp.predefinedKeyword"],
+        [" ", "csharp.operator"],
         ["count", "csharp.parameter"],
         [")", "csharp.operator"],
       ],
@@ -1116,8 +1187,10 @@ const SAMPLES: Record<string, CodeSample> = {
         [";", "csharp.operator"],
       ],
       [
-        ["        return ", "csharp.keyword"],
-        ["string", "csharp.keyword"],
+        ["        ", "csharp.operator"],
+        ["return", "csharp.controlFlowKeyword"],
+        [" ", "csharp.operator"],
+        ["string", "csharp.predefinedKeyword"],
         [".", "csharp.operator"],
         ["Format", "csharp.functionCall"],
         ["(", "csharp.operator"],
@@ -1128,6 +1201,90 @@ const SAMPLES: Record<string, CodeSample> = {
       ],
       [["    }", "csharp.operator"]],
       [["}", "csharp.operator"]],
+    ],
+  },
+  "C/C++": {
+    code: [
+      [
+        ["#include ", "cpp.keyword"],
+        ["<iostream>", "cpp.string"],
+      ],
+      [["// Greets the user", "cpp.lineComment"]],
+      [
+        ["#define ", "cpp.keyword"],
+        ["LOG", "cpp.metadata"],
+        ["(msg) ", "cpp.operator"],
+        ["std", "cpp.packageReference"],
+        ["::", "cpp.operator"],
+        ["cout", "cpp.predefined"],
+        [" << msg", "cpp.operator"],
+      ],
+      [],
+      [
+        ["namespace ", "cpp.keyword"],
+        ["app", "cpp.packageReference"],
+        [" {", "cpp.operator"],
+      ],
+      [
+        ["constexpr ", "cpp.keyword"],
+        ["std", "cpp.packageReference"],
+        ["::", "cpp.operator"],
+        ["size_t", "cpp.predefinedType"],
+        [" MaxRetries", "cpp.constant"],
+        [" = ", "cpp.operator"],
+        ["3", "cpp.number"],
+        [";", "cpp.operator"],
+      ],
+      [],
+      [
+        ["class ", "cpp.keyword"],
+        ["Greeter", "cpp.className"],
+        [" {", "cpp.operator"],
+      ],
+      [["public:", "cpp.keyword"]],
+      [
+        ["    void ", "cpp.keyword"],
+        ["greet", "cpp.functionDeclaration"],
+        ["(", "cpp.operator"],
+        ["int ", "cpp.keyword"],
+        ["count", "cpp.parameter"],
+        [") ", "cpp.operator"],
+        ["const", "cpp.keyword"],
+        [" {", "cpp.operator"],
+      ],
+      [
+        ["        ", "text"],
+        ["LOG", "cpp.metadata"],
+        ["(", "cpp.operator"],
+        ['"Hello, ', "cpp.string"],
+        ["\\n", "cpp.escape"],
+        ['"', "cpp.string"],
+        [");", "cpp.operator"],
+      ],
+      [
+        ["        ", "text"],
+        ["format", "cpp.functionCall"],
+        ["(", "cpp.operator"],
+        ["name_", "cpp.field"],
+        [", ", "cpp.operator"],
+        ["count", "cpp.parameter"],
+        [", ", "cpp.operator"],
+        ["nullptr", "cpp.literalKeyword"],
+        [");", "cpp.operator"],
+      ],
+      [["    }", "cpp.operator"]],
+      [],
+      [["private:", "cpp.keyword"]],
+      [
+        ["    ", "text"],
+        ["std", "cpp.packageReference"],
+        ["::", "cpp.operator"],
+        ["string", "cpp.predefinedType"],
+        [" name_", "cpp.field"],
+        [";", "cpp.operator"],
+      ],
+      [["};", "cpp.operator"]],
+      [["}", "cpp.operator"]],
     ],
   },
   PHP: {
@@ -1638,6 +1795,8 @@ export function ColorSchemePage({
   const [redGreen = false] = useSetting<boolean>("appearance.redGreenVision", "global");
   const [rawCustoms, setCustoms] = useSetting<CustomColorSchemes>("editor.customSchemes", "global");
   const customs = useMemo(() => customSchemes(rawCustoms), [rawCustoms]);
+  // Theme plugins contribute their themes' editor colours as schemes; subscribe for live updates.
+  const contributed = useContributedSchemes((s) => s.schemes);
   const [report, setReport] = useState("");
   const [busy, setBusy] = useState(false);
   // One scope per page: the scope's own name is the page, not a tree level.
@@ -1682,6 +1841,10 @@ export function ColorSchemePage({
     crossPageReveal = null;
   });
   const id = effectiveScheme(scheme, undefined, customs);
+  // A scheme that follows the IDE theme shows a plugin theme's colours, as the editor does (`schemeCss`).
+  const pluginTheme = usePlugins((s) => s.activeTheme);
+  const followed = pluginTheme && id !== scheme ? pluginTheme.theme : undefined;
+  const themeTokens = followed?.tokens;
   const mine = overrides?.[id];
   /** Keys of every group containing an overridden attribute, so the blue marks the path to the root. */
   const modifiedKeys = useMemo(() => {
@@ -1700,25 +1863,32 @@ export function ColorSchemePage({
   const attr = ATTRIBUTES.find((a) => a.id === selected);
   const language = attr?.language;
   const inherited = useMemo(
-    () => (attr ? resolvedAttribute(id, attr.id, customs, redGreen) : {}),
-    [id, attr, customs, redGreen],
+    () => (attr ? resolvedAttribute(id, attr.id, customs, redGreen, themeTokens, mine) : {}),
+    [id, attr, customs, redGreen, themeTokens, mine],
   );
   const vars = useMemo(() => {
     const next = {
-      ...previewVars(id, mine, customs, language, redGreen),
+      ...previewVars(id, mine, customs, language, redGreen, themeTokens),
       ...fontWeightVars(weight, boldFontWeight),
     } as CSSProperties & Record<string, string>;
     // Console preview sits on the console background, not the editor surface.
     if (scopes[0] === "Console Colors" && next["--bg-console"]) next["--bg-editor"] = next["--bg-console"];
     return next;
-  }, [id, mine, customs, language, weight, boldFontWeight, scopes, redGreen]);
+  }, [id, mine, customs, language, weight, boldFontWeight, scopes, redGreen, themeTokens]);
+  // The attribute list and its controls sit on the UI's surface: they take the scheme's editor
+  // tokens, not its UI ones (`--fg-strong`, `--bg-app`, `--border-*`), which a scheme other than
+  // the theme's own would turn into unreadable text on the theme's background.
   const baseVars = useMemo(
     () =>
       ({
-        ...previewVars(id, mine, customs, undefined, redGreen),
+        ...Object.fromEntries(
+          Object.entries(previewVars(id, mine, customs, undefined, redGreen, themeTokens)).filter(
+            ([key]) => !/^--(?:fg|bg|border)-(?!editor)/.test(key),
+          ),
+        ),
         ...fontWeightVars(weight, boldFontWeight),
       }) as CSSProperties,
-    [id, mine, customs, weight, boldFontWeight, redGreen],
+    [id, mine, customs, weight, boldFontWeight, redGreen, themeTokens],
   );
   const update = (attrId: string, v: TextAttributesOverride | undefined) => {
     const next: Overrides = { ...(overrides ?? {}) };
@@ -1729,13 +1899,10 @@ export function ColorSchemePage({
     else delete next[id];
     setOverrides(next);
   };
-  const schemes = listSchemes(customs);
+  const schemes = listSchemes(customs, contributed);
   const sample = SAMPLES[scopes[0] ?? ""] ?? SAMPLES["Language Defaults"]!;
   const schemeName = schemes.find((s) => s.id === id)?.name ?? id;
-  const options: SelectOption[] = [
-    { value: "theme-default", label: "Theme default" },
-    ...schemes.map((s) => ({ value: s.id, label: s.name })),
-  ];
+  const options = schemeSelectOptions(customs, scheme, contributed);
   const handlers = useRef<Record<string, (path?: string) => Promise<void>>>({});
   useEffect(() => {
     handlers.current = {
@@ -1757,7 +1924,10 @@ export function ColorSchemePage({
             ?.replace(/\.[^.]+$/, "") || "Imported scheme";
         const parsed = parseIcls(await readDesktopText(path), fallbackName);
         let overwrite = false;
-        if (schemes.some((s) => s.name === parsed.scheme.name)) {
+        // A theme plugin's scheme shares its theme's name but is not an import target: only the
+        // built-in and imported schemes can collide with the imported name.
+        const taken = new Set([...SCHEMES.map((s) => s.name), ...Object.values(customs).map((s) => s.name)]);
+        if (taken.has(parsed.scheme.name)) {
           const canOverwrite = Object.values(customs).some((s) => s.name === parsed.scheme.name);
           const { button } = await ask({
             title: tx("Import Scheme"),
@@ -1870,7 +2040,9 @@ export function ColorSchemePage({
         </div>
       )}
       {scheme === "theme-default" && (
-        <div className={styles.note}>{tx`Follows the IDE theme: currently ${txPart(schemeName)}.`}</div>
+        <div
+          className={styles.note}
+        >{tx`Follows the IDE theme: currently ${txPart(followed?.name ?? schemeName)}.`}</div>
       )}
       {redGreen && (id === "dark" || id === "light") && (
         <div className={styles.note}>

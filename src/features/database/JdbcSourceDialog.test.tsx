@@ -1,14 +1,23 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { DataSource, DbJdbcDriver, ProjectInfo } from "@/platform/ipc";
+import { IpcError, type DataSource, type DbJdbcDriver, type ProjectInfo } from "@/platform/ipc";
+import { registerHostPathChooser } from "@/platform/choosePath";
 import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
 import { SourceDialog } from "./SourceDialog";
+import { DatabaseDialogs } from "./Dialogs";
 import { JdbcDriverProfiles } from "./JdbcDriverProfiles";
 import { sourceIcon, sourceLabel } from "./model";
 import { newMenu, nodeMenu } from "./treeMenu";
 import { useDatabase } from "./store";
 
-const backend = vi.hoisted(() => ({ call: vi.fn(), saveSource: vi.fn(), pick: vi.fn() }));
+const backend = vi.hoisted(() => ({
+  call: vi.fn(),
+  saveSource: vi.fn(),
+  pick: vi.fn(),
+  pickNew: vi.fn(),
+  confirm: vi.fn(),
+}));
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
   const request =
@@ -21,11 +30,14 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     commands: {
       ...real.commands,
       dbJdbcDrivers: request("list"),
+      clipboardText: request("clipboard"),
       dbJdbcDriverClasses: request("classes"),
       dbApproveJdbcSource: request("approve"),
+      dbApproveDucklakeSource: request("approveLake"),
       dbSaveJdbcDriver: request("save"),
       dbRemoveJdbcDriver: request("remove"),
       dbTest: request("test"),
+      dbCreateDucklake: request("createLake"),
     },
   };
 });
@@ -33,7 +45,11 @@ vi.mock("./store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./store")>()),
   saveSource: backend.saveSource,
 }));
-vi.mock("@/platform/dialog", () => ({ open: backend.pick }));
+vi.mock("@/platform/dialog", () => ({ open: backend.pick, save: backend.pickNew }));
+vi.mock("@/workbench/messages", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/workbench/messages")>()),
+  confirm: backend.confirm,
+}));
 
 const driver: DbJdbcDriver = {
   id: "example-driver",
@@ -55,8 +71,530 @@ beforeEach(() => {
   );
   backend.saveSource.mockResolvedValue(undefined);
   backend.pick.mockResolvedValue(driver.jars);
+  backend.pickNew.mockResolvedValue(null);
+  backend.confirm.mockResolvedValue(false);
   useDatabase.setState({ sources: [], dialog: null, loaded: true });
   useProject.setState({ project: null });
+});
+
+describe("DuckDB data sources", () => {
+  const duckdb: DbJdbcDriver = {
+    id: "duckdb-driver",
+    vendor: "duckdb",
+    name: "DuckDB JDBC",
+    jars: ["/local/duckdb_jdbc.jar"],
+    className: "org.duckdb.DuckDBDriver",
+    urlTemplate: "jdbc:duckdb:{file}",
+  };
+  const startDuckDb = () => {
+    const dialog = render(<SourceDialog initial={null} />);
+    select("Data source type", "DuckDB");
+    return dialog;
+  };
+
+  it("tests and saves an existing DuckLake file read-only", async () => {
+    backend.call.mockImplementation(async ([op]) => (op === "list" ? [duckdb] : "DuckDB"));
+    backend.pick.mockResolvedValueOnce("/tmp/warehouse.ducklake");
+    startDuckDb();
+    fireEvent.click(screen.getByRole("button", { name: "DuckLake" }));
+    const catalog = screen.getByLabelText("Catalog file:");
+    const testConnection = screen.getByRole("button", { name: "Test Connection" });
+    fireEvent.change(catalog, { target: { value: "relative.ducklake" } });
+    expect(testConnection).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Browse for DuckLake catalog" }));
+    await waitFor(() => expect(catalog).toHaveValue("/tmp/warehouse.ducklake"));
+    expect(backend.pick).toHaveBeenCalledWith(expect.objectContaining({ directory: false, multiple: false }));
+    expect(screen.queryByLabelText("User:")).toBeNull();
+    expect(screen.queryByLabelText("Password:")).toBeNull();
+    expect(screen.queryByRole("tab", { name: "Advanced" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Options" }));
+    expect(screen.getByRole("checkbox", { name: "Read-only" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Read-only" })).toBeDisabled();
+    fireEvent.click(testConnection);
+    const source = expect.objectContaining({
+      driver: "jdbc",
+      vendor: "duckdb",
+      jdbcDriver: duckdb.id,
+      url: "jdbc:duckdb:",
+      readOnly: true,
+      user: "",
+      savePassword: false,
+      properties: [],
+      duckLake: { kind: "file", value: "/tmp/warehouse.ducklake", dataPath: null },
+    });
+    await waitFor(() => expect(backend.call).toHaveBeenCalledWith(["test", source, null, null]));
+    const save = screen.getByRole("button", { name: "OK" });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+    await waitFor(() => expect(backend.saveSource).toHaveBeenCalledWith(source, null, undefined));
+    expect(backend.call).toHaveBeenCalledWith(["approveLake", source]);
+    expect(backend.call.mock.calls.map(([request]) => request[0])).not.toContain("createLake");
+  });
+
+  it.each([
+    {
+      global: false,
+      kind: "protocol" as const,
+      message: "command db_approve_ducklake_source is not available remotely",
+      expected: "Update the remote OpenIDEA server to save DuckLake data sources.",
+    },
+    {
+      global: true,
+      kind: "protocol" as const,
+      message: "command db_approve_ducklake_source is not available remotely",
+      expected: "Update the remote OpenIDEA server to save DuckLake data sources.",
+    },
+    {
+      global: false,
+      kind: "invalidInput" as const,
+      message: "DuckLake requires a valid catalog file",
+      expected: "DuckLake requires a valid catalog file",
+    },
+  ])("stops before saving a DuckLake when $kind approval fails (global=$global)", async (entry) => {
+    backend.call.mockImplementation(async ([op]) => {
+      if (op === "approveLake") throw new IpcError({ kind: entry.kind, message: entry.message });
+      return op === "list" ? [duckdb] : undefined;
+    });
+    render(
+      <SourceDialog
+        initial={{
+          driver: "jdbc",
+          vendor: "duckdb",
+          jdbcDriver: duckdb.id,
+          url: "jdbc:duckdb:",
+          duckLake: { kind: "file", value: "/tmp/warehouse.ducklake" },
+          global: entry.global,
+        }}
+      />,
+    );
+    const save = screen.getByRole("button", { name: "OK" });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+    expect(await screen.findByText(entry.expected)).toBeVisible();
+    expect(backend.call.mock.calls.map(([request]) => request[0])).toEqual(["list", "approveLake"]);
+    expect(backend.saveSource).not.toHaveBeenCalled();
+  });
+
+  it("restores the Lake secret and restricts data directory overrides to host paths", async () => {
+    backend.call.mockImplementation(async ([op]) => (op === "list" ? [duckdb] : "DuckDB"));
+    backend.pick.mockResolvedValueOnce("/tmp/lake-data");
+    render(
+      <SourceDialog
+        initial={{
+          driver: "jdbc",
+          vendor: "duckdb",
+          jdbcDriver: duckdb.id,
+          duckLake: { kind: "secret", value: "warehouse_catalog" },
+          url: "jdbc:duckdb:",
+          user: "old-user",
+          savePassword: true,
+          properties: [{ name: "threads", value: "4" }],
+          options: { startupScript: "setup.sql", defaultSchema: "old_schema", timeZone: "UTC", transaction: "manual" },
+        }}
+        presetPassword="synthetic-old-password"
+      />,
+    );
+    expect(screen.getByRole("button", { name: "DuckLake", pressed: true })).toBeVisible();
+    const secret = screen.getByLabelText("Secret name:");
+    expect(secret).toHaveValue("warehouse_catalog");
+    const testConnection = screen.getByRole("button", { name: "Test Connection" });
+    await waitFor(() => expect(testConnection).toBeEnabled());
+    fireEvent.change(secret, { target: { value: "postgres:dbname=example" } });
+    expect(testConnection).toBeDisabled();
+    fireEvent.change(secret, { target: { value: "warehouse_catalog" } });
+    const dataDirectory = screen.getByLabelText("Data directory:");
+    fireEvent.change(dataDirectory, { target: { value: "s3://example/data" } });
+    expect(testConnection).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Browse for DuckLake data directory" }));
+    await waitFor(() => expect(dataDirectory).toHaveValue("/tmp/lake-data"));
+    expect(backend.pick).toHaveBeenCalledWith(expect.objectContaining({ directory: true, multiple: false }));
+    fireEvent.click(testConnection);
+    await waitFor(() =>
+      expect(backend.call).toHaveBeenCalledWith([
+        "test",
+        expect.objectContaining({
+          readOnly: true,
+          user: "",
+          savePassword: false,
+          properties: [],
+          options: expect.objectContaining({ startupScript: "", defaultSchema: "", timeZone: "", transaction: "auto" }),
+          duckLake: { kind: "secret", value: "warehouse_catalog", dataPath: "/tmp/lake-data" },
+        }),
+        null,
+        null,
+      ]),
+    );
+  });
+
+  it("creates a new DuckLake only after a separate confirmation", async () => {
+    backend.call.mockImplementation(async ([op]) => (op === "list" ? [duckdb] : undefined));
+    backend.pickNew.mockResolvedValue("/tmp/new-lake");
+    startDuckDb();
+    fireEvent.click(screen.getByRole("button", { name: "DuckLake" }));
+    const create = screen.getByRole("button", { name: "Create New DuckLake…" });
+    await waitFor(() => expect(create).toBeEnabled());
+    expect(screen.getByRole("button", { name: "OK" })).toBeDisabled();
+    fireEvent.click(create);
+    await waitFor(() => expect(backend.confirm).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(create).toBeEnabled());
+    expect(backend.confirm).toHaveBeenCalledWith({
+      title: "Create New DuckLake",
+      message: "Create a DuckLake in '/tmp/new-lake'? The directory must not already exist.",
+      ok: "Create",
+    });
+    expect(backend.call.mock.calls.map(([request]) => request[0])).not.toContain("createLake");
+
+    backend.confirm.mockResolvedValueOnce(true);
+    fireEvent.click(create);
+    await waitFor(() => expect(backend.call).toHaveBeenCalledWith(["createLake", duckdb.id, "/tmp/new-lake"]));
+    expect(await screen.findByText("DuckLake created. The data source opens it read-only.")).toBeVisible();
+    expect(screen.getByLabelText("Catalog file:")).toHaveValue("/tmp/new-lake/catalog.ducklake");
+    const ops = backend.call.mock.calls.map(([request]) => request[0]);
+    expect(ops.filter((op) => op === "createLake")).toHaveLength(1);
+    expect(ops).not.toContain("test");
+    expect(backend.saveSource).not.toHaveBeenCalled();
+  });
+
+  it("browses DuckLake paths on the database host in a remote window", async () => {
+    const choose = vi
+      .fn()
+      .mockResolvedValueOnce(["/srv/project/catalog.ducklake"])
+      .mockResolvedValueOnce(["/srv/project/data"])
+      .mockResolvedValueOnce(["/srv/project/new-lake"]);
+    const unregister = registerHostPathChooser(choose);
+    useRemote.setState({ session: { root: "/srv/project", os: "linux", commands: [] } as never });
+    useProject.setState({ project: { root: "/srv/project" } as ProjectInfo });
+    try {
+      backend.call.mockImplementation(async ([op]) => (op === "list" ? [duckdb] : "OK"));
+      startDuckDb();
+      fireEvent.click(screen.getByRole("button", { name: "DuckLake" }));
+      fireEvent.click(screen.getByRole("button", { name: "Browse for DuckLake catalog" }));
+      await waitFor(() => expect(screen.getByLabelText("Catalog file:")).toHaveValue("/srv/project/catalog.ducklake"));
+      fireEvent.click(screen.getByRole("button", { name: "Browse for DuckLake data directory" }));
+      await waitFor(() => expect(screen.getByLabelText("Data directory:")).toHaveValue("/srv/project/data"));
+      fireEvent.click(screen.getByRole("button", { name: "Create New DuckLake…" }));
+      await waitFor(() => expect(backend.confirm).toHaveBeenCalled());
+      expect(choose).toHaveBeenNthCalledWith(1, expect.objectContaining({ directory: false }));
+      expect(choose).toHaveBeenNthCalledWith(2, expect.objectContaining({ directory: true }));
+      expect(choose).toHaveBeenNthCalledWith(3, expect.objectContaining({ save: true }));
+      expect(backend.pick).not.toHaveBeenCalled();
+      expect(backend.pickNew).not.toHaveBeenCalled();
+      expect(backend.call.mock.calls.map(([request]) => request[0])).not.toContain("createLake");
+    } finally {
+      unregister();
+      useRemote.setState({ session: null });
+    }
+  });
+
+  it("offers DuckDB in the new data source menu", () => {
+    const dataSource = newMenu().find((item) => "label" in item && item.label === "Data Source");
+    expect(dataSource && "submenu" in dataSource && dataSource.submenu).toEqual(
+      expect.arrayContaining([expect.objectContaining({ label: "DuckDB", icon: "db-duckdb" })]),
+    );
+  });
+
+  function openFromMenu(label: string) {
+    const entry = newMenu().find((item) => "label" in item && item.label === label);
+    if (!entry || !("run" in entry) || !entry.run) throw new Error(`Missing menu entry: ${label}`);
+    act(entry.run);
+  }
+
+  it.each([
+    { file: "/tmp/warehouse.DUCKDB", type: "DuckDB" },
+    { file: "/tmp/warehouse.db", type: "SQLite" },
+  ])("opens $file as $type from the File action", async ({ file, type }) => {
+    backend.pick.mockResolvedValueOnce(file);
+    render(<DatabaseDialogs />);
+    openFromMenu("Data Source from File…");
+    const picker = await screen.findByRole("button", { name: "Data source type" });
+    expect(picker).toHaveTextContent(type);
+    expect(screen.getByLabelText("File:")).toHaveValue(file);
+    expect(backend.saveSource).not.toHaveBeenCalled();
+  });
+
+  it.each(["Data Source from URL…", "Import from Clipboard"])(
+    "opens the named JDBC URL draft from %s without approving, saving or connecting",
+    async (action) => {
+      const url = "jdbc:duckdb:/tmp/quarter end.duckdb;threads=1";
+      const unassigned = { ...duckdb, vendor: null };
+      backend.call.mockImplementation(async ([op]) => (op === "list" ? [unassigned] : op === "clipboard" ? url : "OK"));
+      render(<DatabaseDialogs />);
+      openFromMenu(action);
+      if (action === "Data Source from URL…") {
+        const fromUrl = within(await screen.findByRole("dialog", { name: "Data Source from URL" }));
+        fireEvent.change(fromUrl.getByLabelText("URL:"), { target: { value: url } });
+        fireEvent.click(fromUrl.getByRole("button", { name: "OK" }));
+      }
+      const dialog = within(await screen.findByRole("dialog", { name: "New Data Source" }));
+      expect(dialog.getByRole("button", { name: "Data source type" })).toHaveTextContent("DuckDB");
+      expect(dialog.getByRole("button", { name: "JDBC URL", pressed: true })).toBeVisible();
+      expect(dialog.getByLabelText("URL:")).toHaveValue(url);
+      await dialog.findByText(/Add the official DuckDB JDBC JAR/);
+      expect(dialog.getByRole("button", { name: "OK" })).toBeDisabled();
+      expect(dialog.getByRole("button", { name: "Test Connection" })).toBeDisabled();
+      expect(backend.call.mock.calls.map(([request]) => request[0])).not.toContain("approve");
+      expect(backend.call.mock.calls.map(([request]) => request[0])).not.toContain("test");
+      expect(backend.saveSource).not.toHaveBeenCalled();
+    },
+  );
+
+  it("guides missing JARs through the existing profile manager and trust prompt", async () => {
+    startDuckDb();
+    await screen.findByText(/Add the official DuckDB JDBC JAR/);
+    expect(screen.getByRole("button", { name: "OK" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Connection driver" }));
+    expect(within(screen.getByRole("listbox")).queryByText("Built-in")).toBeNull();
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Manage Drivers…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add…" }));
+    expect(screen.getByLabelText("Driver class:")).toHaveValue(duckdb.className);
+    expect(screen.getByLabelText("URL template:")).toHaveValue(duckdb.urlTemplate);
+    backend.pick.mockResolvedValueOnce(duckdb.jars);
+    fireEvent.click(screen.getByRole("button", { name: "Add JARs…" }));
+    await screen.findByText("duckdb_jdbc.jar");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Trust and Save" }));
+    await waitFor(() =>
+      expect(backend.call).toHaveBeenCalledWith([
+        "save",
+        expect.objectContaining({ vendor: "duckdb", className: duckdb.className, jars: duckdb.jars }),
+      ]),
+    );
+  });
+
+  it.each([
+    { action: "Browse…", method: backend.pick, path: "/tmp/existing file.duckdb" },
+    { action: "New File…", method: backend.pickNew, path: "/tmp/new.duckdb" },
+  ])("saves and reopens a database file chosen with $action", async ({ action, method, path }) => {
+    backend.call.mockImplementation(async ([op]) => (op === "list" ? [driver, duckdb] : "OK"));
+    method.mockResolvedValueOnce(path);
+    const view = startDuckDb();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Connection driver" })).toHaveTextContent(duckdb.name),
+    );
+    fireEvent.click(screen.getByRole("button", { name: action }));
+    await waitFor(() => expect(screen.getByLabelText("File:")).toHaveValue(path));
+    const url = `jdbc:duckdb:${path}`;
+    expect(screen.getByLabelText("URL:")).toHaveValue(url);
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    await waitFor(() =>
+      expect(backend.saveSource).toHaveBeenCalledWith(
+        expect.objectContaining({
+          driver: "jdbc",
+          vendor: "duckdb",
+          jdbcDriver: duckdb.id,
+          file: path,
+          url,
+          urlOnly: false,
+        }),
+        undefined,
+        undefined,
+      ),
+    );
+    const [source] = backend.saveSource.mock.calls[0]!;
+    view.unmount();
+    render(<SourceDialog initial={source} />);
+    expect(screen.getByRole("button", { name: "File", pressed: true })).toBeVisible();
+    expect(screen.getByLabelText("File:")).toHaveValue(path);
+  });
+
+  it.each([
+    { mode: "In memory", url: "jdbc:duckdb:", urlOnly: false },
+    { mode: "JDBC URL", url: "jdbc:duckdb:/tmp/custom.duckdb", urlOnly: true },
+  ])("saves and reopens a source in $mode mode", async ({ mode, url, urlOnly }) => {
+    const second = { ...duckdb, id: "second-driver", name: "DuckDB JDBC 2" };
+    backend.call.mockImplementation(async ([op]) => (op === "list" ? [driver, duckdb, second] : "OK"));
+    const view = startDuckDb();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Manage Drivers…" })).toBeEnabled());
+    select("Connection driver", second.name);
+    fireEvent.click(screen.getByRole("button", { name: mode }));
+    if (urlOnly) {
+      fireEvent.change(screen.getByLabelText("URL:"), { target: { value: "jdbc:other:local" } });
+      expect(screen.getByRole("button", { name: "OK" })).toBeDisabled();
+      fireEvent.change(screen.getByLabelText("URL:"), { target: { value: url } });
+    }
+    expect(screen.queryByLabelText("File:")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    await waitFor(() =>
+      expect(backend.saveSource).toHaveBeenCalledWith(
+        expect.objectContaining({ driver: "jdbc", vendor: "duckdb", jdbcDriver: second.id, file: null, url, urlOnly }),
+        undefined,
+        undefined,
+      ),
+    );
+    const [source] = backend.saveSource.mock.calls[0]!;
+    view.unmount();
+    render(<SourceDialog initial={source} />);
+    expect(screen.getByRole("button", { name: mode, pressed: true })).toBeVisible();
+    expect(screen.getByLabelText("URL:")).toHaveValue(url);
+  });
+
+  it("starts the explicit JDBC URL draft from the file currently in the form", async () => {
+    backend.call.mockImplementation(async ([op]) => (op === "list" ? [duckdb] : "OK"));
+    render(
+      <SourceDialog
+        initial={{
+          driver: "jdbc",
+          vendor: "duckdb",
+          jdbcDriver: duckdb.id,
+          file: "/tmp/previous.duckdb",
+          url: "jdbc:duckdb:/tmp/previous.duckdb",
+        }}
+      />,
+    );
+    await waitFor(() => expect(screen.getByRole("button", { name: "Go to Driver" })).toBeEnabled());
+    fireEvent.change(screen.getByLabelText("File:"), { target: { value: "/tmp/current.duckdb" } });
+    fireEvent.click(screen.getByRole("button", { name: "JDBC URL" }));
+    expect(screen.getByLabelText("URL:")).toHaveValue("jdbc:duckdb:/tmp/current.duckdb");
+  });
+
+  it.each([
+    { draft: "generated", authoredUrl: null, expected: "jdbc:duckdb:/tmp/selected.duckdb" },
+    {
+      draft: "user-authored",
+      authoredUrl: "jdbc:duckdb:/tmp/explicit.duckdb;threads=2",
+      expected: "jdbc:duckdb:/tmp/explicit.duckdb;threads=2",
+    },
+  ])("handles a $draft JDBC URL draft after choosing a new file", async ({ authoredUrl, expected }) => {
+    backend.call.mockImplementation(async ([op]) => (op === "list" ? [duckdb] : "OK"));
+    backend.pick.mockResolvedValueOnce("/tmp/selected.duckdb");
+    render(
+      <SourceDialog
+        initial={{
+          driver: "jdbc",
+          vendor: "duckdb",
+          jdbcDriver: duckdb.id,
+          file: "/tmp/original.duckdb",
+          url: "jdbc:duckdb:/tmp/original.duckdb",
+        }}
+      />,
+    );
+    await waitFor(() => expect(screen.getByRole("button", { name: "Go to Driver" })).toBeEnabled());
+    const urlMode = screen.getByRole("button", { name: "JDBC URL" });
+    const fileMode = screen.getByRole("button", { name: "File" });
+    fireEvent.click(urlMode);
+    expect(screen.getByLabelText("URL:")).toHaveValue("jdbc:duckdb:/tmp/original.duckdb");
+    if (authoredUrl) fireEvent.change(screen.getByLabelText("URL:"), { target: { value: authoredUrl } });
+
+    fireEvent.click(fileMode);
+    fireEvent.click(screen.getByRole("button", { name: "Browse…" }));
+    await waitFor(() => expect(screen.getByLabelText("File:")).toHaveValue("/tmp/selected.duckdb"));
+    fireEvent.click(urlMode);
+    expect(screen.getByLabelText("URL:")).toHaveValue(expected);
+
+    fireEvent.click(screen.getByRole("button", { name: "In memory" }));
+    fireEvent.click(urlMode);
+    expect(screen.getByLabelText("URL:")).toHaveValue(authoredUrl ?? "jdbc:duckdb:");
+    fireEvent.click(fileMode);
+    fireEvent.click(urlMode);
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    await waitFor(() =>
+      expect(backend.saveSource).toHaveBeenCalledWith(
+        expect.objectContaining({ url: expected, urlOnly: true }),
+        undefined,
+        undefined,
+      ),
+    );
+  });
+
+  it("rejects a database path the JDBC driver would parse as URL properties", async () => {
+    backend.call.mockImplementation(async ([op]) => (op === "list" ? [duckdb] : "OK"));
+    startDuckDb();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Connection driver" })).toHaveTextContent(duckdb.name),
+    );
+    fireEvent.change(screen.getByLabelText("File:"), { target: { value: "/tmp/actual.duckdb;different" } });
+    expect(screen.getByText("DuckDB database paths cannot contain semicolons.")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Test Connection" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "OK" })).toBeDisabled();
+  });
+
+  it("browses and selects a new destination on the project host in a remote window", async () => {
+    const choose = vi
+      .fn()
+      .mockResolvedValueOnce(["/srv/project/existing.duckdb"])
+      .mockResolvedValueOnce(["/srv/project/new.duckdb"]);
+    const unregister = registerHostPathChooser(choose);
+    useRemote.setState({ session: { root: "/srv/project", os: "linux", commands: [] } as never });
+    useProject.setState({ project: { root: "/srv/project" } as ProjectInfo });
+    try {
+      backend.call.mockImplementation(async ([op]) => (op === "list" ? [duckdb] : "OK"));
+      startDuckDb();
+      fireEvent.click(screen.getByRole("button", { name: "Browse…" }));
+      await waitFor(() => expect(screen.getByLabelText("File:")).toHaveValue("/srv/project/existing.duckdb"));
+      expect(choose).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: "/srv/project" }));
+      fireEvent.click(screen.getByRole("button", { name: "New File…" }));
+      await waitFor(() => expect(screen.getByLabelText("File:")).toHaveValue("/srv/project/new.duckdb"));
+      expect(choose).toHaveBeenCalledWith(expect.objectContaining({ save: true }));
+      expect(backend.pick).not.toHaveBeenCalled();
+      expect(backend.pickNew).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+      useRemote.setState({ session: null });
+    }
+  });
+
+  it.each(["jdbc:duckdb::memory:;threads=1", "jdbc:duckdb:memory:default", "jdbc:duckdb::memory:local;threads=1"])(
+    "requires write access for the in-memory URL %s",
+    async (url) => {
+      backend.call.mockImplementation(async ([op]) => (op === "list" ? [duckdb] : "OK"));
+      render(
+        <SourceDialog
+          initial={{
+            driver: "jdbc",
+            vendor: "duckdb",
+            jdbcDriver: duckdb.id,
+            url,
+            urlOnly: true,
+            readOnly: true,
+          }}
+        />,
+      );
+      await screen.findByText("Turn off Read-only in Options to use an in-memory DuckDB database.");
+      expect(screen.getByRole("button", { name: "Test Connection" })).toBeDisabled();
+      fireEvent.click(screen.getByRole("tab", { name: "Options" }));
+      const readOnly = screen.getByRole("checkbox", { name: "Read-only" });
+      fireEvent.click(readOnly);
+      expect(readOnly).toBeDisabled();
+      await waitFor(() => expect(screen.getByRole("button", { name: "Test Connection" })).toBeEnabled());
+    },
+  );
+
+  it("keeps read-only available for a file with a memory-like name", async () => {
+    backend.call.mockImplementation(async ([op]) => (op === "list" ? [duckdb] : "OK"));
+    render(
+      <SourceDialog
+        initial={{
+          driver: "jdbc",
+          vendor: "duckdb",
+          jdbcDriver: duckdb.id,
+          url: "jdbc:duckdb:./memory:default",
+          urlOnly: true,
+        }}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("tab", { name: "Options" }));
+    expect(screen.getByRole("checkbox", { name: "Read-only" })).toBeEnabled();
+  });
+
+  it("keeps an existing generic DuckDB JDBC source generic", async () => {
+    const legacy = { ...duckdb, vendor: null };
+    backend.call.mockImplementation(async ([op]) => (op === "list" ? [legacy] : "OK"));
+    render(<SourceDialog initial={{ driver: "jdbc", jdbcDriver: legacy.id, url: "jdbc:duckdb:" }} />);
+    const test = screen.getByRole("button", { name: "Test Connection" });
+    await waitFor(() => expect(test).toBeEnabled());
+    expect(screen.getByRole("button", { name: "Data source type" })).toHaveTextContent("Custom JDBC");
+    fireEvent.click(test);
+    await waitFor(() =>
+      expect(backend.call).toHaveBeenCalledWith([
+        "test",
+        expect.objectContaining({ driver: "jdbc", vendor: "", jdbcDriver: legacy.id, url: "jdbc:duckdb:" }),
+        null,
+        null,
+      ]),
+    );
+  });
 });
 
 describe("custom JDBC data sources", () => {

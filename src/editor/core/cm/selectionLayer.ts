@@ -268,6 +268,12 @@ function rowAt(view: EditorView, offset: number, y: number): RowBox {
   return { top: offset + block.top + idx * rh, bottom: offset + block.top + (idx + 1) * rh };
 }
 
+/** The visual row boxes of `view` by layer `y`, for other layers that fill whole rows (`growToLineBoxes`). */
+export function rowBoxes(view: EditorView): (y: number) => RowBox {
+  const offset = layerOffset(view);
+  return (y) => rowAt(view, offset, y);
+}
+
 /** Whether `pos` resolves to a text block on `side` (as opposed to a standalone block widget). */
 function hasTextBlockAt(view: EditorView, pos: number, side: 1 | -1): boolean {
   const line = view.lineBlockAt(pos);

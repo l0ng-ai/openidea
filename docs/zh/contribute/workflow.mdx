@@ -3,7 +3,7 @@ title: "贡献流程"
 description: "issue 如何分流、PR 需要包含什么、验证说明如何检查，以及改动如何合并。"
 ---
 
-以下规则来自 [`CONTRIBUTING.md`](https://github.com/l0ng-ai/openidea/blob/main/CONTRIBUTING.md)，对所有人都适用，包括代表某人工作的编码 agent。
+以下规则来自 [`CONTRIBUTING.md`](https://github.com/l0ng-ai/openidea/blob/main/CONTRIBUTING.md)，对所有人都适用，包括代表某人工作的编码 agent。编码规则、命令、检查项以及各类改动需要的验收证据见 [`AGENTS.md`](https://github.com/l0ng-ai/openidea/blob/main/AGENTS.md)。
 
 ## Issue
 
@@ -56,9 +56,9 @@ description: "issue 如何分流、PR 需要包含什么、验证说明如何检
 - **可见的 UI 改动**：前后对比截图；**多步交互**：录屏；
 - **后端改动**：日志或命令输出。
 
-随功能一起删除的 UI、只改文案或不涉及界面的改动不需要截图，写明你检查了什么即可。
+随功能一起删除的 UI、只改文案或不涉及界面的改动不需要截图，写上 "No visible change" 并说明你检查了什么即可。各类改动需要的证据（先失败后通过的测试、冒烟输出、性能前后数据、只涉及某个平台时的实机日志等）见 [`AGENTS.md`](https://github.com/l0ng-ai/openidea/blob/main/AGENTS.md#issues--prs)。
 
-工作流 `.github/workflows/pr-check.yml` 会在 PR 创建或编辑时读取描述。如果 **How it was verified** 缺失或为空，它会留言并打上 `needs-info`；补全后会删掉自己的留言并移除标签。它只读标题和描述，不会检出或运行你的代码。
+工作流 `.github/workflows/pr-check.yml` 会在 PR 创建或编辑时读取描述。如果 **How it was verified** 缺失或为空，或者 PR 改了 UI 文件（`src/` 下的 `.tsx` 或 `.css`，测试除外）而这一节既没有截图或录屏、也没写 "No visible change"，它会留言并打上 `needs-info`；补全后会删掉自己的留言并移除标签。它只读标题、描述和改动的文件名，不会检出或运行你的代码。
 
 ### 要跑的检查
 

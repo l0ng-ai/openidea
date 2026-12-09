@@ -1,17 +1,39 @@
 import { Profiler } from "react";
-import { describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { OutlineItem, Settings } from "@/platform/ipc";
 import type { EditorStatus } from "../controller";
+
+const { openFile } = vi.hoisted(() => ({ openFile: vi.fn(async () => {}) }));
 
 vi.mock("../controller", async () => {
   const { create } = await import("zustand");
   return {
-    editorController: () => ({ openFile: vi.fn(), slots: new Map() }),
+    editorController: () => ({ openFile, slots: new Map() }),
     useEditorStatus: create<{ status: EditorStatus | null }>(() => ({ status: null })),
     useGotoLine: create(() => ({ open: false })),
     useTabs: create(() => ({ panes: {}, activePane: "" })),
     isTextInput: (input: { kind: string }) => input.kind === "file" || input.kind === "virtual",
+  };
+});
+
+const { KINDS } = vi.hoisted(() => ({
+  KINDS: {} as Record<string, { kind: "class" | "interface"; springBoot?: boolean }>,
+}));
+// The JVM presentation batch is covered in filePresentation.cache.test.tsx; here the
+// resolved presentation is staged per path and the real icon mapping still runs.
+vi.mock("@/ui/filePresentation", async (original) => {
+  const mod = await original<typeof import("@/ui/filePresentation")>();
+  return {
+    ...mod,
+    useFilePresentation: (path: string) => {
+      const info = KINDS[path] && { springBoot: false, runnable: false, deprecated: false, ...KINDS[path] };
+      return {
+        icon: mod.presentationIcon(path, info, [], null, false),
+        runnable: !!info?.runnable,
+        deprecated: !!info?.deprecated,
+      };
+    },
   };
 });
 
@@ -21,6 +43,10 @@ const { useProject } = await import("@/platform/project");
 const { clearProjectViewLead, setProjectViewLead } = await import("@/workbench/contributions");
 const { Breadcrumbs, CodeBreadcrumbs } = await import("./StatusItems");
 const { NavBarPopup, openNavBarPopup, useNavBarPopup } = await import("./NavBarPopup");
+const { useContextMenuStore } = await import("@/ui");
+const { clearBreadcrumbOverrides, useBreadcrumbOverrides } = await import("../breadcrumbs");
+
+afterEach(() => clearBreadcrumbOverrides());
 
 const PATH = "/p/Orders.ts";
 const span = (from: number, to: number) => ({ start: { line: from, col: 0 }, end: { line: to, col: 0 } });
@@ -87,6 +113,31 @@ describe("caret-driven status widgets", () => {
     expect(screen.getAllByText("cancel")).toHaveLength(2);
     expect(screen.queryByText("place")).toBeNull();
     expect(commits).toBeGreaterThan(0);
+  });
+
+  it("renders the active editor's forced breadcrumb visibility", () => {
+    useProject.setState({
+      settings: {
+        appearance: { navigationBar: "top" },
+        editor: { breadcrumbs: { show: false, placement: "bottom", disabledLanguages: ["typescript"] } },
+      } as never,
+    });
+    useOutline.setState({ [PATH]: [item("Orders", 0, 40, [item("place", 2, 10)])] });
+    act(() => useEditorStatus.setState({ status: caret(3, 4) }));
+    render(
+      <>
+        <CodeBreadcrumbs path={PATH} tabId="t1" position="bottom" />
+        <CodeBreadcrumbs path={PATH} tabId="t2" position="bottom" />
+      </>,
+    );
+    expect(screen.queryByRole("navigation", { name: "Code breadcrumbs" })).toBeNull();
+
+    act(() => useBreadcrumbOverrides.setState({ t1: true }));
+    expect(screen.getAllByRole("navigation", { name: "Code breadcrumbs" })).toHaveLength(1);
+    expect(screen.getByRole("navigation", { name: "Code breadcrumbs" }).textContent).toContain("place");
+
+    act(() => useBreadcrumbOverrides.setState({ t1: false }));
+    expect(screen.queryByRole("navigation", { name: "Code breadcrumbs" })).toBeNull();
   });
 
   it("follows the caret into a Vue component's <script> declarations", () => {
@@ -293,6 +344,27 @@ it("shows the revision and the file's folders for a file at a Git revision", () 
   useProject.setState({ project: null, settings: null });
 });
 
+it("shows the file's code element icon once its JVM presentation resolves", async () => {
+  useProject.setState({
+    project: { root: "/p", name: "app", settings: {}, trusted: true, isGit: false },
+    settings: { appearance: { navigationBar: "top" } } as unknown as Settings,
+  });
+  useEditorStatus.setState({ status: { ...caret(0, 0), path: "/p/Orders.java" } });
+  const view = render(<Breadcrumbs className="nav" />);
+  const bar = screen.getByRole("navigation", { name: "Breadcrumbs" });
+  const fileCrumb = () => [...bar.querySelectorAll("button")].at(-1);
+  // Before the presentation arrives: the plain Java file icon.
+  expect(fileCrumb()?.getAttribute("data-crumb-icon")).toBe("file-java");
+  await act(async () => {
+    KINDS["/p/Orders.java"] = { kind: "class" };
+    useOutline.setState({ ["/p/Orders.java"]: [] });
+  });
+  expect(fileCrumb()?.getAttribute("data-crumb-icon")).toBe("class");
+  view.unmount();
+  delete KINDS["/p/Orders.java"];
+  useProject.setState({ project: null, settings: null });
+});
+
 it("elides the middle of a deep path without a duplicate React key", () => {
   useProject.setState({
     project: { root: "/p", name: "app", settings: {}, trusted: true, isGit: false },
@@ -306,4 +378,79 @@ it("elides the middle of a deep path without a duplicate React key", () => {
   error.mockRestore();
   view.unmount();
   useProject.setState({ project: null, settings: null });
+});
+
+describe("code breadcrumb symbol chooser", () => {
+  beforeEach(() => {
+    openFile.mockClear();
+    useProject.setState({
+      settings: {
+        editor: { breadcrumbs: { show: true, placement: "bottom", disabledLanguages: [] } },
+      } as unknown as Settings,
+    });
+    useEditorStatus.setState({ status: caret(3, 4) });
+  });
+
+  it("navigates to the crumb's symbol on plain click, as the IDE does", async () => {
+    // Orders class with place/cancel methods; caret sits inside `place`.
+    useOutline.setState({ [PATH]: [item("Orders", 0, 40, [item("place", 2, 10), item("cancel", 12, 20)])] });
+    const view = render(<CodeBreadcrumbs path={PATH} tabId="t1" position="bottom" />);
+    const crumbs = screen.getAllByRole("button");
+    // The last crumb is the innermost symbol (place).
+    const place = crumbs[crumbs.length - 1]!;
+    expect(place.getAttribute("aria-haspopup")).toBeNull();
+    fireEvent.click(place);
+    await waitFor(() => expect(openFile).toHaveBeenCalledWith(PATH, { selection: { line: 2, col: 0 } }));
+    // No chooser opened with the click: that belongs to the context menu / Alt+Down.
+    expect(screen.queryByRole("listbox")).toBeNull();
+    view.unmount();
+  });
+
+  it("opens the sibling chooser from the crumb's context menu", async () => {
+    useOutline.setState({ [PATH]: [item("Orders", 0, 40, [item("place", 2, 10), item("cancel", 12, 20)])] });
+    const view = render(<CodeBreadcrumbs path={PATH} tabId="t1" position="bottom" />);
+    const crumbs = screen.getAllByRole("button");
+    fireEvent.contextMenu(crumbs[crumbs.length - 1]!);
+    const menuItem = useContextMenuStore
+      .getState()
+      .menu?.items.find((i) => "label" in i && i.label === "Choose Symbol…") as { run?: () => void } | undefined;
+    expect(menuItem?.run).toBeTruthy();
+    act(() => menuItem!.run!());
+    const list = await screen.findByRole("listbox", { name: "Orders" });
+    expect(list.querySelectorAll('[role="option"]').length).toBeGreaterThan(0);
+    // Selecting a sibling navigates.
+    fireEvent.click(screen.getByRole("option", { name: "cancel" }));
+    await waitFor(() =>
+      expect(openFile).toHaveBeenCalledWith(PATH, {
+        selection: { line: 12, col: 0 },
+        focus: true,
+      }),
+    );
+    view.unmount();
+  });
+
+  it("opens the sibling chooser with Alt+Down while the strip has focus", async () => {
+    useOutline.setState({ [PATH]: [item("Orders", 0, 40, [item("place", 2, 10), item("cancel", 12, 20)])] });
+    const view = render(<CodeBreadcrumbs path={PATH} tabId="t1" position="bottom" />);
+    const crumbs = screen.getAllByRole("button");
+    const place = crumbs[crumbs.length - 1]!;
+    place.focus();
+    fireEvent.keyDown(place, { key: "ArrowDown", altKey: true });
+    await screen.findByRole("listbox", { name: "Orders" });
+    fireEvent.click(screen.getByRole("option", { name: "cancel" }));
+    await waitFor(() =>
+      expect(openFile).toHaveBeenCalledWith(PATH, {
+        selection: { line: 12, col: 0 },
+        focus: true,
+      }),
+    );
+    view.unmount();
+  });
+
+  it("hides the bar when there is no outline chain", () => {
+    useOutline.setState({ [PATH]: [] });
+    const view = render(<CodeBreadcrumbs path={PATH} tabId="t1" position="bottom" />);
+    expect(screen.queryByRole("navigation", { name: "Code breadcrumbs" })).toBeNull();
+    view.unmount();
+  });
 });

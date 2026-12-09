@@ -13,6 +13,20 @@ test("opens a file from the project tree and types into it", async ({ workbench:
   await expect(editor.locator(".cm-content")).not.toContainText("// typed by e2e");
 });
 
+test("typing over a select-all leaves no extra line when the file has no final newline", async ({
+  workbench: page,
+}) => {
+  const editor = await openFromTree(page, "build.gradle.kts");
+  await editor.locator(".cm-content").click();
+  await page.keyboard.press("Meta+ArrowDown");
+  await page.keyboard.press("Backspace");
+  await expect(editor.locator(".cm-line").last()).not.toHaveText("");
+  await page.keyboard.press("Meta+a");
+  await page.keyboard.type("xyz");
+  await expect(editor.locator(".cm-line")).toHaveCount(1);
+  await expect(editor.locator(".cm-content")).toHaveText("xyz");
+});
+
 test("indentation shows the language and current width with room for the keyboard choices", async ({
   workbench: page,
 }) => {
@@ -435,15 +449,16 @@ test("Markdown preview highlights ⌘F matches, selected words and scales diagra
     .toEqual(["Order", "Order"]);
   await expect(editor.locator(".cm-selectionMatch")).toHaveCount(3);
 
-  // Pressing ⌘F seeds from the preview selection and highlights current + other matches in the preview.
+  // Pressing ⌘F in the preview opens Find in Preview, seeded from the preview selection, and
+  // highlights the current and other matches there.
   await page.keyboard.press("Meta+f");
-  const find = page.getByRole("textbox", { name: "Find" });
+  const find = page.getByRole("textbox", { name: "Find in Preview" });
   await expect(find).toHaveValue("Order");
   await expect
     .poll(() =>
       page.evaluate(() => ({
-        current: [...(CSS.highlights.get("markdown-find-current") ?? [])].map((r) => (r as Range).toString()),
-        other: [...(CSS.highlights.get("markdown-find") ?? [])].map((r) => (r as Range).toString()),
+        current: [...(CSS.highlights.get("markdown-preview-find-current") ?? [])].map((r) => (r as Range).toString()),
+        other: [...(CSS.highlights.get("markdown-preview-find") ?? [])].map((r) => (r as Range).toString()),
       })),
     )
     .toEqual({ current: ["Order"], other: ["Order", "Order"] });
@@ -539,9 +554,10 @@ test("Markdown preview keeps following find and edits after scrolling the source
   await editor.locator(".cm-scroller").evaluate((el) => (el.scrollTop = 2000));
   await expect.poll(() => preview.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
 
-  await preview.focus();
+  // Find in the source (⌘F in the preview searches the preview itself): the preview follows its matches.
+  await content.focus();
   await page.keyboard.press("Meta+f");
-  const find = page.getByRole("textbox", { name: "Find" });
+  const find = page.getByRole("textbox", { name: "Find", exact: true });
   await find.fill("needle");
   const visibleMatch = () =>
     preview.evaluate((el) => {
@@ -610,6 +626,8 @@ test("keeps diagrams and their math labels when editing or switching Markdown ta
   ].join("\n\n");
   await page.keyboard.insertText(source);
   const preview = page.getByRole("document", { name: "Markdown preview" });
+  // Mermaid rendering is deferred while editing the source.
+  await preview.focus();
   const diagram = preview.locator(".mermaid-output .pan-zoom-content > svg");
   await expect(diagram.locator("foreignObject math")).toHaveCount(1);
   const original = await diagram.elementHandle();
@@ -623,6 +641,7 @@ test("keeps diagrams and their math labels when editing or switching Markdown ta
 
   await content.press("Meta+a");
   await page.keyboard.insertText(source.replace("$$x^2$$", () => "$$z^3$$"));
+  await preview.focus();
   await expect(diagram.locator("foreignObject math mi")).toHaveText("z");
   const edited = await diagram.elementHandle();
   expect(await diagram.evaluate((svg, old) => svg === old, original)).toBe(false);
@@ -673,6 +692,7 @@ test("Markdown preview aligns Mermaid diagrams to their container align attribut
   );
 
   const preview = page.getByRole("document", { name: "Markdown preview" });
+  await preview.focus();
   const outputs = preview.locator("[data-mermaid-state='ok'] .mermaid-output");
   await expect(outputs).toHaveCount(4);
 
@@ -965,6 +985,76 @@ test("visible Markdown reflows during a tool window drag and distant blocks catc
     await page.mouse.up();
   }
   await expect.poll(() => width(far)).toBe(await width(near));
+});
+
+test("Select Line at Caret extends an existing selection on each invocation", async ({ workbench: page }) => {
+  const editor = await openFromTree(page, "README.md");
+  await expect(editor.locator(".cm-content")).toBeVisible();
+  const selections = await editor.locator(".cm-content").evaluate(async (element) => {
+    const { executeAction } = await import("/src/platform/actions.ts" as string);
+    const view = (
+      element as HTMLElement & {
+        cmTile: {
+          view: {
+            dispatch: (transaction: object) => void;
+            focus: () => void;
+            state: { doc: { length: number }; selection: { main: { anchor: number; head: number } } };
+          };
+        };
+      }
+    ).cmTile.view;
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: "first\nsecond\nthird\nfourth\nfifth" },
+      selection: { anchor: 8, head: 12 },
+    });
+    view.focus();
+    const ranges: Array<{ anchor: number; head: number }> = [];
+    for (let i = 0; i < 3; i++) {
+      if (!(await executeAction("editor.selectLine"))) throw new Error("editor.selectLine did not run");
+      const { anchor, head } = view.state.selection.main;
+      ranges.push({ anchor, head });
+    }
+    return ranges;
+  });
+  expect(selections).toEqual([
+    { anchor: 6, head: 13 },
+    { anchor: 6, head: 19 },
+    { anchor: 6, head: 26 },
+  ]);
+});
+
+test("Cut Line Backward cuts from the previous line start to the primary caret", async ({ workbench: page }) => {
+  const path = "/dev/acme-api/cut-backward.ts";
+  await page.evaluate(async (filePath) => {
+    const backendModule = "/src/editor/core/backend.ts";
+    const servicesModule = "/src/workbench/contributions.ts";
+    const [{ docBackend }, { editorService }] = await Promise.all([
+      import(/* @vite-ignore */ backendModule),
+      import(/* @vite-ignore */ servicesModule),
+    ]);
+    docBackend().files.set(filePath, "first\nsecond\nthird");
+    await editorService().openFile(filePath);
+  }, path);
+
+  const editor = page.locator('.cm-editor[data-language="TypeScript"]').last();
+  await expect(editor.locator(".cm-content")).toBeVisible();
+  await page.evaluate(async () => {
+    const actionsModule = "/src/platform/actions.ts";
+    const { executeAction } = await import(/* @vite-ignore */ actionsModule);
+    const content = document.querySelector(".cm-editor .cm-content") as HTMLElement & {
+      cmTile: { view: { dispatch: (transaction: object) => void; focus: () => void } };
+    };
+    content.cmTile.view.dispatch({ selection: { anchor: 15 } });
+    content.cmTile.view.focus();
+    await executeAction("code.cutLineBackward");
+  });
+  await expect(editor.locator(".cm-line")).toHaveText(["first", "ird"]);
+  const history = await page.evaluate(async () => {
+    const historyModule = "/src/editor/core/clipboardHistory.ts";
+    const { clipboardHistory } = await import(/* @vite-ignore */ historyModule);
+    return clipboardHistory().map((entry: { text: string }) => entry.text);
+  });
+  expect(history[0]).toBe("second\nth");
 });
 
 test("visible Markdown reflows during a drag even when the viewport observer has not marked it", async ({

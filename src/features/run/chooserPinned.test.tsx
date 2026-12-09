@@ -10,8 +10,9 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
 
 import type { RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { cmakeConfigName } from "./cmake";
 import { buildRows, ConfigChooserOverlay } from "./ConfigChooser";
-import { loadConfigs, resetRuns, togglePinned, useRun } from "./store";
+import { loadConfigs, resetRuns, toggleAllConfigurations, togglePinned, useRun } from "./store";
 
 const config = (id: string, kind = "npm"): RunConfig => ({
   id,
@@ -45,7 +46,7 @@ const names = (rows: ReturnType<typeof buildRows>) =>
         ? `[${r.label}]`
         : "---"
       : r.type === "config"
-        ? r.config.name
+        ? cmakeConfigName(r.config)
         : r.type === "all"
           ? `all ${r.count}${r.expanded ? " v" : " >"}`
           : r.type,
@@ -189,6 +190,53 @@ it("folds the other configurations under All Configurations once some are pinned
   expect(names(buildRows(many, "e", null, [], ["b"], ["d"]))).toEqual(["[npm]", "e", "---", "current", "---", "edit"]);
 });
 
+it("folds a collapsed group's configurations under its header, a search still finds them", () => {
+  expect(names(buildRows(many, "", null, [], [], [], true, ["kind:npm"]))).toEqual([
+    "[npm]",
+    "---",
+    "current",
+    "---",
+    "edit",
+  ]);
+  expect(names(buildRows(many, "e", null, [], [], [], false, ["kind:npm"]))).toEqual([
+    "[npm]",
+    "e",
+    "---",
+    "current",
+    "---",
+    "edit",
+  ]);
+});
+
+it("collapses a labelled group from its header and remembers it per project", async () => {
+  ipc.runConfigs.mockImplementation(async () => ({ status: "ok", data: many }));
+  await loadConfigs();
+  togglePinned("a");
+  useRun.setState({ chooserOpen: true, allExpanded: true });
+  render(<ConfigChooserOverlay />);
+  expect(screen.getByRole("option", { name: /^b$/ })).toBeInTheDocument();
+  // The group header is a real button (keyboard-togglable) with an expanded state.
+  const header = screen.getByRole("button", { name: /^npm/ });
+  expect(header).toHaveAttribute("aria-expanded", "true");
+  fireEvent.click(header);
+  expect(useRun.getState().collapsedGroups).toEqual(["kind:npm"]);
+  expect(screen.queryByRole("option", { name: /^b$/ })).not.toBeInTheDocument();
+  cleanup();
+  resetRuns();
+  await loadConfigs();
+  expect(useRun.getState().collapsedGroups).toEqual(["kind:npm"]);
+  // A search ignores the folding and still lists the group's matches.
+  useRun.setState({ chooserOpen: true, allExpanded: true });
+  render(<ConfigChooserOverlay />);
+  fireEvent.change(screen.getByLabelText("Search configurations"), { target: { value: "b" } });
+  expect(screen.getByRole("option", { name: /^b$/ })).toBeInTheDocument();
+  // Unfolding restores the configurations and forgets the fold.
+  fireEvent.change(screen.getByLabelText("Search configurations"), { target: { value: "" } });
+  fireEvent.click(screen.getByText("npm"));
+  expect(useRun.getState().collapsedGroups).toEqual([]);
+  expect(screen.getByRole("option", { name: /^b$/ })).toBeInTheDocument();
+});
+
 it("expands All Configurations in place and remembers it per project", async () => {
   ipc.runConfigs.mockImplementation(async () => ({ status: "ok", data: many }));
   await loadConfigs();
@@ -205,6 +253,68 @@ it("expands All Configurations in place and remembers it per project", async () 
   expect(useRun.getState().allExpanded).toBe(true);
   useProject.setState({ project: { root: "/other" } as never });
   resetRuns();
+  await loadConfigs();
+  expect(useRun.getState().allExpanded).toBe(false);
+});
+
+it("shows one row per CMake target and restores the runnable counterpart of an old build selection", async () => {
+  const prefix = "cmake:profile";
+  const app = { ...config(`${prefix}:target:app`, "cmake-application"), name: "app" };
+  const appBuild = {
+    ...config(`${app.id}:build`, "cmake"),
+    name: "Build app",
+    args: ["--build", "build", "--target", "app"],
+    params: { cmakeTargetKind: "EXECUTABLE" },
+  };
+  const projectBuild = { ...appBuild, id: `${prefix}:build`, params: {}, name: "CMake Build" };
+  const library = {
+    ...appBuild,
+    id: `${prefix}:target:core:build`,
+    name: "Build core",
+    args: ["--build", "build", "--target", "core"],
+    params: { cmakeTargetKind: "STATIC_LIBRARY" },
+  };
+  const ctest = { ...config(`${prefix}:test`, "cmake"), name: "CTest", isTest: true, testRunner: "ctest" };
+  const tests = { ...app, id: `${prefix}:target:tests`, name: "tests", isTest: true };
+  const testBuild = { ...appBuild, id: `${tests.id}:build`, name: "Build tests" };
+  const utility = {
+    ...appBuild,
+    id: `${prefix}:target:format:build`,
+    name: "format",
+    params: { cmakeTargetKind: "UTILITY" },
+  };
+  const cmake = [projectBuild, ctest, appBuild, app, library, testBuild, tests, utility];
+  ipc.runConfigs.mockResolvedValue({ status: "ok", data: cmake });
+  localStorage.setItem("openidea.run.recent:/pinned", JSON.stringify([appBuild.id, app.id]));
+  useRun.setState({ selectedId: appBuild.id });
+  await loadConfigs();
+  const { selectedId, recent, allExpanded } = useRun.getState();
+  expect(selectedId).toBe(app.id);
+  expect(recent).toEqual([app.id]);
+  expect(allExpanded).toBe(true);
+  expect(names(buildRows(cmake, "", app, [], [], recent, allExpanded))).toEqual([
+    "[Recent Configurations]",
+    "app",
+    "---",
+    "all 5 v",
+    "format",
+    "app",
+    "core",
+    "---",
+    "All CTest",
+    "---",
+    "tests",
+    "---",
+    "edit",
+  ]);
+  expect(names(buildRows(cmake, "app", app, [], [], recent))).toEqual([
+    "[Recent Configurations]",
+    "app",
+    "---",
+    "edit",
+  ]);
+  expect(names(buildRows(cmake, "CMake Build"))).toEqual(["edit"]);
+  toggleAllConfigurations();
   await loadConfigs();
   expect(useRun.getState().allExpanded).toBe(false);
 });

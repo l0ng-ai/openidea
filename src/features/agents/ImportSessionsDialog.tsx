@@ -6,10 +6,17 @@ import { hasPrimaryModifier } from "@/platform/keymap";
 import { relativePath, useProject } from "@/platform/project";
 import { useTx } from "@/platform/i18n";
 import { age, providerIcon } from "./model";
-import { externalKey, hideImportSessions, importExternalSessions, refreshExternalSessions, useAgents } from "./store";
+import {
+  externalKey,
+  forkExternalSessions,
+  hideImportSessions,
+  importExternalSessions,
+  refreshExternalSessions,
+  useAgents,
+} from "./store";
 import styles from "./Agents.module.css";
 
-/** The backend lists at most this many sessions, newest first. */
+/** At most this many matching sessions are shown at once, newest first. */
 const LISTED_MAX = 50;
 const ROW = 24;
 
@@ -21,6 +28,8 @@ interface Row {
   cwd: string | null;
   folder: string;
   updatedMs: number;
+  /** Open in another app, which would keep writing to it too. */
+  inUse: boolean;
 }
 
 interface Selection {
@@ -62,12 +71,12 @@ function ImportSessionsDialog() {
   const [query, setQuery] = useState("");
   // By key, so a filter or rescan never moves the selection onto another session.
   const [sel, setSel] = useState<Selection>({ leadKey: null, anchorKey: null, keys: null });
-  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [progress, setProgress] = useState<{ done: number; total: number; fork?: boolean } | null>(null);
   // The batch's rows, listed while it imports (they leave `external` one by one).
   const [frozen, setFrozen] = useState<Row[] | null>(null);
   const abort = useRef<AbortController | null>(null);
 
-  const rows = useMemo<Row[]>(() => {
+  const matched = useMemo<Row[]>(() => {
     const q = query.trim().toLowerCase();
     return external
       .map((s) => ({
@@ -78,10 +87,18 @@ function ImportSessionsDialog() {
         cwd: s.cwd ?? null,
         folder: folderOf(s.cwd ?? null, root),
         updatedMs: s.updatedMs ?? 0,
+        inUse: s.inUse,
       }))
       .filter((r) => !importing.has(r.key))
-      .filter((r) => !q || r.title.toLowerCase().includes(q) || r.folder.toLowerCase().includes(q));
+      .filter(
+        (r) =>
+          !q ||
+          r.title.toLowerCase().includes(q) ||
+          r.folder.toLowerCase().includes(q) ||
+          r.sessionId.toLowerCase().includes(q),
+      );
   }, [external, importing, query, root]);
+  const rows = useMemo(() => matched.slice(0, LISTED_MAX), [matched]);
   const view = frozen ?? rows;
 
   // The lead is drawn as selected: keep it on a selected row the list still shows, else on none.
@@ -92,6 +109,8 @@ function ImportSessionsDialog() {
   const chosen = sel.keys ? view.filter((r) => sel.keys!.has(r.key)) : lead >= 0 ? [view[lead]!] : [];
   const busy = progress !== null;
   const shown = !loading && !externalError;
+  // Importing a session another app has open would let both write to it: a fork is a safe copy.
+  const forkByDefault = chosen.some((r) => r.inUse);
 
   const select = (index: number, e?: KeyboardEvent | MouseEvent) => {
     if (busy) return;
@@ -112,29 +131,41 @@ function ImportSessionsDialog() {
       keys: new Set(view.map((r) => r.key)),
     });
   };
-  const importChosen = () => {
+  const runChosen = (fork: boolean) => {
     if (busy || !shown || !chosen.length) return;
-    const batch = chosen.map((r) => ({ provider: r.provider, sessionId: r.sessionId, title: r.title }));
     setFrozen(chosen);
     setSel({ leadKey: chosen[0]!.key, anchorKey: chosen[0]!.key, keys: new Set(chosen.map((r) => r.key)) });
-    setProgress({ done: 0, total: batch.length });
+    const total = chosen.length;
+    setProgress({ done: 0, total, fork });
     const controller = new AbortController();
     abort.current = controller;
-    void importExternalSessions(
-      batch,
-      (done) => live.current && setProgress({ done, total: batch.length }),
-      controller.signal,
-    ).finally(() => live.current && hideImportSessions());
+    const progress = (done: number) => live.current && setProgress({ done, total, fork });
+    const finish = () => live.current && hideImportSessions();
+    if (fork) {
+      const batch = chosen.map((r) => ({
+        provider: r.provider,
+        sessionId: r.sessionId,
+        cwd: r.cwd ?? root ?? "",
+        title: r.title,
+      }));
+      void forkExternalSessions(batch, progress, controller.signal).finally(finish);
+    } else {
+      const batch = chosen.map((r) => ({ provider: r.provider, sessionId: r.sessionId, title: r.title }));
+      void importExternalSessions(batch, progress, controller.signal).finally(finish);
+    }
   };
+  const importChosen = () => runChosen(false);
   // Cancel, Esc and the close button stop a running batch after the import in flight.
   const close = () => {
     abort.current?.abort();
     hideImportSessions();
   };
+  const forkChosen = () => runChosen(true);
+  const runDefault = () => runChosen(forkByDefault);
   const onFilterKey = (e: KeyboardEvent) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      importChosen();
+      runDefault();
       return;
     }
     // Home / End move the caret in the filter text.
@@ -147,7 +178,7 @@ function ImportSessionsDialog() {
   const onListKey = (e: KeyboardEvent) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      importChosen();
+      runDefault();
     } else if (e.key.toLowerCase() === "a" && hasPrimaryModifier(e)) {
       e.preventDefault();
       selectAll();
@@ -155,6 +186,7 @@ function ImportSessionsDialog() {
   };
   const providerName = (id: string) => providers.find((p) => p.id === id)?.name ?? id;
   const importLabel = chosen.length > 1 ? tx`Import ${chosen.length}` : tx("Import");
+  const forkLabel = chosen.length > 1 ? tx`Fork ${chosen.length}` : tx("Fork");
 
   return (
     <Dialog
@@ -169,9 +201,15 @@ function ImportSessionsDialog() {
           </Button>
           {progress ? (
             <span className={styles.chooserHint}>
-              {tx`Importing ${Math.min(progress.done + 1, progress.total)} of ${progress.total}…`}
+              {progress.fork
+                ? tx`Forking ${Math.min(progress.done + 1, progress.total)} of ${progress.total}…`
+                : tx`Importing ${Math.min(progress.done + 1, progress.total)} of ${progress.total}…`}
             </span>
-          ) : shown && external.length >= LISTED_MAX ? (
+          ) : shown && forkByDefault ? (
+            <span className={styles.chooserHint}>
+              <T>Another app has this session open. Fork copies it so both can continue.</T>
+            </span>
+          ) : shown && matched.length > LISTED_MAX ? (
             <span className={styles.chooserHint}>
               <T>Only the 50 most recent sessions are shown.</T>
             </span>
@@ -180,7 +218,18 @@ function ImportSessionsDialog() {
       }
       buttons={[
         { label: "Cancel", role: "cancel" },
-        { label: importLabel, role: "default", onClick: importChosen, disabled: busy || !shown || !chosen.length },
+        {
+          label: forkLabel,
+          role: forkByDefault ? "default" : undefined,
+          onClick: forkChosen,
+          disabled: busy || !shown || !chosen.length,
+        },
+        {
+          label: importLabel,
+          role: forkByDefault ? undefined : "default",
+          onClick: importChosen,
+          disabled: busy || !shown || !chosen.length,
+        },
       ]}
     >
       <div className={styles.chooser}>
@@ -201,7 +250,7 @@ function ImportSessionsDialog() {
           className={styles.chooserList}
           onKeyDown={onListKey}
           onDoubleClick={(e) => {
-            if ((e.target as Element).closest('[role="option"]')) importChosen();
+            if ((e.target as Element).closest('[role="option"]')) runDefault();
           }}
         >
           {loading ? (
@@ -230,6 +279,11 @@ function ImportSessionsDialog() {
                   <Icon name={providerIcon(r.provider)} size={16} label={providerName(r.provider)} />
                   <span className={styles.title}>{r.title}</span>
                   {r.folder && <span className={styles.chooserFolder}>{r.folder}</span>}
+                  {r.inUse && (
+                    <span className={styles.inUse} title={tx("Open in another app")}>
+                      <T>In use</T>
+                    </span>
+                  )}
                   <span className={styles.age}>{age(r.updatedMs)}</span>
                 </span>
               )}

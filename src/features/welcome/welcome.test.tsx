@@ -31,6 +31,7 @@ vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }),
 }));
 
+import { setLocale } from "@/platform/i18n";
 import { registerActions } from "@/platform/actions";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { usePlatform } from "@/platform/platformInfo";
@@ -100,6 +101,24 @@ describe("Welcome › Projects", () => {
     expect(within(rows[0]!).getByText("dev")).toBeTruthy();
     expect(within(rows[2]!).getByText("/tmp/py-demo")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Open" })).toBeTruthy();
+  });
+
+  it("creates or opens a workspace from More Actions", async () => {
+    const create = vi.fn();
+    const dispose = registerActions([
+      { id: "workspace.create", title: "New Workspace…", run: create },
+      { id: "workspace.open", title: "Open Workspace…", run: () => {} },
+    ]);
+    try {
+      await renderWelcome();
+      fireEvent.click(screen.getByRole("button", { name: "More Actions" }));
+      expect(screen.getByRole("menuitem", { name: "Open Workspace…" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("menuitem", { name: "New Workspace…" }));
+      await act(async () => {});
+      expect(create).toHaveBeenCalled();
+    } finally {
+      dispose();
+    }
   });
 
   it("shows a project whose folder is gone as unavailable", async () => {
@@ -276,6 +295,108 @@ describe("Welcome › Projects", () => {
     expect(screen.getByText("Welcome to OpenIDEA")).toBeTruthy();
     expect(screen.queryByLabelText("Search projects")).toBeNull();
   });
+
+  it("shows local and remote projects in one MRU list, ignoring old collapsed hosts", async () => {
+    recent = [
+      { name: "gocommon", path: "/Users/me/git/gocommon", branch: "main", openedAtMs: 70 },
+      { name: "openidea_all", path: "/Users/me/git/openidea_all", branch: null, openedAtMs: 40 },
+    ];
+    localStorage.setItem(
+      "openidea.remote.recent",
+      JSON.stringify([
+        {
+          target: { kind: "ssh", config: "devbox" },
+          path: "/home/coder/git/openidea_all",
+          name: "openidea_all",
+          host: "dev@devbox:22",
+          openedAtMs: 100,
+        },
+        {
+          target: { kind: "ssh", config: "devbox" },
+          path: "/home/coder/git/gocommon",
+          name: "gocommon",
+          host: "dev@devbox:22",
+          openedAtMs: 50,
+        },
+        {
+          target: { kind: "wsl", distro: "Ubuntu" },
+          path: "/home/me/git/openidea_all",
+          name: "openidea_all",
+          host: "Ubuntu",
+          openedAtMs: 30,
+        },
+      ]),
+    );
+    // Previously collapsed hosts must not hide any projects in the flat list.
+    localStorage.setItem("openidea.recent.collapsedHosts", JSON.stringify(["local", "ssh:dev@devbox:22"]));
+    await renderWelcome();
+    const options = () => screen.getAllByRole("option");
+    expect(options().map((o) => o.textContent)).toEqual([
+      expect.stringContaining("openidea_alldev@devbox:22:/home/coder/git/openidea_all"),
+      expect.stringContaining("gocommon~/git/gocommonmain"),
+      expect.stringContaining("gocommondev@devbox:22:/home/coder/git/gocommon"),
+      expect.stringContaining("openidea_all~/git/openidea_all"),
+      expect.stringContaining("openidea_allUbuntu:/home/me/git/openidea_all"),
+    ]);
+    expect(options().map((o) => !!o.querySelector("[data-remote-badge]"))).toEqual([true, false, true, false, true]);
+    expect(options().every((o) => !o.hasAttribute("aria-expanded"))).toBe(true);
+
+    const search = screen.getByLabelText("Search projects");
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    expect(options()[1]!.getAttribute("aria-selected")).toBe("true");
+    fireEvent.change(search, { target: { value: "devbox" } });
+    expect(options()).toHaveLength(2);
+    expect(options()[0]!.textContent).toContain("dev@devbox:22:/home/coder/git/openidea_all");
+    fireEvent.change(search, { target: { value: "" } });
+    expect(options()).toHaveLength(5);
+  });
+
+  it("excludes only the active remote location in RecentProjectsPopup, not a local folder at the same path", async () => {
+    const { RecentProjectsPopup, showRecentProjectsPopup, useRecentPopup } = await import("./RecentProjectsPopup");
+    recent = [{ name: "openidea_all", path: "/Users/me/git/openidea_all", branch: null, openedAtMs: 50 }];
+    const target: RemoteTarget = { kind: "ssh", config: "mbp" };
+    localStorage.setItem(
+      "openidea.remote.recent",
+      JSON.stringify([
+        {
+          target,
+          path: "/Users/me/git/openidea_all",
+          name: "openidea_all",
+          host: "mbp.local",
+          openedAtMs: 100,
+        },
+        {
+          target,
+          path: "/Users/me/git/gocommon",
+          name: "gocommon",
+          host: "mbp.local",
+          openedAtMs: 80,
+        },
+      ]),
+    );
+    useProject.setState({
+      project: { root: "/Users/me/git/openidea_all", name: "openidea_all", trusted: true, isGit: false, settings: {} },
+    });
+    useRemote.setState({
+      session: { target, root: "/Users/me/git/openidea_all", host: "mbp.local", os: "macos", commands: [] },
+    });
+    try {
+      render(<RecentProjectsPopup />);
+      act(() => showRecentProjectsPopup());
+      await act(async () => {});
+      const list = screen.getByRole("listbox", { name: "Recent projects" });
+      const texts = within(list)
+        .getAllByRole("option")
+        .map((o) => o.textContent);
+      expect(texts).toEqual([
+        expect.stringContaining("gocommonmbp.local:/Users/me/git/gocommon"),
+        expect.stringContaining("openidea_all~/git/openidea_all"),
+      ]);
+    } finally {
+      useRecentPopup.setState({ open: false });
+      useRemote.setState({ session: null });
+    }
+  });
 });
 
 describe("Welcome › navigation", () => {
@@ -288,6 +409,25 @@ describe("Welcome › navigation", () => {
     expect(screen.getByText("plugin page")).toBeTruthy();
     act(() => dispose());
     expect(screen.getByRole("button", { name: "Projects" }).getAttribute("aria-current")).toBe("page");
+  });
+
+  it("updates the navigation and selected page name when the language changes", async () => {
+    const dispose = registerSettingsPage({ id: "plugins", title: "Plugins", component: () => null });
+    try {
+      await renderWelcome();
+      const nav = screen.getByRole("navigation", { name: "Welcome" });
+      expect(within(nav).getByRole("button", { name: "Projects" })).toBeVisible();
+      await act(() => setLocale("zh"));
+      for (const name of ["项目", "自定义", "插件"]) {
+        const button = within(nav).getByRole("button", { name });
+        fireEvent.click(button);
+        expect(button).toHaveAttribute("aria-current", "page");
+        expect(screen.getByRole("region", { name })).toBeVisible();
+      }
+    } finally {
+      act(() => dispose());
+      await act(() => setLocale("en"));
+    }
   });
 
   it("Customize writes the global settings keys", async () => {

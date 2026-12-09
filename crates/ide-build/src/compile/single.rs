@@ -64,6 +64,7 @@ pub(super) fn build_javac_step(
     cwd: &Path,
     out_dir: &Path,
     classpath: &str,
+    encoding: &str,
     sources: &[PathBuf],
     release: Vec<String>,
     file: &Path,
@@ -73,7 +74,7 @@ pub(super) fn build_javac_step(
         .map_err(|e| IdeError::internal(format!("cannot create {} ({e})", out_dir.display())))?;
     // Raw `javac` prints `path:line: error: …`, the same form Gradle forwards.
     let mut step = BuildStep::new(javac, &[], cwd, Format::Gradle);
-    step.args.extend(["-encoding".into(), "UTF-8".into(), "-g".into()]);
+    step.args.extend(["-encoding".into(), encoding.to_owned(), "-g".into()]);
     step.args.extend(["-d".into(), out_dir.to_string_lossy().into_owned()]);
     if !classpath.is_empty() {
         step.args.extend(["-cp".into(), classpath.to_owned()]);
@@ -94,12 +95,12 @@ pub(super) fn build_javac_step(
     Ok(step)
 }
 
-/// The resolved dependency classpath for one module and scope, tied to the same
-/// inputs as its launch build so POM, JDK, settings and profile changes invalidate it.
+/// The last resolved dependency classpath for one module and scope. A fingerprint
+/// permits reuse during a build; NoBuild also uses records without one.
 #[derive(Debug, Deserialize, Serialize)]
 struct CachedClasspath {
     version: u32,
-    fingerprint: LaunchFingerprint,
+    fingerprint: Option<LaunchFingerprint>,
     classpath: String,
 }
 
@@ -118,6 +119,8 @@ pub struct SingleFileTarget {
     pub pl: String,
     /// `maven.compiler.release` (or equivalent) of the module's project.
     pub java_version: Option<u32>,
+    /// `project.build.sourceEncoding` of the module's project, as the POM spells it.
+    pub source_encoding: Option<String>,
 }
 
 /// Locates the linked Maven module owning a `.java` source file.
@@ -143,12 +146,19 @@ pub fn single_file_target(root: &Path, model: &BuildModel, file: &Path) -> IdeRe
     let module = subdir(root, &project.dir);
     let top = maven_reactor(m, &project.dir)
         .ok_or_else(|| IdeError::not_found("no linked Maven project found for module"))?;
-    let top_dir = subdir(root, &top.dir);
-    let pl = module.strip_prefix(&top_dir).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+    let pl = maven::module_selector(root, top, project).unwrap_or_default();
     // Test sources see the test classpath and compile into test classes.
     let test = is_test_source(&rel);
     let out_dir = module.join("target").join(if test { "test-classes" } else { "classes" });
-    Ok(SingleFileTarget { module, test, out_dir, top: top.clone(), pl, java_version: project.java_version })
+    Ok(SingleFileTarget {
+        module,
+        test,
+        out_dir,
+        top: top.clone(),
+        pl,
+        java_version: project.java_version,
+        source_encoding: project.source_encoding.clone(),
+    })
 }
 
 /// The Maven reactor target for a launch module whose source file is not known yet.
@@ -162,15 +172,19 @@ fn module_target(root: &Path, model: &BuildModel, module: &Path, test: bool) -> 
         .iter()
         .find(|p| root.join(&p.dir) == module)
         .ok_or_else(|| IdeError::not_found("no linked Maven project found for module"))?;
-    if project.packaging == "pom" {
-        return Err(IdeError::not_found("the launch module is a Maven aggregator without sources"));
-    }
     let top = maven_reactor(m, &project.dir)
         .ok_or_else(|| IdeError::not_found("no linked Maven reactor found for module"))?;
-    let top_dir = subdir(root, &top.dir);
-    let pl = module.strip_prefix(&top_dir).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+    let pl = maven::module_selector(root, top, project).unwrap_or_default();
     let out_dir = module.join("target").join(if test { "test-classes" } else { "classes" });
-    Ok(SingleFileTarget { module, test, out_dir, top: top.clone(), pl, java_version: project.java_version })
+    Ok(SingleFileTarget {
+        module,
+        test,
+        out_dir,
+        top: top.clone(),
+        pl,
+        java_version: project.java_version,
+        source_encoding: project.source_encoding.clone(),
+    })
 }
 
 /// `javac` for the module: its `JAVA_HOME`, else `PATH`.
@@ -181,6 +195,30 @@ pub fn find_javac(env: &BTreeMap<String, String>) -> String {
         return javac.to_string_lossy().into_owned();
     }
     exe.to_owned()
+}
+
+/// Existing system-scope dependencies of this module. Maven resolves these from
+/// their local files and does not pass them transitively to reactor dependents.
+pub fn maven_system_classpath(root: &Path, model: &BuildModel, module: &Path) -> Vec<PathBuf> {
+    let Some(maven) = &model.maven else { return Vec::new() };
+    let module = root.join(module);
+    maven
+        .projects
+        .iter()
+        .find(|p| root.join(&p.dir) == module)
+        .into_iter()
+        .flat_map(|p| &p.system_paths)
+        .filter(|p| p.is_file())
+        .cloned()
+        .collect()
+}
+
+fn with_system_classpath(root: &Path, model: &BuildModel, module: &Path, classpath: String) -> String {
+    let system = maven_system_classpath(root, model, module);
+    if system.is_empty() {
+        return classpath;
+    }
+    join_classpath(std::env::split_paths(&classpath).chain(system).map(|p| p.to_string_lossy().into_owned()))
 }
 
 /// Dependency classpath of the module: existing reactor class directories plus
@@ -217,6 +255,30 @@ pub fn module_classpath(
     module_classpaths(root, model, &[module.to_path_buf()], test, local_repo, cache, cancel)
 }
 
+/// Uses the last launch classpath, or probes dependencies without invoking the compile lifecycle.
+pub fn module_classpath_without_build(
+    root: &Path,
+    model: &BuildModel,
+    module: &Path,
+    test: bool,
+    cache: &Path,
+    cancel: &CancellationToken,
+) -> IdeResult<String> {
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    let target = module_target(root, model, module, test)?;
+    if let Some(path) = classpath_cache_path(root, cache, module, test)
+        && let Ok(bytes) = fs::read(path)
+        && let Ok(cached) = serde_json::from_slice::<CachedClasspath>(&bytes)
+        && cached.version == CLASSPATH_CACHE_VERSION
+        && classpath_entries_exist(root, &cached.classpath)
+    {
+        return Ok(with_system_classpath(root, model, &target.module, cached.classpath));
+    }
+    classpath(root, model, &target, if test { "test" } else { "runtime" }, false, cancel)
+}
+
 /// [`module_classpath`] of `modules[0]`. The other modules, launched together with it
 /// (#3971), share its Maven probe when they have no cached classpath, which leaves
 /// theirs cached for their own launches.
@@ -245,11 +307,11 @@ pub fn module_classpaths(
             && let Ok(bytes) = fs::read(path)
             && let Ok(cached) = serde_json::from_slice::<CachedClasspath>(&bytes)
             && cached.version == CLASSPATH_CACHE_VERSION
-            && cached.fingerprint == *fingerprint
+            && cached.fingerprint.as_ref() == Some(fingerprint)
             && classpath_entries_exist(root, &cached.classpath)
         {
             if i == 0 {
-                return Ok(cached.classpath);
+                return Ok(with_system_classpath(root, model, &target.module, cached.classpath));
             }
             continue;
         }
@@ -269,7 +331,7 @@ pub fn module_classpaths(
         return Err(IdeError::cancelled());
     }
     for (Probe(_, fingerprint, cache_path), classpath) in probes.into_iter().zip(&classpaths) {
-        if let (Some(fingerprint), Some(path)) = (fingerprint, cache_path) {
+        if let Some(path) = cache_path {
             let cached =
                 CachedClasspath { version: CLASSPATH_CACHE_VERSION, fingerprint, classpath: classpath.clone() };
             if let Err(error) = cache_classpath(&path, &cached) {
@@ -277,7 +339,7 @@ pub fn module_classpaths(
             }
         }
     }
-    Ok(classpaths.into_iter().next().unwrap())
+    Ok(with_system_classpath(root, model, &modules[0], classpaths.into_iter().next().unwrap()))
 }
 
 /// A module whose classpath the Maven probe resolves, with its cache key and file.
@@ -325,7 +387,8 @@ fn classpath(
     compile_first: bool,
     cancel: &CancellationToken,
 ) -> IdeResult<String> {
-    Ok(classpaths(root, model, &[target], scope, compile_first, cancel)?.pop().unwrap())
+    let classpath = classpaths(root, model, &[target], scope, compile_first, cancel)?.pop().unwrap();
+    Ok(with_system_classpath(root, model, &target.module, classpath))
 }
 
 /// The classpath of each of `targets` (modules of one reactor) from one Maven probe.
@@ -361,8 +424,11 @@ fn classpaths(
     if compile_first {
         args.push("compile");
     }
-    let build_classpath =
-        maven::plugin_goal("dependency:build-classpath", maven::local_repository_for(&top.options).as_deref());
+    let build_classpath = maven::plugin_goal(
+        "dependency:build-classpath",
+        maven::local_repository_for(&top.options).as_deref(),
+        maven::maven_version(&top.command),
+    );
     args.extend([build_classpath.as_str(), output_arg.as_str(), scope_arg.as_str(), "-q"]);
     let top_dir = subdir(root, &top.dir);
     let owned_args: Vec<String> = args.into_iter().map(str::to_owned).collect();
@@ -424,7 +490,17 @@ fn target_classpath(root: &Path, model: &BuildModel, target: &SingleFileTarget) 
 pub fn javac_step(target: &SingleFileTarget, file: &Path, classpath: &str, javac: &str) -> IdeResult<BuildStep> {
     let sources = source_roots(target);
     let release = release_args(target.java_version, java_home_major(&target.top.env));
-    build_javac_step(javac, &target.module, &target.out_dir, classpath, &sources, release, file, target.top.env.clone())
+    build_javac_step(
+        javac,
+        &target.module,
+        &target.out_dir,
+        classpath,
+        target.source_encoding.as_deref().unwrap_or("UTF-8"),
+        &sources,
+        release,
+        file,
+        target.top.env.clone(),
+    )
 }
 
 /// The module's Java source folders that exist, generated ones included; test sources see
@@ -527,17 +603,16 @@ pub fn gradle_compile_file_plan(
     fs::create_dir_all(cache)?;
     let init_script = cache.join("gradle-compile-cp.init.gradle");
     fs::write(&init_script, GRADLE_COMPILE_CP_INIT_SCRIPT)?;
-    let args = vec![
-        "--console=plain".into(),
-        "-q".into(),
-        "-Dorg.gradle.configuration-cache=false".into(),
+    let gradle_dir = subdir(root, &gradle.dir);
+    let mut args = vec!["--console=plain".into(), "-q".into(), "-Dorg.gradle.configuration-cache=false".into()];
+    args.extend(crate::gradle::no_isolated_projects(&gradle_dir, &gradle.env));
+    args.extend([
         "--init-script".into(),
         init_script.to_string_lossy().into_owned(),
         format!("-Popenidea.target={}", project.path),
         format!("-Popenidea.scope={scope}"),
         "help".into(),
-    ];
-    let gradle_dir = subdir(root, &gradle.dir);
+    ]);
     let mut reported: Option<String> = None;
     let out = process::run_bounded(&gradle.command, &args, &gradle_dir, &gradle.env, cancel, |_, line| {
         if let Some(json) = line.strip_prefix("@openidea-compile-cp\t") {
@@ -600,8 +675,17 @@ pub fn gradle_compile_file_plan(
     }
     let javac = find_javac(&gradle.env);
     let release = release_args(cp.release.or(gradle.java_version), java_home_major(&gradle.env));
-    let step =
-        build_javac_step(&javac, &module_dir, &out_dir, &classpath, &sources, release, file, gradle.env.clone())?;
+    let step = build_javac_step(
+        &javac,
+        &module_dir,
+        &out_dir,
+        &classpath,
+        "UTF-8",
+        &sources,
+        release,
+        file,
+        gradle.env.clone(),
+    )?;
     Ok(BuildPlan { system: BuildSystem::Gradle, title: format!("Compile {name}"), steps: vec![step] })
 }
 
@@ -663,6 +747,28 @@ mod tests {
     }
 
     #[test]
+    fn javac_reads_sources_in_the_encoding_of_the_module_pom() {
+        let dir = tempfile::tempdir().unwrap();
+        let root_buf = dunce::canonicalize(dir.path()).unwrap();
+        let root = root_buf.as_path();
+        fixture(root);
+        write(
+            root,
+            "app/pom.xml",
+            r#"<project><parent><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version></parent>
+            <artifactId>app</artifactId>
+            <properties><project.build.sourceEncoding>ISO-8859-15</project.build.sourceEncoding></properties></project>"#,
+        );
+        let model = crate::load(root, &root.join("cache"), None);
+        let file = root.join("app/src/main/java/demo/Main.java");
+        let target = single_file_target(root, &model, &file).unwrap();
+        let step = javac_step(&target, &file, "", "javac").unwrap();
+        let at = step.args.iter().position(|a| a == "-encoding").expect("an -encoding");
+        assert_eq!(step.args[at + 1], "ISO-8859-15");
+        assert_eq!(target.source_encoding.as_deref(), Some("ISO-8859-15"));
+    }
+
+    #[test]
     fn target_rejects_non_java_missing_and_unlinked_files() {
         let dir = tempfile::tempdir().unwrap();
         let root_buf = dunce::canonicalize(dir.path()).unwrap();
@@ -673,6 +779,81 @@ mod tests {
         assert!(single_file_target(root, &model, &root.join("app/src/main/java/demo/Missing.java")).is_err());
         write(root, "other/Main.java", "class Main {}");
         assert!(single_file_target(root, &model, &root.join("other/Main.java")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pom_launch_resolves_dependencies_without_compiling_for_no_build() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        fixture(&root);
+        let pom = fs::read_to_string(root.join("app/pom.xml")).unwrap();
+        write(
+            &root,
+            "app/pom.xml",
+            &pom.replace("<artifactId>app</artifactId>", "<artifactId>app</artifactId><packaging>pom</packaging>"),
+        );
+        let script = root.join("mvnw");
+        write(
+            &root,
+            "mvnw",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > args.txt\nmkdir -p app/target\nprintf '/repo/runtime.jar' > app/target/ide-compile-cp.txt\n",
+        );
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let model = crate::load(&root, &root.join("cache"), None);
+        let cancel = CancellationToken::new();
+        let cp = module_classpath_without_build(&root, &model, &root.join("app"), false, &root.join("cache"), &cancel)
+            .unwrap();
+        let paths: Vec<_> = std::env::split_paths(&cp).collect();
+        assert!(paths.contains(&root.join("lib/target/classes")), "{cp}");
+        assert!(paths.contains(&root.join("shared/target/classes")), "{cp}");
+        assert!(paths.contains(&PathBuf::from("/repo/runtime.jar")), "{cp}");
+        assert!(!paths.contains(&root.join("app/target/classes")), "{cp}");
+        let args = fs::read_to_string(root.join("args.txt")).unwrap();
+        assert!(!args.lines().any(|a| matches!(a, "compile" | "package" | "test-compile")), "{args}");
+        assert!(args.lines().any(|a| a == "-Dmdep.includeScope=runtime"), "{args}");
+
+        module_classpath(&root, &model, &root.join("app"), false, None, &root.join("cache"), &cancel).unwrap();
+        let args = fs::read_to_string(root.join("args.txt")).unwrap();
+        assert!(args.lines().any(|a| a == "compile"), "{args}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_build_keeps_the_last_launch_classpath_after_a_pom_change() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        fixture(&root);
+        let pom = fs::read_to_string(root.join("app/pom.xml")).unwrap();
+        write(
+            &root,
+            "app/pom.xml",
+            &pom.replace("<artifactId>app</artifactId>", "<artifactId>app</artifactId><packaging>pom</packaging>"),
+        );
+        write(
+            &root,
+            "mvnw",
+            "#!/bin/sh\necho called >> calls.txt\nprintf '%s\\n' \"$@\" > args.txt\nmkdir -p app/target repo\ntouch repo/runtime.jar repo/runtime-v2.jar\nif grep -q changed app/pom.xml; then printf \"$PWD/repo/runtime-v2.jar\" > app/target/ide-compile-cp.txt; else printf \"$PWD/repo/runtime.jar\" > app/target/ide-compile-cp.txt; fi\n",
+        );
+        fs::set_permissions(root.join("mvnw"), fs::Permissions::from_mode(0o755)).unwrap();
+        let model = crate::load(&root, &root.join("cache"), None);
+        let cancel = CancellationToken::new();
+        let previous =
+            module_classpath(&root, &model, &root.join("app"), false, None, &root.join("cache"), &cancel).unwrap();
+        assert!(previous.contains("repo/runtime.jar"), "{previous}");
+
+        let pom = fs::read_to_string(root.join("app/pom.xml")).unwrap();
+        write(&root, "app/pom.xml", &pom.replace("</project>", "<description>changed</description></project>"));
+        let launch =
+            module_classpath_without_build(&root, &model, &root.join("app"), false, &root.join("cache"), &cancel)
+                .unwrap();
+        assert!(launch.contains("repo/runtime.jar"), "{launch}");
+        assert!(!launch.contains("runtime-v2.jar"), "{launch}");
+        assert_eq!(fs::read_to_string(root.join("calls.txt")).unwrap().lines().count(), 1);
     }
 
     #[test]
@@ -814,6 +995,64 @@ mod tests {
         assert!(paths.contains(&PathBuf::from("/repo/fixture/target/test-classes")), "{test}");
         let args = fs::read_to_string(root.join("args.txt")).unwrap();
         assert!(args.lines().any(|a| a == "-Dmdep.includeScope=test"), "{args}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn system_jars_augment_maven_javac_and_launch_classpaths() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        write(
+            &root,
+            "pom.xml",
+            r#"<project><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version>
+            <packaging>pom</packaging><modules><module>app</module></modules>
+            <properties><lib.dir>src/main/resources/lib</lib.dir></properties></project>"#,
+        );
+        write(
+            &root,
+            "app/pom.xml",
+            r#"<project><parent><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version></parent>
+            <artifactId>app</artifactId>
+            <properties><lib.file>${lib.dir}/offline.jar</lib.file></properties>
+            <dependencies>
+                <dependency><groupId>local</groupId><artifactId>offline</artifactId><version>1</version>
+                    <scope>system</scope><systemPath>${pom.basedir}/${lib.file}</systemPath></dependency>
+                <dependency><groupId>local</groupId><artifactId>late</artifactId><version>1</version>
+                    <scope>system</scope><systemPath>${project.basedir}/${lib.dir}/late.jar</systemPath></dependency>
+                <dependency><groupId>local</groupId><artifactId>directory</artifactId><version>1</version>
+                    <scope>system</scope><systemPath>${project.basedir}/${lib.dir}</systemPath></dependency>
+            </dependencies></project>"#,
+        );
+        let jars = "app/src/main/resources/lib";
+        write(&root, &format!("{jars}/offline.jar"), "");
+        write(&root, "app/src/main/java/demo/Main.java", "class Main {}");
+        // The scope-filtered Maven classpath can contain no dependencies.
+        write(&root, "mvnw", "#!/bin/sh\nmkdir -p app/target\n: > app/target/ide-compile-cp.txt\n");
+        fs::set_permissions(root.join("mvnw"), fs::Permissions::from_mode(0o755)).unwrap();
+
+        let cache = root.join("cache");
+        let model = crate::load(&root, &cache, None);
+        let module = root.join("app");
+        let file = module.join("src/main/java/demo/Main.java");
+        let jar = root.join(jars).join("offline.jar");
+        let plan = compile_file_plan(&root, &model, &file).unwrap();
+        assert!(plan.steps[0].args.windows(2).any(|arg| arg[0] == "-cp" && Path::new(&arg[1]) == jar));
+        let cancel = CancellationToken::new();
+        let cp = module_classpath(&root, &model, &module, false, None, &cache, &cancel).unwrap();
+        let paths: Vec<_> = std::env::split_paths(&cp).collect();
+        assert_eq!(paths, [module.join("target/classes"), jar.clone()]);
+        assert!(maven_system_classpath(&root, &model, &root).is_empty());
+
+        // Adding a previously absent jar or deleting an old one updates a no-build launch.
+        fs::remove_file(jar).unwrap();
+        write(&root, &format!("{jars}/late.jar"), "");
+        fs::remove_file(root.join("mvnw")).unwrap();
+        let cp = module_classpath_without_build(&root, &model, &module, false, &cache, &cancel).unwrap();
+        let paths: Vec<_> = std::env::split_paths(&cp).collect();
+        assert_eq!(paths, [module.join("target/classes"), root.join(jars).join("late.jar")]);
     }
 
     /// Modules launched together resolve their classpaths in one Maven probe and leave

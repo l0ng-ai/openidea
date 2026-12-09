@@ -22,7 +22,7 @@ mod incremental;
 mod javac;
 mod model;
 
-pub use classfile::ClassFile;
+pub use classfile::{ClassFile, ConstantValue, class_file_name, constant_fields};
 pub use javac::{JavacPool, Reply, ServerKey};
 
 use incremental::{ClassRecord, SetStamp, SetState};
@@ -46,6 +46,16 @@ fn subdir(root: &Path, rel: &str) -> PathBuf {
     root.join(rel).components().collect()
 }
 
+/// The `-pl` value selecting `projects` in their Maven reactor, by `groupId:artifactId`. Their
+/// directories are the absolute `basedir`s Maven reported, which need not share a spelling with the
+/// opened folder (drive letter case, separators, links), so a path selector could miss the reactor.
+fn maven_project_selection<'a>(projects: impl Iterator<Item = &'a ProjectModel>) -> String {
+    let mut selection: Vec<String> = projects.map(|p| format!("{}:{}", p.group_id, p.artifact_id)).collect();
+    selection.sort();
+    selection.dedup();
+    selection.join(",")
+}
+
 /// The resident part of the build: javac servers and one lock per reactor.
 #[derive(Default)]
 pub struct JavaBuildService {
@@ -54,9 +64,436 @@ pub struct JavaBuildService {
 }
 
 impl JavaBuildService {
-    fn lock(&self, dir: &Path) -> Arc<Mutex<()>> {
+    pub(crate) fn lock(&self, dir: &Path) -> Arc<Mutex<()>> {
         self.locks.lock().unwrap().entry(dir.to_path_buf()).or_default().clone()
     }
+
+    /// Compiles what changed in one source set (see [`incremental`]).
+    pub fn compile_incremental(
+        &self,
+        set: &IncrementalSet<'_>,
+        cancel: &CancellationToken,
+        on_event: &(dyn Fn(BuildEvent) + Sync),
+        messages: &mut Vec<BuildMessage>,
+    ) -> IdeResult<IncrementalOutcome> {
+        if set.clean {
+            remove_classes(&set.output);
+            let _ = std::fs::remove_dir_all(&set.generated_dir);
+            let _ = std::fs::remove_file(&set.state_file);
+        }
+        let source_stamps: BTreeMap<PathBuf, FileStamp> =
+            set.sources.iter().filter_map(|s| Some((s.clone(), file_stamp(s)?))).collect();
+        let previous = incremental::load_state(&set.state_file);
+        let reactor: Vec<PathBuf> = set.upstream_states.iter().map(|(o, _)| o.clone()).collect();
+        let stamp = SetStamp {
+            options: set.options.clone(),
+            libraries: set.libraries.iter().map(|e| (e.clone(), file_stamp(e))).collect(),
+            reactor,
+            processor_path: set.processor_path.iter().map(|p| (p.clone(), file_stamp(p))).collect(),
+            java_home: set.java_home.clone(),
+        };
+
+        // What the upstream outputs it compiles against changed since it last compiled.
+        let mut upstream = BTreeMap::new();
+        let mut upstream_changed = BTreeSet::new();
+        let mut upstream_all = false;
+        for (entry, up_state_file) in &set.upstream_states {
+            let state = incremental::load_state(up_state_file);
+            let generation = state.as_ref().map_or(0, |s| s.generation);
+            upstream.insert(entry.clone(), generation);
+            let recorded = previous.as_ref().and_then(|p| p.upstream.get(entry)).copied();
+            if recorded == Some(generation) {
+                continue;
+            }
+            match (recorded, state.and_then(|s| s.changes_since(recorded?))) {
+                (Some(_), Some(changed)) => upstream_changed.extend(changed),
+                _ => upstream_all = true,
+            }
+        }
+
+        let had_state = previous.is_some();
+        let previous = previous.unwrap_or_default();
+        let force_canonical: HashSet<PathBuf> = set.force.iter().filter_map(|p| dunce::canonicalize(p).ok()).collect();
+        let mut changed: BTreeSet<PathBuf> = source_stamps
+            .iter()
+            .filter(|(path, stamp)| {
+                previous.sources.get(*path) != Some(*stamp)
+                    || previous.dirty.contains(*path)
+                    || set.force.contains(*path)
+                    || (!force_canonical.is_empty()
+                        && dunce::canonicalize(path).ok().is_some_and(|c| force_canonical.contains(&c)))
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
+        let removed: BTreeSet<PathBuf> =
+            previous.sources.keys().filter(|p| !source_stamps.contains_key(*p)).cloned().collect();
+        let mut from_scratch = !had_state
+            || previous.stamp != stamp
+            || upstream_all
+            || !set.output.is_dir()
+            || (!previous.success && previous.dirty.is_empty());
+        if had_state && !from_scratch {
+            for record in previous.classes.values() {
+                if !record.file.is_file() {
+                    match &record.source {
+                        Some(src) if source_stamps.contains_key(src) => {
+                            changed.insert(src.clone());
+                        }
+                        Some(src) if removed.contains(src) => {}
+                        Some(src) => match previous.generated_origins.get(src) {
+                            Some(origin) if source_stamps.contains_key(origin) => {
+                                changed.insert(origin.clone());
+                            }
+                            _ => {
+                                from_scratch = true;
+                                break;
+                            }
+                        },
+                        None => {
+                            from_scratch = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if !from_scratch && changed.is_empty() && removed.is_empty() && upstream_changed.is_empty() {
+            return Ok(IncrementalOutcome {
+                failed: false,
+                compiled_files: 0,
+                outputs_changed: false,
+                ..Default::default()
+            });
+        }
+        // Aggregating processors: any file they wrote without an origin (a generated source, a
+        // class, or a resource such as `META-INF/services` or configuration metadata, which they
+        // rewrite from the sources of the compilation alone) can't be followed class by class,
+        // unless the processor merges its previous output itself.
+        let has_changes = !changed.is_empty() || !removed.is_empty() || !upstream_changed.is_empty();
+        let unattributed = previous
+            .generated
+            .iter()
+            .any(|g| !previous.generated_origins.contains_key(g) && !merges_previous_output(g))
+            || previous.unowned.iter().any(|path| !merges_previous_output(path));
+        let from_scratch = from_scratch || (unattributed && has_changes);
+
+        let mut state = SetState {
+            stamp,
+            sources: source_stamps.clone(),
+            generation: previous.generation,
+            upstream,
+            classes: previous.classes,
+            changes: previous.changes,
+            generated: previous.generated.clone(),
+            generated_origins: previous.generated_origins.clone(),
+            unowned: previous.unowned.clone(),
+            ..Default::default()
+        };
+        let mut api_changed = BTreeSet::new();
+        let mut constants_changed = false;
+        // A removed source takes the generated sources it produced with it.
+        let mut removed_sources = removed.clone();
+        for (generated, origin) in &state.generated_origins {
+            if removed.contains(origin) {
+                removed_sources.insert(generated.clone());
+            }
+        }
+        if !removed_sources.is_empty() {
+            let removed_generated: Vec<PathBuf> = state
+                .generated_origins
+                .iter()
+                .filter(|(_, origin)| removed.contains(*origin))
+                .map(|(generated, _)| generated.clone())
+                .collect();
+            for file in &removed_generated {
+                let _ = std::fs::remove_file(file);
+                state.generated_origins.remove(file);
+            }
+            state.generated.retain(|g| !removed_generated.contains(g));
+        }
+        // Classes of removed sources go first, and count as changed.
+        let gone: Vec<String> = state
+            .classes
+            .iter()
+            .filter(|(_, r)| r.source.as_ref().is_some_and(|s| removed_sources.contains(s)))
+            .map(|(n, _)| n.clone())
+            .collect();
+        let gone_empty = gone.is_empty();
+        for name in gone {
+            let record = state.classes.remove(&name).expect("listed");
+            let _ = std::fs::remove_file(&record.file);
+            constants_changed |= record.constants != incremental::NO_CONSTANTS;
+            api_changed.insert(name);
+        }
+        let mut to_compile: BTreeSet<PathBuf> = if from_scratch || constants_changed {
+            remove_classes(&set.output);
+            for file in previous.generated.iter().chain(&previous.unowned) {
+                let _ = std::fs::remove_file(file);
+            }
+            let _ = std::fs::remove_dir_all(&set.generated_dir);
+            state.generated.clear();
+            state.generated_origins.clear();
+            state.unowned.clear();
+            state.classes.retain(|_, r| r.source.as_ref().is_some_and(|s| source_stamps.contains_key(s)));
+            source_stamps.keys().cloned().collect()
+        } else {
+            let affected =
+                incremental::with_subclasses(&state.classes, &upstream_changed.union(&api_changed).cloned().collect());
+            let dependents = incremental::dependent_sources(&state.classes, &affected);
+            changed
+                .iter()
+                .cloned()
+                .chain(
+                    dependents
+                        .into_iter()
+                        .filter_map(|source| compile_source(source, &state.generated_origins, &source_stamps)),
+                )
+                .collect()
+        };
+        std::fs::create_dir_all(&set.output)?;
+        std::fs::create_dir_all(&set.generated_dir)?;
+
+        let total = source_stamps.len();
+        let mut compiled: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut written_classes: Vec<PathBuf> = Vec::new();
+        let mut server = None;
+        loop {
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            let batch: BTreeSet<PathBuf> = to_compile
+                .iter()
+                .filter(|s| !compiled.contains(*s) && source_stamps.contains_key(*s))
+                .cloned()
+                .collect();
+            if batch.is_empty() {
+                break;
+            }
+            // The classes the batch replaces: their files go first, so nothing stale is left.
+            // A generated source's classes go with the source that regenerates it.
+            let generated_of_batch: Vec<PathBuf> = state
+                .generated_origins
+                .iter()
+                .filter(|(_, origin)| batch.contains(*origin))
+                .map(|(generated, _)| generated.clone())
+                .collect();
+            let replaced: BTreeMap<String, ClassRecord> = state
+                .classes
+                .iter()
+                .filter(|(_, r)| r.source.as_ref().is_some_and(|s| batch.contains(s) || generated_of_batch.contains(s)))
+                .map(|(n, r)| (n.clone(), r.clone()))
+                .collect();
+            for (name, record) in &replaced {
+                let _ = std::fs::remove_file(&record.file);
+                state.classes.remove(name);
+            }
+            for generated in &generated_of_batch {
+                let _ = std::fs::remove_file(generated);
+                state.generated_origins.remove(generated);
+            }
+            state.generated.retain(|g| !generated_of_batch.contains(g));
+            let files: Vec<PathBuf> = batch.iter().cloned().collect();
+            let noun = if total == 1 { "file" } else { "files" };
+            let count = if files.len() == total {
+                format!("{total} {noun}")
+            } else {
+                format!("{} of {total} {noun}", files.len())
+            };
+            on_event(BuildEvent::Step {
+                command: format!("javac {} ({}, {count})", set.module_name, set.set_name),
+                cwd: set.cwd.clone().into(),
+            });
+            if server.is_none() {
+                let key = ServerKey { java_home: set.java_home.clone(), jvm_args: set.jvm_args.clone() };
+                server = Some(self.servers.server(set.jar, &key)?);
+            }
+            let mut written: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+            let mut generated_now: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+            let result =
+                server.as_ref().expect("started").compile(&set.options, &files, set.encoding, cancel, |reply| {
+                    match reply {
+                        Reply::Output { path, source } => written.push((path.clone(), source.clone())),
+                        Reply::Generated { path, source } => generated_now.push((path.clone(), source.clone())),
+                        Reply::OutputText { text } => {
+                            on_event(BuildEvent::Output { text: text.clone(), stderr: false })
+                        }
+                        Reply::Diagnostic { .. } => {
+                            if let Some(m) = diagnostic(reply) {
+                                on_event(BuildEvent::Output {
+                                    text: message_text(&m),
+                                    stderr: m.severity == Severity::Error,
+                                });
+                                on_event(BuildEvent::Message { message: m.clone() });
+                                messages.push(m);
+                            }
+                        }
+                        Reply::Done { .. } => {}
+                    }
+                });
+            if !matches!(result, Ok(true)) {
+                for (path, _) in &written {
+                    let _ = std::fs::remove_file(path);
+                }
+                // The next build starts from the state this one started from, with whatever this
+                // one had to compile still to compile. Its earlier rounds' classes are not the
+                // baseline: compared with them, the API and constant changes those rounds found
+                // would never reach this set's dependents or the sets compiled against it.
+                let mut retry = incremental::load_state(&set.state_file).unwrap_or_default();
+                retry.dirty.extend(to_compile.union(&compiled).filter(|s| source_stamps.contains_key(*s)).cloned());
+                retry.success = false;
+                let _ = model::write_json(&set.state_file, &retry);
+                return result.map(|_| IncrementalOutcome {
+                    failed: true,
+                    compiled_files: compiled.len(),
+                    outputs_changed: false,
+                    ..Default::default()
+                });
+            }
+            written_classes.extend(
+                written
+                    .iter()
+                    .filter(|(path, _)| path.extension().is_some_and(|e| e == "class"))
+                    .map(|(path, _)| path.clone()),
+            );
+            // javac names sources as they were passed; other spellings are matched canonically,
+            // and classes of sources outside the set (processors' output) are unowned.
+            let canonical: HashMap<PathBuf, &PathBuf> =
+                batch.iter().filter_map(|s| Some((dunce::canonicalize(s).ok()?, s))).collect();
+            let own_real = |source: &Path| -> Option<PathBuf> {
+                if source_stamps.contains_key(source) {
+                    return Some(source.to_path_buf());
+                }
+                canonical.get(&dunce::canonicalize(source).ok()?).map(|s| (*s).clone())
+            };
+            // Generated sources javac names an originating source for (JDK 18+) are tracked as
+            // their own source, so a change to their API reaches the sources that use them; the
+            // origin source regenerates them when it compiles.
+            let mut origins = std::mem::take(&mut state.generated_origins);
+            for (generated, source) in &generated_now {
+                state.generated.push(generated.clone());
+                if let Some(source) = source {
+                    origins.insert(generated.clone(), source.clone());
+                }
+            }
+            for (generated, _) in &generated_now {
+                if let Some(origin) = resolve_generated(generated, &origins, &own_real) {
+                    origins.insert(generated.clone(), origin);
+                } else {
+                    origins.remove(generated);
+                }
+            }
+            state.generated_origins = origins;
+            // javac may name a generated source it compiles in another spelling than the one the
+            // processor created it under (on Windows, a short 8.3 or differently cased path).
+            let generated_canonical: HashMap<PathBuf, &PathBuf> =
+                state.generated_origins.keys().filter_map(|g| Some((dunce::canonicalize(g).ok()?, g))).collect();
+            let own = |source: PathBuf| -> Option<PathBuf> {
+                if let Some(real) = own_real(&source) {
+                    return Some(real);
+                }
+                // A generated source whose origin javac named.
+                if state.generated_origins.contains_key(&source) {
+                    return Some(source);
+                }
+                generated_canonical.get(&dunce::canonicalize(&source).ok()?).map(|g| (*g).clone())
+            };
+            let mut fresh = BTreeMap::new();
+            for (path, source) in written {
+                let source = source.and_then(own);
+                let class = (path.extension().is_some_and(|e| e == "class"))
+                    .then(|| std::fs::read(&path).ok())
+                    .flatten()
+                    .and_then(|bytes| classfile::parse(&bytes));
+                match (class, source) {
+                    (Some(class), Some(source)) => {
+                        let (name, record) = ClassRecord::new(class, path, Some(source));
+                        fresh.insert(name, record);
+                    }
+                    _ => state.unowned.push(path),
+                }
+            }
+            let round = incremental::diff(&replaced, &fresh);
+            constants_changed |= round.constants;
+            api_changed.extend(round.api.iter().cloned());
+            state.classes.extend(fresh);
+            compiled.extend(batch);
+            if constants_changed {
+                // Constants are copied into the classes that use them: compile the rest too.
+                to_compile.extend(source_stamps.keys().cloned());
+                continue;
+            }
+            let affected =
+                incremental::with_subclasses(&state.classes, &round.api.union(&upstream_changed).cloned().collect());
+            let dependents = incremental::dependent_sources(&state.classes, &affected);
+            to_compile.extend(
+                dependents
+                    .into_iter()
+                    .filter_map(|source| compile_source(source, &state.generated_origins, &source_stamps)),
+            );
+            let shadowed = incremental::shadowed_sources(&state.classes, &round.added);
+            to_compile.extend(
+                shadowed
+                    .into_iter()
+                    .filter_map(|source| compile_source(source, &state.generated_origins, &source_stamps)),
+            );
+        }
+        state.generated.sort();
+        state.generated.dedup();
+        state.unowned.sort();
+        state.unowned.dedup();
+        // A class javac now attributes to a generated source is tracked in `classes`, not as an
+        // unowned output, even when an earlier build recorded it as one.
+        let class_files: BTreeSet<PathBuf> = state.classes.values().map(|r| r.file.clone()).collect();
+        state.unowned.retain(|path| !class_files.contains(path));
+        state.success = true;
+        if !compiled.is_empty() || !api_changed.is_empty() {
+            let changed =
+                incremental::with_subclasses(&state.classes, &api_changed.union(&upstream_changed).cloned().collect());
+            state.log(now_generation(), changed, !had_state || constants_changed);
+        }
+        model::write_json(&set.state_file, &state)?;
+        written_classes.sort();
+        written_classes.dedup();
+        written_classes.retain(|path| path.is_file());
+        Ok(IncrementalOutcome {
+            failed: false,
+            compiled_files: compiled.len(),
+            outputs_changed: !compiled.is_empty() || !gone_empty,
+            written_classes,
+        })
+    }
+}
+
+/// Inputs for compiling one source set incrementally with the resident `javac` server.
+pub struct IncrementalSet<'a> {
+    pub module_name: String,
+    pub set_name: &'static str,
+    pub cwd: PathBuf,
+    pub sources: Vec<PathBuf>,
+    pub output: PathBuf,
+    pub options: Vec<String>,
+    pub libraries: Vec<PathBuf>,
+    /// Upstream `(output_dir, state_file)` pairs this set compiles against.
+    pub upstream_states: Vec<(PathBuf, PathBuf)>,
+    pub processor_path: Vec<PathBuf>,
+    pub java_home: PathBuf,
+    pub jvm_args: Vec<String>,
+    pub encoding: Option<&'a str>,
+    pub state_file: PathBuf,
+    pub generated_dir: PathBuf,
+    pub force: &'a BTreeSet<PathBuf>,
+    pub jar: &'a Path,
+    pub clean: bool,
+}
+
+/// Result of compiling one source set incrementally.
+#[derive(Debug, Default)]
+pub struct IncrementalOutcome {
+    pub failed: bool,
+    pub compiled_files: usize,
+    pub outputs_changed: bool,
+    /// The class files javac wrote in this build: what a hot swap reloads.
+    pub written_classes: Vec<PathBuf>,
 }
 
 /// One build of the IDE's Java build service.
@@ -69,6 +506,8 @@ pub struct JavaBuild<'a> {
     /// Changes when the jar does, so models recorded by an older extension are prepared again.
     pub jar_version: &'a str,
     pub local_repo: Option<PathBuf>,
+    /// Explicit Maven goals the project's settings allow the IDE to skip in compile phases.
+    pub ignored_maven_compile_goals: &'a [String],
     pub service: &'a JavaBuildService,
     /// The JDK home that compiles for a release, when Maven's environment names none.
     pub jdk: &'a (dyn Fn(Option<u32>) -> Option<PathBuf> + Sync),
@@ -141,6 +580,9 @@ pub struct LaunchOutputs {
     /// Why the build failed; the class folders keep the last successful classes.
     pub failure: Option<String>,
     pub messages: Vec<BuildMessage>,
+    /// The class files javac wrote in this build, dependencies included: a hot swap reloads
+    /// exactly these instead of scanning the output folders for changes.
+    pub written_classes: Vec<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -204,51 +646,116 @@ fn ant_match(pattern: &str, path: &str) -> bool {
     segments(&p, &s)
 }
 
-/// The `.java` files of a source set, filtered by the compiler's includes and excludes.
+/// The `.java` files of a source set, filtered by the compiler's includes and excludes. A file
+/// reached through several links is listed once: javac 8 fails on a class named twice, and newer
+/// ones record a single source for it, whose removal would leave the other spelling uncompiled.
+/// Deduplication runs after includes/excludes so an excluded alias cannot hide a valid path, and
+/// prefers a path that passes through no symlink over a linked one.
 fn java_sources(set: &SourceSet, cancel: &CancellationToken) -> IdeResult<Vec<PathBuf>> {
     let config = set.compiler.as_ref();
     let includes = config.map(|c| c.includes.as_slice()).unwrap_or_default();
     let excludes = config.map(|c| c.excludes.as_slice()).unwrap_or_default();
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
+    let mut kept: HashMap<PathBuf, (PathBuf, bool)> = HashMap::new();
     for root in &set.source_roots {
         if model::is_processor_output(set, root) || !root.is_dir() {
             continue;
         }
-        let mut pending = vec![root.clone()];
-        while let Some(dir) = pending.pop() {
-            if cancel.is_cancelled() {
-                return Err(IdeError::cancelled());
+        walk_files(root, cancel, &mut |path, canonical, via_link| {
+            if path.extension().is_none_or(|e| e != "java") {
+                return;
             }
-            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let Ok(kind) = entry.file_type() else { continue };
-                if kind.is_dir() {
-                    pending.push(path);
-                } else if path.extension().is_some_and(|e| e == "java") {
-                    let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-                    let included = includes.is_empty() || includes.iter().any(|p| ant_match(p, &rel));
-                    if included && !excludes.iter().any(|p| ant_match(p, &rel)) && seen.insert(path.clone()) {
-                        out.push(path);
+            let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            let included = includes.is_empty() || includes.iter().any(|p| ant_match(p, &rel));
+            if !included || excludes.iter().any(|p| ant_match(p, &rel)) {
+                return;
+            }
+            match kept.entry(canonical) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert((path, via_link));
+                }
+                std::collections::hash_map::Entry::Occupied(mut slot) => {
+                    if slot.get().1 && !via_link {
+                        slot.insert((path, false));
                     }
                 }
             }
-        }
+        })?;
     }
+    let mut out: Vec<PathBuf> = kept.into_values().map(|(path, _)| path).collect();
     out.sort();
     Ok(out)
 }
 
-/// `-g`, `-g:lines,vars` or `-g:none`, as maven-compiler-plugin passes them.
-fn debug_args(c: &CompilerConfig) -> Vec<String> {
-    if c.debug == Some(false) {
-        return vec!["-g:none".into()];
+/// Reports the files under `root` with their canonical paths and whether the path passed through
+/// any symlink, following links to folders: a module can link a shared source folder into its own,
+/// and Maven's resources plugin copies through such links too. Files keep the spelling under
+/// `root`, so javac's messages and the debugger name the path the user opened. Only links back to
+/// an ancestor on the current descent path (cycles) are skipped. Each folder is read in full
+/// before its subfolders, so a deep tree holds one open directory at a time; real entries come
+/// before links, by name, so the walk order does not depend on the file system's order.
+fn walk_files(root: &Path, cancel: &CancellationToken, found: &mut dyn FnMut(PathBuf, PathBuf, bool)) -> IdeResult<()> {
+    type DirEntry = (bool, std::ffi::OsString, PathBuf, bool);
+    struct Frame {
+        canonical: std::rc::Rc<PathBuf>,
+        via_link: bool,
+        entries: std::vec::IntoIter<DirEntry>,
     }
-    match c.debuglevel.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
-        Some(level) => vec![format!("-g:{level}")],
-        None => vec!["-g".into()],
+
+    fn read_sorted_entries(dir: &Path, cancel: &CancellationToken) -> IdeResult<Option<std::vec::IntoIter<DirEntry>>> {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let Ok(read) = std::fs::read_dir(dir) else { return Ok(None) };
+        let mut entries: Vec<DirEntry> = read
+            .flatten()
+            .filter_map(|e| {
+                let kind = e.file_type().ok()?;
+                Some((kind.is_symlink(), e.file_name(), e.path(), kind.is_dir()))
+            })
+            .collect();
+        entries.sort();
+        Ok(Some(entries.into_iter()))
     }
+
+    let Ok(canonical) = dunce::canonicalize(root) else { return Ok(()) };
+    let via_link = std::fs::symlink_metadata(root).is_ok_and(|m| m.file_type().is_symlink());
+    let Some(entries) = read_sorted_entries(root, cancel)? else { return Ok(()) };
+
+    let root_canonical = std::rc::Rc::new(canonical);
+    let mut ancestors: HashSet<std::rc::Rc<PathBuf>> = HashSet::from([std::rc::Rc::clone(&root_canonical)]);
+    let mut stack = vec![Frame { canonical: root_canonical, via_link, entries }];
+
+    while let Some(frame) = stack.last_mut() {
+        let Some((linked, name, path, is_dir)) = frame.entries.next() else {
+            let done = stack.pop().expect("top frame");
+            ancestors.remove(&done.canonical);
+            continue;
+        };
+        let (is_dir, real) = if linked {
+            let (Ok(meta), Ok(target)) = (std::fs::metadata(&path), dunce::canonicalize(&path)) else { continue };
+            (meta.is_dir(), target)
+        } else {
+            (is_dir, frame.canonical.join(&name))
+        };
+        let entry_via_link = frame.via_link || linked;
+        if !is_dir {
+            found(path, real, entry_via_link);
+        } else if !ancestors.contains(&real)
+            && let Some(children) = read_sorted_entries(&path, cancel)?
+        {
+            let real = std::rc::Rc::new(real);
+            ancestors.insert(std::rc::Rc::clone(&real));
+            stack.push(Frame { canonical: real, via_link: entry_via_link, entries: children });
+        }
+    }
+    Ok(())
+}
+
+/// A javac debug-info option (`-g`, `-g:none`, `-g:lines,vars`). The IDE's build always
+/// compiles with `-g`: breakpoints need line numbers and local variables, whatever
+/// maven-compiler-plugin's `<debug>` / `<debuglevel>` ask of Maven's own build (#7786).
+fn is_debug_option(arg: &str) -> bool {
+    arg == "-g" || arg.starts_with("-g:")
 }
 
 /// The JDK feature version of `release` / `source` (`1.8` → 8).
@@ -283,8 +790,10 @@ fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_m
     }
     if let Some(proc) = c.proc.as_deref().filter(|p| !p.is_empty()) {
         args.push(format!("-proc:{proc}"));
+    } else if jdk_major.is_some_and(|m| m >= 23) && c.processor_path.as_ref().is_none_or(|path| !path.is_empty()) {
+        args.push("-proc:full".into());
     }
-    args.extend(debug_args(&c));
+    args.push("-g".into());
     if c.parameters == Some(true) {
         args.push("-parameters".into());
     }
@@ -313,16 +822,62 @@ fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_m
         }
     }
     for (key, value) in &c.compiler_arguments {
-        args.push(if key.starts_with('-') { key.clone() } else { format!("-{key}") });
+        let key = if key.starts_with('-') { key.clone() } else { format!("-{key}") };
+        if is_debug_option(&key) {
+            continue;
+        }
+        args.push(key);
         if let Some(value) = value.as_ref().filter(|v| !v.is_empty()) {
             args.push(value.clone());
         }
     }
     if let Some(argument) = &c.compiler_argument {
-        args.extend(argument.split_whitespace().map(str::to_owned));
+        args.extend(argument.split_whitespace().filter(|a| !is_debug_option(a)).map(str::to_owned));
     }
-    args.extend(c.compiler_args.iter().filter(|a| !a.is_empty()).cloned());
+    args.extend(c.compiler_args.iter().filter(|a| !a.is_empty() && !is_debug_option(a)).cloned());
     args
+}
+
+/// The source javac must compile for `source`: itself when it is a source of the set, or the
+/// Outputs whose processor reads its previous version back and keeps the entries of sources the
+/// compilation doesn't include, so an incremental compilation updates them correctly. Spring
+/// Boot's configuration processor does this for its metadata (`MetadataStore` reads the file from
+/// the class output; `MetadataCollector` keeps the items of types that weren't recompiled).
+fn merges_previous_output(path: &Path) -> bool {
+    path.ends_with("META-INF/spring-configuration-metadata.json")
+}
+
+/// source javac named as the origin of a generated source, following chained processors.
+fn compile_source(
+    source: PathBuf,
+    origins: &BTreeMap<PathBuf, PathBuf>,
+    sources: &BTreeMap<PathBuf, FileStamp>,
+) -> Option<PathBuf> {
+    let mut source = source;
+    for _ in 0..8 {
+        if sources.contains_key(&source) {
+            return Some(source);
+        }
+        source = origins.get(&source)?.clone();
+    }
+    None
+}
+
+/// The real source `generated` traces back to through `origins`; `None` when javac named no
+/// origin for it (a processor that aggregates, or a JDK that reports no originating file).
+fn resolve_generated(
+    generated: &Path,
+    origins: &BTreeMap<PathBuf, PathBuf>,
+    own_real: &dyn Fn(&Path) -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    let mut at = generated.to_path_buf();
+    for _ in 0..8 {
+        if let Some(real) = own_real(&at) {
+            return Some(real);
+        }
+        at = origins.get(&at)?.clone();
+    }
+    None
 }
 
 /// `.mvn/jvm.config` of the reactor: the options Maven's JVM (and so its in-process javac) runs with.
@@ -441,7 +996,7 @@ impl JavaBuild<'_> {
         let record = model::load_record(&model::reactor_dir(self.cache, &top.key()))?;
         let project = record.model.projects.iter().find(|p| p.dir == module)?;
         let paths = class_paths(project, test);
-        paths.first().is_some_and(|p| p.is_dir()).then_some(paths)
+        paths.first().is_some_and(|p| p.exists()).then_some(paths)
     }
 
     /// Builds `target`. A launch gets the classpath to run with; the others an empty one.
@@ -485,6 +1040,7 @@ impl JavaBuild<'_> {
         };
         let mut messages = Vec::new();
         let mut class_path = Vec::new();
+        let mut written_classes = Vec::new();
         for top in tops {
             let dir = model::reactor_dir(self.cache, &top.key());
             let lock = self.service.lock(&dir);
@@ -548,7 +1104,7 @@ impl JavaBuild<'_> {
                 }
             };
             for (project, test) in &projects {
-                if let Some(reason) = project.unsupported(*test) {
+                if let Some(reason) = project.unsupported(*test, self.ignored_maven_compile_goals) {
                     return Ok(Built::Unsupported(reason));
                 }
                 // A launch of a Java module runs it from the module path, which the language server reports.
@@ -577,7 +1133,7 @@ impl JavaBuild<'_> {
                     fraction: Some(i as f32 / total.max(1) as f32),
                 });
                 let set = SetBuild { top, dir: &dir, project, test: *tests, outputs: &outputs, force: &force };
-                if self.compile_set(&set, cancel, on_event, &mut messages)? {
+                if self.compile_set(&set, cancel, on_event, &mut messages, &mut written_classes)? {
                     let errors: Vec<String> = messages
                         .iter()
                         .filter(|m| m.severity == Severity::Error)
@@ -589,11 +1145,12 @@ impl JavaBuild<'_> {
                         class_paths: class_path,
                         failure: Some(failure),
                         messages,
+                        written_classes,
                     }));
                 }
             }
         }
-        Ok(Built::Done(LaunchOutputs { class_paths: class_path, failure: None, messages }))
+        Ok(Built::Done(LaunchOutputs { class_paths: class_path, failure: None, messages, written_classes }))
     }
 
     /// The reactor's model, from the record when it is current, else from a prepare run.
@@ -657,6 +1214,7 @@ impl JavaBuild<'_> {
         for project in &reactor_model.projects {
             for test in [false, true] {
                 let stamp = resource_stamp(project.set(test), cancel)?;
+                self.prune_resources(dir, project, test, cancel)?;
                 model::write_json(&state_path(dir, project, test, "resources"), &stamp)?;
             }
         }
@@ -691,17 +1249,12 @@ impl JavaBuild<'_> {
         let out = model::output_root(self.cache, &top.key());
         let step = match top {
             Reactor::Maven(top) => {
-                let top_dir = subdir(self.root, &top.dir);
-                let mut selection: Vec<String> = changed
-                    .iter()
-                    .map(|(p, _, _)| {
-                        let rel = p.dir.strip_prefix(&top_dir).unwrap_or(&p.dir).to_string_lossy().replace('\\', "/");
-                        if rel.is_empty() { ".".to_owned() } else { rel }
-                    })
-                    .collect();
-                selection.sort();
-                selection.dedup();
-                let mut extra = vec!["-q".to_owned(), "-pl".to_owned(), selection.join(",")];
+                let selection = maven_project_selection(changed.iter().map(|(p, _, _)| *p));
+                // The resources plugin copies a file only when it is newer than the copy; content
+                // replaced without moving the mtime (a sync tool, PowerShell `Copy-Item`) would stay
+                // stale while its stamp is recorded as processed.
+                let mut extra =
+                    vec!["-q".to_owned(), "-pl".to_owned(), selection, "-Dmaven.resources.overwrite=true".to_owned()];
                 extra.push("resources:resources".into());
                 if changed.iter().any(|(_, test, _)| *test) {
                     extra.push("resources:testResources".into());
@@ -726,12 +1279,44 @@ impl JavaBuild<'_> {
                 class_paths: Vec::new(),
                 failure: Some(format!("{} could not process the resources", top.name())),
                 messages: result.messages,
+                ..Default::default()
             }));
         }
         for (project, test, stamp) in changed {
+            self.prune_resources(dir, project, test, cancel)?;
             model::write_json(&state_path(dir, project, test, "resources"), &stamp)?;
         }
         Ok(None)
+    }
+
+    /// Removes what the sources no longer have from a source set's output: the resources step
+    /// copies and overwrites, it never deletes, so a file deleted from the sources would stay on
+    /// the launch's classpath (a stale `META-INF/spring.factories` then fails the application).
+    fn prune_resources(
+        &self,
+        dir: &Path,
+        project: &ProjectModel,
+        test: bool,
+        cancel: &CancellationToken,
+    ) -> IdeResult<()> {
+        let set = project.set(test);
+        let expected = resource_outputs(set, cancel)?;
+        let recorded: BTreeSet<PathBuf> = std::fs::read(state_path(dir, project, test, "resource-outputs"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        for stale in recorded.difference(&expected) {
+            let _ = std::fs::remove_file(stale);
+            // The folders a removed resource leaves empty are not part of the output either.
+            let mut parent = stale.parent();
+            while let Some(folder) = parent.filter(|d| d.starts_with(&set.output) && *d != set.output) {
+                if std::fs::remove_dir(folder).is_err() {
+                    break;
+                }
+                parent = folder.parent();
+            }
+        }
+        model::write_json(&state_path(dir, project, test, "resource-outputs"), &expected)
     }
 
     /// Removes the classes of a source set and its record: the next build compiles it from scratch.
@@ -750,6 +1335,7 @@ impl JavaBuild<'_> {
         cancel: &CancellationToken,
         on_event: &(dyn Fn(BuildEvent) + Sync),
         messages: &mut Vec<BuildMessage>,
+        written_classes: &mut Vec<PathBuf>,
     ) -> IdeResult<bool> {
         let SetBuild { top, dir, project, test, outputs, force } = *build;
         let set = project.set(test);
@@ -757,244 +1343,47 @@ impl JavaBuild<'_> {
             return Ok(false);
         }
         let sources = java_sources(set, cancel)?;
-        let source_stamps: BTreeMap<PathBuf, FileStamp> =
-            sources.iter().filter_map(|s| Some((s.clone(), file_stamp(s)?))).collect();
-        let state_file = state_path(dir, project, test, "compile");
-        let previous = incremental::load_state(&state_file);
         let config = set.compiler.clone().unwrap_or_default();
         let release = config.release.as_deref().or(config.source.as_deref()).and_then(feature);
         let java_home = self.java_home(top, &config, release)?;
-        let generated = generated_dir(dir, project, test);
+        let generated_dir = generated_dir(dir, project, test);
         let classpath: Vec<PathBuf> = if test {
             std::iter::once(project.main.output.clone()).chain(set.classpath.iter().cloned()).collect()
         } else {
             set.classpath.clone()
         };
-        let options = javac_options(set, &classpath, &generated, jdk_major(&java_home));
-        let reactor: Vec<PathBuf> =
-            classpath.iter().filter(|e| **e != set.output && outputs.contains_key(*e)).cloned().collect();
-        let stamp = SetStamp {
-            options: options.clone(),
-            libraries: classpath
-                .iter()
-                .filter(|e| **e != set.output && !outputs.contains_key(*e))
-                .map(|e| (e.clone(), file_stamp(e)))
-                .collect(),
-            reactor: reactor.clone(),
-            processor_path: config.processor_path.iter().flatten().map(|p| (p.clone(), file_stamp(p))).collect(),
-            java_home: java_home.clone(),
-        };
-
-        // What the reactor outputs it compiles against changed since it last compiled.
-        let mut upstream = BTreeMap::new();
-        let mut upstream_changed = BTreeSet::new();
-        let mut upstream_all = false;
-        for entry in &reactor {
-            let (key, entry_test) = &outputs[entry];
-            let state = incremental::load_state(&state_path_of(dir, key, *entry_test, "compile"));
-            let generation = state.as_ref().map_or(0, |s| s.generation);
-            upstream.insert(entry.clone(), generation);
-            let recorded = previous.as_ref().and_then(|p| p.upstream.get(entry)).copied();
-            if recorded == Some(generation) {
-                continue;
-            }
-            match (recorded, state.and_then(|s| s.changes_since(recorded?))) {
-                (Some(_), Some(changed)) => upstream_changed.extend(changed),
-                _ => upstream_all = true,
-            }
-        }
-
-        let had_state = previous.is_some();
-        let previous = previous.unwrap_or_default();
-        let changed: BTreeSet<PathBuf> = source_stamps
+        let options = javac_options(set, &classpath, &generated_dir, jdk_major(&java_home));
+        let upstream_states: Vec<(PathBuf, PathBuf)> = classpath
             .iter()
-            .filter(|(path, stamp)| {
-                previous.sources.get(*path) != Some(*stamp) || previous.dirty.contains(*path) || force.contains(*path)
+            .filter(|e| **e != set.output)
+            .filter_map(|e| {
+                outputs.get(e).map(|(key, entry_test)| (e.clone(), state_path_of(dir, key, *entry_test, "compile")))
             })
-            .map(|(path, _)| path.clone())
             .collect();
-        let removed: BTreeSet<PathBuf> =
-            previous.sources.keys().filter(|p| !source_stamps.contains_key(*p)).cloned().collect();
-        let from_scratch = !had_state
-            || previous.stamp != stamp
-            || upstream_all
-            || !set.output.is_dir()
-            || (!previous.success && previous.dirty.is_empty());
-        if !from_scratch && changed.is_empty() && removed.is_empty() && upstream_changed.is_empty() {
-            return Ok(false);
-        }
-        // Processors that aggregate (or name no originating source) can't be followed class by class.
-        let from_scratch = from_scratch
-            || (!previous.generated.is_empty() || !previous.unowned.is_empty())
-                && !(changed.is_empty() && removed.is_empty() && upstream_changed.is_empty());
-
-        let mut state = SetState {
-            stamp,
-            sources: source_stamps.clone(),
-            generation: previous.generation,
-            upstream,
-            classes: previous.classes,
-            changes: previous.changes,
-            ..Default::default()
+        let libraries: Vec<PathBuf> =
+            classpath.iter().filter(|e| **e != set.output && !outputs.contains_key(*e)).cloned().collect();
+        let incremental_set = IncrementalSet {
+            module_name: project.artifact_id.clone(),
+            set_name: if test { "tests" } else { "main" },
+            cwd: project.dir.clone(),
+            sources,
+            output: set.output.clone(),
+            options,
+            libraries,
+            upstream_states,
+            processor_path: config.processor_path.unwrap_or_default(),
+            jvm_args: jvm_config(top, &subdir(self.root, top.rel_dir())),
+            java_home,
+            encoding: config.encoding.as_deref(),
+            state_file: state_path(dir, project, test, "compile"),
+            generated_dir,
+            force,
+            jar: self.jar,
+            clean: false,
         };
-        let mut api_changed = BTreeSet::new();
-        let mut constants_changed = false;
-        // Classes of removed sources go first, and count as changed.
-        let gone: Vec<String> = state
-            .classes
-            .iter()
-            .filter(|(_, r)| r.source.as_ref().is_some_and(|s| removed.contains(s)))
-            .map(|(n, _)| n.clone())
-            .collect();
-        for name in gone {
-            let record = state.classes.remove(&name).expect("listed");
-            let _ = std::fs::remove_file(&record.file);
-            constants_changed |= record.constants != incremental::NO_CONSTANTS;
-            api_changed.insert(name);
-        }
-        let mut to_compile: BTreeSet<PathBuf> = if from_scratch || constants_changed {
-            remove_classes(&set.output);
-            for file in previous.generated.iter().chain(&previous.unowned) {
-                let _ = std::fs::remove_file(file);
-            }
-            let _ = std::fs::remove_dir_all(&generated);
-            state.classes.retain(|_, r| r.source.is_some());
-            source_stamps.keys().cloned().collect()
-        } else {
-            let affected =
-                incremental::with_subclasses(&state.classes, &upstream_changed.union(&api_changed).cloned().collect());
-            changed.iter().cloned().chain(incremental::dependent_sources(&state.classes, &affected)).collect()
-        };
-        std::fs::create_dir_all(&set.output)?;
-        std::fs::create_dir_all(&generated)?;
-
-        let set_name = if test { "tests" } else { "main" };
-        let total = source_stamps.len();
-        let mut compiled: BTreeSet<PathBuf> = BTreeSet::new();
-        let mut server = None;
-        loop {
-            let batch: BTreeSet<PathBuf> = to_compile
-                .iter()
-                .filter(|s| !compiled.contains(*s) && source_stamps.contains_key(*s))
-                .cloned()
-                .collect();
-            if batch.is_empty() {
-                break;
-            }
-            // The classes the batch replaces: their files go first, so nothing stale is left.
-            let replaced: BTreeMap<String, ClassRecord> = state
-                .classes
-                .iter()
-                .filter(|(_, r)| r.source.as_ref().is_some_and(|s| batch.contains(s)))
-                .map(|(n, r)| (n.clone(), r.clone()))
-                .collect();
-            for (name, record) in &replaced {
-                let _ = std::fs::remove_file(&record.file);
-                state.classes.remove(name);
-            }
-            let files: Vec<PathBuf> = batch.iter().cloned().collect();
-            let noun = if total == 1 { "file" } else { "files" };
-            let count = if files.len() == total {
-                format!("{total} {noun}")
-            } else {
-                format!("{} of {total} {noun}", files.len())
-            };
-            on_event(BuildEvent::Step {
-                command: format!("javac {} ({set_name}, {count})", project.artifact_id),
-                cwd: project.dir.clone().into(),
-            });
-            if server.is_none() {
-                let key = ServerKey {
-                    java_home: java_home.clone(),
-                    jvm_args: jvm_config(top, &subdir(self.root, top.rel_dir())),
-                };
-                server = Some(self.service.servers.server(self.jar, &key)?);
-            }
-            let mut written: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
-            let result = server.as_ref().expect("started").compile(
-                &options,
-                &files,
-                config.encoding.as_deref(),
-                cancel,
-                |reply| match reply {
-                    Reply::Output { path, source } => written.push((path.clone(), source.clone())),
-                    Reply::Generated { path, .. } => state.generated.push(path.clone()),
-                    Reply::OutputText { text } => on_event(BuildEvent::Output { text: text.clone(), stderr: false }),
-                    Reply::Diagnostic { .. } => {
-                        if let Some(m) = diagnostic(reply) {
-                            on_event(BuildEvent::Output {
-                                text: message_text(&m),
-                                stderr: m.severity == Severity::Error,
-                            });
-                            on_event(BuildEvent::Message { message: m.clone() });
-                            messages.push(m);
-                        }
-                    }
-                    Reply::Done { .. } => {}
-                },
-            );
-            if !matches!(result, Ok(true)) {
-                for (path, _) in &written {
-                    let _ = std::fs::remove_file(path);
-                }
-                // The next build starts from the state this one started from, with whatever this
-                // one had to compile still to compile. Its earlier rounds' classes are not the
-                // baseline: compared with them, the API and constant changes those rounds found
-                // would never reach this set's dependents or the sets compiled against it.
-                let mut retry = incremental::load_state(&state_file).unwrap_or_default();
-                retry.dirty.extend(to_compile.union(&compiled).filter(|s| source_stamps.contains_key(*s)).cloned());
-                retry.success = false;
-                let _ = model::write_json(&state_file, &retry);
-                return result.map(|_| true);
-            }
-            // javac names sources as they were passed; other spellings are matched canonically,
-            // and classes of sources outside the set (processors' output) are unowned.
-            let canonical: HashMap<PathBuf, &PathBuf> =
-                batch.iter().filter_map(|s| Some((dunce::canonicalize(s).ok()?, s))).collect();
-            let own = |source: PathBuf| -> Option<PathBuf> {
-                if source_stamps.contains_key(&source) {
-                    return Some(source);
-                }
-                canonical.get(&dunce::canonicalize(&source).ok()?).map(|s| (*s).clone())
-            };
-            let mut fresh = BTreeMap::new();
-            for (path, source) in written {
-                let source = source.and_then(own);
-                let class = (path.extension().is_some_and(|e| e == "class"))
-                    .then(|| std::fs::read(&path).ok())
-                    .flatten()
-                    .and_then(|bytes| classfile::parse(&bytes));
-                match (class, source) {
-                    (Some(class), Some(source)) => {
-                        let (name, record) = ClassRecord::new(class, path, Some(source));
-                        fresh.insert(name, record);
-                    }
-                    _ => state.unowned.push(path),
-                }
-            }
-            let round = incremental::diff(&replaced, &fresh);
-            constants_changed |= round.constants;
-            api_changed.extend(round.api.iter().cloned());
-            state.classes.extend(fresh);
-            compiled.extend(batch);
-            if constants_changed {
-                // Constants are copied into the classes that use them: compile the rest too.
-                to_compile.extend(source_stamps.keys().cloned());
-                continue;
-            }
-            let affected =
-                incremental::with_subclasses(&state.classes, &round.api.union(&upstream_changed).cloned().collect());
-            to_compile.extend(incremental::dependent_sources(&state.classes, &affected));
-            to_compile.extend(incremental::shadowed_sources(&state.classes, &round.added));
-        }
-        state.success = true;
-        if !compiled.is_empty() || !api_changed.is_empty() {
-            let changed =
-                incremental::with_subclasses(&state.classes, &api_changed.union(&upstream_changed).cloned().collect());
-            state.log(now_generation(), changed, !had_state || constants_changed);
-        }
-        model::write_json(&state_file, &state)?;
-        Ok(false)
+        let outcome = self.service.compile_incremental(&incremental_set, cancel, on_event, messages)?;
+        written_classes.extend(outcome.written_classes);
+        Ok(outcome.failed)
     }
 
     /// The JDK compiling a source set: the compiler plugin's forked `executable`, else Maven's
@@ -1019,7 +1408,8 @@ impl JavaBuild<'_> {
 }
 
 /// The source sets a launch of `target` needs, dependencies first: its main classes (and
-/// its test classes for a test launch) and the reactor projects on their classpath.
+/// its test classes for a test launch) and the reactor projects on their classpath or their
+/// annotation processor path.
 fn launch_projects<'a>(model: &'a ReactorModel, target: &'a ProjectModel, test: bool) -> Vec<(&'a ProjectModel, bool)> {
     let by_output: HashMap<&Path, &ProjectModel> =
         model.projects.iter().map(|p| (p.main.output.as_path(), p)).collect();
@@ -1039,11 +1429,19 @@ fn launch_projects<'a>(model: &'a ReactorModel, target: &'a ProjectModel, test: 
         if test {
             visit(project, false, by_output, by_test_output, seen, out);
         }
-        for entry in &project.set(test).classpath {
+        for entry in project.set(test).classpath.iter().chain(&project.set(test).runtime_classpath) {
             if let Some(upstream) = by_output.get(entry.as_path()).filter(|p| p.dir != project.dir) {
                 visit(upstream, false, by_output, by_test_output, seen, out);
             } else if let Some(upstream) = by_test_output.get(entry.as_path()).filter(|p| p.dir != project.dir) {
                 visit(upstream, true, by_output, by_test_output, seen, out);
+            }
+        }
+        // javac loads the processors from `-processorpath`, whose reactor modules the classpath
+        // need not name at all: their classes have to exist before this project compiles, or javac
+        // reads the processor's `META-INF/services` from an output folder no compile has filled yet.
+        for entry in project.set(test).compiler.iter().flat_map(|c| c.processor_path.iter().flatten()) {
+            if let Some(upstream) = by_output.get(entry.as_path()).filter(|p| p.dir != project.dir) {
+                visit(upstream, false, by_output, by_test_output, seen, out);
             }
         }
         out.push((project, test));
@@ -1061,10 +1459,12 @@ fn class_paths(target: &ProjectModel, test: bool) -> Vec<PathBuf> {
             out.push(p.clone());
         }
     };
-    if test {
-        push(&target.test.output);
+    if target.packaging != "pom" {
+        if test {
+            push(&target.test.output);
+        }
+        push(&target.main.output);
     }
-    push(&target.main.output);
     for entry in &target.set(test).runtime_classpath {
         push(entry);
     }
@@ -1107,21 +1507,29 @@ fn remove_classes(dir: &Path) {
 fn resource_stamp(set: &SourceSet, cancel: &CancellationToken) -> IdeResult<BTreeMap<PathBuf, FileStamp>> {
     let mut out = BTreeMap::new();
     for root in &set.resources {
-        let mut pending = vec![root.directory.clone()];
-        while let Some(dir) = pending.pop() {
-            if cancel.is_cancelled() {
-                return Err(IdeError::cancelled());
+        walk_files(&root.directory, cancel, &mut |path, _, _| {
+            if let Some(stamp) = file_stamp(&path) {
+                out.insert(path, stamp);
             }
-            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                    pending.push(path);
-                } else if let Some(stamp) = file_stamp(&path) {
-                    out.insert(path, stamp);
-                }
+        })?;
+    }
+    Ok(out)
+}
+
+/// Where `process-resources` puts each file of a source set's resource folders: the output folder,
+/// the root's target path, then the path under the root, filtered by its includes and excludes.
+fn resource_outputs(set: &SourceSet, cancel: &CancellationToken) -> IdeResult<BTreeSet<PathBuf>> {
+    let mut out = BTreeSet::new();
+    for root in &set.resources {
+        walk_files(&root.directory, cancel, &mut |path, _, _| {
+            let rel = path.strip_prefix(&root.directory).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            let included = root.includes.is_empty() || root.includes.iter().any(|p| ant_match(p, &rel));
+            if !included || root.excludes.iter().any(|p| ant_match(p, &rel)) {
+                return;
             }
-        }
+            let target = root.target_path.as_deref().unwrap_or("").replace('\\', "/");
+            out.insert(set.output.join(target.trim_matches('/')).join(&rel));
+        })?;
     }
     Ok(out)
 }

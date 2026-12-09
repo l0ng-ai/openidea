@@ -5,7 +5,7 @@
 import clsx from "clsx";
 import { create } from "zustand";
 import { flushSync } from "react-dom";
-import { registerAction } from "@/platform/actions";
+import { registerAction, registerActions } from "@/platform/actions";
 import { emitTo } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { activateEmbeddedDocuments } from "@/editor/core/embeddedDocuments";
@@ -20,12 +20,21 @@ import { restoreRemote } from "@/platform/remote";
 import { usePlatform } from "@/platform/platformInfo";
 import { Spinner, T, isPopupOpen, lazyComponent } from "@/ui";
 import { ask, showError } from "@/workbench/messages";
-import { editorService, notifications, provideEditorService, type OpenOptions } from "@/workbench/contributions";
+import {
+  editorService,
+  notifications,
+  provideEditorService,
+  resetSurfaceFontZoom,
+  stepFocusedSurfaceFontZoom,
+  stepSurfaceFontZoomIn,
+  type OpenOptions,
+} from "@/workbench/contributions";
 import { OverlayHost } from "@/workbench/OverlayHost";
 import { TitleBar } from "@/workbench/TitleBar";
 import { WindowResizeHandles } from "@/workbench/WindowResizeHandles";
 import { useApplyTheme, windowBackgroundHex } from "@/workbench/theme";
 import { DIFF_KIND, diffInput, diffTitle, openDiff, type DiffData, type DiffSide } from "./diffInput";
+import { DiffFontZoomProvider } from "./diffFontZoom";
 import { saveStagedDocuments } from "./stagedDocument";
 import { refreshNow, useVcs } from "./store";
 import styles from "./common.module.css";
@@ -76,7 +85,7 @@ function showCaption(caption: string) {
 }
 
 /** Hands `path` to the project window's editor, which owns the project's documents and tabs. */
-function openSource(parent: string, path: string, options?: OpenOptions) {
+export function openSource(parent: string, path: string, options?: OpenOptions) {
   return emitTo(parent, OPEN_SOURCE, { path, options });
 }
 
@@ -155,6 +164,41 @@ export function activateDiffWindow(parent: string): () => void {
       }
     },
   });
+  const stepDiffWindowZoom = (delta: 1 | -1 | 0) => {
+    if (stepFocusedSurfaceFontZoom(delta)) return;
+    if (typeof document !== "undefined") stepSurfaceFontZoomIn(document.body, delta);
+  };
+  // Diff windows do not mount the main workbench editor actions, so register the font-size actions here.
+  const unregisterFontZoom = registerActions([
+    {
+      id: "editor.increaseFontSize",
+      title: "Increase Font Size",
+      category: "View",
+      when: "projectOpen",
+      run: () => stepDiffWindowZoom(1),
+    },
+    {
+      id: "editor.decreaseFontSize",
+      title: "Decrease Font Size",
+      category: "View",
+      when: "projectOpen",
+      run: () => stepDiffWindowZoom(-1),
+    },
+    {
+      id: "editor.resetFontSize",
+      title: "Reset Font Size",
+      category: "View",
+      when: "projectOpen",
+      run: () => stepDiffWindowZoom(0),
+    },
+    {
+      id: "editor.resetFontSizeAll",
+      title: "Reset Font Size in All Editors",
+      category: "View",
+      when: "projectOpen",
+      run: () => resetSurfaceFontZoom(),
+    },
+  ]);
   const savingReady = installDiffWindowSave(parent, save).then((off) => {
     if (disposed) off();
     else stopSave = off;
@@ -181,7 +225,7 @@ export function activateDiffWindow(parent: string): () => void {
               return;
             }
           }
-          await save();
+          await documents.saveAndHandOff(parent, save);
           await documents.dispose();
           closed = true;
         } catch (error) {
@@ -266,6 +310,7 @@ export function activateDiffWindow(parent: string): () => void {
     stopLaunch?.();
     unregisterSave();
     unregisterToEditor();
+    unregisterFontZoom();
     window.removeEventListener("keydown", onKey);
     window.removeEventListener("keydown", onCloseShortcut, true);
   };
@@ -303,16 +348,20 @@ export function installDiffEditorHost(): () => void {
   };
 }
 
-/** Opens one diff in a window of this project window (falls back to an editor tab outside Tauri). */
-export function showDiffWindow(data: DiffData, fallback: () => void) {
+/** Opens one diff in a window of this project window; outside Tauri, `fallback` runs instead.
+ * Resolves once the window is on its way (the caller may dismiss a diff dialog it replaces). */
+export async function showDiffWindow(data: DiffData, fallback: () => void): Promise<boolean> {
   if (!isTauri()) {
     fallback();
-    return;
+    return true;
   }
   const launch = toDiffLaunch(data);
-  void call(commands.windowOpenDiff(launch, windowBackgroundHex())).catch((error) =>
-    showError(tx("Cannot show diff in a new window"), error instanceof Error ? error.message : String(error)),
-  );
+  return call(commands.windowOpenDiff(launch, windowBackgroundHex()))
+    .then(() => true)
+    .catch((error) => {
+      showError(tx("Cannot show diff in a new window"), error instanceof Error ? error.message : String(error));
+      return false;
+    });
 }
 
 function toDiffLaunch(data: DiffData): DiffLaunch {
@@ -336,7 +385,7 @@ export function DiffWindow() {
   const ownTitleBar = usePlatform((s) => s.overlayTitleBar || s.framelessTitleBar);
   return (
     <main className={clsx(styles.comparisonWindow, os === "linux" && styles.comparisonWindowEdge)}>
-      {ownTitleBar && <TitleBar minimal dialog title={title} />}
+      {ownTitleBar && <TitleBar minimal dialog maximize title={title} />}
       {error ? (
         <div className={styles.error} role="alert">
           {error}
@@ -347,8 +396,18 @@ export function DiffWindow() {
           <T>Loading…</T>
         </div>
       ) : (
-        <div className={styles.comparisonWindowBody} inert={closing}>
-          <DiffEditor key={diffInput(data).key} input={diffInput(data)} />
+        <div
+          className={styles.comparisonWindowBody}
+          inert={closing}
+          // The window's focus target (`installInitialFocus`), also for each next diff: like an editor
+          // tab's host, it hands focus on to the diff's text, so F7 and the other diff keys work at once.
+          data-autofocus=""
+          data-editor-focus=""
+          tabIndex={-1}
+        >
+          <DiffFontZoomProvider surfaceKey="diff-window">
+            <DiffEditor key={diffInput(data).key} input={diffInput(data)} />
+          </DiffFontZoomProvider>
         </div>
       )}
       <OverlayHost />

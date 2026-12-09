@@ -1,6 +1,6 @@
 import { expect, stubDesktop, test } from "./fixtures";
 
-test("file history puts commit details below the revisions and keeps directory history in the log layout", async ({
+test("file history puts commit details below the revisions, the file's diff to the right, and keeps directory history in the log layout", async ({
   workbench: page,
 }) => {
   await page.setViewportSize({ width: 1100, height: 760 });
@@ -59,6 +59,11 @@ test("file history puts commit details below the revisions and keeps directory h
   const newest = revisions.getByRole("option", { name: /Update the reviewed totals/ });
   await expect(newest).toBeVisible();
   await expect(separator).toHaveAttribute("aria-orientation", "horizontal");
+  // IDEA's file history: the file's diff to the right of the revisions and their details.
+  const diffSeparator = page.getByRole("separator", { name: "Diff", exact: true });
+  await expect(diffSeparator).toHaveAttribute("aria-orientation", "vertical");
+  const diffEdge = (await diffSeparator.boundingBox())!.x;
+  expect((await revisions.boundingBox())!.x + (await revisions.boundingBox())!.width).toBeLessThanOrEqual(diffEdge + 1);
   await expect(page.getByRole("toolbar", { name: "Branches", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Show Branches", exact: true })).toHaveCount(0);
 
@@ -87,9 +92,37 @@ test("file history puts commit details below the revisions and keeps directory h
   await expect(git.getByRole("tab", { name: /History: src/ })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("toolbar", { name: "Branches", exact: true })).toBeVisible();
   await expect(separator).toHaveCount(0);
+  await expect(diffSeparator).toHaveCount(0);
 
   await historyTab.click();
   await expect(earlier).toHaveAttribute("aria-selected", "true");
   await expect.poll(async () => (await revisions.boundingBox())!.height).toBeCloseTo(resized, 0);
   await expect(details).toContainText("Add the weekly total");
+
+  await page.evaluate(async () => {
+    const servicesModule = "/src/workbench/contributions.ts";
+    const { editorService } = await import(/* @vite-ignore */ servicesModule);
+    const service = editorService();
+    service.openFile = async (path: string) => {
+      (window as unknown as { __revisionOpen: string }).__revisionOpen = path;
+      return null;
+    };
+  });
+  const changedFile = page.getByRole("tree", { name: "Changed files" }).getByRole("treeitem", {
+    name: "build.gradle.kts",
+  });
+  await changedFile.click({ button: "right" });
+  const openRevision = page.getByRole("menuitem", { name: "Open Repository Version" });
+  await expect(openRevision).toBeEnabled();
+  await openRevision.click();
+  await expect
+    .poll(async () =>
+      page.evaluate(async () => {
+        const virtualDocsModule = "/src/platform/virtualDocs.ts";
+        const { gitRevisionOf } = await import(/* @vite-ignore */ virtualDocsModule);
+        const uri = (window as unknown as { __revisionOpen?: string }).__revisionOpen;
+        return uri ? gitRevisionOf(uri) : null;
+      }),
+    )
+    .toEqual({ repo: "/dev/acme-api", revision: "2".padStart(40, "0"), path: "build.gradle.kts" });
 });

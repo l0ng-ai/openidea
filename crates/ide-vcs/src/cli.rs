@@ -61,6 +61,12 @@ pub fn set_askpass_env(env: Vec<(String, String)>) {
     *ASKPASS.write().unwrap_or_else(|e| e.into_inner()) = env;
 }
 
+/// The environment [`set_askpass_env`] installed, for other tools that start `ssh`
+/// (`svn+ssh://`).
+pub fn askpass_env() -> Vec<(String, String)> {
+    ASKPASS.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// Called once per git child with its id, success flag, and stderr.
 pub type GitCommandObserver = std::sync::Arc<dyn Fn(u64, bool, &str) + Send + Sync>;
 
@@ -212,7 +218,7 @@ pub(crate) fn batch_paths(base_len: usize, paths: &[String], limit: usize) -> Ve
 /// [`run`] with a list of paths appended after `--`, split into as many invocations as
 /// the platform's command-line limit needs (a large rollback would otherwise fail with
 /// `os error 206` on Windows). `args` must already carry `--literal-pathspecs` and
-/// end with `--`; the first error stops the remaining batches.
+/// end with `--`; the output joins every batch's, and the first error stops the rest.
 pub(crate) fn run_paths_env(
     root: &Path,
     args: &[&str],
@@ -228,7 +234,10 @@ pub(crate) fn run_paths_env(
     for batch in batch_paths(base_len, paths, command_line_limit()) {
         let mut full: Vec<&str> = args.to_vec();
         full.extend(batch.iter().map(String::as_str));
-        out = run_env(root, &full, stdin, env)?;
+        let batch = run_env(root, &full, stdin, env)?;
+        out.stdout.extend(batch.stdout);
+        out.stderr.extend(batch.stderr);
+        out.code = batch.code;
     }
     Ok(out)
 }
@@ -270,6 +279,12 @@ fn no_program() -> &'static std::ffi::OsStr {
 /// driver ([`filter_overrides_from`] empties those); signing, transport and credential helpers
 /// are not covered.
 pub fn restrict(cmd: &mut Command) {
+    restrict_repository_programs(cmd);
+    // Older Git versions ignore GIT_NO_LAZY_FETCH. Restricted reads need no transports.
+    cmd.env("GIT_ALLOW_PROTOCOL", "");
+}
+
+fn restrict_repository_programs(cmd: &mut Command) {
     for setting in RESTRICTED_CONFIG {
         cmd.arg("-c").arg(setting);
     }
@@ -281,8 +296,18 @@ pub fn restrict(cmd: &mut Command) {
     cmd.env_remove("GIT_EXTERNAL_DIFF").env("GIT_NO_LAZY_FETCH", "1");
 }
 
+/// Leading options for a git whose printed commit messages or names the IDE reads: each commit is
+/// converted to UTF-8 from the encoding it names, instead of being printed in
+/// `i18n.logOutputEncoding`, which defaults to `i18n.commitEncoding`. Not for every git: `git stash`
+/// writes HEAD's subject into its own message in that encoding.
+pub(crate) const UTF8_LOG_OUTPUT: [&str; 2] = ["-c", "i18n.logOutputEncoding=UTF-8"];
+
 /// Builds a `git` command with the environment every invocation needs.
 pub(crate) fn command(root: &Path) -> IdeResult<Command> {
+    command_with_transport(root, false)
+}
+
+fn command_with_transport(root: &Path, settings_transport: bool) -> IdeResult<Command> {
     let restricted = !crate::execution_allowed();
     let binary = if restricted {
         detected_git().ok_or_else(|| IdeError::unavailable("git executable not found"))?.to_path_buf()
@@ -290,7 +315,9 @@ pub(crate) fn command(root: &Path) -> IdeResult<Command> {
         git_binary()?
     };
     let mut cmd = Command::new(binary);
-    if restricted {
+    if restricted && settings_transport {
+        restrict_repository_programs(&mut cmd);
+    } else if restricted {
         restrict(&mut cmd);
     }
     cmd.current_dir(root)
@@ -437,7 +464,34 @@ fn run_raw_env_once(
     }
     session.finish(out.status.success(), &String::from_utf8_lossy(&out.stderr));
     refresh.after();
-    Ok(Output { stdout: out.stdout, stderr: out.stderr, code: out.status.code() })
+    let mut out = Output { stdout: out.stdout, stderr: out.stderr, code: out.status.code() };
+    if diffs_outside_a_repository(args, &out)
+        && let Some(reason) = untrusted(root, env)
+    {
+        out = Output { stdout: Vec::new(), stderr: reason, code: Some(128) };
+    }
+    Ok(out)
+}
+
+/// `git diff` that found no repository and fell back to comparing two paths (`--no-index`), whose
+/// usage then rejects the repository options (`unknown option 'cached'`).
+fn diffs_outside_a_repository(args: &[&str], out: &Output) -> bool {
+    subcommand(args) == "diff"
+        && !args.contains(&"--no-index")
+        && out.code == Some(129)
+        && String::from_utf8_lossy(&out.stderr).contains("git diff --no-index")
+}
+
+/// Git's own explanation when it doesn't trust the repository at `root` (owned by another user,
+/// not listed in `safe.directory`): commands that need a repository stop with it, but `git diff`
+/// treats the folder as no repository at all.
+fn untrusted(root: &Path, env: &[(&str, &std::ffi::OsStr)]) -> Option<Vec<u8>> {
+    let mut cmd = command(root).ok()?;
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.args(["rev-parse", "--git-dir"]).stdin(Stdio::null()).output().ok()?;
+    (!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("dubious ownership")).then_some(out.stderr)
 }
 
 /// `git diff` against the working tree rewrites the index when it meets files whose stat data
@@ -592,7 +646,18 @@ fn suppress_credential_prompts(cmd: &mut Command) {
     }
 }
 
+pub(crate) fn settings_transport(
+    root: &Path,
+    args: &[&str],
+    cancel: &CancellationToken,
+    prompts: bool,
+) -> IdeResult<Output> {
+    let max = if prompts { usize::MAX } else { 1 << 20 };
+    run_capture(root, args, None, cancel, max, Credentials::SettingsSync { prompts }, &[])
+}
+
 enum Credentials {
+    SettingsSync { prompts: bool },
     Interactive,
     Saved,
 }
@@ -609,10 +674,10 @@ fn run_capture(
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
-    let mut cmd = command(root)?;
+    let mut cmd = command_with_transport(root, matches!(credentials, Credentials::SettingsSync { .. }))?;
     match credentials {
-        Credentials::Interactive => {}
-        Credentials::Saved => suppress_credential_prompts(&mut cmd),
+        Credentials::Interactive | Credentials::SettingsSync { prompts: true } => {}
+        Credentials::Saved | Credentials::SettingsSync { prompts: false } => suppress_credential_prompts(&mut cmd),
     }
     cmd.args(args).envs(env.iter().copied());
     let refresh = IndexRefresh::before(root, args, env);
@@ -623,13 +688,31 @@ fn run_capture(
     Ok(out)
 }
 
+enum StdoutSink<'a> {
+    Buffer { max: usize },
+    Lines(&'a mut (dyn FnMut(&[u8]) + Send)),
+}
+
 pub(crate) fn capture_command(
-    mut cmd: Command,
+    cmd: Command,
     stdin: Option<&[u8]>,
     cancel: &CancellationToken,
     max: usize,
     program: &str,
 ) -> IdeResult<Output> {
+    capture_with_stdout(cmd, stdin, cancel, StdoutSink::Buffer { max }, max, true, program)
+}
+
+fn capture_with_stdout(
+    mut cmd: Command,
+    stdin: Option<&[u8]>,
+    cancel: &CancellationToken,
+    stdout_sink: StdoutSink<'_>,
+    stderr_max: usize,
+    fail_on_stderr_overflow: bool,
+    program: &str,
+) -> IdeResult<Output> {
+    use std::io::BufRead;
     if cancel.is_cancelled() {
         return Err(IdeError::cancelled());
     }
@@ -645,78 +728,154 @@ pub(crate) fn capture_command(
             error.into()
         }
     })?;
-    let writer = match (stdin, child.stdin.take()) {
-        (Some(data), Some(mut pipe)) => {
-            let data = data.to_vec();
-            Some(std::thread::spawn(move || {
+    let stdout_pipe = child.stdout.take().expect("piped stdout");
+    let mut stderr_pipe = child.stderr.take().expect("piped stderr");
+    let stdin_pipe = child.stdin.take();
+    std::thread::scope(|scope| {
+        let writer = match (stdin, stdin_pipe) {
+            (Some(data), Some(mut pipe)) => Some(scope.spawn(move || {
                 // A broken pipe just means git stopped reading early; its exit status tells the story.
-                let _ = pipe.write_all(&data);
-            }))
-        }
-        _ => None,
-    };
-    // When both readers finish, their senders disconnect the channel and wake the child wait.
-    let (closed_tx, closed) = mpsc::channel::<()>();
-    let capture = |mut pipe: Box<dyn Read + Send>| {
-        let overflow = overflow.clone();
-        let closed_tx = closed_tx.clone();
-        std::thread::spawn(move || {
+                let _ = pipe.write_all(data);
+            })),
+            _ => None,
+        };
+        // When both readers finish, their senders disconnect the channel and wake the child wait.
+        let (closed_tx, closed) = mpsc::channel::<()>();
+        let out_closed = closed_tx.clone();
+        let out_overflow = overflow.clone();
+        let stdout_max = match stdout_sink {
+            StdoutSink::Buffer { max } => max,
+            StdoutSink::Lines(_) => stderr_max,
+        };
+        let stdout = scope.spawn(move || {
+            let _closed_tx = out_closed;
+            match stdout_sink {
+                StdoutSink::Buffer { max } => {
+                    let mut pipe = stdout_pipe;
+                    let mut bytes = Vec::new();
+                    (&mut pipe).take(max.saturating_add(1) as u64).read_to_end(&mut bytes)?;
+                    if bytes.len() > max {
+                        out_overflow.store(true, std::sync::atomic::Ordering::Release);
+                        std::io::copy(&mut pipe, &mut std::io::sink())?;
+                    }
+                    Ok::<_, std::io::Error>(bytes)
+                }
+                StdoutSink::Lines(on_line) => {
+                    let mut reader = std::io::BufReader::with_capacity(1 << 16, stdout_pipe);
+                    let mut carry = Vec::new();
+                    loop {
+                        if cancel.is_cancelled() {
+                            break;
+                        }
+                        let buf = reader.fill_buf()?;
+                        if buf.is_empty() {
+                            if !carry.is_empty() {
+                                on_line(&carry);
+                            }
+                            break;
+                        }
+                        let mut consumed = 0;
+                        while let Some(pos) = buf[consumed..].iter().position(|&b| b == b'\n') {
+                            let end = consumed + pos + 1;
+                            if carry.is_empty() {
+                                on_line(&buf[consumed..end]);
+                            } else {
+                                carry.extend_from_slice(&buf[consumed..end]);
+                                on_line(&carry);
+                                carry.clear();
+                            }
+                            consumed = end;
+                        }
+                        if consumed < buf.len() {
+                            carry.extend_from_slice(&buf[consumed..]);
+                        }
+                        let len = buf.len();
+                        reader.consume(len);
+                    }
+                    Ok(Vec::new())
+                }
+            }
+        });
+        let err_overflow = overflow.clone();
+        let stderr = scope.spawn(move || {
             let _closed_tx = closed_tx;
             let mut bytes = Vec::new();
-            (&mut pipe).take(max.saturating_add(1) as u64).read_to_end(&mut bytes)?;
-            if bytes.len() > max {
-                overflow.store(true, std::sync::atomic::Ordering::Release);
-                std::io::copy(&mut pipe, &mut std::io::sink())?;
+            (&mut stderr_pipe).take(stderr_max.saturating_add(1) as u64).read_to_end(&mut bytes)?;
+            if bytes.len() > stderr_max {
+                if fail_on_stderr_overflow {
+                    err_overflow.store(true, std::sync::atomic::Ordering::Release);
+                } else {
+                    bytes.truncate(stderr_max);
+                }
+                std::io::copy(&mut stderr_pipe, &mut std::io::sink())?;
             }
-            Ok(bytes)
-        })
-    };
-    let stdout = capture(Box::new(child.stdout.take().expect("piped stdout")));
-    let stderr = capture(Box::new(child.stderr.take().expect("piped stderr")));
-    drop(closed_tx);
-    let mut pipes_open = true;
-    let mut backoff = Duration::from_micros(100);
-    let status = loop {
-        if cancel.is_cancelled() || overflow.load(std::sync::atomic::Ordering::Acquire) {
-            terminate_tree(&mut child, KILL_GRACE);
-            let _ = stdout.join();
-            let _ = stderr.join();
-            if let Some(w) = writer {
-                let _ = w.join();
+            Ok::<_, std::io::Error>(bytes)
+        });
+        let mut pipes_open = true;
+        let mut backoff = Duration::from_micros(100);
+        let status = loop {
+            if cancel.is_cancelled() || overflow.load(std::sync::atomic::Ordering::Acquire) {
+                terminate_tree(&mut child, KILL_GRACE);
+                let _ = stdout.join();
+                let _ = stderr.join();
+                if let Some(w) = writer {
+                    let _ = w.join();
+                }
+                return Err(if cancel.is_cancelled() {
+                    IdeError::cancelled()
+                } else {
+                    IdeError::invalid(format!("{program} output exceeds {stdout_max} bytes"))
+                });
             }
-            return Err(if cancel.is_cancelled() {
-                IdeError::cancelled()
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if pipes_open {
+                // Cancellation and overflow are only noticed between wake-ups, so wait at most one
+                // `POLL` for them; the pipes closing ends the wait at once.
+                pipes_open = !matches!(closed.recv_timeout(POLL), Err(mpsc::RecvTimeoutError::Disconnected));
             } else {
-                IdeError::invalid(format!("{program} output exceeds {max} bytes"))
-            });
+                // Reap promptly after EOF, but back off if the child keeps running without its pipes.
+                std::thread::sleep(backoff);
+                backoff = (backoff * 2).min(POLL);
+            }
+        };
+        if let Some(w) = writer {
+            let _ = w.join();
         }
-        if let Some(status) = child.try_wait()? {
-            break status;
+        let join = |thread: std::thread::ScopedJoinHandle<'_, std::io::Result<Vec<u8>>>| {
+            thread
+                .join()
+                .map_err(|_| IdeError::internal(format!("{program} output reader panicked")))?
+                .map_err(IdeError::from)
+        };
+        let out = Output { stdout: join(stdout)?, stderr: join(stderr)?, code: status.code() };
+        if out.stdout.len() > stdout_max || (fail_on_stderr_overflow && out.stderr.len() > stderr_max) {
+            return Err(IdeError::invalid(format!("{program} output exceeds {stdout_max} bytes")));
         }
-        if pipes_open {
-            // Cancellation and overflow are only noticed between wake-ups, so wait at most one
-            // `POLL` for them; the pipes closing ends the wait at once.
-            pipes_open = !matches!(closed.recv_timeout(POLL), Err(mpsc::RecvTimeoutError::Disconnected));
-        } else {
-            // Reap promptly after EOF, but back off if the child keeps running without its pipes.
-            std::thread::sleep(backoff);
-            backoff = (backoff * 2).min(POLL);
-        }
-    };
-    if let Some(w) = writer {
-        let _ = w.join();
+        Ok(out)
+    })
+}
+
+/// Hands git's stdout to `on_line` one line at a time (each with its `\n`, if any) instead
+/// of holding it, for output too large to keep; cancellation kills git. Fails like
+/// [`run_cancellable`] on a non-zero exit status.
+pub(crate) fn run_cancellable_lines(
+    root: &Path,
+    args: &[&str],
+    cancel: &CancellationToken,
+    on_line: &mut (dyn FnMut(&[u8]) + Send),
+) -> IdeResult<()> {
+    const STDERR_MAX: usize = 1 << 20;
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
     }
-    let join = |thread: std::thread::JoinHandle<std::io::Result<Vec<u8>>>| {
-        thread
-            .join()
-            .map_err(|_| IdeError::internal(format!("{program} output reader panicked")))?
-            .map_err(IdeError::from)
-    };
-    let out = Output { stdout: join(stdout)?, stderr: join(stderr)?, code: status.code() };
-    if out.stdout.len() > max || out.stderr.len() > max {
-        return Err(IdeError::invalid(format!("{program} output exceeds {max} bytes")));
-    }
-    Ok(out)
+    let mut cmd = command(root)?;
+    cmd.args(args);
+    let mut session = CommandSession::start(&mut cmd);
+    let out = capture_with_stdout(cmd, None, cancel, StdoutSink::Lines(on_line), STDERR_MAX, false, "git")?;
+    session.finish(out.code == Some(0), &String::from_utf8_lossy(&out.stderr));
+    if out.code == Some(0) { Ok(()) } else { Err(failure(args, &out.stderr, b"", out.code)) }
 }
 
 /// Runs git and maps a non-zero exit status to an error carrying git's message.
@@ -1055,6 +1214,7 @@ mod restrict_tests {
     fn restrict_names_a_verifier_git_opens_directly_and_cannot_find() {
         let mut cmd = Command::new("git");
         restrict(&mut cmd);
+        assert_eq!(cmd.get_envs().find(|(key, _)| *key == "GIT_ALLOW_PROTOCOL").unwrap().1, Some("".as_ref()));
         let args: Vec<_> = cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
         let programs: Vec<_> = args.iter().filter_map(|arg| arg.split_once(".program=")).collect();
         assert_eq!(programs.len(), 4, "{args:?}");
@@ -1198,7 +1358,7 @@ mod index_lock_tests {
         // Hooks run only in a trusted repository.
         let _scope = crate::ExecutionScope::enter(true);
         let out = run_raw(dir.path(), &["switch", "-q", "other"], None).unwrap();
-        assert_eq!(out.code, Some(1));
+        assert_eq!(out.code, Some(1), "{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(std::fs::read_to_string(dir.path().join("hook-runs")).unwrap(), "ran\n");
         assert_eq!(run(dir.path(), &["branch", "--show-current"], None).unwrap().stdout_str().trim(), "other");
     }
@@ -1347,5 +1507,46 @@ mod capture_tests {
         canceller.join().unwrap();
         assert_eq!(error.to_string(), IdeError::cancelled().to_string());
         assert!(start.elapsed() < Duration::from_secs(30));
+    }
+}
+
+// Git for Windows ignores GIT_TEST_ASSUME_DIFFERENT_OWNER.
+#[cfg(all(test, not(windows)))]
+mod untrusted_tests {
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) {
+        assert!(Command::new("git").current_dir(dir).args(args).status().unwrap().success(), "git {args:?}");
+    }
+
+    /// #8604: a repository Git doesn't trust made `git diff --cached` fail with the usage of
+    /// `git diff --no-index`; the error now carries Git's own explanation and fix.
+    #[test]
+    fn a_diff_in_an_untrusted_repository_reports_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q"]);
+        std::fs::write(root.join("f"), "a").unwrap();
+        git(root, &["add", "f"]);
+        git(root, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "i"]);
+        let args = ["diff", "--cached", "--name-status", "-z", "HEAD", "--"];
+        assert!(run_env(root, &args, None, &[]).is_ok());
+
+        // CI runner images trust every directory (`safe.directory = *` in system/global config).
+        let other_owner = [
+            ("GIT_TEST_ASSUME_DIFFERENT_OWNER", std::ffi::OsStr::new("1")),
+            ("GIT_CONFIG_NOSYSTEM", std::ffi::OsStr::new("1")),
+            ("GIT_CONFIG_GLOBAL", std::ffi::OsStr::new("/dev/null")),
+        ];
+        let Err(error) = run_env(root, &args, None, &other_owner) else { panic!("the diff succeeded") };
+        let message = error.message;
+        assert!(message.contains("dubious ownership") && message.contains("safe.directory"), "{message}");
+        assert!(!message.contains("--no-index"), "{message}");
+
+        // Comparing two paths on purpose keeps its own result.
+        std::fs::write(root.join("g"), "b").unwrap();
+        let out =
+            run_raw_env(root, &["diff", "--no-ext-diff", "--no-index", "--", "f", "g"], None, &other_owner).unwrap();
+        assert_eq!(out.code, Some(1), "{}", String::from_utf8_lossy(&out.stderr));
     }
 }

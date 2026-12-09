@@ -6,13 +6,81 @@
  * A chip moves and deletes as one piece. Backspace right after one turns it back into its
  * text to edit (the completion opens on it); it folds again once the caret leaves it.
  *
+ * Web links (`https://…`, `[label](url)`) are chips too, once the caret leaves them: a click
+ * opens the page.
+ *
  * A ``` block (pasted code or terminal output) is a card while the caret is outside it; a click
  * on the card, or the caret at its end, opens it as text.
  */
 import { EditorState, StateEffect, StateField, type Extension, type Range, type Text } from "@codemirror/state";
-import { Decoration, EditorView, WidgetType, keymap, type DecorationSet } from "@codemirror/view";
-import { fencedBlocks, isQuoteLine, messageTokens, parseMention, type FileRef, type Mention } from "./composerModel";
-import { chipElement, chipStyles, codeCardElement, openReference } from "./ReferenceChip";
+import { invertedEffects } from "@codemirror/commands";
+import { Decoration, EditorView, WidgetType, hoverTooltip, keymap, type DecorationSet } from "@codemirror/view";
+import type { AgentCommand, AgentImage } from "@/bindings";
+import { tx } from "@/platform/i18n";
+import {
+  commandArgHintAt,
+  fencedBlocks,
+  isQuoteLine,
+  messageTokens,
+  parseMention,
+  type FileRef,
+  type Mention,
+} from "./composerModel";
+import { linkSpans } from "./composerLinks";
+import { chipElement, chipStyles, codeCardElement, linkChipElement, openReference } from "./ReferenceChip";
+import { imagePlaceholders, retainedImages } from "./composerImages";
+import { imageSrc } from "./imageActions";
+import styles from "./Composer.module.css";
+
+export const setComposerImages = StateEffect.define<AgentImage[]>();
+export const composerImages = StateField.define<{ images: AgentImage[]; marks: DecorationSet }>({
+  create: () => ({ images: [], marks: Decoration.none }),
+  update(previous, tr) {
+    const input = tr.effects.find((effect) => effect.is(setComposerImages))?.value ?? previous.images;
+    if (input === previous.images && !tr.docChanged) return previous;
+    const text = tr.newDoc.toString();
+    const images = retainedImages(text, input);
+    const marks = Decoration.set(
+      imagePlaceholders(text, images).map(({ from, to }) =>
+        Decoration.mark({ class: styles.inlineImage }).range(from, to),
+      ),
+    );
+    return { images, marks };
+  },
+});
+
+export function composerImageExtensions(): Extension {
+  return [
+    composerImages,
+    EditorView.decorations.from(composerImages, (value) => value.marks),
+    EditorView.atomicRanges.of((view) => view.state.field(composerImages).marks),
+    invertedEffects.of((tr) => {
+      const before = tr.startState.field(composerImages).images;
+      return before === tr.state.field(composerImages).images ? [] : [setComposerImages.of(before)];
+    }),
+    hoverTooltip((view, pos, side) => {
+      const { doc } = view.state;
+      const marker = imagePlaceholders(doc.toString(), view.state.field(composerImages).images).find(
+        ({ from, to }) => (pos > from || (pos === from && side > 0)) && (pos < to || (pos === to && side < 0)),
+      );
+      if (!marker) return null;
+      return {
+        pos: marker.from,
+        end: marker.to,
+        above: true,
+        create() {
+          const dom = document.createElement("div");
+          dom.className = styles.inlineImagePreview!;
+          const image = document.createElement("img");
+          image.src = imageSrc(marker.image);
+          image.alt = marker.image.name ?? tx("Image");
+          dom.append(image);
+          return { dom };
+        },
+      };
+    }),
+  ];
+}
 
 /** The draft's referenced files: mentions of these are chips. */
 export const setReferences = StateEffect.define<readonly FileRef[]>();
@@ -24,34 +92,54 @@ const references = StateField.define<readonly FileRef[]>({
   },
 });
 
+/** Available slash commands: drives the inline argument hint after `/command `. */
+export const setCommands = StateEffect.define<readonly AgentCommand[]>();
+const commandsField = StateField.define<readonly AgentCommand[]>({
+  create: () => [],
+  update(value, tr) {
+    for (const e of tr.effects) if (e.is(setCommands)) return e.value;
+    return value;
+  },
+});
+
+/** A reference or link drawn as a chip. */
 interface Chip {
   from: number;
   to: number;
-  path: string;
-  mention: Mention;
 }
 
-/** `@` and `/` tokens of the line around `pos`, in document positions. */
-function lineTokens(doc: Text, pos: number) {
+interface LineToken {
+  kind: "file" | "command" | "link";
+  from: number;
+  to: number;
+  value: string;
+  /** A link's URL and label. */
+  url?: string;
+  label?: string | null;
+}
+
+/** `@`, `/` and link tokens of the line around `pos`, in document positions. */
+function lineTokens(doc: Text, pos: number): LineToken[] {
   const line = doc.lineAt(pos);
-  const out: {
-    kind: "file" | "command";
-    from: number;
-    to: number;
-    value: string;
-  }[] = [];
+  const links: LineToken[] = linkSpans(line.text).map((l) => ({
+    kind: "link",
+    from: line.from + l.from,
+    to: line.from + l.to,
+    value: line.text.slice(l.from, l.to),
+    url: l.url,
+    label: l.label,
+  }));
+  const out: LineToken[] = [...links];
   let offset = line.from;
   for (const token of messageTokens(line.text)) {
-    if (token.kind !== "text")
-      out.push({
-        kind: token.kind,
-        from: offset,
-        to: offset + token.value.length,
-        value: token.value,
-      });
-    offset += token.value.length;
+    const from = offset;
+    const to = offset + token.value.length;
+    offset = to;
+    // `@` or `/` inside a link (its label or URL) is part of it.
+    if (token.kind === "text" || links.some((l) => from < l.to && to > l.from)) continue;
+    out.push({ kind: token.kind, from, to, value: token.value });
   }
-  return out;
+  return out.sort((a, b) => a.from - b.from);
 }
 
 const unfold = StateEffect.define<number>();
@@ -63,7 +151,7 @@ const unfolded = StateField.define<number | null>({
     if (value === null) return null;
     const start = tr.changes.mapPos(value, 1);
     const head = tr.state.selection.main.head;
-    const token = lineTokens(tr.state.doc, start).find((t) => t.from === start && t.kind === "file");
+    const token = lineTokens(tr.state.doc, start).find((t) => t.from === start && t.kind !== "command");
     return token && head > token.from && head <= token.to ? start : null;
   },
 });
@@ -73,28 +161,65 @@ class ChipWidget extends WidgetType {
     readonly path: string,
     readonly mention: Mention,
     readonly text: string,
+    readonly selected: boolean,
   ) {
     super();
   }
   eq(other: ChipWidget) {
-    return other.path === this.path && other.text === this.text;
+    return other.path === this.path && other.text === this.text && other.selected === this.selected;
+  }
+  updateDOM(dom: HTMLElement, _view: EditorView, from: ChipWidget) {
+    if (from.path !== this.path || from.text !== this.text) return false;
+    dom.classList.toggle(chipStyles.selected!, this.selected);
+    return true;
   }
   toDOM(view: EditorView) {
-    const chip = chipElement(this.path, this.mention, () => {
-      const from = view.posAtDOM(chip);
-      const at = view.state.field(painted).chips.find((c) => c.from === from);
-      if (!at) return;
-      // The space typed after the reference goes with it.
-      const end = view.state.sliceDoc(at.to, at.to + 1) === " " ? at.to + 1 : at.to;
-      view.dispatch({ changes: { from: at.from, to: end }, userEvent: "delete" });
-      view.focus();
-    });
+    const chip: HTMLElement = chipElement(this.path, this.mention, () => removeChip(view, chip));
+    chip.classList.toggle(chipStyles.selected!, this.selected);
     // Keep the editor's focus and caret; a click opens the file.
     chip.addEventListener("mousedown", (e) => e.preventDefault());
     chip.addEventListener("click", (e) => {
       e.stopPropagation();
       openReference(this.path, this.mention);
     });
+    return chip;
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
+/** Deletes the chip at `dom`, with the space typed after it. */
+function removeChip(view: EditorView, dom: HTMLElement) {
+  const from = view.posAtDOM(dom);
+  const at = view.state.field(painted).chips.find((c) => c.from === from);
+  if (!at) return;
+  const end = view.state.sliceDoc(at.to, at.to + 1) === " " ? at.to + 1 : at.to;
+  view.dispatch({ changes: { from: at.from, to: end }, userEvent: "delete" });
+  view.focus();
+}
+
+class LinkChipWidget extends WidgetType {
+  constructor(
+    readonly url: string,
+    readonly label: string | null,
+    readonly selected: boolean,
+  ) {
+    super();
+  }
+  eq(other: LinkChipWidget) {
+    return other.url === this.url && other.label === this.label && other.selected === this.selected;
+  }
+  updateDOM(dom: HTMLElement, _view: EditorView, from: LinkChipWidget) {
+    if (from.url !== this.url || from.label !== this.label) return false;
+    dom.classList.toggle(chipStyles.selected!, this.selected);
+    return true;
+  }
+  toDOM(view: EditorView) {
+    const chip: HTMLElement = linkChipElement(this.url, this.label, () => removeChip(view, chip));
+    chip.classList.toggle(chipStyles.selected!, this.selected);
+    // Keep the editor's focus and caret.
+    chip.addEventListener("mousedown", (e) => e.preventDefault());
     return chip;
   }
   ignoreEvent() {
@@ -140,6 +265,25 @@ class CodeCardWidget extends WidgetType {
   }
 }
 
+class ArgHintWidget extends WidgetType {
+  constructor(readonly hint: string) {
+    super();
+  }
+  eq(other: ArgHintWidget) {
+    return other.hint === this.hint;
+  }
+  toDOM() {
+    const el = document.createElement("span");
+    el.className = chipStyles.argHint!;
+    el.setAttribute("aria-hidden", "true");
+    el.textContent = this.hint;
+    return el;
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
 const quoteMarker = Decoration.replace({});
 const codeLine = Decoration.line({ class: chipStyles.codeLine });
 
@@ -158,7 +302,9 @@ function paint(state: EditorState): Painted {
   const chips: Chip[] = [];
   const cards: { from: number; to: number }[] = [];
   const { doc } = state;
-  const head = state.selection.main.head;
+  const selection = state.selection.main;
+  const head = selection.head;
+  const selected = (token: LineToken) => !selection.empty && selection.from < token.to && selection.to > token.from;
   // Line numbers (1-based) inside ``` blocks: no chips or quotes there.
   const coded = new Set<number>();
   for (const fence of fencedBlocks(doc.toString().split("\n"))) {
@@ -193,6 +339,20 @@ function paint(state: EditorState): Painted {
         decorations.push(Decoration.mark({ class: chipStyles.command }).range(token.from, token.to));
         continue;
       }
+      if (token.kind === "link") {
+        // Still being typed or pasted (the caret at its end), or opened to edit: as text.
+        if (editing === token.from || (selection.empty && head > token.from && head <= token.to)) {
+          decorations.push(Decoration.mark({ class: chipStyles.pending }).range(token.from, token.to));
+          continue;
+        }
+        const chip = Decoration.replace({
+          widget: new LinkChipWidget(token.url!, token.label ?? null, selected(token)),
+        });
+        decorations.push(chip.range(token.from, token.to));
+        atomic.push(chip.range(token.from, token.to));
+        chips.push({ from: token.from, to: token.to });
+        continue;
+      }
       const mention = parseMention(token.value);
       const ref = mention && refs.find((f) => f.rel === mention.rel);
       if (!mention || !ref || editing === token.from) {
@@ -200,12 +360,16 @@ function paint(state: EditorState): Painted {
         continue;
       }
       const chip = Decoration.replace({
-        widget: new ChipWidget(ref.path, mention, token.value),
+        widget: new ChipWidget(ref.path, mention, token.value, selected(token)),
       });
       decorations.push(chip.range(token.from, token.to));
       atomic.push(chip.range(token.from, token.to));
-      chips.push({ from: token.from, to: token.to, path: ref.path, mention });
+      chips.push({ from: token.from, to: token.to });
     }
+  }
+  const argHint = commandArgHintAt(doc.toString(), head, state.field(commandsField));
+  if (argHint) {
+    decorations.push(Decoration.widget({ widget: new ArgHintWidget(argHint), side: 1 }).range(head));
   }
   return {
     decorations: Decoration.set(decorations, true),
@@ -218,12 +382,17 @@ function paint(state: EditorState): Painted {
 const painted = StateField.define<Painted>({
   create: paint,
   update(value, tr) {
-    // A ``` block opens while the caret is in it.
-    const fences = tr.selection && tr.state.doc.toString().includes("```");
+    // A ``` block opens while the caret is in it; a link is text while the caret is at its end;
+    // a leading `/command ` shows its inline argument hint only while the caret sits at the end.
+    const doc = tr.selection && tr.state.doc.toString();
+    const selectionSensitive = !!doc && (doc.includes("```") || doc.includes("://") || doc.trimStart().startsWith("/"));
     const changed =
       tr.docChanged ||
-      fences ||
-      tr.effects.some((e) => e.is(setReferences) || e.is(unfold)) ||
+      selectionSensitive ||
+      (tr.selection &&
+        value.chips.length > 0 &&
+        (!tr.startState.selection.main.empty || !tr.newSelection.main.empty)) ||
+      tr.effects.some((e) => e.is(setReferences) || e.is(setCommands) || e.is(unfold)) ||
       tr.startState.field(unfolded) !== tr.state.field(unfolded);
     return changed ? paint(tr.state) : value;
   },
@@ -249,5 +418,5 @@ const unfoldOnBackspace = keymap.of([
 ]);
 
 export function referenceExtensions(): Extension {
-  return [references, unfolded, painted, unfoldOnBackspace];
+  return [references, commandsField, unfolded, painted, unfoldOnBackspace];
 }

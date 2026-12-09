@@ -27,14 +27,15 @@ impl Workspace {
         self.projects.first().is_none_or(|p| p != root)
     }
 
-    pub fn display_name(&self, root: &Path, primary: &str) -> String {
+    /// `name_of`: the name File › Rename Project… gave a member, else its folder name is shown.
+    pub fn display_name(&self, root: &Path, primary: &str, name_of: impl Fn(&Path) -> Option<String>) -> String {
         if self.is_container(root) {
             return self.name.clone();
         }
         match self.projects.get(1) {
             Some(other) => format!(
                 "{primary}, {}{}",
-                other.file_name().unwrap_or_default().to_string_lossy(),
+                name_of(other).unwrap_or_else(|| other.file_name().unwrap_or_default().to_string_lossy().into_owned()),
                 if self.projects.len() > 2 { "..." } else { "" }
             ),
             None => primary.to_owned(),
@@ -53,7 +54,25 @@ impl Workspace {
             return Err(IdeError::invalid("Unsupported workspace version"));
         }
         workspace.name = valid_name(&workspace.name)?;
-        workspace.projects = normalize_projects(root, workspace.projects)?;
+        workspace.projects = match normalize_projects(root, workspace.projects.clone()) {
+            Ok(projects) => projects,
+            // A file written elsewhere (an older release, another machine) must not make its
+            // folder impossible to open: keep the projects that are valid together and leave
+            // the file as it is until the workspace is saved again.
+            Err(error) => {
+                let mut kept = Vec::new();
+                for project in workspace.projects {
+                    let mut candidate = kept.clone();
+                    candidate.push(project.clone());
+                    match normalize_projects(root, candidate) {
+                        Ok(projects) => kept = projects,
+                        Err(e) => tracing::warn!("workspace {}: skipping {}: {e}", root.display(), project.display()),
+                    }
+                }
+                tracing::warn!("workspace {}: {error}", root.display());
+                kept
+            }
+        };
         Ok(Some(workspace))
     }
 
@@ -216,15 +235,35 @@ mod tests {
         assert!(!nested.is_container(&b));
         let saved = Workspace::attach(&a, "A", vec![a.clone(), b.clone()]).unwrap();
         assert_eq!(Workspace::load(&a).unwrap(), Some(saved.clone()));
-        assert_eq!(saved.display_name(&a, "Primary"), "Primary, b");
+        assert_eq!(saved.display_name(&a, "Primary", |_| None), "Primary, b");
+        assert_eq!(saved.display_name(&a, "Primary", |_| Some("Renamed".into())), "Primary, Renamed");
         assert!(Workspace::save(&a, "A", vec![b.clone()], false).is_err());
         let saved = Workspace::save(&a, "A", vec![a.clone(), b, c], false).unwrap();
-        assert_eq!(saved.display_name(&a, "Primary"), "Primary, b...");
+        assert_eq!(saved.display_name(&a, "Primary", |_| None), "Primary, b...");
         let container = root.join("container");
         Workspace::save(&container, "Container", vec![], true).unwrap();
         assert!(Workspace::save(&a, "A", vec![a.clone(), container], false).is_err());
         assert!(Workspace::save(&a, "A", vec![root.clone()], false).is_err());
         assert!(Workspace::save(&root.join("other"), "Other", vec![a, root], true).is_err());
+    }
+
+    #[test]
+    fn open_tolerates_a_workspace_file_stored_inside_its_linked_projects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let project = base.join("openidea");
+        let sibling = base.join("sibling");
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        // A manifest no current write path accepts: it links the folder that contains it.
+        let stored = serde_json::json!({"version": 1, "name": "openidea", "projects": [&project, &base, &sibling]});
+        std::fs::write(project.join(FILE), stored.to_string()).unwrap();
+        let loaded = Workspace::load(&project).unwrap().unwrap();
+        // Opening keeps the projects that are valid together; the file is left as it was.
+        assert_eq!(loaded.projects, vec![project.clone(), sibling.clone()]);
+        assert_eq!(std::fs::read_to_string(project.join(FILE)).unwrap(), stored.to_string());
+        // Writing the same shape is still rejected.
+        assert!(Workspace::save(&project, "openidea", vec![project.clone(), base], false).is_err());
     }
 
     #[test]
@@ -283,15 +322,18 @@ mod tests {
         write(&root, &[&root, &local.join("member")]);
         assert_eq!(Workspace::load(&root).unwrap().unwrap().projects, [root.clone(), local.join("member")]);
 
-        write(&root, &[&root, &share.join("member")]);
-        let error = Workspace::load(&root).unwrap_err();
-        assert!(error.message.starts_with(REFUSED), "{}", error.message);
+        // Opening skips a refused folder; the error says it was refused before being looked up.
+        let refused = |projects: Vec<PathBuf>| {
+            write(&root, &projects.iter().map(PathBuf::as_path).collect::<Vec<_>>());
+            let error = normalize_projects(&root, projects).unwrap_err();
+            assert!(error.message.starts_with(REFUSED), "{}", error.message);
+            assert_eq!(Workspace::load(&root).unwrap().unwrap().projects, std::slice::from_ref(&root));
+        };
+        refused(vec![root.clone(), share.join("member")]);
 
         // A linked folder's own workspace file names its primary folder.
         write(&root.join("sub"), &[&share.join("member")]);
-        write(&root, &[&root, Path::new("sub")]);
-        let error = Workspace::load(&root).unwrap_err();
-        assert!(error.message.starts_with(REFUSED), "{}", error.message);
+        refused(vec![root.clone(), PathBuf::from("sub")]);
 
         // A workspace that is on the share links that share's folders.
         std::fs::remove_file(root.join("sub").join(FILE)).unwrap();

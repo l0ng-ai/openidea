@@ -21,6 +21,9 @@ export interface DotnetTargetContext {
 export const isDotnetSolutionPath = (path: string) => /\.slnx?$/i.test(path);
 export const isDotnetProjectPath = (path: string) => /\.(?:cs|fs|vb)proj$/i.test(path);
 
+/** What `dotnet format` takes: it has no F# support. */
+export const isDotnetFormatPath = (path: string) => /\.(?:slnx?|(?:cs|vb)proj)$/i.test(path);
+
 /** The project of `file`: the deepest enclosing project directory, if any. */
 function projectOf(file: string, projects: DotnetTargetContext["model"]["projects"]) {
   const around = projects

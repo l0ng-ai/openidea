@@ -17,7 +17,8 @@ import {
 } from "./changelists";
 import { gitPersonKey, readConfiguredGitIdentity } from "./gitIdentity";
 import { stagingAreaOn } from "./staging";
-import { currentRepo, useVcs } from "./store";
+import { currentPlan } from "./commitSelection";
+import { useVcs, vcsKindOf } from "./store";
 
 export type AmendPreview =
   | { root: string; status: "loading" }
@@ -61,10 +62,14 @@ interface CommitState extends CommitAuthorDetails {
   diffPreview: boolean;
   /** Whether the Commit tool window previews the selection's diff beside the changes (#1599). */
   commitDiffPreview: boolean;
+  /** Whether the Commit dialog shows the selection's diff below the changes and message. */
+  dialogDiffPreview: boolean;
   /** User overrides of the inclusion checkboxes (absolute path → state). */
   checks: Map<string, CheckState>;
   /** Staged repositories the user unchecked for this commit. */
   excludedStagedRepos: ReadonlySet<string>;
+  /** The changelist the Commit Changes dialog shows and commits (its Changelist chooser); null outside it. */
+  dialogList: string | null;
   /** Changed blocks left out of the commit (absolute path → `hunkKeys`) of `hunks` files. */
   excludedHunks: Map<string, Set<string>>;
   /** Excluded offsets in partially included blocks (path, hunk key, side). */
@@ -77,6 +82,8 @@ interface CommitState extends CommitAuthorDetails {
   unstagedSelection: string[];
   /** Bumped to focus the message field. */
   focusTick: number;
+  /** Commit… asked for the message: the Commit window gives it the focus on activation instead of the changes tree. */
+  messageFocus: boolean;
   /** Bumped to open the commit message history popup. */
   historyTick: number;
   checkResult: (CommitCheckRun & { stale?: boolean }) | null;
@@ -114,14 +121,17 @@ export const useCommit = create<CommitState>(() => ({
   ignoredVisibility: new Map(),
   diffPreview: readBool("openidea.vcs.diffPreview", true),
   commitDiffPreview: readBool("openidea.vcs.commitDiffPreview", false),
+  dialogDiffPreview: readBool("openidea.vcs.commitDialogDiffPreview", true),
   checks: new Map(),
   excludedStagedRepos: new Set(),
+  dialogList: null,
   excludedHunks: new Map(),
   excludedHunkLines: new Map(),
   selection: [],
   selectionKeys: [],
   unstagedSelection: [],
   focusTick: 0,
+  messageFocus: false,
   historyTick: 0,
   checkResult: null,
   operation: null,
@@ -233,6 +243,15 @@ export function setDiffPreview(v: boolean) {
   useCommit.setState({ diffPreview: v });
   try {
     localStorage.setItem("openidea.vcs.diffPreview", String(v));
+  } catch {
+    // ignore
+  }
+}
+
+export function setDialogDiffPreview(v: boolean) {
+  useCommit.setState({ dialogDiffPreview: v });
+  try {
+    localStorage.setItem("openidea.vcs.commitDialogDiffPreview", String(v));
   } catch {
     // ignore
   }
@@ -451,24 +470,35 @@ export async function setAmend(on: boolean, target: EarlierAmend | null = null) 
   }
   const current = () => request === amendRequest && useCommit.getState().amend && useVcs.getState().root === project;
   let head = target?.commit;
-  try {
-    if (!head)
-      [head] = await call(
-        commands.vcsLog(previewRoot ?? currentRepo(), {
-          branch: "HEAD",
-          path: null,
-          author: null,
-          text: null,
-          range: null,
-          skip: 0,
-          limit: 1,
-        }),
-      );
-  } catch {
-    // No commits yet.
+  let messages = head ? [head.message] : [];
+  if (!head) {
+    // As IDEA: the single root's HEAD; with several, the HEAD of each repository the included
+    // files belong to (their messages joined), and none while nothing is included.
+    const sources = previewRoot ? [previewRoot] : amendedRepositories();
+    const heads = await Promise.all(
+      sources.map((repo) =>
+        call(
+          commands.vcsLog(repo, {
+            branch: "HEAD",
+            path: null,
+            author: null,
+            text: null,
+            range: null,
+            skip: 0,
+            limit: 1,
+          }),
+        ).then(
+          ([commit]) => commit,
+          // No commits yet.
+          () => undefined,
+        ),
+      ),
+    );
+    if (previewRoot) head = heads[0];
+    messages = heads.flatMap((commit) => (commit ? [commit.message] : []));
   }
   if (!current()) return;
-  const last = head?.message.replace(/\s+$/, "");
+  const last = [...new Set(messages.map((m) => m.replace(/\s+$/, "")).filter((m) => m.trim()))].join("\n");
   const beforeMessage = useCommit.getState().message;
   if (last && beforeMessage.trim() !== last.trim()) {
     if (!amendData) rememberMessage(beforeMessage);
@@ -505,6 +535,12 @@ export async function setAmend(on: boolean, target: EarlierAmend | null = null) 
     return;
   }
   if (current()) useCommit.setState({ amendPreview: null });
+}
+
+/** With several repositories, those holding the included files; none while nothing is included. */
+function amendedRepositories(): Array<string | null> {
+  const plan = currentPlan();
+  return plan.included.length ? plan.repositories : [];
 }
 
 function resetAmendDraft() {
@@ -557,7 +593,8 @@ export function keepMessageAfterCommit(committed: string, clear: boolean, finish
     finished.root &&
     (active || (finished.text !== null && readDraft(finished.root, finished.list) === finished.text))
   ) {
-    writeDraft(finished.root, finished.list, clear ? "" : null);
+    // Clear drops it. Otherwise the message left in the field is the next draft, including after a restart.
+    writeDraft(finished.root, finished.list, clear ? "" : messageAfterCommit(committed, false) || null);
   }
   if (!active) return;
   const message = messageAfterCommit(committed, clear);
@@ -616,7 +653,7 @@ function includedChangelist(checks = useCommit.getState().checks): string {
 /** Prefills and restores Git's messages around operations while preserving the draft. */
 export function installCommitMessages(): () => void {
   const repoFor = (s: ReturnType<typeof useVcs.getState>) =>
-    s.root ? (s.repo ?? s.roots[0] ?? (s.available ? s.root : null)) : null;
+    s.root ? (s.repo ?? s.roots[0] ?? (s.available && s.unavailableRoots.length === 0 ? s.root : null)) : null;
   let stopMessages: (() => void) | undefined;
   const syncAppliedCommit = () => {
     const { prepared, pendingApply } = latestMessages;
@@ -741,6 +778,11 @@ export function installCommitMessages(): () => void {
       return;
     }
     if (repoFor(s) !== repoFor(prev)) watchMessages(s);
+    // Amend is Git's: a root of another system selected turns it off, so a hidden checkbox
+    // cannot enable a commit with nothing chosen.
+    if ((s.repo !== prev.repo || s.kinds !== prev.kinds) && useCommit.getState().amend && vcsKindOf() !== "git") {
+      void setAmend(false);
+    }
     if (s.status !== prev.status) {
       syncAppliedCommit();
       syncChangelist();

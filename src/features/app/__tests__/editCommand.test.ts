@@ -5,6 +5,9 @@ import { EditorView } from "@codemirror/view";
 import { editCommand } from "../appActions";
 import * as contributions from "@/workbench/contributions";
 
+const { readClipboardPlainText } = vi.hoisted(() => ({ readClipboardPlainText: vi.fn() }));
+vi.mock("@/platform/clipboard", () => ({ readClipboardPlainText }));
+
 describe("Edit menu Undo / Redo", () => {
   let view: EditorView | null = null;
   afterEach(() => {
@@ -49,5 +52,23 @@ describe("Edit menu Undo / Redo", () => {
     expect(source).toBe("backend edited");
     expect(view.state.doc.toString()).toBe("local edit");
     parent.remove();
+  });
+});
+
+describe("Edit menu Paste", () => {
+  let view: EditorView | null = null;
+  afterEach(() => {
+    view?.destroy();
+    view = null;
+    vi.restoreAllMocks();
+  });
+
+  it("pastes a Windows clipboard as one document line per clipboard line", async () => {
+    view = new EditorView({ state: EditorState.create({ doc: "" }), parent: document.body });
+    view.contentDOM.focus();
+    readClipboardPlainText.mockResolvedValue("one\r\ntwo\r\nthree");
+    await editCommand("paste")();
+    expect(view.state.doc.lines).toBe(3);
+    expect(view.state.doc.toString()).toBe("one\ntwo\nthree");
   });
 });

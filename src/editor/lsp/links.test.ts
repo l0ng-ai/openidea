@@ -1,11 +1,66 @@
-import { describe, expect, it } from "vitest";
-import { Text } from "@codemirror/state";
-import { fragmentOffset, linkReference, looksLikePath, resolvePath, textReference } from "./links";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { EditorState, Text } from "@codemirror/state";
+import type { commands } from "@/platform/ipc";
+
+const isTauri = vi.hoisted(() => vi.fn(() => true));
+const fsEntryKind = vi.hoisted(() => vi.fn<typeof commands.fsEntryKind>());
+const fsProbe = vi.hoisted(() => vi.fn<typeof commands.fsProbe>());
+const fsResolveReference = vi.hoisted(() => vi.fn<typeof commands.fsResolveReference>());
+const fsRealProjectPath = vi.hoisted(() => vi.fn<typeof commands.fsRealProjectPath>());
+const lspDocumentLinks = vi.hoisted(() =>
+  vi.fn<typeof commands.lspDocumentLinks>(async () => ({ status: "ok", data: [] })),
+);
+vi.mock("@/platform/ipc", async (orig) => {
+  const real = await orig<typeof import("@/platform/ipc")>();
+  return {
+    ...real,
+    isTauri,
+    commands: {
+      ...real.commands,
+      fsEntryKind,
+      fsProbe,
+      fsResolveReference,
+      fsRealProjectPath,
+      lspDocumentLinks,
+    },
+  };
+});
+
+const { fragmentOffset, linkReference, looksLikePath, referenceAt, resolvePath, textReference } =
+  await import("./links");
 
 const at = (src: string, marker = "|") => {
   const offset = src.indexOf(marker);
   return { text: Text.of(src.replace(marker, "").split("\n")), offset };
 };
+
+/** Directs `fsEntryKind` at a set of existing dirs and files. */
+const fileSystem = (dirs: string[], files: string[]) => {
+  fsEntryKind.mockImplementation(async (path: string) => {
+    if (dirs.includes(path)) return { status: "ok", data: "dir" as const };
+    if (files.includes(path)) return { status: "ok", data: "file" as const };
+    return { status: "error", error: { kind: "notFound" as const, message: `no ${path}` } };
+  });
+  fsProbe.mockImplementation(async (path: string) => {
+    if (files.includes(path)) return { status: "ok", data: { size: 1, binary: false, tooLarge: false } };
+    return { status: "error", error: { kind: "notFound" as const, message: `no ${path}` } };
+  });
+};
+
+const referenceInView = async (source: string, marker = "|", path = "/w/package.json") => {
+  const { text, offset } = at(source, marker);
+  const view = { state: EditorState.create({ doc: text }) } as unknown as Parameters<typeof referenceAt>[0];
+  return referenceAt(view, { doc: 1, path, language: "json", uiMode: null, readOnly: false }, offset);
+};
+
+beforeEach(() => {
+  isTauri.mockReturnValue(true);
+  fsEntryKind.mockReset();
+  fsProbe.mockReset();
+  fsResolveReference.mockReset();
+  fsRealProjectPath.mockReset();
+  lspDocumentLinks.mockResolvedValue({ status: "ok", data: [] });
+});
 
 describe("text references", () => {
   it("finds URLs, trimming trailing punctuation", () => {
@@ -105,5 +160,78 @@ describe("links and fragments", () => {
       }
     }
     expect(fragmentOffset("x", "/i.html", "nope")).toBeNull();
+  });
+});
+
+describe("package.json dependencies", () => {
+  it("navigates a dependency name to the installed package's package.json", async () => {
+    fileSystem(["/w/node_modules/react"], ["/w/node_modules/react/package.json"]);
+    await expect(referenceInView('{\n  "dependencies": {\n    "re|act": "^18.2.0"\n  }\n}')).resolves.toMatchObject({
+      kind: "file",
+      path: "/w/node_modules/react/package.json",
+    });
+  });
+
+  it("navigates a dependency version to the installed package folder", async () => {
+    fileSystem(["/w/node_modules/react"], ["/w/node_modules/react/package.json"]);
+    await expect(referenceInView('{\n  "dependencies": {\n    "react": "^18.|2.0"\n  }\n}')).resolves.toMatchObject({
+      kind: "folder",
+      path: "/w/node_modules/react",
+    });
+  });
+
+  it("reports a dependency that is not installed", async () => {
+    fileSystem([], []);
+    await expect(referenceInView('{\n  "dependencies": {\n    "re|act": "^18.2.0"\n  }\n}')).resolves.toMatchObject({
+      kind: "missing",
+      value: "react",
+    });
+  });
+
+  it("still resolves plain file paths in a manifest", async () => {
+    fileSystem([], ["/w/lib/index.js"]);
+    fsResolveReference.mockResolvedValue({ status: "ok", data: "/w/lib/index.js" });
+    await expect(referenceInView('{\n  "main": "./lib/in|dex.js"\n}')).resolves.toMatchObject({
+      kind: "file",
+      path: "/w/lib/index.js",
+    });
+  });
+});
+
+describe("server links", () => {
+  const serverLink = (path: string, fragment: string | null = null) =>
+    lspDocumentLinks.mockResolvedValue({
+      status: "ok",
+      data: [
+        { range: { start: { line: 0, col: 6 }, end: { line: 0, col: 30 } }, path, fragment, url: null, tooltip: null },
+      ],
+    });
+  const viaModules = "/w/node_modules/@scope/core/styles/_colors.scss";
+
+  it("opens a workspace package linked through node_modules where it lives in the project", async () => {
+    fileSystem([], [viaModules]);
+    serverLink(viaModules);
+    fsRealProjectPath.mockResolvedValue({ status: "ok", data: "/w/packages/core/styles/_colors.scss" });
+    await expect(referenceInView("@use '@scope/co|re/styles/colors';", "|", "/w/site.scss")).resolves.toMatchObject({
+      kind: "file",
+      path: "/w/packages/core/styles/_colors.scss",
+    });
+    expect(fsRealProjectPath).toHaveBeenCalledWith(viaModules);
+  });
+
+  it("keeps the server's path for other links and for links into the document itself", async () => {
+    fileSystem([], [viaModules]);
+    serverLink(viaModules);
+    fsRealProjectPath.mockResolvedValue({ status: "ok", data: null });
+    await expect(referenceInView("@use '@scope/co|re/styles/colors';", "|", "/w/site.scss")).resolves.toMatchObject({
+      path: viaModules,
+    });
+    fsRealProjectPath.mockClear();
+    serverLink(viaModules, "top");
+    await expect(referenceInView("@use '@scope/co|re/styles/colors';", "|", viaModules)).resolves.toMatchObject({
+      path: viaModules,
+      fragment: "top",
+    });
+    expect(fsRealProjectPath).not.toHaveBeenCalled();
   });
 });

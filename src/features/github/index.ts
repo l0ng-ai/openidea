@@ -9,10 +9,14 @@
  * and `.refresh` are the Git › GitHub menu's.
  */
 import "./ui/palette.css";
+import { ISSUE_KIND, issueData } from "./issues/input";
 import { registerActions, type Action } from "@/platform/actions";
 import { setContext } from "@/platform/context";
+import { whileGitEnabled } from "@/platform/gitEnabled";
 import { lazyComponent } from "@/ui";
+import { githubCloneSource } from "./clone/source";
 import {
+  maybeEditorService,
   registerCloneSource,
   registerEditorKind,
   registerGitLogChecks,
@@ -25,10 +29,13 @@ import { GithubDialogHost } from "./ui/dialogs";
 import { activateSettingsPages } from "./settingsPages";
 
 const WINDOW = "pullRequests";
+const ISSUES_WINDOW = "githubIssues";
+const ACTIONS_WINDOW = "githubActions";
 const TIMELINE_KIND = "github.timeline";
 const WHEN = "projectOpen";
 const CONNECTED = "projectOpen && githubConnected";
 const IN_WINDOW = `activeToolWindow == '${WINDOW}'`;
+const IN_ISSUES_WINDOW = `activeToolWindow == '${ISSUES_WINDOW}'`;
 
 /** The pull requests UI and data load after start-up (or on first use); registrations stay here. */
 type Runtime = typeof import("./runtime");
@@ -55,6 +62,57 @@ type ActionSpec = Omit<Action, "run"> & { run?: Action["run"] };
 
 function actions(): ActionSpec[] {
   return [
+    {
+      id: "github.issue.create",
+      title: "New Issue on GitHub…",
+      category: "GitHub",
+      icon: "plus",
+      when: CONNECTED,
+      run: async () => (await import("./issues/actions")).newIssue(),
+    },
+    {
+      id: "github.issue.show",
+      title: "View Issue",
+      description: "View issue description and comments",
+      category: "GitHub",
+      when: CONNECTED,
+      run: async ({ arg }) => (await import("./issues/actions")).openIssue(arg),
+    },
+    {
+      id: "github.issue.createBranch",
+      title: "Create Branch from Issue…",
+      category: "GitHub",
+      icon: "branch",
+      when: CONNECTED,
+      enabled: ({ arg }) => Boolean(arg) || maybeEditorService()?.activeInput?.()?.kind === ISSUE_KIND,
+      run: async ({ arg }) => (await import("./issues/actions")).createIssueBranch(arg),
+    },
+    {
+      id: "github.issue.openInBrowser",
+      title: "View Issue in Browser",
+      category: "GitHub",
+      icon: "external-link",
+      when: CONNECTED,
+      run: async ({ arg }) => (await import("./issues/actions")).openIssueInBrowser(arg),
+    },
+    {
+      id: "github.issue.copyUrl",
+      title: "Copy Issue URL",
+      category: "GitHub",
+      icon: "copy",
+      when: CONNECTED,
+      run: async ({ arg }) => (await import("./issues/actions")).copyIssueUrl(arg),
+    },
+    {
+      id: "github.issue.refresh",
+      title: "Refresh Issues List",
+      category: "GitHub",
+      icon: "refresh",
+      keywords: ["refresh list", "reload"],
+      when: WHEN,
+      keyWhen: IN_ISSUES_WINDOW,
+      run: async () => (await import("./issues/actions")).refreshIssues(),
+    },
     // Git › GitHub
     {
       // Github.View.Pull.Request
@@ -91,6 +149,72 @@ function actions(): ActionSpec[] {
       category: "GitHub",
       icon: "external-link",
       when: WHEN,
+    },
+    {
+      // Github.Create.Gist
+      id: "github.createGist",
+      title: "Create Gist…",
+      description: "Shares the selection, the file or the selected files as a GitHub gist.",
+      category: "GitHub",
+      keywords: ["github", "gist", "snippet", "share", "paste"],
+      when: WHEN,
+    },
+    {
+      // Github.Share
+      id: "github.shareProject",
+      title: "Share Project on GitHub",
+      description: "Creates a GitHub repository for the project, adds it as a remote and pushes.",
+      category: "GitHub",
+      keywords: ["github", "share", "publish", "create repository", "new repository", "push"],
+      when: WHEN,
+    },
+    {
+      id: "github.actions.show",
+      title: "GitHub Actions",
+      description: "Workflow runs of the current branch, their job logs and re-runs.",
+      category: "GitHub",
+      icon: "toolwindow-github-actions",
+      keywords: ["github", "actions", "workflow", "ci", "checks", "runs", "logs"],
+      when: WHEN,
+    },
+    {
+      id: "github.actions.refresh",
+      title: "Refresh Workflow Runs",
+      category: "GitHub",
+      icon: "refresh",
+      when: CONNECTED,
+    },
+    {
+      id: "github.actions.rerunFailedJobs",
+      title: "Re-run Failed Jobs",
+      category: "GitHub",
+      // The tool window's buttons: they act on its selection, which only it shows.
+      hidden: true,
+      icon: "rerun",
+      when: CONNECTED,
+    },
+    {
+      id: "github.actions.rerunAllJobs",
+      title: "Re-run All Jobs",
+      category: "GitHub",
+      hidden: true,
+      icon: "rerun",
+      when: CONNECTED,
+    },
+    {
+      id: "github.actions.rerunJob",
+      title: "Re-run Job",
+      category: "GitHub",
+      hidden: true,
+      icon: "run",
+      when: CONNECTED,
+    },
+    {
+      id: "github.actions.openInBrowser",
+      title: "Open Workflow Run in Browser",
+      category: "GitHub",
+      icon: "external-link",
+      when: CONNECTED,
     },
     {
       // Github.PullRequest.List.Reload
@@ -250,6 +374,9 @@ function actions(): ActionSpec[] {
 const lazyView = (name: "PullRequestsToolWindow" | "PullRequestsTabs" | "PullRequestsHeaderActions") =>
   lazyComponent<{ id: string }>(() => import("./toolwindow/PullRequestsToolWindow").then((m) => m[name]));
 
+const lazyIssueView = (name: "IssuesToolWindow" | "IssuesHeaderTabs" | "IssuesHeaderActions") =>
+  lazyComponent<{ id: string }>(() => import("./issues/IssuesToolWindow").then((m) => m[name]));
+
 const useHeaderMenu = () => useGithubShell((s) => s.headerMenu);
 
 export function activate(): () => void {
@@ -257,26 +384,6 @@ export function activate(): () => void {
   setContext("githubPrTab", "list");
   const disposers = [
     activateSettingsPages(),
-    registerCloneSource({
-      id: "github",
-      label: "GitHub",
-      icon: "github",
-      order: 10,
-      component: lazyComponent(() => import("./clone/GitHubCloneSource").then((m) => m.GitHubCloneSource)),
-    }),
-    registerGitLogChecks(lazyComponent(() => import("./LogCommitChecks").then((m) => m.LogCommitChecks))),
-    registerToolWindow({
-      id: WINDOW,
-      title: "Pull Requests",
-      icon: "toolwindow-pull-requests",
-      anchor: "left",
-      order: 2,
-      stripe: "onUse",
-      component: lazyView("PullRequestsToolWindow"),
-      headerContent: lazyView("PullRequestsTabs"),
-      headerActions: lazyView("PullRequestsHeaderActions"),
-      headerMenu: useHeaderMenu,
-    }),
     registerEditorKind({
       kind: TIMELINE_KIND,
       component: lazyComponent(() => import("./timeline/TimelineEditor").then((m) => m.TimelineEditor)),
@@ -285,7 +392,58 @@ export function activate(): () => void {
       icon: (input) => runtime?.timeline.icon(input) ?? "github-timeline",
     }),
     registerOverlay({ id: "github.dialogs", component: GithubDialogHost }),
-    registerActions(actions().map((a) => ({ ...a, run: a.run ?? (async (c) => (await load()).runs[a.id]!(c)) }))),
+    // Pull requests, GitHub clone and actions need Git (Settings › Git › Enable Git integration).
+    whileGitEnabled(() => {
+      const git = [
+        registerCloneSource(githubCloneSource),
+        registerGitLogChecks(lazyComponent(() => import("./LogCommitChecks").then((m) => m.LogCommitChecks))),
+        registerToolWindow({
+          id: WINDOW,
+          title: "Pull Requests",
+          icon: "toolwindow-pull-requests",
+          anchor: "left",
+          order: 2,
+          stripe: "onUse",
+          component: lazyView("PullRequestsToolWindow"),
+          headerContent: lazyView("PullRequestsTabs"),
+          headerActions: lazyView("PullRequestsHeaderActions"),
+          headerMenu: useHeaderMenu,
+        }),
+        registerEditorKind({
+          kind: ISSUE_KIND,
+          component: lazyComponent(() => import("./issues/IssueEditor").then((m) => m.IssueEditor)),
+          title: (input) => {
+            const d = issueData(input);
+            return d ? `${d.title} #${d.number}` : "GitHub Issues";
+          },
+          icon: (input) => (issueData(input)?.state === "CLOSED" ? "issue-closed" : "issue-open"),
+        }),
+        registerToolWindow({
+          id: ISSUES_WINDOW,
+          title: "GitHub Issues",
+          icon: "toolwindow-github-issues",
+          anchor: "left",
+          order: 3,
+          stripe: "onUse",
+          component: lazyIssueView("IssuesToolWindow"),
+          headerContent: lazyIssueView("IssuesHeaderTabs"),
+          headerActions: lazyIssueView("IssuesHeaderActions"),
+          headerMenu: useHeaderMenu,
+        }),
+        registerToolWindow({
+          id: ACTIONS_WINDOW,
+          title: "GitHub Actions",
+          icon: "toolwindow-github-actions",
+          anchor: "bottom",
+          stripe: "onUse",
+          component: lazyComponent<{ id: string }>(() =>
+            import("./actions/ActionsToolWindow").then((m) => m.ActionsToolWindow),
+          ),
+        }),
+        registerActions(actions().map((a) => ({ ...a, run: a.run ?? (async (c) => (await load()).runs[a.id]!(c)) }))),
+      ];
+      return () => git.reverse().forEach((d) => d());
+    }),
   ];
   // Review mode follows the current branch: start once the window is up.
   const idle = typeof requestIdleCallback === "function" ? requestIdleCallback : (f: () => void) => setTimeout(f, 200);

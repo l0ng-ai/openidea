@@ -1,9 +1,25 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { Profile, ProfileMode } from "@/platform/ipc";
 import { useI18n } from "@/platform/i18n";
 import { ProfilerTabs, ProfilerView } from "./ProfilerView";
 import { addSnapshot, resetProfiler, useProfiler } from "./store";
+
+// The method list is virtualized; jsdom has no layout, so render its rows as the real window would.
+vi.mock("@tanstack/react-virtual", () => ({
+  useVirtualizer: ({ count }: { count: number }) => ({
+    getTotalSize: () => count * 22,
+    getVirtualItems: () =>
+      Array.from({ length: count }, (_, index) => ({
+        index,
+        start: 24 + index * 22,
+        end: 24 + (index + 1) * 22,
+        key: index,
+      })),
+    scrollToIndex: () => {},
+    measure: () => {},
+  }),
+}));
 
 // all → Main.run → byte[] (the allocated type)
 function profile(mode: ProfileMode, total: number): Profile {
@@ -24,7 +40,9 @@ function profile(mode: ProfileMode, total: number): Profile {
       { frame: 1, total, selfWeight: 0, children: [2] },
       { frame: 2, total, selfWeight: total, children: [] },
     ],
-    methods: [{ frame: 2, selfWeight: total, total }],
+    methods: [{ frame: 2, selfWeight: total, total, calls: null, primitiveCalls: null }],
+    calls: [],
+    threads: [],
   };
 }
 
@@ -131,5 +149,85 @@ describe("ProfilerView", () => {
     render(<ProfilerTabs />);
     const labels = screen.getAllByRole("tab").map((t) => t.textContent);
     expect(labels).toEqual(["App · Live Objects", "App · Allocations", "App"]);
+  });
+
+  it("lists call counts and the callers and callees of the selected method", () => {
+    const cpu = profile("cpu", 100);
+    addSnapshot("work.pstats", {
+      ...cpu,
+      profiler: "cProfile",
+      methods: [
+        { frame: 1, selfWeight: 0, total: 100, calls: 1, primitiveCalls: 1 },
+        { frame: 2, selfWeight: 100, total: 100, calls: 8361, primitiveCalls: 1 },
+      ],
+      calls: [{ caller: 1, callee: 2, selfWeight: 100, total: 100, calls: 1, primitiveCalls: 1 }],
+    });
+    useProfiler.setState({ tab: "methods" });
+    render(<ProfilerView />);
+    const list = screen.getByRole("table", { name: "Method list" });
+    expect(within(list).getByRole("columnheader", { name: "Calls" })).toBeInTheDocument();
+    expect(within(list).getByText("8,361/1")).toBeInTheDocument();
+    expect(screen.queryByRole("table", { name: "Callers" })).toBeNull();
+
+    fireEvent.click(within(list).getByText("Main.work"));
+    const callers = screen.getByRole("table", { name: "Callers" });
+    expect(within(callers).getByText("Main.run")).toBeInTheDocument();
+    expect(within(screen.getByRole("table", { name: "Callees" })).getByText("None")).toBeInTheDocument();
+
+    // A caller selects that method in the list.
+    fireEvent.click(within(callers).getByText("Main.run"));
+    expect(within(list).getByText("Main.run").closest("tr")).toHaveAttribute("aria-selected", "true");
+    expect(within(screen.getByRole("table", { name: "Callees" })).getByText("Main.work")).toBeInTheDocument();
+  });
+
+  it("shows no call counts for a sampled profile", () => {
+    addSnapshot("App", profile("cpu", 100));
+    useProfiler.setState({ tab: "methods" });
+    render(<ProfilerView />);
+    expect(screen.queryByRole("columnheader", { name: "Calls" })).toBeNull();
+  });
+
+  it("lists the threads of a yappi run, merged first", async () => {
+    const cpu = profile("cpu", 100);
+    const threads = [
+      { id: 0, name: "MainThread", total: 0.1 },
+      { id: 1, name: "worker", total: 0.05 },
+    ];
+    const spec = {
+      kind: "pythonRun" as const,
+      profiler: "yappi",
+      dir: "/o",
+      root: "/p",
+      thread: null,
+    };
+    addSnapshot("run", { ...cpu, profiler: "yappi", threads }, null, undefined, spec);
+    render(<ProfilerView />);
+    fireEvent.click(screen.getByRole("button", { name: "Thread" }));
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "All threads merged",
+      "MainThread (100 ms)",
+      "worker (50.0 ms)",
+    ]);
+  });
+
+  it("offers no thread selector for a single thread", () => {
+    addSnapshot(
+      "run",
+      {
+        ...profile("cpu", 100),
+        threads: [{ id: 0, name: "MainThread", total: 0.1 }],
+      },
+      null,
+      undefined,
+      {
+        kind: "pythonRun",
+        profiler: "yappi",
+        dir: "/o",
+        root: "/p",
+        thread: null,
+      },
+    );
+    render(<ProfilerView />);
+    expect(screen.queryByRole("button", { name: "Thread" })).toBeNull();
   });
 });

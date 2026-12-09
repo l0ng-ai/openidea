@@ -1,9 +1,9 @@
 //! Validated MCP declarations and dispatch through the ordinary plugin actor.
-use super::{PluginHost, PluginStatus};
+use super::{PluginEvent, PluginHost, PluginStatus, ui_points};
 use ide_core::{IdeError, IdeResult};
 use ide_extension::{Package, UiDecl, decode};
 use ide_plugin::Invocation;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub(super) const POINT: &str = "mcpTools";
 #[derive(Deserialize)]
@@ -118,21 +118,111 @@ impl PluginHost {
             .find(|(p, n, _)| p == plugin && n == tool)
             .ok_or_else(|| IdeError::not_found("plugin MCP tool is no longer available"))?;
         let args: serde_json::Value = serde_json::from_str(arguments).map_err(|e| IdeError::invalid(e.to_string()))?;
-        let validator =
-            jsonschema::validator_for(&declared.input_schema).map_err(|e| IdeError::invalid(e.to_string()))?;
-        if !validator.is_valid(&args) {
-            return Err(IdeError::invalid("MCP arguments do not match inputSchema"));
-        }
-        let (tool, arguments) = (tool.to_owned(), arguments.to_owned());
+        let arguments = arguments_for(&declared.input_schema, args)?;
+        let tool = tool.to_owned();
         self.code_call_cancellable(plugin, invocation, "calling the MCP tool", Some(cancel), move |rt, inv| {
             rt.mcp_call(&tool, &arguments, inv)
         })
     }
+
+    /// Enabled plugins' declared tool-window views visible to `root` (excludes dialogs).
+    pub fn plugin_views(&self, root: &std::path::Path) -> Vec<PluginViewSummary> {
+        let mut views = Vec::new();
+        for item in self.ui.items(ui_points::VIEWS, None) {
+            let Ok(plugin) = self.get(&item.plugin_id) else { continue };
+            if !matches!(plugin.status(), PluginStatus::Active | PluginStatus::Inactive)
+                || plugin.dev_root.as_deref().is_some_and(|r| r != root)
+            {
+                continue;
+            }
+            let d = &item.decl;
+            views.push(PluginViewSummary {
+                plugin_id: plugin.id().to_owned(),
+                plugin_name: plugin.manifest().name.clone(),
+                view_id: item.key,
+                title: d["title"].as_str().unwrap_or_default().to_owned(),
+                location: d["location"].as_str().unwrap_or("left").to_owned(),
+                group: d["group"].as_str().map(str::to_owned),
+                is_web: d["web"].is_string(),
+            });
+        }
+        views.sort_by(|a, b| a.plugin_id.cmp(&b.plugin_id).then(a.view_id.cmp(&b.view_id)));
+        views
+    }
+
+    /// Reveals an enabled plugin's declared tool-window view in `window`.
+    pub fn reveal_plugin_view(
+        &self,
+        window: &str,
+        root: &std::path::Path,
+        plugin_id: &str,
+        view_id: &str,
+    ) -> IdeResult<PluginViewSummary> {
+        let view = self
+            .plugin_views(root)
+            .into_iter()
+            .find(|v| v.plugin_id == plugin_id && v.view_id == view_id)
+            .ok_or_else(|| {
+                IdeError::not_found(format!("plugin view {plugin_id:?}/{view_id:?} is not available for this project"))
+            })?;
+        self.sink.emit(
+            Some(window),
+            PluginEvent::RevealView { plugin_id: view.plugin_id.clone(), view: view.view_id.clone() },
+        );
+        Ok(view)
+    }
+}
+
+/// Metadata describing an enabled plugin's tool-window view for MCP discovery.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginViewSummary {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub view_id: String,
+    pub title: String,
+    pub location: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    pub is_web: bool,
+}
+
+/// `args` as the tool's `schema` takes them. Every listed tool takes `projectPath`, which the
+/// server routes a call by; a schema that refuses it gets the call without it.
+fn arguments_for(schema: &serde_json::Value, mut args: serde_json::Value) -> IdeResult<String> {
+    let validator = jsonschema::validator_for(schema).map_err(|e| IdeError::invalid(e.to_string()))?;
+    if !validator.is_valid(&args)
+        && let Some(args) = args.as_object_mut()
+    {
+        args.remove(crate::mcp::PROJECT_PATH);
+    }
+    if !validator.is_valid(&args) {
+        return Err(IdeError::invalid("MCP arguments do not match inputSchema"));
+    }
+    Ok(args.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_schema_gets_the_project_path_only_when_it_takes_it() {
+        let call = serde_json::json!({ "text": "hi", "projectPath": "/work/inventory" });
+        let strict = serde_json::json!({
+            "type": "object", "properties": { "text": { "type": "string" } }, "additionalProperties": false
+        });
+        assert_eq!(arguments_for(&strict, call.clone()).unwrap(), r#"{"text":"hi"}"#);
+        // Declared through a local `$ref` and required: the plugin keeps it.
+        let declared = serde_json::json!({
+            "$ref": "#/$defs/call",
+            "$defs": { "call": { "type": "object", "required": ["projectPath"], "additionalProperties": false,
+                "properties": { "text": { "type": "string" }, "projectPath": { "type": "string" } } } }
+        });
+        let kept: serde_json::Value = serde_json::from_str(&arguments_for(&declared, call).unwrap()).unwrap();
+        assert_eq!(kept["projectPath"], "/work/inventory");
+        assert!(arguments_for(&strict, serde_json::json!({ "text": 12, "projectPath": "/p" })).is_err());
+    }
     #[test]
     fn validates_names_schema_files_versions_and_schema_keywords_at_install() {
         let tmp = tempfile::tempdir().unwrap();

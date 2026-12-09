@@ -286,7 +286,7 @@ let dragEnded = false;
 
 /**
  * Stripe groups (IDEA New UI): each stripe's upper group holds its side,
- * primary windows then split ones (a separator marks the boundary while dragging); the lower group of the
+ * primary windows then split ones (a separator marks the boundary between them and while dragging); the lower group of the
  * left stripe holds Bottom Left, that of the right stripe Bottom Right.
  */
 function lowerSlot(side: StripeSide): ToolWindowSlot {
@@ -548,8 +548,9 @@ export function ToolWindowStripe({
   const moreWindows = windows.filter((w) => !onStripe.includes(w));
   const focused = useToolWindowLayout((s) => s.focused);
   const drop = useStripeDrag((s) => s.drop);
-  // The separator between primary and split windows only shows while a button is dragged, as a drop target.
+  // Show the separator between primary and split windows whenever both have buttons, and while dragging as a drop target.
   const dragging = useStripeDrag((s) => !!s.id);
+  const showSeparator = dragging || (primary.length > 0 && split.length > 0);
 
   const indicator = (slot: ToolWindowSlot, before: string | null) =>
     drop && drop.slot === slot && drop.before === before ? (
@@ -582,7 +583,7 @@ export function ToolWindowStripe({
       onKeyDown={onStripeKeyDown}
     >
       {renderGroup(side, primary)}
-      {dragging && <div className={styles.stripeSeparator} data-stripe-separator="" role="separator" />}
+      {showSeparator && <div className={styles.stripeSeparator} data-stripe-separator="" role="separator" />}
       {(split.length > 0 || dragging) && renderGroup(`${side}-split`, split)}
       {side === moreSide && <StripeMore side={side} windows={moreWindows} />}
       <div className={styles.stripeSpacer} data-stripe-spacer="" />
@@ -603,7 +604,7 @@ function staticHeaderMenu(items: MenuItem[] | undefined): (id: string) => MenuIt
   return f;
 }
 
-const noTitleMenu = (): { label: string; items: MenuItem[] } | null => null;
+const noTitleMenu = () => null;
 
 /** The tool window around its content, for `ToolWindowHeader` and `useOwnToolWindowHeader`. */
 const ToolWindowFrame = createContext<{ tw: ToolWindowContribution; setOwnHeader: (own: boolean) => void } | null>(
@@ -754,7 +755,7 @@ function HeaderRow({
   const titleMenu = useTitleMenu(tw.id);
   const titleItems = titleMenu?.items ?? (tw.plainTitle ? [] : own);
   const windowTitle = toolWindowTitle(tw);
-  const titleLabel = titleMenu ? tx(titleMenu.label) : windowTitle;
+  const titleLabel = titleMenu ? (titleMenu.verbatim ? titleMenu.label : tx(titleMenu.label)) : windowTitle;
 
   return (
     <header
@@ -764,10 +765,15 @@ function HeaderRow({
           toggleMaximizeToolWindow(tw.id);
       }}
       onMouseDown={(e) => {
-        // A middle click on the header hides the window (like the Hide button).
-        // Not a press on the header's tabs or buttons, which close and act
-        // themselves: their event would otherwise hide the whole window too.
-        if (e.button !== 1 || (e.target as Element).closest('button, a, [role="tablist"], [role="separator"]')) return;
+        // A middle click, or a left click held with Shift, hides the window
+        // (like the Hide button, and like IDEA's Shift+click on the title bar;
+        // issue #8557). Not a press on the header's tabs or buttons, which
+        // close and act themselves: their event would otherwise hide the whole
+        // window too.
+        const middle = e.button === 1;
+        const shiftLeft = e.button === 0 && e.shiftKey;
+        if ((!middle && !shiftLeft) || (e.target as Element).closest('button, a, [role="tablist"], [role="separator"]'))
+          return;
         e.preventDefault();
         hideToolWindow(tw.id);
       }}
@@ -831,18 +837,29 @@ function ToolWindowView({ tw, hidden }: { tw: ToolWindowContribution; hidden: bo
       const root = ref.current;
       if (!root) return;
       const body = root.querySelector<HTMLElement>("[data-toolwindow-body]");
-      // Like IDEA, activation focuses the content (a field, list or tree), never a button or
-      // link: a scripted focus on one draws its focus ring (an empty view's "New…" link).
+      // Like IDEA, activation focuses visible content (a field, list or tree), never a button,
+      // link, or hidden / inert target: a scripted focus on a button draws its focus ring, and
+      // focusing a hidden element (e.g. a file input or inactive tab panel) is a silent no-op
+      // that leaves focus stranded in the previous window.
+      const isVisibleTarget = (el: HTMLElement) => {
+        if (el.matches('input[type="hidden"]') || el.closest("[hidden], [inert]")) return false;
+        for (let cur: HTMLElement | null = el; cur && cur !== body; cur = cur.parentElement) {
+          const style = getComputedStyle(cur);
+          if (style.display === "none" || style.visibility === "hidden") return false;
+        }
+        return true;
+      };
       const contentTarget = () =>
-        body?.querySelector<HTMLElement>("[data-autofocus]") ??
+        [...(body?.querySelectorAll<HTMLElement>("[data-autofocus]") ?? [])].find(isVisibleTarget) ??
         [...(body?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])].find(
-          (el) => !el.matches('button, a[href], [role="button"], [role="link"]'),
+          (el) => !el.matches('button, a[href], [role="button"], [role="link"]') && isVisibleTarget(el),
         );
       const target = contentTarget();
       if (target || !body) {
         (target ?? root).focus({ preventScroll: true });
-        return;
+        if (root.contains(document.activeElement)) return;
       }
+      if (!body) return;
       if (!body.hasAttribute("tabindex")) body.tabIndex = -1;
       body.focus({ preventScroll: true });
       // Lazily loaded views (the Terminal) render their field after this: focus it when it

@@ -1,7 +1,10 @@
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Anser from "anser";
+import { releaseDetached } from "@/platform/detachedDocument";
 import { tx } from "@/platform/i18n";
+import { useMarkdownSoftLineBreaks } from "@/platform/languageSettings";
 import { openExternalUrl } from "@/platform/openUrl";
+import { subscribeTheme } from "@/platform/themeWatch";
 import { editorService, notifications } from "@/workbench/contributions";
 import { resolveLink } from "@/features/viewers/markdown/render";
 import {
@@ -10,6 +13,7 @@ import {
   markdownRoot,
   resolveMarkdownAttachments,
   staticOutputDocument,
+  type OutputPalette,
 } from "./security";
 import { mimeText, object, own } from "./outputs";
 import styles from "./Notebook.module.css";
@@ -43,8 +47,34 @@ function AnsiText({ text, error = false }: { text: string; error?: boolean }) {
   );
 }
 
+/** The output frame's colours: the notebook's own background and the theme's text and table colours. */
+function readPalette(): OutputPalette {
+  const root = document.documentElement;
+  const css = getComputedStyle(root);
+  const token = (name: string) => css.getPropertyValue(name).trim();
+  return {
+    fg: token("--fg"),
+    bg: token("--bg-editor") || token("--bg-app"),
+    border: token("--border-strong"),
+    headerBg: token("--bg-elev"),
+    scheme: root.dataset.theme === "light" ? "light" : "dark",
+  };
+}
+
+/** Tracks the active theme so output frames follow it. */
+function useOutputPalette(): OutputPalette {
+  const [palette, setPalette] = useState(readPalette);
+  useEffect(() => {
+    const update = () => setPalette(readPalette());
+    update();
+    return subscribeTheme(update);
+  }, []);
+  return palette;
+}
+
 function StaticHtml({ html, title }: { html: string; title: string }) {
-  const srcDoc = useMemo(() => staticOutputDocument(html), [html]);
+  const palette = useOutputPalette();
+  const srcDoc = useMemo(() => staticOutputDocument(html, palette), [html, palette]);
   return (
     <iframe className={styles.outputFrame} sandbox="" referrerPolicy="no-referrer" srcDoc={srcDoc} title={title} />
   );
@@ -151,18 +181,23 @@ function referencedImages(names: string[], attachments: unknown) {
 
 export function MarkdownCell({ source, attachments, path }: { source: string; attachments: unknown; path: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  const parsed = useMemo(() => markdownRoot(source), [source]);
-  const names = useMemo(() => markdownAttachmentNames(parsed), [parsed]);
+  const breaks = useMarkdownSoftLineBreaks() === "break";
+  const parsed = useMemo(() => {
+    const root = markdownRoot(source, { breaks });
+    const names = markdownAttachmentNames(root);
+    const html = root.innerHTML;
+    releaseDetached(root);
+    return { html, names };
+  }, [source, breaks]);
   // Full snapshots carry fresh attachment objects. Rebuilding on identity would
   // re-render every visible preview per commit and drop a reader's selection, so
   // key on the image data of referenced attachments only.
-  const attachmentKey = names.length ? JSON.stringify(referencedImages(names, attachments)) : "";
+  const attachmentKey = parsed.names.length ? JSON.stringify(referencedImages(parsed.names, attachments)) : "";
   useLayoutEffect(() => {
     const root = ref.current;
     if (!root) return;
-    const fragment = parsed.cloneNode(true) as HTMLElement;
-    resolveMarkdownAttachments(fragment, attachmentKey ? JSON.parse(attachmentKey) : null);
-    root.replaceChildren(...fragment.childNodes);
+    root.innerHTML = parsed.html;
+    resolveMarkdownAttachments(root, attachmentKey ? JSON.parse(attachmentKey) : null);
     return () => root.replaceChildren();
   }, [parsed, attachmentKey]);
   const openLink = (linkElement: Element) => {

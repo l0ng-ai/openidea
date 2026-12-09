@@ -59,6 +59,28 @@ it("middle click on the header title hides the tool window", () => {
   expect(isToolWindowVisible("run")).toBe(false);
 });
 
+it("shift-click on the header hides the tool window, as IDEA does", () => {
+  showToolWindow("run");
+  render(<ToolWindowLayout editor={null} />);
+  expect(isToolWindowVisible("run")).toBe(true);
+  fireEvent.mouseDown(header("run"), { button: 0, shiftKey: true });
+  expect(isToolWindowVisible("run")).toBe(false);
+});
+
+it("a plain left click on the header leaves the tool window open", () => {
+  showToolWindow("run");
+  render(<ToolWindowLayout editor={null} />);
+  fireEvent.mouseDown(header("run"), { button: 0 });
+  expect(isToolWindowVisible("run")).toBe(true);
+});
+
+it("shift-click on a header button leaves the tool window open", () => {
+  showToolWindow("run");
+  render(<ToolWindowLayout editor={null} />);
+  fireEvent.mouseDown(screen.getByRole("button", { name: "Hide" }), { button: 0, shiftKey: true });
+  expect(isToolWindowVisible("run")).toBe(true);
+});
+
 it("middle click on a header button leaves the tool window open", () => {
   showToolWindow("run");
   render(<ToolWindowLayout editor={null} />);
@@ -132,5 +154,70 @@ it("shows the header title in a language chosen while the window is open", () =>
     expect(header("run").textContent).toContain("运行");
   } finally {
     act(() => useI18n.setState({ texts: before }));
+  }
+});
+
+it("skips hidden and inert focus targets when activating a tool window", () => {
+  vi.useFakeTimers();
+  const dispose = registerToolWindow({
+    id: "hidden-inputs",
+    title: "Hidden Inputs",
+    icon: "file",
+    anchor: "right",
+    requiresProject: false,
+    component: () => (
+      <div>
+        <input type="file" aria-label="Hidden file" style={{ display: "none" }} />
+        <input type="hidden" value="secret" />
+        <div hidden>
+          <input aria-label="In hidden panel" data-autofocus="" />
+        </div>
+        <div inert>
+          <input aria-label="In inert container" />
+        </div>
+        <div style={{ display: "none" }}>
+          <input aria-label="In display-none wrapper" />
+        </div>
+        <textarea aria-label="Visible composer" />
+      </div>
+    ),
+  });
+  try {
+    render(<ToolWindowLayout editor={<input aria-label="Editor" />} />);
+    screen.getByRole("textbox", { name: "Editor" }).focus();
+    act(() => showToolWindow("hidden-inputs", true));
+    act(() => vi.runAllTimers());
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Visible composer" }));
+  } finally {
+    dispose();
+    vi.useRealTimers();
+  }
+});
+
+it("falls back to the tool window body when only hidden focus targets exist", () => {
+  vi.useFakeTimers();
+  const dispose = registerToolWindow({
+    id: "only-hidden",
+    title: "Only Hidden",
+    icon: "file",
+    anchor: "right",
+    requiresProject: false,
+    component: () => (
+      <div>
+        <input type="file" aria-label="Hidden file" style={{ display: "none" }} />
+        <button type="button">Action</button>
+      </div>
+    ),
+  });
+  try {
+    render(<ToolWindowLayout editor={<input aria-label="Editor" />} />);
+    screen.getByRole("textbox", { name: "Editor" }).focus();
+    act(() => showToolWindow("only-hidden", true));
+    act(() => vi.runAllTimers());
+    const body = document.querySelector<HTMLElement>('[data-toolwindow="only-hidden"] [data-toolwindow-body]')!;
+    expect(document.activeElement).toBe(body);
+  } finally {
+    dispose();
+    vi.useRealTimers();
   }
 });

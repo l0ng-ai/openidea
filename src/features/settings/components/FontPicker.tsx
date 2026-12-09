@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { IconButton, Input, Popup, T } from "@/ui";
 import { useTx } from "@/platform/i18n";
 import { loadSystemFonts, useSystemFonts } from "@/platform/systemFonts";
@@ -13,6 +13,7 @@ export function FontPicker({
   disabled,
   monoOnly = false,
   allowEmpty = false,
+  defaultFamily,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -21,6 +22,8 @@ export function FontPicker({
   disabled?: boolean;
   monoOnly?: boolean;
   allowEmpty?: boolean;
+  /** The family used when nothing is chosen: the placeholder of an empty field, marked in the list. */
+  defaultFamily?: string;
 }) {
   const tx = useTx();
   const { fonts, status } = useSystemFonts(!disabled);
@@ -28,7 +31,7 @@ export function FontPicker({
   const input = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<{ source: string; text: string } | null>(null);
-  const [active, setActive] = useState(-1);
+  const [picked, setActive] = useState<number | null>(null);
   const text = draft?.source === value ? draft.text : value;
   const query = draft?.source === value ? text.trim().toLocaleLowerCase() : "";
   const suggestions = useMemo(
@@ -46,6 +49,13 @@ export function FontPicker({
         : true,
     [status, trimmed, fonts],
   );
+  // Opening the list shows the current family selected, as a combo box does.
+  const current = trimmed.toLocaleLowerCase();
+  const currentIndex = query ? -1 : suggestions.findIndex((f) => f.name.toLocaleLowerCase() === current);
+  const active = picked ?? currentIndex;
+  useLayoutEffect(() => {
+    if (currentIndex >= 0) document.getElementById(`${listId}-${currentIndex}`)?.scrollIntoView({ block: "nearest" });
+  }, [currentIndex, listId]);
   const ensureLoaded = () => {
     if (status === "idle") void loadSystemFonts();
   };
@@ -61,7 +71,7 @@ export function FontPicker({
     onChange(name);
     setDraft(null);
     setOpen(false);
-    setActive(-1);
+    setActive(null);
   };
   return (
     <span className={styles.picker}>
@@ -78,11 +88,11 @@ export function FontPicker({
           aria-describedby={`${listId}-status`}
           value={text}
           disabled={disabled}
-          placeholder={allowEmpty ? "None" : undefined}
+          placeholder={defaultFamily ?? (allowEmpty ? "None" : undefined)}
           onFocus={() => {
             ensureLoaded();
             setOpen(true);
-            setActive(-1);
+            setActive(null);
           }}
           onClick={() => {
             ensureLoaded();
@@ -98,7 +108,7 @@ export function FontPicker({
             const valid = allowEmpty || !!next.trim();
             setDraft({ source: valid ? next : value, text: next });
             if (valid) onChange(next);
-            setActive(-1);
+            setActive(null);
             setOpen(true);
           }}
           onKeyDown={(e) => {
@@ -161,11 +171,13 @@ export function FontPicker({
               <span>{font.name}</span>
               <span className={styles.hint}>
                 {tx(
-                  font.name === "JetBrains Mono" || font.name === "Inter"
-                    ? "Bundled"
-                    : font.monospaced
-                      ? "Monospaced"
-                      : "Proportional",
+                  defaultFamily && font.name.toLocaleLowerCase() === defaultFamily.toLocaleLowerCase()
+                    ? "Default"
+                    : font.name === "JetBrains Mono" || font.name === "Inter"
+                      ? "Bundled"
+                      : font.monospaced
+                        ? "Monospaced"
+                        : "Proportional",
                 )}
               </span>
             </div>

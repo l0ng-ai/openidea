@@ -62,6 +62,8 @@ import { iconNode } from "@/ui/iconNode";
 import { parameterInfoOrLeave, triggerSignatureHelp } from "./signature";
 import { featureBackoff } from "./availability";
 import { pathCompletionSource, pathContext, pathLike } from "./fileReferences";
+import { cssVariablePrefix, cssVariableSource, STYLESHEETS, type VariableOption } from "./cssVariables";
+import { javaDeclarationAt, variableNameSource } from "./variableNames";
 import { editorPrefs } from "@/platform/editorSettings";
 import { tx } from "@/platform/i18n";
 import { showHint } from "./hint";
@@ -76,7 +78,10 @@ import { pythonInheritanceGraph } from "@/editor/navigation/inheritanceGraph";
 interface RequestContext {
   doc: number;
   path: string;
+  /** Display mode for rendering code (`Java`). */
   language: string | null;
+  /** Language id (`java`) for language-specific edits. */
+  languageId?: string;
   /** Caret offset and document at request time; item ranges refer to these. */
   pos: number;
   text: Text;
@@ -243,6 +248,57 @@ function applyLsp(view: EditorView, completion: Completion, from: number, to: nu
   applyLspCompletion(view, completion, from, to, replaceMode ? "replace" : "insert");
 }
 
+function completionInsertText(
+  item: CompletionItem,
+  language: string | undefined,
+  doc: Text,
+  from: number,
+  to: number,
+): string {
+  const { insertText } = item;
+  if (language === "java" && item.kind === "keyword" && JUMP_KEYWORDS.has(insertText))
+    return insertText + javaJumpTail(doc, from, to);
+  // JDT LS can append a space to a bare annotation name. It is useful only as a separator.
+  if (language !== "java" || item.kind !== "interface" || insertText !== `${item.label} `) return insertText;
+  const line = doc.lineAt(from);
+  const before = line.text.slice(0, from - line.from);
+  const after = doc.sliceString(to, to + 2);
+  if (!/@(?:[\p{L}\p{N}\p{M}_$]+\.)*$/u.test(before) || identifierEnd(after, 0) > 0) return insertText;
+  return item.label;
+}
+
+const JUMP_KEYWORDS = new Set(["break", "continue"]);
+const LABEL =
+  /[\n;{}]\s*(?!case\b|default\b)[\p{L}_$][\p{L}\p{N}_$]*\s*:\s*(?:for|while|do|switch)?\s*(?:\([^]*\))?\s*$/u;
+/** How far back the enclosing statements are looked for. */
+const LABEL_SCAN = 20_000;
+
+/**
+ * What follows a completed `break` / `continue` in Java (#7358), as in IDEA: `;`, or a space for
+ * the label inside a labeled statement; nothing when the line already goes on (`break;`, `break outer`).
+ */
+function javaJumpTail(doc: Text, from: number, to: number): string {
+  const after = doc.sliceString(to, doc.lineAt(to).to);
+  if (/^\s*[;\p{L}\p{N}_$]/u.test(after)) return "";
+  return insideLabeledStatement(doc, from) ? " " : ";";
+}
+
+/** Whether a block enclosing `pos` is a labeled statement's (`outer: for (…) {`); comments and strings are not skipped. */
+function insideLabeledStatement(doc: Text, pos: number): boolean {
+  const start = Math.max(0, pos - LABEL_SCAN);
+  const text = doc.sliceString(start, pos);
+  let depth = 0;
+  for (let i = text.length - 1; i >= 0; i--) {
+    const ch = text[i];
+    if (ch === "}") depth++;
+    else if (ch === "{") {
+      if (depth > 0) depth--;
+      else if (LABEL.test("\n" + text.slice(Math.max(0, i - 400), i))) return true;
+    }
+  }
+  return false;
+}
+
 /** ↵ (`insert`) or ⇥ (`replace`: also overwrites the rest of the identifier). */
 export function applyLspCompletion(
   view: EditorView,
@@ -289,6 +345,7 @@ export function applyLspCompletion(
     return;
   }
 
+  const insertText = completionInsertText(item, req.languageId, state.doc, start, end);
   let insertedParens: ReturnType<typeof callParens> = null;
   let bareCall: number | null = null;
   if (item.isSnippet) {
@@ -298,7 +355,7 @@ export function applyLspCompletion(
       start = tr.changes.mapPos(start, 1);
       end = tr.changes.mapPos(end, 1);
     }
-    const source = lspSnippetToCm(item.insertText, snippetVariables(req.path));
+    const source = lspSnippetToCm(insertText, snippetVariables(req.path));
     applySnippet(view, [{ from: start, to: end, snippet: source }], completion);
     // A call snippet without a stop (`ArrayList<>()`): the caret goes inside until
     // signature help says there is nothing to pass.
@@ -318,7 +375,7 @@ export function applyLspCompletion(
       ? callParens(item, state.doc.lineAt(start), start, end)
       : null;
     insertedParens = parens;
-    const changes = state.changes([...extra, { from: start, to: end, insert: item.insertText + (parens ? "()" : "") }]);
+    const changes = state.changes([...extra, { from: start, to: end, insert: insertText + (parens ? "()" : "") }]);
     const caret = changes.mapPos(end, 1) - (parens === "inside" ? 1 : 0);
     view.dispatch({
       changes,
@@ -389,11 +446,13 @@ function applyAtCarets(
 
   // Parentheses depend on what follows each site: `a.cr|` gets them, `b.cr|()` does not.
   const textAt = (site: { from: number; to: number }): { text: string; caret: number } => {
-    if (item.isSnippet) return lspSnippetToPlainWithCaret(item.insertText, snippetVariables(completion.req.path));
+    const { languageId, path } = completion.req;
+    const insertText = completionInsertText(item, languageId, state.doc, site.from, site.to);
+    if (item.isSnippet) return lspSnippetToPlainWithCaret(insertText, snippetVariables(path));
     const parens = editorPrefs().completion.insertParentheses
       ? callParens(item, state.doc.lineAt(site.from), site.from, site.to)
       : null;
-    const text = item.insertText + (parens ? "()" : "");
+    const text = insertText + (parens ? "()" : "");
     return { text, caret: text.length - (parens === "inside" ? 1 : 0) };
   };
   const texts = sites.map(textAt);
@@ -611,6 +670,78 @@ const SERVER_INSERT_WAIT_MS = 1000;
 
 const WORD_BEFORE = /[\p{L}\p{N}_$]+$/u;
 const VALID_FOR = /^[\p{L}\p{N}_$]*$/u;
+/** One token a server may replace whole: a Tailwind class (`items-c`), a CSS value. */
+const TOKEN = /^[\p{L}\p{N}_$-]+$/u;
+
+/**
+ * Start of the token the server replaces, when it reaches back past our word over
+ * hyphens (Tailwind's `items-c`). Items from several servers can be merged, so the
+ * most common start among single-token ranges ending at the caret wins.
+ */
+function serverTokenStart(items: readonly CompletionItem[], doc: Text, pos: number, wordFrom: number): number | null {
+  const votes = new Map<number, number>();
+  for (const it of items) {
+    if (!it.replaceRange) continue;
+    const start = posToOffset(doc, it.replaceRange.start);
+    const end = posToOffset(doc, it.replaceRange.end);
+    if (start >= wordFrom || end < pos) continue;
+    if (!TOKEN.test(doc.sliceString(start, pos))) continue;
+    votes.set(start, (votes.get(start) ?? 0) + 1);
+  }
+  let best: number | null = null;
+  let most = 0;
+  for (const [start, n] of votes) {
+    if (n > most) {
+      best = start;
+      most = n;
+    }
+  }
+  return best;
+}
+
+/**
+ * `validFor` for a list that may continue across a hyphen. CodeMirror re-queries
+ * when this returns false, so only keep the list while an option still starts
+ * with the typed text: `items-` continues (Tailwind), `foo-bar` in JS re-queries.
+ * A list pruned for a longer token is only valid while the text still starts
+ * with that token, so backspacing asks the server again.
+ */
+export function completionValidFor(items: readonly CompletionItem[], prunedBy: string | null) {
+  let labels: string[] | null = null; // built lazily: an explicit list can hold 26k items
+  return (text: string): boolean => {
+    const typed = text.toLowerCase();
+    if (prunedBy && !typed.startsWith(prunedBy)) return false;
+    if (VALID_FOR.test(text)) return true;
+    if (!text.includes("-") || !TOKEN.test(text)) return false;
+    labels ??= items.map((it) => (it.filterText ?? it.label).toLowerCase());
+    return labels.some((label) => label.startsWith(typed));
+  };
+}
+
+// Above this, mapping every item to a CodeMirror option and re-filtering it on each
+// keystroke shows up as input lag (Tailwind sends ~26k); below it pruning isn't worth it.
+const PRUNE_ABOVE = 2000;
+
+function isSubsequence(needle: string, haystack: string): boolean {
+  let at = 0;
+  for (const ch of haystack) if (ch === needle[at] && ++at === needle.length) return true;
+  return at === needle.length;
+}
+
+/**
+ * Items that can still match `typed`. Subsequence accepts a superset of what the
+ * fuzzy matcher shows for longer text, so typing on loses nothing. `prunedBy` is
+ * set only when something was dropped.
+ */
+export function pruneItems(
+  items: readonly CompletionItem[],
+  typed: string,
+): { items: readonly CompletionItem[]; prunedBy: string | null } {
+  if (!typed || items.length <= PRUNE_ABOVE) return { items, prunedBy: null };
+  const needle = typed.toLowerCase();
+  const kept = items.filter((it) => isSubsequence(needle, (it.filterText ?? it.label).toLowerCase()));
+  return kept.length && kept.length < items.length ? { items: kept, prunedBy: needle } : { items, prunedBy: null };
+}
 
 let inflight: RequestId | null = null;
 
@@ -619,8 +750,17 @@ function cancelInflight() {
   inflight = null;
 }
 
+/** Inside a stylesheet's `var(`, where `cssVariableSource` lists the project's custom properties instead of the server or the document's words. */
+function inVarCall(ctx: CompletionContext): boolean {
+  const language = ctx.state.facet(lspDoc)?.language ?? "";
+  if (!STYLESHEETS.has(language) || !isTauri()) return false;
+  const line = ctx.state.doc.lineAt(ctx.pos);
+  return cssVariablePrefix(line.text.slice(0, ctx.pos - line.from)) !== null;
+}
+
 /** Language-data completion sources (keywords etc.), used when no server answers. */
 async function fallback(ctx: CompletionContext): Promise<CompletionResult | null> {
+  if (inVarCall(ctx)) return null;
   const sources = ctx.state.languageDataAt<CompletionSource | readonly (string | Completion)[]>(
     "autocomplete",
     ctx.pos,
@@ -646,9 +786,17 @@ export function makeCompletion(item: CompletionItem, req: RequestContext): LspCo
     req,
     // CodeMirror merges options with the same label, detail and `apply`: overloads
     // sharing a filterText (`times(other: Int)`, `times(other: Long)`…) and the same
-    // name imported from different modules need their own.
+    // name imported from different modules need their own. A Java type's package is
+    // shown in the type column (`labelDescription` / `detail`), not CodeMirror's
+    // `detail`, and JDT.LS often defers the import edit until resolve — without a
+    // distinct apply, only one of those candidates is listed.
     apply:
-      cm.displayLabel || (item.filterText && item.filterText !== item.label) || item.additionalEdits.length
+      cm.displayLabel ||
+      (item.filterText && item.filterText !== item.label) ||
+      item.additionalEdits.length ||
+      item.labelDescription ||
+      item.detail ||
+      item.labelDetail
         ? (...a: Parameters<typeof applyLsp>) => applyLsp(...a)
         : applyLsp,
     info: (c: Completion) => renderInfo(c as LspCompletion),
@@ -657,8 +805,8 @@ export function makeCompletion(item: CompletionItem, req: RequestContext): LspCo
 
 /**
  * Sources other features contribute via the `openideaCompletion` language-data
- * key (live templates, postfix, SQL). Results starting where the first one
- * does are merged into one list. Options may carry `icon` (an icon name, `null`
+ * key (live templates, postfix, SQL). Results matching the longest typed
+ * prefix are merged into one list. Options may carry `icon` (an icon name, `null`
  * for none) and `typeText` (the right-aligned type column), like LSP items.
  */
 const contributedSource: CompletionSource = async (ctx) => {
@@ -671,13 +819,16 @@ const contributedSource: CompletionSource = async (ctx) => {
 export function mergeResults(results: readonly CompletionResult[]): CompletionResult | null {
   const [first] = results;
   if (!first || results.length === 1) return first ?? null;
-  const same = results.filter((r) => r.from === first.from);
+  // A contextual prefix such as a template path includes the word a generic source matches.
+  const longest = results.reduce((best, r) => (r.from < best.from ? r : best), first);
+  const same = results.filter((r) => r.from === longest.from);
+  if (same.length === 1) return longest;
   const validFor = same.every(
-    (r) => r.validFor instanceof RegExp && r.validFor.source === (first.validFor as RegExp | undefined)?.source,
+    (r) => r.validFor instanceof RegExp && r.validFor.source === (longest.validFor as RegExp | undefined)?.source,
   )
-    ? first.validFor
+    ? longest.validFor
     : undefined;
-  return { from: first.from, to: first.to, options: same.flatMap((r) => r.options), validFor };
+  return { from: longest.from, to: longest.to, options: same.flatMap((r) => r.options), validFor };
 }
 
 /** Rendering extras of contributed (non-LSP) options. */
@@ -721,6 +872,12 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
     if (inflight === id) inflight = null;
   }
   if (ctx.aborted || !list.items.length) return list.items.length || smart ? null : fallback(ctx);
+  const wordFrom = word?.from ?? ctx.pos;
+  // Tailwind's replace range covers the whole class (`items-c`) while our word is
+  // only the `c` after the hyphen; CodeMirror matches a one-character pattern only
+  // at the start of a label, so filtering on `c` drops `items-center`.
+  const completionFrom = serverTokenStart(list.items, ctx.state.doc, ctx.pos, wordFrom) ?? wordFrom;
+  const typed = ctx.state.sliceDoc(completionFrom, ctx.pos);
   let lower: ReadonlySet<CompletionItem> = new Set();
   if (smart) {
     const expected = await expectedType(ctx, doc.doc, word?.from ?? ctx.pos);
@@ -734,7 +891,7 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
     const bases = new Map<string, string[]>();
     for (const c of graph) bases.set(c.name, [...(bases.get(c.name) ?? []), ...c.bases]);
     const smartResult = await smartItems(list.items, expected, (item) => resolveItem(doc.doc, item), {
-      typed: word?.text ?? "",
+      typed,
       member: ctx.state.sliceDoc(from - 1, from) === ".",
       mentioned: mentionedNames(ctx.state.doc.toString()),
       bases: (name) => bases.get(name) ?? [],
@@ -748,14 +905,27 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
       return null;
     }
   }
-  const req: RequestContext = { doc: doc.doc, path: doc.path, language: doc.uiMode, pos: ctx.pos, text: ctx.state.doc };
+  const req: RequestContext = {
+    doc: doc.doc,
+    path: doc.path,
+    language: doc.uiMode,
+    languageId: doc.language,
+    pos: ctx.pos,
+    text: ctx.state.doc,
+  };
   const prefs = editorPrefs().completion;
-  const typed = word?.text ?? "";
   let items = withoutDuplicates(
     prefs.matchCase
       ? list.items.filter((it) => matchesCase(it.filterText ?? it.label, typed, prefs.caseSensitivity))
       : list.items,
   );
+  if (inVarCall(ctx)) items = items.filter((it) => !it.label.startsWith("--"));
+  const pruned = pruneItems(items, typed);
+  items = [...pruned.items];
+  // A server snippet named like a keyword it also lists (jdtls `interface`, `class`, `enum` declaration
+  // skeletons) would replace one word with a whole declaration; IDEA completes the keyword.
+  const keywords = new Set(items.filter((it) => it.kind === "keyword").map((it) => it.label));
+  if (keywords.size) items = items.filter((it) => it.kind !== "snippet" || !keywords.has(it.label));
   // A server snippet named like a live template (jdtls `sout`, `fori`) would be listed twice; the template wins.
   if (items.some((it) => it.kind === "snippet")) {
     const own = await contributedSource(ctx);
@@ -764,7 +934,7 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
     if (names.size) items = items.filter((it) => it.kind !== "snippet" || !names.has(it.label));
   }
   return {
-    from: word ? word.from : ctx.pos,
+    from: completionFrom,
     options: items.map((item) => {
       const option = makeCompletion(item, req);
       // Smart Type: an item that may fit (`Any`) follows the ones that do.
@@ -775,7 +945,7 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
     validFor:
       list.isIncomplete || (prefs.matchCase && prefs.caseSensitivity === "all") || (smart && typed)
         ? undefined
-        : VALID_FOR,
+        : completionValidFor(items, pruned.prunedBy),
     filter: true,
   };
 }
@@ -916,9 +1086,13 @@ export function smartTypeCompletion(view: EditorView): boolean {
 /** Show suggestions as you type: sources only answer explicit requests when it is off. */
 function gated(source: CompletionSource): CompletionSource {
   return (ctx) => {
+    if (ctx.explicit && ctx.view) explicitLookups.add(ctx.view);
     if (ctx.state.field(smartLookup, false) && source !== claimingLspSource) return null;
     const only = exclusiveSource(ctx);
     if (only) return source === contributedSource ? only(ctx) : null;
+    // At a Java declaration's name only names fit: IDEA lists no live templates there, and
+    // jdtls' own name proposals repeat the type (`orderBookOrderBook`).
+    if (source !== variableNameSource && javaDeclarationAt(ctx)) return null;
     if (!ctx.explicit && (!editorPrefs().completion.autoPopup || inplaceRenameActive(ctx.state))) return null;
     if (!editorPrefs().completion.sortAlphabetically) return source(ctx);
     return Promise.resolve(source(ctx)).then(
@@ -942,6 +1116,8 @@ export const COMMIT_CHARS = [".", ",", ";", "=", " ", ":", "("];
 const focusedLookups = new WeakSet<EditorView>();
 /** Explicit invocations waiting for their first result (single candidate → insert it). */
 const explicitPending = new WeakSet<EditorView>();
+/** Lookups requested explicitly by any entry point (⌃Space, ⌘J, a snippet field), not opened by typing. */
+const explicitLookups = new WeakSet<EditorView>();
 
 const NAVIGATION_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown"]);
 
@@ -985,7 +1161,8 @@ const lookupKeys = Prec.highest(
   }),
 );
 
-function moveLookup(view: EditorView, forward: boolean): boolean {
+/** Moves the open lookup's selection down or up; false when no lookup is open. */
+export function moveLookup(view: EditorView, forward: boolean): boolean {
   if (completionStatus(view.state) !== "active") return false;
   focusedLookups.add(view);
   return moveCompletionSelection(forward)(view);
@@ -1006,6 +1183,7 @@ const lookupTracker = ViewPlugin.fromClass(
       const view = this.view;
       if (status === null) {
         focusedLookups.delete(view);
+        explicitLookups.delete(view);
         resetLookupDocs();
         if (explicitPending.has(view)) {
           explicitPending.delete(view);
@@ -1052,6 +1230,13 @@ export function explicitCompletion(view: EditorView): boolean {
 // Rendering
 
 function kindBadge(c: Completion): Node | null {
+  const swatch = (c as VariableOption).swatch;
+  if (swatch) {
+    const span = document.createElement("span");
+    span.className = "cm-lsp-kind cm-lsp-swatch";
+    span.style.setProperty("--swatch", swatch);
+    return span;
+  }
   if (!isLsp(c) && "icon" in c) {
     const icon = (c as RichCompletion).icon;
     if (icon) return iconNode(icon, 16, "cm-lsp-kind");
@@ -1185,7 +1370,13 @@ export function completionExtension() {
     smartLookup,
     endSmartLookup,
     autocompletion({
-      override: [gated(claimingLspSource), gated(contributedSource), gated(pathFallbackSource)],
+      override: [
+        gated(claimingLspSource),
+        gated(contributedSource),
+        gated(pathFallbackSource),
+        gated(cssVariableSource),
+        gated(variableNameSource),
+      ],
       icons: false,
       addToOptions: [
         { render: kindBadge, position: 20 },
@@ -1217,10 +1408,16 @@ export function completionExtension() {
             if (completionStatus(view.state) !== "active") return false;
             replaceMode = true;
             try {
-              return acceptCompletion(view);
+              if (acceptCompletion(view)) return true;
             } finally {
               replaceMode = false;
             }
+            // A lookup that typing opened, refused only by CodeMirror's interactionDelay: close it so Tab
+            // does what it does without one (expand a template, move to a field) instead of inserting
+            // a tab. A lookup the user requested or navigated keeps Tab.
+            if (selectedCompletion(view.state) && !explicitLookups.has(view) && !focusedLookups.has(view))
+              closeCompletion(view);
+            return false;
           },
         },
       ]),

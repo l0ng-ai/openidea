@@ -23,6 +23,8 @@ export interface StashTabsInput {
   stashCount: number;
   /** The selected tab: an empty Shelf tab stays while it is shown. */
   tab: string;
+  /** No Git repository in the project (a Subversion working copy): the Shelf without Stash. */
+  noGit?: boolean;
 }
 
 /** The tab a Shelf / Stash request lands on (the combined one when they are combined). */
@@ -31,11 +33,13 @@ export function stashTabOf(tab: CommitTab, combine: boolean): CommitTab {
 }
 
 /** Shelf and Stash tabs (Shelf only when there are shelves), or the combined one. */
-export function stashTabs({ combine, shelfCount, stashCount, tab }: StashTabsInput): ContentTab[] {
-  if (combine) return [{ id: "stashes", label: "Stashes and Shelves", count: stashCount + shelfCount || undefined }];
+export function stashTabs({ combine, shelfCount, stashCount, tab, noGit }: StashTabsInput): ContentTab[] {
+  // Stash is Git's: a project without a Git repository (Subversion working copies) has the Shelf only.
+  if (combine && !noGit)
+    return [{ id: "stashes", label: "Stashes and Shelves", count: stashCount + shelfCount || undefined }];
   return [
     ...(shelfCount || tab === "shelf" ? [{ id: "shelf", label: "Shelf", count: shelfCount || undefined }] : []),
-    { id: "stashes", label: "Stash", count: stashCount || undefined },
+    ...(noGit ? [] : [{ id: "stashes", label: "Stash", count: stashCount || undefined }]),
   ];
 }
 
@@ -49,17 +53,40 @@ export interface GitTabsInput extends StashTabsInput {
   /** Modal commit interface: the Git window also shows the local changes, shelves and stashes. */
   modal: boolean;
   logTabs: readonly LogTab[];
+  /** The project has a Subversion working copy: its information has a tab, as in IDEA. */
+  workingCopies?: boolean;
+  /** Project contains at least one Subversion working copy (shows the Incoming tab). */
+  hasSvn?: boolean;
+  /** Update Info tabs of Subversion updates (their file trees), after the Git ones. */
+  svnUpdates?: readonly { id: string; time: string }[];
 }
 
+/** The tab title of an update's Update Info, as the Git ones are named. */
+function updateInfoLabel(target: string): string {
+  return tx`Update Info: ${target}`;
+}
+
+/**
+ * In IntelliJ's order (`ChangesViewContentManager` weights): Local Changes, Incoming, Shelf,
+ * Log, Console, Worktrees; Subversion's working copies after them.
+ */
 export function gitTabs(input: GitTabsInput): ContentTab[] {
   return [
-    ...(input.modal ? [{ id: "changes", label: "Local Changes" }, ...stashTabs(input)] : []),
+    ...(input.modal ? [{ id: "changes", label: "Local Changes" }] : []),
+    ...(input.hasSvn ? [{ id: "incoming", label: "Incoming" }] : []),
+    ...(input.modal ? stashTabs(input) : []),
     { id: "log", label: "Log" },
     ...input.logTabs
       .filter((t) => t.location !== "editor")
       .map((t) => ({ id: t.id, label: logTabLabel(t), closable: true })),
+    ...(input.hasSvn ? (input.svnUpdates ?? []) : []).map((u) => ({
+      id: u.id,
+      label: updateInfoLabel(u.time),
+      closable: true,
+    })),
     { id: "console", label: "Console" },
-    { id: "worktrees", label: "Worktrees" },
+    ...(input.noGit ? [] : [{ id: "worktrees", label: "Worktrees" }]),
+    ...(input.workingCopies ? [{ id: "svnInfo", label: "Subversion Working Copies Information" }] : []),
   ];
 }
 

@@ -7,6 +7,7 @@ import { useProject } from "@/platform/project";
 import { Channel } from "@tauri-apps/api/core";
 import type {
   ActiveTheme,
+  RunAnythingItem,
   CapabilityInfo,
   CatalogPlugin,
   ClipboardAnswer,
@@ -32,6 +33,7 @@ import type {
   PluginSecretState,
   PluginsSnapshot,
   PluginStatusItem,
+  PluginViewBadge,
   ServiceTab,
   UiContribution,
   View,
@@ -44,6 +46,8 @@ import { choosePath } from "@/platform/choosePath";
 import { tx } from "@/platform/i18n";
 import { useRemote } from "@/platform/remote";
 import { call, commands, IpcError, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
+import type { GitActionContext } from "@/workbench/gitActions";
+import type { ProjectViewNativeNode, ProjectViewProjectionNode } from "@/workbench/projectViewPanes";
 import { editorContext } from "./editorContext";
 
 export interface PluginsBackend {
@@ -64,6 +68,12 @@ export interface PluginsBackend {
   pickProgram(): Promise<string | null>;
   setCapability(id: string, capability: string, granted: boolean): Promise<PluginInfo>;
   revokeNetHost(id: string, host: string): Promise<PluginInfo>;
+  /** The host a `net:setting:` grant derives from `value` (a bare host or a URL); an error refuses it. */
+  netSettingHost(id: string, setting: string, value: string): Promise<string>;
+  /** Approves `host` for a `net:setting:` grant; refused when the setting no longer holds it. */
+  approveNetSetting(id: string, setting: string, http: boolean, host: string): Promise<PluginInfo>;
+  /** Drops the approved host of a `net:setting:` grant (revoked, or the setting cleared). */
+  forgetNetSetting(id: string, setting: string, http: boolean): Promise<PluginInfo>;
   /** Validated assets (icon theme mapping and SVGs) whose id starts with `prefix`. */
   assets(pluginId: string, prefix: string): Promise<[string, string][]>;
   /** `language` / `file` / `view` activation events. */
@@ -84,12 +94,32 @@ export interface PluginsBackend {
     /** Aborting rejects the call and cancels that backend request. */
     signal?: AbortSignal,
   ): Promise<string | null>;
+  runGitCommand(
+    pluginId: string,
+    commandId: string,
+    context: GitActionContext,
+    editor: PluginEditor | null,
+  ): Promise<string | null>;
+  /** Run Anything entries of the plugin declaring `prefix`, for the field's text (API 1.18). */
+  runAnythingSuggest(pluginId: string, prefix: string, text: string): Promise<RunAnythingItem[]>;
+  /** Runs a Run Anything line starting with the plugin's `prefix` (API 1.18): whether it claimed it. */
+  runAnythingRun(pluginId: string, prefix: string, line: string): Promise<boolean>;
+  projectViewModify(
+    pluginId: string,
+    viewId: string,
+    parent: ProjectViewNativeNode,
+    children: ProjectViewNativeNode[],
+    settings: string,
+    signal: AbortSignal,
+  ): Promise<ProjectViewProjectionNode[] | null>;
   /** Workbench events plugins subscribed to (see `eventKinds`). */
   postEvents(events: WorkbenchEvent[]): Promise<void>;
   /** Kinds of workbench events plugins want; re-fetch on `subscriptionsChanged`. */
   eventKinds(): Promise<EventKind[]>;
   /** Plugin status bar items (later changes arrive as `statusItemChanged`). */
   statusItems(): Promise<PluginStatusItem[]>;
+  /** Active stripe badges of plugin views in this window (later changes arrive as `viewBadgeChanged`). */
+  viewBadges(): Promise<PluginViewBadge[]>;
   contextKeys(): Promise<PluginContextKey[]>;
   cancelTask(taskId: string): Promise<void>;
   /** Reports the answer to a plugin's `promptRequested`: keys, `[text]`, anything for OK, `null` when dismissed. */
@@ -207,6 +237,15 @@ function fromBase64(b64: string): Uint8Array {
   return out;
 }
 
+let windowEventChain: Promise<void> = Promise.resolve();
+
+/** Serializes async window-event IPC calls so focus and document deltas arrive in order. */
+function enqueueWindowEvent(run: () => Promise<void>): Promise<void> {
+  const next = windowEventChain.then(run, run);
+  windowEventChain = next.catch(() => {});
+  return next;
+}
+
 export const tauriPluginsBackend: PluginsBackend = {
   list: () => call(commands.pluginList()),
   setEnabled: async (id, enabled) => {
@@ -227,6 +266,9 @@ export const tauriPluginsBackend: PluginsBackend = {
   pickProgram: () => choosePath({ directory: false, title: tx("Choose plugin executable") }),
   setCapability: (id, capability, granted) => call(commands.pluginSetCapability(id, capability, granted)),
   revokeNetHost: (id, host) => call(commands.pluginRevokeNetHost(id, host)),
+  netSettingHost: (id, setting, value) => call(commands.pluginNetSettingHost(id, setting, value)),
+  approveNetSetting: (id, setting, http, host) => call(commands.pluginApproveNetSetting(id, setting, http, host)),
+  forgetNetSetting: (id, setting, http) => call(commands.pluginForgetNetSetting(id, setting, http)),
   assets: (pluginId, prefix) => call(commands.pluginAssets(pluginId, prefix)),
   activationEvent: async (kind, value) => {
     await call(commands.pluginActivationEvent(kind, value));
@@ -236,6 +278,21 @@ export const tauriPluginsBackend: PluginsBackend = {
     await call(commands.pluginUninstall(id));
   },
   reload: (id) => call(commands.pluginReload(id)),
+  runAnythingSuggest: (pluginId, prefix, text) => call(commands.pluginRunAnythingSuggest(pluginId, prefix, text)),
+  runGitCommand: (pluginId, commandId, context, editor) =>
+    call(commands.pluginRunGitCommand(pluginId, commandId, context, editor)),
+  runAnythingRun: (pluginId, prefix, line) => call(commands.pluginRunAnythingRun(pluginId, prefix, line)),
+  projectViewModify: async (pluginId, viewId, parent, children, settings, signal) => {
+    signal.throwIfAborted();
+    const request = nextRequestId();
+    const cancel = () => void commands.cancelRequest(request).catch(() => {});
+    signal.addEventListener("abort", cancel, { once: true });
+    try {
+      return await call(commands.pluginProjectViewModify(pluginId, viewId, parent, children, settings, request));
+    } finally {
+      signal.removeEventListener("abort", cancel);
+    }
+  },
   runCommand: async (pluginId, commandId, arg, editor, paths, settingsScope, commandChain, signal) => {
     signal?.throwIfAborted();
     const request = signal ? nextRequestId() : null;
@@ -270,11 +327,13 @@ export const tauriPluginsBackend: PluginsBackend = {
       signal.removeEventListener("abort", abort);
     }
   },
-  postEvents: async (events) => {
-    await commands.pluginPostEvents(events, editorContext());
+  postEvents: (events) => {
+    const editor = editorContext();
+    return enqueueWindowEvent(() => commands.pluginPostEvents(events, editor));
   },
   eventKinds: () => commands.pluginEventKinds(),
   statusItems: () => commands.pluginStatusItems(),
+  viewBadges: () => commands.pluginViewBadges(),
   contextKeys: () => commands.pluginContextKeys(),
   cancelTask: async (taskId) => {
     await commands.pluginCancelTask(taskId);
@@ -383,9 +442,10 @@ export const tauriPluginsBackend: PluginsBackend = {
   setSecret: async (pluginId, name, value) => {
     await call(commands.pluginSetSecret(pluginId, name, value));
   },
-  setActiveFile: async (path) => {
+  setActiveFile: (path) => {
     const editor = editorContext();
-    await commands.pluginSetActiveFile(path, editor && editor.path === path ? editor : null);
+    const snapshot = editor && editor.path === path ? editor : null;
+    return enqueueWindowEvent(() => commands.pluginSetActiveFile(path, snapshot));
   },
   setTheme: (pluginId, themeId) => call(commands.pluginSetTheme(pluginId, themeId)),
   setThemeFrame: async (color) => {
@@ -474,6 +534,7 @@ function samplePlugins(): PluginInfo[] {
     error: null,
     capabilities: [],
     netHosts: [],
+    netSettings: [],
     contributions: [],
     activation: [],
     warnings: [],
@@ -656,6 +717,38 @@ export function createMemoryPluginsBackend(
       emit({ type: "commandsChanged" });
       return { ...p };
     },
+    netSettingHost: async (_id, _setting, value) => {
+      let host = value.trim();
+      if (host.includes("://"))
+        host = host
+          .replace(/^[a-z][a-z0-9+.-]*:\/\//i, "")
+          .replace(/[/?#].*$/, "")
+          .replace(/.*@/, "");
+      host = host.replace(/:\d+$/, "").replace(/\.$/, "").toLowerCase();
+      if (
+        !host ||
+        host.includes("*") ||
+        !/^[a-z0-9.-]+$/.test(host) ||
+        host.split(".").some((l) => !l || /[^a-z0-9-]/.test(l))
+      )
+        throw new IpcError({ kind: "invalidInput", message: `${value}: not a host (example.com) or a URL` });
+      return host;
+    },
+    approveNetSetting: async (id, setting, http, host) => {
+      const p = find(id);
+      p.netSettings = [
+        ...p.netSettings.filter((n) => n.setting !== setting || n.http !== http),
+        { setting, http, host, pending: null },
+      ];
+      emit({ type: "commandsChanged" });
+      return { ...p };
+    },
+    forgetNetSetting: async (id, setting, http) => {
+      const p = find(id);
+      p.netSettings = p.netSettings.filter((n) => n.setting !== setting || n.http !== http);
+      emit({ type: "commandsChanged" });
+      return { ...p };
+    },
     assets: async () => [],
     activationEvent: async () => {},
     catalog: async () => catalog.map((c) => ({ ...c })),
@@ -665,6 +758,10 @@ export function createMemoryPluginsBackend(
       emit({ type: "commandsChanged" });
     },
     reload: async (id) => find(id),
+    runAnythingSuggest: async () => [],
+    runGitCommand: async () => null,
+    runAnythingRun: async () => false,
+    projectViewModify: async () => null,
     runCommand: async (pluginId, commandId) => {
       const p = find(pluginId);
       if (p.status !== "active" && p.status !== "inactive")
@@ -689,6 +786,7 @@ export function createMemoryPluginsBackend(
     postEvents: async () => {},
     eventKinds: async () => [],
     statusItems: async () => [],
+    viewBadges: async () => [],
     contextKeys: async () => [],
     cancelTask: async () => {},
     answerPrompt: async () => {},

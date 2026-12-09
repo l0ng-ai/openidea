@@ -12,12 +12,14 @@ import { executeAction, registerActions } from "@/platform/actions";
 import { activeEditor, registerEditorContribution } from "@/editor/api";
 import {
   SERVICES_WINDOW,
+  provideServicesActionService,
   registerEditorBanner,
   registerEditorKind,
   registerOverlay,
   registerServiceProvider,
   registerServiceView,
   registerToolWindow,
+  serviceProviders,
   showServiceView,
   useServicesRunningCount,
 } from "@/workbench/contributions";
@@ -62,7 +64,8 @@ import {
   setDockerFilters,
   useServices,
 } from "./store";
-import { SERVICES_TREE_VIEW } from "./tree";
+import { SERVICES_TREE_VIEW, indexTree, useServicesTree } from "./tree";
+import { selectedServices, selectionActions } from "./selection";
 import { isRunning } from "./model";
 import type { PruneTarget } from "@/platform/ipc";
 
@@ -110,6 +113,7 @@ export function activate(): () => void {
     registerEditorContribution({ id: "services.dockerGutter", order: 56, extensions: dockerGutter }),
     registerEditorContribution({ id: "services.composeEditor", order: 57, extensions: composeEditorExtension }),
     registerDockerRunTypes(),
+    () => provideServicesActionService(undefined),
     registerActions([
       {
         id: "docker.setComposeFileOverride",
@@ -129,6 +133,29 @@ export function activate(): () => void {
         when: PROJECT,
         hidden: true,
         run: () => showServiceView(SERVICES_TREE_VIEW, true),
+      },
+      {
+        id: "services.selectItem",
+        title: "Select Service Item",
+        category: "Services",
+        when: PROJECT,
+        hidden: true,
+        run: ({ arg }) => {
+          const item =
+            typeof arg === "string"
+              ? { key: arg }
+              : (arg as { key?: string; expandKeys?: string[]; focus?: boolean } | undefined);
+          if (!item?.key) return;
+          useServicesTree.setState((s) => {
+            const expanded = item.expandKeys?.length ? new Set([...s.expanded, ...item.expandKeys]) : s.expanded;
+            return {
+              selectedKey: item.key!,
+              selectedKeys: new Set([item.key!]),
+              expanded,
+            };
+          });
+          showServiceView(SERVICES_TREE_VIEW, !!item.focus);
+        },
       },
       {
         id: "services.addService",
@@ -359,5 +386,18 @@ export function activate(): () => void {
       },
     ]),
   ];
+  provideServicesActionService({
+    trigger: (ids, options) => {
+      const { roots, selectedKeys } = useServicesTree.getState();
+      if (!selectedKeys.size) return false;
+      const selection = selectedServices(selectedKeys, indexTree(roots));
+      if (!selection.length) return false;
+      const actions = selectionActions(selection, serviceProviders());
+      const match = ids.map((id) => actions.find((a) => a.id === id)).find((a) => !!a);
+      if (!match || match.disabled) return !options?.onlyEnabled;
+      match.run();
+      return true;
+    },
+  });
   return () => disposers.reverse().forEach((d) => d());
 }
