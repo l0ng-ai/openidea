@@ -1,18 +1,37 @@
 /**
- * Run devices contributed by plugins (simulators, emulators, phones): the
- * providers that apply to a configuration, the device chosen for it (per project
- * and provider) and what running on it adds to the configuration.
+ * Run devices contributed by plugins (simulators, emulators, phones) or built into the
+ * IDE (Android): the providers that apply to a configuration, the device chosen for it
+ * (per project and provider) and what running on it adds to the configuration.
  */
 import { create } from "zustand";
 import { call, commands, type Device, type DeviceProvider, type RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import type { MenuItem } from "@/ui";
 
 const SELECTED_KEY = "openidea.run.device:";
 
 export const providerKey = (p: Pick<DeviceProvider, "pluginId" | "id">) => `${p.pluginId}/${p.id}`;
 
+/** `pluginId` of the providers built into the IDE. */
+export const BUILTIN = "openidea";
+
+/**
+ * A provider of the IDE itself: lists and prepares its devices in the frontend instead of
+ * through a plugin. Shown whenever it is registered (e.g. in Android projects), even when no
+ * configuration matches `appliesTo`; runs only use its device when one does.
+ */
+export interface BuiltinDeviceProvider extends DeviceProvider {
+  list: () => Promise<Device[]>;
+  /** The id runs use once the device is ready (an emulator booted); the device's own id without it. */
+  prepare?: (id: string) => Promise<string>;
+  /** Rows after the devices (launch, stop, pair), for the chosen device. */
+  menuItems?: (selected: Device | undefined) => MenuItem[];
+}
+
 interface DevicesState {
   providers: DeviceProvider[];
+  /** Registered built-in providers, after the plugins' ones. */
+  builtins: BuiltinDeviceProvider[];
   /** Last listing per provider key. */
   devices: Record<string, Device[]>;
   loading: Record<string, boolean>;
@@ -23,11 +42,24 @@ interface DevicesState {
 
 export const useDevices = create<DevicesState>(() => ({
   providers: [],
+  builtins: [],
   devices: {},
   loading: {},
   errors: {},
   selected: {},
 }));
+
+export function isBuiltin(p: DeviceProvider): p is BuiltinDeviceProvider {
+  return p.pluginId === BUILTIN && "list" in p;
+}
+
+/** Adds (or replaces, by id) a built-in provider; `null` removes the one with `id`. */
+export function setBuiltinProvider(id: string, provider: BuiltinDeviceProvider | null): void {
+  useDevices.setState((s) => {
+    const rest = s.builtins.filter((p) => p.id !== id);
+    return { builtins: provider ? [...rest, provider] : rest };
+  });
+}
 
 function projectRoot(): string | null {
   return useProject.getState().project?.root ?? null;
@@ -73,7 +105,9 @@ export async function refreshDevices(provider: DeviceProvider): Promise<void> {
   refreshSeq.set(key, seq);
   useDevices.setState((s) => ({ loading: { ...s.loading, [key]: true } }));
   try {
-    const devices = await call(commands.pluginDevices(provider.pluginId, provider.id));
+    const devices = isBuiltin(provider)
+      ? await provider.list()
+      : await call(commands.pluginDevices(provider.pluginId, provider.id));
     if (refreshSeq.get(key) !== seq || projectRoot() !== startRoot) return;
     useDevices.setState((s) => {
       const { [key]: _gone, ...errors } = s.errors;
@@ -111,20 +145,33 @@ function commandLine(config: RunConfig): string {
   return [config.command, ...config.args, ...Object.values(config.params ?? {})].join(" ");
 }
 
-/** The provider whose devices `config` runs on, if any. */
+/** The provider whose devices `config` runs on, if any: plugins' first, then built-in ones. */
 export function providerFor(
   config: RunConfig | undefined,
   providers: readonly DeviceProvider[] = useDevices.getState().providers,
+  builtins: readonly BuiltinDeviceProvider[] = useDevices.getState().builtins,
 ): DeviceProvider | undefined {
   if (!config) return undefined;
   const line = commandLine(config);
-  return providers.find((p) => {
+  return [...providers, ...builtins].find((p) => {
     try {
       return new RegExp(p.appliesTo).test(line);
     } catch {
       return false;
     }
   });
+}
+
+/**
+ * The provider the title bar chooser shows: the one `config` runs on, else the first built-in
+ * one (an Android project shows its devices before it has a run configuration for them).
+ */
+export function chooserProvider(
+  config: RunConfig | undefined,
+  providers: readonly DeviceProvider[],
+  builtins: readonly BuiltinDeviceProvider[],
+): DeviceProvider | undefined {
+  return providerFor(config, providers, builtins) ?? builtins[0];
 }
 
 const expand = (template: string, device: Device) =>
@@ -161,6 +208,8 @@ export async function onDevice(config: RunConfig, mode: "run" | "debug"): Promis
   const chosen = chosenDevice(config);
   if (!chosen) return config;
   const { provider, device } = chosen;
-  const id = await call(commands.pluginDevicePrepare(provider.pluginId, provider.id, device.id));
+  const id = isBuiltin(provider)
+    ? await (provider.prepare?.(device.id) ?? device.id)
+    : await call(commands.pluginDevicePrepare(provider.pluginId, provider.id, device.id));
   return withDevice(config, mode, id);
 }

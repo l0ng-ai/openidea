@@ -7,10 +7,12 @@
 //!
 //! Every function blocks; callers run them off the UI / command threads.
 
+mod avd;
 mod ios;
 mod model;
 mod process;
 
+pub use avd::{Avd, avd_home, parse_avd_names, read_avd};
 pub use ios::{BootedSimulator, booted_simulators, parse_ndjson, parse_simulators, simulator_log};
 pub use model::*;
 
@@ -207,24 +209,81 @@ pub fn emulator_executable() -> Option<PathBuf> {
     sdk_roots().into_iter().map(|root| root.join("emulator").join(&name)).find(|p| p.is_file())
 }
 
+fn emulator() -> IdeResult<PathBuf> {
+    emulator_executable().ok_or_else(|| {
+        IdeError::unavailable(
+            "the Android emulator was not found: install it with the Android SDK Manager, or set ANDROID_HOME",
+        )
+    })
+}
+
 /// Starts AVD `avd` in its own process group, so it
 /// outlives whoever asked: a restarted `flutter daemon`, a closed project, the IDE. Fails when
 /// the emulator exits within its first seconds, with what it printed.
 pub fn launch_emulator(avd: &str) -> IdeResult<()> {
-    let emulator = emulator_executable().ok_or_else(|| {
-        IdeError::unavailable(
-            "the Android emulator was not found: install it with the Android SDK Manager, or set ANDROID_HOME",
-        )
-    })?;
-    start_emulator(&emulator, avd)
+    start_emulator(&emulator()?, avd, false)
 }
 
-fn start_emulator(emulator: &Path, avd: &str) -> IdeResult<()> {
+/// [`launch_emulator`]; with `cold_boot`, ignoring the saved snapshot (`-no-snapshot-load`).
+pub fn launch_avd(avd: &str, cold_boot: bool) -> IdeResult<()> {
+    start_emulator(&emulator()?, avd, cold_boot)
+}
+
+/// What the run device chooser lists: the devices adb knows and the AVDs, each running
+/// AVD carrying its emulator's serial. `avd_error` says why there are no AVDs when the
+/// emulator is missing or fails, which leaves the devices usable.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidRunTargets {
+    pub devices: Vec<AndroidDevice>,
+    pub avds: Vec<Avd>,
+    pub avd_error: Option<String>,
+}
+
+/// Devices and AVDs for the run device chooser.
+pub fn run_targets() -> IdeResult<AndroidRunTargets> {
+    let adb = executable()?;
+    let devices = devices()?;
+    let running: Vec<(String, String)> = devices
+        .iter()
+        .filter(|d| d.serial.starts_with("emulator-") && d.is_online())
+        .filter_map(|d| avd::emulator_avd_name(&adb, &d.serial).map(|name| (d.serial.clone(), name)))
+        .collect();
+    let home = avd_home(|k| std::env::var_os(k));
+    let (avds, avd_error) = match emulator().and_then(|e| avd::list_avds(&e, home.as_deref(), &running)) {
+        Ok(avds) => (avds, None),
+        Err(e) => (Vec::new(), Some(e.message)),
+    };
+    Ok(AndroidRunTargets { devices, avds, avd_error })
+}
+
+/// Asks emulator `serial` (`emulator-5554`) to quit.
+pub fn stop_emulator(serial: &str) -> IdeResult<()> {
+    avd::stop_emulator(&executable()?, serial)
+}
+
+/// Pairs with a device over Wi-Fi (`adb pair`); returns what adb answered.
+pub fn pair(pairing_address: &str, code: &str) -> IdeResult<String> {
+    avd::pair(&executable()?, pairing_address, code)
+}
+
+/// Connects to a paired device over Wi-Fi (`adb connect`); returns what adb answered.
+pub fn connect(address: &str) -> IdeResult<String> {
+    avd::connect(&executable()?, address)
+}
+
+fn start_emulator(emulator: &Path, avd: &str, cold_boot: bool) -> IdeResult<()> {
+    if avd.is_empty() || avd.starts_with('-') {
+        return Err(IdeError::invalid(format!("'{avd}' is not an AVD name")));
+    }
     let name: String = avd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
     let log_path = ide_core::private_temp::dir("android")?.join(format!("emulator-{name}.log"));
     let log = std::fs::File::create(&log_path)?;
     let mut cmd = Command::new(emulator);
     cmd.arg("-avd").arg(avd);
+    if cold_boot {
+        cmd.arg("-no-snapshot-load");
+    }
     cmd.stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
     let mut child = prepare(own_group(&mut cmd)).spawn()?;
     let deadline = Instant::now() + EMULATOR_STARTUP;
@@ -447,16 +506,19 @@ mod tests {
             path
         };
         let broken = script("broken", "echo \"PANIC: Missing emulator engine for $2\" >&2\nexit 1\n");
-        let e = start_emulator(&broken, "Pixel_9").unwrap_err();
+        let e = start_emulator(&broken, "Pixel_9", false).unwrap_err();
         assert_eq!(e.message, "PANIC: Missing emulator engine for Pixel_9");
 
         let args = dir.path().join("args");
         let running =
             script("running", &format!("echo $$ > '{0}.pid'\necho \"$@\" > '{0}'\nexec sleep 30\n", args.display()));
-        start_emulator(&running, "Pixel_9").unwrap();
-        assert_eq!(std::fs::read_to_string(&args).unwrap().trim(), "-avd Pixel_9");
-        let pid = std::fs::read_to_string(dir.path().join("args.pid")).unwrap();
-        assert!(Command::new("kill").arg(pid.trim()).status().unwrap().success(), "still running");
+        for (cold, expected) in [(false, "-avd Pixel_9"), (true, "-avd Pixel_9 -no-snapshot-load")] {
+            start_emulator(&running, "Pixel_9", cold).unwrap();
+            assert_eq!(std::fs::read_to_string(&args).unwrap().trim(), expected);
+            let pid = std::fs::read_to_string(dir.path().join("args.pid")).unwrap();
+            assert!(Command::new("kill").arg(pid.trim()).status().unwrap().success(), "still running");
+        }
+        assert!(start_emulator(&running, "-help", false).is_err(), "not an option");
     }
 
     #[test]

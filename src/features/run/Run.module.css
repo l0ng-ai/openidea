@@ -454,6 +454,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The chosen run device is no longer connected. */
+.widgetName[data-disconnected] {
+  color: var(--fg-muted);
+}
 .widgetIcon {
   color: var(--fg-subtle);
   flex: none;
@@ -1873,4 +1877,18 @@ html[data-os="linux"] .formSettings {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* Pair Devices Using Wi-Fi: a label above each field. */
+.pairField {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.pairHint {
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+.pairError {
+  color: var(--danger);
+  white-space: pre-wrap;
 }

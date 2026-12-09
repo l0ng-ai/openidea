@@ -326,6 +326,11 @@ export const commands = {
 	/**  Devices `adb` knows about, online ones first. */
 	androidDevices: () => typedError<AndroidDevice[], IdeError>(__TAURI_INVOKE("android_devices")),
 	/**
+	 *  Starts AVD `avd`; `cold_boot` ignores its saved snapshot. Returns once the emulator process
+	 *  is running, not when the device is online.
+	 */
+	androidLaunchAvd: (avd: string, coldBoot: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("android_launch_avd", { avd, coldBoot })),
+	/**
 	 *  Follows `serial`'s log until the request is cancelled, in batches of lines.
 	 *  `clear` empties the device's buffers first.
 	 */
@@ -336,10 +341,19 @@ export const commands = {
 	 */
 	androidModules: () => typedError<AndroidModule[], IdeError>(__TAURI_INVOKE("android_modules")),
 	/**
+	 *  Wi-Fi debugging: `adb pair` with the pairing code (skipped when `code` is empty), then
+	 *  `adb connect` to `address` (skipped when empty). Returns what adb answered.
+	 */
+	androidPairWifi: (pairingAddress: string, code: string, address: string) => typedError<string[], IdeError>(__TAURI_INVOKE("android_pair_wifi", { pairingAddress, code, address })),
+	/**  Devices and AVDs for the run device chooser; running AVDs carry their emulator's serial. */
+	androidRunTargets: () => typedError<AndroidRunTargets, IdeError>(__TAURI_INVOKE("android_run_targets")),
+	/**
 	 *  The project's Android SDK and what it lacks (Settings › Languages & Frameworks › Android).
 	 *  Only reads files.
 	 */
 	androidSdkStatus: () => typedError<AndroidSdkStatus, IdeError>(__TAURI_INVOKE("android_sdk_status")),
+	/**  Asks emulator `serial` (`emulator-5554`) to quit. */
+	androidStopEmulator: (serial: string) => typedError<null, IdeError>(__TAURI_INVOKE("android_stop_emulator", { serial })),
 	appBuildInfo: () => __TAURI_INVOKE<BuildInfo>("app_build_info"),
 	/**  A window vetoed the quit (user cancelled its unsaved-changes prompt). */
 	appCancelQuit: () => __TAURI_INVOKE<void>("app_cancel_quit"),
@@ -5526,6 +5540,31 @@ export type AmendTarget = {
 	head: HistoryTip,
 	/**  Remote-tracking branch names protected from history rewrites. */
 	protectedBranches?: string[],
+};
+
+/**  One AVD of `emulator -list-avds`. */
+export type Avd = {
+	/**  What `emulator -avd` takes (`Pixel_9_API_35`). */
+	name: string,
+	/**  `avd.ini.displayname` (`Pixel 9 API 35`), else the name with `_` as spaces. */
+	displayName: string,
+	/**  From the `target` or system image (`android-35`). */
+	apiLevel: number | null,
+	/**  The hardware profile (`hw.device.name`, `pixel_9`). */
+	device: string | null,
+	/**  The `emulator-NNNN` serial when it is running (matched by `list_avds`). */
+	serial: string | null,
+};
+
+/**
+ *  What the run device chooser lists: the devices adb knows and the AVDs, each running
+ *  AVD carrying its emulator's serial. `avd_error` says why there are no AVDs when the
+ *  emulator is missing or fails, which leaves the devices usable.
+ */
+export type AndroidRunTargets = {
+	devices: AndroidDevice[],
+	avds: Avd[],
+	avdError: string | null,
 };
 
 /**  One entry of `adb devices -l`. */
