@@ -1,5 +1,6 @@
+import type { JavaBuildFollower } from "@/platform/javaLaunch";
 import type { ComponentType, ReactNode } from "react";
-import type { BuildKind, RunConfig, RunId } from "@/bindings";
+import type { BuildKind, RequestId, RunConfig, RunId } from "@/bindings";
 import { notifyEach } from "@/platform/listeners";
 import { create } from "zustand";
 
@@ -496,4 +497,33 @@ export function onBuildCompleted(listener: (event: BuildCompletedEvent) => void)
 /** Publishes a successful build completion to listeners (debugger HotSwap, server deployment sync…). */
 export function notifyBuildCompleted(event: BuildCompletedEvent): void {
   notifyEach(buildCompletedListeners, (listener) => listener(event), "build completed");
+}
+
+type LaunchBuildFollowerFactory = (
+  request: RequestId,
+  title: string,
+  report?: (text: string, kind?: "system" | "stderr") => void,
+) => JavaBuildFollower;
+
+let launchBuildFollower: LaunchBuildFollowerFactory | null = null;
+
+/** The build feature's follower of a launch's build (status bar, Build window, console report). */
+export function registerLaunchBuildFollower(factory: LaunchBuildFollowerFactory): () => void {
+  launchBuildFollower = factory;
+  return () => {
+    if (launchBuildFollower === factory) launchBuildFollower = null;
+  };
+}
+
+export function followLaunchBuild(
+  request: RequestId,
+  title: string,
+  report?: (text: string, kind?: "system" | "stderr") => void,
+): JavaBuildFollower {
+  return (
+    launchBuildFollower?.(request, title, report) ?? {
+      onEvent() {},
+      finish() {},
+    }
+  );
 }
