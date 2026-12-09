@@ -3,6 +3,8 @@
  * editor change markers / annotations, Commit and Git tool windows, diff,
  * merge and Local History editors, remote operations.
  */
+import { auxiliaryWindow } from "@/platform/auxWindow";
+import { installInclusionSync } from "./inclusionSync";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { installBackendChangelists } from "./backendChangelists";
 import { gateByVcsKind } from "./vcsKind";
@@ -444,6 +446,7 @@ export function activate(): () => void {
     }),
     installFileConfirmations(),
     installDiffEditorHost(),
+    auxiliaryWindow() === null ? installInclusionSync(null) : () => {},
     // Settings › Git › Sign-off commit: the default of Commit Options › Sign-off Commit.
     onWorkflowSettingsChange(
       (w) => w.vcs.git.signOff,

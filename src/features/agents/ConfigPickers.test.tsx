@@ -71,6 +71,20 @@ describe("configPickerOptions", () => {
       },
     ]);
   });
+  it("lists models of a generated provider id under their names, without a group (#9097)", () => {
+    const id = "qoder-custom-d767cc2f-568a-43d5-9412-99623d969541/deepseek-ai/DeepSeek-V4.1-Flash";
+    expect(configPickerOptions(config([value(id, "guiji-DeepSeek-V4.1-Flash"), value("qwen3-coder-plus")]))).toEqual([
+      {
+        value: id,
+        label: "guiji-DeepSeek-V4.1-Flash",
+        verbatim: true,
+        detail: "deepseek-ai/DeepSeek-V4.1-Flash",
+        verbatimDetail: true,
+        keywords: "",
+      },
+      { value: "qwen3-coder-plus", label: "qwen3-coder-plus", verbatim: true, verbatimDetail: true, keywords: "" },
+    ]);
+  });
   it("falls back to the compact id tail when the agent echoes the id as its name", () => {
     expect(configPickerOptions(config([value("acme/ctx/big")]))).toEqual([
       { value: "acme", label: "acme", verbatim: true, section: true },

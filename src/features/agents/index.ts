@@ -31,6 +31,7 @@ import {
 import { AgentsStatus } from "./AgentsStatus";
 import { NewTaskTitleItem } from "./NewTaskTitleItem";
 import { activateSettingsPages } from "./settingsPages";
+import { loadHomeDir } from "./home";
 import {
   AUTOMATIONS_KIND,
   CHANGES_KIND,
@@ -74,6 +75,7 @@ import {
   trackNetworkOnline,
   trackPromptHistory,
   useAgents,
+  sessionLocation,
 } from "./store";
 import { useSwarms } from "./swarm";
 import { TaskStatusMark } from "./TaskStatusMark";
@@ -102,6 +104,8 @@ function trackAgentButtonSetting(): () => void {
 const agentsHere = () => !auxiliaryWindow() || useAgents.getState().loaded;
 
 export function activate(): () => void {
+  // Messages expand `~/` paths with it: known before the first conversation renders.
+  void loadHomeDir();
   const sync = (root: string | null | undefined) => {
     disconnect();
     if (root) void connect().catch((e: unknown) => console.warn("agents unavailable", e));
@@ -410,8 +414,12 @@ export function activate(): () => void {
         run: ({ arg }) => {
           if (typeof arg === "string") return refreshTaskModels(arg);
           if (arg === null) return refreshModels(); // Explicitly invoked by the New Task picker.
-          const { sessionLocation, docked, homeOpen } = useAgents.getState();
-          if (sessionLocation === "toolWindow" && (homeOpen || docked) && toolWindowService().isVisible(TOOL_WINDOW)) {
+          const { docked, homeOpen } = useAgents.getState();
+          if (
+            sessionLocation() === "toolWindow" &&
+            (homeOpen || docked) &&
+            toolWindowService().isVisible(TOOL_WINDOW)
+          ) {
             return !homeOpen && docked ? refreshTaskModels(docked) : refreshModels();
           }
           const active = maybeEditorService()?.activeInput?.();

@@ -5,6 +5,7 @@
 //! Workspace Trust, and builds native per-session `_meta.openidea.memory` payloads only
 //! for drivers that enforce them (`claude`, `codex`).
 
+use crate::frontmatter::{Frontmatter, unquote};
 use crate::{
     AgentAutoMemoryStatus, AgentMemoryCatalog, AgentMemoryCreateTarget, AgentMemoryEntry, AgentMemoryKind,
     AgentMemoryOrigin, AgentMemoryOverrides, AgentMemorySettings, AgentMemorySource, AutoMemoryMode,
@@ -1086,7 +1087,7 @@ fn parse_cursor_mdc(path: &Path, rel: &str) -> Option<AgentMemoryEntry> {
         .map(|n| strip_ansi(n).trim().to_owned())
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| rel.to_owned());
-    let description = fm.description(&text);
+    let description = frontmatter_description(&fm, &text);
     let line_count = count_lines(&text);
     let byte_len = meta.len();
     let modified_ms = modified_millis(&meta);
@@ -1138,7 +1139,7 @@ fn parse_entry(
         .map(|n| strip_ansi(n).trim().to_owned())
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| rel.to_owned());
-    let description = fm.description(&text);
+    let description = frontmatter_description(&fm, &text);
     let category = fm
         .get("type")
         .or_else(|| fm.get("category"))
@@ -1352,102 +1353,17 @@ fn truncate(s: &str) -> String {
     }
 }
 
-fn unquote(value: &str) -> &str {
-    for q in ['"', '\''] {
-        if let Some(inner) = value.strip_prefix(q).and_then(|v| v.strip_suffix(q)) {
-            return inner;
-        }
-    }
-    value
-}
-
-struct Frontmatter {
-    fields: Vec<(String, String)>,
-    lists: Vec<(String, Vec<String>)>,
-    body: usize,
-}
-
-impl Frontmatter {
-    fn parse(text: &str) -> Self {
-        let stripped = text.strip_prefix('\u{feff}').unwrap_or(text);
-        let bom_len = text.len() - stripped.len();
-        let mut lines = stripped.split_inclusive('\n');
-        let mut offset = bom_len;
-        let mut fields: Vec<(String, String)> = Vec::new();
-        let mut lists: Vec<(String, Vec<String>)> = Vec::new();
-        match lines.next() {
-            Some(first) if first.trim_end() == "---" => offset += first.len(),
-            _ => return Self { fields, lists, body: bom_len },
-        }
-        for line in lines {
-            offset += line.len();
-            let line = line.trim_end();
-            if line == "---" {
-                return Self { fields, lists, body: offset };
-            }
-            let unindented_list_item = (line == "-" || line.starts_with("- ") || line.starts_with("-\t"))
-                && fields.last().is_some_and(|(_, v)| v.is_empty());
-            if line.starts_with([' ', '\t']) || unindented_list_item {
-                let trimmed = line.trim();
-                if let Some(rest) = trimmed.strip_prefix('-')
-                    && (rest.is_empty() || rest.starts_with([' ', '\t']))
-                    && let Some((key, _)) = fields.last()
-                {
-                    let item = unquote(rest.trim());
-                    if !item.is_empty() {
-                        if let Some((_, existing)) = lists.iter_mut().find(|(k, _)| k == key) {
-                            existing.push(item.to_owned());
-                        } else {
-                            lists.push((key.clone(), vec![item.to_owned()]));
-                        }
-                    }
-                    if unindented_list_item {
-                        continue;
-                    }
-                }
-                if let Some((_, value)) = fields.last_mut() {
-                    if !value.is_empty() {
-                        value.push(' ');
-                    }
-                    value.push_str(trimmed);
-                }
-                continue;
-            }
-            if let Some((key, value)) = line.split_once(':') {
-                let value = value.trim();
-                let value = if matches!(value, ">" | "|" | ">-" | "|-") { "" } else { unquote(value) };
-                fields.push((key.trim().to_owned(), value.to_owned()));
-            }
-        }
-        Self { fields: Vec::new(), lists: Vec::new(), body: bom_len }
-    }
-
-    fn get(&self, key: &str) -> Option<&str> {
-        self.fields.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.as_str())
-    }
-
-    fn list(&self, key: &str) -> Option<&[String]> {
-        self.lists.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.as_slice())
-    }
-
-    fn body_text<'a>(&self, text: &'a str) -> &'a str {
-        text.get(self.body..).unwrap_or_default()
-    }
-
-    fn description(&self, text: &str) -> String {
-        let raw =
-            self.get("description").map(|d| strip_ansi(d).trim().to_owned()).filter(|d| !d.is_empty()).unwrap_or_else(
-                || {
-                    self.body_text(text)
-                        .lines()
-                        .map(strip_ansi)
-                        .map(|l| l.trim().trim_start_matches(['#', '-', '*']).trim().to_owned())
-                        .find(|l| !l.is_empty() && !l.starts_with("<!--"))
-                        .unwrap_or_default()
-                },
-            );
-        truncate(&raw)
-    }
+fn frontmatter_description(fm: &Frontmatter, text: &str) -> String {
+    let raw =
+        fm.get("description").map(|d| strip_ansi(d).trim().to_owned()).filter(|d| !d.is_empty()).unwrap_or_else(|| {
+            fm.body_text(text)
+                .lines()
+                .map(strip_ansi)
+                .map(|l| l.trim().trim_start_matches(['#', '-', '*']).trim().to_owned())
+                .find(|l| !l.is_empty() && !l.starts_with("<!--"))
+                .unwrap_or_default()
+        });
+    truncate(&raw)
 }
 
 fn parse_globs(meta: &Frontmatter) -> Vec<String> {

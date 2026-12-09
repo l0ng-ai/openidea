@@ -98,7 +98,7 @@ export function appActions(): Action[] {
     keymap: true,
     run: editCommand(command),
   });
-  return [
+  const actions: Action[] = [
     { id: "app.about", title: t("app.action.about"), category: t("app.category.help"), icon: "info", run: showAbout },
     { id: "app.quit", title: t("app.action.quit", { os }), category: t("app.category.file"), run: () => quitApp() },
     {
@@ -122,7 +122,9 @@ export function appActions(): Action[] {
     edit("edit.copy", "copy", "app.action.copy"),
     edit("edit.paste", "paste", "app.action.paste"),
     edit("edit.selectAll", "selectAll", "app.action.selectAll"),
-    {
+  ];
+  if (!import.meta.env.VITE_OPENIDEA_PHONE) {
+    actions.push({
       id: "edit.startDictation",
       title: t("app.action.startDictation"),
       category: t("app.category.edit"),
@@ -131,6 +133,7 @@ export function appActions(): Action[] {
       // macOS Dictation and Windows voice typing type into the focused text field.
       enabled: () => canDictate(),
       run: startDictation,
-    },
-  ];
+    });
+  }
+  return actions;
 }

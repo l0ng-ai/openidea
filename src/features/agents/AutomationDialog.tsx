@@ -35,7 +35,7 @@ import {
   useAutomations,
   type AutomationsBackend,
 } from "./automationsModel";
-import { useAgentSettings } from "./agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 import { providerIcon } from "./model";
 import { providerOptions as buildProviderOptions } from "./providerOptions";
 import { draftModelSettings, refreshModelsForProvider, useAgents } from "./store";

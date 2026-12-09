@@ -88,10 +88,14 @@ describe("branch filter popup", () => {
     expect(onSelect).toHaveBeenLastCalledWith("main");
   });
 
-  it("highlights fuzzy matches and shows an empty state", () => {
+  it("highlights word-start matches and shows an empty state", () => {
     const { input } = renderPopup();
+    fireEvent.change(input, { target: { value: "fde" } });
+    // `f` of feature, `de` of demo.
+    expect([...document.querySelectorAll("mark")].map((m) => m.textContent)).toEqual(["f", "de"]);
+    // Scattered letters don't match (#9141): they would bury the branch the query names.
     fireEvent.change(input, { target: { value: "fdm" } });
-    expect(document.querySelectorAll("mark")).toHaveLength(3);
+    expect(screen.getByText("No matching branches")).toBeTruthy();
     fireEvent.change(input, { target: { value: "missing" } });
     expect(screen.getByText("No matching branches")).toBeTruthy();
   });

@@ -16,6 +16,7 @@ mod config;
 mod conversation;
 mod elicitation;
 mod external;
+mod frontmatter;
 mod handoff;
 pub mod hermes;
 mod images;
@@ -8421,8 +8422,20 @@ fn tool_event(
     i: usize,
     entry: &AgentEntry,
 ) -> Option<AgentEvent> {
-    let AgentEntry::Tool { id, title, kind, status, locations, images, output, diffs, started_ms, ended_ms, command } =
-        entry
+    let AgentEntry::Tool {
+        id,
+        title,
+        kind,
+        status,
+        locations,
+        images,
+        output,
+        diffs,
+        started_ms,
+        ended_ms,
+        command,
+        description,
+    } = entry
     else {
         return None;
     };
@@ -8438,6 +8451,7 @@ fn tool_event(
         started_ms: *started_ms,
         ended_ms: *ended_ms,
         command: command.clone(),
+        description: description.clone(),
     };
     let text = output.as_deref().unwrap_or_default();
     let key = (subagent, i);

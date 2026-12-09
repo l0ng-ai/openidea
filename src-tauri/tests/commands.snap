@@ -349,6 +349,7 @@ docker_inspect                               trusted            project_host bin
 docker_logs                                  trusted            project_host bindings async
 docker_prune                                 trusted            project_host bindings async
 docker_pull                                  trusted            project_host bindings async
+docker_push                                  trusted            project_host bindings async
 docker_registry_login                        trusted            project_host bindings async
 docker_remove                                trusted            project_host bindings async
 docker_run_env                               always             project_host bindings async
@@ -556,6 +557,10 @@ menu_model                                   always             desktop      bin
 menu_refresh                                 always             desktop      bindings sync
 menu_set_disabled                            always             desktop      bindings sync
 menu_set_remote_recent                       always             desktop      bindings sync
+mobile_cancel_pairing                        always             desktop      bindings async
+mobile_device_remove                         outside_restricted desktop      bindings async
+mobile_devices                               always             desktop      bindings async
+mobile_pair                                  outside_restricted desktop      bindings async
 nav_document_file                            always             project_host bindings async
 nav_index_definitions                        always             project_host bindings async
 nav_inheritance                              always             project_host bindings async
@@ -875,6 +880,7 @@ svn_revert_revision                          trusted            project_host bin
 svn_revisions_between                        trusted            project_host bindings async
 svn_set_property                             trusted            project_host bindings async
 svn_set_property_options                     trusted            project_host bindings async
+svn_source_revisions                         trusted            project_host bindings async
 svn_switch_url                               trusted            project_host bindings async
 svn_unlock                                   trusted            project_host bindings async
 svn_update_options                           trusted            project_host bindings async
