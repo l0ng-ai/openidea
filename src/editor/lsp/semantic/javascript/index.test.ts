@@ -205,3 +205,41 @@ describe("TypeScript kinds of type (#5619)", () => {
     });
   });
 });
+
+describe("TypeScript parameter properties (#9220)", () => {
+  it("styles a parameter property's declaration as the field it declares, a plain parameter as a parameter", () => {
+    const lines = [
+      "class Example {",
+      "  constructor(private readonly service: string, plain: number) {}",
+      "  read() { return this.service; }",
+      "}",
+    ];
+    const doc = Text.of(lines);
+    const types = ["parameter", "property"];
+    const mods = ["declaration", "readonly", "local"];
+    const at = (line: number, word: string, nth = 0) => {
+      let col = -1;
+      for (let i = 0; i <= nth; i++) col = lines[line]!.indexOf(word, col + 1);
+      return col;
+    };
+    const data = [
+      [1, at(1, "service"), 7, 0, 0b11],
+      [1, at(1, "plain"), 5, 0, 0b1],
+      [2, at(2, "service"), 7, 1, 0b10],
+    ].flat();
+    const ranges = semanticRanges(
+      doc,
+      { data, tokenTypes: types, tokenModifiers: mods },
+      true,
+      "typescript",
+      typescriptLanguage.parser.parse(doc.toString()),
+    );
+    const classOf = (line: number, word: string) =>
+      ranges.find((r) => r.from === doc.line(line + 1).from + at(line, word))?.className ?? "";
+    expect(classOf(1, "service")).toContain("cm-sem-property");
+    expect(classOf(1, "service")).not.toMatch(/cm-sem-parameter|cm-sem-rainbow/);
+    expect(classOf(2, "service")).toContain("cm-sem-property");
+    expect(classOf(1, "plain")).toContain("cm-sem-parameter");
+    expect(classOf(1, "plain")).toMatch(/cm-sem-rainbow-\d/);
+  });
+});

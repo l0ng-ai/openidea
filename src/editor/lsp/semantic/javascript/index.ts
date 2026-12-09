@@ -96,9 +96,33 @@ function isModule(tree: Tree): boolean {
   return found;
 }
 
+/**
+ * Whether the parameter named at `from` is a TypeScript parameter property
+ * (`constructor(private readonly service: S)`): with an access modifier or `readonly` it also
+ * declares an instance field.
+ */
+export function isParameterProperty(tree: Tree, from: number): boolean {
+  let node: SyntaxNode | null = tree.resolveInner(from, 1);
+  while (node && node.name !== "VariableDefinition" && node.name !== "ParamList") node = node.parent;
+  if (node?.name !== "VariableDefinition" || node.parent?.name !== "ParamList") return false;
+  for (let s = node.prevSibling; s && s.name !== "," && s.name !== "("; s = s.prevSibling)
+    if (s.name === "Privacy" || s.name === "readonly") return true;
+  return false;
+}
+
 const javascriptSemantics: LanguageSemantics = {
   syntaxRanges: (tree) => decoratorRanges(tree),
-  tokenClasses({ type, modifiers, classes, marksLocals, tree }) {
+  tokenClasses(token) {
+    const { type, modifiers, classes, marksLocals, tree } = token;
+    // A parameter property's declaration is styled as the instance field it declares, as its
+    // `this.name` uses are, not as a (rainbow-coloured) parameter (#9220).
+    if (type === "parameter" && tree && isParameterProperty(tree, token.from)) {
+      const at = classes.indexOf("cm-sem-parameter");
+      if (at >= 0) classes.splice(at, 1);
+      classes.push("cm-sem-property");
+      token.local = false;
+      return;
+    }
     // WebStorm's Instance / Static member function: a method's declaration and its calls (a
     // library's own keep the Predefined style).
     if ((type === "method" || type === "member") && !modifiers.includes("defaultLibrary"))
