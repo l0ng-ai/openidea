@@ -117,12 +117,14 @@ export function SbtView() {
     if (node.kind === "project") {
       const dir = [node.build.dir, node.project.root ? "" : node.project.dir].filter(Boolean).join("/");
       const base = /^(?:[A-Za-z]:[\\/]|\/)/.test(dir) ? dir : [root, dir].filter(Boolean).join("/");
-      if (node.project.root)
+      if (node.project.root) {
         items.push({
           label: "Open build.sbt",
           icon: "file-scala",
           run: () => void editorService().openFile(`${base}/build.sbt`),
         });
+        items.push({ kind: "action", action: "sbt.unlinkProjects", arg: { buildDir: node.build.dir } });
+      }
       items.push({ kind: "action", action: "sbt.reload" });
     }
     if (items.length) showContextMenu({ x: e.clientX, y: e.clientY }, items);
@@ -148,6 +150,7 @@ export function SbtView() {
     <div className={styles.view}>
       <div className={styles.toolbar} role="toolbar" aria-label="sbt actions">
         <IconButton icon="refresh" size="small" iconSize={16} action="sbt.reload" />
+        <IconButton icon="plus" size="small" iconSize={16} action="sbt.linkProjects" />
         <span className={styles.sep} />
         <IconButton
           icon="run"
@@ -160,6 +163,7 @@ export function SbtView() {
         <span className={styles.sep} />
         <IconButton icon="expand-all" size="small" iconSize={16} action="sbt.expandAll" />
         <IconButton icon="collapse-all" size="small" iconSize={16} action="sbt.collapseAll" />
+        <IconButton icon="settings" size="small" iconSize={16} action="sbt.settings" />
       </div>
       <div className={styles.body}>
         <Tree<SbtNode>

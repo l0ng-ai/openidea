@@ -45,7 +45,9 @@ import {
   importModuleFromExistingSources,
   linkedByUser,
   linkGradleProjects,
+  linkSbtProjects,
   unlinkGradleProjects,
+  unlinkSbtProjects,
   requestSync,
   unlinkProjects,
   cancelSync,
@@ -600,6 +602,37 @@ export function activate(): () => void {
         hidden: true,
         when: SBT_WHEN,
         run: () => useSbtTree.setState({ expanded: new Set() }),
+      },
+      {
+        id: "sbt.linkProjects",
+        title: "Link sbt Projects",
+        description:
+          "Choose one or more build.sbt files inside or outside the opened project. The opened folder stays the project root.",
+        category: "sbt",
+        icon: "plus",
+        when: SBT_WHEN,
+        run: () => linkSbtProjects(),
+      },
+      {
+        id: "sbt.unlinkProjects",
+        title: "Unlink sbt Project",
+        category: "sbt",
+        hidden: true,
+        when: `${SBT_WHEN} && !workspaceOpen`,
+        run: async ({ arg }) => {
+          const dir = (arg as { buildDir?: unknown } | undefined)?.buildDir;
+          await unlinkSbtProjects(typeof dir === "string" ? dir : null);
+        },
+      },
+      {
+        id: "sbt.settings",
+        title: "sbt Settings…",
+        description: "Opens Settings › Build, Execution, Deployment › sbt",
+        category: "sbt",
+        icon: "settings",
+        when: SBT_WHEN,
+        keywords: ["sbt home", "launcher", "settings", "preferences"],
+        run: () => void executeAction("file.settings", "build.sbt"),
       },
     ]),
   ];
