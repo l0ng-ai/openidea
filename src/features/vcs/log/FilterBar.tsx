@@ -150,6 +150,13 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
   if (!active && pathEditor) setPathEditor(null);
   const [menuBelow, dropdown] = useDropdownMenu();
   const [pathsMenu, setPathsMenu] = useState<HTMLElement | null>(null);
+  // Select None in the open Paths menu: every row shows unchecked, and the next ticked repository
+  // becomes the filter. The log keeps its filter until then (no filter means every repository).
+  const [pathsCleared, setPathsCleared] = useState(false);
+  const closePathsMenu = () => {
+    setPathsMenu(null);
+    setPathsCleared(false);
+  };
   // Filters that do not fit move behind a chevron, like a toolbar's overflow.
   const groupRef = useRef<HTMLSpanElement>(null);
   const [hiddenFrom, setHiddenFrom] = useState(Infinity);
@@ -295,17 +302,22 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
               .sort((a, b) => repoName(a).localeCompare(repoName(b)))
               .map((repo) => {
                 const name = repoName(repo);
-                const checked = !paths.length && selectedRepositories.includes(repo);
+                const checked = !pathsCleared && !paths.length && selectedRepositories.includes(repo);
                 return {
                   label: name,
                   verbatim: true,
                   checked,
                   hint: tx`${modifier}+Click to only see "${name}"`,
                   run: () => {
-                    const selected = paths.length ? [repo] : toggleRepository(selectedRepositories, repo);
+                    const selected =
+                      paths.length || pathsCleared ? [repo] : toggleRepository(selectedRepositories, repo);
+                    setPathsCleared(false);
                     if (selected.length) selectRepositories(selected);
                   },
-                  runWithModifier: () => selectRepositories([repo]),
+                  runWithModifier: () => {
+                    setPathsCleared(false);
+                    selectRepositories([repo]);
+                  },
                   keepOpen: true,
                 };
               }),
@@ -342,13 +354,18 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
         },
       },
       ...(repositories.length > 15 ? [...recentItems, ...repositoryItems] : [...repositoryItems, ...recentItems]),
-      ...(paths.length || filters.repositories?.length
-        ? [{ kind: "separator" as const }, { label: "All", run: () => selectPaths([]) }]
+      ...(paths.length || filters.repositories?.length || (repositoryItems.length && !pathsCleared)
+        ? [{ kind: "separator" as const }]
+        : []),
+      ...(paths.length || filters.repositories?.length ? [{ label: "All", run: () => selectPaths([]) }] : []),
+      ...(repositoryItems.length && !pathsCleared
+        ? [{ label: "Select None", run: () => setPathsCleared(true), keepOpen: true }]
         : []),
     ];
   };
   const openPaths = (anchor: HTMLElement) => {
     if (closePathEditorAt(anchor)) return;
+    setPathsCleared(false);
     setPathsMenu((open) => (open === anchor ? null : anchor));
   };
 
@@ -440,7 +457,7 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
               if (closePathEditorAt(anchor)) return;
               // The Paths menu opened from here: a second click closes it, as for the other filters.
               if (pathsMenu === anchor) {
-                setPathsMenu(null);
+                closePathsMenu();
                 return;
               }
               menuBelow(
@@ -455,7 +472,7 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
         )}
       </div>
       {dropdown}
-      {pathsMenu && <Menu open anchor={pathsMenu} items={pathsMenuItems()} onClose={() => setPathsMenu(null)} />}
+      {pathsMenu && <Menu open anchor={pathsMenu} items={pathsMenuItems()} onClose={closePathsMenu} />}
       {pathEditor && pathEditorAnchor && (
         <LogPathsEditor
           {...pathEditor}
