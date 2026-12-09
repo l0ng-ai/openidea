@@ -20,6 +20,7 @@ import {
 } from "react";
 import type {
   BuildKind,
+  BuildTool,
   CommitSelection,
   ConsoleLinkRule,
   ConsoleRule,
@@ -2046,6 +2047,18 @@ export function notifyProjectViewExpanded(paths: readonly string[]): void {
 export function onProjectViewExpanded(listener: (paths: readonly string[]) => void): () => void {
   projectExpandedListeners.add(listener);
   return () => projectExpandedListeners.delete(listener);
+}
+
+const buildSyncedListeners = new Set<(tool: BuildTool, ok: boolean) => void>();
+
+/** Called by build tools when a Maven or Gradle sync finishes. */
+export function notifyBuildSynced(tool: BuildTool, ok: boolean): void {
+  for (const listener of buildSyncedListeners) listener(tool, ok);
+}
+
+export function onBuildSynced(listener: (tool: BuildTool, ok: boolean) => void): () => void {
+  buildSyncedListeners.add(listener);
+  return () => buildSyncedListeners.delete(listener);
 }
 
 // Commit / Local Changes selection while that tool window has focus. Provided by

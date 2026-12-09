@@ -9119,3 +9119,55 @@ fn line_marker_languages_come_from_the_plugins_covering_the_saved_language() {
     assert_eq!(languages, ["*", "text"]);
     assert_eq!(f.host.line_marker_languages_with("java"), ["*"]);
 }
+
+/// API 1.23 (`build.run`, `on-event:build-synced`):
+/// validates API version gating and high-risk grant surfacing through installation.
+#[test]
+fn api23_maven_helper_manifest_points_and_gating() {
+    let f = fixture(Limits::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let pkg = tmp.path().join("maven-api23");
+    copy_dir(&misbehave_pkg(), &pkg);
+
+    // Older engines version (`^1.22`) must reject API 1.23 capabilities and events.
+    std::fs::write(
+        pkg.join("plugin.toml"),
+        r#"
+id = "test.api23"
+name = "API 23"
+version = "0.1.0"
+engines.openidea = "^1.22"
+wasm = "dist/plugin.wasm"
+activation = ["on-event:build-synced"]
+[capabilities]
+required = ["build.run"]
+[capabilities.reasons]
+"build.run" = "Run goals"
+"#,
+    )
+    .unwrap();
+    assert!(f.host.install_from_dir(&pkg, &Consent::all()).is_err());
+
+    // `^1.23` installs cleanly and marks `build.run` high risk.
+    std::fs::write(
+        pkg.join("plugin.toml"),
+        r#"
+id = "test.api23"
+name = "API 23"
+version = "0.1.0"
+engines.openidea = "^1.23"
+wasm = "dist/plugin.wasm"
+activation = ["on-event:build-synced"]
+[capabilities]
+required = ["build.run", "build.read"]
+[capabilities.reasons]
+"build.run" = "Run Maven goals"
+"build.read" = "Read Maven dependencies"
+"#,
+    )
+    .unwrap();
+    let installed = f.install(&pkg);
+    let build_run = installed.capabilities.iter().find(|c| c.id == "build.run").expect("build.run grant");
+    assert!(build_run.granted);
+    assert_eq!(build_run.risk, ide_extension::Risk::High);
+}

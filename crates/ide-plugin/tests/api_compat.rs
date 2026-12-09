@@ -116,7 +116,7 @@ fn the_sdk_mock_grants_every_capability_without_a_value() {
 
 #[test]
 fn the_version_check_runs_compatible_components_and_explains_the_rest() {
-    let host = v("1.22.0");
+    let host = v("1.23.0");
     for ok in [
         "1.0.0",
         "1.3.0",
@@ -139,15 +139,16 @@ fn the_version_check_runs_compatible_components_and_explains_the_rest() {
         "1.20.0",
         "1.21.0",
         "1.22.0",
+        "1.23.0",
         "1.0.0-rc.1",
     ] {
         assert_eq!(check_api(&v(ok), &host), Ok(()), "{ok}");
     }
-    let newer = check_api(&v("1.23.0"), &host).unwrap_err();
-    assert!(newer.contains("1.23") && newer.contains("update OpenIDEA"), "{newer}");
+    let newer = check_api(&v("1.24.0"), &host).unwrap_err();
+    assert!(newer.contains("1.24") && newer.contains("update OpenIDEA"), "{newer}");
     assert!(check_api(&v("2.0.0"), &host).unwrap_err().contains("update OpenIDEA"));
     let older = check_api(&v("0.2.0"), &host).unwrap_err();
-    assert!(older.contains("rebuild it with the 1.22 SDK"), "{older}");
+    assert!(older.contains("rebuild it with the 1.23 SDK"), "{older}");
     // 0.x: every minor is its own API.
     assert_eq!(check_api(&v("0.2.0"), &v("0.2.5")), Ok(()));
     assert!(check_api(&v("0.1.0"), &v("0.2.0")).is_err());
