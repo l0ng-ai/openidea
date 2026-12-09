@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileStatus, ProjectInfo } from "@/bindings";
 
-const mocks = vi.hoisted(() => ({ stage: vi.fn(), ask: vi.fn(), refresh: vi.fn(), notify: vi.fn(), mode: "ask" }));
+const mocks = vi.hoisted(() => ({
+  stage: vi.fn(),
+  ask: vi.fn(),
+  refresh: vi.fn(),
+  notify: vi.fn(),
+  mode: "ask",
+  onDelete: "never",
+}));
 vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
   return {
@@ -12,7 +19,7 @@ vi.mock("@/platform/ipc", async (original) => {
 });
 vi.mock("@/workbench/messages", () => ({ ask: mocks.ask }));
 vi.mock("@/platform/workflowSettings", () => ({
-  workflowSettings: () => ({ vcs: { confirmation: { onCreate: mocks.mode, onDelete: "never" } } }),
+  workflowSettings: () => ({ vcs: { confirmation: { onCreate: mocks.mode, onDelete: mocks.onDelete } } }),
 }));
 vi.mock("../store", async () => {
   const { create } = await import("zustand");
@@ -45,6 +52,7 @@ let dispose: () => void;
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.mode = "ask";
+  mocks.onDelete = "never";
   mocks.ask.mockResolvedValue({ button: "ok", checked: false });
   mocks.refresh.mockResolvedValue(undefined);
   mocks.stage.mockImplementation(async (paths: string[]) => {
@@ -92,6 +100,23 @@ describe("SVN new-file confirmation in an attached working copy", () => {
     if (prompts) expect(mocks.ask).toHaveBeenCalledWith(expect.objectContaining({ title: "Add File to SVN" }));
     expect(mocks.stage).toHaveBeenCalledTimes(adds);
     if (adds) expect(mocks.stage).toHaveBeenCalledWith([path]);
+  });
+});
+
+describe("SVN deleted-file confirmation", () => {
+  it("names SVN, not Git, in the question", async () => {
+    const path = "/p/Old.java";
+    useVcs.setState({ kinds: { "/p": "subversion" } });
+    publish(file(path, null, "deleted"));
+    mocks.onDelete = "ask";
+    notifyFileOperation({ kind: "deleted", paths: [path] });
+    await settle();
+    expect(mocks.ask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Remove File from SVN",
+        body: "Do you want to remove the following file from SVN?\nOld.java",
+      }),
+    );
   });
 });
 

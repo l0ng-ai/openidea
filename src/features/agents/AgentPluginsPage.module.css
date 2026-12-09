@@ -38,7 +38,6 @@
   flex-direction: column;
   gap: 10px;
   padding: 12px 16px;
-  min-width: min(500px, 84vw);
 }
 
 .fieldRow {

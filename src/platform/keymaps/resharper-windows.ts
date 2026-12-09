@@ -20,6 +20,7 @@ export const resharperWindows: Record<string, string[]> = {
   "code.quickDefinition": ["Ctrl+Shift+I"],
   "code.quickDocumentation": ["Ctrl+Q"],
   "code.reformat": ["Ctrl+Alt+L"],
+  "vcs.reformatCommitMessage": ["Ctrl+Alt+L"],
   "code.shrinkSelection": ["Ctrl+Shift+W"],
   "code.smartTypeCompletion": ["Ctrl+Shift+Space"],
   "code.startNewLine": ["Shift+Enter"],

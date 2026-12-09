@@ -26,6 +26,15 @@ pub struct ActionNotification {
     pub actions: Vec<NotificationAction>,
 }
 
+/// An anchored `pick-at` call recorded by the mock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PickAtCall {
+    pub title: String,
+    pub path: String,
+    pub line: u32,
+    pub keys: Vec<String>,
+}
+
 /// A task the plugin began.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MockTask {
@@ -122,6 +131,7 @@ struct State {
     notifications: Vec<Notification>,
     action_notifications: Vec<ActionNotification>,
     project_notifications: Vec<(String, ActionNotification)>,
+    pick_at_calls: Vec<PickAtCall>,
     logs: Vec<(LogLevel, String)>,
     status: BTreeMap<String, StatusItem>,
     window_status: BTreeMap<String, StatusItem>,
@@ -171,6 +181,8 @@ struct State {
     commands: BTreeMap<String, Rc<CommandHandler>>,
     command_depth: usize,
     owned_commands: BTreeSet<String>,
+    /// Command ids the plugin declares in its manifest, which popup items may name.
+    declared_commands: BTreeSet<String>,
     search: Option<SearchHandler>,
     commits: Vec<CommitInfo>,
     build_graph: Vec<DependencyNode>,
@@ -358,7 +370,15 @@ impl MockHost {
     pub fn on_own_command(&self, id: &str, handler: impl Fn(Option<&str>) -> Result<Option<String>, Error> + 'static) {
         let stable = format!("plugin.mock.{id}");
         self.on_command(&stable, handler);
-        self.state.borrow_mut().owned_commands.insert(stable);
+        let mut s = self.state.borrow_mut();
+        s.owned_commands.insert(stable);
+        s.declared_commands.insert(id.to_owned());
+    }
+
+    /// Sets the command ids the plugin declares in its manifest, which popup
+    /// items may name. With no ids set, every popup item names an undeclared command.
+    pub fn set_declared_commands(&self, ids: &[&str]) {
+        self.state.borrow_mut().declared_commands = ids.iter().map(|s| (*s).to_owned()).collect();
     }
 
     /// Supplies metadata of an already connected table, without any credentials or row data.
@@ -591,6 +611,11 @@ impl MockHost {
     /// Notifications sent to a project (`Project::notify`), with its root, in publication order.
     pub fn project_notifications(&self) -> Vec<(String, ActionNotification)> {
         self.state.borrow().project_notifications.clone()
+    }
+
+    /// Anchored `pick-at` calls, in order.
+    pub fn pick_at_calls(&self) -> Vec<PickAtCall> {
+        self.state.borrow().pick_at_calls.clone()
     }
 
     pub fn logs(&self) -> Vec<(LogLevel, String)> {
@@ -1306,6 +1331,34 @@ pub mod current {
             s.action_notifications.push(ActionNotification { notification, actions: actions.to_vec() });
         });
         Ok(())
+    }
+
+    /// `pick` anchored at 0-based `line` of `path`: records the anchor and
+    /// resolves from the queued answers, like `pick`.
+    pub fn pick_at(title: &str, path: &str, line: u32, items: &[PickItem]) -> Result<Option<String>, Error> {
+        let b = path.as_bytes();
+        let absolute = path.starts_with('/')
+            || path.starts_with("\\")
+            || (b.first().is_some_and(u8::is_ascii_alphabetic)
+                && b.get(1) == Some(&b':')
+                && matches!(b.get(2), Some(b'/' | b'\\')));
+        if !absolute || path.len() > 8192 || path.chars().any(char::is_control) {
+            return Err(Error::Invalid("expected an absolute UI path of at most 8192 bytes".into()));
+        }
+        let keys = pick_many(title, items)?;
+        let chosen = match keys {
+            Some(keys) if keys.len() > 1 => return Err(Error::Invalid("more than one item chosen".into())),
+            keys => keys.and_then(|keys| keys.into_iter().next()),
+        };
+        with(|s| {
+            s.pick_at_calls.push(PickAtCall {
+                title: title.into(),
+                path: path.into(),
+                line,
+                keys: chosen.clone().into_iter().collect(),
+            });
+        });
+        Ok(chosen)
     }
 
     /// The checks of `notify_with_actions`; a project no longer open is `NotFound`.

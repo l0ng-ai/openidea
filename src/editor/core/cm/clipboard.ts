@@ -2,6 +2,7 @@ import { EditorSelection, Facet, Prec, type EditorState } from "@codemirror/stat
 import { EditorView } from "@codemirror/view";
 import { pasteClipboardFiles, readClipboardText } from "@/platform/clipboard";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { ipcPath } from "@/platform/paths";
 import { usePlatform } from "@/platform/platformInfo";
 import { isWebMode } from "@/platform/webBridge";
 import type { LinePasteMode } from "@/platform/editorSettings";
@@ -18,11 +19,21 @@ export function filterCopiedText(state: EditorState, text: string): string {
   return state.facet(EditorView.clipboardOutputFilter).reduce((value, filter) => filter(value, state), text);
 }
 
+/** A copied entry's name, the text form users expect outside Markdown (#9027). */
+function fileName(path: string): string {
+  const parts = ipcPath(path).split("/").filter(Boolean);
+  return parts.at(-1) ?? path;
+}
+
 function clipboardFileFormatter(view: EditorView): ((paths: string[]) => string) | undefined {
   const path = view.state.facet(clipboardDocumentPath);
-  return isMarkdown(path) && !isRemoteWindow()
-    ? (paths) => paths.map((target) => `[](${relativeImagePath(path, target)})`).join("\n")
-    : undefined;
+  // A remote document path and the clipboard's client paths live on different hosts, so only
+  // the clipboard's own text can be trusted there.
+  if (!path || isRemoteWindow()) return undefined;
+  if (isMarkdown(path)) {
+    return (paths) => paths.map((target) => `[](${relativeImagePath(path, target)})`).join("\n");
+  }
+  return (paths) => paths.map(fileName).join("\n");
 }
 
 /**

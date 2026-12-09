@@ -308,6 +308,7 @@ describe("buildMultiRepoRows with repositories on different branches", () => {
       "repo ology-gateway [dev] c3",
       "---",
       "v Recent Branches in ology-collect",
+      "  ology-collect:release/1.0",
       "  ology-collect:dev",
       "> Local Branches in ology-collect",
       "> Remote Branches in ology-collect",
@@ -318,7 +319,7 @@ describe("buildMultiRepoRows with repositories on different branches", () => {
   it("groups the current repository's branches by prefix, opening the current branch's folder", () => {
     const expanded = new Map([["repo:local", true]]);
     const rows = summary(buildMultiRepoRows({ ...input, expanded, current: "/p/ology-collect", query: "" }));
-    expect(rows.slice(6, 11)).toEqual([
+    expect(rows.slice(7, 12)).toEqual([
       "v Local Branches in ology-collect",
       "  ology-collect:main",
       "  v release",
@@ -351,6 +352,7 @@ describe("buildMultiRepoRows with repositories on different branches", () => {
     const rows = summary(buildMultiRepoRows({ ...input, expanded, current: "/elsewhere", query: "" }));
     expect(rows.slice(4)).toEqual([
       "v Recent Branches in ology-collect",
+      "  ology-collect:release/1.0",
       "  ology-collect:dev",
       "> Local Branches in ology-collect",
       "> Remote Branches in ology-collect",

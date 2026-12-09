@@ -288,8 +288,8 @@ export function distractionFreeExtension(
 }
 
 export function foldingFor(settings: EditorSettings | undefined): Extension {
-  const { showOutline, outlineVisibility } = prefsOf(settings).folding;
-  return foldingExtension(showOutline, outlineVisibility);
+  const { showOutline, outlineVisibility, showBottomArrows } = prefsOf(settings).folding;
+  return foldingExtension(showOutline, outlineVisibility, showBottomArrows);
 }
 
 export function caretFor(settings: EditorSettings | undefined): Extension {

@@ -222,6 +222,8 @@ export interface SelectProps<V extends string> {
   disabled?: boolean;
   onPreview?: (value: V | null) => void;
   alignDetails?: boolean;
+  /** A search box in the popup, for long lists. */
+  searchable?: boolean;
   className?: string;
   "aria-label"?: string;
 }
@@ -233,6 +235,7 @@ export function Select<V extends string>({
   disabled,
   onPreview,
   alignDetails,
+  searchable,
   className,
   ...aria
 }: SelectProps<V>) {
@@ -244,6 +247,7 @@ export function Select<V extends string>({
       disabled={disabled}
       onPreview={onPreview}
       alignDetails={alignDetails}
+      searchable={searchable}
       className={clsx(styles.select, className)}
       aria-label={aria["aria-label"]}
     />

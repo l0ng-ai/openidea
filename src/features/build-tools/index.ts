@@ -50,6 +50,7 @@ import {
   unlinkProjects,
   cancelSync,
   loadModel,
+  syncSbt,
   changedOutsideIde,
   noteExternalBuildChange,
   noteIdeSave,
@@ -73,7 +74,12 @@ const SBT_WHEN = "projectOpen && build.sbt";
 /** Build files whose creation / change / removal re-reads the model. */
 const isBuildFile = (path: string) =>
   isGradleBuildInput(path) ||
-  /(?:^|[\\/])(?:pom\.xml|mvnw(?:\.cmd)?|gradlew(?:\.bat)?|build\.sbt|project[\\/]build\.properties)$/.test(path);
+  /(?:^|[\\/])(?:pom\.xml|mvnw(?:\.cmd)?|gradlew(?:\.bat)?|build\.sbt|project[\\/]build\.properties)$/.test(path) ||
+  isSbtDefinition(path);
+
+/** sbt's other build definition files; not the plugin file Metals writes there. */
+const isSbtDefinition = (path: string) =>
+  /(?:^|[\\/])project[\\/][^\\/]+\.(?:sbt|scala)$/.test(path) && !/[\\/]metals\.sbt$/.test(path);
 
 function expandAll(tool: BuildTool) {
   const { model, configs } = useBuild.getState();
@@ -570,12 +576,12 @@ export function activate(): () => void {
       {
         id: "sbt.reload",
         title: "Reload sbt Projects",
-        description: "Re-reads the projects of build.sbt",
+        description: "Evaluates the sbt projects and their source roots",
         category: "sbt",
         icon: "refresh",
         when: SBT_WHEN,
         keywords: ["sbt", "scala", "refresh"],
-        run: () => loadModel(),
+        run: () => syncSbt(),
       },
       {
         id: "sbt.expandAll",

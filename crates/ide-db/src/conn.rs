@@ -875,6 +875,12 @@ fn mysql_mode_flags(vendor: &str) -> (bool, bool) {
 }
 
 /// A MySQL `SET` value: numbers and keywords as they are, anything else quoted.
+/// sqlx sends `TimeZone=UTC` in the startup packet, which the server applies after the
+/// `options` parameters, so a configured time zone is set once connected instead.
+fn pg_set_time_zone(zone: &str) -> String {
+    format!("SET TIME ZONE {}", crate::sql::quote_literal(DbDriver::Postgres, zone))
+}
+
 fn mysql_value(v: &str) -> String {
     let keyword = ["ON", "OFF", "TRUE", "FALSE", "DEFAULT"].iter().any(|k| k.eq_ignore_ascii_case(v));
     if keyword || v.parse::<f64>().is_ok() {
@@ -911,7 +917,7 @@ impl Setup {
                     s.params.push(("search_path".into(), o.default_schema.trim().into()));
                 }
                 if !o.time_zone.trim().is_empty() {
-                    s.params.push(("TimeZone".into(), o.time_zone.trim().into()));
+                    s.statements.push(pg_set_time_zone(o.time_zone.trim()));
                 }
             }
             DbDriver::Mysql if source.read_only => s.statements.push("SET SESSION TRANSACTION READ ONLY".into()),
@@ -954,6 +960,7 @@ impl Setup {
                     s.connect_timeout = Some(Duration::from_secs(seconds));
                 }
                 (DbDriver::Postgres, "application_name") => s.application_name = Some(value.to_owned()),
+                (DbDriver::Postgres, "timezone") => s.statements.push(pg_set_time_zone(value)),
                 (DbDriver::Mysql, "charset") => s.charset = Some(value.to_owned()),
                 (DbDriver::Mysql, "collation") => s.collation = Some(value.to_owned()),
                 (DbDriver::Mysql, _) => s.statements.push(format!("SET SESSION {name} = {}", mysql_value(value))),
@@ -2437,9 +2444,15 @@ mod tests {
         };
         let setup = Setup::of(&s).unwrap();
         let names: Vec<_> = setup.params.iter().map(|(k, _)| k.as_str()).collect();
-        assert_eq!(names, ["default_transaction_read_only", "search_path", "TimeZone", "statement_timeout"]);
+        assert_eq!(names, ["default_transaction_read_only", "search_path", "statement_timeout"]);
         assert_eq!(setup.application_name.as_deref(), Some("me"));
-        assert_eq!(setup.statements, ["SET work_mem = '64MB'", "select 1"]);
+        // Set once connected: sqlx's startup `TimeZone=UTC` would override a startup option (#8792).
+        assert_eq!(setup.statements, ["SET TIME ZONE 'Europe/Paris'", "SET work_mem = '64MB'", "select 1"]);
+        let with_property = DataSource { properties: vec![prop("TimeZone", "Asia/Shanghai")], ..s };
+        assert_eq!(
+            Setup::of(&with_property).unwrap().statements,
+            ["SET TIME ZONE 'Europe/Paris'", "SET TIME ZONE 'Asia/Shanghai'", "SET work_mem = '64MB'", "select 1"]
+        );
     }
 
     #[test]

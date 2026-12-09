@@ -23,6 +23,8 @@ export interface AttachedProject {
   root: string;
   structure: ProjectStructureValid;
   detected: RootFolder[];
+  /** The name File › Rename Project… gave it, if any. */
+  name?: string;
 }
 
 interface RootsState {
@@ -60,6 +62,7 @@ export async function loadProjectRoots(): Promise<void> {
         root: m.root,
         structure: validateProjectStructure(m.structure),
         detected: rootFolders(m.detected),
+        ...(m.name ? { name: m.name } : {}),
       })),
     });
   } catch {

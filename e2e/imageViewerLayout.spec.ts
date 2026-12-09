@@ -44,6 +44,50 @@ test("image controls and metadata stay readable in a narrow editor", async ({ wo
   await expect(chessboard).toHaveAttribute("aria-pressed", "false");
 });
 
+test("the image's context menu copies it and picks the colour under the pointer", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    // A black 128 × 96 PNG.
+    const image =
+      "iVBORw0KGgoAAAANSUhEUgAAAIAAAABgCAYAAADVenpJAAAAtklEQVR42u3SQREAAAyDMPyb3oQ0jxjgqDqmiWAADIABMAAGwAAYAANgAAyAATAABsAAGAADYAAMgAEwAAbAABgAA2AADIABMAAGwAAYAANgAAyAATAABsAAGAADYAAMgAEwAAbAABgAA2AADIABMAAGwAAYAANgAAyAATAABsAAGAADYAAMgAEwAAbAABgAA2AADIABMAAGwAAYAANgAAyAATAABkAEA2AADIABMAAGwAAYgAUPjHPSwnYk55QAAAAASUVORK5CYII=";
+    window.__ipc.handlers.fs_read_image = () => "data:image/png;base64," + image;
+    window.__ipc.handlers.fs_probe = () => ({ size: 4096, binary: false, tooLarge: false });
+    window.__ipc.handlers.clipboard_write_image = ({ png }) => {
+      (window as unknown as { copiedPng?: string }).copiedPng = png as string;
+      return null;
+    };
+    const contributions = "/src/workbench/contributions.ts";
+    const { editorService } = await import(/* @vite-ignore */ contributions);
+    await editorService().openFile("/dev/acme-api/status.png");
+  });
+  const img = page.getByRole("img", { name: "status.png", exact: true });
+  await expect(img).toBeVisible();
+  await img.click({ button: "right" });
+  const menu = page.getByRole("menu");
+  for (const name of ["Copy Image", "Fit Zoom to Window", "Show Color Picker"]) {
+    await expect(menu.getByRole("menuitem", { name, exact: true })).toBeVisible();
+  }
+  await expect(menu.getByRole("menuitemcheckbox", { name: "Show Chessboard" })).toBeChecked();
+  await expect(menu.getByRole("menuitem", { name: /^Zoom In/ })).toBeVisible();
+  await menu.getByRole("menuitem", { name: "Show Color Picker", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Color picker", exact: true });
+  await expect(picker).toBeVisible();
+  await expect(picker.getByRole("textbox", { name: "Hexadecimal", exact: true })).toHaveValue("000000FF");
+  await page.keyboard.press("Escape");
+  await expect(picker).toBeHidden();
+
+  await img.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy Image", exact: true }).click();
+  const copied = () =>
+    page.evaluate(async () => {
+      const base64 = (window as unknown as { copiedPng?: string }).copiedPng;
+      if (!base64) return null;
+      const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${base64}`)).blob());
+      return { width: image.width, height: image.height };
+    });
+  await expect.poll(copied).toEqual({ width: 128, height: 96 });
+});
+
 test("an SVG file opens as its source with the image beside it", async ({ workbench: page }) => {
   await stubDesktop(page);
   await page.evaluate(async () => {

@@ -35,6 +35,7 @@ import {
 
 export interface McpPickerProps {
   provider: string;
+  swarm?: boolean;
   overrides: Readonly<Record<string, boolean>> | undefined;
   onChange: (nextOverrides: Record<string, boolean>) => void;
   disabled?: boolean;
@@ -54,6 +55,7 @@ export interface McpPickerProps {
 
 export function McpPicker({
   provider,
+  swarm = false,
   overrides,
   onChange,
   disabled = false,
@@ -76,8 +78,8 @@ export function McpPicker({
   const [importingKey, setImportingKey] = useState<string | null>(null);
 
   const resolved = useMemo(
-    () => resolveSessionMcp(servers, sources, ideMcpEnabled, provider, overrides ?? {}),
-    [servers, sources, ideMcpEnabled, provider, overrides],
+    () => resolveSessionMcp(servers, sources, ideMcpEnabled, provider, overrides ?? {}, swarm),
+    [servers, sources, ideMcpEnabled, provider, overrides, swarm],
   );
 
   const totalRows = 1 + resolved.workspace.length + resolved.user.length + resolved.nativeCli.length;

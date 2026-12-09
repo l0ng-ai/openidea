@@ -7,6 +7,8 @@ const boot = vi.hoisted(() => ({
   prepare: vi.fn(async (input: EditorInput) => input),
   openInput: vi.fn(async (_input: EditorInput, _options: unknown) => {}),
   openFile: vi.fn(async () => {}),
+  focusEditor: vi.fn(),
+  focusWindow: vi.fn(async () => {}),
   setProject: vi.fn(),
   takeLaunch: vi.fn(),
 }));
@@ -16,6 +18,7 @@ vi.mock("@tauri-apps/api/window", () => ({
     label: "editor-main-3",
     onCloseRequested: async () => () => {},
     setTitle: async () => {},
+    setFocus: boot.focusWindow,
   }),
 }));
 vi.mock("@/platform/ipc", () => ({
@@ -30,7 +33,7 @@ vi.mock("@/platform/remote", () => ({ restoreRemote: async () => {} }));
 vi.mock("@/platform/platformInfo", () => ({ usePlatform: vi.fn() }));
 vi.mock("@/ui", () => ({ Spinner: () => null, T: () => null, isPopupOpen: () => false }));
 vi.mock("@/workbench/contributions", () => ({
-  editorService: () => ({ openInput: boot.openInput, openFile: boot.openFile }),
+  editorService: () => ({ openInput: boot.openInput, openFile: boot.openFile, focus: boot.focusEditor }),
   notifications: () => ({ notify: vi.fn() }),
   useContributions: {
     getState: () => ({ editorKinds: new Map([["agent-session", { prepareWindowInput: boot.prepare }]]) }),
@@ -50,7 +53,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   boot.takeLaunch.mockResolvedValue({ editor: { input: JSON.stringify(input) } });
 });
-afterEach(() => stop?.());
+afterEach(() => {
+  stop?.();
+  vi.restoreAllMocks();
+});
 
 describe("lightweight window handoff", () => {
   it("opens and reports ready only after its kind prepared the input", async () => {
@@ -89,5 +95,25 @@ describe("lightweight window handoff", () => {
       }),
     );
     expect(boot.openInput).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("requests native focus only if still focused after loading (%s)", async (stillFocused) => {
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    let finishOpening!: () => void;
+    boot.openInput.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishOpening = resolve;
+        }),
+    );
+
+    stop = activateEditorWindow("main");
+    await vi.waitFor(() => expect(boot.openInput).toHaveBeenCalled());
+    expect(boot.focusWindow).not.toHaveBeenCalled();
+    hasFocus.mockReturnValue(stillFocused);
+    finishOpening();
+
+    await vi.waitFor(() => expect(boot.focusEditor).toHaveBeenCalledOnce());
+    expect(boot.focusWindow).toHaveBeenCalledTimes(stillFocused ? 1 : 0);
   });
 });

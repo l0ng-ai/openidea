@@ -117,6 +117,7 @@ import { diffAnnotations } from "./diffAnnotations";
 import { setAllInOneDiff } from "./allInOneDiff";
 import { annotationsShown, blameSlot } from "./blame";
 import { diffBlamePane, toggleDiffBlame } from "./diffBlame";
+import { applyDiffFontZoom, currentDiffSurfaceFontZoom, useDiffFontZoomSurface } from "./diffFontZoom";
 import { changedChainNeighbour } from "./diffNavigation";
 import { movedCodeHighlights } from "./movedCode";
 import {
@@ -599,6 +600,9 @@ function TwoPaneDiff({
   const reloadTicket = useRef(0);
   const hostRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const { surfaceKey: fontZoomKey, fontZoom } = useDiffFontZoomSurface(rootRef, {
+    enabled: !binary,
+  });
   useEmbeddedStagedSave(!!data.embedded, indexDoc, rootRef);
   const viewsRef = useRef<Views | null>(null);
   // The sides' tooltips live under `document.body` (`documentTooltips`): a hidden diff (another
@@ -923,6 +927,7 @@ function TwoPaneDiff({
         findBar: true,
         lineNumbers: viewMode === "split" ? (notes === "left" ? "after" : true) : single,
         path: att?.path ?? path,
+        fontZoom: currentDiffSurfaceFontZoom(fontZoomKey),
       }),
       collapseUnchanged ? collapsedDiffLines() : [],
       changedRanges,
@@ -1245,6 +1250,7 @@ function TwoPaneDiff({
     swapped,
     reload,
     viewState,
+    fontZoomKey,
   ]);
 
   useEffect(() => {
@@ -1285,6 +1291,11 @@ function TwoPaneDiff({
   }, [softWrap, softWrapIndent, wrapSlot, fit]);
 
   useEffect(() => viewsRef.current?.panes?.setSync(opts.syncScroll), [opts.syncScroll]);
+
+  useEffect(() => {
+    const views = viewsRef.current;
+    if (views) applyDiffFontZoom([views.a, views.b], fontZoom);
+  }, [fontZoom, viewsGen]);
 
   // The editor area focuses the tab's host (`[data-editor-focus]`), e.g. after F7 opened the next
   // file: hand that focus on to the diff, so its keymap and Jump to Source apply right away.

@@ -46,7 +46,7 @@ import { findExtension } from "@/editor/core/cm/find";
 import { overviewLane } from "@/editor/core/cm/lanes";
 import { LINE_INSET, LINE_INSET_VAR } from "@/editor/core/cm/lineInset";
 import { growToLineBoxes, rowBoxes } from "@/editor/core/cm/selectionLayer";
-import { caretExtension, richTextCopyExtension } from "@/editor/core/cm/prefs";
+import { caretExtension, fontZoom as fontZoomField, richTextCopyExtension } from "@/editor/core/cm/prefs";
 import { fontExtension, tooltipBounds } from "@/editor/core/cm/setup";
 import { caretStyles, findLocals, findStyles, markWidgetStyles, overviewStyles } from "@/editor/core/cm/theme";
 import { fileTabSizeExtension } from "@/editor/core/fileTabSize";
@@ -630,11 +630,13 @@ export function viewerBase(opts: {
   lineNumbers?: boolean | "after";
   findBar?: boolean;
   path?: string;
+  fontZoom?: number;
 }): Extension[] {
   return [
     opts.lineNumbers === false ? [] : opts.lineNumbers === "after" ? lineNumbersAfter : lineNumbers(),
     viewerEditorLook(),
     opts.path === undefined ? [] : fileTabSizeExtension(opts.path),
+    fontZoomField.init(() => opts.fontZoom ?? 0),
     highlightActiveLine(),
     opts.findBar
       ? [findExtension(), keymap.of(editorBaseKeymap)]

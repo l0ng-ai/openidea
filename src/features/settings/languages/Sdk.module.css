@@ -279,7 +279,7 @@
   padding: 6px 8px;
   border-radius: var(--radius-small);
   background: var(--bg-editor);
-  color: var(--fg-secondary);
+  color: var(--fg-editor);
   font-family: var(--font-mono);
   font-size: var(--fs-small);
   white-space: pre-wrap;

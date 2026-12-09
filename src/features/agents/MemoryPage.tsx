@@ -756,6 +756,7 @@ function CreateMemoryDialog({
             className={styles.textarea}
             value={content}
             onChange={(e) => setContent(e.target.value)}
+            placeholder={tx("Markdown instructions the agent reads, for example: Use pnpm, not npm.")}
             aria-label={tx("Content")}
           />
         </div>

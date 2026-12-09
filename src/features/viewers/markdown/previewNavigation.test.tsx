@@ -281,6 +281,42 @@ describe("Markdown navigation history with mouse click and Option+Command+Left/R
     expect(preview!.scrollTop).toBe(deepLine * LINE);
   });
 
+  it("keeps a text selection made in Preview Only by the gesture whose click ends it", async () => {
+    const { slot, preview } = await mountMarkdownTab("/p/README.md", "preview");
+    preview!.focus();
+    const paragraph = within(preview!).getByText(/Middle body 3/);
+    const text = paragraph.firstChild!;
+    const selection = document.getSelection()!;
+
+    // A drag that ends where it started (after auto-scrolling, say) selects without moving the click point.
+    fireEvent.mouseDown(paragraph, { button: 0, clientX: 30, clientY: 50 });
+    selection.selectAllChildren(paragraph);
+    fireEvent.click(paragraph, { button: 0, clientX: 30, clientY: 50, detail: 1 });
+    expect(slot.caret().line).toBe(0);
+    expect(preview!.contains(selection.anchorNode)).toBe(true);
+    expect(selection.toString()).toContain("Middle body 3");
+
+    // A double-click selects a word.
+    selection.collapse(text, 0);
+    fireEvent.mouseDown(paragraph, { button: 0, clientX: 30, clientY: 50, detail: 2 });
+    selection.setBaseAndExtent(text, 0, text, 6);
+    fireEvent.click(paragraph, { button: 0, clientX: 30, clientY: 50, detail: 2 });
+    expect(slot.caret().line).toBe(0);
+    expect(selection.toString()).toBe("Middle");
+
+    // Dragging over the same word again ends with the same selection, but the pointer moved.
+    fireEvent.mouseDown(paragraph, { button: 0, clientX: 30, clientY: 50, detail: 1 });
+    fireEvent.mouseMove(paragraph, { buttons: 1, clientX: 60, clientY: 50 });
+    fireEvent.click(paragraph, { button: 0, clientX: 60, clientY: 50, detail: 1 });
+    expect(slot.caret().line).toBe(0);
+    expect(selection.toString()).toBe("Middle");
+
+    // A plain click on that selection, which the browser collapses only after the click, records the line.
+    fireEvent.mouseDown(paragraph, { button: 0, clientX: 30, clientY: 50, detail: 1 });
+    fireEvent.click(paragraph, { button: 0, clientX: 30, clientY: 50, detail: 1 });
+    expect(slot.caret().line).toBe(mdLines.indexOf("Middle body 0"));
+  });
+
   it("records origin and destination when clicking an internal #anchor link and supports Back/Forward", async () => {
     const { slot, preview } = await mountMarkdownTab("/p/README.md", "preview");
     preview!.focus();

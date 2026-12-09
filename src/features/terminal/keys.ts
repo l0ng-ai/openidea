@@ -109,6 +109,7 @@ const ALLOWED_ACTION_IDS = new Set([
   "toolwindow.hideActive",
   "toolwindow.hideAll",
   "toolwindow.maximize",
+  "window.maximizeActiveView",
   "window.next",
   "window.previous",
   "navigate.showBookmarks",

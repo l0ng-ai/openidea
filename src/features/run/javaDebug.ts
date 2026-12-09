@@ -99,7 +99,7 @@ export function jdwpLaunch(config: RunConfig, jdwpPort?: number): RunConfig | nu
       return { ...config, env: withOption(config.env, "MAVEN_OPTS", agentText(config, config.env.MAVEN_OPTS)) };
     return null;
   }
-  if (config.kind === "gradle" || /(^|\/)gradlew?(\.bat)?$/.test(config.command)) {
+  if (isGradleLaunch(config)) {
     // A delegated Application: its init script adds the agent (port 0) to the JavaExec JVM.
     if (args.some((a) => a.startsWith(DELEGATED_MAIN))) {
       const flags = isWindows() ? [DELEGATED_DEBUG] : [DELEGATED_ATTACH_LISTENER, DELEGATED_DEBUG];
@@ -112,8 +112,11 @@ export function jdwpLaunch(config: RunConfig, jdwpPort?: number): RunConfig | nu
     // BootRun's init script gives the forked application JVM a dynamic port.
     if (args.some((a) => /(^|:)bootRun$/.test(a)))
       return args.includes(DELEGATED_DEBUG) ? config : { ...config, args: [...args, DELEGATED_DEBUG] };
-    if (!args.some(isGradleJvmTask)) return null;
-    return args.includes("--debug-jvm") ? config : { ...config, args: [...args, "--debug-jvm"] };
+    if (args.some(isGradleJvmTask) || config.target)
+      return args.includes("--debug-jvm") ? config : { ...config, args: [...args, "--debug-jvm"] };
+    // Any other task (a custom JavaExec such as `runServer`): as IDEA does, every JVM the build
+    // forks gets the agent, through an init script (`withGradleDebugScript`).
+    return config;
   }
   // OpenIDEA's JUnit runner keeps its test tree in the Run tab: the agent waits there, the debugger attaches.
   if (isJunitRunner(config)) return { ...config, args: [JDWP_AGENT, ...args] };
@@ -124,6 +127,26 @@ export function jdwpLaunch(config: RunConfig, jdwpPort?: number): RunConfig | nu
       env: withOption(config.env, "JAVA_TOOL_OPTIONS", agentText(config, config.env.JAVA_TOOL_OPTIONS)),
     };
   return null;
+}
+
+const isGradleLaunch = (config: RunConfig) =>
+  config.kind === "gradle" || /(^|\/)gradlew?(\.bat)?$/.test(config.command);
+
+/**
+ * A Gradle launch that names no task `--debug-jvm` or OpenIDEA's own init scripts cover gets the
+ * agent (with the attach listener) on every `JavaExec` and `Test` task through an init script
+ * (the one VM options use); without the script, `--debug-jvm` (a `JavaExec` task takes it).
+ */
+async function withGradleDebugScript(launch: RunConfig): Promise<RunConfig> {
+  if (!isGradleLaunch(launch) || launch.args.includes("--debug-jvm") || launch.args.includes(DELEGATED_DEBUG))
+    return withGradleAttachListener(launch);
+  try {
+    const script = await call(commands.runGradleJvmArgsScript(agentOptions(launch, launch.args.join(" "))));
+    return { ...launch, args: ["--init-script", script, ...launch.args] };
+  } catch (e) {
+    console.warn("Could not add the debug agent to the Gradle build's JVMs", e);
+    return { ...launch, args: [...launch.args, "--debug-jvm"] };
+  }
 }
 
 /**
@@ -180,7 +203,7 @@ export async function debugWithAgent(config: RunConfig, show?: boolean): Promise
   const agent = jdwpLaunch(config, pinned ?? undefined);
   if (!agent) return false;
   if (!(await attachDebuggerReady(config, show))) return true;
-  const launch = await withGradleAttachListener(agent);
+  const launch = await withGradleDebugScript(agent);
   let sessionId: string | null = null;
   const waiting: number[] = [];
   const attached = new Set<number>();

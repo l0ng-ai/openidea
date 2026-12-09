@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   error: vi.fn(),
   dirty: vi.fn(),
   save: vi.fn(),
+  handOff: vi.fn(),
   dispose: vi.fn(),
   destroy: vi.fn(),
   close: vi.fn(),
@@ -38,7 +39,12 @@ vi.mock("@/platform/ipc", () => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({ emitTo: mocks.emit }));
 vi.mock("@/editor/core/embeddedDocuments", () => ({
-  activateEmbeddedDocuments: () => ({ dirty: mocks.dirty, save: mocks.save, dispose: mocks.dispose }),
+  activateEmbeddedDocuments: () => ({
+    dirty: mocks.dirty,
+    save: mocks.save,
+    saveAndHandOff: mocks.handOff,
+    dispose: mocks.dispose,
+  }),
 }));
 vi.mock("@/workbench/messages", () => ({ ask: mocks.ask, showError: mocks.error }));
 vi.mock("./actions", () => ({ openSync: mocks.open, closeSync: mocks.cancel }));
@@ -56,6 +62,7 @@ beforeEach(() => {
   mocks.launch.mockResolvedValue(null);
   mocks.dirty.mockReturnValue(false);
   mocks.save.mockResolvedValue(undefined);
+  mocks.handOff.mockImplementation(async (_parent: string, save: () => Promise<void>) => save());
   mocks.dispose.mockResolvedValue(undefined);
   mocks.ask.mockResolvedValue({ button: "cancel" });
   useProject.setState({ project: null, settings: { files: { autoSave: false } } as never });
@@ -104,4 +111,21 @@ it("keeps the window and unsaved local edits when closing is cancelled or saving
   expect(mocks.dispose).toHaveBeenCalledOnce();
   expect(mocks.destroy).toHaveBeenCalledOnce();
   expect(mocks.save.mock.invocationCallOrder.at(-1)).toBeLessThan(mocks.destroy.mock.invocationCallOrder[0]!);
+});
+
+it("hands unsaved read-only documents to the project window before releasing them, and stays open when it cannot", async () => {
+  stop = activateDeploymentWindow("project-2");
+  const event = { preventDefault: vi.fn() };
+  mocks.handOff.mockRejectedValueOnce(new Error("File is read-only: /p/a.php"));
+  await mocks.closeRequested!(event);
+  expect(mocks.handOff).toHaveBeenCalledWith("project-2", mocks.save);
+  expect(mocks.error).toHaveBeenCalledWith("Cannot close deployment comparison", "File is read-only: /p/a.php");
+  expect(mocks.cancel).not.toHaveBeenCalled();
+  expect(mocks.dispose).not.toHaveBeenCalled();
+  expect(mocks.destroy).not.toHaveBeenCalled();
+  await mocks.closeRequested!(event);
+  // The closing save goes through the handoff, which saves with the window's own save.
+  expect(mocks.save).toHaveBeenCalled();
+  expect(mocks.handOff.mock.invocationCallOrder.at(-1)).toBeLessThan(mocks.dispose.mock.invocationCallOrder[0]!);
+  expect(mocks.destroy).toHaveBeenCalledOnce();
 });

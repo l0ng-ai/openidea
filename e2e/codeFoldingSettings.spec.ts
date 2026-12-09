@@ -25,7 +25,10 @@ test("code folding controls stay grouped in narrow settings", async ({ workbench
   expect(rows[0]!.y).toBeLessThan(rows[1]!.y);
   expect(rows[1]!.y).toBeLessThan(rows[2]!.y);
 
+  const bottom = dialog.getByRole("checkbox", { name: "Show bottom arrows", exact: true });
+  await expect(bottom).toBeChecked();
   await outline.uncheck();
+  await expect(bottom).toBeDisabled();
   await expect(dialog.getByRole("textbox", { name: label, exact: true })).toBeDisabled();
   await expect(defaults.getByRole("checkbox", { name: "Imports", exact: true })).toBeEnabled();
 });
@@ -39,7 +42,9 @@ test("folding visibility applies to an already open editor and keeps folded arro
   await page.keyboard.press("Meta+a");
   await page.keyboard.insertText("export function sum() {\n  return 1 + 2;\n}\n");
   const arrow = editor.locator(".cm-foldGutter .cm-openidea-foldOpen").first();
+  const bottom = editor.locator(".cm-foldGutter .cm-openidea-foldBottom");
   await expect(arrow).toHaveCSS("opacity", "0");
+  await expect(bottom).toHaveCSS("opacity", "0");
 
   const openSettings = async () => {
     await page.keyboard.press("Meta+,");
@@ -52,11 +57,17 @@ test("folding visibility applies to an already open editor and keeps folded arro
   const settings = await openSettings();
   await settings.getByRole("button", { name: label, exact: true }).click();
   await page.getByRole("option", { name: "Always", exact: true }).click();
+  await settings.getByRole("checkbox", { name: "Show bottom arrows", exact: true }).uncheck();
   await settings.getByRole("button", { name: "OK", exact: true }).click();
   await content.hover();
   await expect(arrow).toHaveCSS("opacity", "1");
 
+  await expect(bottom).toHaveCount(0);
+
   const reopened = await openSettings();
+  const bottomSetting = reopened.getByRole("checkbox", { name: "Show bottom arrows", exact: true });
+  await expect(bottomSetting).not.toBeChecked();
+  await bottomSetting.check();
   const control = reopened.getByRole("button", { name: label, exact: true });
   await expect(control).toHaveText("Always");
   await control.click();
@@ -64,7 +75,10 @@ test("folding visibility applies to an already open editor and keeps folded arro
   await reopened.getByRole("button", { name: "OK", exact: true }).click();
   await content.hover();
   await expect(arrow).toHaveCSS("opacity", "0");
-  await arrow.click();
+  await bottom.hover();
+  await expect(bottom).toHaveCSS("opacity", "1");
+  await bottom.click();
+  await expect(bottom).toHaveCount(0);
   await content.hover();
   await expect(editor.locator(".cm-foldGutter .cm-openidea-foldClosed").first()).toHaveCSS("opacity", "1");
   await expect(editor.locator(".cm-foldPlaceholder").first()).toBeVisible();

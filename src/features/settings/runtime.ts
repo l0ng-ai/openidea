@@ -19,6 +19,7 @@ import {
   installAltDragGuard,
   installIconFont,
   installIdleSave,
+  installLinterOnTheFly,
 } from "./appearanceRuntime";
 import { maybeWarnSystemHotkeys } from "./keymap/systemHotkeys";
 import { validateSettings } from "./model/schema";
@@ -65,6 +66,10 @@ export function trackRuntimeSettings(): () => void {
     () => clearTimeout(reload),
     installAltDragGuard(() => current().appearance.dndWithAltOnly),
     installIdleSave(() => ({ enabled: current().general.saveOnIdle, seconds: current().general.idleSeconds })),
+    installLinterOnTheFly(() => {
+      const rust = current().languages.rust;
+      return rust.checkOnSave && rust.checkOnTheFly;
+    }),
     installIconFont(),
   ];
   installMonoStack();

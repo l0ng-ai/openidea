@@ -85,19 +85,15 @@ export function serverCodeLenses(ctx: EditorDocContext): Extension {
               this.skipped = !view.dom.isConnected;
               if (this.skipped) return;
               this.refresh.show(ticket);
-              const fresh = result.flatMap((l) =>
-                l.command && !REFERENCE_COUNT.test(l.command.title)
-                  ? [
-                      {
-                        pos: posToOffset(text, l.range.start),
-                        title: l.command.title,
-                        run: () => {
-                          void call(commands.lspExecuteCommand(ctx.doc, l.command!)).catch(console.warn);
-                        },
-                      },
-                    ]
-                  : [],
-              );
+              const fresh = result.flatMap((l) => {
+                if (!l.command || REFERENCE_COUNT.test(l.command.title)) return [];
+                // A command the server could not name ("count only", java-analyzer without a
+                // "show locations" command) shows its text instead of a dead button (#8778).
+                const run = l.command.command
+                  ? () => void call(commands.lspExecuteCommand(ctx.doc, l.command!)).catch(console.warn)
+                  : undefined;
+                return [{ pos: posToOffset(text, l.range.start), title: l.command.title, run }];
+              });
               // A busy server (indexing, loading) can answer with nothing: keep the
               // lenses shown until it settles, instead of blinking the rows away.
               // A partial non-empty answer is applied as-is.

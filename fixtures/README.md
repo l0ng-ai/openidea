@@ -26,10 +26,13 @@ something to show.
 | `unittest-app/`  | Python 3.10+ (standard library only)                            | —                                   | `python -m unittest`; doctests in `inventory/stock.py` | `OPENIDEA_FAIL=1 python -m unittest`  | unused import in `inventory/stock.py`                    |
 | `django-app/`    | Python 3.10+, Django 5.2+                                       | `python manage.py runserver`        | `python manage.py test` | `OPENIDEA_FAIL=1 python manage.py test` | unused import in `shop/views.py`                         |
 | `aspnet-app/`    | .NET 10 SDK (ASP.NET Core MVC and Razor Pages, no packages)    | `dotnet run`                        | —                    | —                                     | unused variable in `Controllers/ShowsController.cs`      |
+| `aspire-app/`    | .NET 10 SDK, Aspire 17 (packages and the Aspire CLI from NuGet) | `dotnet run --project AppHost`      | —                    | —                                     | — (an Aspire AppHost that starts `Api/`)                 |
 | `python-profiling/` | Python 3.10+ (standard library only)                      | `python cpu_heavy.py` (Run › Profile) | —                  | —                                     | —                                                        |
 | `tailwind-app/`  | Node 22+, pnpm/npm, Tailwind CSS 4, React                       | `pnpm dev`                          | —                    | —                                     | `flex` conflicting with `block` in `src/App.tsx`         |
 | `zig-app/`       | Zig 0.17                                                        | `zig build run`                     | `zig build test`     | —                                     | —                                                        |
+| `unity-app/`     | .NET 10 SDK (no Unity install: `UnityStubs/build.sh` builds stand-ins for its assemblies) | `UnityStubs/build.sh`, then `dotnet build unity-app.slnx` | — | —                          | unused variable in `Assets/Scripts/PlayerController.cs` |
 | `dotnet-coverage/` | .NET 10 SDK                                                    | —                                   | `dotnet test Calc.slnx`                 | —                          | — (Run with Coverage; `mtp/` is Microsoft.Testing.Platform) |
+| `dotnet-tests/`  | .NET 10 SDK                                                    | —                                   | `dotnet test <project>`; Unit Tests window (xUnit, NUnit, MSTest, MTP) | `CartTests+Discounts.KeepsSmallTotals` | — (`Broken.Tests` does not build, on purpose) |
 | `swiftpm-app/`   | Swift 6+ (Xcode or a swift.org toolchain)                       | —                                   | `swift test` (XCTest and Swift Testing) | `OPENIDEA_FAIL=1 swift test` | —                                                        |
 | `biome-app/`     | Node 22+, `@biomejs/biome` (`npm install`)                      | `npm start`                         | —                    | —                                     | `let` never reassigned, `==` and a duplicate CSS `color` (Biome) |
 | `dprint-app/`    | Node 22+, `dprint` (`npm install`)                              | `npm start`                         | —                    | —                                     | unformatted `src/index.ts` / `src/data.json` (dprint); `README.md` keeps Prettier |
@@ -75,6 +78,9 @@ venv (`python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'`; add `ipykern
 `php-app` run `composer install` (debugging it needs Xdebug in the PHP on `PATH`).
 For `aspnet-app`, its views need `roslyn-language-server` (May 2026 or newer)
 and `vscode-langservers-extracted` for code insight in `.cshtml` and `.razor` files.
+
+`unity-app` holds the `.slnx` and `.csproj` files as Unity's Visual Studio Editor package writes them, with
+`HintPath`s into `UnityStubs/Managed` where a Unity install would be. Run `UnityStubs/build.sh` before opening it.
 
 Missing language servers / debuggers can be installed from the IDE:
 **Settings › Languages & Frameworks › Language Servers**, or from the

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "@/test/deferred";
 import { renderMarkdown } from "./render";
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import { hasMermaid, renderMermaidIn, resetMermaidForTests } from "./mermaid";
@@ -162,6 +163,34 @@ describe("mermaid in the markdown preview", () => {
       original.querySelector("pre code")!.textContent!.trimEnd(),
       edited.querySelector("pre code")!.textContent!.trimEnd(),
     ]);
+  });
+
+  it("gives each uncached diagram a frame and skips a pass cancelled during the yield", async () => {
+    const frames = [deferred<FrameRequestCallback>(), deferred<FrameRequestCallback>()];
+    let requested = 0;
+    const requestFrame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      frames[requested++]?.resolve(callback);
+      return requested;
+    });
+    try {
+      const root = preview(SEQ + SEQ.replace("test", "next"));
+      const pass = renderMermaidIn(root);
+      const first = await frames[0]!.promise;
+      expect(m.render).toHaveBeenCalledTimes(0);
+      first(0);
+      const second = await frames[1]!.promise;
+      const source = root.querySelector("pre code")!.textContent!.trimEnd();
+      expect(m.render.mock.calls.map(([, input]) => input)).toEqual([source]);
+      pass.cancel();
+      second(0);
+      await pass.done;
+      expect(m.render.mock.calls.map(([, input]) => input)).toEqual([source]);
+      expect(
+        [...root.querySelectorAll("[data-mermaid-state]")].map((el) => el.getAttribute("data-mermaid-state")),
+      ).toEqual(["ok", "pending"]);
+    } finally {
+      requestFrame.mockRestore();
+    }
   });
 
   it("leaves a diagram it already drew in place on the next pass", async () => {

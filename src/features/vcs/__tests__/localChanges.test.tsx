@@ -26,6 +26,7 @@ import { useVcs } from "../store";
 import { useToolWindowLayout } from "@/workbench/toolwindows/store";
 import type { FileStatus, Settings } from "@/bindings";
 import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
 import { provideEditorService } from "@/workbench/contributions";
 
 /** Editor tabs the diffs open in (openDiff → the editor service). */
@@ -183,6 +184,48 @@ describe("Changes tree diffs follow the commit interface setting (#1863)", () =>
     const row = (await screen.findByText("a.ts")).closest('[role="treeitem"]')!;
     act(() => fireEvent.doubleClick(row));
   };
+
+  it("starts the dialog collapsed even if the Commit tool window expanded Unversioned Files", () => {
+    useProject.setState({ project: { root: "/p" } as never });
+    useVcs.setState({ status: [{ ...file, unstaged: "untracked" }] });
+    const group = () => screen.getByRole("treeitem", { name: /Unversioned Files/ });
+    const { unmount } = render(<ChangesTree mode="commit" />);
+    fireEvent.mouseDown(group().querySelector("[data-tree-toggle]")!, { button: 0 });
+    expect(group()).toHaveAttribute("aria-expanded", "true");
+    unmount();
+
+    render(<ChangesTree mode="dialog" />);
+    expect(group()).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("keeps each remote host and the local project separate when they share a root", () => {
+    useProject.setState({ project: { root: "/p" } as never });
+    useVcs.setState({ status: [{ ...file, unstaged: "untracked" }] });
+    const connect = (config: string | null) =>
+      act(() =>
+        useRemote.setState({
+          session: config
+            ? { target: { kind: "ssh", config }, root: "/p", host: config, os: "linux", commands: [] }
+            : null,
+        }),
+      );
+    const group = () => screen.getByRole("treeitem", { name: /Unversioned Files/ });
+    try {
+      connect("first");
+      render(<ChangesTree mode="local" />);
+      expect(group()).toHaveAttribute("aria-expanded", "false");
+      fireEvent.mouseDown(group().querySelector("[data-tree-toggle]")!, { button: 0 });
+      expect(group()).toHaveAttribute("aria-expanded", "true");
+      connect("second");
+      expect(group()).toHaveAttribute("aria-expanded", "false");
+      connect(null);
+      expect(group()).toHaveAttribute("aria-expanded", "false");
+      connect("first");
+      expect(group()).toHaveAttribute("aria-expanded", "true");
+    } finally {
+      connect(null);
+    }
+  });
 
   it.each([
     ["Changes", "modified"],

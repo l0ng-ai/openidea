@@ -467,6 +467,13 @@ export const lspTheme = EditorView.theme({
     "--lsp-occurrence-bg": "var(--bg-identifier-under-caret-write, color-mix(in srgb, var(--danger) 12%, transparent))",
   },
   ".cm-line.cm-lsp-occurrence": { backgroundColor: "var(--lsp-occurrence-bg)" },
+  // A fold hiding a usage: its placeholder takes the usage colour.
+  ".cm-foldPlaceholder.cm-lsp-fold-occurrence": {
+    backgroundColor: "var(--bg-identifier-under-caret, color-mix(in srgb, var(--accent) 14%, transparent))",
+  },
+  ".cm-foldPlaceholder.cm-lsp-fold-occurrence-write": {
+    backgroundColor: "var(--bg-identifier-under-caret-write, color-mix(in srgb, var(--danger) 12%, transparent))",
+  },
   "span.cm-lsp-occurrence": inlineBackground("var(--lsp-occurrence-bg)"),
   // Text fill, not `color`: it reaches the syntax and semantic spans nested inside, and with the
   // variable unset the declaration drops, so they keep their own colours.

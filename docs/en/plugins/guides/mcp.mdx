@@ -99,8 +99,15 @@ This example uses `serde_json`, so add it to `Cargo.toml`.
 - A call runs in the plugin's own instance with its own grants, CPU fuel and the 5-second
   command budget. The MCP client grants no extra permissions: a call to a host function the
   plugin lacks a capability for returns `Error::Denied`.
-- A tool has the project's invocation context but is not a user command or event: APIs
-  reserved to commands and events (dialogs, `start_run`, opening tabs, …) return `invalid`.
+- A tool has the project's invocation context and may use non-modal UI presentation APIs
+  when the call targets an open project window: `views.reveal` (for declared tool windows,
+  not dialogs), `views.post-message`, `views.open-content-tab`, `views.open-log-tab`,
+  `views.open-diff`, `views.open-file-diff`, `views.open-location`, `views.open-terminal`,
+  and `output.reveal` (subject to the plugin's normal capability grants). On a background
+  project without an open window, these return `invalid`.
+- Modal prompts (`pick`, `input`, `confirm`, file choosers), `read-clipboard`,
+  `command-runner`, `run.start`, `workspace.open-project`, and plugin dialogs remain
+  reserved to commands and events and return `invalid` during an MCP call.
 - A `destructive` call that the user rejects or cancels, or that has no window to ask in,
   fails.
 - If two enabled plugins normalise to the same tool name, both tools are withheld.

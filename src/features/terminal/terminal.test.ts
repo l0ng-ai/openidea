@@ -6,6 +6,7 @@ import { buildSearchDecorations } from "./theme";
 import { findTerminalLinks, resolvePath, trimUrl } from "./links";
 import {
   layoutGroups,
+  localizeTabName,
   nextTabName,
   removeFromLayout,
   reorderTabs,
@@ -313,6 +314,15 @@ describe("tab names", () => {
     expect(nextTabName(["Local", "Local (2)"])).toBe("Local (3)");
     expect(nextTabName(["Local"], "api")).toBe("api");
   });
+
+  it("localizes a default name but not its duplicate counter", () => {
+    const zh = (text: string) => (text === "Local" ? "本地" : text);
+    expect(localizeTabName("Local", zh)).toBe("本地");
+    expect(localizeTabName("Local (2)", zh)).toBe("本地 (2)");
+    expect(localizeTabName("Local (12)", zh)).toBe("本地 (12)");
+    expect(localizeTabName("app (2)", zh)).toBe("app (2)");
+    expect(localizeTabName("My Tab (2) Name", zh)).toBe("My Tab (2) Name");
+  });
 });
 
 describe("tab order", () => {
@@ -507,7 +517,15 @@ describe("terminalFont", () => {
 });
 
 describe("terminal tab titles", () => {
-  const tab: TerminalTab = { id: "t1", name: "Local", customName: null, shell: null, session: "s1", group: "g1" };
+  const tab: TerminalTab = {
+    id: "t1",
+    name: "Local",
+    generatedName: true,
+    customName: null,
+    shell: null,
+    session: "s1",
+    group: "g1",
+  };
   const snap = (appTitle: string | null, commandRunning = true): Record<string, SessionSnapshot> => ({
     s1: {
       status: "running",
@@ -529,6 +547,7 @@ describe("terminal tab titles", () => {
 
   it("follows the title the running program sets, else the default name", () => {
     expect(tabTitle(tab, snap(null))).toBe("Local");
+    expect(tabTitle(tab, snap("Local"), () => "本地")).toBe("Local");
     expect(tabTitle(tab, snap("vim notes.md"))).toBe("vim notes.md");
     const long = "ssh deploy@build-server-01.internal.example.com";
     expect(tabTitle(tab, snap(long))).toHaveLength(30);

@@ -13,6 +13,7 @@ ide-vfs.workspace = true
 ide-core.workspace = true
 ide-mcp.workspace = true
 ide-jsonrpc.workspace = true
+ide-sdk.workspace = true
 ide-vcs.workspace = true
 ide-tools = { path = "../ide-tools" }
 serde.workspace = true

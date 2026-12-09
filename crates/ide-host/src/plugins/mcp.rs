@@ -1,9 +1,9 @@
 //! Validated MCP declarations and dispatch through the ordinary plugin actor.
-use super::{PluginHost, PluginStatus};
+use super::{PluginEvent, PluginHost, PluginStatus, ui_points};
 use ide_core::{IdeError, IdeResult};
 use ide_extension::{Package, UiDecl, decode};
 use ide_plugin::Invocation;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub(super) const POINT: &str = "mcpTools";
 #[derive(Deserialize)]
@@ -124,6 +124,67 @@ impl PluginHost {
             rt.mcp_call(&tool, &arguments, inv)
         })
     }
+
+    /// Enabled plugins' declared tool-window views visible to `root` (excludes dialogs).
+    pub fn plugin_views(&self, root: &std::path::Path) -> Vec<PluginViewSummary> {
+        let mut views = Vec::new();
+        for item in self.ui.items(ui_points::VIEWS, None) {
+            let Ok(plugin) = self.get(&item.plugin_id) else { continue };
+            if !matches!(plugin.status(), PluginStatus::Active | PluginStatus::Inactive)
+                || plugin.dev_root.as_deref().is_some_and(|r| r != root)
+            {
+                continue;
+            }
+            let d = &item.decl;
+            views.push(PluginViewSummary {
+                plugin_id: plugin.id().to_owned(),
+                plugin_name: plugin.manifest().name.clone(),
+                view_id: item.key,
+                title: d["title"].as_str().unwrap_or_default().to_owned(),
+                location: d["location"].as_str().unwrap_or("left").to_owned(),
+                group: d["group"].as_str().map(str::to_owned),
+                is_web: d["web"].is_string(),
+            });
+        }
+        views.sort_by(|a, b| a.plugin_id.cmp(&b.plugin_id).then(a.view_id.cmp(&b.view_id)));
+        views
+    }
+
+    /// Reveals an enabled plugin's declared tool-window view in `window`.
+    pub fn reveal_plugin_view(
+        &self,
+        window: &str,
+        root: &std::path::Path,
+        plugin_id: &str,
+        view_id: &str,
+    ) -> IdeResult<PluginViewSummary> {
+        let view = self
+            .plugin_views(root)
+            .into_iter()
+            .find(|v| v.plugin_id == plugin_id && v.view_id == view_id)
+            .ok_or_else(|| {
+                IdeError::not_found(format!("plugin view {plugin_id:?}/{view_id:?} is not available for this project"))
+            })?;
+        self.sink.emit(
+            Some(window),
+            PluginEvent::RevealView { plugin_id: view.plugin_id.clone(), view: view.view_id.clone() },
+        );
+        Ok(view)
+    }
+}
+
+/// Metadata describing an enabled plugin's tool-window view for MCP discovery.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginViewSummary {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub view_id: String,
+    pub title: String,
+    pub location: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    pub is_web: bool,
 }
 
 /// `args` as the tool's `schema` takes them. Every listed tool takes `projectPath`, which the

@@ -3188,6 +3188,44 @@ fn node_on_the_search_path_keeps_its_version_manager_as_source() {
 }
 
 #[test]
+fn nvm_windows_discovers_inactive_versions_in_the_configured_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("nvm home");
+    let root = tmp.path().join("Node Versions");
+    let symlink_location = tmp.path().join("nodejs");
+    for version in [home.join("v16.20.2"), root.join("v20.18.2"), root.join("v22.20.0"), root.join("not-a-version")] {
+        std::fs::create_dir_all(&version).unwrap();
+        std::fs::write(version.join("node.exe"), "").unwrap();
+    }
+    std::fs::create_dir(root.join("v24.1.0")).unwrap();
+    std::fs::create_dir(&symlink_location).unwrap();
+    let settings = format!("\u{feff}path: {}\r\nroot: {}\r\n", symlink_location.display(), root.display());
+    std::fs::write(home.join("settings.txt"), &settings).unwrap();
+    std::fs::write(symlink_location.join("settings.txt"), &settings).unwrap();
+    let found = crate::discover::nvm_windows_nodes(Some(&home), Some(&symlink_location), None);
+    assert_eq!(found, [home.join("v16.20.2/node.exe"), root.join("v20.18.2/node.exe"), root.join("v22.20.0/node.exe")]);
+    let found = crate::discover::nvm_windows_nodes(None, Some(&symlink_location), None);
+    assert_eq!(found, [root.join("v20.18.2/node.exe"), root.join("v22.20.0/node.exe")]);
+}
+
+#[cfg(unix)]
+#[test]
+fn nvm_windows_finds_other_versions_from_the_active_symlink() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap().join("nvm");
+    let link = tmp.path().join("nodejs");
+    for version in ["v16.20.2", "v22.20.0"] {
+        std::fs::create_dir_all(root.join(version)).unwrap();
+        std::fs::write(root.join(version).join("node.exe"), "").unwrap();
+    }
+    std::os::unix::fs::symlink(root.join("v16.20.2"), &link).unwrap();
+    assert_eq!(
+        crate::discover::nvm_windows_nodes(None, Some(&link), None),
+        [root.join("v16.20.2/node.exe"), root.join("v22.20.0/node.exe")]
+    );
+}
+
+#[test]
 fn php_sources_and_selected_interpreter() {
     let home = Path::new("/home/me");
     let source = |p: &str| crate::discover::php_source(Path::new(p), Some(home));

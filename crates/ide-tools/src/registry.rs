@@ -1506,6 +1506,18 @@ pub static TOOLS: &[ToolSpec] = &[
         homepage: "https://csharpier.com",
         needs: &[],
     },
+    // Opens .NET assemblies: their types, decompiled C# and IL (the IDE runs it, not a server).
+    ToolSpec {
+        name: "ilspycmd",
+        display: "ILSpy (ilspycmd)",
+        kind: Cli,
+        commands: &["ilspycmd"],
+        method: Method::DotnetTool { package: "ilspycmd", prerelease: false, min_sdk: 10 },
+        fallback: None,
+        version: V,
+        homepage: "https://github.com/icsharpcode/ILSpy",
+        needs: &[],
+    },
     ToolSpec {
         name: "fsautocomplete",
         display: "FsAutoComplete (F#)",
@@ -1524,7 +1536,7 @@ pub const PLUGIN_HOSTS: &[(&str, &str)] =
     &[("lombok", "jdtls"), ("css-modules-kit", "vtsls"), ("typescript-styled-plugin", "vtsls")];
 
 /// Command-line tools the IDE runs on one language's files, listed with that language.
-pub const LANGUAGE_CLIS: &[(&str, &str)] = &[("swiftlint", "Swift"), ("csharpier", "C#")];
+pub const LANGUAGE_CLIS: &[(&str, &str)] = &[("swiftlint", "Swift"), ("csharpier", "C#"), ("ilspycmd", "C#")];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {
     TOOLS.iter().find(|t| t.name == name)

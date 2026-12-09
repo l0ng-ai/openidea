@@ -174,13 +174,21 @@ pub struct ConsoleLinkRule {
     pub enabled: bool,
 }
 
-/// An entry of a plugin's `pick` or `pick-many`.
+/// An entry of a plugin's `pick`, `pick-many` or `pick-at`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PickItem {
     pub key: String,
     pub label: String,
     pub description: Option<String>,
+}
+
+/// Where `ui.pick-at` shows its list: 0-based `line` of `path` in the call's window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PickAnchor {
+    pub path: String,
+    pub line: u32,
 }
 
 /// A group of file extensions in a plugin's native chooser.
@@ -196,7 +204,7 @@ pub struct PluginFileFilter {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Prompt {
     #[serde(rename_all = "camelCase")]
-    QuickPick { title: String, items: Vec<PickItem>, multiple: bool },
+    QuickPick { title: String, items: Vec<PickItem>, multiple: bool, anchor: Option<PickAnchor> },
     #[serde(rename_all = "camelCase")]
     Input { prompt: String, value: Option<String>, multiline: bool },
     #[serde(rename_all = "camelCase")]

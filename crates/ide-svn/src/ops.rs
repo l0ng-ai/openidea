@@ -1360,10 +1360,12 @@ impl WorkingCopy {
         cancel: &CancellationToken,
         on_line: &dyn Fn(String),
     ) -> IdeResult<WorkingCopy> {
-        Self::checkout_with_options(url, revision, dest, depth, false, ctx, cancel, on_line)
+        Self::checkout_with_options(url, revision, dest, depth, false, false, ctx, cancel, on_line)
     }
 
     /// [`checkout_reporting`](Self::checkout_reporting) with `ignore_externals` and revision validation.
+    /// `force` (`--force`, as IntelliJ's checkout passes): unversioned files already in `dest`
+    /// become part of the working copy instead of failing the checkout.
     #[allow(clippy::too_many_arguments)]
     pub fn checkout_with_options(
         url: &str,
@@ -1371,6 +1373,7 @@ impl WorkingCopy {
         dest: &Path,
         depth: Depth,
         ignore_externals: bool,
+        force: bool,
         ctx: Arc<SvnContext>,
         cancel: &CancellationToken,
         on_line: &dyn Fn(String),
@@ -1384,6 +1387,9 @@ impl WorkingCopy {
         let mut argv = args(["checkout", "--depth", depth.arg(), "-r", rev]);
         if ignore_externals {
             argv.push("--ignore-externals".into());
+        }
+        if force {
+            argv.push("--force".into());
         }
         argv.push("--".into());
         argv.push(url_at_revision(url, rev));
@@ -2106,6 +2112,19 @@ fn truncate_summary(summary: &str, max_bytes: usize) -> String {
     }
     let end = summary.floor_char_boundary(max_bytes);
     format!("{}…", &summary[..end])
+}
+
+/// The root URL of the repository `url` is in (`svn info --show-item repos-root-url`).
+pub fn repository_root_url(url: &str, ctx: Arc<SvnContext>, cancel: &CancellationToken) -> IdeResult<String> {
+    let url = validate_url(url)?;
+    let svn = Svn::new(ctx, &std::env::temp_dir())?;
+    let argv = [args(["info", "--show-item", "repos-root-url", "--"]), vec![url.into()]].concat();
+    let out = svn.run(&argv, REMOTE, Some(cancel))?;
+    let root = String::from_utf8_lossy(&out).trim().to_owned();
+    if root.is_empty() {
+        return Err(IdeError::internal(format!("no repository root for {url}")));
+    }
+    Ok(root)
 }
 
 /// Lists direct child entries of a remote repository URL (`svn list --xml`).

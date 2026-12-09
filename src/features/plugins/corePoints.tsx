@@ -13,7 +13,8 @@ import type { PluginInfo, ThemeDef } from "@/bindings";
 import { pluginIconName } from "./pluginIcon";
 import { executeAction, registerAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
-import { addContributedTheme, pluginThemeRef } from "@/platform/themes";
+import { addContributedScheme, addContributedTheme, pluginSchemeRef, pluginThemeRef } from "@/platform/themes";
+import { isEditorPalette } from "@/platform/colorScheme";
 import { currentThemeChoice, setTheme, useThemeOverride } from "@/workbench/theme";
 import { isGitActionArgument } from "@/workbench/gitActions";
 import { useProject } from "@/platform/project";
@@ -311,15 +312,31 @@ export function defineCoreUiPoints(): () => void {
       Details: CommandsDetails,
     }),
     // Offered by every theme picker while the plugin is live; `followThemeSetting` applies the selected one.
+    // A theme that paints the editor also lends its editor colours to the color scheme pickers: they
+    // stay under any UI theme, while "Theme default" follows the theme.
     defineUiPoint<ThemeDef>("themes", {
       title: "Themes",
-      project: ({ pluginId, decl }, { plugin }) =>
-        addContributedTheme({
+      project: ({ pluginId, decl }, { plugin }) => {
+        const offTheme = addContributedTheme({
           id: pluginThemeRef(pluginId, decl.id),
           label: decl.name,
           kind: decl.kind === "light" ? "light" : "dark",
           origin: plugin.name,
-        }),
+        });
+        const offScheme = isEditorPalette(decl.tokens)
+          ? addContributedScheme({
+              id: pluginSchemeRef(pluginId, decl.id),
+              label: decl.name,
+              kind: decl.kind === "light" ? "light" : "dark",
+              origin: plugin.name,
+              tokens: decl.tokens,
+            })
+          : undefined;
+        return () => {
+          offTheme();
+          offScheme?.();
+        };
+      },
       Details: ThemesDetails,
     }),
     defineUiPoint<IconThemeDecl>("iconThemes", {

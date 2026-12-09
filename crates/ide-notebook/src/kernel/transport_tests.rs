@@ -2,7 +2,7 @@ use super::*;
 use serde_json::json;
 
 fn frame(channel: Channel, parent: &str, kind: &str, content: Value) -> Frame {
-    Frame { channel, parent: parent.into(), kind: kind.into(), content, bytes: 1, _permit: None }
+    Frame { channel, parent: parent.into(), kind: kind.into(), content, date: None, bytes: 1, _permit: None }
 }
 
 #[test]
@@ -68,4 +68,30 @@ fn output_budget_stops_at_byte_or_message_boundary_without_wrapping() {
     let mut overflow = Budget::default();
     assert_eq!(overflow.add(usize::MAX).unwrap_err().kind, ide_core::error::ErrorKind::Unavailable);
     assert_eq!(overflow.add(1).unwrap_err().kind, ide_core::error::ErrorKind::Unavailable);
+}
+
+#[test]
+fn only_dated_execution_messages_are_timed() {
+    let dated = |channel, kind: &str, content| Frame {
+        date: Some("2026-01-01T00:00:00Z".into()),
+        ..frame(channel, "run", kind, content)
+    };
+    let key = |frame: Frame| timing(&frame).map(|output| output.content["key"].as_str().unwrap().to_owned());
+    let state = |state: &str| json!({ "execution_state": state });
+    for (channel, kind, content, expected) in [
+        (Channel::Iopub, "status", state("busy"), Some("iopub.status.busy")),
+        (Channel::Iopub, "status", state("idle"), Some("iopub.status.idle")),
+        (Channel::Iopub, "status", state("starting"), None),
+        (Channel::Iopub, "execute_input", json!({}), Some("iopub.execute_input")),
+        (Channel::Shell, "execute_reply", json!({}), Some("shell.execute_reply")),
+        (Channel::Iopub, "execute_reply", json!({}), None),
+        (Channel::Iopub, "stream", json!({}), None),
+    ] {
+        assert_eq!(key(dated(channel, kind, content)).as_deref(), expected, "{kind}");
+    }
+    assert!(timing(&frame(Channel::Shell, "run", "execute_reply", json!({}))).is_none(), "no date, no time");
+    for status in ["ok", "error", "aborted"] {
+        let reply = timing(&dated(Channel::Shell, "execute_reply", json!({ "status": status }))).unwrap();
+        assert_eq!(reply.content["status"], status);
+    }
 }

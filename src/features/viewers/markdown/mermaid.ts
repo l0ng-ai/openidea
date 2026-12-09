@@ -199,9 +199,30 @@ function removeTemp(id: string) {
   for (const tmp of [`d${id}`, `i${id}`, id]) document.getElementById(tmp)?.remove();
 }
 
-async function renderOne(source: string, key: string): Promise<Result> {
+function yieldForPaint(): Promise<void> {
+  return new Promise((resolve) => {
+    if (document.hidden) {
+      setTimeout(resolve, 0);
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
+      clearTimeout(deadline);
+      // The task runs after the frame, outside the browser's paint callbacks
+      setTimeout(resolve, 0);
+    });
+    const deadline = setTimeout(() => {
+      cancelAnimationFrame(frame);
+      resolve();
+    }, 100);
+  });
+}
+
+async function renderOne(source: string, key: string, live: () => boolean): Promise<Result | null> {
   const mermaid = await loadMermaid();
   await fontsLoaded(getComputedStyle(document.documentElement).getPropertyValue("--font-ui").trim(), 16);
+  if (!live()) return null;
+  await yieldForPaint();
+  if (!live()) return null;
   configure(mermaid, key);
   const id = `openidea-mermaid-${++seq}`;
   try {
@@ -222,8 +243,8 @@ function enqueue(source: string, key: string, live: () => boolean): Promise<Resu
     if (!live()) return null;
     const cached = cache.get(k);
     if (cached) return cached;
-    const result = await renderOne(source, key);
-    remember(k, result);
+    const result = await renderOne(source, key, live);
+    if (result) remember(k, result);
     return result;
   });
   queue = p.catch(() => undefined);

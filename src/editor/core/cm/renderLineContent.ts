@@ -15,6 +15,13 @@ export const MAX_PREVIEW_LINE_LENGTH = 400;
  */
 export const previewHighlights = Facet.define<(state: EditorState) => DecorationSet>();
 
+/**
+ * Classes a line preview computes for its own range from the syntax tree, for colouring an editor
+ * plugin paints on the visible lines only (Vue component tag names). The preview re-renders when
+ * the tree changes, so these need no decoration set to compare.
+ */
+export const previewLineMarks = Facet.define<(state: EditorState, from: number, to: number) => ClassMark[]>();
+
 /** A class over `from..to`, painted inside the syntax token spans. */
 export interface ClassMark {
   from: number;
@@ -38,6 +45,7 @@ export function previewMarks(state: EditorState, from: number, to: number): Clas
       const style = (deco.spec.attributes as { style?: string } | undefined)?.style;
       if (cls && t > from && f < to) out.push({ from: Math.max(f, from), to: Math.min(t, to), cls, style });
     });
+  for (const source of state.facet(previewLineMarks)) out.push(...source(state, from, to));
   return out;
 }
 

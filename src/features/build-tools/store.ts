@@ -68,6 +68,8 @@ interface BuildState {
   /** Run configurations (for the "Run Configurations" nodes). */
   configs: RunConfig[];
   syncing: Partial<Record<BuildTool, SyncState>>;
+  /** An sbt Reload is running (sbt has no `BuildTool`). */
+  sbtSyncing: boolean;
   settings: BuildSettings;
   expanded: Record<BuildTool, Set<string>>;
   /** Execute Goal / Task popup. */
@@ -83,6 +85,7 @@ export const useBuild = create<BuildState>(() => ({
   error: null,
   configs: [],
   syncing: {},
+  sbtSyncing: false,
   settings: DEFAULT_SETTINGS,
   expanded: { maven: new Set(), gradle: new Set() },
   executeOpen: null,
@@ -260,6 +263,7 @@ export async function loadModel(): Promise<void> {
       externalChange = false;
       const maven = model.maven;
       if (maven?.stale && maven.syncedAt !== null && !useBuild.getState().syncing.maven) void syncTool("maven");
+      if (model.sbt?.some((b) => b.stale && b.syncedAt !== null)) void syncSbt();
     }
   } catch (e) {
     if (gen === generation) useBuild.setState({ loading: false, error: e instanceof Error ? e.message : String(e) });
@@ -804,6 +808,53 @@ export function cancelSync(tool: BuildTool) {
   else void commands.cancelRequest(s.request);
 }
 
+/** The in-flight sbt reload, so the toolbar shows it once and cancels it. */
+let sbtSyncRequest: RequestId | null = null;
+
+/** sbt has no `BuildTool`; its Reload runs the report task and caches the evaluated roots. */
+export async function syncSbt(): Promise<void> {
+  const root = useBuild.getState().root;
+  const gen = generation;
+  if (!root || useProject.getState().project?.trusted === false || !isTauri() || sbtSyncRequest !== null) return;
+  const request = nextRequestId();
+  sbtSyncRequest = request;
+  useBuild.setState({ sbtSyncing: true });
+  const taskId = "build-sync:sbt";
+  const title = "Syncing sbt projects";
+  const cancel = () => void commands.cancelRequest(request);
+  upsertTask({ id: taskId, title, message: null, fraction: null, done: false, cancel });
+  const channel = new Channel<SyncProgress>();
+  channel.onmessage = (p) => {
+    if (sbtSyncRequest !== request) return;
+    upsertTask({ id: taskId, title, message: p.message, fraction: p.fraction, done: false, cancel });
+  };
+  try {
+    const model = await call(commands.sbtSync(request, channel));
+    if (useBuild.getState().root !== root || gen !== generation) return;
+    const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
+    if (useBuild.getState().root !== root || gen !== generation) return;
+    useBuild.setState({ model, configs });
+    notifications().expire?.("build-sync-sbt");
+  } catch (e) {
+    if (!isCancelled(e))
+      notifications().notify({
+        group: "run",
+        level: "error",
+        title: "Cannot reload sbt projects",
+        ...buildToolRecovery(e instanceof Error ? e.message : String(e)),
+        key: "build-sync-sbt",
+      });
+    // The failed run was recorded: the model no longer reports the build files as changed.
+    if (!isCancelled(e) && useBuild.getState().root === root && gen === generation) void loadModel();
+  } finally {
+    if (sbtSyncRequest === request) {
+      sbtSyncRequest = null;
+      useBuild.setState({ sbtSyncing: false });
+      upsertTask({ id: taskId, title, message: null, fraction: 1, done: true });
+    }
+  }
+}
+
 export function resetBuild() {
   generation++;
   clearTimeout(profileReload);
@@ -816,11 +867,17 @@ export function resetBuild() {
     cancelSync(tool);
     removeTask(`build-sync:${tool}`);
   }
+  if (sbtSyncRequest !== null) {
+    void commands.cancelRequest(sbtSyncRequest);
+    sbtSyncRequest = null;
+  }
+  removeTask("build-sync:sbt");
   useBuild.setState({
     root: null,
     model: null,
     configs: [],
     syncing: {},
+    sbtSyncing: false,
     error: null,
     executeOpen: null,
     current: {},

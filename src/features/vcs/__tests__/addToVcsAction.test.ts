@@ -80,6 +80,14 @@ describe("Add to VCS", () => {
     expect(stage).not.toHaveBeenCalled();
   });
 
+  it("names SVN, not Git, when the addition fails in a working copy", async () => {
+    useVcs.setState({ kinds: { "/repo": "subversion" } });
+    stage.mockResolvedValueOnce({ status: "error", error: { kind: "other", message: "locked" } } as never);
+    await addToVcs().run({ arg: ["/repo/dir"], ctx: { vcsAvailable: true } });
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Add 2 files to SVN failed" }));
+    useVcs.setState({ kinds: {} });
+  });
+
   it("only adds the unversioned files under an explicit selection", async () => {
     await addToVcs().run({ arg: ["/repo/dir/tracked.ts"], ctx: { vcsAvailable: true } });
     expect(stage).not.toHaveBeenCalled();

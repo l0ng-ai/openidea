@@ -6,6 +6,7 @@
  */
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
+import { takeDetachedHtml } from "@/platform/detachedDocument";
 
 const marked = new Marked({ gfm: true, breaks: true });
 
@@ -61,10 +62,12 @@ function purify(): ReturnType<typeof DOMPurify> {
 
 export function renderPluginMarkdown(markdown: string): string {
   const html = marked.parse(markdown, { async: false }) as string;
-  return purify().sanitize(html, {
+  const root = purify().sanitize(html, {
     USE_PROFILES: { html: true },
     ALLOWED_URI_REGEXP: ALLOWED_LINK_URI,
     FORBID_TAGS,
     FORBID_ATTR,
+    RETURN_DOM: true,
   });
+  return takeDetachedHtml(root instanceof HTMLElement ? root : null);
 }

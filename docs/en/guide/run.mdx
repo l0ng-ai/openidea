@@ -157,7 +157,7 @@ Maven modules are built by jdtls (ECJ) for **Automatic** and **Build (Make)**, a
 
 ### Compound configurations
 
-A **Compound** configuration starts several configurations at once. Run it to start all of them, or Debug it to debug each of them. Stop from the run widget stops them all.
+A **Compound** configuration starts several configurations at once. Run it to start all of them, or Debug it to debug each of them. Stop from the run widget stops them all. Their **Before launch** builds run one after another; cancelling one of them also cancels the builds still waiting, and those configurations don't start.
 
 ## The Run tool window
 

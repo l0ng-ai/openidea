@@ -17,6 +17,7 @@ import { SCRIPT_LABELS, canDrop, canModifyTable, canRename, type ScriptKind } fr
 import {
   connectedTargets,
   createsDatabases,
+  databaseDropTarget,
   moveSourcesToFolder,
   newSchemaTarget,
   openDialog,
@@ -200,9 +201,15 @@ function batchSourceMenu(sources: Extract<DbNode, { kind: "source" }>[]): MenuIt
 
 /** Context menu of a tree node (`null`: the empty area). */
 export function nodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): MenuItem[] {
-  const builtin = builtinNodeMenu(n, selection);
-  if (!n) return builtin;
+  if (!n) return builtinNodeMenu(null);
   const selected = selection.some((node) => node.key === n.key) ? selection : [n];
+  let builtin = builtinNodeMenu(n, selected);
+  if (selected.some((node) => node.kind === "database")) {
+    const disabled = !databaseDropTarget(selected);
+    builtin = builtin.map((item) =>
+      "action" in item && item.action === "db.drop" ? { ...item, arg: selected, disabled } : item,
+    );
+  }
   let plugins: MenuItem[] = [];
   if (n.kind === "source") {
     const sources = selected.filter(

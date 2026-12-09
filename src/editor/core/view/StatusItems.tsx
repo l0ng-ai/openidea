@@ -21,6 +21,7 @@ import {
 } from "@/ui";
 import { notifications, useProjectViewLead } from "@/workbench/contributions";
 import { useDistractionFree } from "@/workbench/distractionFree";
+import { useFilePresentation } from "@/ui/filePresentation";
 import { ENCODING_CHOICES, useEditorPrefs } from "@/platform/editorSettings";
 import { BUNDLED_MONO_FAMILY, monoFontFamily } from "@/platform/fonts";
 import {
@@ -98,7 +99,12 @@ function projectCrumb(project: { root: string; name: string }): Crumb {
 }
 
 /** The project › dirs › file part of the navigation path (IDEA navigation bar). */
-function pathCrumbs(project: { root: string; name: string } | null, path: string, dir = false): Crumb[] {
+function pathCrumbs(
+  project: { root: string; name: string } | null,
+  path: string,
+  dir = false,
+  fileIcon?: string,
+): Crumb[] {
   // A new-file buffer has no folder yet: only its name.
   if (isUntitledUri(path)) {
     const label = untitledTitle(path);
@@ -155,7 +161,7 @@ function pathCrumbs(project: { root: string; name: string } | null, path: string
   const file = basename(path);
   segments.push({
     label: file,
-    icon: fileIconName(file),
+    icon: fileIcon ?? fileIconName(file),
     title: project ? relativePath(project.root, path) : path,
     nav: { kind: "file", path, label: file },
   });
@@ -272,6 +278,7 @@ function CrumbNav({
               tooltip={s.title}
               aria-current={current ? "location" : undefined}
               aria-haspopup={s.nav ? "listbox" : undefined}
+              data-crumb-icon={icon ?? undefined}
               onClick={(e) => {
                 const nav = s.nav;
                 if (nav?.kind === "dir" && e.detail > 1) return;
@@ -320,6 +327,10 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
   const project = projectFolder(currentProject, path ?? "");
   const outline = useOutline((s) => (path ? s[path] : undefined));
   const chain = useCaretSymbols(path, outline) ?? NO_SYMBOLS;
+  const isDir = !!lead && lead.path === path && lead.dir;
+  // The file crumb shows the icon the project tree and editor tabs show: a Java or Kotlin
+  // file's code element (class, interface, …) once it resolves, the plain file icon before.
+  const filePresentation = useFilePresentation(path && !isDir ? path : "");
   const position = useProject((s) => s.settings?.appearance?.navigationBar);
   // The status bar is the default (where the bar lived before the three-state
   // choice), so the footer instance shows unless the user moved the bar to the
@@ -329,9 +340,8 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
   const distractionFree = useDistractionFree((s) => s.active);
   if (!shown || distractionFree) return null;
   const segments: Crumb[] = [];
-  const isDir = !!lead && lead.path === path && lead.dir;
   if (path) {
-    segments.push(...pathCrumbs(project, path, isDir));
+    segments.push(...pathCrumbs(project, path, isDir, filePresentation.icon));
     const file = basename(path);
     const stem = file.includes(".") ? file.slice(0, file.lastIndexOf(".")) || file : file;
     if (!isDir)

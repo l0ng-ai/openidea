@@ -93,8 +93,12 @@ register_plugin!(Notes, mcp);
 - 每次请求都会列出已启用的工具，所以禁用或卸载插件会立即撤回它们。
 - 调用在插件自己的实例中执行，使用插件自己的授权、CPU 燃料和 5 秒命令预算。MCP 客户端不会带来额外权限：
   插件没有权限的宿主函数照样返回 `Error::Denied`。
-- 工具拥有项目的调用上下文，但不算用户命令或事件：仅限命令和事件使用的 API（对话框、`start_run`、打开标签页等）
-  会返回 `invalid`。
+- 工具拥有项目的调用上下文；当调用指向已打开的项目窗口时，可以使用非模态 UI 展示 API：
+  `views.reveal`（仅限声明的工具窗口，不含对话框）、`views.post-message`、`views.open-content-tab`、
+  `views.open-log-tab`、`views.open-diff`、`views.open-file-diff`、`views.open-location`、
+  `views.open-terminal` 与 `output.reveal`（仍受插件自身权限限制）。在没有窗口的后台项目中，这些调用会返回 `invalid`。
+- 模态交互（`pick`、`input`、`confirm`、文件选择器）、`read-clipboard`、`command-runner`、`run.start`、
+  `workspace.open-project` 与插件对话框仍仅限命令和事件，在 MCP 调用中返回 `invalid`。
 - `destructive` 调用如果被用户拒绝、取消，或者没有可以询问的窗口，都会失败。
 - 如果两个已启用插件的工具名规范化后相同，两个工具都不会提供。
 - 内置服务器目前只服务本地项目；远程项目的工具调用会得到“not supported for remote projects yet”的响应。

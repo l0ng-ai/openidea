@@ -1,4 +1,4 @@
-package openidea:plugin@1.21.0;
+package openidea:plugin@1.22.0;
 
 /// Writes to the IDE log, tagged with the plugin id.
 interface log {
@@ -179,6 +179,13 @@ interface ui {
     /// or file action in its editor's window; `invalid` otherwise.
     /// Needs no capability. Waiting doesn't count against the call's budget.
     pick: func(title: string, items: list<pick-item>) -> result<option<string>, error>;
+    /// `pick`, shown as the native list popup at `line` (0-based) of `path` when
+    /// that file's editor is visible in the call's window (API 1.22); elsewhere it
+    /// falls back to the centred `pick`. Same rules as `pick`: the chosen key is
+    /// returned (or `none` when dismissed), waiting doesn't count against the
+    /// call's budget, and it is `invalid` outside a window. An out-of-range line
+    /// also falls back to the centred `pick`.
+    pick-at: func(title: string, path: string, line: u32, items: list<pick-item>) -> result<option<string>, error>;
     /// Native folder chooser; an absolute path, or `none` when dismissed.
     /// Only from a command or event of a window; waiting is excluded from the budget.
     pick-directory: func(title: string, initial: option<string>) -> result<option<string>, error>;

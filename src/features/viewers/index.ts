@@ -54,22 +54,48 @@ import { canExtractImages, extractImages, EXTRACT_IMAGES, EXTRACT_IMAGES_TITLE }
 const titleOf = (input: EditorInput) => basename(input.path ?? input.key);
 const iconOf = (input: EditorInput) => fileIconName(titleOf(input));
 
+const isPoint = (arg: unknown): arg is { x: number; y: number } =>
+  typeof arg === "object" &&
+  arg !== null &&
+  typeof (arg as { x?: unknown }).x === "number" &&
+  typeof (arg as { y?: unknown }).y === "number";
+
 function imageActions(): Action[] {
-  const image = (id: string, title: string, run: () => void, extra: Partial<Action> = {}): Action => ({
+  const image = (id: string, title: string, run: (arg: unknown) => void, extra: Partial<Action> = {}): Action => ({
     id,
     title,
     category: "Image",
     when: "imageViewerActive",
     keyWhen: "imageViewerFocus",
-    run,
+    run: ({ arg }) => run(arg),
     ...extra,
   });
   const active = () => useImageViewers.getState().active;
   return [
-    image("image.zoomIn", "Zoom In", () => active()?.zoom(1), { icon: "zoom-in" }),
-    image("image.zoomOut", "Zoom Out", () => active()?.zoom(-1), { icon: "zoom-out" }),
-    image("image.actualSize", "Actual Size", () => active()?.actualSize(), { icon: "actual-size" }),
-    image("image.fitToWindow", "Fit Zoom to Window", () => active()?.fit(), { icon: "maximize" }),
+    image("image.zoomIn", "Zoom In", () => active()?.zoom(1), {
+      icon: "zoom-in",
+    }),
+    image("image.zoomOut", "Zoom Out", () => active()?.zoom(-1), {
+      icon: "zoom-out",
+    }),
+    image("image.actualSize", "Actual Size", () => active()?.actualSize(), {
+      icon: "actual-size",
+    }),
+    image("image.fitToWindow", "Fit Zoom to Window", () => active()?.fit(), {
+      icon: "maximize",
+    }),
+    image("image.copyImage", "Copy Image", () => active()?.copyImage(), {
+      icon: "copy",
+    }),
+    image(
+      "image.showColorPicker",
+      "Show Color Picker",
+      (arg) => active()?.showColorPicker(isPoint(arg) ? arg : undefined),
+      {
+        icon: "eyedropper",
+        keywords: ["color", "colour", "pixel", "eyedropper"],
+      },
+    ),
     image("image.toggleChessboard", "Show Chessboard", toggleChessboard, {
       icon: "chessboard",
       keywords: ["transparency", "background"],
@@ -143,7 +169,11 @@ export function activate(): () => void {
   };
   const disposers = [
     // Open tabs gain or lose the Markdown preview when File Types change.
-    onFileTypesChange(() => useTextEditorWrappers.setState((w) => ({ wrappers: new Map(w.wrappers) }))),
+    onFileTypesChange(() =>
+      useTextEditorWrappers.setState((w) => ({
+        wrappers: new Map(w.wrappers),
+      })),
+    ),
     // Files associated with another application (Settings › Editor › File Types)
     // win over the viewers below; a failed launch falls through to them.
     registerExternalFileOpenHandler({
@@ -153,23 +183,36 @@ export function activate(): () => void {
         associatedApplication(path, useProject.getState().settings?.files?.associatedApplications ?? []),
       open: openWithSystemApp,
     }),
-    registerEditorKind({ kind: IMAGE_KIND, component: ImageViewer, title: titleOf, icon: iconOf }),
-    registerEditorKind({ kind: BINARY_KIND, component: HexViewer, title: titleOf, icon: iconOf }),
-    registerEditorKind({ kind: MEDIA_KIND, component: MediaViewer, title: titleOf, icon: iconOf }),
+    registerEditorKind({
+      kind: IMAGE_KIND,
+      component: ImageViewer,
+      title: titleOf,
+      icon: iconOf,
+    }),
+    registerEditorKind({
+      kind: BINARY_KIND,
+      component: HexViewer,
+      title: titleOf,
+      icon: iconOf,
+    }),
+    registerEditorKind({
+      kind: MEDIA_KIND,
+      component: MediaViewer,
+      title: titleOf,
+      icon: iconOf,
+    }),
     registerFileEditorProvider({
       id: "viewers.image",
       order: 10,
-      resolve: (path) =>
-        isImagePath(path) && !textEditorWrapperFor(useTextEditorWrappers.getState().wrappers, path)
-          ? imageInput(path)
-          : null,
+      matches: (path) => isImagePath(path) && !textEditorWrapperFor(useTextEditorWrappers.getState().wrappers, path),
+      resolve: imageInput,
     }),
     // Audio and video play in the media viewer; past the size it loads, they get the hex view.
     registerFileEditorProvider({
       id: "viewers.media",
       order: 20,
+      matches: isMediaPath,
       resolve: async (path) => {
-        if (!isMediaPath(path)) return null;
         const { size } = await probe(path);
         return size <= MAX_MEDIA_SIZE ? mediaInput(path, size) : null;
       },
@@ -192,6 +235,7 @@ export function activate(): () => void {
       }),
       tabActions: MarkdownLayoutActions,
       useSourceHidden: useMarkdownSourceHidden,
+      findBarInSource: true,
     }),
     registerMarkdownLiveSource(),
     registerTextEditorWrapper({

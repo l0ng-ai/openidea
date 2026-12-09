@@ -166,8 +166,8 @@ export type DialogState =
   /** New › Database of data source `id`; New › Schema in target `id`. */
   | { kind: "createDatabase"; id: string }
   | { kind: "createSchema"; id: string }
-  /** Drop on database `database` of data source `id`. */
-  | { kind: "dropDatabase"; id: string; database: string }
+  /** Drop the selected databases of one data source. */
+  | { kind: "dropDatabase"; id: string; databases: string[] }
   /** Modify Table (`table` null: New › Table); `focusColumn` selects a column, `addColumn` starts a new one. */
   | { kind: "modifyTable"; id: string; schema: string; table: string | null; focusColumn?: string; addColumn?: boolean }
   /** Quick Documentation of a tree node, shown at `anchor` (client coordinates). */
@@ -1064,6 +1064,28 @@ export function listsTreeDatabases(source: DataSource | undefined): boolean {
 /** New › Database and Drop on database nodes: PostgreSQL and SQL Server data sources that show their databases. */
 export function createsDatabases(source: DataSource | undefined): boolean {
   return listsDatabases(source) && source?.driver !== "snowflake";
+}
+
+/** Drop never narrows a database selection to a subset or crosses data sources. */
+export function databaseDropTarget(nodes: readonly DbNode[]) {
+  const first = nodes[0];
+  if (first?.kind !== "database") return null;
+  const id = splitTarget(first.id).id;
+  const source = sourceById(id);
+  if (!createsDatabases(source) || source?.readOnly) return null;
+  const names = new Set<string>();
+  for (const node of nodes) {
+    if (
+      node.kind !== "database" ||
+      !node.name ||
+      node.current ||
+      node.catalog !== undefined ||
+      node.id !== `${id}:${node.name}`
+    )
+      return null;
+    names.add(node.name);
+  }
+  return { kind: "dropDatabase" as const, id, databases: [...names] };
 }
 
 /** The target New › Schema creates a schema in: a database node, or a data source that shows schemas directly. */
@@ -1984,17 +2006,26 @@ export async function createDatabase(id: string, template: string, sql: string):
   return true;
 }
 
-/** Drops `database` of data source `id` with `sql` after disconnecting it, then refreshes the data source. */
-export async function dropDatabase(id: string, database: string, sql: string): Promise<boolean> {
-  await disconnect(`${id}:${database}`);
-  try {
-    await withConnection(id, () => call(commands.dbDropDatabase(id, database, sql)));
-  } catch (e) {
-    notifications().notify({ level: "error", title: tx`Cannot drop database ${database}`, body: message(e) });
-    return false;
+/** Stop at the first failure; the dialog may offer the remaining targets again. */
+export async function dropDatabases(id: string, plan: readonly { database: string; sql: string }[]): Promise<number> {
+  const current = databaseRequest(id);
+  let dropped = 0;
+  for (const { database, sql } of plan) {
+    if (!current()) break;
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- disconnect only the next confirmed target
+      await disconnect(`${id}:${database}`);
+      if (!current()) break;
+      // oxlint-disable-next-line no-await-in-loop -- earlier drops must succeed before continuing
+      await withConnection(id, () => call(commands.dbDropDatabase(id, database, sql)));
+      dropped++;
+    } catch (e) {
+      notifications().notify({ level: "error", title: tx`Cannot drop database ${database}`, body: message(e) });
+      break;
+    }
   }
-  void refresh(id);
-  return true;
+  if (dropped && current()) void refresh(id);
+  return dropped;
 }
 
 /** Renames `database` of data source `id` with `sql` after closing the sessions on it. */

@@ -75,6 +75,18 @@ fn on_main<R: Send + 'static>(window: &WebviewWindow, f: impl FnOnce() -> R + Se
     rx.recv().map_err(|_| tauri::Error::FailedToReceiveMessage)
 }
 
+/// Starts macOS Dictation in `window`'s focused text field: the Edit menu's Start Dictation,
+/// sent to the key window's first responder (the web view, which hands the text to the page).
+pub fn start_dictation(window: &WebviewWindow) -> IdeResult<()> {
+    let handled = on_main(window, || {
+        let mtm = MainThreadMarker::new().expect("AppKit main thread");
+        // SAFETY: `startDictation:` takes a sender, and nil is accepted for it.
+        unsafe { NSApplication::sharedApplication(mtm).sendAction_to_from(sel!(startDictation:), None, None) }
+    })
+    .map_err(|e| IdeError::internal(e.to_string()))?;
+    if handled { Ok(()) } else { Err(IdeError::unavailable("no text field accepts dictation")) }
+}
+
 /// Project tabs are native window tabs, so a group shares one frame and enters full screen as one
 /// window, with the system's window buttons on whichever tab is shown. The tab bar is the page's
 /// own; AppKit's is hidden, and windows never join a tab group on their own.
@@ -198,6 +210,18 @@ fn cancel_pending_tab_switch() {
     }
 }
 
+/// Makes the window's WKWebView first responder on the AppKit main thread so a newly shown
+/// or focused window accepts keyboard input immediately without an extra click.
+pub fn focus_webview(window: &WebviewWindow) {
+    let target = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        let Some(native) = native(&target) else { return };
+        if let Some(view) = web_view(native) {
+            native.makeFirstResponder(Some(&view));
+        }
+    });
+}
+
 fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, target: &WebviewWindow) -> bool {
     let Some(shown) = native(target) else {
         tracing::debug!(target = target.label(), "cannot sync native tab group without the target window");
@@ -231,6 +255,9 @@ fn switch_tab_group_now(members: &[WebviewWindow], anchor: &WebviewWindow, targe
         hide_tab_bar(shown);
         if !shown.isKeyWindow() {
             shown.makeKeyAndOrderFront(None);
+        }
+        if let Some(view) = web_view(shown) {
+            shown.makeFirstResponder(Some(&view));
         }
         for member in members {
             if let Some(window) = native(member) {

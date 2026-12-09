@@ -7,6 +7,7 @@ import { call, commands, isTauri } from "@/platform/ipc";
 import { selectReadingPane } from "@/ui";
 import { maybeEditorService, notifications, runUndoHandlers } from "@/workbench/contributions";
 import { showAbout } from "./AboutDialog";
+import { canDictate, startDictation } from "./dictation";
 import { quitApp } from "./closeGuard";
 import { guessOs } from "./host";
 import { showKeymapReference } from "./KeymapReference";
@@ -121,5 +122,15 @@ export function appActions(): Action[] {
     edit("edit.copy", "copy", "app.action.copy"),
     edit("edit.paste", "paste", "app.action.paste"),
     edit("edit.selectAll", "selectAll", "app.action.selectAll"),
+    {
+      id: "edit.startDictation",
+      title: t("app.action.startDictation"),
+      category: t("app.category.edit"),
+      icon: "microphone",
+      keywords: ["voice", "speech", "speak", "talk", "microphone", "voice typing", "speech to text"],
+      // macOS Dictation and Windows voice typing type into the focused text field.
+      enabled: () => canDictate(),
+      run: startDictation,
+    },
   ];
 }

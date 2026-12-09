@@ -110,6 +110,79 @@ export function themeChoices(
   return themeGroups(contributed).flatMap((g) => g.themes);
 }
 
+// --- editor colour schemes contributed by theme plugins -----------------------
+
+/**
+ * A theme plugin's editor colours as a selectable editor colour scheme:
+ * `plugin-scheme:<pluginId>/<themeId>`. A theme's scheme file is merged into its
+ * tokens on install, so the theme's editor tokens are the scheme.
+ */
+export type PluginSchemeRef = `plugin-scheme:${string}`;
+
+export interface ContributedScheme {
+  id: PluginSchemeRef;
+  /** The theme's name: a plugin lists its schemes as its themes. */
+  label: string;
+  kind: "light" | "dark";
+  /** Who contributes it (a plugin's name); a picker groups by it. */
+  origin?: string;
+  /** The theme's tokens; resolution and rendering keep only the scheme's ones. */
+  tokens: Record<string, string>;
+}
+
+export const pluginSchemeRef = (pluginId: string, themeId: string): PluginSchemeRef =>
+  `plugin-scheme:${pluginId}/${themeId}`;
+
+export function parsePluginSchemeRef(value: unknown): { pluginId: string; themeId: string } | null {
+  if (typeof value !== "string" || !value.startsWith("plugin-scheme:")) return null;
+  const rest = value.slice("plugin-scheme:".length);
+  const slash = rest.lastIndexOf("/");
+  if (slash <= 0 || slash === rest.length - 1) return null;
+  return { pluginId: rest.slice(0, slash), themeId: rest.slice(slash + 1) };
+}
+
+/** Editor colour schemes of live theme plugins, next to the built-in and imported ones. */
+export const useContributedSchemes = create<{ schemes: readonly ContributedScheme[] }>(() => ({ schemes: [] }));
+
+/** Offers a contributed scheme until the returned function is called. */
+export function addContributedScheme(scheme: ContributedScheme): () => void {
+  useContributedSchemes.setState((s) => ({
+    schemes: [...s.schemes.filter((t) => t.id !== scheme.id), scheme],
+  }));
+  return () => useContributedSchemes.setState((s) => ({ schemes: s.schemes.filter((t) => t !== scheme) }));
+}
+
+/** The contributed scheme `id`, while its theme's plugin is live. */
+export function contributedScheme(id: string | undefined): ContributedScheme | undefined {
+  if (!id) return undefined;
+  return useContributedSchemes.getState().schemes.find((s) => s.id === id);
+}
+
+/** Schemes of one origin: one theme plugin's, by plugin name, its schemes by name. */
+export interface SchemeGroup {
+  pluginId: string;
+  origin?: string;
+  schemes: ContributedScheme[];
+}
+
+export function schemeGroups(
+  contributed: readonly ContributedScheme[] = useContributedSchemes.getState().schemes,
+): SchemeGroup[] {
+  const plugins = new Map<string, SchemeGroup>();
+  for (const scheme of contributed) {
+    const pluginId = parsePluginSchemeRef(scheme.id)?.pluginId ?? "";
+    const group = plugins.get(pluginId) ?? { pluginId, origin: scheme.origin, schemes: [] };
+    plugins.set(pluginId, group);
+    group.schemes.push(scheme);
+  }
+  const name = (g: SchemeGroup) => g.origin ?? g.pluginId;
+  const groups = [...plugins.values()].sort(
+    (a, b) => name(a).localeCompare(name(b)) || a.pluginId.localeCompare(b.pluginId),
+  );
+  for (const group of groups) group.schemes.sort((a, b) => a.label.localeCompare(b.label));
+  return groups;
+}
+
 /**
  * Shows a plugin theme in this window without selecting it, `null` none, or
  * `"selected"` the one selected again. The plugins feature provides it.

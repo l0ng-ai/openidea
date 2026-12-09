@@ -39,6 +39,7 @@ export const visualStudioWindows: Record<string, string[]> = {
   "code.quickDefinition": ["Alt+F12"],
   "code.quickDocumentation": ["Ctrl+K I", "Ctrl+K Ctrl+I", "Ctrl+Shift+F1"],
   "code.reformat": ["Ctrl+Alt+Enter", "Ctrl+K F", "Ctrl+K Ctrl+F", "Ctrl+K D", "Ctrl+K Ctrl+D"],
+  "vcs.reformatCommitMessage": ["Ctrl+Alt+Enter", "Ctrl+K F", "Ctrl+K Ctrl+F", "Ctrl+K D", "Ctrl+K Ctrl+D"],
   "code.selectAllOccurrences": ["Alt+Shift+;"],
   "code.showErrorDescription": [],
   "code.showIntentions": ["Alt+Enter", "Ctrl+.", "Alt+Shift+F10"],

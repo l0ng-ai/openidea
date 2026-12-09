@@ -4201,7 +4201,6 @@
   "Changelist '{name}' contains {count} changes. They will be moved to '{target}'. Delete the changelist?": "La lista de cambios '{name}' contiene {count} cambios. Se moverán a '{target}'. ¿Eliminar la lista de cambios?",
   "{name} (active)": "{name} (activa)",
   "from {path}": "de {path}",
-  "{dir} · from {path}": "{dir} · de {path}",
   "Clipboard ↔ {file} (selection)": "Portapapeles ↔ {file} (selección)",
   "Clipboard ↔ {file}": "Portapapeles ↔ {file}",
   "Pull to {head}": "Hacer pull a {head}",
@@ -6268,5 +6267,7 @@
   "Not saved yet: until a toolchain is edited or added, the tools found on PATH are used.": "Aún no guardada: hasta que se edite o añada una toolchain, se usan las herramientas encontradas en el PATH.",
   "Compare Value with Clipboard": "Comparar valor con el portapapeles",
   "Cannot compare the value": "No se puede comparar el valor",
-  "The clipboard could not be read": "No se pudo leer el portapapeles"
+  "The clipboard could not be read": "No se pudo leer el portapapeles",
+  "Aspire Dashboard is ready": "El panel de Aspire está listo",
+  "Open Dashboard": "Abrir panel"
 }

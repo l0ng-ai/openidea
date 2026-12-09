@@ -7,7 +7,7 @@ import { canOpenWithSystemApp, canRevealInFileManager, fileManagerName } from "@
 import { formatBinding, hostBinding, isMacHost, shortcutLabel } from "@/platform/keymap";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
 import { useBuildPresentation } from "@/platform/projectPresentation";
-import { attachedProjectOf, currentDetectedRoots, currentRoots } from "@/platform/projectRoots";
+import { currentDetectedRoots, currentRoots } from "@/platform/projectRoots";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import type { MenuItem } from "@/ui";
 import {
@@ -17,9 +17,8 @@ import {
   vcsMenuLabel,
   type MenuGroupContext,
 } from "@/workbench/contributions";
-import type { FolderRole } from "@/platform/languageSettings";
 import { canAddAsLibrary, isLibraryNode, openAddAsLibraryDialog } from "./addLibrary";
-import { directoryRole, markDirectory } from "./markDirectory";
+import { directoryRole, markDirectoryMenu } from "./markDirectory";
 import { fileColorMenu } from "./fileColor";
 import type { ProjectNode } from "./model";
 import { packageKindAt } from "./packages";
@@ -50,7 +49,6 @@ import {
 import { canDownload } from "./download";
 import { isSameOrInside } from "./paths";
 import { isUnavailablePath, useProjectTree } from "./store";
-import { tx, txPart } from "@/platform/i18n";
 import { gitEnabled } from "@/platform/gitEnabled";
 
 /** Keys handled by the project view itself (the default keymap has no entries for them). */
@@ -213,7 +211,8 @@ function workspaceMemberItems(node: ProjectNode | null): MenuItem[] {
 /** `at`: where the menu opens, for the popups its items open (Copy Path/Reference…). */
 export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center"): MenuItem[] {
   const contributionContext = projectViewMenuGroupContext(nodes);
-  if (nodes.some((n) => n.virtualFolder)) {
+  const hasVirtualFolder = nodes.some((n) => n.virtualFolder);
+  if (hasVirtualFolder) {
     nodes = nodes.filter((n) => !n.virtualFolder);
     if (!nodes.length) return menuGroupItems("projectView", contributionContext);
   }
@@ -485,41 +484,12 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
 
   push({ kind: "separator" });
 
-  // An attached project keeps its own excluded folders; its other roles aren't applied yet.
-  const attached = !inProject && single?.dir ? attachedProjectOf(single.path) : null;
-  if ((inProject || attached) && single?.dir && !single.root && !single.placeholder) {
-    const current = directoryRole(single.path);
-    const roles: Array<[FolderRole, string, string]> = (
-      [
-        ["source", "Sources Root", "folder-source"],
-        ["test", "Test Sources Root", "folder-test"],
-        ["resources", "Resources Root", "folder-resources"],
-        ["testResources", "Test Resources Root", "folder-test-resources"],
-        ["excluded", "Excluded", "folder-excluded"],
-      ] as Array<[FolderRole, string, string]>
-    ).filter(([role]) => !attached || role === "excluded");
-    push({
-      id: "markAs",
-      label: "Mark Directory as",
-      submenu: [
-        ...roles
-          .filter(([role]) => role !== current)
-          .map(([role, label, icon]) => ({ id: role, label, icon, run: () => void markDirectory(single.path, role) })),
-        ...(current && (!attached || current === "excluded")
-          ? [
-              {
-                id: "unmark",
-                label:
-                  current === "excluded"
-                    ? "Cancel Exclusion"
-                    : tx`Unmark as ${txPart(roles.find(([r]) => r === current)![1])}`,
-                run: () => void markDirectory(single.path, null),
-              },
-            ]
-          : []),
-      ],
-    });
-  }
+  // Keep the existing single-module menu, but never bulk-mark a module or part of a selection.
+  if (
+    !hasVirtualFolder &&
+    nodes.every((n) => n.dir && !n.root && !n.placeholder && !n.group && (single || !isModuleNode(n)))
+  )
+    push(markDirectoryMenu(nodes.map((n) => n.path)));
   if (inProject && canAddAsLibrary(nodes))
     push({
       id: "addAsLibrary",

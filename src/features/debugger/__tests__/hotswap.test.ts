@@ -442,6 +442,59 @@ describe("HotSwap", () => {
     }
   });
 
+  it("reports a refused redefine again on reloads that find the classes dropped", async () => {
+    const refused = "redefineClasses failed: Failed to redefine classes: add method not implemented";
+    const refuse = () => Promise.reject(new IpcError({ kind: "invalidInput", message: refused }));
+    const empty = () => ipc.ok({ changedClasses: [], errorMessage: null });
+    const upToDate = { level: "info", title: "Loaded classes are up to date. Nothing to reload." };
+    // Maven, Gradle and Tomcat sessions attach: no launch to rerun.
+    const live = { ...session(1, true), launch: null };
+    useDebug.setState({ sessions: { 1: live }, active: 1 });
+    ipc.debugRedefineClasses.mockImplementation(empty);
+
+    ipc.debugRedefineClasses.mockImplementationOnce(refuse);
+    await reloadChangedClasses(false);
+    expect(notes.at(-1)).toMatchObject({ level: "error", title: "Hot Swap failed", body: refused });
+    // An Update Application's reload right after it: java-debug dropped the refused classes.
+    await reloadChangedClasses(false);
+    await reloadChangedClasses(true, undefined, false, true);
+    expect(notes.at(-1)).toMatchObject({ level: "error", title: "Hot Swap failed", body: refused });
+
+    // Classes reloaded since: the refusal is over.
+    ipc.debugRedefineClasses.mockImplementationOnce(() => ipc.ok({ changedClasses: ["com.x.A"], errorMessage: null }));
+    await reloadChangedClasses(false);
+    await reloadChangedClasses(false);
+    expect(notes.at(-1)).toMatchObject(upToDate);
+
+    // A timeout leaves the outcome unknown.
+    ipc.debugRedefineClasses.mockImplementationOnce(() =>
+      Promise.reject(
+        new IpcError({ kind: "protocol", message: "debug adapter did not answer `redefineClasses` in time" }),
+      ),
+    );
+    await reloadChangedClasses(false);
+    await reloadChangedClasses(false);
+    expect(notes.at(-1)).toMatchObject(upToDate);
+
+    // Another backend's session that got the same id: the old one went with the reset.
+    ipc.debugRedefineClasses.mockImplementationOnce(refuse);
+    await reloadChangedClasses(false);
+    useDebug.setState({ sessions: {}, active: null });
+    useDebug.setState({ sessions: { 1: { ...live } }, active: 1 });
+    await reloadChangedClasses(false);
+    expect(notes.at(-1)).toMatchObject(upToDate);
+
+    // Its refusal arrives only after the switch.
+    ipc.debugRedefineClasses.mockImplementationOnce(async () => {
+      useDebug.setState({ sessions: {}, active: null });
+      useDebug.setState({ sessions: { 1: { ...live } }, active: 1 });
+      return refuse();
+    });
+    await reloadChangedClasses(false);
+    await reloadChangedClasses(false);
+    expect(notes.at(-1)).toMatchObject(upToDate);
+  });
+
   it("points a refused structural change to Enhanced class redefinition when the configuration has it off", async () => {
     const refused = "Failed to redefine classes: add method not implemented";
     const hint = "turn on Enhanced class redefinition in the run configuration";

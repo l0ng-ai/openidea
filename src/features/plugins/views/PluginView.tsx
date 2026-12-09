@@ -769,8 +769,11 @@ function HtmlBody({
       else if (typeof data.text === "string") send({ kind: "message", text: data.text });
     };
     window.addEventListener("message", onMessage);
-    const off = onViewMessage(pluginId, view, (text) =>
-      frame.current?.contentWindow?.postMessage({ tag: FRAME_TAG, text }, "*"),
+    const off = onViewMessage(
+      pluginId,
+      view,
+      (text) => frame.current?.contentWindow?.postMessage({ tag: FRAME_TAG, text }, "*"),
+      { frame: true },
     );
     return () => {
       window.removeEventListener("message", onMessage);

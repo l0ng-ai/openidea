@@ -1,3 +1,5 @@
+using Ticketing.Endpoints;
+
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddControllersWithViews();
@@ -18,5 +20,9 @@ app.UseRouting();
 app.MapControllerRoute("areas", "{area:exists}/{controller=Dashboard}/{action=Index}/{id?}");
 app.MapControllerRoute("default", "{controller=Home}/{action=Index}/{id?}");
 app.MapRazorPages();
+
+var api = app.MapGroup("/api");
+api.MapGroup("/shows").MapShowEndpoints();
+api.MapGet("/health", () => Results.Ok("healthy"));
 
 app.Run();

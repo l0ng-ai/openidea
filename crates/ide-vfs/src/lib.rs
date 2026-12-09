@@ -125,7 +125,12 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
 ///
 /// Inside an archive (`<archive>!/<entry>`, or the archive file itself) lists its entries.
 pub fn read_dir(dir: &Path, excludes: &[String]) -> IdeResult<Vec<FileEntry>> {
-    read_dir_with(dir, excludes, None, None)
+    read_dir_in(dir, dir, excludes)
+}
+
+/// Like [`read_dir`], but anchors exclusions at the repository enclosing `root`, or at `root` outside Git.
+pub fn read_dir_in(dir: &Path, root: &Path, excludes: &[String]) -> IdeResult<Vec<FileEntry>> {
+    read_dir_with(dir, excludes, None, Some(root))
 }
 
 /// [`read_dir`] matching `.gitignore` / `.ignore` with `shared` rules (a watcher's, kept current by its
@@ -150,7 +155,8 @@ pub(crate) fn read_dir_with(
     let gitignore = match shared {
         Some(shared) => shared,
         None => {
-            fresh = rules::GitignoreStack::cached(dir);
+            // Nested repositories have their own ignore rules, not their own project exclusion roots.
+            fresh = rules::GitignoreStack::cached(exclude_base.unwrap_or(dir));
             &fresh
         }
     };

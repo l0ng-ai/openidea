@@ -4,10 +4,10 @@
  */
 import {
   EditorSelection,
+  EditorState,
   Prec,
   StateEffect,
   StateField,
-  type EditorState,
   type Extension,
   type SelectionRange,
 } from "@codemirror/state";
@@ -134,20 +134,61 @@ export function rectangleRanges(state: EditorState, a: BlockPoint, b: BlockPoint
   return ranges;
 }
 
+/** Starting corner of the active block (from columnModeField when set, else main range's anchor). */
+function blockAnchor(state: EditorState): BlockPoint {
+  const block = state.field(columnModeField, false)?.block;
+  if (block) return { line: block.anchorLine, col: block.anchorCol };
+  const main = state.selection.main;
+  const line = state.doc.lineAt(main.anchor);
+  return { line: line.number, col: visibleColumn(line.text, main.anchor - line.from, state.tabSize) };
+}
+
+const pendingBlock = new WeakMap<EditorState, Block>();
+
+/** Attach `setBlock` to CodeMirror's `select.pointer` transaction from an extending column-mode click or drag. */
+const applyPendingBlock = EditorState.transactionExtender.of((tr) => {
+  if (!tr.isUserEvent("select.pointer") || !tr.selection || tr.docChanged || !isColumnMode(tr.startState)) return null;
+  const block = pendingBlock.get(tr.startState);
+  if (!block) return null;
+  pendingBlock.delete(tr.startState);
+  return { effects: setBlock.of(block) };
+});
+
 /** Mouse rectangular (block) selection in visible columns, for the drags `filter` accepts. */
-export function blockMouseSelection(filter: (e: MouseEvent) => boolean): Extension {
+export function blockMouseSelection(filter: (e: MouseEvent) => boolean, options?: { extend?: boolean }): Extension {
   return EditorView.mouseSelectionStyle.of((view, event): MouseSelectionStyle | null => {
     if (!filter(event)) return null;
     let start = blockPointAt(view, event);
     let startSel = view.state.selection;
+    let anchor = options?.extend ? blockAnchor(view.state) : null;
+    let mustSelect = !view.hasFocus;
     return {
       update(update) {
         if (!update.docChanged) return;
-        const from = update.changes.mapPos(update.startState.doc.line(start.line).from);
-        start = { line: update.state.doc.lineAt(from).number, col: start.col };
+        const mapLine = (n: number) =>
+          update.state.doc.lineAt(update.changes.mapPos(update.startState.doc.line(n).from)).number;
+        start = { line: mapLine(start.line), col: start.col };
+        if (anchor) anchor = { line: mapLine(anchor.line), col: anchor.col };
         startSel = startSel.map(update.changes);
       },
-      get(e, _extend, multiple) {
+      get(e, extend, multiple) {
+        if (extend && anchor) {
+          const head = blockPointAt(view, e);
+          const next: Block = {
+            anchorLine: anchor.line,
+            anchorCol: anchor.col,
+            headLine: head.line,
+            headCol: head.col,
+          };
+          const selection = blockSelection(view.state, next);
+          const willDispatch = mustSelect || !selection.eq(view.state.selection);
+          mustSelect = false;
+          if (willDispatch) pendingBlock.set(view.state, next);
+          else pendingBlock.delete(view.state);
+          return selection;
+        }
+        mustSelect = false;
+        pendingBlock.delete(view.state);
         const ranges = rectangleRanges(view.state, start, blockPointAt(view, e));
         if (!ranges.length) return startSel;
         return EditorSelection.create(multiple ? ranges.concat(startSel.ranges) : ranges);
@@ -162,11 +203,15 @@ function viewOf(e: MouseEvent): EditorView | null {
 
 export const columnModeExtension: Extension = [
   columnModeField,
-  blockMouseSelection((e) => {
-    if (e.button !== 0 || e.altKey || e.metaKey || e.ctrlKey) return false;
-    const view = viewOf(e);
-    return !!view && isColumnMode(view.state);
-  }),
+  applyPendingBlock,
+  blockMouseSelection(
+    (e) => {
+      if (e.button !== 0 || e.altKey || e.metaKey || e.ctrlKey) return false;
+      const view = viewOf(e);
+      return !!view && isColumnMode(view.state);
+    },
+    { extend: true },
+  ),
   Prec.high(
     keymap.of([
       { key: "Shift-ArrowUp", run: (v) => extendBlock(v, -1, 0) },

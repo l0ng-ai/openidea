@@ -180,14 +180,18 @@ impl ProjectIndex {
 
     /// Changes what is indexed besides the root (content roots) and the exclude
     /// globs, rescanning in the background (unchanged files are not re-read).
+    /// When exclusions only tighten without changing roots, already-indexed
+    /// paths are pruned in place instead of re-walking the whole project.
     /// Returns whether anything changed.
     pub fn set_scope(&self, content_roots: impl Into<IndexRoots>, excludes: Vec<String>) -> bool {
         let content_roots = content_roots.into();
-        if self.shared.filter().same_config(&content_roots, &excludes) {
+        let current = self.shared.filter();
+        if current.same_config(&content_roots, &excludes) {
             return false;
         }
+        let prune_only = current.strictly_narrowed(&content_roots, &excludes);
         self.shared.set_filter(filter::PathFilter::new(&self.root, &content_roots, &excludes));
-        self.shared.enqueue(Job::Rescan);
+        self.shared.enqueue(if prune_only { Job::PruneExcluded } else { Job::Rescan });
         true
     }
 

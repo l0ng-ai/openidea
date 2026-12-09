@@ -4,8 +4,9 @@
 //! have no source launcher, so the file is compiled with that JDK's `javac` and started
 //! with `java -cp`. A nearby Eclipse project's `.classpath` supplies the source folders,
 //! library jars and encoding, together with the workspace projects it references (legacy
-//! code shares classes between projects); the compiled classes go to a cache directory,
-//! never into the project.
+//! code shares classes between projects); without one, the project's Project Structure
+//! sources and libraries do, as they do for the editor. The compiled classes go to a cache
+//! directory, never into the project.
 use super::Emit;
 use ide_core::settings::Settings;
 use ide_core::{CancellationToken, IdeError, IdeResult};
@@ -100,6 +101,27 @@ fn push_unique(paths: &mut Vec<PathBuf>, path: PathBuf, usable: impl Fn(&Path) -
     if usable(&path) && !paths.contains(&path) {
         paths.push(path);
     }
+}
+
+/// The project's own Project Structure sources and libraries, for a project that has no
+/// Eclipse `.classpath`: the editor and the IDE's build resolve a file's classes against
+/// these, so a gutter run of one file compiles against them too (#8911).
+fn structure_module(root: &Path, settings: &Settings) -> Option<JavaFileModule> {
+    use ide_core::settings::DependencyScope;
+    let ps = &settings.project_structure;
+    let mut libraries: Vec<PathBuf> = Vec::new();
+    for lib in
+        ps.libraries.iter().filter(|lib| matches!(lib.scope, DependencyScope::Compile | DependencyScope::Runtime))
+    {
+        for entry in lib.classes.iter().flat_map(|entry| ide_sdk::libraries::library_class_paths(root, entry)) {
+            push_unique(&mut libraries, entry, Path::exists);
+        }
+    }
+    if libraries.is_empty() {
+        return None;
+    }
+    let sources = ps.source_roots.iter().map(|dir| root.join(dir)).filter(|dir| dir.is_dir()).collect();
+    Some(JavaFileModule { dir: root.to_path_buf(), sources, libraries, encoding: None })
 }
 
 /// The JDK the file runs on: the module's, the project's, else one that can compile the
@@ -245,7 +267,12 @@ pub(super) async fn prepare(
         let (file, project_root, root, settings) =
             (file.clone(), project_root.to_path_buf(), root.to_path_buf(), settings.clone());
         tokio::task::spawn_blocking(move || {
-            let module = JavaFileModule::of(&file, &project_root);
+            let mut module = JavaFileModule::of(&file, &project_root);
+            // A project made in the IDE has no `.classpath`: its Project Structure tells the
+            // file what it compiles against, as it does for the editor and the build.
+            if module.is_none() && file.starts_with(&root) {
+                module = structure_module(&root, &settings);
+            }
             let jdk = java_jdk(&root, module.as_ref().map(|m| m.dir.as_path()), &settings);
             (module, jdk)
         })
@@ -549,6 +576,52 @@ mod tests {
         let run = Command::new(&config.command).args(&config.args).output().unwrap();
         assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
         assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "hi");
+    }
+
+    /// A project made in the IDE has no Eclipse `.classpath`: the library added in Project
+    /// Structure › Libraries is what the file compiles and runs against (#8911). Skipped
+    /// when no JDK is configured.
+    #[tokio::test]
+    async fn project_structure_libraries_reach_a_file_run() {
+        let Some(home) = std::env::var_os("JAVA_HOME").map(PathBuf::from) else { return };
+        if !jdk_bin(&home, "javac").is_file() || !jdk_bin(&home, "java").is_file() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("proj");
+        let file = project.join("src/p/Hi.java");
+        write(
+            &file,
+            "package p; public class Hi { public static void main(String[] a) { System.out.println(q.Helper.text()); } }",
+        );
+        // A class of the library, compiled into a folder the Project Structure names.
+        let helper = dir.path().join("helper/src/q/Helper.java");
+        write(
+            &helper,
+            "package q; public class Helper { public static String text() { return \"from the library\"; } }",
+        );
+        let classes = project.join("lib/classes");
+        std::fs::create_dir_all(&classes).unwrap();
+        let compiled = Command::new(jdk_bin(&home, "javac")).arg("-d").arg(&classes).arg(&helper).output().unwrap();
+        assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+
+        let mut settings = Settings::default();
+        settings.languages.java.jdk = home.to_string_lossy().into_owned();
+        settings.project_structure.source_roots = vec!["src".into()];
+        settings.project_structure.libraries = vec![ide_core::settings::ProjectLibrary {
+            name: "helper".into(),
+            classes: vec!["lib/classes".into()],
+            ..Default::default()
+        }];
+        let mut config = file_config(&file, vec![file.to_string_lossy().into_owned()]);
+        prepare(&project, &project, &settings, &mut config, &no_output(), &CancellationToken::new()).await.unwrap();
+        // Compiled first, with the library on the class path, not started as `java Hi.java`.
+        assert_eq!(config.args.first().map(String::as_str), Some("-cp"));
+        let class_path = config.args[1].as_str();
+        assert!(class_path.contains("lib"), "library on the class path: {class_path}");
+        let run = Command::new(&config.command).args(&config.args).output().unwrap();
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+        assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "from the library");
     }
 
     /// Debugging a file puts the JDWP agent (and the configuration's VM options) before the

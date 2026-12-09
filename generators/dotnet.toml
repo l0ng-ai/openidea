@@ -7,6 +7,12 @@ description = "A .NET project from dotnet new."
 # `solution-name` is sent only while "Create solution" is checked; otherwise it renders the name.
 directory = "{{solution-name}}"
 
+# The fixed `template` and `lang` fields below are the fallback: while `dotnet new list` is read, and
+# when it fails, they stay. Otherwise the provider replaces them with every installed project
+# template and adds each template's options (`opt:<template>:<flag>`).
+[service]
+provider = "dotnet-new"
+
 # `dotnet --version` fails without an SDK (a runtime-only install). Blazor Web App and the
 # other templates' current options need SDK 8.
 [[requires]]
@@ -89,7 +95,8 @@ args = [
     "new", "{{template}}", "--name", "{{name}}",
     { when = { solution = "true" }, args = ["--output", "{{name}}"] },
     { when = { solution = "false" }, args = ["--output", "."] },
-    { when = { template = ["console", "classlib", "webapi", "mvc", "xunit"] }, args = ["--language", "{{lang}}"] },
+    { when = { template = ["console", "classlib", "webapi", "mvc", "xunit"] }, if-set = "lang", args = ["--language", "{{lang}}"] },
+    { options = "template" },
 ]
 env = { DOTNET_CLI_TELEMETRY_OPTOUT = "1", DOTNET_NOLOGO = "1" }
 

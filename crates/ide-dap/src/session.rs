@@ -410,6 +410,11 @@ impl Session {
         if let Some(path) = self.kotlin_mirror.lock().as_ref().and_then(|m| m.adapter_path(path)) {
             return path;
         }
+        if self.adapter == crate::dotnet_symbols::ADAPTER
+            && let Some(doc) = crate::dotnet_symbols::breakpoint_document(path)
+        {
+            return doc;
+        }
         if self.adapter == "java-debug" || (cfg!(windows) && self.adapter == "netcoredbg") {
             let native = windows_source_path(&path.to_string_lossy());
             self.resolved_paths.lock().insert(native.clone(), path.to_path_buf());

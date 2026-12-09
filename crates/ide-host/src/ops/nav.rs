@@ -66,6 +66,26 @@ fn reference_roots(project: &Project) -> (PathBuf, Vec<PathBuf>) {
     (project.root.clone(), resources)
 }
 
+/// The folders a web server answers `/` with: the Web facets' content folders, else the one
+/// Eclipse's deployment assembly or a `WEB-INF/web.xml` marks.
+fn web_content_roots(project: &Project) -> Vec<PathBuf> {
+    let configured: Vec<String> = project.settings.read_effective(|s| {
+        s.project_structure
+            .facets
+            .iter()
+            .filter(|f| f.kind == "web")
+            .map(ide_core::settings::FacetConfig::web_dir)
+            .filter(|d| !d.trim().is_empty())
+            .collect()
+    });
+    if configured.is_empty() {
+        return ide_workspace::roots::eclipse::web_root(&project.root)
+            .map(|web| vec![project.root.join(web)])
+            .unwrap_or_default();
+    }
+    configured.iter().map(|d| project.root.join(d)).collect()
+}
+
 #[command(trust = always)]
 pub fn index_status(host: &Host, window: &str) -> IdeResult<IndexStatus> {
     Ok(host.project(window)?.index.status())
@@ -391,6 +411,16 @@ pub async fn fs_resolve_reference(
 ) -> IdeResult<Option<IpcPath>> {
     let project = host.project(window).ok();
     blocking(move || {
+        // A `/`-rooted path is what the server serves: in a web project that is the web content
+        // folder, before the project root and the resource folders (#8975: a JSP
+        // `<jsp:include page="/jsp/a.jsp"/>` names a file under `WebRoot/`).
+        if value.starts_with('/')
+            && let Some(project) = project.as_deref()
+            && let Some(path) =
+                web_content_roots(project).iter().find_map(|web| file_refs::resolve_served(&value, web, &from))
+        {
+            return Ok(Some(path.into()));
+        }
         let (root, resources) = project.as_deref().map(reference_roots).unzip();
         let resources = resources.unwrap_or_default();
         Ok(file_refs::resolve(&value, &from, root.as_deref(), &resources).map(Into::into))
@@ -414,6 +444,22 @@ fn real_project_path(path: &Path, root: &Path) -> Option<PathBuf> {
     }
     let real = dunce::canonicalize(path).ok()?;
     (real != path && real.starts_with(root)).then_some(real)
+}
+
+/// The file whose folder a path typed in `doc` resolves against.
+///
+/// A notebook's cell is a document of the language servers only, and its own uri names no file:
+/// a relative path typed there has to resolve from the notebook, as it does from a text file.
+#[command(trust = always)]
+pub async fn nav_document_file(host: &Host, window: &str, doc: DocId) -> IdeResult<Option<IpcPath>> {
+    let project = host.project(window)?;
+    blocking(move || {
+        if let Ok(snap) = project.documents.snapshot(doc) {
+            return Ok(Some(snap.path));
+        }
+        Ok(project.lsp.cell_text(doc).map(|cell| IpcPath::from(cell.path)))
+    })
+    .await
 }
 
 /// Files and folders that continue `prefix`, a path being typed in `from`.
@@ -652,6 +698,7 @@ ide_command::domain!(
     index_file_extensions,
     index_status,
     mark_recent,
+    nav_document_file,
     nav_index_definitions,
     nav_inheritance,
     nav_pytest_fixture_rename,

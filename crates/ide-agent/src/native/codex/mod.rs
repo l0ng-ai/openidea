@@ -74,9 +74,13 @@ pub(crate) fn connect(
     on_stderr: Box<dyn Fn(String) + Send + Sync>,
 ) -> std::io::Result<Peer> {
     attach(client, |events| {
-        let command = super::newest_install(spec.executable());
-        Peer::spawn_framed(&command, &spec.args, cwd, &spec.env, events, on_stderr, Framing::Lines)
+        Peer::spawn_framed(spec.executable(), &spec.args, cwd, &spec.env, events, on_stderr, Framing::Lines)
     })
+}
+
+/// [`connect`] to `codex app-server` running on another machine.
+pub(crate) fn connect_io(client: Arc<dyn Handler>, io: crate::machines::RemoteIo) -> std::io::Result<Peer> {
+    attach(client, |events| Ok(crate::machines::peer_over(io, events, Framing::Lines)))
 }
 
 /// A model lookup uses app-server directly: no thread, task, prompt or project MCP.
@@ -86,10 +90,11 @@ pub(crate) async fn discover(
 ) -> Result<crate::catalogs::Discovered, String> {
     let spec = tokio::task::spawn_blocking({
         let cwd = cwd.clone();
-        move || spec.resolve_for_launch(&cwd)
+        move || spec.resolve_for_launch(&cwd).prepare_node(&cwd)
     })
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.message)?;
     let peer = Peer::spawn_framed(
         &spec.command,
         &spec.args,

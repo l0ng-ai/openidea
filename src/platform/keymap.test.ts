@@ -189,6 +189,38 @@ describe("keymap", () => {
       expect(chord).toHaveBeenCalledOnce();
     });
 
+    it("finishes a chord whose second stroke still holds the first stroke's modifiers", async () => {
+      const push = vi.fn();
+      const comment = vi.fn();
+      const commentHeld = vi.fn();
+      registerAction({ id: "t.push", title: "push", run: push });
+      registerAction({ id: "t.comment", title: "comment", run: comment });
+      registerAction({ id: "t.commentHeld", title: "commentHeld", run: commentHeld });
+      useKeymap.setState({
+        overrides: { "t.push": ["Ctrl+Shift+G U"], "t.comment": ["Ctrl+K C"], "t.commentHeld": ["Ctrl+K Ctrl+C"] },
+      });
+      uninstall = installKeyboardDispatcher(window);
+      const press = (init: KeyboardEventInit) =>
+        window.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+      // Released, Shift still down, or Ctrl+Shift still down: all finish the chord.
+      for (const held of [{}, { shiftKey: true }, { ctrlKey: true, shiftKey: true }]) {
+        press({ key: "G", code: "KeyG", ctrlKey: true, shiftKey: true });
+        press({ key: held.shiftKey ? "U" : "u", code: "KeyU", ...held });
+      }
+      // A binding that names the held modifier itself wins over the relaxed match.
+      press({ key: "k", code: "KeyK", ctrlKey: true });
+      press({ key: "c", code: "KeyC", ctrlKey: true });
+      press({ key: "k", code: "KeyK", ctrlKey: true });
+      press({ key: "c", code: "KeyC" });
+      // A modifier the first stroke did not hold still counts.
+      press({ key: "G", code: "KeyG", ctrlKey: true, shiftKey: true });
+      press({ key: "u", code: "KeyU", altKey: true });
+      await Promise.resolve();
+      expect(push).toHaveBeenCalledTimes(3);
+      expect(commentHeld).toHaveBeenCalledOnce();
+      expect(comment).toHaveBeenCalledOnce();
+    });
+
     it("dispatches an unshifted punctuation shortcut by the layout character", async () => {
       const run = vi.fn();
       registerAction({ id: "t.punct", title: "punct", run });

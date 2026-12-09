@@ -19,6 +19,7 @@ import {
   type Extension,
   type Text,
 } from "@codemirror/state";
+import { foldedRanges, foldState } from "@codemirror/language";
 import { LINE_INSET } from "@/editor/core/cm/lineInset";
 import {
   closeHoverTooltips,
@@ -1596,7 +1597,7 @@ function placeCaretAndFocus(view: EditorView, e: MouseEvent): number | null {
 interface HighlightState {
   deco: DecorationSet;
   /** The highlighted usages (the decorations also hold whole-line backgrounds). */
-  ranges: readonly { from: number; to: number }[];
+  ranges: readonly { from: number; to: number; kind: Highlight["kind"] }[];
   sticky: boolean;
 }
 
@@ -1662,7 +1663,7 @@ const highlightField = StateField.define<HighlightState>({
         const items = e.value.items.filter((i) => i.from < i.to);
         return {
           deco: highlightDeco(tr.state.doc, tr.state.tabSize, items),
-          ranges: items.map(({ from, to }) => ({ from, to })),
+          ranges: items.map(({ from, to, kind }) => ({ from, to, kind })),
           sticky: e.value.sticky,
         };
       }
@@ -1670,13 +1671,59 @@ const highlightField = StateField.define<HighlightState>({
     if (tr.docChanged)
       return {
         deco: value.deco.map(tr.changes),
-        ranges: value.ranges.map((r) => ({ from: tr.changes.mapPos(r.from, 1), to: tr.changes.mapPos(r.to, -1) })),
+        ranges: value.ranges.map((r) => ({
+          from: tr.changes.mapPos(r.from, 1),
+          to: tr.changes.mapPos(r.to, -1),
+          kind: r.kind,
+        })),
         sticky: value.sticky,
       };
     return value;
   },
   provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
 });
+
+/**
+ * A folded region holding a highlighted usage colours its placeholder (`…`), the write colour
+ * when a write is inside, as IDEA does. The placeholders are fold widgets, which marks don't
+ * wrap, so their DOM gets the class after each update that can change it.
+ */
+const foldOccurrencePlugin = ViewPlugin.fromClass(
+  class {
+    constructor(view: EditorView) {
+      this.schedule(view);
+    }
+    update(u: ViewUpdate) {
+      if (
+        u.docChanged ||
+        u.viewportChanged ||
+        u.state.field(highlightField) !== u.startState.field(highlightField) ||
+        u.state.field(foldState, false) !== u.startState.field(foldState, false)
+      )
+        this.schedule(u.view);
+    }
+    schedule(view: EditorView) {
+      view.requestMeasure({ key: this, read: () => null, write: () => paintFoldOccurrences(view) });
+    }
+  },
+);
+
+function paintFoldOccurrences(view: EditorView) {
+  const { ranges } = view.state.field(highlightField);
+  const folded = foldedRanges(view.state);
+  for (const el of view.contentDOM.querySelectorAll<HTMLElement>(".cm-foldPlaceholder")) {
+    let kind: "read" | "write" | null = null;
+    if (ranges.length) {
+      const at = view.posAtDOM(el);
+      folded.between(at, at, (from, to) => {
+        const inside = ranges.filter((r) => r.from >= from && r.to <= to);
+        if (inside.length) kind = inside.some((r) => r.kind === "write") ? "write" : "read";
+      });
+    }
+    el.classList.toggle("cm-lsp-fold-occurrence", kind !== null);
+    el.classList.toggle("cm-lsp-fold-occurrence-write", kind === "write");
+  }
+}
 
 /**
  * The latest usages found per editor, for its current document: a caret landing in one shows
@@ -1864,6 +1911,7 @@ export function navigationExtension(): Extension {
     linkField,
     linkPlugin,
     highlightField,
+    foldOccurrencePlugin,
     highlightPlugin,
     Prec.high(
       keymap.of([

@@ -587,9 +587,36 @@ interface ContextMenuState {
         /** The text selection the menu was opened on (see `restoreSelection`). */
         selection: Range[] | null;
         owner: Element | null;
+        /** Where the right button went down when the press itself opened the menu (macOS). */
+        press: { x: number; y: number } | null;
       })
     | null;
 }
+
+/**
+ * The right button's press while it is held. macOS opens context menus on the press, and like
+ * its native menus, releasing the button over a row after dragging there runs that row.
+ */
+let rightPress: { x: number; y: number } | null = null;
+if (typeof window !== "undefined") {
+  window.addEventListener(
+    "mousedown",
+    (e) => {
+      if (e.button === 2) rightPress = { x: e.clientX, y: e.clientY };
+    },
+    true,
+  );
+  window.addEventListener(
+    "mouseup",
+    (e) => {
+      if (e.button === 2) queueMicrotask(() => (rightPress = null));
+    },
+    true,
+  );
+}
+
+/** A release farther than this from the press is a drag onto a row, not a plain right-click. */
+const DRAG_RELEASE_DISTANCE = 4;
 
 export const useContextMenuStore = create<ContextMenuState>(() => ({ menu: null }));
 let menuSeq = 0;
@@ -613,6 +640,7 @@ export function showContextMenu(
       id: ++menuSeq,
       selection: textSelection(),
       owner: options?.owner ?? null,
+      press: rightPress,
     },
   });
 }
@@ -667,6 +695,22 @@ export function ContextMenuHost() {
     // After the popup has given focus back; a click elsewhere selects afresh after this.
     return () => queueMicrotask(() => restoreSelection(selection));
   }, [selection]);
+  const press = menu?.press ?? null;
+  useEffect(() => {
+    if (!press) return;
+    const onUp = (e: MouseEvent) => {
+      if (e.button !== 2) return;
+      window.removeEventListener("mouseup", onUp, true);
+      if (Math.hypot(e.clientX - press.x, e.clientY - press.y) <= DRAG_RELEASE_DISTANCE) return;
+      const target = e.target instanceof Element ? e.target : null;
+      const row = target?.closest<HTMLElement>('[role="menuitem"], [role="menuitemcheckbox"]');
+      if (row) {
+        if (row.getAttribute("aria-disabled") !== "true" && !row.hasAttribute("aria-haspopup")) row.click();
+      } else if (!target?.closest('[role="menu"]')) hideContextMenu();
+    };
+    window.addEventListener("mouseup", onUp, true);
+    return () => window.removeEventListener("mouseup", onUp, true);
+  }, [press]);
   if (!menu) return null;
   return (
     <Popup

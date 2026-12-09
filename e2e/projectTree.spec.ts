@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, test } from "./fixtures";
+import { expect, ipcCalls, stubDesktop, stubSettingsWrites, test } from "./fixtures";
 
 test.describe("compacted folders", () => {
   test.beforeEach(async ({ workbench: page }) => {
@@ -205,6 +205,34 @@ test("the file deletion form keeps its option and buttons visible in a narrow wi
   await expect(dialog).toBeHidden();
   await page.setViewportSize({ width: 1100, height: 730 });
   await expect(file).toBeVisible();
+});
+
+test("marks both selected directories from the Project tree", async ({ workbench: page }) => {
+  const tree = page.getByRole("tree", { name: "Project" });
+  const build = tree.getByRole("treeitem", { name: "build", exact: true });
+  const src = tree.getByRole("treeitem", { name: "src", exact: true });
+  await build.click();
+  await src.click({ modifiers: ["Meta"] });
+  await src.click({ button: "right" });
+  await expect(build).toHaveAttribute("aria-selected", "true");
+  await expect(src).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("menuitem", { name: /^Compare Directories/ })).toBeVisible();
+  await page.getByRole("menuitem", { name: "Mark Directory as", exact: true }).hover();
+  await stubDesktop(page);
+  await stubSettingsWrites(page);
+  await page.evaluate(async () => {
+    const projectModule = "/src/platform/project.ts";
+    const { useProject } = await import(/* @vite-ignore */ projectModule);
+    window.__ipc.handlers.settings_get = () => useProject.getState().settings;
+  });
+  await page.getByRole("menuitem", { name: "Test Resources Root", exact: true }).click();
+  await expect
+    .poll(() => ipcCalls(page, "settings_set"))
+    .toContainEqual({
+      scope: "project",
+      key: "projectStructure.testResourceRoots",
+      value: '["build","src"]',
+    });
 });
 
 test("Git ignore submenu offers shared and local destinations for files and folders", async ({ workbench: page }) => {

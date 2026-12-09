@@ -143,6 +143,15 @@ fn detect_configs(root: &Path, profiles: Option<&[CMakeProfile]>, out: &mut Vec<
         before(&mut test, &build_id);
         mark_ctest(&mut test);
         names.push(out, test, &dir, "");
+        let mut install = config(
+            format!("{prefix}:install"),
+            "CMake Install",
+            "cmake",
+            "cmake",
+            &["--install", &dir, "--config", &configuration],
+        );
+        before(&mut install, &build_id);
+        names.push(out, install, &dir, "");
         targets(root, &build, &dir, &prefix, None, out, names);
     }
 }
@@ -205,6 +214,13 @@ fn detect_profile(root: &Path, profile: &CMakeProfile, out: &mut Vec<RunConfig>,
     before(&mut test, &build_id);
     mark_ctest(&mut test);
     names.push(out, test, &dir, &profile.name);
+    // CLion's Build › Install: `cmake --install` of the profile's build directory, built first.
+    let mut install = config(format!("{prefix}:install"), "CMake Install", "cmake", "cmake", &["--install", &dir]);
+    if !profile.build_type.is_empty() {
+        install.args.extend(["--config".into(), profile.build_type.clone()]);
+    }
+    before(&mut install, &build_id);
+    names.push(out, install, &dir, &profile.name);
     targets(root, &build, &dir, prefix, Some(profile), out, names);
     for config in &mut out[start..] {
         config.env = profile.env.clone();

@@ -366,8 +366,9 @@ fn spring_boot_file_encoding(args: &[String]) -> Option<Vec<String>> {
 }
 
 /// `vmArgs` of a launch by java-debug, which decodes the JVM's output as `encoding`
-/// (its launch attribute, UTF-8 when unset). java-debug sets `file.encoding` only
-/// when that attribute is nonblank; use the same defaults and user overrides as [`fix`].
+/// (its launch attribute; when unset, the default charset of the jdtls JVM, see
+/// [`java_debug_encoding`]). java-debug sets `file.encoding` only when that attribute
+/// is nonblank; use the same defaults and user overrides as [`fix`].
 pub fn java_debug_vm_args(
     vm_args: &str,
     vars: &BTreeMap<String, String>,
@@ -385,6 +386,29 @@ pub fn java_debug_vm_args(
         "" => added,
         own => format!("{own} {added}"),
     })
+}
+
+/// The `encoding` attribute for a java-debug launch whose `vm_args` (with
+/// [`java_debug_vm_args`] applied) and Java options in the environment give
+/// `file.encoding` and every standard stream property the same charset; `None` when they
+/// don't. Without the attribute java-debug decodes the debuggee's output in the default
+/// charset of the jdtls JVM, which need not be the one the debuggee writes. With it,
+/// java-debug appends `-Dfile.encoding=<encoding>`, which then changes nothing.
+pub fn java_debug_encoding(
+    vm_args: &str,
+    vars: &BTreeMap<String, String>,
+    inherited: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let current = |key: &str| vars.get(key).cloned().or_else(|| inherited(key)).unwrap_or_default();
+    // The JVM reads JAVA_TOOL_OPTIONS, then JDK_JAVA_OPTIONS, then the command line; the last value wins.
+    let text = format!("{} {} {vm_args}", current(TOOL_OPTIONS), current("JDK_JAVA_OPTIONS"));
+    let value = |property: &str| {
+        let prefix = format!("-D{property}=");
+        text.split_whitespace().filter_map(|a| a.trim_matches('"').strip_prefix(prefix.as_str())).next_back()
+    };
+    let file = value(FILE_ENCODING).filter(|v| !v.is_empty())?;
+    let same = |v: &str| v.eq_ignore_ascii_case(file) || (is_utf8(v) && is_utf8(file));
+    STD_PROPERTIES.iter().all(|p| value(p).is_some_and(same)).then(|| file.to_owned())
 }
 
 /// `python`, `python3`, `python3.12`, `py`, and the runners that start one.
@@ -710,6 +734,38 @@ mod tests {
                     true
                 ),
                 Some(format!("{TOOL_UTF8} -Dfile.encoding=UTF-8"))
+            );
+        }
+    }
+
+    #[test]
+    fn java_debug_encoding_follows_resolved_options() {
+        let encoding = |args: &str| java_debug_encoding(args, &BTreeMap::new(), |_| None);
+        let utf8 = java_debug_vm_args("", &BTreeMap::new(), |_| None, None, true).unwrap();
+        assert_eq!(encoding(&utf8), Some("UTF-8".to_owned()));
+        assert_eq!(encoding(&format!("-Xmx1g {utf8}")), Some("UTF-8".to_owned()));
+        let gbk = format!("{} -Dfile.encoding=GBK", options(STD_PROPERTIES, "GBK").join(" "));
+        assert_eq!(encoding(&gbk), Some("GBK".to_owned()));
+        assert_eq!(encoding(&gbk.replace("=GBK", "=gbk")), Some("gbk".to_owned()));
+        assert_eq!(
+            encoding(&format!("\"-Dfile.encoding=utf8\" {}", options(STD_PROPERTIES, "UTF-8").join(" "))),
+            Some("utf8".to_owned())
+        );
+        // Streams and file.encoding disagree, or one is unknown: java-debug keeps its default.
+        assert_eq!(encoding(""), None);
+        assert_eq!(encoding("-Dfile.encoding=UTF-8"), None);
+        assert_eq!(encoding(&format!("-Dfile.encoding=GBK {}", options(STD_PROPERTIES, "UTF-8").join(" "))), None);
+        assert_eq!(encoding(&format!("{utf8} -Dsun.stdout.encoding=GBK")), None);
+        assert_eq!(encoding(&format!("{} -Dfile.encoding=", options(STD_PROPERTIES, "UTF-8").join(" "))), None);
+        // The command line overrides the environment's Java options, which count when it is silent.
+        for key in ["JDK_JAVA_OPTIONS", TOOL_OPTIONS] {
+            let env = vars(&[(key, &gbk)]);
+            assert_eq!(java_debug_encoding(&utf8, &env, |_| None), Some("UTF-8".to_owned()));
+            assert_eq!(java_debug_encoding("-Xmx1g", &env, |_| None), Some("GBK".to_owned()));
+            assert_eq!(java_debug_encoding("-Dfile.encoding=UTF-8", &env, |_| None), None);
+            assert_eq!(
+                java_debug_encoding("", &BTreeMap::new(), |k| (k == key).then(|| gbk.clone())),
+                Some("GBK".to_owned())
             );
         }
     }

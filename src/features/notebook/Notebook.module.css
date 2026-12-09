@@ -99,6 +99,16 @@
   background: var(--bg-elev, var(--bg-app));
   border-bottom: 1px solid var(--border);
 }
+.timing {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  width: fit-content;
+  padding: var(--space-0-5) var(--space-3);
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
 .executionCount {
   min-width: 32px;
   text-align: right;

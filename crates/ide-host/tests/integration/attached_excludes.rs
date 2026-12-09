@@ -107,6 +107,39 @@ async fn attached_projects_keep_their_own_excluded_folders() {
     host.shutdown().await;
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn excluding_a_members_directory_symlink_keeps_its_target_visible() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let (app, member) = (base.join("app"), base.join("member"));
+    std::fs::create_dir(&app).unwrap();
+    std::fs::create_dir_all(member.join("src/alias")).unwrap();
+    std::fs::create_dir_all(member.join("nested/.git")).unwrap();
+    std::fs::create_dir(member.join("nested/alias")).unwrap();
+    std::fs::write(member.join("src/alias/probe.txt"), "needle\n").unwrap();
+    std::os::unix::fs::symlink("src/alias", member.join("alias")).unwrap();
+    ide_workspace::SettingsStore::load(&base.join("config"), Some(&member))
+        .set(SettingsScope::Project, "projectStructure.excluded", serde_json::json!(["alias"]))
+        .unwrap();
+    ide_workspace::workspace::Workspace::attach(&app, "app", vec![app.clone(), member.clone()]).unwrap();
+
+    let host = host(&base);
+    host.trust.decide(&app, true, false).unwrap();
+    host.open_project("main", &app).unwrap();
+    assert_eq!(excluded(&host, &member).await, ["alias"]);
+    assert!(excluded(&host, &member.join("src")).await.is_empty(), "src/alias is not the excluded link");
+    assert_eq!(excluded(&host, &member.join("alias")).await, ["probe.txt"]);
+    let target = [member.join("src/alias/probe.txt")];
+    assert_eq!(found(&host).await, target);
+    assert_eq!(indexed(&host, "probe.txt"), target);
+    assert!(
+        !excluded(&host, &member.join("nested")).await.contains(&"alias".to_owned()),
+        "a nested repository is not an exclusion root"
+    );
+    host.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mark_directory_as_excluded_writes_the_attached_projects_settings() {
     let temp = tempfile::tempdir().unwrap();

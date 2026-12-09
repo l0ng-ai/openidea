@@ -136,6 +136,14 @@ export function SessionHeader({
       </div>
 
       <div className={styles.sessionHeaderRight}>
+        {task.swarm?.member === "coordinator" && (
+          <IconButton
+            size="small"
+            icon="swarm"
+            title="Open Swarm"
+            onClick={() => void executeAction("agents.openSwarm", task.swarm?.swarmId)}
+          />
+        )}
         <SessionAssets
           task={task}
           entries={entries}

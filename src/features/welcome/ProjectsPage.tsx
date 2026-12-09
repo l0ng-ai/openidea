@@ -53,6 +53,9 @@ function HeaderButtons() {
     { kind: "action", action: "file.newUntitled", label: "New File", disabled: opening },
     { kind: "action", action: "file.openFile", label: "Open File", disabled: opening },
     { kind: "separator" },
+    { kind: "action", action: "workspace.create", label: "New Workspace…", disabled: opening },
+    { kind: "action", action: "workspace.open", label: "Open Workspace…", disabled: opening },
+    { kind: "separator" },
     {
       kind: "action",
       action: "file.importJetBrainsRecentProjects",

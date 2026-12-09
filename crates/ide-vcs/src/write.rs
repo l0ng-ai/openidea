@@ -58,14 +58,33 @@ pub const BLAME_IGNORE_REVS_FILE: &str = ".git-blame-ignore-revs";
 /// so resolving it starts no program.
 fn configured_ignore_revs(r: &Repo) -> Option<PathBuf> {
     let repo = r.gix().ok()?;
-    let configured = repo.config_snapshot().string("blame.ignoreRevsFile")?;
-    let configured = configured.to_str_lossy();
-    let configured = configured.trim();
-    if configured.is_empty() {
+    config_file(r, repo.config_snapshot().string("blame.ignoreRevsFile")?.as_ref())
+}
+
+/// The file a path-valued Git setting names, resolved as Git does: `~/` from the home directory,
+/// a relative path from the worktree root.
+fn config_file(r: &Repo, value: &BStr) -> Option<PathBuf> {
+    let value = value.to_str_lossy();
+    let value = value.trim();
+    if value.is_empty() {
         return None;
     }
-    let path = Path::new(configured);
-    Some(if path.is_absolute() { path.to_path_buf() } else { r.root().join(path) })
+    // `~user/` stays literal, as before: looking a user up (`getpwnam`) isn't thread-safe.
+    if let Some(rest) = value.strip_prefix("~/") {
+        // The home of the git child, whose environment may come from the project (direnv).
+        let home = ide_core::process::host_var_os_in(r.root(), "HOME")
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from)
+            .or_else(gix::path::env::home_dir);
+        if let Some(home) = home {
+            // Git appends the rest as text: `join` would let `/x` or `D:/x` replace the home.
+            let mut path = home.into_os_string();
+            path.push("/");
+            path.push(rest);
+            return Some(path.into());
+        }
+    }
+    Some(r.root().join(value))
 }
 
 /// Arguments for the file `blame.ignoreRevsFile` names, which git does not accept as an
@@ -122,7 +141,7 @@ pub(crate) fn blame_inputs_changed(r: &Repo, changed: &[PathBuf]) -> bool {
         return true;
     }
     let Ok(repo) = r.gix() else { return true };
-    let mailmap = repo.config_snapshot().string("mailmap.file").map(|f| r.root().join(f.to_str_lossy().trim()));
+    let mailmap = repo.config_snapshot().string("mailmap.file").and_then(|f| config_file(r, f.as_ref()));
     // Watchers report canonical paths; configured ones may hold `..` (a linked worktree's
     // `commondir`).
     let inputs = [repo.common_dir().to_path_buf()]
@@ -231,6 +250,11 @@ pub(crate) fn blame(
     let blamed = revision_blame(r, (history, &given, revision), &args)?;
     // The blob git blamed, not another spelling of the name the editor gave.
     let base = crate::repo::blob_at(&r.gix()?, history, &blamed.commit)?.unwrap_or_default();
+    // In an ASCII-compatible encoding, a `\r` byte is a `\r`.
+    if encoding.charset.is_ascii_compatible() && *blamed.lone_cr.get_or_init(|| has_lone_cr(&base)) {
+        let base = decode(&base, encoding);
+        return lone_cr_blame(r, history, &blamed.lines, (&base, &text), encoding, options);
+    }
     let base = decode(&base, encoding);
     let kept = &blamed.lines;
     let mut lines = Vec::with_capacity(line_count);
@@ -241,6 +265,66 @@ pub(crate) fn blame(
         old = (hunk.old_start + hunk.old_lines) as usize;
     }
     lines.extend_from_slice(&kept[old.min(kept.len())..]);
+    Ok(finish_blame(lines, line_count))
+}
+
+fn has_lone_cr(bytes: &[u8]) -> bool {
+    bytes.iter().enumerate().any(|(i, &b)| b == b'\r' && bytes.get(i + 1) != Some(&b'\n'))
+}
+
+/// [`blame`]'s mapping for a revision with a lone `\r`. The editor ends a line there and Git
+/// doesn't: each of the editor's lines takes the commit of the Git line it is part of, and for Show
+/// Diff its line in that commit's file.
+fn lone_cr_blame(
+    r: &Repo,
+    history: &str,
+    kept: &[BlameLine],
+    (base, text): (&str, &str),
+    encoding: TextEncoding,
+    options: GitAnnotateSettings,
+) -> IdeResult<Vec<BlameLine>> {
+    let editor_lines = |text: &str| crate::diff::normalize_eol(text).split_inclusive('\n').count();
+    let expanded = base
+        .split_inclusive('\n')
+        .zip(kept)
+        .flat_map(|(line, blamed)| (0..editor_lines(line) as u32).map(move |k| (blamed, k)))
+        .collect::<Vec<_>>();
+    let repo = r.gix()?;
+    // Each attributed commit's file, as the editor line each of its Git lines starts at.
+    let mut starts = std::collections::HashMap::<&str, Option<Vec<u32>>>::new();
+    let mut extend = |lines: &mut Vec<BlameLine>, from: usize, to: usize| {
+        for &(line, k) in &expanded[from.min(expanded.len())..to.min(expanded.len())] {
+            let origin = match (line.origin_line, &line.origin_path) {
+                (Some(origin), None) => {
+                    let starts = starts.entry(&line.commit).or_insert_with(|| {
+                        let file = crate::repo::blob_at(&repo, history, &line.commit).ok().flatten()?;
+                        let mut starts = vec![0];
+                        for line in decode(&file, encoding).split_inclusive('\n') {
+                            starts.push(starts.last().unwrap() + editor_lines(line) as u32);
+                        }
+                        Some(starts)
+                    });
+                    let at = |i: u32| starts.as_ref()?.get(i as usize).copied();
+                    match (at(origin), at(origin + 1)) {
+                        // A Git line split into fewer lines there (`-w`) ends at its last one.
+                        (Some(start), Some(end)) => Some(start + k.min(end - start - 1)),
+                        _ => Some(origin),
+                    }
+                }
+                (origin, _) => origin,
+            };
+            lines.push(BlameLine { origin_line: origin, ..line.clone() });
+        }
+    };
+    let line_count = editor_lines(text);
+    let mut lines = Vec::with_capacity(line_count);
+    let mut old = 0;
+    for hunk in blame_hunks(base, text, options.ignore_whitespace) {
+        extend(&mut lines, old, hunk.old_start as usize);
+        lines.extend(uncommitted_lines(hunk.lines as usize));
+        old = (hunk.old_start + hunk.old_lines) as usize;
+    }
+    extend(&mut lines, old, usize::MAX);
     Ok(finish_blame(lines, line_count))
 }
 
@@ -279,11 +363,9 @@ fn revision_blame(
             repo.common_dir().join("shallow"),
             repo.common_dir().join("info/grafts"),
         ];
-        if let Some(file) = config.string("mailmap.file") {
-            files.push(r.root().join(file.to_str_lossy().trim()));
-        }
+        files.extend(config.string("mailmap.file").and_then(|file| config_file(r, file.as_ref())));
         for file in config.plumbing().strings("blame.ignoreRevsFile").into_iter().flatten() {
-            files.push(r.root().join(file.to_str_lossy().trim()));
+            files.extend(config_file(r, file.as_ref()));
         }
         let inputs = crate::repo::stamp(&files);
         let mut slot = args.to_vec();
@@ -305,7 +387,11 @@ fn revision_blame(
         let args = [options, textconv, path].concat();
         let args = args.iter().map(String::as_str).collect::<Vec<_>>();
         let out = cli::run_cancellable(r.root(), &args, cancel)?;
-        Ok(crate::blame::Blamed { commit, lines: crate::blame::parse_porcelain(&out.stdout_str(), r.root(), given) })
+        Ok(crate::blame::Blamed {
+            commit,
+            lines: crate::blame::parse_porcelain(&out.stdout_str(), r.root(), given),
+            lone_cr: Default::default(),
+        })
     })
 }
 

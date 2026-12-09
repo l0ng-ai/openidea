@@ -1,7 +1,7 @@
 /** Subversion Repository Browser (IDEA's SVN Repositories tool window) & Export dialog. */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
-import type { Commit, SvnDepth, SvnRemoteEntry } from "@/bindings";
+import type { Commit, SvnDepth } from "@/bindings";
 import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
 import { call, commands, nextRequestId } from "@/platform/ipc";
@@ -9,8 +9,6 @@ import {
   Button,
   Checkbox,
   Dialog,
-  Icon,
-  IconButton,
   Input,
   Select,
   Spinner,
@@ -24,14 +22,16 @@ import {
 } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 import { confirmDialog, openDialog, promptText } from "./dialogs";
-import { formatSize, formatTime } from "./model";
+import { formatTime } from "./model";
 import { errorMessage, logConsole, runOp } from "./ops";
+import { askSvnCheckout, SvnRepositoryTree, type SvnTreeSelection } from "./svnCheckout";
+import { discardSvnLocation } from "./svnLocations";
 import clsx from "clsx";
+import { joinSvnUrl, normalizeSvnUrl, validateSvnRevision } from "./svnUrls";
 import commonStyles from "./common.module.css";
-import styles from "./svn.module.css";
 
-const SAVED_REPO_URLS_KEY = "openidea.svn.repoUrls";
-const MAX_SAVED_REPO_URLS = 20;
+export { joinSvnUrl, normalizeSvnUrl, validateSvnRevision };
+import styles from "./svn.module.css";
 
 export const SVN_DEPTH_OPTIONS: readonly SelectOption[] = [
   { value: "infinity", label: "Infinity (full recursion)" },
@@ -40,97 +40,11 @@ export const SVN_DEPTH_OPTIONS: readonly SelectOption[] = [
   { value: "empty", label: "Empty (target only)" },
 ];
 
-export function normalizeSvnUrl(url: string): string {
-  const trimmed = url.trim();
-  const schemeEnd = trimmed.indexOf("://");
-  const minLength = trimmed.startsWith("file:///")
-    ? 8
-    : schemeEnd >= 0
-      ? schemeEnd + 3
-      : trimmed.startsWith("/")
-        ? 1
-        : 0;
-  let end = trimmed.length;
-  while (end > minLength && trimmed[end - 1] === "/") {
-    end -= 1;
-  }
-  return trimmed.slice(0, end);
-}
-
-export function joinSvnUrl(base: string, child: string): string {
-  const cleanBase = normalizeSvnUrl(base);
-  const segments = child
-    .trim()
-    .split("/")
-    .filter(Boolean)
-    .map((segment) => encodeURIComponent(segment));
-  if (!segments.length) return cleanBase;
-  const encoded = segments.join("/");
-  return cleanBase.endsWith("/") ? `${cleanBase}${encoded}` : `${cleanBase}/${encoded}`;
-}
-
-function treeCacheKey(url: string, rev: string | null): string {
-  return `${normalizeSvnUrl(url)}@@${rev ?? "HEAD"}`;
-}
-
 function parentUrl(url: string): string {
   const clean = normalizeSvnUrl(url);
   const idx = clean.lastIndexOf("/");
   if (idx <= clean.indexOf("://") + 2) return clean;
   return clean.slice(0, idx);
-}
-
-/** Validates an optional SVN revision (`HEAD`, numeric, or `{YYYY-MM-DD}`). */
-export function validateSvnRevision(value: string): string | null {
-  const rev = value.trim();
-  if (!rev) return null;
-  if (/^\d+$/.test(rev) || rev.toUpperCase() === "HEAD") return null;
-  if (/^\{\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?Z?\}$/.test(rev)) return null;
-  return "Enter HEAD, a numeric revision, or {YYYY-MM-DD}";
-}
-
-export function savedSvnRepoUrls(): string[] {
-  try {
-    const raw = JSON.parse(localStorage.getItem(SAVED_REPO_URLS_KEY) ?? "[]");
-    if (!Array.isArray(raw)) return [];
-    const seen = new Set<string>();
-    const out: string[] = [];
-    for (const item of raw) {
-      if (typeof item !== "string") continue;
-      const clean = normalizeSvnUrl(item);
-      if (clean && !seen.has(clean)) {
-        seen.add(clean);
-        out.push(clean);
-      }
-    }
-    return out.slice(0, MAX_SAVED_REPO_URLS);
-  } catch {
-    return [];
-  }
-}
-
-export function addSavedSvnRepoUrl(url: string): string[] {
-  const clean = normalizeSvnUrl(url);
-  const existing = savedSvnRepoUrls();
-  if (!clean) return existing;
-  const next = [clean, ...existing.filter((u) => u !== clean)].slice(0, MAX_SAVED_REPO_URLS);
-  try {
-    localStorage.setItem(SAVED_REPO_URLS_KEY, JSON.stringify(next));
-  } catch {
-    // non-fatal persistence failure
-  }
-  return next;
-}
-
-export function removeSavedSvnRepoUrl(url: string): string[] {
-  const clean = normalizeSvnUrl(url);
-  const next = savedSvnRepoUrls().filter((u) => u !== clean);
-  try {
-    localStorage.setItem(SAVED_REPO_URLS_KEY, JSON.stringify(next));
-  } catch {
-    // non-fatal persistence failure
-  }
-  return next;
 }
 
 export function openSvnRepositoryBrowser(initialUrl?: string, initialRevision?: string) {
@@ -174,12 +88,6 @@ export function openSvnExportDialog(initialSource?: string, initialRevision?: st
   ));
 }
 
-interface RemoteSelection {
-  url: string;
-  kind: string;
-  name: string;
-}
-
 type DetailTab = "history" | "preview";
 
 export function SvnRepositoryBrowserDialog({
@@ -193,41 +101,11 @@ export function SvnRepositoryBrowserDialog({
   onPick?: (url: string, revision: string | null) => void;
   onClose: () => void;
 }) {
-  const [roots, setRoots] = useState<string[]>(() => {
-    const saved = savedSvnRepoUrls();
-    const clean = initialUrl ? normalizeSvnUrl(initialUrl) : "";
-    return clean ? [clean, ...saved.filter((u) => normalizeSvnUrl(u) !== clean)] : saved;
-  });
-  const [activeRoot, setActiveRoot] = useState<string>(() => {
-    const clean = initialUrl ? normalizeSvnUrl(initialUrl) : "";
-    return clean || savedSvnRepoUrls()[0] || "";
-  });
-  useEffect(() => {
-    const trimmed = initialUrl?.trim();
-    if (trimmed) addSavedSvnRepoUrl(trimmed);
-  }, [initialUrl]);
-
   const [revision, setRevision] = useState(initialRevision);
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
-  const expandedRef = useRef(expanded);
-  useEffect(() => {
-    expandedRef.current = expanded;
-  }, [expanded]);
-  const [childrenByUrl, setChildrenByUrl] = useState<Record<string, SvnRemoteEntry[]>>({});
-  const [loadingUrls, setLoadingUrls] = useState<Set<string>>(() => new Set());
-  const [treeErrors, setTreeErrors] = useState<Record<string, string>>({});
-  const reqSeqRef = useRef(new Map<string, number>());
-  const nextSeqRef = useRef(0);
-  const [selected, setSelected] = useState<RemoteSelection | null>(() =>
-    activeRoot ? { url: activeRoot, kind: "dir", name: activeRoot } : null,
-  );
+  const [selected, setSelected] = useState<SvnTreeSelection | null>(null);
   const [detailTab, setDetailTab] = useState<DetailTab>("history");
-  const [reloadTick, setReloadTick] = useState(0);
-
-  const [rootStatus, setRootStatus] = useState<{ key: string; error: string | null }>({
-    key: "",
-    error: null,
-  });
+  const [reload, setReload] = useState<{ url: string; tick: number } | null>(null);
+  const [detailRefresh, setDetailRefresh] = useState(0);
   const [previewState, setPreviewState] = useState<{
     key: string;
     content: string | null;
@@ -242,94 +120,14 @@ export function SvnRepositoryBrowserDialog({
   const revInvalid = validateSvnRevision(revision);
   const effectiveRev = !revInvalid && revision.trim() ? revision.trim() : null;
   const isHistorical = Boolean(effectiveRev && effectiveRev.toUpperCase() !== "HEAD");
-  const activeClean = normalizeSvnUrl(activeRoot);
-  const activeRootKey = activeClean ? treeCacheKey(activeClean, effectiveRev) : "";
-  const rootLoadKey = activeClean && !revInvalid ? `${activeClean}::${effectiveRev ?? "HEAD"}::${reloadTick}` : "";
-
-  const fetchDir = useCallback(
-    (url: string) => {
-      const clean = normalizeSvnUrl(url);
-      if (!clean || revInvalid) return;
-      const rev = effectiveRev;
-      const cacheKey = treeCacheKey(clean, rev);
-      const seq = (nextSeqRef.current += 1);
-      reqSeqRef.current.set(cacheKey, seq);
-
-      setLoadingUrls((prev) => new Set(prev).add(cacheKey));
-      setTreeErrors((prev) => {
-        if (!(cacheKey in prev)) return prev;
-        const copy = { ...prev };
-        delete copy[cacheKey];
-        return copy;
-      });
-      logConsole("cmd", `svn list --xml ${rev ? `-r ${rev} ` : ""}${clean}`);
-      void call(commands.svnListUrl(nextRequestId(), clean, rev))
-        .then((entries) => {
-          if (reqSeqRef.current.get(cacheKey) !== seq) return;
-          setChildrenByUrl((prev) => ({ ...prev, [cacheKey]: entries }));
-        })
-        .catch((e) => {
-          if (reqSeqRef.current.get(cacheKey) !== seq) return;
-          setTreeErrors((prev) => ({ ...prev, [cacheKey]: errorMessage(e) }));
-        })
-        .finally(() => {
-          if (reqSeqRef.current.get(cacheKey) !== seq) return;
-          setLoadingUrls((prev) => {
-            if (!prev.has(cacheKey)) return prev;
-            const next = new Set(prev);
-            next.delete(cacheKey);
-            return next;
-          });
-        });
-    },
-    [effectiveRev, revInvalid],
-  );
-
-  // Load the active repository root (and any expanded subdirectories) whenever activeRoot, revision, or reloadTick changes.
-  useEffect(() => {
-    if (!rootLoadKey || !activeClean) return;
-    let alive = true;
-    const rev = effectiveRev;
-    const cacheKey = treeCacheKey(activeClean, rev);
-    const seq = (nextSeqRef.current += 1);
-    reqSeqRef.current.set(cacheKey, seq);
-    const req = nextRequestId();
-    logConsole("cmd", `svn list --xml ${rev ? `-r ${rev} ` : ""}${activeClean}`);
-    void call(commands.svnListUrl(req, activeClean, rev))
-      .then((entries) => {
-        if (!alive || reqSeqRef.current.get(cacheKey) !== seq) return;
-        setExpanded((prev) => new Set(prev).add(activeClean));
-        setChildrenByUrl((prev) => ({ ...prev, [cacheKey]: entries }));
-        setTreeErrors((prev) => {
-          if (!(cacheKey in prev)) return prev;
-          const next = { ...prev };
-          delete next[cacheKey];
-          return next;
-        });
-        setRootStatus({ key: rootLoadKey, error: null });
-      })
-      .catch((e) => {
-        if (!alive || reqSeqRef.current.get(cacheKey) !== seq) return;
-        const msg = errorMessage(e);
-        setTreeErrors((prev) => ({ ...prev, [cacheKey]: msg }));
-        setRootStatus({ key: rootLoadKey, error: msg });
-      });
-
-    for (const expandedUrl of expandedRef.current) {
-      const cleanExpanded = normalizeSvnUrl(expandedUrl);
-      if (cleanExpanded && cleanExpanded !== activeClean) {
-        fetchDir(cleanExpanded);
-      }
-    }
-
-    return () => {
-      alive = false;
-    };
-  }, [activeClean, effectiveRev, rootLoadKey, fetchDir]);
+  const refresh = (url: string) => {
+    setReload((r) => ({ url: normalizeSvnUrl(url), tick: (r?.tick ?? 0) + 1 }));
+    setDetailRefresh((t) => t + 1);
+  };
 
   const previewKey =
     detailTab === "preview" && selected?.kind === "file" && !revInvalid
-      ? `${selected.url}::${effectiveRev ?? "HEAD"}::${reloadTick}`
+      ? `${selected.url}::${effectiveRev ?? "HEAD"}#${detailRefresh}`
       : "";
   useEffect(() => {
     if (!previewKey || !selected) return;
@@ -351,7 +149,7 @@ export function SvnRepositoryBrowserDialog({
 
   const historyKey =
     detailTab === "history" && selected?.url && !revInvalid
-      ? `${selected.url}::${effectiveRev ?? "HEAD"}::${reloadTick}`
+      ? `${selected.url}::${effectiveRev ?? "HEAD"}#${detailRefresh}`
       : "";
   useEffect(() => {
     if (!historyKey || !selected?.url) return;
@@ -371,52 +169,10 @@ export function SvnRepositoryBrowserDialog({
     };
   }, [historyKey, selected?.url, effectiveRev]);
 
-  const toggleExpand = (entry: RemoteSelection) => {
-    const clean = normalizeSvnUrl(entry.url);
-    setSelected({ url: clean, kind: entry.kind, name: entry.name });
-    if (entry.kind !== "dir") return;
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (next.has(clean)) {
-        next.delete(clean);
-      } else {
-        next.add(clean);
-        if (!childrenByUrl[treeCacheKey(clean, effectiveRev)]) fetchDir(clean);
-      }
-      return next;
-    });
-  };
-
-  const addRepositoryLocation = async () => {
-    const res = await promptText({
-      title: "New Repository Location",
-      label: "Repository URL:",
-      initial: activeRoot || "https://",
-      placeholder: "https://svn.example.com/repos/project",
-      okLabel: "Add",
-      validate: (v) => (v.trim().includes("://") ? null : tx("Enter a valid Subversion repository URL")),
-    });
-    if (!res) return;
-    const clean = normalizeSvnUrl(res.value);
-    setRoots(addSavedSvnRepoUrl(clean));
-    setActiveRoot(clean);
-    setSelected({ url: clean, kind: "dir", name: clean });
-    setReloadTick((t) => t + 1);
-  };
-
-  const removeActiveLocation = () => {
-    if (!activeRoot) return;
-    const next = removeSavedSvnRepoUrl(activeRoot);
-    setRoots(next);
-    const fallback = next[0] ?? "";
-    setActiveRoot(fallback);
-    setSelected(fallback ? { url: fallback, kind: "dir", name: fallback } : null);
-  };
-
-  const currentUrl = selected?.url || activeRoot;
-
-  const checkoutTarget = (targetUrl: string) => {
-    void import("./clone").then((m) => m.showCloneDialog(targetUrl, "subversion", effectiveRev ?? ""));
+  /** Checkout…: Destination Directory and SVN Checkout Options, then the checkout with its progress. */
+  const checkoutTarget = async (target: SvnTreeSelection) => {
+    const plan = await askSvnCheckout(target, undefined, effectiveRev);
+    if (plan) (await import("./clone")).runSvnCheckout(plan);
   };
 
   const createRemoteFolder = async (baseUrl: string) => {
@@ -439,7 +195,7 @@ export function SvnRepositoryBrowserDialog({
     await runOp(tx("New Remote Folder"), () =>
       call(commands.svnRemoteMkdir(nextRequestId(), targetUrl, msgRes.value.trim() || "Create directory")),
     );
-    fetchDir(baseUrl);
+    refresh(baseUrl);
   };
 
   const copyRemoteItem = async (sourceUrl: string) => {
@@ -463,13 +219,13 @@ export function SvnRepositoryBrowserDialog({
     await runOp(tx("Branch or Tag"), () =>
       call(commands.svnRemoteCopy(nextRequestId(), sourceUrl, destUrl, effectiveRev, msgRes.value.trim() || "Copy")),
     );
-    fetchDir(parentUrl(destUrl));
+    refresh(parentUrl(destUrl));
   };
 
-  const deleteRemoteItem = async (targetUrl: string) => {
+  const deleteRemoteItem = async (target: SvnTreeSelection) => {
     const ok = await confirmDialog({
       title: "Delete from Repository",
-      message: tx`Delete ${targetUrl} from the Subversion repository?`,
+      message: tx`Delete ${target.url} from the Subversion repository?`,
       okLabel: "Delete",
       danger: true,
     });
@@ -477,33 +233,29 @@ export function SvnRepositoryBrowserDialog({
     const msgRes = await promptText({
       title: "Commit Message",
       label: "Message:",
-      initial: tx`Delete ${targetUrl.split("/").pop() ?? targetUrl}`,
+      initial: tx`Delete ${target.url.split("/").pop() ?? target.url}`,
       okLabel: "Delete",
     });
     if (!msgRes) return;
-    logConsole("cmd", `svn delete ${targetUrl}`);
+    logConsole("cmd", `svn delete ${target.url}`);
     await runOp(tx("Delete from Repository"), () =>
-      call(commands.svnRemoteDelete(nextRequestId(), targetUrl, msgRes.value.trim() || "Delete")),
+      call(commands.svnRemoteDelete(nextRequestId(), target.url, msgRes.value.trim() || "Delete")),
     );
-    const parent = parentUrl(targetUrl);
-    if (normalizeSvnUrl(targetUrl) === normalizeSvnUrl(activeRoot)) {
-      removeActiveLocation();
-    } else {
-      fetchDir(parent);
-    }
+    if (target.isRoot) await discardSvnLocation(target.url);
+    else refresh(parentUrl(target.url));
+    setSelected(null);
   };
 
-  const openEntryContextMenu = (e: React.MouseEvent, entry: RemoteSelection) => {
+  const openEntryContextMenu = (e: React.MouseEvent, entry: SvnTreeSelection) => {
     e.preventDefault();
-    setSelected(entry);
     const dirTarget = entry.kind === "dir" ? entry.url : parentUrl(entry.url);
     showContextMenu({ x: e.clientX, y: e.clientY }, [
-      { label: "Checkout…", run: () => checkoutTarget(entry.url) },
+      { label: "Checkout…", disabled: entry.kind !== "dir", run: () => void checkoutTarget(entry) },
       { label: "Export…", run: () => openSvnExportDialog(entry.url, effectiveRev ?? undefined) },
       { kind: "separator" },
       { label: "Branch or Tag…", disabled: isHistorical, run: () => void copyRemoteItem(entry.url) },
       { label: "New Folder…", disabled: isHistorical, run: () => void createRemoteFolder(dirTarget) },
-      { label: "Delete…", disabled: isHistorical, run: () => void deleteRemoteItem(entry.url) },
+      { label: "Delete…", disabled: isHistorical, run: () => void deleteRemoteItem(entry) },
       { kind: "separator" },
       {
         label: "Copy URL",
@@ -512,39 +264,10 @@ export function SvnRepositoryBrowserDialog({
           notifications().notify({ group: "vcs", level: "info", title: tx("Copied URL") });
         },
       },
-      { label: "Refresh", run: () => fetchDir(dirTarget) },
+      { label: "Refresh", run: () => refresh(dirTarget) },
     ]);
   };
 
-  const treeRows = useMemo(() => {
-    const rows: { entry: RemoteSelection; depth: number; meta: string }[] = [];
-    if (!activeClean) return rows;
-    const walk = (url: string, depth: number) => {
-      if (!expanded.has(url)) return;
-      const children = childrenByUrl[treeCacheKey(url, effectiveRev)] ?? [];
-      for (const child of children) {
-        const clean = joinSvnUrl(url, child.name);
-        const revLabel = child.revision !== null ? `r${child.revision}` : "";
-        const sizeLabel = child.kind === "file" && child.size !== null ? formatSize(child.size) : "";
-        const meta = [revLabel, child.author || "", sizeLabel].filter(Boolean).join(" · ");
-        rows.push({
-          entry: { url: clean, kind: child.kind, name: child.name },
-          depth,
-          meta,
-        });
-        if (child.kind === "dir") walk(clean, depth + 1);
-      }
-    };
-    rows.push({
-      entry: { url: activeClean, kind: "dir", name: activeClean },
-      depth: 0,
-      meta: "",
-    });
-    walk(activeClean, 1);
-    return rows;
-  }, [activeClean, expanded, childrenByUrl, effectiveRev]);
-
-  const rootLoading = !!rootLoadKey && rootStatus.key !== rootLoadKey && !childrenByUrl[activeRootKey];
   const previewLoading = !!previewKey && previewState.key !== previewKey;
   const historyLoading = !!historyKey && historyState.key !== historyKey;
 
@@ -554,15 +277,13 @@ export function SvnRepositoryBrowserDialog({
         {
           label: "Select",
           role: "default",
-          disabled: !currentUrl,
+          disabled: !selected,
           onClick: () => {
-            if (currentUrl) onPick(currentUrl, effectiveRev);
+            if (selected) onPick(selected.url, effectiveRev);
           },
         },
       ]
     : [{ label: "Close", role: "cancel" }];
-
-  const selectedDirTarget = selected ? (selected.kind === "dir" ? selected.url : parentUrl(selected.url)) : activeRoot;
 
   return (
     <Dialog
@@ -575,27 +296,6 @@ export function SvnRepositoryBrowserDialog({
     >
       <div className={styles.browserWrap}>
         <div className={styles.browserBar}>
-          <Select
-            className={styles.grow}
-            aria-label={tx("Repository URL")}
-            value={activeRoot}
-            options={
-              roots.length
-                ? roots.map((u) => ({ value: u, label: u }))
-                : [{ value: "", label: tx("No repository locations configured") }]
-            }
-            onChange={(v) => {
-              setActiveRoot(v);
-              setSelected(v ? { url: v, kind: "dir", name: v } : null);
-            }}
-          />
-          <Button onClick={() => void addRepositoryLocation()}>
-            <Icon name="plus" />
-            <T>Add URL…</T>
-          </Button>
-          {activeRoot && (
-            <IconButton icon="trash" size="small" title="Discard Repository Location" onClick={removeActiveLocation} />
-          )}
           <Input
             mono
             className={styles.revInput}
@@ -605,27 +305,20 @@ export function SvnRepositoryBrowserDialog({
             onChange={(e) => setRevision(e.target.value)}
             placeholder="HEAD"
           />
-          <Button
-            onClick={() => {
-              if (activeRoot) {
-                setChildrenByUrl({});
-                setReloadTick((t) => t + 1);
-              }
-            }}
-            disabled={!activeRoot || !!revInvalid}
-          >
-            <Icon name="refresh" />
-            <T>Refresh</T>
-          </Button>
-          {currentUrl && !onPick && (
+          {selected && !onPick && (
             <>
-              <Button onClick={() => checkoutTarget(currentUrl)}>
+              <Button disabled={selected.kind !== "dir"} onClick={() => void checkoutTarget(selected)}>
                 <T>Checkout…</T>
               </Button>
-              <Button onClick={() => openSvnExportDialog(currentUrl, effectiveRev ?? undefined)}>
+              <Button onClick={() => openSvnExportDialog(selected.url, effectiveRev ?? undefined)}>
                 <T>Export…</T>
               </Button>
-              <Button disabled={isHistorical} onClick={() => void createRemoteFolder(selectedDirTarget)}>
+              <Button
+                disabled={isHistorical}
+                onClick={() =>
+                  void createRemoteFolder(selected.kind === "dir" ? selected.url : parentUrl(selected.url))
+                }
+              >
                 <T>New Folder…</T>
               </Button>
             </>
@@ -636,79 +329,16 @@ export function SvnRepositoryBrowserDialog({
         <SplitGroup orientation="horizontal" className={styles.browserSplit}>
           <SplitPanel defaultSize={45} minSize={24}>
             <div className={styles.browserPane}>
-              <div className={styles.browserTree}>
-                {!activeRoot ? (
-                  <div className={styles.browserEmpty}>
-                    <span>
-                      <T>Add a Subversion repository URL to browse its contents</T>
-                    </span>
-                    <Button onClick={() => void addRepositoryLocation()}>
-                      <T>Add Repository URL…</T>
-                    </Button>
-                  </div>
-                ) : rootLoading ? (
-                  <div className={styles.browserEmpty}>
-                    <Spinner />
-                  </div>
-                ) : (
-                  treeRows.map(({ entry, depth, meta }) => {
-                    const isExpanded = expanded.has(entry.url);
-                    const entryKey = treeCacheKey(entry.url, effectiveRev);
-                    const isLoading = loadingUrls.has(entryKey);
-                    const isSelected = selected?.url === entry.url;
-                    const err = treeErrors[entryKey];
-                    return (
-                      <div key={entry.url}>
-                        <div
-                          role="button"
-                          tabIndex={0}
-                          className={styles.branchRow}
-                          data-selected={isSelected || undefined}
-                          style={{ paddingInlineStart: `calc(var(--space-2) + ${depth * 16}px)` }}
-                          onClick={() => setSelected(entry)}
-                          onDoubleClick={() => toggleExpand(entry)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault();
-                              toggleExpand(entry);
-                            }
-                          }}
-                          onContextMenu={(e) => openEntryContextMenu(e, entry)}
-                        >
-                          <span className={styles.browserRow}>
-                            {entry.kind === "dir" ? (
-                              <span
-                                role="button"
-                                tabIndex={-1}
-                                className={styles.disclosure}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  toggleExpand(entry);
-                                }}
-                              >
-                                <Icon name={isExpanded ? "chevron-down" : "chevron-right"} />
-                              </span>
-                            ) : (
-                              <span className={styles.disclosureSpacer} />
-                            )}
-                            <Icon name={entry.kind === "dir" ? "folder" : "file"} />
-                            <span className={styles.path}>{entry.name}</span>
-                            {isLoading ? <Spinner /> : meta && <span className={styles.browserMeta}>{meta}</span>}
-                          </span>
-                        </div>
-                        {err && (
-                          <div
-                            className={commonStyles.error}
-                            style={{ paddingInlineStart: `calc(var(--space-4) + ${depth * 16}px)` }}
-                          >
-                            {err}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })
-                )}
-              </div>
+              <SvnRepositoryTree
+                revision={revInvalid ? null : effectiveRev}
+                showFiles
+                selected={selected}
+                onSelect={setSelected}
+                onContextMenu={openEntryContextMenu}
+                initialUrl={initialUrl}
+                reload={reload}
+                onRefresh={() => setDetailRefresh((t) => t + 1)}
+              />
             </div>
           </SplitPanel>
 

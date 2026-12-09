@@ -16,6 +16,7 @@ import { create } from "zustand";
 import { executeAction, executeActionFrom, getAction, isActionEnabled, isActionKeyEnabled } from "./actions";
 import { evaluateWhen, getContext, type ContextKeys } from "./context";
 import { intellijMacos } from "./keymaps/intellij-macos";
+import { intellijClassicMacos } from "./keymaps/intellij-classic-macos";
 import { intellijWindows } from "./keymaps/intellij-windows";
 import { vscodeMacos } from "./keymaps/vscode-macos";
 import { vscodeWindows } from "./keymaps/vscode-windows";
@@ -44,6 +45,7 @@ export function defaultPreset(): string {
 
 export const PRESETS: Record<string, Keymap> = {
   "intellij-macos": intellijMacos,
+  "intellij-classic-macos": intellijClassicMacos,
   "intellij-windows": intellijWindows,
   "vscode-macos": vscodeMacos,
   "vscode-windows": vscodeWindows,
@@ -60,6 +62,7 @@ export const PRESETS: Record<string, Keymap> = {
 /** Display names of the presets, in menu order. */
 export const PRESET_TITLES: Record<string, string> = {
   "intellij-macos": "macOS",
+  "intellij-classic-macos": "IntelliJ IDEA Classic",
   "intellij-windows": "Windows",
   "vscode-macos": "VS Code (macOS)",
   "vscode-windows": "VS Code (Windows)",
@@ -539,6 +542,16 @@ export function shortcutLabel(actionId: string): string | undefined {
 
 /** How long IDEA waits for the second stroke of a chord. */
 const CHORD_TIMEOUT = 2000;
+
+const STROKE_PARTS_RE = /^((?:(?:Ctrl|Alt|Shift|Meta)\+)*)(.+)$/;
+
+/** `stroke` without the modifiers `previous` also holds: `Ctrl+Shift+U` after `Ctrl+Shift+G` is `U`. */
+function withoutModifiersOf(stroke: string, previous: string): string {
+  const [, mods = "", key = stroke] = STROKE_PARTS_RE.exec(stroke) ?? [];
+  const held = new Set((STROKE_PARTS_RE.exec(previous)?.[1] ?? "").split("+").filter(Boolean));
+  return [...mods.split("+").filter((m) => m && !held.has(m)), key].join("+");
+}
+
 /** IDEA's double-modifier timing: each press/release step. */
 const DOUBLE_TAP_STEP_MS = 300;
 /** A modifier tap this soon after typing another key is part of typing, not a gesture. */
@@ -873,6 +886,7 @@ export const FORWARDABLE_ACTIONS: ReadonlySet<string> = new Set([
   "toolwindow.resizeDown",
   "toolwindow.resizeLeft",
   "toolwindow.resizeRight",
+  "window.maximizeActiveView",
   "window.next",
   "window.previous",
   "window.nextTab",
@@ -1028,7 +1042,16 @@ export function installKeyboardDispatcher(
     }
 
     const bindings = effectiveBindings();
-    const physicalSeq = [...pending, stroke].join(" ");
+    let physicalSeq = [...pending, stroke].join(" ");
+    // A chord's next stroke typed while still holding the previous stroke's modifiers
+    // (Ctrl+Shift+G, then U with Ctrl+Shift down) finishes `Ctrl+Shift+G U`. A binding that
+    // names those modifiers itself (`Ctrl+K Ctrl+C`) is matched first.
+    if (chord && !bindings.some(([b]) => b === physicalSeq || b.startsWith(physicalSeq + " "))) {
+      const released = withoutModifiersOf(stroke, pending[pending.length - 1]!);
+      const relaxed = [...pending, released].join(" ");
+      if (released !== stroke && bindings.some(([b]) => b === relaxed || b.startsWith(relaxed + " ")))
+        physicalSeq = relaxed;
+    }
     // Preserve older presets' numeric-keypad aliases unless a preset distinguishes the physical key.
     const keypadAliases: Record<string, string> = {
       NumpadAdd: "+",

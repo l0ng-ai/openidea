@@ -33,6 +33,11 @@ import { activate as activateBuildTools } from "@/features/build-tools";
 import { useBuild } from "@/features/build-tools/store";
 import { activate as activateDebugger } from "@/features/debugger";
 import { addBreakpoint, flushBreakpoints } from "@/features/debugger/breakpoints/store";
+import {
+  setExceptionCondition,
+  setExceptionFilter,
+  useExceptionBreakpoints,
+} from "@/features/debugger/breakpoints/exceptions";
 import { nodeRemoteType, remoteWaitingNote } from "@/features/debugger/remote";
 import {
   activeSession,
@@ -657,8 +662,57 @@ async function traceStream(language: string, t: NonNullable<Case["streamTrace"]>
 /** More of a language's debugging, each with a project of its own (CI runs one test per language). */
 const MORE: Record<string, Array<() => Promise<void>>> = {
   typescript: [() => nodeReconnect(true), () => nodeReconnect(false)],
-  csharp: [() => dotnetExternalCode(true), () => dotnetExternalCode(false)],
+  csharp: [() => dotnetExternalCode(true), () => dotnetExternalCode(false), dotnetExceptionTypes],
 };
+
+const THROWS = `namespace Orders;
+
+public static class Program
+{
+    public static void Main()
+    {
+        try { throw new InvalidOperationException("not listed"); } catch (InvalidOperationException) { }
+        try { throw new ArgumentException("listed"); } catch (ArgumentException) { } // Listed
+        try { throw new NotSupportedException("listed while paused"); } catch (NotSupportedException) { } // Added
+    }
+}
+`;
+
+/**
+ * netcoredbg's "All Exceptions" filter limited to a list of types, as typed under it in the
+ * Breakpoints dialog: only a listed type stops, and a change reaches the paused session.
+ */
+async function dotnetExceptionTypes() {
+  const c = CASES.csharp!;
+  const root = await open({
+    ...c,
+    setup: (dir) => {
+      writeFileSync(join(dir, c.file), THROWS);
+      c.setup!(dir);
+    },
+  });
+  await install("netcoredbg");
+  const path = join(root, c.file);
+  const send = async (types: string) => {
+    setExceptionCondition("netcoredbg", "all", types);
+    const { choices, conditions } = useExceptionBreakpoints.getState();
+    await call(commands.debugSetExceptionBreakpoints(choices, conditions));
+  };
+  setExceptionFilter("netcoredbg", "all", true);
+  await send("System.ArgumentException");
+  const config = (await call(commands.runConfigs())).find((cfg) => cfg.id === c.configId);
+  await executeAction("debug.startConfig", config);
+  const first = await until("the listed exception", pausedOrEnded, 5 * 60_000);
+  expect([first.stopReason, first.frames[0]?.line], shown()).toEqual(["exception", lineOf(path, "// Listed")]);
+
+  await send("System.NotSupportedException");
+  const stops = useDebug.getState().stopSeq;
+  await executeAction("debug.resume");
+  const second = await until("the type listed while paused", stoppedAfter(stops));
+  expect([second.stopReason, second.frames[0]?.line], shown()).toEqual(["exception", lineOf(path, "// Added")]);
+  await executeAction("debug.stop");
+  await until("the end", () => Object.values(useDebug.getState().sessions).every((d) => d.status === "terminated"));
+}
 
 /** The shared framework folders of the `dotnet` on `PATH` (`dotnet --list-runtimes`). */
 function dotnetFrameworkDirs(): string[] {

@@ -38,6 +38,9 @@ function writeBrandAssets() {
   for (const [suffix, icon] of [
     ["", mark(24, 464)],
     ["-windows", mark(-20, 552)],
+    // Linux desktops expect no built-in margin: the plate fills about 90% of the canvas, as
+    // other apps' icons in hicolor do (the padded default left it at 79%).
+    ["-linux", mark(-10, 532)],
     ["-macos", macIcon],
   ] as const) {
     writeFileSync(join(source, `openidea${suffix}.svg`), svg(1024, 1024, "0 0 512 512", icon));
@@ -70,7 +73,7 @@ function writeBrandAssets() {
 
 if (!process.argv.includes("--windows")) {
   writeBrandAssets();
-  exportIcons("openidea.svg", ["icon.png", "32x32.png", "128x128.png", "128x128@2x.png"]);
+  exportIcons("openidea-linux.svg", ["icon.png", "32x32.png", "128x128.png", "128x128@2x.png"]);
   exportIcons("openidea-macos.svg", ["icon.icns"]);
 }
 exportIcons("openidea-windows.svg", [

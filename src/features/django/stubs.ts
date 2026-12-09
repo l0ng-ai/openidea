@@ -2,6 +2,8 @@
  * Without type stubs basedpyright cannot see Django's managers and model fields
  * (`Coffee.objects` is an error, `coffee.name` Unknown). django-types (stubs that need no mypy
  * plugin) fixes that: a banner on the Python files of a Django project offers to install it.
+ * With a Docker, Compose or WSL interpreter it goes into the IDE's own interpreter for the type
+ * checker, whose stub packages come before the container's libraries: the image stays as it is.
  */
 import { Channel } from "@tauri-apps/api/core";
 import { create } from "zustand";
@@ -14,6 +16,8 @@ export const STUBS = "django-types";
 
 interface StubsState {
   python: string | null;
+  /** A run target's snapshot packages: `python` is then the IDE's interpreter for its libraries. */
+  container: readonly string[] | null;
   /** Django is installed, stubs aren't. */
   missing: boolean;
   installing: boolean;
@@ -21,16 +25,38 @@ interface StubsState {
   ignored: boolean;
 }
 
-const initial = (): StubsState => ({ python: null, missing: false, installing: false, ignored: false });
+const initial = (): StubsState => ({
+  python: null,
+  container: null,
+  missing: false,
+  installing: false,
+  ignored: false,
+});
 export const useStubs = create<StubsState>(initial);
 
 /** Bumped by each reset: a check started for the previous project doesn't write into the store. */
 let epoch = 0;
 /** Bumped by each check: only the latest one (another interpreter's, say) writes. */
 let latest = 0;
+export interface StubsCheck {
+  epoch: number;
+  check: number;
+}
+/** Taken when a check starts: any check started before it no longer writes. */
+export const startCheck = (): StubsCheck => ({ epoch, check: ++latest });
+export const isCurrent = (token: StubsCheck) => token.epoch === epoch && token.check === latest;
 export function resetStubs() {
   epoch++;
   useStubs.setState(initial());
+}
+
+/**
+ * The wait before checking again while a snapshot is being taken: backs off to 30 s and gives up
+ * (null) after about 30 min, beyond the snapshot's own probe and copy timeouts.
+ */
+export function snapshotRetryDelay(attempt: number): number | null {
+  if (attempt >= 64) return null;
+  return Math.min(2000 * 2 ** attempt, 30_000);
 }
 
 /** Django without django-types or django-stubs. */
@@ -50,17 +76,28 @@ async function isEnvironment(python: string): Promise<boolean> {
   return kinds.some(Boolean);
 }
 
-export async function checkStubs(python: string): Promise<void> {
-  const mine = epoch;
-  const check = ++latest;
+const normalized = (name: string) => name.toLowerCase().replace(/_/g, "-");
+
+/**
+ * `python`: null when there is nothing to check, which hides the banner. `container`: the
+ * packages of a run target's snapshot; `python` is then the IDE's interpreter for it, which holds the stubs.
+ */
+export async function checkStubs(
+  python: string | null,
+  container?: readonly string[],
+  token: StubsCheck = startCheck(),
+): Promise<void> {
   const missing =
+    python !== null &&
     (await isEnvironment(python)) &&
-    needsStubs(
-      (await call(commands.sdkPythonPackages(python, false, nextRequestId())).catch(() => [])).map((p) =>
-        p.name.toLowerCase().replace(/_/g, "-"),
+    needsStubs([
+      ...(container ?? []).map(normalized),
+      ...(await call(commands.sdkPythonPackages(python, false, nextRequestId())).catch(() => [])).map((p) =>
+        normalized(p.name),
       ),
-    );
-  if (mine === epoch && check === latest) useStubs.setState({ python, missing });
+    ]);
+  // Without an interpreter to install into there is no banner, so the container's packages are not kept either.
+  if (isCurrent(token)) useStubs.setState({ python, container: python ? (container ?? null) : null, missing });
 }
 
 export async function install() {
@@ -84,15 +121,18 @@ export async function install() {
   } finally {
     upsertTask({ id, title, message: null, fraction: 1, done: true });
     useStubs.setState({ installing: false });
-    await checkStubs(python);
+    await checkStubs(python, useStubs.getState().container ?? undefined);
   }
 }
 
 export function useStubsBanner(path: string): EditorBanner | null {
   const show = useStubs((s) => s.missing && !s.ignored && !s.installing);
+  const container = useStubs((s) => s.container !== null);
   if (!show || !path.endsWith(".py")) return null;
   return {
-    text: "Install django-types into this project's virtual environment to complete Django model fields and managers",
+    text: container
+      ? "Install django-types for the IDE's type checker to complete Django model fields and managers. The image and the project are not changed"
+      : "Install django-types into this project's virtual environment to complete Django model fields and managers",
     actions: [
       { label: "Install", run: () => void install() },
       { label: "Ignore", run: () => useStubs.setState({ ignored: true }) },

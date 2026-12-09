@@ -50,6 +50,7 @@ const SNAPSHOT: ContainerPython = {
     { name: "Django", version: "5.1.3" },
     { name: "asgiref", version: "3.8.1" },
   ],
+  stubsPython: null,
   updating: false,
 };
 const TARGETS = [

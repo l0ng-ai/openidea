@@ -33,6 +33,7 @@ import { usagesLensExtension } from "./codeLens";
 import { unimplementedFunctionsExtension } from "./semantic/cpp/unimplemented";
 import { autoImportExtension } from "./autoImport";
 import { jsxAttrValueExtension } from "./jsxAttrValue";
+import { docCommentStubExtension } from "./docCommentStub";
 import { importsOnPasteExtension, registerImportsOnPasteActions } from "./importsOnPaste";
 import { installConfigurationNavigationEvents } from "./configurationNavigation";
 import { installAvailabilityEvents } from "./availability";
@@ -88,6 +89,7 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
     ...(C_FAMILY.has(ctx.language ?? "") ? [unimplementedFunctionsExtension()] : []),
     autoImportExtension(),
     jsxAttrValueExtension(ctx.language),
+    ...(ctx.language === "csharp" ? [docCommentStubExtension] : []),
     importsOnPasteExtension(),
     unresolvedReferences(),
     syntaxErrorsExtension(),

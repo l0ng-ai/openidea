@@ -28,7 +28,7 @@ import { promptInput } from "@/workbench/inputDialogs";
 import { confirm, showError } from "@/workbench/messages";
 import { describeError } from "@/platform/errorLog";
 import { projectWindowOverride, type ModifierKeys } from "@/workbench/projectWindow";
-import { ProjectAvatar } from "@/workbench/ProjectBadge";
+import { ProjectAvatar, RemoteProjectCorner } from "@/workbench/ProjectBadge";
 import { hasCustomProjectIcon, setProjectIcon } from "@/workbench/projectIcon";
 import { openProjectColorPicker } from "@/workbench/TabColorPicker";
 import { open as openDialog } from "@/platform/dialog";
@@ -87,11 +87,7 @@ export function ProjectBadge({
       aria-hidden
     >
       <ProjectAvatar name={name} root={path} />
-      {remote && (
-        <i className={styles.remoteCorner} aria-hidden="true">
-          <Icon name="remote" size={8} />
-        </i>
-      )}
+      {remote && <RemoteProjectCorner className={styles.remoteCorner} />}
     </span>
   );
 }

@@ -1506,6 +1506,27 @@ esac"#,
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn advertised_checksum_must_be_read_and_match_an_entry() {
+    let env = Env::new();
+    let cancel = CancellationToken::new();
+    let download = sources::Download {
+        version: "1".into(),
+        name: "tool.zip".into(),
+        url: "https://example.test/tool.zip".into(),
+        size: None,
+        sha256: None,
+        checksum_url: Some("https://example.test/checksums".into()),
+    };
+    for script in ["exit 1", "echo missing"] {
+        env.script(&env.sys, "curl", script);
+        let http = env.tools().http().unwrap();
+        assert!(expected_sha256(&http, &download, &cancel).is_err());
+        assert!(http.get_text("http://example.test/tool.zip", &cancel).unwrap_err().message.contains("HTTPS"));
+    }
+}
+
 /// A mirror may only deliver bytes something can vouch for; the official host may not.
 #[test]
 fn a_mirror_never_installs_what_it_alone_vouches_for() {

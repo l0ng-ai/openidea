@@ -15,6 +15,8 @@ const KEPT_FILES: usize = 32;
 pub(crate) struct Blamed {
     pub(crate) commit: String,
     pub(crate) lines: Vec<BlameLine>,
+    /// Whether the blamed file has a lone `\r`, checked once.
+    pub(crate) lone_cr: std::sync::OnceLock<bool>,
 }
 
 pub(crate) type InputStamps = Vec<Option<(std::time::SystemTime, u64)>>;

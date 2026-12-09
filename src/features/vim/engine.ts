@@ -14,6 +14,7 @@ import { strokeOf } from "@/platform/keymap";
 import { executeAction, getAction } from "@/platform/actions";
 import { showStatusInfo } from "@/workbench/contributions";
 import { installClipboardHooks } from "./clipboard";
+import { vimJumpHistory } from "./jumpHistory";
 import {
   ideActionFor,
   modeAction,
@@ -453,6 +454,7 @@ export function vimExtension(ctx?: EditorDocContext): Extension {
       ideHandledKeys,
       vim(),
       modeTracker(ctx),
+      vimJumpHistory(later),
     ]),
     pendingInsertUndoBreak,
     insertUndoBreakExtender,

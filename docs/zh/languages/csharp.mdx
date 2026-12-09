@@ -18,11 +18,13 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 使用 Roslyn 时，编辑器显示内联提示：字面量、`new` 对象和索引器实参前的参数名（变量和其他表达式前不显示，方法名或实参名已经说明含义时也不显示），以及 `var` 和 lambda 参数的类型。可在 **Settings › Editor › Inlay Hints** 中关闭（类型、参数名，或整个 C#）。服务器自身的选项优先于这些默认值：在 **Settings › Languages & Frameworks › Language Servers** › Roslyn (C#) › settings 中设置，例如 `{"csharp|inlay_hints": {"dotnet_enable_inlay_hints_for_other_parameters": true}}`。csharp-ls 发送它自己的内联提示。输入 `(` 和 `,` 之后或按 ⌘P / Ctrl+P 会弹出参数信息，当前参数以粗体显示。
 
-语言服务器会加载根据这些标记找到的解决方案或项目。FsAutoComplete 启动时开启了 `AutomaticWorkspaceInit`，无需等待编辑器请求就会自动加载项目。
+使用 Roslyn 时，在声明上方输入 `///` 会插入它的 XML 文档注释：`<summary>`（光标停在其中），然后按声明生成 `<typeparam>`、`<param>`、`<returns>`（属性为 `<value>`），函数体抛出的异常列为 `<exception>`。已经有文档注释的声明不会再生成，撤销一次即可去掉生成的内容。可用 **Settings › Editor › General › Smart Keys** 中的 **Insert documentation comment stub** 关闭。使用 csharp-ls 时，回车仍会延续 `///` 行，但不生成骨架。
+
+语言服务器会加载根据这些标记找到的解决方案或项目。Roslyn 还会打开这些项目从其他文件夹引用的项目，因此引用同级项目的项目无需解决方案文件也能正常工作。FsAutoComplete 启动时开启了 `AutomaticWorkspaceInit`，无需等待编辑器请求就会自动加载项目。
 
 使用 Roslyn 时，在诊断上按 `⌥↵` / `Alt+Enter` 会出现 **Suppress or configure issues**，条目按组排列：抑制该诊断，或设置它、它所属类别或全部分析器的严重级别（None、Silent、Suggestion、Warning、Error）。级别写入最近的 `.editorconfig`；没有该文件时，服务器在解决方案旁（没有解决方案时在项目旁）创建。修改可以撤销，诊断无需重启服务器即可更新。
 
-跳转到类库类型的定义时，语言服务器返回反编译后的源码，以只读文档打开；源生成器生成的代码同样以只读方式打开。
+跳转到 NuGet 包或 .NET 框架中符号（类型、方法、扩展方法、属性、事件）的定义时，语言服务器返回反编译后的源码（部分框架类型只有签名和文档注释），以只读文档打开，开头注明程序集及其路径；源生成器生成的代码同样以只读方式打开。在其中悬停、跳转到定义和查找用法与自己的代码一样可用；解决方案中其他项目的符号打开的是该项目的源文件。使用 Roslyn 时，源码由 ICSharpCode.Decompiler 反编译，即使包带有含 Source Link 的 PDB 也是如此：该语言服务器不会下载 Source Link 源码。若只想看签名，在 Roslyn 服务器的设置中填 `{"navigation": {"dotnet_navigate_to_decompiled_sources": false}}`。要阅读原始源码，可在调试时步入该库（见[外部代码](#外部代码)），它会通过 Source Link 下载源码。
 
 `ProjectSettings/ProjectVersion.txt` 这个标记是为 Unity 项目准备的。把 OpenIDEA 设为 Unity 外部编辑器的方法见 [Unity](/zh/languages/unity)。
 
@@ -66,6 +68,12 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 项目信息由 MSBuild 求值得到，因此目标框架、输出路径和包都是 MSBuild 实际计算的结果，包括导入的属性。构建使用 `Debug` 配置。
 
+## 程序集
+
+打开属于 .NET 程序集的 `.dll` 或 `.exe`（在项目视图中或通过 **File › Open**）时，显示其中的类型而不是十六进制视图：先是命名空间，然后是类型及其嵌套类型，再是每个类型的字段、构造函数、方法、属性和事件。`System.Runtime.dll` 这类框架外观程序集会列出它转发的类型以及类型所在的程序集；打开转发类型时，如果目标程序集在同一文件夹中，就打开该程序集。原生库仍以十六进制视图打开。
+
+在类型或成员上按 `Enter` 或双击，会打开反编译后的只读 C#，与通过 Go to Definition 打开的类库类型相同。右键菜单中的 **Show IL** 则打开其 IL。两者都由 [ILSpy](https://github.com/icsharpcode/ILSpy) 的 `ilspycmd` 生成，它是一个 .NET 工具（需要 .NET 10 SDK）：首次使用时视图会提示安装，安装后列在 **Settings › Languages & Frameworks › Language Servers** 中。反编译结果按程序集版本缓存，正在进行的反编译可以在状态栏中取消。
+
 ## NuGet 包
 
 **NuGet 包**工具窗口（位于底部）管理一个 .NET 项目的包，项目在其 **.NET 项目** 列表中选择。第一次打开之前，它收在工具窗口栏的“…”菜单里；在 **查找操作…** 中执行 **刷新 NuGet 包** 会打开它并加载包。
@@ -86,6 +94,19 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 在 .NET 项目运行配置中勾选 **使用 dotnet watch 运行**，会以 `dotnet watch --non-interactive run` 启动。保存的改动通过热重载生效；热重载无法应用的改动，以及不支持热重载的项目，会直接重启应用而不询问。这种运行使用终端（与 **在输出控制台中模拟终端** 相同），`dotnet watch` 需要终端才能随应用一起停止。输出一直在同一个运行标签页中，应用退出或构建失败后仍继续监视，**停止** 会同时结束 `dotnet watch` 和应用。启动配置的应用方式与不勾选时相同。调试时不使用 `dotnet watch`。
 
+## .NET Aspire
+
+[Aspire](https://aspire.dev) AppHost 就是一个普通的 .NET 项目运行配置：**运行** 和 **调试** 启动它，由它启动各个服务。项目使用了 `Aspire.AppHost.Sdk`、设置了 `<IsAspireHost>true</IsAspireHost>`，或引用了 `Aspire.Hosting.AppHost` 包时，视为 AppHost。
+
+AppHost 输出 Aspire Dashboard 的登录地址后，会弹出通知，点击 **打开 Dashboard** 即在浏览器中打开并自动登录。控制台里的这个地址也可以直接点击。AppHost 停止后通知随之消失。
+
+使用 Aspire 17 时，`dotnet run` 会把 AppHost 交给 Aspire CLI。首次使用时从 NuGet 下载 CLI，并可能要求信任 HTTPS 开发证书。
+
+- **调试** 只调试 AppHost 本身，它启动的服务里的断点不会命中：请用 **附加到进程…** 选择对应服务的进程。
+- Dashboard 中的资源、日志和链路追踪只能在浏览器里查看，IDE 中没有 Aspire 工具窗口。
+- 单文件 AppHost（`apphost.cs`，没有项目文件）不会生成运行配置。
+- 远程窗口中 Dashboard 监听在远程主机上：打开前请先[转发它的端口](/zh/guide/remote/ssh#端口转发)。
+
 ## 发布
 
 在项目视图中右键项目文件，选择 **发布 .NET 项目…**，或从“查找操作”运行。它执行 `dotnet publish`，输出和编译错误显示在 **构建** 窗口中，可在那里停止和重新运行。
@@ -100,6 +121,16 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 `Properties/launchSettings.json` 和 `global.json` 通过 JSON 语言服务器按 [SchemaStore](https://www.schemastore.org) 的 schema 补全键名并校验。
 
 运行配置的编辑与新建见[运行配置](/zh/guide/run)。
+
+## EF Core 迁移
+
+在项目视图中右键项目文件选择 **Entity Framework Core**，或从“查找操作”运行 **添加 EF Core 迁移…**、**移除最后一个 EF Core 迁移…**、**列出 EF Core 迁移**、**更新数据库（EF Core）…**。请在存放迁移的项目上运行。它们使用 `dotnet ef`（全局工具或本地工具均可）；缺少时通知会提供 `dotnet tool install --global dotnet-ef`（项目的工具清单已列出时提供 `dotnet tool restore`）。
+
+启动项目、DbContext 和目标框架只在有多个时才询问。运行前会先生成启动项目，因此编译错误会带着位置显示在 **构建** 窗口中。新添加的迁移会在编辑器中打开。**更新数据库** 可选择最新迁移、某个较早的迁移，或用 `0` 撤销全部。
+
+## 用户机密
+
+在项目文件上选择 **管理用户机密**（或从“查找操作”运行）会打开它的 `secrets.json`，不存在时创建一个空文件：Windows 上为 `%APPDATA%\Microsoft\UserSecrets\<id>\secrets.json`，其他系统为 `~/.microsoft/usersecrets/<id>/secrets.json`。Id 可以来自 `Directory.Build.props`。项目没有 `UserSecretsId` 时会先询问，因为 `dotnet user-secrets init` 会修改项目文件。
 
 ## 测试
 
@@ -131,6 +162,15 @@ xUnit、NUnit 和 MSTest 模板默认已引用 `coverlet.collector`。如果配�
 
 `dotnet test` 配置、C# 测试行号栏图标以及测试树中的测试项也支持 **调试**：VSTest 通过 `VSTEST_HOST_DEBUG=1` 暂停测试宿主进程并由 netcoredbg 附加（支持多目标框架运行），单项目的 Microsoft.Testing.Platform 测试会先构建测试程序集再以 `--debug` 启动并附加调试器；测试树与输出控制台仍保留在 **运行** 窗口中。缺少 netcoredbg 时会弹出通知提供安装。
 
+### 异常
+
+.NET 会话总是在未处理的异常处停下。断点对话框（⌘⇧F8 / Ctrl+Shift+F8）的 **异常断点** 一节另有 netcoredbg 的两个过滤器，默认都关闭：
+
+- **All Exceptions**：任何异常抛出时停下，不论是否被捕获。
+- **User-Unhandled Exceptions**：异常离开你的代码、由库捕获时停下，例如 `Task.Run` 委托中抛出的异常。
+
+过滤器下方的输入框把它限定为某些异常类型：填完整名称，如 `System.ArgumentException`，用逗号或空格分隔；嵌套类型写作 `Namespace.Outer.Inner`。名称按原样匹配，填基类型不包括它的派生类型。列表开头加 `!` 表示在所列类型之外的所有异常处停下。修改会应用到正在运行的会话。netcoredbg 把加载了符号的程序集都当作你的代码，所以关闭 **不要步入库脚本** 后，在这类库内部被捕获的异常不算 user-unhandled。
+
 ### 外部代码
 
 **不要步入库脚本**（设置 › 构建、执行、部署 › 调试器 › 单步执行）即 .NET 的“仅我的代码”，默认开启：单步步入会跳过 NuGet 包和框架代码，它们的栈帧显示**无符号**。
@@ -138,6 +178,8 @@ xUnit、NUnit 和 MSTest 模板默认已引用 `coverlet.collector`。如果配�
 关闭它即可调试进去。启动前，IDE 会从 Microsoft 和 NuGet 符号服务器下载输出目录中 NuGet 程序集以及应用所用框架程序集的 PDB，缓存后放到各自 DLL 旁边，因为 netcoredbg 只从那里读取符号。控制台会说明加载了哪些、服务器上没有哪些，以及无法连接服务器的情况。框架符号需要 .NET 安装目录可写（例如 `~/.dotnet`）；在 `/usr/share/dotnet` 这类只读目录中会跳过框架代码。首次在无符号状态下加载的框架程序集，从下一次调试会话起获得符号。重新开启该设置时，IDE 会移除它放置的 PDB（缓存保留），因为 netcoredbg 会把所有带符号的程序集都当作你的代码。
 
 栈帧的源文件不在磁盘上时，按其 PDB 中的 Source Link 得到下载地址：文件下载后缓存（切换到其他栈帧时取消下载），以只读方式在该帧所在行打开。暂不支持需要登录的源（例如私有仓库）；帧面板会说明栈帧没有源代码的原因。
+
+输出目录中哪里都没有符号的程序集（服务器上没有它的 PDB，或无法连接服务器）会用 ILSpy 的 `ilspycmd` 反编译（见[程序集](#程序集)；未安装时控制台会提示安装）：`ilspycmd -genpdb` 生成一个行号指向反编译 C# 的 PDB，按程序集版本缓存，并像下载的 PDB 一样放到 DLL 旁边。之后单步步入会进入该程序集，其栈帧在对应行以只读方式打开反编译的 C#（帧面板会注明来自哪个程序集），在该文件中设置的断点也会命中。大型程序集的生成需要几秒，每个版本只生成一次。框架程序集不反编译：它们的 PDB 来自 Microsoft 符号服务器。
 
 详见[调试](/zh/guide/debugging)。
 
@@ -149,5 +191,8 @@ xUnit、NUnit 和 MSTest 模板默认已引用 `coverlet.collector`。如果配�
 - 没有 Visual Basic 语言服务器。
 - 使用 csharp-ls 时，输入最后一个实参的过程中它不返回当前参数，参数信息会加粗第一个参数。Roslyn 没有这个问题。
 - netcoredbg 没有 Intel Mac 和 Windows ARM64 的预编译包，这两个平台不提供**安装**。请[从源码编译](https://github.com/Samsung/netcoredbg#building-from-source-code)，然后把 `netcoredbg` 放到 `PATH` 上，或在 **Settings › Languages & Frameworks › Language Servers** 里设置它的可执行文件路径。
-- 没有符号的程序集不会反编译，也还不能在下载的源代码或反编译代码中设置断点。附加到运行中的进程时不会下载符号。
+- 还不能在通过 Source Link 下载的源代码中设置断点（反编译代码中可以）。附加到运行中的进程时不会下载符号，也不会反编译。PDB 为 Windows（非可移植）格式、或没有调试目录的程序集，调试时不会反编译。
+- netcoredbg 没有 Async 调用栈：方法在 `await` 之后恢复执行时，它下面的帧属于运行时，而不是等待它的那些方法。
+- netcoredbg 没有对象 ID（Rider 的 **Mark Object**）：只能通过当前帧的变量和表达式访问一个值。
+- 异常断点除类型列表外不能设置其他条件（例如针对异常对象的表达式），也不能限定抛出位置。
 - 没有 WinForms、WPF 或 XAML 设计器。

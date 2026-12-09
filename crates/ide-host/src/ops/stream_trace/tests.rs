@@ -48,6 +48,7 @@ fn frame(line: u32) -> StackFrame {
         instruction_pointer_reference: None,
         source_url: None,
         missing_source: None,
+        decompiled: false,
         module: None,
     }
 }

@@ -27,7 +27,8 @@ const HTML_CSP: &str = "sandbox allow-scripts; default-src 'none'; \
     img-src openidea-plugin: http://openidea-plugin.localhost data: blob:; \
     font-src openidea-plugin: http://openidea-plugin.localhost data:; \
     media-src openidea-plugin: http://openidea-plugin.localhost data: blob:; \
-    connect-src openidea-plugin: http://openidea-plugin.localhost data: blob:";
+    connect-src openidea-plugin: http://openidea-plugin.localhost data: blob:; \
+    form-action 'none'";
 
 /// [`HTML_CSP`], with a `frame-src` of `frames` when the page declares some.
 fn html_csp(frames: Option<&[String]>) -> String {

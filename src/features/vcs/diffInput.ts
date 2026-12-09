@@ -264,6 +264,15 @@ export async function openVcsDiff(data: DiffData, opts: { preview?: boolean; foc
     await showDiffWindow(data, () => void openDiff(data, opts));
     return;
   }
+  await openDiffOverEditor(data);
+}
+
+/**
+ * A diff shown over the editor without replacing it: a diff window, else a dialog, never an editor
+ * tab. The merge tool's comparisons need it, since leaving its tab would drop the result being
+ * resolved.
+ */
+export async function openDiffOverEditor(data: DiffData) {
   const { openDiffDialog } = await import("./diffDialog");
   if (combinedOf(data) || !isTauri()) {
     openDiffDialog(data);

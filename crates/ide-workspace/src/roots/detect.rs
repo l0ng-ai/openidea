@@ -89,7 +89,14 @@ fn common_git_dir(dir: &Path) -> Option<PathBuf> {
 }
 
 /// Records linked Git worktrees registered in `common_dir` that lie strictly below `canon_root`.
-fn linked_worktrees_from_common(canon_root: &Path, common_dir: &Path, out: &mut Vec<SourceFolder>) {
+/// When `nested_repo` is `Some`, only excludes worktrees placed inside that repository or inside
+/// a container subfolder (depth >= 2), preserving top-level sibling worktrees at depth 1.
+fn linked_worktrees_from_common(
+    canon_root: &Path,
+    common_dir: &Path,
+    nested_repo: Option<&Path>,
+    out: &mut Vec<SourceFolder>,
+) {
     let canon_common = dunce::canonicalize(common_dir).unwrap_or_else(|_| common_dir.to_path_buf());
     let Ok(entries) = std::fs::read_dir(canon_common.join("worktrees")) else { return };
     for entry in entries.flatten() {
@@ -111,11 +118,35 @@ fn linked_worktrees_from_common(canon_root: &Path, common_dir: &Path, out: &mut 
         }
         let Ok(rel) = canon_wt.strip_prefix(canon_root) else { continue };
         let rel = super::normalize(&rel.to_string_lossy());
+        if let Some(repo) = nested_repo
+            && !canon_wt.starts_with(repo)
+            && !rel.contains('/')
+        {
+            continue;
+        }
         if !rel.is_empty() && !out.iter().any(|r| r.path == rel) {
             let from = join(&rel, ".git");
             out.push(SourceFolder { path: rel, kind: RootKind::Excluded, detected_from: Some(from) });
         }
     }
+}
+
+/// Whether `dir` (strictly below `canon_root`) is a linked Git worktree of a nested repository
+/// whose main checkout also lives inside `canon_root`, placed inside that repo or inside a
+/// container subfolder (depth >= 2) rather than as a top-level sibling.
+fn is_nested_linked_worktree(canon_root: &Path, dir: &Path, rel: &str) -> bool {
+    let Some(gitdir) = gitfile_gitdir(dir) else { return false };
+    if !gitdir.join("commondir").is_file() {
+        return false;
+    }
+    let Some(common) = common_git_dir(dir) else { return false };
+    let canon_common = dunce::canonicalize(&common).unwrap_or(common);
+    let Some(main_repo) = canon_common.parent() else { return false };
+    if !main_repo.starts_with(canon_root) {
+        return false;
+    }
+    let canon_dir = dunce::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    canon_dir.starts_with(main_repo) || rel.contains('/')
 }
 
 /// Build files whose changes can change the detected roots.
@@ -183,7 +214,7 @@ pub fn detect(root: &Path) -> Vec<SourceFolder> {
     if let Some(enclosing) = canon_root.ancestors().find(|a| a.join(".git").exists())
         && let Some(common) = common_git_dir(enclosing)
     {
-        linked_worktrees_from_common(&canon_root, &common, &mut out);
+        linked_worktrees_from_common(&canon_root, &common, None, &mut out);
     }
     let mut queue: VecDeque<(String, usize)> = VecDeque::from([(String::new(), 0)]);
     let mut visited = 0;
@@ -196,6 +227,18 @@ pub fn detect(root: &Path) -> Vec<SourceFolder> {
         let dir = if rel.is_empty() { root.to_path_buf() } else { root.join(&rel) };
         if !rel.is_empty() && out.iter().any(|r| r.path == rel && r.kind == RootKind::Excluded) {
             continue;
+        }
+        if !rel.is_empty() {
+            if is_nested_linked_worktree(&canon_root, &dir, &rel) {
+                let from = join(&rel, ".git");
+                out.push(SourceFolder { path: rel, kind: RootKind::Excluded, detected_from: Some(from) });
+                continue;
+            }
+            let dot_git = dir.join(".git");
+            if dot_git.is_dir() {
+                let canon_repo = dunce::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+                linked_worktrees_from_common(&canon_root, &dot_git, Some(&canon_repo), &mut out);
+            }
         }
         // The listing alone decides which markers to probe: on a network share every
         // probe is a round trip, and most folders have none of them.
@@ -890,15 +933,22 @@ mod tests {
         );
         assert_eq!(detected.iter().filter(|r| r.is_detected_worktree()).count(), 3);
 
-        // Opening a parent folder outside any repository keeps both `app` and sibling `app-feature`.
+        // Opening a parent folder outside any repository keeps both `app` and top-level sibling
+        // `app-feature`, while excluding linked worktrees placed inside `app` itself or in a
+        // worktree container subfolder (such as `copilot-worktrees/<name>`).
+        let container_wt = workspace.join("copilot-worktrees/app-branch");
+        git(&app, &["worktree", "add", "-qb", "container-branch", container_wt.to_str().unwrap()]);
         assert_eq!(
             summary(&detect(&workspace)),
             vec![
                 "app-feature/src=Source@app-feature/Cargo.toml",
+                "app/.claude/worktrees/fix-1=Excluded@app/.claude/worktrees/fix-1/.git",
+                "app/.wt/topic=Excluded@app/.wt/topic/.git",
                 "app/external-wt/src=Source@app/external-wt/Cargo.toml",
-                "app/some/folder/src=Source@app/some/folder/Cargo.toml",
+                "app/some/folder=Excluded@app/some/folder/.git",
                 "app/src=Source@app/Cargo.toml",
                 "app/submod/src=Source@app/submod/Cargo.toml",
+                "copilot-worktrees/app-branch=Excluded@copilot-worktrees/app-branch/.git",
             ]
         );
 

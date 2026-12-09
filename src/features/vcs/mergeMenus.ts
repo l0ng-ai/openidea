@@ -57,5 +57,8 @@ export function showCompareMenu(at: MenuPosition) {
 }
 
 export function showSettingsMenu(at: MenuPosition) {
-  showContextMenu(at, [{ kind: "action", action: "merge.autoApply" }]);
+  showContextMenu(at, [
+    { kind: "action", action: "merge.autoApply" },
+    { kind: "action", action: "merge.resolveImportConflicts" },
+  ]);
 }

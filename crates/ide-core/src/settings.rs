@@ -105,6 +105,15 @@ pub struct AgentSettings {
     pub smooth_text: bool,
     /// Conversations and the composer expand to the full width of the pane instead of staying in a centred column.
     pub fit_window_width: bool,
+    /// The prompt shows a microphone that starts the system's dictation (Edit › Start Dictation).
+    pub dictation_button: bool,
+    /// Read Aloud voice by name, as the system lists it; empty picks one for each passage's language.
+    pub read_aloud_voice: String,
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = ReadAloudSpeed)]
+    pub read_aloud_speed: ReadAloudSpeed,
+    /// A reply is read aloud when its turn ends, in the task being looked at.
+    pub read_replies_aloud: bool,
     /// Chat text follows the interface font (Appearance › Use custom font).
     pub chat_use_ui_font: bool,
     /// Chat text family when it does not follow the interface font.
@@ -184,6 +193,10 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = AgentAutomationSettings)]
     pub automations: AgentAutomationSettings,
+    /// Where swarm members may run and with which agents (`[agents.swarm]`). User settings only.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentSwarmSettings)]
+    pub swarm: AgentSwarmSettings,
 }
 
 impl Default for AgentSettings {
@@ -195,6 +208,10 @@ impl Default for AgentSettings {
             show_cost: false,
             smooth_text: true,
             fit_window_width: false,
+            dictation_button: true,
+            read_aloud_voice: String::new(),
+            read_aloud_speed: ReadAloudSpeed::Normal,
+            read_replies_aloud: false,
             chat_use_ui_font: true,
             chat_font_family: "Inter".into(),
             chat_font_fallback: String::new(),
@@ -219,7 +236,62 @@ impl Default for AgentSettings {
             memory: AgentMemorySettings::default(),
             plugins: AgentPluginSettings::default(),
             automations: AgentAutomationSettings::default(),
+            swarm: AgentSwarmSettings::default(),
         }
+    }
+}
+
+/// Settings › Agents › Swarm: the machines swarm members may run on and the agents they may be.
+/// What a swarm does (how many members, who reviews) is up to its coordinator, not set here.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentSwarmSettings {
+    /// By machine: [`SWARM_LOCAL_MACHINE`] for this computer, else an SSH configuration's id.
+    /// A machine not listed uses [`SwarmMachineSettings::default_for`].
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = BTreeMap<String, SwarmMachineSettings>)]
+    pub machines: BTreeMap<String, SwarmMachineSettings>,
+    /// The model members of an agent start with, by agent id; unset follows the coordinator
+    /// when it is the same agent, else the agent's own default.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub member_models: BTreeMap<String, String>,
+}
+
+/// This computer's key in [`AgentSwarmSettings::machines`].
+pub const SWARM_LOCAL_MACHINE: &str = "local";
+
+/// How many members a machine runs at once when nothing is set.
+pub const SWARM_DEFAULT_PARALLEL: u32 = 4;
+
+/// One machine of Settings › Agents › Swarm.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SwarmMachineSettings {
+    /// Members may be placed here.
+    pub enabled: bool,
+    /// Members running here at once; more wait for a free place.
+    pub parallel: u32,
+    /// Agent ids that may not be members here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_agents: Vec<String>,
+}
+
+impl Default for SwarmMachineSettings {
+    fn default() -> Self {
+        Self { enabled: true, parallel: SWARM_DEFAULT_PARALLEL, excluded_agents: Vec::new() }
+    }
+}
+
+impl SwarmMachineSettings {
+    /// This computer is on unless turned off; a remote machine only once turned on.
+    pub fn default_for(machine: &str) -> Self {
+        Self { enabled: machine == SWARM_LOCAL_MACHINE, ..Self::default() }
+    }
+}
+
+impl AgentSwarmSettings {
+    pub fn machine(&self, machine: &str) -> SwarmMachineSettings {
+        self.machines.get(machine).cloned().unwrap_or_else(|| SwarmMachineSettings::default_for(machine))
     }
 }
 
@@ -537,6 +609,18 @@ pub enum NewTaskApprovals {
     Ask,
 }
 
+/// How fast Read Aloud speaks agent replies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ReadAloudSpeed {
+    Slow,
+    #[default]
+    Normal,
+    Fast,
+    Faster,
+    Fastest,
+}
+
 /// Default auto-retry window for transient network outages during an active agent turn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub enum NetworkRetryWindow {
@@ -633,6 +717,11 @@ pub struct McpServerSettings {
     pub background_idle_minutes: u32,
     /// Background projects loaded at once, 1 to 32; the least recently used one makes room.
     pub background_project_limit: u32,
+    /// Exposed IDE Tools turned off: the server neither lists nor runs them. Read from the IDE's
+    /// own settings only, never a project's.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = Vec<String>)]
+    pub disabled_tools: Vec<String>,
 }
 
 /// The default of [`McpServerSettings::port`].
@@ -655,6 +744,7 @@ impl Default for McpServerSettings {
             background_project_paths: Vec::new(),
             background_idle_minutes: 30,
             background_project_limit: 8,
+            disabled_tools: Vec::new(),
         }
     }
 }
@@ -1976,6 +2066,8 @@ pub struct RustSettings {
     pub stdlib: String,
     /// Run the external linter on save (rust-analyzer `checkOnSave`).
     pub check_on_save: bool,
+    /// Also save Rust files shortly after typing stops, so the linter runs on the code being edited.
+    pub check_on_the_fly: bool,
     /// `check` | `clippy` (rust-analyzer `check.command`).
     pub check_command: String,
     /// Extra arguments for rustfmt (rust-analyzer `rustfmt.extraArgs`), space-separated.
@@ -1988,6 +2080,7 @@ impl Default for RustSettings {
             toolchain: String::new(),
             stdlib: String::new(),
             check_on_save: true,
+            check_on_the_fly: false,
             check_command: "check".into(),
             rustfmt_args: String::new(),
         }
@@ -2356,6 +2449,18 @@ pub struct FacetConfig {
     pub descriptor: String,
     /// Web resource root directory for Web facets (e.g. `src/main/webapp`).
     pub web_root: String,
+}
+
+impl FacetConfig {
+    /// The folder a Web facet serves at `/`: its web root, else the folder holding its descriptor.
+    pub fn web_dir(&self) -> String {
+        let dir = self.web_root.trim();
+        if !dir.is_empty() {
+            return dir.to_owned();
+        }
+        let descriptor = self.descriptor.trim().replace('\\', "/");
+        descriptor.strip_suffix("/WEB-INF/web.xml").unwrap_or_default().to_owned()
+    }
 }
 
 /// Packaging type of a Project Structure artifact.
@@ -2931,6 +3036,23 @@ mod tests {
         assert_eq!(value["projectStructure"]["artifacts"][0]["kind"], "warExploded");
         let restored: Settings = serde_json::from_value(value).unwrap();
         assert_eq!(restored, settings);
+    }
+
+    #[test]
+    fn a_web_facet_serves_its_web_root_or_the_folder_of_its_descriptor() {
+        let mut facet = FacetConfig {
+            kind: "web".into(),
+            module: ".".into(),
+            descriptor: "src/main/webapp/WEB-INF/web.xml".into(),
+            web_root: String::new(),
+        };
+        assert_eq!(facet.web_dir(), "src/main/webapp");
+        facet.web_root = " WebRoot ".into();
+        assert_eq!(facet.web_dir(), "WebRoot");
+        // A descriptor that is not a `WEB-INF/web.xml` names no folder at all.
+        facet.web_root = String::new();
+        facet.descriptor = "src/main/resources/META-INF/persistence.xml".into();
+        assert_eq!(facet.web_dir(), "");
     }
 
     #[test]

@@ -170,6 +170,25 @@ impl PathFilter {
         &self.config.0 == extra_roots && self.config.1 == excludes
     }
 
+    /// Whether changing to `(extra_roots, excludes)` only tightens exclusions without
+    /// changing content roots or removing any previously active exclude glob.
+    pub(crate) fn strictly_narrowed(&self, extra_roots: &crate::IndexRoots, excludes: &[String]) -> bool {
+        if self.config.0.include_root != extra_roots.include_root || self.config.0.folders != extra_roots.folders {
+            return false;
+        }
+        if !self.config.1.iter().all(|old| excludes.contains(old)) {
+            return false;
+        }
+        for folder in &self.config.0.folders {
+            let old_set = self.config.0.excludes.get(folder).map(Vec::as_slice).unwrap_or(&self.config.1);
+            let new_set = extra_roots.excludes.get(folder).map(Vec::as_slice).unwrap_or(excludes);
+            if !old_set.iter().all(|old| new_set.contains(old)) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Stable fingerprint of the persisted-scope configuration; a start-up
     /// snapshot is only trusted when this still matches.
     pub(crate) fn stamp(&self) -> String {

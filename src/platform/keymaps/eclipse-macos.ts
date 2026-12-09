@@ -123,6 +123,7 @@ export const eclipseMacos: Record<string, string[]> = {
   "db.findInValue": [],
   "code.reformat": ["Shift+Meta+F"],
   "project.reformatCode": ["Shift+Meta+F"],
+  "vcs.reformatCommitMessage": ["Shift+Meta+F"],
   "code.unwrap": [],
   "find.replaceInFile": [],
   "find.replaceInPath": [],

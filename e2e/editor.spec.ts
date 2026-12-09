@@ -449,15 +449,16 @@ test("Markdown preview highlights ⌘F matches, selected words and scales diagra
     .toEqual(["Order", "Order"]);
   await expect(editor.locator(".cm-selectionMatch")).toHaveCount(3);
 
-  // Pressing ⌘F seeds from the preview selection and highlights current + other matches in the preview.
+  // Pressing ⌘F in the preview opens Find in Preview, seeded from the preview selection, and
+  // highlights the current and other matches there.
   await page.keyboard.press("Meta+f");
-  const find = page.getByRole("textbox", { name: "Find" });
+  const find = page.getByRole("textbox", { name: "Find in Preview" });
   await expect(find).toHaveValue("Order");
   await expect
     .poll(() =>
       page.evaluate(() => ({
-        current: [...(CSS.highlights.get("markdown-find-current") ?? [])].map((r) => (r as Range).toString()),
-        other: [...(CSS.highlights.get("markdown-find") ?? [])].map((r) => (r as Range).toString()),
+        current: [...(CSS.highlights.get("markdown-preview-find-current") ?? [])].map((r) => (r as Range).toString()),
+        other: [...(CSS.highlights.get("markdown-preview-find") ?? [])].map((r) => (r as Range).toString()),
       })),
     )
     .toEqual({ current: ["Order"], other: ["Order", "Order"] });
@@ -553,9 +554,10 @@ test("Markdown preview keeps following find and edits after scrolling the source
   await editor.locator(".cm-scroller").evaluate((el) => (el.scrollTop = 2000));
   await expect.poll(() => preview.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
 
-  await preview.focus();
+  // Find in the source (⌘F in the preview searches the preview itself): the preview follows its matches.
+  await content.focus();
   await page.keyboard.press("Meta+f");
-  const find = page.getByRole("textbox", { name: "Find" });
+  const find = page.getByRole("textbox", { name: "Find", exact: true });
   await find.fill("needle");
   const visibleMatch = () =>
     preview.evaluate((el) => {

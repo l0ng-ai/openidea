@@ -25,6 +25,10 @@ describe("openCodeLocation", () => {
     ],
     ["Kotlin (kotlin-language-server temp copy)", "/private/var/folders/gx/T/kotlinlangserver1146/LocalDate1643.java"],
     ["Python (interpreter stdlib)", "/Users/me/.pyenv/versions/3.11.5/lib/python3.11/argparse.py"],
+    [
+      "C# (Roslyn decompiled source)",
+      "/var/folders/gx/T/MetadataAsSource/3e65/DecompilationMetadataAsSourceFileProvider/d216/JsonConvert.cs",
+    ],
   ])("opens a %s target outside the project as a read-only library source", async (_, path) => {
     expect(isLibraryPath(path)).toBe(false);
     await openCodeLocation(path, { line: 3, col: 1 });

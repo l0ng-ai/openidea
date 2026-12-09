@@ -498,6 +498,50 @@ describe("project view context menu", () => {
       expect(l).not.toContain(fileOnly);
   });
 
+  it("offers only common marks for the selected directories", () => {
+    useProjectRoots.setState({ root: ROOT, detected: [{ path: "src", kind: "source", detectedFrom: "pom.xml" }] });
+    useProject.setState({ settings: { projectStructure: { sourceRoots: ["api"], excluded: ["build"] } } as never });
+    const marks = (...names: string[]) =>
+      sub(contextMenuItems(names.map((name) => node(`${ROOT}/${name}`, true))), "Mark Directory as");
+    expect(marks("docs", "assets")).toEqual([
+      "Sources Root",
+      "Test Sources Root",
+      "Resources Root",
+      "Test Resources Root",
+      "Excluded",
+    ]);
+    expect(marks("src", "api")).toEqual([
+      "Test Sources Root",
+      "Resources Root",
+      "Test Resources Root",
+      "Excluded",
+      "Unmark as Sources Root",
+    ]);
+    expect(marks("src", "build", "assets")).toEqual(["Test Sources Root", "Resources Root", "Test Resources Root"]);
+  });
+
+  it("does not mark a subset when the selection contains a protected or non-directory row", () => {
+    const dir = node(`${ROOT}/assets`, true);
+    useBuildPresentation.setState({ modules: new Map([["app", "maven"]]) });
+    try {
+      for (const other of [
+        node(`${ROOT}/README.md`),
+        node(ROOT, true, true),
+        node(`${ROOT}/app`, true),
+        node(`${SCRATCHES}/outside`, true),
+        node("jar:file:///library.jar!/sources", true),
+        { ...dir, placeholder: "dir" as const },
+        { ...dir, readOnly: true },
+        { ...dir, group: true },
+        { ...dir, virtualFolder: true as const },
+      ]) {
+        expect(sub(contextMenuItems([dir, other]), "Mark Directory as")).toBeUndefined();
+      }
+    } finally {
+      useBuildPresentation.setState({ modules: new Map() });
+    }
+  });
+
   it("offers Reformat Code for a directory and a multiple selection, through the Reformat Code dialog", () => {
     const calls: Array<[string, unknown]> = [];
     disposers.push(

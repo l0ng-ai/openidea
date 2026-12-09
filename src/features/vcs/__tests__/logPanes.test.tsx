@@ -354,14 +354,26 @@ describe("changed files model", () => {
 describe("rename label", () => {
   it("names the original directory of a move, relative to the file's new directory (#3529)", () => {
     // The issue's scenario: `git mv old/original.txt new/moved.txt`.
-    expect(renameFrom("new/moved.txt", "old/original.txt")).toBe("moved from ../old/original.txt");
+    expect(renameFrom("new/moved.txt", "old/original.txt")).toBe("- moved from ../old/original.txt");
     // A rename within one directory stays as written.
-    expect(renameFrom("old/renamed.txt", "old/original.txt")).toBe("renamed from original.txt");
-    expect(renameFrom("b.ts", "a.ts")).toBe("renamed from a.ts");
+    expect(renameFrom("old/renamed.txt", "old/original.txt")).toBe("- renamed from original.txt");
+    expect(renameFrom("b.ts", "a.ts")).toBe("- renamed from a.ts");
     // Moves across the repository root climb with `..` or stay below it.
-    expect(renameFrom("moved.txt", "old/original.txt")).toBe("moved from old/original.txt");
-    expect(renameFrom("new/moved.txt", "original.txt")).toBe("moved from ../original.txt");
-    expect(renameFrom("a/b/c.txt", "a/c.txt")).toBe("moved from ../c.txt");
+    expect(renameFrom("moved.txt", "old/original.txt")).toBe("- moved from old/original.txt");
+    expect(renameFrom("new/moved.txt", "original.txt")).toBe("- moved from ../original.txt");
+  });
+
+  it("follows IDEA's RelativePathCalculator (#8832)", () => {
+    // A file that keeps its name shows only the old directory.
+    expect(renameFrom("src/b/Foo.java", "src/a/Foo.java")).toBe("- moved from ../a/");
+    expect(renameFrom("a/b/c.txt", "a/c.txt")).toBe("- moved from ../");
+    // A new name too: the old path.
+    expect(renameFrom("src/b/Bar.java", "src/a/Foo.java")).toBe("- moved from ../a/Foo.java");
+    // Three or more levels up collapse to `…/`.
+    expect(renameFrom("p/q/r/Foo.java", "s/Foo.java")).toBe("- moved from …/s/");
+    // More than four levels down: the whole old path.
+    expect(renameFrom("Qux.java", "src/c/d/e/f/Qux.java")).toBe("- moved from src/c/d/e/f/Qux.java");
+    expect(renameFrom("Qux.java", "src/c/d/e/Qux.java")).toBe("- moved from src/c/d/e/");
   });
 });
 
@@ -471,9 +483,9 @@ describe("changed files pane", () => {
     });
     useGitLog.setState({ commits: [commit], selected: commit.id, selection: [commit.id] });
     render(<CommitDetails commits={[commit]} />);
-    expect(await screen.findByText("moved from ../old/original.txt")).toBeInTheDocument();
+    expect(await screen.findByText("- moved from ../old/original.txt")).toBeInTheDocument();
     // A rename within one directory keeps naming just the file.
-    expect(screen.getByText("renamed from original.txt")).toBeInTheDocument();
+    expect(screen.getByText("- renamed from original.txt")).toBeInTheDocument();
   });
 
   it("marks symbolic links with the target's folder or file icon and the link arrow (#3777)", async () => {

@@ -384,3 +384,97 @@ fn a_textconv_driver_does_not_shift_the_blamed_lines() {
     let lines = commits(&repo, &fx.dir.join("a.txt"), Some("one\ntwo\nnew\n"));
     assert_eq!(lines, [first.as_str(), second.as_str(), uncommitted().as_str()]);
 }
+
+fn commits_with(repo: &Repo, path: &Path, text: Option<&str>, ignore_whitespace: bool) -> Vec<String> {
+    let options = ide_core::workflow_settings::GitAnnotateSettings { ignore_whitespace, ..Default::default() };
+    repo.blame_with_options(path, text, None, UTF8.into(), options).unwrap().into_iter().map(|l| l.commit).collect()
+}
+
+// The editor ends a line at a lone `\r` too, Git doesn't: each of the editor's lines gets the
+// commit of the Git line it is part of.
+
+#[test]
+fn a_lone_carriage_return_gives_each_editor_line_its_commit() {
+    let fx = Fixture::new();
+    let first = fx.commit("cr.txt", "a\rb\nc\nd\n", "first");
+    let second = fx.commit("cr.txt", "a\rb\nC\nd\n", "second");
+    let repo = fx.repo();
+    let path = fx.dir.join("cr.txt");
+    let expected = [first.clone(), first.clone(), second, first];
+    assert_eq!(commits(&repo, &path, None), expected);
+    assert_eq!(commits(&repo, &path, Some("a\nb\nC\nd\n")), expected);
+    assert_eq!(commits_with(&repo, &path, Some("a\nb\nC\nd\n"), false), expected);
+    assert_eq!(commits_with(&repo, &path, Some("a\nb\nC\nd\n"), true), expected);
+    assert_eq!(fx.blames(), 2, "the revision once with and once without -w");
+}
+
+#[test]
+fn edited_lines_after_a_lone_carriage_return_keep_their_place() {
+    let fx = Fixture::new();
+    let first = fx.commit("cr.txt", "a\nb\nc\rd\n", "first");
+    let second = fx.commit("cr.txt", "a\nB\nc\rd\n", "second");
+    let repo = fx.repo();
+    let path = fx.dir.join("cr.txt");
+    assert_eq!(
+        commits(&repo, &path, Some("A\nB\nc\nd\n")),
+        [uncommitted(), second.clone(), first.clone(), first.clone()]
+    );
+    assert_eq!(commits(&repo, &path, Some("a\nB\nc\nD\n")), [first.clone(), second, first, uncommitted()]);
+
+    let fx = Fixture::new();
+    let first = fx.commit("cr.txt", "a\rb\nc\n", "first");
+    let repo = fx.repo();
+    let path = fx.dir.join("cr.txt");
+    std::fs::write(&path, "a\rB\nc\n").unwrap();
+    assert_eq!(commits(&repo, &path, None), [first.clone(), uncommitted(), first]);
+}
+
+#[test]
+fn editor_lines_with_a_lone_carriage_return_point_at_their_line_in_the_commit() {
+    let fx = Fixture::new();
+    fx.commit("cr.txt", "a\rb\nc\nd\n", "first");
+    let repo = fx.repo();
+    let origins = |ignore_whitespace| {
+        let options = ide_core::workflow_settings::GitAnnotateSettings { ignore_whitespace, ..Default::default() };
+        let lines = repo.blame_with_options(&fx.dir.join("cr.txt"), None, None, UTF8.into(), options).unwrap();
+        lines.into_iter().map(|l| l.origin_line).collect::<Vec<_>>()
+    };
+    assert_eq!(origins(false), [Some(0), Some(1), Some(2), Some(3)]);
+    assert_eq!(origins(true), [Some(0), Some(1), Some(2), Some(3)]);
+
+    // With `-w`, `a\rb` stays the commit's `ab`: both point at it.
+    let fx = Fixture::new();
+    let first = fx.commit("cr.txt", "ab\nnext\n", "first");
+    fx.commit("cr.txt", "a\rb\nnext\n", "second");
+    let repo = fx.repo();
+    let options = ide_core::workflow_settings::GitAnnotateSettings { ignore_whitespace: true, ..Default::default() };
+    let lines = repo.blame_with_options(&fx.dir.join("cr.txt"), None, None, UTF8.into(), options).unwrap();
+    let lines = lines.into_iter().map(|l| (l.commit, l.origin_line)).collect::<Vec<_>>();
+    assert_eq!(lines, [(first.clone(), Some(0)), (first.clone(), Some(0)), (first, Some(1))]);
+}
+
+/// UTF-16LE puts the `0x00` after a `\n` on the next Git line, so Git's lines are not the
+/// decoded ones there: no line may take a commit it isn't from.
+#[test]
+fn utf16_with_a_lone_carriage_return_gives_no_line_a_wrong_commit() {
+    let fx = Fixture::new();
+    let le = |text: &str| {
+        [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect::<Vec<u8>>()
+    };
+    std::fs::write(fx.dir.join("le.txt"), le("a\rb\nc\n")).unwrap();
+    git(&fx.dir, &["add", "-A"]);
+    git(&fx.dir, &["commit", "-q", "-m", "first"]);
+    let first = git(&fx.dir, &["rev-parse", "HEAD"]);
+    std::fs::write(fx.dir.join("le.txt"), le("a\rb\nC\n")).unwrap();
+    git(&fx.dir, &["commit", "-q", "-am", "second"]);
+    let second = git(&fx.dir, &["rev-parse", "HEAD"]);
+    let repo = fx.repo();
+    let lines: Vec<String> = repo
+        .blame(&fx.dir.join("le.txt"), None, None, encoding_rs::UTF_16LE)
+        .unwrap()
+        .into_iter()
+        .map(|l| l.commit)
+        .collect();
+    assert_eq!(lines[..2], [first.as_str(), second.as_str()]);
+    assert!(lines.get(2).is_none_or(|c| *c == second), "{lines:?}");
+}

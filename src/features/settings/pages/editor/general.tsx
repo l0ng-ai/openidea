@@ -546,6 +546,7 @@ const FOLDING = editorPage({
           t: "check",
           key: `${P}.folding.showOutline`,
           label: "Show code folding outline",
+          children: [{ t: "check", key: `${P}.folding.showBottomArrows`, label: "Show bottom arrows" }],
           inline: {
             kind: "select",
             key: `${P}.folding.outlineVisibility`,

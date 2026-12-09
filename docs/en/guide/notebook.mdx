@@ -91,6 +91,12 @@ This needs a language server that supports notebooks: **basedpyright** (the defa
 
 You can change the keys of the run actions in **Settings › Keymap** (search for _Run Cell_), and run them from Find Action. The other keys are handled by the notebook editor itself.
 
+## Run time
+
+Under each code cell OpenIDEA shows **Queued**, a live timer while it runs, and then how long the run took; hover it to see when it ended. A success or failure icon is shown for runs made since you opened the notebook. The file format has no field for success, so after reopening only a run with a traceback is still marked as failed. A collapsed cell hides this line.
+
+Every run writes its times into the notebook file, in each cell's `metadata.execution` fields as other Jupyter tools do, and they are saved with the file. There is no setting to turn this off.
+
 ## Outputs
 
 Outputs are written into the notebook file when you save, the same way Jupyter does.

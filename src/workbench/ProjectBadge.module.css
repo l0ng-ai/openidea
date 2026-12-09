@@ -21,3 +21,24 @@
   height: 100%;
   object-fit: contain;
 }
+.remote {
+  position: relative;
+  overflow: visible;
+}
+.remoteCorner {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 3.5px;
+  background: var(--accent);
+  color: var(--fg-on-accent);
+  --icon-color: currentColor;
+  border: 1.5px solid var(--remote-badge-ring, var(--bg-popup));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-style: normal;
+  pointer-events: none;
+}

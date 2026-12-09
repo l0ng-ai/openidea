@@ -64,6 +64,17 @@ export function ConsoleFindBar({
       e.preventDefault();
       if (e.shiftKey) onPrevious();
       else onNext();
+    } else if (
+      (e.key === "ArrowDown" || e.key === "ArrowUp") &&
+      !e.altKey &&
+      !e.shiftKey &&
+      !hasPrimaryModifier(e) &&
+      e.target === inputRef.current
+    ) {
+      // As in the editor's Find: the arrows step through the matches from the search field.
+      e.preventDefault();
+      if (e.key === "ArrowUp") onPrevious();
+      else onNext();
     } else if (e.key === "F3" || (hasPrimaryModifier(e) && e.key.toLowerCase() === "g")) {
       e.preventDefault();
       if (e.shiftKey) onPrevious();

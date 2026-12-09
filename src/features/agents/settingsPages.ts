@@ -11,6 +11,7 @@ import {
   POLICY_PAGE,
   REGISTRY_PAGE,
   SKILLS_PAGE,
+  SWARM_PAGE,
 } from "./model";
 
 export function activateSettingsPages(): () => void {
@@ -24,6 +25,15 @@ export function activateSettingsPages(): () => void {
       bleed: true,
       keywords: ["agent", "agent setup", "acp", "registry", "install", "update", "Coding Agents", "cli", "model"],
       component: lazyComponent(() => import("./AgentRegistryPage").then((m) => m.AgentRegistryPage)),
+    },
+    {
+      id: SWARM_PAGE,
+      title: "Swarm",
+      group: AGENTS_GROUP,
+      // After Rules & Memory (465), before Skills (470).
+      order: 467,
+      keywords: ["swarm", "machines", "ssh", "remote", "members", "parallel", "coordinator", "member models"],
+      component: lazyComponent(() => import("./SwarmSettingsPage").then((m) => m.SwarmSettingsPage)),
     },
     {
       id: POLICY_PAGE,

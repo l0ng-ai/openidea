@@ -670,6 +670,32 @@ describe("empty results, as IDEA", () => {
 });
 
 describe("Find in Files module picker", () => {
+  it("filters the modules by what is typed in the list", async () => {
+    useProject.setState({
+      project: {
+        root: "/ws",
+        name: "Workspace",
+        trusted: true,
+        isGit: false,
+        workspace: { version: 1, name: "Workspace", projects: ["/ws/nb-api", "/ws/nb-core", "/ws/web"] },
+      } as ProjectInfo,
+    });
+    useFindPopup.setState({ scopeTab: "module", module: "/ws/nb-api" });
+    render(<FindInFilesOverlay />);
+    act(() => showFindPopup(false, { query: "order" }));
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Module" }));
+    const list = screen.getByRole("listbox", { name: "Module" });
+    fireEvent.change(screen.getByPlaceholderText("Search…"), { target: { value: "core" } });
+    expect(
+      within(list)
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toEqual(["nb-core/ws/nb-core"]);
+    fireEvent.keyDown(list, { key: "Escape" });
+    useProject.setState({ project: null });
+  });
+
   it("shows module names as written in Chinese and translates only the unnamed project", async () => {
     const { _resetI18nForTests, setLocale, tx } = await import("@/platform/i18n");
     await setLocale("zh");

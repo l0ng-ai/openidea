@@ -1,4 +1,11 @@
-.full {
+/* The clicked image thumbnail as a floating card; the card chrome itself (`.card`, `.cardHead`,
+   `.cardPath`) comes from ReferenceChip.module.css so previews of images and files match.
+   Unlike the hover cards, the card grows as large as the Dialog it replaces. */
+.popup {
+  pointer-events: auto;
+  max-width: min(90vw, 1000px);
+}
+.image {
   display: block;
   max-width: 100%;
   max-height: 70vh;

@@ -172,18 +172,21 @@ impl Call {
     }
     pub async fn resolve_readable(&self, path: &str) -> IdeResult<PathBuf> {
         let root = self.root().to_path_buf();
-        let mut roots = self.project.content_roots();
-        roots.extend(self.host.mcp_reports.libraries(&self.host.mcp_windows(self.root())));
-        roots.extend(
-            self.project
-                .settings
-                .effective()
-                .project_structure
-                .libraries
-                .iter()
-                .flat_map(|l| l.sources.iter().chain(&l.classes).chain(&l.javadocs))
-                .map(|p| self.root().join(p)),
-        );
+        let mut roots = Vec::new();
+        if self.project.is_trusted() {
+            roots = self.project.content_roots();
+            roots.extend(self.host.mcp_reports.libraries(&self.host.mcp_windows(self.root())));
+            roots.extend(
+                self.project
+                    .settings
+                    .effective()
+                    .project_structure
+                    .libraries
+                    .iter()
+                    .flat_map(|l| l.sources.iter().chain(&l.classes).chain(&l.javadocs))
+                    .map(|p| self.root().join(p)),
+            );
+        }
         let path = path.to_owned();
         self.host
             .blocking(move || {

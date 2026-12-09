@@ -48,7 +48,12 @@ async fn run_once(
     let launch = spec.clone();
     let launch = tokio::task::spawn_blocking({
         let root = root.clone();
-        move || launch.resolve_for_launch_with_copilot_env(&root, strip_ambient)
+        move || {
+            launch
+                .resolve_for_launch_with_copilot_env(&root, strip_ambient)?
+                .prepare_node(&root)
+                .map_err(|error| error.message)
+        }
     })
     .await
     .map_err(|e| e.to_string())??;

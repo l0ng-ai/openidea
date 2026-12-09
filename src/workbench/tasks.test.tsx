@@ -217,6 +217,62 @@ describe("cancelling", () => {
     expect(task("indexing")?.cancel).toBeUndefined();
   });
 
+  it("merges backend Indexing task events with indexState into a single Background Tasks row", () => {
+    vi.useFakeTimers();
+    const uninstall = installTaskEvents();
+    try {
+      emitLocalIdeEvent({ type: "indexState", indexing: true, files: 1000, symbols: 5000 });
+      emitLocalIdeEvent({
+        type: "task",
+        id: 77,
+        title: "Indexing",
+        message: "Scanning files…",
+        fraction: null,
+        done: false,
+        cancellable: false,
+      });
+      vi.advanceTimersByTime(600);
+      expect(useTasks.getState().tasks).toHaveLength(1);
+      expect(task("indexing")).toMatchObject({
+        title: "Indexing",
+        message: "Scanning files…",
+        uncancellable: "Code insight needs the index; it can't be stopped",
+      });
+
+      emitLocalIdeEvent({
+        type: "task",
+        id: 77,
+        title: "Indexing",
+        message: "50 / 100 files",
+        fraction: 0.5,
+        done: false,
+        cancellable: false,
+      });
+      emitLocalIdeEvent({ type: "indexState", indexing: true, files: 1050, symbols: 5200 });
+      expect(useTasks.getState().tasks).toHaveLength(1);
+      expect(task("indexing")).toMatchObject({
+        message: "50 / 100 files",
+        fraction: 0.5,
+      });
+
+      emitLocalIdeEvent({
+        type: "task",
+        id: 77,
+        title: "Indexing",
+        message: null,
+        fraction: 1,
+        done: true,
+        cancellable: false,
+      });
+      emitLocalIdeEvent({ type: "indexState", indexing: false, files: 1050, symbols: 5200 });
+      expect(useTasks.getState().indexing).toBeNull();
+      vi.advanceTimersByTime(600);
+      expect(useTasks.getState().tasks).toEqual([]);
+    } finally {
+      uninstall();
+    }
+  });
+
   it("backend tasks: cancellable ones cancel through cancel_task, the others say they can't", () => {
     vi.useFakeTimers();
     const uninstall = installTaskEvents();

@@ -63,6 +63,34 @@ fn round_trip() {
 }
 
 #[test]
+fn compose_override_round_trips_in_shared_and_local_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = [user_configs_path(dir.path()), dir.path().join(".openidea/run.local.toml")];
+    fs::create_dir_all(paths[0].parent().unwrap()).unwrap();
+    for (i, path) in paths.iter().enumerate() {
+        fs::write(
+            path,
+            format!(
+                r#"[[configurations]]
+id = "app-{i}"
+command = "node"
+compose-override = {{ ports = [], run-options = "" }}
+"#
+            ),
+        )
+        .unwrap();
+    }
+    let configs = load_user_configs(dir.path()).unwrap();
+    assert_eq!(configs.len(), 2);
+    save_user_configs(dir.path(), &configs).unwrap();
+    for path in paths {
+        let saved = fs::read_to_string(path).unwrap();
+        assert!(saved.contains("compose-override = { ports = [], run-options = \"\" }"), "{saved}");
+    }
+    assert_eq!(load_user_configs(dir.path()).unwrap(), configs);
+}
+
+#[test]
 fn docker_detach_round_trips_in_project_params() {
     let dir = tempfile::tempdir().unwrap();
     let mut configs = sample();
@@ -76,6 +104,27 @@ fn docker_detach_round_trips_in_project_params() {
     assert!(project.contains("params = { detach = \"true\" }"), "{project}");
     assert!(project.contains("params = { detach = \"false\" }"), "{project}");
     assert_eq!(load_user_configs(dir.path()).unwrap(), configs);
+}
+
+#[test]
+fn explicitly_local_run_does_not_inherit_the_default_after_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut configs = sample();
+    configs[0].extras.target = Some(String::new());
+    save_user_configs(dir.path(), &configs).unwrap();
+    assert_eq!(load_user_configs(dir.path()).unwrap(), configs);
+}
+
+#[test]
+fn target_decoding_discards_only_nonempty_whitespace() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = user_configs_path(dir.path());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    for (target, expected) in [("", Some("")), (" \t ", None), ("stack", Some("stack")), (" stack ", Some(" stack "))] {
+        fs::write(&path, format!("[[configurations]]\ncommand = \"node\"\ntarget = {target:?}\n")).unwrap();
+        let configs = load_user_configs(dir.path()).unwrap();
+        assert_eq!(configs[0].extras.target.as_deref(), expected, "target = {target:?}");
+    }
 }
 
 #[test]

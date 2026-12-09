@@ -17,7 +17,8 @@ test("Reformat File aligns scope and option controls and supports arrow-key scop
   const scope = dialog.getByRole("group", { name: "Scope" });
   const selected = scope.getByRole("radio", { name: "Selected text" });
   await expect(selected).toBeChecked();
-  await expect(scope.getByRole("radio").first()).toHaveAccessibleName("Selected text");
+  await expect(scope.getByRole("radio").first()).toHaveAccessibleName("Only VCS changed text");
+  await expect(scope.getByRole("radio").nth(1)).toHaveAccessibleName("Selected text");
   await selected.press("ArrowDown");
   await expect(scope.getByRole("radio", { name: "Whole file" })).toBeChecked();
 

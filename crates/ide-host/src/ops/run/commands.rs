@@ -23,6 +23,23 @@ pub async fn run_dotnet_resolve(host: &Host, window: &str, config: RunConfig, de
     Ok(config)
 }
 
+/// Builds a .NET test project and lists its tests without running them (Unit Tests tool window).
+#[command(trust = trusted)]
+pub async fn run_dotnet_discover_tests(
+    host: &Host,
+    window: &str,
+    project: String,
+    framework: String,
+    request: ide_core::RequestId,
+) -> IdeResult<ide_run::dotnet_tests::DotnetTestDiscovery> {
+    host.require_trust(window)?;
+    let path = host.project(window)?.root.join(project);
+    let cancel = host.begin_project_request(window, request);
+    let result = host.blocking(move || ide_run::dotnet_tests::discover(&path, &framework, &cancel)).await;
+    host.end_request(request);
+    result
+}
+
 /// The tests of an `xcodebuild test` result bundle, as `xcresulttool` reports them (JSON).
 #[command(trust = trusted)]
 pub async fn run_xcode_test_results(host: &Host, window: &str, bundle: std::path::PathBuf) -> IdeResult<String> {
@@ -594,6 +611,7 @@ ide_command::domain!(
     run_commands:
     run_application_build,
     run_application_publish,
+    run_dotnet_discover_tests,
     run_dotnet_resolve,
     run_xcode_test_results,
     run_env_files,

@@ -1,8 +1,9 @@
 /**
  * Exception breakpoints: the filters each adapter offers (`exceptionBreakpointFilters`,
  * cached per adapter so the Breakpoints dialog can show them without a session) and the
- * user's choices (filter id → enabled), persisted per project and mirrored to the backend,
- * which applies them to every session (adapter defaults for filters without a choice).
+ * user's choices (filter id → enabled) and conditions, persisted per project and mirrored to
+ * the backend, which applies them to every session (adapter defaults for filters without a
+ * choice).
  */
 import { create } from "zustand";
 import { useProject } from "@/platform/project";
@@ -12,11 +13,14 @@ interface ExceptionState {
   root: string | null;
   /** Explicit choices; filters without one use the adapter's default. */
   choices: Record<string, boolean>;
+  /** `adapter:filter` → the condition that filter is limited to. */
+  conditions: Record<string, string>;
   /** Adapter name → filters it offered last time. */
   known: Record<string, ExceptionFilter[]>;
 }
 
 const CHOICES_PREFIX = "openidea.debugger.exceptions:";
+const CONDITIONS_PREFIX = "openidea.debugger.exceptionConditions:";
 const KNOWN_KEY = "openidea.debugger.exceptionFilters";
 
 function readJson(key: string): unknown {
@@ -40,6 +44,11 @@ export function sanitizeChoices(raw: unknown): Record<string, boolean> {
   return Object.fromEntries(Object.entries(raw).filter((e): e is [string, boolean] => typeof e[1] === "boolean"));
 }
 
+export function sanitizeConditions(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  return Object.fromEntries(Object.entries(raw).filter((e): e is [string, string] => typeof e[1] === "string"));
+}
+
 export function sanitizeKnown(raw: unknown): Record<string, ExceptionFilter[]> {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
   const out: Record<string, ExceptionFilter[]> = {};
@@ -48,17 +57,19 @@ export function sanitizeKnown(raw: unknown): Record<string, ExceptionFilter[]> {
     const filters = list.filter(
       (f): f is ExceptionFilter => !!f && typeof f.filter === "string" && typeof f.label === "string",
     );
+    // netcoredbg filters cached under their ids, before the IDE named them: the seeds are better.
+    if (adapter === "netcoredbg" && filters.some((f) => f.label === f.filter)) continue;
     if (filters.length) out[adapter] = filters;
   }
   return out;
 }
 
-const seed = (filter: string, label: string, def = false): ExceptionFilter => ({
+const seed = (filter: string, label: string, def = false, supportsCondition = false): ExceptionFilter => ({
   filter,
   label,
   description: null,
   default: def,
-  supportsCondition: false,
+  supportsCondition,
 });
 
 /**
@@ -73,6 +84,10 @@ export const BUILTIN_FILTERS: Record<string, ExceptionFilter[]> = {
   ],
   "java-debug": [seed("caught", "Caught Exceptions"), seed("uncaught", "Uncaught Exceptions")],
   "js-debug": [seed("all", "Caught Exceptions"), seed("uncaught", "Uncaught Exceptions")],
+  netcoredbg: [
+    seed("user-unhandled", "User-Unhandled Exceptions", false, true),
+    seed("all", "All Exceptions", false, true),
+  ],
   codelldb: [
     seed("rust_panic", "Rust: on panic", true),
     seed("cpp_throw", "C++: on throw"),
@@ -91,9 +106,18 @@ export function filterHint(adapter: string, filter: string): string | null {
     : null;
 }
 
+/**
+ * The field under a filter that takes a condition. Only netcoredbg's has one: its syntax is a list
+ * of exception types, where js-debug's and CodeLLDB's conditions are expressions.
+ */
+export function conditionField(adapter: string): { label: string; placeholder: string } | null {
+  return adapter === "netcoredbg" ? { label: "Exception types", placeholder: "System.IO.IOException" } : null;
+}
+
 export const useExceptionBreakpoints = create<ExceptionState>(() => ({
   root: null,
   choices: {},
+  conditions: {},
   known: { ...BUILTIN_FILTERS, ...sanitizeKnown(readJson(KNOWN_KEY)) },
 }));
 
@@ -163,16 +187,18 @@ async function push() {
   if (!isTauri() || !useExceptionBreakpoints.getState().root || useProject.getState().project?.trusted === false)
     return;
   try {
-    await call(commands.debugSetExceptionBreakpoints(useExceptionBreakpoints.getState().choices));
+    const { choices, conditions } = useExceptionBreakpoints.getState();
+    await call(commands.debugSetExceptionBreakpoints(choices, conditions));
   } catch (e) {
     console.warn("debugSetExceptionBreakpoints failed", e);
   }
 }
 
-/** Loads the project's choices and sends them to the backend. */
+/** Loads the project's choices and conditions and sends them to the backend. */
 export function loadExceptionBreakpoints(root: string | null) {
   const choices = root ? sanitizeChoices(readJson(CHOICES_PREFIX + root)) : {};
-  useExceptionBreakpoints.setState({ root, choices });
+  const conditions = root ? sanitizeConditions(readJson(CONDITIONS_PREFIX + root)) : {};
+  useExceptionBreakpoints.setState({ root, choices, conditions });
   void push();
 }
 
@@ -183,6 +209,18 @@ export function setExceptionFilter(adapter: string, filter: string, enabled: boo
   const next = { ...choices, [key]: enabled };
   useExceptionBreakpoints.setState({ choices: next });
   if (root) writeJson(CHOICES_PREFIX + root, next);
+  void push();
+}
+
+export function setExceptionCondition(adapter: string, filter: string, condition: string) {
+  const { root, conditions } = useExceptionBreakpoints.getState();
+  const key = choiceKey(adapter, filter);
+  const value = condition.trim();
+  if ((conditions[key] ?? "") === value) return;
+  const next = { ...conditions, [key]: value };
+  if (!value) delete next[key];
+  useExceptionBreakpoints.setState({ conditions: next });
+  if (root) writeJson(CONDITIONS_PREFIX + root, next);
   void push();
 }
 

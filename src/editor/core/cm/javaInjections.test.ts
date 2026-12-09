@@ -71,6 +71,34 @@ describe("Java annotation string languages", () => {
     ]);
   });
 
+  it("highlights SQL in MyBatis @Select, @Insert, @Update and @Delete, but not a <script> statement", () => {
+    const doc = `import org.apache.ibatis.annotations.*;
+interface UserMapper {
+  @Select("SELECT id, name FROM user WHERE id = #{id}")
+  User find(long id);
+  @Insert({"INSERT INTO user (name)", " VALUES (#{name})"})
+  void add(User user);
+  @Update("UPDATE user SET name = #{name}")
+  void rename(User user);
+  @Delete("DELETE FROM user WHERE id = 2")
+  void remove(long id);
+}`;
+    expectTokens(doc, [
+      ["SELECT", t.keyword],
+      ["FROM", t.keyword],
+      ["INSERT", t.keyword],
+      ["VALUES", t.keyword],
+      ["UPDATE", t.keyword],
+      ["DELETE", t.keyword],
+      ["2", t.number],
+    ]);
+    expectPlainString(
+      'import org.apache.ibatis.annotations.Select;\ninterface M { @Select("<script>select 1</script>") void f(); }',
+      "select",
+    );
+    expectPlainString('import com.example.Select;\ninterface M { @Select("select 1") void f(); }', "select");
+  });
+
   it("resolves the annotation through a package import or its qualified name", () => {
     expectTokens('import org.springframework.data.jpa.repository.*;\ninterface R { @Query("select 1") void f(); }', [
       ["select", t.keyword],

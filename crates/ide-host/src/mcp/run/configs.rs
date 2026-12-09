@@ -512,7 +512,8 @@ fn java_main_class(args: &[String]) -> (Option<&str>, Option<bool>) {
             i += 2;
             continue;
         }
-        if !a.starts_with('-') {
+        // `@file` is an argument file of VM options.
+        if !a.starts_with(['-', '@']) {
             return (Some(a), test);
         }
         i += 1;
@@ -721,6 +722,15 @@ pub(crate) async fn before_launch(
     Ok(None)
 }
 
+fn describe_compose_override(config: &RunConfig, out: &mut String, indent: &str) {
+    if let Some(pair) = &config.extras.compose_override {
+        out.push_str(&format!(
+            "\n{indent}Compose override: ports {:?}, run options {:?}",
+            pair.ports, pair.run_options
+        ));
+    }
+}
+
 /// The before-launch tasks of `config` as the confirmation lists them, nested ones indented.
 fn describe_before_launch(
     config: &RunConfig,
@@ -740,6 +750,7 @@ fn describe_before_launch(
                 Some(other) => {
                     let line = if other.extras.compound.is_empty() { command_line(other) } else { "compound".into() };
                     out.push_str(&format!("\n{indent}Run '{}': {line}", other.name));
+                    describe_compose_override(other, out, &indent);
                     if !chain.contains(&other.id) {
                         describe_before_launch(other, configs, depth + 1, chain, out);
                     }
@@ -772,6 +783,7 @@ pub(crate) fn confirmation_detail(
     if let Some(target) = config.extras.target.as_deref().filter(|t| !t.is_empty()) {
         detail.push_str(&format!("\non run target {target}"));
     }
+    describe_compose_override(config, &mut detail, "");
     let mut tasks = String::new();
     describe_before_launch(config, configs, 0, &mut Vec::new(), &mut tasks);
     if !tasks.is_empty() {
@@ -990,6 +1002,8 @@ mod tests {
         assert_eq!(java_main_class(&strings(&["-classpath", TEST_CLASSPATH, "T"])), (Some("T"), Some(true)));
         assert_eq!(java_main_class(&strings(&["-cp", "lib/*", "Main"])), (Some("Main"), None));
         assert_eq!(java_main_class(&strings(&["-jar", "app.jar"])), (None, None));
+        let argfile = strings(&["@opts.vmoptions", "-cp", CLASSPATH, "com.example.App"]);
+        assert_eq!(java_main_class(&argfile), (Some("com.example.App"), Some(false)));
     }
 
     #[test]
@@ -1027,6 +1041,25 @@ mod tests {
             debug_adapter: None,
             allow_parallel: false,
             extras: Default::default(),
+        }
+    }
+
+    #[test]
+    fn confirmation_includes_compose_overrides_for_the_run_and_its_prerequisites() {
+        let mut c = config();
+        c.extras.compose_override =
+            Some(ide_run::ComposeOverride { ports: vec!["8100:80".into()], run_options: "--no-deps".into() });
+        let mut child = c.clone();
+        child.id = "prepare".into();
+        child.extras.compose_override.as_mut().unwrap().run_options = "--label stage=setup".into();
+        c.extras.before_launch.push(ide_run::BeforeLaunchTask {
+            kind: "run".into(),
+            target: child.id.clone(),
+            ..Default::default()
+        });
+        let detail = confirmation_detail(&c, "", &Default::default(), &[], &[child]);
+        for expected in ["8100:80", "--no-deps", "--label stage=setup"] {
+            assert!(detail.contains(expected), "{detail}");
         }
     }
 

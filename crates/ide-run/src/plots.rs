@@ -106,12 +106,26 @@ mod tests {
         install(&plots.backend).unwrap();
         let mut env = BTreeMap::new();
         add(&mut env, &plots, None).unwrap();
-        let script = "import matplotlib.pyplot as plt\n\
-            plt.plot([1, 2]); plt.figure(); plt.plot([2, 1])\n\
-            plt.show()\n\
-            f = plt.figure(); plt.plot([3, 1]); f.show()\n\
-            plt.show()\n\
-            print(plt.get_backend())\n";
+        let script = r"
+import os
+from pathlib import Path
+import matplotlib.pyplot as plt
+
+plt.plot([1, 2]); plt.figure(); plt.plot([2, 1])
+directory = Path(os.environ['OPENIDEA_PLOTS_DIR'])
+directory.touch()
+try:
+    plt.show()
+except FileExistsError:
+    pass
+else:
+    raise AssertionError('expected a file in place of the plots directory to block the save')
+directory.unlink()
+plt.show()
+f = plt.figure(); plt.plot([3, 1]); f.show()
+plt.show()
+print(plt.get_backend())
+";
         let out = Command::new(python).args(["-c", script]).envs(&env).output().unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "module://openidea_matplotlib_backend");

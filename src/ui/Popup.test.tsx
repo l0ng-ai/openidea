@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { getContext, setContext } from "@/platform/context";
 import { registerAction } from "@/platform/actions";
@@ -594,6 +594,46 @@ describe("Menu action enablement", () => {
       act(() => showContextMenu({ x: 0, y: 0 }, rows(3)));
       expect(document.querySelectorAll("[data-menu-number]")).toHaveLength(0);
       act(() => hideContextMenu());
+    });
+  });
+
+  describe("a context menu opened by the right button's press", () => {
+    const open = (items: Parameters<typeof showContextMenu>[1]) => {
+      render(<ContextMenuHost />);
+      fireEvent.mouseDown(document.body, { button: 2, clientX: 10, clientY: 10 });
+      act(() => showContextMenu({ clientX: 10, clientY: 10 }, items));
+    };
+    afterEach(() => act(() => hideContextMenu()));
+
+    it("runs the row the button is released over after dragging onto it", () => {
+      const run = vi.fn();
+      open([
+        { label: "Annotate", run },
+        { label: "Disabled", disabled: true, run },
+      ]);
+      fireEvent.mouseUp(screen.getByRole("menuitem", { name: "Disabled" }), { button: 2, clientX: 40, clientY: 50 });
+      expect(run).not.toHaveBeenCalled();
+      expect(useContextMenuStore.getState().menu).not.toBeNull();
+    });
+
+    it("runs an enabled row released over", () => {
+      const run = vi.fn();
+      open([{ label: "Annotate", run }]);
+      fireEvent.mouseUp(screen.getByRole("menuitem", { name: "Annotate" }), { button: 2, clientX: 40, clientY: 30 });
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(useContextMenuStore.getState().menu).toBeNull();
+    });
+
+    it("stays open after a plain right-click, and closes on a release outside after dragging", () => {
+      const run = vi.fn();
+      open([{ label: "Annotate", run }]);
+      fireEvent.mouseUp(screen.getByRole("menuitem", { name: "Annotate" }), { button: 2, clientX: 11, clientY: 10 });
+      expect(useContextMenuStore.getState().menu).not.toBeNull();
+      act(() => hideContextMenu());
+      open([{ label: "Annotate", run }]);
+      fireEvent.mouseUp(document.body, { button: 2, clientX: 300, clientY: 300 });
+      expect(run).not.toHaveBeenCalled();
+      expect(useContextMenuStore.getState().menu).toBeNull();
     });
   });
 });

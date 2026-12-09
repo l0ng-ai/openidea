@@ -18,6 +18,7 @@ import { defineViewUiPoints } from "../uiPoints";
 import { clearUiContributions, syncUiContributions } from "../projection";
 import { usePlugins } from "../store";
 import * as ptyModule from "../views/ptyBridge";
+import { clearPendingViewMessages, deliverViewMessage, onViewMessage } from "../views/viewStore";
 import { FRAME_TAG, frameDocument } from "../views/frame";
 import {
   WebView,
@@ -671,6 +672,53 @@ describe("WebView", () => {
       undefine();
       useProject.setState({ project: prevProject });
       resetToolWindowLayout();
+    }
+  });
+
+  it("buffers cold-start viewMessage deliveries until a frame mounts and finishes loading", async () => {
+    const sniffed: string[] = [];
+    const offSniffer = onViewMessage("acme.draw", "draw", (m) => sniffed.push(m));
+    let resolveUrl!: (url: string) => void;
+    setPluginsBackend({
+      ...createMemoryPluginsBackend(),
+      webPageUrl: () => new Promise<string>((resolve) => void (resolveUrl = resolve)),
+    });
+    usePlugins.setState({
+      plugins: [{ id: "acme.draw", enabled: true, hasCode: true, capabilities: [] } as unknown as PluginInfo],
+    });
+    try {
+      // 1. Message arrives before the WebView has mounted or resolved its URL.
+      deliverViewMessage("acme.draw", "draw", JSON.stringify({ op: "mcp-navigate", category: "Pod" }));
+      expect(sniffed).toHaveLength(1);
+
+      const view = render(<WebView pluginId="acme.draw" view="draw" label="Draw" />);
+      expect(view.container.querySelector("iframe")).toBeNull();
+
+      // 2. URL resolves to a non-blank page; iframe mounts, still loading.
+      act(() => resolveUrl("https://plugin.invalid/draw"));
+      const { frame, posted } = await frameOf(view.container);
+      expect(posted.some((m) => typeof m.text === "string" && m.text.includes("mcp-navigate"))).toBe(false);
+
+      // 3. Second message arrives while the iframe is mounted but before load completes.
+      deliverViewMessage("acme.draw", "draw", JSON.stringify({ op: "mcp-navigate", category: "Service" }));
+      expect(posted.some((m) => typeof m.text === "string" && m.text.includes("mcp-navigate"))).toBe(false);
+
+      // 4. Iframe load flushes both messages in order.
+      fireEvent.load(frame);
+      await waitFor(() =>
+        expect(posted.filter((m) => typeof m.text === "string" && m.text.includes("mcp-navigate"))).toHaveLength(2),
+      );
+      const texts = posted.filter((m) => typeof m.text === "string").map((m) => m.text as string);
+      expect(texts[0]).toContain('"Pod"');
+      expect(texts[1]).toContain('"Service"');
+
+      // 5. After load, subsequent messages deliver immediately.
+      deliverViewMessage("acme.draw", "draw", JSON.stringify({ op: "mcp-navigate", category: "Node" }));
+      expect(posted.some((m) => typeof m.text === "string" && m.text.includes('"Node"'))).toBe(true);
+      view.unmount();
+    } finally {
+      offSniffer();
+      clearPendingViewMessages();
     }
   });
 });

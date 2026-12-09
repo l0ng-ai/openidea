@@ -1,26 +1,32 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  addContributedScheme,
   addContributedTheme,
   BUILTIN_THEMES,
   isBuiltinTheme,
   isThemeAvailable,
+  parsePluginSchemeRef,
+  pluginSchemeRef,
   parsePluginThemeRef,
   pluginThemeRef,
+  schemeGroups,
   themeChoices,
   themeGroups,
   themeKind,
+  useContributedSchemes,
   useContributedThemes,
 } from "./themes";
-import { _setSchemeSource, effectiveScheme, schemeCss, schemeTokens, themeScheme } from "./colorScheme";
+import { _setSchemeSource, effectiveScheme, listSchemes, schemeCss, schemeTokens, themeScheme } from "./colorScheme";
 import {
   applyThemeAttributes,
   resolveTheme,
   resolveThemeChoice,
   resolveThemeId,
+  schemeSelectOptions,
   themeSelectOptions,
 } from "@/workbench/theme";
-import { themeItems } from "@/workbench/quickSwitch";
+import { colorSchemeItems, themeItems } from "@/workbench/quickSwitch";
 import { validateSettings } from "@/features/settings/model/schema";
 import { applyPluginTheme } from "@/features/plugins/bridge";
 
@@ -175,5 +181,39 @@ describe("plugin themes", () => {
     for (const bad of ["plugin:", "plugin:/night", "plugin:acme/", "acme/night", 3])
       expect(parsePluginThemeRef(bad)).toBeNull();
     expect(validateSettings({ appearance: { theme: "plugin:/x" } }).appearance.theme).toBe("light");
+  });
+});
+
+describe("plugin schemes", () => {
+  const ref = pluginSchemeRef("acme.night", "night");
+  afterEach(() => useContributedSchemes.setState({ schemes: [] }));
+
+  it("groups a theme's editor colours under its plugin and lists them as schemes", () => {
+    addContributedScheme({
+      id: ref,
+      label: "Night",
+      kind: "dark",
+      origin: "Acme",
+      tokens: { "--syn-keyword": "#123456" },
+    });
+    expect(listSchemes({})).toContainEqual(expect.objectContaining({ id: ref, name: "Night", pluginId: "acme.night" }));
+    expect(schemeGroups().map((g) => [g.origin, g.schemes.map((s) => s.label)])).toEqual([["Acme", ["Night"]]]);
+    expect(schemeSelectOptions({}, ref).slice(-2)).toEqual([
+      { value: "plugin-scheme-group:acme.night", label: "Acme", section: true },
+      { value: ref, label: "Night" },
+    ]);
+    const headers = colorSchemeItems(ref).flatMap((item) => (item.kind === "header" ? [item.label] : []));
+    expect(headers).toEqual(["Acme"]);
+    expect(colorSchemeItems(ref).find((item) => "checked" in item && item.checked)).toMatchObject({ label: "Night" });
+  });
+
+  it("keeps a selected scheme listed while its plugin is off and parses refs strictly", () => {
+    expect(parsePluginSchemeRef(ref)).toEqual({ pluginId: "acme.night", themeId: "night" });
+    for (const bad of ["plugin-scheme:", "plugin-scheme:/night", "plugin-scheme:acme/", "plugin:acme/night", 3])
+      expect(parsePluginSchemeRef(bad)).toBeNull();
+    expect(schemeSelectOptions({}, ref).slice(-2)).toMatchObject([
+      { value: "plugin-scheme-group:acme.night", label: "acme.night", section: true },
+      { value: ref, label: "night", detail: "Plugin not enabled" },
+    ]);
   });
 });

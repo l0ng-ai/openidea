@@ -22,18 +22,23 @@ import styles from "./common.module.css";
 
 interface DialogEntry {
   id: number;
+  key?: string;
   render: (close: () => void) => ReactNode;
 }
 
 const useVcsDialogs = create<{ stack: DialogEntry[] }>(() => ({ stack: [] }));
 let seq = 0;
 
-/** Shows `render(close)` above the workbench; returns `close`. */
-export function openDialog(render: (close: () => void) => ReactNode): () => void {
+const closeEntry = (id: number) => useVcsDialogs.setState((s) => ({ stack: s.stack.filter((e) => e.id !== id) }));
+
+/** Whether a dialog opened with `key` is showing. */
+export const isDialogOpen = (key: string) => useVcsDialogs.getState().stack.some((e) => e.key === key);
+
+/** Shows `render(close)` above the workbench; returns `close`. `key` names it for `isDialogOpen`. */
+export function openDialog(render: (close: () => void) => ReactNode, key?: string): () => void {
   const id = ++seq;
-  const close = () => useVcsDialogs.setState((s) => ({ stack: s.stack.filter((e) => e.id !== id) }));
-  useVcsDialogs.setState((s) => ({ stack: [...s.stack, { id, render }] }));
-  return close;
+  useVcsDialogs.setState((s) => ({ stack: [...s.stack, { id, key, render }] }));
+  return () => closeEntry(id);
 }
 
 export function VcsDialogHost() {
@@ -41,9 +46,7 @@ export function VcsDialogHost() {
   return (
     <>
       {stack.map((e) => (
-        <Fragment key={e.id}>
-          {e.render(() => useVcsDialogs.setState((s) => ({ stack: s.stack.filter((x) => x.id !== e.id) })))}
-        </Fragment>
+        <Fragment key={e.id}>{e.render(() => closeEntry(e.id))}</Fragment>
       ))}
     </>
   );

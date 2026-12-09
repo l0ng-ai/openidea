@@ -358,6 +358,35 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
     syncingDiff.current = false;
   }, [diffToReveal]);
 
+  // A blame click navigates to the commit and preselects the annotated file, as IDEA's
+  // changes browser does. Consume the request once this commit's files are in.
+  const revealFile = useGitLog((s) => s.revealFile);
+  const consumeRevealFile = useEffectEvent((path: string) => {
+    const hit = (files ?? []).find(
+      (f) =>
+        absolutePath(f.path, f.repo ?? commitRoot ?? undefined) === path ||
+        (f.oldPath != null && absolutePath(f.oldPath, f.repo ?? commitRoot ?? undefined) === path),
+    );
+    useGitLog.setState({ revealFile: null });
+    if (!hit) return;
+    const rel = changeTreePath(hit);
+    const key = `f:${rel}`;
+    const sel = new Set([key]);
+    setSelectedKeys(sel);
+    // Mirror a user click: selection previews the file (and reveals it below).
+    previewSelection(sel);
+    setExpanded((current) => {
+      const next = new Set(current ?? allDirs);
+      for (const dir of allDirs) if (rel.startsWith(dir.slice(2) + "/")) next.add(dir);
+      return next;
+    });
+    setDiffToReveal({ key });
+  });
+  useEffect(() => {
+    if (!active || !files || !revealFile || revealFile.id !== selected) return;
+    consumeRevealFile(revealFile.path);
+  }, [active, files, revealFile, selected]);
+
   useEffect(() => {
     if (!active) return;
     useLogChanges.setState({ commits: chosen, all: ordered, selected: chosenChanges });

@@ -127,6 +127,26 @@ describe("Tomcat Local", () => {
     expect(list.getByRole("button", { name: /^2\.\s?Build$/ })).toBeTruthy();
     expect(screen.getByRole("checkbox", { name: "Focus tool window" })).toBeTruthy();
   });
+  it("keeps the HTTP port empty while the user retypes it (#8967)", () => {
+    const initial = newConfigOfType(tomcatType, []);
+    initial.params = { ...initial.params, tomcatHome: "/tomcat" };
+    function Form() {
+      const [config, setConfig] = useState(initial);
+      return <TomcatSettings config={config} onChange={setConfig} />;
+    }
+    render(<Form />);
+    const port = screen.getByRole("textbox", { name: "HTTP port" }) as HTMLInputElement;
+    expect(port.value).toBe("8080");
+    // Deleting the last digit used to fall back to the default and put "8080" back.
+    fireEvent.change(port, { target: { value: "" } });
+    expect(port.value).toBe("");
+    fireEvent.change(port, { target: { value: "9" } });
+    expect(port.value).toBe("9");
+    fireEvent.change(port, { target: { value: "9090" } });
+    expect(port.value).toBe("9090");
+    cleanup();
+  });
+
   it("saves the artifact Build next to build tool steps", () => {
     const config = newConfigOfType(tomcatType, []);
     const beforeLaunch = [

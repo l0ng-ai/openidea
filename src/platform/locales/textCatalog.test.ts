@@ -283,6 +283,7 @@ const UNTRANSLATED = new Set<string>([
   "git pull --rebase",
   "go env GOPATH",
   "java.lang.IllegalStateException, com.example.Outer$Failure",
+  "System.IO.IOException",
   "kebab-case",
   "KEY=value; OTHER=value",
   "main.py",

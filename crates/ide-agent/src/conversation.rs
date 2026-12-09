@@ -157,6 +157,42 @@ impl Conversation {
         changed.map(|i| (parent, i))
     }
 
+    /// Native question and subagent identifiers may be reused by the next provider.
+    /// Give retired cards private IDs and keep their recorded conversations reachable.
+    pub fn archive_session(&mut self) -> Vec<(Session, usize)> {
+        let ids: std::collections::HashMap<_, _> = self
+            .subagents
+            .iter()
+            .filter(|s| !s.id.starts_with("openidea-history/"))
+            .map(|s| (s.id.clone(), format!("openidea-history/{}", uuid::Uuid::new_v4())))
+            .collect();
+        let mut dirty = Vec::new();
+        let mut archive = |owner: Session, timeline: &mut Timeline| {
+            for (index, entry) in timeline.entries.iter_mut().enumerate() {
+                match entry {
+                    AgentEntry::Subagent { id, .. } if ids.contains_key(id) => *id = ids[id].clone(),
+                    AgentEntry::Question { id, chosen, .. } if !id.starts_with("openidea-history/") => {
+                        *id = format!("openidea-history/{}", uuid::Uuid::new_v4());
+                        chosen.get_or_insert_with(|| "Skipped".into());
+                    }
+                    _ => continue,
+                }
+                dirty.push((owner.clone(), index));
+            }
+        };
+        archive(None, &mut self.main);
+        for sub in &mut self.subagents {
+            if let Some(id) = ids.get(&sub.id) {
+                sub.id = id.clone();
+            }
+            if let Some(parent) = sub.parent.as_ref().and_then(|id| ids.get(id)) {
+                sub.parent = Some(parent.clone());
+            }
+            archive(Some(sub.id.clone()), &mut sub.timeline);
+        }
+        dirty
+    }
+
     /// Keeps the task's first `len` entries, and the subagents still shown in them.
     pub fn truncate(&mut self, len: usize) {
         let mut entries = std::mem::take(&mut self.main.entries);

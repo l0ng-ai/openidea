@@ -111,20 +111,70 @@ export function clearViewBadges() {
 }
 
 type MessageListener = (message: string) => void;
-const messageListeners = new Map<string, Set<MessageListener>>();
-
-/** Delivers a plugin's message to the frames of its view. */
-export function deliverViewMessage(pluginId: string, view: string, message: string) {
-  for (const l of messageListeners.get(viewKey(pluginId, view)) ?? []) l(message);
+interface MessageSubscription {
+  listener: MessageListener;
+  frame: boolean;
+}
+interface PendingMessage {
+  message: string;
+  at: number;
 }
 
-export function onViewMessage(pluginId: string, view: string, listener: MessageListener): () => void {
+const MAX_PENDING_VIEW_MESSAGES = 16;
+const PENDING_VIEW_MESSAGE_TTL_MS = 10_000;
+
+const messageListeners = new Map<string, Set<MessageSubscription>>();
+const pendingViewMessages = new Map<string, PendingMessage[]>();
+
+/** Clears any buffered view messages awaiting a mounting frame (e.g. on project switch). */
+export function clearPendingViewMessages() {
+  pendingViewMessages.clear();
+}
+
+/** Delivers a plugin's message to the frames of its view, buffering briefly if no frame is mounted yet. */
+export function deliverViewMessage(pluginId: string, view: string, message: string) {
   const key = viewKey(pluginId, view);
+  const subs = messageListeners.get(key);
+  let deliveredToFrame = false;
+  if (subs) {
+    for (const sub of subs) {
+      if (sub.frame) deliveredToFrame = true;
+      sub.listener(message);
+    }
+  }
+  if (!deliveredToFrame) {
+    const now = Date.now();
+    const queue = (pendingViewMessages.get(key) ?? []).filter((entry) => now - entry.at <= PENDING_VIEW_MESSAGE_TTL_MS);
+    if (queue.length >= MAX_PENDING_VIEW_MESSAGES) queue.shift();
+    queue.push({ message, at: now });
+    pendingViewMessages.set(key, queue);
+  }
+}
+
+export function onViewMessage(
+  pluginId: string,
+  view: string,
+  listener: MessageListener,
+  options?: { frame?: boolean },
+): () => void {
+  const key = viewKey(pluginId, view);
+  const frame = options?.frame === true;
+  const sub: MessageSubscription = { listener, frame };
   const set = messageListeners.get(key) ?? new Set();
-  set.add(listener);
+  set.add(sub);
   messageListeners.set(key, set);
+  if (frame) {
+    const queued = pendingViewMessages.get(key);
+    if (queued) {
+      pendingViewMessages.delete(key);
+      const now = Date.now();
+      for (const entry of queued) {
+        if (now - entry.at <= PENDING_VIEW_MESSAGE_TTL_MS) listener(entry.message);
+      }
+    }
+  }
   return () => {
-    set.delete(listener);
+    set.delete(sub);
     if (!set.size) messageListeners.delete(key);
   };
 }

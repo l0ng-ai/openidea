@@ -37,6 +37,26 @@
   position: absolute;
   inset: 0;
 }
+/* ⌘F in the preview: the editor's find bar above the file, in the UI's font. */
+.previewFinding {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.previewFinding > .previewEditor {
+  position: relative;
+  inset: auto;
+  flex: 1;
+  min-height: 0;
+}
+.previewFind {
+  flex: none;
+  font-family: var(--font-ui);
+  font-size: var(--fs-ui);
+  font-weight: normal;
+  line-height: normal;
+  color: var(--fg);
+}
 .previewHidden {
   visibility: hidden;
 }

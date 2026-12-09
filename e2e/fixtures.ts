@@ -63,7 +63,14 @@ export async function stubDesktop(page: Page) {
     let nextCallback = 1;
     const ipc: IpcStub = {
       // This window is the only one.
-      handlers: { "plugin:window|get_all_windows": () => [] },
+      handlers: {
+        "plugin:window|get_all_windows": () => [],
+        // The browser workbench opens its sample project as trusted.
+        project_trust_status: ({ path }) => {
+          const trusted = path === "/dev/acme-api";
+          return { root: path, trusted, decided: trusted };
+        },
+      },
       calls: [],
       send(channel, message) {
         const id = (channel as { id: number }).id;

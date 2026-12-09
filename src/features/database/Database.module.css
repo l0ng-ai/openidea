@@ -5,7 +5,8 @@
   overflow: auto;
   outline: none;
   font-family: var(--font-mono);
-  font-size: var(--fs-small);
+  /* Follows Editor › Font › Size, like the other code text (#8625). */
+  font-size: var(--openidea-editor-font-size, var(--fs-small));
   background: var(--bg-editor);
   color: var(--fg-editor);
 }
@@ -134,7 +135,7 @@
 }
 .cellEditor {
   min-width: 0;
-  height: 24px;
+  height: 100%;
   padding: 0 5px;
   border: 1px solid var(--focus-ring);
   background: var(--bg-input);
@@ -868,7 +869,7 @@
   padding: 0 6px 0 10px;
   background: color-mix(in srgb, var(--danger) 10%, var(--bg-editor));
   border-top: 1px solid var(--border);
-  color: var(--fg-strong);
+  color: var(--fg-editor);
   font-family: var(--font-ui);
   font-size: var(--fs-ui);
 }
@@ -1275,6 +1276,21 @@
   min-height: 0;
   border-left: 1px solid var(--border);
 }
+/* The panel below the grid: full width, about a third of the height (#8705). */
+.dataViewStacked {
+  flex-direction: column;
+}
+.dataViewStacked > .dataMain {
+  min-height: 0;
+}
+.sidePanelBottom {
+  width: auto;
+  max-width: none;
+  height: clamp(120px, 38%, 360px);
+  max-height: 60%;
+  border-left: none;
+  border-top: 1px solid var(--border);
+}
 .sidePanelHead {
   display: flex;
   align-items: center;
@@ -1559,7 +1575,7 @@
   padding: 8px 10px 8px 8px;
   border-right: 1px solid var(--border);
   background: var(--bg-editor);
-  color: var(--fg-muted);
+  color: var(--fg-line-number);
   text-align: right;
   user-select: none;
 }

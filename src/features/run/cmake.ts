@@ -80,8 +80,8 @@ export function cmakeBuildId(config: RunConfig | undefined, configs: readonly Ru
   return configs.find((c) => applicationIdForBuild(c) === config.id)?.id ?? null;
 }
 
-export async function buildCMake(id: string, activate = false): Promise<string | null> {
-  return buildTask("build.buildProject", { cmake: id, activate });
+export async function buildCMake(id: string, activate = false, title?: string): Promise<string | null> {
+  return buildTask("build.buildProject", title ? { cmake: id, activate, title } : { cmake: id, activate });
 }
 
 /** Param of a configure configuration whose build directory has no CMake File API reply yet. */
@@ -90,10 +90,12 @@ export const NEEDS_CONFIGURE = "cmakeNeedsConfigure";
 const reloaded = new Set<string>();
 
 /**
- * CLion reloads the CMake project on its own: the configure configurations whose build directory
- * CMake never described (`NEEDS_CONFIGURE`) run once in the background, after which the
- * project's executables and libraries are detected. A failed configure is not retried until its
- * command changes; the configurations only load in a trusted project.
+ * CLion reloads the CMake project on its own: the root configure configurations whose build
+ * directory CMake never described (`NEEDS_CONFIGURE`) run once in the background, after which the
+ * project's executables and libraries are detected. Nested subproject CMake configurations (e.g.
+ * in a multi-repo parent folder) are not auto-configured on load; users can still run Reload CMake
+ * Project or build them explicitly. A failed configure is not retried until its command changes;
+ * the configurations only load in a trusted project.
  */
 export function reloadCMakeProjects(
   root: string,
@@ -102,6 +104,7 @@ export function reloadCMakeProjects(
 ): void {
   for (const config of configs) {
     if (config.params?.[NEEDS_CONFIGURE] !== "true") continue;
+    if (config.module) continue;
     const key = JSON.stringify([root, config.id, config.command, config.args, config.env]);
     if (reloaded.has(key)) continue;
     reloaded.add(key);
