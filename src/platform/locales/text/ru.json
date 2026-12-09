@@ -3298,7 +3298,6 @@
   "Filter sessions": "Фильтровать сессии",
   "Import {count}": "Импортировать {count}",
   "Importing {done} of {total}…": "Импорт {done} из {total}…",
-  "Only the 50 most recent sessions are shown.": "Показаны только 50 последних сессий.",
   "Some sessions could not be imported": "Некоторые сессии не удалось импортировать",
   "A session could not be imported": "Не удалось импортировать сессию",
   "No matching sessions": "Нет подходящих сессий",
