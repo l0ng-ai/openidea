@@ -111,15 +111,18 @@ impl server::Handler for Sshd {
         let Ok(listener) = TcpListener::bind(("127.0.0.1", *port as u16)).await else { return Ok(false) };
         *port = u32::from(listener.local_addr()?.port());
         let (handle, address, port) = (session.handle(), address.to_owned(), *port);
+        // Cancelling stops accepting; a channel being opened for an accepted connection finishes
+        // opening (or is refused by the client), as in sshd. Aborting it half-way through left
+        // the server's session waiting for an answer it then failed on, closing the connection.
         let task = tokio::spawn(async move {
             while let Ok((mut socket, peer)) = listener.accept().await {
-                let Ok(channel) = handle
-                    .channel_open_forwarded_tcpip(address.clone(), port, "127.0.0.1", u32::from(peer.port()))
-                    .await
-                else {
-                    continue;
-                };
+                let (handle, address) = (handle.clone(), address.clone());
                 tokio::spawn(async move {
+                    let Ok(channel) =
+                        handle.channel_open_forwarded_tcpip(address, port, "127.0.0.1", u32::from(peer.port())).await
+                    else {
+                        return;
+                    };
                     let mut stream = channel.into_stream();
                     let _ = tokio::io::copy_bidirectional(&mut stream, &mut socket).await;
                 });
