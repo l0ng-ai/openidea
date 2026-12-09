@@ -22,10 +22,12 @@ These agents are built in. Use **Install CLI** in [Coding Agents](#manage-agents
 | Qwen Code          | `qwen --experimental-acp`   | `qwen`                |
 | Qoder              | `qodercli --acp`            | `qodercli login`      |
 | Qoder CN           | `qoderclicn --acp`          | `qoderclicn login`    |
+| CodeBuddy Code     | `codebuddy --acp`           | `codebuddy`           |
 | Kimi CLI           | `kimi acp`                  | `kimi`                |
 | Goose              | `goose acp`                 | `goose configure`     |
 | Auggie             | `auggie --acp`              | `auggie login`        |
 | Kiro               | `kiro-cli acp`              | `kiro-cli login`      |
+| Jcode              | `jcode acp`                 | `jcode login`         |
 | Mistral Vibe       | `vibe-acp`                  | `vibe`                |
 | Hermes Agent       | `hermes acp`                | `hermes model`        |
 | Google Antigravity | `agy acp`                   | `agy acp --login`     |
@@ -96,6 +98,8 @@ The shortcut is unavailable when effort is unsupported or has only one level, fo
 
 Right-click a link and choose **Copy Link Address** to copy its URL; **Copy** copies the selected text.
 
+To continue with another installed agent, use **Choose Agent for Next Message** in the composer. Choose the incoming agent’s model, effort, and other supported settings before sending your message. If a turn is running, your message waits for it to finish. The new agent works in the same directory and receives the first request, recent messages, and tool names and outcomes within a size limit. Reattach any files or images the new agent needs.
+
 ### Permissions
 
 When an agent wants to run a command or call a tool that needs approval, the task shows the request and is listed as **Needs Input**. Choose one of the options the agent offers, such as **Allow Once**, **Allow for This Session**, **Always Allow**, **Decline**, **Always Decline** or **Decline and Stop**. Many agents also have a mode picker that approves edits or everything automatically; use it with care.
@@ -128,7 +132,7 @@ Tasks are saved per project and survive restarts. When the agent supports resumi
 
 **Settings › Agents › Coding Agents** (also **More Agents…** in the agent picker) lists built-in agents and agents from the ACP Registry.
 
-- **Built-in**: for each built-in agent, whether its executable was found on `PATH`, a field to point at a **Custom executable**, **Environment variables** for the agent process (written as `NAME=value; OTHER=value`; the values are kept in the OS credential store) and how to sign in. Changes apply to new sessions. When the agent is a global npm install (such as Claude Code, Codex or Gemini CLI), **Check for updates** compares it with npm's latest stable release and **Update to…** updates that installation.
+- **Built-in**: for each built-in agent, whether its executable was found on `PATH`, a field to point at a **Custom executable**, **Environment variables** for the agent process (written as `NAME=value; OTHER=value`; the values are kept in the OS credential store) and how to sign in. Changes apply to new sessions. For supported built-in agents (such as GitHub Copilot, Claude Code, Codex or Gemini CLI), **Check for updates** compares the installed version with npm's latest stable release: writable global npm or OpenIDEA-managed installs update in place with **Update to…**, and non-npm or read-only `PATH` installs can switch to an OpenIDEA-managed copy with **Install … in OpenIDEA** (and revert anytime with **Remove OpenIDEA copy**).
 - **ACP Registry**: agents published in the [ACP Registry](https://agentclientprotocol.com). Search, **Install**, **Update** and **Remove**. Installed agents are kept in OpenIDEA's data directory; downloads are checked against the registry's SHA-256 when it provides one.
 
 **Install CLI** shows the npm command for supported built-in agents before running it. The command runs as your user on the project host, which can be your computer, an SSH host, a WSL distribution, or a dev container. Node.js and npm must be available there. OpenIDEA installs the CLI into its own data directory without needing sudo and enables **Sign In…** once it finds the executable. For agents without **Install CLI**, use the agent vendor's installer on the project host.

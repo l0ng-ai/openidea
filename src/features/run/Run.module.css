@@ -1,3 +1,26 @@
+.portWarning {
+  display: grid;
+  gap: var(--space-1);
+  font-size: var(--fs-small);
+}
+.portWarningRow {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+.portWarningRow > svg {
+  flex: none;
+  margin-top: var(--space-0-5);
+  color: var(--warning);
+}
+
+.composeValue:read-only {
+  color: var(--fg-muted);
+  background: transparent;
+}
+
 .root {
   flex: 1;
   display: flex;
@@ -55,22 +78,7 @@
 }
 
 .toolbar {
-  flex: none;
-  width: 32px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-0-5);
-  padding: 4px 0;
-  border-right: 1px solid var(--border);
-  min-height: 0;
-  /* A pane shorter than the buttons (the Services detail) scrolls them with the wheel
-     instead of growing the pane and adding a second scrollbar. */
-  overflow-y: auto;
-  scrollbar-width: none;
-}
-.toolbar::-webkit-scrollbar {
-  display: none;
+  composes: toolWindowRail from "../../ui/Toolbar.module.css";
 }
 .toolbarGroup {
   display: flex;
@@ -93,7 +101,7 @@
   flex-wrap: wrap;
   gap: var(--space-0-5) var(--space-2);
   padding: var(--space-0-5) var(--space-1);
-  border-right: none;
+  border-inline-end: 0;
   border-bottom: 1px solid var(--border);
 }
 .topToolbarSession .toolbarGroup {
@@ -600,6 +608,21 @@
 .chooserCount {
   margin-left: 6px;
   color: var(--fg-faint);
+}
+/* A collapsible group header (chevron + label + count) in the chooser; a real button for the keyboard. */
+.chooserGroup {
+  appearance: none;
+  border: none;
+  padding: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+  user-select: none;
+}
+.chooserGroup:hover {
+  color: var(--fg-secondary);
 }
 .badge {
   flex: none;

@@ -3,6 +3,7 @@
 mod config;
 mod detect;
 pub mod dotnet;
+pub mod dotnet_tests;
 pub mod envfile;
 mod external;
 pub mod go;
@@ -123,6 +124,14 @@ fn is_true(b: &bool) -> bool {
     *b
 }
 
+/// Replaces both Compose launch fields; an absent pair inherits the target's current values.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ComposeOverride {
+    pub ports: Vec<String>,
+    pub run_options: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RunExtras {
@@ -197,6 +206,9 @@ pub struct RunExtras {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub compose_override: Option<ComposeOverride>,
     /// The test framework a test configuration runs when detection recognised one that the
     /// command line doesn't name (a `package.json` script running `playwright test`): picks the
     /// test output parser and how a single test is selected.
@@ -240,6 +252,7 @@ impl Default for RunExtras {
             emulate_terminal: false,
             stop_command: None,
             target: None,
+            compose_override: None,
             test_runner: None,
             watch: false,
             executor: None,

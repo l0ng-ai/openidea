@@ -484,7 +484,9 @@ pub trait HostApi: Send + Sync {
         cancel: &CancellationToken,
     ) -> Result<Option<Vec<String>>, HostError>;
     /// Brings the plugin's declared view to the front in `client`'s window.
-    fn reveal_view(&self, client: Option<&str>, view: &str) -> Result<(), HostError>;
+    /// When `allow_dialogs` is `false` (non-interactive MCP presentation), only declared
+    /// tool-window views are allowed.
+    fn reveal_view(&self, client: Option<&str>, view: &str, allow_dialogs: bool) -> Result<(), HostError>;
     /// Sets (`Some`) or clears (`None`) the stripe badge of the plugin's declared view in `client`'s window (API 1.21).
     fn set_view_badge(&self, client: Option<&str>, view: &str, badge: Option<String>) -> Result<(), HostError>;
     /// Opens Settings in `client`'s window at one of the plugin's own pages
@@ -575,7 +577,15 @@ pub trait HostApi: Send + Sync {
     fn set_commit_message(&self, client: Option<&str>, revision: u64, message: String) -> Result<(), HostError>;
     /// Subscribes to (or unsubscribes from) a kind of workbench event.
     /// Project files matching `glob` (root-relative), at most `limit`.
-    fn find_files(&self, root: &Path, glob: &str, limit: usize) -> Result<Vec<String>, HostError>;
+    /// Stops cooperatively on `cancel` or once `deadline` passes.
+    fn find_files(
+        &self,
+        root: &Path,
+        glob: &str,
+        limit: usize,
+        cancel: &CancellationToken,
+        deadline: Instant,
+    ) -> Result<Vec<String>, HostError>;
     /// Replaces the plugin's diagnostics for `path`.
     fn publish_diagnostics(&self, path: &Path, items: Vec<ide_core::Diagnostic>) -> Result<(), HostError>;
     /// Performs `request` (its host is granted), filling in secret placeholders.
@@ -1034,6 +1044,10 @@ pub struct StoreData {
     pub(crate) invocation: Invocation,
     /// The running call is a command or an event.
     pub(crate) interactive: bool,
+    /// Non-modal UI presentation is permitted (commands, events, or MCP tool calls with an open window).
+    pub(crate) can_present: bool,
+    /// The running call is an MCP tool invocation.
+    pub(crate) in_mcp_call: bool,
     /// The user ran it: a command, or a view action other than a web view message.
     /// Gates what must not happen unattended (`net:ask` prompts, reading the clipboard).
     pub(crate) user_invoked: bool,
@@ -1330,6 +1344,8 @@ impl Runtime {
             host: setup.host,
             invocation: Invocation::default(),
             interactive: false,
+            can_present: false,
+            in_mcp_call: false,
             user_invoked: false,
             action_prompt_client: None,
             open_tasks: Vec::new(),
@@ -2633,6 +2649,8 @@ impl Runtime {
         let data = self.store.data_mut();
         data.invocation = Invocation::default();
         data.interactive = false;
+        data.can_present = false;
+        data.in_mcp_call = false;
         data.user_invoked = false;
         data.action_prompt_client = None;
         // Tasks don't outlive the call that began them.
@@ -3550,8 +3568,11 @@ impl Runtime {
         if self.exports.mcp.is_none() {
             return Err(CallError::missing_export("mcp-provider"));
         }
+        let has_window = invocation.client.is_some();
         let result = self.call(invocation, self.limits.timeout, |e, store| {
             let ctx = store.data_mut().new_invocation()?;
+            store.data_mut().can_present = has_window;
+            store.data_mut().in_mcp_call = true;
             let result = e.mcp.as_ref().unwrap().call_call(
                 &mut *store,
                 tool,

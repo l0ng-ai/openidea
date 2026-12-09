@@ -50,9 +50,10 @@ fn discover(path: &Path) -> IdeResult<Option<Repo>> {
 /// The repositories of a project with nested ones (an own `.git` under the project root, not a
 /// submodule), with the folder their files are named from: the root of the repository holding
 /// `cwd`, else `cwd`. `None` when only the repository holding `cwd` (if any) is there.
+/// Repositories in folders the outer one ignores are left out, as their files are.
 fn nested_repos(cwd: &Path) -> IdeResult<Option<(PathBuf, Vec<Repo>)>> {
     let Ok(cwd) = dunce::canonicalize(cwd) else { return Ok(None) };
-    let found = ide_vcs::Repos::discover(&cwd, &|_| false)?;
+    let found = ide_vcs::Repos::discover_unignored(&cwd, &|_| false)?;
     if found.all().iter().all(|r| cwd.starts_with(r.root())) {
         return Ok(None);
     }
@@ -1767,6 +1768,38 @@ mod tests {
         assert_eq!(removed.len(), 1);
         assert_eq!(removed[0].repo.as_ref().unwrap().0, deeper);
         assert_eq!(removed[0].kind, ChangeKind::Deleted);
+    }
+
+    #[test]
+    fn repositories_in_folders_the_project_ignores_are_not_tracked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let kept = root.join("libs").join("kept");
+        let (excluded, ignored) = (root.join("research").join("clones").join("x"), root.join("scratch").join("y"));
+        for repo in [&root, &kept, &excluded, &ignored] {
+            std::fs::create_dir_all(repo).unwrap();
+            git(repo, &["init", "-q", "-b", "main"]);
+            std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+            if repo == &root {
+                std::fs::write(root.join(".gitignore"), "scratch/\n").unwrap();
+            }
+            git(repo, &["add", "-A"]);
+            git(repo, &["commit", "-q", "-m", "init"]);
+        }
+        std::fs::write(root.join(".git/info/exclude"), "research/clones\n").unwrap();
+        // Clones the user keeps aside, with work of their own in them.
+        std::fs::remove_file(excluded.join("a.txt")).unwrap();
+        std::fs::remove_file(ignored.join("a.txt")).unwrap();
+
+        let dir = tmp.path().join("turns");
+        let start = start_turn(&root, &dir).unwrap();
+        let key = |p: &Path| root_key(p);
+        assert_eq!(start.heads.keys().cloned().collect::<Vec<_>>(), [key(&root), key(&kept)]);
+        assert!(start.before.is_empty(), "{:?}", start.before.keys().collect::<Vec<_>>());
+
+        std::fs::write(kept.join("a.txt"), "two\n").unwrap();
+        let (changed, _) = changed_in_turn(&root, &start).unwrap();
+        assert_eq!(changed, ["libs/kept/a.txt"]);
     }
 
     #[test]
