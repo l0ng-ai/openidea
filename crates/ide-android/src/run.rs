@@ -62,7 +62,8 @@ impl Launch {
 /// The `am` arguments that start the app (`start …`), or `None` for [`Launch::Nothing`].
 /// `app_id` is the installed `applicationId` (with its suffixes); `namespace` resolves a
 /// relative activity, which `am` would resolve against `app_id` instead. `wait_for_debugger`
-/// (`-D`) is the hook of a debug launch.
+/// (`-D`) is the hook of a debug launch; it drops `-W`, as the activity only finishes launching
+/// once a debugger attaches, and the debugger attaches after the start returns.
 pub fn am_start_args(
     launch: &Launch,
     app_id: &str,
@@ -71,10 +72,8 @@ pub fn am_start_args(
     extra_flags: &[String],
     wait_for_debugger: bool,
 ) -> IdeResult<Option<Vec<String>>> {
-    let mut args = vec!["start".to_owned(), "-W".to_owned()];
-    if wait_for_debugger {
-        args.push("-D".to_owned());
-    }
+    let mut args = vec!["start".to_owned()];
+    args.push(if wait_for_debugger { "-D" } else { "-W" }.to_owned());
     args.extend(extra_flags.iter().cloned());
     match launch {
         Launch::Nothing => return Ok(None),
@@ -542,7 +541,19 @@ mod tests {
             am_start_args(&Launch::Activity(".SettingsActivity".into()), "a.b.debug", Some("a.b"), None, &[], true)
                 .unwrap()
                 .unwrap();
-        assert_eq!(args, strings(&["start", "-W", "-D", "-n", "a.b.debug/a.b.SettingsActivity"]));
+        assert_eq!(args, strings(&["start", "-D", "-n", "a.b.debug/a.b.SettingsActivity"]));
+    }
+
+    #[test]
+    fn a_debug_launch_waits_for_the_debugger_not_for_the_launch() {
+        let launch = |debug| {
+            am_start_args(&Launch::Default, "a.b", None, Some("a.b.Main"), &strings(&["-S"]), debug).unwrap().unwrap()
+        };
+        // `-W` would wait for a launch that the suspended app only finishes once the debugger attaches.
+        assert_eq!(launch(true), strings(&["start", "-D", "-S", "-n", "a.b/a.b.Main"]));
+        assert_eq!(launch(false), strings(&["start", "-W", "-S", "-n", "a.b/a.b.Main"]));
+        let link = am_start_args(&Launch::DeepLink("x://y".into()), "a.b", None, None, &[], true).unwrap().unwrap();
+        assert!(link.contains(&"-D".to_owned()) && !link.contains(&"-W".to_owned()), "{link:?}");
     }
 
     #[test]
