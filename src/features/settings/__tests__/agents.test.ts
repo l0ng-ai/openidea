@@ -10,6 +10,10 @@ describe("agent chat settings", () => {
       showCost: false,
       smoothText: true,
       fitWindowWidth: false,
+      dictationButton: true,
+      readAloudVoice: "",
+      readAloudSpeed: "normal",
+      readRepliesAloud: false,
       thinking: "auto",
       toolCalls: "grouped",
       expandToolOutput: false,
@@ -64,6 +68,22 @@ describe("agent chat settings", () => {
     }).agents;
     expect(fonts).toMatchObject({ chatUseUiFont: false, chatFontFamily: "Maple Mono NF CN", chatFontSize: 16 });
     expect(fonts.codeFontSize).toBe(72);
+  });
+
+  it("keeps the voice choices and drops invalid ones", () => {
+    const stored = validateSettings({
+      agents: { dictationButton: false, readAloudVoice: "Kanya", readAloudSpeed: "faster", readRepliesAloud: true },
+    }).agents;
+    expect(stored).toMatchObject({
+      dictationButton: false,
+      readAloudVoice: "Kanya",
+      readAloudSpeed: "faster",
+      readRepliesAloud: true,
+    });
+    const invalid = validateSettings({
+      agents: { readAloudSpeed: "warp", readAloudVoice: 3, readRepliesAloud: "yes" },
+    }).agents;
+    expect(invalid).toMatchObject({ readAloudSpeed: "normal", readAloudVoice: "", readRepliesAloud: false });
   });
 
   it("keeps valid chat choices and per-agent defaults", () => {
