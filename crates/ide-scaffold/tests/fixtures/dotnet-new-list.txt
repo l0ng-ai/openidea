@@ -1,0 +1,32 @@
+These templates matched your input: --type='project'
+
+Template Name                                 Short Name                  Language    Tags                                    
+--------------------------------------------  --------------------------  ----------  ----------------------------------------
+ASP.NET Core Empty                            web                         [C#],F#     Web/Empty                               
+ASP.NET Core gRPC Service                     grpc                        [C#]        Web/gRPC/API/Service                    
+ASP.NET Core Web API                          webapi                      [C#],F#     Web/Web API/API/Service                 
+ASP.NET Core Web API (native AOT)             webapiaot                   [C#]        Web/Web API/API/Service                 
+ASP.NET Core Web App (Model-View-Controller)  mvc                         [C#],F#     Web/MVC                                 
+ASP.NET Core Web App (Razor Pages)            webapp,razor                [C#]        Web/MVC/Razor Pages                     
+Blazor Web App                                blazor                      [C#]        Web/Blazor/WebAssembly                  
+Blazor Web Worker                             blazorwebworker             [C#]        Web/Blazor/WebAssembly/Worker/Library   
+Blazor WebAssembly Service Defaults           blazorwasm-servicedefaults  [C#]        Blazor/WebAssembly/Library/OpenTelemetry
+Blazor WebAssembly Standalone App             blazorwasm                  [C#]        Web/Blazor/WebAssembly/PWA              
+Class Library                                 classlib                    [C#],F#,VB  Common/Library                          
+Console App                                   console                     [C#],F#,VB  Common/Console                          
+MCP Server App                                mcpserver                   [C#]        Common/AI/MCP                           
+MSTest Playwright Test Project                mstest-playwright           [C#]        Test/MSTest/Playwright/Desktop/Web      
+MSTest Test Project                           mstest                      [C#],F#,VB  Test/MSTest/Desktop/Web                 
+NUnit Playwright Test Project                 nunit-playwright            [C#]        Test/NUnit/Playwright/Desktop/Web       
+NUnit Test Project                            nunit                       [C#],F#,VB  Test/NUnit/Desktop/Web                  
+Razor Class Library                           razorclasslib               [C#]        Web/Razor/Library                       
+Windows Forms App                             winforms                    [C#],VB     Common/WinForms                         
+Windows Forms Class Library                   winformslib                 [C#],VB     Common/WinForms                         
+Windows Forms Control Library                 winformscontrollib          [C#],VB     Common/WinForms                         
+Worker Service                                worker                      [C#],F#     Common/Worker/Web                       
+WPF Application                               wpf                         [C#],VB     Common/WPF                              
+WPF Class Library                             wpflib                      [C#],VB     Common/WPF                              
+WPF Custom Control Library                    wpfcustomcontrollib         [C#],VB     Common/WPF                              
+WPF User Control Library                      wpfusercontrollib           [C#],VB     Common/WPF                              
+xUnit Test Project                            xunit                       [C#],F#,VB  Test/xUnit/Desktop/Web                  
+
