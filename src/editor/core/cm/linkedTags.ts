@@ -216,6 +216,7 @@ function fragmentPair(state: EditorState, tree: Tree, at: number, roots: Map<num
   };
 }
 
+// JSX permits hyphens in member names such as Foo.my-comp, even though TypeScript rejects them.
 const JSX_NAME_PART = /^[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}-]*$/u;
 
 function isJsxName(text: string): boolean {
