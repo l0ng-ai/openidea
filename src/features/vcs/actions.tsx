@@ -53,7 +53,7 @@ import {
   showUnstashAsDialog,
   showUnstashDialog,
 } from "./changeOps";
-import { setAmend, showsIgnoredFiles, toggleIgnoredFiles, useCommit } from "./commitStore";
+import { setAmend, showsIgnoredFiles, showsUnversionedSeparately, toggleIgnoredFiles, useCommit } from "./commitStore";
 import { reformatActiveCommitMessage } from "./commitMessageReformat";
 import { commitDialogTreeSelection } from "./commitDialogSelection";
 import { amendPreviewNode } from "./amendPreview";
@@ -206,7 +206,7 @@ export function currentChangeTree(): ChangeNode[] {
     commit.groupByStaging || staging,
     undefined,
     commit.groupByRepo,
-    commit.showUnversionedSeparately,
+    showsUnversionedSeparately(commit, staging),
     [],
     currentChangeModules(),
     commit.groupByModule,
