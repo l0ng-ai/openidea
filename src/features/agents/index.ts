@@ -40,9 +40,11 @@ import {
   MCP_PAGE,
   REGISTRY_PAGE,
   SESSION_KIND,
+  SWARM_KIND,
   TASK_DRAG,
   TOOL_WINDOW,
   isInterrupted,
+  swarmKey,
 } from "./model";
 import { collectBatchTasks } from "./compareModel";
 import {
@@ -438,6 +440,27 @@ export function activate(): () => void {
           if (task) await moveTaskToWindow(task);
         },
       },
+      {
+        id: "agents.openSwarm",
+        title: "Open Swarm",
+        category: "Agents",
+        icon: "swarm",
+        enabled: ({ arg }) => !!swarmTarget(arg),
+        run: async ({ arg }) => {
+          const target = swarmTarget(arg);
+          if (!target) return;
+          const { swarmId, member } = target;
+          const swarm = useSwarms.getState().swarms.get(swarmId);
+          await maybeEditorService()?.openInput(
+            {
+              kind: SWARM_KIND,
+              key: swarmKey(swarmId),
+              data: { swarmId, member, task: swarm?.coordinator, title: swarm?.title },
+            },
+            { focus: true },
+          );
+        },
+      },
       ...taskActions,
       ...replyActions,
       copyImageAction,
@@ -641,4 +664,18 @@ export function activate(): () => void {
     disposers.reverse().forEach((d) => d());
     disconnect();
   };
+}
+
+function swarmTarget(arg: unknown) {
+  if (typeof arg === "string") return { swarmId: arg, member: "coordinator" };
+  if (
+    arg &&
+    typeof arg === "object" &&
+    "swarmId" in arg &&
+    typeof arg.swarmId === "string" &&
+    "member" in arg &&
+    typeof arg.member === "string"
+  )
+    return { swarmId: arg.swarmId, member: arg.member };
+  return useAgents.getState().tasks.get(inputSession()?.taskId ?? "")?.swarm;
 }
