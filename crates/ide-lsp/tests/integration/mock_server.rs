@@ -163,6 +163,10 @@ impl Handler for MockHandler {
                 }
                 let responder = s.responder.lock().clone();
                 if let Some(v) = responder.and_then(|f| f(s, method, &params)) {
+                    // A responder answers with an error as `{ "$error": [code, message] }`.
+                    if let Some(e) = v.get("$error") {
+                        return Err((e[0].as_i64().unwrap(), e[1].as_str().unwrap().to_owned()));
+                    }
                     return Ok(v);
                 }
                 Ok(s.responses.lock().get(method).cloned().unwrap_or(Value::Null))
@@ -11699,4 +11703,199 @@ async fn spring_aop_advised_follows_the_servers_features() {
     eventually(|| !aop.notified("textDocument/didOpen").is_empty()).await;
     assert_eq!(h.mgr.spring_aop_advised(doc, Pos::new(0, 0), Default::default()).await.unwrap(), None);
     assert!(aop.requested("java-analyzer/springAopAdvised").is_empty());
+}
+
+fn symbol_caps() -> Value {
+    json!({ "textDocumentSync": 1, "documentSymbolProvider": true })
+}
+
+fn one_symbol(name: &str) -> Value {
+    let span = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 3 } });
+    json!([{ "name": name, "kind": 12, "range": span, "selectionRange": span }])
+}
+
+/// Opens a document on a ready server whose next `documentSymbol` answers wait for the gate.
+async fn gated_symbols(h: &Harness, answer: impl Fn(usize) -> Value + Send + Sync + 'static) -> (DocId, Arc<Gate>) {
+    let server = h.launcher.state("mock");
+    server.respond("textDocument/documentSymbol", one_symbol("warm"));
+    let (doc, _) = h.open("a.mk", "abc");
+    h.mgr.document_symbols(doc).await.unwrap();
+    let gate = Arc::new(Gate::default());
+    let held = gate.clone();
+    let calls = AtomicUsize::new(0);
+    *server.responder.lock() = Some(Arc::new(move |_, method, _| {
+        (method == "textDocument/documentSymbol").then(|| {
+            let n = calls.fetch_add(1, Ordering::SeqCst);
+            held.hold();
+            answer(n)
+        })
+    }));
+    server.requests.lock().clear();
+    (doc, gate)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_document_symbols_share_one_request() {
+    let h = harness(&[("mock", symbol_caps())]);
+    let server = h.launcher.state("mock");
+    let (doc, gate) = gated_symbols(&h, |_| one_symbol("a")).await;
+    let mut a = std::pin::pin!(h.mgr.document_symbols(doc));
+    assert!(futures::poll!(a.as_mut()).is_pending());
+    eventually(|| gate.entered()).await;
+    let mut b = std::pin::pin!(h.mgr.document_symbols(doc));
+    assert!(futures::poll!(b.as_mut()).is_pending());
+    gate.open();
+    let (a, b) = (a.await.unwrap().unwrap(), b.await.unwrap().unwrap());
+    assert_eq!(a[0].name, "a");
+    assert_eq!(a, b, "the joined caller gets the same outline");
+    assert_eq!(server.requested("textDocument/documentSymbol").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn document_symbols_answered_before_are_asked_again() {
+    let h = harness(&[("mock", symbol_caps())]);
+    let server = h.launcher.state("mock");
+    let (doc, _) = h.open("a.mk", "abc");
+    // Same text, another answer: jdtls reports Lombok members once its build has run.
+    server.respond("textDocument/documentSymbol", one_symbol("a"));
+    assert_eq!(h.mgr.document_symbols(doc).await.unwrap().unwrap()[0].name, "a");
+    server.respond("textDocument/documentSymbol", one_symbol("b"));
+    assert_eq!(h.mgr.document_symbols(doc).await.unwrap().unwrap()[0].name, "b");
+    assert_eq!(server.requested("textDocument/documentSymbol").len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn document_symbols_after_an_edit_or_new_diagnostics_dont_join_the_earlier_request() {
+    let h = harness(&[("mock", symbol_caps())]);
+    let server = h.launcher.state("mock");
+    let (doc, gate) = gated_symbols(&h, |_| one_symbol("a")).await;
+    let path = h.root.join("a.mk");
+    let asked = || server.requested("textDocument/documentSymbol").len();
+
+    let mut first = std::pin::pin!(h.mgr.document_symbols(doc));
+    assert!(futures::poll!(first.as_mut()).is_pending());
+    eventually(|| gate.entered()).await;
+    h.mgr.did_change(doc, 2, &[change(rng(0, 0, 0, 3), "xyz")], &|| "xyz".to_owned());
+    let mut edited = std::pin::pin!(h.mgr.document_symbols(doc));
+    assert!(futures::poll!(edited.as_mut()).is_pending());
+    server
+        .peer()
+        .notify(
+            "textDocument/publishDiagnostics",
+            json!({ "uri": uri_of(&path), "diagnostics": [{
+            "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } },
+            "message": "rebuilt",
+        }] }),
+        )
+        .unwrap();
+    eventually(|| h.events.lock().iter().any(|e| matches!(e, IdeEvent::Diagnostics { .. }))).await;
+    let rebuilt = h.mgr.document_symbols(doc);
+    gate.open();
+    let (a, b, c) = tokio::join!(first, edited, rebuilt);
+    assert!(a.is_ok() && b.is_ok() && c.is_ok());
+    assert_eq!(asked(), 3, "a new version, then a new analysis, each ask again");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn empty_or_failed_document_symbols_are_asked_again() {
+    let h = harness(&[("mock", symbol_caps())]);
+    let server = h.launcher.state("mock");
+    let (doc, _) = h.open("a.mk", "abc");
+    let asked = || server.requested("textDocument/documentSymbol").len();
+    server.respond("textDocument/documentSymbol", json!([]));
+    assert_eq!(h.mgr.document_symbols(doc).await.unwrap(), Some(Vec::new()));
+    server.errors.lock().insert("textDocument/documentSymbol".into(), (-32603, "busy".into()));
+    assert!(h.mgr.document_symbols(doc).await.is_err());
+    server.errors.lock().clear();
+    server.respond("textDocument/documentSymbol", one_symbol("a"));
+    assert_eq!(h.mgr.document_symbols(doc).await.unwrap().unwrap()[0].name, "a");
+    assert_eq!(asked(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_giving_up_leaves_the_shared_document_symbols_request_to_the_others() {
+    let h = harness(&[("mock", symbol_caps())]);
+    let server = h.launcher.state("mock");
+    let (doc, gate) = gated_symbols(&h, |_| one_symbol("a")).await;
+    let mut dropped = Box::pin(h.mgr.document_symbols(doc));
+    assert!(futures::poll!(dropped.as_mut()).is_pending());
+    eventually(|| gate.entered()).await;
+    let mut kept = std::pin::pin!(h.mgr.document_symbols(doc));
+    assert!(futures::poll!(kept.as_mut()).is_pending());
+    drop(dropped);
+    gate.open();
+    assert_eq!(kept.await.unwrap().unwrap()[0].name, "a");
+    assert_eq!(server.requested("textDocument/documentSymbol").len(), 1);
+    assert!(server.notified("$/cancelRequest").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn document_symbols_are_cancelled_when_every_caller_gives_up() {
+    let h = harness(&[("mock", symbol_caps())]);
+    let server = h.launcher.state("mock");
+    let (doc, gate) = gated_symbols(&h, |_| one_symbol("a")).await;
+    let mut a = Box::pin(h.mgr.document_symbols(doc));
+    assert!(futures::poll!(a.as_mut()).is_pending());
+    eventually(|| gate.entered()).await;
+    let mut b = Box::pin(h.mgr.document_symbols(doc));
+    assert!(futures::poll!(b.as_mut()).is_pending());
+    drop((a, b));
+    gate.open();
+    eventually(|| !server.notified("$/cancelRequest").is_empty()).await;
+    assert_eq!(server.requested("textDocument/documentSymbol").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_caller_asks_again_when_the_shared_document_symbols_request_fails() {
+    let h = harness(&[("mock", symbol_caps())]);
+    let server = h.launcher.state("mock");
+    let (doc, gate) =
+        gated_symbols(&h, |n| if n == 0 { json!({ "$error": [-32603, "busy"] }) } else { one_symbol("a") }).await;
+    let mut first = std::pin::pin!(h.mgr.document_symbols(doc));
+    assert!(futures::poll!(first.as_mut()).is_pending());
+    eventually(|| gate.entered()).await;
+    let mut late = std::pin::pin!(h.mgr.document_symbols(doc));
+    assert!(futures::poll!(late.as_mut()).is_pending());
+    gate.open();
+    assert!(first.await.is_err());
+    assert_eq!(late.await.unwrap().unwrap()[0].name, "a");
+    assert_eq!(server.requested("textDocument/documentSymbol").len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn document_symbols_after_a_progress_end_dont_join_the_earlier_request() {
+    let h = harness(&[("mock", symbol_caps())]);
+    let server = h.launcher.state("mock");
+    let (doc, gate) = gated_symbols(&h, |_| one_symbol("a")).await;
+    let mut first = std::pin::pin!(h.mgr.document_symbols(doc));
+    assert!(futures::poll!(first.as_mut()).is_pending());
+    eventually(|| gate.entered()).await;
+    // Indexing ran while the request was in flight: its answer may miss what was found.
+    let peer = server.peer();
+    peer.notify("$/progress", json!({ "token": 1, "value": { "kind": "begin", "title": "Indexing" } })).unwrap();
+    h.wait_status("mock", ServerStatus::Busy).await;
+    peer.notify("$/progress", json!({ "token": 1, "value": { "kind": "end" } })).unwrap();
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let after = h.mgr.document_symbols(doc);
+    gate.open();
+    let (a, b) = tokio::join!(first, after);
+    assert!(a.is_ok() && b.is_ok());
+    assert_eq!(server.requested("textDocument/documentSymbol").len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_caller_asks_again_only_within_its_own_timeout() {
+    let h = harness(&[("mock", symbol_caps())]);
+    let (doc, gate) = gated_symbols(&h, |_| one_symbol("a")).await;
+    // The server doesn't answer until the shared request has timed out.
+    let mut first = std::pin::pin!(h.mgr.document_symbols(doc));
+    assert!(futures::poll!(first.as_mut()).is_pending());
+    eventually(|| gate.entered()).await;
+    let started = std::time::Instant::now();
+    let (a, late) = tokio::join!(first, h.mgr.document_symbols(doc));
+    let waited = started.elapsed();
+    gate.open();
+    assert!(a.is_err() && late.is_err());
+    // Its own timeout is 10 s; a second full timeout after the shared one would take 20 s.
+    assert!(waited < Duration::from_secs(15), "the late caller waited {waited:?}");
 }
