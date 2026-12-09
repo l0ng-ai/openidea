@@ -6839,6 +6839,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "openidea-mobile"
+version = "0.1.59"
+dependencies = [
+ "dirs 6.0.0",
+ "ide-core",
+ "ide-host",
+ "ide-mobile",
+ "ide-terminal",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "openssl-probe"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

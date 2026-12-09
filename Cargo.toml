@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "src-tauri"]
+members = ["crates/*", "src-tauri", "mobile/src-tauri"]
 # Plugins and the guest SDK build for wasm32-wasip2 in their own workspaces.
 exclude = ["sdk", "plugins", "vendor"]
 

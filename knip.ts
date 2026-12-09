@@ -17,8 +17,8 @@ const config: KnipConfig = {
     "e2e/**/*.ts",
     "smoke/**/*.ts",
   ],
-  // Plugins' web pages are projects of their own (own package.json, checked by plugins/build.sh and CI).
-  ignore: ["plugins/**/web-src/**"],
+  // Plugins' web pages and the standalone mobile app are built via their own entries.
+  ignore: ["plugins/**/web-src/**", "mobile/**"],
   ignoreExportsUsedInFile: true,
   // System tools used by formatting and language smoke fixtures.
   ignoreBinaries: ["rustfmt", "rustup", "composer", "make", "svn", "svnadmin"],
