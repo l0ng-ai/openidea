@@ -38,7 +38,7 @@ import {
 } from "./mergeGutters";
 import { COMPARISONS, showCompareMenu, showResultMenu, showSettingsMenu, showSideMenu } from "./mergeMenus";
 import { resolveJavaImportConflicts } from "./mergeJavaImports";
-import { openVcsDiff } from "./diffInput";
+import { openDiffOverEditor } from "./diffInput";
 import {
   clearFocusedMergeEditor,
   refreshMergeActions,
@@ -621,7 +621,13 @@ export function MergeEditor({ input }: { input: EditorInput }) {
           theirs: { text: state.theirs, label: txt(titles.theirs) },
         };
         const [a, b] = COMPARISONS[id as keyof typeof COMPARISONS];
-        await openVcsDiff({ path, left: { type: "text", ...versions[a] }, right: { type: "text", ...versions[b] } });
+        // Over the merge tool, as IntelliJ IDEA opens them: a diff tab would replace this one and
+        // reopening it would start again from the conflicted file, losing what was resolved.
+        await openDiffOverEditor({
+          path,
+          left: { type: "text", ...versions[a] },
+          right: { type: "text", ...versions[b] },
+        });
       }
     }
   };
