@@ -273,7 +273,9 @@ fn shorten_java(inv: &mut Invocation, config: &RunConfig, cwd: &Path) -> IdeResu
     };
     let dir = crate::java_cmdline::default_temp_dir()
         .map_err(|e| IdeError::internal(format!("cannot shorten the command line: {e}")))?;
-    let shortened = crate::java_cmdline::shorten(&java, &inv.args, cwd, cfg!(windows), &dir)
+    let requested =
+        config.extras.params.get("shortenCommandLine").and_then(|v| crate::java_cmdline::Shortening::parse(v));
+    let shortened = crate::java_cmdline::shorten_as(&java, &inv.args, cwd, cfg!(windows), &dir, requested)
         .map_err(|e| IdeError::internal(format!("cannot shorten the command line: {e}")))?;
     let Some(s) = shortened else { return Ok(TempFile(None)) };
     tracing::debug!(how = s.how.as_str(), file = %s.file.display(), "java command line shortened");

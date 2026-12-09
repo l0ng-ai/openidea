@@ -696,10 +696,17 @@ function splitSelectors(list: string): string[] {
   return out;
 }
 
+/** One probe for every red-green match. A fresh document per selector piled up detached documents. */
+let redGreenProbe: HTMLElement | undefined;
+
 /** Whether a `[data-red-green]` rule of tokens.css applies to a window showing built-in scheme `id`. */
 function redGreenApplies(id: SchemeId, selector: string): boolean {
   if (!selector.includes("[data-red-green]") || typeof document === "undefined") return false;
-  const root = document.implementation.createHTMLDocument("").documentElement;
+  const root = (redGreenProbe ??= document.implementation.createHTMLDocument("").documentElement);
+  root.removeAttribute("data-theme");
+  root.removeAttribute("data-red-green");
+  root.removeAttribute("data-contrast");
+  root.removeAttribute("data-color-theme");
   root.dataset.theme = themeKind(id);
   root.dataset.redGreen = "";
   if (id === "dark-hc") root.dataset.contrast = "high";

@@ -87,6 +87,18 @@ describe("go to declaration on a Vue component tag", () => {
     expect(openFile).toHaveBeenCalledWith(CHILD, { selection: { line: 0, col: 0 }, focus: true });
   });
 
+  it("starts from the components option when the server finds nothing for the tag (#9037)", async () => {
+    // Vue 2's Options API: Volar maps the tag through a type, and the server answers nothing.
+    lspGoto.mockImplementation(async (_doc, pos) => {
+      if (same(pos, ENTRY.range.start)) return { status: "ok", data: [BINDING] };
+      if (same(pos, BINDING.range.start)) return { status: "ok", data: [loc(CHILD, 0, 0)] };
+      return { status: "ok", data: [] };
+    });
+    open();
+    await gotoTargets(view, "definition");
+    expect(openFile).toHaveBeenCalledWith(CHILD, { selection: { line: 0, col: 0 }, focus: true });
+  });
+
   it("keeps the server's answer when no hop leaves the file", async () => {
     lspGoto.mockResolvedValue({ status: "ok", data: [ENTRY] });
     open();

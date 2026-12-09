@@ -251,6 +251,30 @@ const renderChanges = (id: string) =>
 /** The Changes tab's file tree (the diff beside it names the files too). */
 const changedFiles = () => screen.findByRole("tree", { name: "Changed files" });
 const stream = () => document.querySelector<HTMLDivElement>(`.${styles.stream}`)!;
+
+const claudeProvider: AgentProvider = {
+  id: "claude",
+  name: "Claude Code",
+  command: "claude",
+  program: "claude",
+  args: [],
+  defaultProgram: null,
+  defaultArgs: [],
+  loginHint: null,
+  commandOverridden: false,
+  commandEditable: true,
+  commandReadOnlyReason: null,
+  installed: true,
+  canSignIn: false,
+  canCheckCliUpdate: false,
+  canDuplicate: false,
+  env: {},
+  commands: [],
+  source: { kind: "builtin" },
+  config: [],
+  thoughtLevels: {},
+};
+
 const tool = (id: string, overrides: Partial<Extract<AgentEntry, { type: "tool" }>> = {}): AgentEntry => ({
   type: "tool",
   id,
@@ -584,7 +608,7 @@ describe("tool result images", () => {
     fireEvent.click(preview.closest("button")!);
     const dialog = await screen.findByRole("dialog", { name: "Image" });
     expect(within(dialog).getByRole("img")).toHaveAttribute("src", "data:image/png;base64,aW1hZ2U=");
-    fireEvent.click(within(dialog).getByText("Close", { selector: "button" }));
+    fireEvent.keyDown(dialog, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getAllByRole("img", { name: "Image" })).toHaveLength(1);
   });
@@ -661,6 +685,23 @@ describe("working status", () => {
       }),
     });
   };
+
+  it("names a running program and shows its late description on the closed command card", async () => {
+    const command = "cd /tmp/cache-test\nMODE='cache'\npython3 check.py";
+    const entry = { kind: "execute", status: "running", command } as const;
+    running([tool("Bash", entry)]);
+    render(<SessionEditor input={input("A")} />);
+    const summary = (await screen.findByRole("button", { name: "Copy Command" })).closest("summary")!;
+    expect(summary).toHaveTextContent("python3 check.py");
+    expect(stream().querySelector(`.${styles.working}`)).toHaveTextContent("Running python3");
+    act(() => running([tool("Bash", { ...entry, description: "Check cache fields" })]));
+    expect(summary).toHaveTextContent("Check cache fields");
+    expect(summary).not.toHaveTextContent("python3");
+    expect(summary.closest("details")!.open).toBe(false);
+    fireEvent.click(summary);
+    expect(stream().querySelector(`.${styles.terminalCommand}`)).toHaveTextContent("python3 check.py");
+    expect(stream().querySelector(`.${styles.terminalOutput}`)).toBeNull();
+  });
 
   it("says what the agent does", async () => {
     running([tool("one", { status: "running" })]);
@@ -1367,11 +1408,23 @@ describe("scrolling", () => {
 });
 
 describe("tool calls", () => {
+  it("summarizes a finished Codex command and expands to the exact script", () => {
+    const command = "cat docs/ARCHITECTURE.md; cat Cargo.toml; git status --short";
+    const entry = tool("command", { kind: "execute", command, output: "done" });
+    useAgents.setState({ entries: new Map([["A", [entry]]]) });
+    render(<SessionEditor input={input("A")} />);
+    const summary = screen.getByText("Read docs/ARCHITECTURE.md, Cargo.toml · Check Git status").closest("summary")!;
+    expect(summary.closest("details")!.open).toBe(false);
+    fireEvent.click(summary);
+    expect(stream().querySelector(`.${styles.terminalCommand}`)).toHaveTextContent(command);
+  });
+
   it.each(["pnpm dev:app", null])("renders ANSI diagnostics with command %s", (command) => {
     const output = "\x1b[1m\x1b[33mwarning\x1b[0m: 未使用的字段\n\x1b[94m12 |\x1b[0m authors";
     const entry = tool("cargo", { kind: "execute", status: "running", command, output });
     useAgents.setState({ entries: new Map([["A", [entry]]]) });
     render(<SessionEditor input={input("A")} />);
+    fireEvent.click(screen.getByRole("button", { name: "Copy Command" }).closest("summary")!);
     const warning = screen.getByText("warning");
     expect(warning.style.color).toBe("var(--ansi-yellow)");
     expect(warning.closest("pre")?.textContent).toBe("warning: 未使用的字段\n12 | authors");
@@ -3051,6 +3104,7 @@ describe("import sessions dialog", () => {
   const sessions = [
     { provider: "claude", sessionId: "abc", title: "Login fix", cwd: "/work/app", updatedMs: 0 },
     { provider: "codex", sessionId: "thread-1", title: "Add tests", cwd: null, updatedMs: 0 },
+    { provider: "jcode", sessionId: "session_one", title: "Parser fix", cwd: "/work/app", updatedMs: 0 },
   ];
   const third = {
     provider: "claude",
@@ -3073,6 +3127,18 @@ describe("import sessions dialog", () => {
     open();
     await listed("Login fix");
     expect(screen.getByRole("dialog", { name: "Import Sessions" })).toBeInTheDocument();
+  });
+
+  it("labels a jcode session with its provider name", async () => {
+    backend.external = sessions;
+    useAgents.setState({ providers: [{ ...claudeProvider, id: "jcode", name: "Jcode" }] });
+    try {
+      open();
+      await listed("Parser fix");
+      expect(within(row(/Parser fix/)).getByLabelText("Jcode")).toBeInTheDocument();
+    } finally {
+      useAgents.setState({ providers: [] });
+    }
   });
 
   it("imports the selected session and opens it", async () => {
@@ -3137,7 +3203,7 @@ describe("import sessions dialog", () => {
     await listed("Login fix");
     fireEvent.click(row(/Login fix/));
     fireEvent.click(row(/Fix flaky test/), { shiftKey: true });
-    expect(screen.getByRole("button", { name: "Import 3" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Import 4" })).toBeEnabled();
   });
 
   it("selects only the visible rows with ⌘A and Select All", async () => {
@@ -3146,14 +3212,14 @@ describe("import sessions dialog", () => {
     await listed("Login fix");
     fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "fix" } });
     fireEvent.keyDown(screen.getByRole("listbox"), { key: "a", ...primary });
-    expect(screen.getByRole("button", { name: "Import 2" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Import 3" })).toBeEnabled();
     fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "" } });
-    expect(screen.getByRole("button", { name: "Import 2" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Import 3" })).toBeEnabled();
     fireEvent.change(screen.getByLabelText("Filter sessions"), { target: { value: "fix" } });
     fireEvent.click(row(/Login fix/));
     expect(screen.getByRole("button", { name: "Import" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "Select All" }));
-    expect(screen.getByRole("button", { name: "Import 2" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Import 3" })).toBeEnabled();
   });
 
   it("closes before showing the batch's errors", async () => {
@@ -3164,7 +3230,7 @@ describe("import sessions dialog", () => {
     await listed("Login fix");
     fireEvent.click(screen.getByRole("button", { name: "Select All" }));
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Import 2" }));
+      fireEvent.click(screen.getByRole("button", { name: "Import 3" }));
     });
     await waitFor(() => expect(backend.errors).toHaveLength(1));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -3277,9 +3343,9 @@ describe("import sessions dialog", () => {
     await listed("Login fix");
     fireEvent.click(screen.getByRole("button", { name: "Select All" }));
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Import 3" }));
+      fireEvent.click(screen.getByRole("button", { name: "Import 4" }));
     });
-    expect(highlighted()).toHaveLength(3);
+    expect(highlighted()).toHaveLength(4);
     expect(screen.queryByText("No sessions from other apps")).toBeNull();
     await act(async () => release());
   });

@@ -2073,6 +2073,14 @@ fn session_mcp_servers_become_thread_configuration() {
             json!({"mcp_servers":{"OpenIDEA":{"command":"/app/openidea","args":["--mcp-stdio","--project","/project"],"env":{"K":"V"}}}})
         )
     );
+    assert_eq!(
+        mcp_config(&json!({"mcpServers":[{"type":"http","name":"OpenIDEA","url":"http://127.0.0.1:41873/mcp",
+        "headers":[{"name":"Authorization","value":"Bearer t"}]}]})),
+        Some(
+            json!({"mcp_servers":{"OpenIDEA":{"url":"http://127.0.0.1:41873/mcp","http_headers":{"Authorization":"Bearer t"}}}})
+        ),
+        "the built-in server for codex on another machine"
+    );
     let external = std::collections::BTreeSet::from(["linear".to_owned()]);
     assert_eq!(
         super::translate::mcp_config_with_external(

@@ -304,7 +304,61 @@ export function foldRegions(
   return dispatchFolding(view, setFoldedEffects(view.state, regions, collapse));
 }
 
-function dispatchFolding(view: EditorView, effects: StateEffect<unknown>[]): boolean {
+/** A caret a collapse moved to the start of the fold hiding it: back to `anchor`/`head` on expand (IDEA's `SavedCaretPosition`). */
+interface SavedCaret {
+  at: number;
+  anchor: number;
+  head: number;
+}
+
+const saveCarets = StateEffect.define<SavedCaret[]>();
+
+const hiddenAt = (state: EditorState, pos: number): boolean => {
+  let hidden = false;
+  foldedRanges(state).between(pos, pos, (from, to) => {
+    if (from < pos && pos < to) hidden = true;
+  });
+  return hidden;
+};
+
+/** Dropped by an edit or a caret move, as IDEA drops its saved position. */
+const savedCarets = StateField.define<readonly SavedCaret[]>({
+  create: () => [],
+  update(value, tr) {
+    if (tr.docChanged) return [];
+    for (const e of tr.effects) if (e.is(saveCarets)) return e.value;
+    if (!value.length) return value;
+    // An expand keeps the carets it could not restore yet (still inside another fold).
+    if (tr.effects.some((e) => e.is(unfoldEffect))) return value.filter((c) => hiddenAt(tr.state, c.head));
+    return tr.selection ? [] : value;
+  },
+});
+
+/** An expand (⌘=, the gutter arrow, Expand All…) puts each caret it uncovers back where the collapse took it from. */
+const restoreCarets = EditorState.transactionFilter.of((tr) => {
+  if (tr.docChanged || tr.selection || !tr.effects.some((e) => e.is(unfoldEffect))) return tr;
+  const saved = tr.startState.field(savedCarets, false);
+  if (!saved?.length) return tr;
+  const state = tr.state;
+  const restorable = saved.filter((c) => !hiddenAt(state, c.head) && !hiddenAt(state, c.anchor));
+  if (!restorable.length) return tr;
+  let restored = false;
+  const ranges = state.selection.ranges.map((r) => {
+    const i = restorable.findIndex((c) => r.empty && r.head === c.at);
+    if (i < 0) return r;
+    const [c] = restorable.splice(i, 1);
+    restored = true;
+    return EditorSelection.range(c!.anchor, c!.head);
+  });
+  if (!restored) return tr;
+  return [tr, { selection: EditorSelection.create(ranges, state.selection.mainIndex), sequential: true }];
+});
+
+/**
+ * Applies fold `effects`, moving each caret a new fold hides to the start of the outermost fold
+ * around it (as IDEA does) and remembering where it was for the next expand.
+ */
+export function dispatchFolding(view: EditorView, effects: StateEffect<unknown>[]): boolean {
   if (!effects.length) return false;
   // A caret inside a fold would unfold it again: it moves to the start of the
   // outermost fold around it once the effects apply, as in IDEA.
@@ -333,7 +387,14 @@ function dispatchFolding(view: EditorView, effects: StateEffect<unknown>[]): boo
     sel = next;
   }
   // An unchanged selection stays out of the transaction (Vim resets its repeat record on one).
-  view.dispatch(sel === original ? { effects } : { effects, selection: sel });
+  if (sel === original) {
+    view.dispatch({ effects });
+    return true;
+  }
+  const saved = original.ranges
+    .filter((r) => outside(r.head) !== r.head)
+    .map((r) => ({ at: outside(r.head), anchor: r.anchor, head: r.head }));
+  view.dispatch({ effects: [...effects, saveCarets.of(saved)], selection: sel });
   return true;
 }
 
@@ -806,6 +867,8 @@ export function foldingExtension(
     // The chevron column sits right of contributed icon gutters (IDEA new UI).
     showOutline ? Prec.lowest(outline) : [],
     backendFolds,
+    savedCarets,
+    restoreCarets,
     foldService.of(backendFoldService),
     foldPreviewExtension,
     // Recreate the preview by expanding a folded statement if its source is changed.

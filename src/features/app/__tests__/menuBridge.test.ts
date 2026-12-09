@@ -3,6 +3,7 @@ import { registerAction } from "@/platform/actions";
 import { _resetI18nForTests, setLocale } from "@/platform/i18n";
 import { useKeymap } from "@/platform/keymap";
 import * as ipc from "@/platform/ipc";
+import { setMachineRoute } from "@/platform/tauriCore";
 import { resetDistractionFree, setDistractionFree } from "@/workbench/distractionFree";
 import { useFullscreen } from "@/workbench/zenMode";
 import { registerStatusItem, registerToolWindow } from "@/workbench/contributions";
@@ -26,6 +27,23 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 }));
 
 describe("menu state from the frontend", () => {
+  it("does not configure the native window menu on a phone paired with the desktop", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(ipc, "isTauri").mockReturnValue(true);
+    const configure = vi.spyOn(ipc.commands, "menuConfigure").mockResolvedValue();
+    setMachineRoute(() => null);
+    const dispose = installMenuBridge();
+    try {
+      await vi.advanceTimersByTimeAsync(120);
+      expect(configure).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+      setMachineRoute(null);
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
   it("refreshes the focused window's enablement even if context changes during the debounce", async () => {
     vi.useFakeTimers();
     vi.spyOn(ipc, "isTauri").mockReturnValue(true);

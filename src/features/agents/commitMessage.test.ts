@@ -398,7 +398,7 @@ describe("generateCommitMessage", () => {
     expect(request.prompt.text).toContain(PATCH.trimEnd());
     expect(request.prompt.text).toContain("- feat: earlier");
     expect(backend.setMessage).toHaveBeenCalledWith(3, "Fix the thing\n\nBecause.");
-    expect(backend.remove).toHaveBeenCalledWith("new", false);
+    expect(backend.remove).toHaveBeenCalledWith("new", false, false);
     expect(backend.cancel).not.toHaveBeenCalled();
     expect(notified()).toEqual([]);
     expect(useAgents.getState().unread.has("new")).toBe(false);
@@ -423,7 +423,7 @@ describe("generateCommitMessage", () => {
     await generateCommitMessage();
     expect(backend.setMessage).not.toHaveBeenCalled();
     expect(backend.cancel).toHaveBeenCalledWith("new", null);
-    expect(backend.remove).toHaveBeenCalledWith("new", false);
+    expect(backend.remove).toHaveBeenCalledWith("new", false, false);
     expect(notified()).toEqual([
       expect.objectContaining({
         level: "error",
@@ -447,7 +447,7 @@ describe("generateCommitMessage", () => {
     });
     await generateCommitMessage();
     expect(notified()).toEqual([expect.objectContaining({ level: "error", body: "not signed in" })]);
-    expect(backend.remove).toHaveBeenCalledWith("new", false);
+    expect(backend.remove).toHaveBeenCalledWith("new", false, false);
   });
 
   it("reports a reply without a commit message", async () => {
@@ -464,7 +464,7 @@ describe("generateCommitMessage", () => {
     backend.setMessage.mockReturnValue(false);
     await generateCommitMessage();
     expect(notified()).toEqual([expect.objectContaining({ level: "info", title: "Commit message not replaced" })]);
-    expect(backend.remove).toHaveBeenCalledWith("new", false);
+    expect(backend.remove).toHaveBeenCalledWith("new", false, false);
   });
 
   it("does not fill in a message for changes edited in the files while the agent worked", async () => {

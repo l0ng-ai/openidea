@@ -135,11 +135,12 @@ export function keymapState(): { keymapId: string; customs: string[] } {
   };
 }
 
-/** View › Quick Switch Scheme…: IDEA's popup of the switchable schemes, its themes previewed. */
+/** View › Quick Switch Scheme…: IDEA's popup of the switchable schemes, its themes previewed. Entries in IDEA's order, Theme first. */
 export function quickSwitchItems(preview?: ThemePreview): MenuItem[] {
   const { keymapId, customs } = keymapState();
   const restore = preview && (() => preview.restore());
   return [
+    { id: "qs.theme", label: "Theme", submenu: themeItems(undefined, preview) },
     {
       id: "qs.scheme",
       label: "Editor Color Scheme",
@@ -148,7 +149,6 @@ export function quickSwitchItems(preview?: ThemePreview): MenuItem[] {
     },
     { id: "qs.keymap", label: "Keymap", onActive: restore, submenu: keymapItems(keymapId, customs) },
     { id: "qs.viewMode", label: "View Mode", onActive: restore, submenu: VIEW_MODE_ITEMS },
-    { id: "qs.theme", label: "Theme", submenu: themeItems(undefined, preview) },
   ];
 }
 

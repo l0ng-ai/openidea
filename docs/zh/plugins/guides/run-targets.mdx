@@ -35,7 +35,6 @@ test = true                  # 结果进入测试树
 ```
 
 只要 `process:<command>` 已授权，这个配置就会出现在检测到的配置中，并启动已批准的程序。不需要代码。
-[Solidity](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/solidity) 为 Foundry 和 Hardhat 声明了检测器。
 
 ## 由代码提供配置
 
@@ -155,7 +154,7 @@ impl TestResults for TestRunner {
 `host::start_run(config, &args, debug)`（API 1.4）在发起调用窗口的 **运行** 工具窗口中启动本插件的某个配置
 （检测器 id 或导出返回的配置；短 id 或 `plugin:<plugin-id>:<config-id>` 均可），并追加 `args`。
 它返回一个操作 id，随后会收到 `run-exited` 事件（`{id, config, status, killed}`），即使没有订阅也会发给所属插件。
-[Test Runner](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/test-runner) 示例中，行号槽按钮把测试名作为参数传入：
+例如，测试运行插件的行号槽按钮把测试名作为参数传入：
 
 ```rust
 fn run_command(&mut self, _id: &str, _ctx: &Invocation, arg: Option<&str>) -> Result<Option<String>, Error> {
@@ -254,8 +253,6 @@ PluginCommandOverride { name: "composer".into(), args: vec!["composer".into()], 
 - 每个插件每个项目最多 32 个目标、64 个命令覆盖，每个前缀最多 256 个参数（各 16 KiB），每次注册的元数据最多 256 KiB。
 - 目标在空闲回收后保留。停止、禁用、重新加载或卸载插件时撤回；`host::unregister_run_target(&project, id)` 删除单个目标。
   远程项目中，注册和执行都在服务器上进行。
-
-[Container Runner](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/container-runner) 是一个附带假包装程序的可运行示例。
 
 ### 启动前校验（API 1.5）
 

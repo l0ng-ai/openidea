@@ -781,6 +781,8 @@ pub async fn build_sync(
             let (lsp, root) = (project.lsp.clone(), project.root.clone());
             tokio::spawn(async move { lsp.notify_generated_sources(&root).await });
         }
+        // groovy-language-server takes the libraries' classpath from its settings.
+        let reconfigure = reconfigure || project.lsp.servers().iter().any(|s| s.name == "groovy-language-server");
         let lsp = project.lsp.clone();
         let documents = project.documents.clone();
         if snapshots.is_empty() {
@@ -825,6 +827,66 @@ pub async fn build_sync(
     .await;
     host.end_request(request);
     result
+}
+
+/// Runs the sbt report task of every sbt build of the window's project (the sbt tool
+/// window's Reload), reporting progress on `on_progress`; cancellable with
+/// `cancel_request(request)`. The evaluated projects and their roots are cached; they
+/// overlay the statically detected folders, and Project Structure marks still win.
+#[command(trust = trusted)]
+pub async fn sbt_sync(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    on_progress: Channel<SyncProgress>,
+) -> IdeResult<BuildModel> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let token = host.begin_project_request(window, request);
+    let config = host.config_dir.clone();
+    let p = project.clone();
+    let result = blocking(move || {
+        let mut synced = false;
+        let mut errors: Vec<String> = Vec::new();
+        for scope in workspace::scopes(&p, &config)? {
+            if token.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            let current = load(&scope.root, &scope.cache, &scope.settings);
+            for build in &current.sbt {
+                let error = ide_build::sync_sbt(
+                    &scope.root,
+                    &scope.cache,
+                    build,
+                    &SyncOptions::default(),
+                    &token,
+                    &|progress| {
+                        let _ = on_progress.send(progress);
+                    },
+                )?;
+                errors.extend(error);
+                synced = true;
+            }
+        }
+        if !synced {
+            return Err(IdeError::not_found("no sbt build in this project"));
+        }
+        // The other builds' roots are cached; the failed ones are reported to the user.
+        if !errors.is_empty() {
+            return Err(IdeError::unavailable(errors.join("\n")));
+        }
+        let scopes = workspace::scopes(&p, &config)?;
+        Ok(workspace::load_scopes(&p.root, &scopes))
+    })
+    .await;
+    let model = result;
+    // Roots may have changed even when one build failed: refresh either way except on cancel.
+    if !matches!(&model, Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled) {
+        project.refresh_index_scope();
+        project.sink.emit(IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
+    }
+    host.end_request(request);
+    model
 }
 
 async fn update_java_projects(
@@ -1392,10 +1454,18 @@ pub async fn build_run(
             });
         }
         let mut launch_caches = Vec::new();
+        let _ = on_event.send(BuildEvent::Progress { message: "Preparing build…".into(), fraction: None });
         let plan = if let Some(id) = cmake {
             launch_caches.push(cache.clone());
-            let configs = super::run::project_configs(&root, &settings, &config_dir)?;
-            cmake_plan(&root, kind, &configs, &id, &settings)?
+            let configs = super::run::cmake_configs(&root, &settings, &config_dir)?;
+            match cmake_plan(&root, kind, &configs, &id, &settings) {
+                Ok(plan) => plan,
+                Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => {
+                    let configs = super::run::project_configs(&root, &settings, &config_dir)?;
+                    cmake_plan(&root, kind, &configs, &id, &settings)?
+                }
+                Err(e) => return Err(e),
+            }
         } else if let Some(workspace) = ide_workspace::workspace::Workspace::load(&root)? {
             let mut combined: Option<compile::BuildPlan> = None;
             for member in workspace.projects.iter().filter(|p| file.as_ref().is_none_or(|f| f.starts_with(p))) {
@@ -2381,6 +2451,7 @@ ide_command::domain!(
     maven_goto_declaration,
     maven_local_repository,
     maven_managed_declarations,
+    sbt_sync,
     toolchain_check,
     toolchains_detect,
 );
