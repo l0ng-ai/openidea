@@ -1587,3 +1587,18 @@ async fn session_merges_skills_and_auto_memory_into_claude_settings() {
     assert!(parsed.get("claudeMdExcludes").is_none());
     assert!(parsed.get("pluginConfigs").is_none());
 }
+
+#[test]
+fn an_exit_says_what_claude_code_printed_last() {
+    let output = Mutex::new(VecDeque::new());
+    assert_eq!(exit_message(&output.lock()), "Claude Code exited.");
+    for i in 0..OUTPUT_TAIL + 5 {
+        keep_output(&output, &format!("line {i}\r"));
+    }
+    keep_output(&output, "Invalid API key · Please run /login");
+    let message = exit_message(&output.lock());
+    // Only the last lines, newest last, without line endings.
+    assert!(message.starts_with("Claude Code exited:\nline 6\n"), "{message}");
+    assert!(message.ends_with("line 24\nInvalid API key · Please run /login"), "{message}");
+    assert_eq!(message.lines().count(), OUTPUT_TAIL + 1);
+}

@@ -1205,7 +1205,8 @@ mod tests {
         settings.languages.java.maven.local_repository = tmp.path().join("m2").to_string_lossy().into_owned();
 
         let classpath = groovy_classpath(&root, &tmp.path().join("cache"), &settings);
-        assert_eq!(classpath, vec![jar.to_string_lossy().into_owned()]);
+        assert_eq!(classpath.len(), 1, "{classpath:?}");
+        assert!(same_entry(&classpath[0], &jar.to_string_lossy(), cfg!(windows)), "{classpath:?}");
     }
 
     /// A class file `name` declaring `public static final` `fields`, each a String or an int constant.
