@@ -897,6 +897,11 @@ export const commands = {
 	dockerPrune: (request: RequestId, endpoint: DockerEndpoint, target: PruneTarget, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_prune", { request, endpoint, target, onOutput })),
 	/**  `docker pull`, logging in first when a saved registry with a password serves the image. */
 	dockerPull: (request: RequestId, endpoint: DockerEndpoint, reference: string, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_pull", { request, endpoint, reference, onOutput })),
+	/**
+	 *  `docker push`, tagging the image as `target` first when it differs from `source`, and logging
+	 *  in first when a saved registry with a password serves `target`.
+	 */
+	dockerPush: (request: RequestId, endpoint: DockerEndpoint, source: string, target: string, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_push", { request, endpoint, source, target, onOutput })),
 	/**  Test login to `registry` (`password`, else the saved one) through `endpoint`'s daemon. */
 	dockerRegistryLogin: (endpoint: DockerEndpoint, registry: DockerRegistry, password: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("docker_registry_login", { endpoint, registry, password })),
 	dockerRemove: (endpoint: DockerEndpoint, object: DockerObject, ids: string[], force: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("docker_remove", { endpoint, object, ids, force })),
@@ -1564,6 +1569,14 @@ export const commands = {
 	menuSetDisabled: (ids: string[]) => __TAURI_INVOKE<void>("menu_set_disabled", { ids }),
 	/**  The Remote Development projects of the frontend's recent list, for Open Recent. */
 	menuSetRemoteRecent: (projects: RemoteRecent[]) => __TAURI_INVOKE<void>("menu_set_remote_recent", { projects }),
+	/**  Stops the current pairing code from pairing anything. */
+	mobileCancelPairing: () => typedError<null, IdeError>(__TAURI_INVOKE("mobile_cancel_pairing")),
+	/**  Forgets a paired phone and drops its connection; it has to pair again. */
+	mobileDeviceRemove: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("mobile_device_remove", { id })),
+	/**  The paired phones, each with whether it is connected now. */
+	mobileDevices: () => typedError<MobileDevice[], IdeError>(__TAURI_INVOKE("mobile_devices")),
+	/**  Starts accepting phones and gives the pairing code: the current one while it works, else a new one. */
+	mobilePair: () => typedError<MobilePairing, IdeError>(__TAURI_INVOKE("mobile_pair")),
 	/**
 	 *  The file whose folder a path typed in `doc` resolves against.
 	 * 
@@ -1712,7 +1725,7 @@ export const commands = {
 	pluginCancelTask: (taskId: string) => __TAURI_INVOKE<boolean>("plugin_cancel_task", { taskId }),
 	/**
 	 *  Plugin packages available locally for installation: `<resources>/plugins`
-	 *  when bundled, plus the repository's official plugins in debug builds.
+	 *  when bundled.
 	 */
 	pluginCatalog: () => typedError<CatalogPlugin[], IdeError>(__TAURI_INVOKE("plugin_catalog")),
 	/**  Re-approves a plugin's executable, globally or for this window's project. */
@@ -2182,6 +2195,9 @@ export const commands = {
 	/**
 	 *  Stops the persistent `openidea-server` daemon for this window's remote project,
 	 *  terminating its terminals, runs, language servers and agent sessions, then disconnects.
+	 * 
+	 *  Returns once the daemon accepts the request: from then on it refuses every command and
+	 *  finishes stopping its processes on its own, which can take longer than the window should wait.
 	 */
 	remoteStopBackend: () => typedError<null, IdeError>(__TAURI_INVOKE("remote_stop_backend")),
 	/**  Stops forwarding `remote_port` of `host` (`None`: the remote host itself). */
@@ -2247,8 +2263,12 @@ export const commands = {
 	 *  the run starts: the debugger listens first, then Xdebug connects to it.
 	 */
 	runContainerXdebug: (target: string) => typedError<ContainerXdebug, IdeError>(__TAURI_INVOKE("run_container_xdebug", { target })),
-	/**  Builds a .NET test project and lists its tests without running them (Unit Tests tool window). */
-	runDotnetDiscoverTests: (project: string, framework: string, request: RequestId) => typedError<DotnetTestDiscovery, IdeError>(__TAURI_INVOKE("run_dotnet_discover_tests", { project, framework, request })),
+	/**
+	 *  Lists a .NET test project's tests without running them (Unit Tests tool window): its last
+	 *  listing while its assembly is unchanged, the rebuilt assembly's tests after a build, and with
+	 *  `refresh` (or nothing listed yet) the tests of a fresh build.
+	 */
+	runDotnetDiscoverTests: (project: string, framework: string, refresh: boolean, request: RequestId) => typedError<DotnetTestDiscovery, IdeError>(__TAURI_INVOKE("run_dotnet_discover_tests", { project, framework, refresh, request })),
 	runDotnetResolve: (config: RunConfig_Deserialize, debug: boolean) => typedError<RunConfig_Serialize, IdeError>(__TAURI_INVOKE("run_dotnet_resolve", { config, debug })),
 	/**  Variables of the `.env` files a debug launch names, for the debugger to start with. */
 	runEnvFiles: (files: string[]) => typedError<{ [key in string]: string }, IdeError>(__TAURI_INVOKE("run_env_files", { files })),
@@ -2705,6 +2725,11 @@ export const commands = {
 	svnSetProperty: (path: string, name: string, value: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("svn_set_property", { path, name, value })),
 	/**  Sets or deletes property `name` of `path`, optionally recursively (`-R`). */
 	svnSetPropertyOptions: (path: string, name: string, value: string | null, recursive: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("svn_set_property_options", { path, name, value, recursive })),
+	/**
+	 *  Merge From…: the files of `revisions` of `source_url`, newest first, each also given as its
+	 *  place in the working copy at `repo` (what merging them changes there).
+	 */
+	svnSourceRevisions: (request: RequestId, repo: string | null, sourceUrl: string, revisions: number[]) => typedError<SvnIncomingRevision[], IdeError>(__TAURI_INVOKE("svn_source_revisions", { request, repo, sourceUrl, revisions })),
 	/**
 	 *  Switches a Subversion working copy (or subtree target when `repo` points inside a checkout)
 	 *  to an arbitrary repository URL with optional revision/depth.
@@ -3912,7 +3937,9 @@ output: string | null; diffs: AgentToolDiff[];
 /**  When the call started and ended (ms since the epoch); `None` in tasks saved before. */
 startedMs?: number | null; endedMs?: number | null; 
 /**  The command an `execute` call runs, from its structured input; `None` when the agent gave none. */
-command?: string | null } | { type: "plan"; items: AgentPlanItem[] } | 
+command?: string | null; 
+/**  The purpose the agent supplied for this command. */
+description?: string | null } | { type: "plan"; items: AgentPlanItem[] } | 
 /**  A subagent the agent started: its own session, whose entries are listed separately. */
 { type: "subagent"; 
 /**  The subagent's session id. */
@@ -5171,7 +5198,7 @@ export type AgentSettings_Serialize = {
 	 */
 	mcpServers: { [key in string]: AgentMcpServer_Serialize },
 	/**  Custom MCP Registry base URL (`agents.mcpRegistryUrl`); empty = GitHub MCP Registry. */
-	mcpRegistryUrl?: string,
+	mcpRegistryUrl: string,
 	/**
 	 *  How agent skills may run, keyed by skill name (`[agents.skills.<name>]`); `SKILL.md`
 	 *  files on disk are never modified.
@@ -5421,7 +5448,7 @@ export type AgentSwarmSettings_Serialize = {
 	 *  The model members of an agent start with, by agent id; unset follows the coordinator
 	 *  when it is the same agent, else the agent's own default.
 	 */
-	memberModels?: { [key in string]: string },
+	memberModels: { [key in string]: string },
 };
 
 /**  A swarm's roster and state, without its posts. */
@@ -11678,6 +11705,8 @@ export type IdeEvent_Deserialize =
 ({ type: "windowGroupsChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  A project was loaded or unloaded for the MCP server without a window of its own. */
 ({ type: "mcpBackgroundProjectsChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
+/**  A phone paired with this desktop, connected, disconnected or was removed. */
+({ type: "mobileDevicesChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  Agent automations, run history, or session schedules changed on the host. */
 ({ type: "automationsChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  A window entered or left full screen, itself or as a member of a full-screen window group. */
@@ -11827,6 +11856,8 @@ export type IdeEvent_Serialize =
 ({ type: "windowGroupsChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  A project was loaded or unloaded for the MCP server without a window of its own. */
 ({ type: "mcpBackgroundProjectsChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
+/**  A phone paired with this desktop, connected, disconnected or was removed. */
+({ type: "mobileDevicesChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  Agent automations, run history, or session schedules changed on the host. */
 ({ type: "automationsChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; cancelled?: never; changes?: never; code?: never; created?: never; deleted?: never; dest?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; error?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; readOnly?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; vcs?: never; version?: never; workspaceEdit?: never } | 
 /**  A window entered or left full screen, itself or as a member of a full-screen window group. */
@@ -14403,6 +14434,25 @@ export type MethodStat = {
 	calls: number | null,
 	/**  Calls that were not recursive (`pstats`' primitive calls). */
 	primitiveCalls: number | null,
+};
+
+export type MobileDevice = {
+	id: string,
+	name: string,
+	/**  Milliseconds since the Unix epoch. */
+	pairedAtMs: number | null,
+	online: boolean,
+};
+
+/**  A pairing code to show as a QR code. */
+export type MobilePairing = {
+	/**  What the QR code holds (`openidea-pair:…`). */
+	ticket: string,
+	/**  The QR code as an SVG document. */
+	qrSvg: string,
+	expiresInSecs: number,
+	/**  This desktop's name, as the phone shows it. */
+	desktop: string,
 };
 
 /**  Dependency entry of a module (Project Structure › Modules › Dependencies). */

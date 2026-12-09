@@ -1302,6 +1302,42 @@ async fn open_document_watches_resume_on_a_restart_without_open_documents() {
     h.mgr.shutdown_all().await;
 }
 
+/// Roslyn built its project model when the server started, so a `.cs` file created outside
+/// the editor stays outside it: the type it declares remains unresolved until the analyzer
+/// restarts (#9159). Its project is reported as changed along with the file, registered
+/// watchers or not; a change to an existing file carries no project change.
+#[tokio::test(flavor = "multi_thread")]
+async fn roslyn_hears_a_new_source_files_project_as_changed() {
+    for registered in [false, true] {
+        let h = harness_for("csharp", "cs", &[(ROSLYN, incremental_caps())], &[]);
+        let project = h.root.join("App.csproj");
+        std::fs::write(&project, "<Project />").unwrap();
+        h.open("Program.cs", "class Program {}");
+        h.wait_status(ROSLYN, ServerStatus::Ready).await;
+        let s = h.launcher.state(ROSLYN);
+        if registered {
+            watch_all(&s).await;
+        }
+        let created = h.root.join("New.cs");
+        h.mgr.watched_files_changed(std::slice::from_ref(&created), &[], &[], &[]);
+        eventually(|| !s.notified("workspace/didChangeWatchedFiles").is_empty()).await;
+        assert_eq!(
+            s.notified("workspace/didChangeWatchedFiles")[0]["changes"],
+            json!([
+                { "uri": uri_of(&created), "type": 1 },
+                { "uri": uri_of(&project), "type": 2 },
+            ])
+        );
+        h.mgr.watched_files_changed(&[], std::slice::from_ref(&created), &[], &[]);
+        eventually(|| s.notified("workspace/didChangeWatchedFiles").len() == 2).await;
+        assert_eq!(
+            s.notified("workspace/didChangeWatchedFiles")[1]["changes"],
+            json!([{ "uri": uri_of(&created), "type": 2 }])
+        );
+        h.mgr.shutdown_all().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn servers_without_document_sync_keep_open_document_watches() {
     let h = harness(&[("mock", json!({ "textDocumentSync": 0 }))]);

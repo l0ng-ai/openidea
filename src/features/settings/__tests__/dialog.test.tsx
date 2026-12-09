@@ -30,6 +30,7 @@ import { getAction, registerAction, executeAction } from "@/platform/actions";
 import { writeClipboardText } from "@/platform/clipboard";
 import { setLocale } from "@/platform/i18n";
 import { usePlatform } from "@/platform/platformInfo";
+import { setMachineRoute } from "@/platform/tauriCore";
 import { useProject } from "@/platform/project";
 import { useKeymap } from "@/platform/keymap";
 import { ContextMenuHost, hideContextMenu, useContextMenuStore } from "@/ui";
@@ -1078,6 +1079,19 @@ describe("native Settings window background", () => {
 });
 
 describe("Open Settings in a separate window (#3797)", () => {
+  it("a phone opens Settings in its own page even when separate windows are enabled", async () => {
+    const native = vi.spyOn(commands, "windowOpenSettings").mockResolvedValue({ status: "ok", data: null });
+    setMachineRoute(() => null);
+    try {
+      await act(async () => executeAction("file.settings"));
+      expect(native).not.toHaveBeenCalled();
+      expect(useSettingsDialog.getState().open).toBe(true);
+    } finally {
+      setMachineRoute(null);
+      native.mockRestore();
+    }
+  });
+
   // Action, its argument, the page it shows, Settings for New Projects.
   const actions: Array<[string, string | undefined, string | null, boolean]> = [
     ["file.settings", undefined, null, false],

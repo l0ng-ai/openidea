@@ -151,7 +151,8 @@ import { tx } from "@/platform/i18n";
 import { addToIgnore } from "./ignore";
 import { ANY_SUBVERSION, gateByVcsKind, SUBVERSION } from "./vcsKind";
 import { commitArg } from "./historyActions";
-import { openSvnMergeDialog, svnRevertRevision } from "./svnMerge";
+import { svnRevertRevision } from "./svnMerge";
+import { startSvnMergeFrom } from "./svnMergeFrom";
 import { showSvnProperties, svnCleanup, svnLock, svnRelocate, svnUnlock, svnUpdateFiles } from "./svn";
 import { openSvnCompareWithBranchDialog, openSvnConfigureBranchesDialog, openSvnSwitchUrlDialog } from "./svnPanels";
 import { openSvnExportDialog, openSvnRepositoryBrowser } from "./svnBrowser";
@@ -1360,7 +1361,10 @@ export function registerVcsActions(): () => void {
       when: `${VCS} && ${SUBVERSION}`,
       visibleWhen: SUBVERSION,
       keywords: ["svn", "reintegrate", "eligible"],
-      run: ({ arg }) => openSvnMergeDialog(rootOfKind(operationRepo(arg), "subversion")),
+      run: ({ arg }) => {
+        const root = rootOfKind(operationRepo(arg), "subversion");
+        if (root) void startSvnMergeFrom(root);
+      },
     },
     {
       id: "svn.revertRevision",
