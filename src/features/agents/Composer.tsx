@@ -331,6 +331,7 @@ export function Composer(props: ComposerProps) {
   const draftFiles = draft?.files;
   const attached = useMemo(() => draftFiles?.filter((f) => f.attached) ?? [], [draftFiles]);
   const [preview, setPreview] = useState<AgentImage | null>(null);
+  const [previewAnchor, setPreviewAnchor] = useState<HTMLElement | null>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const pendingImages = useRef(new Map<symbol, number>());
@@ -1952,7 +1953,14 @@ export function Composer(props: ComposerProps) {
               className={styles.image}
               title={img.name ?? undefined}
             >
-              <button type="button" className={styles.previewImage} onClick={() => setPreview(img)}>
+              <button
+                type="button"
+                className={styles.previewImage}
+                onClick={(event) => {
+                  setPreviewAnchor(event.currentTarget);
+                  setPreview(img);
+                }}
+              >
                 <img src={imageSrc(img)} alt={img.name ?? tx("Image")} />
               </button>
               <IconButton
@@ -1969,7 +1977,7 @@ export function Composer(props: ComposerProps) {
               />
             </span>
           ))}
-          <ImagePreview image={preview} onClose={() => setPreview(null)} />
+          <ImagePreview image={preview} anchor={previewAnchor} onClose={() => setPreview(null)} />
         </div>
       )}
       <div className={styles.fieldWrap}>
