@@ -7081,5 +7081,6 @@
   "Cannot debug '{name}'": "Cannot debug '{name}'",
   "'{name}' started nothing to debug": "'{name}' started nothing to debug",
   "Its Launch option is Nothing: attach the debugger once the app runs.": "Its Launch option is Nothing: attach the debugger once the app runs.",
-  "Debug Android App": "Debug Android App"
+  "Debug Android App": "Debug Android App",
+  "The run didn't start the app: see its console.": "The run didn't start the app: see its console."
 }

@@ -13904,5 +13904,6 @@
   "Cannot debug '{name}'": "无法调试“{name}”",
   "'{name}' started nothing to debug": "“{name}”没有启动可调试的应用",
   "Its Launch option is Nothing: attach the debugger once the app runs.": "它的“启动”选项为“无”：请在应用运行后附加调试器。",
-  "Debug Android App": "调试 Android 应用"
+  "Debug Android App": "调试 Android 应用",
+  "The run didn't start the app: see its console.": "运行没有启动应用：请查看其控制台。"
 }

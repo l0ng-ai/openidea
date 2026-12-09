@@ -104,7 +104,7 @@ export async function debugAndroidApp(r: AndroidDebugRequest, config: RunConfig 
   const stop = () => {
     const t = target;
     target = null;
-    if (t) void call(commands.androidDebugStop(r.serial, r.applicationId, t)).catch(() => undefined);
+    if (t) void call(commands.androidDebugStop(r.serial, r.applicationId, t.port)).catch(() => undefined);
   };
   let id: DebugSessionId | null = null;
   try {
@@ -118,8 +118,10 @@ export async function debugAndroidApp(r: AndroidDebugRequest, config: RunConfig 
             ? tx`Starting ${r.applicationId} on ${r.serial}, waiting for the debugger…` + "\n"
             : tx`Attaching to ${r.applicationId} on ${r.serial}…` + "\n",
         );
-        const t = await call(commands.androidDebugStart(request, r.serial, r.applicationId, r.activity, r.pid ?? null));
-        target = r.stopApp ? { ...t, launched: true } : t;
+        const t = await call(
+          commands.androidDebugStart(request, r.serial, r.applicationId, r.activity, r.pid ?? null, !!r.stopApp),
+        );
+        target = t;
         signal.throwIfAborted();
         report(tx`Connected to process ${t.pid} through localhost:${t.port}` + "\n");
         return androidLaunchConfig(config.name, r, t.port);
