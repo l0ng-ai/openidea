@@ -6325,5 +6325,18 @@
   "{title}, Local Changes Intersection": "{title}, Local Changes Intersection",
   "The following file(s) have local changes that will intersect with merge changes:": "The following file(s) have local changes that will intersect with merge changes:",
   "Merging all from {branch}": "Merging all from {branch}",
-  "Merging r{revisionList} from {branch}": "Merging r{revisionList} from {branch}"
+  "Merging r{revisionList} from {branch}": "Merging r{revisionList} from {branch}",
+  "Vim Action List…": "Vim Action List…",
+  "Browse action IDs for :action and .ideavimrc mappings": "Browse action IDs for :action and .ideavimrc mappings",
+  "Action List…": "Action List…",
+  "Vim Action List": "Vim Action List",
+  "Filter by action ID, IDEA ID, name, or shortcut": "Filter by action ID, IDEA ID, name, or shortcut",
+  "No matching actions": "No matching actions",
+  "{count} matching action": "{count} matching action",
+  "{count} matching actions": "{count} matching actions",
+  "Press Enter to copy action ID": "Press Enter to copy action ID",
+  "Copy ID": "Copy ID",
+  "Copy Action ID": "Copy Action ID",
+  "Copy IDEA Action ID": "Copy IDEA Action ID",
+  "Run Action": "Run Action"
 }
