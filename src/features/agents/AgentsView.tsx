@@ -281,7 +281,6 @@ function AgentsDesktopView() {
     selectedRef.current = selected;
   }, [selected]);
   const organize = useAgents((s) => s.organize);
-  const pinned = useMemo(() => new Set(organize.pinned), [organize.pinned]);
   const workspaceProjects = useWorkspaceProjects();
   const groupByProject = useTaskListOptions((s) => s.groupByProject);
   // Tasks list under their project only while the window holds several.
@@ -602,7 +601,7 @@ function AgentsDesktopView() {
     }
     return [];
   };
-  const rowButton = (label: string, icon: "pin" | "archive" | "agent-resume" | "external-link", run: () => void) => (
+  const rowButton = (label: string, icon: "archive" | "agent-resume" | "external-link", run: () => void) => (
     <button
       type="button"
       className={styles.rowAction}
@@ -872,8 +871,6 @@ function AgentsDesktopView() {
                           "agent-resume",
                           () => void executeAction("agents.resumeTasks", [n.task.id]),
                         )}
-                      {canArchive(n.task) &&
-                        rowButton("Archive", "archive", () => void executeAction("agents.archiveTasks", [n.task.id]))}
                     </span>
                     <span className={styles.status}>
                       {swarmStatus === "stopped" ? (
@@ -883,12 +880,16 @@ function AgentsDesktopView() {
                       )}
                     </span>
                     <span className={styles.rowEnd}>
+                      {canArchive(n.task) && (
+                        <span className={styles.rowActions}>
+                          {rowButton(
+                            "Archive",
+                            "archive",
+                            () => void executeAction("agents.archiveTasks", [n.task.id]),
+                          )}
+                        </span>
+                      )}
                       <span className={styles.age}>{n.task.updatedMs != null ? age(n.task.updatedMs) : null}</span>
-                      <span className={styles.rowActions}>
-                        {pinned.has(n.task.id)
-                          ? rowButton("Unpin", "pin", () => pinTasks([n.task.id], false))
-                          : rowButton("Pin", "pin", () => pinTasks([n.task.id], true))}
-                      </span>
                     </span>
                   </span>
                 </span>
