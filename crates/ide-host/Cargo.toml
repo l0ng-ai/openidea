@@ -51,6 +51,7 @@ globset.workspace = true
 ide-db.workspace = true
 ide-ssh.workspace = true
 ide-remote.workspace = true
+ide-env-sync.workspace = true
 ide-web.workspace = true
 ide-jsonrpc.workspace = true
 ide-agent.workspace = true

@@ -4547,6 +4547,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "ide-env-sync"
+version = "0.1.59"
+dependencies = [
+ "blake3",
+ "dunce",
+ "ide-agent",
+ "ide-core",
+ "ide-vfs",
+ "ignore",
+ "parking_lot 0.12.5",
+ "regex",
+ "serde",
+ "serde_json",
+ "specta",
+ "tempfile",
+ "toml 0.9.12+spec-1.1.0",
+ "toml_edit",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "ide-extension"
 version = "0.1.59"
 dependencies = [
@@ -4647,6 +4669,7 @@ dependencies = [
  "ide-dap",
  "ide-db",
  "ide-docker",
+ "ide-env-sync",
  "ide-extension",
  "ide-flutter",
  "ide-github",
@@ -7489,6 +7512,7 @@ dependencies = [
  "ide-db",
  "ide-docker",
  "ide-drag-out",
+ "ide-env-sync",
  "ide-extension",
  "ide-fonts",
  "ide-host",

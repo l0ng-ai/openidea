@@ -935,6 +935,25 @@ export const commands = {
 	 */
 	envReload: () => typedError<EnvReloaded, IdeError>(__TAURI_INVOKE("env_reload")),
 	/**
+	 *  Applies a batch of CAS-verified write/patch operations on this host, snapshotting previous
+	 *  files for rollback and reloading live OpenIDEA settings (`mcpServer.enabled`, MCP servers, skills).
+	 */
+	envSyncRemoteApply: (request: EnvSyncRemoteApplyRequest) => typedError<EnvSyncApplyResult, IdeError>(__TAURI_INVOKE("env_sync_remote_apply", { request })),
+	/**  Lists recent pre-overwrite backup snapshots stored on this host. */
+	envSyncRemoteBackups: () => typedError<EnvSyncBackupSummary[], IdeError>(__TAURI_INVOKE("env_sync_remote_backups")),
+	/**
+	 *  Discovers user-scope & open workspace-scope assets, persistent host-id marker,
+	 *  and `which` lookup results on this host.
+	 */
+	envSyncRemoteManifest: (probeCommands: string[]) => typedError<EnvSyncHostManifest, IdeError>(__TAURI_INVOKE("env_sync_remote_manifest", { probeCommands })),
+	/**
+	 *  Reads bounded contents (or declared structured slices) of specific items on this host
+	 *  for side-by-side diff previews or Pull.
+	 */
+	envSyncRemoteRead: (requests: EnvSyncReadItemRequest[]) => typedError<EnvSyncReadItemResponse[], IdeError>(__TAURI_INVOKE("env_sync_remote_read", { requests })),
+	/**  Rolls back a remote backup snapshot with CAS verification and reloads OpenIDEA settings. */
+	envSyncRemoteRollback: (snapshotId: string) => typedError<EnvSyncRollbackResult, IdeError>(__TAURI_INVOKE("env_sync_remote_rollback", { snapshotId })),
+	/**
 	 *  True when the plugin's dialogs can't be shown here: Linux with no portal service on the session
 	 *  bus (running or activatable) and no `zenity`. Every window picks files (the welcome
 	 *  window opens projects with it), so no trust check.
@@ -2174,6 +2193,16 @@ export const commands = {
 	 *  written outside `target`, even through a local symlink inside it.
 	 */
 	remoteDownloadLocal: (paths: string[], target: string, request: RequestId, onProgress: Channel<DownloadProgress>) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("remote_download_local", { paths, target, request, onProgress })),
+	/**  Applies Push (Local → Remote), Pull (Remote → Local), or Dry Run with CAS verification and backup snapshots. */
+	remoteEnvSyncApply: (request: EnvSyncApplyRequest, localWorkspace: string | null) => typedError<EnvSyncApplyResult, IdeError>(__TAURI_INVOKE("remote_env_sync_apply", { request, localWorkspace })),
+	/**  Lists remote and local pre-overwrite backup snapshots for rollback. */
+	remoteEnvSyncBackups: () => typedError<EnvSyncBackupSummary[], IdeError>(__TAURI_INVOKE("remote_env_sync_backups")),
+	/**  Computes the 3-way Environment Sync plan between desktop and the window's remote host. */
+	remoteEnvSyncPlan: (localWorkspace: string | null) => typedError<EnvSyncPlan, IdeError>(__TAURI_INVOKE("remote_env_sync_plan", { localWorkspace })),
+	/**  Builds a side-by-side diff preview for one planned item in the requested direction. */
+	remoteEnvSyncPreview: (itemId: string, direction: EnvSyncDirection, binaryRewrites: { [key in string]: string }, localWorkspace: string | null) => typedError<EnvSyncPreview, IdeError>(__TAURI_INVOKE("remote_env_sync_preview", { itemId, direction, binaryRewrites, localWorkspace })),
+	/**  Rolls back a remote or local backup snapshot (`location`: `"remote"` or `"local"`). */
+	remoteEnvSyncRollback: (snapshotId: string, location: string) => typedError<EnvSyncRollbackResult, IdeError>(__TAURI_INVOKE("remote_env_sync_rollback", { snapshotId, location })),
 	/**
 	 *  Forwards `localhost:<remote_port>` of the remote host to the same port here when it is free,
 	 *  else to a free one. Nothing needs to listen there yet; connections are opened per use.
@@ -10189,6 +10218,347 @@ export type EnvReloaded = {
 	devcontainer: string | null,
 	/**  Whether the login shell was read (it isn't on Windows). */
 	shellRead: boolean,
+};
+
+/**  Coding agent or tool owning an asset. */
+export type EnvSyncAgent = "openIdea" | "claude" | "copilot" | "codex" | "cursor" | "gemini" | "hermes" | "shared";
+
+/**  Per-item execution choice in an apply request. */
+export type EnvSyncApplyItem = {
+	itemId: string,
+	conflictAction: EnvSyncConflictAction,
+	/**  Optional explicit binary command rewrites (original command → replacement command/path). */
+	rewriteBinaries?: { [key in string]: string },
+	/**  Explicit per-item delete (never propagated automatically). */
+	deleteTarget?: boolean,
+};
+
+/**  Request from desktop UI to apply a set of items (Push, Pull, or Dry Run). */
+export type EnvSyncApplyRequest = {
+	direction: EnvSyncDirection,
+	dryRun: boolean,
+	/**  Must be explicitly `true` (after user confirmation) to Pull any `Executable` item. */
+	allowExecutablePull?: boolean,
+	items: EnvSyncApplyItem[],
+};
+
+/**  Result of applying a sync batch. */
+export type EnvSyncApplyResult = {
+	direction: EnvSyncDirection,
+	dryRun: boolean,
+	snapshotId: string | null,
+	appliedCount: number,
+	skippedCount: number,
+	conflictCount: number,
+	errorCount: number,
+	outcomes: EnvSyncItemOutcome[],
+	timestampMs: number | null,
+};
+
+/**  Summary of a pre-overwrite backup snapshot. */
+export type EnvSyncBackupSummary = {
+	id: string,
+	createdAtMs: number | null,
+	direction: EnvSyncDirection,
+	hostKey: string,
+	itemCount: number,
+	paths: string[],
+	/**  Where the backup lives (`"remote"` or `"local"`). */
+	location: string,
+};
+
+/**  Functional category of an environment customization asset. */
+export type EnvSyncCategory = "instructions" | "skills" | "commands" | "hooks" | "mcpConfig" | "agentDefaults" | "plugins";
+
+/**  Per-item action when applying a sync plan. */
+export type EnvSyncConflictAction = 
+/**  Apply source side (local for Push, remote for Pull). */
+"useSource" | 
+/**  Preserve target side unchanged. */
+"keepTarget" | 
+/**  Skip this item. */
+"skip";
+
+/**  Sync direction. */
+export type EnvSyncDirection = 
+/**  Desktop → Remote host. */
+"push" | 
+/**  Remote host → Desktop. */
+"pull";
+
+/**  Manifest entry for one discovered asset on either desktop or remote host. */
+export type EnvSyncFileManifest = {
+	/**  Stable cross-host identifier (`<adapter_id>::<relative_posix_path>`). */
+	id: string,
+	adapterId: string,
+	adapterVersion: number,
+	scope: EnvSyncScope,
+	category: EnvSyncCategory,
+	agent: EnvSyncAgent,
+	trust: EnvSyncTrust,
+	mergeStrategy: EnvSyncMergeStrategy,
+	label: string,
+	/**  Human-readable path (e.g. `~/.claude/CLAUDE.md` or `.github/skills/foo/SKILL.md`). */
+	displayPath: string,
+	/**  Portable POSIX relative path within its scope root (`~` or workspace root). */
+	relativePath: string,
+	/**  `blake3` hex digest of the canonical normalized form (LF line endings, home/workspace tokens normalized). */
+	normalizedHash: string,
+	/**  `blake3` hex digest of the exact raw target file on disk (used for compare-and-swap writes). */
+	rawHash: string,
+	sizeBytes: number,
+	executable: boolean,
+	symlinkTarget: string | null,
+	gitIgnored: boolean,
+	caseCollision: boolean,
+	warnings: string[],
+	portabilityHints: EnvSyncPortabilityHint[],
+	stdioBinaries: string[],
+	pluginMeta: EnvSyncPluginMeta | null,
+};
+
+/**  Complete manifest returned by a host (`openidea-server` or local discovery). */
+export type EnvSyncHostManifest = {
+	/**  Persistent UUID stored in `<data_dir>/env-sync/host-id` to detect rebuilt/wiped containers. */
+	hostId: string,
+	os: string,
+	arch: string,
+	homeDir: string,
+	workspaceRoot: string | null,
+	adapterSchemaVersion: number,
+	items: EnvSyncFileManifest[],
+	/**  Remote `which` lookup results: binary name/path → resolved path (or `None` if missing). */
+	whichResults: { [key in string]: string | null },
+};
+
+/**  Per-item outcome of an apply or rollback operation. */
+export type EnvSyncItemOutcome = {
+	itemId: string,
+	label: string,
+	applied: boolean,
+	skipped: boolean,
+	conflict: boolean,
+	dryRun: boolean,
+	message: string,
+	newRawHash: string | null,
+	newNormalizedHash: string | null,
+};
+
+/**  3-way content-hash comparison status (never uses `mtime`). */
+export type EnvSyncItemStatus = 
+/**  Exists only on desktop (or remote was rebuilt/wiped). */
+"new" | 
+/**  Local changed since baseline; remote still matches baseline (or no baseline and local differs). */
+"modified" | 
+/**  Normalized content hash matches on both sides. */
+"identical" | 
+/**  Remote changed since baseline while local still matches baseline. */
+"remoteNewer" | 
+/**  Both sides diverged from baseline (or differ with no baseline). */
+"conflict" | 
+/**  Exists only on the remote host (candidate for Pull; never auto-deleted on Push). */
+"remoteOnly";
+
+/**  How an asset is serialized and merged onto the target host. */
+export type EnvSyncMergeStrategy = 
+/**  Whole UTF-8 text file (with LF normalization and Unix executable bit preservation). */
+"wholeTextFile" | 
+/**  Key-level JSON patch preserving unrelated remote keys (auth state, history, etc.). */
+"structuredJsonPatch" | 
+/**  Format-preserving TOML key/table patch preserving unrelated remote keys. */
+"structuredTomlPatch" | 
+/**  Plugin manifest/provenance descriptor (never copies mismatched native OS binaries). */
+"pluginManifest";
+
+/**  Full sync plan computed between desktop and connected remote host. */
+export type EnvSyncPlan = {
+	hostKey: string,
+	remoteHostId: string,
+	/**  True when the remote host's `host_id` marker is new or changed (e.g. Dev Container rebuild). */
+	remoteRebuilt: boolean,
+	remoteOs: string,
+	remoteArch: string,
+	localOs: string,
+	localHome: string,
+	remoteHome: string,
+	localWorkspace: string | null,
+	remoteWorkspace: string | null,
+	adapterSchemaVersion: number,
+	items: EnvSyncPlanItem[],
+	counts: EnvSyncPlanCounts,
+};
+
+/**  Summary counters for an environment sync plan. */
+export type EnvSyncPlanCounts = {
+	total: number,
+	newCount: number,
+	modifiedCount: number,
+	identicalCount: number,
+	remoteNewerCount: number,
+	conflictCount: number,
+	remoteOnlyCount: number,
+	executableCount: number,
+	warningCount: number,
+};
+
+/**  One planned item comparing desktop vs remote against the 3-way baseline. */
+export type EnvSyncPlanItem = {
+	id: string,
+	adapterId: string,
+	adapterVersion: number,
+	scope: EnvSyncScope,
+	category: EnvSyncCategory,
+	agent: EnvSyncAgent,
+	trust: EnvSyncTrust,
+	mergeStrategy: EnvSyncMergeStrategy,
+	label: string,
+	displayPath: string,
+	relativePath: string,
+	status: EnvSyncItemStatus,
+	hasPathRewrite: boolean,
+	defaultSelected: boolean,
+	gitIgnored: boolean,
+	executable: boolean,
+	caseCollision: boolean,
+	localSizeBytes: number | null,
+	remoteSizeBytes: number | null,
+	localRawHash: string | null,
+	remoteRawHash: string | null,
+	normalizedLocalHash: string | null,
+	normalizedRemoteHash: string | null,
+	baselineHash: string | null,
+	portabilityHints: EnvSyncPortabilityHint[],
+	warnings: string[],
+	pluginMeta: EnvSyncPluginMeta | null,
+	conflictDefault: EnvSyncConflictAction,
+};
+
+/**  Kind of plugin represented in the Plugins category. */
+export type EnvSyncPluginKind = "agentCli";
+
+/**  Metadata for a plugin asset. */
+export type EnvSyncPluginMeta = {
+	kind: EnvSyncPluginKind,
+	pluginId: string,
+	name: string,
+	version: string | null,
+	sourceKind: string | null,
+	provenanceJson: string | null,
+	hasNativeBinaries: boolean,
+	compatibleWithTargetOs: boolean,
+};
+
+/**  One portability finding or rewrite suggestion for an asset. */
+export type EnvSyncPortabilityHint = {
+	kind: EnvSyncPortabilityKind,
+	original: string,
+	suggested: string | null,
+	/**
+	 *  True when the engine applies a recorded, reversible rewrite on structured config keys.
+	 *  False for Markdown free text (flagged as a warning only).
+	 */
+	reversible: boolean,
+	/**  Remote `which` availability for `StdioBinary` hints (`None` if not probed). */
+	remoteAvailable: boolean | null,
+	/**  Resolved remote path from `which`, if found. */
+	remoteResolvedPath: string | null,
+	message: string,
+};
+
+/**  Kind of cross-platform portability finding. */
+export type EnvSyncPortabilityKind = "homePath" | "workspacePath" | "stdioBinary" | "markdownHardcodedPath";
+
+/**  Content diff preview for a selected plan item. */
+export type EnvSyncPreview = {
+	itemId: string,
+	label: string,
+	displayPath: string,
+	beforeLabel: string,
+	afterLabel: string,
+	beforeText: string,
+	afterText: string,
+	binary: boolean,
+	tooLarge: boolean,
+	warnings: string[],
+	portabilityHints: EnvSyncPortabilityHint[],
+	patchSummary: string[],
+	executableWarning: string | null,
+};
+
+/**  Payload for reading specific remote items for diff preview or Pull. */
+export type EnvSyncReadItemRequest = {
+	itemId: string,
+	adapterId: string,
+	scope: EnvSyncScope,
+	mergeStrategy: EnvSyncMergeStrategy,
+	relativePath: string,
+};
+
+/**  Response for reading a remote item. */
+export type EnvSyncReadItemResponse = {
+	itemId: string,
+	exists: boolean,
+	content: string,
+	rawHash: string | null,
+	executable: boolean,
+	binary: boolean,
+	tooLarge: boolean,
+	/**  For Agent CLI plugins: relative text files inside the plugin directory. */
+	pluginFiles?: { [key in string]: string },
+};
+
+/**  Remote batch apply payload sent to `openidea-server`. */
+export type EnvSyncRemoteApplyRequest = {
+	hostKey: string,
+	direction: EnvSyncDirection,
+	dryRun: boolean,
+	ops: EnvSyncWriteOp[],
+};
+
+/**  Result of rolling back a backup snapshot. */
+export type EnvSyncRollbackResult = {
+	snapshotId: string,
+	restoredCount: number,
+	conflictCount: number,
+	outcomes: EnvSyncItemOutcome[],
+};
+
+/**  Scope of an environment customization asset. */
+export type EnvSyncScope = 
+/**  User / host scope (`~` ↔ remote `~`). */
+"user" | 
+/**  Project / workspace scope (`<local-root>` ↔ `<remote-root>`). */
+"workspace";
+
+/**  Security trust classification of an asset. */
+export type EnvSyncTrust = 
+/**  Pure declarative Markdown/TOML/text with no executable commands, scripts, hooks, or secrets. */
+"safeText" | 
+/**
+ *  Contains or configures code execution, scripts, hooks, MCP stdio commands, plugins, or secrets.
+ *  Never applied silently on Pull or during push-only auto-sync.
+ */
+"executable";
+
+/**  One write/patch operation dispatched to the remote host (or executed locally on Pull). */
+export type EnvSyncWriteOp = {
+	itemId: string,
+	adapterId: string,
+	scope: EnvSyncScope,
+	category: EnvSyncCategory,
+	mergeStrategy: EnvSyncMergeStrategy,
+	relativePath: string,
+	label: string,
+	/**  Expected raw `blake3` hash of the existing target file for compare-and-swap (`None` = must not exist). */
+	expectedRawHash: string | null,
+	/**  Full file text (for `WholeTextFile`) or serialized JSON/TOML patch object (for structured merges). */
+	payload: string,
+	/**  Keys to patch when `merge_strategy` is structured. */
+	patchKeys?: string[],
+	executable: boolean,
+	/**  Optional plugin provenance payload for Agent CLI plugin sync. */
+	pluginFiles?: { [key in string]: string },
+	deleteTarget?: boolean,
 };
 
 export type ErrorData = { type: "tool"; tool: string; missing: boolean } | 

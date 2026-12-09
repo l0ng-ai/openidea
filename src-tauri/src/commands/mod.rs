@@ -14,6 +14,7 @@ pub mod clipboard;
 pub mod db;
 pub mod debug;
 pub mod doc;
+pub mod env_sync;
 pub mod file_dialog;
 pub mod fonts;
 pub mod fs;
@@ -208,6 +209,7 @@ fn catalogue() -> (tauri_specta::Commands<tauri::Wry>, Vec<Command>) {
         desktop perf;
         desktop plugin;
         desktop profiler;
+        desktop env_sync;
         desktop remote_dev;
         desktop ssh;
         desktop vcs;

@@ -16,6 +16,8 @@ import { closeChangeLimitsDialog, DevContainerLimitsDialogHost } from "./ChangeL
 import { installConnectHandoff, showConnect } from "./connectWindow";
 import { installDevContainerNotifications, registerDevContainerBanner, reopenInContainer } from "./container";
 import { installDirenvNotifications, reloadEnvironment } from "./environment";
+import { EnvSyncDialogHost } from "./envSync/EnvSyncDialog";
+import { closeEnvSyncDialog, openEnvSyncDialog } from "./envSync/store";
 import { REMOTE_RESOURCES_WIDGET, RemoteResources } from "./RemoteResources";
 import { RemoteStatus } from "./RemoteStatus";
 import { closeConnectDialog } from "./model";
@@ -93,6 +95,7 @@ export function activate(): () => void {
     registerDevContainerBanner(),
     registerOverlay({ id: "remote.connect", component: ConnectHost }),
     registerOverlay({ id: "remote.devcontainerLimits", component: DevContainerLimitsDialogHost }),
+    registerOverlay({ id: "remote.envSync", component: EnvSyncDialogHost }),
     installConnectHandoff(),
     registerStatusItem({
       id: "remote.location",
@@ -200,6 +203,17 @@ export function activate(): () => void {
         run: ({ arg }) => reopenInContainer(typeof arg === "string" ? arg : undefined),
       },
       {
+        id: "remote.syncEnvironment",
+        title: "Sync Agent & IDE Environment…",
+        description:
+          "Selectively push or pull local agent instructions, skills, hooks, MCP configs, and plugins with the connected remote host.",
+        category: "File",
+        icon: "remote",
+        keywords: ["ssh", "remote", "sync", "agent", "skills", "mcp", "claude", "copilot", "codex", "plugins"],
+        when: "projectRemote && !remoteConnectionLost",
+        run: () => openEnvSyncDialog(),
+      },
+      {
         id: "remote.reloadEnvironment",
         title: "Reload Environment",
         description:
@@ -228,5 +242,6 @@ export function activate(): () => void {
     disposers.reverse().forEach((d) => d());
     closeConnectDialog();
     closeChangeLimitsDialog();
+    closeEnvSyncDialog();
   };
 }

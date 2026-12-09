@@ -360,6 +360,11 @@ docker_snapshot                              trusted            project_host bin
 docker_volume_sizes                          trusted            project_host bindings async
 end_process                                  trusted            desktop      bindings async
 env_reload                                   always             project_host bindings async
+env_sync_remote_apply                        trusted            project_host bindings async
+env_sync_remote_backups                      always             project_host bindings async
+env_sync_remote_manifest                     always             project_host bindings async
+env_sync_remote_read                         always             project_host bindings async
+env_sync_remote_rollback                     trusted            project_host bindings async
 file_dialog_needs_gtk                        always             desktop      bindings async
 find_dirs                                    always             project_host bindings async
 find_files                                   always             project_host bindings async
@@ -725,6 +730,11 @@ remote_devcontainer_set_limits               trusted            desktop      bin
 remote_disconnect                            always             desktop      bindings sync
 remote_download_into                         trusted            project_host bindings async
 remote_download_local                        trusted            desktop      bindings async
+remote_env_sync_apply                        trusted            desktop      bindings async
+remote_env_sync_backups                      always             desktop      bindings async
+remote_env_sync_plan                         always             desktop      bindings async
+remote_env_sync_preview                      always             desktop      bindings async
+remote_env_sync_rollback                     trusted            desktop      bindings async
 remote_forward_port                          trusted            desktop      bindings async
 remote_forwarded_ports                       trusted            desktop      bindings sync
 remote_idle_timeout_minutes                  always             project_host bindings async
