@@ -657,8 +657,8 @@ function keptTabs(
 
 /**
  * `shown`: the pane's visible tab, which focusing the editor area reaches. A hidden `kept` tab
- * skips layout and paint; showing it again lays it out. Its content can't be focused or hit
- * while skipped.
+ * keeps its layout (content-visibility), so showing it again needn't lay it out from scratch;
+ * its content can't be focused or hit while skipped.
  */
 function EditorSurface({
   tab,
