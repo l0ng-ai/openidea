@@ -76,7 +76,7 @@ const useAssignShortcutOpen = () => useAssignShortcut((s) => s.actionId !== null
 
 export function activate(): () => void {
   const disposers = [
-    trackRuntimeSettings(),
+    trackRuntimeSettings({ probeSystemHotkeys: true }),
     trackIconThemePages(),
     activatePythonStatus(),
     activatePhpStatus(),
