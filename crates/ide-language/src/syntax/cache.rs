@@ -316,10 +316,21 @@ impl SyntaxCache {
         self.drop_tree_if(doc, lang, version, |e| {
             e.stale && e.tree.as_ref().is_some_and(|t| t.root_node().has_error())
         });
-        let (_, mut tree, scratch) = self.tree_for(doc, lang, version, text, cancelled)?;
-        if !scratch && tree.root_node().has_error() {
-            self.drop_tree_if(doc, lang, version, |_| true);
-            tree = self.tree_for(doc, lang, version, text, cancelled)?.1;
+        let (g, tree, scratch) = self.tree_for(doc, lang, version, text, cancelled)?;
+        if scratch || !tree.root_node().has_error() {
+            return Ok(Syntax::spelling_regions_in(&tree, text));
+        }
+        let tree = parse_cancellable(&g.language, text, None, cancelled)?;
+        self.full.fetch_add(1, Ordering::Relaxed);
+        if let Some(slot) = self.entries.lock().get(&doc).cloned() {
+            let mut e = slot.lock();
+            if e.version == version && e.lang == *lang {
+                // Results memoized from the replaced tree may lack what this one has.
+                e.tree = Some(tree.clone());
+                e.stale = false;
+                e.scratch = true;
+                e.memo = Memo::default();
+            }
         }
         Ok(Syntax::spelling_regions_in(&tree, text))
     }
@@ -577,10 +588,13 @@ mod tests {
         let edits = edit(&mut doc, end, end, "`");
         cache.edit(id, doc.version(), &edits);
         let text = doc.text();
+        cache.folding(id, &js, doc.version(), &text);
         assert_eq!(
             cache.spelling_regions(id, &js, doc.version(), &text, &|| false).unwrap(),
             cache.syntax().spelling_regions(&js, &text).unwrap()
         );
+        // The tree from scratch replaces the incremental one for the other views too.
+        assert_eq!(cache.folding(id, &js, doc.version(), &text).as_ref(), &cache.syntax().folding(&js, &text));
     }
 
     #[test]
