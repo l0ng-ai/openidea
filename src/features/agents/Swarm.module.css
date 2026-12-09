@@ -509,7 +509,7 @@
   overflow: auto;
   padding: var(--space-3);
 }
-.overview > * + * {
+.overview > :not(:first-child) {
   margin-top: var(--space-3);
 }
 .overview h3 {
