@@ -21,6 +21,7 @@ mod kotlin_bridge;
 pub mod mcp;
 pub mod menu;
 pub mod mobile_hub;
+pub mod mobile_pair;
 pub mod notebook;
 pub mod ops;
 mod phpstan;
@@ -150,6 +151,8 @@ pub struct Host {
     pub(crate) metrics_sampler: Mutex<ops::host_metrics::HostMetricsSampler>,
     /// SSH connections of Settings › SSH Configurations.
     pub ssh: Arc<ide_ssh::SshManager>,
+    /// Ephemeral single-use QR pairing sessions for OpenIDEA Mobile.
+    pub mobile_pair: mobile_pair::MobilePairManager,
     /// SFTP deployment, remote file editing and runs on run targets.
     pub remote: Arc<ide_remote::RemoteService>,
     /// Tunnels of Docker connections made through an SSH configuration.
@@ -314,6 +317,7 @@ impl Host {
             agent_secrets: Arc::new(agent_secrets::AgentSecrets::new(&data_dir)),
             remote: Arc::new(ide_remote::RemoteService::new(ssh.clone(), data_dir.join("remote"))),
             ssh,
+            mobile_pair: Default::default(),
             docker_tunnels: Default::default(),
             environment: environment::Environment::new(project_environment, local_data_dir.clone()),
             web: ide_web::WebServer::new(),

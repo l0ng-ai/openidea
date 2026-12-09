@@ -856,6 +856,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
         SEP,
         act("ssh.startSession", "Start SSH Session…"),
         act("ssh.configurations", "SSH Configurations…"),
+        act("mobile.pairDevice", "Pair Mobile Device…"),
         sub(
             "deployment",
             "Deployment",
