@@ -79,6 +79,7 @@ mod roslyn_editorconfig;
 mod roslyn_hints;
 mod roslyn_metadata_as_source;
 mod roslyn_project_references;
+mod roslyn_unity;
 mod rpc;
 mod run_configs;
 mod search_encoding;
