@@ -26,15 +26,16 @@ fn commit(dir: &Path, file: &str, text: &str) -> String {
 async fn a_member_branch_goes_to_another_machine_and_its_commits_come_back() {
     let tmp = tempfile::tempdir().unwrap();
     let tmp = dunce::canonicalize(tmp.path()).unwrap();
-    let home = tmp.join("box-home");
+    let home = tmp.join("box's home");
     std::fs::create_dir_all(&home).unwrap();
+    // Cover a non-POSIX login shell where installed, including paths and arguments with quotes.
+    let shell = ide_core::tool_path::find_command("fish", &std::env::var_os("PATH").unwrap_or_default(), &tmp)
+        .unwrap_or_else(|| if Path::new("/bin/zsh").exists() { "/bin/zsh" } else { "/bin/sh" }.into());
     let port = {
         let home = home.clone();
         ide_ssh::testing::sshd_with_process(tmp.join("sftp"), move |command| {
             let mut cmd = tokio::process::Command::new("/bin/sh");
-            // Scripts run in the account's login shell: zsh where there is one, as on macOS.
-            let shell = if Path::new("/bin/zsh").exists() { "/bin/zsh" } else { "/bin/sh" };
-            cmd.arg("-c").arg(command).env("HOME", &home).env("SHELL", shell).env("GIT_CONFIG_NOSYSTEM", "1");
+            cmd.arg("-c").arg(command).env("HOME", &home).env("SHELL", &shell).env("GIT_CONFIG_NOSYSTEM", "1");
             Some(cmd)
         })
         .await
@@ -58,9 +59,16 @@ async fn a_member_branch_goes_to_another_machine_and_its_commits_come_back() {
     ssh.set_secret("box", Some("secret".into()), true).unwrap();
     assert!(ssh.session("box").await.is_err(), "unknown host key first");
     ssh.trust_host("box").await.unwrap();
-    let machines =
-        SshMachines::new(ssh, Box::new(move || (vec![config.clone()], Default::default())), tmp.join("data"));
+    let machines = SshMachines::new(ssh, Box::new(move || (vec![config.clone()], Default::default())));
     assert_eq!(machines.list()[0].handle(), "build-box");
+
+    let task = uuid::Uuid::new_v4().simple().to_string();
+    let scratch = machines.scratch_dir("box", &task).await.unwrap();
+    assert!(Path::new(&scratch).starts_with(&home));
+    assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
+    std::fs::write(Path::new(&scratch).join("notes"), "research").unwrap();
+    assert_eq!(machines.scratch_dir("box", &task).await.unwrap(), scratch);
+    assert_eq!(std::fs::read_to_string(Path::new(&scratch).join("notes")).unwrap(), "research");
 
     // The project, and the member's worktree on its own branch.
     let repo = tmp.join("project");
@@ -92,16 +100,34 @@ async fn a_member_branch_goes_to_another_machine_and_its_commits_come_back() {
     machines.push("box", &worktree, vec!["agent/web".into(), "agent/api".into()]).await.unwrap();
     assert_eq!(git(there, &["rev-parse", "swarm/heads/agent/web"]), web);
 
+    // A depth-one clone can seed an empty machine, receive a remote commit and send another update.
+    let shallow = tmp.join("shallow");
+    git(&tmp, &["clone", "-q", "--depth=1", "--no-local", repo.to_str().unwrap(), shallow.to_str().unwrap()]);
+    git(&shallow, &["switch", "-q", "-c", "agent/research"]);
+    git(&shallow, &["config", "user.name", "Swarm Test"]);
+    git(&shallow, &["config", "user.email", "swarm@example.com"]);
+    let remote = machines.checkout("box", &shallow, "agent/research").await.unwrap();
+    let remote = Path::new(&remote);
+    assert_eq!(git(remote, &["rev-parse", "--is-shallow-repository"]), "true");
+    assert_eq!(git(remote, &["rev-parse", "HEAD"]), web);
+    let sha = commit(remote, "shallow.txt", "new work");
+    assert!(machines.pull("box", remote.to_str().unwrap(), "agent/research", &shallow).await.unwrap());
+    assert_eq!(git(&shallow, &["rev-parse", "HEAD"]), sha);
+    let next = commit(&shallow, "next.txt", "next");
+    machines.push("box", &shallow, vec!["agent/research".into()]).await.unwrap();
+    assert_eq!(git(remote, &["rev-parse", "swarm/heads/agent/research"]), next);
+
     // Programs on its PATH, and one started there with its stdio here.
     assert!(machines.has_program("box", "git").await.unwrap());
     assert!(!machines.has_program("box", "no-such-agent-cli").await.unwrap());
+    let greeting = r"it's $HOME and two backslashes: \\";
     let launched = machines
         .launch(
             "box",
             RemoteLaunch {
                 program: "sh".into(),
-                args: vec!["-c".into(), "pwd; echo \"$GREETING\"; cat".into()],
-                env: vec![("GREETING".into(), "hello".into())],
+                args: vec!["-c".into(), r#"pwd; printf '%s\n' "$GREETING"; cat"#.into()],
+                env: vec![("GREETING".into(), greeting.into())],
                 cwd: there.to_string_lossy().into_owned(),
             },
         )
@@ -113,5 +139,5 @@ async fn a_member_branch_goes_to_another_machine_and_its_commits_come_back() {
     drop(stdin);
     let mut out = String::new();
     tokio::time::timeout(std::time::Duration::from_secs(10), stdout.read_to_string(&mut out)).await.unwrap().unwrap();
-    assert_eq!(out, format!("{}\nhello\nechoed\n", there.display()));
+    assert_eq!(out, format!("{}\n{greeting}\nechoed\n", there.display()));
 }

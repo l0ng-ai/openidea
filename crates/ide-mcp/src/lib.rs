@@ -29,7 +29,7 @@ mod server;
 pub mod stdio;
 
 pub use discovery::{Discovery, discovery_path, kept_token, token_path};
-pub use server::{McpServer, ServerOptions, accept_forwarded_port, local_address};
+pub use server::{McpServer, ServerOptions, local_address};
 pub use tokio_util::sync::CancellationToken;
 
 /// The latest MCP protocol version advertised by the built-in IDE server.
@@ -44,6 +44,7 @@ pub const SESSION_NONCE_HEADER: &str = "x-openidea-mcp-nonce";
 /// Environment variable passed to `--mcp-stdio` holding the per-session capability nonce.
 pub const SESSION_NONCE_ENV: &str = "OPENIDEA_MCP_NONCE";
 /// The command-line flag that runs the executable as the stdio bridge.
+pub const SWARM_STDIO_FLAG: &str = "--swarm-mcp-stdio";
 pub const STDIO_FLAG: &str = "--mcp-stdio";
 
 /// Mints a fresh 256-bit OS CSPRNG hex capability nonce for a single live agent session.
@@ -74,6 +75,24 @@ pub enum ToolCallError {
     Failed(String),
 }
 
+/// A private MCP endpoint. Each bearer credential identifies a live member session.
+pub trait SessionTools: Send + Sync + 'static {
+    fn name(&self) -> &'static str;
+    fn accepts(&self, credential: &str) -> bool;
+    fn tools(&self) -> Vec<Tool>;
+    fn call(
+        &self,
+        credential: &str,
+        name: &str,
+        arguments: serde_json::Value,
+        cancel: CancellationToken,
+    ) -> Result<String, ToolCallError>;
+}
+
+/// A stdio bridge with these variables connects only to its private loopback endpoint.
+pub const SWARM_PORT_ENV: &str = "OPENIDEA_SWARM_MCP_PORT";
+pub const SWARM_TOKEN_ENV: &str = "OPENIDEA_SWARM_MCP_TOKEN";
+
 /// Where the tools come from (the IDE host). Calls block; the server runs
 /// them off its async threads.
 pub trait ToolRegistry: Send + Sync + 'static {
@@ -100,11 +119,6 @@ pub trait ToolRegistry: Send + Sync + 'static {
     /// `--scheduler` run or `ChatOnly` automation calling `schedule_next_run`).
     fn tools_for_session_nonce(&self, _session_nonce: &str) -> Option<Vec<Tool>> {
         None
-    }
-    /// Tools the internal session identified by `session_nonce` gets on top of its project's
-    /// (a swarm member's board tools). They are called through [`Self::call_for_session_nonce`].
-    fn session_tools(&self, _session_nonce: &str) -> Vec<Tool> {
-        Vec::new()
     }
     /// Handles a standalone tool call for `session_nonce` before project resolution when the tool
     /// does not require an open project window (`None` falls back to normal project routing).

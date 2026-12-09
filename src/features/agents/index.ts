@@ -38,6 +38,8 @@ import {
   MCP_PAGE,
   REGISTRY_PAGE,
   SESSION_KIND,
+  SWARM_KIND,
+  swarmKey,
   TASK_DRAG,
   TOOL_WINDOW,
   isInterrupted,
@@ -73,6 +75,7 @@ import {
   trackPromptHistory,
   useAgents,
 } from "./store";
+import { useSwarms } from "./swarm";
 import { TaskStatusMark } from "./TaskStatusMark";
 import { taskActions, useAgentsHeaderMenu } from "./taskActions";
 import { replyActions } from "./replyActions";
@@ -226,6 +229,21 @@ export function activate(): () => void {
       keepAlive: true,
     }),
     registerEditorKind({
+      kind: SWARM_KIND,
+      component: lazyComponent(() => import("./SwarmPanel").then((m) => m.SwarmEditor)),
+      title: (input) => {
+        const data = input.data as { swarmId: string; title?: string };
+        const title = useSwarms.getState().swarms.get(data.swarmId)?.title ?? data.title;
+        return title ? `${tx("Swarm")} · ${title}` : tx("Swarm");
+      },
+      icon: () => "swarm",
+      restorable: true,
+      canNavigate: (input, open) => {
+        const { swarmId } = input.data as { swarmId: string };
+        return open || !useAgents.getState().loaded || useSwarms.getState().swarms.has(swarmId);
+      },
+    }),
+    registerEditorKind({
       kind: CHANGES_KIND,
       component: lazyComponent(() => import("./session/ChangesTab").then((m) => m.ChangesTab)),
       title: (input) => {
@@ -314,6 +332,27 @@ export function activate(): () => void {
                 ? (input.data as { task: string }).task
                 : useAgents.getState().docked;
           if (task) await moveTaskToWindow(task);
+        },
+      },
+      {
+        id: "agents.openSwarm",
+        title: "Open Swarm",
+        category: "Agents",
+        icon: "swarm",
+        enabled: ({ arg }) => !!swarmTarget(arg),
+        run: async ({ arg }) => {
+          const target = swarmTarget(arg);
+          if (!target) return;
+          const { swarmId, member } = target;
+          const swarm = useSwarms.getState().swarms.get(swarmId);
+          await maybeEditorService()?.openInput(
+            {
+              kind: SWARM_KIND,
+              key: swarmKey(swarmId),
+              data: { swarmId, member, task: swarm?.coordinator, title: swarm?.title },
+            },
+            { focus: true },
+          );
         },
       },
       ...taskActions,
@@ -519,4 +558,18 @@ export function activate(): () => void {
     disposers.reverse().forEach((d) => d());
     disconnect();
   };
+}
+
+function swarmTarget(arg: unknown) {
+  if (typeof arg === "string") return { swarmId: arg, member: "coordinator" };
+  if (
+    arg &&
+    typeof arg === "object" &&
+    "swarmId" in arg &&
+    typeof arg.swarmId === "string" &&
+    "member" in arg &&
+    typeof arg.member === "string"
+  )
+    return { swarmId: arg.swarmId, member: arg.member };
+  return useAgents.getState().tasks.get(inputSession()?.taskId ?? "")?.swarm;
 }

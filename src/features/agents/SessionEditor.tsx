@@ -1,8 +1,9 @@
 /** An agent task as an editor tab: the conversation and a composer. */
+import { executeAction } from "@/platform/actions";
 import type { AgentTask } from "@/bindings";
 import { formatMessage, useTx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
-import { Button, EmptyState, Icon, IconButton, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
+import { Button, EmptyState, Icon, IconButton, T } from "@/ui";
 import { usePaneShown, type EditorInput } from "@/workbench/contributions";
 import clsx from "clsx";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -40,8 +41,7 @@ import {
   useForwardComposerFocus,
   type FocusedSession,
 } from "./sessionFocus";
-import { cancelTask, loadEntries, markVisible, openTask, useAgents } from "./store";
-import { SwarmPanel } from "./SwarmPanel";
+import { cancelTask, loadEntries, markVisible, useAgents } from "./store";
 import { useSwarm } from "./swarm";
 import swarmStyles from "./Swarm.module.css";
 
@@ -138,62 +138,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
   useForwardComposerFocus(sessionRoot, canFocusInput, requestComposerFocus);
   const seat = task?.swarm ?? null;
   const coordinating = seat?.member === "coordinator";
-  const [swarmShown, setSwarmShown] = useState(true);
   if (!task) return <EmptyState title="This agent task no longer exists" />;
-  const conversation = (
-    <div className={clsx(styles.conversation, swarmStyles.fill)}>
-      {!view && (
-        <SessionHeader
-          task={task}
-          entries={entries ?? null}
-          entriesRevision={entriesRevision}
-          head={head}
-          onFocusComposer={() => setInputFocus((n) => n + 1)}
-          swarmShown={coordinating ? swarmShown : undefined}
-          onToggleSwarm={coordinating ? () => setSwarmShown((v) => !v) : undefined}
-        />
-      )}
-      {seat && !coordinating && !view && <MemberBanner swarmId={seat.swarmId} member={seat.member} />}
-      {task.automation && <AutomationProvenanceBanner task={task} />}
-      {view && <SubagentBar task={task} path={path} cards={cards} onNavigate={setPath} />}
-      <FoldedContent.Provider value={finding && shown}>
-        <Stream
-          key={view ?? ""}
-          task={task}
-          entries={viewEntries ?? null}
-          revision={viewRevision}
-          loadError={loadError}
-          subagent={view ? (cards.at(-1) ?? null) : null}
-          rootCardIndex={cards[0] && entries?.indexOf(cards[0])}
-          onOpenSubagent={openSubagent}
-          finding={finding}
-          findFocus={findFocus}
-          fontZoom={fontZoom}
-          onCloseFind={() => setFinding(false)}
-          drafts={drafts}
-        />
-      </FoldedContent.Provider>
-      {view ? (
-        <div className={styles.readOnly}>
-          <T>Subagents take their instructions from the agent that started them.</T>
-        </div>
-      ) : (
-        <>
-          <QuestionCard task={task} entries={entries ?? null} drafts={drafts} />
-          <SessionComposer
-            task={task}
-            focusRequest={inputFocus}
-            focusRoot={sessionRoot}
-            entries={entries ?? null}
-            changes={changes ?? null}
-            commits={commits}
-            onOpenChanges={() => openTaskChanges(id)}
-            onOpenSubagent={openSubagent}
-          />
-        </>
-      )}
-    </div>
-  );
   return (
     <div
       ref={sessionRoot}
@@ -206,19 +151,56 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
         }
       }}
     >
-      {coordinating && swarmShown && seat ? (
-        <SplitGroup id="swarm" orientation="horizontal" storageKey="openidea.agents.swarmLayout">
-          <SplitPanel id="conversation" minSize="320px" className={swarmStyles.pane}>
-            {conversation}
-          </SplitPanel>
-          <SplitHandle />
-          <SplitPanel id="swarm" defaultSize="38%" minSize="280px" maxSize="70%" className={swarmStyles.pane}>
-            <SwarmPanel swarmId={seat.swarmId} onClose={() => setSwarmShown(false)} />
-          </SplitPanel>
-        </SplitGroup>
-      ) : (
-        conversation
-      )}
+      <div className={styles.conversation}>
+        {!view && (
+          <SessionHeader
+            task={task}
+            entries={entries ?? null}
+            entriesRevision={entriesRevision}
+            head={head}
+            onFocusComposer={() => setInputFocus((n) => n + 1)}
+          />
+        )}
+        {seat && !coordinating && !view && <MemberBanner swarmId={seat.swarmId} member={seat.member} />}
+        {task.automation && <AutomationProvenanceBanner task={task} />}
+        {view && <SubagentBar task={task} path={path} cards={cards} onNavigate={setPath} />}
+        <FoldedContent.Provider value={finding && shown}>
+          <Stream
+            key={view ?? ""}
+            task={task}
+            entries={viewEntries ?? null}
+            revision={viewRevision}
+            loadError={loadError}
+            subagent={view ? (cards.at(-1) ?? null) : null}
+            rootCardIndex={cards[0] && entries?.indexOf(cards[0])}
+            onOpenSubagent={openSubagent}
+            finding={finding}
+            findFocus={findFocus}
+            fontZoom={fontZoom}
+            onCloseFind={() => setFinding(false)}
+            drafts={drafts}
+          />
+        </FoldedContent.Provider>
+        {view ? (
+          <div className={styles.readOnly}>
+            <T>Subagents take their instructions from the agent that started them.</T>
+          </div>
+        ) : (
+          <>
+            <QuestionCard task={task} entries={entries ?? null} drafts={drafts} />
+            <SessionComposer
+              task={task}
+              focusRequest={inputFocus}
+              focusRoot={sessionRoot}
+              entries={entries ?? null}
+              changes={changes ?? null}
+              commits={commits}
+              onOpenChanges={() => openTaskChanges(id)}
+              onOpenSubagent={openSubagent}
+            />
+          </>
+        )}
+      </div>
     </div>
   );
 }
@@ -237,7 +219,7 @@ function MemberBanner({ swarmId, member }: { swarmId: string; member: string }) 
         {machine && ` · ${formatMessage(tx("runs on {machine}"), { machine })}`}
       </span>
       <span className={swarmStyles.spacer} />
-      <Button size="small" onClick={() => swarm.coordinator && openTask(swarm.coordinator)}>
+      <Button size="small" onClick={() => void executeAction("agents.openSwarm", { swarmId, member })}>
         <T>Open Swarm</T>
       </Button>
     </div>

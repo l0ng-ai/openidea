@@ -48,6 +48,8 @@ struct FakeAgent {
     auth_methods: Vec<Value>,
     /// Hold the late mode reply until the prompt's permission request is already waiting.
     hold_late_mode: bool,
+    mcp_http: bool,
+    swarm_entries: Mutex<Vec<Value>>,
     empty_config: AtomicBool,
     /// Text sent as an agent message when a session opens, before any prompt (pi-acp's startup info).
     startup_notice: Mutex<Option<String>>,
@@ -309,6 +311,12 @@ impl Handler for FakeAgent {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
+            if let Some(entry) = params["mcpServers"]
+                .as_array()
+                .and_then(|servers| servers.iter().find(|s| s["name"] == swarm_mcp::NAME))
+            {
+                self.swarm_entries.lock().push(entry.clone());
+            }
             self.mcp_calls.lock().push((method.to_owned(), names));
             self.memory_calls.lock().push((method.to_owned(), params.pointer("/_meta/openidea/memory").cloned()));
             if params.pointer("/_meta/openidea/ephemeral") == Some(&json!(true)) {
@@ -326,7 +334,7 @@ impl Handler for FakeAgent {
                         "_meta": {"steering": {"supported": true}}}));
                 }
                 Ok(
-                    json!({"protocolVersion": 1, "authMethods": self.auth_methods, "agentCapabilities": {"loadSession": !self.no_load,
+                    json!({"protocolVersion": 1, "authMethods": self.auth_methods, "agentCapabilities": {"loadSession": !self.no_load, "mcpCapabilities": { "http": self.mcp_http },
                     "sessionCapabilities": {"fork": {}}, "_meta": {"openidea": {"rollback": true, "steer": true, "backgroundTasks": true}}}}),
                 )
             }
@@ -461,7 +469,7 @@ impl Handler for FakeAgent {
                     self.say(&session, "noted");
                     return Ok(json!({"stopReason": "end_turn"}));
                 }
-                if text == "again" {
+                if text == "again" || text == "@build-01 again" {
                     self.say(&session, "second turn");
                     return Ok(json!({"stopReason": "end_turn"}));
                 }
@@ -8606,6 +8614,73 @@ async fn sending_a_handoff_first_preserves_the_recipient_of_the_earlier_queued_m
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn swarm_sessions_only_expose_board_tools_and_expire_with_the_member() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    async fn rpc(entry: &Value, method: &str, params: Value, auth: &str) -> (u16, Value) {
+        let addr = entry["url"].as_str().unwrap().strip_prefix("http://").unwrap().strip_suffix("/mcp").unwrap();
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string();
+        let request = format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: {auth}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).await.unwrap();
+        let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+        (head.split_whitespace().nth(1).unwrap().parse().unwrap(), serde_json::from_str(body).unwrap_or(Value::Null))
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent { mcp_http: true, ..Default::default() });
+    let mgr = Arc::new(manager(tmp.path(), agent.clone()));
+    mgr.start_swarms();
+    let mut entries = Vec::new();
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let task = mgr
+            .create(NewAgentTask { swarm: true, provider: "claude".into(), prompt: text("wait"), ..Default::default() })
+            .await
+            .unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Running).await;
+        entries.push(agent.swarm_entries.lock().last().unwrap().clone());
+        ids.push(task.id);
+    }
+    let first = &entries[0];
+    let auth = first["headers"][0]["value"].as_str().unwrap();
+    assert_ne!(first["headers"], entries[1]["headers"]);
+    assert_eq!(rpc(first, "tools/list", json!({}), "Bearer invalid").await.0, 401);
+    let list = rpc(first, "tools/list", json!({}), auth).await.1;
+    let names: Vec<_> =
+        list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["swarm", "post_message", "read_board"]);
+    let unknown = rpc(
+        first,
+        "tools/call",
+        json!({ "name": "get_workspace_roots", "arguments": { "projectPath": "/tmp" } }),
+        auth,
+    )
+    .await
+    .1;
+    assert_eq!(unknown["error"]["code"], -32602);
+    let post =
+        rpc(first, "tools/call", json!({ "name": "post_message", "arguments": { "text": "board-one-only" } }), auth)
+            .await
+            .1;
+    assert_eq!(post["result"]["isError"], false);
+    let read = json!({ "name": "read_board", "arguments": { "since": 0 } });
+    assert!(rpc(first, "tools/call", read.clone(), auth).await.1.to_string().contains("board-one-only"));
+    let other_auth = entries[1]["headers"][0]["value"].as_str().unwrap();
+    let other = rpc(&entries[1], "tools/call", read, other_auth).await.1;
+    assert_eq!(other["result"]["isError"], false);
+    assert!(!other.to_string().contains("board-one-only"));
+    mgr.task(&ids[0]).unwrap().kill();
+    assert_eq!(rpc(first, "tools/list", json!({}), auth).await.0, 401);
+    assert_eq!(rpc(&entries[1], "tools/list", json!({}), other_auth).await.0, 200);
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_swarm_starts_its_plan_and_wakes_whoever_a_post_calls_on() {
     use crate::swarm::{COORDINATOR_GUIDE, SwarmState, SwarmWorkspace};
     let tmp = tempfile::tempdir().unwrap();
@@ -8614,9 +8689,6 @@ async fn a_swarm_starts_its_plan_and_wakes_whoever_a_post_calls_on() {
     mgr.start_swarms();
     let swarm_task =
         || NewAgentTask { prompt: text("again"), provider: "claude".into(), swarm: true, ..Default::default() };
-    let refused = mgr.create(swarm_task()).await.unwrap_err();
-    assert!(refused.message.contains("built-in MCP server"), "{refused:?}");
-    mgr.set_mcp_executable_hook(Box::new(|| Some(PathBuf::from("/opt/openidea/openidea-server"))));
     let events = Arc::new(Mutex::new(Vec::<AgentEvent>::new()));
     let sink = events.clone();
     mgr.subscribe_as("", Arc::new(move |e| sink.lock().push(e)));
@@ -8625,6 +8697,8 @@ async fn a_swarm_starts_its_plan_and_wakes_whoever_a_post_calls_on() {
     let seat = coordinator.swarm.clone().expect("the task coordinates a swarm");
     assert!(seat.is_coordinator());
     wait_for(&mgr, &coordinator.id, AgentStatus::Ready).await;
+    let entry = agent.swarm_entries.lock()[0].clone();
+    assert_eq!(entry["args"], json!([ide_mcp::SWARM_STDIO_FLAG]), "stdio-only agents use the private bridge");
     let first = agent.prompts.lock()[0].clone();
     assert_eq!(first[0]["text"], COORDINATOR_GUIDE, "the guide goes ahead of the first message");
     assert_eq!(first[1]["text"], "again");
@@ -8697,6 +8771,8 @@ async fn a_swarm_starts_its_plan_and_wakes_whoever_a_post_calls_on() {
         .iter()
         .find_map(|p| p[0]["text"].as_str().filter(|t| t.contains("You are \"api-tests\"")).map(str::to_owned));
     assert!(first.unwrap().contains("You report to api."));
+    let guide = mgr.swarm_tool(&helper_task, "swarm", json!({"action":"guide"})).await.unwrap();
+    assert!(guide.contains("You report to api.") && guide.contains("@api-tests again"));
     let not_mine = json!({ "action": "remove", "name": "api-tests" });
     assert!(mgr.swarm_tool(&checker, "swarm", not_mine.clone()).await.is_err(), "only its own helpers");
     mgr.swarm_tool(&api, "swarm", not_mine).await.unwrap();
@@ -8732,6 +8808,31 @@ async fn a_swarm_starts_its_plan_and_wakes_whoever_a_post_calls_on() {
     let posts = mgr.swarm(&seat.swarm_id).unwrap().posts;
     assert!(posts.iter().any(|p| p.author == "openidea" && p.text.starts_with("@coordinator [silent] checker")));
     let _ = posts;
+
+    let item = json!({"id":"lexer","title":"Review lexer","thread":"Parser","owner":"api",
+        "state":"inReview","summary":"Waiting for @checker","waitingOn":"checker"});
+    let track = json!({"action":"track","items":[item]});
+    assert!(mgr.swarm_tool(&checker, "swarm", track.clone()).await.is_err());
+    let invalid = json!({"action":"track","items":[item,{"id":"oops","title":"Unassigned","thread":"Parser","owner":"missing","state":"planned"}]});
+    assert!(mgr.swarm_tool(&coordinator.id, "swarm", invalid).await.is_err());
+    assert!(mgr.swarm(&seat.swarm_id).unwrap().posts.iter().all(|p| p.work_items.is_empty()));
+    mgr.swarm_tool(&coordinator.id, "swarm", track.clone()).await.unwrap();
+    mgr.swarm_tool(&coordinator.id, "swarm", track).await.unwrap();
+    let tracked =
+        mgr.swarm(&seat.swarm_id).unwrap().posts.into_iter().filter(|p| !p.work_items.is_empty()).collect::<Vec<_>>();
+    assert_eq!(tracked.len(), 1);
+    assert!(tracked[0].mentions.is_empty());
+    assert!(mgr.swarm_tool(&coordinator.id, "swarm", json!({"action":"status"})).await.unwrap().contains("inReview"));
+
+    mgr.swarm_tool(&coordinator.id, "read_board", json!({})).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !woke(&coordinator.id, "[stall]") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("outstanding work wakes the idle coordinator even with a fully read board");
+    wait_for(&mgr, &coordinator.id, AgentStatus::Ready).await;
 
     // The coordinator's [done] ends the swarm.
     mgr.swarm_tool(&coordinator.id, "post_message", json!({ "text": "[done] lexer built" })).await.unwrap();
@@ -8775,6 +8876,9 @@ impl crate::machines::Machines for FakeMachines {
     }
     fn has_program<'a>(&'a self, _: &'a str, program: &'a str) -> crate::machines::BoxFuture<'a, IdeResult<bool>> {
         Box::pin(async move { Ok(program == "gemini") })
+    }
+    fn scratch_dir<'a>(&'a self, machine: &'a str, task: &'a str) -> crate::machines::BoxFuture<'a, IdeResult<String>> {
+        Box::pin(async move { Ok(format!("/srv/{machine}/scratch/{task}")) })
     }
     fn checkout<'a>(
         &'a self,
@@ -8822,29 +8926,17 @@ impl crate::machines::Machines for FakeMachines {
             Ok(crate::machines::RemoteIo { stdin: Box::pin(ow), stdout: Box::pin(or), kill: Default::default() })
         })
     }
-    fn mcp_server<'a>(
+    fn forward_swarm<'a>(
         &'a self,
         _: &'a str,
-        _: &'a Path,
-        _: Option<&'a str>,
-    ) -> crate::machines::BoxFuture<'a, IdeResult<Option<Value>>> {
-        Box::pin(async {
-            Ok(Some(json!({ "type": "http", "name": "OpenIDEA", "url": "http://127.0.0.1:41873/mcp", "headers": [] })))
-        })
+        port: u16,
+    ) -> crate::machines::BoxFuture<'a, IdeResult<crate::machines::SwarmForward>> {
+        Box::pin(async move { Ok(crate::machines::SwarmForward { port, lease: Box::new(()) }) })
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn swarm_members_run_where_there_is_room_and_wait_for_a_place_when_full() {
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
-    let git = |args: &[&str]| {
-        let out = std::process::Command::new("git").arg("-C").arg(root).args(args).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    };
-    git(&["init", "-q", "-b", "main"]);
-    git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "start"]);
-    let agent = Arc::new(FakeAgent::default());
+fn swarm_with_machine(root: &Path) -> (Arc<AgentManager>, Arc<FakeMachines>) {
+    let agent = Arc::new(FakeAgent { mcp_http: true, ..Default::default() });
     let mgr = Arc::new(manager(root, agent.clone()));
     mgr.start_swarms();
     mgr.set_mcp_executable_hook(Box::new(|| Some(PathBuf::from("/opt/openidea/openidea-server"))));
@@ -8865,6 +8957,20 @@ async fn swarm_members_run_where_there_is_room_and_wait_for_a_place_when_full() 
         launches: Mutex::default(),
     });
     mgr.set_machines(machines.clone());
+    (mgr, machines)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn swarm_members_run_where_there_is_room_and_wait_for_a_place_when_full() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(root).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "start"]);
+    let (mgr, machines) = swarm_with_machine(root);
     let coordinator = mgr
         .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), swarm: true, ..Default::default() })
         .await
@@ -8918,9 +9024,9 @@ async fn swarm_members_run_where_there_is_room_and_wait_for_a_place_when_full() 
         "the agent starts in the checkout there"
     );
     assert!(
-        agent.mcp_calls.lock().iter().any(|(_, names)| names == &["OpenIDEA".to_owned()]),
-        "only the built-in server, reached through the SSH connection: {:?}",
-        agent.mcp_calls.lock()
+        machines.agent.mcp_calls.lock().iter().any(|(_, names)| names == &["OpenIDEASwarm".to_owned()]),
+        "only the private Swarm server reaches the remote member: {:?}",
+        machines.agent.mcp_calls.lock()
     );
     // It ended its turn: its commits come here.
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -8953,4 +9059,52 @@ async fn swarm_members_run_where_there_is_room_and_wait_for_a_place_when_full() 
     assert!(board.posts.iter().any(|p| p.text.starts_with("@api You now run on this computer")));
     let unknown = mgr.swarm_move_member(&swarm, "api", Some("gpu-box")).await.unwrap_err();
     assert!(unknown.message.contains("no machine gpu-box"), "{unknown:?}");
+
+    let partial = json!({ "action":"add", "members":[
+        {"name":"notes","brief":"again","workspace":"scratch","machine":"this-computer"},
+        {"name":"audit","brief":"again","machine":"gpu-box"}
+    ]});
+    let error = mgr.swarm_tool(&coordinator.id, "swarm", partial).await.unwrap_err();
+    assert!(error.message.contains("Already added (starting or queued): notes. Failed: audit:"), "{error:?}");
+    let board = mgr.swarm(&swarm).unwrap();
+    assert_eq!(board.swarm.members.iter().filter(|m| m.name == "notes").count(), 1);
+    assert!(!board.swarm.members.iter().any(|m| m.name == "audit"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scratch_swarm_uses_the_requested_machine_without_a_git_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (mgr, machines) = swarm_with_machine(root);
+    let research = mgr
+        .create(NewAgentTask {
+            prompt: text("@build-01 again"),
+            provider: "claude".into(),
+            swarm: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &research.id, AgentStatus::Ready).await;
+    let request = |machine: Option<&str>| json!({"action":"add","members":[{"name":"market","agent":"gemini","brief":"again","workspace":"scratch","machine":machine}]});
+    let denied = mgr.swarm_tool(&research.id, "swarm", request(Some("this-computer"))).await.unwrap_err();
+    assert!(denied.message.contains("user requested @build-01"), "{denied:?}");
+    mgr.swarm_tool(&research.id, "swarm", request(None)).await.unwrap();
+    let id = &research.swarm.unwrap().swarm_id;
+    let research_board = mgr.swarm(id).unwrap();
+    let member = &research_board.swarm.members[1];
+    let task_id = member.task.as_ref().unwrap();
+    wait_for(&mgr, task_id, AgentStatus::Ready).await;
+    let snapshot = mgr.task_snapshot(task_id).unwrap();
+    let expected = format!("/srv/b1/scratch/{task_id}");
+    assert_eq!(snapshot.remote.unwrap().cwd, expected);
+    assert!(snapshot.branch.is_none() && snapshot.base_commit.is_none());
+    assert!(snapshot.cwd.0.is_dir() && snapshot.cwd.0 != root);
+    assert!(machines.checkouts.lock().is_empty());
+    assert!(machines.launches.lock().iter().any(|(m, c)| m == "b1" && c == &expected));
+    mgr.swarm_move_member(id, "market", Some("this-computer")).await.unwrap();
+    mgr.swarm_move_member(id, "market", Some("build-01")).await.unwrap();
+    assert_eq!(mgr.task_snapshot(task_id).unwrap().remote.unwrap().cwd, expected);
+    assert!(machines.pulls.lock().is_empty());
+    assert!(machines.pushes.lock().is_empty());
 }

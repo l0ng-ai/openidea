@@ -25,8 +25,6 @@ export function SessionHeader({
   entriesRevision,
   head,
   onFocusComposer,
-  swarmShown,
-  onToggleSwarm,
 }: {
   task: AgentTask;
   entries: readonly AgentEntry[] | null;
@@ -34,9 +32,6 @@ export function SessionHeader({
   entriesRevision: number;
   head: string | null;
   onFocusComposer: () => void;
-  /** The task coordinates a swarm: whether its pane is shown. */
-  swarmShown?: boolean;
-  onToggleSwarm?: () => void;
 }) {
   const tx = useTx();
   const icon = useAgents((s) => agentIcon(task.provider, s.providers));
@@ -141,13 +136,12 @@ export function SessionHeader({
       </div>
 
       <div className={styles.sessionHeaderRight}>
-        {onToggleSwarm && (
+        {task.swarm?.member === "coordinator" && (
           <IconButton
             size="small"
             icon="swarm"
-            title={swarmShown ? "Hide Swarm" : "Show Swarm"}
-            pressed={swarmShown}
-            onClick={onToggleSwarm}
+            title="Open Swarm"
+            onClick={() => void executeAction("agents.openSwarm", task.swarm?.swarmId)}
           />
         )}
         <SessionAssets

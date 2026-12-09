@@ -1,15 +1,27 @@
 /**
- * The Swarm pane beside a coordinator's conversation: the shared board, read-only, and the members
- * with what each is doing.
+ * Swarm editor with the shared board, member conversations, and mention history.
  */
 import clsx from "clsx";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AgentSwarm, AgentTask, SwarmMachineInfo, SwarmMember, SwarmPost } from "@/bindings";
 import { formatMessage, useTx } from "@/platform/i18n";
-import { Button, Icon, IconButton, Select, showContextMenu, T, Tabs, tooltipAttrs, type MenuItem } from "@/ui";
+import {
+  Button,
+  EmptyState,
+  Icon,
+  IconButton,
+  Select,
+  SearchField,
+  showContextMenu,
+  T,
+  Tabs,
+  tooltipAttrs,
+  type MenuItem,
+} from "@/ui";
+import type { EditorInput } from "@/workbench/contributions";
 import { confirm, showError } from "@/workbench/messages";
 import { formatSentAt } from "./conversation";
-import { agentIcon, cancelTask, openTask, useAgents } from "./store";
+import { cancelTask, openTask, useAgents } from "./store";
 import {
   MEMBER_GROUPS,
   loadBoard,
@@ -24,24 +36,57 @@ import {
   useSwarm,
   type MemberState,
 } from "./swarm";
+import { filterPosts } from "./swarmBoard";
+import { Markdown } from "./Markdown";
+import { SwarmOverview } from "./SwarmOverview";
+import { SwarmAvatar } from "./SwarmAvatar";
+import { SwarmGraph } from "./SwarmGraph";
 import styles from "./Swarm.module.css";
 
-type Tab = "board" | "members";
+type Tab = "overview" | "board" | "members" | "graph";
 
 const PRODUCT = "OpenIDEA";
 
 const failed = (e: unknown) => void showError("Swarm", e instanceof Error ? e.message : String(e));
 
-export function SwarmPanel({ swarmId, onClose }: { swarmId: string; onClose: () => void }) {
+export function SwarmEditor({ input }: { input: EditorInput }) {
+  const { swarmId, member = "coordinator" } = input.data as {
+    swarmId: string;
+    member?: string;
+  };
+  return <SwarmPanel key={swarmId + ":" + member} swarmId={swarmId} reader={member} />;
+}
+
+function SwarmPanel({ swarmId, reader }: { swarmId: string; reader: string }) {
   const tx = useTx();
   const swarm = useSwarm(swarmId);
   const posts = useBoard(swarmId);
   const tasks = useAgents((s) => s.tasks);
-  const [tab, setTab] = useState<Tab>("board");
+  const [tab, setTab] = useState<Tab>(reader === "coordinator" ? "overview" : "board");
+  const [thread, setThread] = useState<string | null>(null);
+  const [target, setTarget] = useState<{
+    seq: number;
+    revision: number;
+  } | null>(null);
+  const showPost = (seq: number) => {
+    if (!posts?.some((post) => post.seq === seq)) return;
+    setTarget((last) => ({ seq, revision: (last?.revision ?? 0) + 1 }));
+    setTab("board");
+  };
+  const connected = useAgents((s) => s.loaded);
+  const [error, setError] = useState("");
   useEffect(() => {
-    void loadBoard(swarmId).catch(() => undefined);
-  }, [swarmId]);
-  if (!swarm) return null;
+    if (!connected) return;
+    let live = true;
+    void loadBoard(swarmId).catch((e: unknown) => {
+      if (live) setError(e instanceof Error ? e.message : String(e));
+    });
+    return () => {
+      live = false;
+    };
+  }, [connected, swarmId]);
+  if (error && !posts) return <EmptyState title="Couldn’t load Swarm">{error}</EmptyState>;
+  if (!swarm) return <EmptyState title="Loading…" />;
   const progress = swarmProgress(swarm, tasks);
   const workers = swarm.members.filter((m) => m.name !== "coordinator");
   return (
@@ -63,7 +108,6 @@ export function SwarmPanel({ swarmId, onClose }: { swarmId: string; onClose: () 
             <T>Resume</T>
           </Button>
         )}
-        <IconButton size="small" icon="close" title="Hide Swarm" onClick={onClose} />
       </header>
       {progress.total > 0 && (
         <p className={styles.summary} role="status">
@@ -75,32 +119,81 @@ export function SwarmPanel({ swarmId, onClose }: { swarmId: string; onClose: () 
           <T>The coordinator adds members as the work needs them. They appear here.</T>
         </p>
       )}
-      {workers.length > 0 && (
-        <>
-          <Tabs
-            variant="compact"
-            aria-label={tx("Swarm")}
-            items={[
-              { id: "board", label: tx("Board") },
-              { id: "members", label: `${tx("Members")} ${workers.filter((m) => !m.removed).length}` },
-            ]}
-            activeId={tab}
-            onSelect={(id) => setTab(id as Tab)}
+      <>
+        <Tabs
+          className={styles.navigation}
+          variant="compact"
+          aria-label={tx("Swarm")}
+          items={[
+            { id: "overview", label: tx("Overview") },
+            {
+              id: "board",
+              label: tx("Board"),
+              trailing: posts?.length ?? swarm.head,
+            },
+            {
+              id: "members",
+              label: tx("Members"),
+              trailing: swarm.members.filter((m) => !m.removed).length,
+            },
+            { id: "graph", label: tx("Graph") },
+          ]}
+          activeId={tab}
+          onSelect={(id) => setTab(id as Tab)}
+        />
+        {tab === "overview" && (
+          <SwarmOverview swarm={swarm} posts={posts ?? []} onJump={showPost} thread={thread} onThread={setThread} />
+        )}
+        <div hidden={tab !== "board"} className={styles.tabBody}>
+          <Board
+            key={target?.revision ?? 0}
+            swarm={swarm}
+            posts={posts ?? []}
+            reader={reader}
+            active={tab === "board"}
+            target={target?.seq}
+            onJump={showPost}
           />
-          {tab === "board" ? <Board swarm={swarm} posts={posts ?? []} /> : <Members swarm={swarm} tasks={tasks} />}
-        </>
-      )}
+        </div>
+        <div hidden={tab !== "members"} className={styles.tabBody}>
+          <Members swarm={swarm} tasks={tasks} posts={posts ?? []} onJump={showPost} />
+        </div>
+        {tab === "graph" && (
+          <SwarmGraph
+            onThread={(name) => {
+              setThread(name);
+              setTab("overview");
+            }}
+            swarm={swarm}
+            posts={posts ?? []}
+            onJump={showPost}
+          />
+        )}
+      </>
     </section>
   );
 }
 
 function summaryText(
   tx: (s: string) => string,
-  progress: { total: number; working: number; queued: number; needsInput: number; failed: number },
+  progress: {
+    total: number;
+    working: number;
+    queued: number;
+    needsInput: number;
+    failed: number;
+  },
 ): string {
-  const parts = [formatMessage(tx("{count} members"), { count: progress.total })];
+  const parts = [
+    progress.total === 1 ? tx("1 worker") : formatMessage(tx("{count} workers"), { count: progress.total }),
+  ];
   if (progress.working) parts.push(formatMessage(tx("{count} working"), { count: progress.working }));
-  if (progress.queued) parts.push(formatMessage(tx("{count} waiting for a place"), { count: progress.queued }));
+  if (progress.queued)
+    parts.push(
+      formatMessage(tx("{count} waiting for a place"), {
+        count: progress.queued,
+      }),
+    );
   if (progress.needsInput) parts.push(formatMessage(tx("{count} need input"), { count: progress.needsInput }));
   if (progress.failed) parts.push(formatMessage(tx("Failed: {count}"), { count: progress.failed }));
   return parts.join(" · ");
@@ -131,37 +224,77 @@ function postLabel(text: string): (typeof LABELS)[number] | null {
   return match ? (match[1] as (typeof LABELS)[number]) : null;
 }
 
-function Board({ swarm, posts }: { swarm: AgentSwarm; posts: readonly SwarmPost[] }) {
+function Board({
+  swarm,
+  posts,
+  reader,
+  active,
+  target,
+  onJump,
+}: {
+  swarm: AgentSwarm;
+  posts: readonly SwarmPost[];
+  reader: string;
+  active: boolean;
+  target?: number;
+  onJump: (seq: number) => void;
+}) {
   const tx = useTx();
-  const [filter, setFilter] = useState<string | null>(null);
-  const [follow, setFollow] = useState(true);
+  const [query, setQuery] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [follow, setFollow] = useState(target == null);
   const list = useRef<HTMLOListElement>(null);
-  const shown = filter ? posts.filter((p) => p.author === filter || (p.mentions ?? []).includes(filter)) : posts;
+  const recipient = swarm.members.find((m) => m.name === to);
+  const shown = useMemo(() => filterPosts(posts, query, from, recipient), [posts, query, from, recipient]);
+  const member = swarm.members.find((m) => m.name === reader);
+  const firstNew = member && shown.find((p) => p.seq > (member.readSeq ?? 0) && p.author !== reader);
+  useLayoutEffect(() => {
+    if (target == null) return;
+    const row = list.current?.querySelector<HTMLElement>(`[data-seq="${target}"]`);
+    row?.focus({ preventScroll: true });
+    row?.scrollIntoView({ block: "center" });
+  }, [target]);
   useEffect(() => {
-    if (follow && list.current) list.current.scrollTop = list.current.scrollHeight;
-  }, [follow, shown.length]);
-  const authors = swarm.members.map((m) => m.name);
-  const jump = (seq: number) => {
-    setFilter(null);
-    setFollow(false);
-    requestAnimationFrame(() =>
-      list.current?.querySelector(`[data-seq="${seq}"]`)?.scrollIntoView({ block: "center" }),
-    );
-  };
+    if (active && follow && list.current) list.current.scrollTop = list.current.scrollHeight;
+  }, [active, follow, shown.length]);
+  const members = swarm.members.map((m) => ({
+    value: m.name,
+    label: m.name,
+    verbatim: true,
+  }));
+  const senders = [...new Set([...members.map((m) => m.value), ...posts.map((p) => p.author)])];
   return (
     <div className={styles.board}>
       <div className={styles.boardBar}>
+        <SearchField
+          className={styles.search}
+          value={query}
+          onChange={setQuery}
+          placeholder="Search posts"
+          aria-label="Search posts"
+        />
         <Select
           variant="ghost"
-          aria-label={tx("Filter by member")}
-          value={filter ?? ""}
+          aria-label="Filter by sender"
+          value={from}
+          onChange={setFrom}
           options={[
-            { value: "", label: tx("All members") },
-            ...authors.map((a) => ({ value: a, label: a, verbatim: true })),
+            { value: "", label: "All senders" },
+            ...senders.map((name) => ({
+              value: name,
+              label: name === "openidea" ? PRODUCT : name,
+              verbatim: true,
+            })),
           ]}
-          onChange={(v) => setFilter(v || null)}
         />
-        <span className={styles.spacer} />
+        <Select
+          variant="ghost"
+          aria-label="Filter by recipient"
+          value={to}
+          onChange={setTo}
+          options={[{ value: "", label: "All recipients" }, ...members]}
+        />
         <IconButton
           size="small"
           icon="scroll-to-end"
@@ -178,25 +311,49 @@ function Board({ swarm, posts }: { swarm: AgentSwarm; posts: readonly SwarmPost[
       >
         {shown.length === 0 && (
           <li className={styles.muted}>
-            <T>No posts yet.</T>
+            <T>{posts.length ? "No matching posts" : "No posts yet."}</T>
           </li>
         )}
-        {shown.map((p) => (
-          <PostRow key={p.seq} post={p} onJump={jump} />
-        ))}
+        {active &&
+          shown.map((p) => (
+            <Fragment key={p.seq}>
+              {p.seq === firstNew?.seq && (
+                <li className={styles.unread}>{formatMessage(tx("Unread by {member}"), { member: reader })}</li>
+              )}
+              <PostRow cwd={swarm.projectRoot ?? ""} post={p} onJump={onJump} selected={target === p.seq} />
+            </Fragment>
+          ))}
       </ol>
     </div>
   );
 }
 
-function PostRow({ post, onJump }: { post: SwarmPost; onJump: (seq: number) => void }) {
+function PostRow({
+  post,
+  onJump,
+  selected,
+  cwd,
+}: {
+  cwd: string;
+  post: SwarmPost;
+  onJump: (seq: number) => void;
+  selected: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const lines = post.text.split("\n");
+  const preview = lines.slice(0, 5).join("\n").slice(0, 420);
+  const long = preview.length < post.text.length;
   const label = postLabel(post.text);
   const mentions = (post.mentions ?? []).filter((m) => m !== post.author);
   const system = post.author === "openidea";
   return (
-    <li className={clsx(styles.post, system && styles.systemPost)} data-seq={post.seq}>
+    <li
+      className={clsx(styles.post, system && styles.systemPost, selected && styles.selectedPost)}
+      data-seq={post.seq}
+      tabIndex={-1}
+    >
       <div className={styles.postHead}>
-        <span className={styles.seq}>#{post.seq}</span>
+        <SwarmAvatar name={post.author} />
         <span className={styles.author}>{system ? PRODUCT : post.author}</span>
         {mentions.length > 0 && (
           <span className={styles.muted}>
@@ -206,44 +363,25 @@ function PostRow({ post, onJump }: { post: SwarmPost; onJump: (seq: number) => v
         )}
         {label && <span className={clsx(styles.label, styles[`label_${label}`])}>{label}</span>}
         <span className={styles.spacer} />
+        <span className={styles.seq}>#{post.seq}</span>
         <span className={styles.time}>{post.timeMs != null && formatSentAt(post.timeMs)}</span>
       </div>
       <div className={styles.postText}>
-        <PostText text={post.text} onJump={onJump} />
+        <Markdown
+          text={long && !expanded ? preview.trimEnd() + "…" : post.text}
+          cwd={cwd}
+          boardPost={{ seq: post.seq, onJump }}
+        />
+        {long && (
+          <button type="button" className={styles.ref} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+            <T>{expanded ? "Show less" : "Show more"}</T>
+          </button>
+        )}
       </div>
     </li>
   );
 }
 
-/** The post's text, with `#12` as links to that post. */
-function PostText({ text, onJump }: { text: string; onJump: (seq: number) => void }) {
-  return (
-    <>
-      {splitRefs(text).map(({ key, part }) =>
-        /^#\d+$/.test(part) ? (
-          <button key={key} type="button" className={styles.ref} onClick={() => onJump(Number(part.slice(1)))}>
-            {part}
-          </button>
-        ) : (
-          <span key={key}>{part}</span>
-        ),
-      )}
-    </>
-  );
-}
-
-/** The text cut around `#12` references, each part keyed by where it starts. */
-function splitRefs(text: string): { key: string; part: string }[] {
-  const out: { key: string; part: string }[] = [];
-  let at = 0;
-  for (const part of text.split(/(#\d+)/)) {
-    out.push({ key: `p${at}`, part });
-    at += part.length;
-  }
-  return out;
-}
-
-// ---------------------------------------------------------------------------------------------
 // Members
 
 /** Where a member can go: the other machines turned on for swarms, and anywhere with room. */
@@ -277,7 +415,13 @@ async function memberMenu(
     });
     items.push({ kind: "separator" });
   }
-  items.push({ id: "remove", label: "Remove from Swarm…", icon: "trash", danger: true, run: () => void remove() });
+  items.push({
+    id: "remove",
+    label: "Remove from Swarm…",
+    icon: "trash",
+    danger: true,
+    run: () => void remove(),
+  });
   return items;
 }
 
@@ -292,33 +436,97 @@ const GROUP_LABELS: Record<MemberState, string> = {
   removed: "Removed",
 };
 
-function Members({ swarm, tasks }: { swarm: AgentSwarm; tasks: ReadonlyMap<string, AgentTask> }) {
+function Members({
+  swarm,
+  tasks,
+  posts,
+  onJump,
+}: {
+  swarm: AgentSwarm;
+  tasks: ReadonlyMap<string, AgentTask>;
+  posts: readonly SwarmPost[];
+  onJump: (seq: number) => void;
+}) {
   const tx = useTx();
+  const [query, setQuery] = useState("");
+  const [removedOpen, setRemovedOpen] = useState(false);
+  const latest = useMemo(() => new Map(posts.map((p) => [p.author, p])), [posts]);
+  const needle = query.trim().toLowerCase();
   const rows = swarm.members
-    .filter((m) => m.name !== "coordinator")
-    .map((m) => ({
-      member: m,
-      task: m.task ? tasks.get(m.task) : undefined,
-      state: stateOfMember(m, tasks),
-    }));
+    .map((member) => ({
+      member,
+      task: member.task ? tasks.get(member.task) : undefined,
+      state: stateOfMember(member, tasks),
+      post: latest.get(member.name),
+    }))
+    .filter(
+      ({ member, task, post }) =>
+        !needle ||
+        [
+          member.name,
+          member.owns,
+          task?.model ?? member.model,
+          member.provider,
+          member.machineLabel,
+          task?.branch,
+          post?.text,
+        ].some((value) => value?.toLowerCase().includes(needle)),
+    );
+  const coordinator = rows.find((r) => r.member.name === "coordinator");
+  const row = (r: (typeof rows)[number]) => <MemberRow key={r.member.name} swarm={swarm} {...r} onJump={onJump} />;
   return (
-    <div className={styles.members}>
-      {MEMBER_GROUPS.map((group) => {
-        const inGroup = rows.filter((r) => r.state === group);
-        if (!inGroup.length) return null;
-        return (
-          <section key={group} aria-label={tx(GROUP_LABELS[group])}>
+    <div className={styles.board}>
+      <div className={styles.boardBar}>
+        <SearchField
+          className={styles.search}
+          placeholder="Search members"
+          aria-label="Search members"
+          value={query}
+          onChange={setQuery}
+        />
+      </div>
+      <div className={styles.members}>
+        {coordinator && (
+          <section aria-label={tx("Coordinator")}>
             <h3 className={styles.groupHead}>
-              <T>{GROUP_LABELS[group]}</T> <span className={styles.muted}>{inGroup.length}</span>
+              <T>Coordinator</T>
             </h3>
-            <ul className={styles.memberRows}>
-              {inGroup.map((r) => (
-                <MemberRow key={r.member.name} swarm={swarm} member={r.member} task={r.task} state={r.state} />
-              ))}
-            </ul>
+            <ul className={styles.memberRows}>{row(coordinator)}</ul>
           </section>
-        );
-      })}
+        )}
+        {MEMBER_GROUPS.map((group) => {
+          const matching = rows.filter((r) => r.member.name !== "coordinator" && r.state === group);
+          if (!matching.length) return null;
+          const label = (
+            <>
+              <T>{GROUP_LABELS[group]}</T> <span className={styles.muted}>{matching.length}</span>
+            </>
+          );
+          const collapsible = group === "removed" && !needle;
+          const expanded = !collapsible || removedOpen;
+          return (
+            <section key={group} aria-label={tx(GROUP_LABELS[group])}>
+              <h3 className={styles.groupHead}>
+                {collapsible ? (
+                  <button
+                    className={styles.disclosure}
+                    type="button"
+                    aria-expanded={expanded}
+                    onClick={() => setRemovedOpen(!expanded)}
+                  >
+                    <Icon name={expanded ? "chevron-down" : "chevron-right"} size={12} />
+                    {label}
+                  </button>
+                ) : (
+                  label
+                )}
+              </h3>
+              {expanded && <ul className={styles.memberRows}>{matching.map(row)}</ul>}
+            </section>
+          );
+        })}
+        {!rows.length && <EmptyState title="No matching members" />}
+      </div>
     </div>
   );
 }
@@ -328,16 +536,22 @@ function MemberRow({
   member,
   task,
   state,
+  post,
+  onJump,
 }: {
   swarm: AgentSwarm;
   member: SwarmMember;
   task: AgentTask | undefined;
   state: MemberState;
+  post?: SwarmPost;
+  onJump: (seq: number) => void;
 }) {
   const tx = useTx();
   const providers = useAgents((s) => s.providers);
   const provider = providers.find((p) => p.id === member.provider);
+  const coordinator = member.name === "coordinator";
   const facts = [
+    coordinator ? tx(GROUP_LABELS[state]) : null,
     member.parent ? formatMessage(tx("helper of {name}"), { name: member.parent }) : null,
     member.machineLabel ? formatMessage(tx("runs on {machine}"), { machine: member.machineLabel }) : null,
     provider?.name ?? member.provider,
@@ -357,20 +571,40 @@ function MemberRow({
       <button
         type="button"
         className={styles.memberMain}
+        aria-label={formatMessage(tx("Open conversation with {member}"), {
+          member: member.name,
+        })}
         disabled={!task}
         onClick={() => task && openTask(task.id)}
         {...tooltipAttrs(task ? tx("Open Conversation") : tx("Starting"))}
       >
-        <Icon name={agentIcon(member.provider, providers)} size={14} />
+        <SwarmAvatar name={member.name} />
         <span className={styles.memberName}>{member.name}</span>
         <span className={styles.memberFacts}>{facts.join(" · ")}</span>
         {member.owns && <span className={styles.memberOwns}>{member.owns}</span>}
+        {post && (
+          <span className={styles.memberReport} title={post.text}>
+            {post.text}
+          </span>
+        )}
         {state === "failed" && task?.error && <span className={styles.memberError}>{task.error}</span>}
       </button>
-      {(state === "working" || state === "needsInput") && task && (
+      {post && (
+        <button
+          type="button"
+          className={styles.ref}
+          aria-label={formatMessage(tx("Show post #{seq} on board"), {
+            seq: post.seq,
+          })}
+          onClick={() => onJump(post.seq)}
+        >
+          #{post.seq}
+        </button>
+      )}
+      {!coordinator && (state === "working" || state === "needsInput") && task && (
         <IconButton size="small" icon="stop" title="Stop" onClick={() => void cancelTask(task.id)} />
       )}
-      {state !== "removed" && (
+      {!coordinator && state !== "removed" && (
         <IconButton
           size="small"
           icon="more-horizontal"

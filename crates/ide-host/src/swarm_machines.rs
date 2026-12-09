@@ -6,16 +6,18 @@
 //! the checkouts the agents work in. Commits come back the same way, as a bundle fetched into
 //! the member's worktree here.
 
-use ide_agent::machines::{BoxFuture, Machine, Machines, RemoteIo, RemoteLaunch};
+use ide_agent::machines::{BoxFuture, Machine, Machines, RemoteIo, RemoteLaunch, SwarmForward};
 use ide_core::remote_settings::SshConfiguration;
 use ide_core::settings::AgentSwarmSettings;
 use ide_core::{CancellationToken, IdeError, IdeResult};
-use ide_ssh::{Session, SshManager, shell::quote};
+use ide_ssh::{
+    Session, SshManager,
+    shell::{posix_command, quote},
+};
 use parking_lot::Mutex;
-use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
+use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long a found (or missing) program stays known.
@@ -27,19 +29,14 @@ pub type MachineSettingsFn = dyn Fn() -> (Vec<SshConfiguration>, AgentSwarmSetti
 pub struct SshMachines {
     ssh: Arc<SshManager>,
     settings: Box<MachineSettingsFn>,
-    /// Where the built-in MCP server's discovery file is.
-    data_dir: PathBuf,
     /// `(machine, program)` → how to start it there, and when that was found.
     programs: Mutex<HashMap<(String, String), Found>>,
-    /// Per machine: the MCP server's port forwarded there.
-    mcp_ports: Mutex<HashMap<String, Forwarded>>,
+    /// Serialize repository initialization and shallow-boundary updates on each machine.
+    sync_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 /// How to start a program there (`None`: it isn't there), and when that was found.
 type Found = (Option<ShellMode>, Instant);
-
-/// The session a port is forwarded on, the port here, and the port there.
-type Forwarded = (Weak<Session>, u16, u16);
 
 /// How a program is found on a machine's `PATH`: through a login shell, or an interactive one
 /// (where tools installed for the terminal, such as nvm's, are on it).
@@ -55,13 +52,19 @@ impl ShellMode {
             ShellMode::Login => "-lc",
             ShellMode::Interactive => "-ilc",
         };
-        format!("exec \"${{SHELL:-/bin/sh}}\" {flags} {}", quote(script))
+        // The account shell supplies its PATH. The script itself uses POSIX syntax, even on fish.
+        format!("exec \"${{SHELL:-/bin/sh}}\" {flags} {}", quote(&posix_command(script)))
     }
 }
 
 impl SshMachines {
-    pub fn new(ssh: Arc<SshManager>, settings: Box<MachineSettingsFn>, data_dir: PathBuf) -> Self {
-        Self { ssh, settings, data_dir, programs: Mutex::default(), mcp_ports: Mutex::default() }
+    pub fn new(ssh: Arc<SshManager>, settings: Box<MachineSettingsFn>) -> Self {
+        Self { ssh, settings, programs: Mutex::default(), sync_locks: Mutex::default() }
+    }
+
+    async fn sync_lock(&self, machine: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = self.sync_locks.lock().entry(machine.to_owned()).or_default().clone();
+        lock.lock_owned().await
     }
 
     async fn session(&self, machine: &str) -> IdeResult<Arc<Session>> {
@@ -76,7 +79,11 @@ impl SshMachines {
     }
 
     async fn run(&self, session: &Session, script: &str) -> IdeResult<Vec<u8>> {
-        let out = session.exec(script, None).await?;
+        self.run_with_input(session, script, None).await
+    }
+
+    async fn run_with_input(&self, session: &Session, script: &str, input: Option<&[u8]>) -> IdeResult<Vec<u8>> {
+        let out = session.exec(script, input).await?;
         if out.success() {
             return Ok(out.stdout);
         }
@@ -174,8 +181,17 @@ impl SshMachines {
         if wanted.is_empty() {
             return Ok(());
         }
+        // Bundles omit the sender's shallow boundaries. Fetch shallow history from a staged
+        // Git repository so upload-pack negotiates those boundaries with the destination.
+        let shallow_path = git(repo, &["rev-parse", "--path-format=absolute", "--git-path", "shallow"]).await?;
+        let shallow = match tokio::fs::read(String::from_utf8_lossy(&shallow_path).trim()).await {
+            Ok(bytes) if !bytes.is_empty() => Some(bytes),
+            Ok(_) => None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
         let mut known = Vec::new();
-        for sha in there.values() {
+        for sha in there.values().filter(|_| shallow.is_none()) {
             if git(repo, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).await.is_ok() && !known.contains(sha) {
                 known.push(sha.clone());
             }
@@ -191,22 +207,33 @@ impl SshMachines {
                 let bytes = tokio::fs::read(&path).await?;
                 let remote = format!("{base}/tmp/push-{}.bundle", uuid::Uuid::new_v4().simple());
                 session.put(&remote, &bytes).await?;
-                self.run(
-                    session,
-                    &ShellMode::Login.wrap(&format!(
-                        "git -C {repo} fetch -q {file} '+refs/heads/*:refs/swarm/heads/*'; code=$?; rm -f {file}; exit $code",
-                        repo = quote(&format!("{base}/repo")),
-                        file = quote(&remote)
-                    )),
-                )
-                .await?;
+                let file = quote(&remote);
+                let repo = quote(&format!("{base}/repo"));
+                let script = if shallow.is_some() {
+                    format!(
+                        r#"file={file}; stage="$file.git"; trap 'rm -rf "$stage"; rm -f "$file"' 0
+                        git init -q --bare "$stage" && cat > "$stage/shallow" &&
+                        git -C "$stage" bundle unbundle "$file" > "$stage/bundle-refs" &&
+                        while read -r oid name; do git -C "$stage" update-ref "$name" "$oid" || exit 1; done < "$stage/bundle-refs" &&
+                        git -C {repo} fetch -q --update-shallow "$stage" '+refs/heads/*:refs/swarm/heads/*'"#
+                    )
+                } else {
+                    format!(
+                        "git -C {repo} fetch -q {file} '+refs/heads/*:refs/swarm/heads/*'; code=$?; rm -f {file}; exit $code"
+                    )
+                };
+                self.run_with_input(session, &ShellMode::Login.wrap(&script), shallow.as_deref()).await?;
             }
             // Every commit is there already (a branch moved back): only the names move.
             Err(e) if e.message.contains("empty bundle") => {
                 let updates: Vec<String> = wanted
                     .iter()
                     .map(|(b, sha)| {
-                        format!("git -C {} update-ref refs/swarm/heads/{b} {sha}", quote(&format!("{base}/repo")))
+                        format!(
+                            "git -C {} update-ref {} {sha}",
+                            quote(&format!("{base}/repo")),
+                            quote(&format!("refs/swarm/heads/{b}"))
+                        )
                     })
                     .collect();
                 self.run(session, &ShellMode::Login.wrap(&updates.join(" && "))).await?;
@@ -237,9 +264,22 @@ impl Machines for SshMachines {
         Box::pin(async move { Ok(self.program_mode(machine, program).await?.is_some()) })
     }
 
+    fn scratch_dir<'a>(&'a self, machine: &'a str, task: &'a str) -> BoxFuture<'a, IdeResult<String>> {
+        Box::pin(async move {
+            let id = uuid::Uuid::parse_str(task).map_err(|_| IdeError::invalid("invalid swarm task id"))?.simple();
+            let session = self.session(machine).await?;
+            let script = format!(
+                r#"umask 077 && dir="$HOME/.openidea/swarm/scratch/{id}" && mkdir -p "$dir" && cd "$dir" && pwd"#
+            );
+            let out = self.run(&session, &ShellMode::Login.wrap(&script)).await?;
+            Ok(String::from_utf8_lossy(&out).trim_end().to_owned())
+        })
+    }
+
     fn checkout<'a>(&'a self, machine: &'a str, repo: &'a Path, branch: &'a str) -> BoxFuture<'a, IdeResult<String>> {
         Box::pin(async move {
             let session = self.session(machine).await?;
+            let _lock = self.sync_lock(machine).await;
             let base = self.base(&session, repo).await?;
             self.push_branches(&session, &base, repo, &[branch.to_owned()]).await?;
             let folder = format!("{base}/work/{}", branch.replace('/', "-"));
@@ -258,6 +298,7 @@ impl Machines for SshMachines {
     fn push<'a>(&'a self, machine: &'a str, repo: &'a Path, branches: Vec<String>) -> BoxFuture<'a, IdeResult<()>> {
         Box::pin(async move {
             let session = self.session(machine).await?;
+            let _lock = self.sync_lock(machine).await;
             let base = self.base(&session, repo).await?;
             self.push_branches(&session, &base, repo, &branches).await
         })
@@ -326,42 +367,10 @@ impl Machines for SshMachines {
         })
     }
 
-    fn mcp_server<'a>(
-        &'a self,
-        machine: &'a str,
-        project: &'a Path,
-        nonce: Option<&'a str>,
-    ) -> BoxFuture<'a, IdeResult<Option<Value>>> {
+    fn forward_swarm<'a>(&'a self, machine: &'a str, port: u16) -> BoxFuture<'a, IdeResult<SwarmForward>> {
         Box::pin(async move {
-            let Ok(discovery) = ide_mcp::Discovery::read(&ide_mcp::discovery_path(&self.data_dir)) else {
-                return Ok(None);
-            };
-            let session = self.session(machine).await?;
-            let cached = self.mcp_ports.lock().get(machine).and_then(|(s, local, there)| {
-                (s.upgrade().is_some_and(|s| Arc::ptr_eq(&s, &session)) && *local == discovery.port).then_some(*there)
-            });
-            let port = match cached {
-                Some(port) => port,
-                None => {
-                    let there = session.forward_remote(discovery.port).await?;
-                    ide_mcp::accept_forwarded_port(there);
-                    self.mcp_ports.lock().insert(machine.to_owned(), (Arc::downgrade(&session), discovery.port, there));
-                    there
-                }
-            };
-            let mut headers = vec![
-                json!({ "name": "Authorization", "value": format!("Bearer {}", discovery.token) }),
-                json!({ "name": ide_mcp::PROJECT_HEADER, "value": project.to_string_lossy() }),
-            ];
-            if let Some(nonce) = nonce.filter(|n| !n.is_empty()) {
-                headers.push(json!({ "name": ide_mcp::SESSION_NONCE_HEADER, "value": nonce }));
-            }
-            Ok(Some(json!({
-                "type": "http",
-                "name": "OpenIDEA",
-                "url": format!("http://127.0.0.1:{port}/mcp"),
-                "headers": headers,
-            })))
+            let lease = self.session(machine).await?.forward_remote(port).await?;
+            Ok(SwarmForward { port: lease.port, lease: Box::new(lease) })
         })
     }
 }

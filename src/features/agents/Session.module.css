@@ -432,6 +432,9 @@
   flex-direction: column;
   align-items: flex-start;
 }
+.swarmReplyLink {
+  margin-top: var(--space-1);
+}
 .agentAuthor {
   display: flex;
   align-items: center;

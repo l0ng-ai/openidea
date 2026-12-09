@@ -44,6 +44,7 @@ import {
   taskGroupStatus,
   taskStatusLabel,
   type TaskGroup,
+  type TaskListState,
 } from "./model";
 import {
   PINNED_SECTION,
@@ -58,6 +59,7 @@ import {
   statusSection,
   type OrganizeGroup,
 } from "./organize";
+import { swarmListTasks, useSwarms } from "./swarm";
 import { setTaskListOptions, useTaskListOptions } from "./taskListOptions";
 import {
   agentIcon,
@@ -123,7 +125,7 @@ type Node =
   | { kind: "custom"; group: OrganizeGroup; tasks: AgentTask[] }
   | { kind: "group"; group: TaskGroup }
   | { kind: "project"; root: string; tasks: AgentTask[] }
-  | { kind: "task"; task: AgentTask };
+  | { kind: "task"; task: AgentTask & TaskListState };
 
 function nodeKey(n: Node): string {
   switch (n.kind) {
@@ -240,7 +242,9 @@ export function AgentsView() {
   const tx = useTx();
   const loaded = useAgents((s) => s.loaded);
   const error = useAgents((s) => s.error);
-  const tasks = useAgents((s) => s.tasks);
+  const taskRecords = useAgents((s) => s.tasks);
+  const swarms = useSwarms((s) => s.swarms);
+  const tasks = useMemo(() => swarmListTasks(taskRecords, swarms), [taskRecords, swarms]);
   const unread = useAgents((s) => s.unread);
   const providers = useAgents((s) => s.providers);
   const docked = useAgents((s) => s.docked);
@@ -293,7 +297,7 @@ export function AgentsView() {
         const task = sessionTask(input);
         if (!task) return;
         setSelected((current) => (current.has(task) ? current : new Set([task])));
-        const known = useAgents.getState().tasks.get(task);
+        const known = swarmListTasks(useAgents.getState().tasks, useSwarms.getState().swarms).get(task);
         const keys = known ? keysOf(known, rootOfRef.current) : [];
         if (keys.length)
           setCollapsed((c) => (keys.some((k) => c.has(k)) ? new Set([...c].filter((k) => !keys.includes(k))) : c));
@@ -395,7 +399,8 @@ export function AgentsView() {
       }
 
       if (data.type !== TASK_DRAG) return null;
-      const { tasks, organize } = useAgents.getState();
+      const { tasks: records, organize } = useAgents.getState();
+      const tasks = swarmListTasks(records, useSwarms.getState().swarms);
       const source = tasks.get(data.payload);
       if (!source) return null;
       // Dragging a selected task moves the whole selection.
@@ -772,17 +777,19 @@ export function AgentsView() {
               );
             case "task": {
               const interrupted = isInterrupted(n.task);
-              const unreadTone = unread.has(n.task.id) ? taskAttentionTone(n.task, true) : null;
+              const { swarmStatus } = n.task;
+              const shown = swarmStatus && swarmStatus !== "stopped" ? { ...n.task, status: swarmStatus } : n.task;
+              const unreadTone =
+                unread.has(n.task.id) && swarmStatus !== "stopped" ? taskAttentionTone(shown, true) : null;
               const autoMeta = n.task.automation;
               const parentAuto = autoMeta ? automationsById.get(autoMeta.automationId) : undefined;
               const detached = Boolean(autoMeta && automationsLoaded && !parentAuto);
               const inAutomatedGroup = sectionOfTask(n.task, organize) === statusSection("automated");
               const seat = n.task.swarm;
+              const coordinator = seat?.member === "coordinator";
               const displayTitle =
                 seat && seat.member !== "coordinator" && !matches ? seat.member : taskDisplayTitle(n.task);
-              const membersNeedInput = (swarmMembers.byCoordinator.get(n.task.id) ?? []).some(
-                (m) => m.status === "needsInput",
-              );
+
               const tooltipParts: string[] = [];
               if (interrupted) {
                 tooltipParts.push(
@@ -805,10 +812,18 @@ export function AgentsView() {
                   }
                 }
               }
+              if (swarmStatus === "needsInput") tooltipParts.push(tx("A member needs input"));
+              else if (swarmStatus)
+                tooltipParts.push(tx(swarmStatus === "stopped" ? "Stopped" : taskStatusLabel(shown)));
+              if (coordinator) tooltipParts.push(providerName(n.task.provider));
               const tooltip = tooltipParts.join(" · ");
               return (
                 <span className={styles.row} title={tooltip}>
-                  <Icon name={agentIcon(n.task.provider, providers)} size={16} label={providerName(n.task.provider)} />
+                  <Icon
+                    name={coordinator ? "swarm" : agentIcon(n.task.provider, providers)}
+                    size={16}
+                    label={coordinator ? tx("Swarm") : providerName(n.task.provider)}
+                  />
                   <span className={styles.title} data-unread={unread.has(n.task.id) || undefined}>
                     {matches?.get(n.task.id)?.length ? (
                       <HighlightedText text={displayTitle} indices={matches.get(n.task.id)!} />
@@ -816,8 +831,7 @@ export function AgentsView() {
                       displayTitle
                     )}
                   </span>
-                  {seat?.member === "coordinator" && <Icon name="swarm" size={12} label={tx("Swarm")} />}
-                  {membersNeedInput && <Icon name="warning" size={12} label={tx("A member needs input")} />}
+
                   {autoMeta && <span className={styles.runNumber}>#{autoMeta.runNumber}</span>}
                   {autoMeta && !inAutomatedGroup && (
                     <Icon name="clock" size={12} className={styles.autoCue} label={tx("Automated")} />
@@ -828,9 +842,9 @@ export function AgentsView() {
                     </span>
                   )}
                   {unreadTone && (
-                    <span title={tx(taskStatusLabel(n.task))}>
+                    <span title={tx(taskStatusLabel(shown))}>
                       <Badge dot tone={unreadTone}>
-                        {tx(taskStatusLabel(n.task))}
+                        {tx(taskStatusLabel(shown))}
                       </Badge>
                     </span>
                   )}
@@ -854,7 +868,11 @@ export function AgentsView() {
                         rowButton("Archive", "archive", () => void executeAction("agents.archiveTasks", [n.task.id]))}
                     </span>
                     <span className={styles.status}>
-                      <TaskStatusIcon task={n.task} />
+                      {swarmStatus === "stopped" ? (
+                        <Icon name="stop" size={13} label="Stopped" />
+                      ) : (
+                        <TaskStatusIcon task={shown} />
+                      )}
                     </span>
                     <span className={styles.rowEnd}>
                       <span className={styles.age}>{n.task.updatedMs != null ? age(n.task.updatedMs) : null}</span>

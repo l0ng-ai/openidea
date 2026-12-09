@@ -124,6 +124,25 @@ pub struct Session {
     remote_forwards: Arc<Mutex<Vec<PortForward>>>,
 }
 
+/// A dynamically forwarded loopback port. Drop removes the route before releasing its listener.
+pub struct RemoteForward {
+    pub port: u16,
+    session: std::sync::Weak<Session>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl Drop for RemoteForward {
+    fn drop(&mut self) {
+        if let Some(session) = self.session.upgrade() {
+            let port = self.port;
+            session.remote_forwards.lock().retain(|f| f.port != port || f.bind != "127.0.0.1");
+            self.runtime.spawn(async move {
+                let _ = session.handle.cancel_tcpip_forward("127.0.0.1", u32::from(port)).await;
+            });
+        }
+    }
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         for listener in self.listeners.lock().drain(..) {
@@ -224,10 +243,9 @@ impl Session {
         }
     }
 
-    /// `user@host:port` of the target.
     /// Asks the SSH host to listen on a free loopback port of its own and sends each connection
-    /// to `127.0.0.1:port` here, until the session closes. Returns the host's port.
-    pub async fn forward_remote(&self, port: u16) -> IdeResult<u16> {
+    /// to `127.0.0.1:port` here while the returned lease is held.
+    pub async fn forward_remote(self: &Arc<Self>, port: u16) -> IdeResult<RemoteForward> {
         let bound = self.handle.tcpip_forward("127.0.0.1", 0).await.map_err(|e| self.failed(e))?;
         let bound = u16::try_from(bound).map_err(|_| io(format!("{}: the SSH host chose port {bound}", self.label)))?;
         self.remote_forwards.lock().push(PortForward {
@@ -237,7 +255,7 @@ impl Session {
             host: "127.0.0.1".into(),
             host_port: port,
         });
-        Ok(bound)
+        Ok(RemoteForward { port: bound, session: Arc::downgrade(self), runtime: tokio::runtime::Handle::current() })
     }
 
     pub fn label(&self) -> &str {

@@ -460,6 +460,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
               />
               {provider && (
                 <McpPicker
+                  swarm={swarmOn}
                   provider={provider.id}
                   overrides={draft.mcpOverrides}
                   onChange={setDraftMcpOverrides}

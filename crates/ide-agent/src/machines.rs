@@ -4,7 +4,7 @@
 
 use ide_core::CancellationToken;
 use ide_core::{IdeResult, settings::AgentSwarmSettings};
-use serde_json::Value;
+
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
@@ -67,6 +67,8 @@ pub trait Machines: Send + Sync {
     fn settings(&self) -> AgentSwarmSettings;
     /// Whether `program` is on the machine's `PATH` (its login shell's).
     fn has_program<'a>(&'a self, machine: &'a str, program: &'a str) -> BoxFuture<'a, IdeResult<bool>>;
+    /// A stable, private working folder for a task that does not use project files.
+    fn scratch_dir<'a>(&'a self, machine: &'a str, task: &'a str) -> BoxFuture<'a, IdeResult<String>>;
     /// Copies `branch` of the repository at `repo` there and checks it out in a folder of its
     /// own; returns that folder.
     fn checkout<'a>(&'a self, machine: &'a str, repo: &'a Path, branch: &'a str) -> BoxFuture<'a, IdeResult<String>>;
@@ -83,14 +85,14 @@ pub trait Machines: Send + Sync {
     ) -> BoxFuture<'a, IdeResult<bool>>;
     /// Starts a program there.
     fn launch<'a>(&'a self, machine: &'a str, launch: RemoteLaunch) -> BoxFuture<'a, IdeResult<RemoteIo>>;
-    /// The built-in MCP server as an ACP `mcpServers` entry an agent there can reach (`None`
-    /// when it isn't running), serving `project` with the session's `nonce`.
-    fn mcp_server<'a>(
-        &'a self,
-        machine: &'a str,
-        project: &'a Path,
-        nonce: Option<&'a str>,
-    ) -> BoxFuture<'a, IdeResult<Option<Value>>>;
+    /// Forward the private board endpoint for the lifetime of a remote member connection.
+    fn forward_swarm<'a>(&'a self, machine: &'a str, port: u16) -> BoxFuture<'a, IdeResult<SwarmForward>>;
+}
+
+pub struct SwarmForward {
+    pub port: u16,
+    /// Dropping the lease closes the SSH forward.
+    pub lease: Box<dyn Send + Sync>,
 }
 
 /// Starts `launch` on `machine` in the background and returns its stdio at once: a launch that
@@ -185,24 +187,6 @@ impl crate::Task {
                 start,
             ),
             Driver::Copilot => Err(std::io::Error::other(format!("{} runs only on this computer", spec.name))),
-        }
-    }
-
-    /// The built-in MCP server for the agent on `remote.machine`, if it is running.
-    pub(crate) async fn remote_mcp_server(
-        &self,
-        remote: &crate::TaskRemote,
-        project: Option<&Path>,
-        nonce: Option<&str>,
-    ) -> Option<Value> {
-        let machines = self.shared.machines.read().clone()?;
-        let project = project.unwrap_or(&self.shared.paths.project_root);
-        match machines.mcp_server(&remote.machine, project, nonce).await {
-            Ok(server) => server,
-            Err(e) => {
-                tracing::warn!("the built-in MCP server can't be reached from {}: {e}", remote.label);
-                None
-            }
         }
     }
 }

@@ -316,7 +316,7 @@ export const commands = {
 	 *  host sees them all as one `window`); returns every task.
 	 */
 	agentSubscribe: (onEvent: Channel<AgentEvent_Deserialize>, subscriber: string) => typedError<AgentTask_Serialize[], IdeError>(__TAURI_INVOKE("agent_subscribe", { onEvent, subscriber })),
-	/**  Whether a swarm can start: its members reach the board through the built-in MCP server. */
+	/**  Whether the project can start a Swarm. */
 	agentSwarmAvailable: () => typedError<boolean, IdeError>(__TAURI_INVOKE("agent_swarm_available")),
 	/**  A swarm and its board. */
 	agentSwarmGet: (swarm: string) => typedError<AgentSwarmBoard_Serialize, IdeError>(__TAURI_INVOKE("agent_swarm_get", { swarm })),
@@ -3973,7 +3973,7 @@ export type AgentEvent_Deserialize =
 /**  A swarm was created or its roster, plan or state changed. */
 ({ type: "swarm"; swarm: AgentSwarm_Deserialize }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; post?: never; provider?: never; reason?: never; subagent?: never; task?: never; text?: never } | 
 /**  A post was added to swarm `swarm`'s board. */
-({ type: "swarmPost"; swarm: string; post: SwarmPost }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; provider?: never; reason?: never; subagent?: never; task?: never; text?: never } | 
+({ type: "swarmPost"; swarm: string; post: SwarmPost_Deserialize }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; provider?: never; reason?: never; subagent?: never; task?: never; text?: never } | 
 /**  Swarm `swarm` was deleted with its coordinator. */
 ({ type: "swarmRemoved"; swarm: string }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; post?: never; provider?: never; reason?: never; subagent?: never; task?: never; text?: never } | 
 /**  The task needs attention once (finished turn, explicit input, or failure). */
@@ -4007,7 +4007,7 @@ export type AgentEvent_Serialize =
 /**  A swarm was created or its roster, plan or state changed. */
 ({ type: "swarm"; swarm: AgentSwarm_Serialize }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; post?: never; provider?: never; reason?: never; subagent?: never; task?: never; text?: never } | 
 /**  A post was added to swarm `swarm`'s board. */
-({ type: "swarmPost"; swarm: string; post: SwarmPost }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; provider?: never; reason?: never; subagent?: never; task?: never; text?: never } | 
+({ type: "swarmPost"; swarm: string; post: SwarmPost_Serialize }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; provider?: never; reason?: never; subagent?: never; task?: never; text?: never } | 
 /**  Swarm `swarm` was deleted with its coordinator. */
 ({ type: "swarmRemoved"; swarm: string }) & { catalog?: never; entry?: never; eventId?: never; from?: never; id?: never; index?: never; length?: never; limits?: never; post?: never; provider?: never; reason?: never; subagent?: never; task?: never; text?: never } | 
 /**  The task needs attention once (finished turn, explicit input, or failure). */
@@ -5354,13 +5354,13 @@ export type AgentSwarmBoard = AgentSwarmBoard_Serialize | AgentSwarmBoard_Deseri
 /**  A swarm with its posts, for the Swarm view. */
 export type AgentSwarmBoard_Deserialize = {
 	swarm: AgentSwarm_Deserialize,
-	posts: SwarmPost[],
+	posts: SwarmPost_Deserialize[],
 };
 
 /**  A swarm with its posts, for the Swarm view. */
 export type AgentSwarmBoard_Serialize = {
 	swarm: AgentSwarm_Serialize,
-	posts: SwarmPost[],
+	posts: SwarmPost_Serialize[],
 };
 
 /**
@@ -18959,13 +18959,26 @@ export type SwarmMember_Serialize = {
 	queued?: boolean,
 };
 
-export type SwarmPost = {
+export type SwarmPost = SwarmPost_Serialize | SwarmPost_Deserialize;
+
+export type SwarmPost_Deserialize = {
 	seq: number,
 	author: string,
 	text: string,
 	timeMs: number | null,
 	/**  The members it addresses, as written (`all` for `@all`). */
 	mentions?: string[],
+	workItems?: SwarmWorkItem[],
+};
+
+export type SwarmPost_Serialize = {
+	seq: number,
+	author: string,
+	text: string,
+	timeMs: number | null,
+	/**  The members it addresses, as written (`all` for `@all`). */
+	mentions: string[],
+	workItems?: SwarmWorkItem[],
 };
 
 export type SwarmState = "running" | 
@@ -18974,12 +18987,26 @@ export type SwarmState = "running" |
 /**  The coordinator posted `[done]`. */
 "done";
 
+export type SwarmWorkItem = {
+	id: string,
+	title: string,
+	thread: string,
+	owner: string,
+	state: SwarmWorkState,
+	summary?: string,
+	waitingOn: string | null,
+};
+
+export type SwarmWorkState = "planned" | "running" | "inReview" | "blocked" | "done";
+
 /**  Where a worker works. */
 export type SwarmWorkspace = 
 /**  A worktree on a branch of its own: for members who change files. */
 "own" | 
 /**  The coordinator's folder: for members who read and review. */
-"shared";
+"shared" | 
+/**  A per-task folder for research that does not need project files. */
+"scratch";
 
 export type SwiftSettings = {
 	/**

@@ -1301,7 +1301,6 @@ impl Host {
                     let s = settings.effective();
                     (s.ssh.configs, s.agents.swarm)
                 }),
-                self.data_dir.clone(),
             )));
         }
         agents.set_mcp_servers_hook(Box::new(move || {

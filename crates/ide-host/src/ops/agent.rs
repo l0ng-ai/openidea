@@ -3021,7 +3021,7 @@ pub async fn agent_swarm_machine_agents(host: &Host, window: &str, machine: Stri
     host.project(window)?.agents.swarm_machine_agents(&machine).await
 }
 
-/// Whether a swarm can start: its members reach the board through the built-in MCP server.
+/// Whether the project can start a Swarm.
 #[command(trust = always)]
 pub fn agent_swarm_available(host: &Host, window: &str) -> IdeResult<bool> {
     Ok(host.project(window)?.agents.swarm_available())

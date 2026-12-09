@@ -1,6 +1,10 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import type { AgentSwarm, AgentTask, SwarmPost } from "@/bindings";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentSwarm, AgentTask } from "@/bindings";
+import { commands } from "@/platform/ipc";
+import { taskGroupStatus } from "./model";
 import {
+  swarmListTasks,
+  loadBoard,
   memberState,
   onSwarmEvent,
   resetSwarms,
@@ -29,7 +33,7 @@ const swarm = (patch: Partial<AgentSwarm> = {}): AgentSwarm => ({
 });
 
 const task = (id: string, status: AgentTask["status"]) => ({ id, status }) as AgentTask;
-const post = (seq: number, text = "hi"): SwarmPost => ({ seq, author: "api", text, timeMs: 0, mentions: [] });
+const post = (seq: number, text = "hi") => ({ seq, author: "api", text, timeMs: 0, mentions: [] });
 
 describe("swarm", () => {
   beforeEach(() => resetSwarms());
@@ -76,9 +80,45 @@ describe("swarm", () => {
     expect(swarmProgress(swarm(), tasks)).toEqual({ total: 2, working: 0, queued: 0, needsInput: 1, failed: 1 });
   });
 
+  it("groups a ready coordinator by the team until the swarm finishes", () => {
+    const coordinator = task("c", "ready");
+    const tasks = new Map([
+      ["c", coordinator],
+      ["a", task("a", "running")],
+      ["o", task("o", "needsInput")],
+    ]);
+    const group = (state: AgentSwarm["state"]) =>
+      taskGroupStatus(swarmListTasks(tasks, new Map([["s1", swarm({ state })]])).get("c")!);
+    expect(group("running")).toBe("running");
+    tasks.set("a", task("a", "needsInput"));
+    expect(group("running")).toBe("needsInput");
+    expect(group("done")).toBe("needsInput");
+    tasks.set("a", task("a", "ready"));
+    expect(group("running")).toBe("running");
+    expect(group("stopped")).toBe("stopped");
+    expect(group("done")).toBe("ready");
+    tasks.set("c", task("c", "archived"));
+    expect(group("running")).toBe("archived");
+    expect(coordinator.status).toBe("ready");
+  });
+
   it("tells a member waiting for a place from one starting", () => {
     expect(memberState(undefined, false, true)).toBe("queued");
     expect(memberState(task("a", "running"), false, true)).toBe("working");
+  });
+
+  it("shares the board load between the chat and editor and preserves live updates", async () => {
+    using read = vi
+      .spyOn(commands, "agentSwarmGet")
+      .mockResolvedValue({ status: "ok", data: { swarm: { ...swarm(), members: [] }, posts: [post(1)] } });
+    const chat = loadBoard("s1");
+    const editor = loadBoard("s1");
+    onSwarmEvent({ type: "swarm", swarm: swarm({ state: "done" }) });
+    onSwarmEvent({ type: "swarmPost", swarm: "s1", post: post(2) });
+    await Promise.all([chat, editor]);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(useSwarms.getState().swarms.get("s1")?.state).toBe("done");
+    expect(useSwarms.getState().posts.get("s1")).toEqual([post(1), post(2)]);
   });
 
   it("keeps posts of opened boards in order, once each", () => {

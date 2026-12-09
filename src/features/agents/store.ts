@@ -55,7 +55,7 @@ import {
 } from "./composerModel";
 import { highestImageNumber, prependImagePrompt, retainedImages } from "./composerImages";
 import { withQuote } from "./conversation";
-import { loadSwarms, onSwarmEvent, resetSwarms, stripSwarmCommand } from "./swarm";
+import { loadSwarms, onSwarmEvent, resetSwarms, stripSwarmCommand, swarmListTasks, useSwarms } from "./swarm";
 import {
   EMPTY_ORGANIZE,
   PINNED_SECTION,
@@ -73,6 +73,8 @@ import {
 } from "./organize";
 import {
   CHANGES_KIND,
+  SWARM_KIND,
+  swarmKey,
   HOME_KEY,
   HOME_KIND,
   SESSION_KIND,
@@ -922,7 +924,7 @@ export async function connect(): Promise<void> {
   for (const t of editors.openTabs?.() ?? []) {
     const task = (t.input.data as { task?: string } | undefined)?.task;
     if (
-      (t.input.kind === SESSION_KIND || t.input.kind === CHANGES_KIND) &&
+      (t.input.kind === SESSION_KIND || t.input.kind === CHANGES_KIND || t.input.kind === SWARM_KIND) &&
       task &&
       !useAgents.getState().tasks.has(task)
     )
@@ -1243,6 +1245,7 @@ function onEvent(e: AgentEvent) {
     case "swarmPost":
     case "swarmRemoved":
       onSwarmEvent(e);
+      if (e.type === "swarmRemoved") void editorService().closeInput?.(swarmKey(e.swarm));
       break;
   }
 }
@@ -2664,7 +2667,7 @@ export function moveTasksToStatusGroup(tasks: readonly string[]) {
  * Tasks that can't go beside the target (another status than its status group) stay where they are.
  */
 export function reorderTasks(sourceIds: readonly string[], targetId: string, position: "before" | "after") {
-  const tasks = [...useAgents.getState().tasks.values()];
+  const tasks = [...swarmListTasks(useAgents.getState().tasks, useSwarms.getState().swarms).values()];
   changeOrganize((organize) => {
     let next = organize;
     // Before: each goes right before the target. After: each goes after the one placed last.

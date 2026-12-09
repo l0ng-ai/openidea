@@ -11,7 +11,7 @@ export function SwarmToggle({ on, onChange }: { on: boolean; onChange: (on: bool
   const available = useSwarmAvailable();
   const tip = available
     ? tx("Swarm: the agent leads a team of agents that work in parallel, each in its own task.")
-    : tx("A swarm needs the built-in MCP server: turn it on in Settings › Agents › MCP › IDE Server.");
+    : tx("Swarm is unavailable for this project.");
   return (
     <button
       type="button"

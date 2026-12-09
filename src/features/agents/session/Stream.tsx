@@ -1,6 +1,6 @@
 import type { AgentEntry, AgentImage, AgentTask } from "@/bindings";
 import { executeAction } from "@/platform/actions";
-import { tx, useTx } from "@/platform/i18n";
+import { formatMessage, tx, useTx } from "@/platform/i18n";
 import {
   Button,
   copyMenuFor,
@@ -33,6 +33,7 @@ import { entriesKey, isBusy, replyTimes, replyTurns, subagentWorking, turnNumber
 import { selectionIn } from "../selection";
 import styles from "../Session.module.css";
 import { agentIcon, useAgents } from "../store";
+import { loadBoard, swarmBriefReply, useBoard, useSwarm } from "../swarm";
 import { thoughtDurations } from "../timeline";
 import { conversationRows, isProcessEntry, rowEntries, type ConversationRow, type EntryRow } from "./conversationRows";
 import { FindBar } from "./FindBar";
@@ -818,6 +819,18 @@ export function Stream({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `revision` marks in-place streamed appends
     [entries, revision, subagent],
   );
+  const swarm = useSwarm(!subagent && task.swarm?.member === "coordinator" ? task.swarm.swarmId : null);
+  const board = useBoard(swarm?.id);
+  const swarmId = swarm?.id;
+  const teamFormed = !!swarm && swarm.members.length > 1;
+  useEffect(() => {
+    if (visible && swarmId && teamFormed && !board) void loadBoard(swarmId).catch(() => {});
+  }, [visible, swarmId, teamFormed, board]);
+  const briefReply = useMemo(
+    () => (swarm && board && replies ? swarmBriefReply(swarm, board, replies) : undefined),
+    [swarm, board, replies],
+  );
+  const members = swarm?.members.filter((member) => member.name !== "coordinator" && !member.removed).length ?? 0;
   const times = useMemo(
     () => (entries && !subagent ? replyTimes(entries) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `revision` marks in-place streamed appends
@@ -1003,6 +1016,7 @@ export function Stream({
               </div>
             )}
             {renderConversationRow(row)}
+            {swarmId && row.index === briefReply && <SwarmReplyLink swarmId={swarmId} members={members} />}
             {images.length > 0 && (
               <div className={styles.toolImages}>
                 <ImageStrip images={images} />
@@ -1020,6 +1034,9 @@ export function Stream({
       task.provider,
       providers,
       renderConversationRow,
+      swarmId,
+      briefReply,
+      members,
     ],
   );
   return (
@@ -1218,5 +1235,21 @@ function JumpToLatest({ onJump }: { onJump: () => void }) {
       action="agents.jumpToLatest"
       actionArg={{ onJump }}
     />
+  );
+}
+
+function SwarmReplyLink({ swarmId, members }: { swarmId: string; members: number }) {
+  const tx = useTx();
+  return (
+    <Button
+      className={styles.swarmReplyLink}
+      size="small"
+      icon="swarm"
+      onClick={() => void executeAction("agents.openSwarm", swarmId)}
+    >
+      {members === 1
+        ? tx("View Swarm · 1 member")
+        : formatMessage(tx("View Swarm · {count} members"), { count: members })}
+    </Button>
   );
 }

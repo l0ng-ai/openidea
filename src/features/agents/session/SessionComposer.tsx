@@ -900,6 +900,7 @@ export function SessionComposer({
               }
             />
             <McpPicker
+              swarm={!!task.swarm}
               provider={task.provider}
               overrides={task.mcpOverrides}
               disabled={task.status === "archived"}

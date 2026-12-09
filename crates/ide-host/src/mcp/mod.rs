@@ -235,22 +235,6 @@ impl ToolRegistry for Registry {
             self.tools_without_project()
         })
     }
-    fn session_tools(&self, session_nonce: &str) -> Vec<ide_mcp::Tool> {
-        if self.0.swarm_member(session_nonce).is_none() {
-            return Vec::new();
-        }
-        ide_agent::swarm::tool_schemas()
-            .into_iter()
-            .map(|(name, description, input_schema, read_only)| ide_mcp::Tool {
-                name: name.to_owned(),
-                description: description.to_owned(),
-                input_schema,
-                output_schema: None,
-                read_only,
-                destructive: false,
-            })
-            .collect()
-    }
     fn call_for_session_nonce(
         &self,
         session_nonce: &str,
@@ -259,19 +243,6 @@ impl ToolRegistry for Registry {
         cancel: CancellationToken,
         _client: &str,
     ) -> Option<Result<String, ToolCallError>> {
-        if matches!(name, "swarm" | "post_message" | "read_board")
-            && let Some((agents, task)) = self.0.swarm_member(session_nonce)
-        {
-            if cancel.is_cancelled() {
-                return Some(Err(ToolCallError::Failed(IdeError::cancelled().message)));
-            }
-            let args: serde_json::Value = match serde_json::from_str(arguments) {
-                Ok(v) => v,
-                Err(e) => return Some(Err(ToolCallError::Failed(e.to_string()))),
-            };
-            let result = self.0.runtime.block_on(agents.swarm_tool(&task, name, args));
-            return Some(result.map_err(|e| ToolCallError::Failed(e.message)));
-        }
         let Some(caller) = self.0.automations.resolve_mcp_caller(&self.0, session_nonce) else {
             return Some(Err(ToolCallError::Failed("invalid or expired MCP session nonce".into())));
         };
@@ -399,14 +370,6 @@ impl ToolRegistry for Registry {
 }
 
 impl Host {
-    /// The agents and task of the swarm member that owns an MCP session nonce.
-    fn swarm_member(&self, nonce: &str) -> Option<(Arc<ide_agent::AgentManager>, String)> {
-        self.projects().into_iter().find_map(|p| {
-            let (task, _) = p.agents.swarm_seat_for_nonce(nonce)?;
-            Some((p.agents.clone(), task))
-        })
-    }
-
     fn mcp_windows(&self, root: &Path) -> Vec<String> {
         let mut windows: Vec<_> =
             self.projects.read().iter().filter(|(_, p)| p.root == root).map(|(w, _)| w.clone()).collect();

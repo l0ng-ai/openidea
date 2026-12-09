@@ -2,6 +2,8 @@
 import { create } from "zustand";
 import type { AgentStatus, AgentSwarm, AgentTask, SwarmMachineInfo, SwarmMember, SwarmPost } from "@/bindings";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { notifyTabTitlesChanged } from "@/workbench/contributions";
+import { isInterrupted, isUrgentTask, type ReplyTurn, type TaskListState } from "./model";
 
 interface SwarmsState {
   swarms: Map<string, AgentSwarm>;
@@ -52,7 +54,10 @@ export const MEMBER_GROUPS: readonly MemberState[] = [
   "removed",
 ];
 
+const boardLoads = new Map<string, { promise: Promise<void>; arrivals: SwarmPost[] }>();
+
 export function resetSwarms() {
+  boardLoads.clear();
   useSwarms.setState({ swarms: new Map(), posts: new Map(), machines: [] });
 }
 
@@ -69,13 +74,25 @@ export async function loadSwarms(): Promise<void> {
 
 /** Reads a swarm's board once; later posts arrive as events. */
 export async function loadBoard(id: string): Promise<void> {
+  const pending = boardLoads.get(id);
+  if (pending) return pending.promise;
   if (useSwarms.getState().posts.has(id)) return;
-  const board = await call(commands.agentSwarmGet(id));
-  const s = useSwarms.getState();
-  useSwarms.setState({
-    swarms: new Map(s.swarms).set(id, board.swarm),
-    posts: new Map(s.posts).set(id, mergePosts(s.posts.get(id) ?? [], board.posts)),
-  });
+  const original = useSwarms.getState().swarms.get(id);
+  const arrivals: SwarmPost[] = [];
+  const load: Promise<void> = call(commands.agentSwarmGet(id))
+    .then((board) => {
+      if (boardLoads.get(id)?.promise !== load) return;
+      const s = useSwarms.getState();
+      useSwarms.setState({
+        swarms: s.swarms.get(id) === original ? new Map(s.swarms).set(id, board.swarm) : s.swarms,
+        posts: new Map(s.posts).set(id, mergePosts(board.posts, arrivals)),
+      });
+    })
+    .finally(() => {
+      if (boardLoads.get(id)?.promise === load) boardLoads.delete(id);
+    });
+  boardLoads.set(id, { promise: load, arrivals });
+  return load;
 }
 
 function mergePosts(current: readonly SwarmPost[], incoming: readonly SwarmPost[]): SwarmPost[] {
@@ -94,14 +111,17 @@ export function onSwarmEvent(
   switch (e.type) {
     case "swarm":
       useSwarms.setState({ swarms: new Map(s.swarms).set(e.swarm.id, e.swarm) });
+      if (s.swarms.get(e.swarm.id)?.title !== e.swarm.title) notifyTabTitlesChanged();
       break;
     case "swarmPost": {
       // Only boards someone opened are kept; the rest load when shown.
+      boardLoads.get(e.swarm)?.arrivals.push(e.post);
       const current = s.posts.get(e.swarm);
       if (current) useSwarms.setState({ posts: new Map(s.posts).set(e.swarm, mergePosts(current, [e.post])) });
       break;
     }
     case "swarmRemoved": {
+      boardLoads.delete(e.swarm);
       const swarms = new Map(s.swarms);
       swarms.delete(e.swarm);
       const posts = new Map(s.posts);
@@ -153,7 +173,7 @@ export const swarmMachineAgents = (machine: string) => call(commands.agentSwarmM
 export const stateOfMember = (m: SwarmMember, tasks: ReadonlyMap<string, AgentTask>) =>
   memberState(m.task ? tasks.get(m.task) : undefined, m.removed ?? false, m.queued ?? false);
 
-/** Whether a swarm can start here (its members need the built-in MCP server). */
+/** Whether the project has a Swarm scheduler. */
 export async function swarmAvailable(): Promise<boolean> {
   if (!isTauri()) return false;
   try {
@@ -174,6 +194,54 @@ export function swarmProgress(swarm: AgentSwarm, tasks: ReadonlyMap<string, Agen
     needsInput: states.filter((s) => s === "needsInput").length,
     failed: states.filter((s) => s === "failed" || s === "limited").length,
   };
+}
+
+/** Group coordinators by the live team while leaving each task's own status available for actions. */
+export function swarmListTasks(tasks: ReadonlyMap<string, AgentTask>, swarms: ReadonlyMap<string, AgentSwarm>) {
+  let list: Map<string, AgentTask & TaskListState> | undefined;
+  for (const swarm of swarms.values()) {
+    const task = tasks.get(swarm.coordinator);
+    if (!task || task.status === "archived" || isInterrupted(task) || isUrgentTask(task)) continue;
+    const workers = swarm.members.filter((m) => m.name !== "coordinator" && !m.removed);
+    const states = workers.map((m) => stateOfMember(m, tasks));
+    let status: TaskListState["swarmStatus"];
+    if (swarm.state === "stopped") status = "stopped";
+    else if (states.includes("needsInput")) status = "needsInput";
+    else if (swarm.state === "done") {
+      // A worker can still be finishing its turn after the coordinator posts the result.
+      if (states.includes("working")) status = "running";
+    } else if (states.includes("failed")) status = "failed";
+    else if (states.includes("limited")) status = "limited";
+    else if (swarm.members.length > 1) status = "running";
+    if (status) {
+      list ??= new Map(tasks);
+      list.set(task.id, { ...task, swarmStatus: status });
+    }
+  }
+  return list ?? tasks;
+}
+
+/** Anchor the editor link to the reply for the first assignment, including when a team formed several turns in. */
+export function swarmBriefReply(
+  swarm: AgentSwarm,
+  posts: readonly SwarmPost[],
+  replies: ReadonlyMap<number, ReplyTurn>,
+) {
+  const briefSeqs = new Set(swarm.members.map((member) => member.briefSeq).filter((seq) => seq != null));
+  const brief =
+    posts.find((post) => briefSeqs.has(post.seq)) ??
+    posts.find((post) => post.author === "coordinator" && post.mentions?.length);
+  if (!brief) return undefined;
+  if (brief.timeMs == null) return replies.keys().next().value;
+  let candidate: number | undefined;
+  for (const [index, { prompt }] of replies) {
+    if (prompt.doneMs != null && prompt.doneMs < brief.timeMs) continue;
+    // A turn interrupted before the first assignment can lack an end time.
+    if (candidate != null && (prompt.sentMs ?? Infinity) > brief.timeMs) break;
+    candidate = index;
+    if (prompt.doneMs != null) break;
+  }
+  return candidate;
 }
 
 /** Text of a swarm notice the agent was sent (`[Swarm] …`), or `null` for an ordinary message. */
