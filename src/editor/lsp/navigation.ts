@@ -68,6 +68,7 @@ import { fileIconName } from "@/ui";
 import { NO_SERVER, debounce, docOf, isUnavailable, lspDoc, lspRequest, reportLspError } from "./lsp";
 import { offsetToPos, offsetsToRange, rangeContains, rangeToOffsets } from "./positions";
 import { componentRegistration, tagNameAt } from "./vueComponentRegistration";
+import { revealJavaPackage } from "./javaPackageNavigation";
 import {
   SYNTAX_NOTE,
   declarationFallback,
@@ -911,6 +912,10 @@ async function gotoResolved(
       ((await gotoWebReference(view, doc, pos, offset, superseded)) ||
         (await followReferenceAt(view, doc, offset, superseded)))
     )
+      return;
+    if (superseded()) return;
+    // A package segment of a Java `package` / `import` line: IDEA selects the package in the Project view.
+    if (declaration && !fromSyntax && doc.language === "java" && (await revealJavaPackage(view, doc.path, offset)))
       return;
     if (superseded()) return;
     // ⌘B on a declaration's own name shows its usages also when the server has no definition
