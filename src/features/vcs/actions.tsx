@@ -66,7 +66,7 @@ import { diffBlamePane, toggleDiffBlame } from "./diffBlame";
 import { showDiffWindow } from "./DiffWindow";
 import { closeOpenDiffDialog } from "./diffDialog";
 import {
-  changeNodeDiff,
+  taggedDiff,
   changeNodeDiffData,
   openDiff,
   openVcsDiff,
@@ -232,7 +232,7 @@ function targetsDiffData(tree: readonly ChangeNode[], targets: readonly (ChangeN
   const [first] = targets;
   if (targets.length > 1)
     return withChain(
-      targets.map((t) => (typeof t === "string" ? workingDiffData(t) : changeNodeDiff(t))),
+      targets.map((t) => (typeof t === "string" ? workingDiffData(t) : taggedDiff(tree, t))),
       0,
     );
   return typeof first === "string" ? groupDiffData(tree, first) : changeNodeDiffData(tree, first!);
@@ -960,7 +960,7 @@ export function registerVcsActions(): () => void {
         if (targets.length > 1 && targets.every((t) => typeof t !== "string")) {
           await openVcsDiff({
             ...withChain(
-              targets.map((t) => changeNodeDiff(t)),
+              targets.map((t) => taggedDiff(tree, t)),
               0,
             ),
             line,
