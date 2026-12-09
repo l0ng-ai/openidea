@@ -1037,6 +1037,8 @@ export interface NotificationService {
   }): void;
   /** Hides the balloon of the notification with `key` (it stays in the log), e.g. once its cause is gone. */
   expire?(key: string): void;
+  /** Removes every notification with `key` from balloons and the Notifications tool window. */
+  remove?(key: string): void;
 }
 
 /** A terminal widget (xterm) embedded in another view, e.g. a Run console emulating a terminal. */

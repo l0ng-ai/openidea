@@ -233,6 +233,12 @@ export function expireNotification(key: string) {
   }));
 }
 
+/** Removes every notification with `key` from balloons and the Notifications tool window. */
+export function removeNotificationByKey(key: string) {
+  if (!useNotifications.getState().items.some((x) => x.key === key)) return;
+  useNotifications.setState((s) => ({ items: s.items.filter((x) => x.key !== key) }));
+}
+
 export function removeNotification(id: number) {
   useNotifications.setState((s) => ({ items: s.items.filter((x) => x.id !== id) }));
 }
@@ -256,6 +262,7 @@ export function markAllNotificationsRead() {
 export const notificationServiceImpl: NotificationService = {
   notify: (n) => void notify(n),
   expire: expireNotification,
+  remove: removeNotificationByKey,
 };
 
 export function installNotifyEvents(): () => void {

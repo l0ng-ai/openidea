@@ -3,38 +3,64 @@ import type { NotificationService } from "@/workbench/contributions";
 
 const ok = (data: string[]) => ({ status: "ok", data }) as const;
 const systemProbeHotkeys = vi.fn(async (_combos: string[]) => ok([]));
-const openSettings = vi.fn();
+const executeAction = vi.fn(async (_id: string, _arg?: unknown) => true);
+const windowLabel = vi.fn(() => "main");
+const removeNote = vi.fn();
 
 vi.mock("@/platform/ipc", async (orig) => {
   const actual = await orig<typeof import("@/platform/ipc")>();
   return { ...actual, isTauri: () => true, commands: { ...actual.commands, systemProbeHotkeys } };
 });
 
-vi.mock("@/workbench/contributions", () => ({
-  notifications: (): Pick<NotificationService, "notify"> => ({ notify: (n) => void notes.push(n) }),
-}));
+vi.mock("@/platform/actions", async (orig) => {
+  const actual = await orig<typeof import("@/platform/actions")>();
+  return { ...actual, executeAction };
+});
 
-vi.mock("../model/staging", () => ({ openSettings }));
+vi.mock("@/platform/auxWindow", async (orig) => {
+  const actual = await orig<typeof import("@/platform/auxWindow")>();
+  return { ...actual, windowLabel };
+});
+
+vi.mock("@/workbench/contributions", async (orig) => {
+  const actual = await orig<typeof import("@/workbench/contributions")>();
+  return {
+    ...actual,
+    notifications: (): Pick<NotificationService, "notify" | "remove"> => ({
+      notify: (n) => void notes.push(n),
+      remove: removeNote,
+    }),
+  };
+});
 
 type Note = Parameters<NotificationService["notify"]>[0];
 let notes: Note[];
 
-const { SYSTEM_HOTKEY_KEY, _resetSystemHotkeyProbeForTests, maybeWarnSystemHotkeys, systemHotkeyCandidates } =
-  await import("../keymap/systemHotkeys");
-const { useKeymap } = await import("@/platform/keymap");
+const {
+  SYSTEM_HOTKEY_DISMISSED_KEY,
+  SYSTEM_HOTKEY_KEY,
+  _resetSystemHotkeyProbeForTests,
+  maybeWarnSystemHotkeys,
+  systemHotkeyCandidates,
+} = await import("../keymap/systemHotkeys");
+const { applyRuntimeSettings } = await import("../runtime");
+const { effectiveBindings, useKeymap } = await import("@/platform/keymap");
 const { usePlatform } = await import("@/platform/platformInfo");
 
 beforeEach(() => {
   notes = [];
+  localStorage.clear();
   systemProbeHotkeys.mockReset().mockResolvedValue(ok([]));
-  openSettings.mockClear();
+  executeAction.mockClear();
+  windowLabel.mockReset().mockReturnValue("main");
+  removeNote.mockClear();
   _resetSystemHotkeyProbeForTests();
   usePlatform.setState({ os: "windows" });
   useKeymap.setState({ preset: "intellij-windows", overrides: {}, extensions: {} });
 });
 
 describe("systemHotkeyCandidates", () => {
-  it("keeps single-stroke Alt bindings and drops the rest", () => {
+  it("keeps single-stroke Alt bindings and drops non-probed and Windows-reserved combos", () => {
     expect(
       systemHotkeyCandidates([
         ["Alt+Shift+R", "rename"],
@@ -45,13 +71,30 @@ describe("systemHotkeyCandidates", () => {
         ["Meta+R", "win"],
         ["Ctrl+S", "save"],
         ["Alt+F7", "find"],
+        ["Alt+Tab", "nextSplitter"],
+        ["Alt+Shift+Tab", "prevSplitter"],
+        ["Shift+Alt+Tab", "prevSplitterAlias"],
+        ["Ctrl+Alt+Tab", "ctrlAltTab"],
+        ["Ctrl+Alt+Shift+Tab", "ctrlAltShiftTab"],
+        ["Alt+F4", "close"],
+        ["Ctrl+Alt+Delete", "cad"],
+        ["Ctrl+Alt+Del", "cadShort"],
+        ["Alt+PrintScreen", "prtSc"],
+        ["Alt+Delete", "safeDelete"],
+        ["Ctrl+Alt+M", "extractMethod"],
       ]),
-    ).toEqual(["Alt+Shift+R", "Alt+F7"]);
+    ).toEqual(["Alt+Shift+R", "Alt+F7", "Alt+Delete", "Ctrl+Alt+M"]);
+  });
+
+  it("does not include Windows-reserved Alt+Tab bindings from the default intellij-windows keymap", () => {
+    const candidates = systemHotkeyCandidates(effectiveBindings());
+    expect(candidates).not.toContain("Alt+Tab");
+    expect(candidates).not.toContain("Alt+Shift+Tab");
   });
 });
 
 describe("maybeWarnSystemHotkeys", () => {
-  it("warns once per session with an action opening Keymap", async () => {
+  it("warns once per session with Open Keymap routing through file.settings and Don't Show Again persisting", async () => {
     useKeymap.setState({ overrides: { "t.probe": ["Alt+Shift+R"] } });
     systemProbeHotkeys.mockResolvedValue(ok(["Alt+Shift+R"]));
     await maybeWarnSystemHotkeys();
@@ -60,15 +103,46 @@ describe("maybeWarnSystemHotkeys", () => {
     expect(notes[0]).toMatchObject({
       level: "warning",
       key: SYSTEM_HOTKEY_KEY,
+      suppressGroupAction: false,
       title: "Some shortcuts are already used by another app",
     });
     expect(String(notes[0]!.body)).toContain("Alt+Shift+R");
-    expect(notes[0]!.actions).toHaveLength(1);
-    expect(notes[0]!.actions![0]!.label).toBe("Open Keymap");
+    expect(notes[0]!.actions?.map((a) => a.label)).toEqual(["Open Keymap", "Don't Show Again"]);
+
     notes[0]!.actions![0]!.run();
-    expect(openSettings).toHaveBeenCalledWith("keymap");
+    expect(executeAction).toHaveBeenCalledWith("file.settings", "keymap");
+
+    notes[0]!.actions![1]!.run();
+    expect(localStorage.getItem(SYSTEM_HOTKEY_DISMISSED_KEY)).toBe("1");
+    expect(removeNote).toHaveBeenCalledWith(SYSTEM_HOTKEY_KEY);
+
     await maybeWarnSystemHotkeys();
     expect(systemProbeHotkeys).toHaveBeenCalledTimes(1);
+
+    _resetSystemHotkeyProbeForTests();
+    await maybeWarnSystemHotkeys();
+    expect(systemProbeHotkeys).toHaveBeenCalledTimes(1);
+    expect(notes).toHaveLength(1);
+  });
+
+  it("skips probing in secondary project windows and auxiliary windows", async () => {
+    useKeymap.setState({ overrides: { "t.probe": ["Alt+Shift+R"] } });
+    systemProbeHotkeys.mockResolvedValue(ok(["Alt+Shift+R"]));
+
+    windowLabel.mockReturnValue("project-1");
+    await maybeWarnSystemHotkeys();
+    expect(systemProbeHotkeys).not.toHaveBeenCalled();
+    expect(notes).toEqual([]);
+
+    windowLabel.mockReturnValue("settings-main");
+    await maybeWarnSystemHotkeys();
+    expect(systemProbeHotkeys).not.toHaveBeenCalled();
+    expect(notes).toEqual([]);
+
+    windowLabel.mockReturnValue("main");
+    await maybeWarnSystemHotkeys();
+    expect(systemProbeHotkeys).toHaveBeenCalledTimes(1);
+    expect(notes).toHaveLength(1);
   });
 
   it("stays quiet when nothing is grabbed or not on Windows", async () => {
@@ -82,5 +156,18 @@ describe("maybeWarnSystemHotkeys", () => {
     await maybeWarnSystemHotkeys();
     expect(systemProbeHotkeys).not.toHaveBeenCalled();
     expect(notes).toEqual([]);
+  });
+
+  it("only probes from applyRuntimeSettings when probeSystemHotkeys is enabled", async () => {
+    systemProbeHotkeys.mockResolvedValue(ok(["Alt+Shift+R"]));
+    applyRuntimeSettings({ keymap: "intellij-windows", keymapOverrides: { "t.probe": ["Alt+Shift+R"] } });
+    await vi.waitFor(() => expect(systemProbeHotkeys).not.toHaveBeenCalled());
+
+    applyRuntimeSettings(
+      { keymap: "intellij-windows", keymapOverrides: { "t.probe": ["Alt+Shift+R"] } },
+      document.documentElement,
+      { probeSystemHotkeys: true },
+    );
+    await vi.waitFor(() => expect(systemProbeHotkeys).toHaveBeenCalledTimes(1));
   });
 });

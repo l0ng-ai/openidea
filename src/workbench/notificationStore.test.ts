@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { notify, useNotifications } from "./notificationStore";
+import {
+  clearNotifications,
+  dismissBalloon,
+  notificationServiceImpl,
+  notify,
+  removeNotificationByKey,
+  useNotifications,
+} from "./notificationStore";
 
 const { showSystemNotification } = vi.hoisted(() => ({
   showSystemNotification: vi.fn(async (_title: string, _body: string) => ({ status: "ok", data: null })),
@@ -81,5 +88,26 @@ describe("system toast coalescing", () => {
     notify({ level: "warning", title: "Cannot reload sbt projects" });
     vi.advanceTimersByTime(3000);
     expect(showSystemNotification.mock.calls[1]).toEqual(["Cannot reload sbt projects", "1 more notification"]);
+  });
+});
+
+describe("removeNotificationByKey", () => {
+  it("removes matching notifications from balloons and logged history, leaving others intact", () => {
+    clearNotifications();
+    const targetId = notify({ level: "warning", key: "keymap.systemHotkeys", title: "Hotkeys grabbed" });
+    const otherId = notify({ level: "info", key: "other.key", title: "Keep me" });
+    dismissBalloon(targetId);
+    expect(useNotifications.getState().items.find((x) => x.id === targetId)?.logged).toBe(true);
+
+    removeNotificationByKey("keymap.systemHotkeys");
+    expect(useNotifications.getState().items.map((x) => x.id)).toEqual([otherId]);
+
+    // Removing an unknown key is a no-op and leaves the store untouched.
+    const before = useNotifications.getState().items;
+    removeNotificationByKey("missing.key");
+    expect(useNotifications.getState().items).toBe(before);
+
+    notificationServiceImpl.remove?.("other.key");
+    expect(useNotifications.getState().items).toEqual([]);
   });
 });
