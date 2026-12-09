@@ -267,7 +267,8 @@ impl KeyPassphrases for SshManager {
 
     fn ask_password(&self, user: &str, host: &str) -> Option<PromptAnswer> {
         let prompt = self.prompt.read().clone()?;
-        Some(prompt(format!("{user}@{host}'s password:"), false))
+        // A username beginning with "username" must not turn this into a visible login prompt.
+        Some(prompt(format!("Password for {user}@{host}:"), false))
     }
 
     fn unlocked(&self, key: &Path, passphrase: &str, save: bool) {
@@ -282,6 +283,18 @@ impl KeyPassphrases for SshManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_password_prompt_is_masked_without_offering_to_remember() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = SshManager::new(dir.path().join("ssh-passwords.json"));
+        manager.set_auth_prompt(Arc::new(|prompt, remember| {
+            assert_eq!(crate::askpass::classify(&prompt), crate::askpass::AskpassKind::Secret);
+            assert!(!remember);
+            Box::pin(async { None })
+        }));
+        assert!(manager.ask_password("username", "bastion").is_some());
+    }
 
     #[tokio::test]
     async fn key_passphrases_are_asked_for_by_key_and_saved_when_remembered() {

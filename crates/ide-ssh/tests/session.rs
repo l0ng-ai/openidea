@@ -501,7 +501,7 @@ async fn key_then_password_authentication_and_forwarding() {
         manager.set_auth_prompt(server.prompter());
         let connecting = tokio::spawn(async move { manager.connect("test", &target, passphrase).await });
         let prompt = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
-        assert_eq!(prompt.prompt, "two-factor@127.0.0.1's password:");
+        assert_eq!(prompt.prompt, "Password for two-factor@127.0.0.1:");
         assert_eq!(prompt.kind, ide_ssh::askpass::AskpassKind::Secret);
         assert!(!prompt.remember);
         server.answer(prompt.id, Some("secret".into()), false);
@@ -546,7 +546,7 @@ async fn retrying_second_factor_keeps_the_key_passphrase() {
             tokio::spawn(async move { manager.session("retry").await })
         };
         let prompt = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
-        assert_eq!(prompt.prompt, "two-factor@127.0.0.1's password:");
+        assert_eq!(prompt.prompt, "Password for two-factor@127.0.0.1:");
         assert!(!prompt.remember);
         assert_ne!(previous_prompt.as_ref(), Some(&prompt.id));
         previous_prompt = Some(prompt.id);
