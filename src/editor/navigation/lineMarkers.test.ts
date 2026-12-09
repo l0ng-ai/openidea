@@ -603,6 +603,17 @@ describe("library sources", () => {
     expect(cachedMarkers(candidates, ALL, cache)).toEqual([]);
   });
 
+  it("asks an indexing server for the inheritors of types only", async () => {
+    const { deps, calls } = server(shapeImpls, {});
+    const candidates = libraryCandidates(markerCandidates(SHAPE_OUTLINE, lines(SHAPE)), true);
+    const cache = emptyCache();
+    await fillMarkers(SHAPE_PATH, candidates, ALL, deps(SHAPE_PATH), cache);
+    expect(calls.implementations).toEqual([[{ line: 0, col: 17 }]]);
+    expect(cachedMarkers(candidates, ALL, cache).map((m) => [m.kind, m.line, m.targets.length])).toEqual([
+      ["implemented", 0, 2],
+    ]);
+  });
+
   it("also drops Go's implicit interface queries", () => {
     const candidates = libraryCandidates(markerCandidates(GO_OUTLINE, lines(GO), { implicitInterfaces: true }));
     expect(candidates.some((c) => c.inheritable || c.implicit)).toBe(false);
