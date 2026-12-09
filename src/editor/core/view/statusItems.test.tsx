@@ -413,3 +413,40 @@ describe("code breadcrumb symbol chooser", () => {
     view.unmount();
   });
 });
+
+describe("the file crumb's icon", () => {
+  const type = (name: string, kind: string): OutlineItem => ({ ...item(name, 0, 40), kind }) as OutlineItem;
+
+  it("is the icon of the type the file is named after (#8977)", async () => {
+    const { fileCrumbIcon } = await import("./StatusItems");
+    expect(fileCrumbIcon("Orders.java", [type("Orders", "class")])).toBe("symbol-class");
+    expect(fileCrumbIcon("Orders.kt", [type("Orders", "object")])).toBe("symbol-object");
+    // Another type, or no type at all (a script): the file keeps its own icon.
+    expect(fileCrumbIcon("Orders.java", [type("Helpers", "class")])).toBe("file-java");
+    expect(fileCrumbIcon("Orders.java", [item("place", 2, 10)])).toBe("file-java");
+  });
+
+  it("draws that icon in the bar", () => {
+    const file = "/workspace/Orders.java";
+    useProject.setState({
+      project: {
+        root: "/workspace",
+        name: "Workspace",
+        settings: {},
+        trusted: true,
+        isGit: false,
+        workspace: { version: 1, name: "Workspace", projects: ["/workspace"] },
+      },
+      settings: {} as unknown as Settings,
+    });
+    useEditorStatus.setState({ status: { ...caret(0, 0), path: file } });
+    useOutline.setState({ [file]: [type("Orders", "record")] });
+    const view = render(<Breadcrumbs inStatusBar />);
+    const crumb = [...screen.getByRole("navigation", { name: "Breadcrumbs" }).querySelectorAll("button")].at(-1)!;
+    expect(crumb.textContent).toContain("Orders.java");
+    // The type's badge, not the Java file icon the crumb showed before.
+    expect(crumb.querySelector('[data-kind="record"]')).not.toBeNull();
+    view.unmount();
+    useProject.setState({ project: null, settings: null });
+  });
+});

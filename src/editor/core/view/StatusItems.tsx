@@ -18,6 +18,7 @@ import {
   badgeKind,
   fileIconName,
   revealHorizontally,
+  type IconName,
 } from "@/ui";
 import { notifications, useProjectViewLead } from "@/workbench/contributions";
 import { useDistractionFree } from "@/workbench/distractionFree";
@@ -97,8 +98,37 @@ function projectCrumb(project: { root: string; name: string }): Crumb {
   };
 }
 
+/** The type-like symbols a file can be named after. */
+const FILE_TYPE_KINDS: ReadonlySet<string> = new Set([
+  "class",
+  "interface",
+  "enum",
+  "record",
+  "annotation",
+  "object",
+  "struct",
+  "trait",
+]);
+
+/**
+ * The icon of a file's crumb: a file that declares the type it is named after shows that type's
+ * icon, as IDEA's navigation bar does (a Java class file gets the class icon, not a plain file
+ * one); every other file keeps its own (#8977).
+ */
+export function fileCrumbIcon(file: string, chain: readonly OutlineItem[]): IconName {
+  const stem = file.includes(".") ? file.slice(0, file.lastIndexOf(".")) || file : file;
+  const own = chain[0];
+  if (own && own.name === stem && FILE_TYPE_KINDS.has(own.kind)) return `symbol-${badgeKind(own.kind)}` as IconName;
+  return fileIconName(file);
+}
+
 /** The project › dirs › file part of the navigation path (IDEA navigation bar). */
-function pathCrumbs(project: { root: string; name: string } | null, path: string, dir = false): Crumb[] {
+function pathCrumbs(
+  project: { root: string; name: string } | null,
+  path: string,
+  dir = false,
+  fileIcon?: IconName,
+): Crumb[] {
   // A new-file buffer has no folder yet: only its name.
   if (isUntitledUri(path)) {
     const label = untitledTitle(path);
@@ -155,7 +185,7 @@ function pathCrumbs(project: { root: string; name: string } | null, path: string
   const file = basename(path);
   segments.push({
     label: file,
-    icon: fileIconName(file),
+    icon: fileIcon ?? fileIconName(file),
     title: project ? relativePath(project.root, path) : path,
     nav: { kind: "file", path, label: file },
   });
@@ -331,7 +361,7 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
   const segments: Crumb[] = [];
   const isDir = !!lead && lead.path === path && lead.dir;
   if (path) {
-    segments.push(...pathCrumbs(project, path, isDir));
+    segments.push(...pathCrumbs(project, path, isDir, isDir ? undefined : fileCrumbIcon(basename(path), chain)));
     const file = basename(path);
     const stem = file.includes(".") ? file.slice(0, file.lastIndexOf(".")) || file : file;
     if (!isDir)
