@@ -3003,6 +3003,8 @@
   "Enable Any exception": "Enable Any exception",
   "Stops at every exception thrown in a Java debug session.": "Stops at every exception thrown in a Java debug session.",
   "No class chosen": "No class chosen",
+  "Exception types": "Exception types",
+  "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these.": "Full names of exception types, separated by commas or spaces. A leading ! stops at every type except these.",
   "Exception class": "Exception class",
   "Exception class name": "Exception class name",
   "Caught exception": "Caught exception",
@@ -5984,6 +5986,7 @@
   "No symbols loaded for {module}. Turn off \"Do not step into library scripts\" to download them from the symbol servers.": "No symbols loaded for {module}. Turn off \"Do not step into library scripts\" to download them from the symbol servers.",
   "No symbols loaded for {module}. The Console shows what the symbol download found.": "No symbols loaded for {module}. The Console shows what the symbol download found.",
   "No source for {0}: its symbols don't say where to download it.": "No source for {0}: its symbols don't say where to download it.",
+  "Decompiled from {0} by ILSpy: it has no symbols or source.": "Decompiled from {0} by ILSpy: it has no symbols or source.",
   "Plugin actions are updating for the edited text": "Plugin actions are updating for the edited text",
   "'{title}' failed: {reason}": "'{title}' failed: {reason}",
   "Hidden": "Hidden",
@@ -6190,5 +6193,7 @@
   "Android SDK components missing": "Android SDK components missing",
   "The Android SDK was not found. Set its location in Settings › Languages & Frameworks › Android, or install it with Android Studio or the Android command-line tools (sdkmanager).": "The Android SDK was not found. Set its location in Settings › Languages & Frameworks › Android, or install it with Android Studio or the Android command-line tools (sdkmanager).",
   "The Android SDK at {path} lacks {packages}. Install with: {command}": "The Android SDK at {path} lacks {packages}. Install with: {command}",
-  "Android": "Android"
+  "Android": "Android",
+  "Aspire Dashboard is ready": "Aspire Dashboard is ready",
+  "Open Dashboard": "Open Dashboard"
 }

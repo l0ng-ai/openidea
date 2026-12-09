@@ -75,6 +75,7 @@ import {
 } from "./store";
 import { TaskStatusMark } from "./TaskStatusMark";
 import { taskActions, useAgentsHeaderMenu } from "./taskActions";
+import { installReadAloud } from "./readAloud";
 import { replyActions } from "./replyActions";
 import { copyImageAction } from "./imageActions";
 import { activateTaskWindows, moveTaskToWindow, prepareTaskWindowInput, taskTabClosed } from "./taskWindows";
@@ -108,6 +109,7 @@ export function activate(): () => void {
     activateTaskWindows(),
     trackPromptHistory(),
     trackNetworkOnline(),
+    installReadAloud(),
     registerRunningAgentTasksProvider({
       running: activeAgentTasks,
       setAutoResumeOnce,
