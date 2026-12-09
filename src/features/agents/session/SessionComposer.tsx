@@ -29,7 +29,7 @@ import { notifications, usePaneShown } from "@/workbench/contributions";
 import clsx from "clsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Composer } from "../Composer";
-import { ConfigPickers } from "../ConfigPickers";
+import { ComposerConfigPickers } from "../ConfigPickers";
 import { HermesProfilePicker } from "../HermesProfilePicker";
 import { McpPicker } from "../McpPicker";
 import { MemoryPicker } from "../MemoryPicker";
@@ -854,22 +854,30 @@ export function SessionComposer({
         ]}
         toolbar={
           <>
-            {agentOptions.length > 1 && (
-              <Select
-                variant="ghost"
-                aria-label="Choose Agent for Next Message"
-                aria-description={provider?.name ?? replyProvider}
-                title={provider?.name ?? replyProvider}
-                value={replyProvider}
-                options={agentOptions}
-                disabled={task.status === "archived" || sending}
-                renderValue={(option) => <Icon name={option?.icon ?? providerIcon(replyProvider)} size={14} />}
-                onChange={(id) => void executeAction("agents.chooseReplyAgent", { task: task.id, provider: id })}
-              />
-            )}
-            <HermesProfilePicker provider={replyProvider} />
-            <ConfigPickers
-              key={replyProvider}
+            <ComposerConfigPickers
+              agentName={provider?.name ?? replyProvider}
+              agentPicker={(phone) =>
+                agentOptions.length > 1 && (
+                  <Select
+                    variant="ghost"
+                    aria-label="Choose Agent for Next Message"
+                    aria-description={provider?.name ?? replyProvider}
+                    title={provider?.name ?? replyProvider}
+                    value={replyProvider}
+                    options={agentOptions}
+                    disabled={task.status === "archived" || sending}
+                    renderValue={(option) =>
+                      phone ? (
+                        (option?.label ?? replyProvider)
+                      ) : (
+                        <Icon name={option?.icon ?? providerIcon(replyProvider)} size={14} />
+                      )
+                    }
+                    onChange={(id) => void executeAction("agents.chooseReplyAgent", { task: task.id, provider: id })}
+                  />
+                )
+              }
+              extraControls={(phone) => <HermesProfilePicker phone={phone} provider={replyProvider} />}
               config={config}
               provider={replyProvider}
               onChange={setOption}

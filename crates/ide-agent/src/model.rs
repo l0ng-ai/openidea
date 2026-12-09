@@ -733,6 +733,9 @@ pub enum AgentEntry {
         /// The command an `execute` call runs, from its structured input; `None` when the agent gave none.
         #[serde(default)]
         command: Option<String>,
+        /// The purpose the agent supplied for this command.
+        #[serde(default)]
+        description: Option<String>,
     },
     Plan {
         items: Vec<AgentPlanItem>,

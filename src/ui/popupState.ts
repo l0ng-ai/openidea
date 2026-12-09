@@ -10,6 +10,7 @@ interface Layer {
   id: number;
   el: () => HTMLElement | null;
   dismiss?: () => void;
+  back?: () => void;
 }
 
 const layers: Layer[] = [];
@@ -29,8 +30,8 @@ export interface LayerHandle {
 }
 
 /** `dismiss` closes the layer when a modal dialog opens over it (see `dismissPopups`). */
-export function openLayer(el: () => HTMLElement | null, dismiss?: () => void): LayerHandle {
-  const layer: Layer = { id: ++seq, el, dismiss };
+export function openLayer(el: () => HTMLElement | null, dismiss?: () => void, back?: () => void): LayerHandle {
+  const layer: Layer = { id: ++seq, el, dismiss, back };
   layers.push(layer);
   publish();
   let released = false;
@@ -94,6 +95,19 @@ export function onWindowDeactivate(fn: () => void): () => void {
 
 export function isPopupOpen(): boolean {
   return layers.length + anonymous > 0;
+}
+
+/** Android Back belongs to the top layer before the mobile workbench. */
+export function backFromPopup(): boolean {
+  if (!isPopupOpen()) return false;
+  const back = layers.at(-1)?.back;
+  if (back) back();
+  else {
+    (document.activeElement ?? document.body).dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+  }
+  return true;
 }
 
 export const FOCUSABLE =

@@ -82,9 +82,7 @@ register_plugin!(WordTools);
 ```
 
 This needs `editor.read` and `editor.write` under `[capabilities]`
-([Capabilities](/en/plugins/capabilities)). The
-[String Tools](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/string-tools)
-plugin is a complete example with 26 commands.
+([Capabilities](/en/plugins/capabilities)).
 
 What the result means:
 
@@ -351,9 +349,7 @@ it; setting an id again replaces it, so retries and backoff stay the plugin's ow
 `host::cancel_schedule(id)` drops it (at most 16 pending; they end with the window or when the
 plugin stops, not on idle reclaim). Kinds
 newer than the SDK arrive as `Event::Other { kind, data }`; match the
-`#[non_exhaustive]` enum with a `_` arm. [Key Promoter](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/key-promoter)
-(`action-performed`) and [Git Toolbox](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/git-toolbox)
-(`on-schedule`, `vcs-changed`) are working examples.
+`#[non_exhaustive]` enum with a `_` arm.
 
 ## Commits
 

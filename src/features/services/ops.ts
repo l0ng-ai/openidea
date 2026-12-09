@@ -26,6 +26,7 @@ import {
   containerOp,
   prune,
   pullImage,
+  pushImage,
   refresh,
   removeObjects,
   setDockerFilters,
@@ -165,6 +166,12 @@ export function execShell(t: DockerTarget | null) {
     ],
     name: c.name,
   });
+}
+
+/** Push Image…: the image under another repository or tag when the name is changed. */
+export async function pushPrompt(conn: string, image: string) {
+  const target = await promptText("Push Image", "Push as:", "e.g. registry.example.com/team/app:1.0", image);
+  if (target) await pushImage(conn, image, target);
 }
 
 export async function pullPrompt(conn: string) {
@@ -330,6 +337,12 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
           icon: "docker-pull",
           disabled: n.image.repository === "<none>",
           run: () => void pullImage(conn, nodeLabel(n)),
+        },
+        {
+          label: "Push Image…",
+          icon: "docker-push",
+          disabled: n.image.repository === "<none>",
+          run: () => void pushPrompt(conn, nodeLabel(n)),
         },
         { label: "Copy Image ID", icon: "copy", run: () => copy(shortId(n.image.id)) },
       );
