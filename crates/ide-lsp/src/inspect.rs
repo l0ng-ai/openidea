@@ -33,17 +33,19 @@ const ECJ_PUBLIC_CLASS_MUST_MATCH_FILE_NAME: &str = "16777541";
 /// ECJ requires `Foo.java` for `public class Foo`, and a snapshot named
 /// `.openidea-diagnostics-<pid>-<serial>-Foo.java` fails that check while the file it stands
 /// in for passes it. A mismatch whose type is not the real file's stem (`Foo.java` holding
-/// `public class Bar`) is genuine and kept.
-fn snapshot_file_name_artifact(path: &Path, language: &LanguageId, d: &Diagnostic) -> bool {
+/// `public class Bar`) is genuine and kept. The type is the name the finding underlines in
+/// `doc` (the message is translated when jdtls runs in another locale), else the message's.
+fn snapshot_file_name_artifact(path: &Path, language: &LanguageId, doc: &DocText, d: &Diagnostic) -> bool {
     if language.as_str() != "java" || d.code.as_deref() != Some(ECJ_PUBLIC_CLASS_MUST_MATCH_FILE_NAME) {
         return false;
     }
-    let Some(kind) =
+    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { return false };
+    let (from, to) = (doc.byte_offset(d.range.start), doc.byte_offset(d.range.end));
+    let underlined = doc.as_str().get(from..to).filter(|t| !t.is_empty());
+    let named = underlined.or_else(|| {
         d.message.strip_prefix("The public type ").and_then(|m| m.strip_suffix(" must be defined in its own file"))
-    else {
-        return false;
-    };
-    path.file_stem().and_then(|s| s.to_str()) == Some(kind)
+    });
+    named == Some(stem)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -273,7 +275,7 @@ impl LspManager {
                 let conv = convert::Conv::new(t.enc(), |_| Some(doc.clone()));
                 let mut items =
                     items.into_iter().map(|d| convert::diagnostic(&conv, path, d, &t.server.name)).collect::<Vec<_>>();
-                items.retain(|d| !snapshot_file_name_artifact(path, language, d));
+                items.retain(|d| !snapshot_file_name_artifact(path, language, &doc, d));
                 items
             })
         });
@@ -495,7 +497,7 @@ mod tests {
         let path = Path::new("/proj/src/main/java/com/example/Foo.java");
         let java = LanguageId::new("java");
         let d = java_diagnostic(Some("16777541"), "The public type Foo must be defined in its own file");
-        assert!(snapshot_file_name_artifact(path, &java, &d));
+        assert!(snapshot_file_name_artifact(path, &java, &DocText::new(""), &d));
     }
 
     #[test]
@@ -503,7 +505,7 @@ mod tests {
         let path = Path::new("/proj/Foo.java");
         let java = LanguageId::new("java");
         let d = java_diagnostic(Some("16777541"), "The public type Bar must be defined in its own file");
-        assert!(!snapshot_file_name_artifact(path, &java, &d));
+        assert!(!snapshot_file_name_artifact(path, &java, &DocText::new(""), &d));
     }
 
     #[test]
@@ -511,7 +513,7 @@ mod tests {
         let path = Path::new("/proj/Foo.java");
         let kotlin = LanguageId::new("kotlin");
         let d = java_diagnostic(Some("16777541"), "The public type Foo must be defined in its own file");
-        assert!(!snapshot_file_name_artifact(path, &kotlin, &d));
+        assert!(!snapshot_file_name_artifact(path, &kotlin, &DocText::new(""), &d));
     }
 
     #[test]
@@ -519,6 +521,18 @@ mod tests {
         let path = Path::new("/proj/Foo.java");
         let java = LanguageId::new("java");
         let d = java_diagnostic(None, "The public type Foo must be defined in its own file");
-        assert!(!snapshot_file_name_artifact(path, &java, &d));
+        assert!(!snapshot_file_name_artifact(path, &java, &DocText::new(""), &d));
+    }
+
+    #[test]
+    fn the_underlined_type_name_decides_whatever_the_message_language() {
+        let path = Path::new("/proj/Foo.java");
+        let java = LanguageId::new("java");
+        let doc = DocText::new("public class Foo {}\npublic class Bar {}\n");
+        let mut d = java_diagnostic(Some("16777541"), "公共类型 Foo 必须在它自己的文件中定义");
+        d.range = Range::new(Pos::new(0, 13), Pos::new(0, 16));
+        assert!(snapshot_file_name_artifact(path, &java, &doc, &d));
+        d.range = Range::new(Pos::new(1, 13), Pos::new(1, 16));
+        assert!(!snapshot_file_name_artifact(path, &java, &doc, &d));
     }
 }
