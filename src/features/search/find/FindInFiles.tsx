@@ -831,6 +831,7 @@ function FindInFilesDialog() {
                 }))}
                 onChange={(v) => set({ module: v })}
                 aria-label="Module"
+                searchable
               />
             )}
             {s.scopeTab === "scope" && (
