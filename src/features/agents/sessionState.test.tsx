@@ -686,6 +686,23 @@ describe("working status", () => {
     });
   };
 
+  it("names a running program and shows its late description on the closed command card", async () => {
+    const command = "cd /tmp/cache-test\nMODE='cache'\npython3 check.py";
+    const entry = { kind: "execute", status: "running", command } as const;
+    running([tool("Bash", entry)]);
+    render(<SessionEditor input={input("A")} />);
+    const summary = (await screen.findByRole("button", { name: "Copy Command" })).closest("summary")!;
+    expect(summary).toHaveTextContent("python3 check.py");
+    expect(stream().querySelector(`.${styles.working}`)).toHaveTextContent("Running python3");
+    act(() => running([tool("Bash", { ...entry, description: "Check cache fields" })]));
+    expect(summary).toHaveTextContent("Check cache fields");
+    expect(summary).not.toHaveTextContent("python3");
+    expect(summary.closest("details")!.open).toBe(false);
+    fireEvent.click(summary);
+    expect(stream().querySelector(`.${styles.terminalCommand}`)).toHaveTextContent("python3 check.py");
+    expect(stream().querySelector(`.${styles.terminalOutput}`)).toBeNull();
+  });
+
   it("says what the agent does", async () => {
     running([tool("one", { status: "running" })]);
     render(<SessionEditor input={input("A")} />);
@@ -1396,6 +1413,7 @@ describe("tool calls", () => {
     const entry = tool("cargo", { kind: "execute", status: "running", command, output });
     useAgents.setState({ entries: new Map([["A", [entry]]]) });
     render(<SessionEditor input={input("A")} />);
+    fireEvent.click(screen.getByRole("button", { name: "Copy Command" }).closest("summary")!);
     const warning = screen.getByText("warning");
     expect(warning.style.color).toBe("var(--ansi-yellow)");
     expect(warning.closest("pre")?.textContent).toBe("warning: 未使用的字段\n12 | authors");
