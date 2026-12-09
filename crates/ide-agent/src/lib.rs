@@ -3782,6 +3782,17 @@ impl AgentManager {
         task.file.lock().deleted = true;
         let snapshot = task.state.lock().task.clone();
         self.forget_swarm_of(&snapshot);
+        let remove_remote = snapshot.remote.as_deref().cloned().filter(|remote| {
+            (remove_worktree || isolation == Isolation::Local)
+                && !self.tasks.read().values().any(|t| {
+                    t.state
+                        .lock()
+                        .task
+                        .remote
+                        .as_deref()
+                        .is_some_and(|other| other.machine == remote.machine && other.cwd == remote.cwd)
+                })
+        });
         let saved = task.state.lock().saved.clone();
         if let Some(saved) = saved
             && !self.tasks.read().values().any(|t| t.state.lock().saved.as_ref() == Some(&saved))
@@ -3818,6 +3829,15 @@ impl AgentManager {
         if remove_worktree {
             let worktrees = self.shared.paths.worktrees_dir.clone();
             vcs(&self.shared, move || worktree::remove(&root, &worktrees, &cwd)).await?;
+        }
+        if let Some(remote) = remove_remote
+            && let Some(machines) = self.shared.machines.read().clone()
+        {
+            self.shared.runtime.spawn(async move {
+                if let Err(e) = machines.remove_dir(&remote.machine, &remote.cwd).await {
+                    tracing::debug!("removing remote swarm folder on {}: {e}", remote.label);
+                }
+            });
         }
         Ok(())
     }

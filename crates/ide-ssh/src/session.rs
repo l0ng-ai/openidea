@@ -371,6 +371,52 @@ impl Session {
         self.put_with_progress(remote, data, &|_| {}).await
     }
 
+    /// Streams `reader` to `remote` (absolute; its folder is created) through an
+    /// exec channel without buffering the whole file in memory or re-compressing it.
+    pub async fn put_stream<R: tokio::io::AsyncRead + Unpin>(&self, remote: &str, reader: &mut R) -> IdeResult<()> {
+        use tokio::io::AsyncReadExt as _;
+        let q = crate::shell::quote;
+        let dir = crate::sftp::parent(remote).unwrap_or("/");
+        let command = format!("mkdir -p {} && cat > {}", q(dir), q(remote));
+        let stderr = Arc::new(Mutex::new(Vec::new()));
+        let sink = stderr.clone();
+        let process = self
+            .spawn(
+                &command,
+                None,
+                Box::new(move |out| {
+                    if let Output::Stderr(b) = out {
+                        sink.lock().extend_from_slice(b);
+                    }
+                }),
+            )
+            .await?;
+        let failed = |code: Option<u32>| {
+            let err = String::from_utf8_lossy(&stderr.lock()).trim().to_owned();
+            io(format!("cannot write {remote} on {} ({code:?}): {err}", self.label))
+        };
+        let mut exit = std::pin::pin!(process.wait());
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            let n = reader.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            tokio::select! {
+                written = process.write(&buf[..n]) => written?,
+                code = &mut exit => return Err(failed(code)),
+            }
+        }
+        tokio::select! {
+            closed = process.eof() => closed?,
+            code = &mut exit => return Err(failed(code)),
+        }
+        match exit.await {
+            Some(0) => Ok(()),
+            code => Err(failed(code)),
+        }
+    }
+
     /// [`Self::put`], reporting the fraction sent (0..1) as it goes.
     pub async fn put_with_progress(
         &self,

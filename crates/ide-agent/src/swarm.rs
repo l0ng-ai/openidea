@@ -1698,9 +1698,9 @@ impl AgentManager {
         if let Some(machines) = self.machines() {
             self.pull_member(&machines, &task_id).await;
         }
-        let (cwd, branch) = {
+        let (cwd, branch, old_remote) = {
             let s = handle.state.lock();
-            (s.task.cwd.0.clone(), s.task.branch.clone())
+            (s.task.cwd.0.clone(), s.task.branch.clone(), s.task.remote.as_deref().cloned())
         };
         let remote = match &target {
             Some(machine) => {
@@ -1723,6 +1723,13 @@ impl AgentManager {
             None => None,
         };
         handle.move_to(remote);
+        if member.workspace != SwarmWorkspace::Scratch
+            && let Some(old) = old_remote
+            && let Some(machines) = self.machines()
+            && let Err(e) = machines.remove_dir(&old.machine, &old.cwd).await
+        {
+            tracing::debug!("removing previous remote swarm worktree on {}: {e}", old.label);
+        }
         let label = target.as_ref().map_or_else(|| "this computer".to_owned(), |m| m.label.clone());
         let mut runs = self.swarms.runs.lock();
         let run = runs.get_mut(id).ok_or_else(|| IdeError::not_found(format!("no swarm {id}")))?;

@@ -5121,7 +5121,7 @@ export type AgentSettings_Deserialize = {
 	plugins?: AgentPluginSettings_Deserialize,
 	/**  Scheduled agent automations and headless scheduler host policies (`[agents.automations]`). */
 	automations?: AgentAutomationSettings_Deserialize,
-	/**  Where swarm members may run and with which agents (`[agents.swarm]`). User settings only. */
+	/**  Where swarm members may run and with which agents (`[agents.swarm]`). */
 	swarm?: AgentSwarmSettings_Deserialize,
 };
 
@@ -5216,7 +5216,7 @@ export type AgentSettings_Serialize = {
 	plugins: AgentPluginSettings_Serialize,
 	/**  Scheduled agent automations and headless scheduler host policies (`[agents.automations]`). */
 	automations: AgentAutomationSettings_Serialize,
-	/**  Where swarm members may run and with which agents (`[agents.swarm]`). User settings only. */
+	/**  Where swarm members may run and with which agents (`[agents.swarm]`). */
 	swarm: AgentSwarmSettings_Serialize,
 };
 
@@ -19018,6 +19018,11 @@ export type SwarmMachineSettings_Deserialize = {
 	parallel?: number,
 	/**  Agent ids that may not be members here. */
 	excludedAgents?: string[],
+	/**
+	 *  Existing Git checkout of this project on the machine; its Git object store is
+	 *  borrowed via `objects/info/alternates` and its refs are excluded from push bundles.
+	 */
+	remoteRepoPath?: string | null,
 };
 
 /**  One machine of Settings › Agents › Swarm. */
@@ -19028,6 +19033,11 @@ export type SwarmMachineSettings_Serialize = {
 	parallel: number,
 	/**  Agent ids that may not be members here. */
 	excludedAgents?: string[],
+	/**
+	 *  Existing Git checkout of this project on the machine; its Git object store is
+	 *  borrowed via `objects/info/alternates` and its refs are excluded from push bundles.
+	 */
+	remoteRepoPath?: string | null,
 };
 
 export type SwarmMember = SwarmMember_Serialize | SwarmMember_Deserialize;
