@@ -5444,7 +5444,7 @@ export type AgentSwarmSettings_Serialize = {
 	 *  The model members of an agent start with, by agent id; unset follows the coordinator
 	 *  when it is the same agent, else the agent's own default.
 	 */
-	memberModels?: { [key in string]: string },
+	memberModels: { [key in string]: string },
 };
 
 /**  A swarm's roster and state, without its posts. */

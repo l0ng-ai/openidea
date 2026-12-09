@@ -951,6 +951,20 @@ mod tests {
     }
 
     #[test]
+    fn swarm_member_models_can_be_saved_and_cleared() {
+        let cfg = tempfile::tempdir().unwrap();
+        std::fs::write(cfg.path().join("settings.toml"), "[agents.swarm.machines.local]\nparallel = 2\n").unwrap();
+        let store = SettingsStore::load(cfg.path(), None);
+        let key = "agents.swarm.memberModels";
+        store.set(SettingsScope::Global, key, json!({"codex": "gpt-6.2-sol"})).unwrap();
+        let swarm = store.reload().agents.swarm;
+        assert_eq!(swarm.member_models["codex"], "gpt-6.2-sol");
+        assert_eq!(swarm.machines["local"].parallel, 2);
+        store.set(SettingsScope::Global, key, json!({})).unwrap();
+        assert!(store.reload().agents.swarm.member_models.is_empty());
+    }
+
+    #[test]
     fn custom_color_schemes_are_user_settings_and_survive_reload() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = tmp.path().join("cfg");

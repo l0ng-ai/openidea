@@ -253,7 +253,6 @@ pub struct AgentSwarmSettings {
     pub machines: BTreeMap<String, SwarmMachineSettings>,
     /// The model members of an agent start with, by agent id; unset follows the coordinator
     /// when it is the same agent, else the agent's own default.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub member_models: BTreeMap<String, String>,
 }
 
