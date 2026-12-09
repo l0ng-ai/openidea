@@ -71,6 +71,7 @@ import { FILE_COLOR_NAMES, ownFileColor } from "@/platform/fileColors";
 import { canOpenWithSystemApp, canRevealInFileManager, fileManagerName } from "@/platform/fileManager";
 import {
   activateTab,
+  adjacentPane,
   changeSplitOrientation,
   closeAll,
   closeKey,
@@ -84,6 +85,7 @@ import {
   findTab,
   initialTabsState,
   mergeSessionTabs,
+  movePaneToEdge,
   moveTab,
   moveTabToNewSplit,
   neighbourPane,
@@ -94,10 +96,12 @@ import {
   promoteTab,
   removePane,
   reopenClosed,
+  rotateSplit,
   setActivePane,
   splitAtEdge,
   sortTabs,
   splitPane,
+  swapPane,
   tabOptions,
   togglePin,
   unsplitAll,
@@ -137,7 +141,13 @@ import type { DocId, VirtualDocument } from "@/platform/ipc";
 import type { Scheduler } from "./sync/DocSync";
 import { selectedLineContext, selectedLines } from "./selectedLines";
 import { clearBreadcrumbOverrides, pruneBreadcrumbOverrides } from "./breadcrumbs";
-import { isMaximizedInSplit, toggleMaximizedInSplit } from "./splitSizes";
+import {
+  equalizeSplits,
+  isMaximizedInSplit,
+  maximizeSplitAxis,
+  resizeSplit,
+  toggleMaximizedInSplit,
+} from "./splitSizes";
 
 export const fileKey = (path: string) => `file:${path}`;
 export const fileInput = (path: string): EditorInput => ({ kind: "file", key: fileKey(path), path });
@@ -345,6 +355,7 @@ export class EditorController implements SlotHost {
   /** Caret explicitly placed by a user click/navigation, protected from passive `shownLine` scroll overwrites. */
   private pinnedNavCaret: { slot: EditorSlot; line: number } | null = null;
   activeSlot: EditorSlot | null = null;
+  private previousPane: string | null = null;
   private statusScheduled = false;
   private disposers: Array<() => void> = [];
   /** Project root (or {@link LIGHT_EDIT_SESSION}) whose editor session is being tracked (null while switching). */
@@ -418,6 +429,7 @@ export class EditorController implements SlotHost {
         }
         const prev = prevTabs;
         prevTabs = s;
+        if (s.activePane !== prev.activePane && s.panes[prev.activePane]) this.previousPane = prev.activePane;
         if (
           !this.admitting &&
           !this.restoring &&
@@ -1887,12 +1899,50 @@ export class EditorController implements SlotHost {
   }
 
   /** Window › Editor Tabs › Goto Next / Previous Splitter: the active tab of the next split pane, wrapping. */
-  focusSplitter(dir: 1 | -1) {
+  focusSplitter(dir: 1 | -1, count = 1) {
     const s = useTabs.getState();
     const ids = paneIds(s).filter((id) => s.panes[id]?.active);
     if (ids.length < 2) return;
-    const next = ids[(ids.indexOf(s.activePane) + dir + ids.length) % ids.length]!;
+    const step = dir * Math.max(1, count);
+    const idx = ids.indexOf(s.activePane);
+    const next = ids[(((idx + step) % ids.length) + ids.length) % ids.length]!;
+    if (next === s.activePane) return;
+    this.previousPane = s.activePane;
     this.activate(next, s.panes[next]!.active!);
+  }
+
+  /** Moves focus `count` times to the adjacent split pane in `dir` (`<C-w>h/j/k/l`). */
+  focusAdjacentSplitter(dir: SplitEdge, count = 1) {
+    const s = useTabs.getState();
+    let cur = s.activePane;
+    for (let i = 0; i < Math.max(1, count); i++) {
+      const next = adjacentPane(s.layout, cur, dir);
+      if (!next) break;
+      cur = next;
+    }
+    if (cur === s.activePane || !s.panes[cur]?.active) return;
+    this.previousPane = s.activePane;
+    this.activate(cur, s.panes[cur]!.active!);
+  }
+
+  /** Returns focus to the previously active split pane (`<C-w>p`). */
+  focusPreviousSplitter() {
+    const s = useTabs.getState();
+    const target = this.previousPane;
+    if (!target || target === s.activePane || !s.panes[target]?.active) return;
+    this.previousPane = s.activePane;
+    this.activate(target, s.panes[target]!.active!);
+  }
+
+  /** Moves focus to the first (top-left) or last (bottom-right) split pane (`<C-w>t` / `<C-w>b`). */
+  focusEdgeSplitter(which: "first" | "last") {
+    const s = useTabs.getState();
+    const ids = paneIds(s).filter((id) => s.panes[id]?.active);
+    if (ids.length < 2) return;
+    const target = which === "first" ? ids[0]! : ids[ids.length - 1]!;
+    if (target === s.activePane) return;
+    this.previousPane = s.activePane;
+    this.activate(target, s.panes[target]!.active!);
   }
 
   // --- tab commands -----------------------------------------------------------------------------
@@ -2365,6 +2415,38 @@ export class EditorController implements SlotHost {
   /** IDEA's Maximize Editor / Normalize Splits. */
   maximizeInSplit(paneId: string) {
     toggleMaximizedInSplit(useTabs.getState().layout, paneId);
+  }
+  equalizeSplits() {
+    equalizeSplits(useTabs.getState().layout);
+  }
+  resizeSplit(axis: "row" | "column", deltaPercent: number) {
+    const s = useTabs.getState();
+    resizeSplit(s.layout, s.activePane, axis, deltaPercent);
+  }
+  maximizeSplitAxis(axis: "row" | "column") {
+    const s = useTabs.getState();
+    maximizeSplitAxis(s.layout, s.activePane, axis);
+  }
+  private refocusPane(paneId: string) {
+    const tabId = useTabs.getState().panes[paneId]?.active;
+    const slot = tabId ? this.slots.get(tabId) : undefined;
+    if (slot) slot.wantsFocus = true;
+    this.focus();
+    requestAnimationFrame(() => {
+      if (useTabs.getState().activePane === paneId) this.focus();
+    });
+  }
+  swapSplit(paneId: string) {
+    this.apply((s) => swapPane(s, paneId));
+    this.refocusPane(paneId);
+  }
+  rotateSplit(paneId: string, dir: 1 | -1) {
+    this.apply((s) => rotateSplit(s, paneId, dir));
+    this.refocusPane(paneId);
+  }
+  movePaneToEdge(paneId: string, edge: SplitEdge) {
+    this.apply((s) => movePaneToEdge(s, paneId, edge));
+    this.refocusPane(paneId);
   }
   /** Open a lightweight aux editor (or a full window outside the project), then remove the original tab. */
   async detachTab(paneId: string, tabId: string): Promise<boolean> {

@@ -127,3 +127,46 @@ export function toggleMaximizedInSplit(layout: LayoutNode, paneId: string): void
   }
   maximizeInSplit(layout, paneId);
 }
+
+/** Gives every split in the editor area equal panel sizes (`<C-w>=`). */
+export function equalizeSplits(layout: LayoutNode): boolean {
+  return restoreSplitLayouts(layout);
+}
+
+/** Maximizes `paneId` along a single split axis (`row` for `<C-w>|`, `column` for `<C-w>_`). */
+export function maximizeSplitAxis(layout: LayoutNode, paneId: string, axis: "row" | "column"): boolean {
+  const path = splitPath(layout, paneId) ?? [];
+  let changed = false;
+  for (const { split, child } of path) {
+    if (split.dir !== axis) continue;
+    if (setSizes(split, (id) => (id === child ? 100 : 0))) changed = true;
+  }
+  return changed;
+}
+
+/** Resizes `paneId` along `axis` by `deltaPercent` (positive grows, negative shrinks) against an adjacent sibling. */
+export function resizeSplit(layout: LayoutNode, paneId: string, axis: "row" | "column", deltaPercent: number): boolean {
+  if (!deltaPercent) return false;
+  const path = splitPath(layout, paneId) ?? [];
+  for (let i = path.length - 1; i >= 0; i--) {
+    const { split, child } = path[i]!;
+    if (split.dir !== axis) continue;
+    const m = mountedSizes(split);
+    if (!m) continue;
+    const idx = m.ids.indexOf(child);
+    if (idx < 0) continue;
+    const neighbor = m.ids[idx + 1] ?? m.ids[idx - 1];
+    if (!neighbor) continue;
+    const cur = m.layout[child] ?? 0;
+    const other = m.layout[neighbor] ?? 0;
+    const pair = cur + other;
+    if (pair <= 0) continue;
+    const totalPx = m.ids.reduce((sum, id) => sum + m.sizes.size(id), 0);
+    const minPct = totalPx > 0 ? Math.min(pair / 2, (MIN_SPLIT_SIZE / totalPx) * 100) : Math.min(pair / 2, 10);
+    const nextCur = Math.max(minPct, Math.min(pair - minPct, cur + deltaPercent));
+    if (Math.abs(nextCur - cur) < 0.01) return false;
+    m.sizes.setLayout({ ...m.layout, [child]: nextCur, [neighbor]: pair - nextCur });
+    return true;
+  }
+  return false;
+}
