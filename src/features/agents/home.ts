@@ -28,7 +28,7 @@ export function useAgentsHomeDir(): string | null {
   const remote = useRemote((state) => state.session !== null);
   // A message rendered without the directory renders again once it arrives, which in a long
   // conversation moves the offset under the reader: start with it when it is known.
-  const [home, setHome] = useState<string | null>(() => resolved ?? null);
+  const [home, setHome] = useState<string | null>(null);
   useEffect(() => {
     if (remote || resolved !== undefined) return;
     let alive = true;
@@ -39,5 +39,6 @@ export function useAgentsHomeDir(): string | null {
       alive = false;
     };
   }, [remote]);
-  return remote ? null : home;
+  if (remote) return null;
+  return resolved !== undefined ? resolved : home;
 }
