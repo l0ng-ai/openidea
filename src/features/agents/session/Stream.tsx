@@ -167,7 +167,14 @@ function useOffscreenRows(
           );
     const watched = new Set<Element>();
     const watch = () => {
-      if (!near) return;
+      if (!near) {
+        // Without an observer nothing tells a row from the view, so every row is near it: one
+        // without `data-near` would paint into the stream's layer (`.conversationRow[data-near]`).
+        for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}:not([data-near])`)) {
+          row.setAttribute("data-near", "");
+        }
+        return;
+      }
       for (const row of watched) {
         if (row.parentNode === el) continue;
         near.unobserve(row);

@@ -2828,6 +2828,21 @@ describe("meters in the task header", () => {
     }
   });
 
+  it("treats every conversation row as near the view when there is no IntersectionObserver", async () => {
+    // Only `.conversationRow[data-near]` paints into its own layer. Without an observer nothing
+    // would set `data-near`, and every row would paint into the stream's layer again.
+    vi.stubGlobal("IntersectionObserver", undefined);
+    try {
+      const { container } = render(<SessionEditor input={input("A")} />);
+      await screen.findByText("Answer A");
+      const rows = [...container.querySelectorAll(`.${styles.conversationRow}`)];
+      expect(rows.length).toBeGreaterThan(0);
+      for (const row of rows) expect(row).toHaveAttribute("data-near");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("hides the status-bar Terminal button in the local checkout and opens the worktree's terminal otherwise", async () => {
     const opened: unknown[] = [];
     const disposeTerminal = registerActions([

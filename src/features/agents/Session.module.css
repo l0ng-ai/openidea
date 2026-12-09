@@ -217,15 +217,24 @@
   max-width: 100%;
   margin-inline: auto;
   box-sizing: border-box;
-  /* Each row paints into its own layer, leaving the stream's scrolled contents empty. WebKit
-     never frees that layer's surfaces when its height keeps crossing 2048px (turns fold and
-     unfold below the limit while a reply streams), and the app process grows by ~1 GB per
-     40 crossings. */
-  will-change: transform;
 }
 .conversationRow {
   min-width: 0;
   contain-intrinsic-size: auto var(--row-height, 120px);
+}
+/* A conversation row near the view paints into its own layer. WebKit never frees that layer's
+   surfaces when its height keeps crossing 2048px (turns fold and unfold below the limit while
+   a reply streams), and the app process grows by ~1 GB per 40 crossings. Only a row near the
+   view gets one: one per row makes laying out a long conversation cost about twice as much, and
+   a row away from the view skips rendering (`useOffscreenRows`) or paints into the stream's
+   layer. */
+.conversationRow[data-near] {
+  will-change: transform;
+}
+/* The stream's other children (the working indicator, the empty states, the turn rail) never
+   are `data-near`, so they keep their layer: the stream's scrolled contents stay empty. */
+.stream > :not(.conversationRow) {
+  will-change: transform;
 }
 /* Laid out once, a row away from the view skips rendering at its remembered size (`useOffscreenRows`). */
 .conversationRow[data-measured]:not([data-near]) {
