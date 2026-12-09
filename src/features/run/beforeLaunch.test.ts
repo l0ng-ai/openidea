@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerBuildToolLaunch } from "@/platform/buildModel";
 import { commands, type BuildTool, type RunConfig } from "@/platform/ipc";
 import { runBeforeLaunch } from "./beforeLaunch";
+import { buildTask } from "./buildTask";
 import { prepareLaunch, setBeforeLaunchRunner, startRun } from "./store";
 import { TOMCAT_BUILD_TASK, tomcatType } from "./tomcat";
 
@@ -22,6 +23,8 @@ vi.mock("@/platform/ipc", async (original) => {
     },
   };
 });
+vi.mock("./buildTask", () => ({ buildTask: vi.fn(async () => null) }));
+
 vi.mock("./store", async (original) => ({
   ...(await original<typeof import("./store")>()),
   startRun: vi.fn(),
@@ -118,6 +121,25 @@ describe("before-launch build tool tasks", () => {
     } finally {
       dispose();
     }
+  });
+});
+
+describe("builds of configurations started together", () => {
+  it("queue instead of failing with 'A build is already running' (#8956)", async () => {
+    const task = vi.mocked(buildTask);
+    let release!: (value: string | null) => void;
+    task.mockReset();
+    task.mockImplementationOnce(() => new Promise((resolve) => (release = resolve)));
+    task.mockResolvedValue(null);
+    const first = runBeforeLaunch({ ...config, id: "a", beforeLaunch: [{ kind: "build" }] }, ["a"], false);
+    const second = runBeforeLaunch({ ...config, id: "b", beforeLaunch: [{ kind: "build" }] }, ["b"], false);
+    await vi.waitFor(() => expect(task).toHaveBeenCalledTimes(1));
+    // The second member waits for the build the first one started.
+    expect(task).toHaveBeenCalledTimes(1);
+    release(null);
+    await first;
+    await second;
+    expect(task).toHaveBeenCalledTimes(2);
   });
 });
 
