@@ -108,9 +108,13 @@ agent_unqueue                                always             project_host bin
 agent_unsubscribe                            always             project_host bindings sync
 analysis_locate_duplicates                   always             project_host bindings async
 android_devices                              trusted            desktop      bindings async
+android_launch_avd                           trusted            desktop      bindings async
 android_logcat                               trusted            desktop      bindings async
 android_modules                              always             project_host bindings async
+android_pair_wifi                            trusted            desktop      bindings async
+android_run_targets                          trusted            desktop      bindings async
 android_sdk_status                           always             project_host bindings async
+android_stop_emulator                        trusted            desktop      bindings async
 app_build_info                               always             desktop      bindings sync
 app_cancel_quit                              always             desktop      bindings sync
 app_check_update                             always             desktop      bindings async

@@ -5542,31 +5542,6 @@ export type AmendTarget = {
 	protectedBranches?: string[],
 };
 
-/**  One AVD of `emulator -list-avds`. */
-export type Avd = {
-	/**  What `emulator -avd` takes (`Pixel_9_API_35`). */
-	name: string,
-	/**  `avd.ini.displayname` (`Pixel 9 API 35`), else the name with `_` as spaces. */
-	displayName: string,
-	/**  From the `target` or system image (`android-35`). */
-	apiLevel: number | null,
-	/**  The hardware profile (`hw.device.name`, `pixel_9`). */
-	device: string | null,
-	/**  The `emulator-NNNN` serial when it is running (matched by `list_avds`). */
-	serial: string | null,
-};
-
-/**
- *  What the run device chooser lists: the devices adb knows and the AVDs, each running
- *  AVD carrying its emulator's serial. `avd_error` says why there are no AVDs when the
- *  emulator is missing or fails, which leaves the devices usable.
- */
-export type AndroidRunTargets = {
-	devices: AndroidDevice[],
-	avds: Avd[],
-	avdError: string | null,
-};
-
 /**  One entry of `adb devices -l`. */
 export type AndroidDevice = {
 	/**  `adb -s` value: a USB serial number, `emulator-5554`, or `host:port`. */
@@ -5604,6 +5579,17 @@ export type AndroidModule = {
 	androidTestTask: string | null,
 	/**  The activity with a `MAIN` / `LAUNCHER` intent filter, fully qualified. */
 	launcherActivity: string | null,
+};
+
+/**
+ *  What the run device chooser lists: the devices adb knows and the AVDs, each running
+ *  AVD carrying its emulator's serial. `avd_error` says why there are no AVDs when the
+ *  emulator is missing or fails, which leaves the devices usable.
+ */
+export type AndroidRunTargets = {
+	devices: AndroidDevice[],
+	avds: Avd[],
+	avdError: string | null,
 };
 
 /**  Settings › Languages & Frameworks › Android: the SDK the project resolves to and what it lacks. */
@@ -6109,6 +6095,20 @@ export type AutomationWorkspace_Deserialize = { kind: "project"; root: IpcPath; 
 
 /**  Where an automation runs: in a project folder (checkout or fresh worktree) or as a standalone chat. */
 export type AutomationWorkspace_Serialize = { kind: "project"; root: IpcPath; isolation: Isolation; base?: string | null; autoCleanWorktree: boolean } | ({ kind: "chatOnly" }) & { autoCleanWorktree?: never; base?: never; isolation?: never; root?: never };
+
+/**  One AVD of `emulator -list-avds`. */
+export type Avd = {
+	/**  What `emulator -avd` takes (`Pixel_9_API_35`). */
+	name: string,
+	/**  `avd.ini.displayname` (`Pixel 9 API 35`), else the name with `_` as spaces. */
+	displayName: string,
+	/**  From the `target` or system image (`android-35`). */
+	apiLevel: number | null,
+	/**  The hardware profile (`hw.device.name`, `pixel_9`). */
+	device: string | null,
+	/**  The `emulator-NNNN` serial when it is running (matched by `list_avds`). */
+	serial: string | null,
+};
 
 /**
  *  A changelist a version control system keeps itself (`svn changelist`, a Perforce

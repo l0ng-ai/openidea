@@ -203,9 +203,9 @@ mod tests {
 
     #[test]
     fn avd_home_follows_the_sdk_variables() {
-        let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |k: &str| pairs.iter().find(|(key, _)| *key == k).map(|(_, v)| OsString::from(v))
-        };
+        fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+            move |k| pairs.iter().find(|(key, _)| *key == k).map(|(_, v)| OsString::from(v))
+        }
         let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
         assert_eq!(avd_home(env(&[(home, "/h")])), Some(PathBuf::from("/h/.android/avd")));
         assert_eq!(
