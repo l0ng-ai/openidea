@@ -6174,5 +6174,7 @@
   "Select Compose File": "Select Compose File",
   "Choose a service": "Choose a service",
   "Aspire Dashboard is ready": "Aspire Dashboard is ready",
-  "Open Dashboard": "Open Dashboard"
+  "Open Dashboard": "Open Dashboard",
+  "Maximize Active View": "Maximize Active View",
+  "Maximizes or restores the focused tool window, or hides all tool windows and squeezes other split editors to maximize the active editor tab.": "Maximizes or restores the focused tool window, or hides all tool windows and squeezes other split editors to maximize the active editor tab."
 }
