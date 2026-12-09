@@ -854,6 +854,20 @@ describe("Set NULL / Set DEFAULT (issue #2331, phase 1)", () => {
     expect(onEdit).toHaveBeenCalledTimes(1); // the disabled item changes nothing
   });
 
+  it("leaves Set NULL and Set DEFAULT out of a plain-text grid's menu (a CSV file)", () => {
+    render(
+      <>
+        <Grid columns={[columns[0]!]} rowCount={1} value={() => "old"} editable plainText onEdit={vi.fn()} />
+        <ContextMenuHost />
+      </>,
+    );
+    fireEvent.mouseDown(screen.getByRole("gridcell"), { button: 0 });
+    fireEvent.contextMenu(screen.getByRole("grid"), { clientX: 5, clientY: 5 });
+    expect(screen.getByRole("menuitem", { name: /Edit Cell/ })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /Set NULL/ })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /Set DEFAULT/ })).toBeNull();
+  });
+
   it("sets DEFAULT from the context menu and ⇧⌘⌫: literals, added rows, never expressions", async () => {
     const onEdit = vi.fn();
     const onResetCell = vi.fn();
