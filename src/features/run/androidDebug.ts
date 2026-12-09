@@ -9,6 +9,7 @@ import { useAndroidModules } from "@/platform/android";
 import { tx } from "@/platform/i18n";
 import type { RunConfig } from "@/platform/ipc";
 import { notifications } from "@/workbench/contributions";
+import { androidType } from "./androidType";
 import { startRun } from "./store";
 
 /** The run's `Installing <applicationId> on <serial>: adb install …` line. */
@@ -19,6 +20,25 @@ const LAUNCHING = /^Launching on \S+: adb shell am /;
 /** The applicationId the run installed (the APK's, which can differ from the module's). */
 export function installedApplicationId(line: string): string | null {
   return INSTALLING.exec(line.trim())?.[1] ?? null;
+}
+
+/**
+ * Whether Debug of Android App `config` is refused (in remote development), told to the user;
+ * checked before the device chooser prepares the device, as the run checks it.
+ */
+export async function androidDebugRefused(config: RunConfig): Promise<boolean> {
+  try {
+    await androidType.prepareLaunch?.(config, { mode: "debug" });
+    return false;
+  } catch (e) {
+    notifications().notify({
+      group: "run",
+      level: "error",
+      title: tx`Cannot debug '${config.name}'`,
+      body: e instanceof Error ? e.message : String(e),
+    });
+    return true;
+  }
 }
 
 export async function debugAndroidRun(config: RunConfig, show?: boolean): Promise<void> {
@@ -40,6 +60,7 @@ export async function debugAndroidRun(config: RunConfig, show?: boolean): Promis
   const session = await startRun(config, undefined, undefined, {
     launch: { ...config, params: { ...config.params, waitForDebugger: "1" } },
     show,
+    typePrepared: true,
     onSystemLine: (line) => {
       applicationId = installedApplicationId(line) ?? applicationId;
       if (LAUNCHING.test(line.trim())) launched = true;
