@@ -1,10 +1,14 @@
 /**
  * Read Aloud for agent replies: the webview's speech synthesis (system voices, no network for
  * local ones) reads a reply's prose. Code blocks, tables, images and HTML are skipped, links
- * read as their text. One reply speaks at a time; Thai passages use a Thai voice.
+ * read as their text. One reply speaks at a time, with the voice and speed of Settings › Agents ›
+ * General › Voice; Thai passages use a Thai voice unless the chosen voice is one.
  */
 import { Marked, type Token } from "marked";
+import { useEffect, useRef } from "react";
 import { create } from "zustand";
+import { useProject } from "@/platform/project";
+import { SPEECH_RATES, speechSynthesisOrNull, voiceFor } from "@/platform/speech";
 
 interface ReadAloudState {
   /** Speech synthesis exists and has at least one voice. */
@@ -18,12 +22,7 @@ export const useReadAloud = create<ReadAloudState>(() => ({ available: false, sp
 const lexer = new Marked();
 /** Longer passages are split at sentence ends: some engines stop long utterances early. */
 const MAX_CHUNK = 240;
-const THAI = /[\u0E00-\u0E7F]/;
 const EMOJI = /[\p{Extended_Pictographic}\uFE0F\u200D]/gu;
-
-function synth(): SpeechSynthesis | null {
-  return typeof window !== "undefined" && "speechSynthesis" in window ? window.speechSynthesis : null;
-}
 
 function inline(tokens: Token[] | undefined): string {
   let out = "";
@@ -98,35 +97,36 @@ export function chunks(part: string, max = MAX_CHUNK): string[] {
   return out;
 }
 
-function voiceFor(text: string, voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice | null {
-  if (!THAI.test(text)) return null;
-  const thai = voices.filter((v) => v.lang.toLowerCase().startsWith("th"));
-  return thai.find((v) => v.localService) ?? thai[0] ?? null;
-}
-
 let session = 0;
 
 /** Stops whatever reply is being read. */
 export function stopReading() {
   session++;
-  synth()?.cancel();
+  speechSynthesisOrNull()?.cancel();
   useReadAloud.setState({ speaking: null });
 }
 
 /** Reads `text` aloud, or stops if it is the reply being read. */
 export function toggleReadAloud(text: string) {
-  const speech = synth();
+  if (useReadAloud.getState().speaking === text) stopReading();
+  else readReplyAloud(text);
+}
+
+/** Reads `text` aloud from the start, stopping any other reply. */
+export function readReplyAloud(text: string) {
+  const speech = speechSynthesisOrNull();
   if (!speech) return;
-  const wasSpeaking = useReadAloud.getState().speaking === text;
   stopReading();
-  if (wasSpeaking) return;
   const pieces = speakableParts(text).flatMap((p) => chunks(p));
   if (!pieces.length) return;
   const id = session;
   const voices = speech.getVoices();
+  const agents = useProject.getState().settings?.agents;
+  const rate = SPEECH_RATES[agents?.readAloudSpeed ?? "normal"] ?? 1;
   pieces.forEach((piece, i) => {
     const utterance = new SpeechSynthesisUtterance(piece);
-    const voice = voiceFor(piece, voices);
+    utterance.rate = rate;
+    const voice = voiceFor(piece, voices, agents?.readAloudVoice ?? "");
     if (voice) {
       utterance.voice = voice;
       utterance.lang = voice.lang;
@@ -145,7 +145,7 @@ export function toggleReadAloud(text: string) {
 
 /** Tracks whether the system has voices; they load asynchronously in some engines. */
 export function installReadAloud(): () => void {
-  const speech = synth();
+  const speech = speechSynthesisOrNull();
   if (!speech) return () => {};
   const update = () => useReadAloud.setState({ available: speech.getVoices().length > 0 });
   update();
@@ -154,4 +154,21 @@ export function installReadAloud(): () => void {
     speech.removeEventListener("voiceschanged", update);
     stopReading();
   };
+}
+
+/**
+ * Reads `text` once `finished` turns true after the component saw it false (a turn ending while
+ * shown), when `enabled`. Replies that were already finished when shown are left alone.
+ */
+export function useReadAloudWhenFinished(finished: boolean, text: string, enabled: boolean) {
+  const waited = useRef(!finished);
+  useEffect(() => {
+    if (!finished) {
+      waited.current = true;
+      return;
+    }
+    if (!waited.current) return;
+    waited.current = false;
+    if (enabled) readReplyAloud(text);
+  }, [finished, enabled, text]);
 }
