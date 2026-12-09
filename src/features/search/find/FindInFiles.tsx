@@ -299,6 +299,17 @@ function FindInFilesDialog() {
     clearPreviewCache();
     hideFindPopup();
   };
+  // ⌘/Ctrl-click in the preview opens the declaration in an editor tab, which takes focus: the
+  // popup closes as when opening a result, unless it is pinned.
+  useEffect(() => {
+    if (s.pinned) return;
+    const onFocus = (e: FocusEvent) => {
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (target?.closest(".cm-editor") && !target.closest('[role="dialog"]')) close();
+    };
+    document.addEventListener("focusin", onFocus);
+    return () => document.removeEventListener("focusin", onFocus);
+  });
   /** Opens a result; a pinned popup stays open (IDEA's pin). */
   const openRow = (row: MatchRow | undefined, side = false) => {
     if (!row) return;
