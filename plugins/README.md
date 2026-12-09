@@ -445,7 +445,7 @@ are always available. Calling a gated function without its capability returns
 
 ### API 1.22
 
-API 1.22.0 is in development on `main`. Use `engines.openidea = "^1.22"` and the
+API 1.22.0 shipped with OpenIDEA 0.1.59. Use `engines.openidea = "^1.22"` and the
 matching SDK. Plugins for 1.21 and earlier keep working. New in 1.22:
 
 - **Hidden commands.** `hidden = true` on a `[[contributes.commands]]` entry keeps
