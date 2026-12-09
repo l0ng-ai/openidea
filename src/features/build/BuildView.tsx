@@ -68,8 +68,8 @@ function StatusIcon({ status }: { status: BuildStatus }) {
   return <Icon name={name} size={14} className={styles[`status-${status}`]} />;
 }
 
-function rootDetail(status: BuildStatus, errors: number, warnings: number): string {
-  if (status === "running") return "running…";
+function rootDetail(status: BuildStatus, errors: number, warnings: number, message: string | null): string {
+  if (status === "running") return message || "running…";
   if (status === "cancelled") return "cancelled";
   if (status === "success") return tx("Finished");
   const summary = finishSummary({ success: false, errors, warnings, durationMs: null });
@@ -87,7 +87,7 @@ export function BuildHeaderActions() {
 }
 
 function BuildTree() {
-  const { title, status, messages, durationMs, selected } = useBuildRun();
+  const { title, status, message, messages, durationMs, selected } = useBuildRun();
   const root = useProject((s) => s.project?.root ?? "");
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const tree = useRef<TreeHandle>(null);
@@ -130,7 +130,7 @@ function BuildTree() {
 
   const renderNode = (n: BuildNode, state: TreeRowState) => {
     if (n.kind === "root") {
-      const detail = rootDetail(n.status, n.errors, n.warnings);
+      const detail = rootDetail(n.status, n.errors, n.warnings, message);
       const elapsed = n.status !== "running" && durationMs != null ? formatDuration(durationMs) : null;
       return (
         <span className={styles.row} title={[n.title, detail, elapsed].filter(Boolean).join(" ")}>

@@ -1454,10 +1454,18 @@ pub async fn build_run(
             });
         }
         let mut launch_caches = Vec::new();
+        let _ = on_event.send(BuildEvent::Progress { message: "Preparing build…".into(), fraction: None });
         let plan = if let Some(id) = cmake {
             launch_caches.push(cache.clone());
-            let configs = super::run::project_configs(&root, &settings, &config_dir)?;
-            cmake_plan(&root, kind, &configs, &id, &settings)?
+            let configs = super::run::cmake_configs(&root, &settings, &config_dir)?;
+            match cmake_plan(&root, kind, &configs, &id, &settings) {
+                Ok(plan) => plan,
+                Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => {
+                    let configs = super::run::project_configs(&root, &settings, &config_dir)?;
+                    cmake_plan(&root, kind, &configs, &id, &settings)?
+                }
+                Err(e) => return Err(e),
+            }
         } else if let Some(workspace) = ide_workspace::workspace::Workspace::load(&root)? {
             let mut combined: Option<compile::BuildPlan> = None;
             for member in workspace.projects.iter().filter(|p| file.as_ref().is_none_or(|f| f.starts_with(p))) {

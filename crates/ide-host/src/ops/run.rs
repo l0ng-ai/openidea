@@ -81,6 +81,65 @@ pub(super) fn project_configs(
     Ok(all)
 }
 
+/// Fast CMake-only configuration lookup for `build_run`: detects only CMake configs (plus
+/// saved configs) so building a CMake target does not scan unrelated build tools or spawn
+/// Cargo/JDK/interpreter metadata probes.
+pub(super) fn cmake_configs(
+    root: &std::path::Path,
+    settings: &ide_core::settings::Settings,
+    config_dir: &std::path::Path,
+) -> IdeResult<Vec<RunConfig>> {
+    let cmake_for = |dir: &std::path::Path, settings: &ide_core::settings::Settings| -> IdeResult<Vec<RunConfig>> {
+        let mut saved = ide_run::load_user_configs(dir)?;
+        let mut suppressed = ide_run::load_suppressed_config_ids(dir)?;
+        ide_run::upgrade_cmake_profile_ids(dir, &settings.cmake, &mut saved, &mut suppressed);
+        let excludes = crate::project::excluded_dir_matcher(dir, settings);
+        let skip_dir = |sub: &std::path::Path| {
+            sub.strip_prefix(dir)
+                .ok()
+                .filter(|rel| !rel.as_os_str().is_empty())
+                .is_some_and(|rel| excludes.is_match(rel))
+        };
+        let detected = ide_run::detect_cmake(dir, &settings.cmake, &settings.toolchains, &skip_dir);
+        ide_run::refresh_saved_cmake_profiles(&mut saved, &detected);
+        let mut all: Vec<RunConfig> = detected
+            .into_iter()
+            .filter(|d| !suppressed.contains(&d.id) && !saved.iter().any(|u| u.id == d.id))
+            .collect();
+        all.extend(saved);
+        Ok(all)
+    };
+    let mut all = cmake_for(root, settings)?;
+    let root_suppressed = ide_run::load_suppressed_config_ids(root)?;
+    let root_saved = ide_run::load_user_configs(root)?;
+    if let Some(workspace) = ide_workspace::workspace::Workspace::load(root)? {
+        for member in workspace.projects.into_iter().filter(|p| p != root && p.is_dir()) {
+            let member_settings = ide_workspace::SettingsStore::load(config_dir, Some(&member)).effective();
+            let configs = cmake_for(&member, &member_settings)?;
+            let key = crate::project::project_key(&member);
+            let name = member.file_name().unwrap_or_default().to_string_lossy();
+            for mut config in configs {
+                for task in &mut config.extras.before_launch {
+                    if matches!(task.kind.as_str(), "run" | "build") && !task.target.is_empty() {
+                        task.target = format!("workspace:{}:{}", key, task.target);
+                    }
+                }
+                for id in &mut config.extras.compound {
+                    *id = format!("workspace:{key}:{id}");
+                }
+                config.id = format!("workspace:{}:{}", key, config.id);
+                config.name = format!("{name} / {}", config.name);
+                ide_run::scope::rebase(&mut config, &member, None);
+                config.detected = true;
+                if !root_saved.iter().any(|u| u.id == config.id) && !root_suppressed.contains(&config.id) {
+                    all.push(config);
+                }
+            }
+        }
+    }
+    Ok(all)
+}
+
 /// A project's detected configurations (minus removed ones and unlinked Maven projects), then
 /// its saved ones; toolchains from Languages & Frameworks applied. Build-tool choices stay as saved:
 /// derived defaults must not be written back as explicit environment.
@@ -1320,6 +1379,26 @@ mod ownership_tests {
         let package =
             configs.iter().find(|c| c.id == format!("maven:package:{}", external.to_string_lossy().replace('\\', "/")));
         assert_eq!(package.and_then(|c| c.cwd.as_deref()), Some(external.as_path()), "{configs:?}");
+    }
+
+    #[test]
+    fn cmake_configs_skips_unrelated_language_detectors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(root.join("cpp_mod")).unwrap();
+        std::fs::write(root.join("cpp_mod/CMakeLists.txt"), "cmake_minimum_required(VERSION 3.16)\nproject(cpp_mod)\n")
+            .unwrap();
+        std::fs::create_dir_all(root.join("rust_mod/src")).unwrap();
+        std::fs::write(
+            root.join("rust_mod/Cargo.toml"),
+            "[package]\nname = \"rust_mod\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("rust_mod/src/main.rs"), "fn main() {}\n").unwrap();
+
+        let configs = cmake_configs(&root, &ide_core::settings::Settings::default(), tmp.path()).unwrap();
+        assert!(configs.iter().any(|c| c.kind == "cmake"), "CMake configs should be returned: {configs:?}");
+        assert!(configs.iter().all(|c| c.kind != "cargo"), "Cargo configs should not be detected: {configs:?}");
     }
 
     #[test]
