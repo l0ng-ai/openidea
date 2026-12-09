@@ -121,17 +121,7 @@ fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     }
 }
 
-fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)?.write_all(bytes)
-}
+use ide_core::private_temp::write_private;
 
 #[cfg(test)]
 mod tests {

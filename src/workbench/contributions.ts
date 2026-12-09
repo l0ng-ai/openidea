@@ -26,6 +26,7 @@ import type {
   DataSource,
   FileMatches,
   Location,
+  RequestId,
   SearchQuery,
   RunConfig,
   RunId,
@@ -35,6 +36,7 @@ import { getContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { argKeys, contextFor, getAction, isActionVisible } from "@/platform/actions";
 import { notifyEach } from "@/platform/listeners";
+import type { JavaBuildFollower } from "@/platform/javaLaunch";
 import type { ProjectType } from "@/ui/projectType";
 import type { MenuItem } from "@/ui/Menu";
 import type { DragData } from "@/ui/pointerDrag";
@@ -520,6 +522,34 @@ export function registerWorktreeReviewProvider(lookup: WorktreeReviewProvider): 
   return () => {
     if (useWorktreeReviewProvider.getState().lookup === lookup) useWorktreeReviewProvider.setState({ lookup: null });
   };
+}
+
+type LaunchBuildFollowerFactory = (
+  request: RequestId,
+  title: string,
+  report?: (text: string, kind?: "system" | "stderr") => void,
+) => JavaBuildFollower;
+
+let launchBuildFollower: LaunchBuildFollowerFactory | null = null;
+
+export function registerLaunchBuildFollower(factory: LaunchBuildFollowerFactory): () => void {
+  launchBuildFollower = factory;
+  return () => {
+    if (launchBuildFollower === factory) launchBuildFollower = null;
+  };
+}
+
+export function followLaunchBuild(
+  request: RequestId,
+  title: string,
+  report?: (text: string, kind?: "system" | "stderr") => void,
+): JavaBuildFollower {
+  return (
+    launchBuildFollower?.(request, title, report) ?? {
+      onEvent() {},
+      finish() {},
+    }
+  );
 }
 
 export const EditorShownProvider = PaneShownProvider;

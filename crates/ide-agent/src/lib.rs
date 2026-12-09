@@ -16,6 +16,7 @@ mod config;
 mod conversation;
 mod elicitation;
 mod external;
+mod frontmatter;
 mod handoff;
 pub mod hermes;
 mod images;
