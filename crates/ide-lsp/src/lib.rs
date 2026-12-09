@@ -3728,6 +3728,7 @@ impl LspManager {
                 .flat_map(|(paths, change)| paths.iter().map(move |p| (p, change)));
             let watchers = run.watchers.read();
             let roots = self.server_workspace_roots(&s);
+            let mut projects: Vec<PathBuf>;
             let mut changes: Vec<(&PathBuf, Change)> = if watchers.is_empty() {
                 // Dart watches the filesystem itself and rejects this unregistered notification.
                 if s.name == "dart" {
@@ -3748,6 +3749,46 @@ impl LspManager {
             drop(watchers);
             if s.name == roslyn::NAME {
                 changes.extend(reload.iter().map(|p| (p, Change::Changed)));
+                // Roslyn built its project model when the server started, so a source file
+                // created outside the editor stays outside it (#9159): its declaration is
+                // unresolved until the analyzer restarts. The projects above the file are
+                // reported as changed, which has Roslyn reload them with the file. The same
+                // open/canonical filter as above keeps a restored or atomic-replace copy of
+                // an open document from reloading the project behind the editor's back.
+                let languages = s.languages();
+                // Each directory once: a checkout creates many files under the same folders.
+                let dirs: std::collections::BTreeSet<&Path> = created
+                    .iter()
+                    .filter(|p| {
+                        roots.iter().any(|root| p.starts_with(root))
+                            && languages.contains(&self.languages.detect(p, None))
+                            && send(p, Change::Created)
+                    })
+                    .flat_map(|p| {
+                        p.ancestors().skip(1).take_while(|dir| roots.iter().any(|root| dir.starts_with(root)))
+                    })
+                    .collect();
+                projects = dirs
+                    .into_iter()
+                    .filter_map(|dir| std::fs::read_dir(dir).ok())
+                    .flatten()
+                    .filter_map(|entry| entry.ok().map(|e| e.path()))
+                    .filter(|path| {
+                        path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+                            ["csproj", "fsproj", "vbproj"]
+                                .iter()
+                                .any(|project_ext| ext.eq_ignore_ascii_case(project_ext))
+                        }) && path.is_file()
+                    })
+                    .collect();
+                projects.sort();
+                projects.dedup();
+                let new: Vec<(&PathBuf, Change)> = projects
+                    .iter()
+                    .map(|p| (p, Change::Changed))
+                    .filter(|(p, _)| !changes.iter().any(|(c, _)| c == p))
+                    .collect();
+                changes.extend(new);
             }
             if changes.is_empty() {
                 continue;
