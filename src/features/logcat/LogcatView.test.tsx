@@ -1,11 +1,21 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { Channel } from "@tauri-apps/api/core";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AndroidDevice, IdeError, BootedSimulator, LogcatLine, RequestId } from "@/platform/ipc";
 import { LogcatView } from "./LogcatView";
 import { resetLogcat, useLogcat } from "./store";
-import { useAndroidModules } from "@/platform/android";
+import { initAndroidModules, useAndroidModules } from "@/platform/android";
+
+const android = vi.hoisted(() => ({ users: 0 }));
+vi.mock("@/platform/android", async (original) => ({
+  ...(await original<typeof import("@/platform/android")>()),
+  // The real one listens for IDE events, which the IPC mock has no window for.
+  initAndroidModules: vi.fn(() => {
+    android.users++;
+    return () => void android.users--;
+  }),
+}));
 import type { AndroidModule } from "@/platform/ipc";
 
 const devices: AndroidDevice[] = ["A", "B"].map((serial) => ({
@@ -161,4 +171,14 @@ describe("package:mine", () => {
     expect(button()).toBeDisabled();
     expect(screen.getByText(/package:mine matches nothing/)).toBeVisible();
   });
+});
+
+it("loads the Android modules while open, without the Project tool window", async () => {
+  mockIPC((cmd) => (cmd === "android_devices" || cmd === "ios_booted_simulators" ? [] : null));
+  await act(async () => void render(<LogcatView />));
+  expect(initAndroidModules).toHaveBeenCalled();
+  expect(android.users).toBe(1);
+  cleanup();
+  expect(android.users).toBe(0);
+  clearMocks();
 });

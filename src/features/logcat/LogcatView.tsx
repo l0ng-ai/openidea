@@ -13,7 +13,7 @@ import { Input, IconButton, Select, T, EmptyState, showContextMenu, type MenuIte
 import { FILTER_LEVELS, LEVEL_CLASS, filterLines, shortTime } from "./model";
 import { compileQuery, usesMine } from "./query";
 import { MessageText } from "./MessageText";
-import { useAndroidModules } from "@/platform/android";
+import { initAndroidModules, useAndroidModules } from "@/platform/android";
 import { forgetFilters, rememberFilter } from "./history";
 import {
   IOS_PREFIX,
@@ -64,12 +64,12 @@ export function LogcatView() {
   const error = useLogcat((s) => s.error);
   const lines = useLogcat((s) => s.lines);
   const modules = useAndroidModules((s) => s.modules);
-  /** `package:mine`: the applicationIds of the selected variants of the project's app modules
-   * (kept loaded by the project tree's project types). */
+  /** `package:mine`: the applicationIds of the selected variants of the project's app modules. */
   const mine = useMemo(
     () => [...new Set(modules.flatMap((m) => (m.applicationId ? [m.applicationId] : [])))],
     [modules],
   );
+  useEffect(() => initAndroidModules(), []);
 
   const refreshDevices = useCallback(() => {
     useLogcat.setState({ loadingDevices: true });

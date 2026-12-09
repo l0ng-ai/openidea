@@ -4,16 +4,22 @@
 //!
 //! A device's `ps` gives the names of the running processes. ActivityManager logs
 //! every app process it starts and loses, so a restarted app is known from its first
-//! line on; a PID that is still unknown (a native daemon started since, a line the
-//! log buffer dropped) re-reads `ps`, at most every [`REPOLL`].
+//! line on. `ps` is read again in the background, every [`PERIODIC`] and soon after a
+//! line comes from an unknown PID, and each read replaces the map: a PID reused
+//! without a death line (low-memory kills, a dropped buffer, a native process) takes
+//! its new name at the next read.
 
 use crate::model::LogcatLine;
 use std::collections::HashMap;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, sync_channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-/// How often an unknown PID may re-read `ps`: a process that has already exited
-/// stays unknown, and its lines must not run `ps` once each.
+/// How soon after the last read an unknown PID may read `ps` again: a process that
+/// has already exited stays unknown, and its lines must not run `ps` once each.
 const REPOLL: Duration = Duration::from_secs(2);
+/// How often `ps` is read anyway, so reused PIDs are noticed.
+const PERIODIC: Duration = Duration::from_secs(10);
 
 /// What `ps` calls a process forked from the zygote before it becomes an app.
 const UNSPECIALIZED: [&str; 5] = ["<pre-initialized>", "zygote", "zygote64", "usap32", "usap64"];
@@ -22,7 +28,10 @@ const UNSPECIALIZED: [&str; 5] = ["<pre-initialized>", "zygote", "zygote64", "us
 #[derive(Default)]
 pub(crate) struct ProcessNames {
     names: HashMap<i32, String>,
-    polled: Option<Instant>,
+    /// ActivityManager's starts (`Some`) and deaths (`None`), numbered, since the
+    /// oldest `ps` read still running: replayed over that read's result.
+    events: Vec<(u64, i32, Option<String>)>,
+    seq: u64,
 }
 
 impl ProcessNames {
@@ -31,32 +40,115 @@ impl ProcessNames {
         if line.tag != "ActivityManager" {
             return;
         }
-        if let Some((pid, name)) = started(&line.message) {
-            self.names.insert(pid, name.to_owned());
+        let event = if let Some((pid, name)) = started(&line.message) {
+            (pid, Some(name.to_owned()))
         } else if let Some(pid) = ended(&line.message) {
-            self.names.remove(&pid);
-        }
+            (pid, None)
+        } else {
+            return;
+        };
+        self.apply(event.0, event.1.clone());
+        self.seq += 1;
+        self.events.push((self.seq, event.0, event.1));
     }
 
-    /// The name of `pid`; an unknown one reads `poll` (the device's `ps`) when the
-    /// last read is older than [`REPOLL`].
-    pub(crate) fn name(
-        &mut self,
-        pid: i32,
-        now: Instant,
-        poll: impl FnOnce() -> Option<HashMap<i32, String>>,
-    ) -> Option<String> {
-        if pid <= 0 {
-            return None;
+    fn apply(&mut self, pid: i32, name: Option<String>) {
+        match name {
+            Some(name) => self.names.insert(pid, name),
+            None => self.names.remove(&pid),
+        };
+    }
+
+    pub(crate) fn get(&self, pid: i32) -> Option<String> {
+        if pid <= 0 { None } else { self.names.get(&pid).cloned() }
+    }
+
+    /// Marks the start of a `ps` read: pass the result to [`Self::replace`].
+    pub(crate) fn begin_read(&self) -> u64 {
+        self.seq
+    }
+
+    /// Takes a `ps` read started at `since` as the truth, except for what
+    /// ActivityManager reported after the read began.
+    pub(crate) fn replace(&mut self, running: HashMap<i32, String>, since: u64) {
+        self.names = running;
+        let later: Vec<_> = self.events.iter().filter(|(seq, ..)| *seq > since).cloned().collect();
+        for (_, pid, name) in &later {
+            self.apply(*pid, name.clone());
         }
-        if !self.names.contains_key(&pid) && self.polled.is_none_or(|at| now.duration_since(at) >= REPOLL) {
-            self.polled = Some(now);
-            if let Some(running) = poll() {
-                self.names.extend(running);
+        self.events = later;
+    }
+}
+
+/// Shared between the log reader, which only looks names up, and the poller.
+pub(crate) type SharedNames = Arc<Mutex<ProcessNames>>;
+
+pub(crate) fn lock(names: &SharedNames) -> std::sync::MutexGuard<'_, ProcessNames> {
+    names.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Reads `ps` (through `poll`) every `periodic`, and after a request from
+/// [`request`], no sooner than `repoll` after the last read. Ends when every sender
+/// is dropped (the stream ended), so the log reader never waits for `adb shell`.
+pub(crate) fn spawn_poller(
+    names: SharedNames,
+    poll: impl Fn() -> Option<HashMap<i32, String>> + Send + 'static,
+) -> SyncSender<()> {
+    // The history tail comes first: name it from a read made before the stream starts.
+    let since = lock(&names).begin_read();
+    if let Some(running) = poll() {
+        lock(&names).replace(running, since);
+    }
+    spawn_poller_with(names, poll, REPOLL, PERIODIC, Some(Instant::now()))
+}
+
+fn spawn_poller_with(
+    names: SharedNames,
+    poll: impl Fn() -> Option<HashMap<i32, String>> + Send + 'static,
+    repoll: Duration,
+    periodic: Duration,
+    last: Option<Instant>,
+) -> SyncSender<()> {
+    let (tx, rx) = sync_channel::<()>(1);
+    std::thread::spawn(move || run_poller(&names, &poll, &rx, repoll, periodic, last));
+    tx
+}
+
+fn run_poller(
+    names: &SharedNames,
+    poll: &dyn Fn() -> Option<HashMap<i32, String>>,
+    rx: &Receiver<()>,
+    repoll: Duration,
+    periodic: Duration,
+    mut last: Option<Instant>,
+) {
+    loop {
+        if let Some(at) = last {
+            match rx.recv_timeout(periodic) {
+                Ok(()) | Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            // Requests that came in meanwhile are answered by this read.
+            while let Ok(()) = rx.try_recv() {}
+            let wait = repoll.saturating_sub(at.elapsed());
+            if !wait.is_zero() {
+                std::thread::sleep(wait);
             }
         }
-        self.names.get(&pid).cloned()
+        if matches!(rx.try_recv(), Err(TryRecvError::Disconnected)) {
+            return;
+        }
+        let since = lock(names).begin_read();
+        last = Some(Instant::now());
+        if let Some(running) = poll() {
+            lock(names).replace(running, since);
+        }
     }
+}
+
+/// Asks the poller for an early read; never blocks (a pending request is enough).
+pub(crate) fn request(tx: &SyncSender<()>) {
+    let _ = tx.try_send(());
 }
 
 /// `Start proc 4242:com.example.app:remote/u0a123 for service {…}` (Android 7+) or
@@ -109,13 +201,14 @@ pub(crate) fn parse_ps(output: &str) -> HashMap<i32, String> {
 mod tests {
     use super::*;
     use crate::model::parse_line;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn am(message: &str) -> LogcatLine {
         parse_line(&format!("12-09 10:00:00.000  1500  1530 I ActivityManager: {message}"))
     }
 
-    fn running(pairs: &[(i32, &str)]) -> Option<HashMap<i32, String>> {
-        Some(pairs.iter().map(|(p, n)| (*p, (*n).to_owned())).collect())
+    fn running(pairs: &[(i32, &str)]) -> HashMap<i32, String> {
+        pairs.iter().map(|(p, n)| (*p, (*n).to_owned())).collect()
     }
 
     #[test]
@@ -157,65 +250,100 @@ mod tests {
 
     #[test]
     fn follows_an_app_across_a_crash_and_restart() {
-        let t0 = Instant::now();
         let mut names = ProcessNames::default();
-        assert_eq!(names.name(4242, t0, || running(&[(4242, "com.example.app")])).as_deref(), Some("com.example.app"));
+        names.replace(running(&[(4242, "com.example.app")]), names.begin_read());
+        assert_eq!(names.get(4242).as_deref(), Some("com.example.app"));
         names.observe(&am("Process com.example.app (pid 4242) has died: fg TOP"));
         names.observe(&am("Start proc 4350:com.example.app/u0a123 for activity {com.example.app/.Main}"));
-        // Known from ActivityManager: no `ps` needed.
-        let fresh = names.name(4350, t0, || panic!("no poll for a started process"));
-        assert_eq!(fresh.as_deref(), Some("com.example.app"));
+        // Known from ActivityManager before any `ps` read lists it.
+        assert_eq!(names.get(4242), None);
+        assert_eq!(names.get(4350).as_deref(), Some("com.example.app"));
+        assert_eq!(names.get(0), None, "lines outside the message format carry no PID");
     }
 
     #[test]
-    fn a_reused_pid_takes_the_new_name() {
-        let t0 = Instant::now();
+    fn a_reused_pid_without_a_death_line_takes_its_new_name_at_the_next_read() {
         let mut names = ProcessNames::default();
-        names.name(4242, t0, || running(&[(4242, "com.example.app")]));
+        names.replace(running(&[(4242, "com.example.app"), (1, "init")]), names.begin_read());
+        // The app was killed by lmkd (no ActivityManager line) and a native daemon got its PID.
+        let since = names.begin_read();
+        names.replace(running(&[(4242, "/system/bin/vold"), (1, "init")]), since);
+        assert_eq!(names.get(4242).as_deref(), Some("/system/bin/vold"));
+        // A process gone from `ps` is gone from the map.
+        names.replace(running(&[(1, "init")]), names.begin_read());
+        assert_eq!(names.get(4242), None);
+    }
+
+    #[test]
+    fn activity_manager_news_from_during_a_read_wins_over_it() {
+        let mut names = ProcessNames::default();
+        names.observe(&am("Start proc 4242:com.example.app/u0a123 for activity {com.example.app/.Main}"));
+        let since = names.begin_read();
+        // While `ps` runs: the app dies, and its PID is reused by another app.
+        names.observe(&am("Process com.example.app (pid 4242) has died: cch"));
         names.observe(&am("Start proc 4242:com.other.app/u0a200 for broadcast {com.other.app/.Receiver}"));
-        assert_eq!(names.name(4242, t0, || None).as_deref(), Some("com.other.app"));
-        // Without ActivityManager's line: the old name is dropped on death, and `ps` names the new owner.
-        names.observe(&am("Process com.other.app (pid 4242) has died: cch"));
-        let later = t0 + REPOLL;
-        assert_eq!(
-            names.name(4242, later, || running(&[(4242, "/system/bin/vold")])).as_deref(),
-            Some("/system/bin/vold")
-        );
-    }
-
-    #[test]
-    fn unknown_pids_poll_at_most_every_repoll() {
-        let t0 = Instant::now();
-        let mut names = ProcessNames::default();
-        let mut polls = 0;
-        assert_eq!(
-            names.name(7000, t0, || {
-                polls += 1;
-                running(&[])
-            }),
-            None
-        );
-        assert_eq!(
-            names.name(7000, t0 + Duration::from_millis(500), || {
-                polls += 1;
-                running(&[])
-            }),
-            None
-        );
-        assert_eq!(polls, 1, "throttled");
-        let late = names.name(7000, t0 + REPOLL, || {
-            polls += 1;
-            running(&[(7000, "com.example.app")])
-        });
-        assert_eq!((polls, late.as_deref()), (2, Some("com.example.app")));
-        // Lines outside the message format carry no PID.
-        assert_eq!(names.name(0, t0 + REPOLL * 2, || panic!("no poll for pid 0")), None);
+        names.observe(&am("Start proc 4400:com.example.app/u0a123 for activity {com.example.app/.Main}"));
+        // The read saw the old state.
+        names.replace(running(&[(4242, "com.example.app"), (4300, "surfaceflinger")]), since);
+        assert_eq!(names.get(4242).as_deref(), Some("com.other.app"));
+        assert_eq!(names.get(4400).as_deref(), Some("com.example.app"));
+        assert_eq!(names.get(4300).as_deref(), Some("surfaceflinger"));
+        // Replayed once: the next read is the truth again.
+        names.replace(running(&[(4300, "surfaceflinger")]), names.begin_read());
+        assert_eq!(names.get(4242), None);
     }
 
     #[test]
     fn only_activity_manager_lines_teach() {
         let mut names = ProcessNames::default();
         names.observe(&parse_line("12-09 10:00:00.000  4242  4242 I MyApp: Start proc 9:fake/u0a1 for x"));
-        assert_eq!(names.name(9, Instant::now(), || None), None);
+        assert_eq!(names.get(9), None);
+    }
+
+    fn wait_until(cond: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !cond() {
+            assert!(Instant::now() < deadline, "timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn the_poller_reads_at_once_on_request_after_repoll_and_stops_with_the_stream() {
+        let names: SharedNames = Arc::default();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counter = reads.clone();
+        let poll = move || {
+            let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+            Some(running(&[(7000 + n as i32, "com.example.app")]))
+        };
+        let (repoll, periodic) = (Duration::from_millis(50), Duration::from_secs(3600));
+        let tx = spawn_poller_with(names.clone(), poll, repoll, periodic, None);
+        // The first read happens at once.
+        wait_until(|| lock(&names).get(7001).is_some());
+        // A burst of requests is one read, no sooner than `repoll` after the last.
+        for _ in 0..50 {
+            request(&tx);
+        }
+        wait_until(|| lock(&names).get(7002).is_some());
+        std::thread::sleep(repoll * 4);
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+        assert_eq!(lock(&names).get(7001), None, "replaced, not extended");
+        drop(tx);
+        std::thread::sleep(repoll * 2);
+        assert_eq!(reads.load(Ordering::SeqCst), 2, "no reads once the stream is gone");
+    }
+
+    #[test]
+    fn the_poller_reads_periodically() {
+        let names: SharedNames = Arc::default();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counter = reads.clone();
+        let poll = move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Some(HashMap::new())
+        };
+        let _tx = spawn_poller_with(names, poll, Duration::from_millis(10), Duration::from_millis(30), None);
+        wait_until(|| reads.load(Ordering::SeqCst) >= 3);
     }
 }

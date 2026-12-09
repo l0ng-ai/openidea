@@ -2,7 +2,7 @@
  * A Logcat message with its JVM stack frames (`at com.foo.Bar.baz(Bar.kt:42)`) and URLs as
  * links, found and resolved like the run console's (`features/run/links.ts`).
  */
-import { useMemo, type MouseEvent, type ReactNode } from "react";
+import { useMemo, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { findOutputLinks, type FileTarget, type OutputLink } from "@/features/run/links";
 import { nameCandidates, openTarget, openUrl } from "@/features/run/navigate";
 import { locationItems } from "@/editor/lsp/navigation";
@@ -47,9 +47,9 @@ async function openFrame(target: FileTarget, anchor: PopupPoint) {
 export function MessageText({ message }: { message: string }) {
   const links = useMemo(() => messageLinks(message), [message]);
   if (!links.length) return <>{message}</>;
-  const activate = (e: MouseEvent<HTMLAnchorElement>, link: OutputLink) => {
+  const activate = (e: MouseEvent<HTMLAnchorElement> | KeyboardEvent<HTMLAnchorElement>, link: OutputLink) => {
     e.preventDefault();
-    if (window.getSelection()?.toString()) return;
+    if (e.type === "click" && window.getSelection()?.toString()) return;
     if (link.kind === "url") {
       void openUrl(link.url);
       return;
@@ -67,8 +67,11 @@ export function MessageText({ message }: { message: string }) {
         href={link.kind === "url" ? link.url : undefined}
         className={styles.link}
         onClick={(e) => activate(e, link)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") activate(e, link);
+        }}
         role="link"
-        tabIndex={-1}
+        tabIndex={0}
       >
         {message.slice(link.start, link.end)}
       </a>,

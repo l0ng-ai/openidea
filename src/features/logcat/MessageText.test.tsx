@@ -117,6 +117,16 @@ describe("opening a frame", () => {
     expect(nav.openTarget).not.toHaveBeenCalled();
   });
 
+  it("opens a frame from the keyboard", async () => {
+    nav.nameCandidates.mockResolvedValueOnce(["/p/app/src/main/java/com/example/app/Config.kt"]);
+    render(<MessageText message={frame} />);
+    const link = screen.getByRole("link", { name: "Config.kt:9" });
+    expect(link.tabIndex).toBe(0);
+    link.focus();
+    fireEvent.keyDown(link, { key: "Enter" });
+    await waitFor(() => expect(nav.openTarget).toHaveBeenCalledTimes(1));
+  });
+
   it("renders a message without frames as plain text", () => {
     render(<MessageText message="Displayed com.example.app/.Main: +312ms" />);
     expect(screen.queryByRole("link")).toBeNull();

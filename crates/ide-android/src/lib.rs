@@ -301,12 +301,21 @@ pub fn logcat(
     if clear {
         clear_log(serial, cancel)?;
     }
-    // Per stream, so a switched device starts with its own processes.
-    let mut names = processes::ProcessNames::default();
+    // Per stream, so a switched device starts with its own processes. `ps` runs on the
+    // poller's thread: the reader only looks names up, and asks for a read when it misses.
+    let names = processes::SharedNames::default();
+    let poller = {
+        let (adb, serial, cancel) = (adb.clone(), serial.to_owned(), cancel.clone());
+        processes::spawn_poller(names.clone(), move || process_list(&adb, &serial, &cancel))
+    };
     let mut parse = |text: &str| {
         let mut line = parse_line(text);
-        names.observe(&line);
-        line.process_name = names.name(line.pid, Instant::now(), || process_list(&adb, serial, cancel));
+        let mut map = processes::lock(&names);
+        map.observe(&line);
+        line.process_name = map.get(line.pid);
+        if line.process_name.is_none() && line.pid > 0 {
+            processes::request(&poller);
+        }
         Some(line)
     };
     let (ok, stderr) = match process::stream_batched(
