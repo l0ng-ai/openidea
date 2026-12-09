@@ -83,6 +83,8 @@ export interface GridProps {
   isModified?: (row: number, col: number) => boolean;
   editable?: boolean;
   onEdit?: (row: number, col: number, value: Cell) => void;
+  /** Cells are plain text (a CSV file): the menu leaves out Set NULL and Set DEFAULT. */
+  plainText?: boolean;
   /** The data source's driver: which literals boolean editors write (`t`/`f`, `1`/`0`…). */
   driver?: DbDriver;
   /** Omit an inserted cell from the INSERT, so its database default applies. */
@@ -702,8 +704,12 @@ export function Grid(props: GridProps) {
       items.push(
         { kind: "separator" },
         { kind: "action", action: "db.editCell", arg: cellActions.current },
-        { kind: "action", action: "db.setCellNull", arg: cellActions.current },
-        { kind: "action", action: "db.setCellDefault", arg: cellActions.current },
+        ...(props.plainText
+          ? []
+          : ([
+              { kind: "action", action: "db.setCellNull", arg: cellActions.current },
+              { kind: "action", action: "db.setCellDefault", arg: cellActions.current },
+            ] as const)),
       );
     }
     if (props.onFilter) {
