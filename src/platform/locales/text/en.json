@@ -6273,6 +6273,8 @@
   "Remove from Swarm…": "Remove from Swarm…",
   "This Computer": "This Computer",
   "Members at once": "Members at once",
+  "Remote repository path": "Remote repository path",
+  "Optional path to an existing Git clone on this machine. Reuses its Git history so only new commits are transferred.": "Optional path to an existing Git clone on this machine. Reuses its Git history so only new commits are transferred.",
   "Check Agents": "Check Agents",
   "No agent found": "No agent found",
   "Coordinator's or Agent's Default": "Coordinator's or Agent's Default",
