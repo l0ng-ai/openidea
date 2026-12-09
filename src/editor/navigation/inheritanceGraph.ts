@@ -11,6 +11,7 @@ import { commands, type ClassInheritance, type Location, type OutlineItem } from
 import { lspRequest } from "@/editor/lsp/lsp";
 import { useProject } from "@/platform/project";
 import { readManyFileLines } from "@/editor/lsp/files";
+import { openEditorPaths } from "@/editor/api";
 import { baseName } from "./structureNav";
 
 /**
@@ -24,6 +25,26 @@ let cache: { root: string; promise: Promise<ClassInheritance[]> } | null = null;
 export function forgetInheritanceGraph() {
   cache = null;
   indexCache = null;
+}
+
+/** A Python source file: the only kind that changes the inheritance graph. */
+const isPythonFile = (path: string) => path.endsWith(".py") || path.endsWith(".pyi");
+
+/**
+ * Forgets the cached graph when a Python file that no editor holds open changed, and keeps
+ * it when every changed Python file is an open document: the graph builder overlays open
+ * buffers' live text on every fetch, and the consumers pair the graph's declarations with
+ * the document's live classes, so a save of an open file gains nothing from a rebuild — it
+ * only re-serialises the entire index (every class of every file) into the webview, which
+ * in projects with tens of thousands of Python files froze the editor for seconds on every
+ * save (#9069). Files changed outside an editor still drop the cache: no live text can
+ * correct the index's view of them, and the next server settle rebuilds either way.
+ */
+export function forgetInheritanceGraphForChanged(paths: readonly string[]) {
+  const python = paths.filter(isPythonFile);
+  if (!python.length) return;
+  if (python.every((p) => openEditorPaths().includes(p))) return;
+  forgetInheritanceGraph();
 }
 
 /** The project's classes and their base names, fetched once per project and invalidation. */
