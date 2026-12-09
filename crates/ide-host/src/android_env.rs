@@ -231,8 +231,9 @@ mod tests {
         std::fs::write(root.join("local.properties"), format!("sdk.dir={escaped}\n")).unwrap();
         assert_eq!(sdk_for(true, &root, &cache, &settings), Some((sdk.clone(), SdkSource::LocalProperties)));
         assert_eq!(sdk_for(false, &root, &cache, &settings), None, "untrusted: its `PATH` must not change");
-        settings.languages.android.sdk = "/opt/android".into();
-        assert_eq!(sdk_for(true, &root, &cache, &settings), Some((root.join("/opt/android"), SdkSource::Setting)));
+        let chosen = dir.path().join("chosen-sdk");
+        settings.languages.android.sdk = chosen.to_string_lossy().into_owned();
+        assert_eq!(sdk_for(true, &root, &cache, &settings), Some((chosen, SdkSource::Setting)));
     }
 
     #[test]

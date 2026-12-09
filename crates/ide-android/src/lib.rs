@@ -394,12 +394,11 @@ mod tests {
         // No SDK anywhere.
         assert_eq!(resolve_sdk("", &project, no_env), None);
         // sdk.dir only in local.properties, kept even when it does not exist (reported as missing).
-        std::fs::write(project.join("local.properties"), "sdk.dir=/nonexistent/from-properties\n").unwrap();
-        assert_eq!(
-            resolve_sdk("", &project, env),
-            // Joined like Gradle resolves it: `C:/nonexistent/…` on Windows.
-            Some((project.join("/nonexistent/from-properties"), SdkSource::LocalProperties))
-        );
+        let missing = dir.path().join("nonexistent").join("from-properties");
+        // Escaped as Android Studio writes it (`C\:\\Users\\…` on Windows).
+        let escaped = missing.display().to_string().replace('\\', "\\\\").replace(':', "\\:");
+        std::fs::write(project.join("local.properties"), format!("sdk.dir={escaped}\n")).unwrap();
+        assert_eq!(resolve_sdk("", &project, env), Some((missing.clone(), SdkSource::LocalProperties)));
         // The setting wins, relative to the project, `~` expanded.
         assert_eq!(resolve_sdk(" sdk ", &project, env), Some((project.join("sdk"), SdkSource::Setting)));
         assert_eq!(resolve_sdk("~/x", &project, env), Some((home.join("x"), SdkSource::Setting)));
