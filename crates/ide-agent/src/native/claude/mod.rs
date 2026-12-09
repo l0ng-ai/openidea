@@ -22,7 +22,7 @@ use ide_jsonrpc::{Handler, Peer, RpcError, codes};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use settings::Settings;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
@@ -247,12 +247,35 @@ enum TurnEnd {
 
 struct Proc {
     tx: mpsc::UnboundedSender<String>,
+    /// The process's last lines of output that aren't protocol messages (stderr, a crash).
+    output: Arc<Mutex<VecDeque<String>>>,
     pending: Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>,
     /// Client permission requests in flight, by the CLI's request id.
     asks: Mutex<HashMap<String, CancellationToken>>,
     kill: CancellationToken,
     next: AtomicU64,
     gone: AtomicBool,
+}
+
+/// Lines of the process's own output kept for the message when it exits.
+const OUTPUT_TAIL: usize = 20;
+
+fn keep_output(output: &Mutex<VecDeque<String>>, line: &str) {
+    let mut output = output.lock();
+    if output.len() == OUTPUT_TAIL {
+        output.pop_front();
+    }
+    output.push_back(line.trim_end().to_owned());
+}
+
+/// "Claude Code exited.", with its last lines of output when it printed any (why it stopped:
+/// not signed in, a crash, a missing dependency).
+fn exit_message(output: &VecDeque<String>) -> String {
+    if output.is_empty() {
+        "Claude Code exited.".into()
+    } else {
+        format!("Claude Code exited:\n{}", output.iter().map(String::as_str).collect::<Vec<_>>().join("\n"))
+    }
 }
 
 type RpcResult = Result<Value, (i64, String, Option<Value>)>;
@@ -812,13 +835,22 @@ impl Session {
         args.extend(start.args());
         let env = shim.config.env.clone();
         let launch = Launch { program: shim.config.program.clone(), args, cwd: self.cwd.clone(), env };
+        let output = Arc::new(Mutex::new(VecDeque::new()));
+        let on_stderr: OnStderr = {
+            let (output, forward) = (output.clone(), shim.on_stderr.clone());
+            Arc::new(move |line: String| {
+                keep_output(&output, &line);
+                forward(line);
+            })
+        };
         let io = shim
             .cli
-            .launch(&launch, shim.on_stderr.clone())
+            .launch(&launch, on_stderr)
             .map_err(|e| format!("Couldn't start Claude Code (`{}`): {e}", shim.config.program))?;
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         let proc = Arc::new(Proc {
             tx,
+            output,
             pending: Mutex::new(HashMap::new()),
             asks: Mutex::new(HashMap::new()),
             kill: io.kill.clone(),
@@ -856,10 +888,11 @@ impl Session {
                 };
                 let Some(line) = line else { break };
                 let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-                    if !line.trim().is_empty()
-                        && let Some(s) = weak.upgrade().and_then(|s| s.shim())
-                    {
-                        (s.on_stderr)(line);
+                    if !line.trim().is_empty() {
+                        keep_output(&reader_proc.output, &line);
+                        if let Some(s) = weak.upgrade().and_then(|s| s.shim()) {
+                            (s.on_stderr)(line);
+                        }
                     }
                     continue;
                 };
@@ -1081,7 +1114,7 @@ impl Session {
         let updates = self.st.lock().tr.stop_children();
         let Some(shim) = self.shim() else { return };
         shim.notify(updates);
-        self.fail_turn("Claude Code exited.");
+        self.fail_turn(&exit_message(&proc.output.lock()));
         if !shim.closed.load(Ordering::Acquire)
             && let Some(client) = shim.client.get()
         {
