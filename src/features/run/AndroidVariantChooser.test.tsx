@@ -42,6 +42,7 @@ const module = (path: string, kind: string, selected: string, variants: string[]
   unitTestTask: null,
   androidTestTask: null,
   launcherActivity: null,
+  sourceRoots: [],
 });
 const app = module(":app", "application", "freeDebug", ["freeDebug", "freeRelease", "paidDebug", "paidRelease"]);
 const core = module(":core", "library", "debug", ["debug", "release"]);

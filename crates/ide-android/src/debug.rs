@@ -1,0 +1,489 @@
+//! Debugging an app on a device over ART's JDWP (Android Studio's Debug button): start the app
+//! waiting for a debugger (`am start -D`), wait for its process in `adb jdwp`, forward a local
+//! port to it (`adb forward tcp:0 jdwp:<pid>`); the JDWP debug adapter then attaches to that port.
+//! [`stop`] removes the forward and, when the IDE started the app, force-stops it.
+
+use crate::process;
+use ide_core::cli_process::{CarriageReturn, CliTool, Decoding, Poll, Stream};
+use ide_core::{CancellationToken, IdeError, IdeResult};
+use std::collections::HashSet;
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+/// A bounded adb call (`dumpsys`, `am start`, `ps`, `forward`).
+const CALL: Duration = Duration::from_secs(15);
+/// How long a started app gets to show up in `adb jdwp`; a cold start on a slow device takes a while.
+pub const WAIT: Duration = Duration::from_secs(30);
+/// How often the process table is read while waiting.
+const POLL: Duration = Duration::from_millis(300);
+
+/// What the debug session is attached to.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidDebugTarget {
+    pub pid: u32,
+    /// Local port forwarded to the app's JDWP (`127.0.0.1:<port>`).
+    pub port: u16,
+    /// Whether the IDE started the app (Stop then force-stops it).
+    pub launched: bool,
+}
+
+fn adb(exe: &Path, serial: &str, args: &[&str]) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.args(["-s", serial]).args(args);
+    cmd
+}
+
+/// Runs a bounded adb call; a failed one becomes an error with what adb printed.
+fn call(exe: &Path, serial: &str, args: &[&str], cancel: &CancellationToken) -> IdeResult<String> {
+    let out = process::run(adb(exe, serial, args), CALL, Some(cancel))?;
+    if out.success {
+        return Ok(out.stdout);
+    }
+    let said = [out.stderr.trim(), out.stdout.trim()].into_iter().find(|s| !s.is_empty()).unwrap_or("no output");
+    Err(IdeError::unavailable(format!("adb {} failed on {serial}: {said}", args.join(" "))))
+}
+
+/// Whether `dumpsys package` shows the package, and whether its flags include `DEBUGGABLE`.
+fn package_state(dumpsys: &str, app: &str) -> (bool, bool) {
+    let installed = dumpsys
+        .lines()
+        .any(|l| l.trim() == format!("Package [{app}]") || l.trim().starts_with(&format!("Package [{app}] ")));
+    // `dumpsys package <app>` prints only that package, so its flags are the app's.
+    let debuggable = installed
+        && dumpsys
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with("flags=[") || l.starts_with("pkgFlags=["))
+            .any(|l| l.split_whitespace().any(|w| w == "DEBUGGABLE"));
+    (installed, debuggable)
+}
+
+/// Fails unless `app` is installed on the device and debuggable (a release build isn't).
+fn check_debuggable(exe: &Path, serial: &str, app: &str, cancel: &CancellationToken) -> IdeResult<()> {
+    let dumpsys = call(exe, serial, &["shell", "dumpsys", "package", app], cancel)?;
+    match package_state(&dumpsys, app) {
+        (false, _) => {
+            Err(IdeError::not_found(format!("{app} is not installed on {serial}: build and install it first")))
+        }
+        (true, false) => Err(IdeError::invalid(format!(
+            "{app} is not debuggable: debug a variant whose build type is debuggable (debug), \
+             or set isDebuggable = true in its build type"
+        ))),
+        (true, true) => Ok(()),
+    }
+}
+
+/// The pid of the process named `app` in `ps` output: the header names the PID column,
+/// the process name is the last one (`ps -A -o PID,NAME`, and the older `ps` of Android 7 and before).
+fn pid_of(ps: &str, app: &str) -> Option<u32> {
+    let mut lines = ps.lines();
+    let pid_column = lines.next()?.split_whitespace().position(|c| c == "PID")?;
+    lines.find_map(|l| {
+        let cols: Vec<&str> = l.split_whitespace().collect();
+        (cols.last() == Some(&app)).then(|| cols.get(pid_column)?.parse().ok()).flatten()
+    })
+}
+
+/// `am start` reports most failures on stdout with exit status 0.
+fn start_error(output: &str) -> Option<String> {
+    output
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("Error") || l.starts_with("Exception") || l.contains("does not exist"))
+        .map(str::to_owned)
+}
+
+/// Waits until `app`'s process (or process `pid`, when given) is in `adb jdwp`: its VM accepts a debugger.
+fn wait_for_jdwp(
+    exe: &Path,
+    serial: &str,
+    app: &str,
+    pid: Option<u32>,
+    wait: Duration,
+    cancel: &CancellationToken,
+) -> IdeResult<u32> {
+    // `adb jdwp` lists the debuggable VMs, then prints each new one until it is stopped.
+    let stream_cancel = cancel.child_token();
+    let tool = CliTool::new("adb", Decoding::ToolOutput);
+    let mut jdwp = tool.lines(adb(exe, serial, &["jdwp"]), &stream_cancel, CarriageReturn::Dropped)?;
+    let mut vms: HashSet<u32> = HashSet::new();
+    let mut stderr = Vec::new();
+    let deadline = Instant::now() + wait;
+    let mut next_ps = Instant::now();
+    let mut found = pid;
+    let result = loop {
+        if cancel.is_cancelled() {
+            break Err(IdeError::cancelled());
+        }
+        if let Some(p) = found.filter(|p| vms.contains(p)) {
+            break Ok(p);
+        }
+        if Instant::now() >= deadline {
+            break Err(IdeError::new(
+                ide_core::error::ErrorKind::TimedOut,
+                match (pid, found) {
+                    (Some(p), _) => {
+                        format!("process {p} of {app} is not in adb jdwp: is the app debuggable and still running?")
+                    }
+                    (None, None) => {
+                        format!("{app} did not start on {serial} within {} s: check Logcat for a crash", wait.as_secs())
+                    }
+                    (None, Some(p)) => format!(
+                        "{app} (process {p}) did not show up in adb jdwp within {} s: is it debuggable?",
+                        wait.as_secs()
+                    ),
+                },
+            ));
+        }
+        if pid.is_none() && Instant::now() >= next_ps {
+            next_ps = Instant::now() + POLL;
+            let ps = call(exe, serial, &["shell", "ps -A -o PID,NAME 2>/dev/null || ps"], cancel)?;
+            found = pid_of(&ps, app);
+        }
+        match jdwp.poll(&stream_cancel, POLL) {
+            Ok(Poll::Line(Stream::Stdout, line)) => vms.extend(line.trim().parse::<u32>().ok()),
+            Ok(Poll::Line(Stream::Stderr, line)) if !line.trim().is_empty() => stderr.push(line),
+            Ok(Poll::Finished) => {
+                // adb ends `jdwp` when the device goes away.
+                let said = stderr.join("\n");
+                break Err(IdeError::unavailable(if said.is_empty() {
+                    format!("adb jdwp on {serial} stopped: is the device still connected?")
+                } else {
+                    format!("adb jdwp on {serial} stopped: {said}")
+                }));
+            }
+            Ok(_) => {}
+            Err(e) => break Err(e),
+        }
+    };
+    stream_cancel.cancel();
+    let _ = jdwp.poll(&stream_cancel, Duration::ZERO);
+    result
+}
+
+/// `adb forward tcp:0 jdwp:<pid>`, which prints the port adb picked. A bind failure (the port adb
+/// picked was taken in between) is retried.
+fn forward(exe: &Path, serial: &str, pid: u32, cancel: &CancellationToken) -> IdeResult<u16> {
+    let target = format!("jdwp:{pid}");
+    let mut last = None;
+    for _ in 0..3 {
+        match call(exe, serial, &["forward", "tcp:0", &target], cancel) {
+            Ok(out) => {
+                return out
+                    .trim()
+                    .parse()
+                    .map_err(|_| IdeError::unavailable(format!("adb forward printed no port: {}", out.trim())));
+            }
+            Err(e) if e.message.contains("cannot bind") || e.message.contains("in use") => last = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| IdeError::unavailable("adb forward failed")))
+}
+
+/// With `activity`, starts `app` waiting for a debugger; else (`pid`, or the running process of
+/// `app`) the app already runs. Then waits for its VM in `adb jdwp` and forwards a local port to it.
+/// An app it started is force-stopped again when this fails or is cancelled.
+pub fn start_with(
+    exe: &Path,
+    serial: &str,
+    app: &str,
+    activity: Option<&str>,
+    pid: Option<u32>,
+    wait: Duration,
+    cancel: &CancellationToken,
+) -> IdeResult<AndroidDebugTarget> {
+    check_debuggable(exe, serial, app, cancel)?;
+    if let Some(activity) = activity {
+        let component = format!("{app}/{activity}");
+        // -S stops a running instance first, so the process found next is the one waiting for us.
+        let out = call(exe, serial, &["shell", "am", "start", "-D", "-S", "-n", &component], cancel)?;
+        if let Some(e) = start_error(&out) {
+            return Err(IdeError::unavailable(format!("am start {component} failed: {e}")));
+        }
+    }
+    let attached = wait_for_jdwp(exe, serial, app, pid, wait, cancel).and_then(|pid| {
+        Ok(AndroidDebugTarget { pid, port: forward(exe, serial, pid, cancel)?, launched: activity.is_some() })
+    });
+    if attached.is_err() && activity.is_some() {
+        // Left alone it would wait for a debugger forever.
+        let _ = call(exe, serial, &["shell", "am", "force-stop", app], &CancellationToken::new());
+    }
+    attached
+}
+
+/// Removes the forward and, for an app the IDE started, force-stops it. A device that is gone
+/// took its forwards with it, so failures are ignored.
+pub fn stop_with(exe: &Path, serial: &str, app: &str, target: &AndroidDebugTarget) {
+    let cancel = CancellationToken::new();
+    let port = format!("tcp:{}", target.port);
+    let _ = call(exe, serial, &["forward", "--remove", &port], &cancel);
+    if target.launched {
+        let _ = call(exe, serial, &["shell", "am", "force-stop", app], &cancel);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_state_reads_dumpsys() {
+        let debug = "Packages:\n  Package [com.example.notes.free.debug] (5d1c2e1):\n    userId=10321\n    \
+                     flags=[ DEBUGGABLE HAS_CODE ALLOW_CLEAR_USER_DATA ]\n";
+        assert_eq!(package_state(debug, "com.example.notes.free.debug"), (true, true));
+        assert_eq!(package_state(debug, "com.example.notes"), (false, false), "another package's section");
+        let release = "  Package [com.example.notes] (1):\n    pkgFlags=[ HAS_CODE ALLOW_CLEAR_USER_DATA ]\n";
+        assert_eq!(package_state(release, "com.example.notes"), (true, false));
+        assert_eq!(package_state("Unable to find package: x\n", "x"), (false, false));
+    }
+
+    #[test]
+    fn pid_of_matches_the_whole_process_name() {
+        let modern = "  PID NAME\n 4711 com.example.notes.free.debug:remote\n 4712 com.example.notes.free.debug\n";
+        assert_eq!(pid_of(modern, "com.example.notes.free.debug"), Some(4712));
+        assert_eq!(pid_of(modern, "com.example.notes"), None);
+        let old = "USER     PID   PPID  VSIZE  RSS     WCHAN    PC         NAME\n\
+                   u0_a71    2389  190   1234   5678  ffffffff 00000000 S com.example.notes\n";
+        assert_eq!(pid_of(old, "com.example.notes"), Some(2389));
+        assert_eq!(pid_of("", "x"), None);
+    }
+
+    #[test]
+    fn am_start_errors_on_stdout_are_noticed() {
+        assert_eq!(start_error("Stopping: com.x\nStarting: Intent { cmp=com.x/.Main }\n"), None);
+        let missing = "Starting: Intent { cmp=com.x/.Nope }\nError type 3\nError: Activity class {com.x/com.x.Nope} does not exist.\n";
+        assert_eq!(start_error(missing).as_deref(), Some("Error type 3"));
+    }
+
+    /// The chain against a scripted adb: each call is logged, `$SCENARIO` picks the device's answers.
+    #[cfg(unix)]
+    mod fake_adb {
+        use super::super::*;
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::PathBuf;
+
+        const APP: &str = "com.example.notes.free.debug";
+        const SERIAL: &str = "R5GL72BXTLY";
+
+        struct Fake {
+            dir: tempfile::TempDir,
+            exe: PathBuf,
+        }
+
+        /// `scenario` is shell code run for every call with `$cmd` = the args after `-s <serial>`.
+        fn fake(scenario: &str) -> Fake {
+            let dir = tempfile::tempdir().unwrap();
+            let exe = dir.path().join("adb");
+            let log = dir.path().join("log");
+            let state = dir.path().join("state");
+            std::fs::write(
+                &exe,
+                format!(
+                    "#!/bin/sh\necho \"$*\" >> '{log}'\nSTATE='{state}'\n[ \"$1\" = -s ] || {{ echo 'no -s' >&2; exit 9; }}\n\
+                     serial=$2; shift 2; cmd=\"$*\"\n{scenario}\n",
+                    log = log.display(),
+                    state = state.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            Fake { dir, exe }
+        }
+
+        impl Fake {
+            fn calls(&self) -> Vec<String> {
+                std::fs::read_to_string(self.dir.path().join("log"))
+                    .unwrap_or_default()
+                    .lines()
+                    .map(str::to_owned)
+                    .collect()
+            }
+            fn start(
+                &self,
+                activity: Option<&str>,
+                pid: Option<u32>,
+                cancel: &CancellationToken,
+            ) -> IdeResult<AndroidDebugTarget> {
+                start_with(&self.exe, SERIAL, APP, activity, pid, Duration::from_secs(3), cancel)
+            }
+        }
+
+        /// A debuggable app that starts as pid 4242 after `am start` and is in `adb jdwp` at once.
+        const HAPPY: &str = r#"
+case "$cmd" in
+  "shell dumpsys package "*) printf '  Package [%s] (1):\n    flags=[ DEBUGGABLE HAS_CODE ]\n' "$4";;
+  "shell am start"*) touch "$STATE.started"; echo "Starting: Intent { cmp=$7 }";;
+  "shell ps"*) echo "  PID NAME"; [ -f "$STATE.started" ] && echo " 4242 com.example.notes.free.debug";;
+  jdwp) echo 1000; [ -f "$STATE.started" ] || sleep 0.5; echo 4242; sleep 30;;
+  "forward tcp:0 jdwp:4242") echo 38211;;
+  "forward --remove"*|"shell am force-stop"*) ;;
+  *) echo "unexpected $cmd" >&2; exit 3;;
+esac"#;
+
+        #[test]
+        fn launch_waits_for_the_app_and_forwards_a_port() {
+            let f = fake(HAPPY);
+            let t = f.start(Some("com.example.notes.MainActivity"), None, &CancellationToken::new()).unwrap();
+            assert_eq!(t, AndroidDebugTarget { pid: 4242, port: 38211, launched: true });
+            let calls = f.calls();
+            assert!(
+                calls.iter().all(|c| c.starts_with(&format!("-s {SERIAL} "))),
+                "every call names the device: {calls:?}"
+            );
+            assert!(
+                calls.contains(&format!("-s {SERIAL} shell am start -D -S -n {APP}/com.example.notes.MainActivity"))
+            );
+            assert!(calls.contains(&format!("-s {SERIAL} forward tcp:0 jdwp:4242")));
+            assert!(!calls.iter().any(|c| c.contains("force-stop")), "nothing to undo: {calls:?}");
+
+            stop_with(&f.exe, SERIAL, APP, &t);
+            let calls = f.calls();
+            assert!(calls.contains(&format!("-s {SERIAL} forward --remove tcp:38211")));
+            assert!(calls.contains(&format!("-s {SERIAL} shell am force-stop {APP}")));
+        }
+
+        #[test]
+        fn a_running_app_is_attached_to_without_starting_or_stopping_it() {
+            let f = fake(
+                &HAPPY
+                    .replace("[ -f \"$STATE.started\" ] && ", "")
+                    .replace("[ -f \"$STATE.started\" ] || sleep 0.5; ", ""),
+            );
+            let t = f.start(None, Some(4242), &CancellationToken::new()).unwrap();
+            assert_eq!(t, AndroidDebugTarget { pid: 4242, port: 38211, launched: false });
+            stop_with(&f.exe, SERIAL, APP, &t);
+            let calls = f.calls();
+            assert!(
+                !calls.iter().any(|c| c.contains("am start") || c.contains("force-stop") || c.contains(" ps")),
+                "{calls:?}"
+            );
+            assert!(calls.contains(&format!("-s {SERIAL} forward --remove tcp:38211")));
+        }
+
+        #[test]
+        fn an_app_that_never_shows_up_times_out_and_is_stopped() {
+            let f = fake(&HAPPY.replace(
+                "jdwp) echo 1000; [ -f \"$STATE.started\" ] || sleep 0.5; echo 4242; sleep 30;;",
+                "jdwp) echo 1000; sleep 30;;",
+            ));
+            let started = Instant::now();
+            let e = f.start(Some(".MainActivity"), None, &CancellationToken::new()).unwrap_err();
+            assert_eq!(e.kind, ide_core::error::ErrorKind::TimedOut, "{e:?}");
+            assert!(e.message.contains("did not show up in adb jdwp within 3 s"), "{}", e.message);
+            assert!(started.elapsed() < Duration::from_secs(8), "the jdwp stream is stopped, not waited for");
+            assert!(f.calls().contains(&format!("-s {SERIAL} shell am force-stop {APP}")));
+        }
+
+        #[test]
+        fn an_app_that_crashes_at_start_times_out_with_a_logcat_hint() {
+            let f = fake(
+                &HAPPY.replace("[ -f \"$STATE.started\" ] && echo \" 4242 com.example.notes.free.debug\"", "true"),
+            );
+            let e = f.start(Some(".MainActivity"), None, &CancellationToken::new()).unwrap_err();
+            assert!(e.message.contains("did not start on R5GL72BXTLY within 3 s: check Logcat"), "{}", e.message);
+        }
+
+        #[test]
+        fn a_release_build_is_refused_before_anything_starts() {
+            let f = fake(&HAPPY.replace("DEBUGGABLE ", ""));
+            let e = f.start(Some(".MainActivity"), None, &CancellationToken::new()).unwrap_err();
+            assert_eq!(e.kind, ide_core::error::ErrorKind::InvalidInput);
+            assert!(e.message.contains("is not debuggable"), "{}", e.message);
+            assert_eq!(f.calls().len(), 1, "only dumpsys: {:?}", f.calls());
+        }
+
+        #[test]
+        fn an_app_that_is_not_installed_says_so() {
+            let f = fake(&HAPPY.replace(
+                r#"printf '  Package [%s] (1):\n    flags=[ DEBUGGABLE HAS_CODE ]\n' "$4""#,
+                "echo 'Unable to find package'",
+            ));
+            let e = f.start(Some(".MainActivity"), None, &CancellationToken::new()).unwrap_err();
+            assert!(e.message.contains("is not installed on R5GL72BXTLY"), "{}", e.message);
+        }
+
+        #[test]
+        fn a_missing_activity_fails_with_what_am_start_said() {
+            let f = fake(&HAPPY.replace(
+                r#"echo "Starting: Intent { cmp=$7 }""#,
+                r#"echo "Error: Activity class {x} does not exist.""#,
+            ));
+            let e = f.start(Some(".Nope"), None, &CancellationToken::new()).unwrap_err();
+            assert!(
+                e.message.contains("am start com.example.notes.free.debug/.Nope failed: Error: Activity class"),
+                "{}",
+                e.message
+            );
+        }
+
+        #[test]
+        fn a_taken_port_is_retried() {
+            let f = fake(&HAPPY.replace(
+                r#""forward tcp:0 jdwp:4242") echo 38211;;"#,
+                r#""forward tcp:0 jdwp:4242") if [ -f "$STATE.bound" ]; then echo 38212; else touch "$STATE.bound"; echo "adb: error: cannot bind listener: Address already in use" >&2; exit 1; fi;;"#,
+            ));
+            let t = f.start(Some(".MainActivity"), None, &CancellationToken::new()).unwrap();
+            assert_eq!(t.port, 38212);
+        }
+
+        #[test]
+        fn an_unplugged_device_ends_the_wait_and_teardown_still_succeeds() {
+            let gone = r#"echo "adb: device '$serial' not found" >&2; exit 1"#;
+            let f = fake(&HAPPY.replace(
+                "jdwp) echo 1000; [ -f \"$STATE.started\" ] || sleep 0.5; echo 4242; sleep 30;;",
+                &format!("jdwp) {gone};;"),
+            ));
+            let e = f.start(Some(".MainActivity"), None, &CancellationToken::new()).unwrap_err();
+            assert!(
+                e.message.contains("adb jdwp on R5GL72BXTLY stopped: adb: device 'R5GL72BXTLY' not found"),
+                "{}",
+                e.message
+            );
+
+            // Mid-session: every call fails; stopping must not.
+            let f = fake(gone);
+            stop_with(&f.exe, SERIAL, APP, &AndroidDebugTarget { pid: 1, port: 38211, launched: true });
+            assert_eq!(f.calls().len(), 2, "forward --remove and force-stop were tried: {:?}", f.calls());
+        }
+
+        #[test]
+        fn stop_while_waiting_cancels_and_stops_the_app() {
+            let f = fake(&HAPPY.replace(
+                "jdwp) echo 1000; [ -f \"$STATE.started\" ] || sleep 0.5; echo 4242; sleep 30;;",
+                "jdwp) sleep 30;;",
+            ));
+            let cancel = CancellationToken::new();
+            let c = cancel.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(500));
+                c.cancel();
+            });
+            let started = Instant::now();
+            let e = f.start(Some(".MainActivity"), None, &cancel).unwrap_err();
+            assert_eq!(e.kind, ide_core::error::ErrorKind::Cancelled);
+            assert!(started.elapsed() < Duration::from_secs(10), "not the 30 s of adb jdwp: {:?}", started.elapsed());
+            assert!(f.calls().contains(&format!("-s {SERIAL} shell am force-stop {APP}")));
+        }
+
+        #[test]
+        fn two_devices_only_the_chosen_one_is_used() {
+            // The fake answers only for the chosen serial, like adb with two devices attached.
+            let f = fake(&format!("[ \"$serial\" = {SERIAL} ] || {{ echo wrong device >&2; exit 1; }}\n{HAPPY}"));
+            f.start(Some(".MainActivity"), None, &CancellationToken::new()).unwrap();
+            let e = start_with(
+                &f.exe,
+                "emulator-5554",
+                APP,
+                Some(".MainActivity"),
+                None,
+                Duration::from_secs(1),
+                &CancellationToken::new(),
+            )
+            .unwrap_err();
+            assert!(e.message.contains("failed on emulator-5554: wrong device"), "{}", e.message);
+        }
+    }
+}

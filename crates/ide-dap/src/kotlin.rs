@@ -24,28 +24,41 @@ pub struct SourceMirror {
     dir: tempfile::TempDir,
     paths: HashMap<PathBuf, PathBuf>,
     copies: Vec<(PathBuf, PathBuf)>,
-    source_dir: PathBuf,
+    /// Folders scanned for sources, and whether each one's subfolders are source sets
+    /// (`<module>/src`) rather than it being one source root (a variant's `src/free/kotlin`).
+    source_dirs: Vec<(PathBuf, bool)>,
     roots: HashMap<PathBuf, usize>,
 }
 
 impl SourceMirror {
     pub fn create(project: &Path) -> IdeResult<Self> {
+        let source_dir = if project.join("src").is_dir() { project.join("src") } else { project.to_owned() };
+        Self::with_dirs(project, vec![(source_dir, true)])
+    }
+
+    /// Mirrors only `dirs`, each one a source root: an Android variant's source folders, so the
+    /// other flavors' copies of a class stay out and library modules' sources come in.
+    pub fn for_source_roots(project: &Path, dirs: &[PathBuf]) -> IdeResult<Self> {
+        Self::with_dirs(project, dirs.iter().filter(|d| d.is_dir()).map(|d| (d.clone(), false)).collect())
+    }
+
+    fn with_dirs(project: &Path, source_dirs: Vec<(PathBuf, bool)>) -> IdeResult<Self> {
         let base = fs::canonicalize(std::env::temp_dir())?;
         // Check before creating anything, including when TMPDIR points into a project.
         if base.starts_with(fs::canonicalize(project)?) {
             return Err(IdeError::invalid("Kotlin source mirror must be outside the project"));
         }
         let dir = tempfile::Builder::new().prefix("openidea-kotlin-").tempdir_in(base)?;
-        let source_dir = if project.join("src").is_dir() { project.join("src") } else { project.to_owned() };
-        let mut mirror = Self {
-            dir,
-            paths: HashMap::new(),
-            copies: Vec::new(),
-            source_dir: source_dir.clone(),
-            roots: HashMap::new(),
-        };
-        mirror.scan(&source_dir)?;
+        let mut mirror = Self { dir, paths: HashMap::new(), copies: Vec::new(), source_dirs, roots: HashMap::new() };
+        mirror.scan_all()?;
         Ok(mirror)
+    }
+
+    fn scan_all(&mut self) -> IdeResult<()> {
+        for (dir, _) in self.source_dirs.clone() {
+            self.scan(&dir)?;
+        }
+        Ok(())
     }
 
     pub fn root(&self) -> &Path {
@@ -80,9 +93,14 @@ impl SourceMirror {
             return Ok(());
         };
         let language = if real.extension().is_some_and(|e| e == "java") { "java" } else { "kotlin" };
-        let relative = real.strip_prefix(&self.source_dir).unwrap_or(real);
-        let mut components = relative.components();
-        let source_set = components.next().map(|c| PathBuf::from(c.as_os_str())).unwrap_or_default();
+        let source_set = match self.source_dirs.iter().find(|(d, _)| real.starts_with(d)) {
+            Some((dir, true)) => {
+                let first = real.strip_prefix(dir).ok().and_then(|r| r.components().next());
+                dir.join(first.map(|c| c.as_os_str()).unwrap_or_default())
+            }
+            Some((dir, false)) => dir.clone(),
+            None => PathBuf::new(),
+        };
         let next_root = self.roots.len();
         let index = *self.roots.entry(source_set).or_insert(next_root);
         let mut mirror = self.root().join(format!("root{index}")).join("src/main").join(language);
@@ -121,7 +139,7 @@ impl SourceMirror {
                 fs::copy(real, mirror)?;
             }
         }
-        self.scan(&self.source_dir.clone())
+        self.scan_all()
     }
     pub fn translate(&self, value: &mut Value) {
         match value {
@@ -225,5 +243,42 @@ mod tests {
         fs::write(&real, "package example;\nclass Main { int i; }\n").unwrap();
         mirror.refresh().unwrap();
         assert_eq!(fs::read(&path).unwrap(), fs::read(&real).unwrap());
+    }
+    #[test]
+    fn source_roots_mirror_one_variant_and_its_libraries() {
+        let project = tempfile::tempdir().unwrap();
+        let file = |rel: &str, text: &str| {
+            let p = project.path().join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, text).unwrap();
+            p
+        };
+        let main = file("app/src/main/kotlin/com/x/Main.kt", "package com.x\nfun main() {}\n");
+        let free = file("app/src/free/kotlin/com/x/Tier.kt", "package com.x\nobject Tier\n");
+        let paid = file("app/src/paid/kotlin/com/x/Tier.kt", "package com.x\nobject Tier\n");
+        let java = file("app/src/main/java/com/x/Util.java", "package com.x;\nclass Util {}\n");
+        let lib = file("core/src/main/kotlin/com/x/core/Notes.kt", "package com.x.core\nobject Notes\n");
+        let dirs: Vec<PathBuf> = [
+            "app/src/main/kotlin",
+            "app/src/main/java",
+            "app/src/free/kotlin",
+            "core/src/main/kotlin",
+            "app/src/freeDebug/kotlin",
+        ]
+        .iter()
+        .map(|d| project.path().join(d))
+        .collect();
+        let mirror = SourceMirror::for_source_roots(&project.path().join("app"), &dirs).unwrap();
+        for real in [&main, &free, &java, &lib] {
+            let path = mirror.adapter_path(real).unwrap_or_else(|| panic!("{real:?} mirrored"));
+            assert_eq!(mirror.client_path(&path).as_ref(), Some(real));
+        }
+        assert!(mirror.adapter_path(&free).unwrap().ends_with("src/main/kotlin/com/x/Tier.kt"));
+        assert_eq!(mirror.adapter_path(&paid), None, "another flavor's copy stays out");
+        // Each folder is its own root, so main's Kotlin and Java don't share one.
+        assert_ne!(
+            mirror.adapter_path(&main).unwrap().components().nth(mirror.root().components().count()),
+            mirror.adapter_path(&java).unwrap().components().nth(mirror.root().components().count()),
+        );
     }
 }
