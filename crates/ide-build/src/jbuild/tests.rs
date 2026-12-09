@@ -618,6 +618,38 @@ fn an_api_change_from_a_failed_build_still_reaches_other_modules() {
 }
 
 #[test]
+fn reads_the_compile_time_constants_of_a_class_file() {
+    let Some((home, _)) = tools() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        "p/Api.java",
+        "package p;\npublic interface Api {\n  String BASE = \"/manage/api\";\n  String V1 = BASE + \"/1\";\n  int PORT = 8080; long BIG = 1L << 40; boolean ON = true; char SEP = '/'; double RATIO = 0.5;\n  java.util.List<String> NOT_CONSTANT = java.util.List.of();\n}\n",
+    );
+    let status = std::process::Command::new(home.join("bin/javac"))
+        .args(["-d", "out", "p/Api.java"])
+        .current_dir(tmp.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let constants = classfile::constant_fields(&fs::read(tmp.path().join("out/p/Api.class")).unwrap()).unwrap();
+    use classfile::ConstantValue as V;
+    assert_eq!(
+        constants,
+        [
+            ("BASE".to_owned(), V::String("/manage/api".into())),
+            ("V1".to_owned(), V::String("/manage/api/1".into())),
+            ("PORT".to_owned(), V::Integer(8080)),
+            ("BIG".to_owned(), V::Integer(1 << 40)),
+            ("ON".to_owned(), V::Boolean(true)),
+            ("SEP".to_owned(), V::Char('/')),
+            ("RATIO".to_owned(), V::Float(0.5)),
+        ]
+    );
+    assert_eq!(classfile::constant_fields(b"not a class"), None);
+}
+
+#[test]
 fn reads_what_a_class_file_declares() {
     let Some((home, _)) = tools() else { return };
     let tmp = tempfile::tempdir().unwrap();
@@ -723,6 +755,45 @@ fn javac_options_follow_the_compiler_configuration() {
     // JDK 8 has no --release: source and target instead.
     let old = javac_options(&set, &[], Path::new("/gen"), Some(8)).join(" ");
     assert!(old.contains("-source 1.8") && !old.contains("--release"), "{old}");
+}
+
+#[test]
+fn javac_options_keep_class_path_processors_running_on_jdk_23() {
+    let set = |release: Option<&str>, proc: Option<&str>, processor_path: Option<Vec<PathBuf>>| SourceSet {
+        output: PathBuf::from("/o"),
+        compiler: Some(CompilerConfig {
+            release: release.map(str::to_owned),
+            proc: proc.map(str::to_owned),
+            processor_path,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let proc = |set: &SourceSet, jdk: Option<u32>| {
+        javac_options(set, &[], Path::new("/gen"), jdk)
+            .into_iter()
+            .filter(|a| a.starts_with("-proc:"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(proc(&set(Some("8"), None, None), Some(25)), ["-proc:full"]);
+    assert_eq!(proc(&set(Some("17"), None, None), Some(23)), ["-proc:full"]);
+    assert_eq!(proc(&set(Some("23"), None, None), Some(23)), ["-proc:full"]);
+    assert_eq!(proc(&set(Some("23"), None, None), Some(25)), ["-proc:full"]);
+    // The usual Java 8 POM sets only `maven.compiler.source` / `target`.
+    let source_only = SourceSet {
+        output: PathBuf::from("/o"),
+        compiler: Some(CompilerConfig { source: Some("1.8".into()), target: Some("1.8".into()), ..Default::default() }),
+        ..Default::default()
+    };
+    assert_eq!(proc(&source_only, Some(25)), ["-proc:full"]);
+    assert!(proc(&set(Some("8"), None, None), Some(21)).is_empty());
+    assert!(proc(&set(Some("8"), None, None), None).is_empty());
+    assert_eq!(proc(&set(None, None, None), Some(25)), ["-proc:full"]);
+    // The project's choice, and Gradle's processor path (empty: Gradle runs no processors).
+    assert_eq!(proc(&set(Some("8"), Some("none"), None), Some(25)), ["-proc:none"]);
+    assert_eq!(proc(&set(Some("23"), Some("only"), None), Some(25)), ["-proc:only"]);
+    assert!(proc(&set(Some("8"), None, Some(Vec::new())), Some(25)).is_empty());
+    assert_eq!(proc(&set(Some("23"), None, Some(vec![PathBuf::from("/p.jar")])), Some(25)), ["-proc:full"]);
 }
 
 #[test]

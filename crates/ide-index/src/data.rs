@@ -55,6 +55,28 @@ pub(crate) fn mask_bit(b: u8) -> u64 {
     }
 }
 
+/// Spans are `u32`-addressed and [`Span::NONE`] starts at `u32::MAX`, so a text arena
+/// must stay below that length.
+#[cfg(not(test))]
+const ARENA_LIMIT: usize = u32::MAX as usize;
+
+#[cfg(not(test))]
+#[inline]
+fn arena_limit() -> usize {
+    ARENA_LIMIT
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_ARENA_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(u32::MAX as usize) };
+}
+
+/// Tests shrink the limit so they can reach it without gigabytes of text.
+#[cfg(test)]
+fn arena_limit() -> usize {
+    TEST_ARENA_LIMIT.get()
+}
+
 /// A substring of an interned text arena.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Span {
@@ -68,19 +90,13 @@ impl Span {
 
     /// Appends `s` to `arena`, returning the span it will occupy.
     ///
-    /// Spans are `u32`-addressed and `NONE` uses `u32::MAX` as its start, so an
-    /// arena that reaches that bound cannot be represented. Fail loudly here
-    /// instead of truncating the offsets: a wrapped span would make [`Self::get`]
-    /// slice unrelated text, or panic far from the actual cause.
+    /// [`IndexData::insert`] leaves out a file that would not fit, so this only
+    /// guards the invariant: a wrapped span would make [`Self::get`] slice
+    /// unrelated text, or panic far from the actual cause.
     #[inline]
     fn of(arena: &str, s: &str) -> Self {
-        let start = u32::try_from(arena.len()).expect("index text arena exceeded the 4 GiB span limit");
-        let len = u32::try_from(s.len()).expect("index text span exceeded the 4 GiB span limit");
-        assert!(
-            start != u32::MAX && start.checked_add(len).is_some(),
-            "index text arena exceeded the 4 GiB span limit"
-        );
-        Self { start, len }
+        assert!(arena.len() + s.len() < arena_limit(), "index text arena exceeded the 4 GiB span limit");
+        Self { start: arena.len() as u32, len: s.len() as u32 }
     }
 
     #[inline]
@@ -201,6 +217,8 @@ pub(crate) struct FileRow {
     pub ascii: bool,
     /// The slot holds a file; free slots keep a row so scans line up with `IndexData::files`.
     pub live: bool,
+    /// Mirrors [`FileEntry::ignored`] so file scans can skip VCS-ignored entries in [`HotFiles`].
+    pub ignored: bool,
 }
 
 impl FileRow {
@@ -283,6 +301,7 @@ impl HotFiles {
         row.sym_len = e.sym_len;
         row.sym_mask = sym_mask;
         row.live = true;
+        row.ignored = e.ignored;
     }
 
     fn remove(&mut self, slot: u32) {
@@ -293,6 +312,7 @@ impl HotFiles {
         row.sym_len = 0;
         row.sym_mask = 0;
         row.live = false;
+        row.ignored = false;
     }
 
     fn compact(&mut self) {
@@ -604,6 +624,8 @@ pub(crate) struct IndexData {
     free: Vec<u32>,
     pub file_count: u32,
     pub symbol_count: u32,
+    /// Files left out because a text arena had no room for them: the index is incomplete.
+    pub skipped: u32,
     /// Full passes over `by_path` made to remove folders.
     #[cfg(test)]
     pub key_scans: usize,
@@ -668,6 +690,7 @@ impl IndexData {
                     dir_mask: char_mask(entry.dir()),
                     ascii: entry.rel.is_ascii(),
                     live: true,
+                    ignored: entry.ignored,
                 },
             );
             self.by_path.insert(entry.path.clone(), slot as u32);
@@ -710,6 +733,7 @@ impl IndexData {
         e.mtime = mtime;
         e.size = size;
         e.ignored = ignored;
+        self.hot.rows[slot as usize].ignored = ignored;
         let e = self.files[slot as usize].as_ref()?;
         Some(self.record(e))
     }
@@ -727,7 +751,58 @@ impl IndexData {
         })
     }
 
-    pub(crate) fn insert(&mut self, mut entry: FileEntry, symbols: Vec<StoredSymbol>) {
+    /// Adds or replaces a file. A file whose text doesn't fit an arena is left out, along
+    /// with its previous version, and counted in `skipped`.
+    pub(crate) fn insert(&mut self, entry: FileEntry, symbols: Vec<StoredSymbol>) {
+        if !self.make_room(&entry, &symbols) {
+            // The old version's text is reclaimable once it is gone.
+            let replaced = self.remove(&entry.path).is_some();
+            if !replaced || !self.make_room(&entry, &symbols) {
+                if self.skipped == 0 {
+                    tracing::warn!(
+                        "index text storage is full; leaving out {} and any further file that doesn't fit",
+                        entry.path.display()
+                    );
+                } else {
+                    tracing::debug!("index text storage is full; leaving out {}", entry.path.display());
+                }
+                self.skipped += 1;
+                return;
+            }
+        }
+        self.insert_fitting(entry, symbols);
+    }
+
+    /// Whether `entry` fits every text arena, compacting the ones that hold dead text
+    /// and would otherwise overflow.
+    fn make_room(&mut self, entry: &FileEntry, symbols: &[StoredSymbol]) -> bool {
+        let old = self.by_path.get(&entry.path).and_then(|&slot| self.files[slot as usize].as_ref());
+        let file_text = match old {
+            Some(old) if old.rel == entry.rel => 0,
+            _ => entry.rel.len(),
+        };
+        let symbol_text = match old {
+            Some(old) if self.syms.same(old.sym_start, old.sym_len, symbols) => 0,
+            _ => symbols.iter().map(symbol_text_len).sum(),
+        };
+        let dir_text = if old.is_some() {
+            0
+        } else {
+            ancestors(entry).filter(|(rel, _)| !self.dirs.contains_key(*rel)).map(|(rel, _)| rel.len()).sum()
+        };
+        if !fits(&self.hot.text, file_text) && self.hot.dead_text > 0 {
+            self.hot.compact();
+        }
+        if !fits(&self.syms.text, symbol_text) && self.syms.dead_rows > 0 {
+            self.syms.compact(&mut self.hot.rows, &mut self.files);
+        }
+        if !fits(&self.dirs_hot.text, dir_text) && self.dirs_hot.dead > 0 {
+            self.dirs_hot.compact();
+        }
+        fits(&self.hot.text, file_text) && fits(&self.syms.text, symbol_text) && fits(&self.dirs_hot.text, dir_text)
+    }
+
+    fn insert_fitting(&mut self, mut entry: FileEntry, symbols: Vec<StoredSymbol>) {
         let sym_len = symbols.len() as u32;
         if let Some(&slot) = self.by_path.get(&entry.path) {
             let old = self.files[slot as usize].as_ref().expect("indexed slots are live");
@@ -774,6 +849,7 @@ impl IndexData {
                 dir_mask: char_mask(&entry.rel[..name_start as usize]),
                 ascii: entry.rel.is_ascii(),
                 live: true,
+                ignored: entry.ignored,
             },
         );
         self.files[slot as usize] = Some(entry);
@@ -860,6 +936,17 @@ impl IndexData {
     pub(crate) fn paths(&self) -> impl Iterator<Item = &PathBuf> {
         self.by_path.keys()
     }
+}
+
+/// Whether `extra` more bytes keep `arena` below [`arena_limit`].
+fn fits(arena: &str, extra: usize) -> bool {
+    arena.len().saturating_add(extra) < arena_limit()
+}
+
+/// The bytes [`SymTable::push`] interns for `s`.
+fn symbol_text_len(s: &StoredSymbol) -> usize {
+    let bases = s.bases.iter().map(String::len).sum::<usize>() + s.bases.len().saturating_sub(1);
+    s.name.len() + s.container.as_ref().map_or(0, String::len) + bases
 }
 
 /// The folders holding `e` (`rel` with a trailing `/`, absolute path), innermost first.
@@ -1077,6 +1164,47 @@ mod tests {
         insert_symbols(&mut d, "a.rs", vec![symbol("fresh")]);
         assert_eq!(d.syms.head.len(), 1, "dead symbol rows are reclaimed");
         assert_eq!((d.symbol_count, d.file_count), (1, 1));
+        assert_consistent(&d);
+    }
+
+    /// Shrinks the text arena limit for the current test thread.
+    struct ArenaLimit;
+
+    impl ArenaLimit {
+        fn set(limit: usize) -> Self {
+            TEST_ARENA_LIMIT.set(limit);
+            Self
+        }
+    }
+
+    impl Drop for ArenaLimit {
+        fn drop(&mut self) {
+            TEST_ARENA_LIMIT.set(u32::MAX as usize);
+        }
+    }
+
+    #[test]
+    fn a_file_that_does_not_fit_the_text_arena_is_skipped() {
+        let _limit = ArenaLimit::set(64);
+        let mut d = IndexData::default();
+        insert_symbols(&mut d, "a.rs", vec![symbol("first")]);
+        insert_symbols(&mut d, "b.rs", vec![symbol(&"x".repeat(80))]);
+        assert!(d.get(Path::new("/r/b.rs")).is_none(), "the overflowing file is left out");
+        assert!(d.get(Path::new("/r/a.rs")).is_some());
+        assert_eq!((d.file_count, d.symbol_count, d.skipped), (1, 1, 1));
+        assert_consistent(&d);
+
+        // A new version that doesn't fit drops the stale one instead of keeping it.
+        insert_symbols(&mut d, "a.rs", vec![symbol(&"y".repeat(80))]);
+        assert!(d.get(Path::new("/r/a.rs")).is_none());
+        assert_eq!((d.file_count, d.symbol_count, d.skipped), (0, 0, 2));
+        assert_consistent(&d);
+
+        // Space left by replaced files is reclaimed before a file is given up on.
+        insert_symbols(&mut d, "c.rs", vec![symbol(&"a".repeat(40))]);
+        insert_symbols(&mut d, "c.rs", vec![symbol(&"b".repeat(40))]);
+        assert_eq!(d.record(d.get(Path::new("/r/c.rs")).unwrap()).symbols[0].name, "b".repeat(40));
+        assert_eq!((d.file_count, d.symbol_count, d.skipped), (1, 1, 2));
         assert_consistent(&d);
     }
 

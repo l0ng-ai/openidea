@@ -26,7 +26,7 @@ import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { formatDateTime } from "@/platform/dateFormat";
 import { tx, useTxTemplate } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
-import { canDragOut, dragOut, isDraggingOut } from "@/platform/dragOut";
+import { canDragOut, canDragOutRemote, dragOut, dragOutRemote, isDraggingOut } from "@/platform/dragOut";
 import { nativeDropPoint } from "@/platform/nativeDrop";
 import { rootFor, validateProjectStructure, type RootFolder } from "@/platform/languageSettings";
 import { useDetectedRoots, useEffectiveRoots, useProjectRoots } from "@/platform/projectRoots";
@@ -882,7 +882,7 @@ export function ProjectView() {
     let nodes: ProjectNode[] = [];
     let paths: string[] = [];
     // What an OS drag out of the window carries: groups ("External Libraries") have no folder.
-    let outPaths: string[] = [];
+    let outNodes: ProjectNode[] = [];
     // Files and folders can be dropped on the agent composer as references; an
     // editor opens only files, so folders carry the trailing slash `findDirs`
     // uses and the editor leaves them out.
@@ -958,7 +958,7 @@ export function ProjectView() {
         // agent composer), and PyCharm drags it the same way; moving one inside the tree is not a
         // move we make, so it stays out of what an in-tree drop moves and out of an OS drag.
         paths = nodes.filter((n) => !n.root).map((n) => n.path);
-        outPaths = nodes.filter((n) => !n.group && !n.root).map((n) => n.path);
+        outNodes = nodes.filter((n) => !n.group && !n.root);
         if (!nodes.length) return cleanup();
         files = dragSession({
           type: FILES_DRAG,
@@ -973,11 +973,19 @@ export function ProjectView() {
       }
       // Leaving the window hands the files to an OS drag: the app they land on copies them.
       const viewport = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
-      if (outPaths.length && canDragOut() && isOutsideWindow(viewport, ev.clientX, ev.clientY)) {
-        const out = outPaths;
-        cleanup();
-        void dragOut(out);
-        return;
+      if (outNodes.length && isOutsideWindow(viewport, ev.clientX, ev.clientY)) {
+        if (canDragOut()) {
+          const out = outNodes.map((n) => n.path);
+          cleanup();
+          void dragOut(out);
+          return;
+        }
+        if (canDragOutRemote("remoteProject")) {
+          const out = outNodes.map((n) => ({ path: n.path, name: nameOf(n.path), isDir: n.dir }));
+          cleanup();
+          void dragOutRemote({ kind: "remoteProject" }, out);
+          return;
+        }
       }
       if (!pointer) scroller?.addEventListener("scroll", keep, { passive: true });
       pointer = { x: ev.clientX, y: ev.clientY };

@@ -453,7 +453,7 @@ function RenamePopup({ popup }: { popup: Extract<LspPopup, { kind: "rename" }> }
             if ((e.key === "ArrowDown" || e.key === "ArrowUp") && pick(e.key === "ArrowDown" ? 1 : -1))
               e.preventDefault();
           }}
-          invalid={!value.trim()}
+          invalid={!popup.allowEmpty && !value.trim()}
           aria-label="New name"
         />
         {suggestions.length > 1 && (
@@ -848,7 +848,15 @@ function PreviewDialog({ popup }: { popup: Extract<LspPopup, { kind: "preview" }
 
 /** Reformat File… (⌥⇧⌘L): scope and options, then Reformat Code. */
 function ReformatDialog({ popup }: { popup: Extract<LspPopup, { kind: "reformat" }> }) {
-  const [selectionOnly, setSelectionOnly] = useState(popup.hasSelection && popup.initial.selectionOnly);
+  type Scope = "changes" | "selection" | "file";
+  const [scope, setScope] = useState<Scope>(() =>
+    popup.hasSelection && popup.initial.selectionOnly
+      ? "selection"
+      : popup.hasVcsChanges && popup.initial.changedTextOnly
+        ? "changes"
+        : "file",
+  );
+  const selectionOnly = scope === "selection";
   const [optimizeImports, setOptimizeImports] = useState(popup.canOptimizeImports && popup.initial.optimizeImports);
   const [rearrange, setRearrange] = useState(popup.canRearrange && popup.initial.rearrange);
   return (
@@ -864,7 +872,7 @@ function ReformatDialog({ popup }: { popup: Extract<LspPopup, { kind: "reformat"
           autoFocus: true,
           onClick: () => {
             closePopup();
-            popup.onRun({ selectionOnly, optimizeImports, rearrange });
+            popup.onRun({ selectionOnly, changedTextOnly: scope === "changes", optimizeImports, rearrange });
           },
         },
         { label: "Cancel", role: "cancel" },
@@ -877,15 +885,22 @@ function ReformatDialog({ popup }: { popup: Extract<LspPopup, { kind: "reformat"
           </legend>
           <Radio
             name="reformat-scope"
+            checked={scope === "changes"}
+            disabled={!popup.hasVcsChanges}
+            onChange={() => setScope("changes")}
+            label="Only VCS changed text"
+          />
+          <Radio
+            name="reformat-scope"
             checked={selectionOnly}
             disabled={!popup.hasSelection}
-            onChange={() => setSelectionOnly(true)}
+            onChange={() => setScope("selection")}
             label="Selected text"
           />
           <Radio
             name="reformat-scope"
-            checked={!selectionOnly}
-            onChange={() => setSelectionOnly(false)}
+            checked={scope === "file"}
+            onChange={() => setScope("file")}
             label="Whole file"
           />
         </fieldset>
@@ -900,8 +915,8 @@ function ReformatDialog({ popup }: { popup: Extract<LspPopup, { kind: "reformat"
             label="Optimize imports"
           />
           <Checkbox
-            checked={rearrange && !selectionOnly}
-            disabled={!popup.canRearrange || selectionOnly}
+            checked={rearrange && scope === "file"}
+            disabled={!popup.canRearrange || scope !== "file"}
             onChange={setRearrange}
             label="Rearrange entries"
           />

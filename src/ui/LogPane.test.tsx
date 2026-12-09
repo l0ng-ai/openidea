@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { LogPane, type LogLine } from "./LogPane";
 
@@ -39,10 +40,13 @@ const runFrames = () =>
 beforeEach(() => {
   frames = [];
   vi.spyOn(window, "requestAnimationFrame").mockImplementation((fn) => frames.push(fn));
+  // jsdom has no layout: the setup makes every element 600px tall, but a log row is one code line.
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(22);
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
+  window.getSelection()?.removeAllRanges();
   useProject.setState({ settings: null });
 });
 
@@ -77,9 +81,34 @@ describe("LogPane", () => {
     render(<LogPane start={s.start} sourceKey="a" live ariaLabel="Log" />);
     for (let i = 0; i <= 5000; i++) s.push(`line ${i}`);
     runFrames();
-    const lines = screen.getByRole("log").children;
-    expect(lines).toHaveLength(5000);
-    expect(lines[0]?.textContent).toBe("line 1");
+    // Rows are virtualized: the container is as tall as the buffer, and the first mounted row is line 1.
+    const rows = screen.getByRole("log").firstElementChild as HTMLElement;
+    expect(rows.style.height).toBe(`${5000 * 22}px`);
+    expect(rows.firstElementChild?.textContent).toBe("line 1");
+  });
+
+  it("mounts only the rows near the viewport", () => {
+    const s = source();
+    render(<LogPane start={s.start} sourceKey="a" live ariaLabel="Log" />);
+    for (let i = 0; i < 500; i++) s.push(`line ${i}`);
+    runFrames();
+    const rows = screen.getByRole("log").firstElementChild!.children;
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.length).toBeLessThan(100);
+    expect(screen.queryByText("line 499")).toBeNull();
+  });
+
+  it("copies the whole buffer after Select All, though only the visible rows are mounted", () => {
+    usePlatform.setState({ os: "macos" });
+    const s = source();
+    render(<LogPane start={s.start} sourceKey="a" live ariaLabel="Log" />);
+    for (let i = 0; i < 500; i++) s.push(`line ${i}`);
+    runFrames();
+    const log = screen.getByRole("log");
+    fireEvent.keyDown(log, { key: "a", code: "KeyA", metaKey: true });
+    const setData = vi.fn();
+    fireEvent.copy(log, { clipboardData: { setData } });
+    expect(setData).toHaveBeenCalledWith("text/plain", Array.from({ length: 500 }, (_, i) => `line ${i}`).join("\n"));
   });
 
   it("restarts the source when a toggle flips", () => {

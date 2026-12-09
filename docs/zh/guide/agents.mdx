@@ -22,10 +22,12 @@ OpenIDEA 本身不带模型或账号：它启动你已安装并登录的 agent�
 | Qwen Code          | `qwen --experimental-acp`   | `qwen`                |
 | Qoder              | `qodercli --acp`            | `qodercli login`      |
 | Qoder CN           | `qoderclicn --acp`          | `qoderclicn login`    |
+| CodeBuddy Code     | `codebuddy --acp`           | `codebuddy`           |
 | Kimi CLI           | `kimi acp`                  | `kimi`                |
 | Goose              | `goose acp`                 | `goose configure`     |
 | Auggie             | `auggie --acp`              | `auggie login`        |
 | Kiro               | `kiro-cli acp`              | `kiro-cli login`      |
+| Jcode              | `jcode acp`                 | `jcode login`         |
 | Mistral Vibe       | `vibe-acp`                  | `vibe`                |
 | Hermes Agent       | `hermes acp`                | `hermes model`        |
 | Google Antigravity | `agy acp`                   | `agy acp --login`     |
@@ -96,6 +98,8 @@ Codex 有自己的项目信任设置。如果它禁用了当前项目的 `.codex
 
 右键点击链接并选择 **复制链接地址** 可复制它的 URL；**复制** 复制选中的文字。
 
+要让另一款已安装的智能体接手，在输入框工具栏选择 **选择接收下一条消息的智能体**。发送前，可以选择接手智能体的模型、推理强度和其他可用设置。如果当前轮次仍在运行，消息会排队等待。新智能体在同一工作目录继续，并在长度限制内收到最初的请求、最近的对话，以及工具名称和执行状态。请重新附上它需要的文件或图片。
+
 ### 权限
 
 agent 要运行命令或调用需要授权的工具时，任务中会显示请求，并归入 **等待输入**。从 agent 提供的选项中选择，例如 **允许一次**、**在此会话中允许**、**始终允许**、**拒绝**、**始终拒绝** 或 **拒绝并停止**。很多 agent 还有模式选择器，可以自动批准编辑甚至所有操作，请谨慎使用。
@@ -128,7 +132,7 @@ agent 运行过一个任务后，新任务会以它自动批准所有操作的�
 
 **设置 › 智能体 › 编程智能体**（也可以在 agent 选择器中点 **更多 Agent…**）列出了内置智能体和 ACP Registry 提供的智能体。
 
-- **内置**：每个内置 agent 的可执行文件是否在 `PATH` 中找到、指定 **自定义可执行文件** 的输入框、传给 agent 进程的 **环境变量**（格式为 `NAME=value; OTHER=value`；这些值保存在系统凭据存储中）以及登录方式。改动对新会话生效。如果 agent 是 npm 全局安装（例如 Claude Code、Codex、Gemini CLI），**检查更新** 会与 npm 的最新稳定版比较，点击 **更新至…** 即可更新这份安装。
+- **内置**：每个内置 agent 的可执行文件是否在 `PATH` 中找到、指定 **自定义可执行文件** 的输入框、传给 agent 进程的 **环境变量**（格式为 `NAME=value; OTHER=value`；这些值保存在系统凭据存储中）以及登录方式。改动对新会话生效。对于支持的内置智能体（例如 GitHub Copilot、Claude Code、Codex、Gemini CLI），**检查更新** 会将当前版本与 npm 最新稳定版比较：可写的 npm 全局安装或 OpenIDEA 托管安装可点击 **更新至…** 就地更新；非 npm 或只读的 `PATH` 安装可点击 **在 OpenIDEA 中安装 …** 切换到 OpenIDEA 托管副本（也可随时点击 **移除 OpenIDEA 托管副本** 恢复使用 `PATH`）。
 - **ACP 注册表**：[ACP Registry](https://agentclientprotocol.com) 中发布的 agent，可以搜索、**安装**、**更新** 和 **移除**。安装的 agent 保存在 OpenIDEA 的数据目录中；注册表提供 SHA-256 时会校验下载内容。
 
 对于支持的内置智能体，**安装 CLI** 会先显示要运行的 npm 命令。命令以当前用户的身份在项目主机上运行，包括本机、SSH 主机、WSL 发行版和开发容器。项目主机须已安装 Node.js 和 npm。OpenIDEA 将 CLI 安装到自己的数据目录，无需 sudo，找到可执行文件后即可**登录…**。如果没有**安装 CLI**按钮，请在项目主机上使用智能体厂商提供的安装程序。

@@ -284,6 +284,76 @@ async function expectNoSubmission(page: Page) {
   expect(await ipcCalls(page, "agent_create")).toEqual([]);
 }
 
+for (const delivery of ["queue", "send later", "/loop"] as const) {
+  test(`a handoff preserves the chosen recipient, model and effort with ${delivery}`, async ({ workbench: page }) => {
+    await seed(page, "editor", "task", "atlas", "running");
+    const recipient = {
+      ...provider,
+      id: "incoming",
+      name: "Incoming Agent",
+      config: [{ ...models, current: "swift" }],
+    };
+    await page.evaluate(
+      async ({ provider, recipient }) => {
+        const storePath = "/src/features/agents/store.ts";
+        const { useAgents } = await import(storePath);
+        window.__ipc.handlers.agent_providers = () => [provider, recipient];
+        window.__ipc.handlers.agent_refresh_models = () => ({
+          ...recipient,
+          provider: recipient.id,
+          refreshing: false,
+        });
+        window.__ipc.handlers.agent_prompt = () => null;
+        window.__ipc.handlers.agent_session_schedule_create = () => null;
+        useAgents.setState({ providers: [provider, recipient] });
+      },
+      { provider, recipient },
+    );
+    const chooser = page.getByRole("button", { name: "Choose Agent for Next Message" });
+    await expect(chooser).toHaveText("");
+    await chooser.click();
+    await page.getByRole("option", { name: recipient.name }).click();
+    await expect(chooser).toHaveText("");
+    await expect(chooser.locator("svg")).toHaveCount(2);
+    await expect(chooser).toHaveAccessibleDescription(recipient.name);
+    await expect(modelButton(page)).toHaveText("Swift");
+    await expectEffort(page, "Quick");
+    await chooseModel(page, "Atlas");
+    await effortLabel(page).click();
+    await page.getByRole("option", { name: "Deep" }).click();
+    await page.keyboard.press("Escape");
+    await expectEffort(page, "Deep");
+    expect(await ipcCalls(page, "agent_set_config")).toEqual([]);
+    const text = "Continue with these settings";
+    await box(page).fill(delivery === "/loop" ? `/loop 10m ${text}` : text);
+    if (delivery === "send later") {
+      await page.getByRole("button", { name: "Add Context", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Schedule or Loop Message", exact: true }).hover();
+      await page.getByRole("menuitem", { name: "Send in 15 minutes", exact: true }).click();
+    } else {
+      await box(page).press("Enter");
+    }
+    await expect
+      .poll(async () =>
+        delivery === "queue"
+          ? ipcCalls(page, "agent_prompt")
+          : (await ipcCalls(page, "agent_session_schedule_create")).map((call) => call.input),
+      )
+      .toContainEqual(
+        expect.objectContaining({
+          prompt: expect.objectContaining({
+            text,
+            targetProvider: recipient.id,
+            targetConfig: expect.arrayContaining([
+              { id: modelId, value: "atlas" },
+              { id: effortId, value: "budget-91" },
+            ]),
+          }),
+        }),
+      );
+  });
+}
+
 test("effort descriptions share a column regardless of label and description length", async ({
   workbench: page,
 }, testInfo) => {
