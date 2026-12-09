@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import styles from "../Session.module.css";
 import { revealRowsAt } from "./Stream";
@@ -33,5 +35,18 @@ describe("revealRowsAt", () => {
     const { el, rows } = stream(40, 1850);
     revealRowsAt(el, el.scrollHeight);
     expect(rows.some((row) => row.hasAttribute("data-near"))).toBe(false);
+  });
+});
+
+describe("session row layers", () => {
+  const css = readFileSync(resolve(import.meta.dirname, "../Session.module.css"), "utf8");
+
+  it("promotes only a row near the view to its own layer", () => {
+    const streamChildren = css.match(/(?:^|\n)\.stream > \* \{([^}]*)\}/)?.[1];
+    expect(streamChildren).toBeDefined();
+    expect(streamChildren).not.toMatch(/will-change/);
+    expect(css.match(/(?:^|\n)\.conversationRow\[data-near\] \{([^}]*)\}/)?.[1]).toMatch(
+      /will-change:\s*transform\s*;/,
+    );
   });
 });
