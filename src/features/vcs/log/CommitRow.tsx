@@ -8,6 +8,7 @@ import { IssueText } from "../issueLinks";
 import { type LogOptions } from "../logOptions";
 import { selectedCommits } from "../logStore";
 import { commitKey, commitRepo } from "../multiRoot";
+import { RepoColor } from "../RepoColor";
 import { repoName, useVcs } from "../store";
 import { CommitMessage, RefLabels } from "./CommitMessage";
 import { GraphCell } from "./GraphCell";
@@ -205,6 +206,7 @@ function CommitRowView({
           style={{ width: opts.columnWidths.repository ?? REPOSITORY_WIDTH }}
           title={commitRepo(c)!}
         >
+          <RepoColor root={commitRepo(c)!} className={styles.repositoryColor} />
           {repoName(commitRepo(c)!)}
         </span>
       )}

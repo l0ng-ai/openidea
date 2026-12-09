@@ -113,6 +113,8 @@ export interface TreeProps<T> {
   /** Custom row content (after the chevron). Defaults to icon + highlighted label + `getDetail`. */
   renderNode?: (node: T, state: TreeRowState) => ReactNode;
   getIcon?: (node: T, expanded: boolean) => IconName | (string & {}) | undefined;
+  /** Drawn in the icon's place instead of `getIcon`'s icon; `undefined` keeps the icon. */
+  renderIcon?: (node: T) => ReactNode;
   /** Muted trailing detail (e.g. a path next to the project root); may include styled content. */
   getDetail?: (node: T) => ReactNode;
   /** Native tooltip and accessible description for a row. */
@@ -319,6 +321,7 @@ export function Tree<T>(props: TreeProps<T>) {
     showLoadingRow,
     renderNode,
     getIcon,
+    renderIcon,
     getDetail,
     getColor,
     multiSelect = true,
@@ -944,6 +947,7 @@ export function Tree<T>(props: TreeProps<T>) {
               matches,
             };
             const icon = getIcon?.(row.node, row.expanded);
+            const customIcon = renderIcon?.(row.node);
             const detail = getDetail?.(row.node);
             const color = getColor?.(row.node);
             const tint = rowTint?.(row.node);
@@ -1013,7 +1017,9 @@ export function Tree<T>(props: TreeProps<T>) {
                   renderNode(row.node, state)
                 ) : (
                   <>
-                    {icon && <Icon name={icon} size={16} className={styles.icon} />}
+                    {customIcon !== undefined
+                      ? customIcon
+                      : icon && <Icon name={icon} size={16} className={styles.icon} />}
                     <HighlightedText
                       className={styles.label}
                       style={color ? { color } : undefined}
