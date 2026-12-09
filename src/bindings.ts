@@ -2033,7 +2033,7 @@ export const commands = {
 	 *  merged tree against `Settings`; that stack-hungry work must not run on the IPC (main) thread,
 	 *  whose 1 MiB stack overflows on project open (STATUS_STACK_OVERFLOW).
 	 */
-	projectWorkspaceMembers: () => typedError<WorkspaceMember[], IdeError>(__TAURI_INVOKE("project_workspace_members")),
+	projectWorkspaceMembers: () => typedError<WorkspaceMember_Serialize[], IdeError>(__TAURI_INVOKE("project_workspace_members")),
 	/**
 	 *  System Settings › HTTP Proxy › Check connection: GETs `url` through `proxy` as
 	 *  edited (not yet applied); the response status, or why there was none.
@@ -3386,9 +3386,17 @@ export const commands = {
 	windowToggleFullscreen: () => typedError<boolean, IdeError>(__TAURI_INVOKE("window_toggle_fullscreen")),
 	/**  Fills the work area without the platform zoom animation. Returns whether it is filled now. */
 	windowToggleZoom: () => typedError<boolean, IdeError>(__TAURI_INVOKE("window_toggle_zoom")),
+	/**  Attaches the trusted folder `path` to the window's project as a workspace member. */
 	workspaceAttach: (path: string) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("workspace_attach", { path })),
+	/**  New Workspace…: writes a workspace of `projects` named `name` at `path` and returns its root. */
 	workspaceCreate: (path: string, name: string, projects: string[]) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("workspace_create", { path, name, projects })),
+	/**
+	 *  The projects in `folders` (Build tool files, solutions, Cargo / Go / Node manifests…), for the
+	 *  workspace dialog's Add Projects. On the host the window's commands run on, so a remote window
+	 *  lists the remote machine's folders. Cancel with `cancel_request(request)`.
+	 */
 	workspaceDiscoverProjects: (request: RequestId, folders: string[]) => typedError<ProjectDiscovery, IdeError>(__TAURI_INVOKE("workspace_discover_projects", { request, folders })),
+	/**  Manage Workspace: renames the window's workspace and sets its projects. */
 	workspaceUpdate: (name: string, projects: string[]) => typedError<ProjectInfo_Serialize, IdeError>(__TAURI_INVOKE("workspace_update", { name, projects })),
 	/**
 	 *  Installed WSL distros, for the "Connect to WSL" picker. `wsl.exe` can stall while the WSL
@@ -5121,7 +5129,7 @@ export type AgentSettings_Deserialize = {
 	plugins?: AgentPluginSettings_Deserialize,
 	/**  Scheduled agent automations and headless scheduler host policies (`[agents.automations]`). */
 	automations?: AgentAutomationSettings_Deserialize,
-	/**  Where swarm members may run and with which agents (`[agents.swarm]`). User settings only. */
+	/**  Where swarm members may run and with which agents (`[agents.swarm]`). */
 	swarm?: AgentSwarmSettings_Deserialize,
 };
 
@@ -5216,7 +5224,7 @@ export type AgentSettings_Serialize = {
 	plugins: AgentPluginSettings_Serialize,
 	/**  Scheduled agent automations and headless scheduler host policies (`[agents.automations]`). */
 	automations: AgentAutomationSettings_Serialize,
-	/**  Where swarm members may run and with which agents (`[agents.swarm]`). User settings only. */
+	/**  Where swarm members may run and with which agents (`[agents.swarm]`). */
 	swarm: AgentSwarmSettings_Serialize,
 };
 
@@ -10323,8 +10331,11 @@ export type ExtractInterfaceInfo = {
 };
 
 /**  Framework facet attached to a module (Project Structure › Facets). */
-export type FacetConfig = {
-	/**  `"web"` | `"spring"` | `"jpa"`. */
+export type FacetConfig = FacetConfig_Serialize | FacetConfig_Deserialize;
+
+/**  Framework facet attached to a module (Project Structure › Facets). */
+export type FacetConfig_Deserialize = {
+	/**  `"groovy"` | `"hibernate"` | `"jpa"` | `"javaee"` | `"kotlin"` | `"spring"` | `"web"`. */
 	kind?: string,
 	/**  Module relative path (`"."` for root module). */
 	module?: string,
@@ -10332,6 +10343,22 @@ export type FacetConfig = {
 	descriptor?: string,
 	/**  Web resource root directory for Web facets (e.g. `src/main/webapp`). */
 	webRoot?: string,
+	/**  Servlet version used when creating a missing web.xml; empty for older settings. */
+	descriptorVersion?: string,
+};
+
+/**  Framework facet attached to a module (Project Structure › Facets). */
+export type FacetConfig_Serialize = {
+	/**  `"groovy"` | `"hibernate"` | `"jpa"` | `"javaee"` | `"kotlin"` | `"spring"` | `"web"`. */
+	kind: string,
+	/**  Module relative path (`"."` for root module). */
+	module: string,
+	/**  Deployment descriptor path (e.g. `src/main/webapp/WEB-INF/web.xml`, `src/main/resources/META-INF/persistence.xml`). */
+	descriptor: string,
+	/**  Web resource root directory for Web facets (e.g. `src/main/webapp`). */
+	webRoot: string,
+	/**  Servlet version used when creating a missing web.xml; empty for older settings. */
+	descriptorVersion?: string,
 };
 
 export type FetchRemoteResult = {
@@ -16014,7 +16041,9 @@ export type ProjectRoots = {
 	detected: SourceFolder[],
 };
 
-export type ProjectStructureSettings = {
+export type ProjectStructureSettings = ProjectStructureSettings_Serialize | ProjectStructureSettings_Deserialize;
+
+export type ProjectStructureSettings_Deserialize = {
 	/**  Project-relative folders, `/`-separated. */
 	sourceRoots?: string[],
 	testRoots?: string[],
@@ -16042,9 +16071,42 @@ export type ProjectStructureSettings = {
 	/**  Project-level libraries (`JAR`s / class folders / source archives). */
 	libraries?: ProjectLibrary[],
 	/**  Module framework facets (`web`, `spring`, `jpa`). */
-	facets?: FacetConfig[],
+	facets?: FacetConfig_Deserialize[],
 	/**  Packaging artifacts (`jar`, `war`, `warExploded`). */
 	artifacts?: ArtifactConfig[],
+};
+
+export type ProjectStructureSettings_Serialize = {
+	/**  Project-relative folders, `/`-separated. */
+	sourceRoots: string[],
+	testRoots: string[],
+	resourceRoots: string[],
+	testResourceRoots: string[],
+	/**  Excluded from the project tree, search and indexing. */
+	excluded: string[],
+	/**  Auto-detected roots (from `pom.xml`, `build.gradle`, `Cargo.toml`, …) the user unmarked. */
+	unmarked: string[],
+	/**  Content roots besides the project folder (absolute paths), shown and searched with it. */
+	contentRoots: string[],
+	/**  Other projects (absolute paths) this project depends on; indexed and navigable like content roots. */
+	dependencies: string[],
+	/**
+	 *  Per-workspace-member dependencies: member root (IPC path) → the roots it depends on.
+	 *  A member not listed here (or with an empty list) navigates only into itself.
+	 */
+	memberDependencies: { [key in string]: string[] },
+	/**  "Exclude files": `;`-separated name patterns (`*.log;tmp*`) excluded at any depth. */
+	excludeFiles: string,
+	/**  Project compiler output directory (relative to project root or absolute; empty = default). */
+	compilerOutput: string,
+	/**  Per-module SDK, language level, output paths and dependency overrides, keyed by module relative path (`"."` for root). */
+	modules: { [key in string]: ModuleStructureSettings },
+	/**  Project-level libraries (`JAR`s / class folders / source archives). */
+	libraries: ProjectLibrary[],
+	/**  Module framework facets (`web`, `spring`, `jpa`). */
+	facets: FacetConfig_Serialize[],
+	/**  Packaging artifacts (`jar`, `war`, `warExploded`). */
+	artifacts: ArtifactConfig[],
 };
 
 export type ProjectUpdateTarget = {
@@ -17904,7 +17966,7 @@ export type Settings_Deserialize = {
 	/**  Interpreters / toolchains per language (Python, Node.js, Rust, Go, TypeScript). */
 	languages?: LanguagesSettings_Deserialize,
 	/**  Project Structure: source / test / resource / excluded folders (project-relative). */
-	projectStructure?: ProjectStructureSettings,
+	projectStructure?: ProjectStructureSettings_Deserialize,
 	/**  Version Control (Git, Commit, Confirmation, Issue Navigation). */
 	vcs?: VcsSettings,
 	/**  Build, Execution, Deployment › Compiler (Build tool window). */
@@ -17987,7 +18049,7 @@ export type Settings_Serialize = {
 	/**  Interpreters / toolchains per language (Python, Node.js, Rust, Go, TypeScript). */
 	languages: LanguagesSettings_Serialize,
 	/**  Project Structure: source / test / resource / excluded folders (project-relative). */
-	projectStructure: ProjectStructureSettings,
+	projectStructure: ProjectStructureSettings_Serialize,
 	/**  Version Control (Git, Commit, Confirmation, Issue Navigation). */
 	vcs: VcsSettings,
 	/**  Build, Execution, Deployment › Compiler (Build tool window). */
@@ -18964,6 +19026,11 @@ export type SwarmMachineSettings_Deserialize = {
 	parallel?: number,
 	/**  Agent ids that may not be members here. */
 	excludedAgents?: string[],
+	/**
+	 *  Existing Git checkout of this project on the machine; its Git object store is
+	 *  borrowed via `objects/info/alternates` and its refs are excluded from push bundles.
+	 */
+	remoteRepoPath?: string | null,
 };
 
 /**  One machine of Settings › Agents › Swarm. */
@@ -18974,6 +19041,11 @@ export type SwarmMachineSettings_Serialize = {
 	parallel: number,
 	/**  Agent ids that may not be members here. */
 	excludedAgents?: string[],
+	/**
+	 *  Existing Git checkout of this project on the machine; its Git object store is
+	 *  borrowed via `objects/info/alternates` and its refs are excluded from push bundles.
+	 */
+	remoteRepoPath?: string | null,
 };
 
 export type SwarmMember = SwarmMember_Serialize | SwarmMember_Deserialize;
@@ -20336,10 +20408,24 @@ export type WorkspaceEditPrecondition = {
 };
 
 /**  A project attached to the window's project, with its own Project Structure. */
-export type WorkspaceMember = {
+export type WorkspaceMember = WorkspaceMember_Serialize | WorkspaceMember_Deserialize;
+
+/**  A project attached to the window's project, with its own Project Structure. */
+export type WorkspaceMember_Deserialize = {
 	root: IpcPath,
 	/**  Its project settings' Project Structure (not merged with the user settings). */
-	structure: ProjectStructureSettings,
+	structure: ProjectStructureSettings_Deserialize,
+	/**  Roots detected from its build files. */
+	detected: SourceFolder[],
+	/**  The name File › Rename Project… gave it, if any (else its folder name is shown). */
+	name: string | null,
+};
+
+/**  A project attached to the window's project, with its own Project Structure. */
+export type WorkspaceMember_Serialize = {
+	root: IpcPath,
+	/**  Its project settings' Project Structure (not merged with the user settings). */
+	structure: ProjectStructureSettings_Serialize,
 	/**  Roots detected from its build files. */
 	detected: SourceFolder[],
 	/**  The name File › Rename Project… gave it, if any (else its folder name is shown). */

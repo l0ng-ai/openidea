@@ -5253,6 +5253,7 @@ dependencies = [
  "serde_json",
  "specta",
  "tempfile",
+ "tokio",
  "tracing",
  "which",
 ]

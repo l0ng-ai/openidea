@@ -14,14 +14,17 @@ import { useContextMenuStore } from "@/ui/Menu";
 import { ChangesTree } from "../CommitView";
 import { initialChangelists, useChangelists } from "../changelists";
 import { setShowUnversionedSeparately, useCommit } from "../commitStore";
+import { currentChangeTree } from "../actions";
+import { stagingAreaOn } from "../staging";
 import { useVcs } from "../store";
 
 const label = "Show Unversioned Files Separately";
 
-function toggleSeparate() {
+function toggleSeparate(staging = false) {
   fireEvent.click(screen.getByRole("button", { name: "View Options" }));
   const item = useContextMenuStore.getState().menu!.items.find((i) => "label" in i && i.label === label);
-  expect(item).toMatchObject({ checked: useCommit.getState().showUnversionedSeparately });
+  const s = useCommit.getState() as { showUnversionedSeparately: boolean; showUnversionedSeparatelyStaging?: boolean };
+  expect(item).toMatchObject({ checked: staging ? s.showUnversionedSeparatelyStaging : s.showUnversionedSeparately });
   act(() => {
     (item as { run: () => void }).run();
     useContextMenuStore.setState({ menu: null });
@@ -37,6 +40,7 @@ describe("unversioned grouping in View Options", () => {
       groupByStaging: false,
       groupByRepo: true,
       showUnversionedSeparately: true,
+      showUnversionedSeparatelyStaging: false,
       diffPreview: false,
       commitDiffPreview: false,
       checks: new Map(),
@@ -82,14 +86,33 @@ describe("unversioned grouping in View Options", () => {
     expect(checkbox.getAttribute("aria-checked")).toBe("false");
   });
 
-  it("also merges untracked files when the Git staging area forces staging groups", () => {
+  it("lists untracked files under Unstaged Changes with the staging area, with a choice of its own", () => {
     useProject.setState({ settings: { vcs: { git: { stagingArea: true } } } as never });
-    render(<ChangesTree mode="commit" />);
-    toggleSeparate();
+    const view = render(<ChangesTree mode="commit" />);
     expect(screen.queryByText("Unversioned Files")).toBeNull();
     expect(screen.getByText("Unstaged Changes")).toBeTruthy();
     expect(screen.getByText("new.txt")).toBeTruthy();
+    expect(currentChangeTree().map((n) => n.group)).toEqual(["unstaged"]);
+    toggleSeparate(true);
+    expect(screen.getByText("Unversioned Files")).toBeTruthy();
+    expect(localStorage.getItem("openidea.vcs.showUnversionedSeparately.staging")).toBe("true");
+    expect(currentChangeTree().map((n) => n.group)).toEqual(["unstaged", "unversioned"]);
+    // The change lists keep their own setting.
+    expect(useCommit.getState().showUnversionedSeparately).toBe(true);
+    expect(localStorage.getItem("openidea.vcs.showUnversionedSeparately")).toBeNull();
     expect(useCommit.getState().groupByStaging).toBe(false);
+    toggleSeparate(true);
+    expect(screen.queryByText("Unversioned Files")).toBeNull();
+    expect(localStorage.getItem("openidea.vcs.showUnversionedSeparately.staging")).toBe("false");
+    view.unmount();
+  });
+
+  it("toggling with change lists leaves the staging area's choice alone", () => {
+    render(<ChangesTree mode="commit" />);
+    expect(stagingAreaOn()).toBe(false);
+    toggleSeparate();
+    expect(useCommit.getState().showUnversionedSeparatelyStaging).toBe(false);
+    expect(localStorage.getItem("openidea.vcs.showUnversionedSeparately.staging")).toBeNull();
   });
 
   it("remembers the choice when remounting the tree", () => {
@@ -108,8 +131,16 @@ describe("unversioned grouping persistence", () => {
     vi.resetModules();
   });
 
-  it("starts on with no stored choice", async () => {
+  it("starts on for change lists and off for the staging area with no stored choice", async () => {
     const { useCommit: fresh } = await import("../commitStore");
+    expect(fresh.getState().showUnversionedSeparately).toBe(true);
+    expect(fresh.getState().showUnversionedSeparatelyStaging).toBe(false);
+  });
+
+  it("loads the staging area's stored choice", async () => {
+    setShowUnversionedSeparately(true, true);
+    const { useCommit: fresh } = await import("../commitStore");
+    expect(fresh.getState().showUnversionedSeparatelyStaging).toBe(true);
     expect(fresh.getState().showUnversionedSeparately).toBe(true);
   });
 

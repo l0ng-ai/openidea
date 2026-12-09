@@ -31,6 +31,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use translate::{Translator, Update};
 
+use crate::SESSION_STATE_UPDATE;
 use crate::provider::ProviderSpec;
 
 /// How long the CLI gets to answer a control request.
@@ -1190,10 +1191,16 @@ impl Session {
                             update: json!({ "sessionUpdate": "available_commands_update", "availableCommands": st.settings.commands }),
                         });
                     }
-                    Some("session_state_changed") if msg.get("state").and_then(Value::as_str) == Some("idle") => {
-                        // A stopped turn whose result never came (stopped before it started).
-                        if st.turn.as_ref().is_some_and(|t| t.cancelled) {
+                    Some("session_state_changed") => {
+                        let state = msg.get("state").and_then(Value::as_str);
+                        if state == Some("idle") && st.turn.as_ref().is_some_and(|t| t.cancelled) {
+                            // A stopped turn whose result never came (stopped before it started).
                             finished = st.turn.take().map(|t| (t, TurnEnd::Stop("cancelled")));
+                        } else if let Some(state) = autonomous_state(&msg, st.turn.is_some()) {
+                            updates.push(Update {
+                                session: self.id.clone(),
+                                update: json!({ "sessionUpdate": SESSION_STATE_UPDATE, "state": state }),
+                            });
                         }
                     }
                     _ => updates.extend(st.tr.on_message(&msg)),
@@ -1501,6 +1508,19 @@ fn join_answers(items: &[&str]) -> String {
         )
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The state a session without a client prompt reported: an autonomous turn the agent
+/// started itself (a background task woke it), or its end.
+fn autonomous_state(msg: &Value, turn_active: bool) -> Option<&'static str> {
+    if turn_active {
+        return None;
+    }
+    match msg.get("state").and_then(Value::as_str) {
+        Some("running") => Some("running"),
+        Some("idle") => Some("idle"),
+        _ => None,
+    }
 }
 
 /// Whether `result` ends `turn`: it answers the turn's last message, or (stopped) any of

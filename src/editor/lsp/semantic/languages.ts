@@ -30,6 +30,8 @@ export interface SemanticToken {
   from: number;
   doc: Text;
   tree: Tree | undefined;
+  /** Set by the hook: whether the token is a local for rainbow colouring, overriding `isLocal`. */
+  local?: boolean;
 }
 
 /** Documentation of a language construct that has no source declaration. */
