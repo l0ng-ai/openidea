@@ -42,6 +42,7 @@
   user-select: text;
   cursor: text;
   position: relative;
+  container-type: inline-size;
 }
 .canvas {
   position: relative;
@@ -64,7 +65,9 @@
 }
 .time {
   flex: none;
-  width: 92px;
+  /* "12:52:39.123": in characters, so a larger code font does not wrap it. */
+  width: 12ch;
+  white-space: nowrap;
   color: var(--fg-subtle);
 }
 .pid {
@@ -91,6 +94,15 @@
 }
 .package:empty {
   display: none;
+}
+/* A narrow tool window keeps its width for the message: the process name and most of the tag go. */
+@container (max-width: 720px) {
+  .package {
+    display: none;
+  }
+  .tag {
+    max-width: 12ch;
+  }
 }
 .message {
   flex: 1;

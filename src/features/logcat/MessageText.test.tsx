@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MessageText, messageLinks } from "./MessageText";
+import { MessageText, messageLinks, sourceSet } from "./MessageText";
 
 const nav = vi.hoisted(() => ({
   nameCandidates: vi.fn(async (): Promise<string[]> => []),
@@ -121,4 +121,10 @@ describe("opening a frame", () => {
     render(<MessageText message="Displayed com.example.app/.Main: +312ms" />);
     expect(screen.queryByRole("link")).toBeNull();
   });
+});
+
+it("names a candidate by its source set", () => {
+  expect(sourceSet("/p/app/src/free/kotlin/com/example/app/Config.kt", "/p")).toBe("app/src/free");
+  expect(sourceSet("/p/core/src/main/java/com/example/core/Notes.java", "/p")).toBe("core/src/main");
+  expect(sourceSet("/p/scripts/Tool.kt", "/p")).toBe("scripts");
 });

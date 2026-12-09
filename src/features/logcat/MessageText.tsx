@@ -16,14 +16,30 @@ export function messageLinks(message: string): OutputLink[] {
   return findOutputLinks(message).filter((link) => link.kind === "url" || link.target.resolve === "name");
 }
 
+/** `app/src/free` for `<root>/app/src/free/kotlin/com/acme/Tier.kt`: what tells the candidates apart. */
+export function sourceSet(path: string, root: string): string {
+  const relative = path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
+  const dir = relative.slice(0, relative.lastIndexOf("/"));
+  const cut = ["/java/", "/kotlin/"].map((s) => `${dir}/`.indexOf(s)).filter((i) => i >= 0);
+  return cut.length ? dir.slice(0, Math.min(...cut)) : dir;
+}
+
 /** One project file opens at once; several (a class in two flavors' source sets) offer a chooser. */
 async function openFrame(target: FileTarget, anchor: PopupPoint) {
   const root = useProject.getState().project?.root ?? "/";
   const paths = target.className ? await nameCandidates(target) : [];
   if (paths.length < 2) return openTarget(target, root);
   const line = Math.max(0, (target.line ?? 1) - 1);
+  const outer = target.className!.split("$")[0]!;
+  const name = outer.slice(outer.lastIndexOf(".") + 1);
   const items = await locationItems(
-    paths.map((path) => ({ path, range: { start: { line, col: 0 }, end: { line, col: 0 } } })),
+    paths.map((path) => ({
+      path,
+      range: { start: { line, col: 0 }, end: { line, col: 0 } },
+      name,
+      kind: "class" as const,
+      container: sourceSet(path, root),
+    })),
   );
   openPopup({ kind: "list", anchor, title: tx`Choose Target File`, items });
 }
