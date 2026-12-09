@@ -67,7 +67,7 @@ import {
   classLocation,
   declarationKey,
   forgetInheritanceGraph,
-  forgetInheritanceGraphForChanged,
+  updateInheritanceGraphForChanged,
   inheritanceIndex,
   methodInOutline,
   pythonInheritanceGraph,
@@ -122,9 +122,8 @@ function watchChanges() {
   onIdeEvent("fsChanged", (e) => {
     if (!affectsMarkers([...e.created, ...e.modified, ...e.removed])) return;
     changes++;
-    // Saves of open documents keep the graph: a rebuild would re-serialise the whole
-    // project's index into the webview and freeze the editor (see the graph's comment).
-    forgetInheritanceGraphForChanged([...e.created, ...e.modified, ...e.removed]);
+    // A save of open documents patches their entries instead of refetching the whole graph.
+    updateInheritanceGraphForChanged([...e.created, ...e.modified, ...e.removed]);
     // A class added, moved or removed changes the targets and tooltips of the open
     // documents: re-render them instead of waiting for an edit or a settling server.
     for (const plugin of live) plugin.refreshSoon();

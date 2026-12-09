@@ -564,6 +564,7 @@ mobile_pair                                  outside_restricted desktop      bin
 nav_document_file                            always             project_host bindings async
 nav_index_definitions                        always             project_host bindings async
 nav_inheritance                              always             project_host bindings async
+nav_inheritance_of                           always             project_host bindings async
 nav_pytest_fixture_rename                    always             project_host bindings async
 nav_pytest_fixture_target                    always             project_host bindings async
 nav_pytest_fixture_usages                    always             project_host bindings async

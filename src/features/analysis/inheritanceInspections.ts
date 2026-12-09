@@ -25,7 +25,8 @@ import { lspRequest } from "@/editor/lsp/lsp";
 import {
   ancestryResolution,
   declarationKey,
-  forgetInheritanceGraphForChanged,
+  forgetInheritanceGraph,
+  updateInheritanceGraphForChanged,
   projectPythonIndex,
   type AncestryResolution,
   type InheritanceIndex,
@@ -481,12 +482,14 @@ function watchChanges() {
   };
   onIdeEvent("fsChanged", (e) => {
     const changed = [...e.created, ...e.modified, ...e.removed];
-    // Saves of open documents keep the graph: a rebuild would re-serialise the whole
-    // project's index into the webview and freeze the editor (see the graph's comment).
-    forgetInheritanceGraphForChanged(changed);
+    // A save of open documents patches their entries instead of refetching the whole graph.
+    updateInheritanceGraphForChanged(changed);
     if (changed.some(isPythonFile)) refreshAll();
   });
-  onServerSettled(refreshAll);
+  onServerSettled(() => {
+    forgetInheritanceGraph();
+    refreshAll();
+  });
   // Switching an inspection on or off in Settings applies to the open documents too: the
   // rules read the profile when they run, so a change must schedule a run.
   subscribeInspectionProfile(refreshAll);
