@@ -172,7 +172,6 @@ pub struct AgentSettings {
     #[specta(type = BTreeMap<String, AgentMcpServer>)]
     pub mcp_servers: BTreeMap<String, AgentMcpServer>,
     /// Custom MCP Registry base URL (`agents.mcpRegistryUrl`); empty = GitHub MCP Registry.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mcp_registry_url: String,
     /// How agent skills may run, keyed by skill name (`[agents.skills.<name>]`); `SKILL.md`
     /// files on disk are never modified.

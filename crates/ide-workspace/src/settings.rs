@@ -965,6 +965,17 @@ mod tests {
     }
 
     #[test]
+    fn mcp_registry_url_can_be_saved_and_cleared() {
+        let cfg = tempfile::tempdir().unwrap();
+        let store = SettingsStore::load(cfg.path(), None);
+        let key = "agents.mcpRegistryUrl";
+        store.set(SettingsScope::Global, key, json!("https://mcp.example.com")).unwrap();
+        assert_eq!(store.reload().agents.mcp_registry_url, "https://mcp.example.com");
+        store.set(SettingsScope::Global, key, json!("")).unwrap();
+        assert!(store.reload().agents.mcp_registry_url.is_empty());
+    }
+
+    #[test]
     fn custom_color_schemes_are_user_settings_and_survive_reload() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = tmp.path().join("cfg");
