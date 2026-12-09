@@ -1,6 +1,7 @@
 import type { AgentCapabilities, AgentEntry, AgentTask } from "@/bindings";
 import { useEffect, useMemo, useState } from "react";
-import { splitLeadingCd } from "../shellCommand";
+import { commandPreview, splitLeadingCd } from "../shellCommand";
+import { shellSummary } from "../shellSummary";
 import { useAgents } from "../store";
 
 export function providerName(id: string) {
@@ -66,10 +67,16 @@ export function shortTitle(task: Pick<AgentTask, "cwd">, title: string): string 
  * A command's title without the `cd <dir> &&` agents put before every call, and the folder it
  * moved to when that is not the task's own: the command is what tells calls apart.
  */
-export function commandTitle(task: Pick<AgentTask, "cwd">, title: string): { title: string; dir: string | null } {
+export function commandTitle(
+  task: Pick<AgentTask, "cwd">,
+  title: string | null | undefined,
+  fallbackTitle = "",
+): { title: string; dir: string | null } {
+  if (!title) return { title: shortTitle(task, fallbackTitle), dir: null };
   const { command, dir } = splitLeadingCd(title);
+  const preview = commandPreview(shortTitle(task, command));
   return {
-    title: shortTitle(task, command),
+    title: shellSummary(preview) ?? preview,
     dir: dir === "." || (dir !== null && sameFolder(dir, task.cwd)) ? null : dir,
   };
 }

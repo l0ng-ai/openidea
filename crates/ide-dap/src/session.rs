@@ -1394,6 +1394,21 @@ fn shorten_java_analyzer_classpath_with(
     windows: bool,
     temp_dir: &Path,
 ) -> ide_core::IdeResult<Option<PathBuf>> {
+    // The configuration's "Shorten command line": java-analyzer shortens a long line itself
+    // (an @argfile on JDK 9+), so only a chosen JAR manifest is made here.
+    match args.get("shortenCommandLine").and_then(Value::as_str) {
+        Some("none" | "argfile") => return Ok(None),
+        Some("jarmanifest") => {
+            let class_paths = json_string_list(args, "classPaths");
+            if class_paths.is_empty() {
+                return Ok(None);
+            }
+            let jar = ide_run::java_cmdline::pathing_jar(&class_paths, cwd, windows, temp_dir)?;
+            args["classPaths"] = json!([jar.to_string_lossy()]);
+            return Ok(Some(jar));
+        }
+        _ => {}
+    }
     let java = args.get("javaExec").and_then(Value::as_str).unwrap_or("java");
     let class_paths = json_string_list(args, "classPaths");
     let module_paths = json_string_list(args, "modulePaths");
@@ -1820,5 +1835,19 @@ mod tests {
         let replaced = long_args["classPaths"].as_array().unwrap();
         assert_eq!(replaced.len(), 1);
         assert_eq!(replaced[0].as_str().unwrap(), jar.to_string_lossy());
+
+        // The configuration's choice: None and @argfile leave the line to java-analyzer, a JAR
+        // manifest is made even for a short classpath.
+        for (choice, shortened) in [("none", false), ("argfile", false), ("jarmanifest", true)] {
+            let classpath = if shortened { short_cp.clone() } else { many.clone() };
+            let mut args = serde_json::json!({ "mainClass": "com.example.App", "classPaths": classpath, "shortenCommandLine": choice });
+            let jar = super::shorten_java_analyzer_classpath_with(&mut args, dir.path(), true, dir.path()).unwrap();
+            assert_eq!(jar.is_some(), shortened, "{choice}");
+            assert_eq!(
+                args["classPaths"].as_array().unwrap().len() == 1,
+                shortened || classpath.len() == 1,
+                "{choice}"
+            );
+        }
     }
 }

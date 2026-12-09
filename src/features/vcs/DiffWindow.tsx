@@ -16,6 +16,7 @@ import { isImeKey } from "@/platform/ime";
 import { call, commands, isTauri, type DiffLaunch } from "@/platform/ipc";
 import { projectFolder, useProject } from "@/platform/project";
 import { installDiffWindowSave } from "./diffWindowSave";
+import { installInclusionSync } from "./inclusionSync";
 import { restoreRemote } from "@/platform/remote";
 import { drawsOwnTitleBar, drawsWindowEdge, usePlatform } from "@/platform/platformInfo";
 import { Spinner, T, isPopupOpen, lazyComponent } from "@/ui";
@@ -100,6 +101,7 @@ export function activateDiffWindow(parent: string): () => void {
   let stopClose: (() => void) | undefined;
   let stopSave: (() => void) | undefined;
   let stopLaunch: (() => void) | undefined;
+  let stopInclusion: (() => void) | undefined;
   // A close prompt pauses file switches until the window stays open or closes.
   const enqueue = (run: () => Promise<void>) => {
     const next = pending.then(async () => {
@@ -294,6 +296,8 @@ export function activateDiffWindow(parent: string): () => void {
     setContext("vcsAvailable", roots.length > 0);
     await refreshNow();
     if (disposed) return;
+    // The commit checkboxes in this window follow the project window's and report back (#9046).
+    stopInclusion = installInclusionSync(parent);
     useDiff.setState({ project: project.name });
     const off = await native.listen(LAUNCH_EVENT, readLaunch);
     if (disposed) {
@@ -308,6 +312,7 @@ export function activateDiffWindow(parent: string): () => void {
     stopClose?.();
     stopSave?.();
     stopLaunch?.();
+    stopInclusion?.();
     unregisterSave();
     unregisterToEditor();
     unregisterFontZoom();

@@ -74,10 +74,11 @@ import {
   trackNetworkOnline,
   trackPromptHistory,
   useAgents,
+  sessionLocation,
 } from "./store";
 import { useSwarms } from "./swarm";
 import { TaskStatusMark } from "./TaskStatusMark";
-import { taskActions, useAgentsHeaderMenu } from "./taskActions";
+import { commitSessionTitle, taskActions, useAgentsHeaderMenu } from "./taskActions";
 import { installReadAloud } from "./readAloud";
 import { replyActions } from "./replyActions";
 import { copyImageAction } from "./imageActions";
@@ -200,6 +201,10 @@ export function activate(): () => void {
       title: (input) => {
         const data = input.data as { task: string; title?: string };
         return useAgents.getState().tasks.get(data.task)?.title ?? data.title ?? "Agent Task";
+      },
+      rename: (input, title) => {
+        const task = (input.data as { task?: string } | undefined)?.task;
+        if (task) return commitSessionTitle(task, title);
       },
       icon: (input) => {
         const task = useAgents.getState().tasks.get((input.data as { task: string }).task);
@@ -406,8 +411,12 @@ export function activate(): () => void {
         run: ({ arg }) => {
           if (typeof arg === "string") return refreshTaskModels(arg);
           if (arg === null) return refreshModels(); // Explicitly invoked by the New Task picker.
-          const { sessionLocation, docked, homeOpen } = useAgents.getState();
-          if (sessionLocation === "toolWindow" && (homeOpen || docked) && toolWindowService().isVisible(TOOL_WINDOW)) {
+          const { docked, homeOpen } = useAgents.getState();
+          if (
+            sessionLocation() === "toolWindow" &&
+            (homeOpen || docked) &&
+            toolWindowService().isVisible(TOOL_WINDOW)
+          ) {
             return !homeOpen && docked ? refreshTaskModels(docked) : refreshModels();
           }
           const active = maybeEditorService()?.activeInput?.();

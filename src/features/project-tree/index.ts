@@ -16,6 +16,7 @@ import { folderIconName } from "@/ui";
 import {
   localChangedPaths,
   notifyProjectViewExpanded,
+  provideProjectItemMenu,
   provideProjectViewExpanded,
   provideProjectViewSelection,
   registerOverlay,
@@ -29,6 +30,7 @@ import {
 } from "@/workbench/contributions";
 import { registerPluginPaneActions, registerProjectActions } from "./actions";
 import { clearLibraryProbeCache } from "./addLibrary";
+import { projectItemMenuItems } from "./itemMenu";
 import { AddLibraryDialogHost } from "./AddLibraryDialog";
 import { mavenExternalRoots } from "./mavenRoots";
 import { gradleModuleGroups } from "./moduleGroups";
@@ -303,7 +305,10 @@ export function activate(): () => void {
   };
   if (typeof window !== "undefined") window.addEventListener("focus", onWindowFocus);
 
+  provideProjectItemMenu(projectItemMenuItems);
+
   const disposers = [
+    () => provideProjectItemMenu(undefined),
     () => {
       if (typeof window !== "undefined") window.removeEventListener("focus", onWindowFocus);
     },

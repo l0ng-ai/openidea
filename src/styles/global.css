@@ -323,6 +323,11 @@ a:hover {
   -webkit-font-smoothing: none;
 }
 
+/* Hints for keys (↑ ↓ Navigate, ↵ Insert, Esc Close) mean nothing without a keyboard. */
+:root[data-touch] [data-keyboard-hints] {
+  display: none;
+}
+
 /* Plugin foreground pairs. The mark sets only these two variables; this rule
    is the only place that turns them into a colour. Light uses the light pair.
    Dark and high-contrast dark use the dark pair. */

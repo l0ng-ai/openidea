@@ -1,7 +1,7 @@
 /**
  * The message box of the New Task page and of sessions: `@` file and folder references
  * (project index search) shown as chips, `/` agent commands, `>` quotes as blocks, ↑ / ↓
- * history, pasted or dropped images, files dropped from outside the project as attachments,
+ * history, pasted or dropped images, files added from outside the project as attachments,
  * pasted project paths as references, pasted links (over selected text as `[text](url)`, a GitHub
  * link to a file of this repository as a reference to it), Shift+Tab to cycle the agent's mode. Its draft lives
  * in the store under `id`; the text there is what's sent (see `composerEditor`).
@@ -46,7 +46,8 @@ import { isRemoteWindow } from "@/platform/remote";
 import { isMacHost, registerKeyClaim } from "@/platform/keymap";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { copySourceOf } from "@/platform/clipboardSource";
-import { readClipboardText } from "@/platform/clipboard";
+import { isWebMode } from "@/platform/webBridge";
+import { readClipboardPlainText, readClipboardText } from "@/platform/clipboard";
 import { blobLink, blobPathCandidates, isRemoteOf, markdownLink, pastedUrl } from "./composerLinks";
 import {
   EDITOR_TAB_MIME,
@@ -1049,7 +1050,7 @@ export function Composer(props: ComposerProps) {
 
   /**
    * Adds paths as `@` references (a file or a folder), each once. A path outside the workspace's
-   * projects is attached when `attachOutside` (an OS drop in a local window), else skipped with a
+   * projects is attached when `attachOutside` (local clipboard or drop), else skipped with a
    * notice.
    */
   const addPaths = useCallback(
@@ -1125,6 +1126,34 @@ export function Composer(props: ComposerProps) {
     };
   }, [id]);
 
+  const addLocalFiles = useCallback(
+    async (rawPaths: readonly string[], insert = rememberImageCaret()) => {
+      const paths = rawPaths.map(ipcPath);
+      if (!paths.some((path) => IMAGE_EXTENSIONS.test(path))) {
+        insert([]);
+        addPaths(paths, true);
+        return;
+      }
+      const view = viewRef.current;
+      const entries = await Promise.all(
+        paths.map(async (path) => {
+          const url = IMAGE_EXTENSIONS.test(path)
+            ? await invokeLocal<string>("fs_read_image", { path }).catch(() => null)
+            : null;
+          const image = url ? imageFromDataUrl(url, basename(path)) : null;
+          return [path, image && (image.data.length * 3) / 4 <= MAX_IMAGE_BYTES ? image : null] as const;
+        }),
+      );
+      if (!view || viewRef.current !== view || view.state.readOnly) return insert([]);
+      insert(entries.flatMap(([, image]) => (image ? [image] : [])));
+      addPaths(
+        entries.flatMap(([path, image]) => (image ? [] : [path])),
+        true,
+      );
+    },
+    [addPaths, rememberImageCaret],
+  );
+
   const fitsLimit = (name: string, size: number) => {
     if (size <= MAX_IMAGE_BYTES) return true;
     notifications().notify({
@@ -1135,11 +1164,10 @@ export function Composer(props: ComposerProps) {
     return false;
   };
 
-  const readImageFiles = (picked: Iterable<File>) => {
+  const readImageFiles = (picked: Iterable<File>, insert = rememberImageCaret()) => {
     const files = [...picked].filter((file) => file.type.startsWith("image/") && fitsLimit(file.name, file.size));
-    if (!files.length) return;
-    const insert = rememberImageCaret();
-    void Promise.all(
+    if (!files.length) return insert([]);
+    return Promise.all(
       files.map(
         (file) =>
           new Promise<AgentImage | null>((resolve) => {
@@ -1153,18 +1181,6 @@ export function Composer(props: ComposerProps) {
       (images) => insert(images.filter((image) => image !== null)),
       () => insert([]),
     );
-  };
-
-  const pasteClipboardImage = async () => {
-    const insert = rememberImageCaret();
-    try {
-      const url = await call(commands.clipboardImage());
-      const image = url ? imageFromDataUrl(url, "image") : null;
-      insert(image && fitsLimit("image", (image.data.length * 3) / 4) ? [image] : []);
-    } catch (error) {
-      insert([]);
-      throw error;
-    }
   };
 
   /**
@@ -1332,36 +1348,61 @@ export function Composer(props: ComposerProps) {
     return true;
   };
 
+  const pasteSmartText = (plain: string, view: EditorView) =>
+    pasteCopied(plain, view) || pasteLink(plain, view) || pastePath(plain, view) || pasteLong(plain, view);
+
+  const insertPastedText = (plain: string, view: EditorView) => {
+    if (!pasteSmartText(plain, view))
+      view.dispatch(view.state.replaceSelection(plain), { userEvent: "input.paste", scrollIntoView: true });
+    view.focus();
+  };
+
+  // The webview hides absolute paths. Read the native file list before using its text or image flavor.
+  const pasteNative = async (view: EditorView, transfer?: { plain: string; images: File[] }) => {
+    const insert = rememberImageCaret();
+    try {
+      const paths = await call(commands.clipboardFileList()).catch(() => []);
+      if (viewRef.current !== view || view.state.readOnly) return;
+      if (paths.length) return await addLocalFiles(paths, insert);
+      if (transfer?.images.length) return await readImageFiles(transfer.images, insert);
+      const plain = transfer ? transfer.plain : await readClipboardPlainText();
+      if (viewRef.current !== view || view.state.readOnly) return;
+      if (plain) return insertPastedText(plain, view);
+
+      const url = await call(commands.clipboardImage());
+      const image = url ? imageFromDataUrl(url, "image") : null;
+      insert(image && fitsLimit("image", (image.data.length * 3) / 4) ? [image] : []);
+    } finally {
+      insert([]);
+    }
+  };
+
   const onPaste = (e: ClipboardEvent, view: EditorView): boolean => {
     const data = e.clipboardData;
     if (!data) return false;
     const rawPaste = Date.now() <= pasteRawUntilRef.current;
     pasteRawUntilRef.current = 0;
-    const pasted = [...data.files].filter((f) => f.type.startsWith("image/"));
-    if (pasted.length) {
+    if (view.state.readOnly) return false;
+    const plain = data.getData("text/plain");
+    if (rawPaste && plain) return false;
+    const files = Array.from(data.files);
+    const images = files.filter((f) => f.type.startsWith("image/"));
+    const desktop = isTauri() && !isWebMode();
+    if (images.length && (!desktop || images.length === files.length)) {
       e.preventDefault();
-      readImageFiles(pasted);
+      void readImageFiles(images);
       return true;
     }
-    if (isTauri() && !data.types.length) {
-      // CodeMirror would otherwise paste empty text over the selection.
+    const types = Array.from(data.types);
+    const uriList = types.includes("text/uri-list") ? data.getData("text/uri-list") : "";
+    if (desktop && (files.length || types.includes("Files") || !types.length || uriList.startsWith("file:"))) {
       e.preventDefault();
-      pasteClipboardImage().catch((error: unknown) =>
-        notifications().notify({
-          level: "error",
-          title: tx("Cannot insert image"),
-          body: String(error),
-        }),
+      void pasteNative(view, { plain: plain || uriList, images }).catch((error: unknown) =>
+        notifications().notify({ level: "error", title: tx("Cannot paste"), body: String(error) }),
       );
       return true;
     }
-    const plain = data.getData("text/plain");
-    if (rawPaste) return false;
-    if (plain && pasteCopied(plain, view)) {
-      e.preventDefault();
-      return true;
-    }
-    if (plain && (pasteLink(plain, view) || pastePath(plain, view) || pasteLong(plain, view))) {
+    if (!rawPaste && plain && pasteSmartText(plain, view)) {
       e.preventDefault();
       return true;
     }
@@ -1405,23 +1446,14 @@ export function Composer(props: ComposerProps) {
               run: () =>
                 void (async () => {
                   try {
+                    if (isTauri() && !isWebMode()) {
+                      await pasteNative(view);
+                      return;
+                    }
                     const plain = await readClipboardText();
                     if (!view.dom.isConnected || view.state.readOnly) return;
                     if (plain) {
-                      if (
-                        !pasteCopied(plain, view) &&
-                        !pasteLink(plain, view) &&
-                        !pastePath(plain, view) &&
-                        !pasteLong(plain, view)
-                      ) {
-                        view.dispatch(view.state.replaceSelection(plain), {
-                          userEvent: "input.paste",
-                          scrollIntoView: true,
-                        });
-                      }
-                      view.focus();
-                    } else if (isTauri()) {
-                      await pasteClipboardImage();
+                      insertPastedText(plain, view);
                     } else {
                       view.focus();
                       document.execCommand("paste");
@@ -1494,28 +1526,7 @@ export function Composer(props: ComposerProps) {
           }
           setFileOver(false);
           if (p.type !== "drop" || !p.paths.length || !inBox(p.position)) return;
-          const paths = p.paths.map(ipcPath);
-          if (!paths.some((path) => IMAGE_EXTENSIONS.test(path))) {
-            addPaths(paths, true);
-            return;
-          }
-          const insert = rememberImageCaret();
-          void Promise.all(
-            paths.map(async (path) => {
-              const url = IMAGE_EXTENSIONS.test(path)
-                ? await invokeLocal<string>("fs_read_image", { path }).catch(() => null)
-                : null;
-              const image = url ? imageFromDataUrl(url, basename(path)) : null;
-              return [path, image && (image.data.length * 3) / 4 <= MAX_IMAGE_BYTES ? image : null] as const;
-            }),
-          ).then((entries) => {
-            if (disposed) return;
-            insert(entries.flatMap(([, image]) => (image ? [image] : [])));
-            addPaths(
-              entries.flatMap(([path, image]) => (image ? [] : [path])),
-              true,
-            );
-          });
+          void addLocalFiles(p.paths);
         })
         .then((u) => {
           if (disposed) u();
@@ -1526,7 +1537,7 @@ export function Composer(props: ComposerProps) {
       disposed = true;
       unlisten?.();
     };
-  }, [addPaths, rememberImageCaret]);
+  }, [addLocalFiles]);
 
   // Files and folders dragged from the Project view, changed files dragged from the Commit tool
   // window, and file tabs dragged from the editor: the same `@` references.
@@ -1942,7 +1953,7 @@ export function Composer(props: ComposerProps) {
               );
             }}
           />
-          <div className={styles.popupFooter} aria-hidden="true">
+          <div className={styles.popupFooter} aria-hidden="true" data-keyboard-hints="">
             <span>
               <kbd>↑</kbd>
               <kbd>↓</kbd> {tx("Navigate")}
