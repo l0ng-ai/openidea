@@ -578,8 +578,6 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "hi");
     }
 
-    /// Debugging a file puts the JDWP agent (and the configuration's VM options) before the
-    /// file; the compile-and-run rewrite keeps them in front of `-cp` and the program
     /// A project made in the IDE has no Eclipse `.classpath`: the library added in Project
     /// Structure › Libraries is what the file compiles and runs against (#8911). Skipped
     /// when no JDK is configured.
