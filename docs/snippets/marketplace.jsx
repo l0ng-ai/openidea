@@ -19,7 +19,6 @@ export const Marketplace = ({ catalog: pluginCatalog, lang = "en" }) => {
       popular: "Popular",
       az: "A–Z",
       category: "Category",
-      official: "Official",
       empty: (q) => `No plugins match “${q}”.`,
       buildEyebrow: "Build a plugin",
       buildTitle: "Ship your plugin to every OpenIDEA user.",
@@ -71,7 +70,6 @@ export const Marketplace = ({ catalog: pluginCatalog, lang = "en" }) => {
       popular: "最热门",
       az: "按名称",
       category: "分类",
-      official: "官方",
       empty: (q) => `没有与“${q}”匹配的插件。`,
       buildEyebrow: "开发插件",
       buildTitle: "把你的插件交到每一位 OpenIDEA 用户手中。",
@@ -245,10 +243,7 @@ export const Marketplace = ({ catalog: pluginCatalog, lang = "en" }) => {
                 {pluginIcon(p, 44)}
                 <div className="oi-mk-card-title">
                   <h3>{p.name}</h3>
-                  <span>
-                    {p.publisher}
-                    {p.official && <b className="oi-mk-badge">{t.official}</b>}
-                  </span>
+                  <span>{p.publisher}</span>
                 </div>
               </div>
               <p>{p.description}</p>
@@ -336,10 +331,7 @@ export const Marketplace = ({ catalog: pluginCatalog, lang = "en" }) => {
               {pluginIcon(current, 64)}
               <div className="oi-mk-card-title">
                 <h3>{current.name}</h3>
-                <span>
-                  {current.publisher}
-                  {current.official && <b className="oi-mk-badge">{t.official}</b>}
-                </span>
+                <span>{current.publisher}</span>
               </div>
             </div>
             <p className="oi-mk-dialog-desc">{current.description}</p>
