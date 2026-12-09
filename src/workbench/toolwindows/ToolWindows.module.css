@@ -597,3 +597,13 @@
     transition: none;
   }
 }
+
+.surface {
+  display: contents;
+}
+.detached {
+  display: flex;
+  height: 100vh;
+  min-width: 0;
+  background: var(--bg-island);
+}
