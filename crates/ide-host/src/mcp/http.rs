@@ -121,18 +121,6 @@ fn redact_urls(s: &str) -> String {
     out
 }
 
-/// The first `< file` include that does not resolve (symlinks followed) to a file under `root`.
-fn include_outside_project<'a>(includes: &'a [String], base: &Path, root: &Path) -> Option<&'a str> {
-    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    includes
-        .iter()
-        .find(|inc| {
-            inc.contains("{{")
-                || !std::fs::canonicalize(base.join(inc.as_str())).is_ok_and(|resolved| resolved.starts_with(&root))
-        })
-        .map(String::as_str)
-}
-
 fn http_run_request() -> Tool {
     Tool::new(
         "http_run_request",
@@ -166,11 +154,11 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
             // An include is read and sent as the request body: keep it inside the project.
             let includes = ide_http::body_files(&text, index);
             let base = path.parent().map(Path::to_path_buf).unwrap_or_default();
-            if let Some(inc) = include_outside_project(&includes, &base, call.root()) {
+            if let Some(inc) = ide_http::outside_project(&includes, &base, call.root()) {
                 return Err(IdeError::invalid(format!("body file `{inc}` is outside the project")));
             }
             // Prepare before confirm so the dialog shows the real destination (after env substitution).
-            let mut globals = call.project().http_globals.lock().clone();
+            let globals = call.project().http_globals.lock().clone();
             let prepared = ide_http::prepare_run(&input, &globals)?;
             let subject = prepared
                 .request
@@ -197,8 +185,8 @@ The `url` field in the result is as written in the file (unsubstituted); transpo
             // Exactly the request the user approved: preparing it again would read the
             // environment files again, which may name another destination by now.
             let redact_url = prepared.request.url.clone();
-            let exchange = ide_http::execute_prepared(prepared, Some(&path), &mut globals, &call.cancel).await?;
-            *call.project().http_globals.lock() = globals;
+            let (exchange, delta) = ide_http::execute_prepared(prepared, Some(&path), &globals, &call.cancel).await?;
+            delta.apply(&mut call.project().http_globals.lock());
             let history = call.project().http_history.clone();
             let saved = exchange.clone();
             let _ = call.host().blocking(move || history.add(&saved)).await;
@@ -271,14 +259,14 @@ mod tests {
         std::fs::write(root.join("body.json"), "{}").unwrap();
         std::fs::write(&outside, "key").unwrap();
         let inc = |s: &str| vec![s.to_owned()];
-        assert_eq!(include_outside_project(&inc("body.json"), &root, &root), None);
-        assert!(include_outside_project(&inc("../secret.txt"), &root, &root).is_some());
-        assert!(include_outside_project(&inc(outside.to_str().unwrap()), &root, &root).is_some());
-        assert!(include_outside_project(&inc("{{file}}"), &root, &root).is_some());
+        assert_eq!(ide_http::outside_project(&inc("body.json"), &root, &root), None);
+        assert!(ide_http::outside_project(&inc("../secret.txt"), &root, &root).is_some());
+        assert!(ide_http::outside_project(&inc(outside.to_str().unwrap()), &root, &root).is_some());
+        assert!(ide_http::outside_project(&inc("{{file}}"), &root, &root).is_some());
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&outside, root.join("link.json")).unwrap();
-            assert!(include_outside_project(&inc("link.json"), &root, &root).is_some());
+            assert!(ide_http::outside_project(&inc("link.json"), &root, &root).is_some());
         }
     }
 

@@ -86,8 +86,8 @@ async fn sent_by_the_client(dir: &Path, text: &str, listener: &TcpListener) -> O
     let file = dir.join("requests.http");
     let cancel = CancellationToken::new();
     let input = RunInput { text, index: 0, file: Some(&file), root: Some(dir), env: None };
-    let mut globals = Default::default();
-    let both = async { tokio::join!(ide_http::run(input, &mut globals, &cancel), receive(listener)).1 };
+    let globals = Default::default();
+    let both = async { tokio::join!(ide_http::run(input, &globals, &cancel), receive(listener)).1 };
     tokio::time::timeout(Duration::from_secs(5), both).await.ok()
 }
 

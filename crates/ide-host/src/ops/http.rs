@@ -41,11 +41,11 @@ pub async fn http_execute(
         root: Some(&project.root),
         env: env.as_deref(),
     };
-    let mut globals = project.http_globals.lock().clone();
-    let result = ide_http::run(input, &mut globals, &cancel).await;
-    *project.http_globals.lock() = globals;
+    let globals = project.http_globals.lock().clone();
+    let result = ide_http::run(input, &globals, &cancel).await;
     host.end_request(request);
-    let exchange = result?;
+    let (exchange, delta) = result?;
+    delta.apply(&mut project.http_globals.lock());
     let history = project.http_history.clone();
     let saved = exchange.clone();
     tokio::task::spawn_blocking(move || {

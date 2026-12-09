@@ -563,11 +563,12 @@ mod tests {
             crate::RunInput { text: &text, index: 0, file: Some(&file), root: Some(tmp.path()), env: Some("dev") };
         let exchange = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            crate::run(input, &mut HashMap::new(), &CancellationToken::new()),
+            crate::run(input, &HashMap::new(), &CancellationToken::new()),
         )
         .await
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .0;
         let expected = r#"{"id":123456789012345678901234567890,"amount":1.0000000000000000002,"tiny":1e-400}"#;
         let (headers, body) = server.await.unwrap();
         assert_eq!(headers.lines().next().unwrap(), "POST /echo?id=123456789012345678901234567890 HTTP/1.1");
@@ -790,7 +791,7 @@ mod tests {
             "GET http://127.0.0.1:{port}/api/get/html?\n    firstname=John&\n    lastname=Doe&\n    town=Freetown\nAccept: */*\n"
         );
         let input = crate::RunInput { text: &text, index: 0, file: None, root: None, env: None };
-        let exchange = crate::run(input, &mut HashMap::new(), &CancellationToken::new()).await.unwrap();
+        let exchange = crate::run(input, &HashMap::new(), &CancellationToken::new()).await.unwrap().0;
         let (head, _) = &server.await.unwrap()[0];
         assert_eq!(
             head.lines().next().unwrap(),

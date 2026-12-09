@@ -25,7 +25,7 @@ pub use env::Environments;
 pub use exec::{HttpResponse, PreparedRequest};
 pub use history::{History, HistoryEntry, HttpExchange};
 pub use parse::HttpRequestBlock;
-pub use script::{HttpScriptResult, HttpScriptTest};
+pub use script::{GlobalsDelta, HttpScriptResult, HttpScriptTest};
 
 use ide_core::{CancellationToken, IdeError, IdeResult, IpcPath};
 use std::collections::HashMap;
@@ -50,29 +50,31 @@ pub struct PreparedRun {
 
 /// Prepares and sends request `index` of `text`. Preparation errors (bad
 /// variables, missing includes) fail; transport errors are part of the exchange.
-/// Updates `globals` when handlers call `client.global.set`.
+/// `globals` is the snapshot the request starts from; what handlers changed in it comes
+/// back as a delta for the caller to apply to the live map.
 pub async fn run(
     input: RunInput<'_>,
-    globals: &mut HashMap<String, String>,
+    globals: &HashMap<String, String>,
     cancel: &CancellationToken,
-) -> IdeResult<HttpExchange> {
+) -> IdeResult<(HttpExchange, GlobalsDelta)> {
     let prepared = prepare_run(&input, globals)?;
     execute_prepared(prepared, input.file, globals, cancel).await
 }
 
 /// Sends an already prepared request (one the user approved as shown); `file` is the
-/// request file it came from, for the history. Runs response handlers and updates
-/// `globals`.
+/// request file it came from, for the history. Runs response handlers against a copy of
+/// `globals` and returns what they changed.
 pub async fn execute_prepared(
     prepared: PreparedRun,
     file: Option<&Path>,
-    globals: &mut HashMap<String, String>,
+    globals: &HashMap<String, String>,
     cancel: &CancellationToken,
-) -> IdeResult<HttpExchange> {
+) -> IdeResult<(HttpExchange, GlobalsDelta)> {
     let mut exchange = send(prepared.request, file, cancel).await?;
+    let mut after = globals.clone();
     exchange.script =
-        script::run_handlers(&prepared.handlers, exchange.response.as_ref(), globals, prepared.base_dir.as_deref());
-    Ok(exchange)
+        script::run_handlers(&prepared.handlers, exchange.response.as_ref(), &mut after, prepared.base_dir.as_deref());
+    Ok((exchange, GlobalsDelta::between(globals, &after)))
 }
 
 /// Sends without running handlers (prefer [`execute_prepared`] / [`run`]).
@@ -115,11 +117,51 @@ pub async fn send(
 
 /// Request `index` of `text` with its variables substituted and includes read.
 pub fn prepare(input: &RunInput<'_>, globals: &HashMap<String, String>) -> IdeResult<PreparedRequest> {
-    Ok(prepare_run(input, globals)?.request)
+    Ok(prepare_unchecked(input, globals)?.request)
 }
 
 /// Like [`prepare`], also returning response-handler sources for [`execute_prepared`].
+/// A `> file.js` handler outside the project fails: it would run with the user's rights.
 pub fn prepare_run(input: &RunInput<'_>, globals: &HashMap<String, String>) -> IdeResult<PreparedRun> {
+    let run = prepare_unchecked(input, globals)?;
+    let files: Vec<String> = run
+        .handlers
+        .iter()
+        .filter_map(|h| match h {
+            parse::ResponseHandler::File(f) => Some(f.clone()),
+            parse::ResponseHandler::Inline(_) => None,
+        })
+        .collect();
+    if !files.is_empty() {
+        // Without a project the request file's folder is the boundary; with neither, no
+        // path can be vouched for.
+        let base = run.base_dir.clone().unwrap_or_default();
+        let boundary = input.root.map(Path::to_path_buf).or_else(|| run.base_dir.clone());
+        let outside = match &boundary {
+            Some(root) => outside_project(&files, &base, root),
+            None => files.first().map(String::as_str),
+        };
+        if let Some(f) = outside {
+            return Err(IdeError::invalid(format!("handler file `{f}` is outside the project")));
+        }
+    }
+    Ok(run)
+}
+
+/// The first of `paths` (relative to `base`) that does not resolve, symlinks followed, to a
+/// file under `root`; a `{{variable}}` path counts as outside since it cannot be checked.
+pub fn outside_project<'a>(paths: &'a [String], base: &Path, root: &Path) -> Option<&'a str> {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    paths
+        .iter()
+        .find(|p| {
+            p.contains("{{")
+                || !std::fs::canonicalize(base.join(p.as_str())).is_ok_and(|resolved| resolved.starts_with(&root))
+        })
+        .map(String::as_str)
+}
+
+fn prepare_unchecked(input: &RunInput<'_>, globals: &HashMap<String, String>) -> IdeResult<PreparedRun> {
     let parsed = parse::parse(input.text);
     let raw = parsed
         .requests

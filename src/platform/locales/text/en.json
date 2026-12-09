@@ -6273,5 +6273,8 @@
   "Aspire Dashboard is ready": "Aspire Dashboard is ready",
   "Open Dashboard": "Open Dashboard",
   "Maximize Active View": "Maximize Active View",
-  "Maximizes or restores the focused tool window, or hides all tool windows and squeezes other split editors to maximize the active editor tab.": "Maximizes or restores the focused tool window, or hides all tool windows and squeezes other split editors to maximize the active editor tab."
+  "Maximizes or restores the focused tool window, or hides all tool windows and squeezes other split editors to maximize the active editor tab.": "Maximizes or restores the focused tool window, or hides all tool windows and squeezes other split editors to maximize the active editor tab.",
+  "Response handler error": "Response handler error",
+  "HTTP test failed": "HTTP test failed",
+  "{count} HTTP tests failed": "{count} HTTP tests failed"
 }

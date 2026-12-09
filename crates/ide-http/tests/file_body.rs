@@ -62,7 +62,7 @@ async fn run(dir: &Path, text: &str, responses: Vec<&'static str>) -> (HttpExcha
     let input = RunInput { text: &text, index: 0, file: Some(&file), root: Some(dir), env: None };
     let cancel = CancellationToken::new();
     tokio::time::timeout(Duration::from_secs(10), async {
-        let exchange = ide_http::run(input, &mut Default::default(), &cancel).await.unwrap();
+        let exchange = ide_http::run(input, &Default::default(), &cancel).await.unwrap().0;
         (exchange, server.await.unwrap())
     })
     .await

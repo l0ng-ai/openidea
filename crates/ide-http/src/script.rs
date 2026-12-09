@@ -12,6 +12,12 @@ use serde_json::{Value as Json, json};
 use specta::Type;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+/// Wall-clock budget of one handler, tests included.
+const HANDLER_BUDGET: Duration = Duration::from_millis(500);
 
 /// Outcome of one `client.test(name, fn)`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -29,6 +35,34 @@ pub struct HttpScriptResult {
     pub tests: Vec<HttpScriptTest>,
     pub logs: Vec<String>,
     pub error: Option<String>,
+}
+
+/// What handlers changed in `client.global`. Callers apply it to the live map instead of
+/// replacing the map, so a request that finishes later does not undo keys a concurrent one set.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GlobalsDelta {
+    pub set: HashMap<String, String>,
+    pub removed: Vec<String>,
+}
+
+impl GlobalsDelta {
+    pub(crate) fn between(before: &HashMap<String, String>, after: &HashMap<String, String>) -> Self {
+        let set =
+            after.iter().filter(|(k, v)| before.get(*k) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let removed = before.keys().filter(|k| !after.contains_key(*k)).cloned().collect();
+        Self { set, removed }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.set.is_empty() && self.removed.is_empty()
+    }
+
+    pub fn apply(&self, globals: &mut HashMap<String, String>) {
+        for k in &self.removed {
+            globals.remove(k);
+        }
+        globals.extend(self.set.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
 }
 
 /// Runs every handler against `response`, updating `globals` in place.
@@ -93,6 +127,17 @@ fn eval_handler(
     use rquickjs::{Context, Runtime};
 
     let runtime = Runtime::new().map_err(|e| format!("javascript runtime: {e}"))?;
+    // Handlers run on the request's thread: a `while (true) {}` must not hang it.
+    let deadline = Instant::now() + HANDLER_BUDGET;
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let flag = timed_out.clone();
+    runtime.set_interrupt_handler(Some(Box::new(move || {
+        let expired = Instant::now() >= deadline;
+        if expired {
+            flag.store(true, Ordering::Relaxed);
+        }
+        expired
+    })));
     let context = Context::full(&runtime).map_err(|e| format!("javascript context: {e}"))?;
 
     let prelude = prelude_js(response, globals)?;
@@ -101,7 +146,9 @@ fn eval_handler(
     );
 
     context.with(|ctx| {
-        ctx.eval::<(), _>(program.as_bytes()).map_err(|e| format!("handler: {e}"))?;
+        let timed_out_error = || "handler timed out".to_string();
+        ctx.eval::<(), _>(program.as_bytes())
+            .map_err(|e| if timed_out.load(Ordering::Relaxed) { timed_out_error() } else { format!("handler: {e}") })?;
         let finish: String = ctx.eval("__result").map_err(|e| format!("handler result: {e}"))?;
         let parsed: Json = serde_json::from_str(&finish).map_err(|e| format!("handler result json: {e}"))?;
         let next_globals = parsed
@@ -143,6 +190,8 @@ fn prelude_js(response: &HttpResponse, globals: &HashMap<String, String>) -> Res
 var __logs = [];
 var __tests = [];
 var __exited = false;
+var __finishing = false;
+var __EXIT = {{ exit: true }};
 var __globals = {globals_json};
 var __response = {response_json};
 var __result = "";
@@ -197,14 +246,16 @@ var client = {{
     if (!condition) throw new Error(message == null ? "assertion failed" : String(message));
   }},
   log: function(text) {{ __logs.push(__stringify(text)); }},
-  exit: function() {{ __exited = true; }}
+  // Stops the script, but not the tests it already registered: they run in __finish.
+  exit: function() {{ __exited = true; if (!__finishing) throw __EXIT; }}
 }};
 
 var console = {{ log: function(text) {{ client.log(text); }} }};
 
 function __finish() {{
   var tests = [];
-  if (!__exited && !__scriptError) {{
+  __finishing = true;
+  if (!__scriptError) {{
     for (var i = 0; i < __tests.length; i++) {{
       var t = __tests[i];
       try {{
@@ -342,5 +393,55 @@ mod tests {
         .unwrap();
         assert!(!result.tests[0].passed);
         assert!(result.tests[0].message.as_deref().is_some_and(|m| m.contains("nope")));
+    }
+
+    #[test]
+    fn runaway_handler_times_out() {
+        let mut globals = HashMap::new();
+        let response = json_response("{}");
+        let started = std::time::Instant::now();
+        let result =
+            run_handlers(&[ResponseHandler::Inline("while (true) {}".into())], Some(&response), &mut globals, None)
+                .unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        assert_eq!(result.error.as_deref(), Some("handler timed out"));
+    }
+
+    #[test]
+    fn runaway_loop_in_a_test_times_out() {
+        let mut globals = HashMap::new();
+        let response = json_response("{}");
+        let result = run_handlers(
+            &[ResponseHandler::Inline(r#"client.test("spin", function() { while (true) {} });"#.into())],
+            Some(&response),
+            &mut globals,
+            None,
+        )
+        .unwrap();
+        assert_eq!(result.error.as_deref(), Some("handler timed out"));
+    }
+
+    #[test]
+    fn exit_runs_registered_tests_and_stops_the_script() {
+        let mut globals = HashMap::new();
+        let response = json_response("{}");
+        let result = run_handlers(
+            &[ResponseHandler::Inline(
+                r#"
+                client.test("before", function() { client.assert(response.status === 201); });
+                client.exit();
+                client.test("after", function() {});
+                client.global.set("late", "1");
+                "#
+                .into(),
+            )],
+            Some(&response),
+            &mut globals,
+            None,
+        )
+        .unwrap();
+        assert!(result.error.is_none(), "{:?}", result.error);
+        assert_eq!(result.tests.iter().map(|t| (t.name.as_str(), t.passed)).collect::<Vec<_>>(), [("before", true)]);
+        assert!(!globals.contains_key("late"));
     }
 }

@@ -11,6 +11,7 @@ import {
   type HttpScriptResult,
   type RequestId,
 } from "@/platform/ipc";
+import { tx } from "@/platform/i18n";
 import { writeClipboardText } from "@/platform/clipboard";
 import { editorService, notifications, showServiceView, showStatusInfo } from "@/workbench/contributions";
 
@@ -27,16 +28,17 @@ function notifyScriptResult(script: HttpScriptResult | null | undefined) {
   if (script.error) {
     notifications().notify({
       level: "warning",
-      title: "Response handler error",
+      title: tx("Response handler error"),
       body: script.error,
       key: "http-script",
     });
     return;
   }
-  if (!failed.length) return;
+  const count = failed.length;
+  if (!count) return;
   notifications().notify({
     level: "warning",
-    title: failed.length === 1 ? "HTTP test failed" : `${failed.length} HTTP tests failed`,
+    title: count === 1 ? tx("HTTP test failed") : tx`${count} HTTP tests failed`,
     body: failed.map((t) => (t.message ? `${t.name}: ${t.message}` : t.name)).join("\n"),
     key: "http-script",
   });
