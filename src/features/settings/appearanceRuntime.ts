@@ -5,6 +5,7 @@
  * the UI font, IDE zoom (+ ⌃⌥= / ⌃⌥- / ⌃⌥0 actions), "Drag-and-drop with Alt
  * pressed only", "Save files if the IDE is idle" and the background image.
  */
+import { onEditorEvent } from "@/editor/api";
 import { executeAction, type Action } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
 import { uiFontFamily, uiIconFaces } from "@/platform/fonts";
@@ -324,6 +325,27 @@ export function installIdleSave(config: () => { enabled: boolean; seconds: numbe
   return () => {
     clearTimeout(timer);
     for (const ev of INPUT_EVENTS) window.removeEventListener(ev, arm, { capture: true });
+  };
+}
+
+/** How long after the last edit of a Rust file "Run external linter on the fly" saves. */
+export const LINTER_ON_THE_FLY_DELAY_MS = 1000;
+
+/**
+ * Languages › Rust › Run external linter on the fly: rust-analyzer's linter runs on save, so
+ * the files are saved a moment after typing in a Rust file stops (all of them, as RustRover's
+ * on-the-fly linter does before it runs).
+ */
+export function installLinterOnTheFly(enabled: () => boolean): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const off = onEditorEvent((e) => {
+    if (e.type !== "docChanged" || !/\.rs$/i.test(e.path) || !enabled()) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => void executeAction("file.save"), LINTER_ON_THE_FLY_DELAY_MS);
+  });
+  return () => {
+    clearTimeout(timer);
+    off();
   };
 }
 
