@@ -6165,5 +6165,7 @@
   "Host port {port} is also published by {names}.": "Host port {port} is also published by {names}.",
   "Delete Columns": "Delete Columns",
   "Run `codebuddy` in a terminal and sign in.": "Run `codebuddy` in a terminal and sign in.",
-  "Run `jcode login` in a terminal.": "Run `jcode login` in a terminal."
+  "Run `jcode login` in a terminal.": "Run `jcode login` in a terminal.",
+  "Select Compose File": "Select Compose File",
+  "Choose a service": "Choose a service"
 }

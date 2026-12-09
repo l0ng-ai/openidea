@@ -13043,5 +13043,7 @@
   "Host port {port} is also published by {names}.": "主机端口 {port} 也由以下配置发布：{names}。",
   "Delete Columns": "删除列",
   "Run `codebuddy` in a terminal and sign in.": "在终端中运行 `codebuddy` 并登录。",
-  "Run `jcode login` in a terminal.": "在终端中运行 `jcode login`。"
+  "Run `jcode login` in a terminal.": "在终端中运行 `jcode login`。",
+  "Select Compose File": "选择 Compose 文件",
+  "Choose a service": "选择服务"
 }
