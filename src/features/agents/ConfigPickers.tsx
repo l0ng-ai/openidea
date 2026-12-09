@@ -28,6 +28,8 @@ export function isLongModelList(option: AgentConfigOption): boolean {
   return option.values.length > 8 || option.values.some((v) => v.value.includes("/"));
 }
 
+const OPAQUE_ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
 export function configPickerOptions(
   option: AgentConfigOption,
   pinned: readonly string[] = [],
@@ -43,12 +45,14 @@ export function configPickerOptions(
     if (seenValues.has(v.value)) return [];
     seenValues.add(v.value);
     const slash = v.value.indexOf("/");
-    const provider = slash >= 0 ? v.value.slice(0, slash) : "";
+    const prefix = slash >= 0 ? v.value.slice(0, slash) : "";
+    // A generated id (Qoder's `qoder-custom-<uuid>`) names no provider a user would recognise:
+    // its models are listed without a group, under their names.
+    const provider = OPAQUE_ID.test(prefix) ? "" : prefix;
     const path = slash >= 0 ? v.value.slice(slash + 1) : "";
     // Prefer the agent-reported display name (e.g. "opencode/Beam Free" → "Beam Free"); agents
     // that just echo the id keep the compact id tail. The raw id stays in the detail line.
-    const prefix = provider ? `${provider}/` : "";
-    const reported = v.name.startsWith(prefix) ? v.name.slice(prefix.length).trim() : v.name;
+    const reported = prefix && v.name.startsWith(`${prefix}/`) ? v.name.slice(prefix.length + 1).trim() : v.name;
     const label = path
       ? reported && reported !== path
         ? reported
