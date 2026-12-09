@@ -3,6 +3,7 @@ import { EditorSelection } from "@codemirror/state";
 import { getCM, Vim } from "@replit/codemirror-vim";
 import { EditorController, fileKey, openFilePaths, useEditorStatus, useTabErrors, useTabs } from "./controller";
 import { createMemoryBackend } from "./backend";
+import * as light from "./openLightweightEditor";
 import { findTab, initialTabsState } from "./model/tabs";
 import { useDocMeta } from "./model/document";
 import { storeSession } from "./model/session";
@@ -146,6 +147,95 @@ describe("EditorController disk conflict notification", () => {
     const n = conflict(false);
     expect(n.title).toBe("a.ts changed on disk");
     expect(n.actions.map((a) => a.label)).toContain("Load Changes from Disk");
+  });
+
+  /** An open, edited a.ts whose file changed on disk; `load` presses that notification's Load Changes from Disk. */
+  async function editedConflict() {
+    const notify = vi.fn();
+    const expire = vi.fn();
+    vi.spyOn(contributions, "notifications").mockReturnValue({ notify, expire });
+    useProject.setState({
+      project: { root: "/p", workspace: { projects: ["/p"] } } as never,
+      settings: { files: { autoSave: false } } as never,
+    });
+    onTestFinished(() => useProject.setState({ project: null, settings: null }));
+    const backend = createMemoryBackend({ "/p/a.ts": "a" });
+    let handler: ((e: { doc: number; path: string; deleted: boolean }) => void) | undefined;
+    backend.onDiskConflict = (h) => {
+      handler = h;
+      return () => {};
+    };
+    backend.reloadDiscarding = vi.fn(async () => {});
+    const editor = (ctrl = new EditorController(backend));
+    editor.start();
+    await editor.openFile("/p/a.ts", { focus: false });
+    const slot = async () => {
+      const state = useTabs.getState();
+      return (await editor.ensureSlot(state.panes[state.activePane]!.active!))!;
+    };
+    const type = async (insert: string) => {
+      const s = await slot();
+      const end = s.currentState().doc.length;
+      s.dispatchLocal({ changes: { from: end, to: end, insert }, userEvent: "input.type" });
+      await vi.waitFor(() => expect(editor.manager.get("/p/a.ts")?.getMeta().dirty).toBe(true));
+    };
+    const doc = () => editor.manager.get("/p/a.ts")!.getMeta().doc;
+    const conflict = () => {
+      handler!({ doc: doc(), path: "/p/a.ts", deleted: false });
+      const n = notify.mock.calls.at(-1)![0] as { key: string; actions: { label: string; run: () => void }[] };
+      return () => n.actions.find((a) => a.label === "Load Changes from Disk")!.run();
+    };
+    await type("1");
+    return { backend, editor, slot, type, doc, conflict, expire };
+  }
+
+  it("ignores a Load Changes from Disk left from a conflict that a save resolved", async () => {
+    const { backend, editor, type, conflict, expire } = await editedConflict();
+    const load = conflict();
+    // Saving over the changed file resolves the conflict; the user keeps typing.
+    await editor.saveAll();
+    await type("2");
+    // The notification stays in the Notifications tool window, its button still clickable.
+    load();
+    expect(backend.reloadDiscarding).not.toHaveBeenCalled();
+    expect(expire).toHaveBeenCalledWith("disk-conflict:/p/a.ts");
+
+    // A new conflict's button still loads the disk version, also after an autosave that refused to overwrite it.
+    const again = conflict();
+    backend.autosave = vi.fn(async () => false);
+    await editor.manager.saveAll("auto");
+    expect(backend.autosave).toHaveBeenCalled();
+    again();
+    expect(backend.reloadDiscarding).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a Load Changes from Disk after another window saved the document", async () => {
+    const { backend, editor, type, doc, conflict } = await editedConflict();
+    const load = conflict();
+    // A lightweight editor window on the same document saves it.
+    await editor.manager.get("/p/a.ts")!.sync.whenIdle();
+    await backend.save(doc());
+    await type("2");
+    load();
+    expect(backend.reloadDiscarding).not.toHaveBeenCalled();
+  });
+
+  it("keeps Load Changes from Disk working after the tab moved to another window and came back", async () => {
+    const { backend, editor, slot, doc, conflict } = await editedConflict();
+    ipc.isTauri.mockReturnValue(true);
+    onTestFinished(() => void ipc.isTauri.mockReturnValue(false));
+    vi.spyOn(light, "openLightweightEditor").mockResolvedValue("editor-main-1");
+    const load = conflict();
+    const id = doc();
+    // The lightweight editor window opens the same document before this window lets go of it.
+    await backend.open("/p/a.ts");
+    const state = useTabs.getState();
+    expect(await editor.detachTab(state.activePane, state.panes[state.activePane]!.active!)).toBe(true);
+    await vi.waitFor(() => expect(editor.manager.get("/p/a.ts")).toBeUndefined());
+    await editor.openFile("/p/a.ts", { focus: false });
+    expect((await slot()).model.getMeta()).toMatchObject({ doc: id, dirty: true });
+    load();
+    expect(backend.reloadDiscarding).toHaveBeenCalledWith(id);
   });
 
   it("reports a deleted file without a load action", () => {
