@@ -47,18 +47,31 @@ export function repositoryWidth(options: LogOptions): number {
 
 // Bumped when the UI font may have changed: a font finished loading, or the appearance settings
 // rewrote the root's `--fs-ui` / `--font-ui`. Rows are memoized, so they re-render through this.
+// One observer for every subscribed row and header, started with the first and stopped with the last.
 let fontVersion = 0;
+const fontListeners = new Set<() => void>();
+let stopWatchingFonts: (() => void) | null = null;
+const bumpFontVersion = () => {
+  fontVersion++;
+  for (const listener of fontListeners) listener();
+};
 const fontChanges = (onChange: () => void) => {
-  const bump = () => {
-    fontVersion++;
-    onChange();
-  };
-  document.fonts?.addEventListener("loadingdone", bump);
-  const observer = new MutationObserver(bump);
-  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
+  fontListeners.add(onChange);
+  if (!stopWatchingFonts) {
+    document.fonts?.addEventListener("loadingdone", bumpFontVersion);
+    const observer = new MutationObserver(bumpFontVersion);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
+    stopWatchingFonts = () => {
+      document.fonts?.removeEventListener("loadingdone", bumpFontVersion);
+      observer.disconnect();
+    };
+  }
   return () => {
-    document.fonts?.removeEventListener("loadingdone", bump);
-    observer.disconnect();
+    fontListeners.delete(onChange);
+    if (fontListeners.size === 0) {
+      stopWatchingFonts?.();
+      stopWatchingFonts = null;
+    }
   };
 };
 const currentFontVersion = () => fontVersion;

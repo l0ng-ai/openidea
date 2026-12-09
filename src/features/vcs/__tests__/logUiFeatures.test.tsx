@@ -350,18 +350,33 @@ describe("log controls", () => {
       .spyOn(context, "measureText")
       .mockImplementation((text: string) => ({ width: text.length * parseFloat(context.font) }) as TextMetrics);
     document.documentElement.style.setProperty("--fs-ui", "8px");
+    const observe = vi.spyOn(MutationObserver.prototype, "observe");
+    const styleObservers = () =>
+      observe.mock.calls.filter(
+        ([target, init]) => target === document.documentElement && init?.attributeFilter?.includes("style"),
+      ).length;
     try {
       useVcs.setState({ root: "/p", roots: ["/p/api", "/p/billing-service-platform"] });
+      api.commits = [c("a"), c("b"), c("c")].map((commit) => ({ ...commit, repo: "/p/api" }));
       useLogOptions.setState({ showColumnHeaders: true, showRepository: true });
       render(<LogView />);
       const header = await screen.findByText("Repository");
+      const cells = () =>
+        within(screen.getByRole("listbox", { name: "Commits" }))
+          .getAllByRole("option")
+          .map((row) => row.querySelector<HTMLElement>('[class*="colRepository"]')!.style.width);
       expect(header.style.width).toBe(`${"billing-service-platform".length * 8 + 13}px`);
+      await waitFor(() => expect(cells().length).toBeGreaterThan(1));
+      expect(new Set(cells())).toEqual(new Set([header.style.width]));
+      // The header and every row share one observer.
+      expect(styleObservers()).toBe(1);
       act(() => document.documentElement.style.setProperty("--fs-ui", "10px"));
-      await waitFor(() =>
-        expect(screen.getByText("Repository").style.width).toBe(`${"billing-service-platform".length * 10 + 13}px`),
-      );
+      const wide = `${"billing-service-platform".length * 10 + 13}px`;
+      await waitFor(() => expect(screen.getByText("Repository").style.width).toBe(wide));
+      expect(new Set(cells())).toEqual(new Set([wide]));
     } finally {
       document.documentElement.style.removeProperty("--fs-ui");
+      observe.mockRestore();
       measure.mockRestore();
     }
   });
