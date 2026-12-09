@@ -13163,5 +13163,11 @@
   "{title}, Local Changes Intersection": "{title}，本地更改相交",
   "The following file(s) have local changes that will intersect with merge changes:": "以下文件的本地更改会与合并的更改相交：",
   "Merging all from {branch}": "正在从 {branch} 合并全部",
-  "Merging r{revisionList} from {branch}": "正在从 {branch} 合并 r{revisionList}"
+  "Merging r{revisionList} from {branch}": "正在从 {branch} 合并 r{revisionList}",
+  "Shorten command line": "缩短命令行",
+  "Auto (only when the command line is too long)": "自动（仅在命令行过长时）",
+  "None: java [options] className [args]": "无：java [options] className [args]",
+  "JAR manifest: java -cp classpath.jar className [args]": "JAR 清单：java -cp classpath.jar className [args]",
+  "@argfile (Java 9+): java @argfile className [args]": "@argfile（Java 9+）：java @argfile className [args]",
+  "On Java 8 a JAR manifest hides its jars from classpath*: scans of a package root (Spring resource patterns)": "在 Java 8 上，JAR 清单中的 jar 不会出现在对包根目录的 classpath*: 扫描中（Spring 资源匹配）"
 }
