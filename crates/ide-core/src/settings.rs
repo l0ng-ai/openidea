@@ -2367,6 +2367,18 @@ pub struct FacetConfig {
     pub web_root: String,
 }
 
+impl FacetConfig {
+    /// The folder a Web facet serves at `/`: its web root, else the folder holding its descriptor.
+    pub fn web_dir(&self) -> String {
+        let dir = self.web_root.trim();
+        if !dir.is_empty() {
+            return dir.to_owned();
+        }
+        let descriptor = self.descriptor.trim().replace('\\', "/");
+        descriptor.strip_suffix("/WEB-INF/web.xml").unwrap_or_default().to_owned()
+    }
+}
+
 /// Packaging type of a Project Structure artifact.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -2940,6 +2952,23 @@ mod tests {
         assert_eq!(value["projectStructure"]["artifacts"][0]["kind"], "warExploded");
         let restored: Settings = serde_json::from_value(value).unwrap();
         assert_eq!(restored, settings);
+    }
+
+    #[test]
+    fn a_web_facet_serves_its_web_root_or_the_folder_of_its_descriptor() {
+        let mut facet = FacetConfig {
+            kind: "web".into(),
+            module: ".".into(),
+            descriptor: "src/main/webapp/WEB-INF/web.xml".into(),
+            web_root: String::new(),
+        };
+        assert_eq!(facet.web_dir(), "src/main/webapp");
+        facet.web_root = " WebRoot ".into();
+        assert_eq!(facet.web_dir(), "WebRoot");
+        // A descriptor that is not a `WEB-INF/web.xml` names no folder at all.
+        facet.web_root = String::new();
+        facet.descriptor = "src/main/resources/META-INF/persistence.xml".into();
+        assert_eq!(facet.web_dir(), "");
     }
 
     #[test]
