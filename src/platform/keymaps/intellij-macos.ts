@@ -324,6 +324,7 @@ export const intellijMacos: Record<string, string[]> = {
   "toolwindow.terminal": ["Alt+F12"],
   "toolwindow.hideAll": ["Meta+Shift+F12"],
   "toolwindow.maximize": ["Meta+Shift+'"],
+  "window.maximizeActiveView": [],
   "toolwindow.resizeLeft": ["Ctrl+Alt+Left"],
   "toolwindow.resizeRight": ["Ctrl+Alt+Right"],
   "toolwindow.resizeUp": ["Ctrl+Alt+Up"],

@@ -1066,7 +1066,7 @@ async function startRunIn(
   check?.signal.throwIfAborted();
   if (!options.launch && isCMakeBuild(config)) {
     const root = useProject.getState().project?.root;
-    const error = await buildCMake(config.id, options.show !== false);
+    const error = await buildCMake(config.id, options.show !== false, config.name);
     if (!error && isCMakeTargetBuild(config) && useProject.getState().project?.root === root) {
       const { configs } = useRun.getState();
       markRecent(cmakeCompanionBuilds(configs).get(config.id) ?? config.id);
