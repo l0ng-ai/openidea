@@ -205,6 +205,8 @@ export interface LanguagesValid {
   android: { sdk: string; buildVariants: Record<string, string> };
   /** The running Unity Editor imports saved files. */
   unity: { refreshOnSave: boolean };
+  /** sbt: `linkedProjects` null = automatic discovery; `home` empty = the build's `sbt` script, else `sbt` on PATH. */
+  sbt: { linkedProjects: string[] | null; home: string };
   node: {
     runTarget: string;
     interpreter: string;
@@ -361,6 +363,7 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
   swift: { xcode: "" },
   android: { sdk: "", buildVariants: {} },
   unity: { refreshOnSave: true },
+  sbt: { linkedProjects: null, home: "" },
   node: { runTarget: "", interpreter: "", packageManager: "", runtime: "" },
   php: { runTarget: "", interpreter: "", languageLevel: "", includePaths: [], stubs: [], phpstanConfig: "" },
   rust: { toolchain: "", stdlib: "", checkOnSave: true, checkOnTheFly: false, checkCommand: "check", rustfmtArgs: "" },
@@ -531,6 +534,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
   const swift = obj(l.swift);
   const android = obj(l.android);
   const unity = obj(l.unity);
+  const sbt = obj(l.sbt);
   const node = obj(l.node);
   const php = obj(l.php);
   const rust = obj(l.rust);
@@ -575,6 +579,12 @@ export function validateLanguages(raw: unknown): LanguagesValid {
       ),
     },
     unity: { refreshOnSave: bool(unity.refreshOnSave, d.unity.refreshOnSave) },
+    sbt: {
+      linkedProjects: Array.isArray(sbt.linkedProjects)
+        ? sbt.linkedProjects.filter((p): p is string => typeof p === "string")
+        : null,
+      home: text(sbt.home, d.sbt.home),
+    },
     node: {
       runTarget: text(node.runTarget, ""),
       interpreter: text(node.interpreter, d.node.interpreter),
