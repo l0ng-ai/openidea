@@ -446,6 +446,32 @@ async fn known_passphrases_open_keys_without_asking() {
     assert!(message.starts_with("SSH key passphrase required for") && message.ends_with("locked"), "{message}");
 }
 
+/// `UseKeychain yes` on macOS: the passphrase `ssh-add --apple-use-keychain` saved opens the key
+/// without asking (#8881).
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn use_keychain_reads_the_passphrase_ssh_saved() {
+    keyring_core::set_default_store(keyring_core::sample::Store::new().unwrap());
+    let key = fixture("client-locked");
+    keyring_core::Entry::new("OpenSSH", &key.to_string_lossy()).unwrap().set_password("pw2").unwrap();
+    let mut env = env().await;
+    let config = env._tmp.path().join("ssh_config");
+    std::fs::write(
+        &config,
+        format!("Host 127.0.0.1\n\tIdentityAgent none\n\tUseKeychain yes\n\tIdentityFile {}\n", key.display()),
+    )
+    .unwrap();
+    env.files.config = Some(config);
+    let keys = Passphrases::default();
+    env.connect_with(&env.target(SshAuth::OpenSsh), &keys).await.expect("the Keychain's passphrase opens the key");
+    assert!(keys.asked.lock().is_empty());
+
+    // Without UseKeychain the Keychain isn't read.
+    let target = env.identities(&["client-locked"]);
+    assert!(denied(env.connect_with(&target, &keys).await).starts_with("SSH authentication failed"));
+    assert_eq!(keys.asked.lock().len(), 1);
+}
+
 #[tokio::test]
 async fn runs_commands_and_streams_processes() {
     let env = env().await;
