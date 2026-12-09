@@ -8639,3 +8639,38 @@ async fn sending_a_handoff_first_preserves_the_recipient_of_the_earlier_queued_m
     assert_eq!(finished.previous_agents.iter().map(|s| s.provider.as_str()).collect::<Vec<_>>(), ["claude", "codex"]);
     assert!(finished.queue.is_empty());
 }
+
+#[tokio::test]
+async fn change_reads_of_a_task_coalesce_and_never_answer_with_an_older_read() {
+    let flights = Arc::new(ReadFlights::<u32>::default());
+    let reads = Arc::new(AtomicU32::new(0));
+    let (release, gate) = tokio::sync::watch::channel(false);
+    let read = |flights: Arc<ReadFlights<u32>>, reads: Arc<AtomicU32>, mut gate: tokio::sync::watch::Receiver<bool>| async move {
+        flights
+            .read("task", async move {
+                let n = reads.fetch_add(1, Ordering::SeqCst) + 1;
+                gate.wait_for(|open| *open).await.unwrap();
+                Ok(n)
+            })
+            .await
+            .unwrap()
+    };
+    // The first read starts; ten requests arrive while it runs.
+    let first = tokio::spawn(read(flights.clone(), reads.clone(), gate.clone()));
+    while reads.load(Ordering::SeqCst) == 0 {
+        tokio::task::yield_now().await;
+    }
+    let waiting: Vec<_> = (0..10).map(|_| tokio::spawn(read(flights.clone(), reads.clone(), gate.clone()))).collect();
+    tokio::task::yield_now().await;
+    release.send(true).unwrap();
+    assert_eq!(first.await.unwrap(), 1);
+    // They were made after the first read started: all of them share one later read.
+    for request in waiting {
+        assert_eq!(request.await.unwrap(), 2);
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    // Nothing is kept once the reads are done.
+    assert!(flights.flights.lock().is_empty());
+    // A later request reads again.
+    assert_eq!(read(flights.clone(), reads.clone(), gate.clone()).await, 3);
+}

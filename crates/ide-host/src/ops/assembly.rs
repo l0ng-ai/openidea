@@ -450,12 +450,11 @@ fn il_line(text: &str, type_name: &str, member: Option<&str>) -> Option<usize> {
 
 /// `ilspycmd`: the IDE-installed one or one on `PATH`.
 fn program(host: &Host) -> IdeResult<PathBuf> {
-    ide_tools::Tools::new(&host.local_data_dir)
-        .info(TOOL, &[])
-        .ok()
-        .and_then(|t| t.path)
-        .map(IpcPath::into_path_buf)
-        .ok_or_else(|| IdeError::missing_tool(TOOL))
+    find_ilspycmd(&host.local_data_dir).ok_or_else(|| IdeError::missing_tool(TOOL))
+}
+
+pub(crate) fn find_ilspycmd(local_data_dir: &Path) -> Option<PathBuf> {
+    ide_tools::Tools::new(local_data_dir).info(TOOL, &[]).ok().and_then(|t| t.path).map(IpcPath::into_path_buf)
 }
 
 fn cache_root(host: &Host) -> PathBuf {

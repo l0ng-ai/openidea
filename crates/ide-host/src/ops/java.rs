@@ -1187,6 +1187,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn groovy_classpath_lists_each_dependency_jar_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            "<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>app</artifactId><version>1</version>\
+             <dependencies><dependency><groupId>com.acme</groupId><artifactId>lib</artifactId><version>1.0</version></dependency></dependencies></project>",
+        )
+        .unwrap();
+        let jar = tmp.path().join("m2/com/acme/lib/1.0/lib-1.0.jar");
+        std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
+        std::fs::write(&jar, b"jar").unwrap();
+        let mut settings = Settings::default();
+        settings.languages.java.maven.local_repository = tmp.path().join("m2").to_string_lossy().into_owned();
+
+        let classpath = groovy_classpath(&root, &tmp.path().join("cache"), &settings);
+        assert_eq!(classpath, vec![jar.to_string_lossy().into_owned()]);
+    }
+
     /// A class file `name` declaring `public static final` `fields`, each a String or an int constant.
     type Fields<'a> = &'a [(&'a str, Result<&'a str, i32>)];
 
@@ -1790,20 +1811,7 @@ pub async fn java_library_constants(host: &Host, window: &str, class_name: Strin
     let (root, cache, settings) = (project.root.clone(), project.build_cache_dir(), project.settings.effective());
     host.blocking(move || {
         let model = load(&root, &cache, &settings);
-        let deps: Vec<ide_sdk::libraries::BuildDependency> = ide_build::dependency_coordinates(&root, &model)
-            .into_iter()
-            .map(|c| ide_sdk::libraries::BuildDependency {
-                gradle: c.gradle,
-                group: c.group_id,
-                artifact: c.artifact_id,
-                version: c.version,
-            })
-            .collect();
-        let groups = [
-            ide_sdk::libraries::dependency_groups(&root, &settings, &deps),
-            ide_sdk::libraries::project_libraries(&root, &settings, &[]),
-        ]
-        .concat();
+        let libraries = library_roots(&root, &model, &settings);
         // `a.Paths.V1` is `a/Paths/V1.class` in any library, else, `Paths` looking like a class, its
         // member `a/Paths$V1.class`.
         let parts: Vec<&str> = class_name.split('.').collect();
@@ -1814,8 +1822,7 @@ pub async fn java_library_constants(host: &Host, window: &str, class_name: Strin
             .map(|names| names.collect::<Vec<_>>().join("$"));
         for class in classes {
             let entry = format!("{}.class", class.replace('.', "/"));
-            for library in groups.iter().flat_map(|g| &g.roots) {
-                let path = Path::new(&library.path.0);
+            for path in &libraries {
                 let bytes = match ide_vfs::split_archive_path(path) {
                     Some((archive, _)) => ide_vfs::read_archive_entry(&archive, &entry).ok().map(|(bytes, _)| bytes),
                     None => std::fs::read(path.join(&entry)).ok(),
@@ -1828,6 +1835,47 @@ pub async fn java_library_constants(host: &Host, window: &str, class_name: Strin
         Ok(None)
     })
     .await
+}
+
+/// The roots (jars, `jar!/` paths and class folders) of the build's dependencies and the
+/// Project Structure libraries, as External Libraries lists them.
+fn library_roots(root: &Path, model: &BuildModel, settings: &Settings) -> Vec<PathBuf> {
+    library_groups(root, model, settings).into_iter().flat_map(|g| g.roots).map(|library| library.path.0).collect()
+}
+
+fn library_groups(root: &Path, model: &BuildModel, settings: &Settings) -> Vec<ide_sdk::libraries::LibraryGroup> {
+    let deps: Vec<ide_sdk::libraries::BuildDependency> = ide_build::dependency_coordinates(root, model)
+        .into_iter()
+        .map(|c| ide_sdk::libraries::BuildDependency {
+            gradle: c.gradle,
+            group: c.group_id,
+            artifact: c.artifact_id,
+            version: c.version,
+        })
+        .collect();
+    [
+        ide_sdk::libraries::dependency_groups(root, settings, &deps),
+        ide_sdk::libraries::project_libraries(root, settings, &[]),
+    ]
+    .concat()
+}
+
+/// The classpath groovy-language-server compiles the project's scripts against: the jars and
+/// class folders of its libraries, from the build model last loaded or synced (no build runs).
+/// The JDK is the server's own, and source archives hold no classes.
+pub(crate) fn groovy_classpath(root: &Path, cache: &Path, settings: &Settings) -> Vec<String> {
+    let model = load(root, cache, settings);
+    let mut seen = std::collections::HashSet::new();
+    library_groups(root, &model, settings)
+        .into_iter()
+        .filter(|g| g.kind != "jdk")
+        .flat_map(|g| g.roots)
+        .filter(|r| !r.name.ends_with("-sources.jar") && r.name != "src.zip")
+        .map(|r| r.path.0)
+        .map(|path| ide_vfs::split_archive_path(&path).map_or(path, |(archive, _)| archive))
+        .filter(|path| seen.insert(path.clone()))
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect()
 }
 
 /// `constants` of `class` as the source of a class declaring them.
