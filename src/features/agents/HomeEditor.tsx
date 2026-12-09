@@ -225,7 +225,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const repoLoaded = repoState?.root === root;
   const branches = repoLoaded ? repoState.branches : [];
   const worktrees = repoLoaded ? repoState.worktrees : NO_WORKTREES;
-  const worktreesLoaded = repoLoaded && repoState.worktreesLoaded;
+  const worktreesLoaded = repoLoaded && (repoState?.worktreesLoaded ?? false);
   const current = repoLoaded ? repoState.current : null;
   const tasks = useAgents((s) => s.tasks);
   const [error, setError] = useState<string | null>(null);

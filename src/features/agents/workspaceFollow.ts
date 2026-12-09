@@ -17,7 +17,7 @@ import {
   registerProjectViewRoot,
   type EditorInput,
 } from "@/workbench/contributions";
-import { resolveAgentSettings } from "./agentSettings";
+import { resolveAgentSettings } from "@/platform/agentSettings";
 import { SESSION_KIND } from "./model";
 import { useAgents } from "./store";
 

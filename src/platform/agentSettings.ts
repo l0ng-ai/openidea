@@ -7,13 +7,17 @@ export type ResolvedAgentSettings = Required<AgentSettings> & {
   navigation: Required<Required<AgentSettings>["navigation"]> & { followWorktree: boolean };
 };
 
-export const AGENT_SETTINGS_DEFAULTS: ResolvedAgentSettings = {
+export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   showContextUsage: true,
   showWorkTime: true,
   showUsageLimits: true,
   showCost: false,
   smoothText: true,
   fitWindowWidth: false,
+  dictationButton: true,
+  readAloudVoice: "",
+  readAloudSpeed: "normal",
+  readRepliesAloud: false,
   chatUseUiFont: true,
   chatFontFamily: "Inter",
   chatFontFallback: "",
@@ -35,6 +39,7 @@ export const AGENT_SETTINGS_DEFAULTS: ResolvedAgentSettings = {
   mcpServers: {},
   mcpRegistryUrl: "",
   defaultAgent: "",
+  swarm: { machines: {}, memberModels: {} },
   skills: {},
   memory: {
     providers: {},
@@ -74,28 +79,28 @@ export const AGENT_SETTINGS_DEFAULTS: ResolvedAgentSettings = {
 export function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgentSettings {
   const set = Object.fromEntries(Object.entries(s ?? {}).filter(([, v]) => v !== undefined && v !== null));
   return {
-    ...AGENT_SETTINGS_DEFAULTS,
+    ...DEFAULT_AGENT_SETTINGS,
     ...set,
     automations: {
-      ...AGENT_SETTINGS_DEFAULTS.automations,
+      ...DEFAULT_AGENT_SETTINGS.automations,
       ...Object.fromEntries(Object.entries(s?.automations ?? {}).filter(([, v]) => v !== undefined && v !== null)),
     },
     statusBar: {
-      ...AGENT_SETTINGS_DEFAULTS.statusBar,
+      ...DEFAULT_AGENT_SETTINGS.statusBar,
       ...Object.fromEntries(Object.entries(s?.statusBar ?? {}).filter(([, v]) => v !== undefined && v !== null)),
     },
     placement: {
-      ...AGENT_SETTINGS_DEFAULTS.placement,
+      ...DEFAULT_AGENT_SETTINGS.placement,
       ...Object.fromEntries(Object.entries(s?.placement ?? {}).filter(([, v]) => v !== undefined && v !== null)),
     },
     navigation: {
-      ...AGENT_SETTINGS_DEFAULTS.navigation,
+      ...DEFAULT_AGENT_SETTINGS.navigation,
       ...Object.fromEntries(Object.entries(s?.navigation ?? {}).filter(([, v]) => v !== undefined && v !== null)),
       followWorktree:
-        s?.navigation?.followWorktree === false ? false : AGENT_SETTINGS_DEFAULTS.navigation.followWorktree,
+        s?.navigation?.followWorktree === false ? false : DEFAULT_AGENT_SETTINGS.navigation.followWorktree,
     },
     panel: {
-      ...AGENT_SETTINGS_DEFAULTS.panel,
+      ...DEFAULT_AGENT_SETTINGS.panel,
       ...Object.fromEntries(Object.entries(s?.panel ?? {}).filter(([, v]) => v !== undefined && v !== null)),
     },
   };

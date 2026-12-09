@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { act, render } from "@testing-library/react";
 import type { AgentTask } from "@/bindings";
-import { resolveAgentSettings } from "./agentSettings";
+import { resolveAgentSettings } from "@/platform/agentSettings";
 import { clearCrossTasksMirror, useCrossTasksSubscription } from "./crossTasks";
 
 const backend = vi.hoisted(() => ({

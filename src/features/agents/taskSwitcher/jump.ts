@@ -13,7 +13,7 @@ import { useWindowGroup } from "@/platform/windowGroups";
 import { notifications, toolWindowService } from "@/workbench/contributions";
 import { useAgents } from "../store";
 import { TOOL_WINDOW } from "../model";
-import { resolveAgentSettings } from "../agentSettings";
+import { resolveAgentSettings } from "@/platform/agentSettings";
 import { useProject } from "@/platform/project";
 import type { SwitcherTask } from "./taskSwitcherModel";
 

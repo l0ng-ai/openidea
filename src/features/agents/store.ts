@@ -129,16 +129,6 @@ export {
 } from "./storeOrganize";
 
 /**
- * The saved New Task settings. A worktree is used only when the user picked it: drafts
- * saved before that choice was recorded carried the old default (`worktree`) instead.
- */
-export function savedDraft(saved: Partial<Draft>): Draft {
-  const { worktreePath: _ignored, ...rest } = saved;
-  const draft = { ...fallbackDraft, ...rest, worktreePath: null };
-  return draft.isolationChosen ? draft : { ...draft, isolation: "local" };
-}
-
-/**
  * Which provider a new task starts with: the one Settings pins (only if installed) > the
  * last used one (only if installed) > the first installed > the first known > claude.
  */
@@ -151,45 +141,6 @@ export function resolveDefaultProvider(
   const candidates = [setting, savedProvider].filter((id): id is string => !!id && installed(id));
   return candidates[0] ?? providers.find((p) => p.installed)?.id ?? providers[0]?.id ?? "claude";
 }
-
-export const useAgents = create<AgentsState>(() => ({
-  loaded: false,
-  shellRunning: new Set(),
-  error: null,
-  tasks: new Map(),
-  unread: new Set(),
-  entries: new Map(),
-  entryRevisions: new Map(),
-  pendingPrompts: new Map(),
-  entryLoads: new Map(),
-  changes: new Map(),
-  groupedChanges: new Map(),
-  turnChanges: new Map(),
-  providers: [],
-  limits: new Map(),
-  modelCatalogs: new Map(),
-  modelRequests: new Set(),
-  modelRequestTargets: new Map(),
-  draft: savedDraft(load<Partial<Draft>>(DRAFT_KEY, {})),
-  composers: loadSavedComposerDrafts(),
-  queuedEdits: new Map(),
-  stashes: loadSavedStashes(),
-  lastComposer: HOME,
-  history: load<string[]>(HISTORY_KEY, []),
-  organize: EMPTY_ORGANIZE,
-  organizeRoot: null,
-  external: [],
-  externalError: null,
-  importOpen: false,
-  importing: new Set(),
-  focus: null,
-  docked: null,
-  sessionLocation: load<unknown>(SESSION_LOCATION_KEY, null) === "toolWindow" ? "toolWindow" : "editor",
-  lastTask: null,
-  homeOpen: false,
-  pinnedModels: load<string[]>(PINNED_MODELS_KEY, []),
-  scrollPositions: new Map(),
-}));
 
 export function togglePinnedModel(modelValue: string) {
   const current = useAgents.getState().pinnedModels;

@@ -26,7 +26,7 @@ import { useAgents } from "./store";
 import { TaskStatusMark } from "./TaskStatusMark";
 import { mirrorTasks, planProgressById, useCrossTasksSubscription } from "./crossTasks";
 import { jumpToTask } from "./taskSwitcher/jump";
-import { useAgentSettings } from "./agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 import styles from "./Agents.module.css";
 
 /**

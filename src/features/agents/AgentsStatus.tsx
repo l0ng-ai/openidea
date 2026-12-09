@@ -13,7 +13,7 @@ import {
 } from "./automationsModel";
 import { backgroundTaskIcon, hasBackgroundTasks, isInterrupted, TOOL_WINDOW } from "./model";
 import { useAgents } from "./store";
-import { useAgentSettings } from "./agentSettings";
+import { useAgentSettings } from "@/platform/agentSettings";
 import { mirrorTasks, useCrossTasksSubscription } from "./crossTasks";
 import { jumpToTask } from "./taskSwitcher/jump";
 import styles from "./Agents.module.css";
