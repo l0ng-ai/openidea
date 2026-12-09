@@ -16,14 +16,56 @@ use parking_lot::Mutex;
 use russh::client::{self, Handle, Msg};
 use russh::keys::{self, HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate, known_hosts};
 use russh::{ChannelMsg, ChannelStream, ChannelWriteHalf, Sig};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 /// Generous: a relayed VPN path (e.g. Tailscale via DERP) can take ~1 s per round trip.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
 const DEFAULT_IDENTITIES: [&str; 3] = ["id_ed25519", "id_ecdsa", "id_rsa"];
+/// Passphrase attempts per encrypted key before moving on to the next one, as `ssh` allows.
+const PASSPHRASE_TRIES: usize = 3;
+
+/// The answer to a credential prompt: the text and whether to save it; `None` when cancelled.
+pub type PromptAnswer = Pin<Box<dyn Future<Output = Option<(String, bool)>> + Send>>;
+
+/// Passphrases of the encrypted identity files tried in OpenSSH mode: known ones first, then
+/// the user is asked for each key in turn, as `ssh` does.
+pub trait KeyPassphrases: Send + Sync {
+    /// Passphrases to try on `key` before asking: entered this session or saved.
+    fn known(&self, key: &Path) -> Vec<String>;
+    /// Asks for `key`'s passphrase (`retry`: the previous one was wrong); `None` when nobody can
+    /// be asked.
+    fn ask(&self, key: &Path, retry: bool) -> Option<PromptAnswer>;
+    /// `passphrase` decrypted `key`: kept for the session, and saved with `save`.
+    fn unlocked(&self, key: &Path, passphrase: &str, save: bool);
+}
+
+/// Time spent waiting for the user's answer, which the connect timeout leaves out.
+#[derive(Default)]
+struct UserWait(Mutex<(Option<Instant>, Duration)>);
+
+impl UserWait {
+    async fn answer<T>(&self, question: impl Future<Output = T>) -> T {
+        self.0.lock().0 = Some(Instant::now());
+        let answer = question.await;
+        let mut wait = self.0.lock();
+        if let Some(since) = wait.0.take() {
+            wait.1 += since.elapsed();
+        }
+        answer
+    }
+
+    /// When a connection started at `start` times out; `None` while the user is being asked.
+    fn deadline(&self, start: Instant) -> Option<Instant> {
+        let wait = self.0.lock();
+        wait.0.is_none().then(|| start + CONNECT_TIMEOUT + wait.1)
+    }
+}
 
 /// A host key the user has not trusted yet.
 #[derive(Debug, Clone)]
@@ -154,11 +196,35 @@ impl Drop for Session {
 impl Session {
     /// Connects and authenticates; `secret` is the password or key passphrase.
     pub async fn connect(target: &SshTarget, secret: Option<&str>, files: &SshFiles) -> Result<Session, ConnectError> {
+        Self::connect_with(target, secret, files, None).await
+    }
+
+    /// [`Session::connect`], unlocking encrypted identity files with `keys`. Time spent waiting
+    /// for a passphrase doesn't count towards the connect timeout.
+    pub async fn connect_with(
+        target: &SshTarget,
+        secret: Option<&str>,
+        files: &SshFiles,
+        keys: Option<&dyn KeyPassphrases>,
+    ) -> Result<Session, ConnectError> {
         let host = format!("{}:{}", target.host, target.port.unwrap_or(22));
-        match tokio::time::timeout(CONNECT_TIMEOUT, Self::connect_inner(target, secret, files)).await {
-            Ok(r) => r,
-            Err(_) => {
-                Err(io(format!("timed out connecting to the SSH host {host} ({} s)", CONNECT_TIMEOUT.as_secs())).into())
+        let waited = UserWait::default();
+        let start = Instant::now();
+        let work = Self::connect_inner(target, secret, files, keys, &waited);
+        tokio::pin!(work);
+        loop {
+            let tick = waited.deadline(start).unwrap_or_else(|| Instant::now() + Duration::from_millis(500));
+            tokio::select! {
+                r = &mut work => return r,
+                () = tokio::time::sleep_until(tick) => {
+                    if waited.deadline(start).is_some_and(|d| d <= Instant::now()) {
+                        return Err(io(format!(
+                            "timed out connecting to the SSH host {host} ({} s)",
+                            CONNECT_TIMEOUT.as_secs()
+                        ))
+                        .into());
+                    }
+                }
             }
         }
     }
@@ -167,6 +233,8 @@ impl Session {
         target: &SshTarget,
         secret: Option<&str>,
         files: &SshFiles,
+        keys: Option<&dyn KeyPassphrases>,
+        waited: &UserWait,
     ) -> Result<Session, ConnectError> {
         // Resolving may run `Match exec` commands from the config.
         let hops = {
@@ -191,7 +259,7 @@ impl Session {
             };
             // Jump hosts always use the agent / identity files; the secret belongs to the target.
             let mode = if last { target.auth } else { SshAuth::OpenSsh };
-            authenticate(&mut handle, hop, mode, &target.key_file, secret).await?;
+            authenticate(&mut handle, hop, mode, &target.key_file, secret, keys, waited).await?;
             sessions.push(handle);
             remote_forwards = forwards;
         }
@@ -885,20 +953,28 @@ async fn with_key(handle: &mut Handle<Client>, user: &str, key: keys::PrivateKey
     Ok(r.success())
 }
 
+/// What the SSH agent's identities did: one was accepted, or these public keys were refused.
+enum AgentAuth {
+    Accepted,
+    Refused(Vec<PublicKey>),
+}
+
 /// Every identity of the running SSH agent, until one is accepted.
-async fn with_agent(handle: &mut Handle<Client>, hop: &Hop) -> bool {
+async fn with_agent(handle: &mut Handle<Client>, hop: &Hop) -> AgentAuth {
     let user = hop.user.as_str();
-    let Some(socket) = hop.agent.socket() else { return false };
+    let mut refused = Vec::new();
+    let Some(socket) = hop.agent.socket() else { return AgentAuth::Refused(refused) };
     #[cfg(unix)]
     let agent = keys::agent::client::AgentClient::connect_uds(socket).await;
     #[cfg(windows)]
     let agent = keys::agent::client::AgentClient::connect_named_pipe(socket).await;
-    let Ok(mut agent) = agent else { return false };
-    let Ok(identities) = agent.request_identities().await else { return false };
+    let Ok(mut agent) = agent else { return AgentAuth::Refused(refused) };
+    let Ok(identities) = agent.request_identities().await else { return AgentAuth::Refused(refused) };
     let hash = rsa_hash(handle).await;
     for id in identities {
         let ok = match id {
             keys::agent::AgentIdentity::PublicKey { key, .. } => {
+                refused.push(key.clone());
                 handle.authenticate_publickey_with(user, key, hash, &mut agent).await.map(|r| r.success())
             }
             keys::agent::AgentIdentity::Certificate { certificate, .. } => {
@@ -906,10 +982,59 @@ async fn with_agent(handle: &mut Handle<Client>, hop: &Hop) -> bool {
             }
         };
         if ok.unwrap_or(false) {
-            return true;
+            return AgentAuth::Accepted;
         }
     }
-    false
+    AgentAuth::Refused(refused)
+}
+
+/// The public key of identity file `path`, read without its passphrase: an OpenSSH key file keeps
+/// it in the clear, an older PEM key has it in `<path>.pub`.
+fn identity_public_key(path: &Path) -> Option<PublicKey> {
+    if let Some(key) = std::fs::read(path).ok().and_then(|text| keys::PrivateKey::from_openssh(text).ok()) {
+        return Some(key.public_key().clone());
+    }
+    let mut public = path.as_os_str().to_owned();
+    public.push(".pub");
+    keys::load_public_key(PathBuf::from(public)).ok()
+}
+
+/// Whether the agent already offered (and the server refused) the key of identity file `path`:
+/// `ssh` doesn't try such a key again, so a few keys don't use up the server's `MaxAuthTries`.
+pub(crate) fn offered_by_agent(path: &Path, refused: &[PublicKey]) -> bool {
+    identity_public_key(path).is_some_and(|key| refused.iter().any(|r| r.key_data() == key.key_data()))
+}
+
+/// An encrypted identity file after trying to open it.
+enum Unlocked {
+    Key(Box<keys::PrivateKey>),
+    /// The user cancelled or gave a wrong passphrase three times: on to the next key.
+    Skipped,
+    /// No passphrase is known and nobody can be asked.
+    Locked,
+}
+
+/// Opens encrypted identity file `path` with a known passphrase (or `secret`), else asks for it.
+async fn unlock(path: &Path, secret: Option<&str>, keys: Option<&dyn KeyPassphrases>, waited: &UserWait) -> Unlocked {
+    let known = keys.map(|k| k.known(path)).unwrap_or_default();
+    for passphrase in known.iter().map(String::as_str).chain(secret) {
+        if let Ok(key) = load_key(path, Some(passphrase)) {
+            if let Some(keys) = keys {
+                keys.unlocked(path, passphrase, false);
+            }
+            return Unlocked::Key(Box::new(key));
+        }
+    }
+    let Some(keys) = keys else { return Unlocked::Locked };
+    for attempt in 0..PASSPHRASE_TRIES {
+        let Some(question) = keys.ask(path, attempt > 0) else { return Unlocked::Locked };
+        let Some((passphrase, save)) = waited.answer(question).await else { return Unlocked::Skipped };
+        if let Ok(key) = load_key(path, Some(&passphrase)) {
+            keys.unlocked(path, &passphrase, save);
+            return Unlocked::Key(Box::new(key));
+        }
+    }
+    Unlocked::Skipped
 }
 
 async fn authenticate(
@@ -918,6 +1043,8 @@ async fn authenticate(
     mode: SshAuth,
     key_file: &str,
     secret: Option<&str>,
+    passphrases: Option<&dyn KeyPassphrases>,
+    waited: &UserWait,
 ) -> IdeResult<()> {
     let user = hop.user.as_str();
     let failed = || denied(format!("SSH authentication failed for {}", hop.label()));
@@ -941,9 +1068,10 @@ async fn authenticate(
             if handle.authenticate_none(user).await.map(|r| r.success()).unwrap_or(false) {
                 return Ok(());
             }
-            if with_agent(handle, hop).await {
-                return Ok(());
-            }
+            let refused = match with_agent(handle, hop).await {
+                AgentAuth::Accepted => return Ok(()),
+                AgentAuth::Refused(keys) => keys,
+            };
             let files: Vec<PathBuf> = if hop.identity_files.is_empty() {
                 home().map(|h| DEFAULT_IDENTITIES.iter().map(|n| h.join(".ssh").join(n)).collect()).unwrap_or_default()
             } else {
@@ -951,14 +1079,29 @@ async fn authenticate(
             };
             let mut locked: Option<PathBuf> = None;
             for path in files.iter().filter(|p| p.is_file()) {
-                match load_key(path, secret) {
-                    Ok(key) => {
-                        if with_key(handle, user, key).await? {
-                            return Ok(());
+                if offered_by_agent(path, &refused) {
+                    continue;
+                }
+                let key = match load_key(path, None) {
+                    Ok(key) => key,
+                    Err(e) if e.kind == ErrorKind::PermissionDenied => {
+                        // Each encrypted key is opened (or asked for) in turn; a skipped one moves on.
+                        match unlock(path, secret, passphrases, waited).await {
+                            Unlocked::Key(key) => *key,
+                            Unlocked::Skipped => continue,
+                            Unlocked::Locked => {
+                                locked = locked.or(Some(path.clone()));
+                                continue;
+                            }
                         }
                     }
-                    Err(e) if e.kind == ErrorKind::PermissionDenied => locked = locked.or(Some(path.clone())),
-                    Err(e) => tracing::warn!("SSH key {}: {}", path.display(), e.message),
+                    Err(e) => {
+                        tracing::warn!("SSH key {}: {}", path.display(), e.message);
+                        continue;
+                    }
+                };
+                if with_key(handle, user, key).await? {
+                    return Ok(());
                 }
             }
             match locked {
@@ -981,5 +1124,50 @@ fn load_key(path: &Path, passphrase: Option<&str>) -> IdeResult<keys::PrivateKey
             Err(denied(format!("cannot decrypt SSH key {} (wrong passphrase?): {e}", path.display())))
         }
         Err(e) => Err(IdeError::invalid(format!("cannot read SSH key {}: {e}", path.display()))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ssh").join(name)
+    }
+
+    #[test]
+    fn identity_files_the_agent_offered_are_recognised_without_their_passphrase() {
+        let client = keys::load_secret_key(fixture("client"), None).unwrap().public_key().clone();
+        // An encrypted OpenSSH key file keeps its public key in the clear.
+        assert!(offered_by_agent(&fixture("client-locked"), std::slice::from_ref(&client)));
+        assert!(offered_by_agent(&fixture("client"), std::slice::from_ref(&client)));
+        assert!(!offered_by_agent(&fixture("locked"), &[client]));
+        assert!(!offered_by_agent(&fixture("client-locked"), &[]));
+    }
+
+    #[test]
+    fn a_pem_key_is_recognised_by_its_pub_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = keys::load_secret_key(fixture("client"), None).unwrap().public_key().clone();
+        let key = dir.path().join("id_rsa");
+        std::fs::write(&key, "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n").unwrap();
+        assert!(!offered_by_agent(&key, std::slice::from_ref(&client)));
+        std::fs::write(dir.path().join("id_rsa.pub"), client.to_openssh().unwrap()).unwrap();
+        assert!(offered_by_agent(&key, &[client]));
+    }
+
+    #[tokio::test]
+    async fn waiting_for_the_user_does_not_count_towards_the_connect_timeout() {
+        let waited = UserWait::default();
+        let start = Instant::now();
+        assert_eq!(waited.deadline(start), Some(start + CONNECT_TIMEOUT));
+        let answered = waited
+            .answer(async {
+                assert_eq!(waited.deadline(start), None, "no deadline while the user is asked");
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            })
+            .await;
+        assert_eq!(answered, ());
+        assert!(waited.deadline(start).unwrap() >= start + CONNECT_TIMEOUT + Duration::from_millis(30));
     }
 }

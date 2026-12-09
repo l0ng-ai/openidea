@@ -6346,6 +6346,7 @@
   "Private key file": "私钥文件",
   "Save passphrase": "保存密码短语",
   "SSH Password": "SSH 密码",
+  "SSH Key Passphrase": "SSH 密钥密码短语",
   "Yes": "是",
   "No": "否",
   "Configuration:": "配置：",
