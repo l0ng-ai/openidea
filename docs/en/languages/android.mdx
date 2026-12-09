@@ -1,0 +1,135 @@
+---
+title: "Android"
+description: "Android development in OpenIDEA: SDK and JDK setup, Gradle sync of Android Gradle plugin projects, the Build Variant chooser, Kotlin and Java code insight, and Logcat."
+---
+
+OpenIDEA opens Android projects as Gradle projects. A Gradle sync reads the Android Gradle plugin (AGP) modules and their build variants, the Build Variant chooser in the title bar picks which variant's source folders the editor uses, and the Logcat tool window reads the log of a device or emulator. Kotlin and Java code insight come from the same servers as for any other project; see [Java and Kotlin](/en/languages/java). For the other languages, see the [support matrix](/en/languages/index).
+
+<Note>
+  Running, installing and debugging an app on a device are not built in yet; see [What is not there
+  yet](#what-is-not-there-yet).
+</Note>
+
+## Setup
+
+### Android SDK
+
+Open **Settings › Languages & Frameworks › Android**. **Android SDK location** is the folder of your Android SDK. When it is empty, OpenIDEA looks for the SDK in this order and uses the first match:
+
+1. **This setting** (a relative path is resolved against the project folder, and `~/` is your home folder).
+2. `sdk.dir` in the project's `local.properties`.
+3. The `ANDROID_HOME` environment variable, then `ANDROID_SDK_ROOT`, when it names an existing folder.
+4. The default folder: `~/Library/Android/sdk` on macOS, `~/Android/Sdk` on Linux and `%LOCALAPPDATA%\Android\Sdk` on Windows.
+
+**SDK in use** shows the folder that was chosen and which of these it came from. When no SDK is found, the page asks you to choose a folder, or to install the SDK with Android Studio or the Android command-line tools.
+
+A trusted Android project passes the SDK on to everything it starts: Gradle, the language servers (`kotlin-lsp`, `kotlin-language-server`, `kmp-lsp`, `jdtls` and `java-analyzer`), run configurations and the terminals of the project. These processes get `ANDROID_HOME` and `ANDROID_SDK_ROOT` set to the SDK, and its `platform-tools` folder is put first on `PATH`, so `adb` works in a terminal without any shell setup. Changing the setting restarts the Kotlin and Java language servers.
+
+A project counts as an Android project when it sets an SDK location, has a `local.properties` with `sdk.dir`, has an Android module in its last Gradle sync, or names an Android Gradle plugin in its root build or settings script. In a project that is not trusted, nothing is passed on; see [Restricted Mode](/en/guide/quickstart).
+
+### Missing SDK components
+
+After a Gradle sync, OpenIDEA checks the SDK against the modules it found. A notification tells you when:
+
+- **Android SDK not found**: no SDK was located. Set its location in the Android settings page.
+- **Android SDK components missing**: the SDK lacks `platform-tools` (which holds `adb`) or the platform a module compiles against, for example `platforms;android-36`.
+
+The notification and the Android settings page both show the `sdkmanager` command that installs what is missing. It uses the SDK's own `cmdline-tools/latest/bin/sdkmanager` when that exists, and `sdkmanager --sdk_root=<SDK>` from your `PATH` otherwise. Run it in a terminal.
+
+### JDK
+
+Gradle runs on the JDK chosen in **Settings › Build, Execution, Deployment › Gradle › Gradle JVM**. It is used for the Gradle sync, tasks, run configurations and tests, and an explicit `JAVA_HOME` in a run configuration takes precedence. Choose a JDK that your Android Gradle plugin supports; AGP 8 needs JDK 17 or newer. How OpenIDEA finds and downloads JDKs, and which JDK the language servers use, is described under [JDK detection](/en/languages/java#jdk-detection) in the Java and Kotlin guide.
+
+## Open a project
+
+Open the project folder (the one with `settings.gradle(.kts)`). OpenIDEA imports it like any Gradle project; the **Gradle** tool window has the tasks and **Reload All Gradle Projects**, see [Build tools](/en/guide/build-tools#gradle). The Gradle sync also reports the Android modules, and it runs again after the build scripts change and you load the changes.
+
+The sync recognises these module types:
+
+| Plugin                                     | Module type                                |
+| ------------------------------------------ | ------------------------------------------ |
+| `com.android.application`                  | Application                                |
+| `com.android.library`                      | Library                                    |
+| `com.android.test`                         | Test module                                |
+| `com.android.dynamic-feature`              | Dynamic feature                            |
+| `com.android.kotlin.multiplatform.library` | Kotlin Multiplatform library (no variants) |
+
+For each module, OpenIDEA works out its build variants as AGP does: every combination of product flavors (one per flavor dimension) with every build type, such as `freeDebug` or `paidRelease`. It also reads the namespace, `compileSdk`, `minSdk`, `targetSdk`, the `applicationId` of the selected variant and the launcher activity from the manifests. A Kotlin Multiplatform library module is recognised but has no variants.
+
+A Gradle project with an Android module gets the Android icon in the project tree.
+
+### Build Variant
+
+Once a synced module has variants, the title bar shows a **Build Variant** button with the name of the selected variant, for example `freeDebug`. It names the first application module, or the first module with variants when there is no application. You can also run **Select Build Variant…** from the Action search.
+
+The menu depends on the project:
+
+- With one module that has variants, the menu lists its variants.
+- With several, each module has a submenu of its variants, and **All Modules** lists the variant names so you can switch every module that has the chosen name at once. A module without that variant keeps its own choice.
+- **Android SDK Settings…** at the end of the menu opens the Android settings page.
+
+The choice is saved per project (setting `languages.android.buildVariants`, keyed by Gradle module path). Until you choose, a module uses its first `debug` variant. Switching the variant changes:
+
+- **Source roots.** The source, resource, asset and AIDL folders of the variant are marked: `main`, the flavor folders, the build type and the variant's own folder, plus the matching `test`, `testFixtures` and `androidTest` folders. The `androidTest` folders are marked only for the module's test build type (`debug` by default). The folders generated into `build/generated` for that variant are marked too: `BuildConfig`, AIDL, annotation processors (KAPT), KSP and data binding. The folders of the other variants are left unmarked.
+- **Language servers.** The Kotlin and Java language servers (`kotlin-lsp`, `kotlin-language-server`, `kmp-lsp`, `jdtls` and `java-analyzer`) restart, so they import the new source sets.
+- **Logcat.** `package:mine` follows the `applicationId` of the selected variants; see [Logcat](#logcat).
+
+OpenIDEA also works out the Gradle task names of the selected variant, such as `:app:assembleFreeDebug`, `:app:testFreeDebugUnitTest` and `:app:connectedFreeDebugAndroidTest`. Nothing in the IDE runs them yet.
+
+### Code insight
+
+Kotlin files use `kotlin-lsp` by default, and Java files `java-analyzer` or `jdtls`; setup, fallbacks and memory settings are in [Java and Kotlin](/en/languages/java). `AndroidManifest.xml`, layouts and `.gradle` scripts get syntax highlighting. Resource lookup (`R.string.*` to XML), XML completion and Android Lint are not part of OpenIDEA yet.
+
+## Logcat
+
+The **Logcat** tool window shows the log of a device or emulator through the SDK's `adb`. Open it from **View › Tool Windows › Logcat** or the **…** button of the tool window bar. Locating `adb`, the toolbar and the limits are described in [Android and Logcat](/en/guide/android). This section covers the filter queries and what is specific to Android projects.
+
+### Filter queries
+
+Type a query in the filter field. Every match is case-insensitive.
+
+| Query                              | Matches                                                                                        |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `tag:glide`                        | The tag contains `glide`                                                                       |
+| `message:boom`                     | The message contains `boom` (`msg:` works too)                                                 |
+| `package:com.example`              | The app that wrote the line, including its other processes such as `com.example:remote`        |
+| `package:mine`                     | The apps of the project, see below                                                             |
+| `process:MyApp`                    | The process name contains `MyApp`                                                              |
+| `pid:4242`                         | The process ID, or the thread ID, is `4242`                                                    |
+| `level:error`                      | The level; several are separated by commas (`level:warn,error`) and letters work (`level:w,e`) |
+| `-tag:chatty`                      | Not: leaves out the lines that match (`!` works as well as `-`)                                |
+| `tag:Net level:error`              | Both: a space, or `&`, is "and"                                                                |
+| `tag:Net\|tag:Http`                | Either: `\|` is "or"                                                                           |
+| `(tag:Net\|tag:Http) -level:debug` | Parentheses group terms                                                                        |
+| `message~:^Tile.*`                 | `~:` makes the value a regular expression                                                      |
+| `message:"two words"`              | A quoted value, with single or double quotes                                                   |
+
+A bare word without a field matches the tag, the message or the process name, and `#4242` matches a process or thread ID. A `key:value` with an unknown key is taken as plain text. When a query is invalid, the field is marked and every line is shown until it is fixed. The level chooser applies on top of the query.
+
+Press **Enter** to keep a query in the history. **↑** and **↓** in the field step through the history, and **Filter history** opens it as a menu (it holds the last 20 queries and survives a restart).
+
+### package and process
+
+Logcat gets only the process ID of each line from `adb`. OpenIDEA reads the process names from the device's `ps`, learns about app starts and exits from `ActivityManager`'s log lines, and refreshes the list every 10 seconds and when a line comes from a process it does not know. A restart, crash or reinstall gives the app a new process ID; `package:` and `process:` follow it, so the filter needs no change.
+
+- `package:name` matches the app of the process: the process name up to the first `:`.
+- `process:name` matches the full process name, such as `com.example.app:remote`.
+- `package:mine` stands for the `applicationId` of the selected build variant of every Android application module of the project, matched exactly. A debug variant with an `applicationIdSuffix` is a different package from the one without it. The package button in the toolbar adds `package:mine` to the filter (and is disabled without a synced app module). When there is none, the log shows that `package:mine` matches nothing.
+
+### Stack frames
+
+JVM stack frames in a message, such as `at com.example.Bar.baz(Bar.kt:42)`, and URLs are links. Click one, or focus it with the keyboard and press **Enter**, to open the file at that line. When the class exists in several source sets, for example a `free` and a `paid` flavor, **Choose Target File** lists them by source set. Paths on the device are not links.
+
+## What is not there yet
+
+These parts of Android development are not available in OpenIDEA yet. The order is not a promise.
+
+- **Run configurations**: building, installing and launching an app on a device or emulator (C1). Use `./gradlew :app:installDebug` and `adb shell am start` in the terminal; `adb` is on its `PATH`.
+- **Debugging**: attaching a debugger to an app on a device through JDWP (E1).
+- **Device and emulator chooser** for runs (C2), which is being worked on. Logcat has its own device chooser.
+- **XML resource navigation and completion**, Android Lint, and Android project templates.
+
+The [plugin marketplace](/en/plugins/index) has community plugins that add some of these. They are written and maintained by their authors, not by OpenIDEA; read the permissions they ask for before you install one:
+
+- **Android Tools** (`fage.android-tools`): builds, installs and runs an app, manages emulators, inspects the layout of a debug app and runs `adb` commands.
+- **Android OToolkit** (`owliao.android-otoolkit`): a device dashboard, a device file explorer, an APK analyzer and device mirroring with `scrcpy`.

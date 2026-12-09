@@ -1,0 +1,132 @@
+---
+title: "Android"
+description: "在 OpenIDEA 中开发 Android：SDK 与 JDK 配置、Android Gradle 插件项目的 Gradle 同步、构建变体切换、Kotlin 与 Java 代码智能，以及 Logcat。"
+---
+
+OpenIDEA 把 Android 项目当作 Gradle 项目打开。Gradle 同步会读取 Android Gradle 插件（AGP）模块及其构建变体；标题栏的构建变体选择器决定编辑器使用哪个变体的源码目录；Logcat 日志工具窗口显示设备或模拟器的日志。Kotlin 和 Java 的代码智能与其他项目使用同一套服务器，见 [Java 与 Kotlin](/zh/languages/java)。与其他语言的对比见[语言支持总览](/zh/languages/index)。
+
+<Note>在设备上运行、安装和调试应用目前还没有内置，见[尚未提供的功能](#尚未提供的功能)。</Note>
+
+## 环境配置
+
+### Android SDK
+
+打开 **设置 › 语言和框架 › Android**。**Android SDK 位置** 是 Android SDK 所在的文件夹。留空时，OpenIDEA 按下面的顺序查找，使用第一个找到的：
+
+1. **此设置**（相对路径按项目文件夹解析，`~/` 表示用户主目录）。
+2. 项目 `local.properties` 中的 `sdk.dir`。
+3. 环境变量 `ANDROID_HOME`，其次 `ANDROID_SDK_ROOT`，前提是它指向一个已存在的文件夹。
+4. 默认位置：macOS 为 `~/Library/Android/sdk`，Linux 为 `~/Android/Sdk`，Windows 为 `%LOCALAPPDATA%\Android\Sdk`。
+
+**当前使用的 SDK** 显示选中的文件夹，以及它来自上面哪一项。找不到 SDK 时，页面会提示你选择文件夹，或通过 Android Studio 或 Android 命令行工具安装。
+
+受信任的 Android 项目会把 SDK 传给它启动的所有进程：Gradle、语言服务器（`kotlin-lsp`、`kotlin-language-server`、`kmp-lsp`、`jdtls` 和 `java-analyzer`）、运行配置和项目的终端。这些进程会得到设为该 SDK 的 `ANDROID_HOME` 和 `ANDROID_SDK_ROOT`，SDK 的 `platform-tools` 文件夹会放在 `PATH` 的最前面，所以终端里不用额外配置 shell 就能使用 `adb`。修改该设置会重启 Kotlin 和 Java 语言服务器。
+
+满足以下任一条件的项目被视为 Android 项目：设置了 SDK 位置、`local.properties` 中有 `sdk.dir`、最近一次 Gradle 同步中有 Android 模块，或根构建脚本、设置脚本中写了 Android Gradle 插件。不受信任的项目不会传递任何变量，见[受限模式](/zh/guide/quickstart)。
+
+### 缺少的 SDK 组件
+
+Gradle 同步结束后，OpenIDEA 会对照同步到的模块检查 SDK，并在以下情况弹出通知：
+
+- **未找到 Android SDK**：没有找到任何 SDK。请在 Android 设置页中指定其位置。
+- **缺少 Android SDK 组件**：SDK 缺少 `platform-tools`（其中有 `adb`），或某个模块编译所用的平台，例如 `platforms;android-36`。
+
+通知和 Android 设置页都会给出安装缺失组件的 `sdkmanager` 命令。SDK 中存在 `cmdline-tools/latest/bin/sdkmanager` 时使用它，否则使用 `PATH` 中的 `sdkmanager --sdk_root=<SDK>`。请在终端中运行这条命令。
+
+### JDK
+
+Gradle 使用 **设置 › 构建、执行、部署 › Gradle › Gradle 使用的 JVM** 中选择的 JDK，用于 Gradle 同步、任务、运行配置和测试；运行配置中显式设置的 `JAVA_HOME` 优先。请选择你的 Android Gradle 插件支持的 JDK；AGP 8 需要 JDK 17 或更高版本。OpenIDEA 如何查找、下载 JDK，以及语言服务器使用哪个 JDK，见 Java 与 Kotlin 指南中的 [JDK 检测](/zh/languages/java#jdk-检测)。
+
+## 打开项目
+
+打开项目文件夹（含 `settings.gradle(.kts)` 的那一层）。OpenIDEA 按普通 Gradle 项目导入；**Gradle** 工具窗口里有任务和 **重新加载所有 Gradle 项目**，见[构建工具](/zh/guide/build-tools#gradle)。Gradle 同步同时会报告 Android 模块，构建脚本修改后加载更改时会再次同步。
+
+同步能识别以下模块类型：
+
+| 插件                                       | 模块类型                        |
+| ------------------------------------------ | ------------------------------- |
+| `com.android.application`                  | 应用                            |
+| `com.android.library`                      | 库                              |
+| `com.android.test`                         | 测试模块                        |
+| `com.android.dynamic-feature`              | 动态功能模块                    |
+| `com.android.kotlin.multiplatform.library` | Kotlin 多平台库（没有构建变体） |
+
+OpenIDEA 按 AGP 的规则计算每个模块的构建变体：把产品风味（每个风味维度取一个）和构建类型逐一组合，例如 `freeDebug`、`paidRelease`。它还会读取命名空间、`compileSdk`、`minSdk`、`targetSdk`、所选变体的 `applicationId`，以及清单中的启动 Activity。Kotlin 多平台库模块会被识别，但没有构建变体。
+
+含 Android 模块的 Gradle 项目在项目树中显示 Android 图标。
+
+### 构建变体
+
+同步到的模块有构建变体后，标题栏会出现 **构建变体** 按钮，显示当前选中的变体名，例如 `freeDebug`。按钮对应第一个应用模块；没有应用模块时对应第一个有变体的模块。也可以在查找操作中运行 **选择构建变体…**。
+
+菜单内容取决于项目：
+
+- 只有一个模块有变体时，菜单直接列出它的变体。
+- 有多个模块时，每个模块是一个子菜单，里面是它的变体；**所有模块** 列出变体名，选择后会切换所有有该变体名的模块，没有该变体的模块保持原有选择。
+- 菜单末尾的 **Android SDK 设置…** 会打开 Android 设置页。
+
+选择按项目保存（设置项 `languages.android.buildVariants`，以 Gradle 模块路径为键）。未选择时，模块使用它的第一个 `debug` 变体。切换变体会改变：
+
+- **源码根目录。** 变体的源码、资源、assets 和 AIDL 目录会被标记：`main`、各风味目录、构建类型目录和变体自己的目录，以及对应的 `test`、`testFixtures`、`androidTest` 目录。`androidTest` 目录只在模块的测试构建类型（默认 `debug`）下标记。该变体在 `build/generated` 下生成的目录也会被标记：`BuildConfig`、AIDL、注解处理器（KAPT）、KSP 和 data binding。其他变体的目录不做标记。
+- **语言服务器。** Kotlin 和 Java 语言服务器（`kotlin-lsp`、`kotlin-language-server`、`kmp-lsp`、`jdtls` 和 `java-analyzer`）会重启，以导入新的源码集。
+- **Logcat。** `package:mine` 跟随所选变体的 `applicationId`，见 [Logcat](#logcat)。
+
+OpenIDEA 还会算出所选变体的 Gradle 任务名，例如 `:app:assembleFreeDebug`、`:app:testFreeDebugUnitTest` 和 `:app:connectedFreeDebugAndroidTest`。IDE 目前不会运行它们。
+
+### 代码智能
+
+Kotlin 文件默认使用 `kotlin-lsp`，Java 文件使用 `java-analyzer` 或 `jdtls`；安装、备选方案和内存设置见 [Java 与 Kotlin](/zh/languages/java)。`AndroidManifest.xml`、布局文件和 `.gradle` 脚本有语法高亮。资源跳转（`R.string.*` 到 XML）、XML 补全和 Android Lint 目前还不在 OpenIDEA 中。
+
+## Logcat
+
+**Logcat 日志** 工具窗口通过 SDK 的 `adb` 显示设备或模拟器的日志。可以从 **视图 › 工具窗口 › Logcat 日志** 或工具窗口栏的 **…** 按钮打开。`adb` 的查找方式、工具栏和限制见 [Android 与 Logcat](/zh/guide/android)。本节介绍过滤查询，以及 Android 项目特有的部分。
+
+### 过滤查询
+
+在过滤框中输入查询。所有匹配都不区分大小写。
+
+| 查询                               | 匹配                                                                              |
+| ---------------------------------- | --------------------------------------------------------------------------------- |
+| `tag:glide`                        | 标签包含 `glide`                                                                  |
+| `message:boom`                     | 消息包含 `boom`（也可以写 `msg:`）                                                |
+| `package:com.example`              | 写入该行的应用，包括它的其他进程，例如 `com.example:remote`                       |
+| `package:mine`                     | 项目自己的应用，见下文                                                            |
+| `process:MyApp`                    | 进程名包含 `MyApp`                                                                |
+| `pid:4242`                         | 进程 ID 或线程 ID 为 `4242`                                                       |
+| `level:error`                      | 日志级别；多个级别用逗号分隔（`level:warn,error`），也可以写首字母（`level:w,e`） |
+| `-tag:chatty`                      | 排除匹配的行（`!` 与 `-` 等效）                                                   |
+| `tag:Net level:error`              | 同时满足：空格或 `&` 表示“且”                                                     |
+| `tag:Net\|tag:Http`                | 满足其一：`\|` 表示“或”                                                           |
+| `(tag:Net\|tag:Http) -level:debug` | 用括号分组                                                                        |
+| `message~:^Tile.*`                 | `~:` 表示值是正则表达式                                                           |
+| `message:"two words"`              | 带引号的值，单引号或双引号均可                                                    |
+
+不带字段的词会匹配标签、消息或进程名，`#4242` 匹配进程或线程 ID。键名未知的 `key:value` 按普通文本处理。查询无效时，过滤框会标红，在修正之前显示所有行。最低级别选择器在查询之外另行生效。
+
+按 **Enter** 把查询存入历史。在过滤框中按 **↑**、**↓** 翻看历史，**过滤历史** 按钮以菜单形式打开历史（保留最近 20 条，重启后仍在）。
+
+### package 与 process
+
+`adb` 只提供每行日志的进程 ID。OpenIDEA 从设备的 `ps` 读取进程名，从 `ActivityManager` 的日志行得知应用的启动和退出，每 10 秒以及遇到不认识的进程时刷新一次。应用重启、崩溃或重新安装后会得到新的进程 ID，`package:` 和 `process:` 会自动跟上，不用修改过滤条件。
+
+- `package:name` 匹配进程所属的应用：进程名中第一个 `:` 之前的部分。
+- `process:name` 匹配完整的进程名，例如 `com.example.app:remote`。
+- `package:mine` 代表项目中每个 Android 应用模块所选构建变体的 `applicationId`，按全名精确匹配。带 `applicationIdSuffix` 的 debug 变体与不带后缀的是不同的包。工具栏中的包名按钮会在过滤条件中加上 `package:mine`（没有已同步的应用模块时不可用）。没有应用模块时，日志区会提示 `package:mine` 没有匹配。
+
+### 堆栈帧
+
+消息中的 JVM 堆栈帧，例如 `at com.example.Bar.baz(Bar.kt:42)`，以及 URL 都是链接。点击链接，或用键盘聚焦后按 **Enter**，即可在对应行打开文件。同一个类存在于多个源码集（例如 `free` 和 `paid` 风味）时，**选择目标文件** 会按源码集列出候选。设备上的路径不是链接。
+
+## 尚未提供的功能
+
+Android 开发中的以下部分目前还没有，顺序不代表承诺。
+
+- **运行配置**：在设备或模拟器上构建、安装并启动应用（C1）。目前请在终端中用 `./gradlew :app:installDebug` 和 `adb shell am start`，终端的 `PATH` 中已有 `adb`。
+- **调试**：通过 JDWP 把调试器附加到设备上的应用（E1）。
+- **运行用的设备与模拟器选择器**（C2），正在开发中。Logcat 有自己的设备选择器。
+- **XML 资源跳转与补全**、Android Lint 和 Android 项目模板。
+
+[插件市场](/zh/plugins/index)里有社区插件提供其中一部分功能。它们由各自的作者编写和维护，不属于 OpenIDEA；安装前请先看它们申请的权限：
+
+- **Android Tools**（`fage.android-tools`）：构建、安装并运行应用，管理模拟器，检查 debug 应用的布局，执行 `adb` 命令。
+- **Android OToolkit**（`owliao.android-otoolkit`）：设备面板、设备文件浏览器、APK 分析器，以及通过 `scrcpy` 镜像设备屏幕。

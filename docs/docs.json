@@ -139,6 +139,7 @@
                   "en/languages/csharp",
                   "en/languages/rust",
                   "en/languages/swift",
+                  "en/languages/android",
                   "en/languages/sql"
                 ]
               },
@@ -369,6 +370,7 @@
                   "zh/languages/csharp",
                   "zh/languages/rust",
                   "zh/languages/swift",
+                  "zh/languages/android",
                   "zh/languages/sql"
                 ]
               },
