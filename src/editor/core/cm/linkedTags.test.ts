@@ -456,6 +456,34 @@ describe("JSX fragment to element", () => {
     return state.doc.toString();
   };
 
+  it.each(["<div><|></></div>", "<div><></|></div>"])("names a direct child fragment from either side in %s", (doc) => {
+    expect(run(doc, "X")).toBe("<div><X></X></div>");
+  });
+
+  it("keeps a dot local when it would put a hyphen in a member suffix", () => {
+    expect(run("<Fo|omy-comp></Foomy-comp>", ".")).toBe("<Fo.omy-comp></Foomy-comp>");
+  });
+
+  it.each(["<|></>", "<></|>"])("names %s on the first edit in a large TSX document", (fragment) => {
+    const children = "<span>text</span>\n".repeat(5000);
+    expect(run(`<main>${fragment}\n${children}</main>`, "X")).toBe(`<main><X></X>\n${children}</main>`);
+  });
+
+  it.each([
+    ['<main className="page">', "</main>", "<X></X>"],
+    ["<main>\n  ", "</main>", "<X></X>"],
+    ["<main>", "</section>", "<X></>"],
+  ])("checks the distant closing tag of %s on the first edit", (start, end, pair) => {
+    const rest = "\n" + "<span>text</span>\n".repeat(5000) + end;
+    expect(run(start + "<|></>" + rest, "X")).toBe(start + pair + rest);
+  });
+
+  it.each(["<|></>", "<></|>"])("keeps an invalid member suffix local in %s", (doc) => {
+    expect(run(doc, ["Foo.my-comp"])).toBe(doc.replace("|", "Foo.my-comp"));
+    expect(run(doc, "Foo.my-comp")).toBe(doc === "<|></>" ? "<Foo.my-comp></Foo.my>" : "<Foo.my></Foo.my-comp>");
+    expect(run(doc, ["my-comp.Sub"])).toBe("<my-comp.Sub></my-comp.Sub>");
+  });
+
   it.each(["{a}, {b}", "({a})", "{name}: {role}", "{a}, <b/>", "({a}, {b})", "<b/>, {a}", "<b/>, <i/>"])(
     "links both ends around JSX expressions in %s",
     (body) => {

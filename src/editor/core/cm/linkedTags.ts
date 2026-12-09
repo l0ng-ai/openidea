@@ -16,7 +16,7 @@
  * already different (malformed markup) nothing follows: the tags stay as they are.
  */
 import { StateField, EditorState, type Extension, type Transaction } from "@codemirror/state";
-import { syntaxTree } from "@codemirror/language";
+import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { SyntaxNode, Tree } from "@lezer/common";
 import { isExternalChange } from "@/editor/api";
 
@@ -221,7 +221,10 @@ const JSX_NAME_PART = /^[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}-]*$/u;
 function isJsxName(text: string): boolean {
   const namespaced = text.includes(":");
   const parts = text.split(namespaced ? ":" : ".");
-  return (!namespaced || parts.length === 2) && parts.every((part) => JSX_NAME_PART.test(part));
+  return (
+    (!namespaced || parts.length === 2) &&
+    parts.every((part, i) => JSX_NAME_PART.test(part) && (namespaced || i === 0 || !part.includes("-")))
+  );
 }
 
 /** Insertions at a name's edge must extend the name; structural characters end it. */
@@ -238,7 +241,8 @@ export const linkedTags: Extension = [
     const state = tr.startState;
     if (!tr.docChanged || state.readOnly || isExternalChange(tr) || tr.isUserEvent("undo") || tr.isUserEvent("redo"))
       return tr;
-    const tree = syntaxTree(state);
+    let tree = syntaxTree(state);
+    const parseLimit = Math.min(state.doc.length, tree.length + 128 * 1024);
     const edits: { from: number; to: number; insert: string }[] = [];
     tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) =>
       edits.push({ from: fromA, to: toA, insert: inserted.toString() }),
@@ -248,9 +252,30 @@ export const linkedTags: Extension = [
     const roots = new Map<number, boolean>();
     for (const edit of edits) {
       if (edit.from === edit.to) {
-        const pair =
+        let pair =
           state.field(emptyPairs).find((p) => p.open.at === edit.from || p.close.at === edit.from) ??
           fragmentPair(state, tree, edit.from, roots);
+        // A clipped JSX ancestor can be missing its close. Bound extra parsing by
+        // document distance so machine speed doesn't decide which tags get edited.
+        if (!pair && tree.length < parseLimit && state.sliceDoc(edit.from, edit.from + 1) === ">") {
+          const tag = tree.resolveInner(edit.from, -1).parent;
+          if (
+            tag &&
+            ((tag.name === "JSXFragmentTag" && edit.from === tag.from + 1) ||
+              (tag.name === "JSXCloseTag" && edit.from === tag.from + 2)) &&
+            isJsxName(edit.insert)
+          ) {
+            for (let step = 4096; tree.length < parseLimit; step *= 2) {
+              const upto = Math.min(parseLimit, tree.length + step);
+              const extended = ensureSyntaxTree(state, upto, Infinity);
+              if (!extended || extended.length <= tree.length) break;
+              tree = extended;
+              roots.clear();
+              pair = fragmentPair(state, tree, edit.from, roots);
+              if (pair) break;
+            }
+          }
+        }
         if (pair && isJsxName(edit.insert)) {
           const target = pair.open.at === edit.from ? pair.close : pair.open;
           // Edits just outside the delimiter can coexist with the mirror.
@@ -269,6 +294,10 @@ export const linkedTags: Extension = [
       }
       const name = tagNameAround(tree, edit.from, edit.to);
       if (!name || NOT_NAME_CHARS.test(edit.insert)) continue;
+      if (name.parent && JSX_TAGS.has(name.parent.name) && /[.-]/.test(edit.insert)) {
+        const updated = state.sliceDoc(name.from, edit.from) + edit.insert + state.sliceDoc(edit.to, name.to);
+        if (/\.[^.]*-/.test(updated)) continue;
+      }
       const other = counterpartName(name);
       // Names that already differ mean malformed markup: leave the tags alone.
       if (!other || state.sliceDoc(name.from, name.to) !== state.sliceDoc(other.from, other.to)) continue;
