@@ -1119,6 +1119,27 @@ fn reap_on_exit(mut child: Box<dyn portable_pty::Child + Send + Sync>, exited: A
     });
 }
 
+/// The argv that runs `argv` in a console whose output code page is UTF-8 (`chcp 65001`):
+/// a Windows pseudo-console decodes what the program writes in that code page, so a JVM
+/// writing UTF-8 (java-analyzer sets it, and logback's `<charset>` ignores `-Dstdout.encoding`
+/// anyway) shows 应用 as 搴旂敤 on a Chinese system (#9059). `None` when `cmd` would read an
+/// argument as syntax: `%` expands, `"` and `^` and `!` escape, and unquoted (no whitespace)
+/// `& | < > ( )` split the line.
+#[cfg(any(windows, test))]
+pub(crate) fn utf8_console_argv(argv: &[String]) -> Option<Vec<String>> {
+    let unsafe_arg = |a: &String| {
+        a.chars().any(|c| matches!(c, '%' | '"' | '^' | '!' | '\n' | '\r'))
+            || (!a.chars().any(char::is_whitespace)
+                && a.chars().any(|c| matches!(c, '&' | '|' | '<' | '>' | '(' | ')')))
+    };
+    if argv.is_empty() || argv.iter().any(unsafe_arg) {
+        return None;
+    }
+    let mut wrapped: Vec<String> = ["cmd.exe", "/D", "/C", "chcp", "65001", ">nul", "&"].map(str::to_owned).into();
+    wrapped.extend(argv.iter().cloned());
+    Some(wrapped)
+}
+
 /// `runInTerminal`: starts the debuggee on a pseudo-terminal, as an IDE terminal would (CodeLLDB
 /// starts a launcher that gives the program its terminal, and the program reads input only from
 /// a terminal), forwards its output to the console, and keeps the terminal for typed input.
@@ -1130,6 +1151,16 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
         .unwrap_or_default();
+    // java-analyzer's JVM writes UTF-8, whatever code page the pseudo-console reads.
+    #[cfg(windows)]
+    let argv = if s.adapter == crate::adapter::JAVA_ANALYZER
+        && ide_core::output_encoding::console_code_page().is_some()
+        && let Some(wrapped) = utf8_console_argv(&argv)
+    {
+        wrapped
+    } else {
+        argv
+    };
     let Some((program, rest)) = argv.split_first() else {
         return Err("runInTerminal without args".into());
     };
@@ -1523,6 +1554,22 @@ fn parse_jdwp_port(line: &str) -> Option<u16> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn terminal_programs_run_in_a_utf8_console() {
+        let v = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let java = v(&["C:\\Program Files (x86)\\Java\\bin\\java.exe", "-Dfoo=a b", "-cp", "a.jar;b.jar", "a.Main"]);
+        let wrapped = super::utf8_console_argv(&java).unwrap();
+        assert_eq!(wrapped[..7], v(&["cmd.exe", "/D", "/C", "chcp", "65001", ">nul", "&"])[..]);
+        assert_eq!(wrapped[7..], java[..]);
+        // Arguments cmd would read as syntax: left as they are.
+        for bad in ["-Dx=%PATH%", "-Dx=a\"b", "-Dx=a&b", "-Dx=(a)", "-Dx=a|b", "-Dx=a^b", "-Dx=a!b"] {
+            assert!(super::utf8_console_argv(&v(&["java", bad])).is_none(), "{bad}");
+        }
+        // Quoted by their whitespace, `&` and parentheses are plain text.
+        assert!(super::utf8_console_argv(&v(&["java", "-Dx=a & (b)"])).is_some());
+        assert!(super::utf8_console_argv(&[]).is_none());
+    }
+
     #[test]
     fn typed_input_ends_lines_with_enter() {
         assert_eq!(super::as_typed("42\n"), "42\r");

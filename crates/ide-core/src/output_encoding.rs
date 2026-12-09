@@ -411,6 +411,13 @@ pub fn java_debug_encoding(
     STD_PROPERTIES.iter().all(|p| value(p).is_some_and(same)).then(|| file.to_owned())
 }
 
+/// The UTF-8 stream options java-analyzer's debugger puts on the command line of a JVM whose
+/// `vm_args` (one line) leave them out, space-separated.
+pub fn java_analyzer_options(vm_args: &str) -> String {
+    let own = |property: &str| vm_args.split_whitespace().any(|a| a.starts_with(&format!("-D{property}=")));
+    STD_PROPERTIES.iter().filter(|p| !own(p)).map(|p| format!("-D{p}=UTF-8")).collect::<Vec<_>>().join(" ")
+}
+
 /// `python`, `python3`, `python3.12`, `py`, and the runners that start one.
 fn is_python(name: &str) -> bool {
     name == "python"
@@ -473,6 +480,18 @@ impl NoticeFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn java_analyzer_options_leave_the_users_choice() {
+        assert_eq!(
+            java_analyzer_options("-Dstdout.encoding=GBK -Xmx1g"),
+            "-Dstderr.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8"
+        );
+        assert_eq!(java_analyzer_options("").matches("=UTF-8").count(), 4);
+        // What a pseudo-console in code page 936 makes of the UTF-8 bytes of 应用 (#9059).
+        let (mojibake, ..) = encoding_rs::GBK.decode("应用".as_bytes());
+        assert_eq!(mojibake, "搴旂敤");
+    }
 
     #[test]
     fn tool_output_prefers_utf8() {
