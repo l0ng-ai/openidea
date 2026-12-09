@@ -769,6 +769,7 @@ mod tests {
             kind: "web".into(),
             module: ".".into(),
             descriptor: "WebRoot/WEB-INF/web.xml".into(),
+            descriptor_version: String::new(),
             web_root: "WebRoot".into(),
         });
         settings.project_structure.artifacts.push(ArtifactConfig {
@@ -855,6 +856,7 @@ mod tests {
             kind: "web".into(),
             module: ".".into(),
             descriptor: "WebRoot/WEB-INF/web.xml".into(),
+            descriptor_version: String::new(),
             web_root: "WebRoot".into(),
         });
         settings.project_structure.artifacts.push(ArtifactConfig {
