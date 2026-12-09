@@ -2,12 +2,21 @@ import { describe, expect, it } from "vitest";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { Decoration, EditorView } from "@codemirror/view";
 import { codeFolding, foldEffect, unfoldEffect } from "@codemirror/language";
+import { java } from "@codemirror/lang-java";
 import { javascript } from "@codemirror/lang-javascript";
 import { languages } from "@codemirror/language-data";
 import { completedSyntaxState } from "@/test/syntax";
+import { foldingExtension, setBackendFolds } from "./folding";
 import { BracketScanner, DEFAULT_RAINBOW_OPTIONS } from "./rainbowBrackets";
 import { previewHighlights, renderLineContent } from "./renderLineContent";
-import { selectedSpans, stickyMaxLines, stickyScroll, stickyScrollMargin, stickyTopMargin } from "./stickyScroll";
+import {
+  enclosingHeaders,
+  selectedSpans,
+  stickyMaxLines,
+  stickyScroll,
+  stickyScrollMargin,
+  stickyTopMargin,
+} from "./stickyScroll";
 
 describe("selectedSpans", () => {
   // the sticky line `def run():` at 100..110
@@ -171,5 +180,98 @@ describe("sticky rows and scrolling the caret into view", () => {
     const outside = view(doc.indexOf("last"));
     expect(stickyTopMargin(outside)).toBe(0);
     outside.destroy();
+  });
+});
+
+describe("multiline declaration sticky headers", () => {
+  const javaDoc = [
+    "@InterfaceAudience.Private",
+    "public class FSNamesystem implements Namesystem, FSNamesystemMBean,",
+    "    NameNodeMXBean, ReplicatedBlocksMBean, ECBlockGroupsMBean {",
+    "  @Override",
+    "  BatchedDirectoryListing getBatchedListing(String[] srcs, byte[] startAfter,",
+    "      boolean needLocation) throws IOException {",
+    "    if (srcs.length > 0 &&",
+    "        needLocation) {",
+    "      return null;",
+    "    } else {",
+    "      throw new IOException();",
+    "    }",
+    "  }",
+    "}",
+  ].join("\n");
+
+  it("pins the declaration start line (not the trailing `{` or annotation) with backend folds", () => {
+    const state = completedSyntaxState(
+      EditorState.create({
+        doc: javaDoc,
+        extensions: [java(), foldingExtension(false), stickyScroll],
+      }),
+    ).update({
+      effects: setBackendFolds.of([
+        { start_line: 2, end_line: 13, kind: "region" },
+        { start_line: 5, end_line: 12, kind: "region" },
+        { start_line: 7, end_line: 9, kind: "region" },
+        { start_line: 9, end_line: 11, kind: "region" },
+      ]),
+    }).state;
+
+    // Inside the `if` body (line 9): class (2), method (5), if (7) — never `{` lines 3, 6, 8 or annotations 1, 4.
+    expect(enclosingHeaders(state, 9)).toEqual([2, 5, 7]);
+    // Inside the `else` body (line 11): class (2), method (5), `} else {` (10) — not the `if` header.
+    expect(enclosingHeaders(state, 11)).toEqual([2, 5, 10]);
+  });
+
+  it("pins the declaration start line in the syntax-tree fallback when backend folds are absent", () => {
+    const state = completedSyntaxState(
+      EditorState.create({
+        doc: javaDoc,
+        extensions: [java(), codeFolding(), stickyScroll],
+      }),
+    );
+    expect(enclosingHeaders(state, 9)).toEqual([2, 5, 7]);
+    expect(enclosingHeaders(state, 11)).toEqual([2, 5, 10]);
+  });
+
+  it("resolves multiline signatures and Allman braces in the text fallback without merging enum entries", () => {
+    const doc = [
+      "public class Demo implements A,",
+      "    B,",
+      "    C {",
+      "  BatchedDirectoryListing getBatchedListing(",
+      "      String[] srcs,",
+      "      boolean needLocation)",
+      "      throws IOException {",
+      "    return null;",
+      "  }",
+      "  void run(int x,",
+      "      int y)",
+      "  {",
+      "    enum Kind {",
+      "      FIRST,",
+      "      SECOND {",
+      "        void f() {}",
+      "      }",
+      "    }",
+      "  }",
+      "}",
+    ].join("\n");
+    const state = EditorState.create({
+      doc,
+      extensions: [foldingExtension(false), stickyScroll],
+    }).update({
+      effects: setBackendFolds.of([
+        { start_line: 2, end_line: 19, kind: "region" },
+        { start_line: 6, end_line: 8, kind: "region" },
+        { start_line: 11, end_line: 18, kind: "region" },
+        { start_line: 12, end_line: 17, kind: "region" },
+        { start_line: 14, end_line: 16, kind: "region" },
+      ]),
+    }).state;
+
+    // Line 8 (`return null;`): class (1), method with separate-line `throws` (4).
+    expect(enclosingHeaders(state, 8)).toEqual([1, 4]);
+    // Line 16 (`void f() {}`): class (1), Allman method (10), enum (13), SECOND (15 — not merged onto FIRST).
+    expect(enclosingHeaders(state, 16)).toEqual([1, 10, 13, 15]);
   });
 });
