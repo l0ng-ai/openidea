@@ -65,6 +65,7 @@ import {
   List,
   Menu,
   Popup,
+  badgeKind,
   type MenuItem,
   firstSelectable,
   listNavigate,
@@ -1886,7 +1887,7 @@ export function Composer(props: ComposerProps) {
               if (item.kind === "symbol")
                 return (
                   <>
-                    <Icon name={`symbol-${item.symbol.kind}`} size={16} />
+                    <Icon name={`symbol-${badgeKind(item.symbol.kind, item.path, item.symbol.flavor)}`} size={16} />
                     <span className={styles.itemName}>
                       <Matched text={item.symbol.name} indices={item.symbol.indices} />
                     </span>

@@ -554,6 +554,38 @@ interface I {
 }
 
 #[test]
+fn merge_flavors_matches_the_identifier_whatever_the_server_reports() {
+    use SymbolKind as K;
+    use TypeFlavor as F;
+    let src = "class Host {\n  companion object {}\n}\nannotation class Tag\nfun plain() {}\n";
+    let items = syntax().outline(&lang("kotlin"), src);
+    let mut lsp = items.clone();
+    fn walk(items: &mut [OutlineItem]) {
+        for i in items {
+            i.flavor = None;
+            match i.name.as_str() {
+                "companion" => (i.name, i.kind) = ("Companion".into(), K::Variable),
+                "Tag" => i.kind = K::Interface,
+                _ => {}
+            }
+            walk(&mut i.children);
+        }
+    }
+    walk(&mut lsp);
+    crate::merge_flavors(&mut lsp, &items);
+    let companion = &lsp[0].children[0];
+    assert_eq!((companion.name.as_str(), companion.kind, companion.flavor), ("Companion", K::Class, Some(F::Object)));
+    assert_eq!((lsp[1].kind, lsp[1].flavor), (K::Class, Some(F::Annotation)));
+    assert_eq!((lsp[2].kind, lsp[2].flavor), (K::Function, None));
+
+    let mut moved = lsp.clone();
+    moved[1].selection_range.start.line += 5;
+    moved[1].flavor = None;
+    crate::merge_flavors(&mut moved, &items);
+    assert_eq!(moved[1].flavor, None);
+}
+
+#[test]
 fn outline_scala() {
     check_outline(
         "scala",

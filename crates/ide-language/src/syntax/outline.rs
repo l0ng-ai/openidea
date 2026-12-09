@@ -625,23 +625,22 @@ pub fn merge_kinds(target: &mut [OutlineItem], source: &[OutlineItem]) {
     }
 }
 
-/// Takes the syntax tree's flavor for the classes a server reported as plain ones or as values
-/// (kotlin-lsp reports a Kotlin `object` as an object, which maps to a variable). Matched by
-/// name and position like [`merge_visibility`].
+/// Takes the syntax tree's flavor for the declarations a server reported as plain classes, values
+/// or another kind (kotlin-lsp reports a Kotlin `object` as a variable, an `annotation class` as an
+/// interface). Matched by the identifier start only: servers also rename (an unnamed companion
+/// is `Companion` there, `companion` here), and no two declarations start their name together.
 pub fn merge_flavors(target: &mut [OutlineItem], source: &[OutlineItem]) {
-    fn index(items: &[OutlineItem], out: &mut HashMap<(ide_core::Pos, String), TypeFlavor>) {
+    fn index(items: &[OutlineItem], out: &mut HashMap<ide_core::Pos, TypeFlavor>) {
         for i in items {
             if let Some(flavor) = i.flavor {
-                out.insert((i.selection_range.start, i.name.clone()), flavor);
+                out.insert(i.selection_range.start, flavor);
             }
             index(&i.children, out);
         }
     }
-    fn apply(items: &mut [OutlineItem], map: &HashMap<(ide_core::Pos, String), TypeFlavor>) {
+    fn apply(items: &mut [OutlineItem], map: &HashMap<ide_core::Pos, TypeFlavor>) {
         for i in items {
-            if matches!(i.kind, SymbolKind::Class | SymbolKind::Variable)
-                && let Some(&flavor) = map.get(&(i.selection_range.start, i.name.clone()))
-            {
+            if let Some(&flavor) = map.get(&i.selection_range.start) {
                 i.kind = SymbolKind::Class;
                 i.flavor = Some(flavor);
             }
