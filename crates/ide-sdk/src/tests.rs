@@ -2333,9 +2333,9 @@ fn typescript_7_runs_its_own_language_server() {
     assert_eq!(cfg.command, "vtsls");
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
-fn typescript_7_runs_its_own_language_server_from_a_symlinked_install() {
+fn typescript_7_runs_its_own_language_server_from_a_linked_install() {
     let tmp = tempfile::tempdir().unwrap();
     let workspace = tmp.path().join("workspace");
     let workspace_modules = workspace.join("node_modules");
@@ -2344,10 +2344,29 @@ fn typescript_7_runs_its_own_language_server_from_a_symlinked_install() {
     std::fs::create_dir_all(&workspace_modules).unwrap();
     std::fs::create_dir_all(package.join("lib")).unwrap();
     std::fs::write(package.join("package.json"), r#"{"name":"typescript","version":"7.0.2"}"#).unwrap();
-    std::os::unix::fs::symlink(&package, workspace_modules.join("typescript")).unwrap();
+    let link = workspace_modules.join("typescript");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&package, &link).unwrap();
+    #[cfg(windows)]
+    {
+        // pnpm uses a junction on Windows, which does not require symlink privileges.
+        let output = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "New-Item -ItemType Junction -Path $env:OPENIDEA_TEST_JUNCTION -Target $env:OPENIDEA_TEST_TARGET -ErrorAction Stop | Out-Null",
+            ])
+            .env("OPENIDEA_TEST_JUNCTION", &link)
+            .env("OPENIDEA_TEST_TARGET", &package)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
 
     let os = match std::env::consts::OS {
         "macos" => "darwin",
+        "windows" => "win32",
         os => os,
     };
     let arch = match std::env::consts::ARCH {

@@ -52,7 +52,12 @@ pub(crate) fn native_typescript(dir: &Path) -> Option<PathBuf> {
             .map(|a| a.join("node_modules/@typescript").join(&platform).join("lib").join(crate::exe(bin)))
             .find(|exe| exe.is_file())
     };
-    find_executable(package).or_else(|| find_executable(&dunce::canonicalize(package).ok()?))
+    find_executable(package).or_else(|| {
+        dunce::canonicalize(package)
+            .ok()
+            .filter(|resolved| resolved != package)
+            .and_then(|resolved| find_executable(&resolved))
+    })
 }
 
 /// The usable TypeScript library Node resolves from an installed server package.
