@@ -2048,6 +2048,9 @@ export function registerEditorActions(): () => void {
       category: "Window",
       keywords: ["split", "pane", "vim", "left"],
       when: "editorSplit",
+      // Vim window commands (<C-w>): bindable and reachable by id, kept out of Find Action.
+      hidden: true,
+      keymap: true,
       run: ({ arg }) => ctrl.focusAdjacentSplitter("left", typeof arg === "number" ? arg : 1),
     },
     {
@@ -2056,6 +2059,8 @@ export function registerEditorActions(): () => void {
       category: "Window",
       keywords: ["split", "pane", "vim", "right"],
       when: "editorSplit",
+      hidden: true,
+      keymap: true,
       run: ({ arg }) => ctrl.focusAdjacentSplitter("right", typeof arg === "number" ? arg : 1),
     },
     {
@@ -2064,6 +2069,8 @@ export function registerEditorActions(): () => void {
       category: "Window",
       keywords: ["split", "pane", "vim", "up"],
       when: "editorSplit",
+      hidden: true,
+      keymap: true,
       run: ({ arg }) => ctrl.focusAdjacentSplitter("top", typeof arg === "number" ? arg : 1),
     },
     {
@@ -2072,6 +2079,8 @@ export function registerEditorActions(): () => void {
       category: "Window",
       keywords: ["split", "pane", "vim", "down"],
       when: "editorSplit",
+      hidden: true,
+      keymap: true,
       run: ({ arg }) => ctrl.focusAdjacentSplitter("bottom", typeof arg === "number" ? arg : 1),
     },
     {
@@ -2080,6 +2089,8 @@ export function registerEditorActions(): () => void {
       category: "Window",
       keywords: ["split", "pane", "vim", "previous"],
       when: "editorSplit",
+      hidden: true,
+      keymap: true,
       run: () => ctrl.focusPreviousSplitter(),
     },
     {
@@ -2088,6 +2099,8 @@ export function registerEditorActions(): () => void {
       category: "Window",
       keywords: ["split", "pane", "vim", "top"],
       when: "editorSplit",
+      hidden: true,
+      keymap: true,
       run: () => ctrl.focusEdgeSplitter("first"),
     },
     {
@@ -2096,6 +2109,8 @@ export function registerEditorActions(): () => void {
       category: "Window",
       keywords: ["split", "pane", "vim", "bottom"],
       when: "editorSplit",
+      hidden: true,
+      keymap: true,
       run: () => ctrl.focusEdgeSplitter("last"),
     },
     {
@@ -2104,6 +2119,8 @@ export function registerEditorActions(): () => void {
       category: "Window",
       keywords: ["split", "equal", "balance", "resize", "vim"],
       when: "editorSplit",
+      hidden: true,
+      keymap: true,
       run: () => ctrl.equalizeSplits(),
     },
     {
@@ -2131,6 +2148,8 @@ export function registerEditorActions(): () => void {
       category: "Window",
       keywords: ["split", "resize", "vim"],
       when: "editorSplit",
+      hidden: true,
+      keymap: true,
       run: () => ctrl.maximizeSplitAxis("column"),
     },
     {
@@ -2139,6 +2158,8 @@ export function registerEditorActions(): () => void {
       category: "Window",
       keywords: ["split", "resize", "vim"],
       when: "editorSplit",
+      hidden: true,
+      keymap: true,
       run: () => ctrl.maximizeSplitAxis("row"),
     },
     {
@@ -2147,6 +2168,8 @@ export function registerEditorActions(): () => void {
       category: "Window",
       keywords: ["split", "exchange", "vim"],
       when: "editorSplit",
+      hidden: true,
+      keymap: true,
       run: () => ctrl.swapSplit(useTabs.getState().activePane),
     },
     {
@@ -2155,6 +2178,8 @@ export function registerEditorActions(): () => void {
       category: "Window",
       keywords: ["split", "rotate", "vim"],
       when: "editorSplit",
+      hidden: true,
+      keymap: true,
       run: () => ctrl.rotateSplit(useTabs.getState().activePane, 1),
     },
     {
@@ -2163,6 +2188,8 @@ export function registerEditorActions(): () => void {
       category: "Window",
       keywords: ["split", "rotate", "vim"],
       when: "editorSplit",
+      hidden: true,
+      keymap: true,
       run: () => ctrl.rotateSplit(useTabs.getState().activePane, -1),
     },
     {
@@ -2171,6 +2198,8 @@ export function registerEditorActions(): () => void {
       category: "Window",
       keywords: ["split", "move", "vim"],
       when: "editorSplit",
+      hidden: true,
+      keymap: true,
       run: () => ctrl.movePaneToEdge(useTabs.getState().activePane, "left"),
     },
     {
@@ -2179,6 +2208,8 @@ export function registerEditorActions(): () => void {
       category: "Window",
       keywords: ["split", "move", "vim"],
       when: "editorSplit",
+      hidden: true,
+      keymap: true,
       run: () => ctrl.movePaneToEdge(useTabs.getState().activePane, "right"),
     },
     {
@@ -2187,6 +2218,8 @@ export function registerEditorActions(): () => void {
       category: "Window",
       keywords: ["split", "move", "vim"],
       when: "editorSplit",
+      hidden: true,
+      keymap: true,
       run: () => ctrl.movePaneToEdge(useTabs.getState().activePane, "top"),
     },
     {
@@ -2195,6 +2228,8 @@ export function registerEditorActions(): () => void {
       category: "Window",
       keywords: ["split", "move", "vim"],
       when: "editorSplit",
+      hidden: true,
+      keymap: true,
       run: () => ctrl.movePaneToEdge(useTabs.getState().activePane, "bottom"),
     },
     {
