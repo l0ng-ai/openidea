@@ -15,6 +15,7 @@ import { mathExtension } from "@/editor/lsp/markdownMath";
 import { renderMath } from "@/editor/lsp/renderMarkdownMath";
 import { iconNode } from "@/ui/iconNode";
 import { executeAction } from "@/platform/actions";
+import { takeDetachedHtml } from "@/platform/detachedDocument";
 import { tx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
@@ -161,7 +162,8 @@ function renderHtml(text: string): string {
     // Only the mermaid and math placeholders written by the renderer above; data attributes
     // quoted in a reply stay out.
     ADD_ATTR: ["data-mermaid", "data-math"],
-  }) as HTMLElement;
+  });
+  if (!(root instanceof HTMLElement)) return "";
   renderMath(root);
   root.querySelectorAll("li").forEach(wrapLooseText);
   // WebKit cuts controls inside <pre> out of a text selection, even when transparent.
@@ -172,7 +174,7 @@ function renderHtml(text: string): string {
     pre.replaceWith(block);
     block.appendChild(pre);
   });
-  return root.innerHTML;
+  return takeDetachedHtml(root);
 }
 
 const BLOCK = new Set(["UL", "OL", "P", "PRE", "BLOCKQUOTE", "TABLE", "HR", "DIV", "H1", "H2", "H3", "H4", "H5", "H6"]);
