@@ -8,6 +8,7 @@ import { astro } from "@/editor/core/cm/astro";
 import { vueLanguage } from "@/editor/core/cm/vue";
 import { requestHoverWithCommentDocs } from "./hover";
 import * as lsp from "./lsp";
+import * as files from "./files";
 
 const property = "// local comment\nfield: 1,";
 const object = `const example = {\n${property}\n};`;
@@ -88,5 +89,66 @@ describe("leading comment documentation", () => {
     `${signature}\n\nServer docs\n\n\`\`\`ts\nexample()\n\`\`\``,
   ])("preserves server-provided documentation", async (value) => {
     expect(await hoverValue(object, "typescript", "/p/example.ts", typescript, value)).toBe(value);
+  });
+});
+
+// #9066: at a use (another file, or further down the same one) the comment comes from the
+// declaration the server's definition names.
+describe("leading comment documentation at a use", () => {
+  const keys = [
+    "export default {",
+    "  /** jsdoc */",
+    "  sampleFlagA: 'sampleFlagA',",
+    "",
+    "  // 是否启用功能 B",
+    "  sampleFlagB: 'sampleFlagB',",
+    "}",
+  ];
+  const flagB = { start: { line: 5, col: 2 }, end: { line: 5, col: 13 } };
+
+  async function useHover(text: string, path: string, target: { path: string; range: typeof flagB } | null) {
+    const server = vi
+      .spyOn(lsp, "lspRequest")
+      .mockResolvedValueOnce({ contents: { kind: "markdown", value: signature } })
+      .mockResolvedValueOnce(target ? [target] : []);
+    const read = vi.spyOn(files, "readFileLines").mockResolvedValue(keys);
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: text,
+        extensions: [
+          typescript,
+          lsp.lspDoc.of({ doc: 1, path, language: "typescript", uiMode: null, readOnly: false }),
+        ],
+      }),
+      // Navigation answers only a view that is still on the page.
+      parent: document.body,
+    });
+    try {
+      return (await requestHoverWithCommentDocs(view, text.lastIndexOf("sampleFlagB") + 1))?.contents.value;
+    } finally {
+      view.destroy();
+      server.mockRestore();
+      read.mockRestore();
+    }
+  }
+
+  it("reads the comment above the declaration in another file", async () => {
+    const use = "import K from './keys'\nK.sampleFlagB\n";
+    expect(await useHover(use, "/p/use.ts", { path: "/p/keys.ts", range: flagB })).toBe(
+      `${signature}\n\n---\n\n是否启用功能 B`,
+    );
+  });
+
+  it("reads it from this file's own declaration", async () => {
+    const text = `${keys.join("\n")}\nconst k = {} as any;\nk.sampleFlagB;\n`;
+    expect(await useHover(text, "/p/keys.ts", { path: "/p/keys.ts", range: flagB })).toBe(
+      `${signature}\n\n---\n\n是否启用功能 B`,
+    );
+  });
+
+  it("keeps the server's answer without a definition or for other file types", async () => {
+    const use = "K.sampleFlagB\n";
+    expect(await useHover(use, "/p/use.ts", null)).toBe(signature);
+    expect(await useHover(use, "/p/use.ts", { path: "/p/keys.py", range: flagB })).toBe(signature);
   });
 });
