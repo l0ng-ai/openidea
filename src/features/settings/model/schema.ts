@@ -10,7 +10,13 @@ import { validateCMake, validateToolchains, type ToolchainValid } from "@/platfo
 import { SUPPORTED_LOCALES, type Locale } from "@/platform/i18n";
 import { DEFAULT_IGNORED_NAMES } from "@/platform/ignoredNames";
 import { validateFileTypeOverrides, validateFileTypes, type FileTypeAssociations } from "@/platform/fileTypes";
-import type { AgentSettings, JsonSchemaMapping, LanguageServerSettings, Settings } from "@/platform/ipc";
+import type {
+  AgentSettings,
+  JsonSchemaMapping,
+  LanguageServerSettings,
+  Settings,
+  SwarmMachineSettings,
+} from "@/platform/ipc";
 import {
   DEFAULT_LANGUAGES,
   DEFAULT_PROJECT_STRUCTURE,
@@ -333,6 +339,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
       autoCleanWorktrees: true,
       maxDirtyWorktrees: 5,
     },
+    swarm: { machines: {}, memberModels: {} },
   },
   mcpServer: {
     enabled: false,
@@ -457,6 +464,26 @@ function agentAutomationSettings(v: unknown): Required<Required<AgentSettings>["
     autoCleanWorktrees: bool(a.autoCleanWorktrees, d.autoCleanWorktrees ?? true),
     maxDirtyWorktrees: num(a.maxDirtyWorktrees, d.maxDirtyWorktrees ?? 5, { min: 1, max: 50 }, true),
   };
+}
+
+function agentSwarmSettings(v: unknown): Required<Required<AgentSettings>["swarm"]> {
+  const a = obj(v);
+  const machines: Record<string, SwarmMachineSettings> = {};
+  for (const [name, raw] of Object.entries(obj(a.machines))) {
+    const m = obj(raw);
+    machines[name] = {
+      enabled: bool(m.enabled, name === "local"),
+      parallel: num(m.parallel, 4, { min: 1, max: 32 }, true),
+      ...(Array.isArray(m.excludedAgents)
+        ? { excludedAgents: m.excludedAgents.filter((x): x is string => typeof x === "string") }
+        : {}),
+    };
+  }
+  const memberModels: Record<string, string> = {};
+  for (const [agent, model] of Object.entries(obj(a.memberModels))) {
+    if (typeof model === "string" && model.trim()) memberModels[agent] = model.trim();
+  }
+  return { machines, memberModels };
 }
 
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[], d: T): T =>
@@ -642,6 +669,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       memory: agentMemorySettings(agents.memory),
       plugins: agentPluginSettings(agents.plugins),
       automations: agentAutomationSettings(agents.automations),
+      swarm: agentSwarmSettings(agents.swarm),
     },
     mcpServer: {
       enabled: bool(obj(root.mcpServer).enabled, d.mcpServer.enabled),

@@ -34,6 +34,7 @@ pub mod rpc;
 pub mod shell_env;
 pub(crate) mod singleflight;
 pub mod svn;
+pub mod swarm_machines;
 mod swiftlint;
 pub mod trust;
 mod ts_code_style;

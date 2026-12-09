@@ -1,4 +1,6 @@
 import type { AgentEntry, AgentImage } from "@/bindings";
+import { swarmNames, swarmNotice, useSwarm, useSwarms } from "../swarm";
+import { SwarmNotice } from "./SwarmNotice";
 import { useTx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { isMacHost } from "@/platform/keymap";
@@ -6,7 +8,7 @@ import { basename, useProject } from "@/platform/project";
 import { Button, copyText, fileIconName, Icon, IconButton, T } from "@/ui";
 import { notifications, usePaneShown } from "@/workbench/contributions";
 import clsx from "clsx";
-import { memo, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { AgentReply, MessageActions, ReplyActions } from "../AgentReply";
 import { CliSignInDialog } from "@/workbench/CliSignInDialog";
 import { Composer } from "../Composer";
@@ -364,6 +366,17 @@ export function UserMessage({
   const [editing, setEditing] = useState(false);
   const [editWidth, setEditWidth] = useState<number | null>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
+  const swarm = useSwarm(useAgents((s) => s.tasks.get(task.id)?.swarm?.swarmId));
+  const providers = useAgents((s) => s.providers);
+  const machines = useSwarms((s) => s.machines);
+  // In a swarm `@` also names agents and machines: they stay text too.
+  const names = useMemo(
+    () =>
+      swarm
+        ? new Set([...swarmNames(swarm), ...providers.map((p) => p.id), ...machines.map((m) => m.handle)])
+        : undefined,
+    [swarm, providers, machines],
+  );
   if (entry.recovery) {
     const attempt = entry.retryAttempt;
     return (
@@ -378,6 +391,8 @@ export function UserMessage({
       </div>
     );
   }
+  const notice = swarmNotice(entry.text);
+  if (notice !== null) return <SwarmNotice text={notice} />;
   const failed = (title: string) => (e: unknown) => notifications().notify({ level: "error", title, body: String(e) });
   const fail = failed("Couldn't send the message");
   const archived = task.status === "archived";
@@ -467,7 +482,7 @@ export function UserMessage({
         />
       ) : (
         <div ref={bubbleRef} className={styles.user}>
-          <ReferencedText text={text} cwd={task.cwd} />
+          <ReferencedText text={text} cwd={task.cwd} names={names} />
           <ImageStrip images={images} />
           {files.length > 0 && (
             <div className={styles.attachments}>
