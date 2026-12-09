@@ -476,7 +476,7 @@ async fn accepted_key_reports_the_required_password() {
         ..env.target(SshAuth::KeyPair)
     };
     let message = denied(env.connect_trusted(&target, None).await);
-    assert!(message.starts_with("SSH password required after public key authentication"), "{message}");
+    assert!(message.starts_with("SSH server requires a password after public key authentication"), "{message}");
 }
 
 #[tokio::test]
@@ -488,7 +488,7 @@ async fn key_then_password_authentication_and_forwarding() {
             key_file: fixture(file).to_string_lossy().into(),
             ..env.target(SshAuth::KeyPair)
         };
-        assert!(denied(env.connect_trusted(&target, passphrase).await).starts_with("SSH password required"));
+        assert!(denied(env.connect_trusted(&target, passphrase).await).starts_with("SSH server requires a password"));
         let manager = SshManager::with_files(env._tmp.path().join("passwords.json"), env.files.clone());
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let server = ide_ssh::askpass::AskpassServer::start(
@@ -528,6 +528,9 @@ async fn second_factor_rejects_a_wrong_password_or_cancellation() {
         }));
         let Err(error) = manager.connect("test", &target, None).await else { panic!("must not authenticate") };
         assert_eq!(error.kind, kind);
+        if answer.is_some() {
+            assert!(error.message.starts_with("SSH server password rejected"), "{}", error.message);
+        }
     }
 }
 
