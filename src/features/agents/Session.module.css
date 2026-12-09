@@ -225,7 +225,7 @@
 }
 .conversationRow {
   min-width: 0;
-  contain-intrinsic-size: auto 120px;
+  contain-intrinsic-size: auto var(--row-height, 120px);
 }
 /* Laid out once, a row away from the view skips rendering at its remembered size (`useOffscreenRows`). */
 .conversationRow[data-measured]:not([data-near]) {
