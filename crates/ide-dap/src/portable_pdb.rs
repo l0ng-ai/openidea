@@ -82,8 +82,9 @@ pub(crate) fn embedded_sources(pdb: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
     let (mut tables, mut pdb_stream, mut blob, mut guid) = (None, None, &[][..], &[][..]);
     for _ in 0..count {
         let (offset, size) = (u32_at(pdb, o)?, u32_at(pdb, o + 4)?);
-        let name_end = pdb[o + 8..].iter().position(|b| *b == 0)?;
-        let name = &pdb[o + 8..o + 8 + name_end];
+        let rest = pdb.get(o + 8..)?;
+        let name_end = rest.iter().position(|b| *b == 0)?;
+        let name = &rest[..name_end];
         o += 8 + (name_end + 4) / 4 * 4;
         let data = pdb.get(offset..offset + size)?;
         match name {
