@@ -3,6 +3,7 @@ import type { AndroidModule, RunConfig } from "@/platform/ipc";
 import { commands } from "@/platform/ipc";
 import { useAndroidModules } from "@/platform/android";
 import { registerAction } from "@/platform/actions";
+import { useRemote } from "@/platform/remote";
 import { provideNotificationService, type NotificationService } from "@/workbench/contributions";
 import { androidRecovery, androidType, offerLogcat } from "./androidType";
 import { defaultSelection } from "./store";
@@ -86,6 +87,16 @@ describe("Android App configuration editor", () => {
     expect(androidType.commandLine({})).toBeNull();
     const gradle = { ...app(), id: "gradle:build", name: "gradle build", kind: "gradle" } as RunConfig;
     expect(defaultSelection([gradle, app()])?.kind).toBe("android");
+  });
+});
+
+describe("in remote development", () => {
+  afterEach(() => useRemote.setState({ session: null }));
+
+  it("refuses the run: the chooser's devices are this computer's, the build and adb the host's", async () => {
+    expect(await androidType.prepareLaunch!(app())).toEqual(app());
+    useRemote.setState({ session: { root: "/remote/app" } as never });
+    await expect(androidType.prepareLaunch!(app())).rejects.toThrow(/don't run in remote development yet/);
   });
 });
 

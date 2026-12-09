@@ -5,8 +5,9 @@
 //! console and a failing one ends the run with its reason; Stop cancels the phase in progress.
 //! The run's process then follows the app's process on the device, and Stop force-stops the app.
 //!
-//! The phases run where the project is (the host), as Gradle has to; adb there reaches the
-//! device chosen in the title bar, whose serial the UI passes as `ANDROID_SERIAL`.
+//! The phases run where the project is (the host), as Gradle has to, and so does adb: the
+//! serial of the device chosen in the title bar comes as `ANDROID_SERIAL`. The chooser lists the
+//! desktop's devices, so the UI refuses these runs in remote development (`androidType.ts`).
 
 use crate::Host;
 use crate::project::Project;

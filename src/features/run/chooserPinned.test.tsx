@@ -68,7 +68,7 @@ it("lists pinned configurations first, in pin order, and not again in their grou
   expect(names(buildRows(configs, "s", null, [], ["serve"]))).toEqual(["[Pinned]", "serve", "---", "edit"]);
 });
 
-it("moves a selection the IDE made to a better configuration detected later, never a chosen one", async () => {
+it("moves a selection the IDE made to an Android app the Gradle sync found, never a chosen one", async () => {
   await loadConfigs();
   expect(useRun.getState().selectedId).toBe("serve");
   // The Gradle sync found an Android app.
@@ -76,6 +76,14 @@ it("moves a selection the IDE made to a better configuration detected later, nev
   await loadConfigs();
   expect(useRun.getState().selectedId).toBe("app");
   selectConfig("serve");
+  await loadConfigs();
+  expect(useRun.getState().selectedId).toBe("serve");
+});
+
+it("keeps the selection the IDE made when a better configuration of another kind appears", async () => {
+  await loadConfigs();
+  expect(useRun.getState().selectedId).toBe("serve");
+  ipc.runConfigs.mockImplementation(async () => ({ status: "ok", data: [...configs, config("boot", "spring-boot")] }));
   await loadConfigs();
   expect(useRun.getState().selectedId).toBe("serve");
 });

@@ -10,6 +10,7 @@ import { executeAction, getAction } from "@/platform/actions";
 import { useAndroidModules } from "@/platform/android";
 import { buildToolRecovery } from "@/platform/buildToolRecovery";
 import { tx } from "@/platform/i18n";
+import { isRemoteWindow } from "@/platform/remote";
 import { notifications, type RunConfigTypeContribution } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { chosenDevice } from "./devices";
@@ -93,6 +94,16 @@ export const androidType: RunConfigTypeContribution = {
       hint: "adb install options: -r replaces the installed app, -t allows test-only APKs, -d allows a downgrade",
     },
   ],
+  // The device chooser lists this computer's devices, while a remote project builds and runs adb on its host.
+  prepareLaunch: async (config) => {
+    if (isRemoteWindow())
+      throw new Error(
+        tx(
+          "Android App configurations don't run in remote development yet: the device chooser lists this computer's devices, but the build and adb would run on the remote host",
+        ),
+      );
+    return config;
+  },
   commandLine: (p) => (p.module?.trim() ? { command: "adb", args: [] } : null),
 };
 
