@@ -4,10 +4,12 @@ import { getContext, setContext } from "@/platform/context";
 import { buildTask } from "./buildTask";
 
 let dispose: (() => void) | undefined;
-afterEach(() => {
+afterEach(async () => {
   dispose?.();
   setContext("build.running", false);
   setContext("build.lastStatus", null);
+  // A build left unanswered by its test is dropped, as when the Build tool window is reset.
+  await new Promise((resolve) => setTimeout(resolve, 10));
 });
 
 describe("before-launch build results", () => {
@@ -116,8 +118,34 @@ describe("before-launch build results", () => {
     void buildTask("build.buildModule", {});
     // Closing the project resets the Build tool window, whether or not the build ever answers.
     setContext("build.running", false);
+    await new Promise((resolve) => setTimeout(resolve, 10));
     void buildTask("build.buildModule", {});
     expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it("queues behind a build whose action sets build.running only later", async () => {
+    const finish: Array<() => void> = [];
+    const run = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          setTimeout(() => setContext("build.running", true), 10);
+          finish.push(() => {
+            setContext("build.lastStatus", "success");
+            setContext("build.running", false);
+            resolve();
+          });
+        }),
+    );
+    dispose = registerAction({ id: "build.buildModule", title: "Build", run });
+    const first = buildTask("build.buildModule", {});
+    const second = buildTask("build.buildModule", {});
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(run).toHaveBeenCalledOnce();
+    finish[0]!();
+    expect(await first).toBeNull();
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+    finish[1]!();
+    expect(await second).toBeNull();
   });
 
   it("builds the next configuration after a build task that rejects", async () => {
@@ -129,14 +157,12 @@ describe("before-launch build results", () => {
       enabled: () => {
         if (!broken) return true;
         broken = false;
-        setContext("build.running", true);
         throw new Error("broken");
       },
       run,
     });
     const first = buildTask("build.buildModule", {});
     const second = buildTask("build.buildModule", {});
-    setContext("build.running", false);
     await expect(first).rejects.toThrow("broken");
     expect(await second).toBeNull();
     expect(run).toHaveBeenCalledOnce();
