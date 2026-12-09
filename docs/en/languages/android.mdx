@@ -124,9 +124,9 @@ JVM stack frames in a message, such as `at com.example.Bar.baz(Bar.kt:42)`, and 
 
 These parts of Android development are not available in OpenIDEA yet. The order is not a promise.
 
-- **Run configurations**: building, installing and launching an app on a device or emulator (C1). Use `./gradlew :app:installDebug` and `adb shell am start` in the terminal; `adb` is on its `PATH`.
-- **Debugging**: attaching a debugger to an app on a device through JDWP (E1).
-- **Device and emulator chooser** for runs (C2), which is being worked on. Logcat has its own device chooser.
+- **Run configurations**: building, installing and launching an app on a device or emulator. Use `./gradlew :app:installDebug` and `adb shell am start` in the terminal; `adb` is on its `PATH`.
+- **Debugging**: attaching a debugger to an app on a device through JDWP.
+- **Device and emulator chooser** for runs, which is being worked on. Logcat has its own device chooser.
 - **XML resource navigation and completion**, Android Lint, and Android project templates.
 
 The [plugin marketplace](/en/plugins/index) has community plugins that add some of these. They are written and maintained by their authors, not by OpenIDEA; read the permissions they ask for before you install one:
