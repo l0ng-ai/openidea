@@ -47,8 +47,15 @@ import { overviewLane } from "@/editor/core/cm/lanes";
 import { LINE_INSET, LINE_INSET_VAR } from "@/editor/core/cm/lineInset";
 import { growToLineBoxes, rowBoxes } from "@/editor/core/cm/selectionLayer";
 import { caretExtension, fontZoom as fontZoomField, richTextCopyExtension } from "@/editor/core/cm/prefs";
-import { fontExtension, tooltipBounds } from "@/editor/core/cm/setup";
-import { caretStyles, findLocals, findStyles, markWidgetStyles, overviewStyles } from "@/editor/core/cm/theme";
+import { braceMatching, fontExtension, tooltipBounds } from "@/editor/core/cm/setup";
+import {
+  bracketStyles,
+  caretStyles,
+  findLocals,
+  findStyles,
+  markWidgetStyles,
+  overviewStyles,
+} from "@/editor/core/cm/theme";
 import { fileTabSizeExtension } from "@/editor/core/fileTabSize";
 import { editorPrefs } from "@/platform/editorSettings";
 import { useProject } from "@/platform/project";
@@ -370,6 +377,7 @@ export const diffWords: Extension = [
 export const viewerTheme = EditorView.theme(
   {
     ...overviewStyles,
+    ...bracketStyles,
     "&.cm-editor": { height: "100%" },
     "&": {
       // The editor colour scheme's surface and text, as the regular editor (a scheme other than
@@ -638,6 +646,7 @@ export function viewerBase(opts: {
     opts.path === undefined ? [] : fileTabSizeExtension(opts.path),
     fontZoomField.init(() => opts.fontZoom ?? 0),
     highlightActiveLine(),
+    editorPrefs().codeEditing.highlightBraces ? braceMatching : [],
     opts.findBar
       ? [findExtension(), keymap.of(editorBaseKeymap)]
       : [search({ top: true }), keymap.of([...searchKeymap, ...editorBaseKeymap])],
