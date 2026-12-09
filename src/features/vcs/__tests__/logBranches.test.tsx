@@ -1,6 +1,6 @@
 import type { Branch, BranchInfo, LogQuery } from "@/bindings";
 import { isMacHost } from "@/platform/keymap";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const vcsLog = vi.hoisted(() =>
@@ -883,6 +883,42 @@ describe("Git Log branches pane with several repositories", () => {
       ["/p/a", ["/p/a/src"]],
       ["/p/b", ["/p/b/test"]],
     ]);
+  });
+
+  it("keeps the Paths menu open while repositories are toggled, as IntelliJ keeps popups for toggles", async () => {
+    render(<FilterBar />);
+    fireEvent.click(screen.getByRole("button", { name: /^Paths/ }));
+    const menu = await screen.findByRole("menu");
+    const row = (name: string) => within(menu).getByRole("menuitemcheckbox", { name });
+    expect([row("a"), row("b")].map((r) => r.getAttribute("aria-checked"))).toEqual(["true", "true"]);
+
+    fireEvent.click(row("a"));
+    expect(useGitLog.getState().filters.repositories).toEqual(["/p/b"]);
+    expect(screen.getByRole("menu")).toBe(menu);
+    expect([row("a"), row("b")].map((r) => r.getAttribute("aria-checked"))).toEqual(["false", "true"]);
+
+    fireEvent.click(row("a"));
+    expect(useGitLog.getState().filters.repositories).toEqual([]);
+    expect([row("a"), row("b")].map((r) => r.getAttribute("aria-checked"))).toEqual(["true", "true"]);
+
+    fireEvent.click(row("b"), cmd());
+    expect(useGitLog.getState().filters.repositories).toEqual(["/p/b"]);
+    expect([row("a"), row("b")].map((r) => r.getAttribute("aria-checked"))).toEqual(["false", "true"]);
+
+    // The keyboard keeps its place: Enter on a row toggles it and leaves focus on it.
+    fireEvent.keyDown(menu, { key: "Home" });
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(row("a"));
+    fireEvent.keyDown(menu, { key: "Enter" });
+    expect(useGitLog.getState().filters.repositories).toEqual([]);
+    expect(document.activeElement).toBe(row("a"));
+    fireEvent.keyDown(menu, { key: " " });
+    expect(useGitLog.getState().filters.repositories).toEqual(["/p/b"]);
+    expect(document.activeElement).toBe(row("a"));
+
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   });
 
   it("queries only the selected branch in each repository when several are selected", async () => {

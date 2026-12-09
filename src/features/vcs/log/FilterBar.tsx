@@ -2,7 +2,7 @@ import { tx, txPart } from "@/platform/i18n";
 import { getAction, isActionEnabled } from "@/platform/actions";
 import { useContextKeys } from "@/platform/context";
 import { isMacHost } from "@/platform/keymap";
-import { Icon, IconButton, SearchField, Spinner, type MenuItem } from "@/ui";
+import { Icon, IconButton, Menu, SearchField, Spinner, type MenuItem } from "@/ui";
 import clsx from "clsx";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BranchFilterPopup } from "../BranchFilterPopup";
@@ -149,6 +149,7 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
   const pathEditorAnchor = overflowTrigger ?? pathsTrigger;
   if (!active && pathEditor) setPathEditor(null);
   const [menuBelow, dropdown] = useDropdownMenu();
+  const [pathsMenu, setPathsMenu] = useState<HTMLElement | null>(null);
   // Filters that do not fit move behind a chevron, like a toolbar's overflow.
   const groupRef = useRef<HTMLSpanElement>(null);
   const [hiddenFrom, setHiddenFrom] = useState(Infinity);
@@ -283,8 +284,8 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
     setPathEditor(null);
     return true;
   };
-  const openPaths = (anchor: HTMLElement) => {
-    if (closePathEditorAt(anchor)) return;
+  // Built on every render: the menu stays open on a repository's row and shows the new choice.
+  const pathsMenuItems = (): MenuItem[] => {
     const modifier = isMacHost() ? "⌘" : "Ctrl";
     const repositoryItems: MenuItem[] =
       repositories.length > 1
@@ -305,6 +306,7 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
                     if (selected.length) selectRepositories(selected);
                   },
                   runWithModifier: () => selectRepositories([repo]),
+                  keepOpen: true,
                 };
               }),
           ]
@@ -327,7 +329,7 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
         : [],
     );
     if (recentItems.length) recentItems.unshift({ kind: "header", label: "Recent" });
-    menuBelow(anchor, [
+    return [
       {
         label: "Select…",
         run: () => setPathEditor({ roots: pathRoots, initial: paths }),
@@ -343,7 +345,11 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
       ...(paths.length || filters.repositories?.length
         ? [{ kind: "separator" as const }, { label: "All", run: () => selectPaths([]) }]
         : []),
-    ]);
+    ];
+  };
+  const openPaths = (anchor: HTMLElement) => {
+    if (closePathEditorAt(anchor)) return;
+    setPathsMenu((open) => (open === anchor ? null : anchor));
   };
 
   const logFilters: LogFilter[] = [
@@ -432,6 +438,11 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
             onClick={(e) => {
               const anchor = e.currentTarget;
               if (closePathEditorAt(anchor)) return;
+              // The Paths menu opened from here: a second click closes it, as for the other filters.
+              if (pathsMenu === anchor) {
+                setPathsMenu(null);
+                return;
+              }
               menuBelow(
                 anchor,
                 logFilters.slice(hiddenFrom).map((f) => ({
@@ -444,6 +455,7 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
         )}
       </div>
       {dropdown}
+      {pathsMenu && <Menu open anchor={pathsMenu} items={pathsMenuItems()} onClose={() => setPathsMenu(null)} />}
       {pathEditor && pathEditorAnchor && (
         <LogPathsEditor
           {...pathEditor}
