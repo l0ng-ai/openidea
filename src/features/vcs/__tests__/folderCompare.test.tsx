@@ -57,6 +57,17 @@ afterEach(() => {
 });
 
 describe("directory comparison", () => {
+  it("matches revisions by contiguous text or word starts, not scattered letters (#9141)", () => {
+    const repos = [
+      {
+        root: null,
+        branches: [branch("origin/future_mr_parallel_lease_check", true), branch("origin/release", true)],
+        tags: [],
+      },
+    ];
+    expect(revisionItems(repos, "release", true).map((i) => i.rev)).toEqual(["origin/release"]);
+  });
+
   it("offers only common refs for checkout and distinguishes a branch from a tag with the same name", () => {
     const repos = [
       { root: "/client", branches: [branch("main"), branch("local-only")], tags: ["main", "release"] },
