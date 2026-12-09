@@ -30,6 +30,7 @@ target/
 !/crates/ide-ssh/src/target/
 # Tauri generated schemas
 /src-tauri/gen/schemas
+/mobile/src-tauri/gen/schemas
 *.tsbuildinfo
 test-results/
 playwright-report/
