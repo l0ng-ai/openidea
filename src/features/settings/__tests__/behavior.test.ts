@@ -185,6 +185,7 @@ describe("appearance & behavior settings", () => {
       },
     });
     applyAppearanceOptions(settings, root);
+    expect(root.style.getPropertyValue("--font-message-dialog")).toBe(root.style.getPropertyValue("--font-ui"));
     expect(root.style.getPropertyValue("--font-ui")).toBe(
       '"Menlo", "Songti SC", var(--ui-platform-fonts, var(--ui-system-fonts)), var(--font-icons)',
     );
@@ -196,6 +197,7 @@ describe("appearance & behavior settings", () => {
     settings.appearance.useCustomFont = false;
     applyAppearanceOptions(settings, root);
     expect(root.style.getPropertyValue("--font-ui")).toBe("");
+    expect(root.style.getPropertyValue("--font-message-dialog")).toBe("");
   });
 
   it("formats dates with an override pattern and pretty dates", () => {

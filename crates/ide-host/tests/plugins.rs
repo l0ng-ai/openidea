@@ -1847,7 +1847,7 @@ fn idle_instances_are_reclaimed_and_schedules_reactivate() {
     assert_eq!(f.host.instances(), 0);
     let info = f.host.info_of("misbehave").unwrap();
     assert_eq!((info.status, info.stats.reclaims), (PluginStatus::Inactive, 1));
-    assert_eq!(f.command_titles("misbehave").len(), 26, "contributions stay");
+    assert_eq!(f.command_titles("misbehave").len(), 27, "contributions stay");
     assert_eq!(f.run("misbehave", "echo", Some("y")).unwrap().as_deref(), Some("y"));
     assert_eq!(f.host.info_of("misbehave").unwrap().stats.activations, 2);
 
@@ -3998,6 +3998,91 @@ fn disabling_a_plugin_that_waits_for_an_answer_does_not_hang() {
 }
 
 #[test]
+fn message_commands_preserve_levels_and_distinguish_dismissal_from_host_cancellation() {
+    use ide_plugin::{NotificationLevel, Prompt};
+    for (kind, level, how) in [
+        ("message-info", NotificationLevel::Info, "ok"),
+        ("message-warning", NotificationLevel::Warning, "dismiss"),
+        ("message-error", NotificationLevel::Error, "ok"),
+        ("message-info", NotificationLevel::Info, "cancel"),
+        ("message-error", NotificationLevel::Error, "request-cancel"),
+        ("message-warning", NotificationLevel::Warning, "disable"),
+        ("message-error", NotificationLevel::Error, "close"),
+        ("message-info", NotificationLevel::Info, "close-reopen"),
+    ] {
+        let f = fixture(Limits { timeout: Duration::from_millis(500), ..Limits::default() });
+        f.install(&misbehave_pkg());
+        let cancel = ide_core::CancellationToken::new();
+        std::thread::scope(|scope| {
+            let running = scope
+                .spawn(|| f.host.run_command_with_cancel("misbehave", "message", Some(kind), f.inv(), Some(&cancel)));
+            let (id, prompt) = prompt_in_window(&f, "main");
+            if how == "ok" {
+                std::thread::sleep(Duration::from_millis(650));
+            }
+            let started = Instant::now();
+            match how {
+                "ok" => assert!(f.host.answer_prompt(&id, Some(vec![]))),
+                "dismiss" => assert!(f.host.answer_prompt(&id, None)),
+                "cancel" => f.host.cancel("misbehave"),
+                "request-cancel" => cancel.cancel(),
+                "disable" => f.host.set_enabled("misbehave", false).unwrap(),
+                "close" => f.host.forget_client("main"),
+                "close-reopen" => {
+                    f.host.forget_client("main");
+                    f.host.reopen_client("main");
+                }
+                _ => unreachable!(),
+            }
+            let result = running.join().unwrap();
+            assert!(started.elapsed() < Duration::from_secs(5), "{how}");
+            assert_eq!(
+                prompt,
+                Prompt::Message { level, title: "Plugin message".into(), message: "Message body\nSecond line".into() }
+            );
+            if matches!(how, "ok" | "dismiss") {
+                assert_eq!(result.unwrap().as_deref(), Some("message closed"));
+            } else if how == "cancel" {
+                let error = result.unwrap_err();
+                // A hard interrupt can trap before the guest returns its cancellation error.
+                assert!(
+                    error.kind == ErrorKind::Cancelled
+                        || (error.kind == ErrorKind::Internal && error.message.contains("was cancelled")),
+                    "{error:?}"
+                );
+            } else {
+                let error = result.unwrap_err();
+                assert_eq!(error.kind, ErrorKind::Cancelled, "{how}: {error:?}");
+            }
+            if how == "request-cancel" {
+                // The caller stops waiting before the prompt channel finishes closing.
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !f
+                    .take_events()
+                    .iter()
+                    .any(|(_, event)| matches!(event, PluginEvent::PromptClosed { prompt_id } if prompt_id == &id))
+                {
+                    assert!(Instant::now() < deadline, "the cancelled prompt was not closed");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            assert!(!f.host.answer_prompt(&id, Some(vec![])), "{how}: a late answer is ignored");
+        });
+        if how == "disable" {
+            f.host.set_enabled("misbehave", true).unwrap();
+        }
+        f.host.reopen_client("main");
+        assert_eq!(f.run("misbehave", "echo", Some("ready")).unwrap().as_deref(), Some("ready"));
+        assert_eq!(f.host.info_of("misbehave").unwrap().stats.crashes, 0);
+        f.take_events();
+        let no_window = Invocation { client: None, ..f.inv() };
+        let err = f.host.run_command("misbehave", "message", Some(kind), no_window).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidInput);
+        assert!(f.take_events().iter().all(|(_, e)| !matches!(e, PluginEvent::PromptRequested { .. })));
+    }
+}
+
+#[test]
 fn views_can_use_an_svg_icon_from_the_package() {
     let f = fixture(Limits::default());
     let tmp = tempfile::tempdir().unwrap();
@@ -4648,19 +4733,23 @@ fn interactive_actions_fixture() -> (Fixture, ide_plugin::ProviderDocument) {
     (f, doc)
 }
 
-fn action_prompt(f: &Fixture) -> (String, ide_plugin::Prompt) {
+fn prompt_in_window(f: &Fixture, window: &str) -> (String, ide_plugin::Prompt) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some((client, id, prompt)) = f.take_events().into_iter().find_map(|(client, event)| match event {
             PluginEvent::PromptRequested { prompt_id, prompt, .. } => Some((client, prompt_id, prompt)),
             _ => None,
         }) {
-            assert_eq!(client.as_deref(), Some("editor-window"));
+            assert_eq!(client.as_deref(), Some(window));
             return (id, prompt);
         }
-        assert!(Instant::now() < deadline, "code-action resolution never asked");
+        assert!(Instant::now() < deadline, "the plugin never asked");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+fn action_prompt(f: &Fixture) -> (String, ide_plugin::Prompt) {
+    prompt_in_window(f, "editor-window")
 }
 
 fn action_invocation() -> Invocation {
@@ -4669,30 +4758,36 @@ fn action_invocation() -> Invocation {
 
 #[test]
 fn code_action_resolution_prompts_in_the_editor_window_under_the_command_budget() {
-    use ide_plugin::Prompt;
+    use ide_plugin::{NotificationLevel, Prompt};
     let (f, doc) = interactive_actions_fixture();
     let actions = f.host.provide_code_actions(&doc, ide_core::Range::default());
-    assert_eq!(actions.len(), 10);
+    assert_eq!(actions.len(), 13);
     for (kind, answer, expected) in [
-        ("pick", vec!["b"], "b"),
-        ("pick-many", vec!["a", "b"], "a,b"),
-        ("input", vec!["Service😀"], "Service😀"),
-        ("confirm", vec![], "confirmed"),
+        ("pick", Some(vec!["b"]), "b"),
+        ("pick-many", Some(vec!["a", "b"]), "a,b"),
+        ("input", Some(vec!["Service😀"]), "Service😀"),
+        ("confirm", Some(vec![]), "confirmed"),
+        ("message-info", Some(vec![]), "message closed"),
+        ("message-warning", None, "message closed"),
+        ("message-error", Some(vec![]), "message closed"),
     ] {
         let action = actions.iter().find(|(_, a)| a.data.as_deref() == Some(kind)).unwrap().1.clone();
         std::thread::scope(|scope| {
             let running = scope.spawn(|| f.host.resolve_code_action("misbehave", &doc, action, action_invocation()));
             let (id, prompt) = action_prompt(&f);
+            // More than the command budget; waiting for the user is excluded.
+            std::thread::sleep(Duration::from_millis(650));
+            assert!(f.host.answer_prompt(&id, answer.map(|a| a.into_iter().map(str::to_owned).collect())));
+            let resolved = running.join().unwrap().unwrap();
             assert!(match kind {
                 "pick" => matches!(prompt, Prompt::QuickPick { multiple: false, .. }),
                 "pick-many" => matches!(prompt, Prompt::QuickPick { multiple: true, .. }),
                 "input" => matches!(prompt, Prompt::Input { multiline: false, .. }),
+                "message-info" => matches!(prompt, Prompt::Message { level: NotificationLevel::Info, .. }),
+                "message-warning" => matches!(prompt, Prompt::Message { level: NotificationLevel::Warning, .. }),
+                "message-error" => matches!(prompt, Prompt::Message { level: NotificationLevel::Error, .. }),
                 _ => matches!(prompt, Prompt::Confirm { .. }),
             });
-            // More than the command budget; waiting for the user is excluded.
-            std::thread::sleep(Duration::from_millis(650));
-            assert!(f.host.answer_prompt(&id, Some(answer.iter().map(|s| (*s).into()).collect())));
-            let resolved = running.join().unwrap().unwrap();
             assert_eq!(resolved.edits[0].1[0].new_text, expected);
         });
     }

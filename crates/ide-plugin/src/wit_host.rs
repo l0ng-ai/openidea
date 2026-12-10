@@ -534,7 +534,10 @@ impl StoreData {
     fn ask(&mut self, prompt: Prompt) -> Result<Option<Vec<String>>, wit::Error> {
         let client = match (&prompt, &self.action_prompt_client) {
             (
-                Prompt::QuickPick { .. } | Prompt::Input { multiline: false, .. } | Prompt::Confirm { .. },
+                Prompt::QuickPick { .. }
+                | Prompt::Input { multiline: false, .. }
+                | Prompt::Confirm { .. }
+                | Prompt::Message { .. },
                 Some(client),
             ) => Some(client.clone()),
             _ => {
@@ -996,6 +999,15 @@ impl ui::Host for StoreData {
     fn confirm(&mut self, title: String, body: String) -> Fallible<bool> {
         let prompt = Prompt::Confirm { title: clip(title, MAX_TITLE), message: clip(body, 16 << 10) };
         Ok(self.ask(prompt).map(|answer| answer.is_some()))
+    }
+
+    fn message(&mut self, kind: wit::NotificationLevel, title: String, body: String) -> Fallible<()> {
+        let prompt = Prompt::Message {
+            level: notification_level(kind),
+            title: clip(title, MAX_TITLE),
+            message: clip(body, 16 << 10),
+        };
+        Ok(self.ask(prompt).map(|_| ()))
     }
 
     fn locale(&mut self) -> wasmtime::Result<String> {

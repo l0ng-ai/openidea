@@ -1,0 +1,18 @@
+id = "test.message"
+name = "Message dialog fixture"
+version = "0.1.0"
+engines.openidea = "^1.23"
+wasm = "dist/plugin.wasm"
+activation = ["on-command:*"]
+
+[[contributes.commands]]
+id = "message-info"
+title = "Show an information message"
+
+[[contributes.commands]]
+id = "message-warning"
+title = "Show a warning message"
+
+[[contributes.commands]]
+id = "message-error"
+title = "Show an error message"
