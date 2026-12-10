@@ -234,6 +234,7 @@ impl StructureService {
                 _ if has("annotation") => JvmTypeKind::Annotation,
                 _ if has("enum") => JvmTypeKind::Enum,
                 _ if parts.iter().any(|n| n.kind() == "interface") => JvmTypeKind::Interface,
+                _ if cx.grammar == "kotlin" && has("abstract") => JvmTypeKind::AbstractClass,
                 _ if exception => JvmTypeKind::Exception,
                 _ if has("abstract") => JvmTypeKind::AbstractClass,
                 _ => JvmTypeKind::Class,

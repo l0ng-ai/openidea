@@ -555,7 +555,7 @@ const MemberRow = memo(function MemberRow({
       onClick={(e) => onClick(node, e)}
       onPointerDown={(e) => onPointerDown(node, e)}
     >
-      <SymbolBadge kind={badgeKind(item.kind)} className={styles.icon} />
+      <SymbolBadge kind={badgeKind(item.kind, node.path, item.flavor)} className={styles.icon} />
       <span className={styles.labelGroup}>
         <HighlightedText className={styles.label} text={item.name} indices={matches} tone="accent" />
         {item.detail && (

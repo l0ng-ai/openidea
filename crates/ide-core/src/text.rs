@@ -270,6 +270,15 @@ impl SymbolKind {
     }
 }
 
+/// What sets a `Class` symbol apart for its icon; the kind stays `Class`, so nothing that treats classes alike changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum TypeFlavor {
+    Object,
+    Annotation,
+    Abstract,
+}
+
 /// Declared (or conventional) visibility of an outline symbol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -304,6 +313,10 @@ pub struct OutlineItem {
     #[serde(default)]
     #[specta(optional)]
     pub self_type: Option<Range>,
+    /// Kotlin `object`, `annotation class` and `abstract class`, from the syntax tree.
+    #[serde(default)]
+    #[specta(optional)]
+    pub flavor: Option<TypeFlavor>,
 }
 
 /// Fuzzy-match highlight: indices (in chars of the displayed string) that matched.

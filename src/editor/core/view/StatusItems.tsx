@@ -362,7 +362,7 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
       for (const item of chain.filter((it, i) => i > 0 || it.name !== stem))
         segments.push({
           label: item.name,
-          icon: `symbol-${badgeKind(item.kind)}`,
+          icon: `symbol-${badgeKind(item.kind, path, item.flavor)}`,
           title: item.detail ?? item.name,
           nav: { kind: "symbol", path, label: item.name, item },
         });

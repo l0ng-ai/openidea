@@ -55,6 +55,10 @@ pub struct SymbolMatch {
     pub range: Range,
     /// Whether the declaration carries its implementation (not a C/C++ prototype).
     pub definition: bool,
+    /// Kotlin `object`, `annotation class` or `abstract class` (the kind is `class`).
+    #[serde(default)]
+    #[specta(optional)]
+    pub flavor: Option<ide_core::TypeFlavor>,
     pub score: u32,
     /// Matched char indices within `name`.
     pub indices: MatchIndices,
@@ -249,6 +253,7 @@ impl ProjectIndex {
                     range: s.range,
                     definition: s.definition,
                     bases: s.bases.split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
+                    flavor: s.flavor,
                 })
                 .collect(),
         )
@@ -670,6 +675,7 @@ pub mod bench_support {
                         range: Range::default(),
                         definition: true,
                         bases: Vec::new(),
+                        flavor: None,
                     })
                     .collect();
                 let record = FileRecord { symbols, ..Default::default() };
