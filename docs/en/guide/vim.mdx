@@ -21,13 +21,18 @@ The usual Vim editing model is available through codemirror-vim: Normal, Insert,
 
 OpenIDEA adds these Ex commands:
 
-| Command        | Does                     |
-| -------------- | ------------------------ |
-| `:w`, `:wa`    | **Save All**             |
-| `:q`           | Close the editor tab     |
-| `:qa`          | Close all editor tabs    |
-| `:wq`, `:x`    | Save, then close the tab |
-| `:action <id>` | Run an IDE action        |
+| Command             | Does                                       |
+| ------------------- | ------------------------------------------ |
+| `:w`, `:wa`         | **Save All**                               |
+| `:q`                | Close the editor tab                       |
+| `:qa`               | Close all editor tabs                      |
+| `:wq`, `:x`         | Save, then close the tab                   |
+| `:split`, `:vsplit` | Split the editor horizontally / vertically |
+| `:close`, `:only`   | Close the current split / keep only it     |
+| `:wincmd <arg>`     | Run a `<C-w>` window command               |
+| `:action <id>`      | Run an IDE action                          |
+
+Window / split commands under `<C-w>` also work in Normal and Visual mode: `h`/`j`/`k`/`l` (and arrows), `w`/`W`/`p`/`t`/`b` to move focus, `v`/`s`/`c`/`q`/`o` to split or close, `=`/`_`/`|`/`+`/`-`/`>`/`<` to resize, and `H`/`J`/`K`/`L`/`x`/`r`/`R` to move, swap or rotate splits. `<C-w>` in Insert mode still deletes the previous word.
 
 ## The rc file
 

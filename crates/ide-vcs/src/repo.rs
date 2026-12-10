@@ -36,6 +36,43 @@ pub(crate) struct Cache {
     pack_stamp: Option<SystemTime>,
 }
 
+impl Cache {
+    fn open(&mut self, repo: &Repo) -> IdeResult<gix::Repository> {
+        if !self.handles.as_ref().is_some_and(|handles| handles.is_current(&self.dirs)) {
+            self.repo = None;
+            self.handles = None;
+            // Before the repository is opened, so that losing the volume meanwhile is noticed.
+            self.handles = DirHandles::open(&self.dirs);
+            if self.handles.is_none() {
+                // Without directory guards, a mapped pack cannot be reused across calls.
+                return gix::open(&repo.git_dir).map_err(gx);
+            }
+        }
+        let now = stamp(&self.files);
+        let pack_now = pack_stamp(&self.pack_dir);
+        if self.repo.is_none() || now != self.stamp || pack_now != self.pack_stamp {
+            match gix::ThreadSafeRepository::open(&repo.git_dir) {
+                Ok(fresh) => {
+                    self.repo = Some(fresh);
+                    self.stamp = now;
+                    self.pack_stamp = pack_now;
+                }
+                Err(e) => {
+                    // Retried on the next change, not on every call (which flooded the log).
+                    self.stamp = now;
+                    self.pack_stamp = pack_now;
+                    repo.check_valid()?;
+                    if self.repo.is_none() {
+                        return Err(gx(e));
+                    }
+                    tracing::warn!("reopening repository failed: {e}");
+                }
+            }
+        }
+        Ok(self.repo.as_ref().ok_or_else(|| repo.stale_error())?.to_thread_local())
+    }
+}
+
 fn cache_files(git_dir: &Path, common_dir: &Path) -> [PathBuf; 4] {
     [
         common_dir.join("config"),
@@ -60,24 +97,37 @@ pub(crate) fn stamp(files: &[PathBuf]) -> Vec<Option<(SystemTime, u64)>> {
 /// Comparing paths is not enough: a remounted volume can have the same device, inodes and
 /// modification times. A descriptor opened before the unmount stays invalid after it.
 #[cfg(unix)]
-struct DirHandles([std::fs::File; 2]);
+struct DirHandles {
+    git: std::fs::File,
+    common: Option<std::fs::File>,
+    _slots: tokio::sync::SemaphorePermit<'static>,
+}
 
 #[cfg(unix)]
 impl DirHandles {
     fn open(dirs: &[PathBuf; 2]) -> Option<Self> {
+        // Shared by all projects. Leave room under macOS's 256-descriptor soft limit
+        // for child-process pipes, sockets and the workbench's other files.
+        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32);
+        let separate = dirs[0] != dirs[1];
+        let slots = SLOTS.try_acquire_many(if separate { 2 } else { 1 }).ok()?;
         let mut options = std::fs::OpenOptions::new();
         options.read(true);
         // Any other descriptor makes a normal unmount (Eject) fail because the volume is busy.
         #[cfg(target_os = "macos")]
         std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_EVTONLY);
-        Some(Self([options.open(&dirs[0]).ok()?, options.open(&dirs[1]).ok()?]))
+        let git = options.open(&dirs[0]).ok()?;
+        let common = if separate { Some(options.open(&dirs[1]).ok()?) } else { None };
+        Some(Self { git, common, _slots: slots })
     }
 
     fn is_current(&self, dirs: &[PathBuf; 2]) -> bool {
         use std::os::unix::fs::MetadataExt;
-        self.0.iter().zip(dirs).all(|(held, dir)| match (held.metadata(), std::fs::metadata(dir)) {
-            (Ok(held), Ok(now)) => (held.dev(), held.ino()) == (now.dev(), now.ino()),
-            _ => false,
+        std::iter::once(&self.git).chain(&self.common).zip(dirs).all(|(held, dir)| {
+            match (held.metadata(), std::fs::metadata(dir)) {
+                (Ok(held), Ok(now)) => (held.dev(), held.ino()) == (now.dev(), now.ino()),
+                _ => false,
+            }
         })
     }
 }
@@ -125,8 +175,7 @@ pub(crate) fn discover(path: &Path) -> IdeResult<Option<Repo>> {
     // they cap the object database at 32 pack indices. A repository with more packs then fails to
     // read any object, so `HEAD` doesn't resolve (#7138). Trust is still decided per repository.
     let (git_dir, worktree) = found.into_repository_and_work_tree_directories();
-    let ts = gix::ThreadSafeRepository::open(worktree.unwrap_or(git_dir)).map_err(gx)?;
-    let repo = ts.to_thread_local();
+    let repo = gix::open(worktree.unwrap_or(git_dir)).map_err(gx)?;
     let Some(workdir) = repo.workdir() else {
         // Bare repositories have no worktree to show changes for.
         return Ok(None);
@@ -137,15 +186,7 @@ pub(crate) fn discover(path: &Path) -> IdeResult<Option<Repo>> {
     let files = cache_files(&git_dir, &common_dir);
     let pack_dir = common_dir.join("objects").join("pack");
     let dirs = [git_dir.clone(), common_dir];
-    let cache = Cache {
-        stamp: stamp(&files),
-        files,
-        repo: Some(ts),
-        handles: DirHandles::open(&dirs),
-        dirs,
-        pack_stamp: pack_stamp(&pack_dir),
-        pack_dir,
-    };
+    let cache = Cache { stamp: Vec::new(), files, repo: None, handles: None, dirs, pack_stamp: None, pack_dir };
     Ok(Some(Repo {
         execution_allowed: std::sync::atomic::AtomicBool::new(false),
         git_executable: std::sync::RwLock::new(crate::opening_git_executable()),
@@ -220,36 +261,7 @@ impl Repo {
                 .map_err(gx);
         }
         let mut cache = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        if !cache.handles.as_ref().is_some_and(|handles| handles.is_current(&cache.dirs)) {
-            cache.repo = None;
-            // Before the repository is opened, so that losing the volume meanwhile is noticed.
-            cache.handles = DirHandles::open(&cache.dirs);
-            if cache.handles.is_none() {
-                return Err(self.stale_error());
-            }
-        }
-        let now = stamp(&cache.files);
-        let pack_now = pack_stamp(&cache.pack_dir);
-        if cache.repo.is_none() || now != cache.stamp || pack_now != cache.pack_stamp {
-            match gix::ThreadSafeRepository::open(&self.git_dir) {
-                Ok(fresh) => {
-                    cache.repo = Some(fresh);
-                    cache.stamp = now;
-                    cache.pack_stamp = pack_now;
-                }
-                Err(e) => {
-                    // Retried on the next change, not on every call (which flooded the log).
-                    cache.stamp = now;
-                    cache.pack_stamp = pack_now;
-                    self.check_valid()?;
-                    if cache.repo.is_none() {
-                        return Err(gx(e));
-                    }
-                    tracing::warn!("reopening repository failed: {e}");
-                }
-            }
-        }
-        let mut repo = cache.repo.as_ref().ok_or_else(|| self.stale_error())?.to_thread_local();
+        let mut repo = cache.open(self)?;
         repo.object_cache_size_if_unset(4 * 1024 * 1024);
         Ok(repo)
     }

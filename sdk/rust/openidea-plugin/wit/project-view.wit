@@ -1,4 +1,4 @@
-package openidea:plugin@1.22.0;
+package openidea:plugin@1.23.0;
 
 /// Nodes of the native Project tree (API 1.21).
 interface project-view-types {

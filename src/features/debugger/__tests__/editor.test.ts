@@ -281,6 +281,30 @@ describe("execution point", () => {
     expect(view.dom.querySelector(`.${styles.execLine}`)).toBeNull();
   });
 
+  it("draws the execution point's arrow in the gutter for CLion and Rider languages only (#9190)", async () => {
+    const make = (language: string, path: string) => {
+      const view = new EditorView({
+        state: EditorState.create({
+          doc: "a\nb\nc",
+          extensions: [lineNumbers(), executionPoint({ ...ctx, path, language })],
+        }),
+        parent: document.body,
+      });
+      views.push(view);
+      return view;
+    };
+    const rust = make("rust", "/proj/main.rs");
+    const python = make("python", "/proj/b.py");
+    useExecutionPoint.setState({ path: "/proj/main.rs", line: 1, top: true, values: {} });
+    await flush();
+    expect(gutterClasses(rust).map((c) => c.includes(styles.execArrow!))).toEqual([false, false, true, false]);
+    useExecutionPoint.setState({ path: "/proj/b.py" });
+    await flush();
+    expect(gutterClasses(python).some((c) => c.includes(styles.execArrow!))).toBe(false);
+    expect(python.dom.querySelector(`.${styles.execLine}`)).not.toBeNull();
+    useExecutionPoint.setState({ path: null });
+  });
+
   it("keeps refreshing the execution line around Object.prototype names", async () => {
     useExecutionPoint.setState({ path: null, values: {} });
     const view = makeView("String text = Integer.toString(40);\nint count = 40;\ncount++;\ncount++;");

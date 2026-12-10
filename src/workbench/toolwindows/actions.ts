@@ -325,12 +325,13 @@ export function installToolWindowActions(): () => void {
       keywords: ["maximize", "restore", "editor", "tool window", "split", "toggle", "squeeze", "pane"],
       run: toggleMaximizeActiveView,
     },
-    // IDEA's DockPinnedMode / DockUnpinnedMode / UndockMode (Float and Window are separate OS windows, not here).
     ...(
       [
         ["dockPinned", "Dock Pinned"],
         ["dockUnpinned", "Dock Unpinned"],
         ["undock", "Undock"],
+        ["float", "Float"],
+        ["window", "Window"],
       ] as const
     ).map(([mode, title]): Action => ({
       id: `toolwindow.viewMode.${mode}`,

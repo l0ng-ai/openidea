@@ -7,7 +7,7 @@ import type {
   AutomationRunStatus,
   InterruptionReason,
 } from "@/bindings";
-import { isIconName } from "@/ui/icons";
+import { isIconName, type IconName } from "@/ui/icons";
 
 export const SESSION_KIND = "agent-session";
 export const HOME_KIND = "agent-home";
@@ -109,6 +109,16 @@ export function providerIcon(provider: string, base?: string | null): string {
 }
 
 export const isBusy = (s: AgentStatus) => s === "running" || s === "starting" || s === "needsInput";
+
+/** Work that outlives the turn: shells and monitors, not subagents (they show as their own chips). */
+export const backgroundTasks = (task: Pick<AgentTask, "background">) =>
+  (task.background ?? []).filter((background) => background.kind !== "local_agent");
+
+export const hasBackgroundTasks = (task: Pick<AgentTask, "background">) => backgroundTasks(task).length > 0;
+
+export function backgroundTaskIcon(task: Pick<AgentTask, "background">): IconName {
+  return backgroundTasks(task).some((background) => background.kind === "local_bash") ? "terminal" : "eye";
+}
 
 export const isInterrupted = (t: Pick<AgentTask, "status" | "interrupted"> | null | undefined) =>
   t?.status === "ready" && !!t.interrupted;
@@ -351,7 +361,7 @@ export function interruptionBannerText(reason: InterruptionReason, wasWaitingFor
     case "unexpectedExit":
       return "Interrupted when OpenIDEA exited unexpectedly.";
     case "cursorCapacity":
-      return "Cursor is still at capacity. Automatic retries have stopped.";
+      return "Cursor requests kept failing. Automatic retries have stopped.";
     case "networkTimeout":
       return "Paused after the network retry window expired.";
   }
@@ -372,7 +382,7 @@ export function recoveryDividerLabel(reason: InterruptionReason): string {
     case "unexpectedExit":
       return "Resumed after unexpected exit";
     case "cursorCapacity":
-      return "Retry after Cursor capacity limit";
+      return "Retry after a Cursor error";
     case "networkTimeout":
       return "Resumed after network drop";
   }

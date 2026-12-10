@@ -7,6 +7,7 @@
 import { readClipboardPlainText, readClipboardPng, writeClipboardText } from "@/platform/clipboard";
 import { choosePath, chooseSavePath } from "@/platform/choosePath";
 import {
+  onBuildSynced,
   onProjectViewExpanded,
   projectViewExpanded,
   providePluginTestParser,
@@ -1008,7 +1009,9 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       void answerClipboard(e.requestId, e.pluginId);
       return true;
     case "revealView":
-      if (!openPluginDialog(e.pluginId, e.view)) revealWindowView(e.pluginId, e.view);
+      if (!openPluginDialog(e.pluginId, e.view)) {
+        revealWindowView(e.pluginId, e.view);
+      }
       return true;
     case "viewBadgeChanged":
       viewBadgesRevision++;
@@ -1077,6 +1080,9 @@ export function startRuntimeUi(): () => void {
     trackWorkbenchEvents(),
     refreshOnProjectChange(),
     onProjectViewExpanded(postProjectTreeExpanded),
+    onBuildSynced((tool, ok) => {
+      if (wanted.has("build-synced")) post({ kind: "buildSynced", value: { tool, ok } });
+    }),
   ];
   return () => disposers.reverse().forEach((d) => d());
 }
@@ -1140,6 +1146,24 @@ async function handleWindowRequest(e: Extract<PluginEvent, { type: "windowReques
     if (r.kind === "openEditConfigurations") {
       if (!getAction("run.editConfigs")) throw new Error("Run service unavailable");
       await executeActionOrThrow("run.editConfigs", r.configId ?? undefined);
+      if (e.requestId) await pluginsBackend().answerCommand(e.requestId, { kind: "value", value: null });
+      return;
+    }
+    if (r.kind === "mavenReload") {
+      if (!getAction("maven.reload")) throw new Error("Maven service unavailable");
+      await executeActionOrThrow("maven.reload");
+      if (e.requestId) await pluginsBackend().answerCommand(e.requestId, { kind: "value", value: null });
+      return;
+    }
+    if (r.kind === "mavenRun") {
+      if (!getAction("maven.pluginRun")) throw new Error("Maven service unavailable");
+      await executeActionOrThrow("maven.pluginRun", {
+        pom: r.pom,
+        goals: r.goals,
+        debug: r.debug,
+        name: r.name ?? undefined,
+        saveConfiguration: r.saveConfiguration,
+      });
       if (e.requestId) await pluginsBackend().answerCommand(e.requestId, { kind: "value", value: null });
       return;
     }

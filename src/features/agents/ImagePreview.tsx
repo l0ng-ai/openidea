@@ -1,6 +1,6 @@
 import type { AgentImage } from "@/bindings";
 import { useTx } from "@/platform/i18n";
-import { computePosition, flip, offset, shift } from "@floating-ui/react-dom";
+import { autoUpdate, computePosition, flip, offset, shift } from "@floating-ui/react-dom";
 import clsx from "clsx";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -9,6 +9,8 @@ import { IconButton, Icon, showContextMenu } from "@/ui";
 import { copyImageAction, imageSrc, type CopyImage } from "./imageActions";
 import { chipStyles } from "./ReferenceChip";
 import styles from "./ImagePreview.module.css";
+
+const VIEWPORT_PADDING = 12;
 
 /**
  * A clicked image thumbnail as a floating card next to it, in the style of the reference chips'
@@ -28,6 +30,7 @@ export function ImagePreview({
   /** The image just copied, if any; comparing identities, a new image is never "copied". */
   const [copied, setCopied] = useState<AgentImage | null>(null);
   const card = useRef<HTMLDivElement>(null);
+  const reposition = useRef<(() => void) | null>(null);
   // The latest `onClose`: a re-render of the session passes a new one, which must not re-run
   // the effect below (it would move focus back to the card).
   const close = useRef(onClose);
@@ -39,17 +42,46 @@ export function ImagePreview({
     const timer = setTimeout(() => setCopied(null), 2000);
     return () => clearTimeout(timer);
   }, [copied]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = card.current;
     if (!image || !anchor || !el) return;
     let alive = true;
-    void computePosition(anchor, el, {
-      strategy: "fixed",
-      placement: "top-start",
-      middleware: [offset(6), flip(), shift({ padding: 8 })],
-    }).then(({ x, y }) => {
-      if (alive) el.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
-    });
+    let seq = 0;
+    // Hide until the first placement lands so the card never flashes at (0, 0).
+    el.style.opacity = "0";
+    const update = () => {
+      const id = ++seq;
+      void computePosition(anchor, el, {
+        strategy: "fixed",
+        placement: "top-start",
+        middleware: [
+          offset(6),
+          flip({
+            padding: VIEWPORT_PADDING,
+            crossAxis: false,
+            fallbackPlacements: ["bottom-start", "right", "left"],
+            fallbackStrategy: "bestFit",
+          }),
+          shift({ padding: VIEWPORT_PADDING, crossAxis: true }),
+        ],
+      }).then(({ x, y }) => {
+        if (!alive || id !== seq) return;
+        el.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+        el.style.opacity = "";
+      });
+    };
+    reposition.current = update;
+    // Re-place when the image finishes decoding or the window resizes; scroll closes the card.
+    const stopAutoUpdate = autoUpdate(anchor, el, update, { ancestorScroll: false });
+    return () => {
+      alive = false;
+      reposition.current = null;
+      stopAutoUpdate();
+    };
+  }, [image, anchor]);
+  useEffect(() => {
+    const el = card.current;
+    if (!image || !anchor || !el) return;
     const down = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (el.contains(target) || anchor.contains(target)) return;
@@ -70,7 +102,6 @@ export function ImagePreview({
     const scroll = () => close.current();
     document.addEventListener("scroll", scroll, true);
     return () => {
-      alive = false;
       document.removeEventListener("pointerdown", down, true);
       document.removeEventListener("keydown", key, true);
       document.removeEventListener("scroll", scroll, true);
@@ -86,7 +117,7 @@ export function ImagePreview({
   // z-index must not be trapped in an ancestor's stacking context and covered by content.
   return createPortal(
     <div ref={card} className={clsx(chipStyles.card, styles.popup)} role="dialog" aria-label={name} tabIndex={-1}>
-      <div className={chipStyles.cardHead}>
+      <div className={clsx(chipStyles.cardHead, styles.head)}>
         <Icon name="image" size={14} />
         <span className={chipStyles.cardPath}>{name}</span>
         <IconButton
@@ -102,6 +133,7 @@ export function ImagePreview({
         className={styles.image}
         src={imageSrc(image)}
         alt={name}
+        onLoad={() => reposition.current?.()}
         onContextMenu={(event) => {
           event.preventDefault();
           event.stopPropagation();
