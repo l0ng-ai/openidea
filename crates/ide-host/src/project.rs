@@ -2336,29 +2336,43 @@ impl Project {
     /// excluded roots, the ignored names and the "Exclude files" patterns (files,
     /// and everything under such folders).
     pub fn search_excludes(&self) -> Vec<String> {
-        let mut folders = self.roots().excluded_globs();
-        folders.extend(nested_member_globs(&self.root, &self.member_excludes.read()));
-        self.search_masks(&folders)
+        self.search_excludes_in(&self.root)
     }
 
     /// [`Self::search_excludes`] for paths below `dir` (the project folder or a content root),
     /// relative to it: an attached project's own excluded folders apply there, not this project's.
     pub fn search_excludes_in(&self, dir: &Path) -> Vec<String> {
-        let own = self.member_excludes.read().get(dir).cloned();
-        match own {
-            Some(own) => self.search_masks(&own),
-            None => self.search_excludes(),
-        }
+        self.search_excludes_for(dir, &ide_search::SearchScope::Project)
     }
 
-    fn search_masks(&self, folders: &[String]) -> Vec<String> {
-        // An excluded path and everything below it: a file can be excluded too (Mark File as ›
-        // Excluded), as the index excludes it.
-        let mut out: Vec<String> = folders
-            .iter()
-            .map(|d| d.trim_start_matches('/'))
-            .flat_map(|d| [format!("{d}/**"), format!("/{d}")])
-            .collect();
+    pub(crate) fn search_excludes_for(&self, dir: &Path, scope: &ide_search::SearchScope) -> Vec<String> {
+        let own = self.member_excludes.read().get(dir).cloned();
+        let mut out = if let Some(own) = own {
+            scope.project_path_masks(dir, &own)
+        } else {
+            let mut scope = scope;
+            if let ide_search::SearchScope::Directory { path } = scope {
+                let selected = self.root.join(path);
+                let members = self.member_excludes.read();
+                if let Some(owner) =
+                    members.keys().filter(|r| selected.starts_with(r)).max_by_key(|r| r.components().count())
+                {
+                    if !owner.starts_with(&self.root) {
+                        // The external member contributes its own masks, not main-project paths
+                        // which happen to begin with the member's display name.
+                        return Vec::new();
+                    }
+                    // A nested member may be covered by the main walk, but a selected link
+                    // still cannot use the exception to leave that member.
+                    if !dunce::canonicalize(&selected).is_ok_and(|target| target.starts_with(owner)) {
+                        scope = &ide_search::SearchScope::Project;
+                    }
+                }
+            }
+            let mut folders = self.roots().excluded_globs();
+            folders.extend(nested_member_globs(&self.root, &self.member_excludes.read()));
+            scope.project_path_masks(&self.root, &folders)
+        };
         let settings = self.settings.effective();
         let names =
             settings.files.ignored_names.iter().cloned().chain(settings.project_structure.exclude_file_patterns());

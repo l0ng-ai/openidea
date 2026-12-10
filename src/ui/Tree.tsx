@@ -150,6 +150,8 @@ export interface TreeProps<T> {
   onContextMenu?: (node: T | null, selection: Set<string>, e: MouseEvent) => void;
 
   speedSearch?: boolean;
+  /** Handle Find on a single selected node; otherwise it opens the tree's speed search. */
+  onFindSelection?: (node: T) => boolean;
   speedSearchMode?: "highlight" | "filter";
   /** Fit the passive speed-search field above the tree when its panel has a header. */
   speedSearchAbove?: boolean;
@@ -699,7 +701,9 @@ export function Tree<T>(props: TreeProps<T>) {
       !e.altKey &&
       !e.shiftKey
     ) {
-      setArmed(true);
+      const handled =
+        !searching && row && selected.size === 1 && selected.has(row.key) && props.onFindSelection?.(row.node);
+      if (!handled) setArmed(true);
       e.preventDefault();
       e.stopPropagation();
       return;
