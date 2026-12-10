@@ -4,7 +4,7 @@
 //! container's. The console, stdin, Stop and test parsers then work as for any
 //! local run.
 
-use crate::target::remote_command;
+use crate::target::{is_python, remote_command};
 use ide_core::remote_settings::{RunTarget, RunTargetKind};
 use ide_core::{IdeError, IdeResult};
 use ide_run::RunConfig;
@@ -419,11 +419,6 @@ fn probe_run_args(target: &RunTarget, root: &Path) -> IdeResult<Vec<String>> {
 
 /// Project managers whose `run` executes in the project's environment (`uv run python …`).
 const PYTHON_RUNNERS: [&str; 6] = ["uv", "poetry", "pdm", "pipenv", "hatch", "rye"];
-
-fn is_python(program: &str) -> bool {
-    let name = program.rsplit('/').next().unwrap_or(program);
-    name == "python" || name == "python2" || name.starts_with("python3")
-}
 
 /// Why tsx can't be debugged on a run target yet: js-debug's attach never lets the program start
 /// past tsx's loader worker.
@@ -1067,6 +1062,28 @@ mod tests {
         });
         let out = container_config(c, &r)?;
         Ok(out.args)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compose_debug_preserves_the_targets_python_27_interpreter() {
+        let target = RunTarget {
+            kind: RunTargetKind::Compose,
+            service: "app".into(),
+            python: "/usr/local/bin/python2.7".into(),
+            ..Default::default()
+        };
+        let args = debugged(&target, &config("/local/bin/python2.7", &["main.py", "one argument"])).unwrap();
+        let end = [
+            "app",
+            &target.python,
+            "/opt/openidea/debug/openidea_debug.py",
+            "41234",
+            "/workspaces/proj",
+            "main.py",
+            "one argument",
+        ];
+        assert_eq!(&args[args.len() - end.len()..], end);
     }
 
     #[cfg(unix)]
